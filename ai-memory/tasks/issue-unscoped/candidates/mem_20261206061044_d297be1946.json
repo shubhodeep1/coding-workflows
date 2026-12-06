@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10737-main-delta-job-deadline.md:1 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The fragment adds no \"Stable log prefixes (contractual)\" block, so the `CI_MAIN_DELTA` registry entry keeps describing the old line shapes. The start line now appends ` job_elapsed=<n|unknown|none> window=<n>` (scripts/ci_main_delta.sh:616), and three new note shapes appear (scripts/ci_main_delta.sh:511, 533, 608).\n  WHY: This is documentation-contract drift. The registry is titled \"(contractual)\" and no CI test cross-checks it against the script, so the drift would go unnoticed. The reviewer rated it NIT, which is mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- agents.d/10737-main-delta-job-deadline.md:1 | severity=low | confidence=4\n  PROBLEM: The fragment adds no \"Stable log prefixes (contractual)\" block, so the `CI_MAIN_DELTA` registry entry keeps describing the old line shapes. The start line now appends ` job_elapsed=<n|unknown|none> window=<n>` (scripts/ci_main_delta.sh:616), and three new note shapes appear (scripts/ci_main_delta.sh:511, 533, 608).\n  WHY: This is documentation-contract drift. The registry is titled \"(contractual)\" and no CI test cross-checks it against the script, so the drift would go unnoticed. The reviewer rated it NIT, which is mapped here to low.\n- HARDENING (scripts/ci_main_delta.sh:539-545) | risk score 1\n  PROBLEM: When a `Runner.Worker` ancestor is found but `ps -o etimes=` yields nothing usable, the function returns `CI_MAIN_DELTA_JOB_ELAPSED=unknown`. The caller then falls back to the old 600 s window, and the log cannot distinguish \"no worker ancestor\" from \"worker found, age unreadable\".\n  WHY: The suggested fix is an additive log note `reason=job_start_unreadable` next to the existing note at scripts/ci_main_delta.sh:533 (about 2 lines). It changes no behaviour.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9d8a71ed7b45339654133cd120f5e361e5c12fe81dae74dc33338d0b11e50226",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10743,
+    "run_id": "47614649001",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47614649001",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206061044_d297be1946",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10743,
+    "run_id": "47614649001"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T06:10:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
