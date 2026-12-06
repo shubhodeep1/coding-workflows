@@ -1030,13 +1030,21 @@ unblock_nothing_to_implement_verified()
 # already fetched; no API calls.
 unblock_nothing_to_implement_verify_failed()
 {
+	# jq -e exits 1 when no failed/timeout note is found; any higher exit
+	# (unreadable file, malformed JSON, filter error) still keeps today's close
+	# (fail-open) but leaves one stderr line so a broken check is visible.
+	local unti_vf_rc=0
 	jq -e --arg login "${UNBLOCK_LOGIN}" '
 		([.[] | select((.user.login // "") == $login)
 			| select(((.body // "") | split("\n") | map(rtrimstr("\r")) | map(select(test("\\S"))) | first // "") == "Planning blocked: human input required.")]
 			| sort_by(.created_at // "") | last // {}) as $block
 		| any((($block | .body // "") | split("\n")[] | rtrimstr("\r"));
 			startswith("Verify: ") and test("did not all pass on the planning ref \\((failed|timeout)[:)]"))
-	' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1
+	' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1 || unti_vf_rc=$?
+	if [ "${unti_vf_rc}" -gt 1 ]; then
+		echo "unblock_judge: item=${ITEM} verify-note check failed (jq exit ${unti_vf_rc}); keeping the nothing-to-implement close" >&2
+	fi
+	[ "${unti_vf_rc}" -eq 0 ]
 }
 
 # unblock_nothing_to_implement_write <fixup token> <comment text> <op> <log extra> [<marker>] [<closed suffix>]
