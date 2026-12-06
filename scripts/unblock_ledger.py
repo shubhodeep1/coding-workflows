@@ -1125,6 +1125,22 @@ def _clean_text(value: object, field: str, required: bool) -> str:
 	return text[:MAX_TEXT]
 
 
+def _clean_text_word_cut(value: str) -> str:
+	"""`_clean_text` for a descope's follow-up text (#10772): cut at MAX_TEXT on a word boundary.
+
+	The cut falls on the last space within the cap when there is one, so an
+	issue reference such as `#10585` is never split into `#1058`; a single
+	token longer than the cap is still hard-cut.
+	"""
+	text = " ".join(_strip_comment_delimiters(value).split())
+	if len(text) <= MAX_TEXT:
+		return text
+	window = text[: MAX_TEXT + 1]
+	if " " not in window:
+		return text[:MAX_TEXT]
+	return window.rsplit(" ", 1)[0]
+
+
 def _clean_path(value: object) -> str:
 	if not isinstance(value, str):
 		raise UsageError("override paths must be strings")
@@ -1262,6 +1278,17 @@ def validate(
 		normalised["terminal_reason"] = str(decision["terminal_reason"])
 	if name in ("retry_budget", "descope", "reissue", "accept_with_followup"):
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+	# Issue #10772: a project descope names the scope it drops so the actions
+	# planner can file a follow-up. Optional and fail open: a missing, empty or
+	# non-string value is ignored and never refuses the verdict.
+	# Both feed the follow-up issue body, so they are cut on a word boundary
+	# rather than by `_clean_text`'s plain slice, which could split a reference.
+	if name == "descope":
+		normalised["reason"] = _clean_text_word_cut(verdict["reason"])
+	if name == "descope" and isinstance(verdict.get("dropped_scope"), str):
+		dropped_scope = _clean_text_word_cut(verdict["dropped_scope"])
+		if dropped_scope:
+			normalised["dropped_scope"] = dropped_scope
 	if name == "auto_answer":
 		normalised["answer"] = _clean_text(verdict.get("answer"), "answer", True)
 	if name == "override_guard":

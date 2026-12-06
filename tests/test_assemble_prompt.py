@@ -462,6 +462,21 @@ def test_unblock_judge_prompt_and_template_forbid_rerun_only_followup() -> None:
 		assert rule in text, path
 
 
+def test_unblock_judge_prompt_and_template_require_dropped_scope() -> None:
+	# Issue #10772 (AUD-003): a project descope names the scope it drops so the
+	# pipeline files a follow-up issue for it.
+	sentence = (
+		" For an item of an orchestrator project (`block.tracking_issue` is set; decide from that field, not from the labels), "
+		"also set `dropped_scope`: one short plain-text line naming the dropped child "
+		"issue numbers and what they delivered; the pipeline files a follow-up issue for it."
+	)
+	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
+		text = path.read_text(encoding="utf-8")
+		descope_lines = [line for line in text.splitlines() if line.startswith("- `descope`:")]
+		assert len(descope_lines) == 1 and descope_lines[0].endswith(sentence), path
+		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"dropped_scope":')]
+		assert len(schema_lines) == 1, path
+
 def main() -> int:
 	tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 	for test_fn in tests:
