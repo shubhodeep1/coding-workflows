@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.84,
+  "details": "Several merged changes touched both `.github/workflows/` files and `scripts/`, with corresponding tests for workflow contracts or script behavior. When changing orchestration, plan to inspect and test the full path across YAML configuration, invoked scripts, and relevant tests rather than treating any one layer as independent.",
+  "fingerprint": "8f23159eb8083dfdaec0fc28b3cd234689f9f7b3d1d24bb8f915cce3d652f42c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47637875468",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47637875468",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10712",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10720",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10729",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10737",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10744",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10714",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10725",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10731",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10743",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10748"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261206102910_b3b7d90e4a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Workflow behavior is often coordinated across GitHub Actions YAML, shell scripts, and contract-focused tests.",
+  "timestamps": {
+    "created_at": "2026-12-06T10:29:10Z",
+    "promoted_at": "2026-12-06T10:29:45Z",
+    "superseded_at": null
+  }
+}
