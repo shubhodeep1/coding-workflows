@@ -46498,6 +46498,9 @@ issue_dedup_gate_pending_tick() {
     return 0
   }
   chmod 700 "${idg_dir}" 2>/dev/null || true
+  # Every PR the pre-step search found holding a marker (not only the <= 5
+  # picked this tick), for the candidates' exclude_numbers below.
+  printf '%s\n' "${idg_hits[@]}" > "${idg_dir}/hits.txt" 2>/dev/null || true
   for idg_pr in "${idg_selected[@]}"; do
     # gh-loop-ok: one comments read per held PR, capped at 5 PRs per tick (batching contract above)
     if ! gh_retry gh api --method GET --paginate "repos/${idg_repo}/issues/${idg_pr}/comments" -F per_page=100 \
@@ -46611,7 +46614,7 @@ for pr in prs:
 			else:
 				entry["ids"].append(comment_id)
 				entry["stamps"][str(comment_id)] = stamp
-				# Every PR holding this key is excluded as its own duplicate.
+				# The PRs read this tick that hold this key (listed first in exclude_numbers).
 				if int(pr) not in entry["prs"]:
 					entry["prs"].append(int(pr))
 				# A base-keyed fingerprint is shared by every PR into the base:
@@ -46668,6 +46671,17 @@ with open(os.path.join(work_dir, "kept.json"), encoding="utf-8") as handle:
 	kept = json.load(handle)
 with open(os.path.join(work_dir, "shas.json"), encoding="utf-8") as handle:
 	shas = json.load(handle)
+# Every PR the pre-step search found with a pending marker, including the
+# ones not read this tick: a held sibling of the same key the tick did not
+# pick must never be re-verified as the open duplicate (that would comment on
+# it, delete this key's markers and file no issue). Excluding a held PR of
+# another key only makes the gate create, the fail-open direction.
+hit_numbers = []
+try:
+	with open(os.path.join(work_dir, "hits.txt"), encoding="utf-8") as handle:
+		hit_numbers = sorted({int(line) for line in handle if line.strip().isdigit() and int(line) > 0})
+except OSError:
+	pass
 candidates = []
 for entry in kept:
 	sha = entry.get("failing_sha") or shas.get(str(entry["pr"]))
@@ -46676,7 +46690,13 @@ for entry in kept:
 	with open(os.path.join(work_dir, f"body_{entry['idx']}.md"), encoding="utf-8") as handle:
 		body = handle.read().encode("utf-8")[:12000].decode("utf-8", "ignore")
 	candidate = {"key": entry["key"], "title": entry["title"], "body": body, "repo": repo, "failing_sha": sha,
-		"failing_run_url": "", "first_held_at": entry["first_held_at"], "existing_issues": [], "exclude_numbers": sorted({int(n) for n in (entry.get("prs") or [entry["pr"]])})[:20]}
+		"failing_run_url": "", "first_held_at": entry["first_held_at"], "existing_issues": [], "exclude_numbers": []}
+	# This key's PRs first, then every other hit; the search page holds at most
+	# 100 hits, the gate's exclude_numbers limit.
+	for number in sorted({int(n) for n in (entry.get("prs") or [entry["pr"]])}) + hit_numbers:
+		if number not in candidate["exclude_numbers"]:
+			candidate["exclude_numbers"].append(number)
+	candidate["exclude_numbers"] = candidate["exclude_numbers"][:100]
 	# The gate rejects a candidate over MAX_CANDIDATE_BYTES (32768) after escaping.
 	while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and candidate["body"]:
 		candidate["body"] = candidate["body"][: len(candidate["body"]) * 3 // 4]
@@ -46861,6 +46881,13 @@ IDG_DECISIONS_PY
       # second still differs. A marker read without updated_at keeps the
       # unchecked delete.
       idg_stamp="$(jq -r --argjson idx "${idg_idx}" --arg id "${idg_number}" '.[] | select(.idx == $idx) | (.stamps // {})[$id] // ""' "${idg_dir}/kept.json" 2>/dev/null || true)"
+      # An expired hold whose fingerprint already has an open triage issue is
+      # settled whatever SHA a PATCH moved it to (that issue tracks the key),
+      # so it skips the re-read: a re-read that keeps failing would otherwise
+      # keep the marker forever.
+      if [ "${idg_decision}" = "create_hold_expired" ] && [[ "${idg_outcome}" == already_tracked* ]]; then
+        idg_stamp=""
+      fi
       if [ -n "${idg_stamp}" ]; then
         # gh-loop-ok: one marker re-read per settled candidate's comment, at most 5 candidates per tick
         idg_stamp_now="$(gh_retry gh api "repos/${idg_repo}/issues/comments/${idg_number}" --jq '(.updated_at // "") + " " + ([(.body // "") | split("<!-- issue-dedup-gate:pending:v1 ") | .[1:] | join(" ") | scan("<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->") | .[0]] | first // "-")' 2>/dev/null || true)"

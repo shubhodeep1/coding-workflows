@@ -526,8 +526,8 @@ jobs:
     runs-on: ubuntu-26.04
     # 95 minutes of scan work plus up to 80 minutes in the report queue. The
     # held-report replays (at most 2) start only while the queue ticket stays
-    # inside its 180-minute lease for one more worst-case replay (83 minutes:
-    # 45 work, 26 reproduction, 12 gate), so the job ends inside the lease;
+    # inside its 180-minute lease for one more worst-case replay (84 minutes:
+    # 45 work, 26 reproduction, 12 gate, 1 kill grace), so the job ends inside the lease;
     # 15 minutes cover setup and release.
     timeout-minutes: 190
     concurrency:

@@ -955,3 +955,32 @@ def test_tick_keeps_a_marker_whose_re_read_fails(sandbox: Path) -> None:
 	output = proc.stdout + proc.stderr
 	assert "delete=kept_unverified" in output and "delete=kept_changed" not in output, output
 	assert _deletes(sandbox) == []
+
+
+# --- review fixes: unread siblings excluded, expired already_tracked delete --
+
+
+def test_tick_excludes_held_prs_not_read_this_tick(sandbox: Path) -> None:
+	# Six PRs hold markers; this tick reads five (101-105). The sixth (106)
+	# is still excluded, so the gate cannot cite it as the open duplicate.
+	key = "a" * 64
+	_write(sandbox / "gh" / "comments_101.ndjson", _marker_comment(501, key, _iso(1)))
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	proc = _run_tick(sandbox, [101, 102, 103, 104, 105, 106], GITHUB_RUN_NUMBER="0")
+	output = proc.stdout + proc.stderr
+	assert "prs=5" in output, output
+	assert [c["exclude_numbers"] for c in _gate_calls(sandbox)[0]["candidates"]] == [[101, 102, 103, 104, 105, 106]], output
+
+
+def test_tick_expired_already_tracked_deletes_without_the_re_read(sandbox: Path) -> None:
+	key = "a" * 64
+	comment = json.loads(_marker_comment(502, key, _iso(7)))
+	comment["updated_at"] = "2026-12-06T01:00:00Z"
+	_write(sandbox / "gh" / "comments_5.ndjson", json.dumps(comment) + "\n")
+	# No comment_stamp_502.txt: a re-read would fail and keep the marker.
+	listing = json.dumps([{"number": 77, "body": f"<!-- check-failure-triage:fp={key} -->\nx"}])
+	proc = _run_tick(sandbox, [5], STUB_GH_LISTING=listing)
+	output = proc.stdout + proc.stderr
+	assert f"key={key} pr=5 decision=create_hold_expired outcome=already_tracked" in output, output
+	assert "kept_unverified" not in output
+	assert _deletes(sandbox) == ["repos/owner/repo/issues/comments/502"]

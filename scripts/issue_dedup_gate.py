@@ -1040,7 +1040,7 @@ def load_candidates(path: Path, target_repository: str = "") -> list[dict[str, A
 		if existing is not None and not isinstance(existing, list):
 			raise InputError("candidate existing_issues must be a list")
 		excluded = candidate.get("exclude_numbers")
-		if excluded is not None and (not isinstance(excluded, list) or len(excluded) > 20 or not all(_is_int(n) and n > 0 for n in excluded)):
+		if excluded is not None and (not isinstance(excluded, list) or len(excluded) > 100 or not all(_is_int(n) and n > 0 for n in excluded)):
 			raise InputError("candidate exclude_numbers must be a list of positive integers")
 	return raw
 
