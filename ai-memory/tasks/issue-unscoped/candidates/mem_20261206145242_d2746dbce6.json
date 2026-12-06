@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5571-5599 | severity=nit | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The moved \"Issue dedup gate tests\" and \"Claude Anthropic relay tests\" steps on legs 8 and 9 of tests-system-python re-run modules that the shard step already collects, so they run twice.\n  WHY: This adds about 5m50s of duplicate runner time per CI run (3m11s + 2m39s). It is not a failure, and it matches earlier moves (#10432, #10587, #10662, #10695) and the issue's \"unchanged\" instruction.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  expected_change_site: .github/workflows/ci.yml \u2014 slowest test steps of tests-hooks-and-orchestrator\n  confidence=3\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: The two slowest steps were moved to tests-system-python legs 8 and 9 (lines 5589-5599), and all deliverables are present. The pre-push gate (2m29s) and clarify loop guard (1m37s) stay in the hooks job because older registries pin them there. The reviewer rated this NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:5589-5599 | severity=NIT | confidence=3\n  PROBLEM: The new steps run modules that the shard step likely already runs, so they execute twice on legs 8 and 9. The reviewer did not confirm this by reading the shard step.\n  WHY: This adds about 5m50s of duplicate runner time per full CI run. It is not a failure, and it matches the #10432, #10587, #10662 and #10695 moves.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:5571-5591 | severity=NIT | confidence=5\n  PROBLEM: Redundant test execution.\n  WHY: The added steps run modules already executed in the primary test shards of the same job, which duplicates about 5-6 minutes per CI run.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/ci.yml:5589-5599 | severity=NIT | confidence=4\n  PROBLEM: The moved modules are also collected by the system-Python shard step at lines 3618-3651, so they run twice per CI run.\n  WHY: This adds about 5m50s of duplicate execution. The reviewer found it matches the established repo pattern, and the contract test caps guarded steps at 3 per leg. No change is required.\n- TASK_GAP (severity=NIT, confidence=3)\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  Expected change site: .github/workflows/ci.yml \u2014 the slowest test steps of tests-hooks-and-orchestrator\n  Evidence of absence: The two slowest steps were moved to tests-system-python legs 8 and 9 (lines 5589-5599). The other two cited steps are pinned to the hooks job by older registries. All deliverables are present.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:5589-5599 | severity=NIT | confidence=5\n  PROBLEM: The shard step already runs every module under tests/ once. The moved dedup and relay steps re-run five modules a second time.\n  WHY: This wastes about 5m50s of runner time per full run. It is not a defect, it matches the earlier moves, and the issue required moving the steps unchanged.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1ed6a7034a19215cf07572f3dfe4ea35c6c2473b7d3326e26dcbbaa69a36abc7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10788,
+    "run_id": "47658445317",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47658445317",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206145242_d2746dbce6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10788,
+    "run_id": "47658445317"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T14:52:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
