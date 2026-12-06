@@ -613,6 +613,12 @@ FLASK_ENTRY_REJECTED = [
 	"app:create_app(port=08)",
 	"app:create_app(007)",
 	"app:create_app(debug=True,'dev')",
+	"app:class",
+	"app:True",
+	"app:create_app(class=True)",
+	"app:create_app(True=1)",
+	"app:create_app(None='x')",
+	"app:create_app('dev',lambda=1)",
 ]
 FLASK_ENTRY_ACCEPTED = [
 	"app.py",
@@ -627,6 +633,8 @@ FLASK_ENTRY_ACCEPTED = [
 	"app:create_app('dev-config')",
 	"app:create_app('cfg/dev',port=-1,ratio=0.5,extra=None)",
 	"app:create_app(0,'dev',port=10,debug=False)",
+	"app:create_app(True,None,classy=True)",
+	"app:match",
 ]
 
 
@@ -648,6 +656,25 @@ def _assert_flask_entry_rejected(entry: str, *, schema_path: Path = SCHEMA_PATH)
 			# occurs in the family name the message names).
 			assert entry not in result.stderr, f"{entry!r} echoed: {result.stderr}"
 		assert not output_root.exists() or not any(output_root.rglob("*")), f"{entry!r}: files rendered"
+
+
+def test_flask_entry_keyword_list_matches_python_keywords() -> None:
+	import importlib.util
+	import keyword
+	import sys
+
+	spec = importlib.util.spec_from_file_location("render_validation_templates_kw", SCRIPT_PATH)
+	module = importlib.util.module_from_spec(spec)
+	# dataclasses look the module up in sys.modules while the class bodies run.
+	sys.modules[spec.name] = module
+	try:
+		spec.loader.exec_module(module)
+	finally:
+		sys.modules.pop(spec.name, None)
+	assert set(module.FLASK_ENTRY_PYTHON_KEYWORDS.split("|")) == set(keyword.kwlist)
+	schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+	not_pattern = schema["allOf"][0]["then"]["properties"]["entry"]["not"]["pattern"]
+	assert module.FLASK_ENTRY_PYTHON_KEYWORDS in not_pattern
 
 
 def test_renderer_rejects_flask_entry_shell_command() -> None:
