@@ -46501,6 +46501,10 @@ issue_dedup_gate_pending_tick() {
   # Every PR the pre-step search found holding a marker (not only the <= 5
   # picked this tick), for the candidates' exclude_numbers below.
   printf '%s\n' "${idg_hits[@]}" > "${idg_dir}/hits.txt" 2>/dev/null || true
+  if [ ! -s "${idg_dir}/hits.txt" ]; then
+    # Unwritable: exclude_numbers falls back to the PRs read this tick only.
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=warn reason=hits_unavailable prs=${idg_hit_count}"
+  fi
   for idg_pr in "${idg_selected[@]}"; do
     # gh-loop-ok: one comments read per held PR, capped at 5 PRs per tick (batching contract above)
     if ! gh_retry gh api --method GET --paginate "repos/${idg_repo}/issues/${idg_pr}/comments" -F per_page=100 \
