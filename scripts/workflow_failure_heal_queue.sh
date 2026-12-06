@@ -373,10 +373,11 @@ _held_report_replay()
 	while [ "${rp_index}" -lt "${rp_count}" ] && [ "${rp_index}" -lt "${HELD_REPLAY_MAX_PER_RUN}" ]; do
 		# A waiting intake treats a ticket older than LEASE_SECONDS as stale and
 		# proceeds, so a replay starts only while one more worst-case replay
-		# (HELD_REPLAY_BUDGET_SECONDS) still ends inside the lease; the rest stay
+		# (HELD_REPLAY_BUDGET_SECONDS plus the 60-second kill grace of `timeout -k 60`)
+		# still ends inside the lease; the rest stay
 		# held for the next tick.
 		if [[ "${HEAL_INTAKE_QUEUE_TICKET_EPOCH:-}" =~ ^[0-9]{1,12}$ ]] \
-			&& [ $(( $(date +%s) - HEAL_INTAKE_QUEUE_TICKET_EPOCH + HELD_REPLAY_BUDGET_SECONDS )) -gt "${LEASE_SECONDS}" ]; then
+			&& [ $(( $(date +%s) - HEAL_INTAKE_QUEUE_TICKET_EPOCH + HELD_REPLAY_BUDGET_SECONDS + 60 )) -gt "${LEASE_SECONDS}" ]; then
 			log "held_replay outcome=deferred reason=lease_budget entries_left=$((rp_count - rp_index)) issue=${QUEUE_ISSUE}"
 			break
 		fi

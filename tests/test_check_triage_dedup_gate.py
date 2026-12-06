@@ -878,6 +878,8 @@ def test_tick_shared_key_uses_the_newest_failing_sha_and_oldest_hold(sandbox: Pa
 	output = proc.stdout + proc.stderr
 	candidates = _gate_calls(sandbox)[0]["candidates"]
 	assert [(c["failing_sha"], c["first_held_at"]) for c in candidates] == [(sha_new, held_old)], output
+	# Every PR holding the key is excluded, not only the oldest hold's PR.
+	assert [c["exclude_numbers"] for c in candidates] == [[5, 6]], output
 	assert f"key={key} pr=5 decision=create outcome=created" in output
 	assert sorted(_deletes(sandbox)) == ["repos/owner/repo/issues/comments/201", "repos/owner/repo/issues/comments/202"]
 
@@ -909,7 +911,12 @@ def test_tick_shared_key_prefers_a_patched_sha_by_updated_at(sandbox: Path) -> N
 # --- review fixes: a marker PATCHed during the tick is not deleted ----------
 
 
-@pytest.mark.parametrize("stamp_now,deleted", [("2026-12-06T01:00:00Z", True), ("2026-12-06T01:05:00Z", False)])
+@pytest.mark.parametrize("stamp_now,deleted", [
+	("2026-12-06T01:00:00Z -", True),
+	("2026-12-06T01:05:00Z -", False),
+	# A PATCH in the same second as the snapshot: same updated_at, new token.
+	("2026-12-06T01:00:00Z " + "9" * 40, False),
+])
 def test_tick_keeps_a_marker_patched_since_the_snapshot(sandbox: Path, stamp_now: str, deleted: bool) -> None:
 	key = "a" * 64
 	comment = json.loads(_marker_comment(401, key, _iso(1)))
@@ -935,3 +942,16 @@ def test_triage_gate_step_gets_the_full_engine_support_root() -> None:
 	assert 'dedup_gate_engine_support="${RUNNER_TEMP}/check-triage-dedup-gate-engine-support"' in gate_step
 	assert 'export CLAUDE_ENGINE_SUPPORT_DIR="${dedup_gate_engine_support}"' in gate_step
 	assert gate_step.index("export CLAUDE_ENGINE_SUPPORT_DIR") < gate_step.index("bash scripts/check_failure_triage.sh")
+
+
+def test_tick_keeps_a_marker_whose_re_read_fails(sandbox: Path) -> None:
+	key = "a" * 64
+	comment = json.loads(_marker_comment(402, key, _iso(1)))
+	comment["updated_at"] = "2026-12-06T01:00:00Z"
+	_write(sandbox / "gh" / "comments_5.ndjson", json.dumps(comment) + "\n")
+	# No comment_stamp_402.txt: the stub fails the issues/comments/<id> re-read.
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "create"}))
+	proc = _run_tick(sandbox, [5])
+	output = proc.stdout + proc.stderr
+	assert "delete=kept_unverified" in output and "delete=kept_changed" not in output, output
+	assert _deletes(sandbox) == []

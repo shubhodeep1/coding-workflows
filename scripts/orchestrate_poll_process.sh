@@ -46601,14 +46601,19 @@ for pr in prs:
 			# The comment's updated_at as read now, so the settle step deletes
 			# a marker only while it is unchanged (a triage PATCH in between
 			# moved its failing SHA to a newer failure: keep it for next tick).
+			# updated_at has one-second precision, so the stamp also carries the
+			# failing-SHA token (or "-"): a PATCH in the same second still differs.
 			raw_updated_at = comment.get("updated_at")
-			stamp = raw_updated_at if isinstance(raw_updated_at, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", raw_updated_at) else ""
+			stamp = f"{raw_updated_at} {failing_sha or '-'}" if isinstance(raw_updated_at, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", raw_updated_at) else ""
 			entry = by_key.get(marker["key"])
 			if entry is None:
-				by_key[marker["key"]] = {"pr": int(pr), "ids": [comment_id], "stamps": {str(comment_id): stamp}, "key": marker["key"], "first_held_at": marker["first_held_at"], "title": marker["title"], "body": marker["body"], "failing_sha": failing_sha, "sha_held_at": sha_recorded_at if failing_sha else ""}
+				by_key[marker["key"]] = {"pr": int(pr), "prs": [int(pr)], "ids": [comment_id], "stamps": {str(comment_id): stamp}, "key": marker["key"], "first_held_at": marker["first_held_at"], "title": marker["title"], "body": marker["body"], "failing_sha": failing_sha, "sha_held_at": sha_recorded_at if failing_sha else ""}
 			else:
 				entry["ids"].append(comment_id)
 				entry["stamps"][str(comment_id)] = stamp
+				# Every PR holding this key is excluded as its own duplicate.
+				if int(pr) not in entry["prs"]:
+					entry["prs"].append(int(pr))
 				# A base-keyed fingerprint is shared by every PR into the base:
 				# keep the oldest hold (expiry, pr) but the newest failing SHA, so
 				# a fix merged between two held PRs is judged against the newer one.
@@ -46624,7 +46629,7 @@ for idx, entry in enumerate(sorted(by_key.values(), key=lambda item: item["first
 	expired += int(is_expired)
 	with open(os.path.join(work_dir, f"body_{idx}.md"), "w", encoding="utf-8") as handle:
 		handle.write(entry["body"])
-	kept.append({"idx": idx, "pr": entry["pr"], "ids": entry["ids"], "stamps": entry["stamps"], "key": entry["key"], "first_held_at": entry["first_held_at"], "title": entry["title"], "expired": is_expired, "failing_sha": entry["failing_sha"]})
+	kept.append({"idx": idx, "pr": entry["pr"], "prs": sorted(entry["prs"]), "ids": entry["ids"], "stamps": entry["stamps"], "key": entry["key"], "first_held_at": entry["first_held_at"], "title": entry["title"], "expired": is_expired, "failing_sha": entry["failing_sha"]})
 with open(os.path.join(work_dir, "kept.json"), "w", encoding="utf-8") as handle:
 	json.dump(kept, handle)
 hours_text = f"{hours:g}"
@@ -46671,7 +46676,7 @@ for entry in kept:
 	with open(os.path.join(work_dir, f"body_{entry['idx']}.md"), encoding="utf-8") as handle:
 		body = handle.read().encode("utf-8")[:12000].decode("utf-8", "ignore")
 	candidate = {"key": entry["key"], "title": entry["title"], "body": body, "repo": repo, "failing_sha": sha,
-		"failing_run_url": "", "first_held_at": entry["first_held_at"], "existing_issues": [], "exclude_numbers": [int(entry["pr"])]}
+		"failing_run_url": "", "first_held_at": entry["first_held_at"], "existing_issues": [], "exclude_numbers": sorted({int(n) for n in (entry.get("prs") or [entry["pr"]])})[:20]}
 	# The gate rejects a candidate over MAX_CANDIDATE_BYTES (32768) after escaping.
 	while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and candidate["body"]:
 		candidate["body"] = candidate["body"][: len(candidate["body"]) * 3 // 4]
@@ -46851,13 +46856,19 @@ IDG_DECISIONS_PY
       # A triage run may have PATCHed this marker's failing SHA to a newer
       # failure since the snapshot: delete only an unchanged marker, else keep
       # it so the next tick judges the newer SHA (a create settles there as
-      # already_tracked, an occurrence as already_posted). A marker read
-      # without updated_at keeps the unchecked delete.
+      # already_tracked, an occurrence as already_posted). The stamp is
+      # "<updated_at> <failing-sha token or ->", so a PATCH within the same
+      # second still differs. A marker read without updated_at keeps the
+      # unchecked delete.
       idg_stamp="$(jq -r --argjson idx "${idg_idx}" --arg id "${idg_number}" '.[] | select(.idx == $idx) | (.stamps // {})[$id] // ""' "${idg_dir}/kept.json" 2>/dev/null || true)"
       if [ -n "${idg_stamp}" ]; then
         # gh-loop-ok: one marker re-read per settled candidate's comment, at most 5 candidates per tick
-        idg_stamp_now="$(gh_retry gh api "repos/${idg_repo}/issues/comments/${idg_number}" --jq '.updated_at // ""' 2>/dev/null || true)"
-        if [ "${idg_stamp_now}" != "${idg_stamp}" ]; then
+        idg_stamp_now="$(gh_retry gh api "repos/${idg_repo}/issues/comments/${idg_number}" --jq '(.updated_at // "") + " " + ([(.body // "") | split("<!-- issue-dedup-gate:pending:v1 ") | .[1:] | join(" ") | scan("<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->") | .[0]] | first // "-")' 2>/dev/null || true)"
+        if [ -z "${idg_stamp_now%% *}" ]; then
+          # The re-read failed: keep the marker, logged apart from a real edit.
+          idg_outcome="${idg_outcome} delete=kept_unverified"
+          continue
+        elif [ "${idg_stamp_now}" != "${idg_stamp}" ]; then
           idg_outcome="${idg_outcome} delete=kept_changed"
           continue
         fi
