@@ -590,6 +590,170 @@ def test_renderer_output_root_basename_only_affects_expected_files() -> None:
 			)
 
 
+# Issue #10742: for python-mongo-flask, `entry` becomes FLASK_APP for
+# `python -m flask --app`, so a shell command there made the app container exit
+# 2 on every scheduled run. The renderer and the schema now reject it.
+FLASK_ENTRY_REJECTED = [
+	"python app.py",
+	"python3 app.py",
+	"flask run",
+	"gunicorn app:app",
+	"python",
+	"/abs/app.py",
+	"../app.py",
+	'app.py"',
+	"app:create_app(,)",
+	"app:create_app(=)",
+	"app:create_app(')",
+	"app:create_app(a,)",
+	"app:create_app(a)",
+	"app:create_app(cfg.Dev)",
+	"app:create_app(1.2.3)",
+	"app:create_app('dev prod')",
+	"app:create_app(port=08)",
+	"app:create_app(007)",
+	"app:create_app(debug=True,'dev')",
+	"app:class",
+	"app:True",
+	"app:create_app(class=True)",
+	"app:create_app(True=1)",
+	"app:create_app(None='x')",
+	"app:create_app('dev',lambda=1)",
+]
+FLASK_ENTRY_ACCEPTED = [
+	"app.py",
+	"app:app",
+	"pkg.wsgi:create_app()",
+	"src/app.py",
+	"flaskr",
+	"flask_app.py",
+	"app:create_app('testing')",
+	"app:create_app(config='dev',debug=True)",
+	"app:create_app('dev,prod')",
+	"app:create_app('dev-config')",
+	"app:create_app('cfg/dev',port=-1,ratio=0.5,extra=None)",
+	"app:create_app(0,'dev',port=10,debug=False)",
+	"app:create_app(True,None,classy=True)",
+	"app:match",
+]
+
+
+def _assert_flask_entry_rejected(entry: str, *, schema_path: Path = SCHEMA_PATH) -> None:
+	with tempfile.TemporaryDirectory(prefix="render-validation-") as td:
+		temp_root = Path(td)
+		manifest_path = temp_root / "validate.yml"
+		output_root = temp_root / "out"
+		payload = _manifest_payload("python-mongo-flask")
+		payload["entry"] = entry
+		_write_yaml(manifest_path, payload)
+
+		result = _run_renderer(manifest_path, output_root, schema_path=schema_path)
+		assert result.returncode == 1, f"{entry!r}: expected rc=1, got {result.returncode}: {result.stderr}"
+		assert "/entry" in result.stderr, f"{entry!r}: {result.stderr}"
+		assert "entry: app.py" in result.stderr, f"{entry!r}: {result.stderr}"
+		if entry != "python":
+			# The raw value is untrusted and never echoed ("python" alone also
+			# occurs in the family name the message names).
+			assert entry not in result.stderr, f"{entry!r} echoed: {result.stderr}"
+		assert not output_root.exists() or not any(output_root.rglob("*")), f"{entry!r}: files rendered"
+
+
+def test_flask_entry_keyword_list_matches_python_keywords() -> None:
+	import importlib.util
+	import keyword
+	import sys
+
+	spec = importlib.util.spec_from_file_location("render_validation_templates_kw", SCRIPT_PATH)
+	module = importlib.util.module_from_spec(spec)
+	# dataclasses look the module up in sys.modules while the class bodies run.
+	sys.modules[spec.name] = module
+	try:
+		spec.loader.exec_module(module)
+	finally:
+		sys.modules.pop(spec.name, None)
+	assert set(module.FLASK_ENTRY_PYTHON_KEYWORDS.split("|")) == set(keyword.kwlist)
+	schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+	not_pattern = schema["allOf"][0]["then"]["properties"]["entry"]["not"]["pattern"]
+	assert module.FLASK_ENTRY_PYTHON_KEYWORDS in not_pattern
+
+
+def test_renderer_rejects_flask_entry_shell_command() -> None:
+	for entry in FLASK_ENTRY_REJECTED:
+		_assert_flask_entry_rejected(entry)
+
+
+def test_renderer_accepts_flask_entry_targets() -> None:
+	for entry in FLASK_ENTRY_ACCEPTED:
+		with tempfile.TemporaryDirectory(prefix="render-validation-") as td:
+			temp_root = Path(td)
+			manifest_path = temp_root / "validate.yml"
+			output_root = temp_root / "out"
+			payload = _manifest_payload("python-mongo-flask")
+			payload["entry"] = entry
+			_write_yaml(manifest_path, payload)
+
+			result = _run_renderer(manifest_path, output_root)
+			assert result.returncode == 0, f"{entry!r}: renderer failed: {result.stderr}"
+			assert (output_root / "Dockerfile.app").is_file(), entry
+
+
+def test_renderer_rejects_flask_entry_with_permissive_schema() -> None:
+	# A caller-supplied schema without the flask `allOf` rule cannot bypass the
+	# renderer's own check.
+	with tempfile.TemporaryDirectory(prefix="render-validation-schema-") as td:
+		schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+		schema.pop("allOf", None)
+		permissive_schema = Path(td) / "schema.json"
+		permissive_schema.write_text(json.dumps(schema), encoding="utf-8")
+		for entry in ("python app.py", "gunicorn app:app"):
+			_assert_flask_entry_rejected(entry, schema_path=permissive_schema)
+
+
+def test_repo_checks_manifest_without_entry_renders() -> None:
+	with tempfile.TemporaryDirectory(prefix="render-validation-") as td:
+		temp_root = Path(td)
+		manifest_path = temp_root / "validate.yml"
+		output_root = temp_root / "out"
+		payload = _manifest_payload("python-mongo-repo-checks")
+		del payload["entry"]
+		payload["custom_tests"] = ["bash scripts/run_validation_repo_checks.sh"]
+		_write_yaml(manifest_path, payload)
+
+		result = _run_renderer(manifest_path, output_root)
+		assert result.returncode == 0, f"renderer failed: {result.stderr}"
+		env_text = (output_root / "validate.env").read_text(encoding="utf-8")
+		assert "bash scripts/run_validation_repo_checks.sh" in env_text
+
+
+def test_flask_entry_rule_applies_only_to_flask() -> None:
+	with tempfile.TemporaryDirectory(prefix="render-validation-") as td:
+		temp_root = Path(td)
+		manifest_path = temp_root / "validate.yml"
+		output_root = temp_root / "out"
+		payload = _manifest_payload("python-repo-checks")
+		payload["entry"] = "scripts/run_validation_repo_checks.sh"
+		_write_yaml(manifest_path, payload)
+
+		result = _run_renderer(manifest_path, output_root)
+		assert result.returncode == 0, f"renderer failed: {result.stderr}"
+
+
+def test_schema_flask_entry_pattern_matches_renderer() -> None:
+	from jsonschema import Draft202012Validator
+
+	validator = Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8")))
+	base = _manifest_payload("python-mongo-flask")
+	for entry in FLASK_ENTRY_ACCEPTED:
+		errors = list(validator.iter_errors({**base, "entry": entry}))
+		assert errors == [], f"{entry!r}: {[e.message for e in errors]}"
+	for entry in FLASK_ENTRY_REJECTED + ["app.py\n", "python3"]:
+		errors = list(validator.iter_errors({**base, "entry": entry}))
+		assert errors, f"{entry!r}: schema accepted a non-target flask entry"
+	# The rule is limited to the flask family.
+	other = {**_manifest_payload("python-repo-checks"), "entry": "python app.py"}
+	assert list(validator.iter_errors(other)) == []
+
+
 def main() -> int:
 	tests = [func for name, func in sorted(globals().items()) if name.startswith("test_")]
 	failures = 0

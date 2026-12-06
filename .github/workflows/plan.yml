@@ -122,6 +122,10 @@ jobs:
       ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
       ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
       PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+      # #10735: a plan held only by files outside files_touched is approved
+      # when a trusted recorded clarify decision (ai:decision-scope-grant:v1)
+      # already allowed exactly those files; false restores the hold.
+      PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
       SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
       WRITE_GUARDS_ENABLED: ${{ vars.WRITE_GUARDS_ENABLED || 'true' }}
       PLAN_FAILURE_CONTEXT: "Planning run did not complete."
@@ -1132,7 +1136,11 @@ jobs:
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
-          gh_retry gh api --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${ISSUE_COMMENTS_FILE}"
+          # --paginate prints one JSON array per page; join them into one array
+          # (as implement.yml does) so every reader sees the whole thread. Per
+          # page, the stale-/answer gate saw a multi-line latest id and skipped
+          # a genuine latest /answer on threads over 100 comments (#10735).
+          gh_retry gh api --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" | jq -s 'add // []' > "${ISSUE_COMMENTS_FILE}"
 
       - name: Validate planning phase label
         if: env.SKIP_PLAN != 'true'
@@ -1858,6 +1866,142 @@ jobs:
 
           write_multiline_env "USER_ANSWERS" "${USER_ANSWERS}"
           write_multiline_env "CLARIFICATION_QUESTIONS" "${CLARIFICATION_QUESTIONS}"
+
+      # #10735: a trusted human /answer whose chosen option allows exact files
+      # outside files_touched records them as ai:decision-scope-grant:v1
+      # markers (decision=Q<n>) in one comment, so the plan gate below can add
+      # them to files_touched itself. The note head line makes the guard read
+      # the markers; model-written answer text can never carry one. The
+      # comment snapshot is ISSUE_COMMENTS_FILE (no extra read); one POST,
+      # only when there are new markers. Never fails the run.
+      - name: Record decision scope grant (human /answer)
+        if: >-
+          env.SKIP_PLAN != 'true' &&
+          github.event_name == 'issue_comment' &&
+          github.event.comment.user.type == 'User' &&
+          contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+          !contains(github.event.comment.body, '[auto-answered-by-clarify]') &&
+          !contains(github.event.comment.body, '[auto-answered-by-orchestrator]')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          DSG_REPO: ${{ github.repository }}
+          DSG_COMMENT_ASSOCIATION: ${{ github.event.comment.author_association }}
+        run: |
+          set -euo pipefail
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+          case "${DSG_COMMENT_ASSOCIATION:-}" in
+            OWNER|MEMBER|COLLABORATOR) ;;
+            *)
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=untrusted_answer source=answer"
+              exit 0
+              ;;
+          esac
+          # The switch off (false/0/no/off, as the guard reads it) writes no grant.
+          case "$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off)
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=disabled source=answer"
+              exit 0
+              ;;
+          esac
+          dsg_auto="${SUPPORT_SCRIPTS_DIR:-scripts}/auto_decisions.py"
+          dsg_guard="${SUPPORT_SCRIPTS_DIR:-scripts}/files_touched_scope_guard.py"
+          if [ ! -f "${dsg_auto}" ] || [ ! -f "${dsg_guard}" ] || [ ! -s "${ISSUE_META_FILE:-}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_unavailable source=answer"
+            exit 0
+          fi
+          dsg_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_dsg.XXXXXX")"
+          trap 'rm -rf -- "${dsg_dir}"' EXIT
+          # The options are read only from the newest clarification-questions
+          # comment before the latest /answer that an OWNER/MEMBER/COLLABORATOR
+          # or the pipeline login wrote. CLARIFICATION_QUESTIONS (the planner's
+          # prompt text) matches any commenter's text, so it is not used here.
+          dsg_questions_jq='
+            . as $all
+            | ([ to_entries[] | select((.value.body // "") | test("(?i)^\\s*/answer\\b")) | .key ] | last) as $idx
+            | if $idx == null then "" else
+                [ range(0; $idx) as $i | $all[$i] ] | reverse
+                | map(select(
+                    ((.body // "") | contains("<!-- ai:clarification-questions -->"))
+                    and (((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+                      or ($login != "" and (.user.login // "") == $login))))
+                | if length > 0 then .[0].body // "" else "" end
+              end'
+          # "Fetch issue comments" already joins the --paginate pages into one
+          # array; this flatten is kept as a defensive step that accepts one
+          # array or several page arrays back to back, so the questions and
+          # the /answer always come from one whole thread (never per page).
+          # An unreadable file writes no grant.
+          dsg_comments="${dsg_dir}/comments.json"
+          if ! jq -s -c '[.[] | if type == "array" then .[] else . end]' "${ISSUE_COMMENTS_FILE:-/dev/null}" \
+            > "${dsg_comments}" 2>/dev/null; then
+            echo '[]' > "${dsg_comments}"
+          fi
+          dsg_questions="$(jq -r --arg login "" "${dsg_questions_jq}" "${dsg_comments}" 2>/dev/null || true)"
+          if [ -z "${dsg_questions}" ]; then
+            dsg_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+            if [ -n "${dsg_login}" ]; then
+              dsg_questions="$(jq -r --arg login "${dsg_login}" "${dsg_questions_jq}" "${dsg_comments}" 2>/dev/null || true)"
+            fi
+          fi
+          if [ -z "${dsg_questions}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=untrusted_questions source=answer"
+            exit 0
+          fi
+          printf '%s\n' "${dsg_questions}" > "${dsg_dir}/questions.txt"
+          # The picks come from the same latest /answer the questions lookup
+          # anchors on (the trigger: the stale-/answer step skips any other),
+          # not USER_ANSWERS, which is built per page and can join /answer
+          # bodies from several pages (the oldest pick for a Q-ID would win).
+          dsg_answer="$(jq -r '[ .[] | select((.body // "") | test("(?i)^\\s*/answer\\b")) ] | last | .body // ""' \
+            "${dsg_comments}" 2>/dev/null || true)"
+          if [ -z "${dsg_answer}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=answer"
+            exit 0
+          fi
+          printf '%s' "${dsg_answer}" | perl -0777 -pe 's/^\s*\/answer\b\s*//is' > "${dsg_dir}/answers.txt"
+          if ! python3 -I -B "${dsg_auto}" from-answers --questions-file "${dsg_dir}/questions.txt" \
+            --answers-file "${dsg_dir}/answers.txt" > "${dsg_dir}/decisions.json" 2>/dev/null; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=answer"
+            exit 0
+          fi
+          dsg_result="$(python3 -I -B "${dsg_guard}" --decision-scope-grant-markers \
+            --decisions-file "${dsg_dir}/decisions.json" --issue-meta-file "${ISSUE_META_FILE}" \
+            --issue-number "${ISSUE_NUMBER}" 2>/dev/null || true)"
+          if ! printf '%s' "${dsg_result}" | jq -e '(.error // false) == false and (.markers | type) == "array"' >/dev/null 2>&1; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=answer"
+            exit 0
+          fi
+          # Markers a trusted comment already holds are not posted again.
+          dsg_new="$(jq -s -c --argjson markers "$(printf '%s' "${dsg_result}" | jq -c '.markers')" '
+            [ .[] | if type == "array" then .[] else . end
+              | select(type == "object")
+              | select((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+              | (.body // "") ] as $bodies
+            | [ $markers[] | . as $m | select(($bodies | any(contains($m))) | not) ]
+          ' "${ISSUE_COMMENTS_FILE}" 2>/dev/null || printf '%s' "${dsg_result}" | jq -c '.markers')"
+          if ! printf '%s' "${dsg_new}" | jq -e 'length > 0' >/dev/null 2>&1; then
+            if printf '%s' "${dsg_result}" | jq -e '.markers | length > 0' >/dev/null 2>&1; then
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=already_recorded source=answer"
+            else
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=no_paths source=answer"
+            fi
+            exit 0
+          fi
+          dsg_body="$(printf '%s' "${dsg_new}" | jq -r '
+            "<!-- ai:decision-scope-grant-note:v1 -->\nThe trusted answer above allows these files outside `files_touched`; the plan gate may add them.\n\n" + join("\n")')"
+          dsg_ids="$(printf '%s' "${dsg_result}" | jq -r '[.grants[]?.decision] | unique | join(",")' | tr -cd 'A-Z0-9,-' | cut -c1-200)"
+          dsg_paths="$(printf '%s' "${dsg_result}" | jq -r '[.grants[]?.paths[]?] | unique | length' | tr -cd '0-9')"
+          if gh_retry gh api "repos/${DSG_REPO}/issues/${ISSUE_NUMBER}/comments" -f body="${dsg_body}" >/dev/null; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=${ISSUE_NUMBER} decision=${dsg_ids} paths=${dsg_paths:-0} source=answer"
+          else
+            echo "::warning::Could not post the decision scope grant comment on issue #${ISSUE_NUMBER}; the plan gate holds as before."
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=post_failed source=answer"
+          fi
 
       - name: Capture planning ref context
         if: env.SKIP_PLAN != 'true'
@@ -3613,7 +3757,7 @@ jobs:
                 | [
                     (if $reason == "automation_path_plan_auto_approval_disabled"
                       then "**Automatic approval withheld: the plan lists automation paths, and automatic approval of such plans is off.**"
-                      elif ($reason | IN("plan_gate_error", "plan_gate_helper_unavailable", "identity_unavailable", "issue_meta_unavailable", "pipeline_plan_grant_write_failed", "heal_scope_check_unavailable"))
+                      elif ($reason | IN("plan_gate_error", "plan_gate_helper_unavailable", "identity_unavailable", "issue_meta_unavailable", "pipeline_plan_grant_write_failed", "pipeline_plan_grant_body_changed", "heal_scope_check_unavailable"))
                       then "**Automatic approval withheld: the automation-path grant check could not run.**"
                       elif ($reason | IN("heal_scope_unverified", "heal_scope_plan_out_of_scope", "heal_scope_plan_paths_missing"))
                       then "**Automatic approval withheld: the plan is not inside the verified workflow-heal scope.**"
@@ -3930,6 +4074,7 @@ jobs:
                 plan_gate_meta_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_gate_issue.XXXXXX")"
                 plan_gate_grant_body_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_gate_grant_body.XXXXXX")"
                 printf '%s' "${CURRENT_ISSUE_JSON}" > "${plan_gate_meta_file}"
+                plan_gate_dsg_file=""
                 run_plan_gate() {
                   PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${plan_gate_guard}" --plan-auto-approval-gate \
                     --plan-file "${plan_gate_file}" \
@@ -3939,6 +4084,7 @@ jobs:
                     --allow-workflow-edits "${plan_gate_allow_edits}" \
                     --origin-repo "${GITHUB_REPOSITORY:-}" \
                     --pipeline-grant-body-out "${plan_gate_grant_body_file}" \
+                    ${plan_gate_dsg_file:+--decision-grant-comments-file "${plan_gate_dsg_file}"} \
                     --issue-number "${ISSUE_NUMBER}" 2>/dev/null || true
                 }
                 plan_gate_result="$(run_plan_gate)"
@@ -3951,6 +4097,27 @@ jobs:
                     plan_gate_result="$(run_plan_gate)"
                   fi
                 fi
+                # #10735: a plan held only by files outside files_touched is
+                # re-checked against trusted decision scope grants. The
+                # comments are read fresh here (§14: ISSUE_COMMENTS_FILE was
+                # read before planning and can predate the clarify-respond
+                # auto-decisions comment); one paginated read, only on this
+                # hold path with the switch on.
+                plan_gate_dsg_switch="$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs 2>/dev/null || true)"
+                if printf '%s' "${plan_gate_result}" | jq -e '.decision == "hold" and .reason == "plan_files_outside_files_touched"' >/dev/null 2>&1 \
+                  && [[ ! "${plan_gate_dsg_switch}" =~ ^(false|0|no|off)$ ]]; then
+                  plan_gate_dsg_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_gate_dsg_comments.XXXXXX")"
+                  if gh_retry gh api --paginate "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null \
+                    | jq -s -c '[.[] | if type == "array" then .[] else . end]' > "${plan_gate_dsg_file}" 2>/dev/null \
+                    && [ -s "${plan_gate_dsg_file}" ]; then
+                    [ -n "${plan_gate_login}" ] || plan_gate_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+                    plan_gate_result="$(run_plan_gate)"
+                  else
+                    echo "PLAN_DECISION_SCOPE_GRANT outcome=held issue=${ISSUE_NUMBER} reason=comments_unavailable source=plan"
+                  fi
+                  rm -f "${plan_gate_dsg_file}"
+                  plan_gate_dsg_file=""
+                fi
                 rm -f "${plan_gate_meta_file}"
                 plan_gate_decision="$(printf '%s' "${plan_gate_result}" | jq -r '.decision // "hold"' 2>/dev/null || echo hold)"
                 plan_gate_reason="$(printf '%s' "${plan_gate_result}" | jq -r '.reason // "plan_gate_error"' 2>/dev/null || echo plan_gate_error)"
@@ -3961,18 +4128,45 @@ jobs:
                 # body; it is then the issue's implement-time scope. A failed
                 # write holds.
                 if [ "${plan_gate_decision}" = "approve" ] && printf '%s' "${plan_gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
-                  if [ -s "${plan_gate_grant_body_file}" ] \
+                  # #10735: a decision scope grant extends a maintainer-written
+                  # body, so the live body is re-read first (one REST read, only
+                  # on this path) and the write is skipped when it changed since
+                  # CURRENT_ISSUE_JSON, as the poller does; a failed read holds.
+                  plan_gate_dsg_body_changed="false"
+                  if printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+                    plan_gate_dsg_fresh_body=""
+                    if ! plan_gate_dsg_fresh_body="$(gh_retry gh api "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}" 2>/dev/null | jq -r '(.body // "") | gsub("\r"; "")' 2>/dev/null)" \
+                      || [ "${plan_gate_dsg_fresh_body}" != "$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -r '(.body // "") | gsub("\r"; "")' 2>/dev/null)" ]; then
+                      plan_gate_dsg_body_changed="true"
+                    fi
+                  fi
+                  if [ "${plan_gate_dsg_body_changed}" = "true" ]; then
+                    echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=failed reason=issue_body_changed"
+                    echo "PLAN_DECISION_SCOPE_GRANT outcome=failed issue=${ISSUE_NUMBER} reason=issue_body_changed source=plan"
+                    plan_gate_decision="hold"
+                    plan_gate_reason="pipeline_plan_grant_body_changed"
+                  elif [ -s "${plan_gate_grant_body_file}" ] \
                     && gh_retry gh api -X PATCH "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}" -f body="$(cat "${plan_gate_grant_body_file}")" >/dev/null 2>&1; then
                     echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=written"
                     # #10064: the guard added docs/INVENTORY.md to the grant.
                     if printf '%s' "${plan_gate_result}" | jq -e '.inventory_companion == true' >/dev/null 2>&1; then
                       echo "PIPELINE_PLAN_GRANT_INVENTORY issue=${ISSUE_NUMBER} source=plan outcome=added path=docs/INVENTORY.md trigger_paths=$(printf '%s' "${plan_gate_result}" | jq -r '.inventory_trigger_paths // "none"' 2>/dev/null || echo none)"
                     fi
+                    # #10735: the block came from trusted decision scope grants.
+                    if printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+                      echo "PLAN_DECISION_SCOPE_GRANT outcome=granted issue=${ISSUE_NUMBER} decision=$(printf '%s' "${plan_gate_result}" | jq -r '.decision_scope_grant.decisions // ""' 2>/dev/null | tr -cd 'A-Z0-9,-' | cut -c1-200) paths=$(printf '%s' "${plan_gate_result}" | jq -r '.decision_scope_grant.paths // 0' 2>/dev/null | tr -cd '0-9') source=plan"
+                    fi
                   else
                     echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=failed reason=issue_body_write_failed"
+                    if printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+                      echo "PLAN_DECISION_SCOPE_GRANT outcome=failed issue=${ISSUE_NUMBER} reason=issue_body_write_failed source=plan"
+                    fi
                     plan_gate_decision="hold"
                     plan_gate_reason="pipeline_plan_grant_write_failed"
                   fi
+                fi
+                if [ "${plan_gate_decision}" != "approve" ] && printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant_hold | type == "string"' >/dev/null 2>&1; then
+                  echo "PLAN_DECISION_SCOPE_GRANT outcome=held issue=${ISSUE_NUMBER} reason=$(printf '%s' "${plan_gate_result}" | jq -r '.decision_scope_grant_hold' 2>/dev/null | tr -cd 'a-z_' | cut -c1-40) source=plan"
                 fi
                 rm -f "${plan_gate_grant_body_file}"
               else
