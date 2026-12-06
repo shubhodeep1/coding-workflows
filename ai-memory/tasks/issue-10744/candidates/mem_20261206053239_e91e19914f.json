@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The root-cause fix (a minimum wall-clock window plus elapsed time and retry reasons in the final error, all in `scripts/ai_memory_lib.py`) is outside this heal issue's verified scope. How should it be delivered?\nChoices:\n- A: Deliver it through a new, normal (non-heal) issue whose scope covers `scripts/ai_memory_lib.py`, `tests/test_ai_memory_push_*.py`, `changelog.d/*.md` and `agents.d/*.md`. Close this heal issue and point it to the new one. (RECOMMENDED)\n- B: Stay inside this issue's scope and add only the regression test under `tests/` (it reproduces a push contention window of about 150 s and is marked expected-fail) plus a `changelog.d/` note. The retry loop stays as it is, so the claim can still fail closed.\n- C: Treat the failure as transient contention and make no code change. Close the issue as nothing to implement. (A later `record-run-event` push in the same job succeeded on attempt 3.)",
+  "fingerprint": "6b8eb7540f0da20dab1bec5544d8873f918d1f51de55ebeb9bf9b9648dbf517e",
+  "lineage": {
+    "issue_number": 10744,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47613233166",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47613233166",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261206053239_e91e19914f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10744,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47613233166"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10744 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-06T05:32:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
