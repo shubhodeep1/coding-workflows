@@ -766,6 +766,49 @@ def test_idle_pass_label_failure_after_comment_is_recorded(tmp_path: Path) -> No
 	assert _state(tmp_path)["checked"]["5"]["head"] == OLD
 
 
+def test_idle_pass_parked_pr_stays_skipped_on_later_ticks(tmp_path: Path) -> None:
+	# Tick 1 parks the PR. On tick 2 it carries ai:needs-human and a fresh
+	# updated_at, so the selection no longer reaches it, but the dispatch loop
+	# has no needs-human gate: the pass must keep printing it, with no API call.
+	result = _idle(tmp_path, [_pr(5)], flags=("update_branch_fails",))
+	assert result.stdout == "5\n"
+	assert _state(tmp_path)["checked"]["5"] == {"at": _state(tmp_path)["checked"]["5"]["at"], "head": OLD, "desync": True}
+	(tmp_path / "calls.log").unlink()
+	result = _idle(tmp_path, [_pr(5, labels=["ai:needs-human"], updated_at=_now_iso())], flags=("update_branch_fails",))
+	assert result.returncode == 0
+	assert result.stdout == "5\n"
+	assert not _lines(tmp_path, "calls.log")
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=desync_confirmed pr=#5 pr_head={OLD} trigger=idle" in result.stderr
+	assert "checked=0" in _summary(result) and "sticky=1 comment_only=0" in _summary(result)
+	assert _state(tmp_path)["checked"]["5"]["desync"] is True
+	# Once the head moves, the skip ends.
+	result = _idle(tmp_path, [_pr(5, head_sha=OTHER, labels=["ai:needs-human"], updated_at=_now_iso())])
+	assert result.stdout == ""
+	assert "sticky=0" in _summary(result)
+
+
+def test_idle_pass_comment_only_pr_stays_skipped_while_recent(tmp_path: Path) -> None:
+	result = _idle(tmp_path, [_pr(5)], flags=("update_branch_fails", "label_fails"))
+	assert result.stdout == "5\n"
+	assert "comment_only=1" in _summary(result)
+	(tmp_path / "calls.log").unlink()
+	result = _idle(tmp_path, [_pr(5, updated_at=_now_iso())], flags=("update_branch_fails", "label_fails"))
+	assert result.stdout == "5\n"
+	assert not _lines(tmp_path, "calls.log")
+	assert len(_lines(tmp_path, "comments.log")) == 1
+	assert "sticky=1" in _summary(result)
+
+
+def test_idle_pass_old_state_entry_without_desync_is_not_sticky(tmp_path: Path) -> None:
+	import time
+	state = tmp_path / "idle" / "state.json"
+	state.parent.mkdir()
+	state.write_text(json.dumps({"v": 1, "checked": {"5": {"at": int(time.time()) - 60, "head": OLD}}}), encoding="utf-8")
+	result = _idle(tmp_path, [_pr(5, labels=["ai:needs-human"])])
+	assert result.stdout == ""
+	assert "sticky=0" in _summary(result)
+
+
 def test_capped_check_lines_carry_no_trigger_field(tmp_path: Path) -> None:
 	result = _check(tmp_path)
 	assert "trigger=" not in result.stderr

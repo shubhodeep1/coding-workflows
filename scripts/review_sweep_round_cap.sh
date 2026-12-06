@@ -225,7 +225,7 @@
 #   head_repo is <owner/repo>, it contains HEAD_REF_FILTER (when set), it
 #   lacks `ai:needs-human`, head_sha is 40-hex and updated_at is older than
 #   PR_HEAD_DESYNC_IDLE_HOURS (default 6; 0 turns the pass off). Oldest first.
-#   <state file>: `{"v":1,"checked":{"<pr>":{"at":<epoch>,"head":"<sha>"}}}`.
+#   <state file>: `{"v":1,"checked":{"<pr>":{"at":<epoch>,"head":"<sha>"[,"desync":true]}}}`.
 #   A PR with the same head checked within IDLE_HOURS is skipped. A
 #   missing file is empty; a symlinked, >64 KiB (it is passed to jq as one
 #   argument) or malformed one is empty plus a warning. Every checked PR is
@@ -246,6 +246,14 @@
 #   unchanged.
 #   Output (stdout): one PR number per line that the caller must not
 #   dispatch this tick (resynced, parked, or `snapshot_stale`).
+#   Sticky skip: a parked or `comment_only` PR is recorded with
+#   `"desync":true`; on every later tick any PR of <prs json> whose entry has
+#   it and whose head_sha still equals the recorded head is printed too
+#   (whatever its labels or updated_at; `outcome=skipped
+#   reason=desync_confirmed`), because the dispatch loop has no
+#   `ai:needs-human` gate of its own. A labelled one is re-recorded each tick
+#   so the prune keeps it while it stays parked; an unlabelled one keeps its
+#   time and is re-checked once due (its label retried, with the comment).
 #   API: at most PR_HEAD_DESYNC_IDLE_MAX_PER_TICK (default 10, 0 off; a value
 #   above 100 or not an integer uses 10) checks per tick, each one `GET git/ref/heads/<ref>`, plus up to 2
 #   live `GET pulls/<n>` reads only when a tip differs, plus the escalate
@@ -253,10 +261,11 @@
 #   Fail-open: bad input, a bad state file or a failed read never blocks the
 #   sweep; always returns 0.
 #   Logs (stderr): `REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=<disabled|
-#   idle_disabled|idle_cap_zero|invalid_input> trigger=idle` and one summary
+#   idle_disabled|idle_cap_zero|invalid_input|desync_confirmed> trigger=idle` and one summary
 #   `REVIEW_SWEEP_HEAD_DESYNC outcome=idle_pass trigger=idle candidates=<n>
 #   idle=<n> recent=<n> checked=<n> capped=<n> desync=<n> resynced=<n>
-#   escalated=<n> snapshot_stale=<n> idle_hours=<h> max_per_tick=<m>`.
+#   escalated=<n> snapshot_stale=<n> idle_hours=<h> max_per_tick=<m>
+#   sticky=<n> comment_only=<n>`.
 #
 # Logs (stderr):
 #   REVIEW_SWEEP_HEAD_DESYNC outcome=<skipped|read_failed|in_sync|desync> pr=#<n> ...
@@ -688,9 +697,9 @@ review_sweep_head_desync_idle_pass()
 	local hip_repo="${1:-}" hip_prs="${2:-}" hip_state_file="${3:-}" hip_dry_run="${4:-false}"
 	local hip_hours="${PR_HEAD_DESYNC_IDLE_HOURS:-6}" hip_max="${PR_HEAD_DESYNC_IDLE_MAX_PER_TICK:-10}"
 	local hip_now hip_state='{}' hip_state_raw hip_size hip_plan hip_row hip_pr hip_ref hip_sha hip_head_repo hip_labels
-	local hip_tip hip_resync hip_records="" hip_new_state hip_dir hip_tmp hip_open_prs
-	local hip_checked=0 hip_desync=0 hip_resynced=0 hip_escalated=0 hip_stale=0
-	local -a hip_rows=()
+	local hip_tip hip_resync hip_records="" hip_new_state hip_dir hip_tmp hip_sticky_row hip_sticky_labelled
+	local hip_checked=0 hip_desync=0 hip_resynced=0 hip_escalated=0 hip_stale=0 hip_sticky=0 hip_comment_only=0
+	local -a hip_rows=() hip_sticky_rows=()
 	if ! _review_head_desync_switch_on "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=disabled trigger=idle" >&2
 		return 0
@@ -730,7 +739,7 @@ review_sweep_head_desync_idle_pass()
 						and (.value | type) == "object"
 						and ((.value.at // null) | type) == "number" and (.value.at | floor) == .value.at
 						and ((.value.head // null) | type) == "string" and (.value.head | test("^[0-9a-f]{40}$")))
-						| .value |= {at, head})
+						| .value |= ({at, head} + (if .desync == true then {desync: true} else {} end)))
 				else error("bad state") end' "${hip_state_file}" 2>/dev/null || true)"
 			fi
 		fi
@@ -761,13 +770,41 @@ review_sweep_head_desync_idle_pass()
 		| [ $idle[] | . as $r | ($state[($r.number | tostring)] // null) as $e
 			| $r + {recent: ($e != null and $e.head == $r.head_sha and ($now - $e.at) >= 0 and ($now - $e.at) < ($hours * 3600))} ] as $tagged
 		| ([ $tagged[] | select(.recent | not) ] | sort_by(.updated_epoch, .number)) as $due
+		| [ $due[:$max][] | .number ] as $sel
 		| {candidates: $candidates, idle: ($idle | length), recent: ([ $tagged[] | select(.recent) ] | length),
 			capped: ([($due | length) - $max, 0] | max),
-			selected: [ $due[:$max][] | {number, head_ref, head_sha, head_repo, labels: (.labels // [])} ]}' 2>/dev/null || true)"
+			selected: [ $due[:$max][] | {number, head_ref, head_sha, head_repo, labels: (.labels // [])} ],
+			sticky: [ .[] | select(type == "object")
+				| select(((.number // null) | type) == "number" and .number >= 1 and (.number | floor) == .number)
+				| select(((.head_sha // null) | type) == "string" and (.head_sha | test("^[0-9a-f]{40}$")))
+				| .number as $n | ($state[($n | tostring)] // null) as $e
+				| select($e != null and $e.desync == true and $e.head == .head_sha)
+				| select(($sel | any(.[]; . == $n)) | not)
+				| {number, head_sha,
+					labelled: (((.labels // []) | if type == "array" then index($needs_human) else null end) != null)} ]}' 2>/dev/null || true)"
 	if [ -z "${hip_plan}" ]; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=invalid_input trigger=idle" >&2
 		return 0
 	fi
+	# Confirmed desync still on the same snapshot head (issue #10734): parked
+	# or comment_only on an earlier tick. Those PRs now carry ai:needs-human
+	# or a fresh updated_at, or are "recent", so the selection above no longer
+	# reaches them; without this the dispatch loop would review the stale head
+	# again. Skipped (printed) every tick until the head moves. A labelled
+	# entry is re-recorded so it outlives the 2 x IDLE_HOURS prune while the
+	# PR stays parked; an unlabelled (comment_only) one keeps its time, so it
+	# is re-checked, and its label retried, once it is due again.
+	mapfile -t hip_sticky_rows < <(printf '%s' "${hip_plan}" | jq -r '.sticky[]? | "\(.number) \(.head_sha) \(.labelled)"' 2>/dev/null || true)
+	for hip_sticky_row in "${hip_sticky_rows[@]}"; do
+		read -r hip_pr hip_sha hip_sticky_labelled <<< "${hip_sticky_row}"
+		[[ "${hip_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${hip_sha}" =~ ^[0-9a-f]{40}$ ]] || continue
+		hip_sticky=$((hip_sticky + 1))
+		if [ "${hip_sticky_labelled}" = "true" ]; then
+			hip_records+="${hip_pr} ${hip_sha} desync"$'\n'
+		fi
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=desync_confirmed pr=#${hip_pr} pr_head=${hip_sha} trigger=idle" >&2
+		printf '%s\n' "${hip_pr}"
+	done
 	mapfile -t hip_rows < <(printf '%s' "${hip_plan}" | jq -c '.selected[]' 2>/dev/null || true)
 	for hip_row in "${hip_rows[@]}"; do
 		hip_pr="$(printf '%s' "${hip_row}" | jq -r '.number')"
@@ -801,12 +838,13 @@ review_sweep_head_desync_idle_pass()
 				;;
 			parked)
 				hip_escalated=$((hip_escalated + 1))
-				hip_records+="${hip_pr} ${hip_sha}"$'\n'
+				hip_records+="${hip_pr} ${hip_sha} desync"$'\n'
 				;;
 			comment_only)
 				# Comment posted, label write failed: recorded so the label is
 				# retried after IDLE_HOURS, not with a duplicate comment every tick.
-				hip_records+="${hip_pr} ${hip_sha}"$'\n'
+				hip_comment_only=$((hip_comment_only + 1))
+				hip_records+="${hip_pr} ${hip_sha} desync"$'\n'
 				;;
 		esac
 		# Either way the snapshot head is stale: the caller must not dispatch on it.
@@ -819,7 +857,8 @@ review_sweep_head_desync_idle_pass()
 		hip_new_state="$(printf '%s' "${hip_records}" | jq -c -R -s --argjson state "${hip_state}" --argjson now "${hip_now}" \
 			--argjson hours "${hip_hours}" '
 			($state | with_entries(select(($now - .value.at) < ($hours * 7200)))) as $kept
-			| [ split("\n")[] | select(test("^[1-9][0-9]* [0-9a-f]{40}$")) | split(" ") | {key: .[0], value: {at: $now, head: .[1]}} ] | from_entries as $fresh
+			| [ split("\n")[] | select(test("^[1-9][0-9]* [0-9a-f]{40}( desync)?$")) | split(" ")
+				| {key: .[0], value: ({at: $now, head: .[1]} + (if .[2] == "desync" then {desync: true} else {} end))} ] | from_entries as $fresh
 			| {v: 1, checked: ($kept + $fresh)}' 2>/dev/null || true)"
 		hip_dir="$(dirname -- "${hip_state_file}")"
 		hip_tmp=""
@@ -833,6 +872,6 @@ review_sweep_head_desync_idle_pass()
 			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_write_failed trigger=idle" >&2
 		fi
 	fi
-	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=idle_pass trigger=idle $(printf '%s' "${hip_plan}" | jq -r '"candidates=\(.candidates) idle=\(.idle) recent=\(.recent)"') checked=${hip_checked} capped=$(printf '%s' "${hip_plan}" | jq -r '.capped') desync=${hip_desync} resynced=${hip_resynced} escalated=${hip_escalated} snapshot_stale=${hip_stale} idle_hours=${hip_hours} max_per_tick=${hip_max}" >&2
+	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=idle_pass trigger=idle $(printf '%s' "${hip_plan}" | jq -r '"candidates=\(.candidates) idle=\(.idle) recent=\(.recent)"') checked=${hip_checked} capped=$(printf '%s' "${hip_plan}" | jq -r '.capped') desync=${hip_desync} resynced=${hip_resynced} escalated=${hip_escalated} snapshot_stale=${hip_stale} idle_hours=${hip_hours} max_per_tick=${hip_max} sticky=${hip_sticky} comment_only=${hip_comment_only}" >&2
 	return 0
 }
