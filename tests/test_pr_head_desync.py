@@ -799,6 +799,25 @@ def test_idle_pass_comment_only_pr_stays_skipped_while_recent(tmp_path: Path) ->
 	assert "sticky=1" in _summary(result)
 
 
+def test_idle_pass_due_desync_pr_with_failed_read_stays_skipped(tmp_path: Path) -> None:
+	# A comment_only PR (desync:true, no label) becomes due again; its re-check
+	# read fails. It must still be printed and keep its desync flag.
+	import time
+	now = int(time.time())
+	state = tmp_path / "idle" / "state.json"
+	state.parent.mkdir()
+	state.write_text(json.dumps({"v": 1, "checked": {"5": {"at": now - 7 * 3600, "head": OLD, "desync": True}}}),
+		encoding="utf-8")
+	result = _idle(tmp_path, [_pr(5)], flags=("ref_fails",))
+	assert result.returncode == 0
+	assert result.stdout == "5\n"
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed pr=#5 rc=1 trigger=idle" in result.stderr
+	assert "checked=1" in _summary(result)
+	entry = _state(tmp_path)["checked"]["5"]
+	assert entry["head"] == OLD and entry["desync"] is True and entry["at"] >= now
+	assert not _lines(tmp_path, "comments.log") and not _lines(tmp_path, "labels.log")
+
+
 def test_idle_pass_old_state_entry_without_desync_is_not_sticky(tmp_path: Path) -> None:
 	import time
 	state = tmp_path / "idle" / "state.json"

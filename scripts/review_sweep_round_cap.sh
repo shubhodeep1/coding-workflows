@@ -254,6 +254,9 @@
 #   `ai:needs-human` gate of its own. A labelled one is re-recorded each tick
 #   so the prune keeps it while it stays parked; an unlabelled one keeps its
 #   time and is re-checked once due (its label retried, with the comment).
+#   When that re-check cannot read the tip or the live head, the PR is
+#   still printed and its `"desync":true` entry is re-recorded, so a failed
+#   read never ends the skip.
 #   API: at most PR_HEAD_DESYNC_IDLE_MAX_PER_TICK (default 10, 0 off; a value
 #   above 100 or not an integer uses 10) checks per tick, each one `GET git/ref/heads/<ref>`, plus up to 2
 #   live `GET pulls/<n>` reads only when a tip differs, plus the escalate
@@ -697,7 +700,7 @@ review_sweep_head_desync_idle_pass()
 	local hip_repo="${1:-}" hip_prs="${2:-}" hip_state_file="${3:-}" hip_dry_run="${4:-false}"
 	local hip_hours="${PR_HEAD_DESYNC_IDLE_HOURS:-6}" hip_max="${PR_HEAD_DESYNC_IDLE_MAX_PER_TICK:-10}"
 	local hip_now hip_state='{}' hip_state_raw hip_size hip_plan hip_row hip_pr hip_ref hip_sha hip_head_repo hip_labels
-	local hip_tip hip_resync hip_records="" hip_new_state hip_dir hip_tmp hip_sticky_row hip_sticky_labelled
+	local hip_tip hip_resync hip_records="" hip_new_state hip_dir hip_tmp hip_sticky_row hip_sticky_labelled hip_was_desync
 	local hip_checked=0 hip_desync=0 hip_resynced=0 hip_escalated=0 hip_stale=0 hip_sticky=0 hip_comment_only=0
 	local -a hip_rows=() hip_sticky_rows=()
 	if ! _review_head_desync_switch_on "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"; then
@@ -773,7 +776,9 @@ review_sweep_head_desync_idle_pass()
 		| [ $due[:$max][] | .number ] as $sel
 		| {candidates: $candidates, idle: ($idle | length), recent: ([ $tagged[] | select(.recent) ] | length),
 			capped: ([($due | length) - $max, 0] | max),
-			selected: [ $due[:$max][] | {number, head_ref, head_sha, head_repo, labels: (.labels // [])} ],
+			selected: [ $due[:$max][] | ($state[(.number | tostring)] // null) as $e
+				| {number, head_ref, head_sha, head_repo, labels: (.labels // []),
+					was_desync: ($e != null and $e.desync == true and $e.head == .head_sha)} ],
 			sticky: [ .[] | select(type == "object")
 				| select(((.number // null) | type) == "number" and .number >= 1 and (.number | floor) == .number)
 				| select(((.head_sha // null) | type) == "string" and (.head_sha | test("^[0-9a-f]{40}$")))
@@ -812,6 +817,7 @@ review_sweep_head_desync_idle_pass()
 		hip_sha="$(printf '%s' "${hip_row}" | jq -r '.head_sha')"
 		hip_head_repo="$(printf '%s' "${hip_row}" | jq -r '.head_repo')"
 		hip_labels="$(printf '%s' "${hip_row}" | jq -c '.labels')"
+		hip_was_desync="$(printf '%s' "${hip_row}" | jq -r '.was_desync')"
 		hip_checked=$((hip_checked + 1))
 		hip_tip="$(REVIEW_SWEEP_HEAD_DESYNC_TRIGGER=idle GH_TOKEN="${READ_TOKEN:-${GH_TOKEN:-}}" \
 			review_sweep_head_desync_check "${hip_repo}" "${hip_pr}" "${hip_ref}" "${hip_sha}" "${hip_head_repo}" || true)"
@@ -823,6 +829,14 @@ review_sweep_head_desync_idle_pass()
 			continue
 		fi
 		if ! [[ "${hip_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+			if [ "${hip_was_desync}" = "true" ]; then
+				# Confirmed desync on this same head earlier (due re-check, issue
+				# #10734): a failed re-read proves nothing, so keep the sticky
+				# flag and keep skipping; it is re-checked after IDLE_HOURS.
+				hip_records+="${hip_pr} ${hip_sha} desync"$'\n'
+				printf '%s\n' "${hip_pr}"
+				continue
+			fi
 			hip_records+="${hip_pr} ${hip_sha}"$'\n'
 			continue
 		fi
