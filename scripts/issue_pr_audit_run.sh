@@ -350,10 +350,17 @@ ipa_analyze_private()
 	elif [ "${rc}" -ne 0 ] || ! grep -q '[^[:space:]]' "${model_out}"; then
 		echo "::warning::Issue/PR audit private pass failed (rc=${rc}); the public actions stand."
 		echo "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=model rc=${rc}"
-	elif ! "${IPA_PY[@]}" validate-private --model-output "${model_out}" --out "${work}/actions-private.json" \
-		--report "${work}/report.md" --max-items "${max_items}" 2>/dev/null; then
-		rm -f -- "${work}/actions-private.json"
-		echo "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=validate"
+	else
+		# A late validate failure must not leave report.md claiming private
+		# actions act-items never gets: restore the finalize (0/0) Coverage.
+		cp -p -- "${work}/report.md" "${work}/report.md.private-bak" 2>/dev/null || true
+		if ! "${IPA_PY[@]}" validate-private --model-output "${model_out}" --out "${work}/actions-private.json" \
+			--report "${work}/report.md" --max-items "${max_items}" 2>/dev/null; then
+			rm -f -- "${work}/actions-private.json"
+			[ -f "${work}/report.md.private-bak" ] && mv -f -- "${work}/report.md.private-bak" "${work}/report.md"
+			echo "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=validate"
+		fi
+		rm -f -- "${work}/report.md.private-bak"
 	fi
 	# actions-private.json stays for act-items; everything else goes now.
 	rm -f -- "${prompt}" "${prompt}.head" "${model_out}" "${errs}" "${work}/model-input-private.md"

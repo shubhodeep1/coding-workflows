@@ -2121,7 +2121,8 @@ def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[s
 	title and change; ``item_repo`` names the repository of one of its items.
 	An ``upstream`` fix whose text names a redacted repository or item title
 	is ``leak_rejected``: its text is dropped, actions citing it become
-	``report_only`` and its items are listed in ``needs_action``. AUD causes
+	``report_only`` (listed in ``leak_downgraded``) and its items are listed
+	in ``needs_action``. AUD causes
 	are never valid here (the pass writes no report).
 	"""
 	parsed = _parse_private_json(model_text)
@@ -2183,6 +2184,9 @@ def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[s
 	valid_ids = {fix["id"] for fix in fixes if fix["outcome"] == "valid"}
 	rejected_ids = {fix["id"] for fix in fixes if fix["outcome"] == "leak_rejected"}
 	mapped: list[dict[str, Any]] = []
+	# Items whose own action cited a leak-rejected fix and was turned
+	# report_only: only these keep their public action (cmd_validate_private).
+	leak_downgraded: list[str] = []
 	actions_dropped = 0
 	for action in parsed.get("actions") if isinstance(parsed.get("actions"), list) else []:
 		entry = by_key.get(action["item"].strip().lower()) if isinstance(action, dict) and isinstance(action.get("item"), str) else None
@@ -2194,6 +2198,8 @@ def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[s
 		cause = copy.get("cause").strip() if isinstance(copy.get("cause"), str) else ""
 		if cause in rejected_ids:
 			copy.update({"kind": "report_only", "cause": "", "step": {}})
+			if entry["display"] not in leak_downgraded:
+				leak_downgraded.append(entry["display"])
 		mapped.append(copy)
 	scoped_digest = {"blocked": entries, "heal_issues": digest.get("heal_issues") or [], "audit_fix_issues": digest.get("audit_fix_issues") or []}
 	actions, dropped = validate_actions(mapped, scoped_digest, "", extra_causes=valid_ids)
@@ -2214,6 +2220,7 @@ def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[s
 		"actions": actions,
 		"fixes": fixes,
 		"needs_action": needs_action,
+		"leak_downgraded": leak_downgraded,
 		"counts": counts,
 	}
 
@@ -2657,7 +2664,10 @@ def cmd_validate_private(args: argparse.Namespace) -> int:
 	# as fix_not_filed) and an action turned report_only by a leak-rejected
 	# fix do not supersede: the item keeps its public action.
 	superseded = 0
-	leak_items = {need["item"] for need in result["needs_action"] if isinstance(need, dict)}
+	# Built from the actions actually downgraded (not from the rejected fix's
+	# items), so a valid private action of an item the fix also names still
+	# supersedes, and a downgraded item outside the fix's items keeps its public one.
+	leak_items = set(result.get("leak_downgraded") or [])
 	private_items = {
 		action["item"] for action in result["actions"]
 		if action["item"] not in leak_items

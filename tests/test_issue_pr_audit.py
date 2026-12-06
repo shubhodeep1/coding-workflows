@@ -1843,3 +1843,39 @@ def test_private_prompts_carry_the_contract() -> None:
 		assert "Do not modify, create or delete any file." in text
 		for value in ipa.ACTION_KINDS + ipa.ACTION_CATEGORIES + ipa.PRIVATE_FIX_TARGETS:
 			assert value in text, (path, value)
+
+
+def test_validate_private_cli_leak_filter_follows_the_downgraded_actions(tmp_path: Path, capsys) -> None:
+	"""Only an item whose own action cited the leak-rejected fix keeps its public
+	action: a valid private action of an item the fix also names still supersedes."""
+	work = _seed_private_work(tmp_path)
+	public = {"version": 1, "run_id": 55, "actions": [_action(f"{PRV_HASH_DISPLAY}#1"), _action(f"{PRV_HASH_DISPLAY}#2"), _action(ACT_A)]}
+	(work / "actions.json").write_text(json.dumps(public), encoding="utf-8")
+	answer = work / "answer.md"
+	actions = [
+		_action(f"{PRV_REPO}#1", "operator_step", "operator_action", title="t", instructions="i"),
+		_action(f"{PRV_REPO}#2", "fix_issue", "pipeline_defect", "PRV-001"),
+	]
+	answer.write_text(_private_answer(actions, [_prv_fix(title="Unblock acme/SecretApp deploys", items=[f"{PRV_REPO}#1"])]), encoding="utf-8")
+	argv = ["--workdir", str(work), "validate-private", "--model-output", str(answer), "--report", str(work / "report.md")]
+	assert ipa.main(argv) == 0
+	assert "leak_rejected=1 actions=2 superseded=1" in capsys.readouterr().out
+	result = json.loads((work / "actions-private.json").read_text(encoding="utf-8"))
+	assert result["leak_downgraded"] == [f"{PRV_HASH_DISPLAY}#2"]
+	assert [need["item"] for need in result["needs_action"]] == [f"{PRV_HASH_DISPLAY}#1"]
+	assert [action["item"] for action in json.loads((work / "actions.json").read_text(encoding="utf-8"))["actions"]] == [f"{PRV_HASH_DISPLAY}#2", ACT_A]
+
+
+def test_wrapper_private_pass_validate_failure_restores_the_report(tmp_path: Path) -> None:
+	work = _seed_private_work(tmp_path)
+	report_before = (work / "report.md").read_text(encoding="utf-8")
+	actions_before = (work / "actions.json").read_text(encoding="utf-8")
+	# A directory at the temp path makes the late actions.json rewrite raise.
+	(work / "actions.json.tmp").mkdir()
+	answer = _private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", ACT_HEAL)], [])
+	root = _fake_engine(tmp_path, answer)
+	proc = _wrapper(tmp_path, "analyze-private", CLAUDE_ENGINE_SUPPORT_DIR=str(root))
+	assert proc.returncode == 0 and "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=validate" in proc.stdout
+	assert (work / "report.md").read_text(encoding="utf-8") == report_before
+	assert (work / "actions.json").read_text(encoding="utf-8") == actions_before
+	assert not (work / "actions-private.json").exists() and not (work / "report.md.private-bak").exists()
