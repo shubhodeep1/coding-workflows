@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Planning ref\n- HEAD: 6a416112ef5e7e711993036f12eacaa8a00d2a37 (branch `main`)\n- Integration branch mismatch: unknown, so there is no mismatch to act on.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check CI\nACCEPTANCE: post-merge none: this is a smoke canary data file, and no workflow after merge depends on its content\n\n## Functions or modules to implement\n- None. This change rewrites one data file.\n- `tests/e2e_smoke_canary.txt` must contain exactly these 3 lines, each ending in a newline (`\\n`):\n  - `status: ok`\n  - `run_id: 47650746912`\n  - `updated-by: ai-pipeline`\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: replace the whole file in one write, using exactly the bytes the issue gives (`printf 'status: ok\\nrun_id: 47650746912\\nupdated-by: ai-pipeline\\n'`).\n- Alternatives considered: editing only the lines that differ.\n- Why: the issue asks for a complete replacement, and one write guarantees the file holds nothing else.\n\n## Security considerations\n- No trust boundary, endpoint, secret or external input is involved. The content is fixed text.\n- Abuse cases: none apply.\n\n## Potential risks or edge cases\n- Open pull request #10785 (issue #10777) also changes `tests/e2e_smoke_canary.txt`. It belongs to a different issue, so it does not deliver this one, but the two may conflict when they merge. The later merge should take this issue's content when resolving.\n- Write the file with Unix line endings (`\\n`), no trailing spaces, and no blank line after the last line.\n- Change no other file, as the issue requires.\n\n## Testing considerations\n- Compare the file byte for byte with the expected text: `printf 'status: ok\\nrun_id: 47650746912\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt`.\n- `git diff --stat` should list only `tests/e2e_smoke_canary.txt`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one change to one existing file and forbids touching anything else. Holding scope delivers everything the issue asks for, with no helpers, tests or documentation changes; adding any of those would break the \"only modify this file\" rule.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "cd698863ef43cfdce863942bbeebf885d4998d89465e596559314f16215f22aa",
+  "lineage": {
+    "issue_number": 10784,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47654893912",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47654893912",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10784"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261206133452_10ca6cb685",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10784,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47654893912"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10784",
+  "timestamps": {
+    "created_at": "2026-12-06T13:34:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
