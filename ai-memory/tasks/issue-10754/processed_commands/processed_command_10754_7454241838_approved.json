@@ -5,13 +5,34 @@
   "entry_id": "processed_command_10754_7454241838_approved",
   "issue_number": 10754,
   "metadata": {
+    "branch": "ai/issue-10754",
+    "changed_files": [
+      ".github/workflows/internal-review.yml",
+      ".github/workflows/review_autofix.yml",
+      ".github/workflows/review_rb_judge_dispatch.yml",
+      "agents.d/10754-unblock-capped-head-retry.md",
+      "changelog.d/10754-unblock-capped-head-retry.md",
+      "scripts/review_autofix_step_fingerprint_cap_check_run.sh",
+      "scripts/unblock_judge.sh",
+      "scripts/unblock_ledger.py",
+      "tests/review_autofix_step_scripts.py",
+      "tests/test_review_fingerprint_cap_check_run.py",
+      "tests/test_unblock_judge.py",
+      "workflow-templates/ai-review.yml",
+      "workflow-templates/review_rb_judge_dispatch.yml"
+    ],
+    "issue_number": 10754,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10754",
+    "pr_number": 10757,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10757",
+    "run_attempt": "1",
+    "run_id": "47626890017",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47626890017"
   },
   "run_attempt": 1,
   "run_id": "47626890017",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-06T08:18:05Z",
+  "status": "completed",
+  "timestamp": "2026-12-06T09:01:24Z",
   "workflow": "implement"
 }
