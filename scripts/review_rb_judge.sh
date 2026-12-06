@@ -1626,17 +1626,20 @@ rb_judge_fix_no_change_retries()
 # MAJOR. `nonblocking` needs every non-empty line to start with a MEDIUM / LOW
 # / NIT label (`NIT:`, `- LOW -`, `SEVERITY: MEDIUM:`, `(low)`); a bare word in
 # prose such as "low-level" does not count, so such a summary fails closed.
+# Blocking words count only on lines without such a label, so
+# "NIT: high-level wording" stays non-blocking.
+RB_JUDGE_FIX_NO_CHANGE_LABEL_RE='^[[:space:]]*([-*]|[0-9]+[.)])?[[:space:]]*(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(medium|low|nit|nits)[])]?[[:space:]]*(:|-[[:space:]]|[])]|$)'
 rb_judge_remaining_severity_class()
 {
   local text="${1-${RB_REMAINING:-}}"
   local normalized="" blocking=0 unlabelled=""
-  local label_re='^[[:space:]]*([-*]|[0-9]+[.)])?[[:space:]]*(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(medium|low|nit|nits)[])]?[[:space:]]*(:|-[[:space:]]|[])]|$)'
+  local label_re="${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}"
   normalized="$(printf '%s' "${text}" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//; s/[.!;:]*$//')"
   if [ -z "${normalized}" ]; then
     echo "nonblocking 0"
     return 0
   fi
-  blocking="$(printf '%s\n' "${text}" | { grep -ciwE 'blocker|critical|high|major' || true; } | tr -d '[:space:]')"
+  blocking="$(printf '%s\n' "${text}" | { grep -viE "${label_re}" || true; } | { grep -ciwE 'blocker|critical|high|major' || true; } | tr -d '[:space:]')"
   [[ "${blocking}" =~ ^[0-9]+$ ]] || blocking=0
   if [ "${blocking}" -gt 0 ]; then
     echo "blocking ${blocking}"
@@ -1657,11 +1660,12 @@ rb_judge_remaining_severity_class()
 }
 
 # Prints the remaining-issue lines a retry pass must fix: the BLOCKER /
-# CRITICAL / HIGH / MAJOR lines, or the whole summary when none names one.
+# CRITICAL / HIGH / MAJOR lines (not MEDIUM / LOW / NIT labelled ones), or the
+# whole summary when none names one.
 rb_judge_fix_no_change_targets()
 {
   local text="${RB_REMAINING:-}" lines=""
-  lines="$(printf '%s\n' "${text}" | { grep -iwE 'blocker|critical|high|major' || true; })"
+  lines="$(printf '%s\n' "${text}" | { grep -viE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" || true; } | { grep -iwE 'blocker|critical|high|major' || true; })"
   if [ -n "${lines}" ]; then
     printf '%s\n' "${lines}"
   else
@@ -1734,10 +1738,12 @@ rb_judge_fix_no_change_trusted_scan()
   unverified="$(rb_judge_fix_no_change_field "${scan}" unverified)"
   if [ "${unverified:-0}" != "0" ] && [ -z "${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}" ]; then
     RB_JUDGE_FIX_NO_CHANGE_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
-    if [ -n "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}" ]; then
-      scan="$(rb_judge_fix_no_change_scan "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}")" || return 1
-      [ -n "${scan}" ] || return 1
-    fi
+    # A failed lookup leaves those markers unauthenticated: report the scan as
+    # failed so callers take their fail-closed branches (commits_only budget,
+    # terminal hold) instead of dropping the markers.
+    [ -n "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}" ] || return 1
+    scan="$(rb_judge_fix_no_change_scan "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}")" || return 1
+    [ -n "${scan}" ] || return 1
   fi
   RB_FIX_NO_CHANGE_SCAN="${scan}"
   return 0

@@ -137,6 +137,11 @@ def _stdout_value(run: dict, key: str) -> str:
 	("A low-level helper panics on empty input", "unclassified 0"),
 	("The helper is not wired into the caller\nNIT: wording", "unclassified 0"),
 	("- NIT: wording\n2) (low) docstring\nSEVERITY: MEDIUM: missing log line\nLOW - typo", "nonblocking 0"),
+	# A blocking word inside a labelled MEDIUM / LOW / NIT line is not a blocker.
+	("NIT: high-level docstring wording", "nonblocking 0"),
+	("LOW: comment on the critical path", "nonblocking 0"),
+	("SEVERITY: NIT: major version string in the changelog", "nonblocking 0"),
+	("NIT: high-level wording\nHIGH: broken import", "blocking 1"),
 ])
 def test_severity_classifier(tmp_path: Path, summary: str, expected: str) -> None:
 	run = _run(tmp_path, 'echo "CLASS=$(rb_judge_remaining_severity_class)"', RB_REMAINING=summary)
@@ -314,7 +319,7 @@ def test_retry_section_embeds_targets_as_untrusted_data() -> None:
 
 
 def test_retry_targets_list_only_the_blocking_lines(tmp_path: Path) -> None:
-	summary = "NIT: wording\nSEVERITY: BLOCKER: missing stub\nHIGH: broken import"
+	summary = "NIT: wording\nNIT: high-level wording\nSEVERITY: BLOCKER: missing stub\nHIGH: broken import"
 	run = _run(tmp_path, "rb_judge_fix_no_change_targets", RB_REMAINING=summary)
 	assert run["result"].stdout.splitlines() == ["SEVERITY: BLOCKER: missing stub", "HIGH: broken import"]
 
@@ -361,6 +366,16 @@ def test_login_marker_counts_after_one_user_lookup(tmp_path: Path) -> None:
 	assert [call[:2] for call in run["gh_calls"]] == [["api", "user"]]
 	run = _run(tmp_path, BUDGET, comments=comments, FAKE_LOGIN="someone-else")
 	assert _stdout_value(run, "RC") == "0 FINAL=false MARKERS=0"
+
+
+def test_failed_login_lookup_fails_closed(tmp_path: Path) -> None:
+	"""A PAT-authored marker that cannot be authenticated is not silently dropped."""
+	comments = [_marker_comment(author="workflow-pat-user")]
+	run = _run(tmp_path, BUDGET, comments=comments, FAKE_LOGIN="")
+	assert _stdout_value(run, "RC") == "0 FINAL=false MARKERS=0"
+	assert "source=commits_only" in run["result"].stdout
+	run = _run(tmp_path, TERMINAL, comments=comments, FAKE_LOGIN="", IS_FINAL="true", RETRY_COUNT="2")
+	assert _stdout_value(run, "HOLD") == "true"
 
 
 def test_bot_markers_need_no_user_lookup(tmp_path: Path) -> None:
