@@ -30,7 +30,12 @@ def _require_render_deps():
 	"""Skip (per test) when the renderer's runtime dependencies are not installed."""
 	pytest.importorskip("jsonschema", reason="jsonschema is required to run the renderer CLI")
 	pytest.importorskip("jinja2", reason="jinja2 is required to render templates")
-	return pytest.importorskip("yaml", reason="PyYAML is required to run the renderer CLI")
+	yaml_module = pytest.importorskip("yaml", reason="PyYAML is required to run the renderer CLI")
+	# Reduced checkouts (the pre-push gate container) can lack the template tree;
+	# skip there instead of failing with FileNotFoundError. CI has the tree.
+	if not (TEMPLATES_ROOT / "_shared").is_dir():
+		pytest.skip(f"validation-harness templates not present at {TEMPLATES_ROOT}")
+	return yaml_module
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -349,7 +354,7 @@ def test_bool_null_word_key_error_also_names_other_missing_keys() -> None:
 def test_renderer_rejects_control_characters_in_env_override_values() -> None:
 	_require_render_deps()
 	secret_prefix = "super-secret-ctrl-value"
-	for index, bad_char in enumerate(("\x07", "\x00", "\x1b", "\x7f", "\x85", "\u2028", "\u2029")):
+	for index, bad_char in enumerate(("\x07", "\x00", "\x1b", "\x7f", "\x80", "\x85", "\x9b", "\x9f", "\u2028", "\u2029")):
 		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
 			temp_root = Path(td)
 			manifest_path = temp_root / "validate.yml"

@@ -353,11 +353,14 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 					f"Manifest safety check failed: /env_overrides/{key} must be a string"
 				)
 			# The family templates escape only backslash, `"`, `$`, CR and LF, so any
-			# other C0 control character, DEL, or a YAML Unicode line break (NEL,
-			# LSEP, PSEP) would land raw in a double-quoted YAML scalar. Reject it
-			# here, naming the key only (values may be secret).
+			# other C0 control character, DEL, a C1 control (U+0080-U+009F, NEL
+			# included), or a YAML Unicode line break (LSEP, PSEP) would land raw in
+			# a double-quoted YAML scalar. Reject it here, naming the key only
+			# (values may be secret).
 			if any(
-				(ord(char) < 0x20 and char not in "\t\r\n") or ord(char) == 0x7F or char in "\x85\u2028\u2029"
+				(ord(char) < 0x20 and char not in "\t\r\n")
+				or 0x7F <= ord(char) <= 0x9F
+				or char in "\u2028\u2029"
 				for char in value
 			):
 				raise ManifestSafetyError(
