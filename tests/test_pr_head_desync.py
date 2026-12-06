@@ -757,11 +757,33 @@ def test_idle_pass_prunes_closed_and_old_entries(tmp_path: Path) -> None:
 		"9": {"at": now - 60, "head": OLD},
 		"8": {"at": now - 60, "head": OLD},
 		"7": {"at": now - 13 * 3600, "head": OLD},
+		"6": {"at": now - 13 * 3600, "head": OLD},
 	}}), encoding="utf-8")
-	_idle(tmp_path, [_pr(8, updated_at=_now_iso()), _pr(7, updated_at=_now_iso())])
-	# Pruned by age only: #9 is missing from the (pre-filtered) input but kept,
-	# so a PR left out for one tick is not re-read within IDLE_HOURS.
-	assert sorted(_state(tmp_path)["checked"]) == ["8", "9"]
+	_idle(tmp_path, [_pr(8, updated_at=_now_iso()), _pr(6, updated_at=_now_iso())])
+	# #9 is missing from the (pre-filtered) input but recent: kept, so a PR left
+	# out for one tick is not re-read within IDLE_HOURS. #7 is old and missing
+	# (closed): pruned. #6 is old but still listed: kept, so its last check
+	# keeps ranking it behind never-checked heads.
+	assert sorted(_state(tmp_path)["checked"]) == ["6", "8", "9"]
+
+
+def test_idle_pass_rotation_survives_the_prune(tmp_path: Path) -> None:
+	# cap=1, hours=1, ticks 30 minutes apart, six PRs: an entry passes the
+	# 2 x IDLE_HOURS prune age after four ticks. A still-listed PR must keep its
+	# last check, or it ranks as never checked again and the newest PR (#6)
+	# is never read. Every PR is read once before any PR is read again.
+	prs = [_pr(n, updated_at=f"2026-01-0{n}T00:00:00Z") for n in (1, 2, 3, 4, 5, 6)]
+	env = {"PR_HEAD_DESYNC_IDLE_MAX_PER_TICK": "1", "PR_HEAD_DESYNC_IDLE_HOURS": "1"}
+	for _ in range(7):
+		_idle(tmp_path, prs, tip=OLD, **env)
+		state = _state(tmp_path)
+		for entry in state["checked"].values():
+			entry["at"] -= 1800
+		(tmp_path / "idle" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+	refs = [line for line in _lines(tmp_path, "calls.log") if "/git/ref/heads/" in line]
+	assert len(refs) == 7
+	for index, number in enumerate((101, 102, 103, 104, 105, 106, 101)):
+		assert f"ai/issue-{number}\"" in refs[index], refs
 
 
 def test_idle_pass_failed_park_is_not_recorded(tmp_path: Path) -> None:
@@ -923,3 +945,6 @@ def test_idle_agents_fragment_exists() -> None:
 	text = fragment_or_agents_text(REPO_ROOT / "agents.d" / "10734-pr-head-desync-idle.md")
 	assert documents_section(text, "Workflow architecture")
 	assert "review_sweep_head_desync_idle_pass" in text
+	# Only the architecture entry carries this headline: agents.md's log
+	# registry also names the helper, so the two checks above pass without it.
+	assert "Idle PR head desync pass (issue #10734" in text

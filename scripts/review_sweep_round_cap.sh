@@ -235,8 +235,10 @@
 #   every tick), except `snapshot_stale` ones and a confirmed desync that was
 #   neither resynced, parked nor `comment_only` (a dry run or a failed comment
 #   write is retried next tick; after a failed label write the label is retried
-#   after IDLE_HOURS, so the comment is not posted every tick); entries older
-#   than 2 x IDLE_HOURS are dropped (by age only: <prs json> is pre-filtered).
+#   after IDLE_HOURS, so the comment is not posted every tick); an entry older
+#   than 2 x IDLE_HOURS is dropped only when its PR is not in <prs json> (a
+#   listed PR keeps its last check, so a pruned entry cannot rank as never
+#   checked; <prs json> is pre-filtered, so a PR left out briefly keeps it).
 #   Written atomically (temp file + mv), never through a symlink; nothing is
 #   written when <dry run> is true. A failed write only warns.
 #   Per PR: review_sweep_head_desync_check with READ_TOKEN (same cross-repo,
@@ -709,7 +711,7 @@ review_sweep_head_desync_idle_pass()
 	local hip_repo="${1:-}" hip_prs="${2:-}" hip_state_file="${3:-}" hip_dry_run="${4:-false}"
 	local hip_hours="${PR_HEAD_DESYNC_IDLE_HOURS:-6}" hip_max="${PR_HEAD_DESYNC_IDLE_MAX_PER_TICK:-10}"
 	local hip_now hip_state='{}' hip_state_raw hip_size hip_plan hip_row hip_pr hip_ref hip_sha hip_head_repo hip_labels
-	local hip_tip hip_resync hip_records="" hip_new_state hip_dir hip_tmp hip_sticky_row hip_sticky_labelled hip_was_desync
+	local hip_tip hip_resync hip_records="" hip_new_state hip_dir hip_tmp hip_sticky_row hip_sticky_labelled hip_was_desync hip_present
 	local hip_checked=0 hip_desync=0 hip_resynced=0 hip_escalated=0 hip_stale=0 hip_sticky=0 hip_comment_only=0
 	local -a hip_rows=() hip_sticky_rows=()
 	if ! _review_head_desync_switch_on "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"; then
@@ -788,6 +790,8 @@ review_sweep_head_desync_idle_pass()
 		| [ $due[:$max][] | .number ] as $sel
 		| {candidates: $candidates, idle: ($idle | length), recent: ([ $tagged[] | select(.recent) ] | length),
 			capped: ([($due | length) - $max, 0] | max),
+			# Numbers of every input PR: the prune keeps their entries (rotation).
+			present: [ .[] | select(type == "object") | (.number // null) | select(type == "number") | tostring ],
 			selected: [ $due[:$max][] | ($state[(.number | tostring)] // null) as $e
 				| {number, head_ref, head_sha, head_repo, labels: (.labels // []),
 					was_desync: ($e != null and $e.desync == true and $e.head == .head_sha)} ],
@@ -883,12 +887,18 @@ review_sweep_head_desync_idle_pass()
 		printf '%s\n' "${hip_pr}"
 	done
 	if [ "${hip_dry_run}" != "true" ] && [ -n "${hip_state_file}" ]; then
-		# Prune by age only: entries older than 2 x IDLE_HOURS. <prs json> is the
-		# caller's pre-filtered list, so a PR left out for one tick (active review
-		# run, hold label) keeps its entry; closed PRs expire within 2 x IDLE_HOURS.
+		# Prune: an entry older than 2 x IDLE_HOURS is dropped only when its PR
+		# is not in <prs json>. A PR still listed keeps its entry whatever its
+		# age, so its last check keeps ranking it behind never-checked heads
+		# (a pruned entry would rank as never checked and could starve the
+		# newest PR). <prs json> is the caller's pre-filtered list, so a PR left
+		# out for one tick (active review run, hold label) keeps its entry for
+		# 2 x IDLE_HOURS; closed PRs expire within 2 x IDLE_HOURS.
+		hip_present="$(printf '%s' "${hip_plan}" | jq -c '.present // [] | if type == "array" then . else [] end' 2>/dev/null || true)"
+		[ -n "${hip_present}" ] || hip_present='[]'
 		hip_new_state="$(printf '%s' "${hip_records}" | jq -c -R -s --argjson state "${hip_state}" --argjson now "${hip_now}" \
-			--argjson hours "${hip_hours}" '
-			($state | with_entries(select(($now - .value.at) < ($hours * 7200)))) as $kept
+			--argjson hours "${hip_hours}" --argjson present "${hip_present}" '
+			($state | with_entries(select((($now - .value.at) < ($hours * 7200)) or (.key as $k | $present | any(.[]; . == $k))))) as $kept
 			| [ split("\n")[] | select(test("^[1-9][0-9]* [0-9a-f]{40}( desync)?$")) | split(" ")
 				| {key: .[0], value: ({at: $now, head: .[1]} + (if .[2] == "desync" then {desync: true} else {} end))} ] | from_entries as $fresh
 			| {v: 1, checked: ($kept + $fresh)}' 2>/dev/null || true)"
