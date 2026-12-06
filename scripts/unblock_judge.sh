@@ -59,6 +59,13 @@
 # UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED (default true; any value other than
 # `false` keeps it on: verdict instructions that need network or remote access
 # are refused and the model is asked once more, op=instruction_sandbox_check),
+# UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED (default true; only `false` turns it off,
+# issue #10754: for a PR item whose current head carries a trusted
+# non-retryable review failure-cap marker, `retry_budget` is refused with
+# head_capped_non_retryable:<reason> and the model is asked once more,
+# op=head_cap_check; with the sandbox check on, a PR retry_budget whose
+# instructions name a path the review editor never admits is refused with
+# review_editor_path_excluded:<path>; reads only the comments already fetched),
 # MOCK_UNBLOCK_JUDGE_JSON (tests only: used instead of the model),
 # MOCK_UNBLOCK_JUDGE_JSON_REASK (tests only, default empty: the model's answer
 # to the sandbox re-ask when set),
@@ -195,6 +202,9 @@
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
 #      UNBLOCK_JUDGE item= op=reissue outcome=superseded pr= head=
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=
+#      UNBLOCK_JUDGE item= kind=pr stop= op=head_cap_check outcome=capped|none|unavailable reason= non_retryable=
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=head_cap_check outcome=reasked|refused_after_reask|held_on_capped_head reason=head_capped_non_retryable cap=
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=review_editor_path_excluded path=
 #      UNBLOCK_JUDGE item= op=ci_owner outcome= reason=|pr=
 #      UNBLOCK_JUDGE item= op=heal_already_fixed outcome=closed|judge|skip sibling= pr= status=|reason=
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=nothing_to_implement outcome=closed|skip reason=comment_failed|label_failed|close_failed
@@ -223,6 +233,8 @@ NEEDS_HUMAN_DIGEST_ENABLED="${NEEDS_HUMAN_DIGEST_ENABLED:-true}"
 # #10383: see the header; unblock_actions.py reads the same variable.
 UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED="${UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:-true}"
 UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED="${UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED:-true}"
+# Issue #10754: refuse a no-op retry_budget on a capped PR head (see above).
+UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED="${UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED:-true}"
 # Spliced into the re-ask prompt, so it is never taken from the environment.
 UNBLOCK_JUDGE_REASK_NOTE=""
 # Set by unblock_ask_model when the model gave no answer; never from the environment.
@@ -3775,6 +3787,25 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 	else
 		unblock_ask_model || return 0
 	fi
+	# Issue #10754: a PR head with a trusted non-retryable review failure cap
+	# makes the review gate skip every review on it, so retry_budget would be
+	# a silent no-op. head-cap reads only the comments fetched above (no API
+	# call); any failure writes {} and validation runs as before (fail open).
+	local head_cap_reason="" head_cap_non_retryable="false" head_cap_outcome=""
+	echo '{}' > "${RUNTIME_DIR}/pr_head.json"
+	if [ "${ITEM_KIND}" = "pr" ] && [ "${UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED}" != "false" ] && [[ "${head_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		if unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" head-cap --item "${ITEM}" --head-sha "${head_sha}" \
+			--comments-file "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN}" > "${RUNTIME_DIR}/pr_head.json" 2>/dev/null \
+			&& jq -e 'type == "object" and (.status == "capped" or .status == "none")' "${RUNTIME_DIR}/pr_head.json" >/dev/null 2>&1; then
+			head_cap_outcome="$(jq -r '.status' "${RUNTIME_DIR}/pr_head.json")"
+			head_cap_reason="$(jq -r '.reason // ""' "${RUNTIME_DIR}/pr_head.json" | tr -cd 'a-z0-9_' | cut -c1-80)"
+			[ "$(jq -r '.non_retryable == true' "${RUNTIME_DIR}/pr_head.json")" = "true" ] && head_cap_non_retryable="true"
+		else
+			echo '{}' > "${RUNTIME_DIR}/pr_head.json"
+			head_cap_outcome="unavailable"
+		fi
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=head_cap_check outcome=${head_cap_outcome} reason=${head_cap_reason:-none} non_retryable=${head_cap_non_retryable}"
+	fi
 	local -a validate_args=()
 	local validate_ok="false" sandbox_reasked="false" validate_err sandbox_reason linked_reason=""
 	# At most two passes: a verdict whose instructions need network or remote
@@ -3795,6 +3826,10 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		if jq -e '(.number | type) == "number"' "${RUNTIME_DIR}/linked_pr.json" >/dev/null 2>&1; then
 			validate_args+=(--linked-pr-file "${RUNTIME_DIR}/linked_pr.json")
 		fi
+		# Issue #10754: head-cap output for a PR item.
+		if jq -e 'type == "object" and (.status | type) == "string"' "${RUNTIME_DIR}/pr_head.json" >/dev/null 2>&1; then
+			validate_args+=(--pr-head-file "${RUNTIME_DIR}/pr_head.json")
+		fi
 		if unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${validate_args[@]}" > "${RUNTIME_DIR}/verdict.json"; then
 			validate_ok="true"
 			break
@@ -3813,6 +3848,43 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: issue has open pull request #${linked_reason} carrying the work; retry_budget and reissue would re-implement it. Judge from the diff, or use wait on that pull request."
 			if ! unblock_ask_model; then
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=linked_pr_check outcome=refused_after_reask reason=ask_failed"
+				return 0
+			fi
+			continue
+		fi
+		# Issue #10754: retry_budget on a capped PR head changes nothing.
+		if [[ "${validate_err}" == head_capped_non_retryable:* ]]; then
+			local capped_reason capped_head12
+			capped_reason="$(printf '%s' "${validate_err#head_capped_non_retryable:}" | tr -cd 'a-z0-9_' | cut -c1-80)"
+			capped_head12="$(printf '%s' "${head_sha:-}" | cut -c1-12)"
+			if [ "${sandbox_reasked}" = "true" ] || [ "${terminal}" = "true" ]; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=refused_after_reask reason=head_capped_non_retryable cap=${capped_reason}"
+				unblock_tg WARNING "Unblock judge: PR #${ITEM} head ${capped_head12} is capped (${capped_reason}) and no automated route was chosen; it needs a push by hand."
+				break
+			fi
+			sandbox_reasked="true"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=reasked reason=head_capped_non_retryable cap=${capped_reason}"
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: the PR head ${capped_head12} carries a non-retryable review failure cap (${capped_reason}), so the review gate skips any review on that head and retry_budget would change nothing. Pick a verdict that changes the head: descope (an implement fix-up that pushes a new commit to the PR head, only for paths in the linked issue's files_touched), or operator_step when nothing automated can edit the path. Do not answer wait: a hold on this head never ends, because nothing pushes a new commit."
+			if ! unblock_ask_model; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=refused_after_reask reason=ask_failed"
+				return 0
+			fi
+			continue
+		fi
+		# Issue #10754: a PR retry_budget whose instructions need the review
+		# editor to write a path its sandbox never admits.
+		if [[ "${validate_err}" == review_editor_path_excluded:* ]]; then
+			local excluded_path
+			excluded_path="$(printf '%s' "${validate_err#review_editor_path_excluded:}" | tr -cd 'A-Za-z0-9._/-' | cut -c1-120)"
+			if [ "${sandbox_reasked}" = "true" ] || [ "${terminal}" = "true" ]; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=refused_after_reask reason=review_editor_path_excluded path=${excluded_path}"
+				break
+			fi
+			sandbox_reasked="true"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=reasked reason=review_editor_path_excluded path=${excluded_path}"
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: the review editor sandbox cannot write ${excluded_path}, so a review retry cannot make that change. Do not name that path in retry_budget instructions at all; use descope (an implement fix-up on the PR head) or operator_step instead."
+			if ! unblock_ask_model; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=refused_after_reask reason=ask_failed"
 				return 0
 			fi
 			continue
@@ -3912,6 +3984,12 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 			return 0
 		fi
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait op=hold hold=${hold_kind} ref=${hold_ref} outcome=held"
+		# Issue #10754: a hold on a non-retryable capped PR head changes nothing
+		# the review gate sees, so the stall is never silent: warn once per hold.
+		if [ "${head_cap_non_retryable:-false}" = "true" ]; then
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=held_on_capped_head reason=head_capped_non_retryable cap=${head_cap_reason:-unknown}"
+			unblock_tg WARNING "Unblock judge: PR #${ITEM} head $(printf '%s' "${head_sha:-}" | cut -c1-12) is capped (${head_cap_reason:-unknown}) and the verdict was wait; nothing automated will change the head, so it needs a push by hand."
+		fi
 		return 0
 	fi
 	# #10241 (G2): before the round marker, so a refused reissue uses no round

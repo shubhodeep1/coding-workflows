@@ -672,6 +672,7 @@ jobs:
             workflow-templates/
             scripts/review_autofix_step_evaluate_gate.sh
             scripts/ci_final_status.sh
+            scripts/review_autofix_step_fingerprint_cap_check_run.sh
           sparse-checkout-cone-mode: false
 
       - name: Verify head-gate helper identity
@@ -823,6 +824,29 @@ jobs:
             exit 1
           fi
           source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
+
+      # #10754: a fingerprint_cap skip leaves codex-agent `success`; post a
+      # separate neutral check run with the job token (fail open).
+      - name: Report fingerprint-cap skip as neutral check
+        if: ${{ steps.evaluate.outputs.skip_reason == 'fingerprint_cap' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.inputs.pr_number || github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ steps.evaluate.outputs.head_sha }}
+          FINGERPRINT_CAP_REASON: ${{ steps.evaluate.outputs.fingerprint_cap_reason }}
+          FINGERPRINT_CAP_FP: ${{ steps.evaluate.outputs.fingerprint_cap_fp }}
+          FINGERPRINT_CAP_NON_RETRYABLE: ${{ steps.evaluate.outputs.fingerprint_cap_non_retryable }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED: ${{ vars.REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED || 'true' }}
+        run: |
+          fpcap_script="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/review_autofix_step_fingerprint_cap_check_run.sh"
+          if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" != "true" ] || [ ! -f "${fpcap_script}" ] || [ -L "${fpcap_script}" ]; then
+            echo "::warning::REVIEW_FINGERPRINT_CAP_CHECK outcome=skip reason=helper_unavailable"
+            exit 0
+          fi
+          source "${fpcap_script}"
 
       - name: Withdraw stale auto-merge and publish head-gate status
         id: head_gate

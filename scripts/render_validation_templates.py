@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import shlex
@@ -56,6 +57,10 @@ class ManifestValidationError(RenderValidationTemplatesError):
 
 class ManifestSafetyError(RenderValidationTemplatesError):
 	"""Raised when a manifest value is unsafe to interpolate into generated shell."""
+
+
+class EnvOverridesNotRenderedError(RenderValidationTemplatesError):
+	"""Raised when a family's templates would drop manifest env_overrides."""
 
 
 class FamilyResolutionError(RenderValidationTemplatesError):
@@ -130,6 +135,72 @@ PORT_STRING_PATTERN = re.compile(r"\A[0-9]{1,5}\Z")
 # entries are restricted to a shell-inert charset instead of being re-quoted.
 CANARY_TOOL_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 MAX_SCHEMA_BYTES = 2 * 1024 * 1024
+# env_overrides keys are written unquoted as YAML mapping keys in the rendered
+# docker-compose.test.yml, so the renderer enforces the same key pattern as
+# slot_manifest.schema.json's propertyNames itself (callers may pass a looser
+# --schema). Mirrors the project_name / canary_tools checks above.
+ENV_OVERRIDE_KEY_PATTERN = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+ENV_OVERRIDES_COMPOSE_PATH = Path("docker-compose.test.yml")
+# For type python-mongo-flask, `entry` becomes FLASK_APP and Dockerfile.app runs
+# `python -m flask --app "${FLASK_APP}" run`, so it must be a Flask app target,
+# not a shell command (issue #10742: `entry: "python app.py"` made the app
+# container exit 2 with `Could not import 'python app'` on every run). Accepted:
+# a dotted module path, or a relative `.py` path whose `/`-separated segments
+# start with a letter, digit or underscore, optionally followed by `:name` or a
+# factory call `:name(args)`. Both patterns are mirrored in the `allOf` if/then
+# of slot_manifest.schema.json; the renderer enforces them independently of the
+# --schema a caller passes.
+FLASK_ENTRY_MAX_LENGTH = 256
+# One factory-call argument: optional `name=` then a literal Flask's
+# `ast.literal_eval` accepts: `True`, `False`, `None`, an integer or decimal
+# (`1`, `-2`, `0.5`), or a single-quoted string (`'testing'`, `'dev,prod'`,
+# `'dev-config'`, `'cfg/dev'`). Bare names and attributes such as `cfg.Dev`
+# are rejected: Flask fails them with "Failed to parse arguments as literal
+# values" at container start. Container literals (dict, list, tuple, set such
+# as `create_app({'TESTING':True})`) are deliberately not accepted, although
+# Flask would parse them: the scalar subset keeps this pattern and its schema
+# mirror flat, and a rejected value fails safe at render time with the /entry
+# error (pass a config name string instead). This regex is the limiting gate;
+# the ast check below only confirms what it admits. Arguments are non-empty
+# and comma-separated, so
+# malformed calls such as `create_app(,)`, `create_app(=)` or `create_app(')`
+# fail here too; `()` is allowed. No whitespace or double quote inside the
+# quotes (FLASK_APP is double-quoted in Dockerfile.app; the schema's `not`
+# pattern rejects any whitespace). Integers have no leading zero (`08` is a
+# Python SyntaxError) and positional arguments come before keyword ones
+# (`create_app(debug=True,'dev')` is a SyntaxError too). Python keywords as the
+# attribute or keyword-argument name (`:class`, `create_app(class=True)`,
+# `create_app(True=1)`) are rejected by FLASK_ENTRY_RESERVED_NAME_PATTERN, and
+# the renderer then parses the target the way Flask's `find_app_by_string`
+# does, so every accepted call is one Flask's `ast.parse` can read.
+_FLASK_ENTRY_FACTORY_LITERAL = r"(?:True|False|None|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|'[A-Za-z0-9_.,/-]*')"
+_FLASK_ENTRY_FACTORY_KWARG = r"[A-Za-z_][A-Za-z0-9_]*=" + _FLASK_ENTRY_FACTORY_LITERAL
+_FLASK_ENTRY_FACTORY_ARGS = (
+	r"(?:" + _FLASK_ENTRY_FACTORY_LITERAL + r"(?:," + _FLASK_ENTRY_FACTORY_LITERAL + r")*"
+	r"(?:," + _FLASK_ENTRY_FACTORY_KWARG + r")*"
+	r"|" + _FLASK_ENTRY_FACTORY_KWARG + r"(?:," + _FLASK_ENTRY_FACTORY_KWARG + r")*)"
+)
+FLASK_ENTRY_TARGET_PATTERN = re.compile(
+	r"\A(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+	r"|(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.py)"
+	r"(?::[A-Za-z_][A-Za-z0-9_]*(?:\(" + _FLASK_ENTRY_FACTORY_ARGS + r"?\))?)?\Z"
+)
+# A bare interpreter / server word is a command, not an app target. Matches the
+# whole value only, so `flaskr`, `flask_app.py` and `python_service.wsgi:app`
+# stay valid; anything with whitespace already fails FLASK_ENTRY_TARGET_PATTERN.
+FLASK_ENTRY_COMMAND_WORD_PATTERN = re.compile(r"\A(?:python[0-9.]*|flask|gunicorn)\Z")
+# Python keywords (keyword.kwlist) used as the attribute name after `:` or as a
+# factory keyword-argument name. `=` and `:` never occur inside the quoted
+# argument charset, so this cannot hit a string literal; a positional `True` /
+# `None` is followed by `,` or `)` and stays valid. Mirrored in the schema's
+# `not` pattern.
+FLASK_ENTRY_PYTHON_KEYWORDS = (
+	"False|None|True|and|as|assert|async|await|break|class|continue|def|del|elif|else|except|"
+	"finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|"
+	"while|with|yield"
+)
+FLASK_ENTRY_RESERVED_NAME_PATTERN = re.compile(r"[:(,](?:" + FLASK_ENTRY_PYTHON_KEYWORDS + r")(?:[(=]|\Z)")
+FLASK_ENTRY_FAMILY = "python-mongo-flask"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -327,6 +398,86 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 			port_value = None
 		if port_value is None or not 1 <= port_value <= 65535:
 			raise ManifestSafetyError("Manifest safety check failed: /port must be an integer between 1 and 65535")
+	env_overrides = manifest.get("env_overrides")
+	if env_overrides is not None:
+		if not isinstance(env_overrides, dict):
+			raise ManifestSafetyError("Manifest safety check failed: /env_overrides must be a mapping")
+		for index, (key, value) in enumerate(env_overrides.items()):
+			if not isinstance(key, str) or ENV_OVERRIDE_KEY_PATTERN.match(key) is None:
+				# Key is untrusted and unvalidated here: name it by position only.
+				raise ManifestSafetyError(
+					f"Manifest safety check failed: /env_overrides key #{index} must be an environment "
+					"variable name (letters, digits and _, not starting with a digit)"
+				)
+			if not isinstance(value, str):
+				raise ManifestSafetyError(
+					f"Manifest safety check failed: /env_overrides/{key} must be a string"
+				)
+			# The family templates escape only backslash, `"`, `$`, CR and LF, so any
+			# other C0 control character, DEL, a C1 control (U+0080-U+009F, NEL
+			# included), or a YAML Unicode line break (LSEP, PSEP) would land raw in
+			# a double-quoted YAML scalar. Reject it here, naming the key only
+			# (values may be secret).
+			if any(
+				(ord(char) < 0x20 and char not in "\t\r\n")
+				or 0x7F <= ord(char) <= 0x9F
+				or char in "\u2028\u2029"
+				for char in value
+			):
+				raise ManifestSafetyError(
+					f"Manifest safety check failed: /env_overrides/{key} contains control characters"
+				)
+
+
+def _flask_entry_target_parses(entry: str) -> bool:
+	"""Parse the part after `:` as Flask's `find_app_by_string` does.
+
+	Flask accepts only a bare name or a call on a bare name whose arguments are
+	literals; anything else fails at container start with NoAppException.
+	"""
+	_module, sep, target = entry.partition(":")
+	if not sep:
+		return True
+	try:
+		expr = ast.parse(target, mode="eval").body
+		if isinstance(expr, ast.Name):
+			return True
+		if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name):
+			return False
+		for node in [*expr.args, *(kw.value for kw in expr.keywords)]:
+			ast.literal_eval(node)
+	except (SyntaxError, ValueError):
+		return False
+	return all(kw.arg is not None for kw in expr.keywords)
+
+
+def enforce_flask_entry_target(manifest: dict[str, Any]) -> None:
+	"""Reject a python-mongo-flask `entry` that is not a Flask app target.
+
+	Only acts when `type` is python-mongo-flask and `entry` is a string; a
+	missing entry keeps the template default (app.py) and a non-string entry is
+	left to the schema. The raw value is never echoed (untrusted content).
+	"""
+	manifest_type = manifest.get("type")
+	if not isinstance(manifest_type, str) or manifest_type.strip() != FLASK_ENTRY_FAMILY:
+		return
+	if "entry" not in manifest:
+		return
+	entry = manifest["entry"]
+	if not isinstance(entry, str):
+		return
+	if (
+		len(entry) > FLASK_ENTRY_MAX_LENGTH
+		or FLASK_ENTRY_TARGET_PATTERN.match(entry) is None
+		or FLASK_ENTRY_COMMAND_WORD_PATTERN.match(entry) is not None
+		or FLASK_ENTRY_RESERVED_NAME_PATTERN.search(entry) is not None
+		or not _flask_entry_target_parses(entry)
+	):
+		raise ManifestValidationError(
+			f"Manifest validation failed: /entry for type {FLASK_ENTRY_FAMILY} must be a Flask app target "
+			"(a module path or .py file, optionally with :app or a factory call such as :create_app()), "
+			"not a shell command; for example `entry: app.py`"
+		)
 
 
 def resolve_family(manifest: dict[str, Any]) -> FamilySpec:
@@ -459,6 +610,112 @@ def render_templates(
 	return rendered_files
 
 
+def verify_env_overrides_rendered(
+	manifest: dict[str, Any],
+	family: FamilySpec,
+	rendered_files: list[RenderedFile],
+) -> None:
+	"""Refuse a render whose templates drop or alter manifest env_overrides.
+
+	Every key in env_overrides must reach services.app.environment of the
+	rendered docker-compose.test.yml with its value intact. Compose `$`
+	escaping (`$$`) is the only transformation that survives a YAML parse.
+	Error messages name keys only, never values (they may hold test
+	credentials).
+	"""
+	env_overrides = manifest.get("env_overrides")
+	if not env_overrides:
+		return
+	if yaml is None:
+		raise _missing_dependency_error("PyYAML")
+	expected_keys = sorted(str(key) for key in env_overrides)
+
+	def _refuse(missing: list[str]) -> EnvOverridesNotRenderedError:
+		return EnvOverridesNotRenderedError(
+			f"Manifest sets env_overrides but templates for family '{family.name}' do not render them "
+			f"into services.app.environment of {ENV_OVERRIDES_COMPOSE_PATH.as_posix()} "
+			f"(missing or altered: {', '.join(missing)}); refusing to drop them"
+		)
+
+	compose_file = next(
+		(item for item in rendered_files if item.output_rel_path == ENV_OVERRIDES_COMPOSE_PATH),
+		None,
+	)
+	if compose_file is None:
+		raise _refuse(expected_keys)
+	# Parse the way docker compose does (go-yaml v3, YAML 1.2 core schema).
+	# SafeLoader is YAML 1.1: it reads unquoted on/off/yes/no as bool, which
+	# compose keeps as strings. So drop the YAML 1.1 bool and null resolvers, then
+	# re-add only the YAML 1.2 core spellings. An unquoted override key such as
+	# TRUE, False or NULL then resolves to bool/None here exactly as it does in
+	# compose, and the render is refused instead of delivering a mangled key.
+	# Merge keys still resolve.
+	class _EnvOverridesVerifyLoader(yaml.SafeLoader):
+		pass
+
+	_EnvOverridesVerifyLoader.yaml_implicit_resolvers = {
+		first: [
+			(tag, regexp)
+			for tag, regexp in resolvers
+			if tag not in ("tag:yaml.org,2002:bool", "tag:yaml.org,2002:null")
+		]
+		for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+	}
+	_EnvOverridesVerifyLoader.add_implicit_resolver(
+		"tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+	)
+	_EnvOverridesVerifyLoader.add_implicit_resolver(
+		"tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""]
+	)
+	try:
+		compose = yaml.load(compose_file.content, Loader=_EnvOverridesVerifyLoader)
+	except yaml.YAMLError:
+		# Parser text is not echoed: it can quote override values.
+		raise EnvOverridesNotRenderedError(
+			f"Rendered {ENV_OVERRIDES_COMPOSE_PATH.as_posix()} for family '{family.name}' is not valid YAML; "
+			"refusing to verify env_overrides (check the override values and the family templates)"
+		) from None
+	services = compose.get("services") if isinstance(compose, dict) else None
+	app = services.get("app") if isinstance(services, dict) else None
+	environment = app.get("environment") if isinstance(app, dict) else None
+	if not isinstance(environment, dict):
+		raise _refuse(expected_keys)
+	missing: list[str] = []
+	for key, value in env_overrides.items():
+		expected = str(value).replace("$", "$$")
+		rendered = environment.get(key)
+		if rendered == expected:
+			continue
+		# node-hardhat-solidity trims HARDHAT_NETWORK before emitting it; for that
+		# key only, a surrounding-whitespace-only difference is delivered, not dropped.
+		if (
+			family.name == "node-hardhat-solidity"
+			and key == "HARDHAT_NETWORK"
+			and isinstance(rendered, str)
+			and rendered == expected.strip()
+		):
+			continue
+		missing.append(str(key))
+	missing.sort()
+	# A key spelled as a YAML 1.2 bool/null word was rendered, but compose (like
+	# the verifier above) reads it as bool/null rather than as that variable
+	# name. Name the key spelling as the cause instead of blaming the templates.
+	bool_null_word_keys = [
+		key for key in missing if re.fullmatch(r"(?:true|True|TRUE|false|False|FALSE|null|Null|NULL)", key)
+	]
+	if bool_null_word_keys:
+		# Also name any other key the templates dropped or altered (keys only, never
+		# values), so one failed render reports every problem.
+		other_missing = [key for key in missing if key not in bool_null_word_keys]
+		other_clause = f"; also missing or altered: {', '.join(other_missing)}" if other_missing else ""
+		raise EnvOverridesNotRenderedError(
+			f"Manifest env_overrides keys {', '.join(bool_null_word_keys)} are YAML boolean/null words that "
+			f"docker compose does not read as variable names; rename them{other_clause}"
+		)
+	if missing:
+		raise _refuse(missing)
+
+
 def _ensure_path_within_root(output_root: Path, candidate: Path) -> None:
 	try:
 		candidate.relative_to(output_root)
@@ -510,6 +767,9 @@ def main(argv: list[str] | None = None) -> int:
 
 	try:
 		manifest = load_manifest(manifest_path)
+		# Before schema validation so the clear /entry message wins over the
+		# schema mirror's generic "does not match" text.
+		enforce_flask_entry_target(manifest)
 		schema = load_schema(schema_path)
 		validate_manifest(manifest, schema)
 		enforce_shell_safe_manifest(manifest)
@@ -518,6 +778,7 @@ def main(argv: list[str] | None = None) -> int:
 		context = build_render_context(manifest, family)
 		context.setdefault("output_root_name", output_root.name or "validation")
 		rendered_files = render_templates(template_specs, templates_root, context)
+		verify_env_overrides_rendered(manifest, family, rendered_files)
 		written_paths = write_outputs(output_root, rendered_files)
 	except RenderValidationTemplatesError as exc:
 		print(f"ERROR: {exc}", file=sys.stderr)

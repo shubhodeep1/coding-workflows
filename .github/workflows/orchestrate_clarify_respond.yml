@@ -579,7 +579,7 @@ jobs:
             support_overlay_loader=".codex-workflow-src/scripts/load_workflow_overlay.py"
           else
           # support-scripts-legacy:begin
-          for f in gh_helpers.sh render_prompt.sh assemble_prompt.sh render_prompt.py load_workflow_overlay.py tg_helpers.sh label_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py memory_injection_patterns.py openrouter_prompt_cache.py semantic_cache.py build_static_context.sh assemble_agents.py install_semble.sh build_semble_wrapper.sh write_codex_config.sh codex_stall_guard.sh orchestrate_parse_and_post_answer.sh clarify_isolated_run.sh clarify_base_image_preseed.sh sandbox_image.sh clarify_openrouter_broker.py ai_engine.sh claude_engine.py claude_anthropic_relay.py claude_settings.json.tmpl auto_decisions.py clarify_github_facts.py clarify_data_provision_guard.py; do
+          for f in gh_helpers.sh render_prompt.sh assemble_prompt.sh render_prompt.py load_workflow_overlay.py tg_helpers.sh label_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py memory_injection_patterns.py openrouter_prompt_cache.py semantic_cache.py build_static_context.sh assemble_agents.py install_semble.sh build_semble_wrapper.sh write_codex_config.sh codex_stall_guard.sh orchestrate_parse_and_post_answer.sh clarify_isolated_run.sh clarify_base_image_preseed.sh sandbox_image.sh clarify_openrouter_broker.py ai_engine.sh claude_engine.py claude_anthropic_relay.py claude_settings.json.tmpl auto_decisions.py clarify_github_facts.py clarify_data_provision_guard.py files_touched_scope_guard.py; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
@@ -827,6 +827,8 @@ jobs:
           printf '%s' "${ISSUE_BODY}" > "${RUNTIME_DIR}/issue_body.txt"
           # P1 step 6: label names for heal detection, from the same payload (no new API call).
           printf '%s' "${ISSUE_META}" | jq -c '[.labels[]? | (.name? // .) | strings]' > "${RUNTIME_DIR}/issue_labels.json" 2>/dev/null || echo '[]' > "${RUNTIME_DIR}/issue_labels.json"
+          # #10735: the decision scope grant step reads the issue body and number from here (no extra read).
+          printf '%s' "${ISSUE_META}" > "${RUNTIME_DIR}/issue_meta.json" 2>/dev/null || true
           printf '%s' "${TRACKING_BODY}" > "${RUNTIME_DIR}/tracking_body.txt"
           printf '%s' "${CLARIFICATION_COMMENT}" > "${RUNTIME_DIR}/clarification_comment.txt"
 
@@ -1542,6 +1544,8 @@ jobs:
           CLARIFY_RESPOND_FALLBACK_READY: ${{ steps.standalone_fallback.outputs.ready || 'false' }}
           CLARIFY_RESPOND_CACHE_HIT: ${{ steps.semantic_cache_lookup.outputs.cache_hit || 'false' }}
           CLARIFY_RESPOND_ENGINE: ${{ steps.run_codex.outputs.engine || steps.ai_engine.outputs.engine || 'codex' }}
+          # #10735: off (false/0/no/off) writes no decision scope grant lines.
+          PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -1566,6 +1570,42 @@ jobs:
             --source "clarify comment ${CLARIFICATION_COMMENT_ID}, ${AD_DECIDER}" > "${AD_RENDER_FILE}"; then
             echo "STANDALONE_AUTO_DECIDE issue=${ISSUE_NUMBER} outcome=answered reason=ad_render_failed"
             exit 0
+          fi
+          # #10735: a decision whose chosen option allows exact files outside
+          # files_touched gets an ai:decision-scope-grant:v1 line (decision=AD-<k>)
+          # in this comment; the plan gate adds those files to files_touched.
+          # Paths come only from the chosen options' text. Any helper failure
+          # posts the comment without grant lines (the plan holds as before).
+          AD_GUARD="${SUPPORT_SCRIPTS_DIR:-scripts}/files_touched_scope_guard.py"
+          AD_META_FILE="${RUNTIME_DIR}/issue_meta.json"
+          if [ ! -s "${AD_META_FILE}" ] && [ -n "${ISSUE_PAYLOAD_FILE:-}" ] && [ -s "${ISSUE_PAYLOAD_FILE}" ]; then
+            AD_META_FILE="${ISSUE_PAYLOAD_FILE}"
+          fi
+          case "$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off) AD_GRANT_SWITCH="off" ;;
+            *) AD_GRANT_SWITCH="on" ;;
+          esac
+          if [ "${AD_GRANT_SWITCH}" = "off" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=disabled source=clarify_respond"
+          elif [ ! -f "${AD_GUARD}" ] || [ ! -s "${AD_META_FILE}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_unavailable source=clarify_respond"
+          else
+            AD_GRANTS="$(python3 -I -B "${AD_GUARD}" --decision-scope-grant-markers \
+              --decisions-file "${AD_DECISIONS_FILE}" --render-file "${AD_RENDER_FILE}" \
+              --issue-meta-file "${AD_META_FILE}" --issue-number "${ISSUE_NUMBER}" 2>/dev/null || true)"
+            if ! printf '%s' "${AD_GRANTS}" | jq -e '(.error // false) == false and (.markers | type) == "array"' >/dev/null 2>&1; then
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=clarify_respond"
+            else
+              AD_NEW_MARKERS="$(jq -c --argjson grants "${AD_GRANTS}" '.body as $body | [$grants.markers[] | . as $m | select(($body | contains($m)) | not)]' "${AD_RENDER_FILE}" 2>/dev/null || echo '[]')"
+              if printf '%s' "${AD_NEW_MARKERS}" | jq -e 'length > 0' >/dev/null 2>&1 \
+                && jq -c --argjson markers "${AD_NEW_MARKERS}" '.body = ((.body | rtrimstr("\n")) + "\n\n" + ($markers | join("\n")) + "\n")' \
+                  "${AD_RENDER_FILE}" > "${AD_RENDER_FILE}.grants" 2>/dev/null \
+                && [ -s "${AD_RENDER_FILE}.grants" ]; then
+                cat "${AD_RENDER_FILE}.grants" > "${AD_RENDER_FILE}"
+                echo "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=${ISSUE_NUMBER} decision=$(printf '%s' "${AD_GRANTS}" | jq -r '[.grants[]?.decision] | unique | join(",")' | tr -cd 'A-Z0-9,-' | cut -c1-200) paths=$(printf '%s' "${AD_GRANTS}" | jq -r '[.grants[]?.paths[]?] | unique | length' | tr -cd '0-9') source=clarify_respond"
+              fi
+              rm -f "${AD_RENDER_FILE}.grants"
+            fi
           fi
           AD_EXISTING_ID="$(jq -r '.comment_id // empty' "${AD_RENDER_FILE}")"
           if [[ "${AD_EXISTING_ID}" =~ ^[1-9][0-9]*$ ]]; then
