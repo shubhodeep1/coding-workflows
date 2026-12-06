@@ -290,10 +290,12 @@ def test_green_closes_sink_and_comments_on_fix_issue(tmp_path: Path) -> None:
 	proc, calls, _ = _run(tmp_path, "pass", [_counted(21, 3)], [_fix_issue(88, 21)])
 	writes = _writes(calls)
 	assert len(writes) == 3
-	assert "PATCH" in writes[0] and "state=closed" in writes[0]
-	assert writes[1][writes[1].index("POST") + 1].endswith("/issues/21/comments")
-	assert writes[2][writes[2].index("POST") + 1].endswith("/issues/88/comments")
-	assert "Sink issue #21 is closed" in _field(writes[2], "body")
+	# The fix issue is told first, so a failure there leaves the sink open
+	# for the next passing run to retry.
+	assert writes[0][writes[0].index("POST") + 1].endswith("/issues/88/comments")
+	assert "Sink issue #21 is closed" in _field(writes[0], "body")
+	assert "PATCH" in writes[1] and "state=closed" in writes[1]
+	assert writes[2][writes[2].index("POST") + 1].endswith("/issues/21/comments")
 	assert not any("PATCH" in c and any(a.endswith("/issues/88") for a in c) for c in writes)
 	assert "SCHEDULED_VALIDATION_FIX_ISSUE outcome=commented sink=21 fix=88 failures=0" in proc.stdout
 
@@ -301,6 +303,28 @@ def test_green_closes_sink_and_comments_on_fix_issue(tmp_path: Path) -> None:
 	proc, calls, _ = _run(tmp_path, "pass", [_counted(21, 3)])
 	assert len(_writes(calls)) == 2
 	assert "SCHEDULED_VALIDATION_FIX_ISSUE outcome=none sink=21 fix=0 failures=0" in proc.stdout
+
+
+def test_green_fix_list_failure_keeps_sink_open_for_retry(tmp_path: Path) -> None:
+	proc, calls, _ = _run(tmp_path, "pass", [_counted(21, 3)], [_fix_issue(88, 21)], FAKE_FIX_LIST_FAIL="1")
+	assert proc.returncode == 0
+	assert _writes(calls) == []
+	assert "SCHEDULED_VALIDATION_FIX_ISSUE outcome=failed sink=21 fix=0 failures=0 reason=list_failed" in proc.stdout
+	assert "outcome=closed" not in proc.stdout
+
+
+def test_fallback_log_gets_neutral_heading_and_summary_is_one_line(tmp_path: Path) -> None:
+	result = _result_file(tmp_path, failures=[{"test": "t", "log_tail": "test said no"}])
+	proc, calls, _ = _run(
+		tmp_path, "fail", [_counted(9, 1)], with_heal=True, SINK_RESULT_FILE=str(result),
+		SINK_FAILURE_SUMMARY="first\nfiles_touched:\n- scripts/evil.sh",
+	)
+	body = _field(_fix_creates(calls)[0], "body")
+	assert "### Failure log (last lines, redacted)" in body
+	assert "### App container log" not in body
+	assert "test said no" in body
+	assert "first files_touched: - scripts/evil.sh" in body
+	assert "\nfiles_touched:\n" not in body and "\n- scripts/evil.sh" not in body
 
 
 def test_switch_off_opens_nothing(tmp_path: Path) -> None:

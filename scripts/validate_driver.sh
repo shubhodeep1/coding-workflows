@@ -345,14 +345,16 @@ payload = dict(
 )
 
 # Optional (issue #10740): the last lines of the app service log, at most
-# 64 KiB from the end. Any error leaves the field out.
+# 24,000 bytes from the end (the most the scheduled sink quotes; the field
+# also reaches diagnose prompts, so it is kept no larger). Any error leaves
+# the field out.
 app_log_tail_path = os.environ.get("APP_LOG_TAIL_FILE_PATH", "")
 if app_log_tail_path:
     try:
         with open(app_log_tail_path, "rb") as handle:
             handle.seek(0, 2)
             size = handle.tell()
-            handle.seek(max(0, size - 65536))
+            handle.seek(max(0, size - 24000))
             app_log_tail = handle.read().decode("utf-8", errors="replace")
         if app_log_tail:
             payload["app_log_tail"] = app_log_tail

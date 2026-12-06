@@ -31,8 +31,10 @@
 # pipeline picks it up. It quotes the app container's last 200 log lines from
 # validation_result.json after workflow_failure_heal.py redact-stream; if that
 # redaction is unavailable no log is posted. One open fix issue per sink issue,
-# found by that marker. When a later run closes the sink issue, the fix issue
-# gets one comment and stays open (its pull request may still be open).
+# found by that marker. When a later run passes, the fix issue gets one
+# comment before the sink issue closes and stays open (its pull request may
+# still be open); a failed lookup or comment leaves the sink issue open so the
+# next passing run retries.
 # SCHEDULED_VALIDATION_FIX_ISSUE_ENABLED other than "true" turns all of this
 # off and leaves the calls above unchanged.
 #
@@ -250,6 +252,31 @@ if [ "${sink_red}" = false ]; then
 		sink_log "outcome=noop status=${sink_status}"
 		exit 0
 	fi
+	# Fix issue hand-off first (issue #10740): tell an open fix issue the sink
+	# is closing. The fix issue stays open, because its pull request may still
+	# be open. A failed lookup or comment leaves the sink issue open, so the
+	# next green run retries the whole sequence; once the sink is closed no
+	# later run comes back here. If the comment lands but the close fails, the
+	# next green run comments again (a duplicate comment, never a lost one).
+	if [ "${sink_fix_enabled}" != true ]; then
+		sink_fix_log "outcome=disabled sink=${sink_issue} fix=0 failures=0"
+	elif ! sink_fix_number="$(sink_find_fix_issue "${sink_issue}")"; then
+		sink_fix_log "outcome=failed sink=${sink_issue} fix=0 failures=0 reason=list_failed"
+		sink_fix_warn "outcome=failed sink=${sink_issue} reason=list_failed; the sink issue stays open so the next passing run retries"
+		exit 0
+	elif [ -z "${sink_fix_number}" ]; then
+		sink_fix_log "outcome=none sink=${sink_issue} fix=0 failures=0"
+	else
+		sink_fix_comment="Scheduled validation of the default branch passed again: ${SINK_RUN_URL:-this run}. Sink issue #${sink_issue} is closed by this run. This issue stays open because its pull request may still be open."
+		if gh_retry gh api -X POST "repos/${sink_repo}/issues/${sink_fix_number}/comments" \
+			-f body="${sink_fix_comment}" >/dev/null 2>&1; then
+			sink_fix_log "outcome=commented sink=${sink_issue} fix=${sink_fix_number} failures=0"
+		else
+			sink_fix_log "outcome=failed sink=${sink_issue} fix=${sink_fix_number} failures=0 reason=comment_failed"
+			sink_fix_warn "outcome=failed sink=${sink_issue} fix=${sink_fix_number} reason=comment_failed; the sink issue stays open so the next passing run retries"
+			exit 0
+		fi
+	fi
 	if ! gh_retry gh api -X PATCH "repos/${sink_repo}/issues/${sink_issue}" \
 		-f state=closed -f state_reason=completed >/dev/null 2>&1; then
 		sink_log "outcome=failed reason=close_failed issue=${sink_issue}"
@@ -263,29 +290,6 @@ if [ "${sink_red}" = false ]; then
 	else
 		sink_log "outcome=closed issue=${sink_issue} comment=failed"
 		sink_warn "outcome=closed issue=${sink_issue} comment=failed"
-	fi
-	# Fix issue hand-off: tell an open fix issue the sink closed. It stays
-	# open, because its pull request may still be open.
-	if [ "${sink_fix_enabled}" != true ]; then
-		sink_fix_log "outcome=disabled sink=${sink_issue} fix=0 failures=0"
-		exit 0
-	fi
-	if ! sink_fix_number="$(sink_find_fix_issue "${sink_issue}")"; then
-		sink_fix_log "outcome=failed sink=${sink_issue} fix=0 failures=0 reason=list_failed"
-		sink_fix_warn "outcome=failed sink=${sink_issue} reason=list_failed"
-		exit 0
-	fi
-	if [ -z "${sink_fix_number}" ]; then
-		sink_fix_log "outcome=none sink=${sink_issue} fix=0 failures=0"
-		exit 0
-	fi
-	sink_fix_comment="Scheduled validation of the default branch passed again: ${SINK_RUN_URL:-this run}. Sink issue #${sink_issue} is closed. This issue stays open because its pull request may still be open."
-	if gh_retry gh api -X POST "repos/${sink_repo}/issues/${sink_fix_number}/comments" \
-		-f body="${sink_fix_comment}" >/dev/null 2>&1; then
-		sink_fix_log "outcome=commented sink=${sink_issue} fix=${sink_fix_number} failures=0"
-	else
-		sink_fix_log "outcome=failed sink=${sink_issue} fix=${sink_fix_number} failures=0 reason=comment_failed"
-		sink_fix_warn "outcome=failed sink=${sink_issue} fix=${sink_fix_number} reason=comment_failed"
 	fi
 	exit 0
 fi
@@ -434,8 +438,9 @@ sink_fix_prepare_log()
 {
 	local fix_redactor="${SINK_SCRIPT_DIR}/workflow_failure_heal.py"
 	: > "${sink_work}/fix_log_raw.txt"
+	: > "${sink_work}/fix_log_source.txt"
 	rm -f "${sink_work}/fix_log.txt"
-	python3 -I - "${sink_work}/fix_log_raw.txt" > /dev/null 2>&1 <<'PY' || true
+	python3 -I - "${sink_work}/fix_log_raw.txt" "${sink_work}/fix_log_source.txt" > /dev/null 2>&1 <<'PY' || true
 import json
 import os
 import stat
@@ -443,6 +448,7 @@ import sys
 
 path = os.environ.get("SINK_RESULT_FILE", "")
 tail = ""
+source = ""
 try:
 	if path:
 		info = os.lstat(path)
@@ -452,16 +458,23 @@ try:
 			candidate = data.get("app_log_tail")
 			if isinstance(candidate, str) and candidate.strip():
 				tail = candidate
+				source = "app"
 			else:
 				for failure in data.get("failures") or []:
 					if isinstance(failure, dict) and isinstance(failure.get("log_tail"), str) and failure["log_tail"].strip():
 						tail = failure["log_tail"]
+						source = "failure"
 						break
 except (OSError, ValueError, AttributeError, TypeError):
 	tail = ""
 lines = tail.splitlines()[-200:]
 with open(sys.argv[1], "w", encoding="utf-8") as handle:
 	handle.write("\n".join(lines) + ("\n" if lines else ""))
+# Which log the tail came from, so the body heading names it correctly:
+# app_log_tail is the app container log; failures[].log_tail is the failing
+# test's (or compose) log.
+with open(sys.argv[2], "w", encoding="utf-8") as handle:
+	handle.write(source if lines else "")
 PY
 	if [ ! -s "${sink_work}/fix_log_raw.txt" ]; then
 		echo missing
@@ -515,6 +528,7 @@ sink_fix_issue_red()
 		SINK_STATUS_TEXT="${sink_status}" SINK_FAILURE_COUNT="${sink_failure_count}" \
 		SINK_BODY_MAX_BYTES="${SINK_BODY_MAX_BYTES}" SINK_FIX_LOG_STATE="${fix_log_state}" \
 		SINK_FIX_LOG_FILE="${sink_work}/fix_log.txt" \
+		SINK_FIX_LOG_SOURCE="$(cat "${sink_work}/fix_log_source.txt" 2>/dev/null || true)" \
 		python3 -I - > "${sink_work}/fix_body.md" 2>/dev/null <<'PY'
 import json
 import os
@@ -562,6 +576,11 @@ if log_state == "ok":
 	if len(raw) > 24000:
 		log_text = raw[-24000:].decode("utf-8", errors="ignore")
 
+if env.get("SINK_FIX_LOG_SOURCE", "") == "failure":
+	log_heading = "### Failure log (last lines, redacted)"
+else:
+	log_heading = "### App container log (last 200 lines, redacted)"
+
 count = int(env["SINK_FAILURE_COUNT"])
 sink = int(env["SINK_FIX_SINK"])
 run_url = env.get("SINK_RUN_URL", "")
@@ -598,9 +617,12 @@ def build(log):
 		"",
 		"### Failure summary",
 		"",
-		clean(env.get("SINK_FAILURE_SUMMARY"), 2000) or "(none)",
+		# One line: this body is written by the trusted GH_PAT login and
+		# enters the pipeline, so multi-line failure text must not be able to
+		# form an unfenced files_touched: block (files_touched_scope_guard.py).
+		" ".join(clean(env.get("SINK_FAILURE_SUMMARY"), 2000).split()) or "(none)",
 		"",
-		"### App container log (last 200 lines, redacted)",
+		log_heading,
 		"",
 	])
 	if log_state == "ok" and log:
