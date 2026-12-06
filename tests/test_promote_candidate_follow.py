@@ -84,7 +84,16 @@ while i < len(args):
 		i += 1; continue
 	path = arg; i += 1
 routes = json.loads(Path(os.environ["FAKE_GH_ROUTES"]).read_text())
-status, body = routes.get(f"{method} {path}", [404, {"message": "Not Found"}])
+entry = routes.get(f"{method} {path}", [404, {"message": "Not Found"}])
+if entry and isinstance(entry[0], list):
+	# A list of [status, body] answers, one per call (the last one repeats).
+	counts_path = Path(os.environ["FAKE_GH_ROUTES"] + ".counts")
+	counts = json.loads(counts_path.read_text()) if counts_path.exists() else {}
+	index = counts.get(f"{method} {path}", 0)
+	counts[f"{method} {path}"] = index + 1
+	counts_path.write_text(json.dumps(counts))
+	entry = entry[min(index, len(entry) - 1)]
+status, body = entry
 text = json.dumps(body)
 if include:
 	sys.stdout.write(f"HTTP/2.0 {status} X\r\ncontent-type: application/json\r\n\r\n{text}")
@@ -421,13 +430,22 @@ def test_follower_workflow_contract() -> None:
 	assert workflow["concurrency"] == {"group": "promote-candidate-follow-${{ github.repository }}", "cancel-in-progress": False}
 	job = workflow["jobs"]["follow"]
 	assert job["if"] == "github.repository == 'shubhodeep1/coding-workflows' && github.ref == 'refs/heads/main'"
-	checkout, follow = job["steps"]
+	checkout, restore, follow, save = job["steps"]
 	assert checkout["with"] == {"ref": "main", "fetch-depth": 1, "persist-credentials": False}
+	# Crash-scan progress carried between runs through the Actions cache (issue #10753).
+	assert restore["uses"] == "actions/cache/restore@v6" and save["uses"] == "actions/cache/save@v6"
+	assert restore["with"]["path"] == save["with"]["path"] == "${{ runner.temp }}/promote-follow-crash"
+	assert restore["with"]["key"] == save["with"]["key"]
+	assert restore["with"]["restore-keys"] == "promote-follow-crash-"
+	assert save["if"] == "always() && steps.follow.outputs.crash_progress == 'saved'"
+	assert follow["id"] == "follow"
 	env = follow["env"]
 	assert env["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
 	assert env["PROMOTE_CYCLE_PIN_ENABLED"] == "${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}"
 	assert env["PROMOTE_CYCLE_FREEZE_MAX_SECS"] == "${{ vars.PROMOTE_CYCLE_FREEZE_MAX_SECS || '172800' }}"
 	assert env["PROMOTE_CYCLE_INFRA_CRASH_LIMIT"] == "${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}"
+	assert env["COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS"] == "${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}"
+	assert env["PROMOTE_FOLLOW_CRASH_PROGRESS_FILE"] == "${{ runner.temp }}/promote-follow-crash/progress.json"
 	assert follow["run"].strip() == "bash scripts/promote_candidate_follow.sh"
 
 
@@ -664,11 +682,23 @@ def test_cycle_gates_keep_the_freeze() -> None:
 
 
 def test_crash_release_delete_outcomes() -> None:
-	# Someone else released the tag: no comment, no alert, a plain fast-forward.
-	run = run_crash_cycle(writes={f"DELETE repos/{REPO}/git/refs/tags/promote-cycle-frozen": [422, {"message": "Reference does not exist"}]})
+	# Someone else released the tag before the release: no DELETE, no comment,
+	# no alert, a plain fast-forward.
+	tag_ref = f"GET repos/{REPO}/git/ref/tags/promote-cycle-frozen"
+	run = run_crash_cycle(writes={tag_ref: [_annotated_tag(), [404, {"message": "Not Found"}]]})
 	assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=advanced from={OLD_SHA} to={MAIN_SHA} protected=true"
 	assert _skip_reason(run) == "already_released"
-	assert run["writes"] == ["DELETE", "PATCH"] and run["curl"] == ""
+	assert run["writes"] == ["PATCH"] and run["curl"] == ""
+	# The tag now points at another freeze: never deleted.
+	other = [200, {"ref": "refs/tags/promote-cycle-frozen", "object": {"sha": "f" * 40, "type": "tag"}}]
+	run = run_crash_cycle(writes={tag_ref: [_annotated_tag(), other]})
+	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+	assert _skip_reason(run) == "tag_changed" and run["writes"] == [] and run["curl"] == ""
+	# A 422 right after the tag was read (a retried DELETE whose first attempt
+	# succeeded) still leaves the release trace.
+	run = run_crash_cycle(writes={f"DELETE repos/{REPO}/git/refs/tags/promote-cycle-frozen": [422, {"message": "Reference does not exist"}]})
+	assert run["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=crash_limit_released crashes=3 ")
+	assert run["writes"] == ["DELETE", "POST", "PATCH"] and run["curl"].count("pin released early") == 1
 	# Any other DELETE failure keeps the freeze; the next run retries.
 	run = run_crash_cycle(writes={f"DELETE repos/{REPO}/git/refs/tags/promote-cycle-frozen": [500, {"message": "Server Error"}]})
 	assert run["result"].returncode == 0
@@ -704,3 +734,71 @@ def test_follower_crash_scan_cap_is_within_the_helper_limit() -> None:
 	assert 'PROMOTE_CYCLE_INFRA_CRASH_LIMIT:-${FOLLOW_DEFAULT_INFRA_CRASH_LIMIT}' in text
 	match = re.search(r"^FOLLOW_CRASH_SCAN_MAX_READS=([0-9]+)$", text, re.MULTILINE)
 	assert match and 5 < int(match.group(1)) <= 50
+
+
+def test_release_rechecks_the_cycle_before_the_delete() -> None:
+	# The frozen poller may start the promotion (or post the marker) while the
+	# follower scans: the re-read right before the DELETE keeps the freeze.
+	times = [_iso(FROZEN_AT + 60 * (i + 1)) for i in range(3)]
+	key = f"GET repos/{REPO}/issues/{TRACKING}/comments?per_page=100"
+	escape_marker = {"body": "<!-- promote-cycle-infra-crash-escape -->\nreleased", "author_association": "OWNER", "user": {"login": LOGIN}}
+	for later, reason in (
+		(lambda first: [first[1][0]] + state_comments(cycle_state(times, comprehensive_promotion={"status": "dispatched"})), "promotion_started"),
+		(lambda first: first[1] + [escape_marker], "already_released"),
+		(lambda first: None, "comments_unavailable"),
+	):
+		routes = crash_routes(state=cycle_state(times))
+		first = routes[key]
+		second = later(first)
+		routes[key] = [first, [200, second] if second is not None else [500, {"message": "Server Error"}]]
+		run = _run_full(routes)
+		line = _follow_lines(run["result"])[0]
+		assert line == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true", reason
+		assert f"reason={reason} source=follower" in run["result"].stdout, reason
+		assert "crashes=3 limit=3" in run["result"].stdout, reason
+		assert _writes(run["calls"]) == [] and run["curl"] == "", reason
+
+
+def test_progress_carries_crashes_between_runs() -> None:
+	# A candidate older than #10713 has no ledger in its state: the follower's
+	# own progress (Actions cache) makes the count grow across hourly runs.
+	def crash(run_id: int, minutes: int) -> dict:
+		return {"run_id": run_id, "attempt": 1, "pr": 10707, "issue": 10, "kind": "runner_lost",
+			"created_at": _iso(FROZEN_AT + 60 * minutes), "wrapper": "internal-review.yml"}
+
+	with tempfile.TemporaryDirectory() as tmp_name:
+		progress = Path(tmp_name) / "cache" / "progress.json"
+		output = Path(tmp_name) / "github_output"
+		output.write_text("", encoding="utf-8")
+		env = {"PROMOTE_FOLLOW_CRASH_PROGRESS_FILE": str(progress), "GITHUB_OUTPUT": str(output)}
+		first = run_crash_cycle(crash_times=[], env=env,
+			scan=dict(EMPTY_SCAN, crashes=[crash(950, 1), crash(951, 2)], checked=["1:1"], pr_issue={"10707": 10}))
+		assert first["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+		assert "crashes=2 limit=3" in first["result"].stdout
+		assert json.loads(first["scans"][0]["known"])["keys"] == []
+		saved = json.loads(progress.read_text(encoding="utf-8"))
+		assert saved["tag_object"] == TAG_OBJ and saved["candidate"] == CANDIDATE and saved["tracking_issue"] == TRACKING
+		assert [run["run_id"] for run in saved["runs"]] == [950, 951] and saved["checked"] == ["1:1"]
+		assert "crash_progress=saved" in output.read_text(encoding="utf-8")
+		second = run_crash_cycle(crash_times=[], env=env, scan=dict(EMPTY_SCAN, crashes=[crash(952, 3)]))
+		known = json.loads(second["scans"][0]["known"])
+		assert known["keys"] == ["1:1", "950:1", "951:1"] and known["pr_issue"] == {"10707": 10}
+		assert second["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=crash_limit_released crashes=3 ")
+		# Another freeze (different frozen_at) does not reuse the progress.
+		third = run_crash_cycle(crash_times=[], frozen_at=FROZEN_AT + 10, env=env)
+		assert json.loads(third["scans"][0]["known"])["keys"] == []
+		assert "crashes=0 limit=3" in third["result"].stdout
+	# Without the progress file nothing is written and no output is set.
+	run = run_crash_cycle(crash_times=[])
+	assert "crashes=0 limit=3" in run["result"].stdout
+
+
+def test_more_than_five_labelled_issues_reports_truncation() -> None:
+	issues = [{"number": number} for number in range(300, 306)]
+	routes = crash_routes(state=cycle_state([]), issues=issues)
+	for number in range(300, 306):
+		routes[f"GET repos/{REPO}/issues/{number}/comments?per_page=100"] = [200, []]
+	run = _run_full(routes)
+	assert "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=issues_truncated source=follower" in run["result"].stdout
+	assert "labelled_issues=6" in run["result"].stdout
+	assert _writes(run["calls"]) == []

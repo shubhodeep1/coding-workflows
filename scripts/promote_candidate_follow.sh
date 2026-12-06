@@ -17,6 +17,12 @@
 #   PROMOTE_CYCLE_PIN_ENABLED        default true; `false` ignores the freeze tag
 #   PROMOTE_CYCLE_FREEZE_MAX_SECS    default 172800; an older freeze is deleted
 #   PROMOTE_CYCLE_INFRA_CRASH_LIMIT  default 3; 0 turns the crash-limit release off
+#   COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS
+#                                    default OWNER,MEMBER,COLLABORATOR (the poller's rule)
+#   PROMOTE_FOLLOW_CRASH_PROGRESS_FILE
+#                                    default empty (no carry-over); the crash-scan
+#                                    progress file the workflow restores from and
+#                                    saves to the Actions cache between runs
 #   TG_BOT_SECRET / TG_CHAT_ID       alerts through scripts/tg_helpers.sh
 #   GITHUB_EVENT_NAME                the unprotected alert fires only on `schedule`
 #
@@ -36,6 +42,18 @@
 # (exit 0, PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=<token> source=follower).
 # It never writes orchestrator state: the trusted marker comment tells the
 # poller, whose gate then defers the promotion as pin_released.
+# Progress carry-over: the poller keeps its scan progress in the cycle state,
+# which the follower never writes, and a candidate older than #10713 has no
+# ledger at all. So the follower keeps its own crash runs, checked attempt keys
+# and PR -> issue map in PROMOTE_FOLLOW_CRASH_PROGRESS_FILE, which the workflow
+# restores from and saves to the Actions cache (written only by runs on main).
+# The file counts only for the same tag object, candidate, frozen_at and
+# tracking issue; anything else starts empty. Each hourly run then classifies
+# only attempts it has not seen, and the count grows like the poller's ledger.
+# Just before the DELETE the run reads the tracking issue's comments and the
+# tag again: a promotion that left `pending`, a trusted marker or tripped state
+# (the frozen poller may have moved during the scan) keeps the freeze, and a
+# tag that now points at another object is left alone (reason=tag_changed).
 #
 # GitHub API calls per run (§14): 3 reads (branch, tag ref, main ref), 1 more
 # read only when the tag exists (annotated tag object), at most 1 write (POST,
@@ -45,9 +63,15 @@
 # adds: 1 `user` read, 1 issue listing, the paginated comments of at most 5
 # labelled issues, the scan's run listings (at most 3 pages per review wrapper
 # and ci.yml) plus classification reads for at most FOLLOW_CRASH_SCAN_MAX_READS
-# attempts, 1 compare (only at the limit), and at most 1 DELETE and 1 comment
-# POST. The poller's own reads are in the frozen candidate's process, so none
-# of them can be shared.
+# attempts, 1 compare (only at the limit), the tracking issue's comments and
+# the tag ref once more (only at the limit with main ahead), and at most 1
+# DELETE and 1 comment POST. The poller's own reads are in the frozen
+# candidate's process, so none of them can be shared. Run lookups stay the
+# scan's per-workflow listings filtered by creation time since frozen_at (the
+# poller's formula, so both count the same runs) rather than one
+# `actions/runs?head_sha=` call per wave PR: a wave PR has a new head SHA after
+# every push, so a per-head lookup would miss attempts of earlier heads. The
+# carried-over progress keeps classification reads to attempts not seen yet.
 #
 # Every exit prints exactly one line:
 #   PROMOTE_CANDIDATE_FOLLOW outcome=<advanced|current|frozen|created|
@@ -61,9 +85,11 @@ FOLLOW_BRANCH="promote-candidate"
 FOLLOW_TAG="promote-cycle-frozen"
 FOLLOW_DEFAULT_FREEZE_MAX_SECS=172800
 FOLLOW_DEFAULT_INFRA_CRASH_LIMIT=3
-# Classification reads per follower run. The follower keeps no state between
-# runs, so it reads more attempts per run than the poller's per-tick cap of 5.
+# Classification reads per follower run. The follower runs hourly, not every
+# poller tick, so it reads more attempts per run than the poller's cap of 5.
 FOLLOW_CRASH_SCAN_MAX_READS=30
+FOLLOW_PROGRESS_FILE="${PROMOTE_FOLLOW_CRASH_PROGRESS_FILE:-}"
+FOLLOW_PROGRESS_SCHEMA="promote_follow_crash_progress.v1"
 FOLLOW_CRASH_LABEL="ai:comprehensive-test-pending"
 FOLLOW_CRASH_MARKER="<!-- promote-cycle-infra-crash-escape -->"
 FOLLOW_CRASH_TRUSTED_ASSOCIATIONS="${COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS:-OWNER,MEMBER,COLLABORATOR}"
@@ -189,6 +215,69 @@ follow_crash_skip()
 	echo "${line}"
 }
 
+# follow_crash_cycle_state <comments-file> <login> <state-out>: the V2 state
+# chain from the login's own comments (8 MiB cap). Returns 1 when it is
+# missing or invalid; prints nothing.
+follow_crash_cycle_state()
+{
+	local comments="$1" login="$2" state="$3" state_bytes
+	jq -c --arg login "${login}" '[.[]? | select((.user.login // "") == $login)]' "${comments}" > "${state}.comments" 2>/dev/null || return 1
+	PYTHONDONTWRITEBYTECODE=1 python3 "${FOLLOW_SCRIPT_DIR}/orchestrate_state_v2.py" extract \
+		--comments-json "${state}.comments" > "${state}" 2>/dev/null || return 1
+	state_bytes="$(wc -c < "${state}" 2>/dev/null | tr -d ' \n' || true)"
+	[[ "${state_bytes}" =~ ^[0-9]+$ ]] && [ "${state_bytes}" -gt 0 ] && [ "${state_bytes}" -le $((8 * 1024 * 1024)) ] || return 1
+	jq -e 'type == "object" and (.schema_version == "orchestrate_state.v1") and (.status | type == "string")
+		and (.waves | type == "array") and (.current_wave | type == "number") and (.total_waves | type == "number")
+		and (.issue_number_map | type == "object") and (.pending_issue_defs | type == "object")' "${state}" >/dev/null 2>&1
+}
+
+# follow_crash_cycle_gates <comments-file> <state-file> <tracking>: the gates
+# against a second trip (state tripped or a trusted marker comment) and a
+# promotion that already left `pending`. Prints the skip line and returns 1
+# when a gate holds.
+follow_crash_cycle_gates()
+{
+	local comments="$1" state="$2" tracking="$3" promotion_status
+	if [ "$(jq -r '.promote_cycle_infra_crash.tripped // false' "${state}" 2>/dev/null || echo false)" = "true" ] \
+		|| jq -e --arg trusted "${FOLLOW_CRASH_TRUSTED_ASSOCIATIONS}" --arg marker "${FOLLOW_CRASH_MARKER}" '
+			def trusted: (((.author_association // "") as $a | ($trusted | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index($a)) != null)
+			              or ((.user.login // "") == "github-actions[bot]"));
+			any(.[]?; type == "object" and ((.body // "") | type == "string" and contains($marker)) and trusted)' "${comments}" >/dev/null 2>&1; then
+		follow_crash_skip already_released "tracking_issue=${tracking}"
+		return 1
+	fi
+	promotion_status="$(jq -r '.comprehensive_promotion.status // "pending" | tostring' "${state}" 2>/dev/null || echo pending)"
+	if [ "${promotion_status}" != "pending" ]; then
+		[[ "${promotion_status}" =~ ^[a-z_]{1,40}$ ]] || promotion_status="invalid"
+		follow_crash_skip promotion_started "tracking_issue=${tracking}" "status=${promotion_status}"
+		return 1
+	fi
+	return 0
+}
+
+# follow_crash_save_progress <tracking> <candidate> <since>: writes the
+# `progress` object of ${FOLLOW_TMP}/ledger.json to PROMOTE_FOLLOW_CRASH_PROGRESS_FILE
+# (no-op when unset) and sets the step output crash_progress=saved, which
+# gates the workflow's cache save. A write failure only warns: the next run
+# then starts from the previous cache entry.
+follow_crash_save_progress()
+{
+	[ -n "${FOLLOW_PROGRESS_FILE}" ] || return 0
+	if mkdir -p "$(dirname "${FOLLOW_PROGRESS_FILE}")" 2>/dev/null \
+		&& jq -c --arg schema "${FOLLOW_PROGRESS_SCHEMA}" --arg tag "${TAG_OBJECT_SHA}" --arg cand "$2" --arg since "$3" \
+			--argjson tracking "$1" '{schema_version: $schema, tag_object: $tag, candidate: $cand, since: $since,
+				tracking_issue: $tracking} + .progress' "${FOLLOW_TMP}/ledger.json" > "${FOLLOW_PROGRESS_FILE}.tmp" 2>/dev/null \
+		&& mv -f "${FOLLOW_PROGRESS_FILE}.tmp" "${FOLLOW_PROGRESS_FILE}"; then
+		if [ -n "${GITHUB_OUTPUT:-}" ]; then
+			echo "crash_progress=saved" >> "${GITHUB_OUTPUT}" 2>/dev/null || true
+		fi
+	else
+		rm -f "${FOLLOW_PROGRESS_FILE}.tmp" 2>/dev/null || true
+		echo "::warning::promote_candidate_follow: the crash-scan progress could not be written; the next run starts from the previous one."
+	fi
+	return 0
+}
+
 # follow_infra_crash_check (issue #10753): the poller's crash-count escape
 # (scripts/orchestrate_poll_process.sh promote_cycle_infra_crash_escape), run
 # from main during a freeze. Called only while a fresh freeze tag exists and the
@@ -256,11 +345,13 @@ follow_infra_crash_check()
 		follow_crash_skip issues_unavailable "candidate=${candidate}"
 		return 0
 	fi
-	local issue_list issue matches=0 tracking=""
+	local issue_list issue matches=0 tracking="" issue_total=0
 	if ! issue_list="$(jq -r '[.[]? | select(type == "object" and .pull_request == null) | .number | select(type == "number" and . > 0) | floor] | .[:5] | .[] | tostring' "${FOLLOW_TMP}/issues.json" 2>/dev/null)"; then
 		follow_crash_skip issues_unavailable "candidate=${candidate}"
 		return 0
 	fi
+	issue_total="$(jq -r '[.[]? | select(type == "object" and .pull_request == null) | .number | select(type == "number" and . > 0)] | length' "${FOLLOW_TMP}/issues.json" 2>/dev/null || echo 0)"
+	[[ "${issue_total}" =~ ^[0-9]+$ ]] || issue_total=0
 	for issue in ${issue_list}; do
 		[[ "${issue}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
 		follow_api "${FOLLOW_TMP}/comments_raw_${issue}.json" --paginate "repos/${REPO}/issues/${issue}/comments?per_page=100"
@@ -284,7 +375,12 @@ follow_infra_crash_check()
 		fi
 	done
 	if [ "${matches}" -eq 0 ]; then
-		follow_crash_skip cycle_not_found "candidate=${candidate}"
+		if [ "${issue_total}" -gt 5 ]; then
+			# Only the first 5 labelled issues are read: say so instead of cycle_not_found.
+			follow_crash_skip issues_truncated "candidate=${candidate}" "labelled_issues=${issue_total}"
+		else
+			follow_crash_skip cycle_not_found "candidate=${candidate}"
+		fi
 		return 0
 	fi
 	if [ "${matches}" -gt 1 ]; then
@@ -294,37 +390,44 @@ follow_infra_crash_check()
 	local comments="${FOLLOW_TMP}/comments_${tracking}.json"
 
 	# The cycle's state: the V2 chain from the token's own comments (8 MiB cap).
-	local state="${FOLLOW_TMP}/state.json" state_bytes
-	if ! jq -c --arg login "${login}" '[.[]? | select((.user.login // "") == $login)]' "${comments}" > "${FOLLOW_TMP}/state_comments.json" 2>/dev/null \
-		|| ! PYTHONDONTWRITEBYTECODE=1 python3 "${FOLLOW_SCRIPT_DIR}/orchestrate_state_v2.py" extract \
-			--comments-json "${FOLLOW_TMP}/state_comments.json" > "${state}" 2>/dev/null; then
-		follow_crash_skip state_unavailable "tracking_issue=${tracking}" "candidate=${candidate}"
-		return 0
-	fi
-	state_bytes="$(wc -c < "${state}" 2>/dev/null | tr -d ' \n' || true)"
-	if ! [[ "${state_bytes}" =~ ^[0-9]+$ ]] || [ "${state_bytes}" -eq 0 ] || [ "${state_bytes}" -gt $((8 * 1024 * 1024)) ] \
-		|| ! jq -e 'type == "object" and (.schema_version == "orchestrate_state.v1") and (.status | type == "string")
-			and (.waves | type == "array") and (.current_wave | type == "number") and (.total_waves | type == "number")
-			and (.issue_number_map | type == "object") and (.pending_issue_defs | type == "object")' "${state}" >/dev/null 2>&1; then
+	local state="${FOLLOW_TMP}/state.json"
+	if ! follow_crash_cycle_state "${comments}" "${login}" "${state}"; then
 		follow_crash_skip state_unavailable "tracking_issue=${tracking}" "candidate=${candidate}"
 		return 0
 	fi
 
-	# Gates against a second trip (state tripped or a trusted marker comment).
-	if [ "$(jq -r '.promote_cycle_infra_crash.tripped // false' "${state}" 2>/dev/null || echo false)" = "true" ] \
-		|| jq -e --arg trusted "${FOLLOW_CRASH_TRUSTED_ASSOCIATIONS}" --arg marker "${FOLLOW_CRASH_MARKER}" '
-			def trusted: (((.author_association // "") as $a | ($trusted | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index($a)) != null)
-			              or ((.user.login // "") == "github-actions[bot]"));
-			any(.[]?; type == "object" and ((.body // "") | type == "string" and contains($marker)) and trusted)' "${comments}" >/dev/null 2>&1; then
-		follow_crash_skip already_released "tracking_issue=${tracking}"
-		return 0
-	fi
-	local promotion_status
-	promotion_status="$(jq -r '.comprehensive_promotion.status // "pending" | tostring' "${state}" 2>/dev/null || echo pending)"
-	if [ "${promotion_status}" != "pending" ]; then
-		[[ "${promotion_status}" =~ ^[a-z_]{1,40}$ ]] || promotion_status="invalid"
-		follow_crash_skip promotion_started "tracking_issue=${tracking}" "status=${promotion_status}"
-		return 0
+	# Gates against a second trip and a promotion already under way.
+	follow_crash_cycle_gates "${comments}" "${state}" "${tracking}" || return 0
+
+	# The follower's own progress from earlier runs of this freeze (see the
+	# header): only an entry for the same tag object, candidate, frozen_at and
+	# tracking issue counts; its fields are filtered like the poller's ledger.
+	local progress="${FOLLOW_TMP}/progress.json" progress_bytes
+	printf '{"runs":[],"checked":[],"pr_issue":{}}' > "${progress}"
+	if [ -n "${FOLLOW_PROGRESS_FILE}" ] && [ -s "${FOLLOW_PROGRESS_FILE}" ]; then
+		progress_bytes="$(wc -c < "${FOLLOW_PROGRESS_FILE}" 2>/dev/null | tr -d ' \n' || true)"
+		if [[ "${progress_bytes}" =~ ^[0-9]+$ ]] && [ "${progress_bytes}" -le $((1024 * 1024)) ] \
+			&& jq -c --arg schema "${FOLLOW_PROGRESS_SCHEMA}" --arg tag "${TAG_OBJECT_SHA}" --arg cand "${candidate}" \
+				--arg since "${since}" --argjson tracking "${tracking}" '
+				if type == "object" and .schema_version == $schema and .tag_object == $tag and .candidate == $cand
+					and .since == $since and .tracking_issue == $tracking then
+					{runs: ([(.runs // [])[]? | select(type == "object" and (.run_id | type) == "number" and (.attempt | type) == "number"
+							and (.kind == "runner_lost" or .kind == "memory_limit")
+							and ((.created_at // "") | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")))
+							| {run_id, attempt, kind, created_at,
+							   pr: (if (.pr | type) == "number" then .pr else null end),
+							   issue: (if (.issue | type) == "number" then .issue else null end),
+							   wrapper: (if (.wrapper == "ai-review.yml" or .wrapper == "internal-review.yml" or .wrapper == "ci.yml") then .wrapper else "" end)}]
+							| .[-200:]),
+					 checked: ([(.checked // [])[]? | select(type == "string" and test("^[0-9]{1,20}:[0-9]{1,4}$"))] | .[-200:]),
+					 pr_issue: ((.pr_issue // {}) | if type == "object" then with_entries(select((.key | test("^[0-9]{1,10}$")) and (.value | type) == "number")) else {} end
+							| to_entries | .[-500:] | from_entries)}
+				else empty end' "${FOLLOW_PROGRESS_FILE}" > "${progress}.tmp" 2>/dev/null \
+			&& [ -s "${progress}.tmp" ]; then
+			mv -f "${progress}.tmp" "${progress}"
+		else
+			rm -f "${progress}.tmp"
+		fi
 	fi
 
 	# Scan (the poller's inputs and known-file).
@@ -335,9 +438,10 @@ follow_infra_crash_check()
 	[[ "${final_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || final_pr=0
 	final_branch="$(jq -r '.integration_branch // "" | tostring' "${state}" 2>/dev/null || true)"
 	[[ "${final_branch}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || final_branch=""
-	jq -c '(.promote_cycle_infra_crash // {}) as $l
-		| {keys: ([($l.runs // [])[]? | select(type == "object") | "\(.run_id):\(.attempt)"] + [($l.checked // [])[]? | select(type == "string")]),
-		   pr_issue: (($l.pr_issue // {}) | if type == "object" then . else {} end)}' "${state}" > "${FOLLOW_TMP}/known.json" 2>/dev/null \
+	jq -c --slurpfile progress "${progress}" '(.promote_cycle_infra_crash // {}) as $l | $progress[0] as $p
+		| {keys: (([($l.runs // [])[]? | select(type == "object") | "\(.run_id):\(.attempt)"] + [($l.checked // [])[]? | select(type == "string")]
+		     + [$p.runs[] | "\(.run_id):\(.attempt)"] + $p.checked) | unique),
+		   pr_issue: ((($l.pr_issue // {}) | if type == "object" then . else {} end) + $p.pr_issue)}' "${state}" > "${FOLLOW_TMP}/known.json" 2>/dev/null \
 		|| printf '{}' > "${FOLLOW_TMP}/known.json"
 	if [ -f "${FOLLOW_SCRIPT_DIR}/ci_cancelled_rerun.py" ]; then
 		scan="$(PYTHONDONTWRITEBYTECODE=1 timeout 240 python3 "${FOLLOW_SCRIPT_DIR}/ci_cancelled_rerun.py" infra-crash-scan \
@@ -355,10 +459,18 @@ follow_infra_crash_check()
 		truncated=true
 		echo "::warning::PROMOTE_CYCLE_INFRA_CRASH_SCAN source=follower tracking_issue=${tracking}: a run listing since the freeze was truncated or unavailable; crashes may be missed."
 	fi
-	# The poller's ledger merge (orchestrate_poll_process.sh), runs only.
-	if [ "${outcome}" = "ok" ] && ! jq -c --argjson scan "${scan}" '
+	# The poller's ledger merge (orchestrate_poll_process.sh) over the state's
+	# runs plus the follower's carried-over runs; `progress` is what the next
+	# run of this freeze starts from (the follower's own runs, checked keys and
+	# PR -> issue map, capped like the poller's ledger).
+	if [ "${outcome}" = "ok" ] && ! jq -c --argjson scan "${scan}" --slurpfile progress "${progress}" '
+		def dedupe: . as $a | [range(0; length) as $i | select(($a[:$i] | index([$a[$i]])) == null) | $a[$i]];
 		(.promote_cycle_infra_crash // {} | if type == "object" then . else {} end) as $l
-		| ([($l.runs // [])[]? | select(type == "object")]) as $old
+		| $progress[0] as $p
+		| ([($l.runs // [])[]? | select(type == "object")]) as $state_runs
+		| ([$state_runs[] | "\(.run_id):\(.attempt)"]) as $state_keys
+		| ($p.runs | map(select(("\(.run_id):\(.attempt)") as $k | ($state_keys | index([$k])) == null))) as $carried
+		| ($state_runs + $carried) as $old
 		| ([$old[] | "\(.run_id):\(.attempt)"]) as $oldkeys
 		| ([($scan.crashes // [])[]?
 		    | select(type == "object" and (.run_id | type) == "number" and (.attempt | type) == "number"
@@ -370,19 +482,31 @@ follow_infra_crash_check()
 		       issue: (if (.issue | type) == "number" then .issue else null end),
 		       wrapper: (if (.wrapper == "ai-review.yml" or .wrapper == "internal-review.yml" or .wrapper == "ci.yml") then .wrapper else "" end)}]
 		    | unique_by("\(.run_id):\(.attempt)")) as $new
-		| {runs: (($old + $new) | .[-200:]), new: ($new | length)}' "${state}" > "${FOLLOW_TMP}/ledger.json" 2>/dev/null; then
+		| {runs: (($old + $new) | .[-200:]), new: ($new | length),
+		   progress: {runs: (($carried + $new) | .[-200:]),
+		     checked: (($p.checked + [($scan.checked // [])[]? | select(type == "string" and test("^[0-9]{1,20}:[0-9]{1,4}$"))]) | dedupe | .[-200:]),
+		     pr_issue: ($p.pr_issue
+		       + (($scan.pr_issue // {}) | if type == "object" then with_entries(select((.key | test("^[0-9]{1,10}$")) and (.value | type) == "number")) else {} end)
+		       | to_entries | .[-500:] | from_entries)}}' "${state}" > "${FOLLOW_TMP}/ledger.json" 2>/dev/null; then
 		outcome="error"
 	fi
+	local scan_crashes=0
 	if [ "${outcome}" = "ok" ]; then
 		new_crashes="$(jq -r '.new' "${FOLLOW_TMP}/ledger.json" 2>/dev/null || echo 0)"
 		checked="$(printf '%s' "${scan}" | jq -r '(.checked // []) | length' 2>/dev/null || echo 0)"
+		scan_crashes="$(printf '%s' "${scan}" | jq -r '(.crashes // []) | length' 2>/dev/null || echo 0)"
 		[[ "${new_crashes}" =~ ^[0-9]+$ ]] || new_crashes=0
 		[[ "${checked}" =~ ^[0-9]+$ ]] || checked=0
+		[[ "${scan_crashes}" =~ ^[0-9]+$ ]] || scan_crashes=0
+		follow_crash_save_progress "${tracking}" "${candidate}" "${since}"
 	fi
 	echo "PROMOTE_CYCLE_INFRA_CRASH_SCAN source=follower tracking_issue=${tracking} outcome=${outcome} new_crashes=${new_crashes} checked=${checked} truncated=${truncated}"
 	if [ "${outcome}" != "ok" ]; then
 		follow_crash_skip "scan_${outcome}" "tracking_issue=${tracking}" "candidate=${candidate}"
 		return 0
+	fi
+	if [ $((checked + scan_crashes)) -ge "${FOLLOW_CRASH_SCAN_MAX_READS}" ]; then
+		echo "::warning::PROMOTE_CYCLE_INFRA_CRASH_SCAN source=follower tracking_issue=${tracking}: the scan reached its read cap (${FOLLOW_CRASH_SCAN_MAX_READS}); older attempts wait for the next run."
 	fi
 
 	local count
@@ -415,17 +539,51 @@ follow_infra_crash_check()
 			;;
 	esac
 
-	# Release: the age limit's DELETE. 404/422 means someone else released it.
+	# Re-check right before the release: the scan and compare can take minutes,
+	# and the frozen poller may have started the promotion, tripped, or posted
+	# the marker meanwhile. Any read failure keeps the freeze.
+	local recheck="${FOLLOW_TMP}/recheck_comments.json" recheck_state="${FOLLOW_TMP}/recheck_state.json" tag_now=""
+	follow_api "${FOLLOW_TMP}/recheck_raw.json" --paginate "repos/${REPO}/issues/${tracking}/comments?per_page=100"
+	if [ "${FOLLOW_RC}" -ne 0 ] \
+		|| ! jq -s -c '[.[] | if type == "array" then .[] else empty end]' "${FOLLOW_TMP}/recheck_raw.json" > "${recheck}" 2>/dev/null; then
+		follow_crash_skip comments_unavailable "tracking_issue=${tracking}" "candidate=${candidate}"
+		return 0
+	fi
+	if ! follow_crash_cycle_state "${recheck}" "${login}" "${recheck_state}"; then
+		follow_crash_skip state_unavailable "tracking_issue=${tracking}" "candidate=${candidate}"
+		return 0
+	fi
+	follow_crash_cycle_gates "${recheck}" "${recheck_state}" "${tracking}" || return 0
+	# The tag must still be the one this run read: never delete another freeze.
+	follow_api "${FOLLOW_TMP}/tag_recheck.json" "repos/${REPO}/git/ref/tags/${FOLLOW_TAG}"
+	if follow_is_not_found; then
+		follow_crash_skip already_released "tracking_issue=${tracking}" "crashes=${count}"
+		ACTION=""
+		return 0
+	fi
+	[ "${FOLLOW_RC}" -ne 0 ] || tag_now="$(follow_json_get "${FOLLOW_TMP}/tag_recheck.json" object sha)"
+	if [ "${FOLLOW_RC}" -ne 0 ] || [ -z "${tag_now}" ]; then
+		follow_crash_skip tag_unavailable "tracking_issue=${tracking}" "crashes=${count}" "candidate=${candidate}"
+		return 0
+	fi
+	if [ "${tag_now}" != "${TAG_OBJECT_SHA}" ]; then
+		follow_crash_skip tag_changed "tracking_issue=${tracking}" "crashes=${count}" "candidate=${candidate}"
+		return 0
+	fi
+
+	# Release: the age limit's DELETE.
 	follow_api "${FOLLOW_TMP}/crash_delete.json" -X DELETE "repos/${REPO}/git/refs/tags/${FOLLOW_TAG}"
 	if [ "${FOLLOW_RC}" -ne 0 ]; then
 		if [ "${GH_API_RETRY_LAST_STATUS:-}" = "404" ] || [ "${GH_API_RETRY_LAST_STATUS:-}" = "422" ]; then
-			follow_crash_skip already_released "tracking_issue=${tracking}" "crashes=${count}"
-			ACTION=""
+			# The tag was on the same object one call earlier: a 404/422 is most
+			# likely a retried DELETE whose first attempt succeeded, so this run
+			# released the pin and still leaves the trace (marker, alert, log).
+			echo "::notice::promote_candidate_follow: the tag DELETE answered ${GH_API_RETRY_LAST_STATUS} right after the tag was read; treating the pin as released by this run."
 		else
 			# The next hourly run retries the DELETE.
 			follow_crash_skip delete_failed "tracking_issue=${tracking}" "crashes=${count}" "candidate=${candidate}" "main=${MAIN_SHA}"
+			return 0
 		fi
-		return 0
 	fi
 	local runs_md body
 	runs_md="$(jq -r --arg since "${since}" '[.runs[]? | select(type == "object" and (.created_at // "") >= $since)]
