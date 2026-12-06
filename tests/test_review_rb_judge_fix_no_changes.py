@@ -129,6 +129,14 @@ def _stdout_value(run: dict, key: str) -> str:
 	("No remaining issues.", "nonblocking 0"),
 	("The highlight helper should follow the blockers-free convention", "unclassified 0"),
 	("The new helper is not wired into the caller", "unclassified 0"),
+	# The judge prompt's own vocabulary is BLOCKER|MAJOR|NIT.
+	("SEVERITY: MAJOR: helper not wired into the caller", "blocking 1"),
+	("SEVERITY: MAJOR: helper not wired\nSEVERITY: NIT: wording", "blocking 1"),
+	("SEVERITY: BLOCKER: high risk of data loss", "blocking 1"),
+	# A bare low-severity word in prose is not a label: fail closed.
+	("A low-level helper panics on empty input", "unclassified 0"),
+	("The helper is not wired into the caller\nNIT: wording", "unclassified 0"),
+	("- NIT: wording\n2) (low) docstring\nSEVERITY: MEDIUM: missing log line\nLOW - typo", "nonblocking 0"),
 ])
 def test_severity_classifier(tmp_path: Path, summary: str, expected: str) -> None:
 	run = _run(tmp_path, 'echo "CLASS=$(rb_judge_remaining_severity_class)"', RB_REMAINING=summary)
@@ -214,9 +222,19 @@ def test_fail_logs_unclassified_summary(tmp_path: Path) -> None:
 def test_failed_marker_post_still_fails_the_gate(tmp_path: Path) -> None:
 	run = _run(tmp_path, "rb_judge_fix_no_change_fail fix_pass", FAKE_POST_FAIL="1")
 	assert run["result"].returncode == 0, run["result"].stderr
-	assert "marker=failed" in run["result"].stdout
+	assert "outcome=escalate stage=fix_pass marker=failed" in run["result"].stdout
 	assert run["calls"] == [f"status o/r {JUDGED} failure judge fix produced no changes"]
 	assert run["outputs"]["judge_action"] == "fix_failed"
+	# No durable marker means the round can never count against the budget.
+	assert run["outputs"]["judge_skip_reason"] == "fix_no_changes_exhausted"
+
+
+def test_fail_escalates_when_the_budget_could_not_read_markers(tmp_path: Path) -> None:
+	tail = "rb_judge_fix_no_change_budget_apply\nrb_judge_fix_no_change_fail fix_pass\n"
+	run = _run(tmp_path, tail, comments=[_marker_comment()], RB_JUDGE_COMMENTS_INCOMPLETE="true")
+	assert "source=commits_only" in run["result"].stdout
+	assert "outcome=escalate stage=fix_pass marker=posted" in run["result"].stdout
+	assert run["outputs"]["judge_skip_reason"] == "fix_no_changes_exhausted"
 
 
 def test_terminal_stage_escalates_without_a_new_marker(tmp_path: Path) -> None:
@@ -397,8 +415,39 @@ def test_terminal_guard_keeps_todays_behaviour_otherwise(tmp_path: Path, overrid
 	env = {"IS_FINAL": "true", "RETRY_COUNT": "2", **overrides}
 	run = _run(tmp_path, TERMINAL, comments=[_marker_comment()], **env)
 	assert _stdout_value(run, "HOLD") == "false"
-	run = _run(tmp_path, TERMINAL, comments=[_marker_comment(head=OTHER)], IS_FINAL="true", RETRY_COUNT="2")
+	run = _run(tmp_path, TERMINAL, comments=[], IS_FINAL="true", RETRY_COUNT="2")
 	assert _stdout_value(run, "HOLD") == "false"
+
+
+def test_terminal_guard_holds_for_a_marker_on_another_head(tmp_path: Path) -> None:
+	"""The budget counts every head's markers, so the guard must too."""
+	run = _run(tmp_path, TERMINAL, comments=[_marker_comment(head=OTHER)], IS_FINAL="true", RETRY_COUNT="2")
+	assert _stdout_value(run, "HOLD") == "true"
+
+
+def test_terminal_guard_fails_closed_when_markers_cannot_be_scanned(tmp_path: Path) -> None:
+	run = _run(tmp_path, TERMINAL, IS_FINAL="true", RETRY_COUNT="2", PR_COMMENTS="not json")
+	assert _stdout_value(run, "HOLD") == "true"
+	run = _run(tmp_path, TERMINAL, IS_FINAL="true", RETRY_COUNT="2", PR_COMMENTS="not json", RB_JUDGE_COMMENTS_INCOMPLETE="true")
+	assert _stdout_value(run, "HOLD") == "false"
+
+
+def test_cleanup_backup_is_restored_before_a_retry_pass(tmp_path: Path) -> None:
+	work = tmp_path / "work"
+	work.mkdir()
+	tail = (
+		f'cd "{work}"\nmkdir -p scripts && echo ctx > agents.md && echo h > scripts/label_helpers.sh\n'
+		'RB_FIX_CLEANUP_BACKUP_DIR="${RUNTIME_DIR}/rb_fix_cleanup_backup"; mkdir -p "${RB_FIX_CLEANUP_BACKUP_DIR}"\n'
+		'for a in agents.md scripts/label_helpers.sh missing.md; do rb_judge_fix_no_change_backup_artifact "$a"; rm -rf -- "$a"; done\n'
+		'rb_judge_fix_no_change_restore_cleanup\n'
+		'echo "BACKUP=${RB_FIX_CLEANUP_BACKUP_DIR}"\n'
+	)
+	run = _run(tmp_path, tail)
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert (work / "agents.md").read_text(encoding="utf-8") == "ctx\n"
+	assert (work / "scripts" / "label_helpers.sh").read_text(encoding="utf-8") == "h\n"
+	assert not (work / "missing.md").exists()
+	assert _stdout_value(run, "BACKUP") == ""
 
 
 def test_terminal_guard_precedes_the_terminal_merge() -> None:

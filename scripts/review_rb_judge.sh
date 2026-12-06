@@ -1560,10 +1560,11 @@ fi
 # tele-funtoken-msg-scoring PR #5923 got a green head gate with the BLOCKER
 # the judge itself named still in place):
 #   * rb_judge_remaining_severity_class reads the judge's
-#     remaining_issues_summary: BLOCKER / CRITICAL / HIGH (whole words, any
-#     case) is `blocking`; empty text, a fixed "nothing remains" phrase or only
-#     MEDIUM / LOW / NIT is `nonblocking`; anything else is `unclassified`,
-#     which blocks too (fail closed).
+#     remaining_issues_summary: BLOCKER / CRITICAL / HIGH / MAJOR (whole
+#     words, any case; MAJOR is the judge prompt's own label) is `blocking`;
+#     empty text, a fixed "nothing remains" phrase, or every non-empty line
+#     starting with a MEDIUM / LOW / NIT label is `nonblocking`; anything else
+#     is `unclassified`, which blocks too (fail closed).
 #   * rb_judge_fix_no_change_decide picks `merge` (security branches, or
 #     nothing blocking remains: today's behaviour), `retry_in_run` (another
 #     fix pass in this run, RB_JUDGE_FIX_NO_CHANGE_RETRIES, default 1, 0..3)
@@ -1581,8 +1582,9 @@ fi
 #     `[judge-fix]` commit count, so a no-change round uses the same
 #     `Retry: n of MAX_REVIEW_BLOCKED_RETRIES` budget as a fix commit.
 #   * rb_judge_fix_no_change_terminal_check holds the final-attempt
-#     "fix means merge" path for a head that already has a trusted marker and
-#     still has blocking items.
+#     "fix means merge" path for a PR that already has a trusted marker (any
+#     head: the budget counts every head's markers) and still has blocking
+#     items, or whose markers cannot be scanned.
 # Trust: markers count only from the Actions bot (REST `github-actions[bot]`,
 # GraphQL `github-actions`, `app/github-actions`) or the GH_PAT login, and only
 # for this PR's number; a forged marker can only escalate earlier.
@@ -1598,6 +1600,8 @@ RB_JUDGE_FIX_NO_CHANGE_LOGIN=""
 RB_FIX_NO_CHANGE_MARKERS=0
 RB_FIX_NO_CHANGE_SCAN=""
 RB_FIX_NO_CHANGE_TERMINAL_HOLD="false"
+RB_FIX_NO_CHANGE_BUDGET_SOURCE=""
+RB_FIX_CLEANUP_BACKUP_DIR=""
 
 # Prints the number of extra fix passes allowed in this run (0..3).
 rb_judge_fix_no_change_retries()
@@ -1618,17 +1622,21 @@ rb_judge_fix_no_change_retries()
 }
 
 # Prints `blocking <n>`, `nonblocking 0` or `unclassified 0` for $1 (default
-# RB_REMAINING). <n> is the number of BLOCKER / CRITICAL / HIGH words.
+# RB_REMAINING). <n> is the number of lines naming BLOCKER / CRITICAL / HIGH /
+# MAJOR. `nonblocking` needs every non-empty line to start with a MEDIUM / LOW
+# / NIT label (`NIT:`, `- LOW -`, `SEVERITY: MEDIUM:`, `(low)`); a bare word in
+# prose such as "low-level" does not count, so such a summary fails closed.
 rb_judge_remaining_severity_class()
 {
   local text="${1-${RB_REMAINING:-}}"
-  local normalized="" blocking=0
+  local normalized="" blocking=0 unlabelled=""
+  local label_re='^[[:space:]]*([-*]|[0-9]+[.)])?[[:space:]]*(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(medium|low|nit|nits)[])]?[[:space:]]*(:|-[[:space:]]|[])]|$)'
   normalized="$(printf '%s' "${text}" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//; s/[.!;:]*$//')"
   if [ -z "${normalized}" ]; then
     echo "nonblocking 0"
     return 0
   fi
-  blocking="$(printf '%s\n' "${text}" | { grep -oiwE 'blocker|critical|high' || true; } | wc -l | tr -d '[:space:]')"
+  blocking="$(printf '%s\n' "${text}" | { grep -ciwE 'blocker|critical|high|major' || true; } | tr -d '[:space:]')"
   [[ "${blocking}" =~ ^[0-9]+$ ]] || blocking=0
   if [ "${blocking}" -gt 0 ]; then
     echo "blocking ${blocking}"
@@ -1640,7 +1648,8 @@ rb_judge_remaining_severity_class()
       return 0
       ;;
   esac
-  if printf '%s\n' "${text}" | grep -qiwE 'medium|low|nit|nits'; then
+  unlabelled="$(printf '%s\n' "${text}" | { grep -v '^[[:space:]]*$' || true; } | { grep -ciEv "${label_re}" || true; } | tr -d '[:space:]')"
+  if [ "${unlabelled}" = "0" ]; then
     echo "nonblocking 0"
     return 0
   fi
@@ -1648,11 +1657,11 @@ rb_judge_remaining_severity_class()
 }
 
 # Prints the remaining-issue lines a retry pass must fix: the BLOCKER /
-# CRITICAL / HIGH lines, or the whole summary when none names a severity.
+# CRITICAL / HIGH / MAJOR lines, or the whole summary when none names one.
 rb_judge_fix_no_change_targets()
 {
   local text="${RB_REMAINING:-}" lines=""
-  lines="$(printf '%s\n' "${text}" | { grep -iwE 'blocker|critical|high' || true; })"
+  lines="$(printf '%s\n' "${text}" | { grep -iwE 'blocker|critical|high|major' || true; })"
   if [ -n "${lines}" ]; then
     printf '%s\n' "${lines}"
   else
@@ -1754,6 +1763,7 @@ rb_judge_fix_no_change_budget_apply()
     fi
   fi
   RB_FIX_NO_CHANGE_MARKERS="${markers}"
+  RB_FIX_NO_CHANGE_BUDGET_SOURCE="${budget_source}"
   if [ "${markers}" -gt 0 ]; then
     RETRY_COUNT="$((commits + markers))"
     if [ "${RETRY_COUNT}" -ge "${MAX_REVIEW_BLOCKED_RETRIES}" ]; then
@@ -1790,6 +1800,25 @@ rb_judge_fix_no_change_decide()
   fi
 }
 
+# The consumer-repo artifact cleanup of a fix pass deletes the
+# workflow-staged context files (agents.md, ...). While an in-run retry may
+# still follow, it keeps a copy in RB_FIX_CLEANUP_BACKUP_DIR, and
+# rb_judge_fix_no_change_restore_cleanup puts it back before the retry pass.
+rb_judge_fix_no_change_backup_artifact()
+{
+  [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -e "$1" ] || return 0
+  cp -a --parents -- "$1" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null || true
+}
+
+rb_judge_fix_no_change_restore_cleanup()
+{
+  [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -d "${RB_FIX_CLEANUP_BACKUP_DIR}" ] || return 0
+  cp -a -- "${RB_FIX_CLEANUP_BACKUP_DIR}/." ./ 2>/dev/null \
+    || echo "::warning::Could not restore the staged context files before the fix retry pass."
+  rm -rf -- "${RB_FIX_CLEANUP_BACKUP_DIR}"
+  RB_FIX_CLEANUP_BACKUP_DIR=""
+}
+
 # Logs the start of retry pass <attempt> (1-based).
 rb_judge_fix_no_change_retry_log()
 {
@@ -1803,7 +1832,10 @@ rb_judge_fix_no_change_retry_log()
 # head gate failure, judge_action=fix_failed. Never adds ai:ready-to-merge,
 # never removes ai:review-blocked, leaves judge_handled=false.
 # <stage>: fix_pass (the fix pass of this run) or terminal (final attempt on
-# a head that already has a trusted marker; always escalates).
+# a PR that already has a trusted marker; always escalates).
+# A round that cannot be counted (marker post failed or skipped, or this run's
+# budget read no markers: RB_FIX_NO_CHANGE_BUDGET_SOURCE=commits_only)
+# escalates too, so the retry budget cannot loop without end.
 rb_judge_fix_no_change_fail()
 {
   local stage="${1:-fix_pass}" class="" kind="" blockers=0 reason_field="" outcome="retry" skip_reason="fix_no_changes"
@@ -1817,7 +1849,7 @@ rb_judge_fix_no_change_fail()
   attempt="${RETRY_COUNT:-0}"
   [[ "${attempt}" =~ ^[0-9]+$ ]] || attempt=0
   attempt="$((attempt + 1))"
-  if [ "${stage}" = "terminal" ] || [ "${attempt}" -ge "${max}" ]; then
+  if [ "${stage}" = "terminal" ] || [ "${attempt}" -ge "${max}" ] || [ "${RB_FIX_NO_CHANGE_BUDGET_SOURCE:-}" = "commits_only" ]; then
     outcome="escalate"
     skip_reason="fix_no_changes_exhausted"
     outcome_text="The retry budget is used up, so the PR is handed to the unblock judge (\`ai:needs-human\`)."
@@ -1828,7 +1860,7 @@ rb_judge_fix_no_change_fail()
     marker_status="skipped"
     echo "::warning::Review-blocked judge fix produced no changes, but the judged head SHA is unresolved for PR #${PR_NUMBER:-unknown}; no marker or head-gate status posted."
   elif [ "${stage}" = "terminal" ]; then
-    # The head already carries a trusted marker; a repeat would only add noise.
+    # The PR already carries a trusted marker; a repeat would only add noise.
     marker_status="existing"
   else
     marker="<!-- ai:rb-judge-fix-no-change:v1 pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA} -->"
@@ -1846,28 +1878,40 @@ ${marker}"
   if [ "${marker_status}" != "skipped" ]; then
     review_head_gate_post_status "${REPOSITORY}" "${RB_JUDGED_HEAD_SHA}" failure "judge fix produced no changes" || true
   fi
+  if [ "${marker_status}" = "failed" ] || [ "${marker_status}" = "skipped" ]; then
+    # No durable marker, so this round would never count against the budget.
+    outcome="escalate"
+    skip_reason="fix_no_changes_exhausted"
+  fi
   echo "judge_action=fix_failed" >> "${GITHUB_OUTPUT:-/dev/null}"
   echo "judge_skip_reason=${skip_reason}" >> "${GITHUB_OUTPUT:-/dev/null}"
   echo "RB_JUDGE_FIX_NO_CHANGES pr=${PR_NUMBER:-unknown} head=${RB_JUDGED_HEAD_SHA:-unknown} blockers=${blockers} outcome=${outcome} stage=${stage} marker=${marker_status}${reason_field}"
 }
 
 # Sets RB_FIX_NO_CHANGE_TERMINAL_HOLD=true when a final-attempt `fix` (today
-# a merge without a fix commit) lands on a head that already has a trusted
-# no-change marker and still names blocking items.
+# a merge without a fix commit) still names blocking items on a PR that
+# already has a trusted no-change marker on any head (the budget counts every
+# head's markers, so they can make this attempt final), or whose markers
+# cannot be scanned although its comments are complete (fail closed).
 rb_judge_fix_no_change_terminal_check()
 {
-  local class="" head_trusted=""
+  local class="" trusted=""
   RB_FIX_NO_CHANGE_TERMINAL_HOLD="false"
   [ "${RB_ACTION:-}" = "fix" ] && [ "${IS_FINAL:-false}" = "true" ] || return 0
   [ "${RB_SECURITY_MODE:-false}" != "true" ] && [ "${RB_SECURITY_FORCED_FIX:-false}" != "true" ] || return 0
   class="$(rb_judge_remaining_severity_class)"
   [ "${class%% *}" != "nonblocking" ] || return 0
   [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
-  rb_judge_fix_no_change_trusted_scan || return 0
-  head_trusted="$(rb_judge_fix_no_change_field "${RB_FIX_NO_CHANGE_SCAN}" head_trusted)"
-  [[ "${head_trusted}" =~ ^[0-9]+$ ]] && [ "${head_trusted}" -gt 0 ] || return 0
+  if ! rb_judge_fix_no_change_trusted_scan; then
+    [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" != "true" ] || return 0
+    RB_FIX_NO_CHANGE_TERMINAL_HOLD="true"
+    echo "::warning::Fix no-change markers could not be scanned for PR #${PR_NUMBER:-unknown}; holding the terminal merge of a final-attempt 'fix' with blocking items."
+    return 0
+  fi
+  trusted="$(rb_judge_fix_no_change_field "${RB_FIX_NO_CHANGE_SCAN}" trusted)"
+  [[ "${trusted}" =~ ^[0-9]+$ ]] && [ "${trusted}" -gt 0 ] || return 0
   RB_FIX_NO_CHANGE_TERMINAL_HOLD="true"
-  echo "Judge returned 'fix' on the final attempt, but a fix pass already made no changes on head ${RB_JUDGED_HEAD_SHA} and blocking items remain; holding the terminal merge."
+  echo "Judge returned 'fix' on the final attempt, but a fix pass on this PR already made no changes and blocking items remain; holding the terminal merge of head ${RB_JUDGED_HEAD_SHA}."
   return 0
 }
 # END rb-judge fix no-change (#10738)
@@ -4822,6 +4866,12 @@ __EDIT_DISCIPLINE__
             # class as PRs #917/#931 and as the binance-blessings PR #255
             # incident fixed in scripts/review_conflict_resolve.sh.
             # Mirrors the guard in scripts/review_commit_changes.sh.
+            # Issue #10738: keep a copy while an in-run retry pass may follow.
+            if [ "${rb_fix_pass_no:-0}" -lt "$(rb_judge_fix_no_change_retries 2>/dev/null)" ]; then
+              RB_FIX_CLEANUP_BACKUP_DIR="${RUNTIME_DIR}/rb_fix_cleanup_backup"
+              rm -rf -- "${RB_FIX_CLEANUP_BACKUP_DIR}"
+              mkdir -p -- "${RB_FIX_CLEANUP_BACKUP_DIR}" || RB_FIX_CLEANUP_BACKUP_DIR=""
+            fi
             for _rb_cleanup_artifact in \
               pre_assembled_static.txt unattended_system_instructions.md ai_pipeline.md agents.md probably_unnecessary_but_read_if_stuck.md \
               scripts/git_ref_health_check.sh scripts/generate_symbol_diff_summary.py scripts/label_helpers.sh scripts/codex_model_catalog.json \
@@ -4834,6 +4884,11 @@ __EDIT_DISCIPLINE__
                   git restore --source=HEAD --worktree -- "${_rb_cleanup_artifact}"
                 fi
                 continue
+              fi
+              # Issue #10738: same copy as rb_judge_fix_no_change_backup_artifact,
+              # inlined so this loop stays self-contained.
+              if [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -e "${_rb_cleanup_artifact}" ]; then
+                cp -a --parents -- "${_rb_cleanup_artifact}" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null || true
               fi
               rm -rf -- "${_rb_cleanup_artifact}"
             done
@@ -4892,6 +4947,7 @@ ${RB_FIX_DESC}"
           if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
             rb_fix_pass_no="$((rb_fix_pass_no + 1))"
             rb_judge_fix_no_change_retry_log "${rb_fix_pass_no}"
+            rb_judge_fix_no_change_restore_cleanup
             continue
           elif [ "${rb_fix_no_change_decision}" = "fail" ]; then
             rb_judge_fix_no_change_fail fix_pass
