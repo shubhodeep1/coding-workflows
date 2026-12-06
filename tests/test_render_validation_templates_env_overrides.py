@@ -273,8 +273,9 @@ def test_empty_env_overrides_output_matches_no_overrides() -> None:
 
 def test_yaml_boolean_word_keys_are_not_falsely_refused() -> None:
 	_require_render_deps()
-	# Valid env var names that YAML 1.1 would read as bool/null when unquoted.
-	overrides = {"ON": "1", "no": "0", "Yes": "x", "NULL": "", "off": "y", "TRUE": "t"}
+	# Valid env var names that only YAML 1.1 reads as bool when unquoted; docker
+	# compose (YAML 1.2 core schema) keeps them as strings.
+	overrides = {"ON": "1", "no": "0", "Yes": "x", "off": "y", "Y": "", "n": "z"}
 	for family in ("python-mongo-repo-checks", "python-mongo-flask", "python-repo-checks"):
 		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
 			temp_root = Path(td)
@@ -289,10 +290,34 @@ def test_yaml_boolean_word_keys_are_not_falsely_refused() -> None:
 			assert (output_root / "docker-compose.test.yml").is_file(), family
 
 
+def test_yaml12_bool_null_word_keys_are_refused() -> None:
+	_require_render_deps()
+	# Unquoted, these keys resolve to bool/null under docker compose's YAML 1.2
+	# core schema, so the variable would not reach the container under its name.
+	secret_value = "super-secret-bool-key-value"
+	for family in ("python-mongo-repo-checks", "python-mongo-flask", "python-repo-checks"):
+		for key in ("TRUE", "False", "null", "NULL"):
+			with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+				temp_root = Path(td)
+				manifest_path = temp_root / "validate.yml"
+				output_root = temp_root / "out"
+				payload = _manifest_payload(family)
+				payload["env_overrides"] = {key: secret_value, "PLAIN_OK": "1"}
+				_write_yaml(manifest_path, payload)
+
+				result = _run_renderer(manifest_path, output_root)
+				assert result.returncode == 1, f"{family}/{key}: {result.stdout}{result.stderr}"
+				assert "env_overrides" in result.stderr, result.stderr
+				assert key in result.stderr, result.stderr
+				assert secret_value not in result.stderr
+				assert secret_value not in result.stdout
+				assert not output_root.exists(), f"{family}/{key}: output written"
+
+
 def test_renderer_rejects_control_characters_in_env_override_values() -> None:
 	_require_render_deps()
 	secret_prefix = "super-secret-ctrl-value"
-	for index, bad_char in enumerate(("\x07", "\x00", "\x1b", "\x7f")):
+	for index, bad_char in enumerate(("\x07", "\x00", "\x1b", "\x7f", "\x85", "\u2028", "\u2029")):
 		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
 			temp_root = Path(td)
 			manifest_path = temp_root / "validate.yml"

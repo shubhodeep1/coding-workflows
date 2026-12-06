@@ -353,9 +353,13 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 					f"Manifest safety check failed: /env_overrides/{key} must be a string"
 				)
 			# The family templates escape only backslash, `"`, `$`, CR and LF, so any
-			# other C0 control character or DEL would land raw in a double-quoted
-			# YAML scalar. Reject it here, naming the key only (values may be secret).
-			if any((ord(char) < 0x20 and char not in "\t\r\n") or ord(char) == 0x7F for char in value):
+			# other C0 control character, DEL, or a YAML Unicode line break (NEL,
+			# LSEP, PSEP) would land raw in a double-quoted YAML scalar. Reject it
+			# here, naming the key only (values may be secret).
+			if any(
+				(ord(char) < 0x20 and char not in "\t\r\n") or ord(char) == 0x7F or char in "\x85\u2028\u2029"
+				for char in value
+			):
 				raise ManifestSafetyError(
 					f"Manifest safety check failed: /env_overrides/{key} contains control characters"
 				)
@@ -524,10 +528,13 @@ def verify_env_overrides_rendered(
 	)
 	if compose_file is None:
 		raise _refuse(expected_keys)
-	# Override keys are emitted unquoted. Under YAML 1.1 (SafeLoader) names such
-	# as ON/OFF/YES/NO/TRUE/FALSE/NULL resolve to bool/None, while docker compose
-	# (YAML 1.2) reads them as strings. Parse with the bool and null implicit
-	# resolvers removed so those keys stay strings; merge keys still resolve.
+	# Parse the way docker compose does (go-yaml v3, YAML 1.2 core schema).
+	# SafeLoader is YAML 1.1: it reads unquoted on/off/yes/no as bool, which
+	# compose keeps as strings. So drop the YAML 1.1 bool and null resolvers, then
+	# re-add only the YAML 1.2 core spellings. An unquoted override key such as
+	# TRUE, False or NULL then resolves to bool/None here exactly as it does in
+	# compose, and the render is refused instead of delivering a mangled key.
+	# Merge keys still resolve.
 	class _EnvOverridesVerifyLoader(yaml.SafeLoader):
 		pass
 
@@ -539,6 +546,12 @@ def verify_env_overrides_rendered(
 		]
 		for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 	}
+	_EnvOverridesVerifyLoader.add_implicit_resolver(
+		"tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+	)
+	_EnvOverridesVerifyLoader.add_implicit_resolver(
+		"tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""]
+	)
 	try:
 		compose = yaml.load(compose_file.content, Loader=_EnvOverridesVerifyLoader)
 	except yaml.YAMLError:
