@@ -140,10 +140,15 @@ MAX_SCHEMA_BYTES = 2 * 1024 * 1024
 # of slot_manifest.schema.json; the renderer enforces them independently of the
 # --schema a caller passes.
 FLASK_ENTRY_MAX_LENGTH = 256
+# One factory-call argument: optional `name=` then a bare value (`True`, `1`,
+# `cfg.Dev`) or a single-quoted one (`'testing'`). Arguments are non-empty and
+# comma-separated, so malformed calls such as `create_app(,)`, `create_app(=)`
+# or `create_app(')` fail here instead of at container start; `()` is allowed.
+_FLASK_ENTRY_FACTORY_ARG = r"(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:[A-Za-z0-9_][A-Za-z0-9_.]*|'[A-Za-z0-9_.]*')"
 FLASK_ENTRY_TARGET_PATTERN = re.compile(
 	r"\A(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
 	r"|(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.py)"
-	r"(?::[A-Za-z_][A-Za-z0-9_]*(?:\([A-Za-z0-9_.,'=]*\))?)?\Z"
+	r"(?::[A-Za-z_][A-Za-z0-9_]*(?:\((?:" + _FLASK_ENTRY_FACTORY_ARG + r"(?:," + _FLASK_ENTRY_FACTORY_ARG + r")*)?\))?)?\Z"
 )
 # A bare interpreter / server word is a command, not an app target. Matches the
 # whole value only, so `flaskr`, `flask_app.py` and `python_service.wsgi:app`

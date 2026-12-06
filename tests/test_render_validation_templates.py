@@ -602,6 +602,10 @@ FLASK_ENTRY_REJECTED = [
 	"/abs/app.py",
 	"../app.py",
 	'app.py"',
+	"app:create_app(,)",
+	"app:create_app(=)",
+	"app:create_app(')",
+	"app:create_app(a,)",
 ]
 FLASK_ENTRY_ACCEPTED = [
 	"app.py",
@@ -610,6 +614,8 @@ FLASK_ENTRY_ACCEPTED = [
 	"src/app.py",
 	"flaskr",
 	"flask_app.py",
+	"app:create_app('testing')",
+	"app:create_app(config='dev',debug=True)",
 ]
 
 

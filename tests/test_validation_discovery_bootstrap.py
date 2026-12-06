@@ -1255,6 +1255,23 @@ def test_discovery_keeps_flask_when_script_missing() -> None:
 		assert "VALIDATION_DISCOVERY_FAMILY_OVERRIDE" not in stdout
 
 
+def test_oversized_repo_checks_script_keeps_discovered_family() -> None:
+	# A script past the read cap cannot be fully scanned for the placeholder
+	# marker, so it never triggers the family override.
+	with tempfile.TemporaryDirectory(prefix="discovery-oversized-") as td:
+		clone_dir = Path(td)
+		content = REAL_REPO_CHECKS_SCRIPT.encode("utf-8")
+		content += b"#" * (discovery.REPO_CHECKS_SCRIPT_READ_CAP_BYTES + 1 - len(content))
+		_write_repo_checks_script(clone_dir, content)
+		assert discovery.consumer_ships_repo_checks_script(clone_dir, REPO_CHECKS_STUB_PATH) is False
+
+
+def test_discover_prompt_describes_flask_entry_as_app_target() -> None:
+	for rel in ("prompts/mode-validate-discover.txt", "prompts/_templates/mode-validate-discover.txt"):
+		text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+		assert "MUST be a Flask app target, never a shell command" in text, rel
+
+
 def test_discovery_never_overrides_non_flask_type() -> None:
 	with tempfile.TemporaryDirectory(prefix="discovery-nonflask-") as td:
 		clone_dir = Path(td)

@@ -267,7 +267,7 @@ def validate_discovered_manifest_yaml(
 	if not yaml_text or not yaml_text.strip():
 		return False, None, "empty_output"
 
-	if len(yaml_text) > 12000:
+	if len(yaml_text) > DISCOVERY_MANIFEST_MAX_CHARS:
 		return False, None, "output_too_large"
 
 	stripped = yaml_text.lstrip()
@@ -330,8 +330,9 @@ def consumer_ships_repo_checks_script(clone_dir: Path, stub_script_path: Path | 
 	paths resolving outside the clone are refused, and at most
 	`REPO_CHECKS_SCRIPT_READ_CAP_BYTES` are read. Fails open to False (the
 	discovered family is kept) when the stub path is missing or unreadable, the
-	file is missing / not a regular file, it is byte-identical to the stub, it
-	contains the placeholder marker, or any OSError occurs.
+	file is missing / not a regular file, it is larger than the read cap, it is
+	byte-identical to the stub, it contains the placeholder marker, or any
+	OSError occurs.
 	"""
 
 	if stub_script_path is None:
@@ -345,6 +346,10 @@ def consumer_ships_repo_checks_script(clone_dir: Path, stub_script_path: Path | 
 		if not resolved.is_relative_to(clone_dir.resolve()):
 			return False
 		size = resolved.stat().st_size
+		# A file past the read cap cannot be fully scanned for the marker;
+		# keep the discovered family rather than guess.
+		if size > REPO_CHECKS_SCRIPT_READ_CAP_BYTES:
+			return False
 		with open(resolved, "rb") as handle:
 			head = handle.read(REPO_CHECKS_SCRIPT_READ_CAP_BYTES)
 		if size == len(stub_bytes) and head == stub_bytes:
@@ -360,8 +365,8 @@ def apply_repo_checks_family_override(candidate_yaml: str) -> str | None:
 	"""Rewrite a python-mongo-flask candidate as python-mongo-repo-checks.
 
 	Returns the new YAML text, or None when no override applies (candidate too
-	large, unparseable, not a mapping, PyYAML unavailable, or `type` is not
-	python-mongo-flask). Key order is kept; `entry` is dropped and
+	large before or after the rewrite, unparseable, not a mapping, PyYAML
+	unavailable, or `type` is not python-mongo-flask). Key order is kept; `entry` is dropped and
 	`custom_tests` is set to `REPO_CHECKS_SEED_CUSTOM_TESTS` (inserted right
 	after `type` when missing). Codex's YAML comments are replaced by one
 	explanatory comment line.
@@ -395,13 +400,17 @@ def apply_repo_checks_family_override(candidate_yaml: str) -> str | None:
 			continue
 		rewritten[key] = value
 	try:
-		body = yaml.safe_dump(rewritten, sort_keys=False, default_flow_style=False)
+		body = yaml.safe_dump(rewritten, sort_keys=False, default_flow_style=False, allow_unicode=True)
 	except yaml.YAMLError:
 		return None
 	header = (
 		f"# type set to {FAMILY_OVERRIDE_TO} by discovery: the repository ships its own "
 		f"{REPO_CHECKS_SCRIPT_RELATIVE_PATH} (codex proposed {FAMILY_OVERRIDE_FROM})\n"
 	)
+	# The rewrite can be longer than the input; past the validator's limit it
+	# would fail as output_too_large, so keep the candidate unchanged instead.
+	if len(header + body) > DISCOVERY_MANIFEST_MAX_CHARS:
+		return None
 	return header + body
 
 
