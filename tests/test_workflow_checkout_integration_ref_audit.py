@@ -57,7 +57,7 @@ ALLOWLIST_EXCEPTIONS = {
 	"workspace-cache-maintenance.yml": "Scheduled workspace-cache pruning operates on repository cache metadata, not orchestrator issue-phase integration refs.",
 	"forward-merge-stable-to-main.yml": "Stable→main forward-merge workflow operates on repo refs (stable, main), not tracking-issue metadata.",
 	"sync-claude-live-copies.yml": "Push-to-main maintenance copies template-only .claude changes to the live copy; it reads no tracking-issue metadata.",
-	"promote-candidate-follow.yml": "Push-to-main/hourly maintenance fast-forwards the promote-candidate branch through the API from a main checkout; it reads no tracking-issue metadata.",
+	"promote-candidate-follow.yml": "Push-to-main/hourly maintenance fast-forwards the promote-candidate branch through the API from a main checkout and never checks out an integration ref; during a freeze it reads the pinned tracking issue's comments and orchestrator state and may post the infra-crash pin-release marker comment (issue #10753).",
 	"promote-main-to-stable.yml": "Main→stable promotion workflow operates on repo refs (main, stable), not tracking-issue metadata.",
 	"auto-release-stable.yml": "Scheduled stable-branch release check operates on repo refs (stable branch vs stable tag), not tracking-issue metadata.",
 	"rollback-stable.yml": "Dispatch-only stable rollback operates on repo refs (stable / vN tags) and the stable hold branch, not tracking-issue metadata.",
