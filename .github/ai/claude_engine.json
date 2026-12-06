@@ -202,6 +202,11 @@
       "claude_model": "claude-opus-5-5",
       "profile": "read"
     },
+    "ISSUE_DEDUP_GATE": {
+      "engine": "claude",
+      "claude_model": "claude-opus-5-5",
+      "profile": "read"
+    },
     "MEMORY_LEARNINGS": {
       "engine": "claude",
       "claude_model": "claude-sonnet-5-5",

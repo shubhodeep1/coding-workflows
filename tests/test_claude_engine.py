@@ -69,6 +69,7 @@ CUTOVER_ROLES |= {"ALERT_TRIAGE"}  # hourly alert triage (#9394 phase 2), read p
 CUTOVER_ROLES |= {"ALERT_BREAK_GLASS_REVIEWER"}  # alert self-fix break-glass reviewer (#9394 phase 3), read profile, codex fallback
 CUTOVER_ROLES |= {"PLAN_AUDIT"}  # plan autopilot audit (#10091), write profile, codex fallback
 CUTOVER_ROLES |= {"ISSUE_PR_AUDIT"}  # daily issue/PR audit (#10153), read profile, codex fallback
+CUTOVER_ROLES |= {"ISSUE_DEDUP_GATE"}  # duplicate-issue gate (docs/plans/issue-dedup-gate-plan.md), read profile, no codex fallback
 CUTOVER_ROLES |= {"MEMORY_LEARNINGS"}  # memory learnings extractor (Phase 2, Refs #10483), read profile, OpenRouter fallback
 CUTOVER_ROLES |= {"SOFT_ERROR_ANALYZER"}  # release-gate soft-error analyser (Phase 3, Refs #10483), read profile, OpenRouter fallback
 CUTOVER_ROLES |= {"JUDGE_INTERIM"}  # interim review judge (Phase 4, Refs #10483, #10699), read profile, OpenCode fallback
