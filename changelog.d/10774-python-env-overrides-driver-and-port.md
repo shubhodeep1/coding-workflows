@@ -1,0 +1,8 @@
+<!-- changelog: fixed -->
+- **`env_overrides` now reach the validation driver for `python-mongo-repo-checks`, and Flask port overrides change every port the harness uses.** Refs #10774, #10752.
+
+  - `python-mongo-repo-checks` now writes every `env_overrides` entry into `validate.env` as well as the app container, with the node families' quoting and escaping. The host-side driver (`validate_driver.sh`) reads `validate.env`, so an override such as `HEALTH_TIMEOUT_SECONDS` or `APP_URL` now changes how the driver waits and probes. Before, it changed only the container. A built-in line whose key is overridden is left out, so each key appears once. Rendered output with no overrides is unchanged.
+  - For `python-mongo-flask`, one port now drives the published port mapping, the healthcheck URL, and the `FLASK_RUN_PORT`, `APP_PORT` and `APP_URL` defaults. That port is the `FLASK_RUN_PORT` override if set, else the `APP_PORT` override, else the manifest `port`. Before, an override moved only the port Flask listened on, so the container never became healthy.
+  - `scripts/render_validation_templates.py` now refuses a render (exit 1, nothing written) when a `python-mongo-flask` `FLASK_RUN_PORT` or `APP_PORT` override is not a port number from 1 to 65535, or when both are set to different values. It also refuses a render when a family's `validate.env` drops or alters an override. Error messages name keys only, never values.
+
+What this means for consumer repos: after the next `@stable` sync, driver settings set in `env_overrides` take effect for `python-mongo-repo-checks`, and a Flask port override works end to end. A manifest with a non-numeric port override, or two different Flask port overrides, now fails at render time with an error that names the key.

@@ -141,6 +141,16 @@ MAX_SCHEMA_BYTES = 2 * 1024 * 1024
 # --schema). Mirrors the project_name / canary_tools checks above.
 ENV_OVERRIDE_KEY_PATTERN = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 ENV_OVERRIDES_COMPOSE_PATH = Path("docker-compose.test.yml")
+# Families that render a validate.env (the host-side driver's env file, read
+# line by line by validate_driver.sh load_env_file) must carry every override
+# there too, written with the node families' escaping (issue #10774).
+ENV_OVERRIDES_VALIDATE_ENV_PATH = Path("validate.env")
+ENV_FILE_ASSIGNMENT_PATTERN = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z")
+# python-mongo-flask resolves one listen port from these overrides (FLASK_RUN_PORT
+# first, then APP_PORT) and interpolates it into the compose `ports:` mapping and
+# the healthcheck `sh -c` string, so the renderer restricts them to port numbers
+# itself, independent of the --schema a caller passes (issue #10774).
+FLASK_PORT_OVERRIDE_KEYS = ("FLASK_RUN_PORT", "APP_PORT")
 # For type python-mongo-flask, `entry` becomes FLASK_APP and Dockerfile.app runs
 # `python -m flask --app "${FLASK_APP}" run`, so it must be a Flask app target,
 # not a shell command (issue #10742: `entry: "python app.py"` made the app
@@ -429,6 +439,41 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 				)
 
 
+def enforce_flask_port_overrides(manifest: dict[str, Any]) -> None:
+	"""Reject python-mongo-flask port overrides that are not one valid port.
+
+	Runs after enforce_shell_safe_manifest, so env_overrides is already known to
+	be a mapping of strings. Error messages name keys only, never values.
+	"""
+	manifest_type = manifest.get("type")
+	if not isinstance(manifest_type, str) or manifest_type.strip() != FLASK_ENTRY_FAMILY:
+		return
+	env_overrides = manifest.get("env_overrides")
+	if not isinstance(env_overrides, dict):
+		return
+	present: dict[str, str] = {}
+	for key in FLASK_PORT_OVERRIDE_KEYS:
+		if key not in env_overrides:
+			continue
+		value = env_overrides[key]
+		if (
+			not isinstance(value, str)
+			or PORT_STRING_PATTERN.match(value) is None
+			or not 1 <= int(value) <= 65535
+		):
+			raise ManifestSafetyError(
+				f"Manifest safety check failed: /env_overrides/{key} must be a port number between 1 and 65535"
+			)
+		present[key] = value
+	if len(set(present.values())) > 1:
+		raise ManifestSafetyError(
+			"Manifest safety check failed: /env_overrides/"
+			+ " and /env_overrides/".join(FLASK_PORT_OVERRIDE_KEYS)
+			+ f" must be equal when both are set for type {FLASK_ENTRY_FAMILY} (one listen port drives "
+			"the published port, the healthcheck and APP_URL)"
+		)
+
+
 def _flask_entry_target_parses(entry: str) -> bool:
 	"""Parse the part after `:` as Flask's `find_app_by_string` does.
 
@@ -620,6 +665,9 @@ def verify_env_overrides_rendered(
 	Every key in env_overrides must reach services.app.environment of the
 	rendered docker-compose.test.yml with its value intact. Compose `$`
 	escaping (`$$`) is the only transformation that survives a YAML parse.
+	When the family also renders validate.env (the host-side driver's env
+	file), the last assignment of every key there must hold the value escaped
+	the node families' way; families without a validate.env skip that check.
 	Error messages name keys only, never values (they may hold test
 	credentials).
 	"""
@@ -714,6 +762,61 @@ def verify_env_overrides_rendered(
 		)
 	if missing:
 		raise _refuse(missing)
+	_verify_env_overrides_in_validate_env(env_overrides, family, rendered_files)
+
+
+def _validate_env_escaped(value: str) -> str:
+	"""Escape a value the way the family validate.env.j2 override loops do."""
+	return (
+		value.replace("\\", "\\\\")
+		.replace('"', '\\"')
+		.replace("$", "\\$")
+		.replace("`", "\\`")
+		.replace("\r", "\\r")
+		.replace("\n", "\\n")
+	)
+
+
+def _verify_env_overrides_in_validate_env(
+	env_overrides: dict[str, Any],
+	family: FamilySpec,
+	rendered_files: list[RenderedFile],
+) -> None:
+	"""Refuse a rendered validate.env that drops or alters an env_override.
+
+	Parses the file the way validate_driver.sh load_env_file does: blank lines
+	and `#` comments are skipped, leading whitespace is ignored, one matching
+	pair of surrounding quotes is stripped, and the last assignment wins.
+	"""
+	env_file = next(
+		(item for item in rendered_files if item.output_rel_path == ENV_OVERRIDES_VALIDATE_ENV_PATH),
+		None,
+	)
+	if env_file is None:
+		return
+	assignments: dict[str, str] = {}
+	for line in env_file.content.split("\n"):
+		trimmed = line.rstrip("\r").lstrip()
+		if not trimmed or trimmed.startswith("#"):
+			continue
+		match = ENV_FILE_ASSIGNMENT_PATTERN.match(trimmed)
+		if match is None:
+			continue
+		value = match.group(2)
+		if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+			value = value[1:-1]
+		assignments[match.group(1)] = value
+	missing = sorted(
+		str(key)
+		for key, value in env_overrides.items()
+		if assignments.get(str(key)) != _validate_env_escaped(str(value))
+	)
+	if missing:
+		raise EnvOverridesNotRenderedError(
+			f"Manifest sets env_overrides but templates for family '{family.name}' do not render them "
+			f"into {ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} "
+			f"(missing or altered: {', '.join(missing)}); refusing to drop them"
+		)
 
 
 def _ensure_path_within_root(output_root: Path, candidate: Path) -> None:
@@ -773,6 +876,7 @@ def main(argv: list[str] | None = None) -> int:
 		schema = load_schema(schema_path)
 		validate_manifest(manifest, schema)
 		enforce_shell_safe_manifest(manifest)
+		enforce_flask_port_overrides(manifest)
 		family = resolve_family(manifest)
 		template_specs = collect_templates(templates_root, family)
 		context = build_render_context(manifest, family)

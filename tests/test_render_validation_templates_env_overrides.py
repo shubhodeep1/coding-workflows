@@ -372,6 +372,159 @@ def test_renderer_rejects_control_characters_in_env_override_values() -> None:
 			assert not output_root.exists(), f"case {index}: output written"
 
 
+
+def _validate_env_escaped(value: str) -> str:
+	"""The node families' validate.env escaping (validate.env.j2 override loop)."""
+	return (
+		value.replace("\\", "\\\\")
+		.replace('"', '\\"')
+		.replace("$", "\\$")
+		.replace("`", "\\`")
+		.replace("\r", "\\r")
+		.replace("\n", "\\n")
+	)
+
+
+def _parse_validate_env(text: str) -> dict[str, str]:
+	"""Parse validate.env the way validate_driver.sh load_env_file does (last wins)."""
+	assignments: dict[str, str] = {}
+	for line in text.split("\n"):
+		trimmed = line.rstrip("\r").lstrip()
+		if not trimmed or trimmed.startswith("#"):
+			continue
+		key, sep, value = trimmed.partition("=")
+		assert sep, f"unparseable validate.env line: {line!r}"
+		if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+			value = value[1:-1]
+		assignments[key] = value
+	return assignments
+
+
+def test_repo_checks_validate_env_carries_env_overrides() -> None:
+	_require_render_deps()
+	overrides = {
+		"HEALTH_TIMEOUT_SECONDS": "600",
+		"APP_URL": "http://app:8000/health",
+		"VALIDATION_CUSTOM_KEY": 'a"b $HOME `x` c\\d',
+	}
+	with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+		temp_root = Path(td)
+		manifest_path = temp_root / "validate.yml"
+		output_root = temp_root / "out"
+		payload = _manifest_payload("python-mongo-repo-checks")
+		payload["env_overrides"] = dict(overrides)
+		_write_yaml(manifest_path, payload)
+
+		result = _run_renderer(manifest_path, output_root)
+		assert result.returncode == 0, f"renderer failed: {result.stderr}"
+		env_text = (output_root / "validate.env").read_text(encoding="utf-8")
+		assert "\n\n" not in env_text and not env_text.startswith("\n"), repr(env_text)
+		parsed = _parse_validate_env(env_text)
+		for key, value in overrides.items():
+			lines = [line for line in env_text.splitlines() if line.startswith(f"{key}=")]
+			assert len(lines) == 1, f"expected one {key} line, got {lines}"
+			assert parsed[key] == _validate_env_escaped(value), f"{key} rendered as {parsed[key]!r}"
+		assert 'HEALTH_TIMEOUT_SECONDS="120"' not in env_text
+		assert 'APP_URL=""' not in env_text
+		# Built-in keys that are not overridden keep their defaults.
+		assert parsed["TAIL_LINES"] == "60"
+		assert parsed["APP_SERVICE"] == "app"
+
+
+def test_flask_port_override_drives_ports_healthcheck_and_app_url() -> None:
+	yaml = _require_render_deps()
+	cases = [
+		{"FLASK_RUN_PORT": "9000"},
+		{"APP_PORT": "9000"},
+		{"FLASK_RUN_PORT": "9000", "APP_PORT": "9000"},
+	]
+	for index, overrides in enumerate(cases):
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			temp_root = Path(td)
+			manifest_path = temp_root / "validate.yml"
+			output_root = temp_root / "out"
+			payload = _manifest_payload("python-mongo-flask")
+			payload["env_overrides"] = dict(overrides)
+			_write_yaml(manifest_path, payload)
+
+			result = _run_renderer(manifest_path, output_root)
+			assert result.returncode == 0, f"case {index}: renderer failed: {result.stderr}"
+			compose = yaml.safe_load((output_root / "docker-compose.test.yml").read_text(encoding="utf-8"))
+			app = compose["services"]["app"]
+			assert app["ports"] == ["9000:9000"], f"case {index}: {app['ports']!r}"
+			healthcheck = " ".join(app["healthcheck"]["test"])
+			assert "127.0.0.1:9000/health" in healthcheck, f"case {index}: {healthcheck}"
+			assert "8000" not in healthcheck, f"case {index}: {healthcheck}"
+			environment = app["environment"]
+			assert environment["FLASK_RUN_PORT"] == "9000", f"case {index}"
+			assert environment["APP_PORT"] == "9000", f"case {index}"
+			assert environment["APP_URL"] == "http://127.0.0.1:9000/health", f"case {index}"
+
+
+def test_flask_rejects_invalid_or_conflicting_port_overrides() -> None:
+	_require_render_deps()
+	cases = [
+		({"FLASK_RUN_PORT": "8000; id"}, ["FLASK_RUN_PORT"], "8000; id"),
+		({"FLASK_RUN_PORT": "0"}, ["FLASK_RUN_PORT"], None),
+		({"APP_PORT": "70000"}, ["APP_PORT"], "70000"),
+		({"APP_PORT": "9\"1"}, ["APP_PORT"], '9"1'),
+		({"FLASK_RUN_PORT": "9123", "APP_PORT": "9456"}, ["FLASK_RUN_PORT", "APP_PORT"], "9456"),
+	]
+	for index, (overrides, keys, secret) in enumerate(cases):
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			temp_root = Path(td)
+			manifest_path = temp_root / "validate.yml"
+			output_root = temp_root / "out"
+			payload = _manifest_payload("python-mongo-flask")
+			payload["env_overrides"] = dict(overrides)
+			_write_yaml(manifest_path, payload)
+
+			result = _run_renderer(manifest_path, output_root)
+			assert result.returncode == 1, f"case {index}: {result.stdout}{result.stderr}"
+			assert "Manifest safety check failed" in result.stderr, result.stderr
+			for key in keys:
+				assert f"/env_overrides/{key}" in result.stderr, result.stderr
+			if secret is not None:
+				assert secret not in result.stderr
+				assert secret not in result.stdout
+			assert not output_root.exists(), f"case {index}: output written"
+
+
+def test_renderer_refuses_env_overrides_missing_from_validate_env() -> None:
+	_require_render_deps()
+	secret_value = "super-secret-validate-env-value"
+	with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+		temp_root = Path(td)
+		templates_copy = temp_root / "templates"
+		shutil.copytree(TEMPLATES_ROOT, templates_copy)
+		env_template = templates_copy / "python-mongo-repo-checks" / "validate.env.j2"
+		original = env_template.read_text(encoding="utf-8")
+		loop_start = original.find("{% for key, value in env_overrides | dictsort")
+		loop_end_tag = "{% endfor -%}"
+		loop_end = original.find(loop_end_tag)
+		assert loop_start != -1 and loop_end > loop_start, "validate.env.j2 no longer has the override loop"
+		env_template.write_text(
+			original[:loop_start] + original[loop_end + len(loop_end_tag):],
+			encoding="utf-8",
+		)
+		manifest_path = temp_root / "validate.yml"
+		output_root = temp_root / "out"
+		payload = _manifest_payload("python-mongo-repo-checks")
+		payload["env_overrides"] = {"DRY_RUN_FLAG": secret_value}
+		_write_yaml(manifest_path, payload)
+
+		result = _run_renderer(manifest_path, output_root, templates_root=templates_copy)
+		assert result.returncode == 1, result.stdout + result.stderr
+		assert "env_overrides" in result.stderr, result.stderr
+		assert "validate.env" in result.stderr, result.stderr
+		assert "DRY_RUN_FLAG" in result.stderr, result.stderr
+		assert secret_value not in result.stderr
+		assert secret_value not in result.stdout
+		assert not output_root.exists() or not any(path.is_file() for path in output_root.rglob("*")), (
+			"refused render must not write output files"
+		)
+
+
 def main() -> int:
 	tests = [func for name, func in sorted(globals().items()) if name.startswith("test_")]
 	failures = 0
