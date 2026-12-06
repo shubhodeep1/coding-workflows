@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -647,6 +648,131 @@ def test_heal_fix_flag_wiring() -> None:
 	implement = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
 	preflight = _step_block(implement, "Heal route preflight")
 	assert "HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED: ${{ vars.HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED || '' }}" in preflight
+
+
+# --- Decision scope grant (#10735) ------------------------------------------
+
+_DSG_ISSUE = dict(_SCOPED_ISSUE, created_at="2026-11-30T10:00:00Z")
+
+
+def _dsg_comment(paths: list[str], *, login: str = "pipeline-bot", association: str = "NONE",
+	decision: str = "AD-1", issue: int = 123) -> dict:
+	spec = importlib.util.spec_from_file_location("files_touched_scope_guard_dsg", GUARD_SCRIPT)
+	guard_module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(guard_module)
+	return {"user": {"login": login}, "author_association": association, "created_at": "2026-11-30T14:37:00Z",
+		"body": "<!-- ai:auto-decisions:v1 -->\n## Auto-decisions\n\n"
+		+ guard_module.build_decision_scope_grant_marker(issue, decision, paths) + "\n"}
+
+
+def test_decision_scope_grant_rechecks_with_fresh_comments_and_approves() -> None:
+	posts: list[str] = []
+	patches: list[str] = []
+	posted, stdout, output = _run_auto_approve(_DSG_ISSUE, plan_text=WIDENED_PLAN, posts_out=posts, patches_out=patches,
+		comments=[_dsg_comment(["backend/withdrawal_flow.py"])])
+	assert posted, stdout
+	assert posts == []
+	assert len(patches) == 1 and "repos/owner/repo/issues/123" in patches[0]
+	assert "<!-- ai:pipeline-plan-grant:v1 -->" in patches[0] and "  - backend/withdrawal_flow.py" in patches[0]
+	assert "**Decision scope grant.**" in patches[0] and "  - tests/**" not in patches[0]
+	assert "PIPELINE_PLAN_GRANT issue=123 source=plan outcome=written" in stdout
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=granted issue=123 decision=AD-1 paths=1 source=plan" in stdout
+	# A failed body write holds as the pipeline plan grant does.
+	posted, stdout, output = _run_auto_approve(_DSG_ISSUE, plan_text=WIDENED_PLAN, patch_fails=True,
+		comments=[_dsg_comment(["backend/withdrawal_flow.py"])])
+	assert not posted and "auto_approve_hold_reason=pipeline_plan_grant_write_failed" in output
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=failed issue=123 reason=issue_body_write_failed source=plan" in stdout
+
+
+def test_decision_scope_grant_untrusted_or_disabled_holds() -> None:
+	for comments, extra, reason in (
+		([_dsg_comment(["backend/withdrawal_flow.py"], login="outsider")], None, "no_grants"),
+		([_dsg_comment(["backend/withdrawal_flow.py"], issue=124)], None, "no_grants"),
+		([_dsg_comment(["backend/other.py"])], None, "not_covered"),
+		([_dsg_comment(["backend/withdrawal_flow.py"])], {"PLAN_DECISION_SCOPE_GRANT_ENABLED": "false"}, None),
+	):
+		posts: list[str] = []
+		patches: list[str] = []
+		posted, stdout, output = _run_auto_approve(_DSG_ISSUE, plan_text=WIDENED_PLAN, posts_out=posts,
+			patches_out=patches, comments=comments, extra_env=extra)
+		assert not posted and patches == [], stdout
+		assert "auto_approve_hold_reason=plan_files_outside_files_touched" in output
+		assert len(posts) == 1 and "- `backend/withdrawal_flow.py`" in posts[0]
+		if reason:
+			assert f"PLAN_DECISION_SCOPE_GRANT outcome=held issue=123 reason={reason} source=plan" in stdout, stdout
+		else:
+			# Switch off: no fresh comments read and no re-check.
+			assert "PLAN_DECISION_SCOPE_GRANT" not in stdout, stdout
+		assert "outcome=granted" not in stdout
+
+
+def test_decision_scope_grant_wiring() -> None:
+	text = _workflow_text()
+	assert "PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}" in text
+	block = _step_block(text, "Auto-approve clear plan")
+	assert '${plan_gate_dsg_file:+--decision-grant-comments-file "${plan_gate_dsg_file}"}' in block
+	poll = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	assert poll.count("PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}") \
+		== poll.count("PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}")
+	answer = _step_block(text, "Record decision scope grant (human /answer)")
+	assert "github.event.comment.user.type == 'User'" in answer
+	assert "contains(fromJson('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.comment.author_association)" in answer
+	assert "!contains(github.event.comment.body, '[auto-answered-by-clarify]')" in answer
+	assert "!contains(github.event.comment.body, '[auto-answered-by-orchestrator]')" in answer
+	assert "--decision-scope-grant-markers" in answer and "--render-file" not in answer
+	assert text.index("- name: Extract clarification answers and questions") \
+		< text.index("- name: Record decision scope grant (human /answer)") < text.index("- name: Capture planning ref context")
+
+
+def test_human_answer_step_posts_one_qid_grant_comment() -> None:
+	workflow = yaml.safe_load(_workflow_text())
+	step = next(step for step in workflow["jobs"]["plan"]["steps"]
+		if step.get("name") == "Record decision scope grant (human /answer)")
+	script = step["run"]
+	assert "${{" not in script
+	with tempfile.TemporaryDirectory() as workdir:
+		tmp_path = Path(workdir)
+		(tmp_path / "scripts").mkdir()
+		shutil.copy(GUARD_SCRIPT, tmp_path / "scripts" / "files_touched_scope_guard.py")
+		shutil.copy(REPO_ROOT / "scripts" / "auto_decisions.py", tmp_path / "scripts" / "auto_decisions.py")
+		post_log = tmp_path / "posts"
+		(tmp_path / "scripts" / "gh_helpers.sh").write_text(
+			'gh_retry() { "$@"; }\n'
+			f'gh() {{ printf "%s\\n<<END>>\\n" "$*" >> "{post_log}"; }}\n', encoding="utf-8")
+		meta = tmp_path / "meta.json"
+		meta.write_text(json.dumps(_DSG_ISSUE), encoding="utf-8")
+		comments = tmp_path / "comments.json"
+		env = os.environ.copy()
+		for name in ("BASH_ENV", "ENV", "SUPPORT_SCRIPTS_DIR"):
+			env.pop(name, None)
+		env.update({"ISSUE_NUMBER": "123", "ISSUE_META_FILE": str(meta), "ISSUE_COMMENTS_FILE": str(comments),
+			"RUNNER_TEMP": str(tmp_path), "DSG_REPO": "owner/repo", "DSG_COMMENT_ASSOCIATION": "OWNER",
+			"CLARIFICATION_QUESTIONS": "**Q1: Where?**\n- **A** — Only the poller\n- **B** — Also `backend/withdrawal_flow.py`\n",
+			"USER_ANSWERS": "Q1: B\n"})
+
+		def run(existing: list) -> tuple[list[str], str]:
+			comments.write_text(json.dumps(existing), encoding="utf-8")
+			if post_log.exists():
+				post_log.unlink()
+			result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, text=True, capture_output=True,
+				check=True)
+			posts = [entry for entry in (post_log.read_text(encoding="utf-8") if post_log.exists() else "")
+				.split("\n<<END>>\n") if entry.strip()]
+			return posts, result.stdout
+
+		posts, stdout = run([])
+		assert len(posts) == 1 and "api repos/owner/repo/issues/123/comments -f body=" in posts[0]
+		assert "<!-- ai:decision-scope-grant-note:v1 -->" in posts[0]
+		assert "<!-- ai:decision-scope-grant:v1 issue=123 decision=Q1 paths=" in posts[0]
+		assert "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=123 decision=Q1 paths=1 source=answer" in stdout
+		marker = next(line for line in posts[0].splitlines() if line.startswith("<!-- ai:decision-scope-grant:v1 "))
+		# Already recorded by a trusted comment: no second post.
+		posts, stdout = run([{"author_association": "OWNER", "body": "x\n" + marker}])
+		assert posts == [] and "reason=already_recorded" in stdout
+		# An untrusted association never posts.
+		env["DSG_COMMENT_ASSOCIATION"] = "NONE"
+		posts, stdout = run([])
+		assert posts == [] and "reason=untrusted_answer" in stdout
 
 
 def main() -> int:

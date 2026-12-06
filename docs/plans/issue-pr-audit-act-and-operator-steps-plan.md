@@ -91,7 +91,7 @@ The five operator-action sites:
 - **Why:** the step is only needed at activation (`/deploy-activate`), not to merge the code.
 
 ### D7 — Safety gates stay gates (Q11 A)
-- **Chosen:** scope, destructive-change and protected-path stops keep waiting for a maintainer. The approval is listed as an operator step with the exact command, and in the Telegram message.
+- **Chosen:** scope, destructive-change and protected-path stops keep waiting for a maintainer. The approval is listed as an operator step with the exact command, and in the Telegram message. Amended by the owner on 2026-12-06 (#10735): when the pipeline's own recorded clarify decision already allowed a file, the plan step adds those paths to `files_touched` itself and approves. Every other out-of-list path still waits for a person.
 - **Alternatives considered:** auto-approve after a number of days.
 - **Why:** auto-approval is the unsafe option (§1).
 
@@ -139,7 +139,7 @@ The five operator-action sites:
 ## Non-goals
 
 - Auto-answering product decisions (D8).
-- Auto-approving safety gates (D7).
+- Auto-approving safety gates (D7), except the scope stop for files a recorded clarify decision already allowed (D7 as amended, #10735).
 - Acting in repositories outside the act scope (D4).
 - Closing obsolete or duplicate items (Q6 C was not chosen).
 - Removing any give-up site. They stay as the bounded-retry backstop; the act stage is what follows a park.

@@ -24588,6 +24588,8 @@ _plan_auto_approval_gate()
   local gate_replan_since=""
   local gate_replan_recent=""
   local gate_replan_landed="false"
+  local gate_dsg_file=""
+  local gate_dsg_reason=""
 
   # Issue #9766: red-base hold first; a hold is not a recovery attempt.
   # Fail open (no hold) when the red-base gate is not defined in this shell,
@@ -24646,12 +24648,20 @@ _plan_auto_approval_gate()
             .[$n]
             | select(type == "object")
             | select((.body | type) == "string" and (.author_login | type) == "string" and .author_login != "")
-            | {number: ($n | tonumber), body: .body, user: {login: .author_login}, author_association: (.author_association // ""), labels: (.labels // [])}
+            | {number: ($n | tonumber), body: .body, user: {login: .author_login}, author_association: (.author_association // ""), labels: (.labels // []), created_at: (.created_at // null)}
           ' > "${gate_meta_file}" 2>/dev/null; then
           gate_meta_arg="${gate_meta_file}"
         else
           # Without metadata the guard cannot compare the plan with files_touched.
           echo "::notice::AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve issue=${issue_num} files_touched_check=skipped reason=issue_meta_unavailable outcome=skip"
+        fi
+        # Issue #10735: trusted ai:decision-scope-grant:v1 markers in this
+        # tick's comment snapshot (the last 100 comments; no new API call)
+        # can widen files_touched for a plan held only by files outside it.
+        # The guard honours PLAN_DECISION_SCOPE_GRANT_ENABLED itself.
+        gate_dsg_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_gate_dsg.XXXXXX" 2>/dev/null || true)"
+        if [ -n "${gate_dsg_file}" ]; then
+          printf '%s' "${comments_json:-[]}" > "${gate_dsg_file}" 2>/dev/null || true
         fi
         gate_result="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${guard_py}" --plan-auto-approval-gate \
           --plan-file "${gate_plan_file}" \
@@ -24661,6 +24671,7 @@ _plan_auto_approval_gate()
           --allow-workflow-edits "${ALLOW_WORKFLOW_EDITS:-false}" \
           --origin-repo "${GITHUB_REPOSITORY:-}" \
           --pipeline-grant-body-out "${gate_grant_body_file}" \
+          ${gate_dsg_file:+--decision-grant-comments-file "${gate_dsg_file}"} \
           --issue-number "${issue_num}" 2>/dev/null || true)"
         gate_decision="$(printf '%s' "${gate_result}" | jq -r '.decision // "hold"' 2>/dev/null || echo hold)"
         gate_reason="$(printf '%s' "${gate_result}" | jq -r '.reason // "plan_gate_error"' 2>/dev/null || echo plan_gate_error)"
@@ -24696,7 +24707,18 @@ _plan_auto_approval_gate()
             if printf '%s' "${gate_result}" | jq -e '.inventory_companion == true' >/dev/null 2>&1; then
               echo "PIPELINE_PLAN_GRANT_INVENTORY issue=${issue_num} source=poller outcome=added path=docs/INVENTORY.md trigger_paths=$(printf '%s' "${gate_result}" | jq -r '.inventory_trigger_paths // "none"' 2>/dev/null || echo none)"
             fi
+            # Issue #10735: the block came from trusted decision scope grants.
+            if printf '%s' "${gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=granted issue=${issue_num} decision=$(printf '%s' "${gate_result}" | jq -r '.decision_scope_grant.decisions // ""' 2>/dev/null | tr -cd 'A-Z0-9,-' | cut -c1-200) paths=$(printf '%s' "${gate_result}" | jq -r '.decision_scope_grant.paths // 0' 2>/dev/null | tr -cd '0-9') source=poller"
+            fi
           fi
+          if [ "${gate_decision}" != "approve" ] && printf '%s' "${gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=failed issue=${issue_num} reason=${gate_reason} source=poller"
+          fi
+        fi
+        if [ "${gate_decision}" != "approve" ] && printf '%s' "${gate_result}" | jq -e '.decision_scope_grant_hold | type == "string"' >/dev/null 2>&1; then
+          gate_dsg_reason="$(printf '%s' "${gate_result}" | jq -r '.decision_scope_grant_hold' 2>/dev/null | tr -cd 'a-z_' | cut -c1-40)"
+          echo "PLAN_DECISION_SCOPE_GRANT outcome=held issue=${issue_num} reason=${gate_dsg_reason:-unknown} source=poller"
         fi
         gate_paths="$(printf '%s' "${gate_result}" | jq -r '.log_paths // "none"' 2>/dev/null || echo none)"
         # The hold comment names the raw plan paths (globs kept, so the
@@ -24711,7 +24733,7 @@ _plan_auto_approval_gate()
       fi
     fi
   fi
-  rm -f "${gate_plan_file}" "${gate_meta_file}" "${gate_grant_body_file}" "${gate_fresh_file}" 2>/dev/null || true
+  rm -f "${gate_plan_file}" "${gate_meta_file}" "${gate_grant_body_file}" "${gate_fresh_file}" "${gate_dsg_file}" 2>/dev/null || true
   if [ "${gate_decision}" = "approve" ] && [ -n "${HEAL_TEST_ONLY_GATE_MARKER:-}" ]; then
     # Issue #8809: the test-only approval marker binds implement to the
     # plan's paths, so it is posted before any /approved (all four callers
