@@ -628,6 +628,49 @@ def test_validate_env_verifier_reserved_set_covers_driver_paths_and_skips_env() 
 	)
 
 
+def test_validate_env_verifier_reserved_set_covers_python_and_git_hooks() -> None:
+	module = _load_renderer_module()
+	family = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+	secret_value = "super-secret-python-git-value"
+	keys = (
+		"PYTHONPATH",
+		"PYTHONHOME",
+		"PYTHONUSERBASE",
+		"GIT_DIR",
+		"GIT_WORK_TREE",
+		"GIT_EXEC_PATH",
+		"GIT_CONFIG_GLOBAL",
+		"GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_COUNT",
+		"GIT_CONFIG_KEY_0",
+		"GIT_CONFIG_VALUE_0",
+		"GIT_CONFIG_PARAMETERS",
+	)
+	for key in keys:
+		env_file = module.RenderedFile(
+			output_rel_path=Path("validate.env"),
+			content=f'{key}="{secret_value}"\n',
+		)
+		with pytest.raises(module.ManifestSafetyError) as excinfo:
+			module._verify_env_overrides_in_validate_env({key: secret_value}, family, [env_file])
+		assert f"/env_overrides/{key}" in str(excinfo.value) and secret_value not in str(excinfo.value)
+	# Ordinary Python settings stay plain overrides.
+	env_file = module.RenderedFile(output_rel_path=Path("validate.env"), content='PYTHONUNBUFFERED="1"\n')
+	module._verify_env_overrides_in_validate_env({"PYTHONUNBUFFERED": "1"}, family, [env_file])
+
+
+def test_validate_env_verifier_refuses_option_like_app_url() -> None:
+	module = _load_renderer_module()
+	family = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+	env_file = module.RenderedFile(output_rel_path=Path("validate.env"), content='APP_URL="--version"\n')
+	with pytest.raises(module.ManifestSafetyError) as excinfo:
+		module._verify_env_overrides_in_validate_env({"APP_URL": "--version"}, family, [env_file])
+	assert "/env_overrides/APP_URL" in str(excinfo.value) and "--version" not in str(excinfo.value)
+	for value in ("", "http://app:8000/health"):
+		env_file = module.RenderedFile(output_rel_path=Path("validate.env"), content=f'APP_URL="{value}"\n')
+		module._verify_env_overrides_in_validate_env({"APP_URL": value}, family, [env_file])
+
+
 def test_repo_checks_refuses_line_breaks_in_custom_and_skip_tests() -> None:
 	module = _load_renderer_module()
 	secret_value = "/tmp/super-secret-injected-path"
@@ -642,6 +685,15 @@ def test_repo_checks_refuses_line_breaks_in_custom_and_skip_tests() -> None:
 	module.enforce_validate_env_list_entries({"type": "python-mongo-repo-checks", "custom_tests": ["a && b"]})
 	# Other families escape or do not render these lines; they are unaffected.
 	module.enforce_validate_env_list_entries({"type": "node-runtime", "custom_tests": ["a\nb"]})
+	# An overridden CUSTOM_TESTS / SKIP_TESTS drops the raw line; only the escaped
+	# *_JSON line carries the list, so the refusal does not apply to that list.
+	module.enforce_validate_env_list_entries(
+		{"type": "python-mongo-repo-checks", "custom_tests": ["a\n"], "env_overrides": {"CUSTOM_TESTS": "a"}}
+	)
+	with pytest.raises(module.ManifestSafetyError):
+		module.enforce_validate_env_list_entries(
+			{"type": "python-mongo-repo-checks", "skip_tests": ["a\nb"], "env_overrides": {"CUSTOM_TESTS": "a"}}
+		)
 
 
 def test_renderer_refuses_driver_reserved_keys_only_where_validate_env_is_rendered() -> None:

@@ -189,8 +189,27 @@ ENV_OVERRIDES_DRIVER_RESERVED_KEYS = frozenset(
 		"SHELLOPTS",
 		"BASHOPTS",
 		"BASH_VERSINFO",
+		# The driver's own python3 calls and its host-side `git archive HEAD`
+		# inherit the exported environment: these names change which code the
+		# interpreter imports (sitecustomize, user-site .pth files) or which
+		# repository and git helpers the snapshot reads, undoing the sandbox's
+		# scrub and pins (validation_harness_sandbox.sh strips GIT_CONFIG_* and
+		# pins GIT_CONFIG_GLOBAL / GIT_CONFIG_NOSYSTEM).
+		"PYTHONPATH",
+		"PYTHONHOME",
+		"PYTHONUSERBASE",
+		"GIT_DIR",
+		"GIT_WORK_TREE",
+		"GIT_COMMON_DIR",
+		"GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_EXEC_PATH",
 	}
 )
+# Prefix form of the reserved set: GIT_CONFIG_COUNT / GIT_CONFIG_KEY_<n> /
+# GIT_CONFIG_VALUE_<n> / GIT_CONFIG_PARAMETERS / GIT_CONFIG_GLOBAL /
+# GIT_CONFIG_SYSTEM / GIT_CONFIG_NOSYSTEM, mirroring the sandbox's GIT_CONFIG_* scrub.
+ENV_OVERRIDES_DRIVER_RESERVED_PREFIXES = ("GIT_CONFIG_",)
 # python-mongo-flask resolves one listen port from these overrides (FLASK_RUN_PORT
 # first, then APP_PORT) and interpolates it into the compose `ports:` mapping and
 # the healthcheck `sh -c` string, so the renderer restricts them to port numbers
@@ -541,7 +560,13 @@ def enforce_validate_env_list_entries(manifest: dict[str, Any]) -> None:
 	manifest_type = manifest.get("type")
 	if not isinstance(manifest_type, str) or manifest_type.strip() not in VALIDATE_ENV_LINE_BREAK_FAMILIES:
 		return
+	env_overrides = manifest.get("env_overrides")
 	for list_key in VALIDATE_ENV_LINE_BREAK_LIST_KEYS:
+		# validate.env.j2 leaves out the raw CUSTOM_TESTS / SKIP_TESTS line when that
+		# key is overridden; only the tojson-encoded *_JSON line (newlines escaped)
+		# carries the list then, so no line break can reach validate.env.
+		if isinstance(env_overrides, dict) and list_key.upper() in env_overrides:
+			continue
 		entries = manifest.get(list_key)
 		if not isinstance(entries, list):
 			continue
@@ -913,7 +938,12 @@ def _verify_env_overrides_in_validate_env(
 				"refusing to drop env_overrides"
 			)
 		return
-	reserved = sorted(str(key) for key in env_overrides if str(key) in ENV_OVERRIDES_DRIVER_RESERVED_KEYS)
+	reserved = sorted(
+		str(key)
+		for key in env_overrides
+		if str(key) in ENV_OVERRIDES_DRIVER_RESERVED_KEYS
+		or str(key).startswith(ENV_OVERRIDES_DRIVER_RESERVED_PREFIXES)
+	)
 	if reserved:
 		# Keys only, never values (they may hold test credentials).
 		raise ManifestSafetyError(
@@ -922,6 +952,16 @@ def _verify_env_overrides_in_validate_env(
 			+ f" cannot be overridden for family '{family.name}': validate_driver.sh exports "
 			f"{ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} into the host-side driver, and these keys belong to "
 			"the validation sandbox or the driver, or are read-only in Bash"
+		)
+	# The driver probes an explicit APP_URL with `curl -fsS --max-time 2 "${APP_URL}"`
+	# (no `--`), so a value starting with `-` is read as a curl option (for example
+	# `--version` exits 0 without a request) and the probe passes without contacting
+	# the app. Such a value is never a URL; the empty-string opt-out stays allowed.
+	app_url_override = env_overrides.get("APP_URL")
+	if isinstance(app_url_override, str) and app_url_override.startswith("-"):
+		raise ManifestSafetyError(
+			"Manifest safety check failed: /env_overrides/APP_URL must not start with '-' "
+			f"for family '{family.name}' (validate_driver.sh passes it to curl as the probe URL)"
 		)
 	assignments: dict[str, str] = {}
 	for lineno, line in enumerate(env_file.content.split("\n"), start=1):
