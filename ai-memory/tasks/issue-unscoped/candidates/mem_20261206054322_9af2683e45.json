@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_main_delta.sh:ci_main_delta_run_tests | severity=critical | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The script passes a negative or zero duration to `timeout` when the elapsed job time exceeds the budget, bypassing the `tests_timed_out` fallback.\n  WHY: `timeout` fails with an invalid-argument code (typically 125) on a negative duration, so the job fails instead of falling back to the full suite. Other reviewers (anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash) found that the guard at ci_main_delta.sh:496 returns 124 first, so this finding was disputed. Source severity was BLOCKER.\n- changelog.d/10737-main-delta-job-deadline.md:6 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The documented rollback (`CI_MAIN_DELTA_JOB_BUDGET_SECS=1080`) has no effect, because `.github/workflows/ci.yml` does not pass the variable to the `main_delta_run` step.\n  WHY: Even if the variable were passed, the window would be min(600, 1080 - elapsed), which is below the old 600-second cap once elapsed exceeds 480 seconds, so it does not restore the old behaviour. Source severity was NIT for all five reviewers.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A window of 0 or less takes the existing tests_timed_out fallback\"\n  expected_change_site: scripts/ci_main_delta.sh inside ci_main_delta_run_tests\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The script runs the test loop even when the calculated `test_window` is in the past, so the later `timeout` call fails instead of triggering the fallback. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash found the fallback exists, via the guard at ci_main_delta.sh:496.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/10737-main-delta-job-deadline.md (last line); related .github/workflows/ci.yml lines 5948-5952 | severity=low | confidence=5\n  PROBLEM: The rollback setting cannot take effect, because `ci.yml` does not pass `CI_MAIN_DELTA_JOB_BUDGET_SECS` to the script. Even if it did, the window would be min(600, 1080 minus elapsed), which is not the old behaviour.\n  WHY: An operator following the rollback line changes nothing and the default of 840 stays in force. Reverting the change is the only rollback that works.\n- TASK_GAP: Requirement: Keep `tests-main-delta` under its 20-minute limit without raising `timeout-minutes`, adding job names or splitting tests (AD-1). Expected change site: scripts/ci_main_delta.sh (`ci_main_delta_run_tests`) and tests/test_ci_main_delta.py. Evidence of absence: None; the diff implements the anchored window, the fallback and the shard exemption, with tests. severity=NIT, confidence=1.\n- Disputed the pass-1 claim from google_gemini-3_1-flash-lite: `ci_main_delta_timed` (scripts/ci_main_delta.sh:491-498) returns 124 before calling `timeout` when the window is 0 or less.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/ci_main_delta.sh:ci_main_delta_run_tests | severity=critical | confidence=4\n  PROBLEM: The script passes a negative or zero duration to `timeout` when the elapsed job time exceeds the budget.\n  WHY: `timeout` returns an invalid-argument code (typically 125), which bypasses the `tests_timed_out` fallback and fails the job. Source severity was BLOCKER.\n- changelog.d/10737-main-delta-job-deadline.md (last line) | severity=low | confidence=5\n  PROBLEM: The documented rollback (`CI_MAIN_DELTA_JOB_BUDGET_SECS=1080`) is ineffective, because the workflow does not pass the variable to the `main_delta_run` step.\n  WHY: An operator following the rollback instructions will see no change in behaviour.\n- TASK_GAP: Requirement: \"A window of 0 or less takes the existing tests_timed_out fallback\" (from the scripts/ci_main_delta.sh comment). Expected change site: scripts/ci_main_delta.sh inside ci_main_delta_run_tests. Evidence of absence: The script runs the test loop even if `test_window` is in the past, so the later `timeout` call fails instead of triggering the fallback. severity=BLOCKER, confidence=4.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- changelog.d/10737-main-delta-job-deadline.md:6 | severity=low | confidence=5\n  PROBLEM: The env-var rollback does not work. `.github/workflows/ci.yml` lines 5930-5945 pass only `CI_MAIN_DELTA_REPOSITORY`, `CI_MAIN_DELTA_HEAD_SHA`, `CI_MAIN_DELTA_BRANCH` and `CI_MAIN_DELTA_PR_MODE`. Even if forwarded, budget=1080 with elapsed > 480 gives min(600, 1080 - elapsed) < 600.\n  WHY: An operator following the changelog sets the variable and sees no change. Only reverting works.\n- Verified that the guard at ci_main_delta.sh:496 (`[ \"${remaining}\" -gt 0 ] || return 124`) makes the Gemini finding invalid.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/10737-main-delta-job-deadline.md:6; `.github/workflows/ci.yml` lines 5947-5952 | severity=low | confidence=5\n  PROBLEM: The documented rollback does not reliably restore the previous behaviour. The workflow does not pass `CI_MAIN_DELTA_JOB_BUDGET_SECS` to the step. Even if it did, 1080 shortens the 600-second cap once elapsed exceeds 480 seconds.\n  WHY: Setting a repository Actions variable does not affect the script. If the value were injected, the deadline would still be min(600, 1080 - elapsed).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10737-main-delta-job-deadline.md (last line), read against .github/workflows/ci.yml:5948-5951 | severity=low | confidence=5\n  PROBLEM: The documented rollback has no effective path. The `main_delta_run` step env passes only `CI_MAIN_DELTA_HEAD_SHA` (ci.yml:5951), and repository variables are not injected as step environment variables. Even if wired, the window is min(600, 1080 - elapsed).\n  WHY: The documented escape hatch silently does nothing during an incident, and it cannot fully restore the old cap once elapsed exceeds 480 seconds.\n- Verification note: scripts/ci_main_delta.sh:495-496 returns 124 before `timeout` runs, so the pass-1 negative-window blocker and its derived TASK_GAP are disproven. The test `test_run_tests_with_no_job_time_left_runs_the_full_suite` covers the path.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "94167fb4e0f2124a1166c09745664aad4484639d81a2cd4300bbbbe77593781a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10743,
+    "run_id": "47611548702",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47611548702",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206054322_9af2683e45",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10743,
+    "run_id": "47611548702"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T05:43:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
