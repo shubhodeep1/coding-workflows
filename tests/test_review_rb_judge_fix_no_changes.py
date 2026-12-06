@@ -149,16 +149,28 @@ def _stdout_value(run: dict, key: str) -> str:
 	("MEDIUM: log line (high) priority", "blocking 1"),
 	("NIT: wording; critical auth bypass; LOW: typo", "blocking 1"),
 	("NIT: wording; LOW: docstring; MEDIUM: log line", "nonblocking 0"),
-	# Prose after a `;` inside a MEDIUM / LOW / NIT item stays part of that item.
-	("NIT: wording; the helper is not wired", "nonblocking 0"),
-	("SEVERITY: NIT: rename foo; also update the docstring", "nonblocking 0"),
-	("SEVERITY: NIT: rename foo; high-level docs are stale", "nonblocking 0"),
+	# An unlabelled `;` segment after a MEDIUM / LOW / NIT item is its own unlabelled item (fail closed).
+	("NIT: wording; the helper is not wired", "unclassified 0"),
+	("NIT: rename foo; tests/test_x.py::test_y fails with NameError", "unclassified 0"),
+	("SEVERITY: NIT: rename foo; also update the docstring", "unclassified 0"),
+	# An unlabelled item matches blocking words with `grep -w`, so "high-level" blocks there (fail closed).
+	("SEVERITY: NIT: rename foo; high-level docs are stale", "blocking 1"),
+	# Prose after a `;` inside an unlabelled item stays part of that item.
 	("The helper is not wired; also update the docstring", "unclassified 0"),
 	# An explicit blocking severity at the end of a labelled item, or after a sentence boundary, blocks.
 	("NIT: wording, SEVERITY: HIGH", "blocking 1"),
 	("NIT: wording, severity high", "blocking 1"),
 	("- LOW: typo. BLOCKER missing stub", "blocking 1"),
 	("NIT: the log level is high", "nonblocking 0"),
+	# The explicit severity or sentence-break word may be followed by any non-word character or the end.
+	("NIT: wording, severity high \u2014 authentication bypass remains", "blocking 1"),
+	("NIT: wording, severity high, see auth.py", "blocking 1"),
+	("- LOW: typo. BLOCKER", "blocking 1"),
+	("- LOW: typo. BLOCKER:", "blocking 1"),
+	("NIT: wording. HIGH, see test_x", "blocking 1"),
+	("NIT: wording. Critical.", "blocking 1"),
+	("NIT: wording. High-level docs", "nonblocking 0"),
+	("LOW: severity higher than expected wording", "nonblocking 0"),
 ])
 def test_severity_classifier(tmp_path: Path, summary: str, expected: str) -> None:
 	run = _run(tmp_path, 'echo "CLASS=$(rb_judge_remaining_severity_class)"', RB_REMAINING=summary)
