@@ -1906,6 +1906,10 @@ def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, 
 			for action in valid_actions
 		] or ["none"]
 		body = "\n".join(body_split[:start + 1] + rendered + ([""] if end < len(body_split) else []) + body_split[end:]).strip("\n")
+	# #10730 (plan Phase 6 step 7): one script-written, counts-only line per
+	# redacted act-scope repository under ``## Coverage`` (0/0 here); the
+	# private pass replaces it with its counts. A model-written line is dropped.
+	body = insert_private_coverage(body, private_coverage_counts(digest, {}, 0))
 	if actions_result is not None:
 		run_text = str(digest.get("run_id") or 0)
 		actions_result.update({
@@ -2004,9 +2008,11 @@ def _render_private_entry(entry: dict[str, Any], raw: dict[str, Any], lines: lis
 		lines.append(wrap_untrusted(tail_log(log_text), "failed-job-log-tail"))
 
 
-def render_private_model_input(digest: dict[str, Any], raw: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT) -> tuple[str, int]:
-	"""``(text, item_count)`` of the private pass input. Whole entries are kept
-	or left out at ``MODEL_INPUT_MAX_BYTES``; ``item_count`` counts the kept ones."""
+def _private_render_parts(digest: dict[str, Any], raw: dict[str, Any], max_items: Any) -> tuple[list[str], list[str], list[dict[str, Any]]]:
+	"""``(lines, causes, sent_entries)`` of the private pass input. Whole
+	entries are kept or left out at ``MODEL_INPUT_MAX_BYTES``; ``sent_entries``
+	are the kept ones, in input order."""
+	raw = raw if isinstance(raw, dict) else {}
 	entries = private_pass_entries(digest, max_items)
 	causes = ["", "## Open ai:workflow-heal issues (a listed cause)"]
 	causes += [f"- {heal.get('url', '')} {wrap_untrusted(str(heal.get('title') or ''), 'heal-title')}" for heal in digest.get("heal_issues") or [] if isinstance(heal, dict)] or ["- none"]
@@ -2021,7 +2027,7 @@ def render_private_model_input(digest: dict[str, Any], raw: dict[str, Any], max_
 	]
 	size = len(("\n".join(lines + causes) + "\n").encode("utf-8"))
 	budget = MODEL_INPUT_MAX_BYTES - 1024
-	count = 0
+	sent: list[dict[str, Any]] = []
 	for entry in entries:
 		chunk: list[str] = []
 		_render_private_entry(entry, raw, chunk)
@@ -2030,10 +2036,23 @@ def render_private_model_input(digest: dict[str, Any], raw: dict[str, Any], max_
 			continue
 		lines.extend(chunk)
 		size += chunk_size
-		count += 1
-	if not count:
+		sent.append(entry)
+	return lines, causes, sent
+
+
+def private_sent_entries(digest: dict[str, Any], raw: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT) -> list[dict[str, Any]]:
+	"""The entries ``render_private_model_input`` actually sends (selection
+	plus byte budget), so validation and Coverage counts use the same set."""
+	return _private_render_parts(digest, raw, max_items)[2]
+
+
+def render_private_model_input(digest: dict[str, Any], raw: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT) -> tuple[str, int]:
+	"""``(text, item_count)`` of the private pass input. Whole entries are kept
+	or left out at ``MODEL_INPUT_MAX_BYTES``; ``item_count`` counts the kept ones."""
+	lines, causes, sent = _private_render_parts(digest, raw, max_items)
+	if not sent:
 		lines.append("- none")
-	return "\n".join(lines + causes) + "\n", count
+	return "\n".join(lines + causes) + "\n", len(sent)
 
 
 def private_fix_leaks(fix: dict[str, Any], redacted_repos: list[str] | set[str], redacted_titles: list[str]) -> bool:
@@ -2109,7 +2128,8 @@ def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[s
 	if parsed is None:
 		return None
 	raw = raw if isinstance(raw, dict) else {}
-	entries = private_pass_entries(digest, max_items)
+	# Only items the model was actually given (byte budget included).
+	entries = private_sent_entries(digest, raw, max_items)
 	by_key = {entry["key"].lower(): entry for entry in entries}
 	redacted_repos = _private_redacted_repos(digest, raw)
 	redacted_titles = [
@@ -2198,7 +2218,7 @@ def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[s
 	}
 
 
-def private_coverage_counts(digest: dict[str, Any], result: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT) -> dict[str, tuple[int, int]]:
+def private_coverage_counts(digest: dict[str, Any], result: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT, raw: dict[str, Any] | None = None) -> dict[str, tuple[int, int]]:
 	"""``{private:<hash>: (items, actions)}`` for every redacted act-scope
 	repository with a blocked entry: items sent to the private pass, valid
 	private actions."""
@@ -2208,7 +2228,7 @@ def private_coverage_counts(digest: dict[str, Any], result: dict[str, Any], max_
 			display = str(entry.get("display") or "").partition("#")[0]
 			if PRIVATE_DISPLAY_RE.match(display):
 				counts.setdefault(display, [0, 0])
-	for entry in private_pass_entries(digest, max_items):
+	for entry in private_sent_entries(digest, raw or {}, max_items):
 		display = entry["display"].partition("#")[0]
 		if display in counts:
 			counts[display][0] += 1
@@ -2616,15 +2636,33 @@ def cmd_validate_private(args: argparse.Namespace) -> int:
 	model_path = Path(args.model_output)
 	model_text = model_path.read_text(encoding="utf-8", errors="replace") if model_path.is_file() else ""
 	digest = _read_json(work / "digest.json")
-	result = validate_private_output(model_text, digest, _read_raw_optional(work), args.max_items)
+	raw = _read_raw_optional(work)
+	result = validate_private_output(model_text, digest, raw, args.max_items)
 	if result is None:
 		print("ISSUE_PR_AUDIT_PRIVATE outcome=invalid reason=parse")
 		return 0
 	_write_private_text(out, json.dumps(result, indent=1, sort_keys=True) + "\n")
+	# The report is written before actions.json is rewritten, so a late write
+	# failure (the wrapper then drops actions-private.json) never leaves
+	# actions.json stripped of the public actions.
+	if args.report and Path(args.report).is_file():
+		report_path = Path(args.report)
+		text = report_path.read_text(encoding="utf-8", errors="replace")
+		updated = insert_private_coverage(text, private_coverage_counts(digest, result, args.max_items, raw))
+		if updated != text:
+			report_path.write_text(updated, encoding="utf-8")
 	# D3: the hold step keeps the first action per item, so the public
 	# metadata-only action for an item the private pass acted on is removed.
+	# A fix_issue citing a PRV-### fix (not filed yet, the hold step skips it
+	# as fix_not_filed) and an action turned report_only by a leak-rejected
+	# fix do not supersede: the item keeps its public action.
 	superseded = 0
-	private_items = {action["item"] for action in result["actions"]}
+	leak_items = {need["item"] for need in result["needs_action"] if isinstance(need, dict)}
+	private_items = {
+		action["item"] for action in result["actions"]
+		if action["item"] not in leak_items
+		and not (action.get("kind") == "fix_issue" and PRIVATE_FIX_ID_RE.match(str(action.get("cause") or "")))
+	}
 	public_path = Path(args.actions) if args.actions else work / "actions.json"
 	if private_items and public_path.is_file():
 		try:
@@ -2637,12 +2675,6 @@ def cmd_validate_private(args: argparse.Namespace) -> int:
 			if superseded:
 				public["actions"] = kept
 				_write_json(public_path, public)
-	if args.report and Path(args.report).is_file():
-		report_path = Path(args.report)
-		text = report_path.read_text(encoding="utf-8", errors="replace")
-		updated = insert_private_coverage(text, private_coverage_counts(digest, result, args.max_items))
-		if updated != text:
-			report_path.write_text(updated, encoding="utf-8")
 	counts = result["counts"]
 	print(
 		f"ISSUE_PR_AUDIT_PRIVATE fixes={counts['fixes']} upstream={counts['upstream']} item_repo={counts['item_repo']} "

@@ -57,7 +57,7 @@
 #   ISSUE_PR_AUDIT_ACT_MAX_CYCLES (2)      ended holds after which an item gets no new hold (1-5)
 #   ISSUE_PR_AUDIT_HOLD_MAX_DAYS (14)      an open hold older than this is listed hold_overdue (1-365)
 #   ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED (true)     private pass switch (#10730)
-#   ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES (15)    wall clock of the private model call (1-60)
+#   ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES (15)    wall clock of the private model call (1-18; step timeout is 20)
 #   ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS (20)          private items sent to the model at most (0-50)
 #   ISSUE_PR_AUDIT_* knobs read by scripts/issue_pr_audit.py
 #
@@ -312,8 +312,10 @@ ipa_analyze_private()
 	else
 		max_items=20
 	fi
+	# 1-18: the workflow step's timeout-minutes is 20, so a longer model wall
+	# clock would be cut by GitHub before it expires (render/validate need room).
 	minutes="${ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES:-15}"
-	if [[ "${minutes}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${minutes}))" -ge 1 ] && [ "$((10#${minutes}))" -le 60 ]; then
+	if [[ "${minutes}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${minutes}))" -ge 1 ] && [ "$((10#${minutes}))" -le 18 ]; then
 		minutes=$((10#${minutes}))
 	else
 		minutes=15
