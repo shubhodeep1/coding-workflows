@@ -1653,7 +1653,8 @@ def review_runner_lost_decision(pr: object, head: object, run: object, outcome: 
 		f"outcome={outcome} reason={reason_text}{suffix}", flush=True)
 
 
-def list_review_runs(repo: str, wrapper: str, cutoff_iso: str) -> list[dict]:
+def list_review_runs(repo: str, wrapper: str, cutoff_iso: str, max_pages: int = REVIEW_RUNNER_LOST_MAX_PAGES,
+		truncated_out: list[str] | None = None) -> list[dict]:
 	"""Runs GETs for ``wrapper`` (runs created at or after ``cutoff_iso``).
 
 	Reads at most REVIEW_RUNNER_LOST_MAX_PAGES pages of 100 and stops at the
@@ -1664,11 +1665,15 @@ def list_review_runs(repo: str, wrapper: str, cutoff_iso: str) -> list[dict]:
 	(created_at, id). Returns [] on a 404 (the repository has no such
 	wrapper). Raises ValueError on any other failure or a malformed payload.
 	Each run returned carries REVIEW_RUNNER_LOST_LISTED_KEY = ``wrapper``.
+	``max_pages`` (default REVIEW_RUNNER_LOST_MAX_PAGES) bounds the pages
+	read. With ``truncated_out`` (issue #10739, review-dead-pr) a truncated
+	listing appends ``wrapper`` to it instead of printing the
+	REVIEW_RUNNER_LOST_RERUN line.
 	"""
 	runs: list[dict] = []
 	seen: set[int] = set()
 	total = 0
-	for page in range(1, REVIEW_RUNNER_LOST_MAX_PAGES + 1):
+	for page in range(1, max_pages + 1):
 		result = subprocess.run(
 			["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/{wrapper}/runs",
 				"-f", f"created=>={cutoff_iso}", "-f", "per_page=100", "-f", f"page={page}"],
@@ -1716,7 +1721,10 @@ def list_review_runs(repo: str, wrapper: str, cutoff_iso: str) -> list[dict]:
 		if len(page_runs) < 100 or len(runs) >= total:
 			return runs
 	if total > len(runs):
-		review_runner_lost_decision(None, None, None, "skipped", "listing_truncated", wrapper=wrapper)
+		if truncated_out is not None:
+			truncated_out.append(wrapper)
+		else:
+			review_runner_lost_decision(None, None, None, "skipped", "listing_truncated", wrapper=wrapper)
 	return runs
 
 
@@ -2295,8 +2303,25 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 
 
 def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False,
-		deadline: float | None = None) -> str:
+		deadline: float | None = None, *, include_cancelled_jobs: bool = False,
+		job_infra_classes: bool = False) -> str:
 	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711).
+
+	Issue #10739 (review-dead-pr) adds two keyword flags, both off by default
+	so infra-crash-scan is unchanged:
+	- ``include_cancelled_jobs``: when no job failed, the cancelled jobs are
+		judged by the same rules (as classify_review_runner_lost does), so a run
+		that concluded `cancelled` after a runner shutdown can be infra. A
+		manual or concurrency cancel carries no runner-loss annotation and
+		stays "genuine".
+	- ``job_infra_classes``: a judged job also counts as infrastructure when
+		it failed at the checkout step with only checkout-fetch annotations
+		(job_failed_at_checkout + checkout_fetch_annotations: verdict
+		"checkout_fetch") or ran no step and every failure annotation is the
+		ACTION_RESOLUTION_MESSAGE text (verdict "action_resolution"). Both use
+		the job and annotation data already read (no extra API read).
+	Precedence: "memory_limit" > "checkout_fetch" / "action_resolution" (the
+	first one seen) > "runner_lost".
 
 	Reads one attempt of a run: one jobs GET plus at most
 	MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, with ``read_logs`` (review
@@ -2335,11 +2360,14 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
 		failed = [job for job in jobs if job["conclusion"] == "failure"]
+		if not failed and include_cancelled_jobs:
+			failed = [job for job in jobs if job["conclusion"] == "cancelled"]
 		if not failed:
 			return "clean"
 		if len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
 			return "genuine"
 		memory_limit = False
+		job_class = ""
 		for job in failed:
 			if out_of_time():
 				return "unverified"
@@ -2349,6 +2377,14 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			if any(runner_loss_message(text) for text in messages) \
 					and all(runner_loss_message(text) or text == SHUTDOWN_COMPANION_MESSAGE for text in messages):
 				continue
+			if job_infra_classes:
+				if job_failed_at_checkout(job) and checkout_fetch_annotations(annotations):
+					job_class = job_class or "checkout_fetch"
+					continue
+				if job_ran_no_steps(job) and messages \
+						and all(ACTION_RESOLUTION_MESSAGE.fullmatch(text) for text in messages):
+					job_class = job_class or "action_resolution"
+					continue
 			# The panel's exit code 1 is allowed only for review-wrapper runs, and
 			# then only with the strict log check below.
 			panel_exit = read_logs and INFRA_CRASH_PANEL_EXIT_MESSAGE in messages
@@ -2368,7 +2404,9 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining, require_panel_failure=panel_exit):
 				return "genuine"
 			memory_limit = True
-		return "memory_limit" if memory_limit else "runner_lost"
+		if memory_limit:
+			return "memory_limit"
+		return job_class or "runner_lost"
 	except (ValueError, OSError, subprocess.TimeoutExpired):
 		return "unverified"
 
@@ -2567,6 +2605,233 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 	return 0
 
 
+# --- Dead review of a PR no pipeline issue links to (issue #10739) ----------
+# The poller (scripts/orchestrate_poll_process.sh run_review_dead_pr_retry_pass)
+# calls `review-dead-pr` at most once per tick, and only when its open-PR
+# GraphQL snapshot holds a candidate: an open same-repository PR whose head's
+# ai-review/head-gate status is `pending`, with no ladder-linked pipeline issue
+# and no terminal dead-review marker for that head. This helper is read-only:
+# it proves (or refuses) that the PR's newest review run for that head died on
+# runner infrastructure and returns one decision per candidate; the poller does
+# every write (marker comment, fresh dispatch, ai:needs-human, operator step).
+#
+# API reads: one list_review_runs listing per REVIEW_RUNNER_LOST_WRAPPERS entry
+# (at most REVIEW_DEAD_PR_MAX_PAGES pages of 100, created at or after the
+# oldest candidate's gate time minus REVIEW_RUNNER_LOST_LOOKBACK_MINUTES), one
+# repository GET for the default branch only when a PR-named dispatched run is
+# listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is empty, and per classified
+# candidate (at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK) the reads of
+# classify_infra_crash: one jobs GET for the newest attempt, at most
+# MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, for a signal or panel exit,
+# at most MAX_FAILED_JOBS_CLASSIFIED job-log GETs. Annotation and log text are
+# never printed or returned.
+REVIEW_DEAD_PR_MAX_PAGES = 10
+REVIEW_DEAD_PR_MAX_CANDIDATES = 20
+REVIEW_DEAD_PR_RETRY_AFTER_DEFAULT_MINUTES = 60
+# The classify_infra_crash verdicts that count as a review run dying on runner
+# infrastructure. INFRA_VERDICTS' `abandoned` (ci.yml's `lint` aggregate) and
+# `budget_timeout` (ai:ci-budget issues) do not apply to review runs.
+REVIEW_DEAD_PR_INFRA_VERDICTS = ("runner_lost", "memory_limit", "checkout_fetch", "action_resolution")
+# Run conclusions that mean no review ran at all; such a run is ignored when
+# choosing the newest relevant run. A `success` run is NOT ignored: the head
+# gate only turns `success` on the judge's merge-ready path, so a review that
+# finished normally can leave the gate pending, and re-dispatching then would
+# loop (recorded as not_infra instead).
+REVIEW_DEAD_PR_IGNORED_CONCLUSIONS = ("skipped", "neutral")
+
+
+def review_dead_pr_retry_after_minutes() -> int:
+	# REVIEW_DEAD_PR_RETRY_AFTER_MINUTES (default 60), re-validated here; any
+	# value other than a non-negative integer falls back to the default.
+	raw = os.environ.get("REVIEW_DEAD_PR_RETRY_AFTER_MINUTES", "").strip()
+	if re.fullmatch(r"[0-9]{1,6}", raw):
+		return int(raw)
+	return REVIEW_DEAD_PR_RETRY_AFTER_DEFAULT_MINUTES
+
+
+def _review_dead_pr_iso(value: object) -> datetime | None:
+	if not isinstance(value, str) or not INFRA_CRASH_SINCE_PATTERN.fullmatch(value):
+		return None
+	try:
+		parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	return parsed if parsed.tzinfo is not None else None
+
+
+def review_dead_pr_candidate(item: object) -> dict | None:
+	"""A validated candidate, or None when any field is malformed."""
+	if not isinstance(item, dict):
+		return None
+	pr, head, gate_run = item.get("pr"), item.get("head"), item.get("gate_run")
+	attempts, max_retries = item.get("attempts"), item.get("max_retries")
+	gate_created = _review_dead_pr_iso(item.get("gate_created_at"))
+	if not positive_number(pr) or not isinstance(head, str) or not SHA_PATTERN.fullmatch(head) \
+			or not head == head.lower() or gate_created is None \
+			or not (gate_run is None or positive_number(gate_run)) \
+			or type(attempts) is not int or attempts < 0 or type(max_retries) is not int or max_retries < 0:
+		return None
+	return {"pr": pr, "head": head, "gate_created": gate_created, "gate_run": gate_run,
+		"attempts": attempts, "max_retries": max_retries}
+
+
+def _review_dead_pr_out(pr: object, head: object, run: object, action: str, reason: str) -> dict:
+	return {
+		"pr": pr if positive_number(pr) else None,
+		"head": head if isinstance(head, str) and SHA_PATTERN.fullmatch(head) else None,
+		"run": run if positive_number(run) else None,
+		"action": action,
+		"reason": reason if REVIEW_RUNNER_LOST_REASON_PATTERN.fullmatch(reason) else "invalid",
+	}
+
+
+def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = None) -> list[dict]:
+	"""One decision per candidate: {pr, head, run, action, reason}.
+
+	``action`` is `dispatch` (reason = the infra verdict), `capped`
+	(reason cap_reached), `record` (reason not_infra / no_failed_review_run:
+	the poller writes a terminal marker for the head) or `skip` (nothing is
+	written; retried next tick).
+	"""
+	started = time.monotonic()
+	now = now or datetime.now(timezone.utc)
+	results: list[dict] = []
+	valid: list[dict] = []
+	for item in candidates[:REVIEW_DEAD_PR_MAX_CANDIDATES]:
+		candidate = review_dead_pr_candidate(item)
+		if candidate is None:
+			pr = item.get("pr") if isinstance(item, dict) else None
+			results.append(_review_dead_pr_out(pr, None, None, "skip", "invalid_candidate"))
+			continue
+		valid.append(candidate)
+	if not valid:
+		return results
+
+	def skip_all(reason: str) -> list[dict]:
+		return results + [_review_dead_pr_out(c["pr"], c["head"], None, "skip", reason) for c in valid]
+
+	oldest = min(candidate["gate_created"] for candidate in valid)
+	cutoff = oldest - timedelta(minutes=REVIEW_RUNNER_LOST_LOOKBACK_MINUTES)
+	cutoff_iso = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+	runs: list[dict] = []
+	truncated: list[str] = []
+	for wrapper in REVIEW_RUNNER_LOST_WRAPPERS:
+		try:
+			runs.extend(list_review_runs(repo, wrapper, cutoff_iso, max_pages=REVIEW_DEAD_PR_MAX_PAGES,
+				truncated_out=truncated))
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			# Without every listing the newest review run cannot be proven.
+			return skip_all("listing_unavailable")
+	default_branch = ""
+	if any(review_run_dispatch_title(run) is not None for run in runs):
+		default_branch = review_runner_lost_default_branch(repo)
+		if not default_branch:
+			return skip_all("default_branch_unavailable")
+	try:
+		dispatched_now = review_runner_lost_skip_prs()
+	except OSError:
+		return skip_all("skip_list_unavailable")
+	by_pr: dict[int, list[dict]] = {}
+	for run in runs:
+		number = review_run_pr(run, default_branch)
+		if number is not None:
+			by_pr.setdefault(number, []).append(run)
+	retry_after = timedelta(minutes=review_dead_pr_retry_after_minutes())
+	classified = 0
+	for candidate in valid:
+		pr, head = candidate["pr"], candidate["head"]
+		if pr in dispatched_now:
+			results.append(_review_dead_pr_out(pr, head, None, "skip", "dispatched_this_tick"))
+			continue
+		pr_runs = by_pr.get(pr, [])
+		if not pr_runs and truncated:
+			results.append(_review_dead_pr_out(pr, head, None, "skip", "listing_truncated"))
+			continue
+		relevant = [run for run in pr_runs
+			if (candidate["gate_run"] is not None and run["id"] == candidate["gate_run"])
+			or (run["event"] == "workflow_dispatch"
+				and datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) >= candidate["gate_created"])
+			or (run["event"] == "pull_request" and review_run_head(run) == head)]
+		relevant = [run for run in relevant
+			if not (run["status"] == "completed" and run.get("conclusion") in REVIEW_DEAD_PR_IGNORED_CONCLUSIONS)]
+		if not relevant:
+			reason = "listing_truncated" if truncated else "no_failed_review_run"
+			results.append(_review_dead_pr_out(pr, head, None, "skip" if truncated else "record", reason))
+			continue
+		newest = max(relevant, key=_review_run_order)
+		run_id = newest["id"]
+		if newest["status"] != "completed":
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "in_flight"))
+			continue
+		if newest.get("conclusion") not in ("failure", "cancelled"):
+			results.append(_review_dead_pr_out(pr, head, run_id, "record", "not_infra"))
+			continue
+		ended = _review_dead_pr_iso(newest.get("updated_at"))
+		if ended is None:
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "unverified"))
+			continue
+		if now - ended < retry_after:
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "too_recent"))
+			continue
+		if classified >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK \
+				or time.monotonic() - started > REVIEW_RUNNER_LOST_DEADLINE_SECONDS:
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "tick_cap"))
+			continue
+		classified += 1
+		verdict = classify_infra_crash(repo, run_id, attempt=newest["run_attempt"], read_logs=True,
+			deadline=started + REVIEW_RUNNER_LOST_DEADLINE_SECONDS,
+			include_cancelled_jobs=True, job_infra_classes=True)
+		if verdict in REVIEW_DEAD_PR_INFRA_VERDICTS:
+			if candidate["attempts"] < candidate["max_retries"]:
+				results.append(_review_dead_pr_out(pr, head, run_id, "dispatch", verdict))
+			else:
+				results.append(_review_dead_pr_out(pr, head, run_id, "capped", "cap_reached"))
+		elif verdict in ("genuine", "clean"):
+			results.append(_review_dead_pr_out(pr, head, run_id, "record", "not_infra"))
+		else:
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "unverified"))
+	return results
+
+
+def review_dead_pr_cli(argv: list[str]) -> int:
+	"""`review-dead-pr --repo <o/r> --candidates <path> --out <path>`; always returns 0.
+
+	--candidates holds a JSON array of at most REVIEW_DEAD_PR_MAX_CANDIDATES
+	items `{pr, head, gate_created_at, gate_run|null, attempts, max_retries}`.
+	Writes the review_dead_pr_process decisions as one JSON array to --out
+	(an empty array on bad arguments or any error). REVIEW_DEAD_PR_RETRY_AFTER_MINUTES
+	(default 60), REVIEW_RUNNER_LOST_SKIP_PRS_FILE (default empty) and
+	REVIEW_RUNNER_LOST_DEFAULT_BRANCH (default empty: read once when needed)
+	come from the environment. Nothing contractual is printed: the poller owns
+	the REVIEW_DEAD_PR_RETRY log prefix.
+	"""
+	values = {"--repo": "", "--candidates": "", "--out": ""}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("::warning::review-dead-pr invalid arguments", file=sys.stderr)
+			return 0
+		values[flag] = args.pop(0)
+	if not values["--out"]:
+		print("::warning::review-dead-pr invalid arguments", file=sys.stderr)
+		return 0
+	result: list[dict] = []
+	try:
+		if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"]:
+			raise ValueError("invalid_repo")
+		candidates = json.loads(Path(values["--candidates"]).read_text(encoding="utf-8"))
+		if not isinstance(candidates, list):
+			raise ValueError("invalid_candidates")
+		result = review_dead_pr_process(values["--repo"], candidates)
+	except Exception as exc:  # noqa: BLE001 - fail open: no decision means no write this tick
+		# Class name only (never the message, which may carry API text).
+		print(f"::warning::review-dead-pr unexpected {type(exc).__name__}", file=sys.stderr)
+		result = []
+	Path(values["--out"]).write_text(json.dumps(result), encoding="utf-8")
+	return 0
+
+
 def main() -> None:
 	if sys.argv[1:2] == ["classify-run"]:
 		raise SystemExit(classify_run_cli(sys.argv[2:]))
@@ -2580,6 +2845,8 @@ def main() -> None:
 		raise SystemExit(classify_review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-inherited"]:
 		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["review-dead-pr"]:
+		raise SystemExit(review_dead_pr_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
 	try:
 		prs = json.loads(Path(path).read_text(encoding="utf-8"))

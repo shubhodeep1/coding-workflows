@@ -1,0 +1,616 @@
+#!/usr/bin/env python3
+"""Dead-review retry for PRs no pipeline issue links to (issue #10739).
+
+A PR opened outside the pipeline whose review run died on runner
+infrastructure kept ai-review/head-gate=pending forever once the single
+runner-lost rerun (#10458) was used up (tele-funtoken-msg-scoring #5990,
+binance-blessings #827). These tests drive:
+
+- the poller's real open-PR GraphQL batch, _review_dead_pr_retry_decide and
+  run_review_dead_pr_retry_pass with a fake `gh`, a fake dispatch helper and
+  fake scripts/ci_cancelled_rerun.py / scripts/operator_step_issue.py;
+- scripts/ci_cancelled_rerun.py review-dead-pr (review_dead_pr_process) and
+  the classify_infra_crash keyword flags with a fake `gh api`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+POLLER = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
+HELPER_PATH = REPO_ROOT / "scripts" / "ci_cancelled_rerun.py"
+AGENTS_FRAGMENT = REPO_ROOT / "agents.d" / "10739-review-dead-pr-retry.md"
+CHANGELOG_FRAGMENT = REPO_ROOT / "changelog.d" / "10739-review-dead-pr-retry.md"
+
+SPEC = importlib.util.spec_from_file_location("ci_cancelled_rerun_dead_pr", HELPER_PATH)
+assert SPEC is not None and SPEC.loader is not None
+HELPER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(HELPER)
+
+LOGIN = "pipeline-bot"
+HEAD_A = "a" * 40
+HEAD_B = "b" * 40
+GATE_RUN = 77
+BATCH_START = "declare -A _STANDALONE_CLEAN_PRS=()"
+BATCH_END = "for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do"
+MARKER_TAG = "ai:dead-review-retry:v1"
+
+
+def _require_jq() -> None:
+	if shutil.which("jq") is None:
+		raise unittest.SkipTest("jq binary not available in test environment")
+
+
+def _iso(epoch: float) -> str:
+	return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _bash_function(script: str, signature: str) -> str:
+	start = script.index(signature)
+	end = script.index("\n}\n", start) + 3
+	return script[start:end]
+
+
+# ---------------------------------------------------------------------------
+# Poller pass
+# ---------------------------------------------------------------------------
+
+def _row(number: int, head: str = HEAD_A, cross: bool | None = False, owner: str | None = "o", draft: bool = False) -> dict:
+	row = {"number": number, "headRefName": f"fix/{number}", "headRefOid": head, "baseRefName": "main", "isDraft": draft}
+	if cross is not None:
+		row["isCrossRepository"] = cross
+	if owner is not None:
+		row["headRepositoryOwner"] = {"login": owner}
+	return row
+
+
+def _node(number: int, comments: list[tuple[str, str]] = (), head: str = HEAD_A, labels: tuple[str, ...] = (),
+		closing: tuple[tuple[int, tuple[str, ...]], ...] = (), gate_state: str | None = "PENDING",
+		gate_age: float = 5 * 3600, gate_url: str | None = None, status_oid: str | None = None, draft: bool = False) -> dict:
+	status = None
+	if gate_state is not None:
+		status = {"context": {"state": gate_state, "createdAt": _iso(time.time() - gate_age),
+			"targetUrl": gate_url if gate_url is not None else f"https://github.com/o/r/actions/runs/{GATE_RUN}"}}
+	return {
+		"number": number, "state": "OPEN", "headRefName": f"fix/{number}", "headRefOid": head, "isDraft": draft,
+		"mergeStateStatus": "BLOCKED", "updatedAt": _iso(time.time()),
+		"labels": {"nodes": [{"name": name} for name in labels]},
+		"closingIssuesReferences": {"totalCount": len(closing),
+			"nodes": [{"number": n, "labels": {"nodes": [{"name": x} for x in names]}} for n, names in closing]},
+		"comments": {"pageInfo": {"hasPreviousPage": False},
+			"nodes": [{"body": body, "databaseId": i + 1, "author": {"login": author}} for i, (author, body) in enumerate(comments)]},
+		"commits": {"nodes": [{"commit": {"oid": status_oid or head, "status": status}}]},
+	}
+
+
+def _dead(head: str = HEAD_A, n: int = 1, at: float | None = None, extra: str = "") -> str:
+	at_text = f" at={int(at if at is not None else time.time() - 3 * 3600)}"
+	return f"Dead-review retry: dispatched.\n\n<!-- {MARKER_TAG} head={head} n={n}{at_text} run=9{extra} -->"
+
+
+FAKE_HELPER = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+vals = dict(zip(args[1::2], args[2::2]))
+seen = os.environ["FAKE_HELPER_SEEN"]
+with open(seen, "w", encoding="utf-8") as fh:
+	json.dump({"argv": args, "candidates": json.load(open(vals["--candidates"], encoding="utf-8")),
+		"skip_file": os.environ.get("REVIEW_RUNNER_LOST_SKIP_PRS_FILE", ""),
+		"after": os.environ.get("REVIEW_DEAD_PR_RETRY_AFTER_MINUTES", "")}, fh)
+with open(vals["--out"], "w", encoding="utf-8") as fh:
+	fh.write(os.environ.get("FAKE_HELPER_OUT", "[]"))
+sys.exit(int(os.environ.get("FAKE_HELPER_RC", "0")))
+'''
+
+FAKE_OPERATOR_STEP = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+steps = json.load(open(args[args.index("--steps-file") + 1], encoding="utf-8"))
+with open(os.environ["FAKE_OPSTEP_LOG"], "a", encoding="utf-8") as fh:
+	fh.write(json.dumps({"args": args, "steps": steps}) + "\n")
+with open(os.environ["EVENTS"], "a", encoding="utf-8") as fh:
+	fh.write("opstep\n")
+'''
+
+
+def _run_pass(rows: list[dict], nodes: list[dict], helper_out: object = (), helper_rc: int = 0, helper_raw: str | None = None,
+		dispatch_rc: dict[int, int] | None = None, fail_label: bool = False, fail_comment: bool = False,
+		fail_graphql: bool = False, dump_map: bool = False, with_helper: bool = True) -> dict:
+	_require_jq()
+	script = POLLER.read_text(encoding="utf-8")
+	batch = script[script.index(BATCH_START):script.index(BATCH_END)]
+	constants = "\n".join(re.findall(r"^(?:ISSUELESS_REVIEW_RETRY_[A-Z_]+=(?:'[^'\n]*'|\"[^\"\n]*\")|REVIEW_DEAD_PR_RETRY_(?:MAX_PER_CYCLE|MAX_CANDIDATES)=[0-9]+|REVIEW_DEAD_PR_RETRY_MARKER_TAG=\"[^\"\n]*\")$", script, re.MULTILINE))
+	functions = (_bash_function(script, "_review_dead_pr_retry_decide() {")
+		+ _bash_function(script, "run_review_dead_pr_retry_pass() {"))
+	dispatch_rc = dispatch_rc or {}
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		(tmp_path / "scripts").mkdir()
+		if with_helper:
+			helper = tmp_path / "scripts" / "ci_cancelled_rerun.py"
+			helper.write_text(FAKE_HELPER, encoding="utf-8")
+		opstep = tmp_path / "scripts" / "operator_step_issue.py"
+		opstep.write_text(FAKE_OPERATOR_STEP, encoding="utf-8")
+		prs_file = tmp_path / "prs.json"
+		prs_file.write_text(json.dumps(rows), encoding="utf-8")
+		graphql_file = tmp_path / "graphql.json"
+		graphql_file.write_text(json.dumps({"data": {"repository": {f"p{n['number']}": n for n in nodes}}}), encoding="utf-8")
+		events = tmp_path / "events.log"
+		post_dir = tmp_path / "posts"
+		post_dir.mkdir()
+		seen = tmp_path / "seen.json"
+		opstep_log = tmp_path / "opstep.log"
+		cases = "".join(f"{n}) return {rc} ;; " for n, rc in dispatch_rc.items())
+		lines = [
+			"set -euo pipefail",
+			"GITHUB_REPOSITORY=o/r",
+			constants,
+			"REVIEW_DEAD_PR_RETRY_AFTER_MINUTES=60",
+			"REVIEW_DEAD_PR_MAX_RETRIES=3",
+			"STANDALONE_CONFLICT_ATTEMPTS_MARKER='<!-- ai:standalone-conflict-attempts:v1 '",
+			f"STANDALONE_PRS=\"$(cat {shlex.quote(str(prs_file))})\"",
+			"STANDALONE_COUNT=\"$(printf '%s' \"${STANDALONE_PRS}\" | jq 'length')\"",
+			"_conflict_sweep_list_failed=false",
+			"_CONFLICT_DISPATCH_TRACKER=/tmp/tracker-file",
+			f"GRAPHQL_FILE={shlex.quote(str(graphql_file))}",
+			f"EVENTS={shlex.quote(str(events))}",
+			"export EVENTS",
+			f"POST_DIR={shlex.quote(str(post_dir))}",
+			"gh() {",
+			f"  if [ \"${{2:-}}\" = graphql ]; then [ {1 if fail_graphql else 0} = 0 ] || return 1; cat \"${{GRAPHQL_FILE}}\"; return 0; fi",
+			f"  if [ {1 if fail_label else 0} = 1 ] && [[ \"${{2:-}}\" == */labels ]]; then return 1; fi",
+			f"  if [ {1 if fail_comment else 0} = 1 ] && [[ \"${{2:-}}\" == */comments ]]; then return 1; fi",
+			"  local prev='' arg n",
+			"  n=\"$(ls \"${POST_DIR}\" | wc -l | tr -d ' ')\"",
+			"  for arg in \"$@\"; do",
+			"    if [ \"${prev}\" = -f ]; then printf '%s' \"${arg}\" > \"${POST_DIR}/${n}.field\"; fi",
+			"    prev=\"${arg}\"",
+			"  done",
+			"  printf '%s\\n' \"$2\" > \"${POST_DIR}/${n}.path\"",
+			"  printf 'post %s\\n' \"$2\" >> \"${EVENTS}\"",
+			"  return 0",
+			"}",
+			"gh_retry() { \"$@\"; }",
+			"UNBLOCK_TRUSTED_LOGIN=''",
+			f"unblock_trusted_login() {{ UNBLOCK_TRUSTED_LOGIN={shlex.quote(LOGIN)}; printf '%s' \"${{UNBLOCK_TRUSTED_LOGIN}}\"; }}",
+			f"_dispatch_review_for_conflicts() {{ printf 'dispatch %s %s\\n' \"$1\" \"$2\" >> \"${{EVENTS}}\"; case \"$1\" in {cases}esac; return 0; }}",
+			batch,
+			functions,
+		]
+		if dump_map:
+			lines.append('for _k in "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}"; do printf "ENTRY %s %s\\n" "${_k}" "${_STANDALONE_ISSUELESS_RETRY_STATE[${_k}]}"; done')
+		lines.append('run_review_dead_pr_retry_pass || echo "REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=error rc=$?"')
+		lines.append('echo "SLICE_DONE"')
+		harness = tmp_path / "harness.sh"
+		harness.write_text("\n".join(lines) + "\n", encoding="utf-8")
+		env = {k: v for k, v in os.environ.items() if not k.startswith(("AI_COMMENT_", "REVIEW_DEAD_PR_"))}
+		env.update({
+			"FAKE_HELPER_SEEN": str(seen), "FAKE_HELPER_RC": str(helper_rc), "FAKE_OPSTEP_LOG": str(opstep_log),
+			"FAKE_HELPER_OUT": helper_raw if helper_raw is not None else json.dumps(list(helper_out)),
+			"PYTHONDONTWRITEBYTECODE": "1",
+		})
+		result = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=120, cwd=tmp, env=env)
+		posts = []
+		for path_file in sorted(post_dir.glob("*.path"), key=lambda p: int(p.stem)):
+			field = post_dir / f"{path_file.stem}.field"
+			posts.append((path_file.read_text(encoding="utf-8").strip(), field.read_text(encoding="utf-8") if field.exists() else ""))
+		entries = {}
+		for line in result.stdout.splitlines():
+			if line.startswith("ENTRY "):
+				_, num, payload = line.split(" ", 2)
+				entries[int(num)] = json.loads(payload)
+		assert result.returncode == 0, result.stderr
+		assert "SLICE_DONE" in result.stdout, result.stderr
+		return {
+			"stdout": result.stdout,
+			"lines": [line for line in result.stdout.splitlines() if line.startswith("REVIEW_DEAD_PR_RETRY ")],
+			"events": events.read_text(encoding="utf-8").splitlines() if events.exists() else [],
+			"posts": posts,
+			"seen": json.loads(seen.read_text(encoding="utf-8")) if seen.exists() else None,
+			"opsteps": [json.loads(x) for x in opstep_log.read_text(encoding="utf-8").splitlines()] if opstep_log.exists() else [],
+			"entries": entries,
+		}
+
+
+def _out(pr: int, action: str, reason: str, head: str = HEAD_A, run: int | None = 501) -> dict:
+	return {"pr": pr, "head": head, "run": run, "action": action, "reason": reason}
+
+
+def test_entry_carries_gate_status_and_dead_markers_only_when_present() -> None:
+	nodes = [
+		_node(1, [(LOGIN, _dead(n=2, extra=" verdict=not_infra")), ("x", "hi")]),
+		_node(2, status_oid=HEAD_B),
+		_node(3, gate_url="https://github.com/evil/r/actions/runs/5"),
+	]
+	run = _run_pass([_row(1), _row(2), _row(3)], nodes, dump_map=True)
+	entry = run["entries"][1]
+	assert entry["gate_status"]["state"] == "PENDING" and entry["gate_status"]["run"] == str(GATE_RUN)
+	assert entry["comments"][0]["dead"] == {"head": HEAD_A, "n": "2", "at": entry["comments"][0]["dead"]["at"],
+		"verdict": "not_infra", "capped": "", "run": "9"}
+	assert entry["comments"][1] == {"a": "x", "fail": None, "retry": None}
+	# A status of another commit is not the head gate; a foreign run URL is no anchor.
+	assert "gate_status" not in run["entries"][2]
+	assert run["entries"][3]["gate_status"]["run"] == ""
+
+
+def test_infra_dead_review_without_linked_issue_is_redispatched_marker_first() -> None:
+	run = _run_pass([_row(5990)], [_node(5990)], helper_out=[_out(5990, "dispatch", "runner_lost")])
+	assert run["seen"]["candidates"] == [{"pr": 5990, "head": HEAD_A, "gate_created_at": run["seen"]["candidates"][0]["gate_created_at"],
+		"gate_run": GATE_RUN, "attempts": 0, "max_retries": 3}]
+	assert run["seen"]["argv"][:3] == ["review-dead-pr", "--repo", "o/r"]
+	assert run["seen"]["skip_file"] == "/tmp/tracker-file" and run["seen"]["after"] == "60"
+	assert run["events"] == ["post repos/o/r/issues/5990/comments", "dispatch 5990 fix/5990"]
+	path, body = run["posts"][0]
+	assert re.search(rf"\n<!-- {MARKER_TAG} head={HEAD_A} n=1 at=[1-9][0-9]{{9}} run=501 -->\Z", body)
+	assert run["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=5990 head={HEAD_A} attempt=1 outcome=dispatched reason=runner_lost"]
+
+
+def test_review_failed_on_findings_is_recorded_not_redispatched() -> None:
+	run = _run_pass([_row(7)], [_node(7)], helper_out=[_out(7, "record", "not_infra")])
+	assert not any(e.startswith("dispatch") for e in run["events"])
+	assert len(run["posts"]) == 1
+	assert run["posts"][0][1].endswith(f"<!-- {MARKER_TAG} head={HEAD_A} n=0 run=501 verdict=not_infra -->")
+	assert run["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=7 head={HEAD_A} attempt=0 outcome=skipped reason=not_infra marker=written"]
+	# The recorded verdict stops the pass for this head on later ticks (no helper call).
+	again = _run_pass([_row(7)], [_node(7, [(LOGIN, run["posts"][0][1])])])
+	assert again["seen"] is None and again["posts"] == []
+	assert again["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=7 head={HEAD_A} attempt=0 outcome=skipped reason=not_infra_recorded"]
+	# Another pipeline re-dispatch marker for the head re-opens it.
+	retry = f"x\n\n<!-- issueless-review-retry:v1 head={HEAD_A} support={'c' * 40} -->"
+	reopened = _run_pass([_row(7)], [_node(7, [(LOGIN, run["posts"][0][1]), (LOGIN, retry)])], helper_out=[])
+	assert reopened["seen"] is not None and reopened["seen"]["candidates"][0]["pr"] == 7
+
+
+def test_cap_adds_needs_human_operator_step_and_capped_marker() -> None:
+	comments = [(LOGIN, _dead(n=k)) for k in (1, 2, 3)]
+	run = _run_pass([_row(827)], [_node(827, comments)], helper_out=[_out(827, "capped", "cap_reached")])
+	assert run["seen"]["candidates"][0]["attempts"] == 3
+	assert run["events"] == ["post repos/o/r/issues/827/labels", "opstep", "post repos/o/r/issues/827/comments"]
+	assert run["posts"][0][1] == "labels[]=ai:needs-human"
+	assert run["posts"][1][1].endswith(f"<!-- {MARKER_TAG} head={HEAD_A} n=3 capped=1 -->")
+	(step,) = run["opsteps"]
+	args = step["args"]
+	assert args[0] == "upsert" and args[args.index("--key") + 1] == "dead-review-pr-827"
+	assert args[args.index("--source") + 1] == f"PR #827 head {HEAD_A[:12]}"
+	assert step["steps"][0]["title"] == "Review for PR #827 keeps dying on runner infrastructure"
+	assert run["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=827 head={HEAD_A} attempt=3 outcome=capped reason=cap_reached marker=written"]
+	# Label failure: nothing else is written, so the next tick retries.
+	failed = _run_pass([_row(827)], [_node(827, comments)], helper_out=[_out(827, "capped", "cap_reached")], fail_label=True)
+	assert failed["events"] == [] and failed["opsteps"] == []
+	assert failed["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=827 head={HEAD_A} attempt=3 outcome=capped reason=label_failed"]
+	# Once capped, the head is skipped (the label also excludes it).
+	done = _run_pass([_row(827)], [_node(827, comments + [(LOGIN, run["posts"][1][1])])])
+	assert done["seen"] is None and done["lines"][0].endswith("reason=already_capped")
+
+
+def test_changed_head_resets_the_count() -> None:
+	comments = [(LOGIN, _dead(head=HEAD_B, n=k)) for k in (1, 2, 3)] + [(LOGIN, _dead(head=HEAD_B, n=3, extra=" capped=1"))]
+	run = _run_pass([_row(5961)], [_node(5961, comments)], helper_out=[_out(5961, "dispatch", "memory_limit")])
+	assert run["seen"]["candidates"][0]["attempts"] == 0
+	assert run["events"][-1] == "dispatch 5961 fix/5961"
+	assert run["lines"][-1].endswith("attempt=1 outcome=dispatched reason=memory_limit")
+
+
+def test_untrusted_markers_do_not_count() -> None:
+	comments = [("someone", _dead(n=3, extra=" capped=1")), ("someone", _dead(n=9))]
+	run = _run_pass([_row(4)], [_node(4, comments)], helper_out=[])
+	assert run["seen"]["candidates"][0]["attempts"] == 0
+
+
+def test_failed_reads_fail_open_without_writes() -> None:
+	for kwargs in ({"helper_rc": 3}, {"helper_raw": "not json"}, {"helper_raw": "{}"}):
+		run = _run_pass([_row(1)], [_node(1)], **kwargs)
+		assert run["events"] == [], kwargs
+		assert run["lines"][-1].startswith("REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=helper_error"), kwargs
+	prefetch = _run_pass([_row(1)], [_node(1)], fail_graphql=True)
+	assert prefetch["events"] == [] and prefetch["seen"] is None
+	assert prefetch["lines"] == ["REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=prefetch_unavailable"]
+	missing = _run_pass([_row(1)], [_node(1)], with_helper=False)
+	assert missing["events"] == []
+	assert missing["lines"] == ["REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=helper_missing"]
+	marker = _run_pass([_row(1)], [_node(1)], helper_out=[_out(1, "dispatch", "runner_lost")], fail_comment=True)
+	assert not any(e.startswith("dispatch") for e in marker["events"])
+	assert marker["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=1 outcome=skipped reason=marker_write_failed"]
+
+
+def test_local_filters_skip_without_helper_call() -> None:
+	rows = [_row(1), _row(2, cross=True), _row(3), _row(4), _row(5), _row(6), _row(7), _row(8, owner="other")]
+	nodes = [
+		_node(1, closing=((9, ("ai:done",)),)),
+		_node(2),
+		_node(3, draft=True),
+		_node(4, labels=("ai:needs-human",)),
+		_node(5, gate_age=600),
+		_node(6, gate_state="SUCCESS"),
+		_node(7, gate_state=None),
+		_node(8),
+	]
+	run = _run_pass(rows, nodes)
+	assert run["seen"] is None and run["events"] == []
+	reasons = {int(re.search(r"pr=([0-9]+)", line)[1]): re.search(r"reason=(\S+)", line)[1] for line in run["lines"]}
+	assert reasons == {1: "linked_pipeline_issue", 2: "fork_or_unknown_head", 3: "draft", 4: "excluded_label", 8: "fork_or_unknown_head"}
+	# A linked issue that is not on the stall ladder does not block the pass.
+	unlinked = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[])
+	assert unlinked["seen"]["candidates"][0]["pr"] == 1
+	# A recent dispatch marker makes the head too recent (silent).
+	recent = _run_pass([_row(1)], [_node(1, [(LOGIN, _dead(n=1, at=time.time() - 60))])])
+	assert recent["seen"] is None and recent["lines"] == []
+
+
+def test_cycle_cap_and_foreign_helper_output() -> None:
+	rows = [_row(n) for n in range(1, 8)]
+	nodes = [_node(n) for n in range(1, 8)]
+	run = _run_pass(rows, nodes, helper_out=[_out(n, "dispatch", "runner_lost") for n in range(1, 8)])
+	assert sum(e.startswith("dispatch") for e in run["events"]) == 5
+	assert sum("reason=cycle_cap" in line for line in run["lines"]) == 2
+	forged = _run_pass([_row(1), _row(2)], [_node(1), _node(2)], helper_out=[
+		_out(3, "dispatch", "runner_lost"), _out(1, "dispatch", "runner_lost", head=HEAD_B),
+		_out(2, "dispatch", "runner_lost; rm"), {"pr": "2", "head": HEAD_A, "action": "dispatch", "reason": "x"}])
+	# Nothing is written; an item for a sent PR with no run id is only logged.
+	assert forged["events"] == []
+	assert forged["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=2 head={HEAD_A} attempt=0 outcome=skipped reason=invalid_helper_output"]
+
+
+def test_dispatch_outcomes() -> None:
+	run = _run_pass([_row(1), _row(2)], [_node(1), _node(2)], helper_out=[_out(1, "dispatch", "runner_lost"), _out(2, "dispatch", "runner_lost")],
+		dispatch_rc={1: 2, 2: 1})
+	assert run["lines"][0].endswith("attempt=1 outcome=skipped reason=in_flight")
+	assert run["lines"][1].endswith("attempt=1 outcome=skipped reason=dispatch_failed")
+
+
+def test_pass_wiring_and_alias_field() -> None:
+	script = POLLER.read_text(encoding="utf-8")
+	alias_line = next(line for line in script.splitlines() if 'p${_standalone_num}: pullRequest(number: ${_standalone_num})' in line)
+	assert 'commits(last: 1) { nodes { commit { oid status { context(name: \\"ai-review/head-gate\\") { state createdAt targetUrl } } } } }' in alias_line
+	gate_lib = (REPO_ROOT / "scripts" / "review_head_gate.sh").read_text(encoding="utf-8")
+	assert 'REVIEW_HEAD_GATE_CONTEXT="ai-review/head-gate"' in gate_lib
+	requeue = script.index('\nrun_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE outcome=skipped reason=error rc=$?"\n')
+	call = script.index('\nrun_review_dead_pr_retry_pass || echo "REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=error rc=$?"\n')
+	restore = script.rindex("\n_standalone_sweep_alert_level_restore")
+	assert requeue < call < restore
+	assert script.count("\nrun_review_dead_pr_retry_pass ") == 1
+	body = _bash_function(script, "run_review_dead_pr_retry_pass() {")
+	assert '_dispatch_review_for_conflicts "${pr}" "${head_ref}"' in body
+	assert "retrigger_review" not in body
+	assert "timeout 300 python3 scripts/ci_cancelled_rerun.py review-dead-pr" in body
+	for line in re.findall(r'echo "(REVIEW_DEAD_PR_RETRY [^"]*)"', body):
+		assert re.match(r"REVIEW_DEAD_PR_RETRY pr=\S+ head=\S+ attempt=\S+ outcome=(dispatched|capped|skipped) reason=", line), line
+	assert re.search(r'^REVIEW_DEAD_PR_RETRY_AFTER_MINUTES="\$\{REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60\}"$', script, re.MULTILINE)
+	assert re.search(r'^REVIEW_DEAD_PR_MAX_RETRIES="\$\{REVIEW_DEAD_PR_MAX_RETRIES:-3\}"$', script, re.MULTILINE)
+	assert re.search(r"^REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE=5$", script, re.MULTILINE)
+
+
+def test_fragments() -> None:
+	agents = AGENTS_FRAGMENT.read_text(encoding="utf-8")
+	assert '<!-- agents: section="Workflow architecture" -->' in agents
+	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in agents
+	assert "- `REVIEW_DEAD_PR_RETRY`" in agents
+	assert "\nLOG_PREFIX.name=REVIEW_DEAD_PR_RETRY\n" in agents + "\n"
+	changelog = CHANGELOG_FRAGMENT.read_text(encoding="utf-8")
+	assert changelog.startswith("<!-- changelog: added -->")
+	assert "Refs #10739." in changelog
+
+
+# ---------------------------------------------------------------------------
+# Helper: review-dead-pr
+# ---------------------------------------------------------------------------
+
+REPO = "o/r"
+NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+SHUTDOWN = "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled."
+
+
+def _ts(delta_hours: float) -> str:
+	return (NOW - timedelta(hours=delta_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def review_run(run_id: int, pr: int, head: str = HEAD_A, conclusion: str | None = "failure", status: str = "completed",
+		created_hours: float = 50, updated_hours: float = 49, event: str = "pull_request", attempt: int = 1) -> dict:
+	run = {"id": run_id, "status": status, "conclusion": conclusion, "event": event, "head_sha": head if event == "pull_request" else "c" * 40,
+		"head_branch": f"fix/{pr}" if event == "pull_request" else "main", "run_attempt": attempt,
+		"created_at": _ts(created_hours), "updated_at": _ts(updated_hours)}
+	if event == "pull_request":
+		run["pull_requests"] = [{"number": pr, "head": {"sha": head}}]
+		run["display_title"] = "some title"
+	else:
+		run["pull_requests"] = []
+		run["display_title"] = f"AI Review [pr:{pr}]"
+	return run
+
+
+def job(job_id: int, conclusion: str = "failure", steps: list | None = None) -> dict:
+	return {"id": job_id, "name": "review", "status": "completed", "conclusion": conclusion,
+		"check_run_url": f"https://api.github.com/repos/{REPO}/check-runs/{job_id}", "steps": steps if steps is not None else []}
+
+
+def note(message: str) -> dict:
+	return {"message": message, "annotation_level": "failure"}
+
+
+class FakeGh:
+	def __init__(self, runs=(), jobs=None, annotations=None, total=None, listing_error=False):
+		self.runs = list(runs)
+		self.jobs = jobs or {}
+		self.annotations = annotations or {}
+		self.total = total
+		self.listing_error = listing_error
+		self.calls = []
+
+	@staticmethod
+	def answer(argv, stdout="", returncode=0, stderr=""):
+		return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
+
+	def __call__(self, argv, **_kwargs):
+		self.calls.append(list(argv))
+		endpoint = next(part for part in argv if part.startswith("repos/"))
+		listing = re.fullmatch(rf"repos/{REPO}/actions/workflows/([^/]+)/runs", endpoint)
+		if listing:
+			if listing[1] != "ai-review.yml":
+				return self.answer(argv, returncode=1, stderr="gh: Not Found (HTTP 404)")
+			if self.listing_error:
+				return self.answer(argv, returncode=1, stderr="gh: Server Error (HTTP 502)")
+			page = int(next(part[len("page="):] for part in argv if part.startswith("page=")))
+			return self.answer(argv, json.dumps({"total_count": self.total if self.total is not None else len(self.runs),
+				"workflow_runs": self.runs[(page - 1) * 100: page * 100]}))
+		jobs = re.fullmatch(rf"repos/{REPO}/actions/runs/([0-9]+)/attempts/([0-9]+)/jobs", endpoint)
+		if jobs:
+			items = self.jobs.get(int(jobs[1]), [job(int(jobs[1]) * 10)])
+			return self.answer(argv, json.dumps({"total_count": len(items), "jobs": items}))
+		notes = re.fullmatch(rf"repos/{REPO}/check-runs/([0-9]+)/annotations", endpoint)
+		if notes:
+			return self.answer(argv, json.dumps(self.annotations.get(int(notes[1]), [note(SHUTDOWN), note("The operation was canceled.")])))
+		if re.fullmatch(rf"repos/{REPO}/actions/jobs/[0-9]+/logs", endpoint):
+			# A panel exit reads the job log; this one has no memory-cap line.
+			_kwargs["stdout"].write(b"2026-12-01T10:00:00Z All reviewers failed.\n")
+			return subprocess.CompletedProcess(argv, 0, stdout=None, stderr=b"")
+		raise AssertionError(f"unexpected call {argv}")
+
+	def writes(self):
+		return [call for call in self.calls if "POST" in call or "PATCH" in call]
+
+
+def candidate(pr: int, head: str = HEAD_A, attempts: int = 0, max_retries: int = 3, gate_run: int | None = None,
+		gate_hours: float = 50.5) -> dict:
+	return {"pr": pr, "head": head, "gate_created_at": _ts(gate_hours), "gate_run": gate_run,
+		"attempts": attempts, "max_retries": max_retries}
+
+
+def process(fake: FakeGh, candidates: list, env: dict | None = None) -> list[dict]:
+	environment = {"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": "", "REVIEW_RUNNER_LOST_DEFAULT_BRANCH": "main",
+		"REVIEW_DEAD_PR_RETRY_AFTER_MINUTES": "60"}
+	environment.update(env or {})
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake), mock.patch.dict(os.environ, environment):
+		return HELPER.review_dead_pr_process(REPO, candidates, now=NOW)
+
+
+def _single(results: list[dict]) -> tuple[str, str]:
+	(item,) = results
+	return item["action"], item["reason"]
+
+
+def test_helper_runner_lost_and_memory_limit_dispatch() -> None:
+	fake = FakeGh([review_run(11, 5990)])
+	results = process(fake, [candidate(5990, gate_run=11)])
+	assert results == [{"pr": 5990, "head": HEAD_A, "run": 11, "action": "dispatch", "reason": "runner_lost"}]
+	assert fake.writes() == []
+	fake = FakeGh([review_run(12, 1)], annotations={120: [note("reviewer failure_class=memory_limit"), note("Process completed with exit code 137.")]})
+	assert _single(process(fake, [candidate(1)])) == ("dispatch", "memory_limit")
+
+
+def test_helper_findings_failure_is_not_infra() -> None:
+	fake = FakeGh([review_run(13, 1)], annotations={130: [note("Process completed with exit code 1.")]})
+	assert _single(process(fake, [candidate(1)])) == ("record", "not_infra")
+	# A newest run that succeeded is a finished review, not a dead one.
+	fake = FakeGh([review_run(13, 1), review_run(14, 1, conclusion="success", created_hours=40, updated_hours=39)])
+	assert _single(process(fake, [candidate(1)])) == ("record", "not_infra")
+	# A skipped run is ignored; the older dead run is the newest relevant one.
+	fake = FakeGh([review_run(13, 1), review_run(14, 1, conclusion="skipped", created_hours=40, updated_hours=39)])
+	assert process(fake, [candidate(1)])[0]["run"] == 13
+
+
+def test_helper_in_flight_too_recent_and_no_run() -> None:
+	fake = FakeGh([review_run(13, 1, status="in_progress", conclusion=None)])
+	assert _single(process(fake, [candidate(1)])) == ("skip", "in_flight")
+	fake = FakeGh([review_run(13, 1, updated_hours=0.5)])
+	assert _single(process(fake, [candidate(1)])) == ("skip", "too_recent")
+	fake = FakeGh([review_run(13, 1, head=HEAD_B)])
+	assert _single(process(fake, [candidate(1)])) == ("record", "no_failed_review_run")
+	# A dispatched run created after the gate counts for the head.
+	fake = FakeGh([review_run(13, 1), review_run(15, 1, event="workflow_dispatch", created_hours=30, updated_hours=29)])
+	assert process(fake, [candidate(1)])[0]["run"] == 15
+
+
+def test_helper_listing_truncated_and_unavailable() -> None:
+	others = [review_run(1000 + i, 99, created_hours=1 + i / 1000) for i in range(1000)]
+	fake = FakeGh(others, total=5000)
+	assert _single(process(fake, [candidate(1)])) == ("skip", "listing_truncated")
+	fake = FakeGh(listing_error=True)
+	assert _single(process(fake, [candidate(1)])) == ("skip", "listing_unavailable")
+
+
+def test_helper_dispatched_this_tick(tmp_path: Path) -> None:
+	tracker = tmp_path / "tracker"
+	tracker.write_text("rb-judge:4\n1\n", encoding="utf-8")
+	fake = FakeGh([review_run(13, 1)])
+	assert _single(process(fake, [candidate(1)], env={"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": str(tracker)})) == ("skip", "dispatched_this_tick")
+
+
+def test_helper_cancelled_run_with_shutdown_jobs_dispatches() -> None:
+	fake = FakeGh([review_run(16, 1, conclusion="cancelled")], jobs={16: [job(160, conclusion="cancelled")]})
+	assert _single(process(fake, [candidate(1)])) == ("dispatch", "runner_lost")
+	manual = FakeGh([review_run(16, 1, conclusion="cancelled")], jobs={16: [job(160, conclusion="cancelled")]},
+		annotations={160: [note("The run was canceled by @someone.")]})
+	assert _single(process(manual, [candidate(1)])) == ("record", "not_infra")
+
+
+def test_helper_cap_and_classification_limit() -> None:
+	fake = FakeGh([review_run(11, 1)])
+	assert _single(process(fake, [candidate(1, attempts=3, max_retries=3)])) == ("capped", "cap_reached")
+	runs = [review_run(20 + n, n) for n in range(1, 8)]
+	fake = FakeGh(runs)
+	results = process(fake, [candidate(n) for n in range(1, 8)])
+	assert [r["action"] for r in results].count("dispatch") == 5
+	assert [r["reason"] for r in results].count("tick_cap") == 2
+	assert sum(1 for call in fake.calls if call[-1].endswith("/jobs") or any("/jobs" in p for p in call)) == 5
+
+
+def test_helper_invalid_candidates() -> None:
+	fake = FakeGh([review_run(11, 1)])
+	results = process(fake, [{"pr": 2, "head": "zz"}, candidate(1, head=HEAD_A.upper()), "x"])
+	assert [r["reason"] for r in results] == ["invalid_candidate"] * 3
+	assert results[0]["pr"] == 2 and fake.calls == []
+
+
+def test_helper_cli_writes_out_file(tmp_path: Path) -> None:
+	cands = tmp_path / "c.json"
+	out = tmp_path / "o.json"
+	cands.write_text(json.dumps([candidate(1)]), encoding="utf-8")
+	fake = FakeGh(listing_error=True)
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake), \
+			mock.patch.dict(os.environ, {"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": "", "REVIEW_RUNNER_LOST_DEFAULT_BRANCH": "main"}):
+		assert HELPER.review_dead_pr_cli(["--repo", REPO, "--candidates", str(cands), "--out", str(out)]) == 0
+	assert json.loads(out.read_text(encoding="utf-8"))[0]["reason"] == "listing_unavailable"
+	stdout = io.StringIO()
+	with contextlib.redirect_stdout(stdout):
+		assert HELPER.review_dead_pr_cli(["--repo", "bad repo", "--candidates", str(cands), "--out", str(out)]) == 0
+	assert json.loads(out.read_text(encoding="utf-8")) == [] and stdout.getvalue() == ""
+
+
+def test_classify_infra_crash_defaults_unchanged_and_new_classes() -> None:
+	cancelled = FakeGh(jobs={5: [job(50, conclusion="cancelled")]})
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=cancelled):
+		assert HELPER.classify_infra_crash(REPO, 5) == "clean"
+		assert HELPER.classify_infra_crash(REPO, 5, include_cancelled_jobs=True) == "runner_lost"
+	checkout_steps = [{"name": "Set up job", "conclusion": "success"}, {"name": "Checkout repository", "conclusion": "failure"},
+		{"name": "Run review", "conclusion": "skipped"}, {"name": "Complete job", "conclusion": "success"}]
+	fetch = FakeGh(jobs={6: [job(60, steps=checkout_steps)]},
+		annotations={60: [note("RPC failed; HTTP 408 curl 22 The requested URL returned error: 408"), note("The process '/usr/bin/git' failed with exit code 128")]})
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fetch):
+		assert HELPER.classify_infra_crash(REPO, 6) == "genuine"
+		assert HELPER.classify_infra_crash(REPO, 6, job_infra_classes=True) == "checkout_fetch"
+	resolve = FakeGh(jobs={7: [job(70, steps=[])]},
+		annotations={70: [note("Unable to resolve action `actions/checkout@v4`, unable to find version `v4`")]})
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=resolve):
+		assert HELPER.classify_infra_crash(REPO, 7) == "genuine"
+		assert HELPER.classify_infra_crash(REPO, 7, job_infra_classes=True) == "action_resolution"
+
+
+if __name__ == "__main__":
+	raise SystemExit(pytest.main([__file__, "-q"]))
