@@ -96,6 +96,8 @@ PLACEHOLDER_LINE_RE = re.compile(
 
 # Header line emitted by analyze_soft_errors.py:
 # `## Soft-error analyzer (status: <code>, model: ..., reasoning: ...)`
+# Any code is accepted; every code other than `ok` (call_failed,
+# claude_refused, api_skipped, analyser_empty, ...) is a non-ok status.
 ANALYSER_HEADER_RE = re.compile(
 	r"^##\s+Soft-error analyzer\s+\(status:\s*`(?P<status>[^`]+)`",
 	re.MULTILINE,
@@ -348,7 +350,7 @@ def build_summary(
 			finding_blocks.append(f"### {phase}\n{findings}")
 
 	# Status pill line — always emitted, lets operator spot analyser
-	# crashes (call_failed / api_skipped / unreadable) at a glance.
+	# crashes (call_failed / claude_refused / api_skipped / unreadable) at a glance.
 	pill = " ".join(f"{phase}={status}" for phase, status in statuses)
 	if pill:
 		lines.append(f"_status:_ {pill}")

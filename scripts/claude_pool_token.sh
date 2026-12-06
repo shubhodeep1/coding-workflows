@@ -9,12 +9,21 @@
 #   3. POST it to the broker; mask every returned token the moment it is
 #      parsed (spike S3: whitespace stripped first);
 #   4. run the Haiku probe per account (spike S8) in an empty directory and
-#      read the five_hour / seven_day utilisation (S7);
+#      read the five_hour / seven_day utilisation (S7); up to
+#      CLAUDE_POOL_PROBE_PARALLEL probes run at once, and the records are
+#      parsed and logged in broker order once every probe has finished;
 #   5. write the accounts under the gate, the one whose spare 7-day quota
 #      expires soonest first (ties to the
 #      alphabetically first name), to $CLAUDE_ENGINE_POOL_DIR
 #      (default $RUNNER_TEMP/claude-pool): `order`, `tokens/<NAME>` (0600)
-#      and `token` (the first account), which scripts/ai_engine.sh reads.
+#      and `token` (the first account), which scripts/ai_engine.sh reads;
+#   6. capacity tiers (claude-pool-capacity-tiers plan, Phase 1): read
+#      `tier_gates` (`claude_engine.py tier-gates`) and run `choose` again
+#      over the same probes for the standard and utility gates (no extra
+#      probes). Each tier gets `order.<tier>` (0600; empty when its `choose`
+#      is not `selected`) and `${CLAUDE_POOL_REASON_FILE}.<tier>` with its
+#      outcome. The core list stays `order` with `gate_utilization`. With
+#      CLAUDE_POOL_PROBE=false every list is the broker order.
 #
 # Outputs (GITHUB_OUTPUT): available=true|false, reason, accounts, pool_dir.
 # Any failure is available=false with a reason and exit 0, so the job runs
@@ -28,8 +37,16 @@
 #   CLAUDE_ENGINE_POOL_DIR   pool directory (default $RUNNER_TEMP/claude-pool)
 #   CLAUDE_POOL_PROBE        `false` skips the probes (order = broker order)
 #   CLAUDE_POOL_PROBE_TIMEOUT_SECS   per-probe limit (default 120)
+#   CLAUDE_POOL_PROBE_PARALLEL       probes run at once (default 4; 1-16; any
+#                            other value is 4 with a `CLAUDE_POOL
+#                            probe_parallel_invalid fallback=4` line; 1 is the
+#                            serial probe (spike S8) and the rollback). With more
+#                            than 1, each probe gets its own 0700 HOME and
+#                            CLAUDE_CONFIG_DIR under the pool's work directory.
 #   CLAUDE_POOL_REASON_FILE  the outcome token for ai_engine.sh
-#                            (default $RUNNER_TEMP/claude-pool-reason)
+#                            (default $RUNNER_TEMP/claude-pool-reason); the
+#                            tier outcomes go to <file>.standard and
+#                            <file>.utility
 #   CLAUDE_POOL_OIDC_RETRY_ENABLED   bounded retry of the OIDC token request
 #                            (default on; unset, empty or `true` in any case
 #                            is on, `false` is off, any other value is off
@@ -83,6 +100,12 @@ case "${pool_dir}" in
 		exit 0 ;;
 esac
 
+# The pool step's outcome file for scripts/ai_engine.sh; the capacity tiers
+# write <file>.standard and <file>.utility next to it.
+pool_reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}"
+# Tiers whose reason file this run already wrote (finish writes the rest).
+pool_tier_reasons_written=" "
+
 engine_py()
 {
 	PYTHONDONTWRITEBYTECODE=1 python3 "${script_dir}/claude_engine.py" "$@"
@@ -112,13 +135,69 @@ finish()
 	# (ai_engine_no_account_reason): `all_gated` is the capacity reason that
 	# lets a role fall back to codex (plan item 3e, D1). Written on every
 	# outcome so a stale value never survives; a failed write is ignored.
-	local reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}"
+	local reason_file="${pool_reason_file}" tier
 	(
 		umask 077
 		[ ! -L "${reason_file}" ] || rm -f -- "${reason_file}"
 		printf '%s\n' "${reason}" > "${reason_file}"
 	) 2>/dev/null || true
+	# A tier this run did not reach gets the core outcome, so no stale tier
+	# reason survives either. A failed pool overwrites every tier reason, also
+	# one the tier loop already wrote, so all roles see the same failure.
+	for tier in standard utility; do
+		if [ "${available}" = "true" ] && [[ "${pool_tier_reasons_written}" == *" ${tier} "* ]]; then
+			continue
+		fi
+		write_tier_reason "${tier}" "${reason}"
+	done
 	exit 0
+}
+
+write_tier_reason()
+{
+	local tier="$1" tier_reason="$2"
+	case "${tier}" in standard|utility) ;; *) return 1 ;; esac
+	# Returns 1 when the write fails and leaves the tier unmarked, so finish
+	# retries it; finish's own calls stay best-effort.
+	(
+		umask 077
+		[ ! -L "${pool_reason_file}.${tier}" ] || rm -f -- "${pool_reason_file}.${tier}"
+		printf '%s\n' "${tier_reason}" > "${pool_reason_file}.${tier}"
+	) 2>/dev/null || return 1
+	pool_tier_reasons_written="${pool_tier_reasons_written}${tier} "
+}
+
+# write_tier_files <tier> <reason> [names...]: `order.<tier>` (empty without
+# names) and the tier's reason file. A failed list write removes the list and
+# returns 1; the caller then fails the whole pool (pool_write_failed), since a
+# missing list would make ai_engine.sh read the wider core `order`.
+write_tier_files()
+{
+	local tier="$1" tier_reason="$2" tier_order
+	shift 2
+	case "${tier}" in standard|utility) ;; *) return 1 ;; esac
+	tier_order="${pool_dir}/order.${tier}"
+	if ! (
+		umask 077
+		[ ! -L "${tier_order}" ] || rm -f -- "${tier_order}"
+		# No set -e here: each write fails the subshell itself, not chmod.
+		if [ "$#" -gt 0 ]; then
+			printf '%s\n' "$@" > "${tier_order}" || exit 1
+		else
+			: > "${tier_order}" || exit 1
+		fi
+		chmod 0600 "${tier_order}"
+	) 2>/dev/null; then
+		rm -f -- "${tier_order}"
+		echo "CLAUDE_POOL tier=${tier} write_failed=true"
+		return 1
+	fi
+	# A missing tier reason would make ai_engine.sh read the core reason
+	# (`selected` -> no_credential, exit 76) for an empty tier list.
+	if ! write_tier_reason "${tier}" "${tier_reason}"; then
+		echo "CLAUDE_POOL tier=${tier} write_failed=true"
+		return 1
+	fi
 }
 
 [ ! -L "${pool_dir}" ] || finish false pool_dir_invalid
@@ -129,6 +208,19 @@ broker_url="$(engine_py config --config "${config}" --key broker_url 2>/dev/null
 audience="$(engine_py config --config "${config}" --key oidc_audience 2>/dev/null)" || finish false config_invalid
 probe_model="$(engine_py config --config "${config}" --key probe_model 2>/dev/null)" || finish false config_invalid
 gate="$(engine_py config --config "${config}" --key gate_utilization 2>/dev/null)" || finish false config_invalid
+# The standard and utility gates (core is gate_utilization). An unreadable
+# or malformed answer uses the core gate for both, today's behaviour.
+gate_standard="${gate}"
+gate_utility="${gate}"
+# Its stderr (an ignored invalid tier_gates value) stays in the job log.
+tier_gates_line="$(engine_py tier-gates --config "${config}")" || tier_gates_line=""
+tier_gate_re='(0?\.[0-9]+|1(\.0+)?)'
+if [[ "${tier_gates_line}" =~ ^core=${tier_gate_re}\ standard=${tier_gate_re}\ utility=${tier_gate_re}$ ]]; then
+	gate_standard="${BASH_REMATCH[3]}"
+	gate_utility="${BASH_REMATCH[5]}"
+else
+	echo "CLAUDE_POOL tier_gates_unavailable fallback=core"
+fi
 [ -n "${broker_url}" ] || finish false broker_not_configured
 if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
 	finish false oidc_unavailable
@@ -243,29 +335,89 @@ write_order()
 
 if [ "${probe_enabled}" = "false" ]; then
 	write_order "${accounts[@]}" || finish false pool_write_failed
+	# No readings: every tier gets the broker order.
+	write_tier_files standard probe_skipped "${accounts[@]}" || finish false pool_write_failed
+	write_tier_files utility probe_skipped "${accounts[@]}" || finish false pool_write_failed
 	finish true probe_skipped "${#accounts[@]}"
 fi
 command -v claude >/dev/null 2>&1 || finish false cli_missing
 
 # 4. One Haiku probe per account, in an empty directory with no settings.
+# Up to CLAUDE_POOL_PROBE_PARALLEL probes run at once (default 4, 1-16). The
+# raw value is never echoed, so it cannot inject a workflow command. With 1
+# the probes run one after another in today's environment (the rollback).
+probe_parallel_raw="${CLAUDE_POOL_PROBE_PARALLEL:-4}"
+if [[ "${probe_parallel_raw}" =~ ^[1-9][0-9]?$ ]] && [ "${probe_parallel_raw}" -le 16 ]; then
+	probe_parallel="${probe_parallel_raw}"
+else
+	probe_parallel=4
+	echo "CLAUDE_POOL probe_parallel_invalid fallback=4"
+fi
+# Concurrent CLIs must not share ~/.claude state, so with more than one probe
+# at once each gets its own HOME and CLAUDE_CONFIG_DIR (0700) under ${work}.
+probe_isolated_home=false
+[ "${probe_parallel}" -le 1 ] || probe_isolated_home=true
 mkdir -m 0700 "${work}/probe-cwd"
+
+# One probe, run in its own background subshell. The token is read inside
+# the subshell and reaches the CLI through its environment, never argv.
+_claude_pool_probe_one()
+{
+	local name="$1"
+	cd "${work}/probe-cwd" || exit 1
+	unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL GH_TOKEN GITHUB_TOKEN
+	# A token file that cannot be read fails the probe (probe_failed) at once.
+	CLAUDE_CODE_OAUTH_TOKEN="$(cat -- "${pool_dir}/tokens/${name}")" || exit 1
+	export CLAUDE_CODE_OAUTH_TOKEN
+	export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
+	if [ "${probe_isolated_home}" = true ]; then
+		export HOME="${work}/probe-home-${name}" CLAUDE_CONFIG_DIR="${work}/probe-home-${name}/.claude"
+	fi
+	timeout --kill-after=10s "${probe_timeout}s" claude -p --model "${probe_model}" \
+		--output-format stream-json --verbose --strict-mcp-config --setting-sources "" \
+		"Reply OK" < /dev/null > "${work}/probe-${name}.jsonl" 2> /dev/null
+}
+
+# Launch in broker order with at most probe_parallel running. `wait -n`
+# returns when any job ends (or at once with none left), so the counter can
+# over-count running jobs but never under-count them.
+probe_running=0
+for name in "${accounts[@]}"; do
+	if [ "${probe_running}" -ge "${probe_parallel}" ]; then
+		wait -n
+		probe_running=$((probe_running - 1))
+	fi
+	rm -f -- "${work}/probe-${name}.jsonl" "${work}/probe-rc-${name}"
+	if [ "${probe_isolated_home}" = true ]; then
+		rm -rf -- "${work}/probe-home-${name}"
+		if ! mkdir -m 0700 "${work}/probe-home-${name}" "${work}/probe-home-${name}/.claude"; then
+			printf '1\n' > "${work}/probe-rc-${name}"
+			continue
+		fi
+	fi
+	(
+		probe_one_rc=0
+		( _claude_pool_probe_one "${name}" ) || probe_one_rc=$?
+		printf '%s\n' "${probe_one_rc}" > "${work}/probe-rc-${name}"
+	) &
+	probe_running=$((probe_running + 1))
+done
+wait
+
+# Parse and log in broker order, so `probes` and the log keep their order.
 probes="["
 separator=""
 for name in "${accounts[@]}"; do
 	transcript="${work}/probe-${name}.jsonl"
-	probe_rc=0
-	(
-		cd "${work}/probe-cwd" || exit 1
-		unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL GH_TOKEN GITHUB_TOKEN
-		CLAUDE_CODE_OAUTH_TOKEN="$(cat -- "${pool_dir}/tokens/${name}")"
-		export CLAUDE_CODE_OAUTH_TOKEN
-		export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
-		timeout --kill-after=10s "${probe_timeout}s" claude -p --model "${probe_model}" \
-			--output-format stream-json --verbose --strict-mcp-config --setting-sources "" \
-			"Reply OK" < /dev/null > "${transcript}" 2> /dev/null
-	) || probe_rc=$?
-	record="$(engine_py probe-parse --account "${name}" --exit-code "${probe_rc}" < "${transcript}")" || record="{\"account\": \"${name}\", \"error\": \"probe_failed\"}"
-	rm -f -- "${transcript}"
+	probe_rc="$(cat -- "${work}/probe-rc-${name}" 2>/dev/null)"
+	[[ "${probe_rc}" =~ ^[0-9]+$ ]] || probe_rc=1
+	# A probe that ended before the CLI ran wrote no transcript; read nothing
+	# instead of printing a redirect error (the record is still probe_failed).
+	probe_input="${transcript}"
+	[ -f "${probe_input}" ] || probe_input=/dev/null
+	record="$(engine_py probe-parse --account "${name}" --exit-code "${probe_rc}" < "${probe_input}")" || record="{\"account\": \"${name}\", \"error\": \"probe_failed\"}"
+	rm -f -- "${transcript}" "${work}/probe-rc-${name}"
+	rm -rf -- "${work}/probe-home-${name}"
 	echo "CLAUDE_POOL probe $(printf '%s' "${record}" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(" ".join(f"{k}={r.get(k)}" for k in ("account","five_hour","seven_day","status","error")))')"
 	probes="${probes}${separator}${record}"
 	separator=","
@@ -279,6 +431,42 @@ if [ "${outcome}" != "selected" ]; then
 	finish false "${outcome}"
 fi
 mapfile -t ordered < <(printf '%s' "${verdict}" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["order"]))')
+# 6. The capacity tiers: the same probes under the standard and utility
+# gates. Each list is kept to names in the core list, so the token pruning
+# below never removes a token a tier needs. `--known-only` leaves out an
+# account without a usage reading: it was never shown to be under the lower
+# gate (core keeps such accounts, as before). A tier whose gate equals the
+# core gate skips `--known-only`, so its list is the core list and the
+# rollback (all three gates at gate_utilization) restores the old lists.
+for tier in standard utility; do
+	tier_gate="${gate_standard}"
+	[ "${tier}" != utility ] || tier_gate="${gate_utility}"
+	tier_outcome="choose_failed"
+	tier_names=()
+	tier_choose_args=(choose --gate "${tier_gate}" --known-only)
+	# 0 equal, 3 unequal; any other status (python3 missing, a crash or a
+	# value that is not a number) keeps --known-only and is logged.
+	tier_gate_cmp=0
+	python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) == float(sys.argv[2]) else 3)' "${tier_gate}" "${gate}" 2>/dev/null || tier_gate_cmp=$?
+	case "${tier_gate_cmp}" in
+		0) tier_choose_args=(choose --gate "${tier_gate}") ;;
+		3) ;;
+		*) echo "CLAUDE_POOL tier=${tier} gate_compare_failed=true" ;;
+	esac
+	if tier_verdict="$(printf '%s' "${probes}" | engine_py "${tier_choose_args[@]}")"; then
+		tier_outcome="$(printf '%s' "${tier_verdict}" | python3 -c 'import json,re,sys; o=json.load(sys.stdin)["outcome"]; print(o if re.fullmatch(r"[a-z_]{1,40}", o) else "choose_failed")' 2>/dev/null)" || tier_outcome="choose_failed"
+		if [ "${tier_outcome}" = "selected" ]; then
+			while IFS= read -r name; do
+				case " ${ordered[*]} " in
+					*" ${name} "*) tier_names+=("${name}") ;;
+				esac
+			done < <(printf '%s' "${tier_verdict}" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["order"]))')
+			[ "${#tier_names[@]}" -gt 0 ] || tier_outcome="all_gated"
+		fi
+	fi
+	write_tier_files "${tier}" "${tier_outcome}" "${tier_names[@]}" || finish false pool_write_failed
+	echo "CLAUDE_POOL tier=${tier} gate=${tier_gate} outcome=${tier_outcome} accounts=${#tier_names[@]}"
+done
 for name in "${accounts[@]}"; do
 	case " ${ordered[*]} " in
 		*" ${name} "*) ;;

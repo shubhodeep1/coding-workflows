@@ -45,6 +45,11 @@
 #   PR_ISSUE_COMMENTS_FILE                 PR issue comments JSON fetched at run start
 #   REPORT_WORKFLOW_NAME                   caller workflow display name (github.workflow)
 #   REPORT_RUN_URL                         this run's URL
+#   REPORT_REPORTER_RUN_URL                the reporting run's URL, sent as reporter_run_url
+#                                          (default REPORT_RUN_URL). The non-retryable backfill
+#                                          (#10476) sets it to its own run, so the OIDC report
+#                                          identity binds to the run that requested it while
+#                                          --run-url / run_refs keep the historical failed run
 #   REPORT_WRAPPER_SHA                     coding-workflows ref the run used (SCRIPT_REF)
 #   REPORT_SUMMARY_LINE_FILE               file holding the REVIEW_AUTOFIX_RUN_SUMMARY_V1 line
 #   AUTOFIX_EDITOR_EMPTY_NOOP, EDITOR_CHANGES_LOST, EDITOR_NOOP_REFUSAL,
@@ -117,6 +122,7 @@ REPO="${GITHUB_REPOSITORY:-}"
 PR="${PR_NUMBER:-}"
 RUN_ID="${GITHUB_RUN_ID:-}"
 RUN_URL="${REPORT_RUN_URL:-${GITHUB_SERVER_URL:-https://github.com}/${REPO}/actions/runs/${RUN_ID}}"
+REPORTER_RUN_URL="${REPORT_REPORTER_RUN_URL:-${RUN_URL}}"
 WORKFLOW_NAME="${REPORT_WORKFLOW_NAME:-${GITHUB_WORKFLOW:-review_autofix}}"
 WRAPPER_SHA="$(printf '%s' "${REPORT_WRAPPER_SHA:-}" | tr '[:upper:]' '[:lower:]')"
 STREAK_THRESHOLD="${WORKFLOW_HEAL_AUTOFIX_FAILURE_STREAK:-1}"
@@ -388,7 +394,7 @@ PR_HEAD_SHA_FOR_LOG="$(jq -r '.head.sha // ""' "${PR_JSON_FILE}" 2>/dev/null | h
 PAYLOAD_FILE="${REPORT_DIR}/payload.json"
 BUILD_ARGS=(--repo "${REPO}" --pr-json "${PR_JSON_FILE}" --workflow-name "${WORKFLOW_NAME}" --failure-reason "${FAILURE_REASON}" \
 	--failure-evidence-file "${EVIDENCE_FILE}" --failure-streak "${STREAK}" --run-id "${RUN_ID}" --run-url "${RUN_URL}" \
-	--wrapper-sha "${WRAPPER_SHA}" --reporter-run-url "${RUN_URL}")
+	--wrapper-sha "${WRAPPER_SHA}" --reporter-run-url "${REPORTER_RUN_URL}")
 if [ -n "${COMMENTS_FILE}" ] && [ -s "${COMMENTS_FILE}" ]; then
 	BUILD_ARGS+=(--comments-json "${COMMENTS_FILE}")
 fi

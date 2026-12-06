@@ -29,6 +29,8 @@ Rows with pinned override fields are marked `(frozen)` in `notes`.
 | openai/gpt-5.4-mini | null | false | freeform | — |
 | openai/gpt-5.6-luna | low | true | freeform | — |
 | openai/gpt-6-luna | low | true | freeform | — |
+| openai/gpt-6.2-astra | low | true | freeform | — |
+| openai/gpt-6.2-sol | low | true | freeform | — |
 | deepseek/deepseek-v4-pro | null | false | freeform | — |
 | qwen/qwen3.6-plus | null | false | freeform | — |
 | qwen/qwen3.7-plus | null | false | freeform | — |
@@ -39,7 +41,7 @@ Rows with pinned override fields are marked `(frozen)` in `notes`.
 | z-ai/glm-5.2 | null | false | freeform | — |
 | z-ai/glm-5.3-flashx | null | false | freeform | — |
 | z-ai/glm-5.3-flash | null | false | freeform | — |
-| anthropic/claude-sonnet-5.5 | null | false | freeform | — |
+| anthropic/claude-opus-5.5 | null | false | freeform | — |
 | x-ai/grok-4.3 | null | false | freeform | — |
 | google/gemini-3.1-flash-lite | null | false | freeform | — |
 | google/gemini-3.8-flash | null | false | freeform | — |

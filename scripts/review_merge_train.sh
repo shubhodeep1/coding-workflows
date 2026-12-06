@@ -2632,6 +2632,242 @@ _mt_merge_lease_tick()
 	return 0
 }
 
+# Kept-holder re-dispatch switch (issue #10571). On only when
+# MERGE_LEASE_HOLDER_REDISPATCH_ENABLED is exactly `true` (the default lives
+# here, so a helper run without the workflow env line behaves the same); any
+# other value keeps the tick as before. Off, silently, when the staged
+# library predates the record marker (_merge_lease_redispatch_block).
+_mt_merge_lease_holder_redispatch_on()
+{
+	[ "${MERGE_LEASE_HOLDER_REDISPATCH_ENABLED:-true}" = "true" ] || return 1
+	declare -F _merge_lease_redispatch_block >/dev/null 2>&1 || return 1
+	declare -F _merge_lease_holder_paths >/dev/null 2>&1 || return 1
+	declare -F _merge_lease_paths_intersect >/dev/null 2>&1 || return 1
+	declare -F _merge_lease_write_holders >/dev/null 2>&1
+}
+
+# _mt_merge_lease_holder_redispatch <base> <live rows> <gate_ok> <ci_active>
+# <heads> <read rows> <released> (issue #10571). A merge-lease holder that
+# waited on an earlier holder (`MERGE_LEASE ... mode=merge outcome=wait
+# reason=holder_shares_paths`) gets no wait label (_merge_lease_gate_multi),
+# so nothing re-dispatched it once that holder left but the 30-minute review
+# sweep, while it kept its slot. Called by _mt_merge_lease_tick_multi after
+# its release pass. <live rows> are the kept rows in record order;
+# <gate_ok>, <ci_active> and <released> are space-padded PR lists, <heads>
+# one `pr listed_head head_ref` line per holder the release pass checked, and
+# <read rows> the rows as read (for the blocker= field). For each live
+# holder H in record order the first check that fails decides:
+#   already_dispatched     `H:<listed head>` is in MERGE_LEASE_REDISPATCHED;
+#   head_gate_not_success  the release pass read no confirmed pipeline
+#                          ai-review/head-gate success on H's listed head
+#                          (also: no listing row, Phase 2 off, judge gate);
+#   runs_active            the release pass saw CI or a run active on H;
+#   still_blocked          an earlier holder in record order shares H's
+#                          recorded paths (_merge_lease_paths_intersect with
+#                          both heads, as the gate decides; no API read);
+#   runs_active            _mt_lease_pr_runs_active (the tick's cached
+#                          listing) finds a run, or cannot tell. When nothing
+#                          in this tick filled the listing (no merge-queued
+#                          PR, no G1/G3 read), this helper fills it (one
+#                          listing pass per tick) only for a holder that
+#                          waited on an earlier holder: a `H:waited` record
+#                          line (written once per hold by the first tick
+#                          that saw an earlier holder share H's recorded or
+#                          live paths, and dropped by the dispatch), or an
+#                          earlier holder this tick released that shared
+#                          H's recorded paths. Any other holder gets
+#                          "unknown" and the sweep retries, so a
+#                          healthy-holder tick still makes no listing
+#                          (#10266/#10339). The release pass's head-runs read
+#                          (MERGE_LEASE_CI_ACTIVE=false) is not used as
+#                          "idle": it reads only AUTO_MERGE_WAIT_WORKFLOWS runs
+#                          on the head and cannot see a `[pr:<n>]` review or
+#                          final CI dispatched on the default branch (such as
+#                          the sweep's), so it would dispatch a second review
+#                          (checked before the files read, so a running holder
+#                          costs no files read);
+#   still_blocked          one live files read of H shares paths with an
+#                          earlier holder (a PR that grew onto its paths
+#                          after it joined), or that read fails or is empty
+#                          (fail closed with a warning: the sweep retries,
+#                          as before).
+# H's listed head may differ from the head in its row (the row head is
+# written before a freshness-sync push); the gate decides on the PR head, so
+# the listed head is used and the marker is kept for any head of a holder
+# (_merge_lease_redispatch_block).
+# Otherwise the marker `H:<listed head>` is written first (one compare-and-swap
+# _merge_lease_write_holders; only its winner dispatches, so the three tick
+# sites dispatch at most once per (PR, head) per hold), then the review is
+# dispatched with _mt_dispatch_review: outcome=dispatched reason=blocker_left,
+# with blocker= the earlier holder this tick released that shared H's paths
+# (the live list when this tick read it, else the recorded paths), `-` when
+# it left earlier. A failed dispatch keeps
+# the marker and logs skipped reason=dispatch_failed (the sweep retries, as
+# before); a failed or lost marker write does not dispatch, logs the same and
+# returns 1 (the caller ends the base for this tick).
+# Log (stable): MERGE_LEASE_HOLDER_REDISPATCH pr=<n> base=<b> head=<sha|->
+# outcome=dispatched|skipped reason=<token> blocker=<n|->
+_mt_merge_lease_holder_redispatch()
+{
+	local rd_base="$1" rd_rows="$2" rd_gate_ok="${3:- }" rd_ci_active="${4:- }" rd_heads="${5:-}" rd_read_rows="${6:-}" rd_released="${7:- }"
+	local rd_line rd_h rd_row_head rd_listed rd_ref rd_reason rd_blocker rd_own rd_live rd_earlier rd_e rd_e_head rd_runs_rc rd_rc
+	local rd_r rd_log_head rd_waited rd_flag rd_left
+	local -a rd_row_arr=() rd_before=()
+	mapfile -t rd_row_arr < <(printf '%s\n' "${rd_rows}" | sed '/^$/d')
+	for rd_line in ${rd_row_arr[@]+"${rd_row_arr[@]}"}; do
+		read -r rd_h rd_row_head _ <<< "${rd_line}"
+		[[ "${rd_h}" =~ ^[1-9][0-9]*$ ]] || continue
+		[[ "${rd_row_head}" =~ ^[0-9a-f]{40}$ ]] || rd_row_head=""
+		# Earlier holders in record order (the gate's rule), before H is added.
+		rd_earlier=(${rd_before[@]+"${rd_before[@]}"})
+		rd_before+=("${rd_line}")
+		rd_listed=""
+		rd_ref=""
+		read -r _ rd_listed rd_ref <<< "$(printf '%s\n' "${rd_heads}" | awk -v p="${rd_h}" '$1 == p { print; exit }')"
+		[[ "${rd_listed}" =~ ^[0-9a-f]{40}$ ]] || rd_listed=""
+		[ "${rd_ref:--}" != "-" ] || rd_ref=""
+		rd_log_head="${rd_listed:-${rd_row_head:--}}"
+		rd_reason=""
+		rd_blocker=""
+		rd_live=""
+		rd_flag=0
+		rd_left=""
+		# `H:waited`: an earlier tick saw an earlier holder share H's paths.
+		rd_waited=0
+		! grep -Fxq -- "${rd_h}:waited" <<< "${MERGE_LEASE_REDISPATCHED:-}" || rd_waited=1
+		if [ -n "${rd_listed}" ] && grep -Fxq -- "${rd_h}:${rd_listed}" <<< "${MERGE_LEASE_REDISPATCHED:-}"; then
+			rd_reason="already_dispatched"
+		elif [ -z "${rd_listed}" ] || [[ "${rd_gate_ok}" != *" ${rd_h} "* ]]; then
+			rd_reason="head_gate_not_success"
+		elif [[ " ${rd_ci_active} " == *" ${rd_h} "* ]]; then
+			rd_reason="runs_active"
+		fi
+		rd_own="$(_merge_lease_holder_paths "${rd_h}")"
+		# Waited marker (whatever the reason below): an earlier holder shares
+		# H's recorded paths (2-argument form, no soft probe, no API read).
+		if [ "${rd_waited}" = 0 ] && [ "${#rd_earlier[@]}" -gt 0 ]; then
+			for rd_e in "${rd_earlier[@]}"; do
+				read -r rd_r _ <<< "${rd_e}"
+				if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_own}"; then
+					rd_flag=1
+					break
+				fi
+			done
+		fi
+		if [ -z "${rd_reason}" ] && [ "${#rd_earlier[@]}" -gt 0 ]; then
+			for rd_e in "${rd_earlier[@]}"; do
+				read -r rd_r rd_e_head _ <<< "${rd_e}"
+				[[ "${rd_e_head}" =~ ^[0-9a-f]{40}$ ]] || rd_e_head=""
+				MERGE_LEASE_SOFT_SHARED=""
+				if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_own}" "${rd_listed}" "${rd_e_head}"; then
+					rd_blocker="${rd_r}"
+					break
+				fi
+			done
+			MERGE_LEASE_SOFT_SHARED=""
+			[ -z "${rd_blocker}" ] || rd_reason="still_blocked"
+		fi
+		if [ -z "${rd_reason}" ]; then
+			# An earlier holder this tick released that shared H's recorded
+			# paths (no API read).
+			while IFS= read -r rd_e; do
+				read -r rd_r _ <<< "${rd_e}"
+				[[ "${rd_r}" =~ ^[1-9][0-9]*$ ]] || continue
+				[ "${rd_r}" != "${rd_h}" ] || break
+				[[ "${rd_released}" == *" ${rd_r} "* ]] || continue
+				if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_own}"; then
+					rd_left="${rd_r}"
+					break
+				fi
+			done <<< "${rd_read_rows}"
+			# The tick's listing is read when this tick already has it. It is
+			# filled here (_mt_lease_pr_runs_active, once per tick) only for
+			# a holder that waited on an earlier holder (`H:waited`, or its
+			# blocker was released this tick), so a healthy-holder tick still
+			# makes no listing (#10266/#10339). Otherwise the answer is
+			# unknown, which counts as active below, and the sweep retries.
+			# The head CI read (MERGE_LEASE_CI_ACTIVE) cannot see a review
+			# dispatched on the default branch, so it never stands in for it.
+			rd_runs_rc=2
+			if [ -n "${_MT_LEASE_RUNS_STATE:-}" ] || [ "${rd_waited}" = 1 ] || [ -n "${rd_left}" ]; then
+				rd_runs_rc=0
+				_mt_lease_pr_runs_active "${rd_h}" "${rd_listed}" || rd_runs_rc=$?
+			fi
+			# 0 active; 2 unknown counts as active (the #9983 G1 keep rule).
+			[ "${rd_runs_rc}" = 1 ] || rd_reason="runs_active"
+		fi
+		if [ -z "${rd_reason}" ] && [ "${#rd_earlier[@]}" -gt 0 ]; then
+			# A PR that grew onto an earlier holder's paths after it joined
+			# still waits on it at the gate: one live files read.
+			if rd_live="$(_merge_lease_pr_paths "${rd_h}" 2>/dev/null)" && [ -n "${rd_live}" ]; then
+				for rd_e in "${rd_earlier[@]}"; do
+					read -r rd_r rd_e_head _ <<< "${rd_e}"
+					[[ "${rd_e_head}" =~ ^[0-9a-f]{40}$ ]] || rd_e_head=""
+					MERGE_LEASE_SOFT_SHARED=""
+					if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_live}" "${rd_listed}" "${rd_e_head}"; then
+						rd_blocker="${rd_r}"
+						break
+					fi
+				done
+				MERGE_LEASE_SOFT_SHARED=""
+				[ -z "${rd_blocker}" ] || { rd_reason="still_blocked"; [ "${rd_waited}" = 1 ] || rd_flag=1; }
+			else
+				# Fail closed (issue requirement 5): leave the holder as before.
+				rd_live=""
+				_mt_warn "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base}: files read failed or empty; not dispatching (the review sweep retries)"
+				rd_reason="still_blocked"
+			fi
+		fi
+		if [ -n "${rd_reason}" ]; then
+			if [ "${rd_flag}" = 1 ]; then
+				# Record `H:waited` once per hold (one compare-and-swap write),
+				# so a later tick lists runs for H after its blocker left.
+				MERGE_LEASE_REDISPATCHED="$(printf '%s\n%s\n' "${MERGE_LEASE_REDISPATCHED:-}" "${rd_h}:waited" | sed '/^$/d')"
+				rd_rc=0
+				_merge_lease_write_holders "${rd_base}" "${rd_rows}" || rd_rc=$?
+				if [ "${rd_rc}" -ne 0 ]; then
+					_mt_warn "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base}: waited marker write $([ "${rd_rc}" -eq 3 ] && echo lost_race || echo failed) (the review sweep retries)"
+					_mt_log "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base} head=${rd_log_head} outcome=skipped reason=${rd_reason} blocker=${rd_blocker:--}"
+					return 1
+				fi
+			fi
+			_mt_log "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base} head=${rd_log_head} outcome=skipped reason=${rd_reason} blocker=${rd_blocker:--}"
+			continue
+		fi
+		# blocker=: an earlier holder (read order) this tick released that
+		# shared H's paths (the live list when read above, else the recorded
+		# paths; no soft probe, this only names the holder in the log line);
+		# `-` when it left in an earlier tick.
+		while IFS= read -r rd_e; do
+			read -r rd_r _ <<< "${rd_e}"
+			[[ "${rd_r}" =~ ^[1-9][0-9]*$ ]] || continue
+			[ "${rd_r}" != "${rd_h}" ] || break
+			[[ "${rd_released}" == *" ${rd_r} "* ]] || continue
+			if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_live:-${rd_own}}"; then
+				rd_blocker="${rd_r}"
+				break
+			fi
+		done <<< "${rd_read_rows}"
+		# Marker first: only the compare-and-swap winner dispatches. The
+		# dispatch consumes H's `waited` marker.
+		MERGE_LEASE_REDISPATCHED="$(printf '%s\n%s\n' "${MERGE_LEASE_REDISPATCHED:-}" "${rd_h}:${rd_listed}" | { grep -Fxv -- "${rd_h}:waited" || true; } | sed '/^$/d')"
+		rd_rc=0
+		_merge_lease_write_holders "${rd_base}" "${rd_rows}" || rd_rc=$?
+		if [ "${rd_rc}" -ne 0 ]; then
+			_mt_warn "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base}: marker write $([ "${rd_rc}" -eq 3 ] && echo lost_race || echo failed); not dispatching (the review sweep retries)"
+			_mt_log "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base} head=${rd_log_head} outcome=skipped reason=dispatch_failed blocker=${rd_blocker:--}"
+			return 1
+		fi
+		if _mt_dispatch_review "${rd_h}" "${rd_ref:-${rd_listed}}"; then
+			_mt_log "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base} head=${rd_log_head} outcome=dispatched reason=blocker_left blocker=${rd_blocker:--}"
+		else
+			_mt_warn "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base}: review dispatch failed (the review sweep retries)"
+			_mt_log "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base} head=${rd_log_head} outcome=skipped reason=dispatch_failed blocker=${rd_blocker:--}"
+		fi
+	done
+	return 0
+}
+
 # Multi-holder lease tick for one base (merge-lease-parallel Phase 5, Refs
 # #9781). Called by _mt_merge_lease_tick after the record is read and the
 # Phase 2 skip list pruned, when the staged library has the Phase 5 helpers and
@@ -2665,6 +2901,20 @@ _mt_merge_lease_tick()
 # waiter is reached as a candidate (still ineligible: label kept,
 # reason=skip_head_unchanged). Same budget: one head_sha read per holder and
 # the tick's one cached listing pass.
+# Issue #10571: after the outcome=held lines (and before the grant pass, so
+# also with every slot taken) each kept live holder gets one
+# MERGE_LEASE_HOLDER_REDISPATCH line, and a holder that no earlier holder
+# blocks any more is re-dispatched (_mt_merge_lease_holder_redispatch).
+# API: none for a holder blocked by its recorded paths or already
+# dispatched, except one compare-and-swap write per hold for the first tick
+# that sees it blocked (`redispatch=<pr>:waited`); the tick's cached run
+# listing, filled here (once per tick) only for a holder that waited on an
+# earlier holder, otherwise read only when this tick already filled it
+# (without it the holder is left to the review sweep), before any files
+# read; at most one
+# files read per idle holder whose recorded
+# paths share nothing with an earlier holder; per dispatch one
+# compare-and-swap write and one workflow dispatch.
 # Fail-open: every failure logs and returns 0.
 _mt_merge_lease_tick_multi()
 {
@@ -2695,6 +2945,9 @@ _mt_merge_lease_tick_multi()
 	local tm_ready_on=0 tm_conflict_on=0 tm_first_confirmed="false" tm_fb_pr="" tm_fb_gate="" tm_fb_paths="" tm_fb_used=0
 	local tm_fb_take=0 tm_fci_dispatched=0 tm_grant_reason="" tm_released=0 tm_read_count=0 tm_read_newest=0 tm_fb_idle=0
 	local tm_conflict_prs="" tm_fb_since=0 tm_conflict_excl=""
+	# Issue #10571: release-pass facts for the kept-holder re-dispatch
+	# (_mt_merge_lease_holder_redispatch); no extra call fills them.
+	local tm_rd_gate_ok=" " tm_rd_ci_active=" " tm_rd_heads="" tm_rd_read_rows="" tm_rd_released=" " tm_rd_head_ref=""
 	# The ready-waiter scan's answer for this base (0 found, 1 none, empty not
 	# run yet): computed once and reused for every conflicting holder.
 	local tm_rwe_result=""
@@ -2713,6 +2966,7 @@ _mt_merge_lease_tick_multi()
 	_MT_LEASE_QUEUE_ROWS="${tm_rows}"
 	_MT_LEASE_QUEUE_GONE=""
 	mapfile -t tm_row_arr < <(printf '%s\n' "${tm_rows}" | sed '/^$/d')
+	tm_rd_read_rows="${tm_rows}"
 	# Issue #10098 (D8): holders at read and their newest acquired/updated
 	# time, for ready_fallback (no record field is added).
 	tm_read_count="${#tm_row_arr[@]}"
@@ -2753,6 +3007,18 @@ _mt_merge_lease_tick_multi()
 					esac
 				fi
 			elif [ -n "${tm_login}" ]; then
+				# Issue #10571: this call's head-gate and CI answers, for the
+				# kept-holder re-dispatch below (no extra call).
+				if [ "${MERGE_LEASE_ELIGIBLE_GATE:-}" = "head_gate" ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" = "true" ]; then
+					tm_rd_gate_ok="${tm_rd_gate_ok}${tm_h} "
+				fi
+				if [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] \
+					|| { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "unknown" ] && [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" = "true" ]; }; then
+					tm_rd_ci_active="${tm_rd_ci_active}${tm_h} "
+				fi
+				tm_rd_head_ref="$(jq -r '.head // ""' <<< "${tm_listed_row}" 2>/dev/null)" || tm_rd_head_ref=""
+				[[ "${tm_rd_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || tm_rd_head_ref="-"
+				tm_rd_heads+="${tm_h} ${tm_listed_head:--} ${tm_rd_head_ref}"$'\n'
 				# #9983 G1/G4: kept past the head-gate grace by a live run.
 				if [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" = "true" ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; then
 					tm_runs_active_prs="${tm_runs_active_prs}${tm_h} "
@@ -2843,6 +3109,7 @@ _mt_merge_lease_tick_multi()
 		tm_rel_held="$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" || tm_rel_held=""
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=released reason=${tm_reason} held_s=${tm_rel_held:--} merged=${tm_merged}"
 		tm_released=1
+		tm_rd_released="${tm_rd_released}${tm_h} "
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric released "${tm_base}" "${tm_h}" tick "${tm_reason}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" "" "${tm_merged}" || true
 		tm_rows="${tm_new_rows}"
 		_MT_LEASE_QUEUE_ROWS="${tm_rows}"
@@ -2860,6 +3127,13 @@ _mt_merge_lease_tick_multi()
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=held reason=${tm_held_why} holders=${tm_count}"
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric held "${tm_base}" "${tm_h}" tick "${tm_held_why}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" || true
 	done
+	# Issue #10571: re-dispatch a kept holder no earlier holder blocks any more
+	# (also when every slot is taken). A failed or lost marker write ends this
+	# base, as every other failed write in this tick does.
+	if [ "${tm_count}" -gt 0 ] && _mt_merge_lease_holder_redispatch_on; then
+		_mt_merge_lease_holder_redispatch "${tm_base}" "${tm_rows}" "${tm_rd_gate_ok}" "${tm_rd_ci_active}${tm_runs_active_prs}" \
+			"${tm_rd_heads}" "${tm_rd_read_rows}" "${tm_rd_released}" || return 0
+	fi
 	[ "${tm_count}" -lt "${tm_max}" ] || return 0
 	tm_base_prs="$(printf '%s\n' "${tm_prs_json}" | jq -sc --arg b "${tm_base}" '[ .[] | select(type == "object" and .base == $b) ]' 2>/dev/null || echo '[]')"
 	# Issue #10241 (G4): one batched source-issue read for this base (fail open).
@@ -3308,7 +3582,7 @@ _mt_final_ci_merge_resume()
 	local resume_line resume_num resume_head_ref resume_sha resume_head_repo resume_base resume_draft resume_statuses
 	local resume_marker resume_gate resume_issue resume_issues resume_block_candidate
 	local resume_owner="${MT_REPO%%/*}" resume_name="${MT_REPO#*/}"
-	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method
+	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method resume_hold_rc
 	[ "${MT_PR_CHECKS_LIB_LOADED}" = "true" ] || return 0
 	case "$(printf '%s' "${FINAL_CI_MERGE_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
@@ -3360,6 +3634,22 @@ _mt_final_ci_merge_resume()
 			_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=$([ "${resume_auto_merge_on}" != "true" ] && echo auto_merge_disabled || echo "blocked_by_${resume_block_label}")"
 			continue
+		fi
+		# Issue #10612: a head that changed a `.claude` template and left the
+		# live copy behind never merges from here; the apply mode posts the
+		# visible hold. An unknown result (fetch, read or helper error) keeps
+		# the label and waits for the next tick.
+		if declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
+			resume_hold_rc=0
+			PR_CHECKS_REPOSITORY="${MT_REPO}" _claude_live_copy_premerge_hold apply "${resume_num}" "${resume_sha}" "${resume_base}" || resume_hold_rc=$?
+			if [ "${resume_hold_rc}" -eq 1 ]; then
+				_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
+				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=blocked_by_claude_live_copy_hold"
+				continue
+			elif [ "${resume_hold_rc}" -ne 0 ]; then
+				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=deferred reason=claude_live_copy_hold_unknown"
+				continue
+			fi
 		fi
 		# The forward-merge fallback's own kill switch (same exact `true`
 		# comparison as review_autofix.yml); checked before the statuses read.
@@ -3617,7 +3907,11 @@ _mt_release() {
 	# `[pr:<n>]` review this pass dispatched as active (holder_runs_active),
 	# and reuses the seeded listing for every other holder (one pass).
 	_MT_LEASE_DISPATCHED_PRS="${release_released_prs}"
+	# Issue #10612: the tick's eligibility check posts the visible `.claude`
+	# live-copy hold (latch comment, ai:needs-human, operator-step entry).
+	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="apply"
 	_mt_merge_lease_tick "${prs_json}" "${base_filter}" || true
+	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="check"
 	_MT_LEASE_DISPATCHED_PRS=""
 	_mt_final_ci_merge_resume "${prs_json}" "${base_filter}" || true
 	if [ -n "${release_oldest_created_epoch}" ]; then

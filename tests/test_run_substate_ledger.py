@@ -630,6 +630,110 @@ def test_invalid_emit_timeout_literals_keep_the_default_bound() -> None:
 		assert 100 < elapsed < 240, elapsed
 
 
+def _emit_test_pid_alive(pid: int) -> bool:
+	# A killed child whose parent is gone may sit as a zombie until the
+	# container's init reaps it; a zombie runs nothing, so count it as gone.
+	try:
+		stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+	except OSError:
+		stat_text = ""
+	if stat_text:
+		state = stat_text.rsplit(")", 1)[-1].split()[0]
+		if state in ("Z", "X"):
+			return False
+	try:
+		os.kill(pid, 0)
+	except ProcessLookupError:
+		return False
+	except PermissionError:
+		return True
+	return True
+
+
+def test_emit_timeout_kills_whole_process_group() -> None:
+	"""A timed-out call must not leave its git child running (issue #10497).
+
+	Killing only ai_memory.py left the clone or push it had started running
+	past the limit.  The stub starts a TERM-ignoring child, the stand-in for
+	git, and a clone directory under AI_MEMORY_WRITE_CLONE_PARENT_DIR; after
+	the timeout both must be gone and the caller still gets the fail-open
+	result.
+	"""
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		tmp_path = Path(tmp_dir)
+		child_pid_file = tmp_path / "child.pid"
+		parent_dir_file = tmp_path / "parent_dir.txt"
+		group_stub = tmp_path / "group_ai_memory.py"
+		group_stub.write_text(
+			"import os\n"
+			"import subprocess\n"
+			"import sys\n"
+			"import time\n"
+			"parent_dir = os.environ['AI_MEMORY_WRITE_CLONE_PARENT_DIR']\n"
+			"os.makedirs(os.path.join(parent_dir, 'ai-memory-branch-test'))\n"
+			"child = subprocess.Popen([sys.executable, '-c', "
+			"'import signal, time\\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\\ntime.sleep(600)\\n'])\n"
+			"with open(os.environ['PG_TEST_PARENT_DIR_FILE'], 'w', encoding='utf-8') as handle:\n"
+			"\thandle.write(parent_dir)\n"
+			"with open(os.environ['PG_TEST_CHILD_PID_FILE'], 'w', encoding='utf-8') as handle:\n"
+			"\thandle.write(str(child.pid))\n"
+			"time.sleep(600)\n",
+			encoding="utf-8",
+		)
+
+		started = time.monotonic()
+		result = subprocess.run(
+			[
+				"bash",
+				str(HELPER_SCRIPT),
+				"--run-id",
+				"run-10497",
+				"--workflow",
+				"review",
+				"--phase",
+				"review",
+				"--mode",
+				"review",
+				"--repo-root",
+				str(tmp_path),
+				"--actor",
+				"codex-bot",
+				"--substate",
+				"PreparingWorkspace",
+				"--attempt",
+				"1",
+			],
+			env={
+				**os.environ,
+				"PYTHONDONTWRITEBYTECODE": "1",
+				"LEDGER_AI_MEMORY_SCRIPT": str(group_stub),
+				"LEDGER_SUBSTATES_SEEN_FILE": str(tmp_path / "seen.txt"),
+				"RUNNER_TEMP": str(tmp_path),
+				"LEDGER_EMIT_TIMEOUT_SECONDS": "3",
+				"PG_TEST_CHILD_PID_FILE": str(child_pid_file),
+				"PG_TEST_PARENT_DIR_FILE": str(parent_dir_file),
+			},
+			capture_output=True,
+			text=True,
+			check=False,
+		)
+		elapsed = time.monotonic() - started
+
+		assert result.returncode == 0, result.stderr
+		assert result.stdout == "", result.stdout
+		assert "record-run-event failed (timeout:record-run-event exceeded 3.0s)" in result.stderr, result.stderr
+		assert elapsed < 30, elapsed
+		assert child_pid_file.is_file(), "stub never started its child"
+		child_pid = int(child_pid_file.read_text(encoding="utf-8"))
+		deadline = time.monotonic() + 10
+		while _emit_test_pid_alive(child_pid) and time.monotonic() < deadline:
+			time.sleep(0.2)
+		assert not _emit_test_pid_alive(child_pid), f"child {child_pid} outlived the emit timeout"
+		per_call_dir = Path(parent_dir_file.read_text(encoding="utf-8"))
+		assert per_call_dir.name.startswith("ledger-emit-clone-"), per_call_dir
+		assert not per_call_dir.exists(), per_call_dir
+
+
 CIRCUIT_OPENED_TIMEOUT_LINE = (
 	"::warning::ledger_emit_substate circuit opened (reason=timeout); "
 	"later substates in this job are skipped"

@@ -49,6 +49,9 @@ UNKNOWN_DIAG = (
 
 GH_STUB = """#!/usr/bin/env bash
 echo "$*" >> "${STUB_GH_LOG}"
+if [ -n "${STUB_READ_TOKEN:-}" ] && [ "${GH_TOKEN:-}" = "${STUB_READ_TOKEN}" ]; then
+	echo "[read-token] $*" >> "${STUB_GH_LOG}"
+fi
 [ "${1:-}" = "workflow" ] && exit 0
 shift
 jq_expr=""
@@ -83,10 +86,21 @@ case "${path}" in
 			echo "HTTP 404: Not Found" >&2
 			exit 1
 		fi
-		if [ -n "${STUB_RUN_CONCLUSION:-}" ]; then
-			body="{\\"status\\":\\"${STUB_RUN_STATUS}\\",\\"conclusion\\":\\"${STUB_RUN_CONCLUSION}\\"}"
+		run_status="${STUB_RUN_STATUS}"
+		run_conclusion="${STUB_RUN_CONCLUSION:-}"
+		if [ -n "${STUB_RUN_STATUS_LATER:-}" ]; then
+			reads="$(cat "${STUB_GH_LOG}.status_reads" 2>/dev/null || echo 0)"
+			reads=$((reads + 1))
+			echo "${reads}" > "${STUB_GH_LOG}.status_reads"
+			if [ "${reads}" -gt 1 ]; then
+				run_status="${STUB_RUN_STATUS_LATER}"
+				run_conclusion="${STUB_RUN_CONCLUSION_LATER:-}"
+			fi
+		fi
+		if [ -n "${run_conclusion}" ]; then
+			body="{\\"status\\":\\"${run_status}\\",\\"conclusion\\":\\"${run_conclusion}\\"}"
 		else
-			body="{\\"status\\":\\"${STUB_RUN_STATUS}\\",\\"conclusion\\":null}"
+			body="{\\"status\\":\\"${run_status}\\",\\"conclusion\\":null}"
 		fi
 		;;
 	*) exit 1 ;;
@@ -409,6 +423,116 @@ def test_stop_release_gate_cli_mode_cancels_child_and_gate() -> None:
 	# Bad arguments never call the API.
 	rc, out, calls, _ = _run_watcher(extra_env=env, args=["--stop-release-gate", "--repo", "owner/repo", "--watched-run-id", "x"])
 	assert rc == 2 and not calls, (out, calls)
+
+
+# --- Final status read, read-token jobs read and gate ignore list (issue #10541) ---
+
+# A 5 s poll interval with a 2 s budget: the loop makes exactly one status read.
+SLOW_POLL_ARGS = [
+	"--repo", "owner/repo",
+	"--workflow", "internal-validate.yml",
+	"--display-name", "validate",
+	"--registration-timeout-secs", "30",
+	"--registration-poll-interval-secs", "1",
+	"--completion-timeout-secs", "2",
+	"--completion-poll-interval-secs", "5",
+]
+LATE_SUCCESS_ENV = {"STUB_RUN_STATUS_LATER": "completed", "STUB_RUN_CONCLUSION_LATER": "success"}
+READ_TOKEN_ENV = {"GH_READ_TOKEN": "stub-read", "STUB_READ_TOKEN": "stub-read", "GITHUB_REPOSITORY": "owner/repo"}
+WATCHED_JOBS_READ = "api repos/owner/repo/actions/runs/4242/jobs?per_page=100"
+IGNORED_GATE_JOB = {"id": 7, "name": "workflow-log-analysis-test", "status": "completed", "conclusion": "failure", "steps": []}
+IGNORED_LINE = "Gate jobs left out of the failure count (DISPATCH_WATCH_STOP_IGNORE_JOBS): ignored_failed_jobs=1"
+
+
+def _status_reads(calls: list[str]) -> list[str]:
+	return [c for c in calls if not c.startswith("[read-token]") and c.endswith("/actions/runs/4242 --jq {status, conclusion}")]
+
+
+def _gate_stop_env(gate_jobs: str, **extra: str) -> dict[str, str]:
+	return {"STUB_JOBS_BODY": _jobs(QUEUED_JOB), "STUB_GATE_JOBS_BODY": gate_jobs, **GATE_ENV, "DISPATCH_WATCH_STOP_RELEASE_GATE": "true", **extra}
+
+
+def test_completion_just_after_the_deadline_exits_zero() -> None:
+	rc, out, calls, github_output = _run_watcher(extra_env=LATE_SUCCESS_ENV, args=SLOW_POLL_ARGS)
+	assert rc == 0, out
+	assert len(_status_reads(calls)) == 2, calls
+	assert "Completion deadline passed; one final status read of run #4242" in out, out
+	outputs = github_output.splitlines()
+	assert "run_id=4242" in outputs and "workflow_conclusion=success" in outputs, github_output
+	assert not _cancels(calls), calls
+	assert "DISPATCH_WATCH_RESULT" not in out and "watch diagnosis" not in out, out
+	assert "timed out" not in out, out
+	# A failed conclusion read after the deadline fails as the loop would.
+	late_failure = {"STUB_RUN_STATUS_LATER": "completed", "STUB_RUN_CONCLUSION_LATER": "failure"}
+	rc, out, calls, github_output = _run_watcher(extra_env=late_failure, args=SLOW_POLL_ARGS)
+	assert rc == 1, out
+	assert out.splitlines()[-1] == "::error::validate run #4242 concluded failure", out
+	assert "workflow_conclusion=failure" in github_output.splitlines(), github_output
+	assert not _cancels(calls), calls
+	assert "timed out" not in out, out
+
+
+def test_final_read_not_completed_keeps_the_timeout_path() -> None:
+	rc, out, calls, _ = _run_watcher(args=SLOW_POLL_ARGS)
+	assert rc == 1, out
+	assert len(_status_reads(calls)) == 2, calls
+	# The final read does not count towards the diagnosis.
+	assert QUEUED_DIAG + "1" in out, out
+	assert _cancels(calls) == [CANCEL_CALL], calls
+	assert out.splitlines()[-1] == TIMEOUT_LINE, out
+
+
+def test_watched_jobs_read_uses_the_read_token() -> None:
+	env = {"STUB_JOBS_BODY": _jobs(QUEUED_JOB), **READ_TOKEN_ENV}
+	rc, out, calls, _ = _run_watcher(extra_env=env, args=SLOW_POLL_ARGS)
+	assert rc == 1, out
+	assert f"[read-token] {WATCHED_JOBS_READ}" in calls, calls
+	assert "DISPATCH_WATCH_RESULT outcome=runner_wait run=4242 reason=never_assigned" in out, out
+	assert "stub-read" not in out, out
+	# The cancel stays on the PAT.
+	assert f"[read-token] {CANCEL_CALL}" not in calls, calls
+	assert out.splitlines()[-1] == TIMEOUT_LINE, out
+
+
+def test_ignored_failed_gate_job_lets_the_gate_cancel() -> None:
+	rc, out, calls, _ = _run_watcher(extra_env=_gate_stop_env(_jobs(IGNORED_GATE_JOB, {"id": 8, "conclusion": None})))
+	assert rc == 1, out
+	assert IGNORED_LINE in out.splitlines(), out
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999 watched_run=4242" in out, out
+	assert GATE_CANCEL_CALL in calls, calls
+	assert out.splitlines()[-1] == TIMEOUT_LINE, out
+	# A near-miss name still counts, and an empty list ignores nothing.
+	near_miss = dict(IGNORED_GATE_JOB, name="workflow-log-analysis-test-2")
+	for env in (_gate_stop_env(_jobs(near_miss)), _gate_stop_env(_jobs(IGNORED_GATE_JOB), DISPATCH_WATCH_STOP_IGNORE_JOBS="")):
+		rc, out, calls, _ = _run_watcher(extra_env=env)
+		assert rc == 1, out
+		assert "RELEASE_GATE_RUNNER_WAIT outcome=real_failure_present gate_run=9999 watched_run=4242 reason=never_assigned failed_jobs=1" in out, out
+		assert GATE_CANCEL_CALL not in calls, calls
+		assert "ignored_failed_jobs" not in out, out
+	# A listed name among others is matched exactly.
+	rc, out, calls, _ = _run_watcher(extra_env=_gate_stop_env(_jobs(dict(IGNORED_GATE_JOB, name="flaky")), DISPATCH_WATCH_STOP_IGNORE_JOBS=" other  flaky "))
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999" in out, out
+
+
+def test_final_read_flag_false_keeps_the_old_behaviour() -> None:
+	for switch, warned in (("false", False), ("FALSE", False), ("maybe", True)):
+		env = {"DISPATCH_WATCH_FINAL_READ_ENABLED": switch, "STUB_JOBS_BODY": _jobs(QUEUED_JOB), **LATE_SUCCESS_ENV, **READ_TOKEN_ENV}
+		rc, out, calls, github_output = _run_watcher(extra_env=env, args=SLOW_POLL_ARGS)
+		assert rc == 1, (switch, out)
+		assert len(_status_reads(calls)) == 1, (switch, calls)
+		assert "final status read" not in out, out
+		assert f"[read-token] {WATCHED_JOBS_READ}" not in calls, calls
+		assert WATCHED_JOBS_READ in calls, calls
+		assert _cancels(calls) == [CANCEL_CALL], calls
+		assert not [line for line in github_output.splitlines() if line.startswith("run_id=")], github_output
+		assert out.splitlines()[-1] == TIMEOUT_LINE, out
+		warning = "::warning::DISPATCH_WATCH_FINAL_READ_ENABLED is neither true nor false; treating it as false"
+		assert out.splitlines().count(warning) == (1 if warned else 0), (switch, out)
+		assert "maybe" not in out, out
+		rc, out, calls, _ = _run_watcher(extra_env=_gate_stop_env(_jobs(IGNORED_GATE_JOB), DISPATCH_WATCH_FINAL_READ_ENABLED=switch))
+		assert "RELEASE_GATE_RUNNER_WAIT outcome=real_failure_present gate_run=9999 watched_run=4242" in out, (switch, out)
+		assert GATE_CANCEL_CALL not in calls, calls
+		assert "ignored_failed_jobs" not in out, out
 
 
 # --- Alt-model wait runner-wait check (issue #10037, G3) ---

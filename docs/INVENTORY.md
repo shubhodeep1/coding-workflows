@@ -10,6 +10,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `prompts/mode-check-failure-triage.txt` — Role: CI failure triager. Goal: analyze a failing pull-request check and write a GitHub issue body describing the likely root cause and suggested fix.
 - `prompts/mode-clarify-respond.txt` — You are an AI assistant resolving clarification questions on behalf of the project orchestrator.
 - `prompts/mode-clarify.txt` — Role: clarify-phase auditor. Goal: emit `STATUS: CLEAR` or a `Q1`/`Q2` batch of blocking clarification questions.
+- `prompts/mode-claude-live-sync-review.txt` — Role: CLAUDE LIVE-COPY SYNC SECURITY REVIEWER (issue #10627). Goal: decide whether a held `.claude/` live-copy sync may go live without a human, replying with one `approve`/`hold` JSON verdict that `sync_claude_live_copies.py sync-finish` parses.
 - `prompts/mode-extract-learnings.txt` — Extract stable repository learnings from prior merged AI-workflow runs as a machine-readable JSON array.
 - `prompts/mode-implement-diagnose-continuation.txt` — Role: implement-failure diagnoser continuing the same-run diagnosis session.
 - `prompts/mode-implement-diagnose.txt` — Role: implement-failure diagnoser. Goal: analyze post-Codex implement-step failures and emit one structured JSON object with fix-up issue proposals.
@@ -18,6 +19,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `prompts/mode-implement-repair.txt` — Role: post-Codex syntax repairer. Goal: fix syntax/parse failures captured after the main implementation pass using the captured diagnostics as source of truth.
 - `prompts/mode-implement-repair-tests.txt` — Role: pre-push test repairer. Goal: in one repair turn, fix the test failures this change caused, using the captured failures as evidence.
 - `prompts/mode-implement.txt` — Role: implementation-phase coder. Goal: implement the approved plan; modify only the files the plan requires; keep changes minimal and safe.
+- `prompts/mode-issue-dedup-gate.txt` — Role: duplicate-issue gate (`ISSUE_DEDUP_GATE`): judge whether each automated issue candidate already has an open issue, an open fix PR or a merged fix, asking for allowlisted GitHub reads as data (docs/plans/issue-dedup-gate-plan.md).
 - `prompts/mode-issue-pr-audit.txt` — Role: issue and pull request auditor for the daily issue/PR audit (#10153): classify flagged and newly blocked items and plan one `AUD-###` root-cause fix per distinct cause.
 - `prompts/mode-judge-interim.txt` — Role: judge. Goal: evaluate whether the latest autofix round still leaves actionable issues.
 - `prompts/mode-judge-security-pass-exhaustion.txt` — Role: security-pass exhaustion judge. Goal: decide whether each remaining finding is accepted with follow-up, gets another fix cycle, or fails the project.
@@ -80,6 +82,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/internal-sync-ai-labels.yml` — GitHub Actions workflow: Internal: Sync AI Labels.
 - `.github/workflows/internal-validate.yml` — GitHub Actions workflow: Internal: AI Validate.
 - `.github/workflows/internal-workflow-failure-heal.yml` — GitHub Actions workflow: Internal: AI Workflow Failure Heal.
+- `.github/workflows/issue_dedup_gate.yml` — GitHub Actions workflow: AI Issue Dedup Gate (Reusable); judges up to 20 issue candidates read-only on the ISSUE_DEDUP_GATE role and returns one decision per candidate (docs/plans/issue-dedup-gate-plan.md, not propagated).
 - `.github/workflows/issue_pr_status.yml` — GitHub Actions workflow: AI Issue PR Status Sync.
 - `.github/workflows/mark-stable.yml` — GitHub Actions workflow: Mark Stable Release.
 - `.github/workflows/memory_maintenance.yml` — GitHub Actions workflow: AI Memory Maintenance (Reusable).
@@ -110,6 +113,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/workflow-failure-heal-intake.yml` — GitHub Actions workflow: Workflow Failure Heal Intake.
 - `.github/workflows/workflow-log-analysis.yml` — GitHub Actions workflow: Workflow Log Analysis.
 - `.github/workflows/workflow_failure_heal.yml` — GitHub Actions workflow: AI Workflow Failure Heal (Reusable).
+- `.github/workflows/workflow_failure_heal_non_retryable_backfill.yml` — GitHub Actions workflow: AI Non-Retryable Backfill (Reusable; the consumer `ai-review.yml` schedule's non-retryable failure backfill, hosted here so its OIDC heal report identity verifies, issue #10476).
 - `.github/workflows/workflow_integrity.yml` — GitHub Actions workflow: Workflow Wrapper Integrity (Reusable; consumer-side check that managed wrappers match the signed release they pin).
 - `.github/workflows/workspace-cache-maintenance.yml` — GitHub Actions workflow: Workspace Cache Maintenance.
 
@@ -209,6 +213,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/emit_event.sh` — emit_event.sh — fail-open append-only JSONL mirror helper.
 - `scripts/evidence_pack.py` — Build the fenced, scrubbed evidence pack (trusted open pull requests touching the paths in play, default-branch history, recent default-branch runs) for clarify, plan and implement prompts (issue #8427, default off).
 - `scripts/files_touched_scope_guard.py` — files_touched scope-enforcement guard for the AI implement pipeline.
+- `scripts/issue_dedup_gate.py` — Duplicate-issue gate core (`check`, `validate`, `held-age`): context reads, the ISSUE_DEDUP_GATE engine run with bounded allowlisted GitHub read rounds, re-verification and the decision table, plus the occurrence, held and pending markers (docs/plans/issue-dedup-gate-plan.md).
 - `scripts/issue_pr_audit.py` — Daily issue/PR audit logic (#10153): repository discovery, batched issue/PR reads with per-repository cursors, tier-1 rules, blocked detection, model input, state file, purge and the Telegram blocked-items report.
 - `scripts/issue_pr_audit_run.sh` — Step wrapper of the daily issue/PR audit in the `collect-logs` job of `workflow-log-analysis.yml` (#10153): collect, credential scrub, model pass with report check, report-PR delivery and the daily Telegram report.
 - `scripts/plan_superseded_merged_pr.py` — Plan-phase check that closes a CI-repair issue (or a re-issue of one) whose pull request already merged with the failing check passing on its final head (issue #7216; log prefix `PLAN_SUPERSEDED_MERGED_PR`).
@@ -270,6 +275,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/orchestrate_force_tick.sh` — Shell helper for orchestrate force tick.
 - `scripts/orchestrate_lib.py` — Orchestrator library: DAG management, wave computation, issue tracking, and judge helpers.
 - `scripts/orchestrate_parse_and_post_answer.sh` — Shell helper for orchestrate parse and post answer.
+- `scripts/orchestrate_plan_reference.py` — Fetch the plan(s) an orchestrator dispatch references (`- Path:` / `- Branch:` / `- PR:` lines) from the same repository for the decomposer prompt; run by `orchestrate.yml` "Fetch referenced plan" (issue #10461).
 - `scripts/orchestrate_poll_process.sh` — orchestrate_poll_process.sh — Process active orchestrator tracking issues.
 - `scripts/orchestrate_poll_smoke_fixture_reap.sh` — Smoke-fixture project backstop sourced by the poller: closes a release-gate fixture project (its PRs, child issues, then the tracking issue) once the gate run named in its title or body has completed.
 - `scripts/orchestrate_stall_retired_conflict.sh` — Stall-recovery helpers sourced by the poller that detect a PR conflict only on retired host-only files (issue #6680).
@@ -385,6 +391,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/security_dependency.py` — Hold a generated security follow-up until the issue it depends on has merged (issue #4934).
 - `scripts/dependency_wait_resume.py` — Poller step "Resume dependency waits": resume, re-clarify or escalate `ai:waiting-on-dependency` issues and seed blocked `Depends on: #N` issues into the wait (stuck-states P8b, Refs #8291).
 - `scripts/pr_dependency.py` — Hold a trusted standalone issue that declares `- Depends on PR: #N` until that PR merged into the default branch and a declared string is on it (issue #7228).
+- `scripts/pipeline_loop_vitals.py` — Print the `PIPELINE_LOOP_VITALS` line at the end of each review sweep tick (called by `scripts/review_final_ci_sweep.sh`): pipeline pull requests in flight against `PIPELINE_WIP_CAP`, issues waiting at `ai:awaiting-approval`, and final CI runs, review runs and merges in the window. Read-only.
 - `scripts/security_pass_skip.py` — Decide whether the security pass skips a follow-up issue (verified-trust rules, #4623).
 - `scripts/semble_helpers.sh` — semble_helpers.sh — shared, sourceable Semble query helpers.
 - `scripts/serena_stats_emit.py` — Aggregate Serena tool-call rollups from Codex logs.
@@ -392,8 +399,10 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/slop_scan_local.py` — Local slop-scan heuristics for review_autofix changed scripts and Python heredocs.
 - `scripts/stable_e2e_step_deep_verify.sh` — body of the test-and-mark-stable.yml "Deep verify: inspect all workflow run steps" step (`id: deep-verify`; sourced by the step from a `github.sha`-pinned copy in `RUNNER_TEMP`; moved out to keep the workflow at or under the 430,000-byte headroom ceiling in `tests/test_test_and_mark_stable_step_scripts_contract.py`).
 - `scripts/stable_e2e_step_inject_bait.sh` — body of the test-and-mark-stable.yml "Phase 3c: Inject editor bait commit on PR branch" step (`id: inject-bait`; sourced by the step from a `github.sha`-pinned copy in `RUNNER_TEMP`; moved out to keep the workflow at or under the 430,000-byte headroom ceiling in `tests/test_test_and_mark_stable_step_scripts_contract.py`, issue #10344).
+- `scripts/stable_e2e_step_review_blocked_sim.sh` — body of the test-and-mark-stable.yml "Phase 6: Simulate review-blocked and verify poller handles it" step (`id: review-blocked-sim`; sourced by the step from a `github.sha`-pinned copy in `RUNNER_TEMP`; moved out to keep the workflow at or under the 430,000-byte headroom ceiling, issue #10410).
 - `scripts/stable_e2e_step_verify_bait_removed.sh` — body of the test-and-mark-stable.yml "Phase 4b: Verify editor restored canary (pytest + retry)" step (`id: verify-bait-removed`; sourced by the step from a `github.sha`-pinned copy in `RUNNER_TEMP`; moved out to keep the workflow under the §27 size guard, issue #7991).
 - `scripts/stable_e2e_step_verify_cancel_on_close.sh` — body of the test-and-mark-stable.yml "Phase 7: Close PR and verify cancel_on_pr_close fires" step (`id: verify-cancel-on-close`; sourced by the step from a `github.sha`-pinned copy in `RUNNER_TEMP`; moved out to keep the workflow under the 430,000-byte headroom check, PR #9794). Its wait budget starts when the cancel run leaves the queue, under `PHASE7_QUEUE_WAIT_CAP_MINUTES`.
+- `scripts/stable_e2e_step_wait_implement.sh` — body of the test-and-mark-stable.yml "Phase 3b: Wait for PR creation (implement phase)" step (`id: wait-implement`; sourced by the step from a `github.sha`-pinned copy in `RUNNER_TEMP`; moved out to keep the workflow at or under the 430,000-byte headroom ceiling, issue #10410).
 - `scripts/stable_e2e_step_wait_plan.sh` — body of the test-and-mark-stable.yml "Phase 2: Wait for plan to complete" step (`id: wait-plan`; sourced by the step from a `github.sha`-pinned copy in `RUNNER_TEMP`; moved out to keep the workflow under the §27 size guard, issue #9473).
 - `scripts/stable_e2e_step_wait_review.sh` — body of the test-and-mark-stable.yml "Phase 4: Wait for review & autofix to complete" step (`id: wait-review`; sourced by the step from a `github.sha`-pinned copy in `RUNNER_TEMP`; moved out to keep the workflow under the §27 size guard, issue #7991).
 - `scripts/stable_orchestrate_cancel_dispatched_run.sh` — called by the test-and-mark-stable.yml "Cleanup orchestrate test issues" step: cancels the orchestrate bootstrap the job dispatched when it is still queued or running, and finds a tracking issue it already created.
@@ -406,6 +415,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/summarize_reviewer_consensus.sh` — ledger via codex-cli (model: openai/gpt-6-luna, reasoning: medium).
 - `scripts/summarize_unselected_runs.py` — Summarize unselected workflow runs via gpt-6-luna to widen analysis coverage.
 - `scripts/sync_claude_live_copies.py` — Keep coding-workflows' live `.claude/` copies in step with their templates.
+- `scripts/claude_live_sync_auto_approve.py` — Deterministic tripwires and the credential-free AI security review for held `.claude/` live-copy syncs (issue #10627); `review` subcommand run by `sync-claude-live-copies.yml` (log prefix `CLAUDE_LIVE_SYNC_AUTO_APPROVE`).
 - `scripts/sync_contract_list_union.py` — Merge a `db/contracts/*.yml` integration-sync conflict whose hunks only append to `read_entrypoints` / `write_entrypoints`, or report it ineligible so the LLM resolver runs (stuck-states P12; log prefix `SYNC_LIST_UNION_INELIGIBLE_V1`).
 - `scripts/sync_dependabot_exclusions.py` — Add the sync-managed wrappers to `exclude-paths` of a consumer's own root `github-actions` Dependabot entries (run by update_workflows.yml "Sync Dependabot exclusions for managed wrappers" and the verify job's `verify_reproduce`, only when the attested release manifest lists it; issue #9485).
 - `scripts/targeted_file_context.py` — Inline likely-to-be-edited files into the Codex prompt as a reference block so the editor doesn't waste budget reading them.

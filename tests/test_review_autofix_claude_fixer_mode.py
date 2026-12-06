@@ -341,8 +341,8 @@ def test_skip_runs_security_pass_off_or_unset_keeps_todays_suppression():
 
 
 def test_unverified_pr_head_never_enters_deterministic_merge():
-	assert WORKFLOW["jobs"]["codex-agent"]["if"] == "${{ needs.gate.outputs.should_run == 'true' }}"
-	assert WORKFLOW["jobs"]["deterministic-skip-merge"]["if"] == "${{ needs.gate.outputs.deterministic_skip == 'true' }}"
+	assert WORKFLOW["jobs"]["codex-agent"]["if"] == "${{ needs.gate.outputs.should_run == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}"  # #10489
+	assert WORKFLOW["jobs"]["deterministic-skip-merge"]["if"] == "${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}"  # #10489
 	for head_repo, head_sha in (("other/repo", HEAD), ("", HEAD), ("o/r", "bad-sha")):
 		with tempfile.TemporaryDirectory() as td:
 			proc, out = _run_gate(Path(td), head_ref=CLAUDE_REF, comments=[],

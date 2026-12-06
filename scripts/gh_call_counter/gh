@@ -8,7 +8,9 @@
 # subcommand when it is a known gh command (else `other`), whether
 # --paginate was given, and which token variable is in effect. The token is
 # classified by variable name only; no argument, token or other value is
-# ever written. Then the next gh on PATH is exec'd (the comment-signing shim
+# ever written. Issue #10567 adds a trailing step=<id> field: the runner's
+# GITHUB_ACTION (the step id), with every character outside [A-Za-z0-9_-]
+# replaced by `_`, cut to 64 characters, `unknown` when empty. Then the next gh on PATH is exec'd (the comment-signing shim
 # or the real binary), so exit code, stdout, stderr and stdin pass through.
 # The target is found on every call and skips counter dirs, so the shim can
 # never exec itself and never bypasses the comment-signing shim.
@@ -57,6 +59,10 @@ case "${GH_CALL_COUNTER_TOKEN_KIND:-}" in
 		fi
 		;;
 esac
-{ printf 'v1 cmd=%s paginate=%s token=%s\n' "${_gcc_cmd}" "${_gcc_paginate}" "${_gcc_token}" \
+_gcc_step="${GITHUB_ACTION:-}"
+_gcc_step="${_gcc_step//[!A-Za-z0-9_-]/_}"
+_gcc_step="${_gcc_step:0:64}"
+[ -n "${_gcc_step}" ] || _gcc_step="unknown"
+{ printf 'v1 cmd=%s paginate=%s token=%s step=%s\n' "${_gcc_cmd}" "${_gcc_paginate}" "${_gcc_token}" "${_gcc_step}" \
 	>> "${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"; } 2>/dev/null || true
 exec "${_gcc_target}" "$@"
