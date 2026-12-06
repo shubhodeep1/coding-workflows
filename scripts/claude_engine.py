@@ -115,6 +115,8 @@ ROLES: tuple[str, ...] = (
 	# Unattended /audit-plans run by the plan autopilot (#10091); write profile.
 	"PLAN_AUDIT",
 	"ISSUE_PR_AUDIT",
+	# Duplicate-issue gate before automated issue creation (docs/plans/issue-dedup-gate-plan.md); read profile, no codex fallback.
+	"ISSUE_DEDUP_GATE",
 	# Monthly repository-learnings extractor (Phase 2, claude-pool-capacity-tiers plan); read profile, OpenRouter fallback.
 	"MEMORY_LEARNINGS",
 	# Release-gate soft-error analyser (Phase 3, Refs #10483); read profile, OpenRouter fallback.
@@ -127,6 +129,7 @@ UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMAR
 # tool set on Claude; every other role edits its checkout.
 READ_ROLES: tuple[str, ...] = ("CLARIFY", "CLARIFY_RESPOND", "SECURITY_JUDGE", "SECURITY_AUDIT", "WORKFLOW_HEAL", "UNBLOCK_JUDGE", "PANEL_REVIEWER", "CS_INVESTIGATE", "ALERT_TRIAGE", "ALERT_BREAK_GLASS_REVIEWER")
 READ_ROLES += ("ISSUE_PR_AUDIT",)
+READ_ROLES += ("ISSUE_DEDUP_GATE",)
 READ_ROLES += ("MEMORY_LEARNINGS",)
 READ_ROLES += ("SOFT_ERROR_ANALYZER",)
 READ_ROLES += ("JUDGE_INTERIM",)
@@ -1536,6 +1539,11 @@ def cmd_config(args: argparse.Namespace) -> int:
 		if args.key not in config:
 			raise EngineError(f"unknown config key: {args.key}")
 		value = config[args.key]
+		# A caller-scoped opt-out (the ISSUE_DEDUP_GATE run sets it): it can only
+		# turn provider web search off, never on. ai_engine.sh reads this key for
+		# the tool list, the relay flag and the instructions note alike.
+		if args.key == "web_search" and os.environ.get("AI_ENGINE_WEB_SEARCH_DISABLED", "").strip().lower() == "true":
+			value = False
 		print(value if isinstance(value, str) else json.dumps(value))
 		return 0
 	_print_json(config)

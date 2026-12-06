@@ -1,0 +1,221 @@
+---
+# Duplicate-issue gate (Phase 1 of docs/plans/issue-dedup-gate-plan.md).
+# Judges a batch of at most 20 issue candidates on the ISSUE_DEDUP_GATE engine
+# role (Claude pool, Opus 5.5, read profile) and returns one decision per
+# candidate as the `verdicts_json` output:
+#   [{key, decision, target_url, note, verdict, confidence, reason}]
+# where decision is create | comment_existing | skip_pending_deploy |
+# create_with_previous_fix | hold | create_hold_expired.
+#
+# Caller: tele-funtoken-msg-scoring's repo-owned auto-heal dispatcher (that
+# repo's docs/plans/auto-heal-dedup-gate-plan.md). No caller is wired in this
+# phase. Not propagated: this workflow is in no workflow template and no
+# install profile.
+#
+# Trust model: read-only token (contents, issues, pull-requests) and the OIDC
+# token for claude-pool-broker; it takes no repository secret. The model runs read-only with no
+# network and no token; it asks for GitHub reads as data and
+# scripts/issue_dedup_gate.py performs allowlisted GETs on the runner. The gate
+# writes nothing: the caller does every write. It never runs codex: an
+# unavailable pool is decision `hold` (G6).
+#
+# Invalid inputs fail the job (no output); the caller treats a missing output
+# as `create`.
+name: AI Issue Dedup Gate (Reusable)
+
+"on":
+  workflow_call:
+    inputs:
+      candidates_json:
+        description: JSON list of at most 20 candidates ({key, title, body, repo, failing_sha, failing_run_url, ...}), each at most 32 KB and the whole list at most 96 KB (it reaches the step as one environment string); split larger sets into several calls
+        required: true
+        type: string
+      target_repository:
+        description: owner/name of the candidates' repository; must be the calling repository
+        required: true
+        type: string
+      mode:
+        description: dedup (dedup_and_enrich is reserved and rejected)
+        required: false
+        type: string
+        default: dedup
+      support_ref:
+        description: Optional 40-hex coding-workflows SHA the caller pinned; must equal the called workflow's SHA
+        required: false
+        type: string
+        default: ''
+    outputs:
+      verdicts_json:
+        description: Compact JSON list with one decision object per candidate
+        value: ${{ jobs.gate.outputs.verdicts_json }}
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  id-token: write
+
+env:
+  # Fixed here, not read from repository variables: the gate never falls back
+  # to codex and never waits for pool capacity (G6); an unavailable pool is a
+  # `hold` decision the caller retries.
+  AI_ENGINE_FALLBACK_POLICY: 'capacity'
+  CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
+  ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+  ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
+  ISSUE_DEDUP_GATE_MAX_READ_ROUNDS: ${{ vars.ISSUE_DEDUP_GATE_MAX_READ_ROUNDS || '3' }}
+  ISSUE_DEDUP_GATE_TIMEOUT_SECONDS: ${{ vars.ISSUE_DEDUP_GATE_TIMEOUT_SECONDS || '600' }}
+
+jobs:
+  gate:
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    outputs:
+      verdicts_json: ${{ steps.gate.outputs.verdicts_json }}
+    steps:
+      - name: Validate inputs
+        env:
+          GATE_MODE: ${{ inputs.mode }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          CALLER_REPOSITORY: ${{ github.repository }}
+          SUPPORT_REF: ${{ inputs.support_ref }}
+          WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
+        run: |
+          set -euo pipefail
+          case "${GATE_MODE}" in
+            dedup) ;;
+            dedup_and_enrich) echo "::error::issue_dedup_gate: mode dedup_and_enrich is reserved and not available yet."; exit 1 ;;
+            *) echo "::error::issue_dedup_gate: mode must be dedup."; exit 1 ;;
+          esac
+          if [[ ! "${TARGET_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::issue_dedup_gate: target_repository is invalid."
+            exit 1
+          fi
+          # github.token reads only the calling repository.
+          if [ "${TARGET_REPOSITORY,,}" != "${CALLER_REPOSITORY,,}" ]; then
+            echo "::error::issue_dedup_gate: target_repository must be the calling repository."
+            exit 1
+          fi
+          if [ -n "${SUPPORT_REF}" ]; then
+            support_sha="$(jq -r '.workflow_sha // ""' <<< "${WORKFLOW_JOB_JSON}")"
+            if [[ ! "${SUPPORT_REF}" =~ ^[0-9a-f]{40}$ ]] || [ "${SUPPORT_REF}" != "${support_sha}" ]; then
+              echo "::error::issue_dedup_gate: support_ref must be the 40-hex SHA of the called workflow."
+              exit 1
+            fi
+          fi
+
+      # The support commit comes from the job context (no API call and no
+      # token): the workflow's own repository, ref and SHA. The broker hands
+      # out the Claude pool only to refs/heads/main or a 40-hex SHA pin it can
+      # verify; other approved refs get no pool token and the gate holds.
+      - name: Resolve trusted gate support commit
+        id: resolve_support
+        env:
+          WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
+          CALLER_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          support_workflow_repository="$(jq -r '.workflow_repository // ""' <<< "${WORKFLOW_JOB_JSON}")"
+          support_workflow_ref="$(jq -r '.workflow_ref // ""' <<< "${WORKFLOW_JOB_JSON}")"
+          support_sha="$(jq -r '.workflow_sha // ""' <<< "${WORKFLOW_JOB_JSON}")"
+          main_ref='^shubhodeep1/coding-workflows/\.github/workflows/issue_dedup_gate\.yml@refs/heads/main$'
+          branch_ref='^shubhodeep1/coding-workflows/\.github/workflows/issue_dedup_gate\.yml@refs/heads/[^[:space:]]+$'
+          stable_ref='^shubhodeep1/coding-workflows/\.github/workflows/issue_dedup_gate\.yml@refs/tags/stable$'
+          sha_pin='^shubhodeep1/coding-workflows/\.github/workflows/issue_dedup_gate\.yml@[0-9a-f]{40}$'
+          if [ "${support_workflow_repository}" != "shubhodeep1/coding-workflows" ] || [[ ! "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Issue dedup gate support workflow identity is unapproved."
+            exit 1
+          fi
+          approved="false"
+          if [[ "${support_workflow_ref}" =~ ${main_ref} ]] || [[ "${support_workflow_ref}" =~ ${stable_ref} ]]; then
+            approved="true"
+          elif [[ "${support_workflow_ref}" =~ ${sha_pin} ]] && [ "${support_workflow_ref##*@}" = "${support_sha}" ]; then
+            approved="true"
+          elif [ "${CALLER_REPOSITORY}" = "shubhodeep1/coding-workflows" ] && [[ "${support_workflow_ref}" =~ ${branch_ref} ]]; then
+            approved="true"
+          fi
+          if [ "${approved}" != "true" ]; then
+            echo "::error::Issue dedup gate support workflow identity is unapproved."
+            exit 1
+          fi
+          # The broker grants the pool only to main, its candidate branch or a
+          # verified SHA pin; any other approved ref (@stable, a feature branch)
+          # holds every candidate until the hold expires. Say so in the run.
+          if [[ ! "${support_workflow_ref}" =~ ${main_ref} ]] && [[ ! "${support_workflow_ref}" =~ ${sha_pin} ]] &&
+             [[ "${support_workflow_ref}" != *"@refs/heads/promote-candidate" ]]; then
+            echo "::warning::Issue dedup gate: the claude-pool-broker refuses this workflow ref (only @main or a verified SHA pin get the pool); every candidate holds and is created unchecked after ISSUE_DEDUP_GATE_MAX_HOLD_HOURS. Pin the workflow to a 40-hex SHA or @main."
+          fi
+          echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout trusted gate support
+        uses: actions/checkout@v7
+        with:
+          repository: shubhodeep1/coding-workflows
+          ref: ${{ steps.resolve_support.outputs.support_sha }}
+          token: ${{ github.token }}
+          path: .codex-workflow-src
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify trusted gate support
+        env:
+          SUPPORT_SHA: ${{ steps.resolve_support.outputs.support_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${SUPPORT_SHA}" =~ ^[0-9a-f]{40}$ ]] ||
+             [ "$(git -C .codex-workflow-src rev-parse HEAD 2>/dev/null)" != "${SUPPORT_SHA}" ] ||
+             [ ! -f .codex-workflow-src/scripts/issue_dedup_gate.py ]; then
+            echo "::error::Issue dedup gate support checkout is not the approved commit."
+            exit 1
+          fi
+
+      # Neither step fails the job: without the CLI or a credential,
+      # claude_run exits non-zero and every candidate gets decision `hold`.
+      - name: Install Claude Code CLI
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/install-claude
+        with:
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      - name: Resolve Claude credential
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/claude-pool-token
+        with:
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      - name: Stage Claude engine support
+        run: |
+          set -euo pipefail
+          claude_engine_support_dest="${RUNNER_TEMP}/claude-engine-support"
+          # shellcheck disable=SC1091
+          if source "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_engine.sh" &&
+             ai_engine_stage_support "${GITHUB_WORKSPACE}/.codex-workflow-src" "${claude_engine_support_dest}"; then
+            echo "CLAUDE_ENGINE_SUPPORT_DIR=${claude_engine_support_dest}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Trusted Claude engine support is unavailable; every candidate gets decision hold."
+          fi
+
+      - name: Run the gate
+        id: gate
+        env:
+          CANDIDATES_JSON: ${{ inputs.candidates_json }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          GATE_MODE: ${{ inputs.mode }}
+          GH_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          SUPPORT_INSTRUCTIONS_FILE: ${{ github.workspace }}/.codex-workflow-src/unattended_system_instructions.md
+        run: |
+          set -euo pipefail
+          gate_dir="${RUNNER_TEMP}/issue-dedup-gate"
+          mkdir -p "${gate_dir}"
+          chmod 700 "${gate_dir}"
+          printf '%s' "${CANDIDATES_JSON}" > "${gate_dir}/candidates.json"
+          python3 -I -B "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/issue_dedup_gate.py" check \
+            --creator auto_heal \
+            --candidates "${gate_dir}/candidates.json" \
+            --context-dir "${gate_dir}/context" \
+            --out "${gate_dir}/verdicts.json" \
+            --mode "${GATE_MODE}" \
+            --target-repository "${TARGET_REPOSITORY}"
+          verdicts="$(jq -c . "${gate_dir}/verdicts.json")"
+          echo "verdicts_json=${verdicts}" >> "$GITHUB_OUTPUT"
