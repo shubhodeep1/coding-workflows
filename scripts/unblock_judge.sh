@@ -203,7 +203,7 @@
 #      UNBLOCK_JUDGE item= op=reissue outcome=superseded pr= head=
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=
 #      UNBLOCK_JUDGE item= kind=pr stop= op=head_cap_check outcome=capped|none|unavailable reason= non_retryable=
-#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=head_cap_check outcome=reasked|refused_after_reask reason=head_capped_non_retryable cap=
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=head_cap_check outcome=reasked|refused_after_reask|held_on_capped_head reason=head_capped_non_retryable cap=
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=review_editor_path_excluded path=
 #      UNBLOCK_JUDGE item= op=ci_owner outcome= reason=|pr=
 #      UNBLOCK_JUDGE item= op=heal_already_fixed outcome=closed|judge|skip sibling= pr= status=|reason=
@@ -3814,7 +3814,7 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 			fi
 			sandbox_reasked="true"
 			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=reasked reason=head_capped_non_retryable cap=${capped_reason}"
-			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: the PR head ${capped_head12} carries a non-retryable review failure cap (${capped_reason}), so the review gate skips any review on that head and retry_budget would change nothing. Pick a verdict that changes the head: descope (an implement fix-up that pushes a new commit to the PR head, only for paths in the linked issue's files_touched), operator_step, or wait when nothing automated can edit the path."
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: the PR head ${capped_head12} carries a non-retryable review failure cap (${capped_reason}), so the review gate skips any review on that head and retry_budget would change nothing. Pick a verdict that changes the head: descope (an implement fix-up that pushes a new commit to the PR head, only for paths in the linked issue's files_touched), or operator_step when nothing automated can edit the path. Do not answer wait: a hold on this head never ends, because nothing pushes a new commit."
 			if ! unblock_ask_model; then
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=refused_after_reask reason=ask_failed"
 				return 0
@@ -3934,6 +3934,12 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 			return 0
 		fi
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait op=hold hold=${hold_kind} ref=${hold_ref} outcome=held"
+		# Issue #10754: a hold on a non-retryable capped PR head changes nothing
+		# the review gate sees, so the stall is never silent: warn once per hold.
+		if [ "${head_cap_non_retryable:-false}" = "true" ]; then
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=held_on_capped_head reason=head_capped_non_retryable cap=${head_cap_reason:-unknown}"
+			unblock_tg WARNING "Unblock judge: PR #${ITEM} head $(printf '%s' "${head_sha:-}" | cut -c1-12) is capped (${head_cap_reason:-unknown}) and the verdict was wait; nothing automated will change the head, so it needs a push by hand."
+		fi
 		return 0
 	fi
 	# #10241 (G2): before the round marker, so a refused reissue uses no round

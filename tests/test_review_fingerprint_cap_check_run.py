@@ -127,7 +127,8 @@ def test_gate_job_step_contract() -> None:
 	for job_id in ("gate", "codex-agent"):
 		assert "permissions" not in workflow["jobs"][job_id], job_id
 	assert "permissions" not in workflow
-	assert len(raw.encode("utf-8")) < 400_000
+	# The repository guard (tests/test_workflow_file_size_limit.py).
+	assert len(raw.encode("utf-8")) < 480_000
 
 
 def test_every_caller_grants_checks_write() -> None:

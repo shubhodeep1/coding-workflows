@@ -8461,3 +8461,32 @@ def test_unblock_judge_capped_pr_head_check_kill_switch(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	assert "op=head_cap_check" not in result.stdout
 	assert "verdict=retry_budget round=1 outcome=acted" in result.stdout
+
+
+def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
+	# Issue #10754: a hold on a non-retryable capped head is never silent.
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True)
+	(support / "prompts").mkdir()
+	for name in ("unblock_ledger.py", "unblock_actions.py"):
+		(support / "scripts" / name).symlink_to(ROOT / "scripts" / name)
+	(support / "prompts" / "mode-judge-unblock.txt").symlink_to(ROOT / "prompts" / "mode-judge-unblock.txt")
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "$FAKE_TG_ALERTS"; }\n', encoding="utf-8",
+	)
+	alerts = tmp_path / "alerts.txt"
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "item": 50}}
+	result, _ = _judge(tmp_path, pr, comments=[_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=verdict, SUPPORT_DIR=str(support), FAKE_TG_ALERTS=str(alerts))
+	assert result.returncode == 0, result.stderr
+	assert "verdict=wait op=hold hold=item_closed ref=50 outcome=held" in result.stdout, result.stdout + result.stderr
+	assert f"op=head_cap_check outcome=held_on_capped_head reason=head_capped_non_retryable cap={CAP_REASON}" in result.stdout
+	assert f"WARNING|Unblock judge: PR #7 head {CAPPED_HEAD[:12]} is capped ({CAP_REASON}) and the verdict was wait" in alerts.read_text(encoding="utf-8")
+
+
+def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow
