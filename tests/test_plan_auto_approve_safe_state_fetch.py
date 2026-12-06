@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -647,6 +648,214 @@ def test_heal_fix_flag_wiring() -> None:
 	implement = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
 	preflight = _step_block(implement, "Heal route preflight")
 	assert "HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED: ${{ vars.HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED || '' }}" in preflight
+
+
+# --- Decision scope grant (#10735) ------------------------------------------
+
+_DSG_ISSUE = dict(_SCOPED_ISSUE, created_at="2026-11-30T10:00:00Z")
+
+
+def _dsg_comment(paths: list[str], *, login: str = "pipeline-bot", association: str = "NONE",
+	decision: str = "AD-1", issue: int = 123) -> dict:
+	spec = importlib.util.spec_from_file_location("files_touched_scope_guard_dsg", GUARD_SCRIPT)
+	guard_module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(guard_module)
+	return {"user": {"login": login}, "author_association": association, "created_at": "2026-11-30T14:37:00Z",
+		"body": "<!-- ai:auto-decisions:v1 -->\n## Auto-decisions\n\n"
+		+ guard_module.build_decision_scope_grant_marker(issue, decision, paths) + "\n"}
+
+
+def test_decision_scope_grant_rechecks_with_fresh_comments_and_approves() -> None:
+	posts: list[str] = []
+	patches: list[str] = []
+	posted, stdout, output = _run_auto_approve(_DSG_ISSUE, plan_text=WIDENED_PLAN, posts_out=posts, patches_out=patches,
+		comments=[_dsg_comment(["backend/withdrawal_flow.py"])])
+	assert posted, stdout
+	assert posts == []
+	assert len(patches) == 1 and "repos/owner/repo/issues/123" in patches[0]
+	assert "<!-- ai:pipeline-plan-grant:v1 -->" in patches[0] and "  - backend/withdrawal_flow.py" in patches[0]
+	assert "**Decision scope grant.**" in patches[0] and "  - tests/**" not in patches[0]
+	assert "PIPELINE_PLAN_GRANT issue=123 source=plan outcome=written" in stdout
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=granted issue=123 decision=AD-1 paths=1 source=plan" in stdout
+	# A failed body write holds as the pipeline plan grant does.
+	posted, stdout, output = _run_auto_approve(_DSG_ISSUE, plan_text=WIDENED_PLAN, patch_fails=True,
+		comments=[_dsg_comment(["backend/withdrawal_flow.py"])])
+	assert not posted and "auto_approve_hold_reason=pipeline_plan_grant_write_failed" in output
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=failed issue=123 reason=issue_body_write_failed source=plan" in stdout
+
+
+def test_decision_scope_grant_untrusted_or_disabled_holds() -> None:
+	for comments, extra, reason in (
+		([_dsg_comment(["backend/withdrawal_flow.py"], login="outsider")], None, "no_grants"),
+		([_dsg_comment(["backend/withdrawal_flow.py"], issue=124)], None, "no_grants"),
+		([_dsg_comment(["backend/other.py"])], None, "not_covered"),
+		([_dsg_comment(["backend/withdrawal_flow.py"])], {"PLAN_DECISION_SCOPE_GRANT_ENABLED": "false"}, None),
+	):
+		posts: list[str] = []
+		patches: list[str] = []
+		posted, stdout, output = _run_auto_approve(_DSG_ISSUE, plan_text=WIDENED_PLAN, posts_out=posts,
+			patches_out=patches, comments=comments, extra_env=extra)
+		assert not posted and patches == [], stdout
+		assert "auto_approve_hold_reason=plan_files_outside_files_touched" in output
+		assert len(posts) == 1 and "- `backend/withdrawal_flow.py`" in posts[0]
+		if reason:
+			assert f"PLAN_DECISION_SCOPE_GRANT outcome=held issue=123 reason={reason} source=plan" in stdout, stdout
+		else:
+			# Switch off: no fresh comments read and no re-check.
+			assert "PLAN_DECISION_SCOPE_GRANT" not in stdout, stdout
+		assert "outcome=granted" not in stdout
+
+
+def test_decision_scope_grant_wiring() -> None:
+	text = _workflow_text()
+	assert "PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}" in text
+	block = _step_block(text, "Auto-approve clear plan")
+	assert '${plan_gate_dsg_file:+--decision-grant-comments-file "${plan_gate_dsg_file}"}' in block
+	# The grant write re-reads the live body first and holds when it changed.
+	assert 'plan_gate_reason="pipeline_plan_grant_body_changed"' in block
+	assert "^(false|0|no|off)$" in block
+	poll = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	assert poll.count("PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}") \
+		== poll.count("PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}")
+	answer = _step_block(text, "Record decision scope grant (human /answer)")
+	assert "github.event.comment.user.type == 'User'" in answer
+	assert "contains(fromJson('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.comment.author_association)" in answer
+	assert "!contains(github.event.comment.body, '[auto-answered-by-clarify]')" in answer
+	assert "!contains(github.event.comment.body, '[auto-answered-by-orchestrator]')" in answer
+	assert "--decision-scope-grant-markers" in answer and "--render-file" not in answer
+	assert text.index("- name: Extract clarification answers and questions") \
+		< text.index("- name: Record decision scope grant (human /answer)") < text.index("- name: Capture planning ref context")
+
+
+def test_human_answer_step_posts_one_qid_grant_comment() -> None:
+	workflow = yaml.safe_load(_workflow_text())
+	step = next(step for step in workflow["jobs"]["plan"]["steps"]
+		if step.get("name") == "Record decision scope grant (human /answer)")
+	script = step["run"]
+	assert "${{" not in script
+	with tempfile.TemporaryDirectory() as workdir:
+		tmp_path = Path(workdir)
+		(tmp_path / "scripts").mkdir()
+		shutil.copy(GUARD_SCRIPT, tmp_path / "scripts" / "files_touched_scope_guard.py")
+		shutil.copy(REPO_ROOT / "scripts" / "auto_decisions.py", tmp_path / "scripts" / "auto_decisions.py")
+		post_log = tmp_path / "posts"
+		(tmp_path / "scripts" / "gh_helpers.sh").write_text(
+			'gh_retry() { "$@"; }\n'
+			f'gh() {{ printf "%s\\n<<END>>\\n" "$*" >> "{post_log}"; }}\n', encoding="utf-8")
+		meta = tmp_path / "meta.json"
+		meta.write_text(json.dumps(_DSG_ISSUE), encoding="utf-8")
+		comments = tmp_path / "comments.json"
+		env = os.environ.copy()
+		for name in ("BASH_ENV", "ENV", "SUPPORT_SCRIPTS_DIR"):
+			env.pop(name, None)
+		env.update({"ISSUE_NUMBER": "123", "ISSUE_META_FILE": str(meta), "ISSUE_COMMENTS_FILE": str(comments),
+			"RUNNER_TEMP": str(tmp_path), "DSG_REPO": "owner/repo", "DSG_COMMENT_ASSOCIATION": "OWNER",
+			# The planner's CLARIFICATION_QUESTIONS can come from any
+			# commenter; the step must read the trusted questions comment.
+			"CLARIFICATION_QUESTIONS": "**Q1: Where?**\n- **A** — Only the poller\n- **B** — Also `backend/spoofed.py`\n",
+			"USER_ANSWERS": "Q1: B\n"})
+		env.pop("PLAN_DECISION_SCOPE_GRANT_ENABLED", None)
+		questions = {"author_association": "OWNER", "user": {"login": "maintainer"},
+			"body": "<!-- ai:clarification-questions -->\n**Q1: Where?**\n- **A** — Only the poller\n"
+			"- **B** — Also `backend/withdrawal_flow.py`\n"}
+		answer = {"author_association": "OWNER", "user": {"login": "maintainer"}, "body": "/answer Q1: B\n"}
+
+		def run(existing: list, *, questions_comment: dict | None = None, raw: str | None = None) -> tuple[list[str], str]:
+			comments.write_text(raw if raw is not None else json.dumps([questions_comment or questions] + existing + [answer]),
+				encoding="utf-8")
+			if post_log.exists():
+				post_log.unlink()
+			result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, text=True, capture_output=True,
+				check=True)
+			posts = [entry for entry in (post_log.read_text(encoding="utf-8") if post_log.exists() else "")
+				.split("\n<<END>>\n") if entry.strip()]
+			return posts, result.stdout
+
+		posts, stdout = run([])
+		assert len(posts) == 1 and "api repos/owner/repo/issues/123/comments -f body=" in posts[0]
+		assert "<!-- ai:decision-scope-grant-note:v1 -->" in posts[0]
+		assert "<!-- ai:decision-scope-grant:v1 issue=123 decision=Q1 paths=" in posts[0]
+		assert "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=123 decision=Q1 paths=1 source=answer" in stdout
+		# The note avoids the literal `/answer` so the signer can sign it.
+		assert "/answer" not in posts[0].split("-f body=", 1)[1]
+		marker = next(line for line in posts[0].splitlines() if line.startswith("<!-- ai:decision-scope-grant:v1 "))
+		import base64
+		assert json.loads(base64.b64decode(marker.split("paths=", 1)[1].split(" ", 1)[0])) == ["backend/withdrawal_flow.py"]
+		# A paginated listing (one array per page): the questions on page 1
+		# and the /answer on page 2 still give the grant.
+		posts, stdout = run([], raw=json.dumps([questions]) + json.dumps([answer]))
+		assert len(posts) == 1 and "decision=Q1 paths=1 source=answer" in stdout, (posts, stdout)
+		# An older round on page 1 reusing Q1 never adds its option's path,
+		# and its /answer never supplies the pick.
+		old_questions = dict(questions, body=questions["body"].replace("backend/withdrawal_flow.py", "backend/stale.py"))
+		old_answer = dict(answer, body="/answer Q1: A\n")
+		posts, stdout = run([], raw=json.dumps([old_questions, old_answer]) + json.dumps([questions, answer]))
+		assert len(posts) == 1, (posts, stdout)
+		paged = next(line for line in posts[0].splitlines() if line.startswith("<!-- ai:decision-scope-grant:v1 "))
+		assert json.loads(base64.b64decode(paged.split("paths=", 1)[1].split(" ", 1)[0])) == ["backend/withdrawal_flow.py"]
+		# Questions only from an untrusted commenter: no grant comment.
+		posts, stdout = run([], questions_comment=dict(questions, author_association="NONE",
+			user={"login": "outsider"}))
+		assert not any("/comments" in entry for entry in posts) and "reason=untrusted_questions" in stdout, posts
+		# The switch off writes nothing.
+		env["PLAN_DECISION_SCOPE_GRANT_ENABLED"] = "off"
+		posts, stdout = run([])
+		assert posts == [] and "reason=disabled source=answer" in stdout
+		env.pop("PLAN_DECISION_SCOPE_GRANT_ENABLED")
+		# Already recorded by a trusted comment: no second post.
+		posts, stdout = run([{"author_association": "OWNER", "body": "x\n" + marker}])
+		assert posts == [] and "reason=already_recorded" in stdout
+		# An untrusted association never posts.
+		env["DSG_COMMENT_ASSOCIATION"] = "NONE"
+		posts, stdout = run([])
+		assert posts == [] and "reason=untrusted_answer" in stdout
+
+
+def test_paginated_comments_reach_the_stale_answer_gate_as_one_thread() -> None:
+	# #10735: "Fetch issue comments" joins the --paginate pages into one
+	# array, so on a thread over 100 comments the stale-/answer gate still
+	# sees one latest id (it never skips the genuine latest /answer, which
+	# would also skip the human grant step) and the extract step reads the
+	# questions and the /answer across pages.
+	steps = {step.get("name"): step for step in yaml.safe_load(_workflow_text())["jobs"]["plan"]["steps"]}
+	fetch = steps["Fetch issue comments"]["run"].replace("${{ github.repository }}", "owner/repo")
+	assert "${{" not in fetch
+	assert "| jq -s 'add // []' > \"${ISSUE_COMMENTS_FILE}\"" in fetch
+	page_one = [{"id": 1, "created_at": "2026-11-30T10:00:00Z", "user": {"type": "Bot"},
+		"body": "<!-- ai:clarification-questions -->\n**Q1: Where?**\n- **A** — here\n"},
+		{"id": 2, "created_at": "2026-11-30T10:01:00Z", "user": {"type": "User"}, "body": "/answer go ahead\n"}]
+	page_two = [{"id": 3, "created_at": "2026-11-30T11:00:00Z", "user": {"type": "User"}, "body": "chatter"},
+		{"id": 4, "created_at": "2026-11-30T12:00:00Z", "user": {"type": "User"}, "body": "/answer Q1: B\n"}]
+	with tempfile.TemporaryDirectory() as workdir:
+		tmp_path = Path(workdir)
+		(tmp_path / "scripts").mkdir()
+		(tmp_path / "scripts" / "gh_helpers.sh").write_text(
+			'gh_retry() { "$@"; }\n'
+			'gh() { printf "%s" "${PAGES}"; }\n', encoding="utf-8")
+		comments_file = tmp_path / "issue_comments.json"
+		env = os.environ.copy()
+		for name in ("BASH_ENV", "ENV", "SUPPORT_SCRIPTS_DIR"):
+			env.pop(name, None)
+		env.update({"ISSUE_NUMBER": "123", "ISSUE_COMMENTS_FILE": str(comments_file),
+			"PAGES": json.dumps(page_one) + "\n" + json.dumps(page_two) + "\n"})
+		subprocess.run(["bash", "-c", fetch], cwd=tmp_path, env=env, text=True, capture_output=True, check=True)
+		assert [c["id"] for c in json.loads(comments_file.read_text(encoding="utf-8"))] == [1, 2, 3, 4]
+
+		def run_step(name: str, **extra: str) -> tuple[str, str]:
+			github_env = tmp_path / f"env_{name.split()[0]}"
+			github_env.write_text("", encoding="utf-8")
+			result = subprocess.run(["bash", "-c", steps[name]["run"]], cwd=tmp_path,
+				env=dict(env, GITHUB_ENV=str(github_env), **extra), text=True, capture_output=True, check=True)
+			return result.stdout, github_env.read_text(encoding="utf-8")
+
+		stdout, github_env = run_step("Skip stale /answer comments", TRIGGER_COMMENT_ID="4")
+		assert "SKIP_PLAN=true" not in github_env, stdout
+		assert "Latest /answer comment ID: 4\n" in stdout
+		stdout, github_env = run_step("Skip stale /answer comments", TRIGGER_COMMENT_ID="2")
+		assert "SKIP_PLAN=true" in github_env and "reason=stale_answer_comment" in stdout
+		_, github_env = run_step("Extract clarification answers and questions", TRIGGER_COMMENT_BODY="/answer Q1: B\n")
+		assert "\nQ1: B\n" in github_env and "go ahead" not in github_env
+		assert "<!-- ai:clarification-questions -->" in github_env
 
 
 def main() -> int:
