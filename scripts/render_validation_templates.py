@@ -130,6 +130,26 @@ PORT_STRING_PATTERN = re.compile(r"\A[0-9]{1,5}\Z")
 # entries are restricted to a shell-inert charset instead of being re-quoted.
 CANARY_TOOL_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 MAX_SCHEMA_BYTES = 2 * 1024 * 1024
+# For type python-mongo-flask, `entry` becomes FLASK_APP and Dockerfile.app runs
+# `python -m flask --app "${FLASK_APP}" run`, so it must be a Flask app target,
+# not a shell command (issue #10742: `entry: "python app.py"` made the app
+# container exit 2 with `Could not import 'python app'` on every run). Accepted:
+# a dotted module path, or a relative `.py` path whose `/`-separated segments
+# start with a letter, digit or underscore, optionally followed by `:name` or a
+# factory call `:name(args)`. Both patterns are mirrored in the `allOf` if/then
+# of slot_manifest.schema.json; the renderer enforces them independently of the
+# --schema a caller passes.
+FLASK_ENTRY_MAX_LENGTH = 256
+FLASK_ENTRY_TARGET_PATTERN = re.compile(
+	r"\A(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+	r"|(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.py)"
+	r"(?::[A-Za-z_][A-Za-z0-9_]*(?:\([A-Za-z0-9_.,'=]*\))?)?\Z"
+)
+# A bare interpreter / server word is a command, not an app target. Matches the
+# whole value only, so `flaskr`, `flask_app.py` and `python_service.wsgi:app`
+# stay valid; anything with whitespace already fails FLASK_ENTRY_TARGET_PATTERN.
+FLASK_ENTRY_COMMAND_WORD_PATTERN = re.compile(r"\A(?:python[0-9.]*|flask|gunicorn)\Z")
+FLASK_ENTRY_FAMILY = "python-mongo-flask"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -329,6 +349,33 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 			raise ManifestSafetyError("Manifest safety check failed: /port must be an integer between 1 and 65535")
 
 
+def enforce_flask_entry_target(manifest: dict[str, Any]) -> None:
+	"""Reject a python-mongo-flask `entry` that is not a Flask app target.
+
+	Only acts when `type` is python-mongo-flask and `entry` is a string; a
+	missing entry keeps the template default (app.py) and a non-string entry is
+	left to the schema. The raw value is never echoed (untrusted content).
+	"""
+	manifest_type = manifest.get("type")
+	if not isinstance(manifest_type, str) or manifest_type.strip() != FLASK_ENTRY_FAMILY:
+		return
+	if "entry" not in manifest:
+		return
+	entry = manifest["entry"]
+	if not isinstance(entry, str):
+		return
+	if (
+		len(entry) > FLASK_ENTRY_MAX_LENGTH
+		or FLASK_ENTRY_TARGET_PATTERN.match(entry) is None
+		or FLASK_ENTRY_COMMAND_WORD_PATTERN.match(entry) is not None
+	):
+		raise ManifestValidationError(
+			f"Manifest validation failed: /entry for type {FLASK_ENTRY_FAMILY} must be a Flask app target "
+			"(a module path or .py file, optionally with :app or a factory call such as :create_app()), "
+			"not a shell command; for example `entry: app.py`"
+		)
+
+
 def resolve_family(manifest: dict[str, Any]) -> FamilySpec:
 	manifest_type = manifest.get("type")
 	if not isinstance(manifest_type, str) or not manifest_type.strip():
@@ -510,6 +557,9 @@ def main(argv: list[str] | None = None) -> int:
 
 	try:
 		manifest = load_manifest(manifest_path)
+		# Before schema validation so the clear /entry message wins over the
+		# schema mirror's generic "does not match" text.
+		enforce_flask_entry_target(manifest)
 		schema = load_schema(schema_path)
 		validate_manifest(manifest, schema)
 		enforce_shell_safe_manifest(manifest)

@@ -122,5 +122,31 @@
       }
     }
   },
-  "additionalProperties": true
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "python-mongo-flask"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "entry": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*|(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\\.py)(?::[A-Za-z_][A-Za-z0-9_]*(?:\\([A-Za-z0-9_.,'=]*\\))?)?$",
+            "not": {
+              "pattern": "^(?:python[0-9.]*|flask|gunicorn)$|\\s"
+            }
+          }
+        }
+      }
+    }
+  ]
 }
