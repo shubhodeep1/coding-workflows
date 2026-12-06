@@ -466,7 +466,7 @@ def test_unblock_judge_prompt_and_template_require_dropped_scope() -> None:
 	# Issue #10772 (AUD-003): a project descope names the scope it drops so the
 	# pipeline files a follow-up issue for it.
 	sentence = (
-		" For an item of an orchestrator project (`block.tracking_issue` is set; a label alone does not make it set), "
+		" For an item of an orchestrator project (`block.tracking_issue` is set; decide from that field, not from the labels), "
 		"also set `dropped_scope`: one short plain-text line naming the dropped child "
 		"issue numbers and what they delivered; the pipeline files a follow-up issue for it."
 	)
