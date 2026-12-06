@@ -2672,17 +2672,19 @@ def review_dead_pr_candidate(item: object) -> dict | None:
 		return None
 	pr, head, gate_run = item.get("pr"), item.get("head"), item.get("gate_run")
 	attempts, max_retries = item.get("attempts"), item.get("max_retries")
-	# recorded_run (optional): the run of the head's newest verdict= marker.
-	recorded_run = item.get("recorded_run")
+	# recorded_run / recorded_at (optional): the run and at= epoch of the
+	# head's newest verdict= marker.
+	recorded_run, recorded_at = item.get("recorded_run"), item.get("recorded_at")
 	gate_created = _review_dead_pr_iso(item.get("gate_created_at"))
 	if not positive_number(pr) or not isinstance(head, str) or not SHA_PATTERN.fullmatch(head) \
 			or not head == head.lower() or gate_created is None \
 			or not (gate_run is None or positive_number(gate_run)) \
 			or not (recorded_run is None or positive_number(recorded_run)) \
+			or not (recorded_at is None or (type(recorded_at) is int and recorded_at > 0)) \
 			or type(attempts) is not int or attempts < 0 or type(max_retries) is not int or max_retries < 0:
 		return None
 	return {"pr": pr, "head": head, "gate_created": gate_created, "gate_run": gate_run,
-		"recorded_run": recorded_run, "attempts": attempts, "max_retries": max_retries}
+		"recorded_run": recorded_run, "recorded_at": recorded_at, "attempts": attempts, "max_retries": max_retries}
 
 
 def _review_dead_pr_out(pr: object, head: object, run: object, action: str, reason: str) -> dict:
@@ -2699,7 +2701,10 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 	"""One decision per candidate: {pr, head, run, action, reason}.
 
 	``action`` is `dispatch` (reason = the infra verdict), `capped`
-	(reason cap_reached), `record` (reason not_infra: classify_infra_crash
+	(reason cap_reached, or outside_window: the gate is older than the
+	REVIEW_DEAD_PR_MAX_WINDOW_HOURS listing window and no relevant run is
+	visible in a complete listing, so no later tick could judge it either;
+	the poller escalates instead of skipping forever), `record` (reason not_infra: classify_infra_crash
 	judged the newest failed or cancelled run genuine or clean; the poller
 	writes a verdict marker bound to that run) or `skip` (nothing is written;
 	retried next tick).
@@ -2779,14 +2784,15 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 		relevant = [run for run in relevant
 			if not (run["status"] == "completed" and run.get("conclusion") in REVIEW_DEAD_PR_IGNORED_CONCLUSIONS)]
 		if not relevant:
-			# No visible run is no evidence either way: nothing is written.
+			# No visible run is no evidence either way: nothing is written, except
+			# for a gate older than the window, which the moving window would
+			# otherwise skip forever (issue #10739: escalate, never stay silent).
 			if truncated:
-				reason = "listing_truncated"
+				results.append(_review_dead_pr_out(pr, head, None, "skip", "listing_truncated"))
 			elif candidate["gate_created"] < cutoff:
-				reason = "outside_window"
+				results.append(_review_dead_pr_out(pr, head, None, "capped", "outside_window"))
 			else:
-				reason = "no_failed_review_run"
-			results.append(_review_dead_pr_out(pr, head, None, "skip", reason))
+				results.append(_review_dead_pr_out(pr, head, None, "skip", "no_failed_review_run"))
 			continue
 		newest = max(relevant, key=_review_run_order)
 		run_id = newest["id"]
@@ -2794,9 +2800,13 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "listing_truncated"))
 			continue
 		if candidate["recorded_run"] is not None and run_id == candidate["recorded_run"]:
-			# Already judged not infra; a newer run on the same head is judged anew.
-			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "not_infra_recorded"))
-			continue
+			# Already judged not infra; a newer run on the same head is judged anew,
+			# and so is a re-run attempt of this run (same id, later updated_at).
+			recorded_end = _review_dead_pr_iso(newest.get("updated_at"))
+			if candidate["recorded_at"] is None or (recorded_end is not None
+					and recorded_end.timestamp() <= candidate["recorded_at"]):
+				results.append(_review_dead_pr_out(pr, head, run_id, "skip", "not_infra_recorded"))
+				continue
 		if newest["status"] != "completed":
 			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "in_flight"))
 			continue
@@ -2835,7 +2845,7 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 
 	--candidates holds a JSON array of at most REVIEW_DEAD_PR_MAX_CANDIDATES
 	items `{pr, head, gate_created_at, gate_run|null, recorded_run|null (optional),
-	attempts, max_retries}`; any further item gets a `candidate_cap` skip.
+	recorded_at|null (optional epoch), attempts, max_retries}`; any further item gets a `candidate_cap` skip.
 	Writes the review_dead_pr_process decisions as one JSON array to --out
 	(an empty array on bad arguments or any error). REVIEW_DEAD_PR_RETRY_AFTER_MINUTES
 	(default 60), REVIEW_RUNNER_LOST_SKIP_PRS_FILE (default empty) and

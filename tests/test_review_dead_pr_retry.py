@@ -135,7 +135,7 @@ sys.exit(int(os.environ.get("FAKE_OPSTEP_RC", "0")))
 def _run_pass(rows: list[dict], nodes: list[dict], helper_out: object = (), helper_rc: int = 0, helper_raw: str | None = None,
 		dispatch_rc: dict[int, int] | None = None, fail_label: bool = False, fail_comment: bool = False,
 		fail_graphql: bool = False, dump_map: bool = False, with_helper: bool = True, opstep_rc: int = 0,
-		enabled: str | None = None) -> dict:
+		enabled: str | None = None, with_opstep: bool = True) -> dict:
 	_require_jq()
 	script = POLLER.read_text(encoding="utf-8")
 	batch = script[script.index(BATCH_START):script.index(BATCH_END)]
@@ -149,8 +149,9 @@ def _run_pass(rows: list[dict], nodes: list[dict], helper_out: object = (), help
 		if with_helper:
 			helper = tmp_path / "scripts" / "ci_cancelled_rerun.py"
 			helper.write_text(FAKE_HELPER, encoding="utf-8")
-		opstep = tmp_path / "scripts" / "operator_step_issue.py"
-		opstep.write_text(FAKE_OPERATOR_STEP, encoding="utf-8")
+		if with_opstep:
+			opstep = tmp_path / "scripts" / "operator_step_issue.py"
+			opstep.write_text(FAKE_OPERATOR_STEP, encoding="utf-8")
 		prs_file = tmp_path / "prs.json"
 		prs_file.write_text(json.dumps(rows), encoding="utf-8")
 		graphql_file = tmp_path / "graphql.json"
@@ -260,7 +261,7 @@ def test_entry_carries_gate_status_and_dead_markers_only_when_present() -> None:
 def test_infra_dead_review_without_linked_issue_is_redispatched_marker_first() -> None:
 	run = _run_pass([_row(5990)], [_node(5990)], helper_out=[_out(5990, "dispatch", "runner_lost")])
 	assert run["seen"]["candidates"] == [{"pr": 5990, "head": HEAD_A, "gate_created_at": run["seen"]["candidates"][0]["gate_created_at"],
-		"gate_run": GATE_RUN, "recorded_run": None, "attempts": 0, "max_retries": 3}]
+		"gate_run": GATE_RUN, "recorded_run": None, "recorded_at": None, "attempts": 0, "max_retries": 3}]
 	assert run["seen"]["argv"][:3] == ["review-dead-pr", "--repo", "o/r"]
 	assert run["seen"]["skip_file"] == "/tmp/tracker-file" and run["seen"]["after"] == "60"
 	assert run["events"] == ["post repos/o/r/issues/5990/comments", "dispatch 5990 fix/5990"]
@@ -280,7 +281,10 @@ def test_review_failed_on_findings_is_recorded_not_redispatched() -> None:
 	again = _run_pass([_row(7)], [_node(7, [(LOGIN, run["posts"][0][1])])],
 		helper_out=[_out(7, "skip", "not_infra_recorded")])
 	assert again["seen"]["candidates"][0]["recorded_run"] == 501 and again["posts"] == []
-	assert again["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=7 head={HEAD_A} attempt=0 outcome=skipped reason=not_infra_recorded"]
+	# The verdict time goes along, so a later re-run attempt of that run is judged again.
+	assert isinstance(again["seen"]["candidates"][0]["recorded_at"], int)
+	# The steady-state skip is not logged on every tick.
+	assert again["lines"] == []
 	# Another pipeline re-dispatch marker for the head drops the recorded run.
 	retry = f"x\n\n<!-- issueless-review-retry:v1 head={HEAD_A} support={'c' * 40} -->"
 	reopened = _run_pass([_row(7)], [_node(7, [(LOGIN, run["posts"][0][1]), (LOGIN, retry)])], helper_out=[])
@@ -311,6 +315,17 @@ def test_cap_adds_needs_human_operator_step_and_capped_marker() -> None:
 	# Exit 3: the entry was posted (only the tracker re-check failed).
 	posted = _run_pass([_row(827)], [_node(827, comments)], helper_out=[_out(827, "capped", "cap_reached")], opstep_rc=3)
 	assert posted["lines"][-1].endswith("outcome=capped reason=cap_reached marker=written")
+	# Missing operator-step helper: label-only escalation, and the comment says so.
+	no_helper = _run_pass([_row(827)], [_node(827, comments)], helper_out=[_out(827, "capped", "cap_reached")], with_opstep=False)
+	assert no_helper["events"] == ["post repos/o/r/issues/827/labels", "post repos/o/r/issues/827/comments"]
+	assert "no operator step could be written" in no_helper["posts"][1][1]
+	assert "an operator step was written" not in no_helper["posts"][1][1]
+	# A gate older than the helper's window is escalated with its own wording.
+	old = _run_pass([_row(827)], [_node(827)], helper_out=[_out(827, "capped", "outside_window", run=None)])
+	assert old["events"] == ["opstep", "post repos/o/r/issues/827/labels", "post repos/o/r/issues/827/comments"]
+	assert old["opsteps"][0]["steps"][0]["title"] == "Review gate of PR #827 has been pending for more than 7 days"
+	assert "died on runner infrastructure after" not in old["posts"][1][1]
+	assert old["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=827 head={HEAD_A} attempt=0 outcome=capped reason=outside_window marker=written"]
 	# Once capped, the head is skipped (the label also excludes it).
 	done = _run_pass([_row(827)], [_node(827, comments + [(LOGIN, run["posts"][1][1])])])
 	assert done["seen"] is None and done["lines"][0].endswith("reason=already_capped")
@@ -398,10 +413,13 @@ def test_voided_markers_and_partial_comments_and_switch() -> None:
 	# A voided attempt is not counted.
 	run = _run_pass([_row(1)], [_node(1, [(LOGIN, _dead(n=1, extra=" void=1"))])], helper_out=[])
 	assert run["seen"]["candidates"][0]["attempts"] == 0
-	# A partial comment list fails closed (the count could be wrong).
-	partial = _run_pass([_row(1)], [_node(1, partial=True)])
-	assert partial["seen"] is None
-	assert partial["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=comments_truncated"]
+	# A partial comment list is sent at the cap: it can be escalated when the
+	# helper proves an infrastructure death, never re-dispatched on a count
+	# that may miss hidden markers.
+	partial = _run_pass([_row(1)], [_node(1, partial=True)], helper_out=[_out(1, "capped", "cap_reached")])
+	assert partial["seen"]["candidates"][0]["attempts"] == 3
+	assert partial["events"] == ["opstep", "post repos/o/r/issues/1/labels", "post repos/o/r/issues/1/comments"]
+	assert partial["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=3 outcome=capped reason=comments_truncated marker=written"]
 	# The kill switch writes and reads nothing.
 	off = _run_pass([_row(1)], [_node(1)], helper_out=[_out(1, "dispatch", "runner_lost")], enabled="FALSE")
 	assert off["seen"] is None and off["events"] == []
@@ -522,9 +540,9 @@ class FakeGh:
 
 
 def candidate(pr: int, head: str = HEAD_A, attempts: int = 0, max_retries: int = 3, gate_run: int | None = None,
-		gate_hours: float = 50.5, recorded_run: int | None = None) -> dict:
+		gate_hours: float = 50.5, recorded_run: int | None = None, recorded_at: int | None = None) -> dict:
 	return {"pr": pr, "head": head, "gate_created_at": _ts(gate_hours), "gate_run": gate_run,
-		"recorded_run": recorded_run, "attempts": attempts, "max_retries": max_retries}
+		"recorded_run": recorded_run, "recorded_at": recorded_at, "attempts": attempts, "max_retries": max_retries}
 
 
 def process(fake: FakeGh, candidates: list, env: dict | None = None) -> list[dict]:
@@ -567,9 +585,10 @@ def test_helper_in_flight_too_recent_and_no_run() -> None:
 	assert _single(process(fake, [candidate(1)])) == ("skip", "too_recent")
 	fake = FakeGh([review_run(13, 1, head=HEAD_B)])
 	assert _single(process(fake, [candidate(1)])) == ("skip", "no_failed_review_run")
-	# A gate older than the listing window with no visible run is not judged.
+	# A gate older than the listing window with no visible run can never be
+	# judged by a later tick either: it is escalated, not skipped forever.
 	fake = FakeGh([])
-	assert _single(process(fake, [candidate(1, gate_hours=200)])) == ("skip", "outside_window")
+	assert _single(process(fake, [candidate(1, gate_hours=200)])) == ("capped", "outside_window")
 	listing = next(call for call in fake.calls if "ai-review.yml" in " ".join(call))
 	assert f"created=>={(NOW - timedelta(hours=168)).strftime('%Y-%m-%dT%H:%M:%SZ')}" in listing
 	# A dispatched run created after the gate counts for the head.
@@ -599,6 +618,14 @@ def test_helper_recorded_verdict_is_bound_to_its_run() -> None:
 	# A newer run on the same head is judged again.
 	fake = FakeGh([review_run(12, 1, created_hours=60, updated_hours=59), review_run(13, 1)])
 	assert _single(process(fake, [candidate(1, recorded_run=12)])) == ("dispatch", "runner_lost")
+	# Same run, verdict written after it ended: still skipped.
+	fake = FakeGh([review_run(13, 1)])
+	after_end = int((NOW - timedelta(hours=48)).timestamp())
+	assert _single(process(fake, [candidate(1, recorded_run=13, recorded_at=after_end)])) == ("skip", "not_infra_recorded")
+	# A re-run attempt keeps the run id but ends after the verdict: judged again.
+	fake = FakeGh([review_run(13, 1, attempt=2)])
+	before_end = int((NOW - timedelta(hours=50)).timestamp())
+	assert _single(process(fake, [candidate(1, recorded_run=13, recorded_at=before_end)])) == ("dispatch", "runner_lost")
 
 
 def test_helper_dispatched_this_tick(tmp_path: Path) -> None:
