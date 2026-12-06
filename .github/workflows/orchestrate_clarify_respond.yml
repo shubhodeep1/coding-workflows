@@ -1544,6 +1544,8 @@ jobs:
           CLARIFY_RESPOND_FALLBACK_READY: ${{ steps.standalone_fallback.outputs.ready || 'false' }}
           CLARIFY_RESPOND_CACHE_HIT: ${{ steps.semantic_cache_lookup.outputs.cache_hit || 'false' }}
           CLARIFY_RESPOND_ENGINE: ${{ steps.run_codex.outputs.engine || steps.ai_engine.outputs.engine || 'codex' }}
+          # #10735: off (false/0/no/off) writes no decision scope grant lines.
+          PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -1579,7 +1581,13 @@ jobs:
           if [ ! -s "${AD_META_FILE}" ] && [ -n "${ISSUE_PAYLOAD_FILE:-}" ] && [ -s "${ISSUE_PAYLOAD_FILE}" ]; then
             AD_META_FILE="${ISSUE_PAYLOAD_FILE}"
           fi
-          if [ ! -f "${AD_GUARD}" ] || [ ! -s "${AD_META_FILE}" ]; then
+          case "$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off) AD_GRANT_SWITCH="off" ;;
+            *) AD_GRANT_SWITCH="on" ;;
+          esac
+          if [ "${AD_GRANT_SWITCH}" = "off" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=disabled source=clarify_respond"
+          elif [ ! -f "${AD_GUARD}" ] || [ ! -s "${AD_META_FILE}" ]; then
             echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_unavailable source=clarify_respond"
           else
             AD_GRANTS="$(python3 -I -B "${AD_GUARD}" --decision-scope-grant-markers \

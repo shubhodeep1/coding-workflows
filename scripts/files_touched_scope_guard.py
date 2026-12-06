@@ -1514,7 +1514,13 @@ DECISION_SCOPE_GRANT_REASON = "decision_scope_grant"
 DECISION_SCOPE_GRANT_AUTO_DECISIONS_HEAD = "<!-- ai:auto-decisions:v1 -->"
 DECISION_SCOPE_GRANT_ANSWER_HEAD = "<!-- ai:decision-scope-grant-note:v1 -->"
 _DECISION_SCOPE_GRANT_HEADS = (DECISION_SCOPE_GRANT_AUTO_DECISIONS_HEAD, DECISION_SCOPE_GRANT_ANSWER_HEAD)
-_PLAN_DESTRUCTIVE_WORD_RE = re.compile(r"\b(delete|deletes|deleted|remove|removes|removed)\b", re.IGNORECASE)
+# The delete/remove forms _PLAN_INVENTORY_CHANGE_RE reads (no rename/move).
+_PLAN_DESTRUCTIVE_WORD_RE = re.compile(r"\b(delete[sd]?|deleting|deletion|remove[sd]?|removing|removal)\b", re.IGNORECASE)
+# Exclusion wording outside backticks ("`x.py` stays untouched", "do not
+# change"): such an option grants no path at all (fail closed, #10735).
+_DECISION_SCOPE_EXCLUDE_RE = re.compile(
+	r"\b(not|no|never|nor|without|untouched|unchanged|exclud(?:e|es|ed|ing)|except|leave|leaves|keep|keeps|"
+	r"stay|stays|avoid|avoids)\b|n't\b", re.IGNORECASE)
 _DECISION_SCOPE_PICK_RE = re.compile(r"[A-Z](?:\+[A-Z])*")
 
 
@@ -1542,7 +1548,8 @@ def decision_scope_grant_paths(option_texts: list[str], issue_body: str, issue_n
 	Only backticked spans and protected-path tokens are read, as in
 	extract_plan_file_paths. An issue without a files_touched list, or more
 	than DECISION_SCOPE_GRANT_MAX_PATHS qualifying paths, gives [] (all or
-	nothing).
+	nothing). An option whose text outside backticks has exclusion wording
+	(_DECISION_SCOPE_EXCLUDE_RE) contributes no path.
 	"""
 	allowlist = normalize_allowlist(extract_files_touched(issue_body or "") or [])
 	if not allowlist:
@@ -1550,6 +1557,8 @@ def decision_scope_grant_paths(option_texts: list[str], issue_body: str, issue_n
 	paths: list[str] = []
 	for text in option_texts:
 		if not isinstance(text, str):
+			continue
+		if _DECISION_SCOPE_EXCLUDE_RE.search(_PLAN_GRANT_BACKTICK_RE.sub(" ", text)):
 			continue
 		raws = _PLAN_GRANT_BACKTICK_RE.findall(text)
 		raws.extend(match.group(1) for match in _PLAN_PATH_TOKEN_RE.finditer(text))
@@ -1731,8 +1740,11 @@ def _decision_scope_grant_check(plan_text: str, issue_meta: dict, outside: list[
 	body = issue_meta.get("body") or ""
 	if _issue_on_heal_route(body, issue_meta.get("labels")):
 		return "heal_route", []
-	if not all(decision_scope_grant_path_ok(path) for path in outside):
+	if any(isinstance(path, str) and (is_automation_path(path) or path.lower().startswith("db/contracts/"))
+			for path in outside):
 		return "protected", []
+	if not all(decision_scope_grant_path_ok(path) for path in outside):
+		return "not_exact", []
 	if _plan_files_worded_paths(plan_text, list(outside), _PLAN_DESTRUCTIVE_WORD_RE).intersection(outside):
 		return "destructive", []
 	if _body_has_pipeline_plan_grant_marker(body):

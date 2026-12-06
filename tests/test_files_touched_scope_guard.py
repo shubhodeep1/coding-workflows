@@ -3146,6 +3146,20 @@ def test_decision_scope_grant_holds_uncovered_protected_untrusted_other_issue_ma
 	plan = _DSG_PLAN.replace("(move the query out of the loop)", "- delete the legacy module")
 	rec = held(*_dsg_run([_dsg_comment([good])], plan=plan))
 	assert rec["decision_scope_grant_hold"] == "destructive"
+	for wording in ("(deleting the legacy helper)", "(removal of the old query)", "- Removing it", "(file deletion)"):
+		plan = _DSG_PLAN.replace("(move the query out of the loop)", wording)
+		rec = held(*_dsg_run([_dsg_comment([good])], plan=plan))
+		assert rec["decision_scope_grant_hold"] == "destructive", wording
+	# A directory or glob outside path is not exact (not "protected").
+	saved_switch = os.environ.pop("PLAN_DECISION_SCOPE_GRANT_ENABLED", None)
+	try:
+		for outside, token in ((["ft.games/"], "not_exact"), (["ft.games/*.py"], "not_exact"),
+			(["db/contracts/users.yml"], "protected"), (["scripts/x.sh"], "protected")):
+			assert guard._decision_scope_grant_check(_DSG_PLAN, dict(_DSG_META), outside, "5937", "pipeline-bot",
+				"unused.json") == (token, []), outside
+	finally:
+		if saved_switch is not None:
+			os.environ["PLAN_DECISION_SCOPE_GRANT_ENABLED"] = saved_switch
 	# The heal route is never checked against files_touched at all.
 	heal_meta = dict(_DSG_META, labels=[{"name": "ai:workflow-heal"}])
 	rec, _, body = _dsg_run([_dsg_comment([good])], meta=heal_meta)
@@ -3191,6 +3205,17 @@ def test_decision_scope_grant_markers_use_only_chosen_option_paths() -> None:
 	# The marker the builder writes is the one the gate reads.
 	record, _, _ = _dsg_run([_dsg_comment(result["markers"])], plan=_DSG_PLAN + "- `ft.games/profile.py`\n")
 	assert record["reason"] == guard.DECISION_SCOPE_GRANT_REASON and record["decision_scope_grant"]["paths"] == 2
+	# An option that excludes a file never grants it (fail closed).
+	for text in ("Only the route handler; `ft.games/rejected.py` stays untouched",
+		"Do not change `ft.games/rejected.py`", "Leave `ft.games/rejected.py` unchanged",
+		"Change the handler but don't touch `ft.games/rejected.py`"):
+		negated = {"decisions": [dict(decisions["decisions"][0], pick="B", picked=[{"letter": "B", "text": text}])]}
+		assert guard.build_decision_scope_grant_markers(negated, render, _DSG_META, "5937")["markers"] == [], text
+	# A path token containing "not" in its name is not exclusion wording.
+	plain = {"decisions": [dict(decisions["decisions"][0], pick="B",
+		picked=[{"letter": "B", "text": "Change `ft.games/notifications.py`"}])]}
+	assert guard.build_decision_scope_grant_markers(plain, render, _DSG_META, "5937")["grants"][0]["paths"] \
+		== ["ft.games/notifications.py"]
 	# No files_touched list, or more than 20 qualifying paths: no marker.
 	assert guard.build_decision_scope_grant_markers(decisions, render, dict(_DSG_META, body="no list"), "5937")["markers"] == []
 	many = {"decisions": [dict(decisions["decisions"][0], picked=[{"letter": "A",

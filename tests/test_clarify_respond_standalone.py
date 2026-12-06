@@ -407,6 +407,28 @@ def test_auto_decisions_step_appends_decision_scope_grant_markers(tmp_path: Path
 	assert again["body"].count(grant_lines[0]) == 1
 
 
+def test_auto_decisions_step_with_the_switch_off_posts_no_grant(tmp_path: Path) -> None:
+	_install_scripts(tmp_path, tmp_path / "sent.txt")
+	shutil.copy(ROOT / "scripts" / "files_touched_scope_guard.py", tmp_path / "scripts" / "files_touched_scope_guard.py")
+	_stub_gh(tmp_path / "bin", tmp_path / "gh.log", {})
+	env = _env(tmp_path, CLARIFICATION_COMMENT_ID="7451475092", CLARIFY_RESPOND_FALLBACK_READY="false",
+		CLARIFY_RESPOND_CACHE_HIT="false", CLARIFY_RESPOND_ENGINE="claude", PLAN_DECISION_SCOPE_GRANT_ENABLED="Off")
+	runtime = tmp_path / "runtime"
+	(runtime / "clarification_comment.txt").write_text(GRANT_QUESTIONS, encoding="utf-8")
+	(runtime / "issue_all_comments.json").write_text("[]", encoding="utf-8")
+	(runtime / "issue_meta.json").write_text(json.dumps({"number": 6262, "created_at": "2026-11-30T10:00:00Z",
+		"body": "Fix it.\n\nfiles_touched:\n  - api/routes.py\n"}), encoding="utf-8")
+	Path(env["CODEX_OUTPUT_FILE"]).write_text("DECISIONS:\nQ1: A+C\nQ2: A\n", encoding="utf-8")
+	step = _steps()["Record standalone auto-decisions"]
+	assert step["env"]["PLAN_DECISION_SCOPE_GRANT_ENABLED"] == "${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}"
+	result = subprocess.run(["bash", "-c", _substitute(step["run"])], cwd=tmp_path, env=env, capture_output=True,
+		text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()]
+	assert len(calls) == 1 and "ai:decision-scope-grant:v1" not in _body(calls[0])
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=6262 reason=disabled source=clarify_respond" in result.stdout
+
+
 def test_auto_decisions_step_without_the_guard_posts_no_grant(tmp_path: Path) -> None:
 	calls, stdout = _run_record(tmp_path, [])
 	assert len(calls) == 1 and "ai:decision-scope-grant:v1" not in _body(calls[0])

@@ -1897,6 +1897,13 @@ jobs:
               exit 0
               ;;
           esac
+          # The switch off (false/0/no/off, as the guard reads it) writes no grant.
+          case "$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off)
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=disabled source=answer"
+              exit 0
+              ;;
+          esac
           dsg_auto="${SUPPORT_SCRIPTS_DIR:-scripts}/auto_decisions.py"
           dsg_guard="${SUPPORT_SCRIPTS_DIR:-scripts}/files_touched_scope_guard.py"
           if [ ! -f "${dsg_auto}" ] || [ ! -f "${dsg_guard}" ] || [ ! -s "${ISSUE_META_FILE:-}" ]; then
@@ -1905,7 +1912,33 @@ jobs:
           fi
           dsg_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_dsg.XXXXXX")"
           trap 'rm -rf -- "${dsg_dir}"' EXIT
-          printf '%s\n' "${CLARIFICATION_QUESTIONS:-}" > "${dsg_dir}/questions.txt"
+          # The options are read only from the newest clarification-questions
+          # comment before the latest /answer that an OWNER/MEMBER/COLLABORATOR
+          # or the pipeline login wrote. CLARIFICATION_QUESTIONS (the planner's
+          # prompt text) matches any commenter's text, so it is not used here.
+          dsg_questions_jq='
+            . as $all
+            | ([ to_entries[] | select((.value.body // "") | test("(?i)^\\s*/answer\\b")) | .key ] | last) as $idx
+            | if $idx == null then "" else
+                [ range(0; $idx) as $i | $all[$i] ] | reverse
+                | map(select(
+                    ((.body // "") | contains("<!-- ai:clarification-questions -->"))
+                    and (((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+                      or ($login != "" and (.user.login // "") == $login))))
+                | if length > 0 then .[0].body // "" else "" end
+              end'
+          dsg_questions="$(jq -r --arg login "" "${dsg_questions_jq}" "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+          if [ -z "${dsg_questions}" ]; then
+            dsg_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+            if [ -n "${dsg_login}" ]; then
+              dsg_questions="$(jq -r --arg login "${dsg_login}" "${dsg_questions_jq}" "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+            fi
+          fi
+          if [ -z "${dsg_questions}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=untrusted_questions source=answer"
+            exit 0
+          fi
+          printf '%s\n' "${dsg_questions}" > "${dsg_dir}/questions.txt"
           printf '%s\n' "${USER_ANSWERS:-}" > "${dsg_dir}/answers.txt"
           if ! python3 -I -B "${dsg_auto}" from-answers --questions-file "${dsg_dir}/questions.txt" \
             --answers-file "${dsg_dir}/answers.txt" > "${dsg_dir}/decisions.json" 2>/dev/null; then
@@ -1936,7 +1969,7 @@ jobs:
             exit 0
           fi
           dsg_body="$(printf '%s' "${dsg_new}" | jq -r '
-            "<!-- ai:decision-scope-grant-note:v1 -->\nThe trusted `/answer` above allows these files outside `files_touched`; the plan gate may add them.\n\n" + join("\n")')"
+            "<!-- ai:decision-scope-grant-note:v1 -->\nThe trusted answer above allows these files outside `files_touched`; the plan gate may add them.\n\n" + join("\n")')"
           dsg_ids="$(printf '%s' "${dsg_result}" | jq -r '[.grants[]?.decision] | unique | join(",")' | tr -cd 'A-Z0-9,-' | cut -c1-200)"
           dsg_paths="$(printf '%s' "${dsg_result}" | jq -r '[.grants[]?.paths[]?] | unique | length' | tr -cd '0-9')"
           if gh_retry gh api "repos/${DSG_REPO}/issues/${ISSUE_NUMBER}/comments" -f body="${dsg_body}" >/dev/null; then
@@ -3700,7 +3733,7 @@ jobs:
                 | [
                     (if $reason == "automation_path_plan_auto_approval_disabled"
                       then "**Automatic approval withheld: the plan lists automation paths, and automatic approval of such plans is off.**"
-                      elif ($reason | IN("plan_gate_error", "plan_gate_helper_unavailable", "identity_unavailable", "issue_meta_unavailable", "pipeline_plan_grant_write_failed", "heal_scope_check_unavailable"))
+                      elif ($reason | IN("plan_gate_error", "plan_gate_helper_unavailable", "identity_unavailable", "issue_meta_unavailable", "pipeline_plan_grant_write_failed", "pipeline_plan_grant_body_changed", "heal_scope_check_unavailable"))
                       then "**Automatic approval withheld: the automation-path grant check could not run.**"
                       elif ($reason | IN("heal_scope_unverified", "heal_scope_plan_out_of_scope", "heal_scope_plan_paths_missing"))
                       then "**Automatic approval withheld: the plan is not inside the verified workflow-heal scope.**"
@@ -4046,8 +4079,9 @@ jobs:
                 # read before planning and can predate the clarify-respond
                 # auto-decisions comment); one paginated read, only on this
                 # hold path with the switch on.
+                plan_gate_dsg_switch="$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)"
                 if printf '%s' "${plan_gate_result}" | jq -e '.decision == "hold" and .reason == "plan_files_outside_files_touched"' >/dev/null 2>&1 \
-                  && [ "$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" != "false" ]; then
+                  && [[ ! "${plan_gate_dsg_switch}" =~ ^(false|0|no|off)$ ]]; then
                   plan_gate_dsg_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_gate_dsg_comments.XXXXXX")"
                   if gh_retry gh api --paginate "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null \
                     | jq -s -c '[.[] | if type == "array" then .[] else . end]' > "${plan_gate_dsg_file}" 2>/dev/null \
@@ -4070,7 +4104,24 @@ jobs:
                 # body; it is then the issue's implement-time scope. A failed
                 # write holds.
                 if [ "${plan_gate_decision}" = "approve" ] && printf '%s' "${plan_gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
-                  if [ -s "${plan_gate_grant_body_file}" ] \
+                  # #10735: a decision scope grant extends a maintainer-written
+                  # body, so the live body is re-read first (one REST read, only
+                  # on this path) and the write is skipped when it changed since
+                  # CURRENT_ISSUE_JSON, as the poller does; a failed read holds.
+                  plan_gate_dsg_body_changed="false"
+                  if printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+                    plan_gate_dsg_fresh_body=""
+                    if ! plan_gate_dsg_fresh_body="$(gh_retry gh api "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}" 2>/dev/null | jq -r '(.body // "") | gsub("\r"; "")' 2>/dev/null)" \
+                      || [ "${plan_gate_dsg_fresh_body}" != "$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -r '(.body // "") | gsub("\r"; "")' 2>/dev/null)" ]; then
+                      plan_gate_dsg_body_changed="true"
+                    fi
+                  fi
+                  if [ "${plan_gate_dsg_body_changed}" = "true" ]; then
+                    echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=failed reason=issue_body_changed"
+                    echo "PLAN_DECISION_SCOPE_GRANT outcome=failed issue=${ISSUE_NUMBER} reason=issue_body_changed source=plan"
+                    plan_gate_decision="hold"
+                    plan_gate_reason="pipeline_plan_grant_body_changed"
+                  elif [ -s "${plan_gate_grant_body_file}" ] \
                     && gh_retry gh api -X PATCH "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}" -f body="$(cat "${plan_gate_grant_body_file}")" >/dev/null 2>&1; then
                     echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=written"
                     # #10064: the guard added docs/INVENTORY.md to the grant.

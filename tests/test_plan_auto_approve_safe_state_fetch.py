@@ -711,6 +711,9 @@ def test_decision_scope_grant_wiring() -> None:
 	assert "PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}" in text
 	block = _step_block(text, "Auto-approve clear plan")
 	assert '${plan_gate_dsg_file:+--decision-grant-comments-file "${plan_gate_dsg_file}"}' in block
+	# The grant write re-reads the live body first and holds when it changed.
+	assert 'plan_gate_reason="pipeline_plan_grant_body_changed"' in block
+	assert "^(false|0|no|off)$" in block
 	poll = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert poll.count("PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}") \
 		== poll.count("PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}")
@@ -747,11 +750,18 @@ def test_human_answer_step_posts_one_qid_grant_comment() -> None:
 			env.pop(name, None)
 		env.update({"ISSUE_NUMBER": "123", "ISSUE_META_FILE": str(meta), "ISSUE_COMMENTS_FILE": str(comments),
 			"RUNNER_TEMP": str(tmp_path), "DSG_REPO": "owner/repo", "DSG_COMMENT_ASSOCIATION": "OWNER",
-			"CLARIFICATION_QUESTIONS": "**Q1: Where?**\n- **A** — Only the poller\n- **B** — Also `backend/withdrawal_flow.py`\n",
+			# The planner's CLARIFICATION_QUESTIONS can come from any
+			# commenter; the step must read the trusted questions comment.
+			"CLARIFICATION_QUESTIONS": "**Q1: Where?**\n- **A** — Only the poller\n- **B** — Also `backend/spoofed.py`\n",
 			"USER_ANSWERS": "Q1: B\n"})
+		env.pop("PLAN_DECISION_SCOPE_GRANT_ENABLED", None)
+		questions = {"author_association": "OWNER", "user": {"login": "maintainer"},
+			"body": "<!-- ai:clarification-questions -->\n**Q1: Where?**\n- **A** — Only the poller\n"
+			"- **B** — Also `backend/withdrawal_flow.py`\n"}
+		answer = {"author_association": "OWNER", "user": {"login": "maintainer"}, "body": "/answer Q1: B\n"}
 
-		def run(existing: list) -> tuple[list[str], str]:
-			comments.write_text(json.dumps(existing), encoding="utf-8")
+		def run(existing: list, *, questions_comment: dict | None = None) -> tuple[list[str], str]:
+			comments.write_text(json.dumps([questions_comment or questions] + existing + [answer]), encoding="utf-8")
 			if post_log.exists():
 				post_log.unlink()
 			result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, text=True, capture_output=True,
@@ -765,7 +775,20 @@ def test_human_answer_step_posts_one_qid_grant_comment() -> None:
 		assert "<!-- ai:decision-scope-grant-note:v1 -->" in posts[0]
 		assert "<!-- ai:decision-scope-grant:v1 issue=123 decision=Q1 paths=" in posts[0]
 		assert "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=123 decision=Q1 paths=1 source=answer" in stdout
+		# The note avoids the literal `/answer` so the signer can sign it.
+		assert "/answer" not in posts[0].split("-f body=", 1)[1]
 		marker = next(line for line in posts[0].splitlines() if line.startswith("<!-- ai:decision-scope-grant:v1 "))
+		import base64
+		assert json.loads(base64.b64decode(marker.split("paths=", 1)[1].split(" ", 1)[0])) == ["backend/withdrawal_flow.py"]
+		# Questions only from an untrusted commenter: no grant comment.
+		posts, stdout = run([], questions_comment=dict(questions, author_association="NONE",
+			user={"login": "outsider"}))
+		assert not any("/comments" in entry for entry in posts) and "reason=untrusted_questions" in stdout, posts
+		# The switch off writes nothing.
+		env["PLAN_DECISION_SCOPE_GRANT_ENABLED"] = "off"
+		posts, stdout = run([])
+		assert posts == [] and "reason=disabled source=answer" in stdout
+		env.pop("PLAN_DECISION_SCOPE_GRANT_ENABLED")
 		# Already recorded by a trusted comment: no second post.
 		posts, stdout = run([{"author_association": "OWNER", "body": "x\n" + marker}])
 		assert posts == [] and "reason=already_recorded" in stdout
