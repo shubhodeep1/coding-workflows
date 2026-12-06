@@ -409,7 +409,12 @@ def test_heal_triage_workflows_gate_claude_steps_on_the_engine(workflow: str, jo
 		assert index > resolve
 		step = steps[index]
 		assert step["uses"] == action_prefix + action
-		assert step["if"] == "steps.ai_engine.outputs.engine == 'claude'"
+		if workflow in ("workflow-failure-heal-intake.yml", "check_failure_triage.yml"):
+			# The duplicate-issue gate runs on Claude even when the heal or
+			# triage diagnosis is codex (issue-dedup-gate Phases 2 and 3).
+			assert step["if"] == "steps.ai_engine.outputs.engine == 'claude' || steps.ai_engine.outputs.dedup_gate == 'true'"
+		else:
+			assert step["if"] == "steps.ai_engine.outputs.engine == 'claude'"
 		assert step["continue-on-error"] is True
 
 
@@ -418,7 +423,8 @@ def test_triage_job_permissions_and_staging() -> None:
 
 	data = yaml.safe_load((WORKFLOWS / "check_failure_triage.yml").read_text(encoding="utf-8"))
 	job = data["jobs"]["triage"]
-	assert job["permissions"] == {"contents": "read", "id-token": "write"}
+	# issues: write is for the duplicate-gate pending marker (issue-dedup-gate Phase 3).
+	assert job["permissions"] == {"contents": "read", "id-token": "write", "issues": "write"}
 	names = [step.get("name", "") for step in job["steps"]]
 	assert names.index("Resolve Claude credential") < names.index("Stage workflow support files")
 	stage = job["steps"][names.index("Stage workflow support files")]["run"]

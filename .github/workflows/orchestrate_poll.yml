@@ -1119,6 +1119,21 @@ jobs:
             install -m 0644 "${asset_src}" "prompts/${prompt_assembly_asset}"
           done
 
+          # Issue-dedup-gate Phase 3: the duplicate-issue gate and its prompt for
+          # issue_dedup_gate_pending_tick. Optional: without them the tick logs
+          # reason=gate_absent and held candidates wait, never the poll.
+          for dedup_gate_asset in scripts/issue_dedup_gate.py prompts/mode-issue-dedup-gate.txt; do
+            asset_src=".codex-workflow-src/${dedup_gate_asset}"
+            if [ ! -f "${asset_src}" ] && [ -f ".codex-workflow-src-main/${dedup_gate_asset}" ]; then
+              asset_src=".codex-workflow-src-main/${dedup_gate_asset}"
+            fi
+            if [ ! -f "${asset_src}" ]; then
+              echo "::notice::Optional ${dedup_gate_asset} unavailable on ${SCRIPT_REF}; held check-failure triage candidates are not retried."
+              continue
+            fi
+            install -m 0644 "${asset_src}" "${dedup_gate_asset}"
+          done
+
           # Activation verification at project completion (port P4,
           # replace-claude-sessions plan Phase 8c). Optional: a missing file
           # only skips the verification, never the poll.
@@ -1263,6 +1278,7 @@ jobs:
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
         run: |
           set -euo pipefail
@@ -1503,8 +1519,52 @@ jobs:
           fi
           echo "in_window=${in_window}" >> "$GITHUB_OUTPUT"
 
+      # Issue-dedup-gate Phase 3: the one search/issues call per tick for the
+      # check-failure triage candidates the duplicate-issue gate held (pending
+      # markers on open PRs, scripts/check_failure_triage.sh). The poller's
+      # issue_dedup_gate_pending_tick reads the result file instead of
+      # searching again; has_pending turns on the Claude install for the gate.
+      # §14 audit: no earlier call in this job lists PR comments or markers.
+      - name: Find pending duplicate-gate candidates
+        id: dedup_gate_pending
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED || 'true' }}
+        run: |
+          set -uo pipefail
+          pending_search_file="${RUNNER_TEMP}/issue_dedup_gate_pending_search.json"
+          rm -f "${pending_search_file}" "${pending_search_file}.tmp"
+          has_pending=false
+          gate_on=true
+          for dedup_switch in "${ISSUE_DEDUP_GATE_ENABLED:-}" "${ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED:-}"; do
+            if [ -n "${dedup_switch}" ] && [ "${dedup_switch,,}" != "true" ]; then gate_on=false; fi
+          done
+          if [ "${gate_on}" != "true" ]; then
+            echo "ISSUE_DEDUP_GATE op=pending_search outcome=disabled"
+          elif gh api --method GET search/issues -f q="repo:${GITHUB_REPOSITORY} is:pr is:open \"issue-dedup-gate:pending:v1\" in:comments" -F per_page=100 > "${pending_search_file}.tmp" 2>/dev/null \
+            && jq -e '(.items | type) == "array"' "${pending_search_file}.tmp" >/dev/null 2>&1; then
+            mv "${pending_search_file}.tmp" "${pending_search_file}"
+            if jq -e '[.items[] | select(.pull_request != null)] | length > 0' "${pending_search_file}" >/dev/null 2>&1; then
+              has_pending=true
+            fi
+            # One 100-hit page per tick (the tick settles at most 5 PRs); a larger
+            # backlog is logged so held candidates past the page are visible.
+            pending_total="$(jq -r '.total_count // 0' "${pending_search_file}" 2>/dev/null || echo 0)"
+            pending_returned="$(jq -r '.items | length' "${pending_search_file}" 2>/dev/null || echo 0)"
+            if [[ "${pending_total}" =~ ^[0-9]+$ ]] && [[ "${pending_returned}" =~ ^[0-9]+$ ]] && [ "${pending_total}" -gt "${pending_returned}" ]; then
+              echo "::warning::ISSUE_DEDUP_GATE pending search returned ${pending_returned} of ${pending_total} PRs with held markers; the rest wait for later ticks."
+            fi
+            echo "ISSUE_DEDUP_GATE op=pending_search outcome=ok has_pending=${has_pending} total=${pending_total} returned=${pending_returned}"
+          else
+            rm -f "${pending_search_file}.tmp"
+            echo "ISSUE_DEDUP_GATE op=pending_search outcome=search_failed"
+          fi
+          echo "has_pending=${has_pending}" >> "$GITHUB_OUTPUT"
+
       - name: Install Claude Code CLI
-        if: (steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')
+        if: (steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true') || steps.dedup_gate_pending.outputs.has_pending == 'true'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/install-claude
         with:
@@ -1512,7 +1572,7 @@ jobs:
 
       - name: Resolve Claude credential
         id: claude_pool
-        if: (steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')
+        if: (steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true') || steps.dedup_gate_pending.outputs.has_pending == 'true'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/claude-pool-token
         with:
@@ -1637,6 +1697,13 @@ jobs:
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue-dedup-gate Phase 3: issue_dedup_gate_pending_tick retries the
+          # check-failure triage candidates the duplicate-issue gate held, from
+          # the pre-step's one search (ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED=false rolls back).
+          ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
+          ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
@@ -1751,6 +1818,7 @@ jobs:
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           MAX_VALIDATE_CYCLES: ${{ vars.MAX_VALIDATE_CYCLES || '3' }}
           VALIDATE_WORKFLOW_NAME: ${{ vars.VALIDATE_WORKFLOW_NAME || 'ai-validate.yml' }}
@@ -1966,6 +2034,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue-dedup-gate Phase 3: same gate env as "Process each tracking
+          # issue" (env parity, tests/test_orchestrate_poll_workflow_contract.py).
+          ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
+          ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
@@ -2072,6 +2146,7 @@ jobs:
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           MAX_VALIDATE_CYCLES: ${{ vars.MAX_VALIDATE_CYCLES || '3' }}
           VALIDATE_WORKFLOW_NAME: ${{ vars.VALIDATE_WORKFLOW_NAME || 'ai-validate.yml' }}
@@ -2250,6 +2325,7 @@ jobs:
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
         run: ALERT_MSG_LEVEL="${ALERT_MSG_LEVEL:-${STAGED_SUPPORT_LATCH_ALERT_MSG_LEVEL}}" bash scripts/orchestrate_poll_process.sh
 
@@ -2313,6 +2389,7 @@ jobs:
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           PYTHONDONTWRITEBYTECODE: "1"
         # Issue #10567: the poller gates only run_unblock_scan in this mode; the
@@ -2341,6 +2418,13 @@ jobs:
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           STANDALONE_SWEEP_ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
           STANDALONE_PR_SWEEP_ONLY: "true"
+          # Issue-dedup-gate Phase 3: issue_dedup_gate_pending_tick retries the
+          # check-failure triage candidates the duplicate-issue gate held, from
+          # the pre-step's one search (ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED=false rolls back).
+          ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
+          ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}

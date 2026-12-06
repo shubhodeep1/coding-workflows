@@ -19,6 +19,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `prompts/mode-implement-repair.txt` — Role: post-Codex syntax repairer. Goal: fix syntax/parse failures captured after the main implementation pass using the captured diagnostics as source of truth.
 - `prompts/mode-implement-repair-tests.txt` — Role: pre-push test repairer. Goal: in one repair turn, fix the test failures this change caused, using the captured failures as evidence.
 - `prompts/mode-implement.txt` — Role: implementation-phase coder. Goal: implement the approved plan; modify only the files the plan requires; keep changes minimal and safe.
+- `prompts/mode-issue-dedup-gate.txt` — Role: duplicate-issue gate (`ISSUE_DEDUP_GATE`): judge whether each automated issue candidate already has an open issue, an open fix PR or a merged fix, asking for allowlisted GitHub reads as data (docs/plans/issue-dedup-gate-plan.md).
 - `prompts/mode-issue-pr-audit.txt` — Role: issue and pull request auditor for the daily issue/PR audit (#10153): classify flagged and newly blocked items and plan one `AUD-###` root-cause fix per distinct cause.
 - `prompts/mode-judge-interim.txt` — Role: judge. Goal: evaluate whether the latest autofix round still leaves actionable issues.
 - `prompts/mode-judge-security-pass-exhaustion.txt` — Role: security-pass exhaustion judge. Goal: decide whether each remaining finding is accepted with follow-up, gets another fix cycle, or fails the project.
@@ -81,6 +82,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/internal-sync-ai-labels.yml` — GitHub Actions workflow: Internal: Sync AI Labels.
 - `.github/workflows/internal-validate.yml` — GitHub Actions workflow: Internal: AI Validate.
 - `.github/workflows/internal-workflow-failure-heal.yml` — GitHub Actions workflow: Internal: AI Workflow Failure Heal.
+- `.github/workflows/issue_dedup_gate.yml` — GitHub Actions workflow: AI Issue Dedup Gate (Reusable); judges up to 20 issue candidates read-only on the ISSUE_DEDUP_GATE role and returns one decision per candidate (docs/plans/issue-dedup-gate-plan.md, not propagated).
 - `.github/workflows/issue_pr_status.yml` — GitHub Actions workflow: AI Issue PR Status Sync.
 - `.github/workflows/mark-stable.yml` — GitHub Actions workflow: Mark Stable Release.
 - `.github/workflows/memory_maintenance.yml` — GitHub Actions workflow: AI Memory Maintenance (Reusable).
@@ -211,6 +213,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/emit_event.sh` — emit_event.sh — fail-open append-only JSONL mirror helper.
 - `scripts/evidence_pack.py` — Build the fenced, scrubbed evidence pack (trusted open pull requests touching the paths in play, default-branch history, recent default-branch runs) for clarify, plan and implement prompts (issue #8427, default off).
 - `scripts/files_touched_scope_guard.py` — files_touched scope-enforcement guard for the AI implement pipeline.
+- `scripts/issue_dedup_gate.py` — Duplicate-issue gate core (`check`, `validate`, `held-age`): context reads, the ISSUE_DEDUP_GATE engine run with bounded allowlisted GitHub read rounds, re-verification and the decision table, plus the occurrence, held and pending markers (docs/plans/issue-dedup-gate-plan.md).
 - `scripts/issue_pr_audit.py` — Daily issue/PR audit logic (#10153): repository discovery, batched issue/PR reads with per-repository cursors, tier-1 rules, blocked detection, model input, state file, purge and the Telegram blocked-items report.
 - `scripts/issue_pr_audit_run.sh` — Step wrapper of the daily issue/PR audit in the `collect-logs` job of `workflow-log-analysis.yml` (#10153): collect, credential scrub, model pass with report check, report-PR delivery and the daily Telegram report.
 - `scripts/plan_superseded_merged_pr.py` — Plan-phase check that closes a CI-repair issue (or a re-issue of one) whose pull request already merged with the failing check passing on its final head (issue #7216; log prefix `PLAN_SUPERSEDED_MERGED_PR`).
@@ -342,6 +345,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/review_autofix_step_resolve_ai_engine.sh` — body of the review_autofix.yml "Resolve AI engine" step (`id: ai_engine`; sourced by the step; moved out for size headroom, #10166).
 - `scripts/review_autofix_step_post_merge_validate_dispatch.sh` — body of the review_autofix.yml "Dispatch standalone validate for orchestrator short-circuit issues" step in the `post-merge-validate-dispatch` job (sourced only from the job's own verified `.codex-workflow-src` checkout at `WORKFLOW_SUPPORT_REF`; moved out for size headroom, #10166).
 - `scripts/review_autofix_step_fingerprint_cap_block.sh` — body of the review_autofix.yml "Apply identical-failure cap outcome" step in the `fingerprint-cap-block` job (sourced only from the job's own verified `.codex-workflow-src` sparse checkout at `WORKFLOW_SUPPORT_REF`; moved out for size headroom, #10166).
+- `scripts/review_autofix_step_fingerprint_cap_check_run.sh` — body of the review_autofix.yml "Report fingerprint-cap skip as neutral check" step in the `gate` job (`if: skip_reason == 'fingerprint_cap'`, `continue-on-error: true`). Sourced only from the SHA-verified `.codex-head-gate-src` sparse checkout; posts one `ai-review/fingerprint-cap` check run with conclusion `neutral` using the job token (`checks: write` from the caller wrappers) and fails open on a missing script, permission or failed call (switch `REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED`, default `true`; issue #10754).
 - `scripts/review_autofix_sweep_reaper.sh` — sourced by the review_autofix_sweep.yml enumerate step from the trusted default-branch checkout: cancels, then force-cancels on 409, up to 10 review runs per sweep queued longer than `ZOMBIE_RUN_MAX_QUEUED_HOURS`, from the listing the sweep already fetched (P11b; log prefix `ZOMBIE_RUN_REAPED`).
 - `scripts/review_collect_pr_metadata.sh` — artifacts for review_autofix.yml.
 - `scripts/review_commit_changes.sh` — review_commit_changes.sh — stage + commit editor output in review_autofix.yml.

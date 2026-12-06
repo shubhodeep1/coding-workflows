@@ -8331,3 +8331,162 @@ def test_ledger_host_terminal_forces_a_valid_close() -> None:
 	with pytest.raises(ledger.UsageError):
 		ledger.decide(7, "blocked", FP, [], None, NOW, host_terminal="item_cap")
 	assert "fixup_escalated" in ledger.TERMINAL_REASONS and ledger.HOST_TERMINAL_REASONS == ("fixup_escalated",)
+
+
+# Issue #10754: retry_budget on a PR head with a non-retryable review failure
+# cap is a silent no-op (the gate skips every review on that head).
+CAPPED_HEAD = "a" * 40
+CAP_REASON = "review_editor_sandbox_path_excluded"
+
+
+def _cap_marker(head: str = CAPPED_HEAD, reason: str = CAP_REASON) -> str:
+	return f"<!-- review-autofix-failure-cap:v1 head={head} fp=885381e1e9e3 reason={reason} count=3 support={'1' * 40} -->"
+
+
+CAPPED_PR_DECISION = {
+	"item": 99, "kind": "pr", "stop": "needs-human", "fingerprint": "885381e1e9e3", "next_round": 1,
+	"allowed": ["retry_budget", "descope", "operator_step", "wait"], "terminal": False,
+}
+
+
+def test_unblock_ledger_head_cap_parses_trusted_marker_for_current_head(tmp_path: Path) -> None:
+	comments = [
+		_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-12-06T05:52:00Z"),
+		# An untrusted author, another head and an inline quote never count.
+		_comment(_cap_marker(reason="other_reason"), "mallory", "2026-12-06T06:00:00Z"),
+		_comment(_cap_marker(head="b" * 40, reason="other_reason"), BOT, "2026-12-06T06:10:00Z"),
+		_comment("quoted `" + _cap_marker(reason="other_reason") + "` inline", BOT, "2026-12-06T06:20:00Z"),
+	]
+	result = ledger.head_failure_cap(comments, BOT, CAPPED_HEAD)
+	assert result == {"status": "capped", "head_sha": CAPPED_HEAD, "reason": CAP_REASON, "fp": "885381e1e9e3", "non_retryable": True}
+	assert ledger.head_failure_cap(comments, BOT, "c" * 40)["status"] == "none"
+	assert ledger.head_failure_cap([_comment(_cap_marker(reason="reviewers_failed"))], BOT, CAPPED_HEAD)["non_retryable"] is False
+	assert ledger.head_failure_cap([_comment(_cap_marker())], "mallory", CAPPED_HEAD)["status"] == "none"
+	comments_file = tmp_path / "comments.json"
+	comments_file.write_text(json.dumps(comments), encoding="utf-8")
+	base = ("head-cap", "--item", "99", "--comments-file", str(comments_file), "--trusted-login", BOT)
+	code, out = _cli(*base, "--head-sha", CAPPED_HEAD)
+	assert code == 0 and out["status"] == "capped" and out["non_retryable"] is True
+	assert _cli(*base, "--head-sha", "abc")[0] == 1
+
+
+def test_unblock_ledger_non_retryable_cap_reasons_match_heal() -> None:
+	spec = importlib.util.spec_from_file_location("_heal_parity_10754", ROOT / "scripts" / "workflow_failure_heal.py")
+	heal = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(heal)
+	assert ledger.REVIEW_NON_RETRYABLE_CAP_REASONS == heal.NON_RETRYABLE_FAILURE_REASONS
+
+
+def test_unblock_ledger_validate_refuses_retry_budget_on_capped_head(tmp_path: Path) -> None:
+	pr_head = ledger.head_failure_cap([_comment(_cap_marker())], BOT, CAPPED_HEAD)
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	with pytest.raises(ledger.UsageError, match=f"^head_capped_non_retryable:{CAP_REASON}$"):
+		ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head=pr_head)
+	# Refused whatever the sandbox check says.
+	with pytest.raises(ledger.UsageError, match="^head_capped_non_retryable:"):
+		ledger.validate(retry, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)
+	# A verdict that changes the head stays open.
+	descope = {"verdict": "descope", "reason": "r", "instructions": "Edit only .ai/validate.yml"}
+	assert ledger.validate(descope, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)["verdict"] == "descope"
+	# A retryable cap, no cap, or no PR context changes nothing.
+	retryable = dict(pr_head, reason="reviewers_failed", non_retryable=False)
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head=retryable)["verdict"] == "retry_budget"
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head={})["verdict"] == "retry_budget"
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r")["verdict"] == "retry_budget"
+	verdict_file = tmp_path / "verdict.json"
+	decision_file = tmp_path / "decision.json"
+	pr_head_file = tmp_path / "pr_head.json"
+	verdict_file.write_text(json.dumps(retry), encoding="utf-8")
+	decision_file.write_text(json.dumps(CAPPED_PR_DECISION), encoding="utf-8")
+	pr_head_file.write_text(json.dumps(pr_head), encoding="utf-8")
+	base = ("validate", "--verdict-file", str(verdict_file), "--decision-file", str(decision_file), "--repo", "o/r")
+	assert _cli(*base, "--pr-head-file", str(pr_head_file)) == (1, {"error": f"head_capped_non_retryable:{CAP_REASON}"})
+	assert _cli(*base)[0] == 0
+
+
+def test_unblock_ledger_validate_refuses_review_editor_excluded_path() -> None:
+	pr_head = {"status": "none", "head_sha": CAPPED_HEAD, "reason": "", "fp": "", "non_retryable": False}
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Edit only .ai/validate.yml: drop the stale step."}
+	with pytest.raises(ledger.UsageError, match=r"^review_editor_path_excluded:\.ai/validate\.yml$"):
+		ledger.validate(retry, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)
+	# Without the sandbox check, or for an issue item (no PR context), nothing changes.
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head=pr_head)["verdict"] == "retry_budget"
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r", sandbox_check=True)["verdict"] == "retry_budget"
+	# Inventory- or grant-dependent paths and admitted paths are not refused.
+	for text in ("Update .claude/commands/x.md", "Fix .github/ai/plan_grant.json", "Fix src/app.py and README.md"):
+		admitted = dict(retry, instructions=text)
+		assert ledger.validate(admitted, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)["verdict"] == "retry_budget"
+	# descope runs in the implement sandbox, not the review editor.
+	descope = dict(retry, verdict="descope")
+	assert ledger.validate(descope, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)["verdict"] == "descope"
+
+
+def test_unblock_judge_capped_pr_head_reasks_and_refuses_retry_budget(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True)
+	(support / "prompts").mkdir()
+	for name in ("unblock_ledger.py", "unblock_actions.py"):
+		(support / "scripts" / name).symlink_to(ROOT / "scripts" / name)
+	(support / "prompts" / "mode-judge-unblock.txt").symlink_to(ROOT / "prompts" / "mode-judge-unblock.txt")
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "$FAKE_TG_ALERTS"; }\n', encoding="utf-8",
+	)
+	alerts = tmp_path / "alerts.txt"
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	result, state = _judge(tmp_path, pr, comments=[_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=retry, MOCK_UNBLOCK_JUDGE_JSON_REASK=json.dumps(retry),
+		SUPPORT_DIR=str(support), FAKE_TG_ALERTS=str(alerts))
+	assert result.returncode == 0, result.stderr
+	assert f"op=head_cap_check outcome=capped reason={CAP_REASON} non_retryable=true" in result.stdout
+	assert result.stdout.count(f"op=head_cap_check outcome=reasked reason=head_capped_non_retryable cap={CAP_REASON}") == 1
+	assert f"op=head_cap_check outcome=refused_after_reask reason=head_capped_non_retryable cap={CAP_REASON}" in result.stdout
+	assert "reason=invalid_verdict" in result.stdout
+	assert "op=dispatch_review" not in result.stdout and state["dispatched"] == []
+	assert not any("verdict=retry_budget" in comment["body"] for comment in state["comments"])
+	assert f"WARNING|Unblock judge: PR #7 head {CAPPED_HEAD[:12]} is capped ({CAP_REASON})" in alerts.read_text(encoding="utf-8")
+	prompt = (tmp_path / "rt" / "prompt.txt").read_text(encoding="utf-8")
+	assert "carries a non-retryable review failure cap" in prompt
+
+
+def test_unblock_judge_capped_pr_head_check_kill_switch(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	result, state = _judge(tmp_path, pr, comments=[_comment(_cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=retry, UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "op=head_cap_check" not in result.stdout
+	assert "verdict=retry_budget round=1 outcome=acted" in result.stdout
+
+
+def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
+	# Issue #10754: a hold on a non-retryable capped head is never silent.
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True)
+	(support / "prompts").mkdir()
+	for name in ("unblock_ledger.py", "unblock_actions.py"):
+		(support / "scripts" / name).symlink_to(ROOT / "scripts" / name)
+	(support / "prompts" / "mode-judge-unblock.txt").symlink_to(ROOT / "prompts" / "mode-judge-unblock.txt")
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "$FAKE_TG_ALERTS"; }\n', encoding="utf-8",
+	)
+	alerts = tmp_path / "alerts.txt"
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "item": 50}}
+	result, _ = _judge(tmp_path, pr, comments=[_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=verdict, SUPPORT_DIR=str(support), FAKE_TG_ALERTS=str(alerts))
+	assert result.returncode == 0, result.stderr
+	assert "verdict=wait op=hold hold=item_closed ref=50 outcome=held" in result.stdout, result.stdout + result.stderr
+	assert f"op=head_cap_check outcome=held_on_capped_head reason=head_capped_non_retryable cap={CAP_REASON}" in result.stdout
+	assert f"WARNING|Unblock judge: PR #7 head {CAPPED_HEAD[:12]} is capped ({CAP_REASON}) and the verdict was wait" in alerts.read_text(encoding="utf-8")
+
+
+def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow

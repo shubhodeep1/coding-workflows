@@ -1,0 +1,297 @@
+<!-- issue-pr-audit: window_start=2026-12-05T06:15:53Z window_end=2026-12-06T06:10:54Z run=47615806877 repos=101 -->
+## Executive Summary
+- I reviewed 22 flagged items (16 in shubhodeep1/coding-workflows, 6 private), 6 new blocked items, 24 known blocked items and a clean sample of 10. Results: 0 unnecessary, 1 incorrectly resolved (found in the clean sample), all 22 flagged items fine, and 30 blocked. There are no coverage gaps: no cursor clamps, read failures, truncated listings or repository-cap cuts.
+- **11 of the 22 flags are tier-1 `noop` false alarms** on sweep-closed `ai:merged` orchestrator children and on validated tracking issue #10679. The fix (#10722) has merged into `orchestrator/project-10719`, but its integration PR #10726 is still open with a red rollup. `scripts/issue_pr_audit.py:752` on main still flags these issues.
+- **4 of the 6 new blocked items, and about 17 known ones, are trackers or parking labels** (`ai:operator-step`, `ai:auto-heal-source`, `ai:security-audit`, `ai:retro`). The latch fix is Phase 1 of project #10453 (#10454, PR #10496). It sits on that project's integration branch, not on main, where `blocked_latch` at `scripts/issue_pr_audit.py:786-811` is unchanged.
+- **One wrong close:** issue #10660 was closed `completed` with `ai:merged` 49 seconds after PR #10661 merged. That PR carried `<!-- ai:partial-delivery:v1 issue=10660 -->` and one deferred item, and the issue should have stayed open with clarification restarted (AUD-002). The tier-1 rules have no signal for this case (AUD-003).
+- **The release blocker on `stable` waits for a person over formatting only.** Heal #10694's plan says `HEAL_COUNTERFACTUAL: PARTIAL: validate` and defers that work in prose. The check, however, needs the job token `validate` to appear in a Deferred-scope bullet, and nothing repairs the plan automatically (AUD-001). `stable` has been blocked since 2026-12-03.
+- **Tier-1 `many_review_rounds` fires on orchestrator integration PRs** (#10683: 13 commits, 13 reviews, one per child merge or sync). This repeats every project (AUD-004).
+
+## Coverage
+- shubhodeep1/coding-workflows: items=60 flagged=16 deep_reviewed=16 blocked=5 read failures none reported (status=ok), cursor 2026-12-05T06:15:53Z, not clamped
+- private:ededf892: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:93b4e916: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:d3b0a60b: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:d358a171: items=0 flagged=0 deep_reviewed=0 blocked=1 status=ok
+- FunTokenHubs/axelar-configs: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:f6d1069f: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:5668f5e5: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:7f209803: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:65c42009: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- FunTokenHubs/ccxt: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:b55b4966: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:24ea2ca7: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:3d02ce78: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:f3124e14: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- FunTokenHubs/freqtrade: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:78e941a7: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:6a6d1fa5: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:ab5e2d8f: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:1674e8f9: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:bf594f45: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:62a8b826: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:1a12ff5e: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:6ce5e85a: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:0e317736: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:f2f1edbb: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:29da452c: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:2808a7f0: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:45ad16fa: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:1f9ae246: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:8c9a6b34: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:1faefb40: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:78f38329: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:27fae29a: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:47833e27: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:c32401c9: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:aee34434: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:3362a64b: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:b23baa89: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:97dbf470: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:6fbdfab7: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:725135b2: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:b4bdd94d: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:d50a6050: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:a17ae4e2: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:a8566cab: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:0d70e9a9: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:628047a6: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:5d57490c: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:0c7d4751: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:67503001: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:dbbb3b32: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:abaaa7dd: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:558c2d16: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:91fa4591: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:04117890: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:150f9389: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:a64c9611: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:0a47de6a: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:8fa0f406: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:18397c32: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:8654e44a: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:68c58cd6: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:0a9486bc: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:ce2df271: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:90683527: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:5219426b: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:54b71b64: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:09c50986: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:e2a3f892: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:6fcb8d06: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:0ffdd245: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:73c1da30: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:8283cd1e: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:a0a74a70: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:a7d344a1: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:817e133b: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:d111d998: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:6dba2a5c: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:787c63c6: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:c4450c33: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:83678c25: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:641fdf7f: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:d485ce79: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:4149a181: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:ce75fa04: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:c1e3d9f5: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:119e5578: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:4acdd7c6: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:49947757: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:1dfdb202: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:64eb8aad: items=0 flagged=0 deep_reviewed=0 blocked=3 status=ok
+- private:1e3b8be2: items=0 flagged=0 deep_reviewed=0 blocked=2 status=ok
+- private:eebf006f: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:aa1bda27: items=0 flagged=0 deep_reviewed=0 blocked=5 status=ok
+- private:ff011075: items=0 flagged=0 deep_reviewed=0 blocked=3 status=ok
+- private:fa127352: items=2 flagged=0 deep_reviewed=0 blocked=5 status=ok
+- private:57126e9c: items=0 flagged=0 deep_reviewed=0 blocked=2 status=ok
+- private:d2870d93: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- private:97b772f2: items=18 flagged=6 deep_reviewed=6 blocked=4 status=ok
+- private:f9436282: items=0 flagged=0 deep_reviewed=0 blocked=0 status=ok
+- **discovery:** 126 repositories discovered, 101 audited, 25 skipped as archived, 0 excluded. The repository cap cut nothing (`truncated_by_repo_cap=0`), and the repository listing did not fall back (no `fallback`).
+- **Gaps:** none. All 101 repositories report `status=ok` with cursor 2026-12-05T06:15:53Z and no clamp, and no listing was truncated. No earlier audit report PR is open, so this run re-read no earlier window.
+
+## Unnecessary Items
+none
+
+## Incorrectly Resolved Items
+- https://github.com/shubhodeep1/coding-workflows/issues/10660 — creator shubhodeep1 via person — PR #10661 delivered only part of the issue: its body carries `<!-- ai:partial-delivery:v1 issue=10660 -->` and a "Deferred scope (not delivered by this PR)" item (bound the reviewer output or OpenCode transcript size once production `RUNNER_RESOURCE_SNAPSHOT` lines confirm which slots grow), and it links the issue with `Refs`, not `Closes`; so the issue should have stayed open in `ai:clarification`, with a remaining-scope comment and a `/reclarify` restart (`.github/workflows/issue_pr_status.yml:287-411`, `876-882`; the poller sweep guard is pinned by `tests/test_partial_delivery_sweep_guard.py`) — instead the issue closed `completed` at 2026-12-05T09:41:25Z, 49 seconds after the 09:40:36Z merge, carrying `ai:merged` and not `ai:clarification` (the kept-open path sets `ai:clarification` at `issue_pr_status.yml:382`); the deferred item now has no open tracker, and the audit data does not show which path closed the issue — AUD-002
+
+## Blocked Items
+- private:64eb8aad#326 — blocked since 2026-12-05T03:19:25Z — stalled_pipeline:ai:operator-step — operator-step tracker that waits for a person by design; the latch on main does not exempt tracker labels — https://github.com/shubhodeep1/coding-workflows/issues/10454 (Phase 1 of project #10453; on its integration branch, not on main)
+  - Metadata only. The latch has the same shape as the known private:64eb8aad#744 and private:1e3b8be2#495.
+- https://github.com/shubhodeep1/coding-workflows/issues/7373 — blocked since 2026-12-04T17:51:48Z — ai:operator-step; stalled_pipeline:ai:operator-step — the "Items waiting for a person" tracker idles by design; it is a tracker, not stalled work — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - The body says "_Nothing is parked._" and lists only #3576 as "Also labelled `ai:needs-human` (not parked)". The issue has nothing to complete.
+  - `blocked_latch` (`scripts/issue_pr_audit.py:808-810`) latches any idle `ai:*` label. The `TRACKER_PARKING_LABELS` exemption (`docs/plans/issue-pr-audit-act-and-operator-steps-plan.md:252-253`) is not on main.
+- https://github.com/shubhodeep1/coding-workflows/pull/10639 — blocked since 2026-12-05T03:20:38Z — ai:acceptance-unmet; stalled_pipeline:ai:acceptance-unmet — no phase label owns the PR and its check rollup has been PENDING for about 27 hours; its done-check targets (`tests/test_claude_pool_token.py`) are red in the pre-push gate container on the merge-base, so the acceptance check cannot pass there — https://github.com/shubhodeep1/coding-workflows/issues/10527
+  - Stats: 4 files, +145/−7, 4 commits, 4 reviews, `MERGEABLE`, rollup `PENDING`. The acceptance table rows are all "not run".
+  - `ai:acceptance-unmet` is informational: `scripts/review_autofix_step_prepush_test_gate.sh:1224-1287` only syncs it, and #10661, #10713 and #10710 merged with it. The stall therefore comes from the pending rollup with no owning phase, not from the label.
+  - #10661's gate lists 10 tests in `tests/test_claude_pool_token.py` as inherited failures on the merge-base, including `test_selected_pool_is_ordered_least_used_first`. #10639's acceptance targets that same file.
+  - The audit data does not show which check is pending. A person or the stall ladder has to re-dispatch review.
+- https://github.com/shubhodeep1/coding-workflows/issues/10694 — blocked since 2026-12-05T02:39:00Z — ai:awaiting-approval, ai:workflow-heal; stalled_pipeline — the plan's `HEAL_COUNTERFACTUAL: PARTIAL: validate` deferred the work in prose ("Make CI green on the current stable tip"), but the check needs the job token `validate` in a Deferred-scope bullet, so the plan was held as `partial_jobs_not_deferred` with no automatic repair — AUD-001
+  - Hold comment at 2026-12-05T02:38:14Z: `Reason: partial_jobs_not_deferred`, unmatched job `validate`. The token match is in `scripts/partial_delivery.py:364-371`. The hold is posted by `.github/workflows/plan.yml:3662-3720`, which only offers `/approved` or `/reclarify`.
+  - Consequence: the `stable` auto-release has been blocked since 2026-12-03. Gate run 47108874199 used all 3 attempts on tip `97b88d7af355` (`CI / lint` red). The CI fix #10628 is on `main`, not on `stable`. Heal https://github.com/shubhodeep1/coding-workflows/issues/10541 is open for the same branch.
+- private:fa127352#99 — blocked since 2026-12-06T05:54:01Z — label:ai:needs-human — a pull request labelled `ai:needs-human` in the window; the reason is not visible in metadata — observation
+  - Stats: 2 files, +8/−5, 1 commit, 1 review, `MERGEABLE`, rollup `PENDING`. The Phase 6 private pass (https://github.com/shubhodeep1/coding-workflows/issues/10730) is the planned way to see the cause.
+- private:97b772f2#6047 — blocked since 2026-12-04T17:48:55Z — stalled_pipeline:ai:auto-heal-source — auto-heal source issue parked while its remediation runs; this is a parking label, not a stall — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only. `ai:auto-heal-source` is in the planned `TRACKER_PARKING_LABELS` (`docs/plans/issue-pr-audit-act-and-operator-steps-plan.md:252`).
+- private:d358a171#18 — blocked since 2026-02-03T20:39:12Z (306 days) — stalled_pr:conflict — PR has been conflicting for 10 months with no reviews — observation
+- private:64eb8aad#316 — blocked since 2026-11-29T08:16:06Z (7 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:64eb8aad#744 — blocked since 2026-11-24T02:39:21Z (12 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:1e3b8be2#482 — blocked since 2026-11-29T08:08:21Z (7 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:1e3b8be2#495 — blocked since 2026-10-29T01:57:37Z (38 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- https://github.com/shubhodeep1/coding-workflows/issues/3576 — blocked since 2026-11-29T05:37:33Z (7 days) — label:ai:needs-human (ai:security-audit) — security-audit tracker still holds `ai:needs-human` from finding #10337, which merged on 2026-12-04, so the hard label is probably stale; #7373 lists it as not parked — https://github.com/shubhodeep1/coding-workflows/issues/10343
+- https://github.com/shubhodeep1/coding-workflows/issues/3577 — blocked since 2026-11-30T10:13:49Z (6 days) — stalled_pipeline:ai:retro — weekly retro tracker idle between weekly posts by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:aa1bda27#9 — blocked since 2026-11-22T03:19:35Z (14 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:aa1bda27#16 — blocked since 2026-11-30T10:18:17Z (6 days) — stalled_pipeline:ai:retro — retro tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:aa1bda27#20 — blocked since 2026-11-29T08:07:06Z (7 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:aa1bda27#51 — blocked since 2026-11-22T18:54:00Z (14 days) — label:ai:needs-human — waits for a person (metadata only) — observation
+- private:aa1bda27#54 — blocked since 2026-11-22T18:54:01Z (14 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:ff011075#640 — blocked since 2026-11-29T08:08:05Z (7 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:ff011075#657 — blocked since 2026-12-02T09:08:57Z (4 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:ff011075#909 — blocked since 2026-11-21T04:18:57Z (15 days) — stalled_pr:checks_failing — red checks, no reviews, no repair — observation
+- private:fa127352#38 — blocked since 2026-11-30T10:21:06Z (6 days) — stalled_pipeline:ai:retro — retro tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:fa127352#41 — blocked since 2026-11-28T06:36:21Z (8 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:fa127352#79 — blocked since 2026-12-04T05:12:14Z (2 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:fa127352#94 — blocked since 2026-11-30T04:46:08Z (6 days) — stalled_pipeline:ai:scheduled-validation-failed — scheduled-validation failure parking label; the planned exemption covers it — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:57126e9c#255 — blocked since 2026-11-29T08:11:43Z (7 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:57126e9c#268 — blocked since 2026-11-25T18:22:35Z (11 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:97b772f2#4572 — blocked since 2026-11-29T08:11:35Z (7 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:97b772f2#4749 — blocked since 2026-12-04T05:13:51Z (2 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:97b772f2#5823 — blocked since 2026-11-25T12:36:53Z (11 days) — stalled_pipeline:ai:auto-heal-source — auto-heal source issue parked while its remediation runs — https://github.com/shubhodeep1/coding-workflows/issues/10454
+
+## Fix Plans
+### AUD-001: A workflow-heal plan held only because a `PARTIAL` job name is missing from its Deferred-scope bullets waits for a person, with no automatic format repair
+- **Root cause:**
+  - `scripts/partial_delivery.py:353-371` turns a `PARTIAL: <job>` line into `FAIL / partial_jobs_not_deferred` unless each job name appears as a whole token in a `## Deferred scope` bullet.
+  - `.github/workflows/plan.yml:3761-3784` then holds the plan, and `heal_counterfactual_plan_hold` (`plan.yml:3662-3720`) posts a comment that only offers `/approved` or `/reclarify`.
+  - The prompt already asks for the job in a bullet (`prompts/_templates/mode-plan-heal-counterfactual.txt:36-42`). It gives no bullet shape, and nothing re-runs the planner when only the format is wrong. A plan that did defer the work, in prose, therefore parks a release blocker waiting for a person.
+- **Evidence:**
+  - https://github.com/shubhodeep1/coding-workflows/issues/10694. The plan's Deferred scope says "Make CI green on the current stable tip, either through the promote cycle bringing the main-branch fix … or through a fix for whichever CI job is actually red there". The counterfactual line is `HEAL_COUNTERFACTUAL: PARTIAL: validate`. The hold reason is `partial_jobs_not_deferred` with unmatched `validate`.
+  - The issue has waited since 2026-12-05T02:38Z, while `stable` has been blocked since 2026-12-03 (gate run 47108874199).
+  - The 2026-12-05 report recorded the same hold as an observation.
+- **Change:**
+  - `prompts/_templates/mode-plan-heal-counterfactual.txt:36-42` and the assembled `prompts/mode-plan-heal-counterfactual.txt`: require each deferred job's bullet to start with the exact job name in backticks, for example ``- `validate`: <why it still fails and who fixes it>``, and add one example.
+  - `.github/workflows/plan.yml` (decision block at 3776-3784): when the hold reason is format-only (`partial_jobs_not_deferred`, `deferred_scope_missing`, `partial_job_list_invalid`, `duplicate_line`, `outside_counterfactual_section`, `malformed_line`), run one repair turn before posting the hold:
+    - re-run the planner through `scripts/run_plan_codex.sh` with the hold reason and the unmatched job names, and ask it to change only the `## Deferred scope` and `## Counterfactual check` sections;
+    - re-run `partial_delivery.py heal-counterfactual` on the result;
+    - post the repaired plan only if it now approves, and hold exactly as today otherwise.
+  - Put the new body in a `scripts/` helper and call it from the step, keeping `plan.yml` well under the 480,000-byte guard (§24).
+  - Add a switch with a default in the helper, `HEAL_COUNTERFACTUAL_FORMAT_REPAIR_ENABLED` (default `true`; check the name is unused). Log `AI_PHASE_GATE_V1 phase=plan gate=heal_counterfactual_repair outcome=<approve|hold>`.
+  - The poller's `_plan_auto_approval_gate` calls the same checker. Its behaviour is unchanged, so it re-checks the repaired plan.
+- **Tests:**
+  - `tests/test_plan_heal_counterfactual_gate.py`: a `partial_jobs_not_deferred` plan whose repair turn adds ``- `validate`: …`` is approved; a repair that still misses the job holds with today's comment; `FAIL` and `UNVERIFIED` never trigger a repair; with the switch `false` behaviour is unchanged.
+  - `tests/test_partial_delivery.py`: a backticked job token at the start of a bullet matches.
+  - `tests/test_workflow_file_size_limit.py` still passes.
+- **Expected saving:** in this window, about 28 hours of release-blocker wait on #10694 plus one owner action. Every later heal that defers a job in prose gets the same saving.
+- **Risk:** a repair turn could make the plan claim a deferral it does not mean. The repair may touch only the two sections, the plan still has to say `PARTIAL`, and the result is re-checked by the same validator. FAIL and UNVERIFIED stay human-held.
+- **Existing tracking:** none. The open heal https://github.com/shubhodeep1/coding-workflows/issues/10694 is the stuck instance, not a fix for this cause.
+
+### AUD-002: A standalone issue was closed `completed` although its merged pipeline PR carried the partial-delivery marker, so the deferred scope was lost
+- **Root cause:**
+  - Both designed close paths guard partial deliveries: `handle_partial_delivery_merge` in `.github/workflows/issue_pr_status.yml:301-411` (called at `876-882`), and the poller's `close_merged_issues_sweep` (pinned by `tests/test_partial_delivery_sweep_guard.py`).
+  - Even so, #10660 ended closed with `ai:merged` instead of `ai:clarification`. Either one guard returned "not partial" (`foreign_head`, `unbound_issue`, `author_mismatch`, `not_partial`, or a switch value), or a third path closed the issue.
+  - `handle_partial_delivery_merge` also never reopens an issue that another path has already closed. Even a correct "kept_open" decision would leave such an issue closed.
+  - The exact closer cannot be read from the audit data.
+- **Evidence:**
+  - https://github.com/shubhodeep1/coding-workflows/issues/10660 closed at 2026-12-05T09:41:25Z with `ai:merged`.
+  - https://github.com/shubhodeep1/coding-workflows/pull/10661 merged at 09:40:36Z with head `ai/issue-10660`, author shubhodeep1 (the pipeline login on every pipeline comment), `Refs` (not `Closes`), and a single `<!-- ai:partial-delivery:v1 issue=10660 -->` marker followed by `### Deferred scope (not delivered by this PR)` and one bullet.
+  - `parse_pr_body` (`scripts/partial_delivery.py:735-762`) should read that as `partial`.
+- **Change:**
+  - First confirm the closer: the `PARTIAL_DELIVERY mode=merge pr=10661 issue=10660 …` line in the `issue_pr_status` run for PR #10661, the poller's `close_merged_issues_sweep … reason=partial_delivery` line, and the actor of the issue's `ClosedEvent`. Fix the guard that returned the wrong answer.
+  - `.github/workflows/issue_pr_status.yml:382` (inside `handle_partial_delivery_merge`): when the issue is already closed, reopen it before setting `ai:clarification`, and log `PARTIAL_DELIVERY … outcome=reopened`. Use the issue state already fetched by the classification GraphQL at lines 670-711 (extend the alias with `state`; no new call, §14).
+  - If a third path closed the issue, add the same `partial_delivery.py pr-body-status` check there. In `scripts/orchestrate_poll_process.sh` this means reusing the sweep's `_pr_json_is_partial_delivery`; that file is not in this checkout, so re-locate it on main.
+- **Tests:**
+  - `tests/test_issue_pr_status_partial_delivery.py`: a partial PR whose issue is already closed is reopened, relabelled `ai:clarification` and gets the remaining-items and restart comments; a full-delivery PR still closes the issue; a foreign or unbound PR is unchanged.
+  - Add a regression fixture shaped like #10661's body (marker, section, then `## Pre-push test gate`).
+- **Expected saving:** prevents silent loss of deferred scope. In this window that is one item, the per-slot reviewer output bound.
+- **Risk:** reopening a closed issue a person closed on purpose. Limit the reopen to issues closed within 10 minutes of the merge by the pipeline login.
+- **Existing tracking:** none found. #7657 introduced the feature, and its guards exist but did not hold here.
+
+### AUD-003: Tier-1 rules miss an issue closed `completed` while its merged PR carries the partial-delivery marker
+- **Root cause:**
+  - `waste_signals` (`scripts/issue_pr_audit.py:699-774`) has no rule that links a merged PR's `<!-- ai:partial-delivery:v1 issue=N -->` marker to the closed state of issue N.
+  - `noop` (line 752) even exempts closes by a PR, and `failure_label_at_close` does not apply because `ai:merged` is not a failure label.
+  - The wrong close in AUD-002 was therefore classified clean (`human_issue_clean`) and surfaced only through the random sample.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/10660 (clean sample) and https://github.com/shubhodeep1/coding-workflows/pull/10661 (in window, flagged only for `many_review_rounds`).
+- **Change:**
+  - In `classify` (where `peers` is built), collect from in-window merged PRs by a trusted author (`is_trusted_author`, as at line 763) the issue numbers named by the partial-delivery marker. Use the same regex as `PR_MARKER_RE` in `scripts/partial_delivery.py:71`. The marker sits near the top of the body, so the `BODY_MAX * 2` cut does not hide it.
+  - In `waste_signals`, add `partial_delivery_closed` for an issue in that set that is closed `completed`. No new API calls (§14). Never rename existing signals.
+  - Document the signal in the README tier-1 list, and add a `changelog.d/` fragment.
+- **Tests:** in `tests/test_issue_pr_audit.py`:
+  - a closed issue whose merged pipeline PR carries the marker gets `partial_delivery_closed`;
+  - an issue that stays open does not;
+  - a marker in a PR by an untrusted author does not count;
+  - a PR without the marker does not.
+- **Expected saving:** turns a sample-only catch into a deterministic flag, so every wrong partial-delivery close reaches deep review.
+- **Risk:** a deliberate owner close after a partial delivery gets flagged. The model reviews it and marks it fine.
+- **Existing tracking:** none.
+
+### AUD-004: Tier-1 `many_review_rounds` fires on orchestrator integration PRs, whose commit and review counts grow with each merged child
+- **Root cause:** `waste_signals` (`scripts/issue_pr_audit.py:744-747`) flags any PR with more than `ISSUE_PR_AUDIT_COMMITS_FLAG` commits (default 8, line 185) or more than 6 reviews. An eager integration PR (head `orchestrator/project-<n>`, "Squash merge of orchestrator project") gets one commit per merged child or forward sync, and one review per head. Every multi-phase project therefore trips the rule.
+- **Evidence:**
+  - https://github.com/shubhodeep1/coding-workflows/pull/10683: 13 commits, 13 reviews, merged green after validation succeeded (run 47566036113).
+  - The 2026-12-05 report also marked the integration PR #10487 fine for the same signal.
+  - https://github.com/shubhodeep1/coding-workflows/pull/10726 (5 commits, 5 reviews so far) will cross the threshold as its children land.
+- **Change:** in `scripts/issue_pr_audit.py:744-747`, skip `many_review_rounds` when the head ref matches `^orchestrator/project-[0-9]+$` and the author is trusted (`is_trusted_author` with `settings["pipeline_login"]`). Keep `long_cycle`, `closed_unmerged_pr`, `revert_pr`, `follow_up_fix` and every other signal. Add a one-line comment naming this finding, and a `changelog.d/` fragment.
+- **Tests:** in `tests/test_issue_pr_audit.py`:
+  - a trusted `orchestrator/project-10679` PR with 13 commits and 13 reviews has no `many_review_rounds`;
+  - the same counts on an `ai/issue-<n>` head are still flagged;
+  - an untrusted author on an `orchestrator/project-*` head is still flagged;
+  - the integration PR still gets `long_cycle` after 72 hours.
+- **Expected saving:** about one deep-review slot per finished orchestrator project, which was 1 to 2 a day in recent windows.
+- **Risk:** a genuinely churning integration PR is no longer flagged by this rule. Its validation status block and `long_cycle` still surface it.
+- **Existing tracking:** none. Earlier reports marked each such PR fine without planning a rule change.
+
+## Observations
+- Private PRs with red checks or conflicts and no repair activity: private:d358a171#18 (conflicting for 306 days), private:ff011075#909 (checks failing for 15 days). This is metadata only, so the cause cannot be placed in this repository's automation.
+- private:aa1bda27#51 and the new private:fa127352#99 carry `ai:needs-human` in a consumer repository. Metadata only. The Phase 6 private pass (https://github.com/shubhodeep1/coding-workflows/issues/10730) is the planned way to see these causes.
+- The `stable` release block (`CI / lint` red on `97b88d7af355`; fix #10628 waits for promotion) is pipeline state already tracked by https://github.com/shubhodeep1/coding-workflows/issues/10694 and https://github.com/shubhodeep1/coding-workflows/issues/10541. Only its approval wait is planned here (AUD-001).
+
+## Clean Items
+- **Counts from the audit data:** ai_implement_pr_clean 28, generated_chore_clean 3, human_issue_clean 19, human_pr_clean 4, orchestrator_issue_clean 3, workflow_heal_shubhodeep1_issue_clean 1.
+- **Sample verdicts:** the tier-1 rules missed one problem in the sample. #10660 was wrongly closed (AUD-002); the tier-1 rule change is AUD-003.
+  - https://github.com/shubhodeep1/coding-workflows/issues/10660: incorrectly resolved (see above).
+  - https://github.com/shubhodeep1/coding-workflows/pull/10688: fine. The pre-push gate reported one change-caused failure (`tests/test_heal_intake_dedup_gate.py`) at creation. Later commits fixed it, and the PR merged with rollup SUCCESS into the dedup-gate project.
+  - https://github.com/shubhodeep1/coding-workflows/issues/10699: fine. An activation-gap issue re-implemented the JUDGE_INTERIM phase that a descope dropped from project #10483, so that dropped scope did get a follow-up.
+  - https://github.com/shubhodeep1/coding-workflows/pull/10724: fine. `ai:acceptance-unmet` comes from one red-on-base row that "passes on base" (a prompt-wording test). Every other row is met.
+  - https://github.com/shubhodeep1/coding-workflows/issues/10730, https://github.com/shubhodeep1/coding-workflows/issues/10728, https://github.com/shubhodeep1/coding-workflows/issues/10735: fine. Each is open in `ai:done` with an approved plan, about 1 to 3 hours old.
+  - https://github.com/shubhodeep1/coding-workflows/pull/10741: fine. Open about 1 hour, rollup pending.
+  - https://github.com/shubhodeep1/coding-workflows/pull/10726: fine for now. It is the open integration PR carrying the 2026-12-05 plans (including the `noop` fix #10722). Its rollup is FAILURE about 6.5 hours after creation, with validation pending. If it stays red, those fixes do not reach main.
+  - private:97b772f2#6050: fine (metadata only).
+- **Reviewed — no issue:**
+  - **Tier-1 `noop` on sweep-closed `ai:merged` orchestrator children and a validated tracking issue.** All were delivered as designed. The fix is https://github.com/shubhodeep1/coding-workflows/issues/10722, which is on `orchestrator/project-10719` (PR #10726), not on main:
+    - https://github.com/shubhodeep1/coding-workflows/issues/10677
+    - https://github.com/shubhodeep1/coding-workflows/issues/10704
+    - https://github.com/shubhodeep1/coding-workflows/issues/10696
+    - https://github.com/shubhodeep1/coding-workflows/issues/10715
+    - https://github.com/shubhodeep1/coding-workflows/issues/10679 (`ai:orchestrator-tracking` + `ai:validated`; PR #10683 merged)
+    - https://github.com/shubhodeep1/coding-workflows/issues/10722
+    - https://github.com/shubhodeep1/coding-workflows/issues/10709
+    - https://github.com/shubhodeep1/coding-workflows/issues/10717
+    - https://github.com/shubhodeep1/coding-workflows/issues/10721
+    - https://github.com/shubhodeep1/coding-workflows/issues/10720
+    - https://github.com/shubhodeep1/coding-workflows/issues/10729
+  - **`many_review_rounds`, merged green with no revert or follow-up fix:**
+    - https://github.com/shubhodeep1/coding-workflows/pull/10661: 8 commits, 9 reviews. Its `ai:review-skipped` comes from the freshness-sync fast path (`scripts/review_autofix_step_evaluate_gate.sh:1470-1482`), not from skipping review of the change. The partial-delivery close of its issue is AUD-002.
+    - https://github.com/shubhodeep1/coding-workflows/pull/10713
+    - https://github.com/shubhodeep1/coding-workflows/pull/10710
+    - https://github.com/shubhodeep1/coding-workflows/pull/10683 (integration PR, AUD-004)
+  - https://github.com/shubhodeep1/coding-workflows/pull/10463: `duplicate_title` on a person's recurring "chore: activation log updates" PR, a one-file docs change that merged green.
+  - **Private, metadata only, no waste shown:**
+    - private:97b772f2#6052 and private:97b772f2#5923: many review rounds, merged with rollup SUCCESS.
+    - private:97b772f2#5822 and private:97b772f2#5825: long cycle. Both were listed as blocked in the 2026-12-05 report and closed `completed` in this window.
+    - private:97b772f2#5936 and private:97b772f2#5937: duplicate title plus long cycle. Both closed `completed`, and the 2026-12-05 report listed them as idle with parking labels. The metadata does not confirm waste.
+
+## Metrics Appendix
+
+- API calls: rest=120 graphql=7 failed=0
+- Items in window: 80; flagged: 22; deep-reviewed: 22; blocked: 30
+- Left out at the model input size cap: new blocked 0; flagged 0; clean sample 0; known blocked 0
+- Open earlier audit report PRs (window re-read): 0
+- engine rc: 0
+- model attempt: 2
+- model cost: unavailable
+- model seconds: 473
+- model tokens: unavailable
