@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:251-256 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The PR copies six `ISSUE_DEDUP_GATE_*` rows from the default branch, and they reference `scripts/issue_dedup_gate.py`, which does not exist on orchestrator/project-10453, so tests/inventory_parity.py `validate_secondary_documents` (lines 237-243) fails.\n  WHY: The reviewer rated this BLOCKER, recorded here as critical. CI prints `FAIL: README.md:251: unexpected tracked-surface reference scripts/issue_dedup_gate.py` and exits 1 in `static-checks` and `tests-release-and-log-analysis` (runs 47655399524 and 47669164732 on ca3050b4df72), so CI stays red and the fix-up cannot merge. An exemption in tests/inventory_exemptions.txt is rejected at inventory_parity.py lines 261-263, so the only fix confined to README.md is to leave out lines 251-256 and list them in the PR body under \"Dropped README text (re-add after final merge)\".\n- README.md:3251,3688-3693 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The README now gives the `REVIEWER_POOL_FALLBACK_MODEL` default as `claude-sonnet-5-5`, but scripts/review_run_reviewers.sh:5733 on this branch still uses `local pool_fallback_model=\"${REVIEWER_POOL_FALLBACK_MODEL:-claude-haiku-5-5}\"`.\n  WHY: The reviewer rated this NIT, recorded here as low. There is no runtime failure: the documentation disagrees with the code until the main sync brings the matching code. These are default-branch lines the issue requires to stay unchanged, so no edit is needed; the reviewer recorded it for traceability only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"5) Check that README.md has no conflict markers and that the documentation and README tests still pass.\" Also step 4: \"If a project line can only go back by editing a line that isolated-base changed, leave it out and list it in the PR body under 'Dropped README text (re-add after final merge)'.\"\n  expected_change_site: README.md, the `ISSUE_DEDUP_GATE_*` rows at lines 251-256, plus a \"Dropped README text\" section in the PR body. The documentation test is tests/inventory_parity.py, run by the `static-checks` and `tests-release-and-log-analysis` CI jobs.\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: The documentation test fails on the PR head in both CI runs on ca3050b4df72 (`FAIL: README.md:251: unexpected tracked-surface reference scripts/issue_dedup_gate.py`). The PR body's Acceptance table lists `static-checks` as \"not run\" and has no \"Dropped README text\" section. The diff does nothing about the reference to the main-only script, and tests/inventory_exemptions.txt cannot absorb it (inventory_parity.py:261-263).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:251 (also lines 252-256; the failing check is tests/inventory_parity.py `validate_secondary_documents` lines 237-243) | severity=BLOCKER | confidence=5\n  PROBLEM: The six default-branch `ISSUE_DEDUP_GATE_*` rows name `scripts/issue_dedup_gate.py`, which does not exist on orchestrator/project-10453. The parity check builds its expected paths from files on disk (`collect_expected_paths` -> `iter_surface_files` -> `REPO_ROOT.rglob(\"*\")`, line 76), and any path that is neither on disk nor exempted fails at lines 240-243.\n  WHY: The check prints `FAIL: README.md:251: unexpected tracked-surface reference scripts/issue_dedup_gate.py` and exits 1 in CI runs 47655399524 and 47669164732 (`static-checks`, `tests-release-and-log-analysis`). `lint` then reports both jobs as failed, so the PR cannot merge and the project stays `project-failed`. An exemption is rejected at inventory_parity.py lines 261-263 and would break the README-only rule. The fix is to leave out rows 251-256 and list them in the PR body under \"Dropped README text (re-add after final merge)\". The other cited files (`scripts/workflow_failure_heal_intake.sh`, `scripts/workflow_failure_heal_queue.sh`, `.github/workflows/workflow-failure-heal-intake.yml`, `check_failure_triage.yml`) exist on the branch.\n- README.md:3251 (`REVIEWER_POOL_FALLBACK_MODEL` row), 3688-3693 | severity=NIT | confidence=4\n  PROBLEM: The README gives the default as `claude-sonnet-5-5`, but scripts/review_run_reviewers.sh:5733 still has `local pool_fallback_model=\"${REVIEWER_POOL_FALLBACK_MODEL:-claude-haiku-5-5}\"`.\n  WHY: No runtime failure; the documentation and code disagree until the main sync. These are default-branch lines the issue requires to stay unchanged, so no edit is needed; recorded for traceability only.\n- TASK_GAP | severity=BLOCKER | confidence=5\n  Requirement: \"5) Check that README.md has no conflict markers and that the documentation and README tests still pass.\" Also step 4: \"If a project line can only go back by editing a line that isolated-base changed, leave it out and list it in the PR body under 'Dropped README text (re-add after final merge)'.\"\n  Expected change site: README.md `ISSUE_DEDUP_GATE_*` rows at lines 251-256, plus a \"Dropped README text\" section in the PR body; the test is tests/inventory_parity.py (`static-checks`, `tests-release-and-log-analysis`).\n  Evidence of absence: The documentation test fails on ca3050b4df72 (`FAIL: README.md:251: unexpected tracked-surface reference scripts/issue_dedup_gate.py`). The PR body's Acceptance table lists `static-checks` as \"not run\" and has no \"Dropped README text\" section. The diff does not deal with the main-only script reference, and tests/inventory_exemptions.txt cannot absorb it (inventory_parity.py:261-263).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===",
+  "fingerprint": "39949658811bf446d8c7c08ae0213e61edd7d01fd1d59a844b6fea8d1dacaa49",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10782,
+    "run_id": "47684147356",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "47684147356",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206184315_b0a370888d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10782,
+    "run_id": "47684147356"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T18:43:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
