@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_implement_claim_push_retry_budget.py:174-185 | severity=NIT | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: test_low_jitter_burst_can_still_exhaust_claim_budget takes its budget from the shipped workflow value via _shipped_claim_budget() and asserts the burst is not survived, so raising AI_MEMORY_PUSH_RETRIES to about 53 or more makes the test fail.\n  WHY: CI would reject a stronger retry-budget fix because the test is coupled to the shipped value instead of MIN_CLAIM_PUSH_RETRIES. All five reviewers rated it NIT, with confidence 3-4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The issue's \"Affected files\" list included an agents.d fragment (agents.d/<issue>-memory-push-window.md) for the automation change, naming the removal trigger and removal preflight checks.\n  expected_change_site: agents.d/10744-memory-push-window.md\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR contains no agents.d/ fragment. Severity MAJOR per the source. Other reviewers (anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash) judged this deferred or not applicable, citing the ai:workflow-heal-scope:v1 marker and the absence of a new script or supervisor.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_implement_claim_push_retry_budget.py:174-185 | severity=NIT | confidence=3\n  PROBLEM: test_low_jitter_burst_can_still_exhaust_claim_budget reads its budget from implement.yml but its assertions only hold while that budget is small. About 53 or more outlasts the 150 s burst (_push_retry_backoff_seconds, scripts/ai_memory_lib.py:3651-3660).\n  WHY: Raising AI_MEMORY_PUSH_RETRIES to about 53 or more would fail this test in CI. This is test fragility, not a runtime defect. The suggested fix is to use MIN_CLAIM_PUSH_RETRIES (about 2 lines changed).\n- TASK COMPLETENESS: no TASK_GAP entries. Four items are deferred by the heal scope: the AI_MEMORY_PUSH_MIN_WINDOW_SECONDS floor, elapsed_secs and push_retry_reasons in MemoryGitError, the comment rewrite at scripts/ai_memory_lib.py:3598-3608, and the agents.d/10744-* fragment. The agents.d gap is not valid because the PR adds no script, supervisor or log prefix.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_implement_claim_push_retry_budget.py:177-183 | severity=NIT | confidence=3\n  PROBLEM: The test pins the burst-exhaustion expectation to the shipped YAML budget via _shipped_claim_budget() instead of MIN_CLAIM_PUSH_RETRIES.\n  WHY: Increasing the retry budget in .github/workflows/implement.yml would fail this test in CI even though the burst is then survived.\n- TASK_GAP:\n  Requirement: Add an entry in agents.d/ for the automation change, naming the removal trigger and removal preflight checks. (The original issue's \"Affected files\" list included an agents.d fragment.)\n  Expected change site: agents.d/10744-memory-push-window.md\n  Evidence of absence: The PR contains no agents.d/ fragment, although the project instructions \u00a720.F/\u00a730 require fragments for new automation-related configuration or dependencies introduced in a PR.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_implement_claim_push_retry_budget.py:174-185 | severity=NIT | confidence=4\n  PROBLEM: The test reads its budget via _shipped_claim_budget() (line 178) and asserts result is None and pushes == budget (lines 179-181). Raising AI_MEMORY_PUSH_RETRIES so the budget outlasts the simulated 150 s low-jitter burst breaks both assertions.\n  WHY: With push_retries=60 and jitter_fraction=0.25, push 60 lands at about 171.9 s, after the burst. The push then succeeds, no MemoryGitError is raised, and both assertions fail in CI. The suggested fix is to use MIN_CLAIM_PUSH_RETRIES (about 1 line changed).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_implement_claim_push_retry_budget.py:180-185 | severity=NIT | confidence=3\n  PROBLEM: The test derives its budget from the workflow and requires it to exhaust the simulated burst. With a budget of 53 or more the simulated push succeeds, so raising the budget makes the test fail.\n  WHY: CI reports a failure after a configuration change that lets the claim survive the modeled 150-second burst.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_implement_claim_push_retry_budget.py:174-185 | severity=NIT | confidence=4\n  PROBLEM: The test takes its budget from the shipped AI_MEMORY_PUSH_RETRIES: '40' via _shipped_claim_budget() (line 180), but its failure assertion only holds below the burst-survival threshold. At budget 53 the simulated clock reaches about 150.9 s, which is over the 150 s burst (scripts/ai_memory_lib.py:3609-3660).\n  WHY: CI breaks on a strictly better configuration change because the test couples its expected outcome to an external value. Only this test flips; the two burst tests at lines 143-171 stay green.\n- TASK COMPLETENESS: no gaps. The agents.d fragment and the scripts/ai_memory_lib.py root-cause items are deferred by the ai:workflow-heal-scope:v1 marker and the AD-1 REFRAME. The implement.yml comment arithmetic (lines 2568-2586) checks out.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0cc24ae83bb529f51027fd3e0f2b610c3e6988ff0b75b2ab53f679ed5b0bc6dc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10748,
+    "run_id": "47621632757",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47621632757",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206073203_ced1c014ba",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10748,
+    "run_id": "47621632757"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T07:32:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
