@@ -1927,11 +1927,20 @@ jobs:
                       or ($login != "" and (.user.login // "") == $login))))
                 | if length > 0 then .[0].body // "" else "" end
               end'
-          dsg_questions="$(jq -r --arg login "" "${dsg_questions_jq}" "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+          # ISSUE_COMMENTS_FILE holds one JSON array per page (--paginate
+          # without --slurp), so the pages are joined into one thread first:
+          # per page, the questions and the /answer could be missed or taken
+          # from different clarify rounds. An unreadable file writes no grant.
+          dsg_comments="${dsg_dir}/comments.json"
+          if ! jq -s -c '[.[] | if type == "array" then .[] else . end]' "${ISSUE_COMMENTS_FILE:-/dev/null}" \
+            > "${dsg_comments}" 2>/dev/null; then
+            echo '[]' > "${dsg_comments}"
+          fi
+          dsg_questions="$(jq -r --arg login "" "${dsg_questions_jq}" "${dsg_comments}" 2>/dev/null || true)"
           if [ -z "${dsg_questions}" ]; then
             dsg_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
             if [ -n "${dsg_login}" ]; then
-              dsg_questions="$(jq -r --arg login "${dsg_login}" "${dsg_questions_jq}" "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+              dsg_questions="$(jq -r --arg login "${dsg_login}" "${dsg_questions_jq}" "${dsg_comments}" 2>/dev/null || true)"
             fi
           fi
           if [ -z "${dsg_questions}" ]; then
@@ -1939,7 +1948,17 @@ jobs:
             exit 0
           fi
           printf '%s\n' "${dsg_questions}" > "${dsg_dir}/questions.txt"
-          printf '%s\n' "${USER_ANSWERS:-}" > "${dsg_dir}/answers.txt"
+          # The picks come from the same latest /answer the questions lookup
+          # anchors on (the trigger: the stale-/answer step skips any other),
+          # not USER_ANSWERS, which is built per page and can join /answer
+          # bodies from several pages (the oldest pick for a Q-ID would win).
+          dsg_answer="$(jq -r '[ .[] | select((.body // "") | test("(?i)^\\s*/answer\\b")) ] | last | .body // ""' \
+            "${dsg_comments}" 2>/dev/null || true)"
+          if [ -z "${dsg_answer}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=answer"
+            exit 0
+          fi
+          printf '%s' "${dsg_answer}" | perl -0777 -pe 's/^\s*\/answer\b\s*//is' > "${dsg_dir}/answers.txt"
           if ! python3 -I -B "${dsg_auto}" from-answers --questions-file "${dsg_dir}/questions.txt" \
             --answers-file "${dsg_dir}/answers.txt" > "${dsg_dir}/decisions.json" 2>/dev/null; then
             echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=answer"
@@ -4079,7 +4098,7 @@ jobs:
                 # read before planning and can predate the clarify-respond
                 # auto-decisions comment); one paginated read, only on this
                 # hold path with the switch on.
-                plan_gate_dsg_switch="$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)"
+                plan_gate_dsg_switch="$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs 2>/dev/null || true)"
                 if printf '%s' "${plan_gate_result}" | jq -e '.decision == "hold" and .reason == "plan_files_outside_files_touched"' >/dev/null 2>&1 \
                   && [[ ! "${plan_gate_dsg_switch}" =~ ^(false|0|no|off)$ ]]; then
                   plan_gate_dsg_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_gate_dsg_comments.XXXXXX")"

@@ -760,8 +760,9 @@ def test_human_answer_step_posts_one_qid_grant_comment() -> None:
 			"- **B** — Also `backend/withdrawal_flow.py`\n"}
 		answer = {"author_association": "OWNER", "user": {"login": "maintainer"}, "body": "/answer Q1: B\n"}
 
-		def run(existing: list, *, questions_comment: dict | None = None) -> tuple[list[str], str]:
-			comments.write_text(json.dumps([questions_comment or questions] + existing + [answer]), encoding="utf-8")
+		def run(existing: list, *, questions_comment: dict | None = None, raw: str | None = None) -> tuple[list[str], str]:
+			comments.write_text(raw if raw is not None else json.dumps([questions_comment or questions] + existing + [answer]),
+				encoding="utf-8")
 			if post_log.exists():
 				post_log.unlink()
 			result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, text=True, capture_output=True,
@@ -780,6 +781,18 @@ def test_human_answer_step_posts_one_qid_grant_comment() -> None:
 		marker = next(line for line in posts[0].splitlines() if line.startswith("<!-- ai:decision-scope-grant:v1 "))
 		import base64
 		assert json.loads(base64.b64decode(marker.split("paths=", 1)[1].split(" ", 1)[0])) == ["backend/withdrawal_flow.py"]
+		# A paginated listing (one array per page): the questions on page 1
+		# and the /answer on page 2 still give the grant.
+		posts, stdout = run([], raw=json.dumps([questions]) + json.dumps([answer]))
+		assert len(posts) == 1 and "decision=Q1 paths=1 source=answer" in stdout, (posts, stdout)
+		# An older round on page 1 reusing Q1 never adds its option's path,
+		# and its /answer never supplies the pick.
+		old_questions = dict(questions, body=questions["body"].replace("backend/withdrawal_flow.py", "backend/stale.py"))
+		old_answer = dict(answer, body="/answer Q1: A\n")
+		posts, stdout = run([], raw=json.dumps([old_questions, old_answer]) + json.dumps([questions, answer]))
+		assert len(posts) == 1, (posts, stdout)
+		paged = next(line for line in posts[0].splitlines() if line.startswith("<!-- ai:decision-scope-grant:v1 "))
+		assert json.loads(base64.b64decode(paged.split("paths=", 1)[1].split(" ", 1)[0])) == ["backend/withdrawal_flow.py"]
 		# Questions only from an untrusted commenter: no grant comment.
 		posts, stdout = run([], questions_comment=dict(questions, author_association="NONE",
 			user={"login": "outsider"}))
