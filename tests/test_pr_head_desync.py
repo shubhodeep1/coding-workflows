@@ -421,7 +421,7 @@ def _comment_body(tmp_path: Path) -> str:
 def test_escalate_refused_resync_parks_with_comment_label_and_one_alert(tmp_path: Path) -> None:
 	result = _escalate(tmp_path, flags=("update_branch_fails",))
 	assert result.returncode == 0
-	assert result.stdout == ""
+	assert result.stdout == "parked\n"
 	puts = [json.loads(line) for line in _lines(tmp_path, "update_branch.log")]
 	assert len(puts) == 1 and "PUT" in puts[0] and f"expected_head_sha={NEW}" in puts[0]
 	body = _comment_body(tmp_path)
@@ -454,7 +454,7 @@ def test_escalate_accepted_resync_with_moved_head_writes_nothing(tmp_path: Path)
 
 def test_escalate_accepted_resync_without_head_move_parks(tmp_path: Path) -> None:
 	result = _escalate(tmp_path, heads=(OLD,))
-	assert result.stdout == ""
+	assert result.stdout == "parked\n"
 	assert "had not moved" in _comment_body(tmp_path)
 	assert "resync=not_confirmed" in result.stderr
 	assert _pulls_calls(tmp_path) == 3
@@ -741,6 +741,18 @@ def test_idle_pass_prunes_closed_and_old_entries(tmp_path: Path) -> None:
 	assert sorted(_state(tmp_path)["checked"]) == ["8"]
 
 
+@pytest.mark.parametrize("failing", ["comment_fails", "label_fails"])
+def test_idle_pass_failed_park_is_not_recorded(tmp_path: Path, failing: str) -> None:
+	# A park whose comment or label write failed leaves no label behind, so the
+	# PR must not count as checked: the next tick checks and skips it again.
+	result = _idle(tmp_path, [_pr(5)], flags=("update_branch_fails", failing))
+	assert result.returncode == 0
+	assert result.stdout == "5\n"
+	assert "outcome=escalate_failed" in result.stderr
+	assert "desync=1 resynced=0 escalated=0" in _summary(result)
+	assert "5" not in _state(tmp_path)["checked"]
+
+
 def test_capped_check_lines_carry_no_trigger_field(tmp_path: Path) -> None:
 	result = _check(tmp_path)
 	assert "trigger=" not in result.stderr
@@ -760,9 +772,17 @@ def test_sweep_wires_the_idle_pass() -> None:
 	assert "uses: actions/cache/save@" in save_block
 	assert "key: pr-head-desync-idle-v1-${{ github.run_id }}-${{ github.run_attempt }}" in save_block
 	assert "${{ runner.temp }}/pr-head-desync-idle" in save_block
-	call = 'review_sweep_head_desync_idle_pass "${REPOSITORY}" "${prs_json}" "${RUNNER_TEMP}/pr-head-desync-idle/state.json" "${DRY_RUN:-false}"'
+	call = 'review_sweep_head_desync_idle_pass "${REPOSITORY}" "${head_desync_idle_input}" "${RUNNER_TEMP}/pr-head-desync-idle/state.json" "${DRY_RUN:-false}"'
 	assert call in sweep
 	assert sweep.index(call) < sweep.index("mapfile -t rows < <(")
+	# The pass only sees rows the dispatch loop's gates would let through.
+	prefilter = sweep[sweep.index("declare -A head_desync_idle_skip=()"):sweep.index(call)]
+	assert 'if [ "${active_snapshot_incomplete}" != "true" ] && type review_sweep_head_desync_idle_pass' in prefilter
+	for label in ('"ai:merge-queued"', '$lease', '"ai:claude-capacity-wait"', '"e2e-smoke-test"'):
+		assert label in prefilter
+	assert 'awk "${SKIP_AI_BODY_AWK}"' in prefilter
+	assert 'active_review_runs["${head_desync_idle_wf}:${head_desync_idle_key}"]' in prefilter
+	assert 'for head_desync_idle_key in "${head_desync_idle_ref}" "pr:${head_desync_idle_number}"' in prefilter
 	assert 'echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=head_desync trigger=idle head_ref=${head_ref}"' in sweep
 	# The helper carries its own defaults (CLAUDE.md §8).
 	helper = ROUND_CAP.read_text(encoding="utf-8")

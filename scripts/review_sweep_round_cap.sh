@@ -189,7 +189,8 @@
 #
 # review_sweep_head_desync_escalate <owner/repo> <pr> <pr_head> <branch_tip> <labels json> <dry run>
 #   Always returns 0. Prints `resynced` (stdout) when the caller should skip the
-#   PR without parking it; every log line goes to stderr. Already labelled
+#   PR without parking it, and `parked` once the comment and the label were
+#   both written (issue #10734); nothing otherwise. Every log line goes to stderr. Already labelled
 #   `ai:needs-human`: writes nothing (`outcome=already_escalated`). <dry run> =
 #   true writes nothing (`outcome=dry_run`).
 #   Resync: unless PR_HEAD_DESYNC_RESYNC_ENABLED is false/0/no/off (default
@@ -225,10 +226,12 @@
 #   PR_HEAD_DESYNC_IDLE_HOURS (default 6; 0 turns the pass off). Oldest first.
 #   <state file>: `{"v":1,"checked":{"<pr>":{"at":<epoch>,"head":"<sha>"}}}`.
 #   A PR with the same head checked within IDLE_HOURS is skipped. A
-#   missing file is empty; a symlinked, >256 KiB or malformed one is empty
-#   plus a warning. Every checked PR is recorded (read failures too, so a
-#   deleted branch does not take a slot every tick), except `snapshot_stale`
-#   ones; entries for closed PRs or older than 2 x IDLE_HOURS are dropped.
+#   missing file is empty; a symlinked, >64 KiB (it is passed to jq as one
+#   argument) or malformed one is empty plus a warning. Every checked PR is
+#   recorded (read failures too, so a deleted branch does not take a slot
+#   every tick), except `snapshot_stale` ones and a confirmed desync that was
+#   neither resynced nor parked (a failed write is retried next tick); entries
+#   for PRs not in <prs json> or older than 2 x IDLE_HOURS are dropped.
 #   Written atomically (temp file + mv), never through a symlink; nothing is
 #   written when <dry run> is true. A failed write only warns.
 #   Per PR: review_sweep_head_desync_check with READ_TOKEN (same cross-repo,
@@ -240,8 +243,8 @@
 #   unchanged.
 #   Output (stdout): one PR number per line that the caller must not
 #   dispatch this tick (resynced, parked, or `snapshot_stale`).
-#   API: at most PR_HEAD_DESYNC_IDLE_MAX_PER_TICK (default 10, 0 off, clamped
-#   to 100) checks per tick, each one `GET git/ref/heads/<ref>`, plus up to 2
+#   API: at most PR_HEAD_DESYNC_IDLE_MAX_PER_TICK (default 10, 0 off; a value
+#   above 100 or not an integer uses 10) checks per tick, each one `GET git/ref/heads/<ref>`, plus up to 2
 #   live `GET pulls/<n>` reads only when a tip differs, plus the escalate
 #   budget per confirmed desync. The PR list is the caller's; no listing.
 #   Fail-open: bad input, a bad state file or a failed read never blocks the
@@ -667,6 +670,9 @@ What to do: use \"Update branch\" on the pull request or push to its branch, che
 		fi
 	fi
 	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=escalated ${hde_fields} resync=${hde_resync} alert=${hde_alert}${hde_tf}" >&2
+	# Only after the comment and the label landed (issue #10734): lets the idle
+	# pass tell a park from a failed one. The capped path compares to `resynced`.
+	printf 'parked\n'
 	return 0
 }
 
@@ -712,7 +718,7 @@ review_sweep_head_desync_idle_pass()
 		hip_state_raw=""
 		if [ ! -L "${hip_state_file}" ] && [ -f "${hip_state_file}" ] && [ -r "${hip_state_file}" ]; then
 			hip_size="$(wc -c < "${hip_state_file}" 2>/dev/null | tr -d '[:space:]' || true)"
-			if [[ "${hip_size}" =~ ^[0-9]+$ ]] && [ "${hip_size}" -le 262144 ]; then
+			if [[ "${hip_size}" =~ ^[0-9]+$ ]] && [ "${hip_size}" -le 65536 ]; then
 				hip_state_raw="$(jq -c 'if type == "object" and (.v // 0) == 1 and ((.checked // null) | type) == "object" then
 					.checked | with_entries(select((.key | test("^[1-9][0-9]*$"))
 						and (.value | type) == "object"
@@ -773,16 +779,25 @@ review_sweep_head_desync_idle_pass()
 			printf '%s\n' "${hip_pr}"
 			continue
 		fi
-		hip_records+="${hip_pr} ${hip_sha}"$'\n'
-		[[ "${hip_tip}" =~ ^[0-9a-f]{40}$ ]] || continue
+		if ! [[ "${hip_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+			hip_records+="${hip_pr} ${hip_sha}"$'\n'
+			continue
+		fi
 		hip_desync=$((hip_desync + 1))
 		hip_resync="$(REVIEW_SWEEP_HEAD_DESYNC_TRIGGER=idle \
 			review_sweep_head_desync_escalate "${hip_repo}" "${hip_pr}" "${hip_sha}" "${hip_tip}" "${hip_labels}" "${hip_dry_run}" || true)"
-		if [ "$(printf '%s' "${hip_resync}" | tr -d '[:space:]')" = "resynced" ]; then
-			hip_resynced=$((hip_resynced + 1))
-		else
-			hip_escalated=$((hip_escalated + 1))
-		fi
+		# Record only a final outcome: a dry run or a failed comment/label write
+		# is not recorded, so the next tick checks (and skips) the PR again.
+		case "$(printf '%s' "${hip_resync}" | tr -d '[:space:]')" in
+			resynced)
+				hip_resynced=$((hip_resynced + 1))
+				hip_records+="${hip_pr} ${hip_sha}"$'\n'
+				;;
+			parked)
+				hip_escalated=$((hip_escalated + 1))
+				hip_records+="${hip_pr} ${hip_sha}"$'\n'
+				;;
+		esac
 		# Either way the snapshot head is stale: the caller must not dispatch on it.
 		printf '%s\n' "${hip_pr}"
 	done
