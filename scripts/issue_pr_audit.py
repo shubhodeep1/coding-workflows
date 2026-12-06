@@ -23,6 +23,14 @@ Subcommands
 ``state-update`` ``state-next.json`` -> the committed state file.
 ``purge``        list old audit reports the retention purge may delete (D1).
 ``telegram``     render the daily blocked-items report into part files.
+``render-input-private`` (#10730) ``digest.json`` + ``raw.json`` ->
+                 ``model-input-private.md`` (mode 0600): full text of the
+                 redacted, act-scope, actionable blocked items (D11). Prints
+                 the item count only.
+``validate-private`` (#10730) the private pass answer -> ``actions-private.json``
+                 (mode 0600; ``PRV-###`` fixes, upstream leak check), drops the
+                 superseded public actions from ``actions.json`` and adds the
+                 ``private pass:`` count lines under the report's Coverage.
 
 GitHub API budget (CLAUDE.md §14 / §15), per run
 ------------------------------------------------
@@ -68,7 +76,8 @@ the listings here are arrays, so this module carries its own small wrapper.
 
 Log lines (stable prefixes): ``ISSUE_PR_AUDIT_REPOS``, ``ISSUE_PR_AUDIT_CURSOR``,
 ``ISSUE_PR_AUDIT_API``, ``ISSUE_PR_AUDIT_REPO``, ``ISSUE_PR_AUDIT_PURGE``,
-``ISSUE_PR_AUDIT_ACTIONS`` (#10515, counts only).
+``ISSUE_PR_AUDIT_ACTIONS`` (#10515, counts only), ``ISSUE_PR_AUDIT_PRIVATE``
+(#10730, counts only; the two private subcommands make no GitHub API call).
 
 Audit fix issues (#10602): ``collect`` also lists ``ai:audit-fix`` issues of
 the host (``state=all``, at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 10 pages, 1
@@ -1778,7 +1787,7 @@ def _clean_action_text(value: Any, limit: int, multiline: bool) -> str:
 	return text[:limit].rstrip()
 
 
-def validate_actions(actions: Any, digest: dict[str, Any], report_text: str) -> tuple[list[dict[str, Any]], int]:
+def validate_actions(actions: Any, digest: dict[str, Any], report_text: str, extra_causes: set[str] | frozenset[str] | None = None) -> tuple[list[dict[str, Any]], int]:
 	"""The model's action list (#10515) -> ``(valid_actions, dropped)``.
 
 	Not a list: ``([], 0)`` (the caller treats it as missing). An element is
@@ -1787,6 +1796,11 @@ def validate_actions(actions: Any, digest: dict[str, Any], report_text: str) -> 
 	action), has an unknown kind or category, breaks its kind's rules, or has
 	no reason. ``item`` stays the digest display, so a private item stays
 	``private:<hash>#<n>``. Nothing here executes an action.
+
+	``extra_causes`` (#10730, private pass): ``PRV-###`` fix ids that count as
+	a listed cause for ``fix_issue``, ``approval_step`` and ``report_only``.
+	An ``operator_step`` cause stays ``AUD-###`` only. Without it the
+	results are the same as before.
 	"""
 	if not isinstance(actions, list):
 		return [], 0
@@ -1814,6 +1828,8 @@ def validate_actions(actions: Any, digest: dict[str, Any], report_text: str) -> 
 		raw_cause = action.get("cause").strip() if isinstance(action.get("cause"), str) else ""
 		aud_cause = raw_cause if ACTION_AUD_RE.match(raw_cause) and raw_cause in plans else ""
 		listed_cause = aud_cause or (raw_cause if raw_cause in heal_urls else "")
+		if not listed_cause and extra_causes and raw_cause in extra_causes:
+			listed_cause = raw_cause
 		reason = _clean_action_text(action.get("reason"), ACTION_REASON_MAX, False)
 		step_in = action.get("step") if isinstance(action.get("step"), dict) else {}
 		step = {"title": "", "instructions": "", "placeholder": ""}
@@ -1890,6 +1906,10 @@ def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, 
 			for action in valid_actions
 		] or ["none"]
 		body = "\n".join(body_split[:start + 1] + rendered + ([""] if end < len(body_split) else []) + body_split[end:]).strip("\n")
+	# #10730 (plan Phase 6 step 7): one script-written, counts-only line per
+	# redacted act-scope repository under ``## Coverage`` (0/0 here); the
+	# private pass replaces it with its counts. A model-written line is dropped.
+	body = insert_private_coverage(body, private_coverage_counts(digest, {}, 0))
 	if actions_result is not None:
 		run_text = str(digest.get("run_id") or 0)
 		actions_result.update({
@@ -1922,6 +1942,336 @@ def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, 
 		if re.fullmatch(r"[a-z_]{1,40}", key) and re.fullmatch(r"[A-Za-z0-9_.:=/ -]{0,120}", metrics[key] or ""):
 			appendix.append(f"- {key.replace('_', ' ')}: {metrics[key]}")
 	return f"{marker}\n{body}\n\n" + "\n".join(appendix) + "\n"
+
+
+# --- private pass (#10730) -------------------------------------------------------
+#
+# D11: consumer items of a private repository reach the public pass as
+# metadata only. The private pass gives the model their full text in a second,
+# credential-free call; its input and output stay in the runner temp workdir
+# (mode 0600) and never reach the report, a log line, an upload or a commit.
+# The report gets script-written counts only (``insert_private_coverage``).
+
+PRIVATE_FIX_ID_RE = re.compile(r"^PRV-[0-9]{3}$")
+PRIVATE_MAX_ITEMS_DEFAULT = 20
+PRIVATE_MAX_ITEMS_LIMIT = 50
+PRIVATE_LEAK_TITLE_MIN = 12
+PRIVATE_BARE_NAME_MIN = 4
+PRIVATE_FIX_TARGETS = ("upstream", "item_repo")
+PRIVATE_DISPLAY_RE = re.compile(r"^private:[0-9a-f]{8}$")
+PRIVATE_COVERAGE_LINE_RE = re.compile(r"^- private:[0-9a-f]{8} private pass: items=[0-9]+ actions=[0-9]+$")
+COVERAGE_HEADING_RE = re.compile(r"^## +Coverage\s*$")
+PRIVATE_FENCE_RE = re.compile(r"^```[A-Za-z]*[ \t]*\n(.*)\n[ \t]*```[ \t]*$", re.S)
+
+
+def _clamp_private_max_items(value: Any) -> int:
+	try:
+		number = int(value)
+	except (TypeError, ValueError):
+		return PRIVATE_MAX_ITEMS_DEFAULT
+	return max(0, min(PRIVATE_MAX_ITEMS_LIMIT, number))
+
+
+def private_pass_entries(digest: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT) -> list[dict[str, Any]]:
+	"""Blocked entries the private pass reads: redacted, in the act scope,
+	actionable and not carried over; new first, then the oldest ``since``,
+	at most ``max_items`` (0-50)."""
+	eligible = [
+		entry for entry in digest.get("blocked") or []
+		if isinstance(entry, dict) and entry.get("redacted") and entry.get("act_scope") and entry.get("actionable") and not entry.get("carried_over")
+		and isinstance(entry.get("key"), str) and entry["key"] and isinstance(entry.get("display"), str) and entry["display"]
+		and isinstance(entry.get("number"), int) and REPO_RE.match(str(entry.get("repo") or ""))
+	]
+	eligible.sort(key=lambda entry: (not entry.get("new"), str(entry.get("since") or ""), entry["key"]))
+	return eligible[:_clamp_private_max_items(max_items)]
+
+
+def _render_private_entry(entry: dict[str, Any], raw: dict[str, Any], lines: list[str]) -> None:
+	lines.append(f"### {entry['key']}")
+	lines.append(f"- kind: {'pull request' if entry.get('is_pr') else 'issue'}; state: {entry.get('state') or '?'} {entry.get('state_reason') or ''}".rstrip())
+	lines.append(f"- author: {entry.get('author') or '?'} ({entry.get('author_association') or '-'}); creating automation: {entry.get('automation') or 'none (person)'}")
+	lines.append(f"- created {entry.get('created_at') or '?'}; blocked since {entry.get('since') or '?'}; {'new' if entry.get('new') else 'known'} blocked item")
+	lines.append(wrap_untrusted(f"labels: {', '.join(entry.get('labels') or []) or 'none'}; head ref: {entry.get('head_ref') or '-'}", "labels-and-head-ref"))
+	if entry.get("latch"):
+		lines.append("- latch:")
+		lines.append(wrap_untrusted(str(entry["latch"]), "latch"))
+	lines.append("- act: actionable (give exactly one entry in actions)")
+	lines.append(wrap_untrusted(str(entry.get("title") or "")[:TITLE_MAX], "title"))
+	if entry.get("body"):
+		lines.append(wrap_untrusted(str(entry["body"]), "body"))
+	for comment in entry.get("comments") or []:
+		if isinstance(comment, dict):
+			lines.append(wrap_untrusted(f"{comment.get('author', '')} at {comment.get('at', '')}:\n{comment.get('body', '')}", "comment"))
+	# The public input leaves a redacted item's log tail out; collect kept it.
+	log_text = (raw.get("logs") or {}).get(entry["key"], "") if isinstance(raw.get("logs"), dict) else ""
+	if isinstance(log_text, str) and log_text:
+		lines.append(wrap_untrusted(tail_log(log_text), "failed-job-log-tail"))
+
+
+def _private_render_parts(digest: dict[str, Any], raw: dict[str, Any], max_items: Any) -> tuple[list[str], list[str], list[dict[str, Any]]]:
+	"""``(lines, causes, sent_entries)`` of the private pass input. Whole
+	entries are kept or left out at ``MODEL_INPUT_MAX_BYTES``; ``sent_entries``
+	are the kept ones, in input order."""
+	raw = raw if isinstance(raw, dict) else {}
+	entries = private_pass_entries(digest, max_items)
+	causes = ["", "## Open ai:workflow-heal issues (a listed cause)"]
+	causes += [f"- {heal.get('url', '')} {wrap_untrusted(str(heal.get('title') or ''), 'heal-title')}" for heal in digest.get("heal_issues") or [] if isinstance(heal, dict)] or ["- none"]
+	causes += ["", "## Open audit fix issues (a listed cause)"]
+	audit_fixes = [fix for fix in digest.get("audit_fix_issues") or [] if isinstance(fix, dict)]
+	causes += [f"- {fix.get('url', '')} {wrap_untrusted(str(fix.get('title') or ''), 'audit-fix-title')}" for fix in audit_fixes[:AUDIT_FIX_RENDER_MAX]] or ["- none"]
+	lines = [
+		"## Private audit data",
+		f"Run {int(digest.get('run_id') or 0)}. Each item below is a blocked item of a private consumer repository, under its full key.",
+		"",
+		"## Private blocked items (one action each)",
+	]
+	size = len(("\n".join(lines + causes) + "\n").encode("utf-8"))
+	budget = MODEL_INPUT_MAX_BYTES - 1024
+	sent: list[dict[str, Any]] = []
+	for entry in entries:
+		chunk: list[str] = []
+		_render_private_entry(entry, raw, chunk)
+		chunk_size = len(("\n".join(chunk) + "\n").encode("utf-8"))
+		if size + chunk_size > budget:
+			continue
+		lines.extend(chunk)
+		size += chunk_size
+		sent.append(entry)
+	return lines, causes, sent
+
+
+def private_sent_entries(digest: dict[str, Any], raw: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT) -> list[dict[str, Any]]:
+	"""The entries ``render_private_model_input`` actually sends (selection
+	plus byte budget), so validation and Coverage counts use the same set."""
+	return _private_render_parts(digest, raw, max_items)[2]
+
+
+def render_private_model_input(digest: dict[str, Any], raw: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT) -> tuple[str, int]:
+	"""``(text, item_count)`` of the private pass input. Whole entries are kept
+	or left out at ``MODEL_INPUT_MAX_BYTES``; ``item_count`` counts the kept ones."""
+	lines, causes, sent = _private_render_parts(digest, raw, max_items)
+	if not sent:
+		lines.append("- none")
+	return "\n".join(lines + causes) + "\n", len(sent)
+
+
+def private_fix_leaks(fix: dict[str, Any], redacted_repos: list[str] | set[str], redacted_titles: list[str]) -> bool:
+	"""True when an upstream fix's text names a redacted repository (full name,
+	``github.com/<owner>/<name>``, bare name of 4+ characters) or the title
+	(12+ normalised characters) of a redacted item, case-insensitively."""
+	text = "\n".join(str(fix.get(field) or "") for field in ("title", "root_cause", "change", "tests"))
+	lower = text.lower()
+	normalized = f" {normalize_title(text)} "
+	for repo in redacted_repos:
+		full = str(repo or "").strip().lower()
+		if not full:
+			continue
+		name = full.rpartition("/")[2]
+		if full in lower or f"github.com/{full}" in lower or f" {normalize_title(full)} " in normalized:
+			return True
+		if len(name) >= PRIVATE_BARE_NAME_MIN and name in lower:
+			return True
+	for title in redacted_titles:
+		key = normalize_title(str(title or ""))
+		if len(key) >= PRIVATE_LEAK_TITLE_MIN and f" {key} " in normalized:
+			return True
+	return False
+
+
+def _private_redacted_repos(digest: dict[str, Any], raw: dict[str, Any]) -> list[str]:
+	names = {
+		record["name"] for record in raw.get("repos") or []
+		if isinstance(record, dict) and record.get("redacted") and isinstance(record.get("name"), str) and REPO_RE.match(record["name"])
+	}
+	names |= {
+		entry["repo"] for entry in (digest.get("blocked") or []) + (digest.get("items") or [])
+		if isinstance(entry, dict) and entry.get("redacted") and isinstance(entry.get("repo"), str) and REPO_RE.match(entry["repo"])
+	}
+	return sorted(names)
+
+
+def _parse_private_json(text: str) -> dict[str, Any] | None:
+	"""One JSON object: an optional surrounding code fence is stripped, then
+	the first ``{`` through the last ``}`` is tried."""
+	body = (text or "").replace("\r\n", "\n").strip()
+	match = PRIVATE_FENCE_RE.match(body)
+	if match:
+		body = match.group(1).strip()
+	candidates = [body]
+	start, end = body.find("{"), body.rfind("}")
+	if start != -1 and end > start:
+		candidates.append(body[start:end + 1])
+	for candidate in candidates:
+		try:
+			parsed = json.loads(candidate)
+		except (ValueError, RecursionError):
+			continue
+		if isinstance(parsed, dict):
+			return parsed
+	return None
+
+
+def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT) -> dict[str, Any] | None:
+	"""The private pass answer -> the ``actions-private.json`` object, or None
+	when it does not parse.
+
+	``item`` is the full key in the answer and the digest display
+	(``private:<hash>#<n>``) in the result, the form the hold step matches.
+	A fix needs a unique ``PRV-###`` id, a known target, known items and a
+	title and change; ``item_repo`` names the repository of one of its items.
+	An ``upstream`` fix whose text names a redacted repository or item title
+	is ``leak_rejected``: its text is dropped, actions citing it become
+	``report_only`` (listed in ``leak_downgraded``) and its items are listed
+	in ``needs_action``. AUD causes
+	are never valid here (the pass writes no report).
+	"""
+	parsed = _parse_private_json(model_text)
+	if parsed is None:
+		return None
+	raw = raw if isinstance(raw, dict) else {}
+	# Only items the model was actually given (byte budget included).
+	entries = private_sent_entries(digest, raw, max_items)
+	by_key = {entry["key"].lower(): entry for entry in entries}
+	redacted_repos = _private_redacted_repos(digest, raw)
+	redacted_titles = [
+		str(entry.get("title") or "") for entry in (digest.get("blocked") or []) + (digest.get("items") or [])
+		if isinstance(entry, dict) and entry.get("redacted") and entry.get("title")
+	]
+	fixes: list[dict[str, Any]] = []
+	needs_action: list[dict[str, Any]] = []
+	seen_ids: set[str] = set()
+	fixes_dropped = 0
+	fixes_in = parsed.get("fixes") if isinstance(parsed.get("fixes"), list) else []
+	for fix_in in fixes_in:
+		if not isinstance(fix_in, dict):
+			fixes_dropped += 1
+			continue
+		fix_id = fix_in.get("id").strip() if isinstance(fix_in.get("id"), str) else ""
+		target = fix_in.get("target")
+		if not PRIVATE_FIX_ID_RE.match(fix_id) or fix_id in seen_ids or target not in PRIVATE_FIX_TARGETS:
+			fixes_dropped += 1
+			continue
+		seen_ids.add(fix_id)
+		item_entries: list[dict[str, Any]] = []
+		for item in fix_in.get("items") if isinstance(fix_in.get("items"), list) else []:
+			entry = by_key.get(item.strip().lower()) if isinstance(item, str) else None
+			if entry is not None and entry not in item_entries:
+				item_entries.append(entry)
+		repo = ""
+		if target == "item_repo":
+			wanted = str(fix_in.get("repo") or "").strip().lower()
+			repo = next((entry["repo"] for entry in item_entries if str(entry.get("repo") or "").lower() == wanted), "")
+		fix = {
+			"id": fix_id,
+			"target": target,
+			"repo": repo,
+			"title": _clean_action_text(fix_in.get("title"), ACTION_TITLE_MAX, False),
+			"root_cause": _clean_action_text(fix_in.get("root_cause"), ACTION_INSTRUCTIONS_MAX, True),
+			"change": _clean_action_text(fix_in.get("change"), ACTION_INSTRUCTIONS_MAX, True),
+			"tests": _clean_action_text(fix_in.get("tests"), ACTION_INSTRUCTIONS_MAX, True),
+			"items": [entry["display"] for entry in item_entries],
+			"outcome": "valid",
+		}
+		if not item_entries or (target == "item_repo" and not repo) or not fix["title"] or not fix["change"]:
+			fixes_dropped += 1
+			continue
+		if target == "upstream" and private_fix_leaks(fix, redacted_repos, redacted_titles):
+			fix.update({"title": "", "root_cause": "", "change": "", "tests": "", "outcome": "leak_rejected"})
+			for entry in item_entries:
+				if not any(need["item"] == entry["display"] for need in needs_action):
+					needs_action.append({"item": entry["display"], "repo": entry["repo"], "number": entry["number"], "reason": "leak_rejected"})
+		fixes.append(fix)
+	valid_ids = {fix["id"] for fix in fixes if fix["outcome"] == "valid"}
+	rejected_ids = {fix["id"] for fix in fixes if fix["outcome"] == "leak_rejected"}
+	mapped: list[dict[str, Any]] = []
+	# Parallel to ``mapped``: True when that copy cited a leak-rejected fix
+	# and was turned report_only.
+	mapped_downgraded: list[bool] = []
+	actions_dropped = 0
+	for action in parsed.get("actions") if isinstance(parsed.get("actions"), list) else []:
+		entry = by_key.get(action["item"].strip().lower()) if isinstance(action, dict) and isinstance(action.get("item"), str) else None
+		if entry is None:
+			actions_dropped += 1
+			continue
+		copy = dict(action)
+		copy["item"] = entry["display"]
+		cause = copy.get("cause").strip() if isinstance(copy.get("cause"), str) else ""
+		downgraded = cause in rejected_ids
+		if downgraded:
+			copy.update({"kind": "report_only", "cause": "", "step": {}})
+		mapped.append(copy)
+		mapped_downgraded.append(downgraded)
+	scoped_digest = {"blocked": entries, "heal_issues": digest.get("heal_issues") or [], "audit_fix_issues": digest.get("audit_fix_issues") or []}
+	actions, dropped = validate_actions(mapped, scoped_digest, "", extra_causes=valid_ids)
+	# Items whose kept action (validate_actions keeps the first valid one per
+	# item; its only cross-element state is that per-item ``seen`` set) is a
+	# downgraded copy: only these keep their public action (cmd_validate_private).
+	# A downgraded copy that validate_actions dropped (duplicate, no reason, bad
+	# category) does not mark its item.
+	survivor_downgraded: dict[str, bool] = {}
+	for copy, downgraded in zip(mapped, mapped_downgraded):
+		if copy["item"] in survivor_downgraded:
+			continue
+		if validate_actions([copy], scoped_digest, "", extra_causes=valid_ids)[0]:
+			survivor_downgraded[copy["item"]] = downgraded
+	leak_downgraded = [item for item, downgraded in survivor_downgraded.items() if downgraded]
+	run_text = str(digest.get("run_id") or 0)
+	counts = {
+		"items": len(entries),
+		"fixes": len(fixes),
+		"upstream": sum(1 for fix in fixes if fix["target"] == "upstream" and fix["outcome"] == "valid"),
+		"item_repo": sum(1 for fix in fixes if fix["target"] == "item_repo" and fix["outcome"] == "valid"),
+		"leak_rejected": len(rejected_ids),
+		"fixes_dropped": fixes_dropped,
+		"actions": len(actions),
+		"actions_dropped": actions_dropped + dropped,
+	}
+	return {
+		"version": 1,
+		"run_id": int(run_text) if run_text.isdigit() else 0,
+		"actions": actions,
+		"fixes": fixes,
+		"needs_action": needs_action,
+		"leak_downgraded": leak_downgraded,
+		"counts": counts,
+	}
+
+
+def private_coverage_counts(digest: dict[str, Any], result: dict[str, Any], max_items: Any = PRIVATE_MAX_ITEMS_DEFAULT, raw: dict[str, Any] | None = None) -> dict[str, tuple[int, int]]:
+	"""``{private:<hash>: (items, actions)}`` for every redacted act-scope
+	repository with a blocked entry: items sent to the private pass, valid
+	private actions."""
+	counts: dict[str, list[int]] = {}
+	for entry in digest.get("blocked") or []:
+		if isinstance(entry, dict) and entry.get("redacted") and entry.get("act_scope"):
+			display = str(entry.get("display") or "").partition("#")[0]
+			if PRIVATE_DISPLAY_RE.match(display):
+				counts.setdefault(display, [0, 0])
+	for entry in private_sent_entries(digest, raw or {}, max_items):
+		display = entry["display"].partition("#")[0]
+		if display in counts:
+			counts[display][0] += 1
+	for action in (result or {}).get("actions") or []:
+		display = str(action.get("item") or "").partition("#")[0] if isinstance(action, dict) else ""
+		if display in counts:
+			counts[display][1] += 1
+	return {display: (value[0], value[1]) for display, value in counts.items()}
+
+
+def insert_private_coverage(report_text: str, counts_by_repo: dict[str, tuple[int, int]]) -> str:
+	"""One ``- private:<hash> private pass: items=<n> actions=<n>`` line per
+	repository right under ``## Coverage`` (counts and hash only). Lines of an
+	earlier call are replaced; without the heading the text is unchanged."""
+	lines = (report_text or "").split("\n")
+	kept = [line for line in lines if not PRIVATE_COVERAGE_LINE_RE.match(line)]
+	index = next((position for position, line in enumerate(kept) if COVERAGE_HEADING_RE.match(line)), None)
+	if index is None:
+		return report_text
+	added = [
+		f"- {display} private pass: items={int(items)} actions={int(actions)}"
+		for display, (items, actions) in sorted(counts_by_repo.items()) if PRIVATE_DISPLAY_RE.match(display)
+	]
+	return "\n".join(kept[:index + 1] + added + kept[index + 1:])
 
 
 # --- state ---------------------------------------------------------------------
@@ -2262,6 +2612,99 @@ def cmd_telegram(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _write_private_text(path: Path, text: str) -> None:
+	"""#10730: write with mode 0600 (a new temp file, then replace), so private
+	item text never exists under a wider mode."""
+	path.parent.mkdir(parents=True, exist_ok=True)
+	tmp = path.with_name(path.name + ".tmp")
+	tmp.unlink(missing_ok=True)
+	fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+	with os.fdopen(fd, "w", encoding="utf-8") as handle:
+		handle.write(text)
+	os.replace(tmp, path)
+
+
+def _read_raw_optional(work: Path) -> dict[str, Any]:
+	path = work / "raw.json"
+	try:
+		raw = _read_json(path) if path.is_file() else {}
+	except (OSError, ValueError):
+		raw = {}
+	return raw if isinstance(raw, dict) else {}
+
+
+def cmd_render_input_private(args: argparse.Namespace) -> int:
+	"""#10730: ``model-input-private.md`` (mode 0600, only with items); stdout is the item count only."""
+	work = _workdir(args)
+	target = work / "model-input-private.md"
+	target.unlink(missing_ok=True)
+	text, count = render_private_model_input(_read_json(work / "digest.json"), _read_raw_optional(work), args.max_items)
+	if count:
+		_write_private_text(target, text)
+	print(count)
+	return 0
+
+
+def cmd_validate_private(args: argparse.Namespace) -> int:
+	"""#10730: the private answer -> ``actions-private.json`` (mode 0600, only
+	when it parsed); public actions for the same items are superseded and the
+	report gets the Coverage count lines. The log line holds counts only."""
+	work = _workdir(args)
+	out = Path(args.out) if args.out else work / "actions-private.json"
+	out.unlink(missing_ok=True)
+	model_path = Path(args.model_output)
+	model_text = model_path.read_text(encoding="utf-8", errors="replace") if model_path.is_file() else ""
+	digest = _read_json(work / "digest.json")
+	raw = _read_raw_optional(work)
+	result = validate_private_output(model_text, digest, raw, args.max_items)
+	if result is None:
+		print("ISSUE_PR_AUDIT_PRIVATE outcome=invalid reason=parse")
+		return 0
+	_write_private_text(out, json.dumps(result, indent=1, sort_keys=True) + "\n")
+	# The report is written before actions.json is rewritten, so a late write
+	# failure (the wrapper then drops actions-private.json) never leaves
+	# actions.json stripped of the public actions.
+	if args.report and Path(args.report).is_file():
+		report_path = Path(args.report)
+		text = report_path.read_text(encoding="utf-8", errors="replace")
+		updated = insert_private_coverage(text, private_coverage_counts(digest, result, args.max_items, raw))
+		if updated != text:
+			report_path.write_text(updated, encoding="utf-8")
+	# D3: the hold step keeps the first action per item, so the public
+	# metadata-only action for an item the private pass acted on is removed.
+	# A fix_issue citing a PRV-### fix (not filed yet, the hold step skips it
+	# as fix_not_filed) and an action turned report_only by a leak-rejected
+	# fix do not supersede: the item keeps its public action.
+	superseded = 0
+	# Built from the actions actually downgraded (not from the rejected fix's
+	# items), so a valid private action of an item the fix also names still
+	# supersedes, and a downgraded item outside the fix's items keeps its public one.
+	leak_items = set(result.get("leak_downgraded") or [])
+	private_items = {
+		action["item"] for action in result["actions"]
+		if action["item"] not in leak_items
+		and not (action.get("kind") == "fix_issue" and PRIVATE_FIX_ID_RE.match(str(action.get("cause") or "")))
+	}
+	public_path = Path(args.actions) if args.actions else work / "actions.json"
+	if private_items and public_path.is_file():
+		try:
+			public = _read_json(public_path)
+		except (OSError, ValueError):
+			public = None
+		if isinstance(public, dict) and isinstance(public.get("actions"), list):
+			kept = [action for action in public["actions"] if not (isinstance(action, dict) and action.get("item") in private_items)]
+			superseded = len(public["actions"]) - len(kept)
+			if superseded:
+				public["actions"] = kept
+				_write_json(public_path, public)
+	counts = result["counts"]
+	print(
+		f"ISSUE_PR_AUDIT_PRIVATE fixes={counts['fixes']} upstream={counts['upstream']} item_repo={counts['item_repo']} "
+		f"leak_rejected={counts['leak_rejected']} actions={counts['actions']} superseded={superseded} dropped={counts['actions_dropped']}"
+	)
+	return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(description="Daily issue/PR audit (#10153).")
 	parser.add_argument("--workdir", default="")
@@ -2301,6 +2744,16 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--out-dir", required=True)
 	p.add_argument("--today", default="")
 	p.set_defaults(func=cmd_telegram)
+	p = sub.add_parser("render-input-private")
+	p.add_argument("--max-items", type=int, default=PRIVATE_MAX_ITEMS_DEFAULT)
+	p.set_defaults(func=cmd_render_input_private)
+	p = sub.add_parser("validate-private")
+	p.add_argument("--model-output", required=True)
+	p.add_argument("--out", default="")
+	p.add_argument("--report", default="")
+	p.add_argument("--actions", default="")
+	p.add_argument("--max-items", type=int, default=PRIVATE_MAX_ITEMS_DEFAULT)
+	p.set_defaults(func=cmd_validate_private)
 	return parser
 
 

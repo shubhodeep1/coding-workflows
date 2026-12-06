@@ -1544,3 +1544,359 @@ def test_wrapper_analyze_writes_actions_json(tmp_path: Path) -> None:
 	assert "ISSUE_PR_AUDIT_ACTIONS outcome=valid count=0 dropped=0" in proc.stdout
 	assert "ISSUE_PR_AUDIT_REPORT outcome=valid attempts=1" in proc.stdout
 	assert json.loads((work / "actions.json").read_text(encoding="utf-8")) == {"actions": [], "run_id": 77, "version": 1}
+
+
+# --- private pass (#10730) -------------------------------------------------------
+
+PRV_REPO = "acme/secretapp"
+PRV_HASH_DISPLAY = ipa.repo_display(PRV_REPO, True)
+PRV_TITLE = "Deploy pipeline stalls on widget migration"
+
+
+def _private_entry(number: int, *, new: bool = False, hours: float = 48, redacted: bool = True, act_scope: bool = True, actionable: bool = True, carried: bool = False, repo: str = PRV_REPO, title: str = PRV_TITLE) -> dict:
+	entry = {
+		"key": f"{repo}#{number}", "repo": repo, "number": number,
+		"display": f"{ipa.repo_display(repo, True)}#{number}" if redacted else f"https://github.com/{repo}/issues/{number}",
+		"redacted": redacted, "act_scope": act_scope, "actionable": actionable, "new": new, "since": _iso(hours),
+		"title": title, "is_pr": False, "state": "open", "author": "alice", "author_association": "OWNER", "automation": "",
+		"labels": ["ai:blocked"], "head_ref": "", "latch": "label ai:blocked", "body": "private body text",
+		"comments": [{"author": "alice", "at": _iso(1), "body": "private comment text"}],
+	}
+	if carried:
+		entry["carried_over"] = True
+	return entry
+
+
+def _private_digest(*entries: dict, **fields) -> dict:
+	digest = {
+		"run_id": 55, "window_start": _iso(24), "window_end": _iso(0), "coverage": [{}], "items": [], "api": {},
+		"blocked": list(entries), "heal_issues": [{"number": 900, "title": "heal", "url": ACT_HEAL}], "audit_fix_issues": [],
+	}
+	digest.update(fields)
+	return digest
+
+
+def _private_answer(actions: list, fixes: list, fence: bool = True) -> str:
+	body = json.dumps({"actions": actions, "fixes": fixes})
+	return f"```json\n{body}\n```\n" if fence else body
+
+
+def _prv_fix(fix_id: str = "PRV-001", target: str = "upstream", repo: str = "", title: str = "Retry the stalled gate", items: list | None = None, **fields) -> dict:
+	fix = {"id": fix_id, "target": target, "repo": repo, "title": title, "root_cause": "The gate never re-polls.", "change": "scripts/x.sh lines 1-9", "tests": "tests/test_x.py", "items": items if items is not None else [f"{PRV_REPO}#1"]}
+	fix.update(fields)
+	return fix
+
+
+def test_private_input_selects_redacted_act_scope_actionable_entries_in_order() -> None:
+	digest = _private_digest(
+		_private_entry(3, hours=50),
+		_private_entry(2, hours=100),
+		_private_entry(1, new=True, hours=10),
+		_private_entry(4, redacted=False, repo="acme/public"),
+		_private_entry(5, carried=True),
+		_private_entry(6, act_scope=False),
+		_private_entry(7, actionable=False),
+	)
+	raw = {"logs": {f"{PRV_REPO}#2": "step failed\ntoken ghp_" + "a" * 30}}
+	text, count = ipa.render_private_model_input(digest, raw, 20)
+	assert count == 3
+	headings = [line for line in text.splitlines() if line.startswith("### ")]
+	assert headings == [f"### {PRV_REPO}#1", f"### {PRV_REPO}#2", f"### {PRV_REPO}#3"]
+	assert "private body text" in text and "private comment text" in text
+	assert '<untrusted_external_data source="title">' in text and '<untrusted_external_data source="failed-job-log-tail">' in text
+	assert "[redacted]" in text and "ghp_" not in text
+	assert ACT_HEAL in text
+	text, count = ipa.render_private_model_input(digest, raw, 2)
+	assert count == 2 and f"### {PRV_REPO}#3" not in text
+	assert ipa.render_private_model_input(digest, raw, 0)[1] == 0
+	assert ipa.render_private_model_input(_private_digest(_private_entry(4, redacted=False)), {}, 20)[1] == 0
+
+
+def test_render_input_private_cli_writes_mode_0600_and_prints_the_count_only(tmp_path: Path, capsys) -> None:
+	work = tmp_path / "work"
+	work.mkdir()
+	(work / "digest.json").write_text(json.dumps(_private_digest(_private_entry(1), _private_entry(2))), encoding="utf-8")
+	assert ipa.main(["--workdir", str(work), "render-input-private", "--max-items", "20"]) == 0
+	assert capsys.readouterr().out == "2\n"
+	target = work / "model-input-private.md"
+	assert target.is_file() and (target.stat().st_mode & 0o777) == 0o600
+	(work / "digest.json").write_text(json.dumps(_private_digest()), encoding="utf-8")
+	assert ipa.main(["--workdir", str(work), "render-input-private"]) == 0
+	assert capsys.readouterr().out == "0\n" and not target.exists()
+
+
+def test_private_fix_leak_check() -> None:
+	repos = [PRV_REPO, "acme/abc"]
+	titles = [PRV_TITLE, "short"]
+	for text in ("Fix ACME/SecretApp gate", "the SecretApp consumer stalls", "see https://GitHub.com/acme/secretapp/issues/1", "Deploy PIPELINE stalls on widget-migration!", "acme secretapp"):
+		assert ipa.private_fix_leaks({"title": "t", "change": text}, repos, titles), text
+	assert not ipa.private_fix_leaks({"title": "Retry the stalled gate", "root_cause": "abc is not named here as a word: ab c", "change": "scripts/x.sh", "tests": "tests/x.py"}, repos, titles)
+	assert not ipa.private_fix_leaks({"title": "abc"}, ["acme/abc"], [])
+	assert not ipa.private_fix_leaks({"title": "short fix"}, [], ["short"])
+
+
+def test_validate_private_output_maps_keys_and_checks_causes() -> None:
+	digest = _private_digest(_private_entry(1), _private_entry(2), _private_entry(3), {"display": ACT_A, "actionable": True, "key": f"{HOST}#1", "repo": HOST, "number": 1})
+	actions = [
+		_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001"),
+		_action("ACME/SecretApp#2", "fix_issue", "consumer_defect", "PRV-002"),
+		_action(f"{PRV_REPO}#3", "fix_issue", "pipeline_defect", "AUD-001"),
+		_action(ACT_A),
+		_action(f"{PRV_REPO}#9"),
+		_action(f"{PRV_REPO}#1", reason="second"),
+	]
+	fixes = [
+		_prv_fix(),
+		_prv_fix("PRV-002", "item_repo", PRV_REPO, items=[f"{PRV_REPO}#2"]),
+		_prv_fix("PRV-003", "item_repo", "other/x", items=[f"{PRV_REPO}#3"]),
+		_prv_fix("PRV-001"),
+		_prv_fix("AUD-005"),
+		_prv_fix("PRV-004", items=["acme/unknown#1"]),
+	]
+	result = ipa.validate_private_output(_private_answer(actions, fixes), digest, {})
+	assert [(action["item"], action["cause"]) for action in result["actions"]] == [(f"{PRV_HASH_DISPLAY}#1", "PRV-001"), (f"{PRV_HASH_DISPLAY}#2", "PRV-002")]
+	assert [(fix["id"], fix["target"], fix["repo"], fix["items"], fix["outcome"]) for fix in result["fixes"]] == [
+		("PRV-001", "upstream", "", [f"{PRV_HASH_DISPLAY}#1"], "valid"),
+		("PRV-002", "item_repo", PRV_REPO, [f"{PRV_HASH_DISPLAY}#2"], "valid"),
+	]
+	assert result["counts"] == {"items": 3, "fixes": 2, "upstream": 1, "item_repo": 1, "leak_rejected": 0, "fixes_dropped": 4, "actions": 2, "actions_dropped": 4}
+	assert result["needs_action"] == [] and result["run_id"] == 55 and result["version"] == 1
+	# Unfenced output and prose around the object parse too; broken output does not.
+	assert ipa.validate_private_output("Here it is: " + _private_answer(actions, fixes, fence=False) + " done", digest, {})["counts"]["actions"] == 2
+	assert ipa.validate_private_output("{not json", digest, {}) is None
+	assert ipa.validate_private_output("[]", digest, {}) is None
+
+
+def test_validate_private_output_rejects_a_leaking_upstream_fix() -> None:
+	digest = _private_digest(_private_entry(1), _private_entry(2))
+	actions = [_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001"), _action(f"{PRV_REPO}#2", "operator_step", "operator_action", title="t", instructions="i")]
+	fixes = [_prv_fix(title="Unblock acme/SecretApp deploys")]
+	result = ipa.validate_private_output(_private_answer(actions, fixes), digest, {"repos": [{"name": PRV_REPO, "redacted": True}]})
+	assert result["fixes"][0]["outcome"] == "leak_rejected" and result["fixes"][0]["title"] == "" and result["fixes"][0]["change"] == ""
+	first = result["actions"][0]
+	assert (first["item"], first["kind"], first["cause"]) == (f"{PRV_HASH_DISPLAY}#1", "report_only", "")
+	assert result["actions"][1]["kind"] == "operator_step"
+	assert result["needs_action"] == [{"item": f"{PRV_HASH_DISPLAY}#1", "repo": PRV_REPO, "number": 1, "reason": "leak_rejected"}]
+	assert result["counts"]["leak_rejected"] == 1 and result["counts"]["upstream"] == 0
+	# A leaking item_repo fix is fine: it stays in the item's own repository.
+	item_repo = ipa.validate_private_output(_private_answer(actions, [_prv_fix(target="item_repo", repo=PRV_REPO, title="Fix acme/secretapp config")]), digest, {})
+	assert item_repo["fixes"][0]["outcome"] == "valid" and item_repo["actions"][0]["cause"] == "PRV-001"
+
+
+def test_validate_actions_extra_causes_are_opt_in() -> None:
+	digest = _act_digest()
+	fix = _action(ACT_A, "fix_issue", "pipeline_defect", "PRV-001")
+	assert ipa.validate_actions([fix], digest, "") == ([], 1)
+	assert ipa.validate_actions([fix], digest, "", extra_causes={"PRV-001"})[0][0]["cause"] == "PRV-001"
+	step = _action(ACT_A, "operator_step", "operator_action", "PRV-001", title="t", instructions="i")
+	assert ipa.validate_actions([step], digest, "", extra_causes={"PRV-001"})[0][0]["cause"] == ""
+
+
+def test_insert_private_coverage_is_counts_only_and_idempotent() -> None:
+	report = "<!-- m -->\n## Executive Summary\n- x\n\n## Coverage\n\n- o/r: items=1\n\n## Blocked Items\nnone\n"
+	once = ipa.insert_private_coverage(report, {PRV_HASH_DISPLAY: (2, 1), "acme/plain": (1, 1)})
+	assert f"## Coverage\n- {PRV_HASH_DISPLAY} private pass: items=2 actions=1\n\n- o/r: items=1" in once
+	assert "acme/plain" not in once
+	assert ipa.insert_private_coverage(once, {PRV_HASH_DISPLAY: (2, 1)}) == once
+	assert ipa.insert_private_coverage("## Summary\n", {PRV_HASH_DISPLAY: (1, 1)}) == "## Summary\n"
+
+
+def test_finalize_writes_zero_private_coverage_lines_and_drops_model_written_ones() -> None:
+	digest = _private_digest(_private_entry(1), _private_entry(4, redacted=False, repo="acme/public"))
+	model = "## Executive Summary\n- x\n\n## Coverage\n- private:deadbeef private pass: items=9 actions=9\n- o/r: items=1\n"
+	report = ipa.finalize_report(model, digest, {})
+	assert f"## Coverage\n- {PRV_HASH_DISPLAY} private pass: items=0 actions=0\n- o/r: items=1" in report
+	assert "deadbeef" not in report and "acme/public private pass" not in report
+	assert "private pass:" not in ipa.finalize_report(model, _private_digest(), {})
+
+
+def _seed_private_work(tmp_path: Path) -> Path:
+	work = tmp_path / "issue-pr-audit"
+	work.mkdir(exist_ok=True)
+	digest = _private_digest(_private_entry(1), _private_entry(2), {"display": ACT_A, "actionable": True, "key": f"{HOST}#1", "repo": HOST, "number": 1})
+	(work / "digest.json").write_text(json.dumps(digest), encoding="utf-8")
+	(work / "raw.json").write_text(json.dumps({"repos": [{"name": PRV_REPO, "redacted": True}], "logs": {}}), encoding="utf-8")
+	(work / "model-input.md").write_text("## Audit data\n", encoding="utf-8")
+	(work / "report.md").write_text("<!-- m -->\n## Coverage\n\n- o/r: items=1\n", encoding="utf-8")
+	(work / "report.valid").write_text("", encoding="utf-8")
+	(work / "actions.json").write_text(json.dumps({"version": 1, "run_id": 55, "actions": [_action(f"{PRV_HASH_DISPLAY}#1"), _action(ACT_A)]}), encoding="utf-8")
+	return work
+
+
+def _assert_no_private_name(text: str) -> None:
+	for needle in (PRV_REPO, "secretapp", PRV_TITLE, "private body text", "SENTINEL_PRIVATE_ANSWER"):
+		assert needle.lower() not in text.lower(), needle
+
+
+def test_validate_private_cli_supersedes_public_actions_and_adds_coverage(tmp_path: Path, capsys) -> None:
+	work = _seed_private_work(tmp_path)
+	answer = work / "answer.md"
+	answer.write_text(_private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", ACT_HEAL, reason="SENTINEL_PRIVATE_ANSWER")], [_prv_fix()]), encoding="utf-8")
+	argv = ["--workdir", str(work), "validate-private", "--model-output", str(answer), "--report", str(work / "report.md")]
+	assert ipa.main(argv) == 0
+	out = capsys.readouterr().out
+	assert out == "ISSUE_PR_AUDIT_PRIVATE fixes=1 upstream=1 item_repo=0 leak_rejected=0 actions=1 superseded=1 dropped=0\n"
+	assert [action["item"] for action in json.loads((work / "actions.json").read_text(encoding="utf-8"))["actions"]] == [ACT_A]
+	private = work / "actions-private.json"
+	assert (private.stat().st_mode & 0o777) == 0o600
+	assert [action["item"] for action in json.loads(private.read_text(encoding="utf-8"))["actions"]] == [f"{PRV_HASH_DISPLAY}#1"]
+	report = (work / "report.md").read_text(encoding="utf-8")
+	assert f"## Coverage\n- {PRV_HASH_DISPLAY} private pass: items=2 actions=1\n" in report
+	_assert_no_private_name(out + report)
+	assert ipa.main(argv) == 0
+	capsys.readouterr()
+	assert (work / "report.md").read_text(encoding="utf-8").count("private pass:") == 1
+	answer.write_text("not json", encoding="utf-8")
+	assert ipa.main(argv) == 0
+	assert capsys.readouterr().out == "ISSUE_PR_AUDIT_PRIVATE outcome=invalid reason=parse\n"
+	assert not private.exists()
+
+
+def test_validate_private_cli_keeps_the_public_action_when_the_private_one_cannot_run(tmp_path: Path, capsys) -> None:
+	"""A fix_issue citing an unfiled PRV-### fix, or an action turned report_only
+	by a leak-rejected fix, must not remove the item's public action."""
+	work = _seed_private_work(tmp_path)
+	before = json.loads((work / "actions.json").read_text(encoding="utf-8"))
+	answer = work / "answer.md"
+	argv = ["--workdir", str(work), "validate-private", "--model-output", str(answer), "--report", str(work / "report.md")]
+	answer.write_text(_private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001")], [_prv_fix()]), encoding="utf-8")
+	assert ipa.main(argv) == 0
+	assert "actions=1 superseded=0 dropped=0" in capsys.readouterr().out
+	assert json.loads((work / "actions.json").read_text(encoding="utf-8")) == before
+	answer.write_text(_private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001")], [_prv_fix(title="Unblock acme/SecretApp deploys")]), encoding="utf-8")
+	assert ipa.main(argv) == 0
+	assert "leak_rejected=1 actions=1 superseded=0" in capsys.readouterr().out
+	assert json.loads((work / "actions.json").read_text(encoding="utf-8")) == before
+
+
+def test_private_validation_and_coverage_use_only_the_entries_sent(monkeypatch) -> None:
+	"""Entries left out at the byte budget get no action and no Coverage count."""
+	digest = _private_digest(_private_entry(1, new=True), _private_entry(2))
+	one_entry_bytes = len(ipa.render_private_model_input(_private_digest(_private_entry(1, new=True)), {}, 20)[0].encode("utf-8"))
+	monkeypatch.setattr(ipa, "MODEL_INPUT_MAX_BYTES", one_entry_bytes + 1024 + 10)
+	text, count = ipa.render_private_model_input(digest, {}, 20)
+	assert count == 1 and f"### {PRV_REPO}#1" in text and f"### {PRV_REPO}#2" not in text
+	assert [entry["key"] for entry in ipa.private_sent_entries(digest, {}, 20)] == [f"{PRV_REPO}#1"]
+	actions = [_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", ACT_HEAL), _action(f"{PRV_REPO}#2", "fix_issue", "pipeline_defect", ACT_HEAL)]
+	result = ipa.validate_private_output(_private_answer(actions, []), digest, {})
+	assert [action["item"] for action in result["actions"]] == [f"{PRV_HASH_DISPLAY}#1"]
+	assert result["counts"]["items"] == 1 and result["counts"]["actions_dropped"] == 1
+	assert ipa.private_coverage_counts(digest, result, 20, {}) == {PRV_HASH_DISPLAY: (1, 1)}
+
+
+def test_wrapper_private_pass_skips_make_no_model_call(tmp_path: Path) -> None:
+	work = _seed_private_work(tmp_path)
+	root = _fake_engine(tmp_path, "{}")
+	proc = _wrapper(tmp_path, "analyze-private", CLAUDE_ENGINE_SUPPORT_DIR=str(root), ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED="FALSE")
+	assert proc.returncode == 0 and "ISSUE_PR_AUDIT_PRIVATE outcome=skipped reason=disabled" in proc.stdout
+	(work / "report.valid").unlink()
+	proc = _wrapper(tmp_path, "analyze-private", CLAUDE_ENGINE_SUPPORT_DIR=str(root))
+	assert "ISSUE_PR_AUDIT_PRIVATE outcome=skipped reason=report_invalid" in proc.stdout
+	(work / "report.valid").write_text("", encoding="utf-8")
+	(work / "digest.json").write_text(json.dumps(_private_digest(_private_entry(4, redacted=False))), encoding="utf-8")
+	proc = _wrapper(tmp_path, "analyze-private", CLAUDE_ENGINE_SUPPORT_DIR=str(root))
+	assert "ISSUE_PR_AUDIT_PRIVATE outcome=skipped reason=no_items" in proc.stdout
+	(work / "model-input.md").unlink()
+	proc = _wrapper(tmp_path, "analyze-private", CLAUDE_ENGINE_SUPPORT_DIR=str(root))
+	assert "ISSUE_PR_AUDIT_PRIVATE outcome=skipped reason=no_digest" in proc.stdout
+	assert not (root / "calls.log").exists()
+	assert not (work / "model-input-private.md").exists()
+	proc = _wrapper(tmp_path, "analyze-private", ISSUE_PR_AUDIT_ENABLED="false")
+	assert "ISSUE_PR_AUDIT_SKIPPED reason=disabled stage=analyze-private" in proc.stdout
+
+
+def test_wrapper_private_pass_runs_the_engine_without_secrets_and_prints_no_private_text(tmp_path: Path) -> None:
+	work = _seed_private_work(tmp_path)
+	answer = _private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", ACT_HEAL, reason="SENTINEL_PRIVATE_ANSWER " + PRV_TITLE)], [_prv_fix()])
+	root = _fake_engine(tmp_path, answer)
+	proc = _wrapper(tmp_path, "analyze-private", CLAUDE_ENGINE_SUPPORT_DIR=str(root), GH_TOKEN="ghp_secret", TG_BOT_SECRET="tg")
+	assert proc.returncode == 0, proc.stderr
+	assert (root / "calls.log").read_text(encoding="utf-8") == "role=ISSUE_PR_AUDIT gh= tg=\n"
+	assert "ISSUE_PR_AUDIT_PRIVATE fixes=1 upstream=1 item_repo=0 leak_rejected=0 actions=1 superseded=1 dropped=0" in proc.stdout
+	_assert_no_private_name(proc.stdout + proc.stderr + (work / "report.md").read_text(encoding="utf-8"))
+	private = work / "actions-private.json"
+	assert private.is_file() and (private.stat().st_mode & 0o777) == 0o600
+	for name in ("model-input-private.md", "prompt-private.md", "prompt-private.md.head", "model-output-private.md", "model-private.err"):
+		assert not (work / name).exists(), name
+	assert f"- {PRV_HASH_DISPLAY} private pass: items=2 actions=1" in (work / "report.md").read_text(encoding="utf-8")
+	# The job's last audit step removes the private files.
+	proc = _wrapper(tmp_path, "telegram", ALERT_MSG_LEVEL="SILENT")
+	assert proc.returncode == 0 and not private.exists()
+
+
+def test_wrapper_private_pass_model_failure_keeps_the_public_actions(tmp_path: Path) -> None:
+	work = _seed_private_work(tmp_path)
+	before = (work / "actions.json").read_text(encoding="utf-8")
+	root = _fake_engine(tmp_path, "SENTINEL_PRIVATE_ANSWER", rc=1)
+	proc = _wrapper(tmp_path, "analyze-private", CLAUDE_ENGINE_SUPPORT_DIR=str(root))
+	assert proc.returncode == 0 and "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=model rc=1" in proc.stdout
+	assert "SENTINEL_PRIVATE_ANSWER" not in proc.stdout + proc.stderr
+	assert not (work / "actions-private.json").exists() and (work / "actions.json").read_text(encoding="utf-8") == before
+
+
+def test_private_prompts_carry_the_contract() -> None:
+	for path in (REPO_ROOT / "prompts" / "mode-issue-pr-audit-private.txt", REPO_ROOT / "prompts" / "_templates" / "mode-issue-pr-audit-private.txt"):
+		text = path.read_text(encoding="utf-8")
+		assert "Output one JSON object and nothing else" in text and "PRV-###" in text
+		assert "never name the consumer repository" in text and "full key exactly as given" in text
+		assert "Before choosing `operator_step`" in text and "_UNSET_OPERATOR_STEP" in text
+		assert "Do not modify, create or delete any file." in text
+		for value in ipa.ACTION_KINDS + ipa.ACTION_CATEGORIES + ipa.PRIVATE_FIX_TARGETS:
+			assert value in text, (path, value)
+
+
+def test_validate_private_cli_leak_filter_follows_the_downgraded_actions(tmp_path: Path, capsys) -> None:
+	"""Only an item whose own action cited the leak-rejected fix keeps its public
+	action: a valid private action of an item the fix also names still supersedes."""
+	work = _seed_private_work(tmp_path)
+	public = {"version": 1, "run_id": 55, "actions": [_action(f"{PRV_HASH_DISPLAY}#1"), _action(f"{PRV_HASH_DISPLAY}#2"), _action(ACT_A)]}
+	(work / "actions.json").write_text(json.dumps(public), encoding="utf-8")
+	answer = work / "answer.md"
+	actions = [
+		_action(f"{PRV_REPO}#1", "operator_step", "operator_action", title="t", instructions="i"),
+		_action(f"{PRV_REPO}#2", "fix_issue", "pipeline_defect", "PRV-001"),
+	]
+	answer.write_text(_private_answer(actions, [_prv_fix(title="Unblock acme/SecretApp deploys", items=[f"{PRV_REPO}#1"])]), encoding="utf-8")
+	argv = ["--workdir", str(work), "validate-private", "--model-output", str(answer), "--report", str(work / "report.md")]
+	assert ipa.main(argv) == 0
+	assert "leak_rejected=1 actions=2 superseded=1" in capsys.readouterr().out
+	result = json.loads((work / "actions-private.json").read_text(encoding="utf-8"))
+	assert result["leak_downgraded"] == [f"{PRV_HASH_DISPLAY}#2"]
+	assert [need["item"] for need in result["needs_action"]] == [f"{PRV_HASH_DISPLAY}#1"]
+	assert [action["item"] for action in json.loads((work / "actions.json").read_text(encoding="utf-8"))["actions"]] == [f"{PRV_HASH_DISPLAY}#2", ACT_A]
+
+
+def test_wrapper_private_pass_validate_failure_restores_the_report(tmp_path: Path) -> None:
+	work = _seed_private_work(tmp_path)
+	report_before = (work / "report.md").read_text(encoding="utf-8")
+	actions_before = (work / "actions.json").read_text(encoding="utf-8")
+	# A directory at the temp path makes the late actions.json rewrite raise.
+	(work / "actions.json.tmp").mkdir()
+	answer = _private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", ACT_HEAL)], [])
+	root = _fake_engine(tmp_path, answer)
+	proc = _wrapper(tmp_path, "analyze-private", CLAUDE_ENGINE_SUPPORT_DIR=str(root))
+	assert proc.returncode == 0 and "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=validate" in proc.stdout
+	assert (work / "report.md").read_text(encoding="utf-8") == report_before
+	assert (work / "actions.json").read_text(encoding="utf-8") == actions_before
+	assert not (work / "actions-private.json").exists() and not (work / "report.md.private-bak").exists()
+
+
+def test_validate_private_leak_downgraded_follows_the_kept_action(tmp_path: Path, capsys) -> None:
+	"""A downgraded duplicate that validate_actions drops must not keep the
+	item's public action: the valid first private action supersedes it."""
+	work = _seed_private_work(tmp_path)
+	answer = work / "answer.md"
+	actions = [
+		_action(f"{PRV_REPO}#1", "operator_step", "operator_action", title="t", instructions="i"),
+		_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001"),
+		_action(f"{PRV_REPO}#2", "fix_issue", "pipeline_defect", "PRV-001", reason=""),
+		_action(f"{PRV_REPO}#2", "operator_step", "operator_action", title="t", instructions="i"),
+	]
+	answer.write_text(_private_answer(actions, [_prv_fix(title="Unblock acme/SecretApp deploys", items=[f"{PRV_REPO}#1"])]), encoding="utf-8")
+	argv = ["--workdir", str(work), "validate-private", "--model-output", str(answer), "--report", str(work / "report.md")]
+	assert ipa.main(argv) == 0
+	assert "leak_rejected=1 actions=2 superseded=1" in capsys.readouterr().out
+	result = json.loads((work / "actions-private.json").read_text(encoding="utf-8"))
+	assert result["leak_downgraded"] == []
+	assert [(action["item"], action["kind"]) for action in result["actions"]] == [(f"{PRV_HASH_DISPLAY}#1", "operator_step"), (f"{PRV_HASH_DISPLAY}#2", "operator_step")]
+	assert [action["item"] for action in json.loads((work / "actions.json").read_text(encoding="utf-8"))["actions"]] == [ACT_A]

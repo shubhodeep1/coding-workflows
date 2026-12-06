@@ -24,6 +24,7 @@ AUDIT_STEPS = (
 	"Collect issue and PR audit data",
 	"Remove persisted checkout credential",
 	"Run issue and PR audit model pass",
+	"Run private issue and PR audit pass",
 	"File issue and PR audit fix issues",
 	"Hold and resume audited items",
 	"Deliver issue and PR audit report",
@@ -118,6 +119,7 @@ def test_runs_are_one_line_script_calls_and_inputs_never_reach_run() -> None:
 		("Collect issue and PR audit data", "collect"),
 		("Remove persisted checkout credential", "scrub-credentials"),
 		("Run issue and PR audit model pass", "analyze"),
+		("Run private issue and PR audit pass", "analyze-private"),
 		("File issue and PR audit fix issues", "act-issues"),
 		("Hold and resume audited items", "act-items"),
 		("Deliver issue and PR audit report", "deliver"),
@@ -175,3 +177,38 @@ def test_act_items_output_is_never_uploaded() -> None:
 			if str(step.get("uses") or "").startswith("actions/upload-artifact@"):
 				path = str((step.get("with") or {}).get("path") or "")
 				assert "act-items" not in path and "issue-pr-audit/" not in path and not path.rstrip("/").endswith("issue-pr-audit"), path
+
+
+def test_private_pass_step_contract() -> None:
+	"""#10730 (D11): order analyze -> analyze-private -> act-issues, gate, defaults, no credential."""
+	names = [step.get("name") for step in _workflow()["jobs"]["collect-logs"]["steps"]]
+	assert names.index("Run issue and PR audit model pass") < names.index("Run private issue and PR audit pass") < names.index("File issue and PR audit fix issues")
+	step = _steps()["Run private issue and PR audit pass"]
+	assert step["id"] == "issue_pr_audit_analyze_private"
+	assert step["if"] == "${{ " + GATE + " && steps.issue_pr_audit_collect.outputs.digest_ready == 'true' }}"
+	assert step["timeout-minutes"] == 20
+	assert step["continue-on-error"] is True
+	env = step["env"]
+	assert env["ISSUE_PR_AUDIT_ENABLED"] == "${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}"
+	assert env["ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED"] == "${{ vars.ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED || 'true' }}"
+	assert env["ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES"] == "${{ vars.ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES || '15' }}"
+	assert env["ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS"] == "${{ vars.ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS || '20' }}"
+	assert env["WORKFLOW_EDITOR_MODEL"] == "${{ vars.WORKFLOW_LOG_ANALYSIS_MODEL || 'openai/gpt-6-sol' }}"
+	dumped = json.dumps(step)
+	for secret in ("GH_PAT", "GH_TOKEN", "TG_BOT_SECRET", "TG_ADMIN_CHAT_ID", "TG_CHAT_ID", "AI_COMMENT_SIGNING_SECRET", "github.token", "REPORT_PUSH_TOKEN"):
+		assert secret not in dumped, secret
+	assert step["run"].strip() == "bash scripts/issue_pr_audit_run.sh analyze-private"
+
+
+def test_private_pass_files_are_never_uploaded_or_delivered() -> None:
+	"""#10730: actions-private.json and model-input-private.md stay in RUNNER_TEMP."""
+	for job in _workflow()["jobs"].values():
+		for step in job.get("steps") or []:
+			if str(step.get("uses") or "").startswith("actions/upload-artifact@"):
+				path = str((step.get("with") or {}).get("path") or "")
+				assert "actions-private" not in path and "model-input-private" not in path, path
+	text = (REPO_ROOT / "scripts" / "issue_pr_audit_run.sh").read_text(encoding="utf-8")
+	deliver = text.split("\nipa_deliver()\n", 1)[1].split("\n}\n", 1)[0]
+	assert "actions-private" not in deliver and "model-input-private" not in deliver
+	assert "ipa_remove_private_files" in text.split("\nipa_cleanup()\n", 1)[1].split("\n}\n", 1)[0]
+	assert "ipa_remove_private_files" in text.split("\nipa_telegram()\n", 1)[1].split("\n}\n", 1)[0]

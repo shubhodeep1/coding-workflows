@@ -2,7 +2,7 @@
 # Daily issue/PR audit: step bodies for the collect-logs job of
 # .github/workflows/workflow-log-analysis.yml (issue #10153).
 #
-# Usage: bash scripts/issue_pr_audit_run.sh <collect|scrub-credentials|analyze|act-issues|act-items|deliver|telegram>
+# Usage: bash scripts/issue_pr_audit_run.sh <collect|scrub-credentials|analyze|analyze-private|act-issues|act-items|deliver|telegram>
 #
 # Each subcommand is one workflow step, so every step holds only the secrets
 # it needs:
@@ -16,6 +16,13 @@
 #                      report gets the trusted marker and Metrics Appendix and
 #                      is checked (scripts/check_issue_pr_audit_report.py),
 #                      with one retry.
+#   analyze-private    the private pass (#10730, D11): the full text of the
+#                      redacted, act-scope, actionable blocked items goes to a
+#                      second model call with the same isolation (no token, no
+#                      secret). Input and answer stay in the workdir (mode
+#                      0600) and are never printed; actions-private.json feeds
+#                      act-items, report.md gets counts-only Coverage lines.
+#                      No model call when the switch is off or no item is due.
 #   act-issues         GH_TOKEN (GH_PAT): file one ai:audit-fix issue per
 #                      untracked fix plan of the audit reports
 #                      (scripts/issue_pr_audit_act.py, #10602); writes
@@ -49,6 +56,9 @@
 #   ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS (10)   items act-items changes per run at most (0-50; resumes count)
 #   ISSUE_PR_AUDIT_ACT_MAX_CYCLES (2)      ended holds after which an item gets no new hold (1-5)
 #   ISSUE_PR_AUDIT_HOLD_MAX_DAYS (14)      an open hold older than this is listed hold_overdue (1-365)
+#   ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED (true)     private pass switch (#10730)
+#   ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES (15)    wall clock of the private model call (1-18; step timeout is 20)
+#   ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS (20)          private items sent to the model at most (0-50)
 #   ISSUE_PR_AUDIT_* knobs read by scripts/issue_pr_audit.py
 #
 # Log lines (stable prefixes): ISSUE_PR_AUDIT_START, ISSUE_PR_AUDIT_SKIPPED
@@ -59,6 +69,8 @@
 # ISSUE_PR_AUDIT_ACT op=file_issue|file_issues (act-issues, #10602),
 # ISSUE_PR_AUDIT_HOLD and ISSUE_PR_AUDIT_ACT op=operator_step|approval_step|act_items
 # (act-items, #10613),
+# ISSUE_PR_AUDIT_PRIVATE outcome=skipped|failed|invalid reason= or fixes= upstream=
+# item_repo= leak_rejected= actions= superseded= dropped= (analyze-private, #10730),
 # plus the ISSUE_PR_AUDIT_* lines of the Python helpers.
 set -euo pipefail
 
@@ -89,10 +101,21 @@ ipa_redact()
 	sed -E 's#(https?://)[^/@[:space:]]+@#\1***@#g' "$1" >&2 || true
 }
 
+# #10730: the private pass files (private item text and its answer).
+ipa_remove_private_files()
+{
+	rm -f -- "${IPA_WORKDIR}/model-input-private.md" "${IPA_WORKDIR}/actions-private.json" \
+		"${IPA_WORKDIR}/prompt-private.md" "${IPA_WORKDIR}/prompt-private.md.head" \
+		"${IPA_WORKDIR}/model-output-private.md" "${IPA_WORKDIR}/model-private.err" \
+		"${IPA_WORKDIR}/model-input-private.md.tmp" "${IPA_WORKDIR}/actions-private.json.tmp" \
+		"${IPA_WORKDIR}/report.md.private-bak"
+}
+
 IPA_CLEANUP_WORKTREE=""
 IPA_CLEANUP_DIR=""
 ipa_cleanup()
 {
+	ipa_remove_private_files
 	if [ -n "${IPA_CLEANUP_WORKTREE}" ]; then
 		git -C "${REPO_ROOT}" worktree remove --force "${IPA_CLEANUP_WORKTREE}" >/dev/null 2>&1 || true
 		git -C "${REPO_ROOT}" worktree prune >/dev/null 2>&1 || true
@@ -106,7 +129,9 @@ ipa_collect()
 {
 	mkdir -p "${IPA_WORKDIR}"
 	rm -f "${IPA_WORKDIR}"/raw.json "${IPA_WORKDIR}"/digest.json "${IPA_WORKDIR}"/state-next.json "${IPA_WORKDIR}"/model-input.md \
-		"${IPA_WORKDIR}"/report.md "${IPA_WORKDIR}"/report.valid "${IPA_WORKDIR}"/delivered.flag
+		"${IPA_WORKDIR}"/report.md "${IPA_WORKDIR}"/report.valid "${IPA_WORKDIR}"/delivered.flag \
+		"${IPA_WORKDIR}"/model-input-private.md "${IPA_WORKDIR}"/actions-private.json \
+		"${IPA_WORKDIR}"/model-input-private.md.tmp "${IPA_WORKDIR}"/actions-private.json.tmp
 	ipa_output day "$(date -u +%Y-%m-%d)"
 	echo "ISSUE_PR_AUDIT_START run=${GITHUB_RUN_ID:-0} event=${GITHUB_EVENT_NAME:-unknown}"
 	if [ -z "${GH_TOKEN:-}" ]; then
@@ -257,6 +282,91 @@ ipa_analyze()
 	if [ -s "${report}" ]; then
 		ipa_output report_path "${report}"
 	fi
+	return 0
+}
+
+# #10730 (D11): the private pass. Every path returns 0; the model answer is
+# never printed (engine stderr is filtered to AI_ENGINE_* status lines).
+ipa_analyze_private()
+{
+	umask 077
+	local work="${IPA_WORKDIR}" switch max_items minutes count="" rc=0 template
+	local prompt="${IPA_WORKDIR}/prompt-private.md" model_out="${IPA_WORKDIR}/model-output-private.md" errs="${IPA_WORKDIR}/model-private.err"
+	local private_template="${REPO_ROOT}/prompts/mode-issue-pr-audit-private.txt"
+	ipa_remove_private_files
+	switch="$(printf '%s' "${ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+	if [ "${switch:-true}" != "true" ]; then
+		echo "ISSUE_PR_AUDIT_PRIVATE outcome=skipped reason=disabled"
+		return 0
+	fi
+	# The scrub step removes model-input.md when it fails closed: no pass then.
+	if [ ! -s "${work}/digest.json" ] || [ ! -f "${work}/model-input.md" ]; then
+		echo "ISSUE_PR_AUDIT_PRIVATE outcome=skipped reason=no_digest"
+		return 0
+	fi
+	# Without a valid report the hold step applies no action, so no model call.
+	if [ ! -f "${work}/report.valid" ]; then
+		echo "ISSUE_PR_AUDIT_PRIVATE outcome=skipped reason=report_invalid"
+		return 0
+	fi
+	max_items="${ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS:-20}"
+	if [[ "${max_items}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${max_items}))" -le 50 ]; then
+		max_items=$((10#${max_items}))
+	else
+		max_items=20
+	fi
+	# 1-18: the workflow step's timeout-minutes is 20, so a longer model wall
+	# clock would be cut by GitHub before it expires (render/validate need room).
+	minutes="${ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES:-15}"
+	if [[ "${minutes}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${minutes}))" -ge 1 ] && [ "$((10#${minutes}))" -le 18 ]; then
+		minutes=$((10#${minutes}))
+	else
+		minutes=15
+	fi
+	# stderr is dropped: a traceback could quote private item data.
+	count="$("${IPA_PY[@]}" render-input-private --max-items "${max_items}" 2>/dev/null)" || count=""
+	if ! [[ "${count}" =~ ^[0-9]+$ ]]; then
+		ipa_remove_private_files
+		echo "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=render"
+		return 0
+	fi
+	if [ "${count}" -eq 0 ] || [ ! -s "${work}/model-input-private.md" ]; then
+		ipa_remove_private_files
+		echo "ISSUE_PR_AUDIT_PRIVATE outcome=skipped reason=no_items"
+		return 0
+	fi
+	template="${private_template}"
+	if ! bash "${SCRIPT_DIR}/render_prompt.sh" "${template}" > "${prompt}.head" 2>/dev/null || ! [ -s "${prompt}.head" ]; then
+		cat "${template}" > "${prompt}.head"
+	fi
+	{
+		cat "${prompt}.head"
+		printf '\n'
+		cat "${work}/model-input-private.md"
+	} > "${prompt}"
+	: > "${model_out}"
+	ipa_run_model "${prompt}" "${model_out}" "$((minutes * 60))" > "${errs}" 2>&1 || rc=$?
+	grep -E '^AI_ENGINE_[A-Z_]+( [a-z_]+=[A-Za-z0-9_./:-]*)*$' "${errs}" 2>/dev/null | tail -n 20 || true
+	if [ "${rc}" -eq 80 ]; then
+		echo "AI_ENGINE_CAPACITY_WAIT role=ISSUE_PR_AUDIT outcome=deferred stage=issue_pr_audit_private"
+		echo "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=capacity rc=80"
+	elif [ "${rc}" -ne 0 ] || ! grep -q '[^[:space:]]' "${model_out}"; then
+		echo "::warning::Issue/PR audit private pass failed (rc=${rc}); the public actions stand."
+		echo "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=model rc=${rc}"
+	else
+		# A late validate failure must not leave report.md claiming private
+		# actions act-items never gets: restore the finalize (0/0) Coverage.
+		cp -p -- "${work}/report.md" "${work}/report.md.private-bak" 2>/dev/null || true
+		if ! "${IPA_PY[@]}" validate-private --model-output "${model_out}" --out "${work}/actions-private.json" \
+			--report "${work}/report.md" --max-items "${max_items}" 2>/dev/null; then
+			rm -f -- "${work}/actions-private.json"
+			[ -f "${work}/report.md.private-bak" ] && mv -f -- "${work}/report.md.private-bak" "${work}/report.md"
+			echo "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=validate"
+		fi
+		rm -f -- "${work}/report.md.private-bak"
+	fi
+	# actions-private.json stays for act-items; everything else goes now.
+	rm -f -- "${prompt}" "${prompt}.head" "${model_out}" "${errs}" "${work}/model-input-private.md"
 	return 0
 }
 
@@ -426,6 +536,8 @@ ipa_deliver()
 ipa_telegram()
 {
 	local today parts_dir decision outcome="completed" sent=0 part msg_id
+	# #10730: the job's last audit step; act-items and deliver are done.
+	ipa_remove_private_files
 	today="$(date -u +%Y-%m-%d)"
 	if [ ! -s "${IPA_WORKDIR}/digest.json" ]; then
 		outcome="failed"
@@ -484,8 +596,9 @@ ipa_telegram()
 command="${1:-}"
 case "${command}" in
 	collect|scrub-credentials|analyze|act-issues|act-items|deliver|telegram) ;;
+	analyze-private) ;;
 	*)
-		echo "usage: $0 <collect|scrub-credentials|analyze|act-issues|act-items|deliver|telegram>" >&2
+		echo "usage: $0 <collect|scrub-credentials|analyze|analyze-private|act-issues|act-items|deliver|telegram>" >&2
 		exit 2
 		;;
 esac
@@ -497,6 +610,7 @@ case "${command}" in
 	collect) ipa_collect ;;
 	scrub-credentials) ipa_scrub_credentials ;;
 	analyze) ipa_analyze ;;
+	analyze-private) ipa_analyze_private ;;
 	act-issues) ipa_act_issues ;;
 	act-items) ipa_act_items ;;
 	deliver) ipa_deliver ;;
