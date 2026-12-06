@@ -1305,9 +1305,9 @@ def _run_review_tier_harness(
 			"HAS_PR_DIFF": "true",
 			"REVIEW_TIER_RESOLVER_ENABLED": "true",
 			"REVIEW_TIER_LITE_MAX_LOC": "50",
-			"REVIEW_TIER_LITE_REVIEWER_SLUG": "google/gemini-3.1-flash-lite",
+			"REVIEW_TIER_LITE_REVIEWER_SLUG": "z-ai/glm-5.3-flash",
 			"REVIEW_TIER_STANDARD_MAX_LOC": "200",
-			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "minimax/minimax-m3,z-ai/glm-5.3-flash,google/gemini-3.1-flash-lite,openai/gpt-6-luna",
+			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,openai/gpt-6-luna",
 			"REVIEWER_MODELS": "\n".join(_workflow_reviewer_models()) + "\n",
 			"PR_DIFF_FILE": str(files["pr_diff"]),
 			"ORIGINAL_PR_DIFF_FILE": str(files["pr_diff"]),
@@ -4453,7 +4453,7 @@ def test_review_tier_resolver_routes_lite_standard_and_full_and_handles_override
 	assert lite_result["REVIEW_TIER"] == "lite"
 	assert lite_result["REVIEW_TIER_REASON"] == "doc_only_<=50_loc"
 	assert lite_result["review_tier_file"] == "lite"
-	assert lite_result["active_models"] == ["google/gemini-3.1-flash-lite"]
+	assert lite_result["active_models"] == ["z-ai/glm-5.3-flash"]
 	assert lite_result["REVIEW_TIER_FORCED_FULL"] == "false"
 	assert "REVIEW_CONSOLIDATOR_ENABLED=0\n" in lite_result["github_env"]
 	assert "REVIEW_TIER: tier=lite" in lite_result["stdout"]
@@ -4463,18 +4463,16 @@ def test_review_tier_resolver_routes_lite_standard_and_full_and_handles_override
 	code_lite_result = _run_review_tier_harness(diff_text=unprotected_code_diff)
 	assert code_lite_result["REVIEW_TIER"] == "lite"
 	assert code_lite_result["REVIEW_TIER_REASON"] == "code_<=50_loc_unprotected"
-	assert code_lite_result["active_models"] == ["google/gemini-3.1-flash-lite"]
+	assert code_lite_result["active_models"] == ["z-ai/glm-5.3-flash"]
 
-	# A small diff under a protected path never drops below four reviewers.
+	# A small diff under a protected path never drops below the standard tier.
 	standard_result = _run_review_tier_harness(diff_text=standard_diff)
 	assert standard_result["REVIEW_TIER"] == "standard"
 	assert standard_result["REVIEW_TIER_REASON"] == "protected_path_<=50_loc"
 	assert standard_result["REVIEW_TIER_SCOPE"] == "scripts/"
 	assert standard_result["review_tier_file"] == "standard"
 	assert standard_result["active_models"] == [
-		"minimax/minimax-m3",
 		"z-ai/glm-5.3-flash",
-		"google/gemini-3.1-flash-lite",
 		"openai/gpt-6-luna",
 	]
 	assert "REVIEW_CONSOLIDATOR_ENABLED=0\n" not in standard_result["github_env"]
@@ -4484,7 +4482,7 @@ def test_review_tier_resolver_routes_lite_standard_and_full_and_handles_override
 	assert workflow_result["REVIEW_TIER"] == "standard"
 	assert workflow_result["REVIEW_TIER_SCOPE"] == ".github/workflows/"
 
-	# Protected instruction files are Markdown but still get four reviewers.
+	# Protected instruction files are Markdown but still get the standard tier.
 	protected_doc_result = _run_review_tier_harness(diff_text=protected_doc_diff)
 	assert protected_doc_result["REVIEW_TIER"] == "standard"
 	assert protected_doc_result["REVIEW_TIER_REASON"] == "protected_path_<=50_loc"
@@ -4622,13 +4620,16 @@ def test_review_tier_random_pick_is_seeded_by_pr_number_and_pinned_by_variables(
 		assert standard_result["REVIEW_TIER"] == "standard"
 		assert standard_result["REVIEW_TIER_ACTIVE_MODELS_SOURCE"] == "random_standard"
 		assert standard_result["active_models"] == expected(pr_number, 4)
-		assert len(set(standard_result["active_models"])) == 4
+		# Standard asks for four reviewers; a smaller panel caps it at the panel size.
+		assert len(set(standard_result["active_models"])) == min(4, len(reviewer_models))
 		assert set(standard_result["active_models"]) <= set(reviewer_models)
 		standard_picks.add(tuple(standard_result["active_models"]))
 
 	# Different PRs spread across the panel instead of always hitting one set.
 	assert len(lite_picks) > 1
-	assert len(standard_picks) > 1
+	# With four or fewer panel models, standard always runs the whole panel.
+	if len(reviewer_models) > 4:
+		assert len(standard_picks) > 1
 
 	# Same PR, same reviewers on every round and rerun.
 	assert pick(standard_diff, "4242")["active_models"] == pick(standard_diff, "4242")["active_models"]
@@ -4684,7 +4685,7 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 	becomes the lite pool (PR #6438: the panel models now cost about the same,
 	so no model is reserved for the full tier)."""
 	reviewer_models = _workflow_reviewer_models()
-	assert len(reviewer_models) == 5
+	assert len(reviewer_models) == 3
 
 	workflow_text = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 	default_line = "REVIEW_TIER_STANDARD_REVIEWER_SLUGS: ${{ vars.REVIEW_TIER_STANDARD_REVIEWER_SLUGS || '' }}"
@@ -4707,13 +4708,13 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 		default_lite_picks.update(lite_result["active_models"])
 		standard_result = _run_review_tier_harness(diff_text=standard_diff, extra_env={**empty_defaults, "PR_NUMBER": pr_number})
 		assert standard_result["REVIEW_TIER_ACTIVE_MODELS_SOURCE"] == "random_standard"
-		assert len(standard_result["active_models"]) == 4
+		assert len(standard_result["active_models"]) == min(4, len(reviewer_models))
 		default_standard_picks.update(standard_result["active_models"])
 	assert default_lite_picks == set(reviewer_models)
 	assert default_standard_picks == set(reviewer_models)
 
 	# A repo that pins the standard list: lite draws from that list only.
-	pinned_standard = ["minimax/minimax-m3", "z-ai/glm-5.3-flash", "google/gemini-3.1-flash-lite", "openai/gpt-6-luna"]
+	pinned_standard = ["z-ai/glm-5.3-flash", "openai/gpt-6-luna"]
 	assert set(pinned_standard) < set(reviewer_models)
 	excluded = set(reviewer_models) - set(pinned_standard)
 	defaults = {"REVIEW_TIER_LITE_REVIEWER_SLUG": "", "REVIEW_TIER_STANDARD_REVIEWER_SLUGS": ",".join(pinned_standard)}
@@ -4730,7 +4731,7 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 	# Lite spreads across the pinned list rather than always one model.
 	assert lite_picks == set(default_standard)
 
-	# Standard runs exactly the four configured reviewers, in the given order.
+	# Standard runs exactly the configured reviewers, in the given order.
 	standard_result = _run_review_tier_harness(diff_text=standard_diff, extra_env={**defaults, "PR_NUMBER": "77"})
 	assert standard_result["REVIEW_TIER"] == "standard"
 	assert standard_result["REVIEW_TIER_ACTIVE_MODELS_SOURCE"] == "configured_standard"
@@ -4746,7 +4747,7 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 
 	# A standard list with an unknown slug: lite draws from the full panel and
 	# says so, while standard itself fails open to the full panel as before.
-	bad_standard = {"REVIEW_TIER_LITE_REVIEWER_SLUG": "", "REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "google/gemini-3.1-flash-lite,unknown/model"}
+	bad_standard = {"REVIEW_TIER_LITE_REVIEWER_SLUG": "", "REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,unknown/model"}
 	bad_lite = _run_review_tier_harness(diff_text=lite_diff, extra_env={**bad_standard, "PR_NUMBER": "4242"})
 	assert bad_lite["REVIEW_TIER"] == "lite"
 	assert bad_lite["active_models"] == expected_lite("4242", reviewer_models)
@@ -4757,11 +4758,11 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 		diff_text=lite_diff,
 		extra_env={
 			"REVIEW_TIER_LITE_REVIEWER_SLUG": "",
-			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "google/gemini-3.1-flash-lite,google/gemini-3.1-flash-lite",
+			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,z-ai/glm-5.3-flash",
 			"PR_NUMBER": "9",
 		},
 	)
-	assert dup_lite["active_models"] == ["google/gemini-3.1-flash-lite"]
+	assert dup_lite["active_models"] == ["z-ai/glm-5.3-flash"]
 
 	# A pinned lite slug still wins over the standard pool.
 	pinned_lite = _run_review_tier_harness(
@@ -5220,8 +5221,6 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 			)
 
 	assert sorted(mapped) == [
-		"google/gemini-3.1-flash-lite",
-		"minimax/minimax-m3",
 		"openai/gpt-6-luna",
 		"z-ai/glm-5.3-flash",
 	]
