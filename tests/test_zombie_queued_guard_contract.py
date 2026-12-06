@@ -13,9 +13,13 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import documents_section, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GH_HELPERS = REPO_ROOT / "scripts" / "gh_helpers.sh"
@@ -111,11 +115,11 @@ def test_documented_exclusions_stay_unchanged(rel: str) -> None:
 
 
 def test_log_prefix_is_registered_in_the_agents_fragment() -> None:
-	text = _text("agents.d/9473-ignore-wedged-queued-runs.md")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in text
+	text = fragment_or_agents_text(REPO_ROOT / "agents.d" / "9473-ignore-wedged-queued-runs.md")
+	assert documents_section(text, "Stable log prefixes (contractual)")
 	assert "- `ZOMBIE_RUN_IGNORED`" in text
 	assert "LOG_PREFIX.name=ZOMBIE_RUN_IGNORED" in text
-	assert '<!-- agents: section="Workflow architecture" -->' in text
+	assert documents_section(text, "Workflow architecture")
 
 
 def test_extracted_mirror_matches_the_poller() -> None:
