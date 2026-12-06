@@ -2146,6 +2146,13 @@ def review_runner_lost_cli(argv: list[str]) -> int:
 # failed job ended in a signal kill or the reviewer panel's exit code 1, at most
 # MAX_FAILED_JOBS_CLASSIFIED job-log GETs (the reviewer writes
 # `failure_class=memory_limit` only into its log).
+#
+# Second caller (issue #10753): scripts/promote_candidate_follow.sh runs the
+# same scan from main while a cycle is frozen (the poller then runs the frozen
+# candidate's code). It runs hourly rather than every poller tick, so it
+# passes --max-reads FOLLOW_CRASH_SCAN_MAX_READS (30) to classify more attempts
+# per run (its scan progress carries over in PROMOTE_FOLLOW_CRASH_PROGRESS_FILE);
+# without the flag the cap stays MAX_FAILURE_CLASSIFICATIONS_PER_TICK.
 # Runs already in the known file cost nothing. Annotation and log text are
 # never printed: only run ids, attempts, PR/issue numbers and fixed tokens.
 INFRA_CRASH_MEMORY_LIMIT_PATTERN = re.compile(r"\bfailure_class=memory_limit\b")
@@ -2210,6 +2217,8 @@ INFRA_CRASH_KNOWN_MAX = 2000
 # kills the scan at `timeout 240`, and one read may take up to 30 s (60 s for a
 # job log, capped by the time left).
 INFRA_CRASH_DEADLINE_SECONDS = 150
+# Upper bound of `infra-crash-scan --max-reads` (issue #10753).
+INFRA_CRASH_MAX_READS_LIMIT = 50
 
 
 def infra_crash_branch_issue(branch: object, issues: set[int]) -> int | None:
@@ -2468,7 +2477,7 @@ def _infra_crash_known(path: str) -> tuple[set[str], dict[str, int]]:
 
 
 def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int, known: set[str],
-		pr_issue: dict[str, int], final_branch: str = "") -> dict:
+		pr_issue: dict[str, int], final_branch: str = "", max_reads: int = MAX_FAILURE_CLASSIFICATIONS_PER_TICK) -> dict:
 	"""Scan review and final-CI run attempts since ``since_iso`` (see the block comment above).
 
 	Returns {"outcome", "crashes", "checked", "pr_issue", "truncated"}.
@@ -2482,7 +2491,10 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 	review run's PR to its wave issue (0 = not a wave PR). ``truncated`` is
 	true when a listing hit REVIEW_RUNNER_LOST_MAX_PAGES or a final-CI
 	listing could not be read (the review-wrapper listings still count).
-	A failed review-wrapper listing is "listing_unavailable".
+	A failed review-wrapper listing is "listing_unavailable". ``max_reads``
+	(default MAX_FAILURE_CLASSIFICATIONS_PER_TICK, the poller's per-tick cap)
+	bounds the PR and classification reads of one scan; the promote-candidate
+	follower passes a larger value.
 	"""
 	started = time.monotonic()
 	deadline = started + INFRA_CRASH_DEADLINE_SECONDS
@@ -2536,7 +2548,7 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 	reads = 0
 	mapped: dict[int, tuple[int | None, int | None]] = {}
 	for run, attempt in pending:
-		if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK or time.monotonic() > deadline:
+		if reads >= max_reads or time.monotonic() > deadline:
 			break
 		wrapper = run.get(REVIEW_RUNNER_LOST_LISTED_KEY, "")
 		if run["id"] in mapped:
@@ -2575,7 +2587,7 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 					continue
 				issue = cached
 			mapped[run["id"]] = (number, issue)
-		if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK or time.monotonic() > deadline:
+		if reads >= max_reads or time.monotonic() > deadline:
 			break
 		reads += 1
 		key = f"{run['id']}:{attempt}"
@@ -2592,16 +2604,18 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 
 def infra_crash_scan_cli(argv: list[str]) -> int:
 	"""`infra-crash-scan --repo <o/r> --since <ISO8601Z> [--issues <csv>] [--final-pr <n|0>]
-	[--final-branch <integration branch>] [--known-file <path>]`; always returns 0.
+	[--final-branch <integration branch>] [--known-file <path>] [--max-reads <1-50>]`; always returns 0.
 
 	Prints exactly one JSON line: {"outcome": "ok|listing_unavailable|
 	invalid_args|error", "crashes": [...], "checked": [...], "pr_issue": {...},
 	"truncated": bool}. REVIEW_RUNNER_LOST_DEFAULT_BRANCH (default empty: read
 	once when needed) comes from the environment. --final-branch (default
-	empty) lets the final PR's dispatched ci.yml runs count.
+	empty) lets the final PR's dispatched ci.yml runs count. --max-reads
+	(default MAX_FAILURE_CLASSIFICATIONS_PER_TICK) caps the reads of this scan.
 	"""
 	empty = {"crashes": [], "checked": [], "pr_issue": {}, "truncated": False}
-	values = {"--repo": "", "--since": "", "--issues": "", "--final-pr": "0", "--final-branch": "", "--known-file": ""}
+	values = {"--repo": "", "--since": "", "--issues": "", "--final-pr": "0", "--final-branch": "", "--known-file": "",
+		"--max-reads": str(MAX_FAILURE_CLASSIFICATIONS_PER_TICK)}
 	args = list(argv)
 	while args:
 		flag = args.pop(0)
@@ -2614,7 +2628,8 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 			or not INFRA_CRASH_SINCE_PATTERN.fullmatch(values["--since"]) \
 			or not re.fullmatch(r"(0|[1-9][0-9]{0,9})", values["--final-pr"]) \
 			or (values["--final-branch"] and not REVIEW_RUNNER_LOST_BRANCH_PATTERN.fullmatch(values["--final-branch"])) \
-			or (issues_text and not re.fullmatch(r"[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*", issues_text)):
+			or (issues_text and not re.fullmatch(r"[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*", issues_text)) \
+			or not re.fullmatch(r"[1-9][0-9]?", values["--max-reads"]) or int(values["--max-reads"]) > INFRA_CRASH_MAX_READS_LIMIT:
 		print(json.dumps(dict(empty, outcome="invalid_args")))
 		return 0
 	try:
@@ -2626,7 +2641,7 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 	issues = {int(item) for item in issues_text.split(",") if item}
 	try:
 		result = infra_crash_scan(values["--repo"], values["--since"], issues, int(values["--final-pr"]),
-			known, pr_issue, values["--final-branch"])
+			known, pr_issue, values["--final-branch"], max_reads=int(values["--max-reads"]))
 	except Exception as exc:  # noqa: BLE001 - fail open: the poller keeps its ledger
 		print(f"::warning::infra-crash-scan unexpected {type(exc).__name__}", file=sys.stderr)
 		result = dict(empty, outcome="error")

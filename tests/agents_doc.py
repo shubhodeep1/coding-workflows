@@ -32,3 +32,28 @@ def agents_text(repo_root: Path = REPO_ROOT) -> str:
 	text = agents_path.read_text(encoding="utf-8") if agents_path.exists() else ""
 	fragments = _assembler.iter_fragment_paths(repo_root / _assembler.FRAGMENTS_DIRNAME)
 	return _assembler.fold(text, fragments)[0]
+
+
+def fragment_or_agents_text(fragment_path: Path, repo_root: Path = REPO_ROOT) -> str:
+	"""A pending fragment's text, or the folded agents file once a release fold removed it.
+
+	A release fold deletes ``agents.d/<name>.md`` after writing its blocks into
+	``agents.md``, and the forward-merge of ``stable`` brings that deletion to
+	``main``. A test that checks a fragment's text reads through this helper so it
+	keeps passing on both sides of the fold.
+	"""
+	if fragment_path.is_file():
+		return fragment_path.read_text(encoding="utf-8")
+	return agents_text(repo_root)
+
+
+def documents_section(text: str, heading: str) -> bool:
+	"""True when ``text`` targets ``heading`` as a fragment block or holds it as a folded ``##`` heading."""
+	return f'<!-- agents: section="{heading}" -->' in text or f"\n## {heading}\n" in text
+
+
+def changelog_fragment_or_text(fragment_path: Path, repo_root: Path = REPO_ROOT) -> str:
+	"""A pending changelog fragment's text, or ``CHANGELOG.md`` once a release fold removed it."""
+	if fragment_path.is_file():
+		return fragment_path.read_text(encoding="utf-8")
+	return (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")

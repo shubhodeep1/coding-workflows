@@ -1090,10 +1090,8 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_settings_policy.py
 
-      - name: Claude Anthropic relay tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_anthropic_relay.py
+      # "Claude Anthropic relay tests" moved to tests-system-python leg 9 by
+      # #10776 (this job took 16m24s of its 20 minutes, run 47639015007).
 
       # The same files also run inside the sandbox images in the
       # tests-sandbox-python job (#9233); here they run on the pinned 3.12.
@@ -1139,10 +1137,8 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_cs_investigate.py tests/test_cs_bridge_query.py
 
-      - name: Issue dedup gate tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_issue_dedup_gate.py tests/test_issue_dedup_gate_workflow.py tests/test_heal_intake_dedup_gate.py tests/test_check_triage_dedup_gate.py
+      # "Issue dedup gate tests" moved to tests-system-python leg 8 by #10776
+      # (this job took 16m24s of its 20 minutes, run 47639015007).
 
       - name: CI budget watch tests
         run: |
@@ -3306,6 +3302,10 @@ jobs:
     # Since #10695, leg 16 also runs the review-pipeline plumbing step after
     # its shard (moved from orchestrate-poll (0), which took 27m47s of its 30
     # minutes, run 47437794073).
+    # Since #10776, legs 8 and 9 also run the issue dedup gate and Claude
+    # Anthropic relay steps after their shard (moved from
+    # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
+    # one step per leg.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5570,6 +5570,33 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_editor_sandbox_excluded_escalation.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_editor_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_reviewer_manifest_validation.py
+
+      # Moved from tests-hooks-and-orchestrator, which took 16m24s of its 20
+      # minutes on main (run 47639015007, budget-watch issue #10776). That
+      # run's step timings were read: issue dedup gate 3m11s, Claude Anthropic
+      # relay 2m39s, pre-push affected-test gate 2m29s, clarify loop guard
+      # 1m37s. Only these two moved: the pre-push and clarify loop guard steps
+      # are pinned to the hooks job by older registries (#9391/#9895, #9046),
+      # and these two alone bring it to about 10.5 minutes. Each runs once,
+      # after its leg's shard: the dedup step on leg 8 (11m09s in that run),
+      # the relay step on leg 9 (11m33s). Legs 30, 2, 1, 18 and 12 had more
+      # headroom but are at their #10587 or #10662 guarded-step cap; legs 8
+      # and 9 carry only #10432 steps and neither is the validation self-test
+      # leg. Timings come from one run; if budget-watch flags leg 8 or 9, read
+      # that run's step timings before moving anything again. Names and bodies
+      # unchanged; only the one-leg guard was added. This job runs them on
+      # /usr/bin/python3 instead of the pinned 3.12.
+      - name: Issue dedup gate tests
+        if: strategy.job-index == 8
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_issue_dedup_gate.py tests/test_issue_dedup_gate_workflow.py tests/test_heal_intake_dedup_gate.py tests/test_check_triage_dedup_gate.py
+
+      - name: Claude Anthropic relay tests
+        if: strategy.job-index == 9
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_anthropic_relay.py
 
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside

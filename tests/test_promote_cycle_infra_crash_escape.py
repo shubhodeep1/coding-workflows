@@ -673,3 +673,69 @@ def test_cli_prints_one_json_line_and_rejects_bad_input(tmp_path) -> None:
 		with contextlib.redirect_stdout(out):
 			HELPER.infra_crash_scan_cli(bad)
 		assert json.loads(out.getvalue())["outcome"] == "invalid_args"
+
+
+# --- the follower's copy of the escape (issue #10753) ---------------------------
+
+
+def _count_and_release(stdout: str, prefix: str) -> tuple[tuple[int, int] | None, bool]:
+	match = re.search(rf"PROMOTE_CYCLE_INFRA_CRASH_COUNT {prefix}tracking_issue=192 crashes=([0-9]+) limit=([0-9]+)", stdout)
+	count = (int(match.group(1)), int(match.group(2))) if match else None
+	return count, "PROMOTE_CYCLE_PIN_RELEASED reason=infra_crash_limit" in stdout
+
+
+def test_poller_and_follower_agree_on_count_and_limit() -> None:
+	# The poller runs the frozen candidate during a freeze, so the follower
+	# (scripts/promote_candidate_follow.sh, run from main) applies the same
+	# escape. Same ledger, same freeze, same candidate and main: the two must
+	# report the same count and limit and take the same release decision.
+	from tests.test_promote_candidate_follow import run_crash_cycle
+
+	early = _state(crashes=3)
+	for run in early["promote_cycle_infra_crash"]["runs"][:2]:
+		run["created_at"] = "2026-12-03T10:00:00Z"
+	cases = [(_state(crashes=3), limit) for limit in ("0", "2", "3", "x", "201")]
+	cases += [(_state(crashes=2), "3"), (early, "3")]
+	for state, limit in cases:
+		poller = _escape_run(json.loads(json.dumps(state)), env_overrides={"PROMOTE_CYCLE_INFRA_CRASH_LIMIT": limit})
+		follower = run_crash_cycle(state=json.loads(json.dumps(state)), frozen_at=FROZEN_AT, now=FROZEN_AT + 86_400,
+			candidate=PROMOTE_SHA, main_sha=MAIN_SHA, env={"PROMOTE_CYCLE_INFRA_CRASH_LIMIT": limit})
+		poller_view = _count_and_release(poller["stdout"], "")
+		follower_view = _count_and_release(follower["result"].stdout, "source=follower ")
+		assert poller_view == follower_view, (limit, poller_view, follower_view)
+		if limit == "0":
+			assert poller_view == (None, False)
+			assert "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=disabled source=follower" in follower["result"].stdout
+		if follower_view[1]:
+			assert follower["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=crash_limit_released ")
+		else:
+			assert follower["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+	# Both read the limit's default from their own script (§8).
+	follower_text = (ROOT / "scripts/promote_candidate_follow.sh").read_text(encoding="utf-8")
+	assert "FOLLOW_DEFAULT_INFRA_CRASH_LIMIT=3" in follower_text
+	assert "<!-- promote-cycle-infra-crash-escape -->" in follower_text
+
+
+def test_scan_max_reads_flag_default_matches_tick_cap(tmp_path) -> None:
+	import inspect
+
+	assert inspect.signature(HELPER.infra_crash_scan).parameters["max_reads"].default == HELPER.MAX_FAILURE_CLASSIFICATIONS_PER_TICK == 5
+	known = tmp_path / "known.json"
+	known.write_text(json.dumps({"keys": [], "pr_issue": {}}), encoding="utf-8")
+
+	def fake() -> FakeGh:
+		runs = [review_run(index, created=f"2026-12-05T0{index}:00:00Z") for index in range(1, 8)]
+		return FakeGh(runs={"internal-review.yml": runs}, jobs={(index, 1): [job(index * 10)] for index in range(1, 8)},
+			annotations={index * 10: [failure(HOSTED_LOST)] for index in range(1, 8)})
+
+	def cli(extra: list[str]) -> dict:
+		out = io.StringIO()
+		with mock.patch.object(HELPER.subprocess, "run", fake()), contextlib.redirect_stdout(out):
+			HELPER.infra_crash_scan_cli(["--repo", REPO, "--since", FROZEN_ISO, "--issues", "10", "--known-file", str(known)] + extra)
+		return json.loads(out.getvalue())
+
+	assert len(cli([])["crashes"]) == HELPER.MAX_FAILURE_CLASSIFICATIONS_PER_TICK
+	assert len(cli(["--max-reads", "30"])["crashes"]) == 7
+	assert len(cli(["--max-reads", "2"])["crashes"]) == 2
+	for bad in ("0", "51", "99", "abc", "", "05"):
+		assert cli(["--max-reads", bad])["outcome"] == "invalid_args", bad

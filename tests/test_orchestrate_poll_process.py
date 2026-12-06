@@ -31970,6 +31970,58 @@ def test_managed_auto_approve_holds_plan_outside_files_touched() -> None:
 	assert _approved_bodies(result, "10"), result["stdout"] + result["stderr"]
 
 
+def _decision_scope_grant_comment_10735(paths: tuple[str, ...], *, login: str = _PLAN_GATE_LOGIN,
+	association: str = "NONE", issue: int = 10) -> dict:
+	import base64
+	encoded = base64.b64encode(json.dumps(list(paths), separators=(",", ":")).encode()).decode()
+	return {
+		"body": "<!-- ai:auto-decisions:v1 -->\n## Auto-decisions\n\n"
+			f"<!-- ai:decision-scope-grant:v1 issue={issue} decision=AD-1 paths={encoded} -->\n",
+		"user": {"login": login},
+		"author_association": association,
+		"created_at": "2026-01-01T00:00:05Z",
+	}
+
+
+def test_poller_plan_gate_honours_decision_scope_grant() -> None:
+	# Issue #10735: a plan held only by a file outside files_touched is
+	# approved when the pipeline's recorded clarify decision allowed exactly
+	# that file; the poller writes the grant block first (no new read path).
+	body = "Fix it.\n\nfiles_touched:\n  - src/app.py\n"
+	kwargs = {
+		"state": _managed_awaiting_approval_state(), "enable_validation": "false", "max_validate_cycles": "3",
+		"issue_labels": {10: ["ai:awaiting-approval", "ai:orchestrator-managed"]},
+		"issue_bodies": {10: body},
+		"issue_authors": {10: {"login": "maintainer", "association": "OWNER"}},
+	}
+	result = _run_poller(issue_comments={10: [_trusted_plan_comment(), _decision_scope_grant_comment_10735(("README.md",))]},
+		**kwargs)
+	log = result["stdout"] + result["stderr"]
+	assert _approved_bodies(result, "10"), log
+	assert "PIPELINE_PLAN_GRANT issue=10 source=poller outcome=written" in log
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=granted issue=10 decision=AD-1 paths=1 source=poller" in log
+	patches = result.get("issue_body_patch_calls", [])
+	assert len(patches) == 1, log
+	assert "**Decision scope grant.**" in patches[0]["body"]
+	assert patches[0]["body"].endswith("<!-- ai:pipeline-plan-grant:v1 -->\nfiles_touched:\n  - src/app.py\n  - README.md")
+	# An untrusted grant, or the switch off, keeps the existing hold comment.
+	for comment, env in ((_decision_scope_grant_comment_10735(("README.md",), login="outsider"), {}),
+		(_decision_scope_grant_comment_10735(("README.md",)), {"PLAN_DECISION_SCOPE_GRANT_ENABLED": "false"})):
+		result = _run_poller(issue_comments={10: [_trusted_plan_comment(), comment]}, env_overrides=env, **kwargs)
+		log = result["stdout"] + result["stderr"]
+		assert _approved_bodies(result, "10") == [], log
+		assert result.get("issue_body_patch_calls", []) == [], log
+		assert "reason=plan_files_outside_files_touched outcome=defer issue=10 paths=README.md" in log
+		assert "PLAN_DECISION_SCOPE_GRANT outcome=held issue=10 reason=" in log
+		holds = [c.get("body", "") for c in result["issues"]["10"]["comments"]
+			if "<!-- ai:automation-path-plan-hold:v1 issue=10 reason=plan_files_outside_files_touched source=poller " in c.get("body", "")]
+		assert len(holds) == 1, log
+	# The gate's metadata carries the issue's created_at from the details cache.
+	script = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	assert "labels: (.labels // []), created_at: (.created_at // null)}" in script
+	assert '${gate_dsg_file:+--decision-grant-comments-file "${gate_dsg_file}"}' in script
+
+
 def test_managed_auto_approve_holds_without_trusted_plan_comment() -> None:
 	forged = _trusted_plan_comment(login="outsider")
 	result = _run_poller(
