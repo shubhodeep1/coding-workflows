@@ -149,12 +149,21 @@ FLASK_ENTRY_MAX_LENGTH = 256
 # malformed calls such as `create_app(,)`, `create_app(=)` or `create_app(')`
 # fail here too; `()` is allowed. No whitespace or double quote inside the
 # quotes (FLASK_APP is double-quoted in Dockerfile.app; the schema's `not`
-# pattern rejects any whitespace).
-_FLASK_ENTRY_FACTORY_ARG = r"(?:[A-Za-z_][A-Za-z0-9_]*=)?(?:True|False|None|-?[0-9]+(?:\.[0-9]+)?|'[A-Za-z0-9_.,/-]*')"
+# pattern rejects any whitespace). Integers have no leading zero (`08` is a
+# Python SyntaxError) and positional arguments come before keyword ones
+# (`create_app(debug=True,'dev')` is a SyntaxError too), so every accepted
+# call is one Flask's `ast.parse` can read.
+_FLASK_ENTRY_FACTORY_LITERAL = r"(?:True|False|None|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|'[A-Za-z0-9_.,/-]*')"
+_FLASK_ENTRY_FACTORY_KWARG = r"[A-Za-z_][A-Za-z0-9_]*=" + _FLASK_ENTRY_FACTORY_LITERAL
+_FLASK_ENTRY_FACTORY_ARGS = (
+	r"(?:" + _FLASK_ENTRY_FACTORY_LITERAL + r"(?:," + _FLASK_ENTRY_FACTORY_LITERAL + r")*"
+	r"(?:," + _FLASK_ENTRY_FACTORY_KWARG + r")*"
+	r"|" + _FLASK_ENTRY_FACTORY_KWARG + r"(?:," + _FLASK_ENTRY_FACTORY_KWARG + r")*)"
+)
 FLASK_ENTRY_TARGET_PATTERN = re.compile(
 	r"\A(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
 	r"|(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.py)"
-	r"(?::[A-Za-z_][A-Za-z0-9_]*(?:\((?:" + _FLASK_ENTRY_FACTORY_ARG + r"(?:," + _FLASK_ENTRY_FACTORY_ARG + r")*)?\))?)?\Z"
+	r"(?::[A-Za-z_][A-Za-z0-9_]*(?:\(" + _FLASK_ENTRY_FACTORY_ARGS + r"?\))?)?\Z"
 )
 # A bare interpreter / server word is a command, not an app target. Matches the
 # whole value only, so `flaskr`, `flask_app.py` and `python_service.wsgi:app`
