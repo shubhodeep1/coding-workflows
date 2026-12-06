@@ -1173,6 +1173,29 @@ def test_security_issue_project_descope_files_no_followup(monkeypatch: pytest.Mo
 	assert "reason=security_issue" in capsys.readouterr().err
 
 
+def test_project_descope_followup_keeps_long_scope_and_never_splits_a_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Review of #10772: the follow-up kept only 300 characters, so `#10585` could become `#10`.
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	scope = ("x" * 295) + " #10585 phase 4 and #10586 phase 5"
+	body = _descope_followups(actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx(tracking=40)))[0]["body"]
+	assert f"Dropped scope: {scope}" in body
+	long_scope = ("word " * 239) + "#10585"
+	cut = actions._descope_followup_text(long_scope)
+	assert len(cut) <= actions.DESCOPE_FOLLOWUP_TEXT_MAX and not cut.endswith("#10") and "#10585" not in cut
+	assert actions._descope_followup_text("a" * 5000) == "a" * actions.DESCOPE_FOLLOWUP_TEXT_MAX
+
+
+def test_mixed_project_descope_files_followup_after_heal_report(harness_env) -> None:
+	# Review of #10772: a failed follow-up create must not skip the heal report.
+	harness_env.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	ctx = _ctx(stop="validation-failed", labels=["ai:validation-failed", "ai:harness-broken"], tracking=40)
+	verdict = _verdict("descope", stop="validation-failed", target_repo="consumer", instructions="Drop the check in src/app.py and fix validation/x.sh", dropped_scope="#12 phase 4")
+	ops = actions.plan(verdict, ctx)
+	heal_index = next(index for index, op in enumerate(ops) if op["op"] == "heal_report")
+	assert ops[-1]["op"] == "create_issue" and ops[-1]["title"].startswith("Follow-up to #7")
+	assert heal_index < len(ops) - 1
+
+
 def test_validate_keeps_dropped_scope_for_descope_only() -> None:
 	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
 	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": " <!-- x -->  Phase\n4 (#12) "}, decision, "o/r")

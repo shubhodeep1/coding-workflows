@@ -1130,6 +1130,26 @@ def _strip_descope_auto_close(text: str) -> str:
 	return text
 
 
+# The ledger caps verdict text at 1200 characters (MAX_TEXT in
+# scripts/unblock_ledger.py). The follow-up keeps that whole value instead of
+# the 300-character MAX_COMMAND_TEXT cut, so no child issue number is lost.
+DESCOPE_FOLLOWUP_TEXT_MAX = 1200
+
+
+def _descope_followup_text(text: object) -> str:
+	"""One line, at most DESCOPE_FOLLOWUP_TEXT_MAX characters, cut on a word boundary.
+
+	A cut never splits a token, so `#10585` can never become `#10`.
+	"""
+	collapsed = " ".join(str(text or "").split())
+	if len(collapsed) <= DESCOPE_FOLLOWUP_TEXT_MAX:
+		return collapsed
+	window = collapsed[: DESCOPE_FOLLOWUP_TEXT_MAX + 1]
+	if " " not in window:
+		return collapsed[:DESCOPE_FOLLOWUP_TEXT_MAX]
+	return window.rsplit(" ", 1)[0]
+
+
 def _descope_followup_log(ctx: dict, outcome: str, reason: str) -> None:
 	# stderr only: stdout carries the ops JSON. Tokens only, no model text.
 	print(
@@ -1155,7 +1175,7 @@ def _descope_followup_ops(ctx: dict, verdict: dict) -> list[dict]:
 		_descope_followup_log(ctx, "skipped", "security_issue")
 		return []
 	raw_scope = verdict.get("dropped_scope")
-	dropped_scope = _one_line(raw_scope) if isinstance(raw_scope, str) else ""
+	dropped_scope = _descope_followup_text(raw_scope) if isinstance(raw_scope, str) else ""
 	if not dropped_scope:
 		_descope_followup_log(ctx, "skipped", "dropped_scope_missing")
 		return []
@@ -1166,7 +1186,7 @@ def _descope_followup_ops(ctx: dict, verdict: dict) -> list[dict]:
 			"",
 			f"Dropped scope: {_strip_descope_auto_close(dropped_scope)}",
 			"",
-			f"Descope reason: {_strip_descope_auto_close(_one_line(verdict.get('reason')))}",
+			f"Descope reason: {_strip_descope_auto_close(_descope_followup_text(verdict.get('reason')))}",
 			"",
 			"Deliver the dropped scope in a separate change; the descope fix-up removes it from the project.",
 			"",
@@ -1796,6 +1816,10 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	name = verdict.get("verdict")
 	item = ctx["item"]
 	ops: list[dict] = []
+	# #10772: a descope's follow-up goes last, after any mixed heal ops, so a
+	# failed best-effort create can never skip the heal report (the executor
+	# skips later ops once one fails).
+	descope_followup: list[dict] = []
 	if name == "wait":
 		# A hold acts later, when its condition is met (hold-followup); the
 		# judge posts the hold itself and never asks for operations here.
@@ -1853,9 +1877,9 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			ops.append({"op": "remove_label", "issue": item, "label": _stop_label(ctx["stop"])})
 	elif name == "descope":
 		ops += _fixup_ops(ctx, verdict, "descope")
-		# #10772: after the fix-up request, a project descope files a follow-up
-		# for the scope it drops (fail open when `dropped_scope` is missing).
-		ops += _descope_followup_ops(ctx, verdict)
+		# #10772: a project descope files a follow-up for the scope it drops
+		# (fail open when `dropped_scope` is missing); appended at the end.
+		descope_followup = _descope_followup_ops(ctx, verdict)
 	elif name == "operator_step":
 		ops += _fixup_ops(ctx, verdict, "operator step")
 		if _placeholder_needs_person(verdict["placeholder"]):
@@ -2030,6 +2054,7 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	if route["mode"] == "mixed":
 		# The verdict's own fix-up stays; the harness part goes to a heal report.
 		ops += _mixed_heal_ops(ctx, verdict, route)
+	ops += descope_followup
 	return ops
 
 
