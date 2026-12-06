@@ -1136,7 +1136,11 @@ jobs:
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
-          gh_retry gh api --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${ISSUE_COMMENTS_FILE}"
+          # --paginate prints one JSON array per page; join them into one array
+          # (as implement.yml does) so every reader sees the whole thread. Per
+          # page, the stale-/answer gate saw a multi-line latest id and skipped
+          # a genuine latest /answer on threads over 100 comments (#10735).
+          gh_retry gh api --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" | jq -s 'add // []' > "${ISSUE_COMMENTS_FILE}"
 
       - name: Validate planning phase label
         if: env.SKIP_PLAN != 'true'

@@ -811,6 +811,53 @@ def test_human_answer_step_posts_one_qid_grant_comment() -> None:
 		assert posts == [] and "reason=untrusted_answer" in stdout
 
 
+def test_paginated_comments_reach_the_stale_answer_gate_as_one_thread() -> None:
+	# #10735: "Fetch issue comments" joins the --paginate pages into one
+	# array, so on a thread over 100 comments the stale-/answer gate still
+	# sees one latest id (it never skips the genuine latest /answer, which
+	# would also skip the human grant step) and the extract step reads the
+	# questions and the /answer across pages.
+	steps = {step.get("name"): step for step in yaml.safe_load(_workflow_text())["jobs"]["plan"]["steps"]}
+	fetch = steps["Fetch issue comments"]["run"].replace("${{ github.repository }}", "owner/repo")
+	assert "${{" not in fetch
+	assert "| jq -s 'add // []' > \"${ISSUE_COMMENTS_FILE}\"" in fetch
+	page_one = [{"id": 1, "created_at": "2026-11-30T10:00:00Z", "user": {"type": "Bot"},
+		"body": "<!-- ai:clarification-questions -->\n**Q1: Where?**\n- **A** — here\n"},
+		{"id": 2, "created_at": "2026-11-30T10:01:00Z", "user": {"type": "User"}, "body": "/answer go ahead\n"}]
+	page_two = [{"id": 3, "created_at": "2026-11-30T11:00:00Z", "user": {"type": "User"}, "body": "chatter"},
+		{"id": 4, "created_at": "2026-11-30T12:00:00Z", "user": {"type": "User"}, "body": "/answer Q1: B\n"}]
+	with tempfile.TemporaryDirectory() as workdir:
+		tmp_path = Path(workdir)
+		(tmp_path / "scripts").mkdir()
+		(tmp_path / "scripts" / "gh_helpers.sh").write_text(
+			'gh_retry() { "$@"; }\n'
+			'gh() { printf "%s" "${PAGES}"; }\n', encoding="utf-8")
+		comments_file = tmp_path / "issue_comments.json"
+		env = os.environ.copy()
+		for name in ("BASH_ENV", "ENV", "SUPPORT_SCRIPTS_DIR"):
+			env.pop(name, None)
+		env.update({"ISSUE_NUMBER": "123", "ISSUE_COMMENTS_FILE": str(comments_file),
+			"PAGES": json.dumps(page_one) + "\n" + json.dumps(page_two) + "\n"})
+		subprocess.run(["bash", "-c", fetch], cwd=tmp_path, env=env, text=True, capture_output=True, check=True)
+		assert [c["id"] for c in json.loads(comments_file.read_text(encoding="utf-8"))] == [1, 2, 3, 4]
+
+		def run_step(name: str, **extra: str) -> tuple[str, str]:
+			github_env = tmp_path / f"env_{name.split()[0]}"
+			github_env.write_text("", encoding="utf-8")
+			result = subprocess.run(["bash", "-c", steps[name]["run"]], cwd=tmp_path,
+				env=dict(env, GITHUB_ENV=str(github_env), **extra), text=True, capture_output=True, check=True)
+			return result.stdout, github_env.read_text(encoding="utf-8")
+
+		stdout, github_env = run_step("Skip stale /answer comments", TRIGGER_COMMENT_ID="4")
+		assert "SKIP_PLAN=true" not in github_env, stdout
+		assert "Latest /answer comment ID: 4\n" in stdout
+		stdout, github_env = run_step("Skip stale /answer comments", TRIGGER_COMMENT_ID="2")
+		assert "SKIP_PLAN=true" in github_env and "reason=stale_answer_comment" in stdout
+		_, github_env = run_step("Extract clarification answers and questions", TRIGGER_COMMENT_BODY="/answer Q1: B\n")
+		assert "\nQ1: B\n" in github_env and "go ahead" not in github_env
+		assert "<!-- ai:clarification-questions -->" in github_env
+
+
 def main() -> int:
 	tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	for test in tests:
