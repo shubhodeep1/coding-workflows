@@ -751,3 +751,25 @@ def test_batch_size_counts_the_raw_input_bytes(tmp_path: Path) -> None:
 		gate.load_candidates(path)
 	path.write_text(json.dumps([_candidate("k", body="\u00e9" * 10000)], ensure_ascii=False), encoding="utf-8")
 	assert gate.load_candidates(path)[0]["key"] == "k"
+
+
+def test_duplicate_citing_an_excluded_number_creates(tmp_path: Path, engine) -> None:
+	# check_triage passes the failing PR: the model citing it as the open duplicate is not re-verified.
+	candidates = [_candidate("k", exclude_numbers=[17])]
+	api = _base_api(candidates, **{f"repos/{REPO}/pulls/17": {"number": 17, "state": "open"}})
+	result, stats = _run(candidates, [_reply([_verdict("k", "duplicate", target=_target("pull", 17))])], api, tmp_path, engine)
+	assert (result[0]["decision"], result[0]["_outcome"]) == ("create", "reverify_failed")
+	assert f"repos/{REPO}/pulls/17" not in stats["paths"]
+
+
+def test_exclude_numbers_must_be_positive_integers(tmp_path: Path) -> None:
+	path = tmp_path / "c.json"
+	path.write_text(json.dumps([_candidate("k", exclude_numbers=["17"])]), encoding="utf-8")
+	with pytest.raises(gate.InputError, match="exclude_numbers"):
+		gate.load_candidates(path)
+
+
+def test_hold_expired_with_a_future_start_does_not_claim_the_cap() -> None:
+	result = _decide(None, unavailable=True, first=gate.iso_from_epoch(NOW + 3600))
+	assert result["decision"] == "create_hold_expired"
+	assert result["note"] == "- **Duplicate gate:** unavailable (hold start unknown); opened unchecked."

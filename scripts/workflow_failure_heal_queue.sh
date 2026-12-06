@@ -395,7 +395,7 @@ _held_report_replay()
 			WORKFLOW_HEAL_REPORT_ORIGIN=workflow_dispatch HEAL_INTAKE_QUEUE_ISSUE="${QUEUE_ISSUE}" \
 			HEAL_INTAKE_QUEUE_WAITED_SECONDS="$((rp_age + rp_queue_waited + HELD_REPLAY_PRE_HOLD_CREDIT_SECONDS))" \
 			ISSUE_DEDUP_GATE_HELD_KEY="${rp_key}" ISSUE_DEDUP_GATE_HELD_FIRST_AT="${rp_first}" \
-			bash "${HELD_INTAKE_SCRIPT}" < /dev/null > "${rp_dir}/intake.log" 2>&1 || rp_rc=$?
+			timeout -k 60 "${HELD_REPLAY_BUDGET_SECONDS}" bash "${HELD_INTAKE_SCRIPT}" < /dev/null > "${rp_dir}/intake.log" 2>&1 || rp_rc=$?
 		cat "${rp_dir}/intake.log"
 		rp_transient_skip=false
 		if grep -qE "${rp_transient_skip_re}" "${rp_dir}/intake.log" \

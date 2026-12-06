@@ -1429,7 +1429,7 @@ _triage_dedup_gate_check()
 	fi
 	if ! python3 -I -B -c '
 import json, re, sys
-repo, title, body_path, sha, run_url, issues_path, out_path, key = sys.argv[1:9]
+repo, title, body_path, sha, run_url, issues_path, out_path, key, pr = sys.argv[1:10]
 with open(body_path, encoding="utf-8", errors="replace") as handle:
 	body_bytes = handle.read().encode("utf-8")
 body = body_bytes[:12000].decode("utf-8", "ignore")
@@ -1443,12 +1443,15 @@ for item in issues if isinstance(issues, list) else []:
 	if isinstance(item, dict) and isinstance(item.get("number"), int):
 		existing.append({"number": item["number"], "state": "open", "title": str(item.get("title") or "")[:200]})
 candidate = {"key": key, "title": title, "body": body, "repo": repo, "failing_sha": sha, "failing_run_url": run_url, "existing_issues": existing[:100]}
+# The failing PR is never its own duplicate.
+if re.fullmatch(r"[1-9][0-9]{0,9}", pr):
+	candidate["exclude_numbers"] = [int(pr)]
 while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and candidate["existing_issues"]:
 	candidate["existing_issues"].pop()
 with open(out_path, "w", encoding="utf-8") as handle:
 	json.dump([candidate], handle, ensure_ascii=False)
 ' "${REPO}" "${triage_check_title}" "${triage_check_body}" "${TRIAGE_DEDUP_GATE_FAILING_SHA}" "${TRIAGE_DEDUP_GATE_RUN_URL}" \
-		"${TRIAGE_DEDUP_GATE_OPEN_ISSUES_FILE}" "${TRIAGE_DEDUP_GATE_DIR}/candidates.json" "${FP}" 2>/dev/null; then
+		"${TRIAGE_DEDUP_GATE_OPEN_ISSUES_FILE}" "${TRIAGE_DEDUP_GATE_DIR}/candidates.json" "${FP}" "${PR_NUMBER:-}" 2>/dev/null; then
 		TRIAGE_DEDUP_GATE_OUTCOME="candidate_failed"
 		_triage_dedup_gate_write_decision
 		return 0
@@ -1535,6 +1538,7 @@ _triage_dedup_gate_hold()
 	local triage_hold_existing="" triage_hold_age="" triage_hold_file="${TRIAGE_DEDUP_GATE_DIR}/pending_comment.md"
 	local triage_hold_now="" triage_hold_max="${ISSUE_DEDUP_GATE_MAX_HOLD_HOURS:-6}"
 	local triage_hold_existing_id="" triage_hold_sha_file="${TRIAGE_DEDUP_GATE_DIR}/pending_sha_update.md"
+	local triage_hold_repost=false
 	[[ "${triage_hold_max}" =~ ^[0-9]{1,3}(\.[0-9]{1,2})?$ ]] || triage_hold_max=6
 	TRIAGE_DEDUP_GATE_OUTCOME="hold_write_failed"
 	TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
@@ -1596,19 +1600,23 @@ print(f"{oldest} {oldest_id}" if oldest else "")
 		# to this failure (job token, the bot's own comment), so the poller
 		# does not compare a merged fix against the first held SHA. A failed
 		# edit (for example a 404 after the poller settled and deleted the
-		# marker) leaves this failure neither held at its SHA nor filed:
-		# create, like every other hold that cannot be written.
+		# marker) leaves this failure neither held at its SHA nor filed: post
+		# a fresh pending marker for it rather than creating at once. The
+		# poller may just have created the issue for this key; a fresh marker
+		# then settles as already_tracked on its next tick, where an unchecked
+		# create here would file a second issue for the same fingerprint. A
+		# failed fresh POST still creates (hold_write_failed).
 		if [[ "${triage_hold_existing_id:-}" =~ ^[1-9][0-9]*$ ]] && [ -s "${triage_hold_sha_file}" ]; then
 			if (export GH_TOKEN="${CHECK_TRIAGE_JOB_TOKEN}"; gh_retry gh api --method PATCH "repos/${REPO}/issues/comments/${triage_hold_existing_id}" -F body=@"${triage_hold_sha_file}") >/dev/null 2>&1; then
 				log "dedup_gate_hold failing_sha=updated pr=${PR_NUMBER} fp=${FP}"
 			else
-				log "dedup_gate_hold failing_sha=update_failed pr=${PR_NUMBER} fp=${FP}"
+				log "dedup_gate_hold failing_sha=update_failed action=repost pr=${PR_NUMBER} fp=${FP}"
 				TRIAGE_DEDUP_GATE_OUTCOME="hold_write_failed"
 				TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
-				return 1
+				triage_hold_repost=true
 			fi
 		fi
-		return 0
+		[ "${triage_hold_repost}" = "true" ] || return 0
 	fi
 	triage_hold_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	if ! python3 -I -B -c '

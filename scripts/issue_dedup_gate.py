@@ -836,8 +836,11 @@ def decide(
 		if first_held_at in (None, "") or held_age(first_held_at, now, max_hours) == "active":
 			return {"decision": "hold", "target_url": "", "note": "", "outcome": "unavailable"}
 		held = parse_iso(first_held_at)
-		hours = int(max(now - held, 0) // 3600) if held is not None and held <= now + FUTURE_SKEW_SECONDS else int(max_hours)
-		note = f"- **Duplicate gate:** unavailable for {hours}h; opened unchecked."
+		if held is not None and held <= now + FUTURE_SKEW_SECONDS:
+			note = f"- **Duplicate gate:** unavailable for {int(max(now - held, 0) // 3600)}h; opened unchecked."
+		else:
+			# An unreadable or future hold start: do not claim a full-length hold.
+			note = "- **Duplicate gate:** unavailable (hold start unknown); opened unchecked."
 		return {"decision": "create_hold_expired", "target_url": "", "note": note, "outcome": "hold_expired"}
 	if verdict is None:
 		return {"decision": "create", "target_url": "", "note": "", "outcome": "invalid"}
@@ -879,6 +882,9 @@ def reverify_target(reader: GitHubReader, candidate: dict[str, Any], verdict: di
 	url = target_url(target)
 	if verdict["verdict"] == "duplicate":
 		if kind not in ("issue", "pull"):
+			return None, None
+		# The caller's own item (check_triage: the failing PR) is never its duplicate.
+		if target["number"] in (candidate.get("exclude_numbers") or []):
 			return None, None
 		path = f"repos/{repo}/{'issues' if kind == 'issue' else 'pulls'}/{target['number']}"
 		data = reader.get(path)
@@ -1033,6 +1039,9 @@ def load_candidates(path: Path, target_repository: str = "") -> list[dict[str, A
 		existing = candidate.get("existing_issues")
 		if existing is not None and not isinstance(existing, list):
 			raise InputError("candidate existing_issues must be a list")
+		excluded = candidate.get("exclude_numbers")
+		if excluded is not None and (not isinstance(excluded, list) or len(excluded) > 20 or not all(_is_int(n) and n > 0 for n in excluded)):
+			raise InputError("candidate exclude_numbers must be a list of positive integers")
 	return raw
 
 

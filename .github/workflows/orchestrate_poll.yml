@@ -1548,7 +1548,14 @@ jobs:
             if jq -e '[.items[] | select(.pull_request != null)] | length > 0' "${pending_search_file}" >/dev/null 2>&1; then
               has_pending=true
             fi
-            echo "ISSUE_DEDUP_GATE op=pending_search outcome=ok has_pending=${has_pending}"
+            # One 100-hit page per tick (the tick settles at most 5 PRs); a larger
+            # backlog is logged so held candidates past the page are visible.
+            pending_total="$(jq -r '.total_count // 0' "${pending_search_file}" 2>/dev/null || echo 0)"
+            pending_returned="$(jq -r '.items | length' "${pending_search_file}" 2>/dev/null || echo 0)"
+            if [[ "${pending_total}" =~ ^[0-9]+$ ]] && [[ "${pending_returned}" =~ ^[0-9]+$ ]] && [ "${pending_total}" -gt "${pending_returned}" ]; then
+              echo "::warning::ISSUE_DEDUP_GATE pending search returned ${pending_returned} of ${pending_total} PRs with held markers; the rest wait for later ticks."
+            fi
+            echo "ISSUE_DEDUP_GATE op=pending_search outcome=ok has_pending=${has_pending} total=${pending_total} returned=${pending_returned}"
           else
             rm -f "${pending_search_file}.tmp"
             echo "ISSUE_DEDUP_GATE op=pending_search outcome=search_failed"

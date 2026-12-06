@@ -104,6 +104,13 @@ if match:
 	if os.path.exists(comments):
 		sys.stdout.write(open(comments, encoding="utf-8").read())
 	sys.exit(0)
+match = re.fullmatch(r"repos/[^/]+/[^/]+/issues/comments/([0-9]+)", path)
+if match and method == "GET":
+	stamp = os.path.join(work, f"comment_stamp_{match.group(1)}.txt")
+	if not os.path.exists(stamp):
+		sys.exit(1)
+	print(open(stamp, encoding="utf-8").read().strip())
+	sys.exit(0)
 if re.fullmatch(r"repos/[^/]+/[^/]+/pulls/[0-9]+", path):
 	print(os.environ.get("STUB_GH_HEAD_SHA", "e" * 40))
 	sys.exit(0)
@@ -293,6 +300,7 @@ def test_gate_candidate_reuses_the_dedup_listing(sandbox: Path) -> None:
 	assert call["args"][call["args"].index("--target-repository") + 1] == "owner/repo"
 	candidate = call["candidates"][0]
 	assert candidate["key"] == FP and candidate["failing_sha"] == HEAD_SHA and candidate["title"] == TITLE
+	assert candidate["exclude_numbers"] == [PR]
 	assert candidate["existing_issues"] == [{"number": 3, "state": "open", "title": "Older failure"}]
 	assert candidate["failing_run_url"] == "https://github.com/owner/repo/actions/runs/77/job/88"
 	# No GitHub call of its own: the gate does its reads.
@@ -821,7 +829,10 @@ def test_tick_ignores_a_failing_sha_token_before_the_marker(sandbox: Path) -> No
 # --- review fixes: failed SHA edit fails open, newest SHA across PRs --------
 
 
-def test_hold_with_active_marker_and_failed_sha_edit_creates(sandbox: Path) -> None:
+def test_hold_with_active_marker_and_failed_sha_edit_reposts_a_fresh_marker(sandbox: Path) -> None:
+	# A failed edit (e.g. a 404 after the poller settled the key) holds this
+	# failure again as a fresh marker instead of creating unchecked, so a key
+	# the poller just created settles as already_tracked rather than twice.
 	triage = Triage(sandbox)
 	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
 	held = json.loads(_bot_marker_line(_iso(1)))
@@ -829,8 +840,25 @@ def test_hold_with_active_marker_and_failed_sha_edit_creates(sandbox: Path) -> N
 	_write(sandbox / "gh" / f"comments_{PR}.ndjson", json.dumps(held) + "\n")
 	triage.run("dedup-gate")
 	apply = triage.run("dedup-gate-apply", STUB_GH_PATCH_FAIL="1")
+	assert apply.returncode == 10, apply.stdout + apply.stderr
+	assert "dedup_gate_hold failing_sha=update_failed action=repost" in apply.stdout
+	assert "decision=hold outcome=held" in apply.stdout
+	posted = _posted(sandbox)
+	assert [item["path"] for item in posted] == [f"repos/owner/repo/issues/{PR}/comments"]
+	assert posted[0]["token"] == JOB_TOKEN
+	assert f"<!-- issue-dedup-gate:failing-sha:v1 sha={HEAD_SHA} -->" in posted[0]["body"]
+	assert GATE.parse_pending_marker(posted[0]["body"])["key"] == FP
+
+
+def test_hold_with_failed_sha_edit_and_failed_repost_creates(sandbox: Path) -> None:
+	triage = Triage(sandbox)
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	held = json.loads(_bot_marker_line(_iso(1)))
+	held.update(id=558, body=held["body"] + f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={'a' * 40} -->\n")
+	_write(sandbox / "gh" / f"comments_{PR}.ndjson", json.dumps(held) + "\n")
+	triage.run("dedup-gate")
+	apply = triage.run("dedup-gate-apply", STUB_GH_PATCH_FAIL="1", STUB_GH_POST_FAIL="1")
 	assert apply.returncode == 0, apply.stdout + apply.stderr
-	assert "dedup_gate_hold failing_sha=update_failed" in apply.stdout
 	assert "decision=create outcome=hold_write_failed" in apply.stdout
 	assert triage.body.read_text().endswith("\n- **Duplicate gate:** unavailable for 0h; opened unchecked.\n")
 	assert _posted(sandbox) == []
@@ -876,3 +904,34 @@ def test_tick_shared_key_prefers_a_patched_sha_by_updated_at(sandbox: Path) -> N
 	candidates = _gate_calls(sandbox)[0]["candidates"]
 	assert [(c["failing_sha"], c["first_held_at"]) for c in candidates] == [(sha_patched, held_a)], output
 	assert f"key={key} pr=5 decision=hold outcome=held" in output
+
+
+# --- review fixes: a marker PATCHed during the tick is not deleted ----------
+
+
+@pytest.mark.parametrize("stamp_now,deleted", [("2026-12-06T01:00:00Z", True), ("2026-12-06T01:05:00Z", False)])
+def test_tick_keeps_a_marker_patched_since_the_snapshot(sandbox: Path, stamp_now: str, deleted: bool) -> None:
+	key = "a" * 64
+	comment = json.loads(_marker_comment(401, key, _iso(1)))
+	comment["updated_at"] = "2026-12-06T01:00:00Z"
+	_write(sandbox / "gh" / "comments_5.ndjson", json.dumps(comment) + "\n")
+	_write(sandbox / "gh" / "comment_stamp_401.txt", stamp_now)
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "create"}))
+	proc = _run_tick(sandbox, [5])
+	output = proc.stdout + proc.stderr
+	assert f"key={key} pr=5 decision=create outcome=created" in output, output
+	assert _deletes(sandbox) == (["repos/owner/repo/issues/comments/401"] if deleted else [])
+	assert ("delete=kept_changed" in output) is (not deleted)
+
+
+def test_triage_gate_step_gets_the_full_engine_support_root() -> None:
+	# claude_run needs codex_isolated_exec.sh next to ai_engine.sh; the trusted
+	# triage dir lacks it, so the gate step must point at the staged root.
+	text = TRIAGE_WORKFLOW.read_text(encoding="utf-8")
+	staging = _run_block(text, "Stage workflow support files")
+	gate_step = _run_block(text, "Check triage candidate for a duplicate issue")
+	assert 'ai_engine_stage_support "${PWD}/.codex-workflow-src" "${dedup_gate_engine_support}"' in staging
+	assert 'dedup_gate_engine_support="${RUNNER_TEMP}/check-triage-dedup-gate-engine-support"' in staging
+	assert 'dedup_gate_engine_support="${RUNNER_TEMP}/check-triage-dedup-gate-engine-support"' in gate_step
+	assert 'export CLAUDE_ENGINE_SUPPORT_DIR="${dedup_gate_engine_support}"' in gate_step
+	assert gate_step.index("export CLAUDE_ENGINE_SUPPORT_DIR") < gate_step.index("bash scripts/check_failure_triage.sh")

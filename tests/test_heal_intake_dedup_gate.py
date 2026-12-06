@@ -516,3 +516,22 @@ def test_held_replay_keeps_temporary_skips_and_deletes_final_rejections(intake_l
 		assert f"outcome={outcome} issue={QUEUE_ISSUE}" in result.stdout
 		deleted = json.loads(state_file.read_text(encoding="utf-8")).get("comments_deleted", [])
 		assert deleted == ([f"repos/{SELF_REPO}/issues/comments/21"] if outcome == "deleted" else [])
+
+
+# --- review fixes: failed occurrence creates, no hold with the queue off ----------
+
+
+def test_comment_existing_with_a_failed_occurrence_post_creates() -> None:
+	control = {"decision": "comment_existing", "target_url": SAFE_ISSUE, "verdict": "duplicate", "confidence": "high", "reason": "same"}
+	result, state, _ = _run(_autofix_payload(), _autofix_state(comment_post_fail=True), control)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "decision=create outcome=occurrence_failed" in result.stdout
+	assert len(state["issues_created"]) == 1
+
+
+def test_hold_with_the_report_queue_off_creates_with_zero_hour_note() -> None:
+	result, state, _ = _run(_autofix_payload(), _autofix_state(), {"mode": "real_unavailable"}, extra_env={"HEAL_INTAKE_QUEUE_ENABLED": "false"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "decision=create outcome=hold_not_replayable target=none reason=queue_disabled" in result.stdout
+	assert state["issues_created"][0]["body"].endswith("\n- **Duplicate gate:** unavailable for 0h; opened unchecked.\n")
+	assert not _posted(state, QUEUE_COMMENTS)

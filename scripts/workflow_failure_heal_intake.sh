@@ -5322,17 +5322,20 @@ _heal_dedup_gate_apply()
 				return 0
 			fi
 			_heal_dedup_gate_occurrence "${gate_repo}" "${gate_number}"
+			if [ "${HEAL_DEDUP_GATE_OCCURRENCE_STATE}" = "failed" ]; then
+				# Keep the failure on record rather than losing it (a report with
+				# no source issue would leave no trace, and a held-report replay
+				# would delete its held comment), as check-failure triage does.
+				_heal_dedup_gate_log create occurrence_failed
+				return 0
+			fi
 			if [ "${SOURCE_KIND}" = "validation_failure" ]; then
 				VALIDATION_ROUTE_OUTCOME="duplicate"
 				VALIDATION_ROUTE_ISSUE="${gate_number}"
 			fi
 			{
 				echo "<!-- workflow-failure-heal:outcome -->"
-				if [ "${HEAL_DEDUP_GATE_OCCURRENCE_STATE}" = "failed" ]; then
-					echo "Workflow failure heal: the duplicate-issue gate matched this failure to ${HEAL_DEDUP_GATE_TARGET_URL}, but recording the occurrence there failed. No new issue was opened."
-				else
-					echo "Workflow failure heal: the duplicate-issue gate matched this failure to ${HEAL_DEDUP_GATE_TARGET_URL}; it was recorded there as another occurrence. No new issue was opened."
-				fi
+				echo "Workflow failure heal: the duplicate-issue gate matched this failure to ${HEAL_DEDUP_GATE_TARGET_URL}; it was recorded there as another occurrence. No new issue was opened."
 				echo
 				echo "Heal intake run: ${RUN_URL}"
 			} > "${gate_comment}"
@@ -5380,6 +5383,16 @@ _heal_dedup_gate_apply()
 				HEAL_DEDUP_GATE_NOTE="- **Duplicate gate:** unavailable for 0h; opened unchecked."
 				printf '\n%s\n' "${HEAL_DEDUP_GATE_NOTE}" >> "${gate_body_file}"
 				_heal_dedup_gate_log create hold_not_replayable "reason=consumer_repository"
+				return 0
+			fi
+			local gate_queue_switch="${HEAL_INTAKE_QUEUE_ENABLED:-true}"
+			if [ "${gate_queue_switch,,}" = "false" ]; then
+				# Never held with the report queue off: held-replay runs only
+				# inside a queue ticket, so nothing would replay or expire the
+				# hold. Opened unchecked instead of being parked indefinitely.
+				HEAL_DEDUP_GATE_NOTE="- **Duplicate gate:** unavailable for 0h; opened unchecked."
+				printf '\n%s\n' "${HEAL_DEDUP_GATE_NOTE}" >> "${gate_body_file}"
+				_heal_dedup_gate_log create hold_not_replayable "reason=queue_disabled"
 				return 0
 			fi
 			if [ -f "${HEAL_DEDUP_GATE_QUEUE_SCRIPT}" ] \

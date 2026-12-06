@@ -644,6 +644,18 @@ jobs:
           # records gate_absent and the issue is created as before.
           if [ -f .codex-workflow-src/scripts/issue_dedup_gate.py ] && [ ! -L .codex-workflow-src/scripts/issue_dedup_gate.py ]; then
             install -m 0755 .codex-workflow-src/scripts/issue_dedup_gate.py "${trusted_dir}/scripts/issue_dedup_gate.py"
+            # claude_run needs the full engine support root (codex_isolated_exec.sh
+            # and its helpers), which the trusted dir above does not carry. The
+            # gate step points CLAUDE_ENGINE_SUPPORT_DIR here when staging worked;
+            # a failure only warns (the gate then holds, as when the pool is down).
+            dedup_gate_engine_support="${RUNNER_TEMP}/check-triage-dedup-gate-engine-support"
+            if [ -f .codex-workflow-src/scripts/ai_engine.sh ] && [ ! -L .codex-workflow-src/scripts/ai_engine.sh ] &&
+               ( source .codex-workflow-src/scripts/ai_engine.sh && ai_engine_stage_support "${PWD}/.codex-workflow-src" "${dedup_gate_engine_support}" ); then
+              echo "Staged Claude engine support for the duplicate-issue gate."
+            else
+              rm -rf "${dedup_gate_engine_support}"
+              echo "::warning::Claude engine support for the duplicate-issue gate could not be staged; the gate holds every candidate."
+            fi
           else
             echo "::notice::Optional issue_dedup_gate.py absent; check-failure triage opens issues without the duplicate-issue gate."
           fi
@@ -840,6 +852,11 @@ jobs:
           CHECK_TRIAGE_DETAILS_URL: ${{ inputs.details_url }}
         run: |
           set -euo pipefail
+          # Full engine support staged by "Stage workflow support files".
+          dedup_gate_engine_support="${RUNNER_TEMP}/check-triage-dedup-gate-engine-support"
+          if [ -f "${dedup_gate_engine_support}/scripts/codex_isolated_exec.sh" ]; then
+            export CLAUDE_ENGINE_SUPPORT_DIR="${dedup_gate_engine_support}"
+          fi
           cd "${CHECK_TRIAGE_TRUSTED_SUPPORT_DIR:?trusted support is required}"
           bash scripts/check_failure_triage.sh
 
