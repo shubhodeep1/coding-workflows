@@ -2,8 +2,8 @@
 """Behaviour of the Claude account-pool review-panel slot (run_pool_reviewer).
 
 An anthropic/claude-* REVIEWER_MODELS entry runs on the Claude account pool in
-a read-only prepare-ephemeral review sandbox: Sonnet first, one retry on
-REVIEWER_POOL_FALLBACK_MODEL (Haiku) when the Sonnet run does not succeed, and
+a read-only prepare-ephemeral review sandbox: Opus first, one retry on
+REVIEWER_POOL_FALLBACK_MODEL (Sonnet) when the Opus run does not succeed, and
 status skipped_pool when the pool itself is unavailable. The harness extracts
 the real functions from scripts/review_run_reviewers.sh and replaces the
 sandbox helper with a fake that records its calls.
@@ -29,8 +29,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 REVIEWERS = REPO_ROOT / "scripts" / "review_run_reviewers.sh"
 SANDBOX = REPO_ROOT / "scripts" / "review_untrusted_sandbox.sh"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
-SLOT = "anthropic/claude-sonnet-5.5"
-SAFE = "anthropic_claude-sonnet-5_5"
+SLOT = "anthropic/claude-opus-5.5"
+SAFE = "anthropic_claude-opus-5_5"
 
 FAKE_SANDBOX = textwrap.dedent("""\
 	#!/usr/bin/env bash
@@ -45,8 +45,8 @@ FAKE_SANDBOX = textwrap.dedent("""\
 		run)
 			out="$3"; model="$4"
 			case "${model}" in
-				claude-sonnet-5-5) rc="${FAKE_SONNET_RC:-0}"; body="${FAKE_SONNET_OUT:-}"; reason="${FAKE_SONNET_REASON:-}" ;;
-				*) rc="${FAKE_HAIKU_RC:-0}"; body="${FAKE_HAIKU_OUT:-}"; reason="${FAKE_HAIKU_REASON:-}" ;;
+				claude-opus-5-5) rc="${FAKE_PRIMARY_RC:-0}"; body="${FAKE_PRIMARY_OUT:-}"; reason="${FAKE_PRIMARY_REASON:-}" ;;
+				*) rc="${FAKE_FALLBACK_RC:-0}"; body="${FAKE_FALLBACK_OUT:-}"; reason="${FAKE_FALLBACK_REASON:-}" ;;
 			esac
 			echo "CLAUDE_POOL run role=$8 account=TEST outcome=fake reason=fake exit_code=${rc}" >&2
 			[ -z "${reason}" ] || echo "AI_ENGINE_FALLBACK role=$8 reason=${reason}" >&2
@@ -123,50 +123,50 @@ def _run(tmp_path: Path, **env: str) -> dict[str, object]:
 	}
 
 
-def test_sonnet_success_uses_one_read_only_pool_run(tmp_path: Path) -> None:
-	result = _run(tmp_path, FAKE_SONNET_OUT=FINDINGS)
+def test_opus_success_uses_one_read_only_pool_run(tmp_path: Path) -> None:
+	result = _run(tmp_path, FAKE_PRIMARY_OUT=FINDINGS)
 	assert result["status"] == "success"
 	assert "Problem: wrong operator" in result["output"]
-	assert result["runs"] == ["claude-sonnet-5-5"]
+	assert result["runs"] == ["claude-opus-5-5"]
 	assert result["prepares"] == ["prepare-ephemeral claude"]
 	assert len(result["cleanups"]) == 1
 	# Read-only PANEL_REVIEWER role, reviewer reasoning as the effort hint.
-	assert result["run_lines"][0].endswith("claude-sonnet-5-5 xhigh /dev/null claude PANEL_REVIEWER read")
-	assert "REVIEWER_POOL: slot=anthropic/claude-sonnet-5.5 pass=review status=success model=claude-sonnet-5-5 attempts=1" in result["log"]
+	assert result["run_lines"][0].endswith("claude-opus-5-5 xhigh /dev/null claude PANEL_REVIEWER read")
+	assert "REVIEWER_POOL: slot=anthropic/claude-opus-5.5 pass=review status=success model=claude-opus-5-5 attempts=1" in result["log"]
 	assert "fallback_model_used=false" in result["log"]
 	# Sandbox telemetry reaches the job log, not only the per-slot log.
 	assert "CLAUDE_POOL run role=PANEL_REVIEWER" in result["stderr"]
 
 
 def test_explicit_none_counts_as_success(tmp_path: Path) -> None:
-	result = _run(tmp_path, FAKE_SONNET_OUT="NONE")
+	result = _run(tmp_path, FAKE_PRIMARY_OUT="NONE")
 	assert result["status"] == "success"
-	assert result["runs"] == ["claude-sonnet-5-5"]
+	assert result["runs"] == ["claude-opus-5-5"]
 
 
 @pytest.mark.parametrize(
-	"sonnet_env",
+	"primary_env",
 	[
-		{"FAKE_SONNET_RC": "1"},  # crash, refusal or classify failure
-		{"FAKE_SONNET_RC": "124"},  # wall-clock timeout
-		{"FAKE_SONNET_RC": "0", "FAKE_SONNET_OUT": "I could not finish the review."},  # malformed output
-		{"FAKE_SONNET_RC": "75", "FAKE_SONNET_REASON": "all_accounts_failed"},  # usage limit on every account
-		{"FAKE_SONNET_RC": "75", "FAKE_SONNET_REASON": "all_usage_limit"},  # capacity reason (capacity-only policy)
-		{"FAKE_SONNET_RC": "76", "FAKE_SONNET_REASON": "all_accounts_failed"},  # refused, but per-model
+		{"FAKE_PRIMARY_RC": "1"},  # crash, refusal or classify failure
+		{"FAKE_PRIMARY_RC": "124"},  # wall-clock timeout
+		{"FAKE_PRIMARY_RC": "0", "FAKE_PRIMARY_OUT": "I could not finish the review."},  # malformed output
+		{"FAKE_PRIMARY_RC": "75", "FAKE_PRIMARY_REASON": "all_accounts_failed"},  # usage limit on every account
+		{"FAKE_PRIMARY_RC": "75", "FAKE_PRIMARY_REASON": "all_usage_limit"},  # capacity reason (capacity-only policy)
+		{"FAKE_PRIMARY_RC": "76", "FAKE_PRIMARY_REASON": "all_accounts_failed"},  # refused, but per-model
 	],
 )
-def test_failed_sonnet_run_retries_on_haiku_in_the_pool(tmp_path: Path, sonnet_env: dict[str, str]) -> None:
-	result = _run(tmp_path, FAKE_HAIKU_OUT=FINDINGS, **sonnet_env)
+def test_failed_opus_run_retries_on_sonnet_in_the_pool(tmp_path: Path, primary_env: dict[str, str]) -> None:
+	result = _run(tmp_path, FAKE_FALLBACK_OUT=FINDINGS, **primary_env)
 	assert result["status"] == "success"
-	assert result["runs"] == ["claude-sonnet-5-5", "claude-haiku-5-5"]
+	assert result["runs"] == ["claude-opus-5-5", "claude-sonnet-5-5"]
 	assert len(result["prepares"]) == 1
-	assert "status=success model=claude-haiku-5-5 attempts=2" in result["log"]
+	assert "status=success model=claude-sonnet-5-5 attempts=2" in result["log"]
 	assert "fallback_model_used=true" in result["log"]
 
 
 def test_fallback_model_is_configurable(tmp_path: Path) -> None:
-	result = _run(tmp_path, FAKE_SONNET_RC="1", FAKE_HAIKU_OUT=FINDINGS, REVIEWER_POOL_FALLBACK_MODEL="claude-haiku-6")
-	assert result["runs"] == ["claude-sonnet-5-5", "claude-haiku-6"]
+	result = _run(tmp_path, FAKE_PRIMARY_RC="1", FAKE_FALLBACK_OUT=FINDINGS, REVIEWER_POOL_FALLBACK_MODEL="claude-haiku-6")
+	assert result["runs"] == ["claude-opus-5-5", "claude-haiku-6"]
 
 
 @pytest.mark.parametrize("rc", ["75", "76"])
@@ -174,9 +174,9 @@ def test_fallback_model_is_configurable(tmp_path: Path) -> None:
 def test_pool_wide_outage_skips_the_slot_without_the_fallback_model(tmp_path: Path, reason: str, rc: str) -> None:
 	# Exit 76 is a fallback the capacity-only AI_ENGINE_FALLBACK_POLICY refused;
 	# the slot has no codex path, so it is read like 75.
-	result = _run(tmp_path, FAKE_SONNET_RC=rc, FAKE_SONNET_REASON=reason, FAKE_HAIKU_OUT=FINDINGS)
+	result = _run(tmp_path, FAKE_PRIMARY_RC=rc, FAKE_PRIMARY_REASON=reason, FAKE_FALLBACK_OUT=FINDINGS)
 	assert result["status"] == "skipped_pool"
-	assert result["runs"] == ["claude-sonnet-5-5"]
+	assert result["runs"] == ["claude-opus-5-5"]
 	assert f"AI_ENGINE_FALLBACK role=PANEL_REVIEWER reason={reason} action=skip" in result["log"]
 	assert len(result["cleanups"]) == 1
 
@@ -184,14 +184,14 @@ def test_pool_wide_outage_skips_the_slot_without_the_fallback_model(tmp_path: Pa
 def test_unavailable_without_a_reason_line_is_pool_wide(tmp_path: Path) -> None:
 	# Exit 75 with no AI_ENGINE_FALLBACK line must not kill the worker under
 	# `set -euo pipefail`; it is treated as a pool-wide outage.
-	result = _run(tmp_path, FAKE_SONNET_RC="75", FAKE_HAIKU_OUT=FINDINGS)
+	result = _run(tmp_path, FAKE_PRIMARY_RC="75", FAKE_FALLBACK_OUT=FINDINGS)
 	assert result["status"] == "skipped_pool"
-	assert result["runs"] == ["claude-sonnet-5-5"]
+	assert result["runs"] == ["claude-opus-5-5"]
 	assert "reason=claude_unavailable action=skip" in result["log"]
 
 
 def test_sandbox_prepare_failure_skips_the_slot(tmp_path: Path) -> None:
-	result = _run(tmp_path, FAKE_PREPARE_RC="1", FAKE_SONNET_OUT=FINDINGS)
+	result = _run(tmp_path, FAKE_PREPARE_RC="1", FAKE_PRIMARY_OUT=FINDINGS)
 	assert result["status"] == "skipped_pool"
 	assert result["runs"] == []
 	assert "reason=sandbox_prepare_failed action=skip" in result["log"]
@@ -199,7 +199,7 @@ def test_sandbox_prepare_failure_skips_the_slot(tmp_path: Path) -> None:
 
 
 def test_codex_engine_skips_the_slot_without_preparing(tmp_path: Path) -> None:
-	result = _run(tmp_path, AI_ENGINE_RESOLVED_PANEL_REVIEWER="codex", FAKE_SONNET_OUT=FINDINGS)
+	result = _run(tmp_path, AI_ENGINE_RESOLVED_PANEL_REVIEWER="codex", FAKE_PRIMARY_OUT=FINDINGS)
 	assert result["status"] == "skipped_pool"
 	assert result["prepares"] == []
 	assert result["runs"] == []
@@ -207,21 +207,21 @@ def test_codex_engine_skips_the_slot_without_preparing(tmp_path: Path) -> None:
 
 
 def test_both_models_failing_marks_the_slot_failed(tmp_path: Path) -> None:
-	result = _run(tmp_path, FAKE_SONNET_RC="1", FAKE_HAIKU_RC="1")
+	result = _run(tmp_path, FAKE_PRIMARY_RC="1", FAKE_FALLBACK_RC="1")
 	assert result["status"] == "failed"
-	assert result["runs"] == ["claude-sonnet-5-5", "claude-haiku-5-5"]
+	assert result["runs"] == ["claude-opus-5-5", "claude-sonnet-5-5"]
 	assert "failed on the Claude account pool after 2 attempt(s)" in result["output"]
 
 
 @pytest.mark.parametrize("reason", ["all_accounts_failed", "all_usage_limit"])
 def test_every_account_exhausted_on_both_models_skips_the_slot(tmp_path: Path, reason: str) -> None:
-	# all_accounts_failed also covers every account rejecting its token. Haiku
+	# all_accounts_failed also covers every account rejecting its token. The fallback
 	# is still tried (usage limits can be per model), but when it finds the
 	# pool exhausted too the slot is skipped_pool, so the sole-reviewer rescue
 	# can run, and the circuit breaker records nothing.
-	result = _run(tmp_path, FAKE_SONNET_RC="75", FAKE_SONNET_REASON=reason, FAKE_HAIKU_RC="75", FAKE_HAIKU_REASON=reason)
+	result = _run(tmp_path, FAKE_PRIMARY_RC="75", FAKE_PRIMARY_REASON=reason, FAKE_FALLBACK_RC="75", FAKE_FALLBACK_REASON=reason)
 	assert result["status"] == "skipped_pool"
-	assert result["runs"] == ["claude-sonnet-5-5", "claude-haiku-5-5"]
+	assert result["runs"] == ["claude-opus-5-5", "claude-sonnet-5-5"]
 	assert f"AI_ENGINE_FALLBACK role=PANEL_REVIEWER reason={reason} action=skip" in result["log"]
 	assert result["health"] == []
 
@@ -229,18 +229,18 @@ def test_every_account_exhausted_on_both_models_skips_the_slot(tmp_path: Path, r
 def test_pool_outcomes_feed_the_circuit_breaker(tmp_path: Path) -> None:
 	for name in ("ok", "failed", "pool", "codex"):
 		(tmp_path / name).mkdir()
-	assert _run(tmp_path / "ok", FAKE_SONNET_OUT=FINDINGS)["health"] == [f"{SLOT} primary_success "]
-	failed = _run(tmp_path / "failed", FAKE_SONNET_RC="1", FAKE_HAIKU_RC="1")
+	assert _run(tmp_path / "ok", FAKE_PRIMARY_OUT=FINDINGS)["health"] == [f"{SLOT} primary_success "]
+	failed = _run(tmp_path / "failed", FAKE_PRIMARY_RC="1", FAKE_FALLBACK_RC="1")
 	assert failed["health"] == [f"{SLOT} retryable_failure pool_exit_1"]
 	# Skips are not slot failures and must not open the circuit.
-	assert _run(tmp_path / "pool", FAKE_SONNET_RC="75", FAKE_SONNET_REASON="no_credential")["health"] == []
+	assert _run(tmp_path / "pool", FAKE_PRIMARY_RC="75", FAKE_PRIMARY_REASON="no_credential")["health"] == []
 	assert _run(tmp_path / "codex", AI_ENGINE_RESOLVED_PANEL_REVIEWER="codex")["health"] == []
 
 
 def test_fallback_success_counts_as_a_slot_failure(tmp_path: Path) -> None:
-	# Like run_reviewer: a Haiku success after a failed Sonnet run must not
+	# Like run_reviewer: a fallback success after a failed Opus run must not
 	# reset the slot's consecutive failure count.
-	result = _run(tmp_path, FAKE_SONNET_RC="1", FAKE_HAIKU_OUT=FINDINGS)
+	result = _run(tmp_path, FAKE_PRIMARY_RC="1", FAKE_FALLBACK_OUT=FINDINGS)
 	assert result["status"] == "success"
 	assert result["health"] == [f"{SLOT} retryable_failure pool_exit_1"]
 
@@ -248,14 +248,14 @@ def test_fallback_success_counts_as_a_slot_failure(tmp_path: Path) -> None:
 def test_budget_and_pr_closed_skips_record_no_health(tmp_path: Path) -> None:
 	(tmp_path / "budget").mkdir()
 	(tmp_path / "closed").mkdir()
-	budget = _run(tmp_path / "budget", FAKE_BUDGET="200", FAKE_SONNET_OUT=FINDINGS)
+	budget = _run(tmp_path / "budget", FAKE_BUDGET="200", FAKE_PRIMARY_OUT=FINDINGS)
 	assert budget["status"] == "skipped_budget"
 	assert budget["health"] == []
 	pr_number = f"99{os.getpid()}"
 	sentinel = Path(f"/tmp/pr_closed_sentinel_{pr_number}")
 	sentinel.write_text("closed\n", encoding="utf-8")
 	try:
-		closed = _run(tmp_path / "closed", PR_NUMBER=pr_number, FAKE_SONNET_OUT=FINDINGS)
+		closed = _run(tmp_path / "closed", PR_NUMBER=pr_number, FAKE_PRIMARY_OUT=FINDINGS)
 	finally:
 		sentinel.unlink()
 	assert closed["status"] == "pr_closed"
@@ -264,7 +264,7 @@ def test_budget_and_pr_closed_skips_record_no_health(tmp_path: Path) -> None:
 
 
 def test_low_run_budget_skips_before_any_pool_run(tmp_path: Path) -> None:
-	result = _run(tmp_path, FAKE_BUDGET="200", FAKE_SONNET_OUT=FINDINGS)
+	result = _run(tmp_path, FAKE_BUDGET="200", FAKE_PRIMARY_OUT=FINDINGS)
 	assert result["status"] == "skipped_budget"
 	assert result["runs"] == []
 	assert len(result["cleanups"]) == 1
@@ -289,7 +289,7 @@ def test_pool_slot_contract_in_scripts_and_workflow() -> None:
 	assert "ai_engine_for_role PANEL_REVIEWER" in workflow
 	assert 'echo "AI_ENGINE_RESOLVED_PANEL_REVIEWER=${panel_engine}" >> "$GITHUB_ENV"' in workflow
 	assert "AI_ENGINE_PANEL_REVIEWER: ${{ vars.AI_ENGINE_PANEL_REVIEWER || '' }}" in workflow
-	assert "REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-haiku-5-5' }}" in workflow
+	assert "REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-sonnet-5-5' }}" in workflow
 
 
 def _run_sole_reviewer_pass(tmp_path: Path, sole_model: str, sole_status: str, roster: str) -> dict[str, object]:
@@ -349,7 +349,7 @@ def _run_sole_reviewer_pass(tmp_path: Path, sole_model: str, sole_status: str, r
 	}
 
 
-ROSTER = "anthropic/claude-sonnet-5.5,z-ai/glm-5.3-flash,openai/gpt-6.2-astra"
+ROSTER = "anthropic/claude-opus-5.5,z-ai/glm-5.3-flash,openai/gpt-6.2-astra"
 
 
 def test_sole_pool_slot_skipped_is_rescued_by_gpt(tmp_path: Path) -> None:
@@ -376,7 +376,7 @@ def test_sole_gpt_slot_is_not_rescued_by_itself(tmp_path: Path) -> None:
 def test_pool_skip_does_not_count_as_a_hard_failure(tmp_path: Path) -> None:
 	# Without gpt-6.2-astra on the roster there is no rescue; the skipped pool
 	# slot is fail-open like skipped_unmapped (no "not counted as success" warning).
-	result = _run_sole_reviewer_pass(tmp_path, SLOT, "skipped_pool", "z-ai/glm-5.3-flash,anthropic/claude-sonnet-5.5")
+	result = _run_sole_reviewer_pass(tmp_path, SLOT, "skipped_pool", "z-ai/glm-5.3-flash,anthropic/claude-opus-5.5")
 	assert result["calls"] == [f"pool {SLOT}"]
 	assert "RESULT=0" in result["stdout"]
 	assert "not counted as success" not in result["stderr"]
@@ -408,15 +408,15 @@ def test_rejected_attempt_output_is_kept_for_diagnosis(tmp_path: Path) -> None:
 	and the attempt file was deleted with the pool runtime dir, so nothing
 	showed what it returned. A rejected attempt now keeps its output (capped)
 	next to the per-reviewer log, outside the <prefix>_*.txt reviewer globs."""
-	result = _run(tmp_path, FAKE_SONNET_OUT="No findings in this diff.", FAKE_HAIKU_RC="1")
+	result = _run(tmp_path, FAKE_PRIMARY_OUT="No findings in this diff.", FAKE_FALLBACK_RC="1")
 	assert result["status"] == "failed"
 	reviews = tmp_path / "reviews"
 	kept = reviews / f"rejected_review_{SAFE}_attempt1.txt"
 	assert kept.read_text(encoding="utf-8") == "No findings in this diff.\n"
-	# The crashed Haiku attempt wrote nothing, so no file but a bytes=0 line.
+	# The crashed fallback attempt wrote nothing, so no file but a bytes=0 line.
 	assert not (reviews / f"rejected_review_{SAFE}_attempt2.txt").exists()
-	assert f"REVIEWER_POOL_REJECTED_OUTPUT slot={SLOT} pass=review attempt=1 model=claude-sonnet-5-5 bytes=26 reason=malformed_output kept_bytes=26 truncated=false" in result["log"]
-	assert f"REVIEWER_POOL_REJECTED_OUTPUT slot={SLOT} pass=review attempt=2 model=claude-haiku-5-5 bytes=0 reason=exit_1 kept_bytes=0 truncated=false" in result["log"]
+	assert f"REVIEWER_POOL_REJECTED_OUTPUT slot={SLOT} pass=review attempt=1 model=claude-opus-5-5 bytes=26 reason=malformed_output kept_bytes=26 truncated=false" in result["log"]
+	assert f"REVIEWER_POOL_REJECTED_OUTPUT slot={SLOT} pass=review attempt=2 model=claude-sonnet-5-5 bytes=0 reason=exit_1 kept_bytes=0 truncated=false" in result["log"]
 	# The summariser reads only <prefix>_*.txt; the kept file never matches.
 	assert not any(path.name.startswith(("review_", "pass1_")) and "rejected" in path.name for path in reviews.iterdir())
 	workflow = WORKFLOW.read_text(encoding="utf-8")
@@ -426,7 +426,7 @@ def test_rejected_attempt_output_is_kept_for_diagnosis(tmp_path: Path) -> None:
 
 
 def test_successful_attempt_keeps_no_rejected_file(tmp_path: Path) -> None:
-	result = _run(tmp_path, FAKE_SONNET_OUT=FINDINGS)
+	result = _run(tmp_path, FAKE_PRIMARY_OUT=FINDINGS)
 	assert result["status"] == "success"
 	assert not list((tmp_path / "reviews").glob("rejected_*"))
 	assert "REVIEWER_POOL_REJECTED_OUTPUT" not in result["log"]

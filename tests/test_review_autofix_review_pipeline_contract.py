@@ -4767,10 +4767,10 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 	# A pinned lite slug still wins over the standard pool.
 	pinned_lite = _run_review_tier_harness(
 		diff_text=lite_diff,
-		extra_env={**defaults, "REVIEW_TIER_LITE_REVIEWER_SLUG": "anthropic/claude-sonnet-5.5", "PR_NUMBER": "9"},
+		extra_env={**defaults, "REVIEW_TIER_LITE_REVIEWER_SLUG": "anthropic/claude-opus-5.5", "PR_NUMBER": "9"},
 	)
 	assert pinned_lite["REVIEW_TIER_ACTIVE_MODELS_SOURCE"] == "configured_lite"
-	assert pinned_lite["active_models"] == ["anthropic/claude-sonnet-5.5"]
+	assert pinned_lite["active_models"] == ["anthropic/claude-opus-5.5"]
 
 
 def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(review_tier: str = "lite") -> None:
@@ -5227,8 +5227,8 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 	# The Claude review-panel slot never runs on OpenRouter: it retries on
 	# REVIEWER_POOL_FALLBACK_MODEL in the Claude account pool itself, so it has
 	# no chain entry and the catalog ships no other anthropic/ slug.
-	assert sorted(unmapped) == ["anthropic/claude-sonnet-5.5"]
-	assert "anthropic/claude-sonnet-5.5" not in chains
+	assert sorted(unmapped) == ["anthropic/claude-opus-5.5"]
+	assert "anthropic/claude-opus-5.5" not in chains
 	assert chains["z-ai/glm-5.3-flash"] == ["z-ai/glm-5.3-flashx"]
 	# Retired from the panel in the 2026-10 refresh; kept for operator overrides.
 	assert chains["deepseek/deepseek-v4-pro"] == ["deepseek/deepseek-v3.2"]
