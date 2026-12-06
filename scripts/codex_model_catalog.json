@@ -1032,9 +1032,9 @@
       "input_modalities": ["text", "image"]
     },
     {
-      "slug": "anthropic/claude-sonnet-5.5",
-      "display_name": "Claude Sonnet 5.5",
-      "description": "Anthropic Claude Sonnet 5.5 - 1M context, multimodal (text/image), reasoning + tool calling. Review-panel slot served by the Claude account pool, never by OpenRouter: scripts/review_run_reviewers.sh runs claude-sonnet-5-5 through the Claude Code CLI in a read-only prepare-ephemeral review sandbox (engine role PANEL_REVIEWER), retries once on claude-haiku-5-5 in the pool when the Sonnet run does not succeed, and skips the slot (status skipped_pool) when the pool itself is unavailable. Reviewer-roster replacement for mistralai/mistral-small-2603 (2026-10 review-panel refresh): Mistral's shared OpenRouter capacity was rate-limited upstream on 514 of 514 calls Oct 7-9, so the slot produced a review in 11 of 290 rounds.",
+      "slug": "anthropic/claude-opus-5.5",
+      "display_name": "Claude Opus 5.5",
+      "description": "Anthropic Claude Opus 5.5 - 1M context, multimodal (text/image), reasoning + tool calling. Review-panel slot served by the Claude account pool, never by OpenRouter: scripts/review_run_reviewers.sh runs claude-opus-5-5 through the Claude Code CLI in a read-only prepare-ephemeral review sandbox (engine role PANEL_REVIEWER, utility capacity tier), retries once on REVIEWER_POOL_FALLBACK_MODEL (default claude-sonnet-5-5) in the pool when the Opus run does not succeed, and skips the slot (status skipped_pool) when the pool itself is unavailable. Took the Claude panel slot from anthropic/claude-sonnet-5.5 in the 2026-12 panel upgrade; an operator can still list any anthropic/claude-* slug in REVIEWER_MODELS, because the pool slot reads its model from the slug, not from this catalog. The Claude slot replaced mistralai/mistral-small-2603 in the 2026-10 review-panel refresh: Mistral's shared OpenRouter capacity was rate-limited upstream on 514 of 514 calls Oct 7-9, so the slot produced a review in 11 of 290 rounds.",
       "supported_reasoning_levels": [
         {"effort": "medium", "description": "Balanced reasoning"},
         {"effort": "high", "description": "Thorough reasoning"},
