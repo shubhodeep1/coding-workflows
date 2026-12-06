@@ -215,7 +215,7 @@ def test_both_models_failing_marks_the_slot_failed(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("reason", ["all_accounts_failed", "all_usage_limit"])
 def test_every_account_exhausted_on_both_models_skips_the_slot(tmp_path: Path, reason: str) -> None:
-	# all_accounts_failed also covers every account rejecting its token. the fallback
+	# all_accounts_failed also covers every account rejecting its token. The fallback
 	# is still tried (usage limits can be per model), but when it finds the
 	# pool exhausted too the slot is skipped_pool, so the sole-reviewer rescue
 	# can run, and the circuit breaker records nothing.
