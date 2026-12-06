@@ -53,8 +53,8 @@
 #           `GET actions/workflows/internal-review.yml/runs?event=workflow_dispatch
 #           &created=>=<cutoff>&per_page=100`, ceil(runs in window / 100) calls
 #           (about 7 at 350 dispatched runs a day and the default 48 hours;
-#           fewer as the cap takes effect). Each page is projected to the six
-#           fields the count needs. The sweep's own snapshot only lists active
+#           fewer as the cap takes effect). Each page is projected to the
+#           fields the count and the runs file need. The sweep's own snapshot only lists active
 #           runs, so it cannot supply completed ones. Uses gh_api_retry when
 #           the caller defined it.
 #   Limit:  GitHub returns at most 1,000 runs for a filtered listing. When the
@@ -82,6 +82,15 @@
 #   Raw counts: when REVIEW_SWEEP_ROUND_RAW_COUNTS_FILE (default unset) names a
 #           path, the counts before the infra exclusion are written there as
 #           the same JSON shape (the sweep's dispatch backoff reads them).
+#   Runs:   when REVIEW_SWEEP_ROUND_RUNS_FILE (default unset) names a path
+#           that is not a symlink, the same rows (same trust filters and head
+#           scope, but cancelled runs kept) are written there per PR, for the
+#           sweep's final-CI repair retry (issue #10712):
+#           {"truncated": <bool>, "window_start": "<cutoff iso>", "prs": {"<pr>": [{"run": <id>, "status":
+#           "<s>", "conclusion": "<c>|null", "created_at": "<iso>",
+#           "run_attempt": <n>}, ...]}}. The listing projection carries
+#           `status` and `run_attempt` for this; no extra call. stdout is
+#           unchanged; nothing is written when the listing failed.
 #
 # review_sweep_round_cap_escalate <owner/repo> <pr> <rounds> <max> <window hours> <labels json> <dry run>
 #   Called for a PR at or over the cap, in place of its dispatch. When the PR
@@ -271,6 +280,7 @@ review_sweep_round_counts()
 	local cap_repo="${1:-}" cap_default_branch="${2:-}" cap_window_hours="${3:-}" cap_cutoff cap_raw cap_rc=0 cap_counts cap_summary
 	local cap_snapshot="${4-${prs_json:-}}" cap_since='{}' cap_scoped=false
 	local cap_infra='{}' cap_infra_raw cap_infra_rc=0 cap_infra_parsed cap_raw_file="${REVIEW_SWEEP_ROUND_RAW_COUNTS_FILE:-}"
+	local cap_runs_file="${REVIEW_SWEEP_ROUND_RUNS_FILE:-}"
 	local -a cap_api=(gh api)
 	if ! [[ "${cap_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${cap_repo}" == *..* ]] \
 		|| ! [[ "${cap_default_branch}" =~ ^[A-Za-z0-9._/-]+$ ]] \
@@ -316,7 +326,7 @@ review_sweep_round_counts()
 	fi
 	"${cap_api[@]}" --paginate -X GET "repos/${cap_repo}/actions/workflows/internal-review.yml/runs" \
 		-f event=workflow_dispatch -f "created=>=${cap_cutoff}" -f per_page=100 \
-		--jq '{total_count: .total_count, workflow_runs: [.workflow_runs[]? | {id, event, conclusion, head_branch, path, display_title, created_at}]}' \
+		--jq '{total_count: .total_count, workflow_runs: [.workflow_runs[]? | {id, event, conclusion, status, run_attempt, head_branch, path, display_title, created_at}]}' \
 		> "${cap_raw}" 2>/dev/null || cap_rc=$?
 	if [ "${cap_rc}" -ne 0 ]; then
 		rm -f -- "${cap_raw}"
@@ -356,19 +366,23 @@ review_sweep_round_counts()
 		| [ .[].workflow_runs[]
 					| select(type == "object")
 					| select((.event // "") == "workflow_dispatch")
-					| select((.conclusion // "") != "cancelled")
 					| select(.head_branch == null or .head_branch == "" or .head_branch == $default_branch)
 					| select((((.path // "") | if type == "string" then . else "" end) | sub("@.*$"; "")) == ".github/workflows/internal-review.yml")
+					| . as $wr
 					| ((.created_at // "") | if type == "string" then . else "" end) as $created
 					| ((.id // "") | tostring) as $run
 					| ((.display_title // "") | if type == "string" then . else "" end
 						| [match("^Internal: AI Review & Autofix \\[pr:([1-9][0-9]*)\\]$").captures[0].string] | first // "")
 					| select(. != "")
 					| select(($scoped | not) or (($since[.] // null) != null and $created >= $since[.]))
-					| {pr: ., run: $run} ] as $rows
+					| {pr: ., run: $run, cancelled: (($wr.conclusion // "") == "cancelled"),
+						detail: {run: $wr.id, status: ($wr.status // null), conclusion: ($wr.conclusion // null),
+							created_at: $created, run_attempt: ($wr.run_attempt // 1)}} ] as $all_rows
+		| [$all_rows[] | select(.cancelled | not) | {pr, run}] as $rows
 		| def tally: group_by(.) | map({key: .[0], value: length}) | from_entries;
 		{
 			truncated: ($total > $received),
+			runs: ($all_rows | group_by(.pr) | map({key: .[0].pr, value: [.[].detail]}) | from_entries),
 			raw: ([$rows[].pr] | tally),
 			excluded: [$rows[] | select($infra[.run] == true)],
 			counts: ([$rows[] | select($infra[.run] != true) | .pr] | tally)
@@ -382,6 +396,12 @@ review_sweep_round_counts()
 	printf '%s' "${cap_counts}" | jq -r '.excluded[]? | "REVIEW_ROUND_INFRA_EXCLUDED pr=\(.pr) run=\(.run) reason=infra_failed"' >&2 2>/dev/null || true
 	if [ -n "${cap_raw_file}" ] && [ ! -L "${cap_raw_file}" ]; then
 		printf '%s' "${cap_counts}" | jq -c '.raw' > "${cap_raw_file}" 2>/dev/null || true
+	fi
+	# Repair-run side output (issue #10712); cancelled runs are kept here.
+	if [ -n "${cap_runs_file}" ] && [ ! -L "${cap_runs_file}" ]; then
+		# window_start: the listing's created>= cutoff; the retry helper
+		# fails closed when the failed final CI is older than it.
+		printf '%s' "${cap_counts}" | jq -c --arg window_start "${cap_cutoff}" '{truncated: .truncated, window_start: $window_start, prs: .runs}' > "${cap_runs_file}" 2>/dev/null || true
 	fi
 	cap_summary="$(printf '%s' "${cap_counts}" | jq -r '"runs=\([.counts[]] | add // 0) prs=\(.counts | length) truncated=\(.truncated)"')"
 	echo "REVIEW_SWEEP_ROUND_CAP outcome=counted window_hours=${cap_window_hours} ${cap_summary}" >&2
