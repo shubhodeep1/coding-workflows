@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The steps can't be moved as the issue asks, so how should `tests-main-delta` be kept under its 20-minute limit (`timeout-minutes` stays 20, no new required job names)?\nChoices:\n- A: In scripts/ci_main_delta.sh `run-tests`, count the time the job has already used toward the deadline, so a slow checkout shortens the test window. The step then always ends early enough for the job to finish under about 15 minutes. `CI_MAIN_DELTA_TEST_TIMEOUT_SECS` (default 600) stays as the upper cap and keeps its name. (RECOMMENDED)\n- B: Lower the default of `CI_MAIN_DELTA_TEST_TIMEOUT_SECS` from 600 to a smaller fixed value (for example 420), keeping its 60-1080 valid range. Simple, but a slow checkout can still push the job over the warning.\n- C: Make the \"Checkout repository\" step of `tests-main-delta` cheaper, for example with a partial or shallower history fetch, while `select` can still diff from the last green base. This changes how the checkout works, and `select`'s history needs must be proven by tests.\n- D: A+C: limit the test window to the time left (A) and also make the checkout cheaper (C).\n- E: Change nothing in the delta job. Teach `scripts/ci_budget_watch.py` that this job reaching its deliberate timeout fallback is expected, so it stops opening this issue.\n## How I got there\n- I read the `tests-main-delta` and `tests-main-delta-shards` jobs in ci.yml, the `tests-system-python` header, and the `run-tests` deadline logic in scripts/ci_main_delta.sh.\n- The full suite ran in the same run (the 12 `tests-system-python` legs in the headroom table). That matches the timeout fallback.\n## Assumptions\n- The fix has to keep the delta selection and its `full_required` fallback contract, and every existing job and step name.\n- Open PR #10646 also touches .github/workflows/ci.yml, but it is about a duplicate-issue gate, not this job, so it isn't a blocker.\n## Missing context\n- I couldn't see the step timings of run 47600815260 beyond what the issue table shows. Whether 5m19s is a normal checkout time for this job or a one-off runner slowdown isn't known.",
+  "fingerprint": "eca41097069da0c7b2bbfef4e7b79abb0b22cdfb4a44ffbc89207e39a385101f",
+  "lineage": {
+    "issue_number": 10737,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47609192599",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47609192599",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261206044232_14ea1b09df",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10737,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47609192599"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10737 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-06T04:42:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
