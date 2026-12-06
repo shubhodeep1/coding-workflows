@@ -963,7 +963,21 @@ esac
 		jobs = workflow["jobs"]
 		derive_job = jobs["derive_check_name_key"]
 		triage_job = jobs["triage"]
-		self.assertEqual(triage_job["permissions"], {"contents": "read", "id-token": "write"})
+		# Issue-dedup-gate Phase 3: issues: write lets the post step write the
+		# duplicate-gate pending marker with the job token (both callers grant it).
+		self.assertEqual(triage_job["permissions"], {"contents": "read", "id-token": "write", "issues": "write"})
+		# The job token reaches only the post step, and GH_PAT never does.
+		for job_token_step in triage_job["steps"]:
+			job_token_step_text = json.dumps({key: job_token_step.get(key) for key in ("env", "with", "run")})
+			if job_token_step.get("name") == "Post check-failure triage issue":
+				self.assertEqual(job_token_step["env"]["CHECK_TRIAGE_JOB_TOKEN"], "${{ github.token }}")
+				self.assertNotIn("GH_PAT", job_token_step_text)
+			else:
+				self.assertNotIn("CHECK_TRIAGE_JOB_TOKEN", json.dumps(job_token_step.get("env") or {}), job_token_step.get("name"))
+		dedup_gate_step = _step(triage_job, name="Check triage candidate for a duplicate issue")
+		self.assertEqual(dedup_gate_step["env"]["CHECK_TRIAGE_STAGE"], "dedup-gate")
+		self.assertIs(dedup_gate_step["continue-on-error"], True)
+		self.assertNotIn("CHECK_TRIAGE_ISSUES_TOKEN", json.dumps(dedup_gate_step))
 		self.assertEqual(_step(triage_job, name="Checkout PR head (failing branch)")["with"]["token"], "${{ github.token }}")
 		stage_script = _step(triage_job, name="Stage workflow support files")["run"]
 		for filename in ("clarify_isolated_run.sh", "clarify_openrouter_broker.py", "clarify_sandbox/Dockerfile"):
