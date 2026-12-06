@@ -527,3 +527,256 @@ def test_agents_fragment_registers_both_prefixes() -> None:
 	for prefix in ("AUTOFIX_PUSH_PR_HEAD", "REVIEW_SWEEP_HEAD_DESYNC"):
 		assert f"- `{prefix}`" in text
 		assert f"LOG_PREFIX.name={prefix}" in text
+
+
+# ---------------------------------------------------------------------------
+# Idle head desync pass (issue #10734)
+# ---------------------------------------------------------------------------
+
+IDLE_AT = "2026-01-01T00:00:00Z"
+
+
+def _now_iso() -> str:
+	import datetime
+	return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _pr(number: int, *, head_ref: str | None = None, head_sha: str = OLD, head_repo: str = "o/r",
+		updated_at: str = IDLE_AT, labels: list[str] | None = None) -> dict:
+	return {
+		"number": number,
+		"head_ref": head_ref if head_ref is not None else f"ai/issue-{number + 100}",
+		"head_sha": head_sha,
+		"head_repo": head_repo,
+		"labels": labels or [],
+		"updated_at": updated_at,
+		"title": "t",
+		"body": "b",
+	}
+
+
+def _idle(tmp_path: Path, prs: list[dict], *, tip: str = NEW, heads: tuple[str, ...] = (OLD,),
+		flags: tuple[str, ...] = (), dry_run: str = "false", state: Path | None = None, tg: bool = True,
+		**env: str) -> subprocess.CompletedProcess:
+	(tmp_path / "branch_tip").write_text(tip + "\n", encoding="utf-8")
+	_heads(tmp_path, *heads)
+	_flags(tmp_path, *flags)
+	state_file = state if state is not None else tmp_path / "idle" / "state.json"
+	return _sweep_helper(tmp_path, "review_sweep_head_desync_idle_pass", "o/r", json.dumps(prs), str(state_file),
+		dry_run, tg=tg, **env)
+
+
+def _state(tmp_path: Path) -> dict:
+	return json.loads((tmp_path / "idle" / "state.json").read_text(encoding="utf-8"))
+
+
+def _summary(result: subprocess.CompletedProcess) -> str:
+	lines = [line for line in result.stderr.splitlines() if "outcome=idle_pass" in line]
+	assert len(lines) == 1, result.stderr
+	return lines[0]
+
+
+def test_idle_pass_resyncs_an_idle_desynced_pr(tmp_path: Path) -> None:
+	(tmp_path / "update_branch_expected").write_text(NEW, encoding="utf-8")
+	result = _idle(tmp_path, [_pr(5)], heads=(OLD, OLD, OTHER))
+	assert result.returncode == 0
+	assert result.stdout == "5\n"
+	puts = [json.loads(line) for line in _lines(tmp_path, "update_branch.log")]
+	assert len(puts) == 1 and f"expected_head_sha={NEW}" in puts[0]
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=desync pr=#5 pr_head={OLD} branch_tip={NEW} trigger=idle" in result.stderr
+	assert f"outcome=resynced pr=#5 pr_head={OLD} branch_tip={NEW} pr_head_new={OTHER} trigger=idle" in result.stderr
+	assert not _lines(tmp_path, "comments.log") and not _lines(tmp_path, "labels.log")
+	assert "checked=1 capped=0 desync=1 resynced=1 escalated=0" in _summary(result)
+	assert _state(tmp_path)["checked"]["5"]["head"] == OLD
+
+
+def test_idle_pass_in_sync_pr_costs_one_ref_read(tmp_path: Path) -> None:
+	result = _idle(tmp_path, [_pr(5)], tip=OLD)
+	assert result.returncode == 0
+	assert result.stdout == ""
+	calls = _lines(tmp_path, "calls.log")
+	assert len(calls) == 1 and "repos/o/r/git/ref/heads/ai/issue-105" in calls[0]
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync pr=#5 pr_head={OLD} trigger=idle" in result.stderr
+	assert not _lines(tmp_path, "update_branch.log") and not _lines(tmp_path, "comments.log")
+	assert "checked=1 capped=0 desync=0" in _summary(result)
+
+
+def test_idle_pass_does_not_read_a_non_idle_pr(tmp_path: Path) -> None:
+	result = _idle(tmp_path, [_pr(5, updated_at=_now_iso())])
+	assert result.returncode == 0
+	assert result.stdout == ""
+	assert not _lines(tmp_path, "calls.log")
+	assert "candidates=1 idle=0 recent=0 checked=0" in _summary(result)
+
+
+def test_idle_pass_per_tick_cap_holds(tmp_path: Path) -> None:
+	prs = [_pr(n, updated_at=f"2026-01-0{n}T00:00:00Z") for n in (5, 4, 3, 2, 1)]
+	result = _idle(tmp_path, prs, tip=OLD, PR_HEAD_DESYNC_IDLE_MAX_PER_TICK="2")
+	assert result.returncode == 0
+	refs = [line for line in _lines(tmp_path, "calls.log") if "/git/ref/heads/" in line]
+	assert len(refs) == 2
+	assert "ai/issue-101" in refs[0] and "ai/issue-102" in refs[1]
+	assert "checked=2 capped=3" in _summary(result)
+	assert sorted(_state(tmp_path)["checked"]) == ["1", "2"]
+
+
+def test_idle_pass_failed_read_fails_open(tmp_path: Path) -> None:
+	result = _idle(tmp_path, [_pr(5)], flags=("ref_fails",))
+	assert result.returncode == 0
+	assert result.stdout == ""
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed pr=#5 rc=1 trigger=idle" in result.stderr
+	assert not _lines(tmp_path, "update_branch.log")
+	assert not _lines(tmp_path, "comments.log") and not _lines(tmp_path, "labels.log")
+	assert _state(tmp_path)["checked"]["5"]["head"] == OLD
+
+
+def test_idle_pass_skips_recently_checked_pr(tmp_path: Path) -> None:
+	import time
+	state = tmp_path / "idle" / "state.json"
+	state.parent.mkdir()
+	state.write_text(json.dumps({"v": 1, "checked": {"5": {"at": int(time.time()) - 60, "head": OLD}}}), encoding="utf-8")
+	result = _idle(tmp_path, [_pr(5)], tip=OLD)
+	assert not _lines(tmp_path, "calls.log")
+	assert "idle=1 recent=1 checked=0" in _summary(result)
+	# A different head is checked again.
+	result = _idle(tmp_path, [_pr(5, head_sha=OTHER)], tip=OTHER)
+	assert len(_lines(tmp_path, "calls.log")) == 1
+	assert _state(tmp_path)["checked"]["5"]["head"] == OTHER
+
+
+def test_idle_pass_skips_fork_labelled_and_non_pipeline_prs(tmp_path: Path) -> None:
+	prs = [
+		_pr(1, head_repo="fork/r"),
+		_pr(2, labels=["ai:needs-human"]),
+		_pr(3, head_ref="feature/x"),
+		_pr(4, head_ref="ai/issue-04"),
+		_pr(6, head_sha="abc"),
+	]
+	result = _idle(tmp_path, prs)
+	assert result.stdout == ""
+	assert not _lines(tmp_path, "calls.log")
+	assert "candidates=5 idle=0" in _summary(result)
+
+
+def test_idle_pass_checks_orchestrator_branches(tmp_path: Path) -> None:
+	result = _idle(tmp_path, [_pr(7, head_ref="orchestrator/project-1")], tip=OLD)
+	assert len(_lines(tmp_path, "calls.log")) == 1
+	assert "checked=1" in _summary(result)
+
+
+def test_idle_pass_refused_resync_parks_once(tmp_path: Path) -> None:
+	result = _idle(tmp_path, [_pr(5)], flags=("update_branch_fails",))
+	assert result.stdout == "5\n"
+	assert len(_lines(tmp_path, "comments.log")) == 1
+	assert len(_lines(tmp_path, "labels.log")) == 1
+	assert len(_lines(tmp_path, "alerts.log")) == 1
+	assert "resync=refused alert=sent trigger=idle" in result.stderr
+	assert "desync=1 resynced=0 escalated=1" in _summary(result)
+
+
+@pytest.mark.parametrize("env, reason", [
+	({"PR_HEAD_DESYNC_IDLE_HOURS": "0"}, "idle_disabled"),
+	({"PR_HEAD_DESYNC_IDLE_MAX_PER_TICK": "0"}, "idle_cap_zero"),
+	({"PR_HEAD_DESYNC_GUARD_ENABLED": "false"}, "disabled"),
+])
+def test_idle_pass_disabled_reads_nothing(tmp_path: Path, env: dict, reason: str) -> None:
+	result = _idle(tmp_path, [_pr(5)], **env)
+	assert result.returncode == 0 and result.stdout == ""
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason={reason} trigger=idle" in result.stderr
+	assert not _lines(tmp_path, "calls.log")
+	assert not (tmp_path / "idle" / "state.json").exists()
+
+
+def test_idle_pass_invalid_setting_uses_default(tmp_path: Path) -> None:
+	result = _idle(tmp_path, [_pr(5)], tip=OLD, PR_HEAD_DESYNC_IDLE_HOURS="abc", PR_HEAD_DESYNC_IDLE_MAX_PER_TICK="500")
+	assert "name=PR_HEAD_DESYNC_IDLE_HOURS default=6" in result.stderr
+	assert "name=PR_HEAD_DESYNC_IDLE_MAX_PER_TICK default=10" in result.stderr
+	assert "idle_hours=6 max_per_tick=10" in _summary(result)
+
+
+def test_idle_pass_dry_run_writes_nothing_and_keeps_state(tmp_path: Path) -> None:
+	state = tmp_path / "idle" / "state.json"
+	state.parent.mkdir()
+	original = json.dumps({"v": 1, "checked": {}})
+	state.write_text(original, encoding="utf-8")
+	result = _idle(tmp_path, [_pr(5)], dry_run="true")
+	assert result.stdout == "5\n"
+	assert "outcome=dry_run" in result.stderr and "trigger=idle" in result.stderr
+	assert not _lines(tmp_path, "update_branch.log") and not _lines(tmp_path, "comments.log")
+	assert state.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("kind", ["malformed", "symlink"])
+def test_idle_pass_invalid_state_file_fails_open(tmp_path: Path, kind: str) -> None:
+	state = tmp_path / "idle" / "state.json"
+	state.parent.mkdir()
+	if kind == "malformed":
+		state.write_text("{not json", encoding="utf-8")
+	else:
+		target = tmp_path / "elsewhere.json"
+		target.write_text(json.dumps({"v": 1, "checked": {}}), encoding="utf-8")
+		state.symlink_to(target)
+	result = _idle(tmp_path, [_pr(5)], tip=OLD)
+	assert result.returncode == 0
+	assert "outcome=state_unreadable trigger=idle" in result.stderr
+	assert len(_lines(tmp_path, "calls.log")) == 1
+	if kind == "symlink":
+		assert "outcome=state_write_failed" in result.stderr
+		assert json.loads((tmp_path / "elsewhere.json").read_text(encoding="utf-8")) == {"v": 1, "checked": {}}
+	else:
+		assert _state(tmp_path)["checked"]["5"]["head"] == OLD
+
+
+def test_idle_pass_prunes_closed_and_old_entries(tmp_path: Path) -> None:
+	import time
+	now = int(time.time())
+	state = tmp_path / "idle" / "state.json"
+	state.parent.mkdir()
+	state.write_text(json.dumps({"v": 1, "checked": {
+		"9": {"at": now - 60, "head": OLD},
+		"8": {"at": now - 60, "head": OLD},
+		"7": {"at": now - 13 * 3600, "head": OLD},
+	}}), encoding="utf-8")
+	_idle(tmp_path, [_pr(8, updated_at=_now_iso()), _pr(7, updated_at=_now_iso())])
+	assert sorted(_state(tmp_path)["checked"]) == ["8"]
+
+
+def test_capped_check_lines_carry_no_trigger_field(tmp_path: Path) -> None:
+	result = _check(tmp_path)
+	assert "trigger=" not in result.stderr
+
+
+def test_sweep_wires_the_idle_pass() -> None:
+	sweep = SWEEP_WF.read_text(encoding="utf-8")
+	assert "PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}" in sweep
+	assert "PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}" in sweep
+	restore = sweep.index("- name: Restore PR head desync idle state")
+	enumerate_step = sweep.index("- name: Enumerate open PRs and dispatch internal-review.yml")
+	save = sweep.index("- name: Save PR head desync idle state")
+	assert restore < enumerate_step < save
+	assert "uses: actions/cache/restore@" in sweep[restore:enumerate_step]
+	assert "restore-keys: pr-head-desync-idle-v1-" in sweep[restore:enumerate_step]
+	save_block = sweep[save:save + 600]
+	assert "uses: actions/cache/save@" in save_block
+	assert "key: pr-head-desync-idle-v1-${{ github.run_id }}-${{ github.run_attempt }}" in save_block
+	assert "${{ runner.temp }}/pr-head-desync-idle" in save_block
+	call = 'review_sweep_head_desync_idle_pass "${REPOSITORY}" "${prs_json}" "${RUNNER_TEMP}/pr-head-desync-idle/state.json" "${DRY_RUN:-false}"'
+	assert call in sweep
+	assert sweep.index(call) < sweep.index("mapfile -t rows < <(")
+	assert 'echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=head_desync trigger=idle head_ref=${head_ref}"' in sweep
+	# The helper carries its own defaults (CLAUDE.md §8).
+	helper = ROUND_CAP.read_text(encoding="utf-8")
+	assert '"${PR_HEAD_DESYNC_IDLE_HOURS:-6}"' in helper
+	assert '"${PR_HEAD_DESYNC_IDLE_MAX_PER_TICK:-10}"' in helper
+
+
+def test_readme_lists_the_idle_settings() -> None:
+	text = README.read_text(encoding="utf-8")
+	assert "| `PR_HEAD_DESYNC_IDLE_HOURS` |" in text
+	assert "| `PR_HEAD_DESYNC_IDLE_MAX_PER_TICK` |" in text
+
+
+def test_idle_agents_fragment_exists() -> None:
+	text = (REPO_ROOT / "agents.d" / "10734-pr-head-desync-idle.md").read_text(encoding="utf-8")
+	assert '<!-- agents: section="Workflow architecture" -->' in text
+	assert "review_sweep_head_desync_idle_pass" in text

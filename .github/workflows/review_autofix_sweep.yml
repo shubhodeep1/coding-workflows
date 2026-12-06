@@ -233,6 +233,19 @@ jobs:
           fi
           rm -f -- "${alert_file}"
 
+      # Idle PR head desync pass state (issue #10734): which idle pipeline
+      # PRs the enumerate step already checked, carried between ticks under a
+      # rolling key (the pattern of "Restore/Save queue backpressure state"
+      # in orchestrate_poll.yml). A miss reads as empty; the per-tick cap
+      # still bounds the reads.
+      - name: Restore PR head desync idle state
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/pr-head-desync-idle
+          key: pr-head-desync-idle-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pr-head-desync-idle-v1-
+
       - name: Enumerate open PRs and dispatch internal-review.yml
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -304,6 +317,12 @@ jobs:
           # round-cap text. 'false' off.
           PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
           PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          # Idle head desync pass (issue #10734): the same check on pipeline PRs
+          # (ai/issue-*, orchestrator/*) not updated for PR_HEAD_DESYNC_IDLE_HOURS
+          # (0 off), at most PR_HEAD_DESYNC_IDLE_MAX_PER_TICK branch-tip reads
+          # per tick (0 off), each PR at most once per IDLE_HOURS per head.
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Priority lane (issue #10048; scripts/pr_checks_lib.sh): a PR whose
           # verified linked issue carries a priority label is dispatched first,
           # and while its run waits in `queued` other dispatches are held back
@@ -761,6 +780,21 @@ jobs:
             read -r priority_lane_hold priority_lane_prs priority_lane_since < <(GH_TOKEN="${READ_TOKEN}" review_sweep_priority_lane_hold "${REPOSITORY}" "${sweep_default_branch}" "${prs_json}" "${RUNNER_TEMP}/priority-lane-hold.txt" || echo "false - -") || true
           fi
 
+          # Idle head desync pass (issue #10734, scripts/review_sweep_round_cap.sh):
+          # runs the #10385 check on idle pipeline PRs that never reach the
+          # round cap. It prints the PRs it resynced or parked (or whose head
+          # moved during the tick); the loop below skips them so nothing is
+          # dispatched on their stale snapshot head. Fail-open.
+          declare -A head_desync_idle_skip=()
+          if type review_sweep_head_desync_idle_pass >/dev/null 2>&1; then
+            mapfile -t head_desync_idle_handled < <(review_sweep_head_desync_idle_pass "${REPOSITORY}" "${prs_json}" "${RUNNER_TEMP}/pr-head-desync-idle/state.json" "${DRY_RUN:-false}" || true)
+            for head_desync_idle_pr in "${head_desync_idle_handled[@]}"; do
+              if [[ "${head_desync_idle_pr}" =~ ^[1-9][0-9]*$ ]]; then
+                head_desync_idle_skip["${head_desync_idle_pr}"]=1
+              fi
+            done
+          fi
+
           # Read into an array so counters survive the loop (no subshell pipe).
           mapfile -t rows < <(printf '%s' "${prs_json}" | jq -c '.[]')
 
@@ -780,6 +814,12 @@ jobs:
 
             if [ -n "${HEAD_REF_FILTER}" ] && ! printf '%s' "${head_ref}" | grep -qF "${HEAD_REF_FILTER}"; then
               skipped_filter=$((skipped_filter + 1))
+              continue
+            fi
+
+            if [ -n "${head_desync_idle_skip[${pr_number}]:-}" ]; then
+              echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=head_desync trigger=idle head_ref=${head_ref}"
+              skipped_round_cap=$((skipped_round_cap + 1))
               continue
             fi
 
@@ -1140,6 +1180,17 @@ jobs:
           done
 
           echo "AUTOFIX_SWEEP_END dispatched=${dispatched} skipped_active=${skipped_active} skipped_filter=${skipped_filter} skipped_skip_ai=${skipped_skip_ai} skipped_merge_queued=${skipped_merge_queued} failures=${failures} candidates=${total} snapshot_incomplete=${active_snapshot_incomplete} closed_smoke=${closed_smoke} skipped_approved_final_ci_failed=${skipped_approved_final_ci_failed} skipped_round_cap=${skipped_round_cap} skipped_priority_lane=${skipped_priority_lane} skipped_verdict_wait=${skipped_verdict_wait}"
+
+      # Saves the idle head desync state the enumerate step wrote (issue
+      # #10734). When it wrote none the save only warns, which
+      # continue-on-error absorbs.
+      - name: Save PR head desync idle state
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/pr-head-desync-idle
+          key: pr-head-desync-idle-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Non-retryable failure backfill (issue #7291): re-send a review/autofix
       # failure whose trusted current-head marker names a non-retryable reason
