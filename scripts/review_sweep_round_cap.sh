@@ -239,6 +239,9 @@
 #   than 2 x IDLE_HOURS is dropped only when its PR is not in <prs json> (a
 #   listed PR keeps its last check, so a pruned entry cannot rank as never
 #   checked; <prs json> is pre-filtered, so a PR left out briefly keeps it).
+#   A state that would exceed 65,000 bytes is trimmed before the write to 700
+#   entries (desync entries first, then the most recently checked;
+#   `::warning::... outcome=state_oversize`), so the reader never rejects it.
 #   Written atomically (temp file + mv), never through a symlink; nothing is
 #   written when <dry run> is true. A failed write only warns.
 #   Per PR: review_sweep_head_desync_check with READ_TOKEN (same cross-repo,
@@ -902,6 +905,13 @@ review_sweep_head_desync_idle_pass()
 			| [ split("\n")[] | select(test("^[1-9][0-9]* [0-9a-f]{40}( desync)?$")) | split(" ")
 				| {key: .[0], value: ({at: $now, head: .[1]} + (if .[2] == "desync" then {desync: true} else {} end))} ] | from_entries as $fresh
 			| {v: 1, checked: ($kept + $fresh)}' 2>/dev/null || true)"
+		# The reader above rejects a file over 65,536 bytes, so never write one:
+		# trim to 700 entries (at most ~90 bytes each), desync entries first, then
+		# the most recently checked. A trimmed PR only ranks as never checked.
+		if [ "${#hip_new_state}" -gt 65000 ]; then
+			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_oversize bytes=${#hip_new_state} trigger=idle" >&2
+			hip_new_state="$(printf '%s' "${hip_new_state}" | jq -c '.checked |= (to_entries | sort_by((.value.desync != true), -.value.at) | .[:700] | from_entries)' 2>/dev/null || true)"
+		fi
 		hip_dir="$(dirname -- "${hip_state_file}")"
 		hip_tmp=""
 		if [ -n "${hip_new_state}" ] && [ ! -L "${hip_state_file}" ] && [ ! -L "${hip_dir}" ] && mkdir -p -- "${hip_dir}" 2>/dev/null; then

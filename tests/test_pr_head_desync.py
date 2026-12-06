@@ -948,3 +948,29 @@ def test_idle_agents_fragment_exists() -> None:
 	# Only the architecture entry carries this headline: agents.md's log
 	# registry also names the helper, so the two checks above pass without it.
 	assert "Idle PR head desync pass (issue #10734" in text
+
+
+def test_idle_pass_trims_a_state_the_reader_would_reject(tmp_path: Path) -> None:
+	# The reader discards a file over 65,536 bytes; the writer must never
+	# produce one. 850 recent entries plus 10 fresh checks cross 65,000 bytes.
+	import time
+	now = int(time.time())
+	state = tmp_path / "idle" / "state.json"
+	state.parent.mkdir()
+	checked = {str(10000 + i): {"at": now - 60 - i, "head": OLD} for i in range(850)}
+	checked["10001"]["desync"] = True
+	state.write_text(json.dumps({"v": 1, "checked": checked}, separators=(",", ":")), encoding="utf-8")
+	assert state.stat().st_size <= 65536
+	prs = [_pr(n) for n in range(20001, 20011)]
+	result = _idle(tmp_path, prs, tip=OLD)
+	assert result.returncode == 0
+	assert "outcome=state_unreadable" not in result.stderr
+	assert "outcome=state_oversize" in result.stderr and "trigger=idle" in result.stderr
+	assert state.stat().st_size <= 65536
+	kept = _state(tmp_path)["checked"]
+	assert len(kept) == 700
+	assert kept["10001"]["desync"] is True
+	assert all(str(n) in kept for n in range(20001, 20011))
+	# The next tick reads the trimmed file back without a warning.
+	result = _idle(tmp_path, prs, tip=OLD)
+	assert "outcome=state_unreadable" not in result.stderr
