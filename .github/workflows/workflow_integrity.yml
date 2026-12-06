@@ -13,6 +13,12 @@ name: Workflow Wrapper Integrity
 # update_workflows.yml verifies them). Nothing from the consumer tree is
 # executed: both trees are read as git objects.
 #
+# A pull request run compares the head with the merge base of head and base
+# (from the compare API), not with the base tip, so a branch cut before a
+# wrapper sync does not "change" every managed wrapper (#10791). When the
+# merge base cannot be resolved or fetched it falls back to the base tip,
+# the stricter comparison. Push runs keep comparing with the old tip.
+#
 # On pull_request_target the caller wrapper runs from the base branch, so a
 # pull request cannot edit the check that judges it. The result is posted as
 # the commit status `coding-workflows/workflow-integrity` on the pull request
@@ -130,6 +136,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WORK: ${{ steps.inputs.outputs.work }}
+          MODE: ${{ steps.inputs.outputs.mode }}
           BASE_SHA: ${{ steps.inputs.outputs.base_sha }}
           HEAD_SHA: ${{ steps.inputs.outputs.head_sha }}
           DEFAULT_BRANCH: ${{ steps.inputs.outputs.default_branch }}
@@ -163,6 +170,8 @@ jobs:
             compare BASE HEAD RENDERED PROFILE SHA
                                     compare every managed wrapper in HEAD with the
                                     release-rendered copy; print one line per problem.
+            merge-base COMPARE_JSON print merge_base_commit.sha from a compare API
+                                    response; exit 1 unless it is a 40-hex SHA.
           """
           import json
           import os
@@ -307,6 +316,19 @@ jobs:
                   sys.exit(1)
 
 
+          def merge_base(compare_file):
+              try:
+                  with open(compare_file, encoding="utf-8") as handle:
+                      payload = json.load(handle)
+              except (OSError, ValueError):
+                  fail("merge_base_invalid")
+              commit = payload.get("merge_base_commit") if isinstance(payload, dict) else None
+              sha = commit.get("sha") if isinstance(commit, dict) else None
+              if not isinstance(sha, str) or not SHA_RE.match(sha):
+                  fail("merge_base_invalid")
+              print(sha)
+
+
           def main(argv):
               if len(argv) == 4 and argv[0] == "extract":
                   extract(argv[1], argv[2], argv[3])
@@ -316,6 +338,8 @@ jobs:
                   pin(argv[1])
               elif len(argv) == 6 and argv[0] == "compare":
                   compare(*argv[1:])
+              elif len(argv) == 2 and argv[0] == "merge-base":
+                  merge_base(argv[1])
               else:
                   sys.exit(2)
 
@@ -334,6 +358,29 @@ jobs:
 
           consumer_fetch "${HEAD_SHA}" || error_out head_fetch_failed
           python3 -I "${INTEGRITY_PY}" extract "${REPO_DIR}" "${HEAD_SHA}" "${WORK}/head" || error_out head_unreadable
+
+          # Pull request mode compares with the merge base of head and base
+          # (#10791): a branch cut before a wrapper sync on its base otherwise
+          # "changes" every managed wrapper it never touched. GitHub computes
+          # the merge base from the two validated SHAs; any failure keeps the
+          # base tip, which is the stricter comparison.
+          if [ "${MODE}" = "pull_request" ]; then
+            COMPARE_SOURCE=base_tip
+            COMPARE_REASON=none
+            MERGE_BASE_SHA=""
+            if ! gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=1" > "${WORK}/compare.json" 2>/dev/null; then
+              COMPARE_REASON=compare_failed
+            elif ! MERGE_BASE_SHA="$(python3 -I "${INTEGRITY_PY}" merge-base "${WORK}/compare.json")"; then
+              MERGE_BASE_SHA=""
+              COMPARE_REASON=merge_base_invalid
+            elif ! consumer_fetch "${MERGE_BASE_SHA}"; then
+              COMPARE_REASON=merge_base_fetch_failed
+            else
+              COMPARE_SOURCE=merge_base
+              BASE_SHA="${MERGE_BASE_SHA}"
+            fi
+            echo "WORKFLOW_INTEGRITY outcome=compare_base source=${COMPARE_SOURCE} base=${BASE_SHA:-none} reason=${COMPARE_REASON}"
+          fi
 
           # A push that creates a branch, or whose old tip is gone, is
           # compared with the default branch instead.

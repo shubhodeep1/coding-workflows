@@ -430,9 +430,11 @@ def test_force_merge_gate_distinguishes_debug_and_error_levels():
 	]
 	assert any("re-dispatched review_autofix" in line for line in debug_lines), debug_lines
 	assert any("Force-merging PR" in line for line in debug_lines), debug_lines
+	# The stuck auto-merge alert (#10791) runs later in the poller tail and
+	# pages at WARNING by contract, once per PR head; it is not sweep chatter.
 	assert not [
 		line for line in sweep.splitlines()
-		if "tg_send_msg" in line and '"WARNING"' in line
+		if "tg_send_msg" in line and '"WARNING"' in line and "Auto-merge stuck:" not in line
 	], "Routine sweep chatter must not page at WARNING."
 	gate_lines = [line for line in sweep.splitlines() if "_noop_gate_failure_alert \"" in line]
 	assert gate_lines, (

@@ -44974,7 +44974,7 @@ _conflict_sweep_list_failed="false"
 if ! STANDALONE_PRS="$(gh_retry gh pr list \
 	--repo "${GITHUB_REPOSITORY}" \
 	--state open \
-	--json number,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,headRepositoryOwner \
+	--json number,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,headRepositoryOwner,autoMergeRequest \
 	--limit 3000 2>/dev/null)"; then
 	STANDALONE_PRS="[]"
 	_conflict_sweep_list_failed="true"
@@ -46425,6 +46425,285 @@ run_review_gate_rate_limit_requeue_pass() {
 }
 
 run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE outcome=skipped reason=error rc=$?"
+
+# ---------------------------------------------------------------
+# Stuck auto-merge pass (issue #10791)
+# ---------------------------------------------------------------
+# A docs-only plan PR sat 15 days with auto-merge armed because its required
+# coding-workflows/workflow-integrity status failed once (the branch predated
+# a wrapper sync) and nothing re-ran it or flagged the stall. The stall
+# ladder and the idle-PR sweeps key off linked pipeline issues, so this pass
+# reads only the open-PR snapshot and does not depend on a linked issue or
+# on labels (ai:review-skipped PRs are covered).
+#
+# Input: the conflict sweep's STANDALONE_PRS snapshot (its one gh pr list
+# call also returns autoMergeRequest), filtered to non-draft PRs with
+# auto-merge armed. Zero armed PRs means zero extra calls; otherwise one
+# aliased GraphQL request per 30 armed PRs returns head SHA, changed files,
+# the head commit's check rollup with isRequired, and the last 100 comments.
+# The conflict sweep's own batch is left alone, so an isRequired error here
+# can never push it onto its per-PR REST fallback. Fail open: a failed list
+# read or a failed batch logs AUTOMERGE_STALL_SCAN outcome=skip
+# reason=prefetch_unavailable and the tick goes on.
+#
+# Per armed PR whose newest entry for a required check failed:
+#  - Stale-branch recovery (WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER): when the
+#    only failing required check is coding-workflows/workflow-integrity and the
+#    PR changes no file under .github/workflows/, update the branch from base
+#    (expected_head_sha = head) so the check re-runs on current wrappers. At
+#    most once per head and AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE per cycle.
+#  - Stuck alert (AUTOMERGE_STALL_ALERT): when a required check has failed for
+#    more than AUTOMERGE_STALL_ALERT_HOURS with auto-merge armed, park the PR in
+#    the needs-human digest and send a Telegram WARNING, once per head.
+# Both claim a marker comment first
+# (<!-- ai:automerge-stall:v1 head=<sha> recovered=<0|1> alerted=<0|1> -->),
+# PATCHed in place; only the pipeline login's marker counts and a marker for
+# another head resets both flags. A failed marker write skips the action.
+# Known gap: consumers on the core install profile do not run the poller,
+# so only the workflow_integrity.yml merge-base comparison protects them.
+AUTOMERGE_STALL_MARKER_TAG="ai:automerge-stall:v1"
+AUTOMERGE_STALL_INTEGRITY_CONTEXT="coding-workflows/workflow-integrity"
+
+# _automerge_stall_decide <alias_node_json> <trusted_login> <now_epoch>
+# Pure jq: prints one compact JSON object
+# {number, state, head, armed, armed_at, required_failing: [{name, at}],
+#  integrity_only, checks_complete, files_complete, touches_workflows,
+#  cross_repo, marker: {comment_id, head, recovered, alerted} | null,
+#  stuck_since, stuck_hours}, or nothing on malformed input.
+# A required check counts as failing only when the newest entry for its name
+# on the head commit failed; an unfinished check run counts as newest.
+_automerge_stall_decide() {
+	local node="${1:-}" login="${2:-}" now="${3:-0}"
+	[[ "${now}" =~ ^[0-9]+$ ]] || now=0
+	printf '%s' "${node}" | jq -c --arg login "${login}" --argjson now "${now}" --arg integrity "${AUTOMERGE_STALL_INTEGRITY_CONTEXT}" '
+		def ts: if type == "string" and . != "" then (try fromdateiso8601 catch null) else null end;
+		def status_failed: . == "FAILURE" or . == "ERROR";
+		def run_failed: . == "FAILURE" or . == "TIMED_OUT" or . == "CANCELLED" or . == "ACTION_REQUIRED" or . == "STARTUP_FAILURE";
+		select(type == "object")
+		| . as $n
+		| ($n.headRefOid // "") as $head
+		| ((($n.commits.nodes // []) | if type == "array" then last else null end) // {} | .commit // {}) as $commit
+		| ($commit.statusCheckRollup.contexts // {}) as $ctx
+		| (($ctx.nodes | type) == "array" and (($ctx.totalCount // 0) <= 100) and ($commit.oid == $head)) as $checks_complete
+		| (if $commit.oid == $head then [($ctx.nodes // [])[] | select(type == "object")
+			| if .__typename == "StatusContext" then {name: (.context // ""), req: (.isRequired == true), failed: ((.state // "") | status_failed), at: (.createdAt // "")}
+			  elif .__typename == "CheckRun" then {name: (.name // ""), req: (.isRequired == true), failed: ((.conclusion // "") | run_failed), at: (.completedAt // "9999-12-31T23:59:59Z")}
+			  else empty end
+			| select(.name != "")] else [] end) as $entries
+		| [$entries | group_by(.name)[] | sort_by(.at) | last | select(.req and .failed) | {name, at}] as $failing
+		| (($n.files.nodes | type) == "array" and (($n.files.totalCount // 0) <= 100)) as $files_complete
+		| any(($n.files.nodes // [])[]?; ((.path // "") | startswith(".github/workflows/"))) as $touches
+		| ([($n.comments.nodes // [])[]? | select($login != "" and ((.author.login // "") == $login))
+			| .databaseId as $id
+			| (.body // "") | capture("(?:\\A|\n)<!-- ai:automerge-stall:v1 head=(?<head>[0-9a-f]{40}) recovered=(?<recovered>[01]) alerted=(?<alerted>[01]) -->(?=\r?\n|\\z)")?
+			| {comment_id: $id, head, recovered, alerted}] | last) as $marker
+		| (($n.autoMergeRequest.enabledAt // null) | ts) as $armed_at
+		| ([$failing[] | .at | ts | select(. != null)] | min) as $oldest
+		| ([$armed_at, $oldest] | map(select(. != null)) | max) as $stuck
+		| {
+			number: ($n.number // null),
+			state: ($n.state // ""),
+			head: $head,
+			armed: (($n.autoMergeRequest | type) == "object"),
+			armed_at: $armed_at,
+			required_failing: $failing,
+			integrity_only: (($failing | map(.name)) == [$integrity]),
+			checks_complete: $checks_complete,
+			files_complete: $files_complete,
+			touches_workflows: $touches,
+			cross_repo: ($n.isCrossRepository != false),
+			marker: $marker,
+			stuck_since: $stuck,
+			stuck_hours: (if $stuck == null then 0 else ((($now - $stuck) / 3600) | floor) end)
+		}' 2>/dev/null || true
+}
+
+# _automerge_stall_write_marker <pr> <comment_id|""> <head> <recovered> <alerted> <text>
+# PATCHes the trusted marker comment, or POSTs the first one. Returns non-zero
+# when the write fails, so the caller skips the action it was claiming.
+_automerge_stall_write_marker() {
+	local pr="$1" comment_id="$2" head="$3" recovered="$4" alerted="$5" text="$6" body
+	body="${text}
+
+<!-- ${AUTOMERGE_STALL_MARKER_TAG} head=${head} recovered=${recovered} alerted=${alerted} -->"
+	if [[ "${comment_id}" =~ ^[1-9][0-9]*$ ]]; then
+		gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" -X PATCH -f body="${body}" >/dev/null 2>&1
+	else
+		gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1
+	fi
+}
+
+# run_automerge_stall_pass: one pass per cycle; always returns 0.
+run_automerge_stall_pass() {
+	local repo="${GITHUB_REPOSITORY:-}" recover_enabled alert_enabled hours max_recover
+	local armed_list armed_count=0 recovered=0 alerted=0 recover_attempts=0 login="" now
+	local -a armed_prs=()
+	local offset i num aliases query response node decision line
+	local head nfail names integrity_only checks_ok files_ok touches cross state
+	local m_id m_head m_rec m_alert stuck_hours keep_rec keep_alert reason
+	local recovery_ran park_state send_state msg_id outcome park_reason
+	echo ""
+	echo "========================================"
+	echo "Stuck auto-merge pass"
+	echo "========================================"
+	recover_enabled="${WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED:-true}"
+	alert_enabled="${AUTOMERGE_STALL_ALERT_ENABLED:-true}"
+	hours="${AUTOMERGE_STALL_ALERT_HOURS:-24}"
+	[[ "${hours}" =~ ^[0-9]{1,5}$ ]] || hours=24
+	hours=$((10#${hours}))
+	max_recover="${AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE:-5}"
+	[[ "${max_recover}" =~ ^[0-9]{1,3}$ ]] || max_recover=5
+	max_recover=$((10#${max_recover}))
+	if [ "${recover_enabled}" = "false" ] && { [ "${alert_enabled}" = "false" ] || [ "${hours}" -eq 0 ]; }; then
+		echo "AUTOMERGE_STALL_SCAN outcome=skip reason=disabled"
+		return 0
+	fi
+	if [ "${_conflict_sweep_list_failed:-false}" = "true" ]; then
+		echo "AUTOMERGE_STALL_SCAN outcome=skip reason=prefetch_unavailable"
+		return 0
+	fi
+	if ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		echo "AUTOMERGE_STALL_SCAN outcome=skip reason=invalid_repository"
+		return 0
+	fi
+	armed_list="$(printf '%s' "${STANDALONE_PRS:-[]}" | jq -r '.[]? | select(type == "object" and (.autoMergeRequest | type) == "object" and .isDraft != true) | .number // empty' 2>/dev/null || true)"
+	while IFS= read -r num; do
+		[[ "${num}" =~ ^[1-9][0-9]*$ ]] || continue
+		armed_prs+=("${num}")
+	done < <(printf '%s\n' "${armed_list}" | sort -n -u)
+	armed_count="${#armed_prs[@]}"
+	if [ "${armed_count}" -eq 0 ]; then
+		echo "AUTOMERGE_STALL_SCAN outcome=ok armed=0 recovered=0 alerted=0"
+		return 0
+	fi
+	unblock_trusted_login >/dev/null || true
+	login="${UNBLOCK_TRUSTED_LOGIN:-}"
+	now="$(date -u +%s)"
+	for (( offset=0; offset<armed_count; offset+=30 )); do
+		aliases=""
+		for (( i=offset; i<offset+30 && i<armed_count; i++ )); do
+			num="${armed_prs[${i}]}"
+			aliases+="p${num}: pullRequest(number: ${num}) { number state isCrossRepository headRefOid autoMergeRequest { enabledAt } labels(first: 30) { nodes { name } } files(first: 100) { totalCount nodes { path } } commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on StatusContext { context state createdAt isRequired(pullRequestNumber: ${num}) } ... on CheckRun { name conclusion completedAt isRequired(pullRequestNumber: ${num}) } } } } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
+		done
+		query="query { repository(owner: \"${repo%%/*}\", name: \"${repo#*/}\") { ${aliases} } }"
+		# Audited before adding: the conflict sweep's 30-PR GraphQL batch is the
+		# only per-PR read in this tail and must not carry isRequired/files (an
+		# error there drops its whole batch to per-PR REST); this request runs
+		# only for auto-merge-armed PRs, one per 30.
+		# gh-loop-ok: one batched GraphQL request per 30 armed PRs, not per PR
+		if ! response="$(gh_retry gh api graphql -f query="${query}" 2>/dev/null)" ||
+			! printf '%s' "${response}" | jq -e '((.errors? // []) | length) == 0 and (.data.repository | type) == "object"' >/dev/null 2>&1; then
+			echo "AUTOMERGE_STALL_SCAN outcome=skip reason=prefetch_unavailable batch_offset=${offset}"
+			continue
+		fi
+		for (( i=offset; i<offset+30 && i<armed_count; i++ )); do
+			num="${armed_prs[${i}]}"
+			node="$(printf '%s' "${response}" | jq -c --arg key "p${num}" '.data.repository[$key] // empty' 2>/dev/null || true)"
+			[ -n "${node}" ] || continue
+			decision="$(_automerge_stall_decide "${node}" "${login}" "${now}")"
+			[ -n "${decision}" ] || continue
+			line="$(printf '%s' "${decision}" | jq -r --argjson num "${num}" '
+				if .number != $num then empty else
+				[.state, .head, (.required_failing | length | tostring),
+				 (.required_failing | map(.name | gsub("[^A-Za-z0-9 _./:()-]"; "_")) | join(",")),
+				 (.integrity_only | tostring), (.checks_complete | tostring), (.files_complete | tostring),
+				 (.touches_workflows | tostring), (.cross_repo | tostring),
+				 ((.marker.comment_id // "") | tostring), (.marker.head // ""), (.marker.recovered // "0"), (.marker.alerted // "0"),
+				 (.stuck_hours | tostring)] | join("|") end' 2>/dev/null || true)"
+			[ -n "${line}" ] || continue
+			IFS='|' read -r state head nfail names integrity_only checks_ok files_ok touches cross m_id m_head m_rec m_alert stuck_hours <<< "${line}"
+			[ "${state}" = "OPEN" ] || continue
+			[[ "${head}" =~ ^[0-9a-f]{40}$ ]] || continue
+			[[ "${nfail}" =~ ^[0-9]+$ ]] && [ "${nfail}" -gt 0 ] || continue
+			[[ "${stuck_hours}" =~ ^-?[0-9]+$ ]] || stuck_hours=0
+			# A marker for another head carries no state for this one.
+			keep_rec="0" keep_alert="0"
+			if [ "${m_head}" = "${head}" ]; then
+				keep_rec="${m_rec}"
+				keep_alert="${m_alert}"
+			fi
+			recovery_ran="false"
+			reason=""
+			if [ "${recover_enabled}" = "false" ]; then reason="disabled"
+			elif [ "${integrity_only}" != "true" ]; then reason="not_integrity_only"
+			elif [ "${checks_ok}" != "true" ]; then reason="checks_unverified"
+			elif [ "${files_ok}" != "true" ]; then reason="files_unverified"
+			elif [ "${touches}" != "false" ]; then reason="workflow_files_changed"
+			elif [ "${cross}" != "false" ]; then reason="fork_head"
+			elif [ "${keep_rec}" = "1" ]; then reason="already_attempted"
+			elif [ -z "${login}" ]; then reason="identity_unavailable"
+			elif [ "${recover_attempts}" -ge "${max_recover}" ]; then reason="cycle_cap"
+			fi
+			if [ -n "${reason}" ]; then
+				echo "WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER pr=${num} head=${head} outcome=skip reason=${reason}"
+			else
+				recover_attempts=$((recover_attempts + 1))
+				recovery_ran="true"
+				# gh-loop-ok: marker claim before update-branch, capped by AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE
+				if ! _automerge_stall_write_marker "${num}" "${m_id}" "${head}" "1" "${keep_alert}" \
+					"Auto-merge is armed but the required \`${AUTOMERGE_STALL_INTEGRITY_CONTEXT}\` status failed on \`${head:0:7}\`; the pipeline updated the branch from its base so the check re-runs on the current wrappers."; then
+					echo "WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER pr=${num} head=${head} outcome=skip reason=marker_write_failed"
+				else
+					# gh-loop-ok: one update-branch per head, capped by AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE
+					if gh_retry gh api "repos/${repo}/pulls/${num}/update-branch" -X PUT -f expected_head_sha="${head}" >/dev/null 2>&1; then
+						recovered=$((recovered + 1))
+						echo "WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER pr=${num} head=${head} outcome=requested reason=none"
+					else
+						echo "WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER pr=${num} head=${head} outcome=failed reason=update_rejected"
+					fi
+				fi
+			fi
+			# Stuck alert: once per head, never in the cycle that tried recovery.
+			[ "${alert_enabled}" != "false" ] || continue
+			[ "${hours}" -gt 0 ] || continue
+			[ "${recovery_ran}" = "false" ] || continue
+			[ "${stuck_hours}" -ge "${hours}" ] || continue
+			if [ "${keep_alert}" = "1" ]; then
+				continue
+			fi
+			if [ -z "${login}" ]; then
+				echo "AUTOMERGE_STALL_ALERT pr=${num} head=${head} hours=${stuck_hours} checks=${names// /_} outcome=skip reason=identity_unavailable"
+				continue
+			fi
+			# gh-loop-ok: marker claim before the alert, once per head
+			if ! _automerge_stall_write_marker "${num}" "${m_id}" "${head}" "${keep_rec}" "1" \
+				"Auto-merge is armed but required check(s) ${names} have failed on \`${head:0:7}\` for ${stuck_hours}h. The pipeline flagged this PR for a person."; then
+				echo "AUTOMERGE_STALL_ALERT pr=${num} head=${head} hours=${stuck_hours} checks=${names// /_} outcome=skip reason=marker_write_failed"
+				continue
+			fi
+			alerted=$((alerted + 1))
+			park_reason="${names} failed on ${head:0:7} for ${stuck_hours}h with auto-merge armed"
+			park_state="ok"
+			if [ "${NEEDS_HUMAN_DIGEST_ENABLED:-true}" = "false" ]; then
+				park_state="disabled"
+			elif [ ! -f scripts/operator_step_issue.py ]; then
+				park_state="support_missing"
+			elif ! PYTHONDONTWRITEBYTECODE=1 python3 scripts/operator_step_issue.py needs-human park \
+				--repo "${repo}" --item "${num}" --kind pr --stop automerge-stall \
+				--reason "${park_reason}" --link "https://github.com/${repo}/pull/${num}" \
+				--trusted-login "${login}" >/dev/null 2>&1; then
+				park_state="failed"
+			fi
+			send_state="ok"
+			msg_id="$(tg_send_msg "Auto-merge stuck: PR #${num} has required check(s) ${names} failing on ${head:0:7} for ${stuck_hours}h with auto-merge armed. It will not merge until someone fixes or re-runs them."$'\n'"PR: $(_gh_url "pull/${num}")" "WARNING" 2>/dev/null)" || send_state="failed"
+			[ -n "${msg_id}" ] || send_state="failed"
+			outcome="alerted"
+			reason="none"
+			if [ "${send_state}" != "ok" ]; then
+				outcome="send_failed"
+				reason="telegram"
+			elif [ "${park_state}" = "failed" ]; then
+				outcome="park_failed"
+				reason="park"
+			fi
+			echo "AUTOMERGE_STALL_ALERT pr=${num} head=${head} hours=${stuck_hours} checks=${names// /_} outcome=${outcome} reason=${reason} park=${park_state}"
+		done
+	done
+	echo "AUTOMERGE_STALL_SCAN outcome=ok armed=${armed_count} recovered=${recovered} alerted=${alerted}"
+	return 0
+}
+
+run_automerge_stall_pass || echo "AUTOMERGE_STALL_SCAN outcome=skip reason=error rc=$?"
 
 # --- issue_dedup_gate_pending_tick (issue-dedup-gate Phase 3, Refs #10644) ---
 # Retries check-failure triage candidates the duplicate-issue gate held: when

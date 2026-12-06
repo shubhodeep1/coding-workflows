@@ -7,6 +7,7 @@ git repositories.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -360,6 +361,103 @@ def test_extract_rejects_non_sha_input(checker, consumer, tmp_path) -> None:
 	assert result.returncode == 1
 	assert result.stdout.strip() == "invalid_sha"
 	assert re.fullmatch(r"[0-9a-f]{40}", _git(consumer, "rev-parse", "HEAD"))
+
+
+
+# ── Pull request mode compares with the merge base (#10791) ──────────────
+
+
+def _compare_payload(tmp_path: Path, name: str, payload: object) -> Path:
+	path = tmp_path / name
+	path.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
+	return path
+
+
+def test_merge_base_subcommand_reads_compare_json(checker, tmp_path) -> None:
+	good = _compare_payload(tmp_path, "good.json", {"merge_base_commit": {"sha": RELEASE_SHA}, "status": "behind"})
+	result = _run(checker, "merge-base", str(good))
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert result.stdout.strip() == RELEASE_SHA
+	bad_payloads = [
+		{},
+		[],
+		{"merge_base_commit": None},
+		{"merge_base_commit": {}},
+		{"merge_base_commit": {"sha": "A" * 40}},
+		{"merge_base_commit": {"sha": "a" * 39}},
+		{"merge_base_commit": {"sha": "g" * 40}},
+		{"merge_base_commit": {"sha": RELEASE_SHA + "\n" + OTHER_SHA}},
+		"not json",
+	]
+	for idx, payload in enumerate(bad_payloads):
+		result = _run(checker, "merge-base", str(_compare_payload(tmp_path, f"bad{idx}.json", payload)))
+		assert result.returncode == 1, payload
+		assert result.stdout.strip() == "merge_base_invalid", payload
+	assert _run(checker, "merge-base", str(tmp_path / "missing.json")).returncode == 1
+
+
+def _branch_behind_wrapper_sync(consumer: Path) -> tuple[str, str]:
+	"""Commit A (wrappers at an old release), then main syncs them (B)."""
+	old = _commit(consumer, _pristine(OTHER_SHA), "wrappers at the old release")
+	synced = _commit(consumer, _pristine(RELEASE_SHA), "wrapper sync")
+	_git(consumer, "checkout", "-q", "--detach", old)
+	return old, synced
+
+
+def test_docs_only_pr_behind_wrapper_sync_passes_against_merge_base(checker, consumer, tmp_path) -> None:
+	old, synced = _branch_behind_wrapper_sync(consumer)
+	(consumer / "docs").mkdir()
+	(consumer / "docs" / "plan.md").write_text("# plan\n", encoding="utf-8")
+	head = _commit(consumer, {}, "docs only")
+	assert _git(consumer, "merge-base", synced, head) == old
+	compare_json = _compare_payload(tmp_path, "compare.json", {"merge_base_commit": {"sha": old}})
+	merge_base = _run(checker, "merge-base", str(compare_json))
+	assert merge_base.returncode == 0 and merge_base.stdout.strip() == old
+	head_dir = _extract(checker, consumer, head, tmp_path / "h")
+	against_merge_base = _run(checker, "detect", str(_extract(checker, consumer, old, tmp_path / "mb")), str(head_dir))
+	assert against_merge_base.returncode == 0
+	assert against_merge_base.stdout.strip() == ""
+	# The old comparison with the base tip reports every wrapper the sync touched.
+	against_tip = _run(checker, "detect", str(_extract(checker, consumer, synced, tmp_path / "tip")), str(head_dir))
+	assert set(against_tip.stdout.strip().split(",")) == set(PRISTINE)
+
+
+def test_pr_editing_a_wrapper_is_still_checked_against_merge_base(checker, consumer, tmp_path) -> None:
+	old, _synced = _branch_behind_wrapper_sync(consumer)
+	tampered = _render("ai-plan.yml", OTHER_SHA) + "# local tweak\n"
+	head = _commit(consumer, {"ai-plan.yml": tampered}, "edit a wrapper")
+	base_dir = _extract(checker, consumer, old, tmp_path / "mb")
+	head_dir = _extract(checker, consumer, head, tmp_path / "h")
+	detected = _run(checker, "detect", str(base_dir), str(head_dir))
+	assert detected.stdout.strip() == "ai-plan.yml"
+	# The changed wrapper then goes through the release comparison and fails.
+	result = _run(checker, "compare", str(base_dir), str(head_dir), str(_rendered_dir(tmp_path, OTHER_SHA)), str(_profile(tmp_path, ["ai-clarify.yml", "ai-plan.yml"])), OTHER_SHA)
+	assert result.returncode == 1
+	assert "modified file=ai-plan.yml" in result.stdout.splitlines()
+
+
+def test_pull_request_mode_resolves_the_merge_base_before_detect() -> None:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	trees = next(step for step in workflow["jobs"]["integrity"]["steps"] if step.get("id") == "trees")
+	assert trees["env"]["MODE"] == "${{ steps.inputs.outputs.mode }}"
+	assert trees["env"]["GH_TOKEN"] == "${{ github.token }}"
+	run = trees["run"]
+	head_extract = run.index('extract "${REPO_DIR}" "${HEAD_SHA}" "${WORK}/head"')
+	mode_gate = run.index('if [ "${MODE}" = "pull_request" ]; then')
+	compare_call = run.index('gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=1" > "${WORK}/compare.json"')
+	parse = run.index('python3 -I "${INTEGRITY_PY}" merge-base "${WORK}/compare.json"')
+	fetch = run.index('consumer_fetch "${MERGE_BASE_SHA}"')
+	adopt = run.index('BASE_SHA="${MERGE_BASE_SHA}"')
+	log = run.index("WORKFLOW_INTEGRITY outcome=compare_base source=${COMPARE_SOURCE} base=${BASE_SHA:-none} reason=${COMPARE_REASON}")
+	base_extract = run.index('extract "${REPO_DIR}" "${BASE_SHA}" "${WORK}/base"')
+	detect = run.index('"${INTEGRITY_PY}" detect')
+	assert head_extract < mode_gate < compare_call < parse < fetch < adopt < log < base_extract < detect
+	# Failures keep the base tip; the push-mode fallback block is unchanged.
+	assert "COMPARE_SOURCE=base_tip" in run and "COMPARE_REASON=compare_failed" in run
+	assert "COMPARE_REASON=merge_base_invalid" in run and "COMPARE_REASON=merge_base_fetch_failed" in run
+	assert 'if [ -z "${BASE_SHA}" ] || ! consumer_fetch "${BASE_SHA}"; then' in run
+	resolve = next(step for step in workflow["jobs"]["integrity"]["steps"] if step.get("id") == "inputs")["run"]
+	assert 'MODE=push' in resolve and 'BASE_SHA="${PUSH_BEFORE}"' in resolve
 
 
 # ── Sync side: ALLOW_WORKFLOW_EDITS no longer stops wrapper updates ───────
