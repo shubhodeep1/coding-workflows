@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/render_validation_templates.py:588-597 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In verify_env_overrides_rendered, the `if bool_null_word_keys: raise EnvOverridesNotRenderedError(...)` check runs before `if missing: raise _refuse(missing)`, so when a YAML 1.2 bool/null-word key is present, the error lists only those keys and leaves out any other keys the family templates dropped or altered.\n  WHY: The render still fails closed (exit 1, nothing written), so the only harm is an incomplete diagnosis: the operator has to rename the bool/null-word key and render again before the other missing keys are reported; every reviewer rated it NIT (mapped to low), there was no severity disagreement, and no test covers the co-missing case.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/render_validation_templates.py:verify_env_overrides_rendered, lines 588-597. The check \"if bool_null_word_keys: raise EnvOverridesNotRenderedError(...)\" runs before \"if missing: raise _refuse(missing)\". | severity=NIT | confidence=4\n  PROBLEM: When a key matches the YAML 1.2 bool/null-word pattern, the error names only those keys and leaves out other keys in `missing` that the templates dropped or altered. Example: {TRUE: \"x\", OTHER: \"y\"} reports only TRUE on the first run.\n  WHY: The render still fails closed (exit 1, nothing written), but one extra render cycle is needed to see the remaining keys. Suggested fix (about 3 lines): add \"; also missing or altered: <keys>\" built from `other_missing`, keys only and never values. (1 related item: hardening suggestion for lines 591-595 with the same fix, HARDENING_RISK_SCORE: 1)\n- TASK COMPLETENESS: NONE. All three #10750 deliverables are present; the validate.env.j2, ports and healthcheck work is tracked in follow-up #10774, so it is not counted as a gap.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/render_validation_templates.py:588-597 | severity=NIT | confidence=3\n  PROBLEM: In verify_env_overrides_rendered, the YAML 1.2 boolean/null-word key check runs before the check that reports every key in 'missing', so other missing keys are hidden when a bool-word key is present.\n  WHY: The operator has to run the renderer several times to find all missing or altered keys, because a single failure message does not report them all.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/render_validation_templates.py:lines 588-597 (verify_env_overrides_rendered, the new bool_null_word_keys branch introduced in the LAST RUN DIFF) | severity=NIT | confidence=4\n  PROBLEM: The early raise at lines 591-595 names only the bool/null-word keys (e.g. `TRUE`), so the `raise _refuse(missing)` at lines 596-597 never runs and co-missing dropped keys (e.g. `DROP_ME`) go unreported. No test in tests/test_render_validation_templates_env_overrides.py covers this case, because test_yaml12_bool_null_word_keys_are_refused pairs each key with `PLAIN_OK`.\n  WHY: The operator follows the rename instruction and only learns of `DROP_ME` on the next run. The render still fails closed (exit 1, nothing written), so this is a diagnostic-completeness defect only; about 3-5 lines would fix it. (1 related item: hardening suggestion to compute `other_missing` and add a keys-only clause, ~4 lines, HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/render_validation_templates.py:verify_env_overrides_rendered, lines 588-595 | severity=NIT | confidence=4\n  PROBLEM: When `missing` contains both a YAML bool/null-word key and another missing or altered override key, the bool/null branch reports only the bool/null-word keys and exits before `_refuse(missing)`.\n  WHY: For a manifest containing `TRUE` and an override that the family template dropped, the error leaves out the dropped key, so the operator has to fix the bool/null key and render again before learning about it. (HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/render_validation_templates.py:lines 588-595 (bool_null_word_keys early raise, ahead of the generic refuse at lines 596-597) | severity=NIT | confidence=4\n  PROBLEM: When env_overrides contains both a YAML 1.2 bool/null-word key and keys the templates dropped or altered, the early `if bool_null_word_keys: raise EnvOverridesNotRenderedError(...)` lists only the bool/null-word keys, and the `if missing: raise _refuse(missing)` path at lines 596-597 is never reached.\n  WHY: With {TRUE: \"x\", OTHER_FLAG: \"y\"} and a template that omits OTHER_FLAG, the first run names only TRUE, so the operator needs an extra cycle. The render still fails closed (exit 1, nothing written), so the impact is diagnostic only. (1 related item: hardening suggestion for lines 591-595 to add a keys-only \"missing or altered: ...\" clause, 3 lines, HARDENING_RISK_SCORE: 1)\n- TASK COMPLETENESS: NONE. All three #10750 deliverables are present; the validate.env.j2 work was deferred to follow-up #10774, so it is not a gap.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2d21f6eb301f1538e8390b454fa35aea7c3afd988f6d545d581d47e45e5fe1e6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10752,
+    "run_id": "47667652279",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47667652279",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206160707_d87e6850cf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10752,
+    "run_id": "47667652279"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T16:07:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
