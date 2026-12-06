@@ -98,7 +98,8 @@ jobs:
     # for engine setup and about 10 for delivery and Telegram, plus headroom.
     # The audit runs as steps of this job, the only job the 06:00 event runs,
     # so the event still takes one runner (§26).
-    timeout-minutes: 100
+    # 100 -> 130 for the act stage (#10602 / plan docs/plans/issue-pr-audit-act-and-operator-steps-plan.md): about 10 for the act steps, at most 15 for the private pass, 5 headroom.
+    timeout-minutes: 130
     permissions:
       contents: read
       actions: read
@@ -622,6 +623,7 @@ jobs:
           ISSUE_PR_AUDIT_COMMITS_FLAG: ${{ vars.ISSUE_PR_AUDIT_COMMITS_FLAG || '8' }}
           ISSUE_PR_AUDIT_STALL_HOURS: ${{ vars.ISSUE_PR_AUDIT_STALL_HOURS || '24' }}
           ISSUE_PR_AUDIT_BLOCKED_LABELS: ${{ vars.ISSUE_PR_AUDIT_BLOCKED_LABELS || '' }}
+          ISSUE_PR_AUDIT_TRACKER_LABELS: ${{ vars.ISSUE_PR_AUDIT_TRACKER_LABELS || '' }}
           ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS: ${{ vars.ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS || '10' }}
           ISSUE_PR_AUDIT_REDACT_PRIVATE_IN_PUBLIC: ${{ vars.ISSUE_PR_AUDIT_REDACT_PRIVATE_IN_PUBLIC || 'true' }}
         run: bash scripts/issue_pr_audit_run.sh collect
@@ -643,6 +645,43 @@ jobs:
           ISSUE_PR_AUDIT_TIMEOUT_MINUTES: ${{ vars.ISSUE_PR_AUDIT_TIMEOUT_MINUTES || '35' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/issue_pr_audit_run.sh analyze
+
+      # #10602: one ai:audit-fix issue per untracked fix plan (at most
+      # ISSUE_PR_AUDIT_ACT_MAX_ISSUES a run), before delivery so the state
+      # update records the reports whose plans are all filed.
+      - name: File issue and PR audit fix issues
+        id: issue_pr_audit_act_issues
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.issue_pr_audit == 'true') && (vars.ISSUE_PR_AUDIT_ENABLED || 'true') == 'true' && steps.issue_pr_audit_analyze.outputs.report_valid == 'true' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          ISSUE_PR_AUDIT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_MAX_ISSUES: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_ISSUES || '10' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: bash scripts/issue_pr_audit_run.sh act-issues
+
+      # Issue #10613 (plan Phase 4): resume held items whose audit fix merged,
+      # then hold, record or list today's actioned items. Runs whenever the
+      # digest exists, so open holds are evaluated even without a valid report
+      # (apply then logs reason=no_actions). Writes go through GH_PAT directly
+      # (markers are trusted only from the pipeline login), never the signing
+      # shim; act-items.json stays in RUNNER_TEMP and is never uploaded.
+      - name: Hold and resume audited items
+        id: issue_pr_audit_act_items
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.issue_pr_audit == 'true') && (vars.ISSUE_PR_AUDIT_ENABLED || 'true') == 'true' && steps.issue_pr_audit_collect.outputs.digest_ready == 'true' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          ISSUE_PR_AUDIT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS || '10' }}
+          ISSUE_PR_AUDIT_ACT_MAX_CYCLES: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_CYCLES || '2' }}
+          ISSUE_PR_AUDIT_HOLD_MAX_DAYS: ${{ vars.ISSUE_PR_AUDIT_HOLD_MAX_DAYS || '14' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: bash scripts/issue_pr_audit_run.sh act-items
 
       - name: Deliver issue and PR audit report
         id: issue_pr_audit_deliver

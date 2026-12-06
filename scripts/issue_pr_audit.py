@@ -18,7 +18,8 @@ Subcommands
 ``render-input`` ``digest.json`` -> ``model-input.md`` (trusted authors' text
                  only, wrapped, private repositories redacted).
 ``finalize``     wrap the model's report: trusted first-line marker and
-                 ``## Metrics Appendix`` (D4).
+                 ``## Metrics Appendix`` (D4); validate the optional
+                 ``## Actions`` block into ``actions.json`` (#10515).
 ``state-update`` ``state-next.json`` -> the committed state file.
 ``purge``        list old audit reports the retention purge may delete (D1).
 ``telegram``     render the daily blocked-items report into part files.
@@ -66,7 +67,17 @@ scripts/collect_workflow_logs.py. That helper accepts JSON objects only and
 the listings here are arrays, so this module carries its own small wrapper.
 
 Log lines (stable prefixes): ``ISSUE_PR_AUDIT_REPOS``, ``ISSUE_PR_AUDIT_CURSOR``,
-``ISSUE_PR_AUDIT_API``, ``ISSUE_PR_AUDIT_REPO``, ``ISSUE_PR_AUDIT_PURGE``.
+``ISSUE_PR_AUDIT_API``, ``ISSUE_PR_AUDIT_REPO``, ``ISSUE_PR_AUDIT_PURGE``,
+``ISSUE_PR_AUDIT_ACTIONS`` (#10515, counts only).
+
+Audit fix issues (#10602): ``collect`` also lists ``ai:audit-fix`` issues of
+the host (``state=all``, at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 10 pages, 1
+call usually). ``classify`` copies the open ones and the trusted
+``ai:audit-fix:v1`` markers (first body line, pipeline author only) into the
+digest for ``scripts/issue_pr_audit_act.py``. A failed listing sets
+``audit_fix_listing_ok`` false, and the act step lists again itself. The
+state keeps ``filed_reports``: reports whose every plan was filed, already
+had an issue or was tracked; ``purge`` treats them as processed.
 Private repository names are printed redacted when the host repository is
 public (D7), because the host's Actions logs are public too.
 """
@@ -97,6 +108,19 @@ HEAL_LIST_MAX_PAGES = 5
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 HARD_BLOCK_LABELS = ("ai:needs-human", "ai:scope-blocked", "ai:destructive-blocked")
 NEVER_BLOCKED_LABEL = "ai:waiting-on-dependency"
+# Pipeline-owned parking labels (#10454): an open item that carries one of these
+# is a tracker, never a blocked item. ISSUE_PR_AUDIT_TRACKER_LABELS replaces the
+# list; "none" turns the exclusion off.
+TRACKER_PARKING_LABELS = (
+	"ai:operator-step",
+	"ai:retro",
+	"ai:security-audit",
+	"ai:auto-heal-source",
+	"ai:consumer-health",
+	"ai:provider-outage",
+	"ai:heal-intake-queue",
+	"ai:scheduled-validation-failed",
+)
 DEFAULT_BLOCKED_LABELS = (
 	"ai:needs-human,ai:blocked,ai:scope-blocked,ai:destructive-blocked,ai:review-blocked,"
 	"ai:implementation-failed,ai:plan-failed,ai:clarify-failed,ai:validation-failed,"
@@ -141,6 +165,46 @@ REPORT_HEADINGS = (
 	"Clean Items",
 	"Metrics Appendix",
 )
+# Action contract (#10515, plan Phase 2): the optional "## Actions" section
+# between "## Clean Items" and "## Metrics Appendix" holds one fenced json
+# array; validate_actions turns it into actions.json. Nothing executes the
+# actions in this phase.
+CONSUMER_REPOS_PATH = ".github/ai/consumer_repos.json"
+ACT_UNBLOCK_MARKER_PREFIXES = ("<!-- ai:unblock:v1 ", "<!-- ai:unblock-wait:v1 ")  # scripts/unblock_scan.py MARKER_PREFIXES
+ACT_AUDIT_HOLD_MARKER_PREFIX = "<!-- ai:audit-hold:v1 "
+ACT_UNBLOCK_FRESH_HOURS = 24
+ACTION_KINDS = ("fix_issue", "operator_step", "approval_step", "report_only")
+ACTION_CATEGORIES = (
+	"pipeline_defect",
+	"consumer_defect",
+	"operator_action",
+	"safety_gate",
+	"product_decision",
+	"in_progress",
+	"not_blocked",
+	"outside_pipeline",
+)
+ACTION_FIX_CATEGORIES = ("pipeline_defect", "consumer_defect")
+ACTION_REASON_MAX = 300
+ACTION_TITLE_MAX = 120
+ACTION_INSTRUCTIONS_MAX = 1000
+ACTION_PLACEHOLDER_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,43}_UNSET_OPERATOR_STEP$")
+ACTION_AUD_RE = re.compile(r"^AUD-[0-9]{3}$")
+ACTIONS_HEADING_RE = re.compile(r"^## +Actions\s*$")
+# Audit fix issues (#10602): scripts/issue_pr_audit_act.py files them.
+AUDIT_FIX_LABEL = "ai:audit-fix"
+AUDIT_FIX_MARKER_RE = re.compile(r"^<!-- ai:audit-fix:v1 fp=([0-9a-f]{12}) report=([0-9]{4}-[0-9]{2}-[0-9]{2}) aud=(AUD-[0-9]{3}) -->$")
+# 10 pages = 1000 issues: the state=all listing only grows (closed issues keep
+# the label), and a listing cut at this cap files nothing (act step logs
+# reason=listing_truncated with a ::warning::).
+AUDIT_FIX_LIST_MAX_PAGES = 10
+# Open audit fix issues written into the model input (newest first, the
+# listing order); the rest are counted on one line. The dedupe markers and
+# validate_actions keep the full set. Rendered before the budget loop, so
+# the cap keeps a large open backlog from crowding out blocked items.
+AUDIT_FIX_RENDER_MAX = 100
+FILED_REPORTS_MAX = 120
+ACTIONS_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*json[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S | re.I)
 
 
 class ApiError(RuntimeError):
@@ -168,9 +232,23 @@ def _env_bool(env: dict[str, str], name: str, default: bool) -> bool:
 
 
 def load_settings(env: dict[str, str] | None = None) -> dict[str, Any]:
-	"""Every ``ISSUE_PR_AUDIT_*`` knob with its default; invalid values fall back."""
+	"""Every ``ISSUE_PR_AUDIT_*`` knob with its default; invalid values fall back.
+
+	``ISSUE_PR_AUDIT_TRACKER_LABELS`` (#10454): empty means TRACKER_PARKING_LABELS
+	(the default lives here, not only in the workflow), ``none`` means no
+	tracker labels, anything else replaces the list.
+	"""
 	env = dict(os.environ if env is None else env)
 	labels = env.get("ISSUE_PR_AUDIT_BLOCKED_LABELS") or DEFAULT_BLOCKED_LABELS
+	tracker_raw = (env.get("ISSUE_PR_AUDIT_TRACKER_LABELS") or "").strip()
+	if not tracker_raw:
+		tracker_labels = TRACKER_PARKING_LABELS
+	elif tracker_raw.lower() == "none":
+		tracker_labels = ()
+	else:
+		# A separator-only value (",", ", ,") names no label: treat it as empty
+		# (the built-in list), so only the explicit "none" turns exclusion off.
+		tracker_labels = tuple(part for part in re.split(r"[,\s]+", tracker_raw) if part) or TRACKER_PARKING_LABELS
 	exclude = env.get("ISSUE_PR_AUDIT_EXCLUDE_REPOS") or ""
 	return {
 		"initial_lookback_hours": _env_int(env, "ISSUE_PR_AUDIT_INITIAL_LOOKBACK_HOURS", 24, 1, 24 * 90),
@@ -188,6 +266,7 @@ def load_settings(env: dict[str, str] | None = None) -> dict[str, Any]:
 		"max_blocked_logs": _env_int(env, "ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS", 10, 0, 100),
 		"tg_when_empty": _env_bool(env, "ISSUE_PR_AUDIT_TG_WHEN_EMPTY", False),
 		"redact_private_in_public": _env_bool(env, "ISSUE_PR_AUDIT_REDACT_PRIVATE_IN_PUBLIC", True),
+		"tracker_labels": tracker_labels,
 	}
 
 
@@ -243,6 +322,87 @@ def repo_display(repo: str, redacted: bool) -> str:
 
 def item_key(repo: str, number: int) -> str:
 	return f"{repo}#{number}"
+
+
+# --- act scope (#10515) ----------------------------------------------------------
+
+
+def act_scope_repos(checkout: Path, host: str, log: Callable[[str], None] = print) -> list[str]:
+	"""Repositories where the audit may act: the host plus ``.github/ai/consumer_repos.json``.
+
+	Output: lowercased, deduplicated ``owner/repo`` strings, host first. A
+	missing file, unreadable JSON or a non-list falls back to the host alone
+	and logs one ``::warning::`` line naming only the reason. No API call.
+	"""
+	scope: list[str] = [host.lower()] if isinstance(host, str) and REPO_RE.match(host) else []
+	reason = ""
+	try:
+		data = json.loads((checkout / CONSUMER_REPOS_PATH).read_text(encoding="utf-8"))
+	except FileNotFoundError:
+		reason = "missing"
+		data = None
+	except (OSError, ValueError, RecursionError):
+		reason = "invalid"
+		data = None
+	if not reason and not isinstance(data, list):
+		reason = "invalid"
+	if reason:
+		log(f"::warning::Issue/PR audit act scope is the host only (consumer_repos.json {reason}).")
+		return scope
+	for entry in data:
+		name = entry.strip() if isinstance(entry, str) else ""
+		if REPO_RE.match(name) and name.lower() not in scope:
+			scope.append(name.lower())
+	return scope
+
+
+def _act_scope_set(raw: dict[str, Any]) -> set[str]:
+	scope = raw.get("act_scope_repos")
+	if not isinstance(scope, list):
+		scope = [raw.get("host") or ""]
+	return {entry.lower() for entry in scope if isinstance(entry, str) and entry}
+
+
+def item_actionable(item: dict[str, Any], detail: dict[str, Any] | None, pipeline_login: str, now: dt.datetime) -> bool:
+	"""Marker part of ``actionable`` (the caller checks ``act_scope``).
+
+	Only comments by the pipeline login count (a collaborator cannot forge a
+	marker). True when the item is open, and (a) it carries ``ai:needs-human``
+	or no pipeline-login comment newer than 24 hours holds an unblock marker,
+	and (b) the newest pipeline-login ``ai:audit-hold:v1`` marker, if any,
+	carries ``state=``. Reads only the comments collect already fetched.
+	"""
+	if item.get("state") != "open":
+		return False
+	# Fail closed: without the pipeline login no unblock or hold marker can be
+	# trusted, so the item's handling state is unknown.
+	if not pipeline_login:
+		return False
+	trusted = [
+		comment for comment in (detail or {}).get("comments") or []
+		if isinstance(comment, dict) and comment.get("author") == pipeline_login and isinstance(comment.get("body"), str)
+	]
+	# A long comment keeps its trailing marker line in ``marker_tail``
+	# (parse_detail_node); check it together with the cut body (#10515).
+	trusted = [
+		dict(comment, body=comment["body"] + "\n" + comment["marker_tail"])
+		if isinstance(comment.get("marker_tail"), str) and comment["marker_tail"].startswith("<!-- ai:") and comment["marker_tail"] not in comment["body"]
+		else comment
+		for comment in trusted
+	]
+	trusted.sort(key=lambda comment: parse_time(comment.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+	if "ai:needs-human" not in (item.get("labels") or []):
+		fresh_floor = now - dt.timedelta(hours=ACT_UNBLOCK_FRESH_HOURS)
+		for comment in trusted:
+			stamp = parse_time(comment.get("at"))
+			if stamp is not None and stamp >= fresh_floor and any(prefix in comment["body"] for prefix in ACT_UNBLOCK_MARKER_PREFIXES):
+				return False
+	holds = [comment for comment in trusted if ACT_AUDIT_HOLD_MARKER_PREFIX in comment["body"]]
+	if holds:
+		marker_lines = [line for line in holds[-1]["body"].splitlines() if ACT_AUDIT_HOLD_MARKER_PREFIX in line]
+		if not marker_lines or " state=" not in marker_lines[-1]:
+			return False
+	return True
 
 
 # --- transport -----------------------------------------------------------------
@@ -564,11 +724,17 @@ def parse_detail_node(node: Any) -> dict[str, Any] | None:
 	for comment in ((node.get("comments") or {}).get("nodes") or []):
 		if not isinstance(comment, dict):
 			continue
+		full_comment_body = comment.get("body") or ""
+		# #10515: pipeline markers sit on the comment's last non-empty line
+		# (scripts/unblock_scan.py), which the COMMENT_MAX cut drops on long
+		# bodies; item_actionable reads the kept line from ``marker_tail``.
+		full_comment_lines = [line.strip() for line in full_comment_body.splitlines() if line.strip()] if len(full_comment_body) > COMMENT_MAX else []
 		comments.append({
 			"author": ((comment.get("author") or {}).get("login") or ""),
 			"association": comment.get("authorAssociation") or "NONE",
 			"at": comment.get("createdAt") or "",
-			"body": (comment.get("body") or "")[:COMMENT_MAX],
+			"body": full_comment_body[:COMMENT_MAX],
+			"marker_tail": full_comment_lines[-1][:COMMENT_MAX] if full_comment_lines else "",
 		})
 	detail["comments"] = comments
 	return detail
@@ -608,6 +774,31 @@ def fetch_details(transport: Any, keys: list[str]) -> tuple[dict[str, dict[str, 
 
 def is_trusted_author(login: str, association: str, pipeline_login: str) -> bool:
 	return association in TRUSTED_ASSOCIATIONS or (bool(pipeline_login) and login == pipeline_login)
+
+
+def audit_fix_entries(rows: list[dict[str, Any]], pipeline_login: str) -> list[dict[str, Any]]:
+	"""``ai:audit-fix`` listing rows -> ``{number, url, title, state, fp}`` (#10602).
+
+	``fp`` is set only from a first body line matching ``AUDIT_FIX_MARKER_RE``
+	on an issue the pipeline login opened, so a marker someone else wrote
+	cannot suppress a filing. Pull requests are skipped.
+	"""
+	entries: list[dict[str, Any]] = []
+	for row in rows:
+		if not isinstance(row, dict) or "pull_request" in row or not isinstance(row.get("number"), int):
+			continue
+		author = (row.get("user") or {}).get("login") if isinstance(row.get("user"), dict) else ""
+		first_line = (row.get("body") or "").replace("\r\n", "\n").split("\n", 1)[0].strip() if isinstance(row.get("body"), str) else ""
+		match = AUDIT_FIX_MARKER_RE.match(first_line)
+		fp = match.group(1) if match and pipeline_login and author == pipeline_login else ""
+		entries.append({
+			"number": row["number"],
+			"url": row.get("html_url") if isinstance(row.get("html_url"), str) else "",
+			"title": (row.get("title") or "")[:TITLE_MAX] if isinstance(row.get("title"), str) else "",
+			"state": "open" if row.get("state") == "open" else "closed",
+			"fp": fp,
+		})
+	return entries
 
 
 def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None) -> str:
@@ -783,12 +974,20 @@ def clean_category(item: dict[str, Any], detail: dict[str, Any] | None) -> str:
 	return f"{who}_{'pr' if item['is_pr'] else 'issue'}_clean"
 
 
+def is_tracker_item(item: dict[str, Any], settings: dict[str, Any]) -> bool:
+	"""The item carries a tracker parking label (#10454); such an item is never blocked."""
+	tracker_labels = settings.get("tracker_labels", TRACKER_PARKING_LABELS)
+	return bool(set(item.get("labels") or []).intersection(tracker_labels))
+
+
 def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.datetime, settings: dict[str, Any]) -> str:
 	"""Why an open item is blocked with no path to completion; ``""`` when it is not."""
 	if item.get("state") != "open":
 		return ""
 	labels = set(item.get("labels") or [])
 	if NEVER_BLOCKED_LABEL in labels:
+		return ""
+	if is_tracker_item(item, settings):
 		return ""
 	hard = sorted(labels.intersection(HARD_BLOCK_LABELS))
 	if hard:
@@ -948,6 +1147,17 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 		heal = [{"number": row.get("number"), "title": (row.get("title") or "")[:TITLE_MAX], "url": row.get("html_url") or ""} for row in rows if isinstance(row.get("number"), int)]
 	except ApiError:
 		pass
+	# #10602: one listing serves the model input and the act step's dedupe.
+	audit_fix: list[dict[str, Any]] = []
+	audit_fix_ok = False
+	try:
+		rows, audit_fix_truncated = paginate(transport, f"repos/{host}/issues?labels={AUDIT_FIX_LABEL}&state=all&per_page=100", AUDIT_FIX_LIST_MAX_PAGES)
+		audit_fix = audit_fix_entries(rows, pipeline_login)
+		# A listing cut at the page cap is not a complete dedupe set; the act
+		# step then lists itself and fails closed the same way.
+		audit_fix_ok = not audit_fix_truncated
+	except ApiError:
+		audit_fix = []
 	earlier_raw = open_earlier_reports(transport, host, pipeline_login)
 	# Owners named by earlier report links, read before their redaction.
 	earlier_owners = _url_owners([ref for report in earlier_raw for ref in report.get("items") or []])
@@ -961,6 +1171,8 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 		"run_id": run_id,
 		"listing_start": fmt_time(now),
 		"host": host,
+		# Act scope (#10515): read from the checkout, no API call.
+		"act_scope_repos": act_scope_repos(checkout, host, log),
 		"host_private": host_private,
 		"pipeline_login": pipeline_login,
 		"discovery": stats,
@@ -968,6 +1180,8 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 		"details": details,
 		"logs": logs,
 		"heal_issues": heal,
+		"audit_fix": audit_fix,
+		"audit_fix_listing_ok": audit_fix_ok,
 		"prior_aud_titles": prior_titles,
 		"earlier_open_reports": earlier,
 		"api": counts,
@@ -1152,6 +1366,8 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		"blocked": {},
 		"last_tg_date": state.get("last_tg_date") if isinstance(state.get("last_tg_date"), str) else "",
 	}
+	# #10602: classify rebuilds the state, so filed_reports is carried over here.
+	next_state["filed_reports"] = filed_reports_of(state)
 	items: list[dict[str, Any]] = []
 	blocked: list[dict[str, Any]] = []
 	coverage: list[dict[str, Any]] = []
@@ -1197,7 +1413,10 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 				# nonactionable_followup is derived from the body; keep body-derived
 				# facts about a private item out of the public report (D7).
 				signals = [signal for signal in signals if signal != "nonactionable_followup"]
-			entry = _digest_item(item, detail, redacted, raw, settings)
+			entry = _digest_item(item, detail, redacted, raw, settings, now=now)
+			# Window items are not blocked entries: validate_actions accepts only
+			# digest["blocked"], so they never carry the actionable marker (#10515).
+			entry["actionable"] = False
 			entry["signals"] = signals
 			cov["items"] += 1
 			if signals:
@@ -1209,11 +1428,14 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 				clean_counts[entry["category"]] = clean_counts.get(entry["category"], 0) + 1
 				clean_keys.append(entry["key"])
 			items.append(entry)
+		trackers = 0
 		for item in record.get("open") or []:
 			key = item_key(item["repo"], item["number"])
 			detail = details.get(key)
 			latch = blocked_latch(item, detail, now, settings)
 			if not latch:
+				if item.get("state") == "open" and NEVER_BLOCKED_LABEL not in (item.get("labels") or []) and is_tracker_item(item, settings):
+					trackers += 1
 				continue
 			state_key = item_key(display, item["number"])
 			fingerprint = blocked_fingerprint(item, latch)
@@ -1222,13 +1444,13 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			is_new = old is None or old.get("fingerprint") != fingerprint
 			if since is None:
 				since = parse_time(item.get("updated_at")) or now
-			entry = _digest_item(item, detail, redacted, raw, settings)
+			entry = _digest_item(item, detail, redacted, raw, settings, now=now)
 			entry.update({"latch": latch, "since": fmt_time(since), "new": is_new, "fingerprint": fingerprint})
 			entry["log_tail"] = (raw.get("logs") or {}).get(key, "") if not redacted else ""
 			blocked.append(entry)
 			cov["blocked"] += 1
 			next_state["blocked"][state_key] = {"since": fmt_time(since), "fingerprint": fingerprint, "diagnosed_run": run_id if is_new else int(old.get("diagnosed_run") or 0) if old else run_id}
-		log(f"ISSUE_PR_AUDIT_REPO repo={display} items={cov['items']} flagged={cov['flagged']} blocked={cov['blocked']} outcome=ok")
+		log(f"ISSUE_PR_AUDIT_REPO repo={display} items={cov['items']} flagged={cov['flagged']} blocked={cov['blocked']} outcome=ok trackers={trackers}")
 		coverage.append(cov)
 	# A repository that could not be read, or was not read in full, keeps its
 	# blocked entries (and their since) instead of losing them. Only
@@ -1242,6 +1464,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 	audited_displays = {record.get("display") or record["name"] for record in raw.get("repos") or []}
 	partial_displays = failed_displays | {record.get("display") or record["name"] for record in raw.get("repos") or [] if record.get("open_truncated")}
 	discovery_fallback = bool((raw.get("discovery") or {}).get("fallback"))
+	act_scope = _act_scope_set(raw)
 	# Carried entries group under the real repository name (Telegram, sort),
 	# like fresh entries; their display stays the redacted state key.
 	display_to_name = {record.get("display") or record["name"]: record["name"] for record in raw.get("repos") or []}
@@ -1272,6 +1495,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			"since": value.get("since") if isinstance(value.get("since"), str) else "",
 			"new": False,
 			"carried_over": True,
+			# No current labels or comments were read: never actionable (#10515).
+			"act_scope": str(display_to_name.get(repo_part, repo_part)).lower() in act_scope,
+			"actionable": False,
 			"fingerprint": value.get("fingerprint") if isinstance(value.get("fingerprint"), str) else "",
 		})
 	sample = set(clean_sample(clean_keys, run_id, settings["clean_sample"]))
@@ -1299,6 +1525,15 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		"blocked": sorted(blocked, key=lambda entry: (entry["repo"], entry["number"])),
 		"clean_counts": dict(sorted(clean_counts.items())),
 		"heal_issues": raw.get("heal_issues") or [],
+		"audit_fix_issues": [
+			{"number": entry["number"], "title": entry.get("title") or "", "url": entry.get("url") or ""}
+			for entry in raw.get("audit_fix") or [] if isinstance(entry, dict) and entry.get("state") == "open" and isinstance(entry.get("number"), int)
+		],
+		"audit_fix_markers": {
+			entry["fp"]: {"number": entry["number"], "url": entry.get("url") or ""}
+			for entry in raw.get("audit_fix") or [] if isinstance(entry, dict) and entry.get("fp") and isinstance(entry.get("number"), int)
+		},
+		"audit_fix_listing_ok": bool(raw.get("audit_fix_listing_ok")),
 		"prior_aud_titles": raw.get("prior_aud_titles") or [],
 		"earlier_open_reports": raw.get("earlier_open_reports") or [],
 		"api": raw.get("api") or {},
@@ -1306,8 +1541,14 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 	return digest, next_state
 
 
-def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: bool, raw: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: bool, raw: dict[str, Any], settings: dict[str, Any], now: dt.datetime | None = None) -> dict[str, Any]:
 	repo_shown = repo_display(item["repo"], redacted)
+	now = now or parse_time(raw.get("listing_start")) or utc_now()
+	# #10515: act_scope = the repository is the host or a listed consumer;
+	# actionable = in scope, open and no pipeline-login marker says the item
+	# is being handled (item_actionable). Only blocked entries use them.
+	act_scope = str(item.get("repo") or "").lower() in _act_scope_set(raw)
+	actionable = act_scope and item_actionable(item, detail, str(raw.get("pipeline_login") or ""), now)
 	trusted = is_trusted_author(item.get("author", ""), item.get("author_association", ""), raw.get("pipeline_login") or "")
 	detail = detail or {}
 	comments = [
@@ -1338,6 +1579,8 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		"trusted_author": trusted,
 		"body": (item.get("body") or "")[:BODY_MAX] if trusted else "",
 		"comments": comments,
+		"act_scope": act_scope,
+		"actionable": actionable,
 	}
 
 
@@ -1374,6 +1617,8 @@ def _render_entry(entry: dict[str, Any], lines: list[str]) -> None:
 	if entry.get("latch"):
 		lines.append(f"- blocked since {entry['since']}; latch:")
 		lines.append(wrap_untrusted(entry["latch"], "latch"))
+	if entry.get("actionable"):
+		lines.append("- act: actionable (give exactly one entry in ## Actions)")
 	if entry["redacted"]:
 		return
 	lines.append(wrap_untrusted(entry.get("title", "")[:TITLE_MAX], "title"))
@@ -1414,6 +1659,11 @@ def render_model_input(digest: dict[str, Any]) -> str:
 	lines += [f"- {category}: {count}" for category, count in digest["clean_counts"].items()] or ["- none"]
 	lines += ["", "### Open ai:workflow-heal issues (cite instead of planning again)"]
 	lines += [f"- {heal['url']} {wrap_untrusted(heal['title'], 'heal-title')}" for heal in digest["heal_issues"]] or ["- none"]
+	lines += ["", "### Open audit fix issues (cite instead of planning again)"]
+	audit_fixes = [fix for fix in digest.get("audit_fix_issues") or [] if isinstance(fix, dict)]
+	lines += [f"- {fix.get('url', '')} {wrap_untrusted(fix.get('title') or '', 'audit-fix-title')}" for fix in audit_fixes[:AUDIT_FIX_RENDER_MAX]] or ["- none"]
+	if len(audit_fixes) > AUDIT_FIX_RENDER_MAX:
+		lines.append(f"- ({len(audit_fixes) - AUDIT_FIX_RENDER_MAX} more open audit fix issues not shown)")
 	lines += ["", "### Fix plans in the previous audit report (cite instead of planning again)"]
 	lines += [f"- {wrap_untrusted(title, 'previous-plan-title')}" for title in digest["prior_aud_titles"]] or ["- none"]
 	earlier = [report for report in digest.get("earlier_open_reports") or [] if isinstance(report, dict)]
@@ -1426,11 +1676,15 @@ def render_model_input(digest: dict[str, Any]) -> str:
 		lines.append(wrap_untrusted("fix plans: " + ("; ".join(report.get("aud_titles") or []) or "none"), "earlier-report-plans"))
 	# New blocked items come first: G4 needs a diagnosis for each, so they get
 	# the input budget before the flagged items.
+	# Actionable known blocked items (#10515) get the budget right after the
+	# new ones and are rendered with full evidence; the rest of the known
+	# blocked items keep their age-only section.
 	sections = (
 		("## New blocked items (diagnose each to a root cause)", [entry for entry in digest["blocked"] if entry.get("new")]),
+		("## Actionable blocked items (one action each)", [entry for entry in digest["blocked"] if not entry.get("new") and entry.get("actionable")]),
 		("## Flagged items (every one must appear in a report section)", [entry for entry in digest["items"] if entry.get("deep")]),
 		("## Clean sample (verify the tier-1 rules missed nothing)", [entry for entry in digest["items"] if entry.get("sample") and not entry.get("flagged")]),
-		("## Known blocked items (list with their age; no new diagnosis needed)", [entry for entry in digest["blocked"] if not entry.get("new")]),
+		("## Known blocked items (list with their age; no new diagnosis needed)", [entry for entry in digest["blocked"] if not entry.get("new") and not entry.get("actionable")]),
 	)
 	# Whole entries are kept or left out, so no wrapped block is ever cut. An
 	# entry left out is marked ``omitted``; required_report_refs and
@@ -1475,8 +1729,134 @@ def required_report_refs(digest: dict[str, Any]) -> list[str]:
 # --- finalize --------------------------------------------------------------------
 
 
-def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, str]) -> str:
-	"""D4: the trusted marker and Metrics Appendix around the model's sections 1-8."""
+def _actions_section_bounds(lines: list[str]) -> tuple[int, int] | None:
+	"""``(heading_index, end_index)`` of the first ``## Actions`` section, or None."""
+	start = next((index for index, line in enumerate(lines) if ACTIONS_HEADING_RE.match(line)), None)
+	if start is None:
+		return None
+	end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
+	return start, end
+
+
+def extract_actions_block(body: str) -> tuple[str | None, Any]:
+	"""``(section_text, parsed)`` of the model's ``## Actions`` section (#10515).
+
+	``section_text`` is None when there is no such heading. ``parsed`` is the
+	first fenced ``json`` block of the section, parsed, or None when the fence
+	is missing or the JSON is broken.
+	"""
+	lines = (body or "").split("\n")
+	bounds = _actions_section_bounds(lines)
+	if bounds is None:
+		return None, None
+	section = "\n".join(lines[bounds[0] + 1:bounds[1]])
+	match = ACTIONS_FENCE_RE.search(section + "\n")
+	if not match:
+		return section, None
+	try:
+		return section, json.loads(match.group(1))
+	except (ValueError, RecursionError):
+		return section, None
+
+
+def _clean_action_text(value: Any, limit: int, multiline: bool) -> str:
+	"""Model text for an action field: no control characters, no HTML comment
+	delimiters (no forged markers), no untrusted-data tags, no leading ``/``
+	(no slash commands), cut to ``limit``. Non-strings become ``""``."""
+	if not isinstance(value, str):
+		return ""
+	text = value.replace("\r\n", "\n")
+	if not multiline:
+		text = re.sub(r"[\n\t]+", " ", text)
+	text = CONTROL_RE.sub("", text)
+	previous = None
+	while previous != text:
+		previous = text
+		text = text.replace("<!--", "").replace("-->", "")
+	text = UNTRUSTED_TAG_RE.sub(lambda match: "&lt;" + match.group(1) + "untrusted_external_data", text)
+	text = "\n".join(re.sub(r"^[\s/]+", "", line) for line in text.split("\n")).strip()
+	return text[:limit].rstrip()
+
+
+def validate_actions(actions: Any, digest: dict[str, Any], report_text: str) -> tuple[list[dict[str, Any]], int]:
+	"""The model's action list (#10515) -> ``(valid_actions, dropped)``.
+
+	Not a list: ``([], 0)`` (the caller treats it as missing). An element is
+	dropped (and counted) when it is not an object, names an item that is not
+	an ``actionable`` blocked entry of the digest (or one already given an
+	action), has an unknown kind or category, breaks its kind's rules, or has
+	no reason. ``item`` stays the digest display, so a private item stays
+	``private:<hash>#<n>``. Nothing here executes an action.
+	"""
+	if not isinstance(actions, list):
+		return [], 0
+	actionable = {
+		entry["display"] for entry in digest.get("blocked") or []
+		if isinstance(entry, dict) and entry.get("actionable") and isinstance(entry.get("display"), str) and entry["display"]
+	}
+	plans = set(re.findall(r"^### +(AUD-[0-9]{3}):", report_text or "", re.M))
+	heal_urls = {heal["url"] for heal in digest.get("heal_issues") or [] if isinstance(heal, dict) and isinstance(heal.get("url"), str) and heal["url"]}
+	# #10602: an open ai:audit-fix issue is a listed cause too.
+	heal_urls |= {fix["url"] for fix in digest.get("audit_fix_issues") or [] if isinstance(fix, dict) and isinstance(fix.get("url"), str) and fix["url"]}
+	valid: list[dict[str, Any]] = []
+	seen: set[str] = set()
+	dropped = 0
+	for action in actions:
+		if not isinstance(action, dict):
+			dropped += 1
+			continue
+		item = action.get("item")
+		kind = action.get("kind")
+		category = action.get("category")
+		if not isinstance(item, str) or item not in actionable or item in seen or kind not in ACTION_KINDS or category not in ACTION_CATEGORIES:
+			dropped += 1
+			continue
+		raw_cause = action.get("cause").strip() if isinstance(action.get("cause"), str) else ""
+		aud_cause = raw_cause if ACTION_AUD_RE.match(raw_cause) and raw_cause in plans else ""
+		listed_cause = aud_cause or (raw_cause if raw_cause in heal_urls else "")
+		reason = _clean_action_text(action.get("reason"), ACTION_REASON_MAX, False)
+		step_in = action.get("step") if isinstance(action.get("step"), dict) else {}
+		step = {"title": "", "instructions": "", "placeholder": ""}
+		if not reason:
+			dropped += 1
+			continue
+		if kind == "fix_issue":
+			if category not in ACTION_FIX_CATEGORIES or not listed_cause:
+				dropped += 1
+				continue
+			cause = listed_cause
+		elif kind == "operator_step":
+			step = {
+				"title": _clean_action_text(step_in.get("title"), ACTION_TITLE_MAX, False),
+				"instructions": _clean_action_text(step_in.get("instructions"), ACTION_INSTRUCTIONS_MAX, True),
+				"placeholder": _clean_action_text(step_in.get("placeholder"), ACTION_TITLE_MAX, False),
+			}
+			if category != "operator_action" or not step["title"] or not step["instructions"] or (step["placeholder"] and not ACTION_PLACEHOLDER_RE.match(step["placeholder"])):
+				dropped += 1
+				continue
+			cause = aud_cause
+		elif kind == "approval_step":
+			# The step text of an approval step comes from the script (a later phase).
+			if category != "safety_gate":
+				dropped += 1
+				continue
+			cause = listed_cause
+		else:
+			cause = listed_cause
+		seen.add(item)
+		valid.append({"item": item, "kind": kind, "category": category, "cause": cause, "reason": reason, "step": step})
+	return valid, dropped
+
+
+def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, str], actions_result: dict[str, Any] | None = None) -> str:
+	"""D4: the trusted marker and Metrics Appendix around the model's sections 1-8.
+
+	#10515: the optional ``## Actions`` section is validated
+	(``validate_actions``) and its body replaced by one deterministic line per
+	valid action, or ``none``. ``actions_result`` (when given) receives
+	``outcome`` (``valid|partial|missing``), ``actions``, ``dropped`` and
+	``run_id``. Without the section the report keeps its earlier shape.
+	"""
 	body_lines = []
 	skipping = False
 	for line in (model_text or "").replace("\r\n", "\n").split("\n"):
@@ -1490,6 +1870,34 @@ def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, 
 		if not skipping:
 			body_lines.append(line)
 	body = "\n".join(body_lines).strip("\n")
+	section, parsed = extract_actions_block(body)
+	valid_actions: list[dict[str, Any]] = []
+	dropped = 0
+	outcome = "missing"
+	if section is not None:
+		if isinstance(parsed, list):
+			valid_actions, dropped = validate_actions(parsed, digest, body)
+			expected = {
+				entry.get("display") for entry in digest.get("blocked") or []
+				if isinstance(entry, dict) and entry.get("actionable") and not entry.get("omitted")
+			}
+			uncovered = expected - {action["item"] for action in valid_actions}
+			outcome = "partial" if dropped or uncovered else "valid"
+		body_split = body.split("\n")
+		start, end = _actions_section_bounds(body_split) or (len(body_split), len(body_split))
+		rendered = [
+			f"- {action['item']} — {action['kind']} — {action['category']} — {action['cause'] or 'none'} — {action['reason']}"
+			for action in valid_actions
+		] or ["none"]
+		body = "\n".join(body_split[:start + 1] + rendered + ([""] if end < len(body_split) else []) + body_split[end:]).strip("\n")
+	if actions_result is not None:
+		run_text = str(digest.get("run_id") or 0)
+		actions_result.update({
+			"outcome": outcome,
+			"actions": valid_actions,
+			"dropped": dropped,
+			"run_id": int(run_text) if run_text.isdigit() else 0,
+		})
 	marker = (
 		f"<!-- issue-pr-audit: window_start={digest['window_start']} window_end={digest['window_end']} "
 		f"run={int(digest['run_id'])} repos={len(digest.get('coverage') or [])} -->"
@@ -1508,6 +1916,7 @@ def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, 
 			f"known blocked {sum(1 for entry in digest.get('blocked') or [] if not entry.get('new') and entry.get('omitted'))}"
 		),
 		f"- Open earlier audit report PRs (window re-read): {len(digest.get('earlier_open_reports') or [])}",
+		f"- Actions: actions={len(valid_actions)} actions_dropped={dropped}",
 	]
 	for key in sorted(metrics):
 		if re.fullmatch(r"[a-z_]{1,40}", key) and re.fullmatch(r"[A-Za-z0-9_.:=/ -]{0,120}", metrics[key] or ""):
@@ -1529,9 +1938,40 @@ def load_state(path: Path) -> dict[str, Any]:
 	return data
 
 
-def state_update(next_state: dict[str, Any], digest: dict[str, Any], today: str) -> dict[str, Any]:
-	"""The state to commit: classify's next state, plus today's Telegram date when a report goes out."""
+def filed_reports_of(state: dict[str, Any]) -> list[str]:
+	"""``filed_reports`` of a state (#10602): report file names only; missing is empty."""
+	value = state.get("filed_reports") if isinstance(state, dict) else None
+	if not isinstance(value, list):
+		return []
+	return sorted({name for name in value if isinstance(name, str) and REPORT_NAME_RE.match(name)})
+
+
+def _merge_filed_reports(current: list[str], complete: Any) -> list[str]:
+	"""Sorted, deduplicated, the newest ``FILED_REPORTS_MAX`` kept (names sort by date)."""
+	names = set(current)
+	if isinstance(complete, list):
+		names |= {name for name in complete if isinstance(name, str) and REPORT_NAME_RE.match(name)}
+	ordered = sorted(names, key=_report_sort_key)
+	return sorted(ordered[-FILED_REPORTS_MAX:]) if ordered else []
+
+
+def _report_sort_key(name: str) -> tuple[str, int]:
+	match = REPORT_NAME_RE.match(name)
+	if not match:
+		return ("", 0)
+	return (match.group(1), int((match.group(2) or "-1")[1:]))
+
+
+def state_update(next_state: dict[str, Any], digest: dict[str, Any], today: str, *, act_result: dict[str, Any] | None = None) -> dict[str, Any]:
+	"""The state to commit: classify's next state, plus today's Telegram date when a report goes out.
+
+	#10602: ``act_result`` (``act-issues.json``) adds its ``complete_reports``
+	to ``filed_reports``.
+	"""
 	final = json.loads(json.dumps(next_state))
+	final["filed_reports"] = _merge_filed_reports(filed_reports_of(final), (act_result or {}).get("complete_reports") if isinstance(act_result, dict) else None)
+	if not final["filed_reports"]:
+		final.pop("filed_reports", None)
 	if digest.get("blocked"):
 		final["last_tg_date"] = today
 	# A new blocked item the model never saw (left out at the input size cap)
@@ -1568,20 +2008,26 @@ def state_update(next_state: dict[str, Any], digest: dict[str, Any], today: str)
 # --- purge ---------------------------------------------------------------------
 
 
-def purge_candidates(checkout: Path, *, today: dt.date, retention_days: int, processing_report: Path, in_flight: set[str] | None, log: Callable[[str], None] = print) -> list[str]:
+def purge_candidates(checkout: Path, *, today: dt.date, retention_days: int, processing_report: Path, in_flight: set[str] | None, log: Callable[[str], None] = print, filed_reports: set[str] | None = None) -> list[str]:
 	"""D1: old audit reports the purge may delete (processed, not in flight, past the window).
 
 	Fails closed: no processing report or no in-flight list (``None``) purges nothing.
 	The state file never matches the report name pattern.
+	#10602: a report in ``filed_reports`` (every plan filed as an issue) counts
+	as processed too; with such names an unreadable processing report no longer
+	blocks the purge of those reports.
 	"""
 	if in_flight is None:
 		log("ISSUE_PR_AUDIT_PURGE reason=in_flight_unavailable")
 		return []
+	filed = {name for name in (filed_reports or set()) if isinstance(name, str) and REPORT_NAME_RE.match(name)}
 	try:
 		listing = processing_report.read_text(encoding="utf-8", errors="replace")
 	except OSError:
-		log("ISSUE_PR_AUDIT_PURGE reason=processing_report_unavailable")
-		return []
+		if not filed:
+			log("ISSUE_PR_AUDIT_PURGE reason=processing_report_unavailable")
+			return []
+		listing = ""
 	cutoff = today - dt.timedelta(days=retention_days)
 	purged = []
 	for path in sorted((checkout / "analysis").glob(REPORT_GLOB)):
@@ -1598,7 +2044,7 @@ def purge_candidates(checkout: Path, *, today: dt.date, retention_days: int, pro
 		if rel in in_flight:
 			log(f"ISSUE_PR_AUDIT_PURGE doc={rel} reason=in_flight_project")
 			continue
-		if path.name not in listing:
+		if path.name not in listing and path.name not in filed:
 			log(f"ISSUE_PR_AUDIT_PURGE doc={rel} reason=unprocessed")
 			continue
 		purged.append(rel)
@@ -1755,13 +2201,30 @@ def cmd_finalize(args: argparse.Namespace) -> int:
 		key, _, value = pair.partition("=")
 		metrics[key] = value
 	model_text = Path(args.model_output).read_text(encoding="utf-8", errors="replace") if Path(args.model_output).is_file() else ""
-	Path(args.out).write_text(finalize_report(model_text, _read_json(work / "digest.json"), metrics), encoding="utf-8")
+	actions_result: dict[str, Any] = {}
+	Path(args.out).write_text(finalize_report(model_text, _read_json(work / "digest.json"), metrics, actions_result), encoding="utf-8")
+	# #10515: actions.json exists only when the Actions block parsed; a stale
+	# file from an earlier attempt is removed. The log line holds counts only.
+	actions_out = Path(args.actions_out) if args.actions_out else work / "actions.json"
+	outcome = actions_result.get("outcome", "missing")
+	if outcome in ("valid", "partial"):
+		_write_json(actions_out, {"version": 1, "run_id": actions_result.get("run_id", 0), "actions": actions_result.get("actions") or []})
+	else:
+		actions_out.unlink(missing_ok=True)
+	print(f"ISSUE_PR_AUDIT_ACTIONS outcome={outcome} count={len(actions_result.get('actions') or [])} dropped={int(actions_result.get('dropped') or 0)}")
 	return 0
 
 
 def cmd_state_update(args: argparse.Namespace) -> int:
 	work = _workdir(args)
-	final = state_update(_read_json(work / "state-next.json"), _read_json(work / "digest.json"), args.today or utc_now().strftime("%Y-%m-%d"))
+	act_path = work / "act-issues.json"
+	act_result = None
+	if act_path.is_file():
+		try:
+			act_result = _read_json(act_path)
+		except (OSError, ValueError):
+			act_result = None
+	final = state_update(_read_json(work / "state-next.json"), _read_json(work / "digest.json"), args.today or utc_now().strftime("%Y-%m-%d"), act_result=act_result if isinstance(act_result, dict) else None)
 	_write_json(Path(args.out), final)
 	return 0
 
@@ -1772,7 +2235,8 @@ def cmd_purge(args: argparse.Namespace) -> int:
 		in_flight = {line.strip() for line in Path(args.in_flight_file).read_text(encoding="utf-8").splitlines() if line.strip()}
 	today = dt.date.fromisoformat(args.today) if args.today else utc_now().date()
 	retention = args.retention_days if args.retention_days and args.retention_days > 0 else 30
-	for doc in purge_candidates(Path(args.checkout), today=today, retention_days=retention, processing_report=Path(args.processing_report), in_flight=in_flight, log=lambda line: print(line, file=sys.stderr)):
+	filed = set(filed_reports_of(load_state(Path(args.state)))) if args.state else set()
+	for doc in purge_candidates(Path(args.checkout), today=today, retention_days=retention, processing_report=Path(args.processing_report), in_flight=in_flight, log=lambda line: print(line, file=sys.stderr), filed_reports=filed):
 		print(doc)
 	return 0
 
@@ -1815,6 +2279,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--model-output", required=True)
 	p.add_argument("--out", required=True)
 	p.add_argument("--metric", action="append")
+	p.add_argument("--actions-out", default="")
 	p.set_defaults(func=cmd_finalize)
 	p = sub.add_parser("state-update")
 	p.add_argument("--out", required=True)
@@ -1826,6 +2291,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--in-flight-file", default="")
 	p.add_argument("--retention-days", type=int, default=30)
 	p.add_argument("--today", default="")
+	p.add_argument("--state", default="")
 	p.set_defaults(func=cmd_purge)
 	p = sub.add_parser("telegram")
 	p.add_argument("--state", default=STATE_PATH)

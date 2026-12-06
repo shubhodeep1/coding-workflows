@@ -21164,6 +21164,14 @@ Runtime validation passed, but the final squash merge of \`${integration_branch}
 - Last recorded error: ${_final_err:-No specific error recorded; check final PR for branch protection or required-check failures.}
 
 Manual intervention required: resolve the blocking condition on the final PR (merge conflicts, required checks, branch protections) and re-trigger the poller, or merge manually."
+    # Issue #10717: record the manual final merge as an operator step
+    # (fail-open; _final_err is cleaned and capped by the helper).
+    local _gate_final_pr_ref="${_final_pr:-unknown}"
+    [[ ! "${_gate_final_pr_ref}" =~ ^[0-9]+$ ]] || _gate_final_pr_ref="#${_gate_final_pr_ref}"
+    _opp_gate_operator_step_record "merge-${TRACKING_NUM}" \
+      "Final merge of project #${TRACKING_NUM}" \
+      "Land the final merge of project #${TRACKING_NUM}" \
+      "Resolve the blocking condition on the final PR ${_gate_final_pr_ref} (merge conflicts, required checks, branch protections) and let the poller retry, or merge it manually. Last recorded error: ${_final_err:-none recorded}" || true
     set_failed_completion_status_comment \
       "Runtime validation passed, but the final squash merge of \`${integration_branch}\` into \`${default_branch}\` did not land after ${merge_attempt_count}/${MAX_FINAL_MERGE_ATTEMPTS} attempt(s). Manual intervention required. See the \"❌ Final integration merge could not complete\" comment for the diagnostic detail."
     tg_cleanup_msgs "${TRACKING_NUM}"
@@ -24850,6 +24858,37 @@ ${gate_replan_marker}"
   return 1
 }
 
+# _opp_gate_operator_step_record <key> <source> <title> <instructions> (#10717)
+#
+# Records the human step a plan hold or a final-merge exhaustion waits on as
+# an approve-/merge-<n> entry on the ai:operator-step tracker, through
+# gate_operator_step_upsert in label_helpers.sh (kill switch
+# GATE_OPERATOR_STEP_ENABLED, default true in the helper). Loads the helper
+# from `${_OPP_LIB_DIR:-scripts}` (a regular file, not a symlink). The file
+# unsets _OPP_LIB_DIR at load time, so in production this is the `scripts/`
+# directory under the workflow's working directory, where orchestrate_poll.yml
+# installs the copy from the verified .codex-workflow-src checkout before the
+# poller runs (same convention as the operator_step_issue.py lookup below).
+# It runs in a subshell so
+# label_helpers.sh cannot replace this file's ensure_label_exists or
+# gh_retry. A missing helper logs `GATE_OPERATOR_STEP ... reason=helper_missing`.
+# Fail-open: always returns 0. API budget: see gate_operator_step_upsert
+# (called only after each site's own duplicate check, so not once per tick).
+_opp_gate_operator_step_record()
+{
+  local _gosr_helpers="${_OPP_LIB_DIR:-scripts}/label_helpers.sh"
+  if [ ! -f "${_gosr_helpers}" ] || [ -L "${_gosr_helpers}" ]; then
+    local _gosr_key="${1:-}"
+    [[ "${_gosr_key}" =~ ^(approve|merge)-[1-9][0-9]{0,9}$ ]] || _gosr_key="invalid"
+    echo "::warning::GATE_OPERATOR_STEP label_helpers.sh is not staged next to the poller; operator step ${_gosr_key} was not recorded." >&2
+    echo "GATE_OPERATOR_STEP key=${_gosr_key} outcome=failed reason=helper_missing" >&2
+    return 0
+  fi
+  ( source "${_gosr_helpers}" >/dev/null 2>&1 \
+    && gate_operator_step_upsert "${GITHUB_REPOSITORY:-}" "$@" ) || true
+  return 0
+}
+
 # Issue #6769: a poller hold reaches a human once. Posts one
 # ai:automation-path-plan-hold:v1 comment (source=poller) and one WARNING,
 # unless a trusted hold marker for this issue, reason and path list is
@@ -24919,6 +24958,25 @@ _plan_auto_approval_hold_notify()
     # hold unseen (matches plan.yml's automation_path_plan_hold).
     echo "::warning::Could not post the automation-path hold comment for issue #${issue_num}."
   fi
+  # Issue #10717: after the duplicate check above, so a re-evaluated hold
+  # adds no call; same entry as plan.yml's automation_path_plan_hold.
+  # The instruction follows the hold comment's "To proceed" branches above.
+  local _gosr_instructions=""
+  if [ "${reason}" = "plan_files_outside_files_touched" ]; then
+    _gosr_instructions="Add the listed paths to the \`files_touched\` list of #${issue_num} (or ask for a narrower plan), then reply \`/approved\`; \`/approved\` alone does not help."
+  elif [ "${reason}" = "heal_scope_plan_out_of_scope" ]; then
+    # Same route as plan.yml's automation_path_plan_hold: /approved cannot clear it.
+    _gosr_instructions="Ask for a plan inside the heal scope with \`/reclarify\` on #${issue_num}, or fix the defect outside the heal pipeline and close #${issue_num}. Do not edit the issue body."
+  elif [[ "${reason}" == heal_scope_* ]]; then
+    _gosr_instructions="Review the plan on #${issue_num} and reply \`/approved\`. Do not edit the issue body: the scope of a workflow-heal issue comes from its scope marker."
+  else
+    _gosr_instructions="Review the plan on #${issue_num} and reply \`/approved\`."
+  fi
+  _gosr_instructions="${_gosr_instructions} The automatic-approval-withheld comment on #${issue_num} lists the paths and every option."
+  _opp_gate_operator_step_record "approve-${issue_num}" \
+    "Plan hold on #${issue_num}" \
+    "Approve the plan on #${issue_num}" \
+    "${_gosr_instructions}" || true
   tg_notify_issue "${issue_num}" "Stall recovery: plan auto-approval held (${reason}); a maintainer must reply /approved." "WARNING" || true
   return 0
 }

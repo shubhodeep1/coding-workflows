@@ -8,7 +8,7 @@ LOG_PREFIX.name=ISSUE_PR_AUDIT_START
 LOG_PREFIX.name=ISSUE_PR_AUDIT_REPOS
 - `ISSUE_PR_AUDIT_CURSOR` (`scripts/issue_pr_audit.py`, #10153): `repo=<owner/repo|private:<hash>> cursor=<ISO> clamped=<true|false> source=<state|initial>`.
 LOG_PREFIX.name=ISSUE_PR_AUDIT_CURSOR
-- `ISSUE_PR_AUDIT_REPO` (`scripts/issue_pr_audit.py classify`, #10153): `repo=<owner/repo|private:<hash>> items=<n> flagged=<n> blocked=<n> outcome=<ok|read_failed>`.
+- `ISSUE_PR_AUDIT_REPO` (`scripts/issue_pr_audit.py classify`, #10153): `repo=<owner/repo|private:<hash>> items=<n> flagged=<n> blocked=<n> outcome=<ok|read_failed> [trackers=<n>]`; `trackers=` (open tracker items skipped, #10454) is appended only to the `outcome=ok` line.
 LOG_PREFIX.name=ISSUE_PR_AUDIT_REPO
 - `ISSUE_PR_AUDIT_API` (`scripts/issue_pr_audit.py collect`, #10153): `rest=<n> graphql=<n> failed=<n>`.
 LOG_PREFIX.name=ISSUE_PR_AUDIT_API
