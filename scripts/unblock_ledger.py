@@ -861,7 +861,7 @@ def head_failure_cap(comments: object, trusted_login: str, head_sha: str) -> dic
 	"""
 	if not isinstance(comments, list):
 		raise InputError("comments must be a JSON array")
-	if not isinstance(head_sha, str) or not HEAD_SHA_RE.match(head_sha):
+	if not isinstance(head_sha, str) or not HEAD_SHA_RE.fullmatch(head_sha):
 		raise UsageError("--head-sha must be 40 lower-case hex characters")
 	newest = None
 	for index, comment in enumerate(comments):
@@ -963,6 +963,7 @@ def _check_review_editor_paths(text: str, repo: str = "") -> None:
 	except UsageError:
 		raise
 	except Exception:
+		print("warning: review editor path check raised; skipping it", file=sys.stderr)
 		return
 
 
@@ -1645,7 +1646,7 @@ def run(argv: list[str] | None = None) -> dict:
 		if not LOGIN_RE.fullmatch(args.trusted_login):
 			raise UsageError("--trusted-login is not a GitHub login")
 		_check_item(args.item)
-		if not HEAD_SHA_RE.match(args.head_sha or ""):
+		if not HEAD_SHA_RE.fullmatch(args.head_sha or ""):
 			raise UsageError("--head-sha must be 40 lower-case hex characters")
 		return head_failure_cap(_read_json(args.comments_file, "--comments-file"), args.trusted_login, args.head_sha)
 	if args.command == "automation-rejection":
