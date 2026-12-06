@@ -58,6 +58,10 @@ class ManifestSafetyError(RenderValidationTemplatesError):
 	"""Raised when a manifest value is unsafe to interpolate into generated shell."""
 
 
+class EnvOverridesNotRenderedError(RenderValidationTemplatesError):
+	"""Raised when a family's templates would drop manifest env_overrides."""
+
+
 class FamilyResolutionError(RenderValidationTemplatesError):
 	"""Raised when manifest family routing fails."""
 
@@ -130,6 +134,12 @@ PORT_STRING_PATTERN = re.compile(r"\A[0-9]{1,5}\Z")
 # entries are restricted to a shell-inert charset instead of being re-quoted.
 CANARY_TOOL_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 MAX_SCHEMA_BYTES = 2 * 1024 * 1024
+# env_overrides keys are written unquoted as YAML mapping keys in the rendered
+# docker-compose.test.yml, so the renderer enforces the same key pattern as
+# slot_manifest.schema.json's propertyNames itself (callers may pass a looser
+# --schema). Mirrors the project_name / canary_tools checks above.
+ENV_OVERRIDE_KEY_PATTERN = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+ENV_OVERRIDES_COMPOSE_PATH = Path("docker-compose.test.yml")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -327,6 +337,21 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 			port_value = None
 		if port_value is None or not 1 <= port_value <= 65535:
 			raise ManifestSafetyError("Manifest safety check failed: /port must be an integer between 1 and 65535")
+	env_overrides = manifest.get("env_overrides")
+	if env_overrides is not None:
+		if not isinstance(env_overrides, dict):
+			raise ManifestSafetyError("Manifest safety check failed: /env_overrides must be a mapping")
+		for index, (key, value) in enumerate(env_overrides.items()):
+			if not isinstance(key, str) or ENV_OVERRIDE_KEY_PATTERN.match(key) is None:
+				# Key is untrusted and unvalidated here: name it by position only.
+				raise ManifestSafetyError(
+					f"Manifest safety check failed: /env_overrides key #{index} must be an environment "
+					"variable name (letters, digits and _, not starting with a digit)"
+				)
+			if not isinstance(value, str):
+				raise ManifestSafetyError(
+					f"Manifest safety check failed: /env_overrides/{key} must be a string"
+				)
 
 
 def resolve_family(manifest: dict[str, Any]) -> FamilySpec:
@@ -459,6 +484,62 @@ def render_templates(
 	return rendered_files
 
 
+def verify_env_overrides_rendered(
+	manifest: dict[str, Any],
+	family: FamilySpec,
+	rendered_files: list[RenderedFile],
+) -> None:
+	"""Refuse a render whose templates drop or alter manifest env_overrides.
+
+	Every key in env_overrides must reach services.app.environment of the
+	rendered docker-compose.test.yml with its value intact. Compose `$`
+	escaping (`$$`) is the only transformation that survives a YAML parse.
+	Error messages name keys only, never values (they may hold test
+	credentials).
+	"""
+	env_overrides = manifest.get("env_overrides")
+	if not env_overrides:
+		return
+	if yaml is None:
+		raise _missing_dependency_error("PyYAML")
+	expected_keys = sorted(str(key) for key in env_overrides)
+
+	def _refuse(missing: list[str]) -> EnvOverridesNotRenderedError:
+		return EnvOverridesNotRenderedError(
+			f"Manifest sets env_overrides but templates for family '{family.name}' do not render them "
+			f"into services.app.environment of {ENV_OVERRIDES_COMPOSE_PATH.as_posix()} "
+			f"(missing or altered: {', '.join(missing)}); refusing to drop them"
+		)
+
+	compose_file = next(
+		(item for item in rendered_files if item.output_rel_path == ENV_OVERRIDES_COMPOSE_PATH),
+		None,
+	)
+	if compose_file is None:
+		raise _refuse(expected_keys)
+	try:
+		compose = yaml.safe_load(compose_file.content)
+	except yaml.YAMLError:
+		raise _refuse(expected_keys) from None
+	services = compose.get("services") if isinstance(compose, dict) else None
+	app = services.get("app") if isinstance(services, dict) else None
+	environment = app.get("environment") if isinstance(app, dict) else None
+	if not isinstance(environment, dict):
+		raise _refuse(expected_keys)
+	missing: list[str] = []
+	for key, value in env_overrides.items():
+		expected = str(value).replace("$", "$$")
+		rendered = environment.get(key)
+		# node-hardhat-solidity trims HARDHAT_NETWORK before emitting it; a
+		# surrounding-whitespace-only difference is delivered, not dropped.
+		if rendered == expected or (isinstance(rendered, str) and rendered == expected.strip()):
+			continue
+		missing.append(str(key))
+	missing.sort()
+	if missing:
+		raise _refuse(missing)
+
+
 def _ensure_path_within_root(output_root: Path, candidate: Path) -> None:
 	try:
 		candidate.relative_to(output_root)
@@ -518,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
 		context = build_render_context(manifest, family)
 		context.setdefault("output_root_name", output_root.name or "validation")
 		rendered_files = render_templates(template_specs, templates_root, context)
+		verify_env_overrides_rendered(manifest, family, rendered_files)
 		written_paths = write_outputs(output_root, rendered_files)
 	except RenderValidationTemplatesError as exc:
 		print(f"ERROR: {exc}", file=sys.stderr)
