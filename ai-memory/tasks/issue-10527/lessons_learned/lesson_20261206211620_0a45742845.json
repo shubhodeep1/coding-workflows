@@ -1,0 +1,26 @@
+{
+  "discovered_at": "2026-12-06T21:16:20Z",
+  "issue_number": 10527,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=tests/test_claude_pool_token.py:1-1; cited_path=tools/claude-pool-broker/src/index.ts; files_touched=changelog.d/10527-claude-pool-broker-retry.md, scripts/claude_pool_token.sh, tests/agents_doc.py, tests/test_claude_pool_token.py, tests/test_orchestrate_issueless_review_retry.py, tests/test_pr_head_desync.py, tests/test_pr_merge_state_guard.py, tests/test_rate_limit_requeue.py, tests/test_review_chatgpt_findings_record.py, tests/test_review_conflict_modify_delete.py, tests/test_review_prepush_test_gate.py, tests/test_review_rb_judge_settled_check_diagnostics.py, tests/test_zombie_queued_guard_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 10639,
+  "record_id": "lesson_20261206211620_0a45742845",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tools/claude-pool-broker/src/index.ts",
+    "tests/test_claude_pool_token.py",
+    "changelog.d/10527-claude-pool-broker-retry.md",
+    "scripts/claude_pool_token.sh",
+    "tests/agents_doc.py",
+    "tests/test_orchestrate_issueless_review_retry.py",
+    "tests/test_pr_head_desync.py",
+    "tests/test_pr_merge_state_guard.py",
+    "tests/test_rate_limit_requeue.py",
+    "tests/test_review_chatgpt_findings_record.py",
+    "tests/test_review_conflict_modify_delete.py",
+    "tests/test_review_prepush_test_gate.py",
+    "tests/test_review_rb_judge_settled_check_diagnostics.py",
+    "tests/test_zombie_queued_guard_contract.py"
+  ]
+}
