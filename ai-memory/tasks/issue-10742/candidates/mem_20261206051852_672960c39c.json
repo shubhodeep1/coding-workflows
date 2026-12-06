@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The repo confirms the premise. When a seed PR has no committed manifest, `scripts/validation_refresh_runner.py` (lines 784-814) writes `examples/validation-fixtures/run_validation_repo_checks.sh` as `scripts/run_validation_repo_checks.sh`. `open_or_update_discovery_pr` in `scripts/validation_discovery_bootstrap.py` (lines 740-752) writes that copy only when the file is missing. So if the file merely exists, every flask consumer seeded before gets switched, which is option B's churn. Option A uses a signal you can check exactly: the file differs from the stub in this repo. Option C would depend on reading free-text manifest comments, which is fragile. The note about mongo-explorer is accepted: its config fix is tracked in shubhodeep1/mongo-explorer#98, which GITHUB FACTS show as open.\nQ2: None of the templates in `workflow-templates/validation-harness/python-mongo-repo-checks/` read `entry`. They only read `custom_tests`, through `validate.env.j2` lines 8-10, `docker-compose.test.yml.j2` lines 40-42 and `tests/40_repo_checks.sh.j2`. In `scripts/templates/slot_manifest.schema.json`, `entry` is an optional plain string. A leaves out a field nothing reads and seeds the one command the repo-checks harness runs. C would need binance-blessings' values pasted in, which the data-provision guard forbids. B keeps a field the family never uses and that can be wrong.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/validation_discovery_bootstrap.py (`discover_manifest_via_codex(clone_dir=...)`, `SUPPORTED_FAMILIES` line 43)\n    - scripts/validation_refresh_runner.py lines 726-814 (discovery call, seed stub write) and lines 1286-1293 (`stub_entry_script_source` = `examples/validation-fixtures/run_validation_repo_checks.sh`)\n  steps:\n    - In `scripts/validation_discovery_bootstrap.py`, add a check that runs after a manifest is parsed successfully. It applies only when the discovered `type` is `python-mongo-flask`. It looks at `<clone_dir>/scripts/run_validation_repo_checks.sh` on the consumer's default-branch clone. The file counts as shipped only if it is a regular file, sits inside the clone, and its bytes differ from the stub file this repo ships. Pass the stub path in from `DiscoveryRunContext.stub_entry_script_source`.\n    - When the file counts as shipped, change the manifest `type` to `python-mongo-repo-checks` and apply the Q2 seeding rule. Re-serialise `manifest_yaml` so the PR, its branch name and its title all show the new type. Log one stable line, for example `VALIDATION_DISCOVERY_FAMILY_OVERRIDE repository=<slug> from=python-mongo-flask to=python-mongo-repo-checks reason=repo_checks_script_present`, and add the prefix as an agents.d fragment.\n    - If the file is missing, byte-identical to the stub, or cannot be read, keep `python-mongo-flask`. The check fails open to today's behaviour.\n    - Tests: (a) a real script, different from the stub, plus a discovered flask type gives repo-checks; (b) a byte-identical stub stays flask; (c) no file stays flask; (d) a discovered non-flask type is never changed.\n  replaces_acceptance_criterion: none\n  equivalence_argument: Fix step 2's condition, \"the repo ships the script\", now means the repo has its own script and not the placeholder the pipeline wrote. That matches the intent of the condition and avoids switching real flask repos by mistake.\n  reversibility: The check is local, logged and limited to one family pair. Removing it or loosening the comparison restores today's choice. Consumers can still edit the seeded manifest before they merge it.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - workflow-templates/validation-harness/python-mongo-repo-checks/{validate.env.j2,docker-compose.test.yml.j2,tests/40_repo_checks.sh.j2}\n    - examples/validation-fixtures/python-mongo-repo-checks.yml\n  steps:\n    - When the Q1 check changes the type, remove `entry` from the manifest and set `custom_tests` to exactly `[\"bash scripts/run_validation_repo_checks.sh\"]`. Leave other discovered keys (`slots`, `services`, `env_overrides`, `skip_tests`) as they are.\n    - The new renderer check on flask `entry` (issue fix step 1) applies only to `type: python-mongo-flask`. A repo-checks manifest without `entry` must render cleanly; add a renderer test for that case.\n  replaces_acceptance_criterion: \"Seed `entry` and `custom_tests` the way binance-blessings has them\"\n  equivalence_argument: binance-blessings' manifest is not in this repository. The templates show that the repo-checks family uses only `custom_tests`, and running the shipped `scripts/run_validation_repo_checks.sh` is the purpose of that family.\n  reversibility: Consumers can edit `custom_tests` in the seed PR. If binance-blessings' exact values become available later, changing the seeded list is a one-line edit.\n\nAssumptions and missing context:\n- I could not see whether mongo-explorer's copy of the script is still the unedited placeholder. Under rule A, an unedited placeholder would not have changed its seed, so its fix stays with shubhodeep1/mongo-explorer#98.\n- I assumed `entry` is not listed as required in `slot_manifest.schema.json`. The search showed it only as an optional string; I did not read the schema's `required` list.",
+  "fingerprint": "290d5dbfdaee9ff4fc2729644ae58c5565c5da671d80967fcfbe9298f29ea110",
+  "lineage": {
+    "issue_number": 10742,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47611946090",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47611946090",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10742"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261206051852_672960c39c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10742,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47611946090"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10742",
+  "timestamps": {
+    "created_at": "2026-12-06T05:18:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
