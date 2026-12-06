@@ -90,6 +90,7 @@ def _run_burst(
 	burst_seconds: float = 150.0,
 	push_cost_seconds: float = 1.0,
 	stderr: str = NON_FAST_FORWARD_STDERR,
+	jitter_fraction: float = 0.5,
 ):
 	"""Drive persist_memory_operation against a ref that rejects pushes for burst_seconds."""
 
@@ -126,7 +127,7 @@ def _run_burst(
 		monotonic=lambda: clock[0],
 	), _patched_module_attrs(
 		ai_memory_lib.random,
-		uniform=lambda a, b: (a + b) / 2.0,
+		uniform=lambda a, b: a + (b - a) * jitter_fraction,
 	):
 		try:
 			result = ai_memory_lib.persist_memory_operation(
@@ -170,6 +171,20 @@ def test_simulated_burst_survived_with_claim_budget() -> None:
 	assert all(reason == "non_fast_forward" for reason in result["push_retry_reasons"])
 
 
+def test_low_jitter_burst_can_still_exhaust_claim_budget() -> None:
+	# The budget is an attempt count, not a wall-clock floor: with every
+	# full-jitter draw at a quarter of its range the 39 sleeps total ~72 s,
+	# so 40 attempts end inside a 150 s burst. This pins the residual risk
+	# the workflow comment documents; a time floor in ai_memory_lib.py
+	# (outside heal #10744's scope) would turn this into a survival case.
+	budget = _shipped_claim_budget()
+	result, exc, pushes = _run_burst(budget, jitter_fraction=0.25)
+	assert result is None
+	assert isinstance(exc, ai_memory_lib.MemoryGitError)
+	assert pushes == budget
+	assert str(exc).startswith(f"Failed to push memory branch after {budget} attempts")
+
+
 def test_permanent_auth_failure_still_stops_at_first_attempt() -> None:
 	result, exc, pushes = _run_burst(_shipped_claim_budget(), stderr=PERMANENT_AUTH_STDERR)
 	assert result is None
@@ -183,6 +198,7 @@ def main() -> int:
 		test_claim_step_sets_push_retry_budget,
 		test_simulated_burst_exhausts_default_budget,
 		test_simulated_burst_survived_with_claim_budget,
+		test_low_jitter_burst_can_still_exhaust_claim_budget,
 		test_permanent_auth_failure_still_stops_at_first_attempt,
 	]
 	for test in tests:
