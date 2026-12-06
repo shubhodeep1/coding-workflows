@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.74,
+  "details": "A merged prompt-related change updated both prompts/mode-judge-unblock.txt and prompts/_templates/mode-judge-unblock.txt, with prompt assembly tests. When modifying a prompt, check whether a corresponding template exists and keep the copies consistent.",
+  "fingerprint": "fd7fe24ff90850a8c3a9e62db7b199db621aec87535c5c6322809c6846c12c57",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47657860167",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47657860167",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10728",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10737",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10740",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10754",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10732",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10743",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10747",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10757"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261206141316_62b30c57ec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Prompt changes may need synchronized edits to the canonical prompt and its template copy.",
+  "timestamps": {
+    "created_at": "2026-12-06T14:13:16Z",
+    "promoted_at": "2026-12-06T14:13:49Z",
+    "superseded_at": null
+  }
+}
