@@ -1931,10 +1931,11 @@ jobs:
                       or ($login != "" and (.user.login // "") == $login))))
                 | if length > 0 then .[0].body // "" else "" end
               end'
-          # ISSUE_COMMENTS_FILE holds one JSON array per page (--paginate
-          # without --slurp), so the pages are joined into one thread first:
-          # per page, the questions and the /answer could be missed or taken
-          # from different clarify rounds. An unreadable file writes no grant.
+          # "Fetch issue comments" already joins the --paginate pages into one
+          # array; this flatten is kept as a defensive step that accepts one
+          # array or several page arrays back to back, so the questions and
+          # the /answer always come from one whole thread (never per page).
+          # An unreadable file writes no grant.
           dsg_comments="${dsg_dir}/comments.json"
           if ! jq -s -c '[.[] | if type == "array" then .[] else . end]' "${ISSUE_COMMENTS_FILE:-/dev/null}" \
             > "${dsg_comments}" 2>/dev/null; then
