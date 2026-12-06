@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Append the detail token to the existing `failed` and `timeout` notes.\"\n  expected_change_site: scripts/plan_nothing_to_implement_verify.sh, the timeout note paths\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: scripts/plan_nothing_to_implement_verify.sh lines 180-181 (process-timeout path), lines 185 and 208 (JSON-timeout path) leave the note as `(timeout)`; changelog.d/ipa-2026-12-05-nti-verify-env-red.md:5 says timeout notes are unchanged; the reviewer noted this conflicts with the issue's Tests section (severity NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \u201cAppend the detail token to the existing `failed` and `timeout` notes.\u201d\n  Expected change site: `scripts/plan_nothing_to_implement_verify.sh`, the timeout note paths.\n  Evidence of absence: The process-timeout path at lines 180-181 and the JSON-timeout path at lines 185 and 208 leave the note as `(timeout)`. The updated changelog at `changelog.d/ipa-2026-12-05-nti-verify-env-red.md:5` explicitly says timeout notes are unchanged. The issue\u2019s test requirements also say timeout behavior is unchanged, so these requirements conflict; the explicit Change item\u2019s timeout-detail deliverable is not implemented.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8aa2e3e85f351f1da80c7c3f633a8a8ed4bae65b6d93f47ca7ccc552dbb041da",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10725,
+    "run_id": "47584338535",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47584338535",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206000448_3addde85a4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10725,
+    "run_id": "47584338535"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T00:04:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
