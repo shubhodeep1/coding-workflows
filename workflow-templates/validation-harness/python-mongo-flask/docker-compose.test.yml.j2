@@ -3,6 +3,11 @@
 {% set health_path = slots.get("health_path", "/health") -%}
 {% set mongo_db_name = slots.get("mongo_db_name", "app") -%}
 {% set mongo_image = slots.get("mongo_image", "mongo:7") -%}
+{%- set env_overrides = manifest.get('env_overrides', {}) or {} -%}
+{#- env_overrides from .ai/validate.yml reach the app container: a built-in key
+    named in env_overrides is left out and the override is emitted once by the
+    loop below (same escaping as the node families). The renderer refuses a
+    render whose overrides do not reach services.app.environment. -#}
 services:
   app:
     init: true
@@ -11,13 +16,30 @@ services:
       dockerfile: {{ output_root_name }}/Dockerfile.app
     working_dir: /workspace
     environment:
+{%- if 'FLASK_APP' not in env_overrides %}
       FLASK_APP: "{{ app_entry }}"
+{%- endif %}
+{%- if 'FLASK_RUN_HOST' not in env_overrides %}
       FLASK_RUN_HOST: "0.0.0.0"
+{%- endif %}
+{%- if 'FLASK_RUN_PORT' not in env_overrides %}
       FLASK_RUN_PORT: "{{ app_port }}"
+{%- endif %}
+{%- if 'APP_PORT' not in env_overrides %}
       APP_PORT: "{{ app_port }}"
+{%- endif %}
+{%- if 'APP_URL' not in env_overrides %}
       APP_URL: "http://127.0.0.1:{{ app_port }}{{ health_path }}"
+{%- endif %}
+{%- if 'TEST_HOST_HEADER' not in env_overrides %}
       TEST_HOST_HEADER: "${TEST_HOST_HEADER:-app.local.test}"
+{%- endif %}
+{%- if 'MONGO_URL' not in env_overrides %}
       MONGO_URL: "mongodb://mongo:27017/{{ mongo_db_name }}"
+{%- endif %}
+{%- for key, value in env_overrides | dictsort %}
+      {{ key }}: "{{ value | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '$$') | replace('\r', '\\r') | replace('\n', '\\n') }}"
+{%- endfor %}
     ports:
       - "{{ app_port }}:{{ app_port }}"
     healthcheck:
