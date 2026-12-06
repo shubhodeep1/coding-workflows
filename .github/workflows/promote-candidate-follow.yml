@@ -9,6 +9,10 @@ name: Promote candidate follower
 # never creates branch protection: the owner adds the promote-candidate ruleset
 # (no deletion, no force-push, updates only from the pipeline account), and an
 # unprotected branch gets one CRITICAL Telegram alert per UTC day.
+# During a freeze it also applies the poller's infra-crash escape (issue
+# #10753): the poller runs the frozen candidate's code, so only this job, which
+# runs from main, can release a pin whose cycle reached
+# PROMOTE_CYCLE_INFRA_CRASH_LIMIT while main is ahead of the candidate.
 
 on:
   push:
@@ -45,6 +49,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
           PROMOTE_CYCLE_FREEZE_MAX_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_MAX_SECS || '172800' }}
+          PROMOTE_CYCLE_INFRA_CRASH_LIMIT: ${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
