@@ -607,6 +607,43 @@ def test_validate_env_verifier_refuses_driver_reserved_keys() -> None:
 	)
 
 
+def test_validate_env_verifier_reserved_set_covers_driver_paths_and_skips_env() -> None:
+	module = _load_renderer_module()
+	family = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+	secret_value = "super-secret-driver-path-value"
+	for key in ("TMPDIR", "COMPOSE_FILE", "TEST_DIR", "LOG_DIR", "COMPOSE_LOG", "LD_AUDIT", "value"):
+		env_file = module.RenderedFile(
+			output_rel_path=Path("validate.env"),
+			content=f'{key}="{secret_value}"\n',
+		)
+		with pytest.raises(module.ManifestSafetyError) as excinfo:
+			module._verify_env_overrides_in_validate_env({key: secret_value}, family, [env_file])
+		assert f"/env_overrides/{key}" in str(excinfo.value) and secret_value not in str(excinfo.value)
+	# ENV is not read by the non-interactive driver; it stays a plain override.
+	env_file = module.RenderedFile(output_rel_path=Path("validate.env"), content='ENV="test"\n')
+	module._verify_env_overrides_in_validate_env({"ENV": "test"}, family, [env_file])
+	# An optional (required: false) env_file entry does not demand a rendered file.
+	module._verify_env_overrides_in_validate_env(
+		{"KEY": "v"}, family, [], {"app": {"env_file": [{"path": "validate.env", "required": False}]}}
+	)
+
+
+def test_repo_checks_refuses_line_breaks_in_custom_and_skip_tests() -> None:
+	module = _load_renderer_module()
+	secret_value = "/tmp/super-secret-injected-path"
+	for list_key in ("custom_tests", "skip_tests"):
+		for brk in ("\n", "\r"):
+			manifest = {"type": "python-mongo-repo-checks", list_key: ["ok", f"x{brk}PATH={secret_value}"]}
+			with pytest.raises(module.ManifestSafetyError) as excinfo:
+				module.enforce_validate_env_list_entries(manifest)
+			message = str(excinfo.value)
+			assert f"/{list_key}/1" in message and secret_value not in message, message
+	# No env_overrides needed: the refusal does not depend on them.
+	module.enforce_validate_env_list_entries({"type": "python-mongo-repo-checks", "custom_tests": ["a && b"]})
+	# Other families escape or do not render these lines; they are unaffected.
+	module.enforce_validate_env_list_entries({"type": "node-runtime", "custom_tests": ["a\nb"]})
+
+
 def test_renderer_refuses_driver_reserved_keys_only_where_validate_env_is_rendered() -> None:
 	_require_render_deps()
 	secret_value = "/tmp/super-secret-reserved-path"
