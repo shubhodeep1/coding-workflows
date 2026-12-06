@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The steps can't be moved. \"Checkout repository\" has to stay the first step of `tests-main-delta`: `tests/test_ci_main_delta.py` (line 765), `tests/test_ci_job_split_contract.py` (lines 193 and 416) and `tests/test_ci_shallow_checkout_contract.py` (line 354) all check this. \"Run the delta tests\" (`main_delta_run`) produces `full_required`, and the seven gated jobs and `tests-main-delta-shards` decide from it whether to run, so it can't move into `tests-system-python`, which only runs after it. In run 47600815260 the job took 15m29s because `ci_main_delta_run_tests` in `scripts/ci_main_delta.sh` (lines 520-522) starts its deadline when the step starts. That gives the tests the full 600s on top of a 5m19s checkout, so the timeout fallback is not under budget-watch's 15-minute warning (0.75 x 20, `DEFAULT_JOB_WARN_RATIO` in `scripts/ci_budget_watch.py`) as the script's header comment (lines 62-65) says it is. Option A fixes that cause, keeps `timeout-minutes: 20`, every job and step name, and the `full_required`/`tests_timed_out` fallback contract. B still breaks when a checkout is slow. C changes the `fetch-depth: 0` history that `select` needs to diff from the last green base, which is riskier. E hides a real overrun instead of fixing it.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/ci_main_delta.sh: `ci_main_delta_run_tests` (lines 483-574), `ci_main_delta_timed` (lines 471-478), the header comment (lines 60-75) and the Env block (lines 87-118)\n    - .github/workflows/ci.yml: the `tests-main-delta` job (line 5862 onward; `timeout-minutes: 20`)\n    - scripts/ci_budget_watch.py: `DEFAULT_JOB_WARN_RATIO = 0.75`, so the warning fires at 15 minutes for this job\n    - tests/test_ci_main_delta.py, the existing contract tests for run-tests\n  steps:\n    - Add a job-time anchor to the run-tests deadline in `ci_main_delta_run_tests`. The test window becomes `min(limit, CI_MAIN_DELTA_JOB_BUDGET_SECS - job_elapsed)`. `limit` is the existing, already-validated `CI_MAIN_DELTA_TEST_TIMEOUT_SECS` (default 600, range 60-1080, name unchanged). If the window comes out at zero or less, the existing timeout path runs: `full_required=true`, reason `tests_timed_out`, exit 0.\n    - New env var `CI_MAIN_DELTA_JOB_BUDGET_SECS`, default 840 (14 minutes, one minute under the 15-minute warning, which leaves room for the steps after run-tests), valid range 300-1080. An invalid value falls back to 840 and logs a note line. The default lives in the script itself (\u00a78).\n    - Work out `job_elapsed` this way, first match wins:\n      (1) a new optional env var `CI_MAIN_DELTA_JOB_STARTED_EPOCH`, an integer epoch, used as a test seam;\n      (2) the age in seconds of the parent `Runner.Worker` process, which the runner starts once per job before \"Set up job\". Walk the ancestors with `ps -o etimes=`/`ps -o comm=`.\n      If neither is available, fall back to today's behaviour (the anchor is the step start, so `job_elapsed=0`) and log one note line `CI_MAIN_DELTA mode=run_tests outcome=note reason=job_start_unknown`. Never fail the step for this.\n    - Do not add a GitHub API call (\u00a714) and do not add a workflow step. Checkout stays first.\n    - Apply the same anchor to `run-shard`, which calls `ci_main_delta_run_tests` with a shard label, only if it reads cleanly. Otherwise leave shards on the current per-step deadline and say why in a comment, because a shard timeout fails the leg instead of falling back.\n    - Add the job elapsed time and the effective window to the existing `outcome=start` line of run-tests as extra `key=value` fields (`job_elapsed=<n> window=<n>`), appended at the end so existing parsers are unaffected. Update the header comment (lines 60-75) and the Env block (lines 87-118) to describe the job-anchored deadline and the two new env vars.\n    - In `.github/workflows/ci.yml`, pass `CI_MAIN_DELTA_JOB_BUDGET_SECS: ${{ vars.CI_MAIN_DELTA_JOB_BUDGET_SECS || '840' }}` into the env of the \"Run the delta tests\" step only if this repo exposes such tunables that way. The script default alone is enough. Do not change `timeout-minutes`, any job id, or any step name. Check the file size with `wc -c` (\u00a724).\n    - Tests in tests/test_ci_main_delta.py use synthetic inputs and no real runner:\n      (a) `CI_MAIN_DELTA_JOB_STARTED_EPOCH=now-330` (a 5m30s checkout) with the default budget gives a window of 510s or less, shown in the start line;\n      (b) `CI_MAIN_DELTA_JOB_STARTED_EPOCH=now-900` makes the window zero or less, so the result is `full_required=true` with reason `tests_timed_out` and exit 0, without running any test command;\n      (c) an unset anchor with no `Runner.Worker` ancestor logs `reason=job_start_unknown` and keeps the 600s cap;\n      (d) an invalid `CI_MAIN_DELTA_JOB_BUDGET_SECS` (`abc`, `10`, `5000`) falls back to 840;\n      (e) existing assertions on `CI_MAIN_DELTA_TEST_TIMEOUT_SECS` validation stay green.\n    - Add a `changelog.d` entry, and put any agents.md documentation in an `agents.d/<issue>-main-delta-job-deadline.md` fragment targeting \"Workflow architecture\" (\u00a725).\n  replaces_acceptance_criterion: \"Move its slowest steps into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  equivalence_argument: The issue's goal is that `tests-main-delta` finishes under its budget-watch threshold without raising `timeout-minutes` or adding required job names. Moving the steps can't work: checkout must be first in every worker job, and the delta test step produces the `full_required` output the downstream jobs are gated on. Counting the whole job's time against the deadline guarantees the job ends under about 14 minutes whatever the checkout takes. Any work cut short goes to the existing full-suite fallback in the same run, so no test coverage is lost.\n  reversibility: Setting the repository variable or env `CI_MAIN_DELTA_JOB_BUDGET_SECS=1080` with a cap of 600 brings back today's effective behaviour. Reverting the PR restores the step-anchored deadline exactly. No state or data is written.\n\nAssumptions: the 5m19s checkout may be a one-off runner slowdown, since only that run's timings were available. This fix holds either way. A cheaper checkout (option C) is left out of scope.",
+  "fingerprint": "b4bc1b6273150765eda330bd375a84fdeee94f3ddae2a30dcea4f9e016fb015e",
+  "lineage": {
+    "issue_number": 10737,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47609527072",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47609527072",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10737"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261206044721_eafc29646c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10737,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47609527072"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10737",
+  "timestamps": {
+    "created_at": "2026-12-06T04:47:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
