@@ -1048,3 +1048,123 @@ def test_non_x86_64_runner_warns_and_builds_without_solc(tmp_path):
 	assert "::warning::CODEX_ISOLATION solc_versions_invalid reason=unsupported_arch" in proc.stderr
 	assert sorted(p.name for p in context.iterdir()) == ["Dockerfile"]
 	assert (context / "Dockerfile").read_bytes() == (default / "Dockerfile").read_bytes()
+
+
+# --- solc install failure falls back to an image without solc (issue #10801) --------
+
+SOLC_FAIL_DOCKER = r'''#!__PYTHON__
+import json, os, sys
+args = sys.argv[1:]
+solc = any(arg.startswith("SANDBOX_SOLC_VERSIONS=") for arg in args)
+if args[:1] == ["build"] and (solc or __FAIL_ALL__):
+	with open(__LOG__, "a", encoding="utf-8") as handle:
+		handle.write(json.dumps({"argv": args, "env": dict(os.environ)}) + "\n")
+	if solc:
+		# BuildKit-shaped: a step prefix, then enough output after the
+		# installer line that `tail -n 30` alone would lose it.
+		print("#8 0.41 CODEX_ISOLATION solc_install version=0.8.24 outcome=fetch_failed", file=sys.stderr)
+	for number in range(40):
+		print(f"#8 1.{number:02d} filler build output line {number}", file=sys.stderr)
+	sys.exit(1)
+os.execv(__REAL__, [__REAL__, *args])
+'''
+
+SOLC_FAIL_WARNING = "::warning::CODEX_ISOLATION solc_install_failed; building the sandbox image without solc"
+SOLC_OUTCOME_LINE = "CODEX_ISOLATION solc_install version=0.8.24 outcome=fetch_failed"
+
+
+def _install_solc_fail_docker(sandbox, tmp_path, fail_all=False):
+	real = install_fake_docker(tmp_path / "realbin", sandbox["docker_log"])
+	stub = (
+		SOLC_FAIL_DOCKER.replace("__PYTHON__", sys.executable)
+		.replace("__LOG__", repr(str(sandbox["docker_log"])))
+		.replace("__REAL__", repr(str(real)))
+		.replace("__FAIL_ALL__", repr(bool(fail_all)))
+	)
+	target = sandbox["bin"] / "docker"
+	target.write_text(stub)
+	target.chmod(0o755)
+	_fake_uname(sandbox["bin"])
+
+
+def _has_solc_arg(entry):
+	return any(arg.startswith("SANDBOX_SOLC_VERSIONS=") for arg in entry["argv"])
+
+
+def _label_of(entry):
+	argv = entry["argv"]
+	return argv[argv.index("--label") + 1] if "--label" in argv else None
+
+
+@pytest.mark.parametrize("branch", ["plain_docker", "sandbox_image"])
+def test_solc_install_failure_falls_back_to_image_without_solc(sandbox, tmp_path, branch):
+	write_fake_codex(sandbox)
+	_install_solc_fail_docker(sandbox, tmp_path)
+	env = dict(RETRY_ENV)
+	if branch == "sandbox_image":
+		shutil.copy2(REPO_ROOT / "scripts" / "sandbox_image.sh", sandbox["scripts"] / "sandbox_image.sh")
+		env["SANDBOX_IMAGE_REGISTRY"] = "off"
+		# A plain no-solc run: its build label is the default context's input hash.
+		proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra=env)
+		assert proc.returncode == 0, proc.stderr
+		(default_build,) = builds_of(sandbox)
+		default_label = _label_of(default_build)
+		assert default_label
+		sandbox["docker_log"].unlink()
+		sandbox["codex_log"].unlink()
+	raw = "0.8.24, 0.8.20"
+	proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra={**env, "SANDBOX_SOLC_VERSIONS": raw})
+	assert proc.returncode == 0, proc.stderr
+	builds = builds_of(sandbox)
+	assert [_has_solc_arg(entry) for entry in builds] == [True, True, True, False]
+	assert "attempt=3/3 outcome=fail" in proc.stderr
+	lines = proc.stderr.splitlines()
+	assert SOLC_OUTCOME_LINE in lines, proc.stderr
+	assert not any("#8 0.41" in line for line in lines)
+	assert SOLC_FAIL_WARNING in lines
+	assert lines.index(SOLC_FAIL_WARNING) > max(i for i, line in enumerate(lines) if line == SOLC_OUTCOME_LINE)
+	assert raw not in proc.stderr and "0.8.24_0.8.20" not in proc.stderr
+	assert "sandbox image build failed" not in proc.stderr
+	assert proc.stdout.strip() == "FAKE_CODEX_OUTPUT"
+	assert len(codex_records(sandbox)) == 1
+	if branch == "sandbox_image":
+		assert _label_of(builds[-1]) == default_label
+		assert all(_label_of(entry) != default_label for entry in builds[:3])
+
+
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+def test_solc_fallback_build_failure_still_fails_closed(sandbox, tmp_path, claude_engine, engine):
+	write_fake_codex(sandbox)
+	_install_solc_fail_docker(sandbox, tmp_path, fail_all=True)
+	env = {"SANDBOX_SOLC_VERSIONS": "0.8.24"}
+	if engine == "codex":
+		proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra=env)
+		assert proc.returncode == 1
+		assert "sandbox image build failed" in proc.stderr
+		assert codex_records(sandbox) == []
+	else:
+		proc = run_helper(sandbox, *claude_engine["args"], *CLAUDE_ARGS, env_extra=env)
+		assert proc.returncode == 75, proc.stderr
+		assert "CODEX_ISOLATION unavailable engine=claude reason=image_build_failed" in proc.stderr
+		assert claude_records(claude_engine) == []
+	builds = builds_of(sandbox)
+	assert [_has_solc_arg(entry) for entry in builds] == [True, False]
+	if engine == "claude":
+		assert all("CLAUDE_CLI_VERSION=2.1.289" in entry["argv"] for entry in builds)
+	assert SOLC_FAIL_WARNING in proc.stderr.splitlines()
+	assert SOLC_OUTCOME_LINE in proc.stderr.splitlines()
+	assert "image_build attempt=" not in proc.stderr
+	assert not docker_runs(sandbox["docker_log"])
+
+
+def test_image_build_failure_without_solc_has_no_fallback(sandbox):
+	write_fake_codex(sandbox)
+	_fake_uname(sandbox["bin"])
+	install_fake_docker(sandbox["bin"], sandbox["docker_log"], {"FAKE_DOCKER_BUILD_FAIL": "1"})
+	proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS)
+	assert proc.returncode == 1
+	assert len(builds_of(sandbox)) == 1
+	assert "solc_install_failed" not in proc.stderr
+	assert "solc_install" not in proc.stderr
+	assert "sandbox image build failed" in proc.stderr
+	assert codex_records(sandbox) == []
