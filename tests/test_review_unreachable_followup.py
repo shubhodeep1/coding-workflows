@@ -82,7 +82,7 @@ def _seed_repo(root: Path) -> None:
 
 def _env(root: Path, **overrides: str) -> dict[str, str]:
 	env = os.environ.copy()
-	for key in ("GITHUB_WORKSPACE", "WRITE_GUARDS_ENABLED", "SUPPORT_SCRIPTS_DIR", "PR_CHECK_RUNS_CONTEXT_FILE", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED"):
+	for key in ("GITHUB_WORKSPACE", "WRITE_GUARDS_ENABLED", "SUPPORT_SCRIPTS_DIR", "PR_CHECK_RUNS_CONTEXT_FILE", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED"):
 		env.pop(key, None)
 	runtime = root / "runtime"
 	env.update({
@@ -960,6 +960,33 @@ def test_nonactionable_and_no_change_site_notes_counted_together(tmp_path: Path)
 	assert "author_notes=2 nonactionable=1" in sync.stdout
 	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
 	assert summary.count(" - rated non-actionable by the review consolidator") == 1
+
+
+def test_paired_live_copy_note_rendered(tmp_path: Path) -> None:
+	# Issue #10721 (AUD-002): a non-security finding on a paired live copy in
+	# the workflow source repository is an author-side note, rendered from the
+	# summary column, and opens no follow-up issue.
+	_seed_repo(tmp_path)
+	hook_path = ".claude/hooks/pr_merge_status_guard.py"
+	hook = tmp_path / hook_path
+	hook.parent.mkdir(parents=True, exist_ok=True)
+	hook.write_text("import sys\n\nsys.exit(0)\n", encoding="utf-8")
+	subprocess.run(["git", "add", hook_path], cwd=tmp_path, check=True)
+	subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "hook"], cwd=tmp_path, check=True)
+	_run_ledger(tmp_path, _issue_block("001", hook_path, "CORRECTNESS & LOGIC"), 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	assert _tsv_rows(tmp_path, "review_unreachable_new.tsv") == []
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 1 and notes[0].split("\t")[6] == "paired_live_copy"
+
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+	assert "findings=0 followup=none outcome=skipped author_notes=1 nonactionable=0" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Author-side notes (no repository change site)")
+	assert "paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change" in summary
+	assert hook_path in summary
+	assert " - rated non-actionable" not in summary
 
 
 def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
