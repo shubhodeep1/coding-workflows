@@ -5,13 +5,25 @@
   "entry_id": "processed_command_10728_7450396155_approved",
   "issue_number": 10728,
   "metadata": {
+    "branch": "ai/issue-10728",
+    "changed_files": [
+      "agents.d/ipa-2026-12-05-unblock-failed-verify-hold.md",
+      "changelog.d/ipa-2026-12-05-unblock-failed-verify-hold.md",
+      "scripts/unblock_judge.sh",
+      "tests/test_unblock_judge.py"
+    ],
+    "issue_number": 10728,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10728",
+    "pr_number": 10732,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10732",
+    "run_attempt": "1",
+    "run_id": "47601269856",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47601269856"
   },
   "run_attempt": 1,
   "run_id": "47601269856",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-06T03:05:35Z",
+  "status": "completed",
+  "timestamp": "2026-12-06T03:46:51Z",
   "workflow": "implement"
 }
