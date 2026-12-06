@@ -582,6 +582,17 @@ def verify_env_overrides_rendered(
 			continue
 		missing.append(str(key))
 	missing.sort()
+	# A key spelled as a YAML 1.2 bool/null word was rendered, but compose (like
+	# the verifier above) reads it as bool/null rather than as that variable
+	# name. Name the key spelling as the cause instead of blaming the templates.
+	bool_null_word_keys = [
+		key for key in missing if re.fullmatch(r"(?:true|True|TRUE|false|False|FALSE|null|Null|NULL)", key)
+	]
+	if bool_null_word_keys:
+		raise EnvOverridesNotRenderedError(
+			f"Manifest env_overrides keys {', '.join(bool_null_word_keys)} are YAML boolean/null words that "
+			"docker compose does not read as variable names; rename them"
+		)
 	if missing:
 		raise _refuse(missing)
 
