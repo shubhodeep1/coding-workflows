@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.9,
+  "details": "All listed merged PRs add a file under changelog.d, often named for the issue or behavior being changed. Include a focused changelog fragment when planning repository changes.",
+  "fingerprint": "328b0b72bcf967e958f4cab4cb67bbea066d15bfd51f545b07849812512dc711",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47657860167",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47657860167",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10728",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10737",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10740",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10754",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10732",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10743",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10747",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10757"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261206141023_4425db6862",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Merged changes consistently include a changelog.d fragment.",
+  "timestamps": {
+    "created_at": "2026-12-06T14:10:23Z",
+    "promoted_at": "2026-12-06T14:11:10Z",
+    "superseded_at": null
+  }
+}
