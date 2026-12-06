@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-06T17:24:49Z",
+  "issue_number": 10750,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2:1; cited_path=workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2; files_touched=changelog.d/10750-python-env-overrides.md, scripts/render_validation_templates.py, tests/test_render_validation_templates_env_overrides.py, workflow-templates/validation-harness/python-mongo-flask/docker-compose.test.yml.j2, workflow-templates/validation-harness/python-mongo-repo-checks/docker-compose.test.yml.j2, workflow-templates/validation-harness/python-repo-checks/docker-compose.test.yml.j2.",
+  "phase": "review_autofix",
+  "pr_number": 10752,
+  "record_id": "lesson_20261206172449_8b171a6765",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2",
+    "changelog.d/10750-python-env-overrides.md",
+    "scripts/render_validation_templates.py",
+    "tests/test_render_validation_templates_env_overrides.py",
+    "workflow-templates/validation-harness/python-mongo-flask/docker-compose.test.yml.j2",
+    "workflow-templates/validation-harness/python-mongo-repo-checks/docker-compose.test.yml.j2",
+    "workflow-templates/validation-harness/python-repo-checks/docker-compose.test.yml.j2"
+  ]
+}
