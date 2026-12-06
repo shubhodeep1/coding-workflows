@@ -1185,6 +1185,22 @@ def test_project_descope_followup_keeps_long_scope_and_never_splits_a_reference(
 	assert actions._descope_followup_text("a" * 5000) == "a" * actions.DESCOPE_FOLLOWUP_TEXT_MAX
 
 
+def test_validated_project_descope_followup_never_splits_a_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Review of #10772: the ledger's plain 1200-character slice ran before the
+	# planner's word-boundary cut, so `#10585` reached the follow-up as `#1058`.
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	long_text = ("word " * 239) + "#10585"
+	assert len(long_text) == ledger.MAX_TEXT + 1
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	validated = ledger.validate({"verdict": "descope", "reason": long_text, "instructions": "i", "dropped_scope": long_text}, decision, "o/r")
+	for field in ("reason", "dropped_scope"):
+		assert len(validated[field]) <= ledger.MAX_TEXT and validated[field].endswith("word") and "#1058" not in validated[field]
+	body = _descope_followups(actions.plan(validated, _ctx(tracking=40)))[0]["body"]
+	assert "#1058" not in body and "Refs #40" in body
+	other = ledger.validate({"verdict": "reissue", "reason": long_text, "instructions": "i"}, decision, "o/r")
+	assert other["reason"] == long_text[: ledger.MAX_TEXT]
+
+
 def test_mixed_project_descope_files_followup_after_heal_report(harness_env) -> None:
 	# Review of #10772: a failed follow-up create must not skip the heal report.
 	harness_env.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)

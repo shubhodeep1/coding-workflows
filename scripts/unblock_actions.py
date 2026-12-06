@@ -1139,7 +1139,10 @@ DESCOPE_FOLLOWUP_TEXT_MAX = 1200
 def _descope_followup_text(text: object) -> str:
 	"""One line, at most DESCOPE_FOLLOWUP_TEXT_MAX characters, cut on a word boundary.
 
-	A cut never splits a token, so `#10585` can never become `#10`.
+	The cut falls on the last space within the cap when there is one, so
+	`#10585` never becomes `#10`; a single token longer than the cap is
+	hard-cut. The ledger (`_clean_text_word_cut` in scripts/unblock_ledger.py)
+	applies the same rule to a validated verdict.
 	"""
 	collapsed = " ".join(str(text or "").split())
 	if len(collapsed) <= DESCOPE_FOLLOWUP_TEXT_MAX:
