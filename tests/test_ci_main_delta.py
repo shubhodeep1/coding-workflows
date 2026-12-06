@@ -11,7 +11,9 @@ when the delta job asks for the full suite. The full suite also runs on a
     run started after it finished (`run_started_at` of a first attempt; a
     re-run counts from `created_at`); every untrusted selection writes
     `full_required=true` and exits 0 (never a pass on an unknown selection);
-  * `run-tests`: pass, failure and timeout;
+  * `run-tests`: pass, failure and timeout; the deadline counts the time
+    the job already used (issue #10737: CI_MAIN_DELTA_JOB_STARTED_EPOCH, else
+    the `Runner.Worker` ancestor's age, else the step cap alone);
   * sharding (issue #10316): a selection over the cap but within the shard
     upper bound runs as 2-8 shards (`run-shard`, round robin, every file in
     exactly one shard; a red or timed-out shard fails), above it the full
@@ -28,6 +30,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -110,6 +113,23 @@ if os.environ.get("FAKE_GH_EXIT", "0") != "0":
 sys.stdout.write(open(os.environ["FAKE_GH_RESPONSE"], encoding="utf-8").read())
 '''
 
+PS_FAILING = "#!/bin/sh\nexit 1\n"
+PS_RUNNER_WORKER = '''#!/bin/sh
+case "$*" in
+	*comm=*) echo "Runner.Worker" ;;
+	*etimes=*) echo "  330" ;;
+	*ppid=*) echo "1" ;;
+	*) exit 1 ;;
+esac
+'''
+PS_NO_WORKER = '''#!/bin/sh
+case "$*" in
+	*comm=*) echo "bash" ;;
+	*ppid=*) echo "1" ;;
+	*) exit 1 ;;
+esac
+'''
+
 PASSING_TEST = "def test_ok():\n\tassert True\n"
 FAILING_TEST = "def test_bad():\n\tassert False\n"
 
@@ -142,6 +162,9 @@ class Repo:
 		gh = self.bin / "gh"
 		gh.write_text(FAKE_GH, encoding="utf-8")
 		gh.chmod(0o755)
+		# A failing `ps` by default: the job-age probe (issue #10737) must not
+		# read the real runner's Runner.Worker when this suite runs in CI.
+		self.ps_stub(PS_FAILING)
 		self.gh_log = tmp_path / "gh.log"
 		self.gh_log.write_text("", encoding="utf-8")
 		self.response = tmp_path / "runs.json"
@@ -176,6 +199,11 @@ class Repo:
 			(self.root / "tests" / sharded).write_text(PASSING_TEST, encoding="utf-8")
 		self.git("init", "-q", "-b", "main")
 		self.base = self.commit("base")
+
+	def ps_stub(self, body: str) -> None:
+		ps = self.bin / "ps"
+		ps.write_text(body, encoding="utf-8")
+		ps.chmod(0o755)
 
 	def git(self, *args: str) -> str:
 		return subprocess.run(["git", *args], cwd=self.root, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
@@ -720,6 +748,117 @@ def test_run_tests_timeout_runs_the_full_suite(repo: Repo) -> None:
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert outputs == {"full_required": "true"}
 	assert "outcome=full_required reason=tests_timed_out" in _terminal(proc)
+
+
+def _start_fields(proc: subprocess.CompletedProcess[str]) -> dict[str, str]:
+	line = next(line for line in proc.stdout.splitlines() if "outcome=start" in line)
+	return dict(field.split("=", 1) for field in line.split()[1:] if "=" in field)
+
+
+def _ago(seconds: int) -> str:
+	return str(int(time.time()) - seconds)
+
+
+def test_run_tests_window_counts_time_the_job_already_used(repo: Repo) -> None:
+	# Run 47600815260: a 5m19s checkout plus the full 600s pushed the job to
+	# 15m29s. With the job anchor the window is 840 minus the job time used.
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, outputs = repo.run("run-tests", CI_MAIN_DELTA_JOB_STARTED_EPOCH=_ago(330))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {"full_required": "false"}
+	fields = _start_fields(proc)
+	assert 330 <= int(fields["job_elapsed"]) <= 340
+	assert 500 <= int(fields["window"]) <= 510
+	assert "outcome=ok reason=tests_passed" in _terminal(proc)
+
+
+def test_run_tests_with_no_job_time_left_runs_the_full_suite(repo: Repo) -> None:
+	repo.tests_file.write_text("tests/test_ci_job_split_contract.py\n", encoding="utf-8")
+	proc, outputs = repo.run("run-tests", CI_MAIN_DELTA_JOB_STARTED_EPOCH=_ago(900))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {"full_required": "true"}
+	assert _start_fields(proc)["window"] == "0"
+	assert "outcome=full_required reason=tests_timed_out" in _terminal(proc)
+	# No test command started.
+	assert "structure ok" not in proc.stdout
+
+
+def test_run_tests_reads_job_age_from_the_runner_worker_ancestor(repo: Repo) -> None:
+	repo.ps_stub(PS_RUNNER_WORKER)
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, outputs = repo.run("run-tests")
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {"full_required": "false"}
+	assert proc.stdout.count("job_elapsed=330 window=510") == 1
+	assert "job_start_unknown" not in proc.stdout
+
+
+@pytest.mark.parametrize("ps_body", [PS_FAILING, PS_NO_WORKER])
+def test_run_tests_unknown_job_start_keeps_the_step_cap(repo: Repo, ps_body: str) -> None:
+	repo.ps_stub(ps_body)
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, outputs = repo.run("run-tests")
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {"full_required": "false"}
+	assert "CI_MAIN_DELTA mode=run_tests outcome=note reason=job_start_unknown" in proc.stdout
+	assert "job_elapsed=unknown window=600" in proc.stdout
+	assert "outcome=ok reason=tests_passed" in _terminal(proc)
+
+
+def test_run_tests_env_anchor_wins_over_the_probe(repo: Repo) -> None:
+	repo.ps_stub(PS_RUNNER_WORKER)
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, _outputs = repo.run("run-tests", CI_MAIN_DELTA_JOB_STARTED_EPOCH=_ago(60))
+	fields = _start_fields(proc)
+	assert 60 <= int(fields["job_elapsed"]) <= 70
+	assert fields["window"] == "600"
+
+
+@pytest.mark.parametrize("budget", ["abc", "10", "5000"])
+def test_run_tests_invalid_job_budget_falls_back_to_840(repo: Repo, budget: str) -> None:
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, _outputs = repo.run("run-tests", CI_MAIN_DELTA_JOB_STARTED_EPOCH=_ago(300), CI_MAIN_DELTA_JOB_BUDGET_SECS=budget)
+	assert "CI_MAIN_DELTA mode=run_tests outcome=note reason=job_budget_invalid_default job_budget=840" in proc.stdout
+	assert 530 <= int(_start_fields(proc)["window"]) <= 540
+
+
+def test_run_tests_valid_job_budget_is_used(repo: Repo) -> None:
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, _outputs = repo.run("run-tests", CI_MAIN_DELTA_JOB_STARTED_EPOCH=_ago(300), CI_MAIN_DELTA_JOB_BUDGET_SECS="600")
+	assert "job_budget_invalid_default" not in proc.stdout
+	assert 290 <= int(_start_fields(proc)["window"]) <= 300
+
+
+@pytest.mark.parametrize("epoch", ["x", "future", "old"])
+def test_run_tests_invalid_job_start_uses_the_probe(repo: Repo, epoch: str) -> None:
+	value = {"x": "x", "future": str(int(time.time()) + 3600), "old": _ago(30000)}[epoch]
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, outputs = repo.run("run-tests", CI_MAIN_DELTA_JOB_STARTED_EPOCH=value)
+	assert outputs == {"full_required": "false"}, proc.stdout + proc.stderr
+	assert "CI_MAIN_DELTA mode=run_tests outcome=note reason=job_start_invalid" in proc.stdout
+	assert "reason=job_start_unknown" in proc.stdout
+	assert "job_elapsed=unknown window=600" in proc.stdout
+
+
+def test_run_tests_small_step_cap_still_wins(repo: Repo) -> None:
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, _outputs = repo.run("run-tests", CI_MAIN_DELTA_JOB_STARTED_EPOCH=_ago(60), CI_MAIN_DELTA_TEST_TIMEOUT_SECS="120")
+	assert _start_fields(proc)["window"] == "120"
+
+
+def test_run_shard_keeps_the_per_step_deadline(repo: Repo) -> None:
+	# A shard timeout fails the leg, so no job anchor: a long-running job
+	# must not turn into a red shard.
+	repo.ps_stub(PS_RUNNER_WORKER)
+	tests = json.dumps(["tests/test_a.py", "tests/test_b.py"])
+	proc, outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX="0", CI_MAIN_DELTA_SHARD_COUNT="2",
+		CI_MAIN_DELTA_SHARD_TESTS_JSON=tests, CI_MAIN_DELTA_JOB_STARTED_EPOCH=_ago(900))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {}
+	start = next(line for line in proc.stdout.splitlines() if "outcome=start" in line)
+	assert start.endswith("shard=0/2 job_elapsed=none window=600")
+	assert "job_start" not in proc.stdout
+	assert "outcome=ok reason=tests_passed" in _terminal(proc)
 
 
 @pytest.mark.parametrize(("content", "reason"), [(None, "list_missing"), ("tests/../x.py\n", "list_invalid"), ("/etc/passwd.py\n", "list_invalid")])
