@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/ipa-2026-12-05-unblock-failed-verify-hold.md:2 | severity=low | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The documentation overstates the producible form of the `timeout` note, saying `(timeout: <detail>)` when the producer only emits `(timeout)`.\n  WHY: This is a documentation-only nit (source severity NIT). The regex still matches both forms, so runtime behavior is correct. anthropic_claude-sonnet-5_5 disputed the premise and said the producer can emit `timeout:` with a detail, while z-ai_glm-5_3-flash agreed with the nit but did not report it.\n- scripts/unblock_judge.sh:1020 | severity=low | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The function comment repeats the documentation's overstatement of the `timeout` note form.\n  WHY: This is a comment-only inaccuracy (source severity NIT) and the implementation logic is correct.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- agents.d/ipa-2026-12-05-unblock-failed-verify-hold.md:2 | severity=NIT | confidence=5\n  PROBLEM: The documentation overstates the producible form of the `timeout` note.\n  WHY: The documentation says `(timeout: <detail>)`, but `scripts/plan_nothing_to_implement_verify.sh` only emits `(timeout)`. The runtime behavior is correct.\n- scripts/unblock_judge.sh:1020 | severity=NIT | confidence=5\n  PROBLEM: The function comment repeats the documentation's overstatement of the `timeout` note form.\n  WHY: The comment is inaccurate about the producer's output, though the implementation logic is correct.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5799b82cda304b57f2a5c3508f3b7fbe950072822cc1e2abe64e7dbe4da0c48a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10732,
+    "run_id": "47623240552",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47623240552",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206074900_e6eeb36193",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10732,
+    "run_id": "47623240552"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T07:49:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
