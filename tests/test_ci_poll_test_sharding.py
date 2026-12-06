@@ -8872,5 +8872,172 @@ class MovedPollGroupZero10695StepsContractTest(unittest.TestCase):
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 
+
+# Steps moved out of tests-hooks-and-orchestrator, which took 16m24s of its 20
+# minutes on main (run 47639015007, budget-watch issue #10776): step name ->
+# (tests-system-python leg, module paths its body names). That run's step
+# timings were read: issue dedup gate 3m11s, Claude Anthropic relay 2m39s,
+# pre-push affected-test gate 2m29s, clarify loop guard 1m37s. Only the two
+# slowest moved; the next two are pinned to the hooks job by older registries
+# (#9391/#9895, #9046). Legs 30, 2, 1, 18 and 12 had more headroom but sit at
+# their #10587 or #10662 cap; legs 8 and 9 carry only #10432 steps and are
+# not the validation self-test leg. Names and bodies are unchanged; only the
+# one-leg guard was added.
+HOOKS_10776_SOURCE_JOB_ID = "tests-hooks-and-orchestrator"
+HOOKS_10776_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
+HOOKS_10776_SETUP_STEP = "Install Python CI dependencies"
+HOOKS_10776_SHARD_STEP = "System-Python test shard"
+# A leg carries at most its #10432 steps (one or two) and one step moved here.
+HOOKS_10776_MAX_GUARDED_STEPS_PER_LEG = 3
+HOOKS_10776_SOURCE_TIMEOUT_MINUTES = 20
+HOOKS_10776_DEDUP_STEP = "Issue dedup gate tests"
+HOOKS_10776_RELAY_STEP = "Claude Anthropic relay tests"
+MOVED_HOOKS_10776_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
+	HOOKS_10776_DEDUP_STEP: (
+		8,
+		(
+			"tests/test_issue_dedup_gate.py",
+			"tests/test_issue_dedup_gate_workflow.py",
+			"tests/test_heal_intake_dedup_gate.py",
+			"tests/test_check_triage_dedup_gate.py",
+		),
+	),
+	HOOKS_10776_RELAY_STEP: (
+		9,
+		("tests/test_claude_anthropic_relay.py",),
+	),
+}
+
+
+def hooks_10776_guard(name: str) -> str | None:
+	"""The one-leg guard a step moved in #10776 carries, or None for any other step."""
+	entry = MOVED_HOOKS_10776_STEPS.get(name)
+	if entry is None:
+		return None
+	return f"strategy.job-index == {entry[0]}"
+
+
+def hooks_10776_owner(name: str, default_job_id: str) -> str:
+	"""The job that owns a step once run in tests-hooks-and-orchestrator (#10776)."""
+	if name in MOVED_HOOKS_10776_STEPS:
+		return HOOKS_10776_TARGET_JOB_ID
+	return default_job_id
+
+
+class MovedHooks10776StepsContractTest(unittest.TestCase):
+	"""Two hooks-job steps run once, each on one tests-system-python leg (#10776)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_registry_covers_the_two_moved_steps(self) -> None:
+		self.assertEqual(len(MOVED_HOOKS_10776_STEPS), 2)
+		self.assertEqual(HOOKS_10776_TARGET_JOB_ID, "tests-system-python")
+
+	def test_each_step_is_owned_only_by_the_system_python_job(self) -> None:
+		for name in MOVED_HOOKS_10776_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(
+					[owner for owner, _step in self.owning_steps(name)],
+					[HOOKS_10776_TARGET_JOB_ID],
+				)
+				self.assertEqual(hooks_10776_owner(name, HOOKS_10776_SOURCE_JOB_ID), HOOKS_10776_TARGET_JOB_ID)
+
+	def test_each_step_is_guarded_to_its_leg(self) -> None:
+		# No guard would run the step on all 32 legs; the exact guard keeps it to one run.
+		for name, (leg, _modules) in MOVED_HOOKS_10776_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				self.assertIsNone(promote_10432_guard(name))
+				self.assertIsNone(poll_group_two_10587_guard(name))
+				self.assertIsNone(heal_10628_guard(name))
+				self.assertIsNone(poll_group_three_10662_guard(name))
+				self.assertIsNone(release_10703_guard(name))
+				self.assertIsNone(poll_group_zero_10695_guard(name))
+				steps = self.owning_steps(name)
+				self.assertEqual(len(steps), 1)
+				self.assertEqual(steps[0][1].get("if"), f"strategy.job-index == {leg}")
+				self.assertEqual(steps[0][1].get("if"), hooks_10776_guard(name))
+
+	def test_legs_are_distinct_and_in_the_matrix(self) -> None:
+		job = self.jobs()[HOOKS_10776_TARGET_JOB_ID]
+		shards = job["strategy"]["matrix"]["system-python-shard"]
+		# The leg that runs the validation self-test step takes no moved step;
+		# read it from that step's guard so a later move of the step is tracked.
+		selftest_steps = [step for step in job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		selftest_leg = int(selftest_match.group(1))
+		earlier_legs = {
+			leg
+			for leg, _modules in (
+				*MOVED_POLL_GROUP_TWO_10587_STEPS.values(),
+				*MOVED_HEAL_10628_STEPS.values(),
+				*MOVED_POLL_GROUP_THREE_10662_STEPS.values(),
+				*MOVED_RELEASE_10703_STEPS.values(),
+				*MOVED_POLL_GROUP_ZERO_10695_STEPS.values(),
+			)
+		}
+		legs = [leg for leg, _modules in MOVED_HOOKS_10776_STEPS.values()]
+		self.assertEqual(len(legs), len(set(legs)), legs)
+		for name, (leg, _modules) in MOVED_HOOKS_10776_STEPS.items():
+			with self.subTest(step=name):
+				# A guard naming a leg the matrix does not run would skip the step silently.
+				self.assertIn(leg, shards)
+				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
+				self.assertNotIn(leg, earlier_legs, "that leg already took a #10587, #10628, #10662, #10703 or #10695 step")
+				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
+				self.assertLessEqual(len(guarded), HOOKS_10776_MAX_GUARDED_STEPS_PER_LEG, guarded)
+
+	def test_moved_steps_run_after_the_setup_and_shard_steps(self) -> None:
+		names = [step.get("name") for step in self.jobs()[HOOKS_10776_TARGET_JOB_ID]["steps"]]
+		self.assertIn(HOOKS_10776_SETUP_STEP, names)
+		self.assertIn(HOOKS_10776_SHARD_STEP, names)
+		for name in MOVED_HOOKS_10776_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(name, names)
+				self.assertLess(names.index(HOOKS_10776_SETUP_STEP), names.index(name))
+				self.assertLess(names.index(HOOKS_10776_SHARD_STEP), names.index(name))
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_leg, modules) in MOVED_HOOKS_10776_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			self.assertTrue(modules, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_each_step_uses_no_action(self) -> None:
+		for name in MOVED_HOOKS_10776_STEPS:
+			with self.subTest(step=name):
+				for _owner, step in self.owning_steps(name):
+					self.assertNotIn("uses", step)
+
+	def test_moved_steps_left_the_hooks_job(self) -> None:
+		hooks_names = {step.get("name") for step in self.jobs()[HOOKS_10776_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_HOOKS_10776_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, hooks_names)
+
+	def test_jobs_keep_their_budgets(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(jobs[HOOKS_10776_SOURCE_JOB_ID].get("timeout-minutes"), HOOKS_10776_SOURCE_TIMEOUT_MINUTES)
+		self.assertNotIn("strategy", jobs[HOOKS_10776_SOURCE_JOB_ID])
+		target = jobs[HOOKS_10776_TARGET_JOB_ID]
+		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+
 if __name__ == "__main__":
 	unittest.main()
