@@ -1,0 +1,28 @@
+{
+  "discovered_at": "2026-12-06T11:18:03Z",
+  "issue_number": 10754,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:35839-35880; cited_path=scripts/orchestrate_poll_process.sh; files_touched=.github/workflows/internal-review.yml, .github/workflows/review_autofix.yml, .github/workflows/review_rb_judge_dispatch.yml, .github/workflows/unblock_judge.yml, agents.d/10754-unblock-capped-head-retry.md, changelog.d/10754-unblock-capped-head-retry.md, docs/INVENTORY.md, scripts/review_autofix_step_fingerprint_cap_check_run.sh, scripts/unblock_judge.sh, scripts/unblock_ledger.py, tests/review_autofix_step_scripts.py, tests/test_review_fingerprint_cap_check_run.py, tests/test_unblock_judge.py, workflow-templates/ai-review.yml, workflow-templates/review_rb_judge_dispatch.yml.",
+  "phase": "review_autofix",
+  "pr_number": 10757,
+  "record_id": "lesson_20261206111803_281201f717",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_poll_process.sh",
+    ".github/workflows/internal-review.yml",
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/review_rb_judge_dispatch.yml",
+    ".github/workflows/unblock_judge.yml",
+    "agents.d/10754-unblock-capped-head-retry.md",
+    "changelog.d/10754-unblock-capped-head-retry.md",
+    "docs/INVENTORY.md",
+    "scripts/review_autofix_step_fingerprint_cap_check_run.sh",
+    "scripts/unblock_judge.sh",
+    "scripts/unblock_ledger.py",
+    "tests/review_autofix_step_scripts.py",
+    "tests/test_review_fingerprint_cap_check_run.py",
+    "tests/test_unblock_judge.py",
+    "workflow-templates/ai-review.yml",
+    "workflow-templates/review_rb_judge_dispatch.yml"
+  ]
+}
