@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_chatgpt_findings_record.py:581-584 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: test_ci_and_docs_wiring checks the findings-record headline and \"Refs #8969\" independently against the whole folded changelog instead of within the same entry.\n  WHY: Deleting only \"Refs #8969\" from the CHANGELOG.md:1011 entry leaves the test green because other entries supply the reference. All three reviewers rated it NIT.\n- tests/test_rate_limit_requeue.py:822-826 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The folded-path check requires the nearest `### ` heading above the first \"Refs #10031.\" to be `### Fixed`, so a later `### For contributors` subsection above it would make the check fail falsely. anthropic_claude-opus-5_5 examined this finding and rejected it.\n  WHY: The next release fold could turn test_fragments red on a correctly folded CHANGELOG.md. Severity is MAJOR in the source, mapped to high. anthropic_claude-opus-5_5 disagrees: the assembler only inserts lines, so the nearest heading stays `### Fixed`.\n- tests/test_rate_limit_requeue.py:823-826 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: On the folded path, `changelog.index(\"Refs #10031.\")` raises a bare ValueError before the descriptive assertion at line 826 runs.\n  WHY: A missing entry gives an opaque traceback instead of the intended assertion message. This came from the HARDENING_SUGGESTIONS of two reviewers and from the ERROR PATHS section of z-ai_glm-5_3-flash, which rated it NIT with confidence 3.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_review_chatgpt_findings_record.py:581-584 | severity=low | confidence=4\n  PROBLEM: The two assertions in test_ci_and_docs_wiring run separately against the whole changelog and do not check that the CHANGELOG.md:1011 entry cites #8969.\n  WHY: Deleting only \"Refs #8969\" from that entry still passes, because other entries carry the reference. The source labels it NIT.\n- tests/test_rate_limit_requeue.py:823 | HARDENING_SUGGESTION\n  PROBLEM: `changelog.index(\"Refs #10031.\")` raises a bare ValueError before the assertion at line 826.\n  WHY: The failure message does not say what is missing. Suggested fix: move the assert above the `if CHANGELOG_FRAGMENT.is_file():` branch (about 2 lines). HARDENING_RISK_SCORE: 1.\n- Rejected pass-1 finding: tests/test_rate_limit_requeue.py:822-825 (z-ai, rated MAJOR). The assembler only inserts lines, so the nearest `### ` heading above the entry stays `### Fixed`.\n- Checked tests/test_poll_pat_budget.py: the headline is a substring of the fragment and the removed `os` import has no remaining uses. No issue.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- tests/test_review_chatgpt_findings_record.py:581-584 | severity=low | confidence=5\n  PROBLEM: The headline check and \"Refs #8969\" check each search the whole changelog rather than the same entry.\n  WHY: Removing only the reference from CHANGELOG.md:1011 leaves the test green, because the pool-health entry at line 1009 supplies the reference. The source labels it NIT.\n- tests/test_rate_limit_requeue.py:823-826 | HARDENING_SUGGESTION\n  PROBLEM: When the folded entry is absent, index() raises \"substring not found\" before the assertion naming the missing reference.\n  WHY: Suggested fix: move the \"Refs #10031.\" assertion right after the changelog read, before either branch (about 2 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_rate_limit_requeue.py:822-825 | severity=high | confidence=4\n  PROBLEM: The folded-path check requires the nearest `### ` heading above the first \"Refs #10031.\" to be `### Fixed`, so a `### For contributors` subsection from a later fold above it would make the check fail falsely.\n  WHY: The next release fold could turn test_fragments red on a correctly folded CHANGELOG.md. The source labels it MAJOR.\n- tests/test_rate_limit_requeue.py:823 | severity=low | confidence=3\n  PROBLEM: `changelog.index(\"Refs #10031.\")` raises a bare ValueError before the assertion on line 826.\n  WHY: A missing entry gives an opaque traceback instead of the intended message. The source labels it NIT.\n- TASK_GAP (reported as \"No gap\"):\n  Requirement: The tests updated in the last run must stay valid after a release fold deletes the pending `agents.d/` and `changelog.d/` fragments.\n  Expected change site: tests/test_poll_pat_budget.py:565-570, tests/test_review_chatgpt_findings_record.py:575-584, tests/test_rate_limit_requeue.py:812-826, backed by tests/agents_doc.py:37-59.\n  Evidence of absence: Verified present. `fragment_or_agents_text`, `documents_section` and `changelog_fragment_or_text` exist in tests/agents_doc.py (lines 37, 50, 55). The folded CHANGELOG.md carries the #10031 entry (line 5960) and the findings-record headline (line 1011). The removed `os` import is unused. No gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- tests/test_review_chatgpt_findings_record.py:581-584 | severity=low | confidence=5\n  PROBLEM: Nit-level note: the headline check and the \"Refs #8969\" check are independent, so deleting only the entry's own citation at line 1011 leaves the test green.\n  WHY: Six other #8969 entries supply the reference. Fix: anchor the citation to the headline entry.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "216653bef02332b5690b91a4d509d91889e702dd56c6816b1a30fb5e6d7c1153",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10790,
+    "run_id": "47686077059",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47686077059",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206185554_3d61c7f508",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10790,
+    "run_id": "47686077059"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T18:55:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
