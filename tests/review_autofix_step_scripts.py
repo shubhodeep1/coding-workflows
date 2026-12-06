@@ -120,6 +120,13 @@ REVIEW_AUTOFIX_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
 REVIEW_AUTOFIX_GATE_JOB_STEP_SCRIPTS: dict[str, str] = {
 	"review_autofix_step_evaluate_gate.sh": ".codex-head-gate-src",
 }
+# Not a moved step body, so in neither registry: the gate step "Report
+# fingerprint-cap skip as neutral check" (#10754) sources
+# review_autofix_step_fingerprint_cap_check_run.sh from the same verified
+# .codex-head-gate-src checkout but fails open (warning, exit 0) when it is
+# missing, so it is not a REQUIRED_BOOTSTRAP_SCRIPTS entry and the head-gate
+# verify step does not require it. tests/test_review_fingerprint_cap_check_run.py
+# pins that step.
 
 # deterministic-skip-merge step scripts -> the verified checkout directory
 # their wrapper reads (#8333). That job runs no support staging, so these are
