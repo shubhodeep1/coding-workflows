@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-06T08:49:32Z",
+  "issue_number": 10644,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"AI duplicate-issue gate before automated issue creation (ISSUE_DEDUP_GATE, issue_dedup_gate.yml)\" (#10644): issues stalled and needed automated recovery (2 time(s)). Causes: stuck in ai:done for 120m; recovery: retrigger_review (#10645); stuck in ai:done for 141m; recovery: retrigger_review (#10645). Similar work may need smaller, more explicit issues for these phases.",
+  "phase": "orchestrator_completion",
+  "pr_number": 10646,
+  "record_id": "lesson-orchestrator-10644-stall-recovery-674d41319a11d048",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:stall_recovery",
+    "project:10644",
+    "file:scripts/issue_dedup_gate.py",
+    "file:prompts/mode-issue-dedup-gate.txt",
+    "file:.github/ai/claude_engine.json",
+    "file:scripts/ai_engine.sh",
+    "file:.github/workflows/issue_dedup_gate.yml",
+    "file:tools/claude-pool-broker/src/index.ts",
+    "file:tools/claude-pool-broker/test/broker.test.ts",
+    "file:.github/workflows/claude-engine-smoke.yml",
+    "file:tests/test_issue_dedup_gate.py",
+    "file:tests/test_issue_dedup_gate_workflow.py"
+  ]
+}
