@@ -2305,7 +2305,8 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False,
 		deadline: float | None = None, *, include_cancelled_jobs: bool = False,
 		job_infra_classes: bool = False) -> str:
-	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711).
+	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711),
+	or, only with ``job_infra_classes=True``, "checkout_fetch" or "action_resolution".
 
 	Issue #10739 (review-dead-pr) adds two keyword flags, both off by default
 	so infra-crash-scan is unchanged:
@@ -2610,14 +2611,16 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 # calls `review-dead-pr` at most once per tick, and only when its open-PR
 # GraphQL snapshot holds a candidate: an open same-repository PR whose head's
 # ai-review/head-gate status is `pending`, with no ladder-linked pipeline issue
-# and no terminal dead-review marker for that head. This helper is read-only:
+# and no capped dead-review marker for that head. This helper is read-only:
 # it proves (or refuses) that the PR's newest review run for that head died on
 # runner infrastructure and returns one decision per candidate; the poller does
 # every write (marker comment, fresh dispatch, ai:needs-human, operator step).
 #
 # API reads: one list_review_runs listing per REVIEW_RUNNER_LOST_WRAPPERS entry
 # (at most REVIEW_DEAD_PR_MAX_PAGES pages of 100, created at or after the
-# oldest candidate's gate time minus REVIEW_RUNNER_LOST_LOOKBACK_MINUTES), one
+# oldest candidate's gate time minus REVIEW_RUNNER_LOST_LOOKBACK_MINUTES, but
+# never before now minus REVIEW_DEAD_PR_MAX_WINDOW_HOURS, so one old PR cannot
+# widen every tick's listing), one
 # repository GET for the default branch only when a PR-named dispatched run is
 # listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is empty, and per classified
 # candidate (at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK) the reads of
@@ -2626,7 +2629,10 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 # at most MAX_FAILED_JOBS_CLASSIFIED job-log GETs. Annotation and log text are
 # never printed or returned.
 REVIEW_DEAD_PR_MAX_PAGES = 10
+# Must equal REVIEW_DEAD_PR_RETRY_MAX_CANDIDATES in the poller (a test checks);
+# a surplus candidate still gets a `candidate_cap` decision.
 REVIEW_DEAD_PR_MAX_CANDIDATES = 20
+REVIEW_DEAD_PR_MAX_WINDOW_HOURS = 168
 REVIEW_DEAD_PR_RETRY_AFTER_DEFAULT_MINUTES = 60
 # The classify_infra_crash verdicts that count as a review run dying on runner
 # infrastructure. INFRA_VERDICTS' `abandoned` (ci.yml's `lint` aggregate) and
@@ -2634,9 +2640,10 @@ REVIEW_DEAD_PR_RETRY_AFTER_DEFAULT_MINUTES = 60
 REVIEW_DEAD_PR_INFRA_VERDICTS = ("runner_lost", "memory_limit", "checkout_fetch", "action_resolution")
 # Run conclusions that mean no review ran at all; such a run is ignored when
 # choosing the newest relevant run. A `success` run is NOT ignored: the head
-# gate only turns `success` on the judge's merge-ready path, so a review that
-# finished normally can leave the gate pending, and re-dispatching then would
-# loop (recorded as not_infra instead).
+# gate only turns `success` on the merge-ready paths, so a review that
+# finished normally leaves the gate pending, and re-dispatching then would
+# loop. Such a head is skipped (`review_finished`) with no write: a visible
+# comment on every healthy head would start the comment wrappers for nothing.
 REVIEW_DEAD_PR_IGNORED_CONCLUSIONS = ("skipped", "neutral")
 
 
@@ -2665,14 +2672,17 @@ def review_dead_pr_candidate(item: object) -> dict | None:
 		return None
 	pr, head, gate_run = item.get("pr"), item.get("head"), item.get("gate_run")
 	attempts, max_retries = item.get("attempts"), item.get("max_retries")
+	# recorded_run (optional): the run of the head's newest verdict= marker.
+	recorded_run = item.get("recorded_run")
 	gate_created = _review_dead_pr_iso(item.get("gate_created_at"))
 	if not positive_number(pr) or not isinstance(head, str) or not SHA_PATTERN.fullmatch(head) \
 			or not head == head.lower() or gate_created is None \
 			or not (gate_run is None or positive_number(gate_run)) \
+			or not (recorded_run is None or positive_number(recorded_run)) \
 			or type(attempts) is not int or attempts < 0 or type(max_retries) is not int or max_retries < 0:
 		return None
 	return {"pr": pr, "head": head, "gate_created": gate_created, "gate_run": gate_run,
-		"attempts": attempts, "max_retries": max_retries}
+		"recorded_run": recorded_run, "attempts": attempts, "max_retries": max_retries}
 
 
 def _review_dead_pr_out(pr: object, head: object, run: object, action: str, reason: str) -> dict:
@@ -2689,15 +2699,21 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 	"""One decision per candidate: {pr, head, run, action, reason}.
 
 	``action`` is `dispatch` (reason = the infra verdict), `capped`
-	(reason cap_reached), `record` (reason not_infra / no_failed_review_run:
-	the poller writes a terminal marker for the head) or `skip` (nothing is
-	written; retried next tick).
+	(reason cap_reached), `record` (reason not_infra: classify_infra_crash
+	judged the newest failed or cancelled run genuine or clean; the poller
+	writes a verdict marker bound to that run) or `skip` (nothing is written;
+	retried next tick).
 	"""
 	started = time.monotonic()
 	now = now or datetime.now(timezone.utc)
 	results: list[dict] = []
 	valid: list[dict] = []
-	for item in candidates[:REVIEW_DEAD_PR_MAX_CANDIDATES]:
+	for index, item in enumerate(candidates):
+		if index >= REVIEW_DEAD_PR_MAX_CANDIDATES:
+			pr = item.get("pr") if isinstance(item, dict) else None
+			results.append(_review_dead_pr_out(pr, item.get("head") if isinstance(item, dict) else None,
+				None, "skip", "candidate_cap"))
+			continue
 		candidate = review_dead_pr_candidate(item)
 		if candidate is None:
 			pr = item.get("pr") if isinstance(item, dict) else None
@@ -2711,7 +2727,8 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 		return results + [_review_dead_pr_out(c["pr"], c["head"], None, "skip", reason) for c in valid]
 
 	oldest = min(candidate["gate_created"] for candidate in valid)
-	cutoff = oldest - timedelta(minutes=REVIEW_RUNNER_LOST_LOOKBACK_MINUTES)
+	cutoff = max(oldest - timedelta(minutes=REVIEW_RUNNER_LOST_LOOKBACK_MINUTES),
+		now - timedelta(hours=REVIEW_DEAD_PR_MAX_WINDOW_HOURS))
 	cutoff_iso = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 	runs: list[dict] = []
 	truncated: list[str] = []
@@ -2736,6 +2753,13 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 		number = review_run_pr(run, default_branch)
 		if number is not None:
 			by_pr.setdefault(number, []).append(run)
+	# Listings are newest first, so a run a truncated wrapper did not return is
+	# no newer than the oldest run it did return. A candidate's newest visible
+	# run proves nothing unless it is newer than every such boundary.
+	boundaries = []
+	for wrapper in truncated:
+		listed = [_review_run_order(run)[0] for run in runs if run.get(REVIEW_RUNNER_LOST_LISTED_KEY) == wrapper]
+		boundaries.append(min(listed) if listed else float("inf"))
 	retry_after = timedelta(minutes=review_dead_pr_retry_after_minutes())
 	classified = 0
 	for candidate in valid:
@@ -2755,16 +2779,29 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 		relevant = [run for run in relevant
 			if not (run["status"] == "completed" and run.get("conclusion") in REVIEW_DEAD_PR_IGNORED_CONCLUSIONS)]
 		if not relevant:
-			reason = "listing_truncated" if truncated else "no_failed_review_run"
-			results.append(_review_dead_pr_out(pr, head, None, "skip" if truncated else "record", reason))
+			# No visible run is no evidence either way: nothing is written.
+			if truncated:
+				reason = "listing_truncated"
+			elif candidate["gate_created"] < cutoff:
+				reason = "outside_window"
+			else:
+				reason = "no_failed_review_run"
+			results.append(_review_dead_pr_out(pr, head, None, "skip", reason))
 			continue
 		newest = max(relevant, key=_review_run_order)
 		run_id = newest["id"]
+		if any(_review_run_order(newest)[0] <= boundary for boundary in boundaries):
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "listing_truncated"))
+			continue
+		if candidate["recorded_run"] is not None and run_id == candidate["recorded_run"]:
+			# Already judged not infra; a newer run on the same head is judged anew.
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "not_infra_recorded"))
+			continue
 		if newest["status"] != "completed":
 			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "in_flight"))
 			continue
 		if newest.get("conclusion") not in ("failure", "cancelled"):
-			results.append(_review_dead_pr_out(pr, head, run_id, "record", "not_infra"))
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "review_finished"))
 			continue
 		ended = _review_dead_pr_iso(newest.get("updated_at"))
 		if ended is None:
@@ -2797,7 +2834,8 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 	"""`review-dead-pr --repo <o/r> --candidates <path> --out <path>`; always returns 0.
 
 	--candidates holds a JSON array of at most REVIEW_DEAD_PR_MAX_CANDIDATES
-	items `{pr, head, gate_created_at, gate_run|null, attempts, max_retries}`.
+	items `{pr, head, gate_created_at, gate_run|null, recorded_run|null (optional),
+	attempts, max_retries}`; any further item gets a `candidate_cap` skip.
 	Writes the review_dead_pr_process decisions as one JSON array to --out
 	(an empty array on bad arguments or any error). REVIEW_DEAD_PR_RETRY_AFTER_MINUTES
 	(default 60), REVIEW_RUNNER_LOST_SKIP_PRS_FILE (default empty) and

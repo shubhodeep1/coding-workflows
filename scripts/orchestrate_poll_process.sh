@@ -45137,7 +45137,10 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							+ ($b | own_marker($gate_tag) | if . == null then {} else {gate: {head: (.head // ""), reset: (.reset // ""), run: (.run // "")}} end)
 							+ ($b | own_marker($gate_retry_tag) | if . == null then {} else {gate_retry: {run: (.run // ""), head: (.head // "")}} end)
 							+ ($b | own_marker($gate_esc_tag) | if . == null then {} else {gate_escalated: {run: (.run // "")}} end)
-							+ ($b | own_marker($dead_tag) | if . == null then {} else {dead: {head: (.head // ""), n: (.n // ""), at: (.at // ""), verdict: (.verdict // ""), capped: (.capped // ""), run: (.run // "")}} end))]
+							+ ($b | own_marker($dead_tag) | if . == null then {} else {dead: {head: (.head // ""), n: (.n // ""), at: (.at // ""), verdict: (.verdict // ""), capped: (.capped // ""), run: (.run // ""), void: (.void // "")}} end))],
+							# Issue #10739: false only when the comment connection is complete, so
+							# the dead-review attempt count is never taken from a partial list.
+							comments_partial: ($n.comments.pageInfo.hasPreviousPage != false)
 						}
 						+ (if $gate_status == null then {} else {gate_status: $gate_status} end)
 					else empty end' 2>/dev/null || true)"
@@ -46464,8 +46467,10 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # commit's ai-review/head-gate status and the ai:dead-review-retry:v1
 # markers, no extra call). _review_dead_pr_retry_decide filters locally:
 # gate PENDING on the snapshot head, same-repository head, not a draft, no
-# excluded label, no ladder-linked pipeline issue, the gate at least
-# REVIEW_DEAD_PR_RETRY_AFTER_MINUTES old, and no terminal marker for the head.
+# excluded label, no ladder-linked pipeline issue, a complete comment list
+# (comments_truncated otherwise, so the attempt count is never taken from a
+# partial list), no capped marker for the head, and the gate at least
+# REVIEW_DEAD_PR_RETRY_AFTER_MINUTES old.
 # When at least one candidate is left, scripts/ci_cancelled_rerun.py
 # review-dead-pr (read-only) proves from the review-wrapper listings and the
 # newest run's jobs and annotations whether that run died on runner
@@ -46476,67 +46481,82 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # newest completed runs repo-wide, so it cannot show a review run that died
 # days ago; a per-PR listing would multiply reads. The helper makes one
 # listing per review wrapper per tick (at most 10 pages of 100, only when a
-# candidate exists), then one jobs GET plus at most 10 annotation GETs (and
-# job-log GETs only for a signal or panel exit) per classified candidate, at
-# most 5 per tick.
+# candidate exists, and never older than REVIEW_DEAD_PR_MAX_WINDOW_HOURS = 168
+# so one old PR cannot widen it), then one jobs GET plus at most 10 annotation
+# GETs (and job-log GETs only for a signal or panel exit) per classified
+# candidate, at most 5 per tick. A head whose newest run finished normally,
+# has no visible run, or still has the run of its recorded verdict is skipped
+# before any classification read.
 #
 # Writes (marker before dispatch, so a failed marker write never lets the
 # per-head cap be exceeded):
 # - dispatch: one marker comment `<!-- ai:dead-review-retry:v1 head=<sha>
 #   n=<k> at=<epoch> run=<id> -->`, then _dispatch_review_for_conflicts
 #   (default branch only, #4701; cycle tracker and in-flight guard), at most
-#   REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE per tick;
-# - capped (REVIEW_DEAD_PR_MAX_RETRIES used up on this head): ai:needs-human,
-#   one ai:operator-step entry (key dead-review-pr-<n>, best effort) and a
-#   `capped=1` marker; a failed label write writes nothing else;
-# - record (the newest run did not die on infrastructure): one `verdict=`
-#   marker, so the head is not re-read every tick until it changes or another
-#   pipeline re-dispatch marker names it.
+#   REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE per tick; when no review was dispatched
+#   (rc 1 or 2) the same comment is edited to carry `void=1`, and a voided
+#   marker is not counted;
+# - capped (REVIEW_DEAD_PR_MAX_RETRIES used up on this head): one
+#   ai:operator-step entry (key dead-review-pr-<n>) first, then
+#   ai:needs-human, then a `capped=1` marker; a failed step or label write
+#   writes nothing after it, so the next tick retries;
+# - record (classify_infra_crash judged the newest failed or cancelled run
+#   genuine or clean): one `verdict=` marker with `at=` and `run=`, so that
+#   run is not classified again; a newer run on the same head is judged.
+#   A review that finished normally, or a head with no visible run, writes
+#   nothing.
+# REVIEW_DEAD_PR_RETRY_ENABLED (default true) turns the pass off.
 # Markers count only from unblock_trusted_login, on their own line, and only
 # for the current head (a new head resets the count). Fail open: a failed
 # prefetch, helper or read logs a skipped line, writes nothing and returns 0.
 # Log prefix: REVIEW_DEAD_PR_RETRY.
 
 # _review_dead_pr_retry_decide <entry_json> <trusted_login> <now_epoch>
-# Pure: prints "<decision>|<reason>|<attempts>|<gate_created_at>|<gate_run>"
-# where decision is none, skipped or candidate. Malformed input prints
-# "none||0||" (fail closed).
+# Pure: prints "<decision>|<reason>|<attempts>|<gate_created_at>|<gate_run>|<recorded_run>"
+# where decision is none, skipped or candidate. recorded_run is the run id of
+# the newest trusted verdict= marker for the head (empty when none, or when a
+# later pipeline re-dispatch marker names the head); the helper skips the head
+# while that run is still its newest review run, and judges a newer one.
+# Dispatch markers carrying void=1 (no review was dispatched) are not counted.
+# Malformed input prints "none||0|||" (fail closed).
 _review_dead_pr_retry_decide() {
 	local entry="${1:-}" login="${2:-}" now="${3:-0}" result
 	[[ "${now}" =~ ^[0-9]+$ ]] || now=0
 	result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --argjson now "${now}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
-		--argjson after "${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES}" --arg dead_tag "${REVIEW_DEAD_PR_RETRY_MARKER_TAG}" \
+		--argjson after "${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES}" \
 		--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" '
 		def sha: (type == "string") and test("^[0-9a-f]{40}$");
 		. as $e
-		| if ($e | type) != "object" or $login == "" or ($e.oid | sha | not) or (($e.comments // []) | type) != "array" then "none||0||" else
+		| if ($e | type) != "object" or $login == "" or ($e.oid | sha | not) or (($e.comments // []) | type) != "array" then "none||0|||" else
 		($e.gate_status // null) as $g
-		| if ($g | type) != "object" or $g.state != "PENDING" then "none||0||" else
+		| if ($g | type) != "object" or $g.state != "PENDING" then "none||0|||" else
 		((($g.created_at // "") | if type == "string" then (try fromdateiso8601 catch null) else null end)) as $gc
-		| if $gc == null then "none||0||" else
+		| if $gc == null then "none||0|||" else
 		(if (($g.run // "") | type == "string" and test("^[1-9][0-9]{0,19}$")) then $g.run else "" end) as $gr
 		| $e.comments as $c
 		| [range(0; $c | length) | select(($c[.].a // "") == $login and ($c[.].dead | type) == "object" and $c[.].dead.head == $e.oid)] as $dead_idx
 		| [$dead_idx[] | $c[.].dead] as $dead
-		| [$dead[] | select((.verdict // "") == "" and (.capped // "") == "")] as $dispatches
-		| ([$dead[] | .n | select(type == "string" and test("^[0-9]{1,4}$")) | tonumber] + [($dispatches | length), 0] | max) as $attempts
+		| [$dead[] | select((.void // "") == "")] as $live
+		| [$live[] | select((.verdict // "") == "" and (.capped // "") == "")] as $dispatches
+		| ([$live[] | .n | select(type == "string" and test("^[0-9]{1,4}$")) | tonumber] + [($dispatches | length), 0] | max) as $attempts
 		| ([$dead_idx[] | select(($c[.].dead.verdict // "") != "")] | last) as $vi
-		| (if $vi == null then false
-			else (any(range($vi + 1; $c | length); ($c[.].a // "") == $login
+		| (if $vi == null then ""
+			elif any(range($vi + 1; $c | length); ($c[.].a // "") == $login
 				and ((($c[.].retry | type) == "object" and $c[.].retry.head == $e.oid)
-					or (($c[.].gate_retry | type) == "object" and $c[.].gate_retry.head == $e.oid))) | not) end) as $not_infra
+					or (($c[.].gate_retry | type) == "object" and $c[.].gate_retry.head == $e.oid))) then ""
+			else (($c[$vi].dead.run // "") | if type == "string" and test("^[1-9][0-9]{0,19}$") then . else "" end) end) as $recorded_run
 		| ([$dispatches[] | .at | select(type == "string" and test("^[1-9][0-9]{9}$")) | tonumber] | max) as $last_at
-		| "|\($attempts)|\($g.created_at)|\($gr)" as $tail
+		| "|\($attempts)|\($g.created_at)|\($gr)|\($recorded_run)" as $tail
 		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
 		elif $e.draft != false then "skipped|draft\($tail)"
 		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
 		elif $e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0)) then "skipped|linked_pipeline_issue\($tail)"
-		elif any($dead[]; (.capped // "") == "1") then "skipped|already_capped\($tail)"
-		elif $not_infra then "skipped|not_infra_recorded\($tail)"
+		elif $e.comments_partial != false then "skipped|comments_truncated\($tail)"
+		elif any($live[]; (.capped // "") == "1") then "skipped|already_capped\($tail)"
 		elif ($now - $gc) < ($after * 60) or ($last_at != null and ($now - $last_at) < ($after * 60)) then "skipped|too_recent\($tail)"
 		else "candidate|\($tail)" end
 		end end end' 2>/dev/null || true)"
-	[ -n "${result}" ] || result="none||0||"
+	[ -n "${result}" ] || result="none||0|||"
 	printf '%s\n' "${result}"
 }
 
@@ -46545,11 +46565,20 @@ run_review_dead_pr_retry_pass() {
 	local repo="${GITHUB_REPOSITORY:-}" login now pr entry decision reason attempts gate_created gate_run head head_ref
 	local candidates_json='[]' candidates_file out_file helper_rc=0 default_branch="" sent=0 dispatched=0 retried=0
 	local out_pr out_head out_run out_action out_reason next body dispatch_rc steps_file comment_state marker_run
+	local recorded_run marker_id void_state step_rc dead_switch
 	local -A sent_heads=() sent_attempts=() handled=()
 	echo ""
 	echo "========================================"
 	echo "Dead-review retry pass"
 	echo "========================================"
+	# REVIEW_DEAD_PR_RETRY_ENABLED (default true): anything other than `true`
+	# (any case) turns the pass off, like REVIEW_RUNNER_LOST_RERUN_ENABLED.
+	dead_switch="$(printf '%s' "${REVIEW_DEAD_PR_RETRY_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+	if [ "${dead_switch}" != "true" ]; then
+		echo "REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=disabled"
+		echo "Dead-review retry pass complete. Dispatched: 0."
+		return 0
+	fi
 	if [ "${_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED:-false}" = "true" ]; then
 		echo "REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=prefetch_unavailable"
 	fi
@@ -46568,8 +46597,8 @@ run_review_dead_pr_retry_pass() {
 	while IFS= read -r pr; do
 		[[ "${pr}" =~ ^[1-9][0-9]*$ ]] || continue
 		entry="${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}"
-		decision="" reason="" attempts="" gate_created="" gate_run=""
-		IFS='|' read -r decision reason attempts gate_created gate_run < <(_review_dead_pr_retry_decide "${entry}" "${login}" "${now}") || true
+		decision="" reason="" attempts="" gate_created="" gate_run="" recorded_run=""
+		IFS='|' read -r decision reason attempts gate_created gate_run recorded_run < <(_review_dead_pr_retry_decide "${entry}" "${login}" "${now}") || true
 		[[ "${attempts}" =~ ^[0-9]+$ ]] || attempts=0
 		head="$(printf '%s' "${entry}" | jq -r '.oid // ""' 2>/dev/null || true)"
 		[[ "${head}" =~ ^[0-9a-f]{40}$ ]] || continue
@@ -46589,9 +46618,10 @@ run_review_dead_pr_retry_pass() {
 			continue
 		fi
 		[[ "${gate_run}" =~ ^[1-9][0-9]{0,19}$ ]] || gate_run=""
+		[[ "${recorded_run}" =~ ^[1-9][0-9]{0,19}$ ]] || recorded_run=""
 		if ! next="$(printf '%s' "${candidates_json}" | jq -c --argjson pr "${pr}" --arg head "${head}" --arg created "${gate_created}" \
-			--arg run "${gate_run}" --argjson attempts "${attempts}" --argjson max "${REVIEW_DEAD_PR_MAX_RETRIES}" \
-			'. + [{pr: $pr, head: $head, gate_created_at: $created, gate_run: (if $run == "" then null else ($run | tonumber) end), attempts: $attempts, max_retries: $max}]' 2>/dev/null)"; then
+			--arg run "${gate_run}" --arg recorded "${recorded_run}" --argjson attempts "${attempts}" --argjson max "${REVIEW_DEAD_PR_MAX_RETRIES}" \
+			'. + [{pr: $pr, head: $head, gate_created_at: $created, gate_run: (if $run == "" then null else ($run | tonumber) end), recorded_run: (if $recorded == "" then null else ($recorded | tonumber) end), attempts: $attempts, max_retries: $max}]' 2>/dev/null)"; then
 			continue
 		fi
 		candidates_json="${next}"
@@ -46645,52 +46675,83 @@ run_review_dead_pr_retry_pass() {
 					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=cycle_cap"
 					continue
 				fi
-				dispatched=$((dispatched + 1))
 				next=$((attempts + 1))
 				body="Dead-review retry: the newest review run (${out_run}) for head \`${head}\` died on runner infrastructure (${out_reason}). Dispatching a fresh review (attempt ${next} of ${REVIEW_DEAD_PR_MAX_RETRIES}); after that many attempts on this head the PR gets \`ai:needs-human\`.
 
 <!-- ${REVIEW_DEAD_PR_RETRY_MARKER_TAG} head=${head} n=${next} at=${now} run=${out_run} -->"
+				marker_id=""
 				# gh-loop-ok: dead-review marker write before a dispatch, capped by REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE
-				if ! gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1; then
+				if ! marker_id="$(gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" --jq '.id' 2>/dev/null)"; then
 					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=marker_write_failed"
 					continue
 				fi
 				head_ref="$(printf '%s' "${entry}" | jq -r '.ref // ""' 2>/dev/null || true)"
 				dispatch_rc=0
 				_dispatch_review_for_conflicts "${pr}" "${head_ref}" || dispatch_rc=$?
+				void_state="none"
+				if [ "${dispatch_rc}" -ne 0 ]; then
+					# No review was dispatched: void the attempt marker (an edit of the
+					# same comment, no new comment) so it is not counted against
+					# REVIEW_DEAD_PR_MAX_RETRIES. If the edit fails, the attempt stays
+					# counted (fail closed toward the cap).
+					void_state="write_failed"
+					if [[ "${marker_id}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+						body="Dead-review retry: no review was dispatched for head \`${head}\` (${out_reason}); this attempt is not counted.
+
+<!-- ${REVIEW_DEAD_PR_RETRY_MARKER_TAG} head=${head} n=${next} at=${now} run=${out_run} void=1 -->"
+						# gh-loop-ok: void edit of this tick's own marker after a failed dispatch
+						if GH_RETRY_IDEMPOTENT=true gh_retry gh api "repos/${repo}/issues/comments/${marker_id}" -X PATCH -f body="${body}" >/dev/null 2>&1; then
+							void_state="written"
+						fi
+					fi
+				fi
 				case "${dispatch_rc}" in
 					0)
+						dispatched=$((dispatched + 1))
 						retried=$((retried + 1))
 						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=dispatched reason=${out_reason}"
 						;;
 					2)
-						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=in_flight"
+						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=in_flight void=${void_state}"
 						;;
 					*)
-						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=dispatch_failed"
+						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=dispatch_failed void=${void_state}"
 						;;
 				esac
 				;;
 			capped)
+				# Operator step first: the ai:needs-human label (and the capped
+				# marker) exclude the head on later ticks, so a failed upsert must
+				# write nothing else and leave the next tick to retry it (the upsert
+				# key dead-review-pr-<n> makes the retry idempotent). Exit 3 means the
+				# entry was posted and only the tracker re-check failed.
+				step_rc=1
+				if [ -f scripts/operator_step_issue.py ] && steps_file="$(mktemp)"; then
+					if jq -n --argjson pr "${pr}" --arg head "${head}" --argjson n "${attempts}" '[{
+						title: "Review for PR #\($pr) keeps dying on runner infrastructure",
+						instructions: "The AI review of PR #\($pr) (head \($head)) died on runner infrastructure \($n) times after automatic re-dispatch, so the poller stopped and added ai:needs-human. Check runner capacity and the reviewer memory limit, then re-run the review (or push a new commit) and remove ai:needs-human from the PR. Automatic re-dispatch resumes only on a new head."
+					}]' > "${steps_file}" 2>/dev/null; then
+						step_rc=0
+						# gh-loop-ok: operator-step upsert, once per (PR, head) at the cap
+						PYTHONDONTWRITEBYTECODE=1 python3 scripts/operator_step_issue.py upsert --repo "${repo}" --key "dead-review-pr-${pr}" \
+							--source "PR #${pr} head ${head:0:12}" --steps-file "${steps_file}" >/dev/null 2>&1 || step_rc=$?
+					fi
+					rm -f "${steps_file}"
+				else
+					# Without the helper the step can never be written; escalate with
+					# the label alone rather than never escalating.
+					echo "::warning::REVIEW_DEAD_PR_RETRY operator-step helper unavailable for PR #${pr}"
+					step_rc=0
+				fi
+				if [ "${step_rc}" -ne 0 ] && [ "${step_rc}" -ne 3 ]; then
+					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=capped reason=operator_step_failed rc=${step_rc}"
+					continue
+				fi
 				# gh-loop-ok: escalation label write, once per (PR, head); reads come from the batch cache
 				if ! GH_RETRY_IDEMPOTENT=true gh_retry gh api "repos/${repo}/issues/${pr}/labels" -f 'labels[]=ai:needs-human' >/dev/null 2>&1; then
 					# No capped marker without the label, so the next tick retries.
 					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=capped reason=label_failed"
 					continue
-				fi
-				if [ -f scripts/operator_step_issue.py ] && steps_file="$(mktemp)"; then
-					if jq -n --argjson pr "${pr}" --arg head "${head}" --argjson n "${attempts}" '[{
-						title: "Review for PR #\($pr) keeps dying on runner infrastructure",
-						instructions: "The AI review of PR #\($pr) (head \($head)) died on runner infrastructure \($n) times after automatic re-dispatch, so the poller stopped and added ai:needs-human. Check runner capacity and the reviewer memory limit, then re-run the review (or push a new commit) and remove ai:needs-human from the PR."
-					}]' > "${steps_file}" 2>/dev/null; then
-						# gh-loop-ok: operator-step upsert, once per (PR, head) at the cap
-						PYTHONDONTWRITEBYTECODE=1 python3 scripts/operator_step_issue.py upsert --repo "${repo}" --key "dead-review-pr-${pr}" \
-							--source "PR #${pr} head ${head:0:12}" --steps-file "${steps_file}" >/dev/null 2>&1 \
-							|| echo "::warning::REVIEW_DEAD_PR_RETRY operator-step upsert failed for PR #${pr}"
-					fi
-					rm -f "${steps_file}"
-				else
-					echo "::warning::REVIEW_DEAD_PR_RETRY operator-step helper unavailable for PR #${pr}"
 				fi
 				comment_state="written"
 				body="Dead-review retry stopped: the AI review of head \`${head}\` died on runner infrastructure after ${attempts} automatic re-dispatches. \`ai:needs-human\` was added and an operator step was written.
@@ -46706,7 +46767,7 @@ run_review_dead_pr_retry_pass() {
 				comment_state="written"
 				body="Dead-review retry: the newest review run for head \`${head}\` did not die on runner infrastructure (${out_reason}), so it is not re-dispatched automatically.
 
-<!-- ${REVIEW_DEAD_PR_RETRY_MARKER_TAG} head=${head} n=${attempts}${marker_run} verdict=${out_reason} -->"
+<!-- ${REVIEW_DEAD_PR_RETRY_MARKER_TAG} head=${head} n=${attempts} at=${now}${marker_run} verdict=${out_reason} -->"
 				# gh-loop-ok: terminal not-infra marker write, once per (PR, head)
 				gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1 || comment_state="write_failed"
 				echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${out_reason} marker=${comment_state}"
