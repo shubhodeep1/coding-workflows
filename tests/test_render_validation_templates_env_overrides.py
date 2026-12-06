@@ -633,7 +633,6 @@ def test_validate_env_verifier_reserved_set_covers_python_and_git_hooks() -> Non
 	family = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
 	secret_value = "super-secret-python-git-value"
 	keys = (
-		"PYTHONPATH",
 		"PYTHONHOME",
 		"PYTHONUSERBASE",
 		"GIT_DIR",
@@ -654,9 +653,11 @@ def test_validate_env_verifier_reserved_set_covers_python_and_git_hooks() -> Non
 		with pytest.raises(module.ManifestSafetyError) as excinfo:
 			module._verify_env_overrides_in_validate_env({key: secret_value}, family, [env_file])
 		assert f"/env_overrides/{key}" in str(excinfo.value) and secret_value not in str(excinfo.value)
-	# Ordinary Python settings stay plain overrides.
-	env_file = module.RenderedFile(output_rel_path=Path("validate.env"), content='PYTHONUNBUFFERED="1"\n')
-	module._verify_env_overrides_in_validate_env({"PYTHONUNBUFFERED": "1"}, family, [env_file])
+	# Ordinary Python settings stay plain overrides. PYTHONPATH adds no import path
+	# beyond the repository root the driver's python3 already has first on sys.path.
+	for key, value in (("PYTHONUNBUFFERED", "1"), ("PYTHONPATH", "/workspace/src")):
+		env_file = module.RenderedFile(output_rel_path=Path("validate.env"), content=f'{key}="{value}"\n')
+		module._verify_env_overrides_in_validate_env({key: value}, family, [env_file])
 
 
 def test_validate_env_verifier_refuses_option_like_app_url() -> None:
@@ -685,15 +686,35 @@ def test_repo_checks_refuses_line_breaks_in_custom_and_skip_tests() -> None:
 	module.enforce_validate_env_list_entries({"type": "python-mongo-repo-checks", "custom_tests": ["a && b"]})
 	# Other families escape or do not render these lines; they are unaffected.
 	module.enforce_validate_env_list_entries({"type": "node-runtime", "custom_tests": ["a\nb"]})
-	# An overridden CUSTOM_TESTS / SKIP_TESTS drops the raw line; only the escaped
-	# *_JSON line carries the list, so the refusal does not apply to that list.
+	# An overridden CUSTOM_TESTS / SKIP_TESTS still refuses: the runner reads the
+	# *_JSON list and would split a multi-line entry into separate checks.
+	for list_key, override_key in (("custom_tests", "CUSTOM_TESTS"), ("skip_tests", "SKIP_TESTS")):
+		with pytest.raises(module.ManifestSafetyError):
+			module.enforce_validate_env_list_entries(
+				{"type": "python-mongo-repo-checks", list_key: ["a\nb"], "env_overrides": {override_key: "a"}}
+			)
+
+
+def test_repo_checks_refuses_line_breaks_in_mongo_db_name_slot() -> None:
+	module = _load_renderer_module()
+	secret_value = "/tmp/super-secret-slot-injected-path"
+	for brk in ("\n", "\r"):
+		manifest = {"type": "python-mongo-repo-checks", "slots": {"mongo_db_name": f'x"{brk}PATH="{secret_value}'}}
+		with pytest.raises(module.ManifestSafetyError) as excinfo:
+			module.enforce_validate_env_list_entries(manifest)
+		message = str(excinfo.value)
+		assert "/slots/mongo_db_name" in message and secret_value not in message, message
+	module.enforce_validate_env_list_entries({"type": "python-mongo-repo-checks", "slots": {"mongo_db_name": "app_db"}})
+	# A MONGO_URL override drops the MONGO_URL line that would carry the slot.
 	module.enforce_validate_env_list_entries(
-		{"type": "python-mongo-repo-checks", "custom_tests": ["a\n"], "env_overrides": {"CUSTOM_TESTS": "a"}}
+		{
+			"type": "python-mongo-repo-checks",
+			"slots": {"mongo_db_name": "a\nb"},
+			"env_overrides": {"MONGO_URL": "mongodb://mongo:27017/x"},
+		}
 	)
-	with pytest.raises(module.ManifestSafetyError):
-		module.enforce_validate_env_list_entries(
-			{"type": "python-mongo-repo-checks", "skip_tests": ["a\nb"], "env_overrides": {"CUSTOM_TESTS": "a"}}
-		)
+	# Other families are unaffected.
+	module.enforce_validate_env_list_entries({"type": "python-mongo-flask", "slots": {"mongo_db_name": "a\nb"}})
 
 
 def test_renderer_refuses_driver_reserved_keys_only_where_validate_env_is_rendered() -> None:

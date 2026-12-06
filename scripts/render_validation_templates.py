@@ -194,8 +194,11 @@ ENV_OVERRIDES_DRIVER_RESERVED_KEYS = frozenset(
 		# interpreter imports (sitecustomize, user-site .pth files) or which
 		# repository and git helpers the snapshot reads, undoing the sandbox's
 		# scrub and pins (validation_harness_sandbox.sh strips GIT_CONFIG_* and
-		# pins GIT_CONFIG_GLOBAL / GIT_CONFIG_NOSYSTEM).
-		"PYTHONPATH",
+		# pins GIT_CONFIG_GLOBAL / GIT_CONFIG_NOSYSTEM). PYTHONPATH is deliberately
+		# not listed: the driver's non-isolated `python3 -c` / `python3 -` already
+		# put the repository root (cwd) first on sys.path, so a PYTHONPATH override
+		# adds no import path the repository does not already control, and it is a
+		# common app setting (for example PYTHONPATH=/workspace/src).
 		"PYTHONHOME",
 		"PYTHONUSERBASE",
 		"GIT_DIR",
@@ -222,6 +225,10 @@ FLASK_PORT_OVERRIDE_KEYS = ("FLASK_RUN_PORT", "APP_PORT")
 # validate.env, so the renderer refuses it outright (issue #10774).
 VALIDATE_ENV_LINE_BREAK_LIST_KEYS = ("custom_tests", "skip_tests")
 VALIDATE_ENV_LINE_BREAK_FAMILIES = frozenset({"python-mongo-repo-checks"})
+# The same family writes slots.mongo_db_name raw into the MONGO_URL line of
+# validate.env (no escaping), so a CR/LF there would inject an assignment too.
+# The line is left out when MONGO_URL is overridden (issue #10774).
+VALIDATE_ENV_LINE_BREAK_SLOT_KEYS = (("mongo_db_name", "MONGO_URL"),)
 # For type python-mongo-flask, `entry` becomes FLASK_APP and Dockerfile.app runs
 # `python -m flask --app "${FLASK_APP}" run`, so it must be a Flask app target,
 # not a shell command (issue #10742: `entry: "python app.py"` made the app
@@ -551,7 +558,7 @@ def enforce_flask_port_overrides(manifest: dict[str, Any]) -> None:
 
 
 def enforce_validate_env_list_entries(manifest: dict[str, Any]) -> None:
-	"""Reject CR/LF in custom_tests / skip_tests for families that would split them.
+	"""Reject CR/LF in custom_tests / skip_tests / slots.mongo_db_name for families that would split them.
 
 	Runs regardless of env_overrides, so an injected validate.env assignment
 	cannot bypass the reserved-key refusal. Error messages name the JSON pointer
@@ -562,11 +569,9 @@ def enforce_validate_env_list_entries(manifest: dict[str, Any]) -> None:
 		return
 	env_overrides = manifest.get("env_overrides")
 	for list_key in VALIDATE_ENV_LINE_BREAK_LIST_KEYS:
-		# validate.env.j2 leaves out the raw CUSTOM_TESTS / SKIP_TESTS line when that
-		# key is overridden; only the tojson-encoded *_JSON line (newlines escaped)
-		# carries the list then, so no line break can reach validate.env.
-		if isinstance(env_overrides, dict) and list_key.upper() in env_overrides:
-			continue
+		# Refused even when CUSTOM_TESTS / SKIP_TESTS is overridden: the repo-check
+		# runner still reads the *_JSON list and splits each entry on newlines into
+		# separate checks, so a multi-line entry would silently run as several.
 		entries = manifest.get(list_key)
 		if not isinstance(entries, list):
 			continue
@@ -576,6 +581,16 @@ def enforce_validate_env_list_entries(manifest: dict[str, Any]) -> None:
 					f"Manifest safety check failed: /{list_key}/{index} must not contain line breaks "
 					f"for type {manifest_type.strip()} (it is written to one validate.env line)"
 				)
+	slots = manifest.get("slots")
+	for slot_key, override_key in VALIDATE_ENV_LINE_BREAK_SLOT_KEYS:
+		if isinstance(env_overrides, dict) and override_key in env_overrides:
+			continue
+		slot_value = slots.get(slot_key) if isinstance(slots, dict) else None
+		if isinstance(slot_value, str) and ("\n" in slot_value or "\r" in slot_value):
+			raise ManifestSafetyError(
+				f"Manifest safety check failed: /slots/{slot_key} must not contain line breaks "
+				f"for type {manifest_type.strip()} (it is written to one validate.env line)"
+			)
 
 
 def _flask_entry_target_parses(entry: str) -> bool:
