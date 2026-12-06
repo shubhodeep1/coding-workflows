@@ -576,12 +576,13 @@ def test_ci_and_docs_wiring() -> None:
 	import sys
 
 	sys.path.insert(0, str(Path(__file__).resolve().parent))
-	from agents_doc import agents_section, changelog_category
+	from agents_doc import agents_section, changelog_category, changelog_entry
 
 	assert "Review findings record (ChatGPT reviewer trial plan Phase 3, Refs #8969)" in agents_section(
 		"Review pipeline consolidator + ledger contract")
 	assert "LOG_PREFIX.name=REVIEW_FINDINGS_RECORD" in agents_section("Stable log prefixes (contractual)")
 	assert changelog_category("Review findings record for the ChatGPT reviewer trial") != ""
+	assert "Refs #8969" in changelog_entry("Review findings record for the ChatGPT reviewer trial")
 
 
 def test_passthrough_only_issues_file_is_not_a_consolidator_run(tmp_path: Path) -> None:

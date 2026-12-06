@@ -47,6 +47,10 @@ def agents_section(heading: str, repo_root: Path = REPO_ROOT) -> str:
 	return "\n".join(lines[bounds[0]:bounds[1]]) + "\n" if bounds else ""
 
 
+# Same names as CATEGORY_ORDER in scripts/assemble_changelog.py.
+_CHANGELOG_CATEGORIES = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
+
+
 def changelog_category(needle: str, repo_root: Path = REPO_ROOT) -> str:
 	"""Category of the changelog entry that contains ``needle``, or "" when none does.
 
@@ -63,7 +67,27 @@ def changelog_category(needle: str, repo_root: Path = REPO_ROOT) -> str:
 	heading = ""
 	for line in (changelog.read_text(encoding="utf-8") if changelog.exists() else "").splitlines():
 		if line.startswith("### "):
-			heading = line[4:].strip()
+			# Only the Keep a Changelog categories count; entry subheadings such
+			# as "### For contributors" sit inside a category block.
+			if line[4:].strip() in _CHANGELOG_CATEGORIES:
+				heading = line[4:].strip()
 		elif needle in line:
 			return heading
+	return ""
+
+
+def changelog_entry(needle: str, repo_root: Path = REPO_ROOT) -> str:
+	"""Text of the changelog entry that contains ``needle``, or "" when none does.
+
+	The pending ``changelog.d/`` fragment's whole text, or, once folded, the
+	CHANGELOG.md line that holds the entry.
+	"""
+	for path in sorted((repo_root / "changelog.d").glob("*.md")):
+		text = path.read_text(encoding="utf-8")
+		if path.name != "README.md" and needle in text:
+			return text
+	changelog = repo_root / "CHANGELOG.md"
+	for line in (changelog.read_text(encoding="utf-8") if changelog.exists() else "").splitlines():
+		if needle in line:
+			return line
 	return ""
