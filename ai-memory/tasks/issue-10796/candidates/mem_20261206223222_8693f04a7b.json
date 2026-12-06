@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The issue description lists exactly seven stuck states in its Approach table and in Phases 1-4 (\"fixtures cover kinds 1-7\"). It never mentions a kind 8 or failures on the default branch. Its Non-goals rule out \"workflow dispatches beyond what the existing ladders, the unblock judge and the sweeps already do\", which excludes option B. Option A would have the poller open `ai:check-triage` issues in consumer repositories, which is a new write surface the issue never asked for. Shipping kinds 1-7 only matches the issue as written and invents no scope. Default-branch failures that nothing tracks can be filed as a separate follow-up.\nQ2: Kind 1 is meant to catch an issue that \"missed that event\", such as an Actions outage or an engine label added later. Its clarify-run evidence comes from the windowed `actions/runs?status=completed&created>=<window>` listing. An issue older than that window would always look like it had no clarify run, so it would be a false positive. Option A limits enrollment to issues created inside that window and keeps the existing `no_labels` threshold. That threshold is `DEFAULT_PHASE_STALL_THRESHOLDS[\"no_labels\"] = 60` in `scripts/orchestrate_lib.py:1661`. With this limit, issues opened before a repository was onboarded are never sent through `retrigger_pipeline` in bulk.\nQ3: The comment at `scripts/unblock_ledger.py:153-154` says `ai:implementation-failed` \"is re-issued by the poller on its own\", so that label is the existing, correct signal for a failed implement run. `ai:implement-diagnose-failed` (`unblock_ledger.py:170`) means the diagnose phase failed, which is a different thing, so using it would mislabel the item. Kind 2's implementation-failed budget already sends an `ai:implementation-failed` item that sits too long to the unblock judge, so no second path is needed.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nSETUP REQUIRED (only when a decision relies on a placeholder):",
+  "fingerprint": "b8cda271fc43d9fcae624501a1a9e55494fd42b352a7092bcdd3d5523ba3b863",
+  "lineage": {
+    "issue_number": 10796,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47709671387",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47709671387",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10796"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261206223222_8693f04a7b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10796,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47709671387"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10796",
+  "timestamps": {
+    "created_at": "2026-12-06T22:32:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
