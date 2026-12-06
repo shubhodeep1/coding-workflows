@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import posixpath
 import re
 import shlex
 import sys
@@ -146,6 +147,32 @@ ENV_OVERRIDES_COMPOSE_PATH = Path("docker-compose.test.yml")
 # there too, written with the node families' escaping (issue #10774).
 ENV_OVERRIDES_VALIDATE_ENV_PATH = Path("validate.env")
 ENV_FILE_ASSIGNMENT_PATTERN = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z")
+# validate_driver.sh load_env_file exports every validate.env key into the
+# host-side driver (`export "${key}=${value}"` under `set -euo pipefail`). Keys
+# that would replace the environment the validation sandbox chose for the driver
+# (executable lookup, Docker endpoint, shell start-up and loader hooks), or that
+# Bash keeps read-only (the export fails and the driver aborts before Compose
+# starts), are refused for families that render validate.env. Families without
+# a validate.env keep such overrides container-only and are unaffected.
+ENV_OVERRIDES_DRIVER_RESERVED_KEYS = frozenset(
+	{
+		"PATH",
+		"DOCKER_HOST",
+		"DOCKER_CONTEXT",
+		"DOCKER_CONFIG",
+		"BASH_ENV",
+		"ENV",
+		"LD_PRELOAD",
+		"LD_LIBRARY_PATH",
+		"IFS",
+		"UID",
+		"EUID",
+		"PPID",
+		"SHELLOPTS",
+		"BASHOPTS",
+		"BASH_VERSINFO",
+	}
+)
 # python-mongo-flask resolves one listen port from these overrides (FLASK_RUN_PORT
 # first, then APP_PORT) and interpolates it into the compose `ports:` mapping and
 # the healthcheck `sh -c` string, so the renderer restricts them to port numbers
@@ -824,16 +851,32 @@ def _verify_env_overrides_in_validate_env(
 			declared = service.get("env_file") if isinstance(service, dict) else None
 			for entry in declared if isinstance(declared, list) else [declared]:
 				env_file_refs.append(entry.get("path") if isinstance(entry, dict) else entry)
-		if any(isinstance(ref, str) and Path(ref).name == ENV_OVERRIDES_VALIDATE_ENV_PATH.name for ref in env_file_refs):
+		# Compare the normalized path relative to the compose file's directory, so a
+		# nested file such as config/validate.env is not mistaken for the driver's.
+		if any(
+			isinstance(ref, str) and posixpath.normpath(ref) == ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()
+			for ref in env_file_refs
+		):
 			raise EnvOverridesNotRenderedError(
 				f"Rendered {ENV_OVERRIDES_COMPOSE_PATH.as_posix()} for family '{family.name}' declares "
 				f"{ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} as an env_file but the templates do not render it; "
 				"refusing to drop env_overrides"
 			)
 		return
+	reserved = sorted(str(key) for key in env_overrides if str(key) in ENV_OVERRIDES_DRIVER_RESERVED_KEYS)
+	if reserved:
+		# Keys only, never values (they may hold test credentials).
+		raise ManifestSafetyError(
+			"Manifest safety check failed: "
+			+ ", ".join(f"/env_overrides/{key}" for key in reserved)
+			+ f" cannot be overridden for family '{family.name}': validate_driver.sh exports "
+			f"{ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} into the host-side driver, and these keys belong to "
+			"the validation sandbox or are read-only in Bash"
+		)
 	assignments: dict[str, str] = {}
 	for lineno, line in enumerate(env_file.content.split("\n"), start=1):
-		trimmed = line.rstrip("\r").lstrip()
+		# POSIX [:space:] only, as the driver's `${line%%[![:space:]]*}` strips.
+		trimmed = line.rstrip("\r").lstrip(" \t\n\v\f\r")
 		if not trimmed or trimmed.startswith("#"):
 			continue
 		match = ENV_FILE_ASSIGNMENT_PATTERN.match(trimmed)

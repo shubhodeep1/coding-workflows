@@ -577,6 +577,56 @@ def test_validate_env_verifier_refuses_unparseable_line_and_missing_required_fil
 	module._verify_env_overrides_in_validate_env(
 		{"KEY": "v"}, module.FAMILY_REGISTRY["python-mongo-flask"], [], {"app": {"environment": {"KEY": "v"}}}
 	)
+	# A nested config/validate.env is not the driver's root validate.env.
+	module._verify_env_overrides_in_validate_env(
+		{"KEY": "v"}, family, [], {"app": {"env_file": ["config/validate.env"]}}
+	)
+	with pytest.raises(module.EnvOverridesNotRenderedError):
+		module._verify_env_overrides_in_validate_env(
+			{"KEY": "v"}, family, [], {"app": {"env_file": [{"path": "./validate.env"}]}}
+		)
+
+
+def test_validate_env_verifier_refuses_driver_reserved_keys() -> None:
+	module = _load_renderer_module()
+	family = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+	secret_value = "super-secret-reserved-key-value"
+	for key in ("PATH", "DOCKER_HOST", "LD_PRELOAD", "UID", "SHELLOPTS"):
+		env_file = module.RenderedFile(
+			output_rel_path=Path("validate.env"),
+			content=f'{key}="{secret_value}"\nOTHER="1"\n',
+		)
+		with pytest.raises(module.ManifestSafetyError) as excinfo:
+			module._verify_env_overrides_in_validate_env({key: secret_value, "OTHER": "1"}, family, [env_file])
+		message = str(excinfo.value)
+		assert f"/env_overrides/{key}" in message and "OTHER" not in message, message
+		assert secret_value not in message
+	# Without a rendered validate.env the override stays container-only.
+	module._verify_env_overrides_in_validate_env(
+		{"PATH": secret_value}, module.FAMILY_REGISTRY["python-mongo-flask"], [], {"app": {}}
+	)
+
+
+def test_renderer_refuses_driver_reserved_keys_only_where_validate_env_is_rendered() -> None:
+	_require_render_deps()
+	secret_value = "/tmp/super-secret-reserved-path"
+	for family, expected_rc in (("python-mongo-repo-checks", 1), ("python-mongo-flask", 0)):
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			temp_root = Path(td)
+			manifest_path = temp_root / "validate.yml"
+			output_root = temp_root / "out"
+			payload = _manifest_payload(family)
+			payload["env_overrides"] = {"PATH": secret_value, "DOCKER_HOST": secret_value}
+			_write_yaml(manifest_path, payload)
+
+			result = _run_renderer(manifest_path, output_root)
+			assert result.returncode == expected_rc, f"{family}: {result.stdout}{result.stderr}"
+			if expected_rc == 1:
+				assert "/env_overrides/DOCKER_HOST" in result.stderr, result.stderr
+				assert "/env_overrides/PATH" in result.stderr, result.stderr
+				assert secret_value not in result.stderr
+				assert secret_value not in result.stdout
+				assert not output_root.exists(), f"{family}: output written"
 
 
 def main() -> int:
