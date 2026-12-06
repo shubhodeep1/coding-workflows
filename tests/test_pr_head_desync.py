@@ -818,6 +818,32 @@ def test_idle_pass_due_desync_pr_with_failed_read_stays_skipped(tmp_path: Path) 
 	assert not _lines(tmp_path, "comments.log") and not _lines(tmp_path, "labels.log")
 
 
+def test_idle_pass_due_desync_pr_back_in_sync_ends_the_skip(tmp_path: Path) -> None:
+	# A due desync:true entry whose re-check finds the branch tip equal to the
+	# recorded head is no longer a desync: not printed, flag dropped.
+	import time
+	now = int(time.time())
+	state = tmp_path / "idle" / "state.json"
+	state.parent.mkdir()
+	state.write_text(json.dumps({"v": 1, "checked": {"5": {"at": now - 7 * 3600, "head": OLD, "desync": True}}}),
+		encoding="utf-8")
+	result = _idle(tmp_path, [_pr(5)], tip=OLD)
+	assert result.returncode == 0
+	assert result.stdout == ""
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync pr=#5 pr_head={OLD} trigger=idle" in result.stderr
+	assert _ref_calls(tmp_path) == 1
+	entry = _state(tmp_path)["checked"]["5"]
+	assert entry["head"] == OLD and "desync" not in entry
+	assert "sticky=0" in _summary(result)
+
+
+def test_capped_check_in_sync_prints_nothing_on_stdout(tmp_path: Path) -> None:
+	# The in_sync token is for the idle pass only; the capped caller reads any
+	# non-empty stdout as a branch tip.
+	assert _check(tmp_path, tip=OLD).stdout == ""
+	assert _check(tmp_path, live=NEW).stdout == ""
+
+
 def test_idle_pass_old_state_entry_without_desync_is_not_sticky(tmp_path: Path) -> None:
 	import time
 	state = tmp_path / "idle" / "state.json"

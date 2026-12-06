@@ -237,7 +237,8 @@ jobs:
       # PRs the enumerate step already checked, carried between ticks under a
       # rolling key (the pattern of "Restore/Save queue backpressure state"
       # in orchestrate_poll.yml). A miss reads as empty; the per-tick cap
-      # still bounds the reads.
+      # still bounds the reads. A miss also drops the sticky skip of a parked
+      # (ai:needs-human) PR; the round cap still bounds its reviews.
       - name: Restore PR head desync idle state
         continue-on-error: true
         uses: actions/cache/restore@v6

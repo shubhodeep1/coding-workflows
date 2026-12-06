@@ -256,7 +256,11 @@
 #   time and is re-checked once due (its label retried, with the comment).
 #   When that re-check cannot read the tip or the live head, the PR is
 #   still printed and its `"desync":true` entry is re-recorded, so a failed
-#   read never ends the skip.
+#   read never ends the skip; an `in_sync` re-check ends it (the check prints
+#   `in_sync` on stdout only when REVIEW_SWEEP_HEAD_DESYNC_TRIGGER is set).
+#   The sticky flag lives only in <state file>: after a cache miss a parked
+#   (labelled) PR is no longer a candidate and is not skipped by this pass;
+#   the round cap still bounds its reviews.
 #   API: at most PR_HEAD_DESYNC_IDLE_MAX_PER_TICK (default 10, 0 off; a value
 #   above 100 or not an integer uses 10) checks per tick, each one `GET git/ref/heads/<ref>`, plus up to 2
 #   live `GET pulls/<n>` reads only when a tip differs, plus the escalate
@@ -566,6 +570,8 @@ review_sweep_head_desync_check()
 	fi
 	if [ "${hdc_tip}" = "${hdc_sha}" ]; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync pr=#${hdc_pr} pr_head=${hdc_sha}${hdc_tf}" >&2
+		# Idle pass only (trigger set, issue #10734): tells in_sync from a failed read.
+		[ -z "${hdc_tf}" ] || printf 'in_sync\n'
 		return 0
 	fi
 	# <head_sha> comes from the sweep's tick-start PR snapshot, so a normal push
@@ -586,6 +592,7 @@ review_sweep_head_desync_check()
 	fi
 	if [ "${hdc_live}" = "${hdc_tip}" ]; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#${hdc_pr} pr_head=${hdc_live}${hdc_tf}" >&2
+		[ -z "${hdc_tf}" ] || printf 'in_sync\n'
 		return 0
 	fi
 	if [ "${hdc_live}" != "${hdc_sha}" ]; then
@@ -826,6 +833,12 @@ review_sweep_head_desync_idle_pass()
 			# The head moved during the tick: skip it now, record nothing.
 			hip_stale=$((hip_stale + 1))
 			printf '%s\n' "${hip_pr}"
+			continue
+		fi
+		if [ "${hip_tip}" = "in_sync" ]; then
+			# The branch tip is the PR's head (again): no desync, so a sticky
+			# flag from an earlier tick ends here (recorded without it).
+			hip_records+="${hip_pr} ${hip_sha}"$'\n'
 			continue
 		fi
 		if ! [[ "${hip_tip}" =~ ^[0-9a-f]{40}$ ]]; then
