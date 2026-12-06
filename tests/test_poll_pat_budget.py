@@ -477,11 +477,16 @@ def test_poller_gates_the_standalone_sweep_tail() -> None:
 	gate_block = text[text.rindex("\nif ", 0, tail_gate):apply_call]
 	assert '"${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true"' in gate_block
 	assert "! _poll_optional_step_allowed standalone_pr_sweeps; then\n  exit 0\nfi" in gate_block
-	# Nothing outside the PR sweeps follows: the tail ends with the requeue pass.
-	assert text.rstrip().endswith(
-		'run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE outcome=skipped reason=error rc=$?"\n'
-		"_standalone_sweep_alert_level_restore"
+	# Nothing outside the PR sweeps follows: the tail runs the requeue pass,
+	# then the duplicate-gate pending tick (issue-dedup-gate Phase 3, which
+	# runs once per tick from this tail in both modes), then restores.
+	requeue_call = text.index(
+		'\nrun_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE outcome=skipped reason=error rc=$?"\n',
+		apply_call,
 	)
+	dedup_tick_call = 'issue_dedup_gate_pending_tick || echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error rc=$?"'
+	assert requeue_call < text.index("\nissue_dedup_gate_pending_tick() {\n", apply_call)
+	assert text.rstrip().endswith(dedup_tick_call + "\n_standalone_sweep_alert_level_restore")
 	# The gate is called only in the post-loop block and before the sweep tail.
 	calls = re.findall(r"_poll_optional_step_allowed ([a-z_]+); then", text)
 	assert sorted(calls) == ["close_merged_sweep", "standalone_pr_sweeps", "standalone_stall_recovery", "unblock_scan"]

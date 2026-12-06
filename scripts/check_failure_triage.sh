@@ -54,6 +54,19 @@
 #                                             collect stage recorded, issue #8671), or
 #                                             base-tracked-note (note a skipped PR on
 #                                             the heal issue that tracks its base failure)
+#   CHECK_TRIAGE_STAGE=dedup-gate             (issue-dedup-gate Phase 3) run the duplicate-issue
+#                                             gate on the prepared body, write
+#                                             ${RUNTIME_DIR}/dedup_gate/decision.json; exits 0
+#   CHECK_TRIAGE_STAGE=dedup-gate-apply       act on that decision (occurrence comment, pending
+#                                             marker or note line); exit 0 = create, 10 = skip
+#   ISSUE_DEDUP_GATE_ENABLED                  gate switches (default true; unset, empty or
+#   ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED     true in any case is on, anything else is off)
+#   ISSUE_DEDUP_GATE_MAX_HOLD_HOURS           pending-candidate hold cap in hours (default 6)
+#   ISSUE_DEDUP_GATE_SCRIPT                   gate script path (default scripts/issue_dedup_gate.py)
+#   CHECK_TRIAGE_JOB_TOKEN                    github.token for the pending marker (default empty:
+#                                             a hold opens the issue with the unchecked note)
+#   CHECK_TRIAGE_DEDUP_GATE_TITLE             dedup-gate-apply: the post step's issue title
+#                                             (default: the composed title)
 #   CHECK_TRIAGE_STAGE=transient-rerun        (issue #9387) one rerun-failed-jobs request for
 #                                             a transient failure of the triaged workflow run;
 #                                             always exits 0 (fail open)
@@ -782,7 +795,7 @@ if [ -z "${TRUSTED_SUPPORT_DIR}" ] ||
 	exit 1
 fi
 case "${TRIAGE_STAGE}" in
-	all|collect|diagnose|route|supersede|supersede-check|transient-rerun|base-tracked-note) ;;
+	all|collect|diagnose|route|supersede|supersede-check|transient-rerun|base-tracked-note|dedup-gate|dedup-gate-apply) ;;
 	*) log "error invalid_stage"; exit 1 ;;
 esac
 
@@ -1225,6 +1238,562 @@ if [ "${TRIAGE_STAGE}" = "base-tracked-note" ]; then
 		log "op=base_tracked_note outcome=posted heal_issue=${note_heal_issue} pr=${note_pr}"
 	else
 		log "op=base_tracked_note outcome=failed heal_issue=${note_heal_issue} pr=${note_pr}"
+	fi
+	exit 0
+fi
+
+# --- Duplicate-issue gate (issue-dedup-gate Phase 3, Refs #10644) ------------
+#
+# Before a triage issue is opened, scripts/issue_dedup_gate.py (Phase 1) is
+# asked whether the failure already has an open issue or PR, or a merged fix.
+# With ISSUE_DEDUP_GATE_ENABLED or ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED off
+# nothing here runs: no gate call, no API call, no body change.
+#
+# The workflow splits the gate in two (plan decision D1):
+#   - stage `dedup-gate` (own step, GH_PAT reads and Claude) runs the check
+#     and writes ${RUNTIME_DIR}/dedup_gate/decision.json; no side effects.
+#   - stage `dedup-gate-apply` (inside the post step, after supersede-check
+#     and the base-keyed recheck, right before the create) acts on it and
+#     exits 0 to create or 10 to file nothing.
+# Direct "all"-stage callers run both inline before their own create.
+#
+# Routes: comment_existing / skip_pending_deploy post one occurrence comment
+# on the same-repository target and file nothing; create_with_previous_fix /
+# create_hold_expired append the gate's note line and create; hold writes an
+# issue-dedup-gate:pending:v1 marker on the PR with CHECK_TRIAGE_JOB_TOKEN
+# (github-actions[bot], the poller's trust anchor) and files nothing, and the
+# poller (issue_dedup_gate_pending_tick in scripts/orchestrate_poll_process.sh)
+# retries it for up to ISSUE_DEDUP_GATE_MAX_HOLD_HOURS. A missing gate script,
+# a failed run or unusable output means create (fail open).
+# §14: the candidate's existing-issue list is the fingerprint dedup listing
+# (triage_open_issues.json, no new list call); the gate's own reads are its
+# Phase 1 budget; an occurrence adds one comments GET and one POST on the
+# target; a hold adds one PR comments GET and one POST with the job token.
+TRIAGE_DEDUP_GATE_SCRIPT="${ISSUE_DEDUP_GATE_SCRIPT:-scripts/issue_dedup_gate.py}"
+TRIAGE_DEDUP_GATE_DIR="${RUNTIME_DIR}/dedup_gate"
+TRIAGE_DEDUP_GATE_DECISION_FILE="${TRIAGE_DEDUP_GATE_DIR}/decision.json"
+TRIAGE_DEDUP_GATE_OPEN_ISSUES_FILE="${RUNTIME_DIR}/triage_open_issues.json"
+TRIAGE_DEDUP_GATE_DECISION=""
+TRIAGE_DEDUP_GATE_OUTCOME=""
+TRIAGE_DEDUP_GATE_TARGET_URL=""
+TRIAGE_DEDUP_GATE_NOTE=""
+TRIAGE_DEDUP_GATE_VERDICT=""
+TRIAGE_DEDUP_GATE_CONFIDENCE=""
+TRIAGE_DEDUP_GATE_REASON=""
+TRIAGE_DEDUP_GATE_FAILING_SHA=""
+TRIAGE_DEDUP_GATE_RUN_URL=""
+TRIAGE_DEDUP_GATE_OCCURRENCE_STATE=""
+
+# Same rule as env_switch in the gate script: unset, empty or "true" (any
+# letter case) is on; any other value is off.
+_triage_dedup_gate_switch_on()
+{
+	local triage_switch_value="${1:-}"
+	triage_switch_value="${triage_switch_value#"${triage_switch_value%%[![:space:]]*}"}"
+	triage_switch_value="${triage_switch_value%"${triage_switch_value##*[![:space:]]}"}"
+	[ -z "${triage_switch_value}" ] || [ "${triage_switch_value,,}" = "true" ]
+}
+
+_triage_dedup_gate_enabled()
+{
+	_triage_dedup_gate_switch_on "${ISSUE_DEDUP_GATE_ENABLED:-}" && _triage_dedup_gate_switch_on "${ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED:-}"
+}
+
+_triage_dedup_gate_log()
+{
+	log "dedup_gate creator=check_triage fp=${FP:-none} pr=${PR_NUMBER:-none} decision=$1 outcome=$2 target=${TRIAGE_DEDUP_GATE_TARGET_URL:-none}${3:+ $3}"
+}
+
+# The hold-expiry note, in the format the gate itself uses.
+_triage_dedup_gate_unchecked_note()
+{
+	local triage_note_hours="${1:-0}"
+	triage_note_hours="$(printf '%s' "${triage_note_hours}" | tr -cd '0-9.' | head -c 6)"
+	printf -- '- **Duplicate gate:** unavailable for %sh; opened unchecked.' "${triage_note_hours:-0}"
+}
+
+# Validates gate output (mode gate: the decisions list) or our own hand-off
+# file (mode decision) and prints one normalised JSON object; rc 1 when it is
+# unusable. Gate output is untrusted: only a known decision with a
+# well-formed URL and note is used.
+TRIAGE_DEDUP_GATE_PARSE_PY='
+import json, re, sys
+path, key, mode = sys.argv[1:4]
+try:
+	with open(path, encoding="utf-8") as handle:
+		data = json.load(handle)
+except (OSError, ValueError):
+	sys.exit(1)
+if mode == "gate":
+	entry = next((item for item in data if isinstance(item, dict) and item.get("key") == key), None) if isinstance(data, list) else None
+else:
+	entry = data if isinstance(data, dict) and data.get("key") == key else None
+if entry is None:
+	sys.exit(1)
+decision, url, note = entry.get("decision"), entry.get("target_url") or "", entry.get("note") or ""
+if decision not in ("create", "comment_existing", "skip_pending_deploy", "create_with_previous_fix", "hold", "create_hold_expired"):
+	sys.exit(1)
+if not isinstance(url, str) or not isinstance(note, str):
+	sys.exit(1)
+url_re = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues/[1-9][0-9]*|pull/[1-9][0-9]*|commit/[0-9a-f]{7,40})$")
+note_re = re.compile(r"^- \*\*(Previous fix did not hold|Duplicate gate):\*\* [^\x00-\x1f\x7f<>]{1,300}$")
+if (url or decision in ("comment_existing", "skip_pending_deploy", "create_with_previous_fix")) and not url_re.match(url):
+	sys.exit(1)
+if (note or decision in ("create_with_previous_fix", "create_hold_expired")) and not note_re.match(note):
+	sys.exit(1)
+def word(value, allowed):
+	return value if value in allowed else ""
+reason = entry.get("reason") if isinstance(entry.get("reason"), str) else ""
+reason = re.sub(r"[\x00-\x1f\x7f<>`]", " ", reason)[:400]
+out = {"key": key, "decision": decision, "target_url": url, "note": note,
+	"verdict": word(entry.get("verdict"), ("new", "duplicate", "already_fixed")),
+	"confidence": word(entry.get("confidence"), ("high", "medium", "low")), "reason": reason}
+if mode == "decision":
+	outcome = entry.get("outcome")
+	out["outcome"] = outcome if isinstance(outcome, str) and re.match(r"^[a-z0-9_]{1,40}$", outcome) else "ok"
+	sha = entry.get("failing_sha")
+	out["failing_sha"] = sha if isinstance(sha, str) and re.match(r"^[0-9a-f]{40}$", sha) else ""
+	run_url = entry.get("run_url")
+	out["run_url"] = run_url if isinstance(run_url, str) and re.match(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(/job/[0-9]+)?$", run_url) else ""
+print(json.dumps(out))
+'
+
+_triage_dedup_gate_load()
+{
+	local triage_gate_json="$1"
+	TRIAGE_DEDUP_GATE_DECISION="$(jq -r '.decision' <<< "${triage_gate_json}")"
+	TRIAGE_DEDUP_GATE_TARGET_URL="$(jq -r '.target_url' <<< "${triage_gate_json}")"
+	TRIAGE_DEDUP_GATE_NOTE="$(jq -r '.note' <<< "${triage_gate_json}")"
+	TRIAGE_DEDUP_GATE_VERDICT="$(jq -r '.verdict' <<< "${triage_gate_json}")"
+	TRIAGE_DEDUP_GATE_CONFIDENCE="$(jq -r '.confidence' <<< "${triage_gate_json}")"
+	TRIAGE_DEDUP_GATE_REASON="$(jq -r '.reason' <<< "${triage_gate_json}")"
+}
+
+# The failing SHA the gate compares a fix against: the triaged head SHA, else
+# the collected PR payload's head SHA. Prints nothing (rc 1) without one.
+_triage_dedup_gate_failing_sha()
+{
+	local triage_gate_sha="${1:-}"
+	triage_gate_sha="${triage_gate_sha,,}"
+	if ! [[ "${triage_gate_sha}" =~ ^[0-9a-f]{40}$ ]] && [ -f "${RUNTIME_DIR}/pr_payload.json" ]; then
+		triage_gate_sha="$(jq -r '.head.sha // "" | ascii_downcase' "${RUNTIME_DIR}/pr_payload.json" 2>/dev/null || true)"
+	fi
+	[[ "${triage_gate_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	printf '%s' "${triage_gate_sha}"
+}
+
+_triage_dedup_gate_write_decision()
+{
+	mkdir -p "${TRIAGE_DEDUP_GATE_DIR}" && chmod 700 "${TRIAGE_DEDUP_GATE_DIR}" 2>/dev/null || true
+	jq -n --arg key "${FP}" --arg decision "${TRIAGE_DEDUP_GATE_DECISION}" --arg target_url "${TRIAGE_DEDUP_GATE_TARGET_URL}" \
+		--arg note "${TRIAGE_DEDUP_GATE_NOTE}" --arg verdict "${TRIAGE_DEDUP_GATE_VERDICT}" \
+		--arg confidence "${TRIAGE_DEDUP_GATE_CONFIDENCE}" --arg reason "${TRIAGE_DEDUP_GATE_REASON}" \
+		--arg outcome "${TRIAGE_DEDUP_GATE_OUTCOME}" --arg failing_sha "${TRIAGE_DEDUP_GATE_FAILING_SHA}" \
+		--arg run_url "${TRIAGE_DEDUP_GATE_RUN_URL}" \
+		'{key: $key, decision: $decision, target_url: $target_url, note: $note, verdict: $verdict, confidence: $confidence, reason: $reason, outcome: $outcome, failing_sha: $failing_sha, run_url: $run_url}' \
+		> "${TRIAGE_DEDUP_GATE_DECISION_FILE}"
+}
+
+# _triage_dedup_gate_check <title> <body file> <head sha>
+# Runs the gate on one candidate and writes the decision file. Every failure
+# is decision `create` with an outcome naming it (gate_absent, no_failing_sha,
+# candidate_failed, gate_failed_rc_<n>, gate_output_invalid).
+_triage_dedup_gate_check()
+{
+	local triage_check_title="$1" triage_check_body="$2" triage_check_sha="" triage_gate_rc=0 triage_gate_timeout triage_gate_parsed=""
+	TRIAGE_DEDUP_GATE_DECISION="create"
+	TRIAGE_DEDUP_GATE_OUTCOME="gate_output_invalid"
+	TRIAGE_DEDUP_GATE_TARGET_URL=""
+	TRIAGE_DEDUP_GATE_NOTE=""
+	TRIAGE_DEDUP_GATE_VERDICT=""
+	TRIAGE_DEDUP_GATE_CONFIDENCE=""
+	TRIAGE_DEDUP_GATE_REASON=""
+	TRIAGE_DEDUP_GATE_FAILING_SHA=""
+	TRIAGE_DEDUP_GATE_RUN_URL=""
+	mkdir -p "${TRIAGE_DEDUP_GATE_DIR}" && chmod 700 "${TRIAGE_DEDUP_GATE_DIR}" 2>/dev/null || true
+	rm -f "${TRIAGE_DEDUP_GATE_DIR}/decisions.json" "${TRIAGE_DEDUP_GATE_DECISION_FILE}"
+	if [[ "${CHECK_DETAILS_URL:-}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(/job/[0-9]+)?$ ]]; then
+		TRIAGE_DEDUP_GATE_RUN_URL="${CHECK_DETAILS_URL}"
+	fi
+	if triage_check_sha="$(_triage_dedup_gate_failing_sha "${3:-}")"; then
+		TRIAGE_DEDUP_GATE_FAILING_SHA="${triage_check_sha}"
+	else
+		TRIAGE_DEDUP_GATE_OUTCOME="no_failing_sha"
+		_triage_dedup_gate_write_decision
+		return 0
+	fi
+	if [ ! -f "${TRIAGE_DEDUP_GATE_SCRIPT}" ]; then
+		TRIAGE_DEDUP_GATE_OUTCOME="gate_absent"
+		_triage_dedup_gate_write_decision
+		return 0
+	fi
+	if ! python3 -I -B -c '
+import json, re, sys
+repo, title, body_path, sha, run_url, issues_path, out_path, key, pr = sys.argv[1:10]
+with open(body_path, encoding="utf-8", errors="replace") as handle:
+	body_bytes = handle.read().encode("utf-8")
+body = body_bytes[:12000].decode("utf-8", "ignore")
+try:
+	with open(issues_path, encoding="utf-8") as handle:
+		issues = json.load(handle)
+except (OSError, ValueError):
+	issues = []
+existing = []
+for item in issues if isinstance(issues, list) else []:
+	if isinstance(item, dict) and isinstance(item.get("number"), int):
+		existing.append({"number": item["number"], "state": "open", "title": str(item.get("title") or "")[:200]})
+candidate = {"key": key, "title": title, "body": body, "repo": repo, "failing_sha": sha, "failing_run_url": run_url, "existing_issues": existing[:100]}
+# The failing PR is never its own duplicate.
+if re.fullmatch(r"[1-9][0-9]{0,9}", pr):
+	candidate["exclude_numbers"] = [int(pr)]
+while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and candidate["existing_issues"]:
+	candidate["existing_issues"].pop()
+with open(out_path, "w", encoding="utf-8") as handle:
+	json.dump([candidate], handle, ensure_ascii=False)
+' "${REPO}" "${triage_check_title}" "${triage_check_body}" "${TRIAGE_DEDUP_GATE_FAILING_SHA}" "${TRIAGE_DEDUP_GATE_RUN_URL}" \
+		"${TRIAGE_DEDUP_GATE_OPEN_ISSUES_FILE}" "${TRIAGE_DEDUP_GATE_DIR}/candidates.json" "${FP}" "${PR_NUMBER:-}" 2>/dev/null; then
+		TRIAGE_DEDUP_GATE_OUTCOME="candidate_failed"
+		_triage_dedup_gate_write_decision
+		return 0
+	fi
+	triage_gate_timeout="${ISSUE_DEDUP_GATE_TIMEOUT_SECONDS:-600}"
+	[[ "${triage_gate_timeout}" =~ ^[0-9]{1,6}$ ]] || triage_gate_timeout=600
+	triage_gate_timeout=$((10#${triage_gate_timeout}))
+	[ "${triage_gate_timeout}" -ge 60 ] || triage_gate_timeout=60
+	# The workflow's gate step has 12 minutes (600 s + the outer guard), so a
+	# larger value is cut there; a gate cut short means create.
+	[ "${triage_gate_timeout}" -le 600 ] || triage_gate_timeout=600
+	CLAUDE_ENGINE_SUPPORT_DIR="${CLAUDE_ENGINE_SUPPORT_DIR:-$(pwd -P)}" timeout "$((triage_gate_timeout + 120))" \
+		python3 -I -B "${TRIAGE_DEDUP_GATE_SCRIPT}" check --creator check_triage --candidates "${TRIAGE_DEDUP_GATE_DIR}/candidates.json" \
+		--context-dir "${TRIAGE_DEDUP_GATE_DIR}/context" --out "${TRIAGE_DEDUP_GATE_DIR}/decisions.json" --target-repository "${REPO}" \
+		2>"${TRIAGE_DEDUP_GATE_DIR}/gate_stderr.txt" || triage_gate_rc=$?
+	if [ "${triage_gate_rc}" -ne 0 ]; then
+		TRIAGE_DEDUP_GATE_OUTCOME="gate_failed_rc_${triage_gate_rc}"
+		_triage_dedup_gate_write_decision
+		return 0
+	fi
+	triage_gate_parsed="$(python3 -I -B -c "${TRIAGE_DEDUP_GATE_PARSE_PY}" "${TRIAGE_DEDUP_GATE_DIR}/decisions.json" "${FP}" gate 2>/dev/null)" || triage_gate_parsed=""
+	if [ -n "${triage_gate_parsed}" ]; then
+		_triage_dedup_gate_load "${triage_gate_parsed}"
+		TRIAGE_DEDUP_GATE_OUTCOME="ok"
+	fi
+	_triage_dedup_gate_write_decision
+}
+
+# One occurrence comment on the gate's same-repository target: what failed
+# again, a gate line, and the occurrence marker (format of occurrence_marker()
+# in scripts/issue_dedup_gate.py) as the last line. A comment of this key and
+# run already on the target means nothing is posted. Sets
+# TRIAGE_DEDUP_GATE_OCCURRENCE_STATE (posted | already_posted | failed).
+_triage_dedup_gate_occurrence()
+{
+	local triage_occ_number="$1" triage_occ_marker="" triage_occ_dedupe="checked"
+	local triage_occ_file="${TRIAGE_DEDUP_GATE_DIR}/occurrence.md" triage_occ_comments="${TRIAGE_DEDUP_GATE_DIR}/target_comments.ndjson"
+	TRIAGE_DEDUP_GATE_OCCURRENCE_STATE="failed"
+	mkdir -p "${TRIAGE_DEDUP_GATE_DIR}"
+	if [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ ]]; then
+		triage_occ_marker="<!-- issue-dedup-gate:occurrence:v1 creator=check_triage key=${FP} run=${GITHUB_RUN_ID} -->"
+	fi
+	if [ -n "${triage_occ_marker}" ]; then
+		if gh_retry gh api --method GET --paginate "repos/${REPO}/issues/${triage_occ_number}/comments" -F per_page=100 --jq '.[] | {id, body}' > "${triage_occ_comments}" 2>/dev/null; then
+			if grep -qF -- "${triage_occ_marker}" "${triage_occ_comments}"; then
+				TRIAGE_DEDUP_GATE_OCCURRENCE_STATE="already_posted"
+				log "dedup_gate_occurrence outcome=already_posted target=${REPO}#${triage_occ_number} fp=${FP}"
+				return 0
+			fi
+		else
+			# A duplicate comment is harmless; a lost occurrence is not.
+			triage_occ_dedupe="unavailable"
+		fi
+	fi
+	{
+		printf 'Check `%s` failed again on PR #%s (head `%s`): %s\n' "${CHECK_NAME_DISPLAY:-(unnamed check)}" "${PR_NUMBER}" \
+			"${TRIAGE_DEDUP_GATE_FAILING_SHA:-unknown}" "${TRIAGE_DEDUP_GATE_RUN_URL:-${RUN_URL}}"
+		echo
+		echo "- **Duplicate gate:** ${TRIAGE_DEDUP_GATE_VERDICT:-duplicate} (${TRIAGE_DEDUP_GATE_CONFIDENCE:-unknown}): ${TRIAGE_DEDUP_GATE_REASON:-no reason given}"
+		echo "- **Triage run:** ${RUN_URL}"
+		if [ -n "${TRIAGE_DEDUP_GATE_TARGET_URL}" ]; then
+			echo "- **Matched:** ${TRIAGE_DEDUP_GATE_TARGET_URL}"
+		fi
+		if [ -n "${triage_occ_marker}" ]; then
+			echo
+			echo "${triage_occ_marker}"
+		fi
+	} > "${triage_occ_file}"
+	if gh_retry gh api "repos/${REPO}/issues/${triage_occ_number}/comments" -F body=@"${triage_occ_file}" >/dev/null 2>&1; then
+		TRIAGE_DEDUP_GATE_OCCURRENCE_STATE="posted"
+	fi
+	log "dedup_gate_occurrence outcome=${TRIAGE_DEDUP_GATE_OCCURRENCE_STATE} occurrence_dedupe=${triage_occ_dedupe} target=${REPO}#${triage_occ_number} fp=${FP}"
+}
+
+# _triage_dedup_gate_hold <title> <body file>
+# Writes the pending marker on the PR with CHECK_TRIAGE_JOB_TOKEN only, so
+# the marker is authored by github-actions[bot]. rc 0: held (file nothing);
+# rc 1: not held, create (TRIAGE_DEDUP_GATE_NOTE/OUTCOME say why). An earlier
+# marker of this key keeps its first_held_at: still active means nothing new
+# is posted (already_pending); expired means create_hold_expired.
+_triage_dedup_gate_hold()
+{
+	local triage_hold_title="$1" triage_hold_body="$2" triage_hold_comments="${TRIAGE_DEDUP_GATE_DIR}/pr_comments.ndjson"
+	local triage_hold_existing="" triage_hold_age="" triage_hold_file="${TRIAGE_DEDUP_GATE_DIR}/pending_comment.md"
+	local triage_hold_now="" triage_hold_max="${ISSUE_DEDUP_GATE_MAX_HOLD_HOURS:-6}"
+	local triage_hold_existing_id="" triage_hold_sha_file="${TRIAGE_DEDUP_GATE_DIR}/pending_sha_update.md"
+	local triage_hold_repost=false
+	[[ "${triage_hold_max}" =~ ^[0-9]{1,3}(\.[0-9]{1,2})?$ ]] || triage_hold_max=6
+	TRIAGE_DEDUP_GATE_OUTCOME="hold_write_failed"
+	TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
+	if [ -z "${CHECK_TRIAGE_JOB_TOKEN:-}" ] || ! [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+		return 1
+	fi
+	if (export GH_TOKEN="${CHECK_TRIAGE_JOB_TOKEN}"; gh_retry gh api --method GET --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" -F per_page=100 \
+		--jq '.[] | select((.user.login // "") == "github-actions[bot]" and (.user.type // "") == "Bot") | {id, body: (.body // "")}') > "${triage_hold_comments}" 2>/dev/null; then
+		rm -f "${triage_hold_sha_file}"
+		triage_hold_existing="$(python3 -I -B -c '
+import importlib.util, json, re, sys
+gate_path, comments_path, key, failing_sha, update_path = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("triage_issue_dedup_gate", gate_path)
+module = importlib.util.module_from_spec(spec)
+sys.modules["triage_issue_dedup_gate"] = module
+spec.loader.exec_module(module)
+oldest, oldest_id, oldest_body = "", 0, ""
+with open(comments_path, encoding="utf-8") as handle:
+	for line in handle:
+		try:
+			comment = json.loads(line)
+			body = comment.get("body", "")
+		except (ValueError, AttributeError):
+			continue
+		marker = module.parse_pending_marker(body if isinstance(body, str) else "")
+		if marker and marker["creator"] == "check_triage" and marker["key"] == key:
+			if not oldest or marker["first_held_at"] < oldest:
+				comment_id = comment.get("id")
+				oldest, oldest_body = marker["first_held_at"], body
+				oldest_id = comment_id if isinstance(comment_id, int) and not isinstance(comment_id, bool) and comment_id > 0 else 0
+# The poller compares fixes against the failing SHA stored with the oldest
+# hold comment; a newer failure of the same key moves it to this SHA.
+token_re = re.compile(r"\n?<!-- issue-dedup-gate:failing-sha:v1 sha=[0-9a-f]{40} -->\n?")
+token = f"<!-- issue-dedup-gate:failing-sha:v1 sha={failing_sha} -->"
+if oldest and oldest_id and re.fullmatch(r"[0-9a-f]{40}", failing_sha) and token not in oldest_body:
+	with open(update_path, "w", encoding="utf-8") as handle:
+		handle.write(token_re.sub("\n", oldest_body).rstrip("\n") + "\n" + token + "\n")
+print(f"{oldest} {oldest_id}" if oldest else "")
+' "${TRIAGE_DEDUP_GATE_SCRIPT}" "${triage_hold_comments}" "${FP}" "${TRIAGE_DEDUP_GATE_FAILING_SHA:-}" "${triage_hold_sha_file}" 2>/dev/null || true)"
+		read -r triage_hold_existing triage_hold_existing_id <<< "${triage_hold_existing}" || true
+	fi
+	if [ -n "${triage_hold_existing}" ]; then
+		triage_hold_age="$(python3 -I -B "${TRIAGE_DEDUP_GATE_SCRIPT}" held-age --first-held-at "${triage_hold_existing}" 2>/dev/null)" || true
+		if [ "${triage_hold_age}" != "active" ] && [ "${triage_hold_age}" != "expired" ]; then
+			# The age could not be read: create (fail open), without claiming a
+			# full-length hold in the note.
+			TRIAGE_DEDUP_GATE_OUTCOME="hold_age_failed"
+			TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
+			return 1
+		fi
+		if [ "${triage_hold_age}" != "active" ]; then
+			TRIAGE_DEDUP_GATE_DECISION="create_hold_expired"
+			TRIAGE_DEDUP_GATE_OUTCOME="hold_expired"
+			TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note "${triage_hold_max}")"
+			return 1
+		fi
+		TRIAGE_DEDUP_GATE_OUTCOME="already_pending"
+		# The check failed again during the hold: move the stored failing SHA
+		# to this failure (job token, the bot's own comment), so the poller
+		# does not compare a merged fix against the first held SHA. A failed
+		# edit (for example a 404 after the poller settled and deleted the
+		# marker) leaves this failure neither held at its SHA nor filed: post
+		# a fresh pending marker for it rather than creating at once. The
+		# poller may just have created the issue for this key; a fresh marker
+		# then settles as already_tracked on its next tick, where an unchecked
+		# create here would file a second issue for the same fingerprint. A
+		# failed fresh POST still creates (hold_write_failed).
+		if [[ "${triage_hold_existing_id:-}" =~ ^[1-9][0-9]*$ ]] && [ -s "${triage_hold_sha_file}" ]; then
+			if (export GH_TOKEN="${CHECK_TRIAGE_JOB_TOKEN}"; gh_retry gh api --method PATCH "repos/${REPO}/issues/comments/${triage_hold_existing_id}" -F body=@"${triage_hold_sha_file}") >/dev/null 2>&1; then
+				log "dedup_gate_hold failing_sha=updated pr=${PR_NUMBER} fp=${FP}"
+			else
+				log "dedup_gate_hold failing_sha=update_failed action=repost pr=${PR_NUMBER} fp=${FP}"
+				TRIAGE_DEDUP_GATE_OUTCOME="hold_write_failed"
+				TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
+				triage_hold_repost=true
+			fi
+		fi
+		[ "${triage_hold_repost}" = "true" ] || return 0
+	fi
+	triage_hold_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	if ! python3 -I -B -c '
+import importlib.util, sys
+gate_path, key, held_at, title, body_path, label, max_hours, out_path, failing_sha = sys.argv[1:10]
+spec = importlib.util.spec_from_file_location("triage_issue_dedup_gate", gate_path)
+module = importlib.util.module_from_spec(spec)
+sys.modules["triage_issue_dedup_gate"] = module
+spec.loader.exec_module(module)
+with open(body_path, encoding="utf-8", errors="replace") as handle:
+	body = handle.read()
+note = "\n\n_[triage body truncated]_"
+limit = getattr(module, "MARKER_FIELD_MAX", 60000)
+title_len = len(module._b64(title))
+if title_len + len(module._b64(body)) > limit:
+	keep = max(0, ((limit - title_len) // 4) * 3 - len(note.encode("utf-8")) - 16)
+	body = body.encode("utf-8")[:keep].decode("utf-8", "ignore") + note
+marker = module.pending_marker("check_triage", key, held_at, title, body, label)
+text = ("Check-failure triage is held for the duplicate-issue gate (`issue-dedup-gate:pending:v1`); "
+	f"the poller retries it for up to {max_hours}h, then opens the issue unchecked.\n\n{marker}\n")
+# The SHA the check failed on, so the poller retry compares fixes against it
+# rather than a head pushed during the hold (the pending marker has no field).
+if len(failing_sha) == 40 and all(char in "0123456789abcdef" for char in failing_sha):
+	text += f"<!-- issue-dedup-gate:failing-sha:v1 sha={failing_sha} -->\n"
+with open(out_path, "w", encoding="utf-8") as handle:
+	handle.write(text)
+' "${TRIAGE_DEDUP_GATE_SCRIPT}" "${FP}" "${triage_hold_now}" "${triage_hold_title}" "${triage_hold_body}" "${TRIAGE_LABEL}" \
+		"${triage_hold_max}" "${triage_hold_file}" "${TRIAGE_DEDUP_GATE_FAILING_SHA:-}" 2>/dev/null; then
+		return 1
+	fi
+	if ! (export GH_TOKEN="${CHECK_TRIAGE_JOB_TOKEN}"; gh_retry gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" -F body=@"${triage_hold_file}") >/dev/null 2>&1; then
+		return 1
+	fi
+	TRIAGE_DEDUP_GATE_OUTCOME="held"
+	return 0
+}
+
+# _triage_dedup_gate_apply <title> <body file>
+# Acts on the decision file. rc 0: create (the note, when there is one, is
+# appended to the body file); rc 10: file nothing. Logs exactly one
+# `CHECK_TRIAGE dedup_gate` line.
+_triage_dedup_gate_apply()
+{
+	local triage_apply_title="$1" triage_apply_body="$2" triage_apply_parsed="" triage_apply_number="" triage_apply_repo=""
+	local triage_apply_supersede=""
+	TRIAGE_DEDUP_GATE_TARGET_URL=""
+	if [ ! -s "${TRIAGE_DEDUP_GATE_DECISION_FILE}" ]; then
+		_triage_dedup_gate_log create decision_missing
+		return 0
+	fi
+	triage_apply_parsed="$(python3 -I -B -c "${TRIAGE_DEDUP_GATE_PARSE_PY}" "${TRIAGE_DEDUP_GATE_DECISION_FILE}" "${FP}" decision 2>/dev/null)" || triage_apply_parsed=""
+	if [ -z "${triage_apply_parsed}" ]; then
+		_triage_dedup_gate_log create decision_invalid
+		return 0
+	fi
+	_triage_dedup_gate_load "${triage_apply_parsed}"
+	TRIAGE_DEDUP_GATE_OUTCOME="$(jq -r '.outcome' <<< "${triage_apply_parsed}")"
+	TRIAGE_DEDUP_GATE_FAILING_SHA="$(jq -r '.failing_sha' <<< "${triage_apply_parsed}")"
+	TRIAGE_DEDUP_GATE_RUN_URL="$(jq -r '.run_url' <<< "${triage_apply_parsed}")"
+	if [ -s "${TRIAGE_METADATA_FILE}" ]; then
+		triage_apply_supersede="$(jq -r '.supersede_issue // "" | tostring' "${TRIAGE_METADATA_FILE}" 2>/dev/null || true)"
+	fi
+	# Stage "all" also keeps the candidate in SUPERSEDE_OLD_ISSUE.
+	[ -n "${triage_apply_supersede}" ] || triage_apply_supersede="${SUPERSEDE_OLD_ISSUE:-}"
+	[[ "${triage_apply_supersede}" =~ ^[1-9][0-9]*$ ]] || triage_apply_supersede=""
+	case "${TRIAGE_DEDUP_GATE_DECISION}" in
+		create_with_previous_fix|create_hold_expired)
+			printf '\n%s\n' "${TRIAGE_DEDUP_GATE_NOTE}" >> "${triage_apply_body}"
+			_triage_dedup_gate_log "${TRIAGE_DEDUP_GATE_DECISION}" "${TRIAGE_DEDUP_GATE_OUTCOME}"
+			return 0
+			;;
+		comment_existing|skip_pending_deploy)
+			if [[ "${TRIAGE_DEDUP_GATE_TARGET_URL}" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([1-9][0-9]*)$ ]]; then
+				triage_apply_repo="${BASH_REMATCH[1]}"
+				triage_apply_number="${BASH_REMATCH[3]}"
+			elif [[ "${TRIAGE_DEDUP_GATE_TARGET_URL}" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/[0-9a-f]{7,40}$ ]]; then
+				# A commit has no issue thread: the occurrence goes on the failing
+				# PR, so the failure stays on record (it names the commit).
+				triage_apply_repo="${BASH_REMATCH[1]}"
+				triage_apply_number="${PR_NUMBER}"
+			fi
+			if [ -z "${triage_apply_number}" ] || [ "${triage_apply_repo,,}" != "${REPO,,}" ]; then
+				# Never write to a repository other than the one the issue would
+				# have been filed in, and never skip without a record.
+				_triage_dedup_gate_log create target_repo_mismatch
+				return 0
+			fi
+			if [ "${triage_apply_number}" = "${triage_apply_supersede}" ]; then
+				# Issue #8671: the stale blocked supersede candidate must not hide
+				# a failure on the current head; create, and the supersede close follows.
+				_triage_dedup_gate_log create target_is_supersede_candidate
+				return 0
+			fi
+			_triage_dedup_gate_occurrence "${triage_apply_number}"
+			if [ "${TRIAGE_DEDUP_GATE_OCCURRENCE_STATE}" = "failed" ]; then
+				# Keep the failure on record rather than losing it.
+				_triage_dedup_gate_log create occurrence_failed
+				return 0
+			fi
+			log "skip reason=dedup_gate_${TRIAGE_DEDUP_GATE_DECISION} target=${TRIAGE_DEDUP_GATE_TARGET_URL} fp=${FP} pr=${PR_NUMBER} check=${CHECK_NAME_DISPLAY:-(unnamed check)}"
+			if [ -n "${triage_apply_supersede}" ]; then
+				log "op=supersede outcome=skip reason=dedup_gate_${TRIAGE_DEDUP_GATE_DECISION} old=${triage_apply_supersede}"
+			fi
+			_triage_dedup_gate_log "${TRIAGE_DEDUP_GATE_DECISION}" "${TRIAGE_DEDUP_GATE_OUTCOME}" "occurrence=${TRIAGE_DEDUP_GATE_OCCURRENCE_STATE:-none}"
+			return 10
+			;;
+		hold)
+			if [ -n "${triage_apply_supersede}" ]; then
+				# Issue #8671: a held marker does not carry the supersede candidate,
+				# so the poller retry would match the stale issue's fp= and drop the
+				# failure. Create now (unchecked); the supersede close follows.
+				TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
+				printf '\n%s\n' "${TRIAGE_DEDUP_GATE_NOTE}" >> "${triage_apply_body}"
+				_triage_dedup_gate_log create hold_skipped_supersede
+				return 0
+			fi
+			if _triage_dedup_gate_hold "${triage_apply_title}" "${triage_apply_body}"; then
+				_triage_dedup_gate_log hold "${TRIAGE_DEDUP_GATE_OUTCOME}"
+				return 10
+			fi
+			printf '\n%s\n' "${TRIAGE_DEDUP_GATE_NOTE}" >> "${triage_apply_body}"
+			if [ "${TRIAGE_DEDUP_GATE_DECISION}" = "create_hold_expired" ]; then
+				_triage_dedup_gate_log create_hold_expired "${TRIAGE_DEDUP_GATE_OUTCOME}"
+			else
+				_triage_dedup_gate_log create "${TRIAGE_DEDUP_GATE_OUTCOME}"
+			fi
+			return 0
+			;;
+	esac
+	_triage_dedup_gate_log create "${TRIAGE_DEDUP_GATE_OUTCOME}"
+	return 0
+}
+
+# The composed check title: the post step's title shape (base-keyed or per PR).
+_triage_dedup_gate_title()
+{
+	local triage_title_base="${1:-}"
+	if [ -n "${triage_title_base}" ] && [[ "${triage_title_base}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] && [[ "${triage_title_base}" != *..* ]]; then
+		printf 'CI failure: %s on %s (first seen on PR #%s)' "${CHECK_NAME_DISPLAY}" "${triage_title_base}" "${PR_NUMBER}"
+	else
+		printf 'CI failure: %s on PR #%s' "${CHECK_NAME_DISPLAY}" "${PR_NUMBER}"
+	fi
+}
+
+if [ "${TRIAGE_STAGE}" = "dedup-gate" ] || [ "${TRIAGE_STAGE}" = "dedup-gate-apply" ]; then
+	# dedup-gate: own workflow step after route, before post; check only.
+	# dedup-gate-apply: inside the post step; exit 0 = create, 10 = file nothing.
+	if ! _triage_dedup_gate_enabled; then
+		exit 0
+	fi
+	if [ ! -s "${TRIAGE_METADATA_FILE}" ] || [ ! -s "${RUNTIME_DIR}/issue_body.md" ]; then
+		log "dedup_gate creator=check_triage stage=${TRIAGE_STAGE} outcome=fail_open reason=metadata_missing"
+		exit 0
+	fi
+	PR_NUMBER="$(jq -r '.pr_number // "" | tostring' "${TRIAGE_METADATA_FILE}" 2>/dev/null || true)"
+	CHECK_NAME="$(jq -r '.check_name // "" | tostring' "${TRIAGE_METADATA_FILE}" 2>/dev/null || true)"
+	FP="$(jq -r '.fingerprint // "" | tostring' "${TRIAGE_METADATA_FILE}" 2>/dev/null || true)"
+	triage_gate_base_ref="$(jq -r 'if (.base_keyed_ref | type) == "string" then .base_keyed_ref else "" end' "${TRIAGE_METADATA_FILE}" 2>/dev/null || true)"
+	if ! [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${FP}" =~ ^[0-9a-f]{64}$ ]] || ! CHECK_NAME_DISPLAY="$(sanitize_check_name_display "${CHECK_NAME}")"; then
+		log "dedup_gate creator=check_triage stage=${TRIAGE_STAGE} outcome=fail_open reason=metadata_invalid"
+		exit 0
+	fi
+	triage_gate_title="$(_triage_dedup_gate_title "${triage_gate_base_ref}")"
+	if [ "${TRIAGE_STAGE}" = "dedup-gate" ]; then
+		_triage_dedup_gate_check "${triage_gate_title}" "${RUNTIME_DIR}/issue_body.md" "${HEAD_SHA}"
+		log "dedup_gate_check creator=check_triage fp=${FP} pr=${PR_NUMBER} decision=${TRIAGE_DEDUP_GATE_DECISION} outcome=${TRIAGE_DEDUP_GATE_OUTCOME} target=${TRIAGE_DEDUP_GATE_TARGET_URL:-none}"
+		exit 0
+	fi
+	# The post step passes its exact issue title; it becomes the held title.
+	triage_gate_post_title="${CHECK_TRIAGE_DEDUP_GATE_TITLE:-}"
+	if [ "${#triage_gate_post_title}" -le 256 ] && [[ "${triage_gate_post_title}" == "CI failure: "* ]] && ! [[ "${triage_gate_post_title}" =~ [[:cntrl:]] ]]; then
+		triage_gate_title="${triage_gate_post_title}"
+	fi
+	triage_gate_apply_rc=0
+	_triage_dedup_gate_apply "${triage_gate_title}" "${RUNTIME_DIR}/issue_body.md" || triage_gate_apply_rc=$?
+	if [ "${triage_gate_apply_rc}" -eq 10 ]; then
+		exit 10
 	fi
 	exit 0
 fi
@@ -1875,6 +2444,13 @@ fi
 if [ "${triage_dedup_list_ok}" != "true" ]; then
 	log "error reason=dedup_list_failed fp=${FP} pr=${PR_NUMBER} check=${CHECK_NAME_DISPLAY} rc=${triage_dedup_rc}"
 	exit 1
+fi
+# Issue-dedup-gate Phase 3: the gate's existing-issue list is this listing
+# (number, labels, a title line and the first 1500 body characters); no new
+# API call. Written only with the gate switches on.
+if _triage_dedup_gate_enabled; then
+	printf '%s' "${OPEN_TRIAGE}" | jq -c '[.[] | {number, labels, title: ((((.body // "") | split("\n") | map(select(test("^\\s*(<!--|$)") | not)) | first) // "")[0:200]), body: ((.body // "")[0:1500])}]' \
+		> "${TRIAGE_DEDUP_GATE_OPEN_ISSUES_FILE}" 2>/dev/null || rm -f "${TRIAGE_DEDUP_GATE_OPEN_ISSUES_FILE}"
 fi
 EXISTING="$(printf '%s' "${OPEN_TRIAGE}" | jq -r --arg fp "fp=${FP}" '[.[] | select((.body // "") | contains($fp)) | .number] | first // empty' 2>/dev/null || echo '')"
 # Issue #8671: a blocked issue whose failure was on an older PR head no longer
@@ -3246,6 +3822,17 @@ fi
 if [ -n "${SUPERSEDE_OLD_ISSUE}" ] && ! triage_supersede_old_issue_eligible "stage=pre_create"; then
 	log "skip reason=duplicate_open_issue issue=${SUPERSEDE_OLD_ISSUE} fp=${FP} pr=${PR_NUMBER} check=${CHECK_NAME_DISPLAY}"
 	exit 0
+fi
+# Issue-dedup-gate Phase 3: the duplicate-issue gate runs between the
+# supersede check and the create (switches off: nothing runs). rc 10 means an
+# occurrence comment or a pending marker replaced the issue.
+if _triage_dedup_gate_enabled; then
+	_triage_dedup_gate_check "${TITLE}" "${BODY_FILE}" "${HEAD_SHA}"
+	triage_all_gate_rc=0
+	_triage_dedup_gate_apply "${TITLE}" "${BODY_FILE}" || triage_all_gate_rc=$?
+	if [ "${triage_all_gate_rc}" -eq 10 ]; then
+		exit 0
+	fi
 fi
 ISSUE_URL_NEW="$(gh_retry gh issue create --repo "${REPO}" --title "${TITLE}" --body-file "${BODY_FILE}" --label "${TRIAGE_LABEL}" 2>/dev/null || echo '')"
 if [ -z "${ISSUE_URL_NEW}" ]; then
