@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-06T07:57:00Z",
+  "issue_number": 10744,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/ai_memory_lib.py:3598-3608; cited_path=scripts/ai_memory_lib.py; files_touched=.github/workflows/implement.yml, changelog.d/10744-claim-push-retry-budget.md, tests/test_implement_claim_push_retry_budget.py.",
+  "phase": "review_autofix",
+  "pr_number": 10748,
+  "record_id": "lesson_20261206075700_51e5420ae9",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ai_memory_lib.py",
+    ".github/workflows/implement.yml",
+    "changelog.d/10744-claim-push-retry-budget.md",
+    "tests/test_implement_claim_push_retry_budget.py"
+  ]
+}
