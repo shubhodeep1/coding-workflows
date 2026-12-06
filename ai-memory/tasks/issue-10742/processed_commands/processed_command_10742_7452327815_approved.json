@@ -5,13 +5,29 @@
   "entry_id": "processed_command_10742_7452327815_approved",
   "issue_number": 10742,
   "metadata": {
+    "branch": "ai/issue-10742",
+    "changed_files": [
+      "agents.d/10742-validation-discovery-family-override.md",
+      "changelog.d/10742-flask-entry-target-and-repo-checks-seed.md",
+      "scripts/render_validation_templates.py",
+      "scripts/templates/slot_manifest.schema.json",
+      "scripts/validation_discovery_bootstrap.py",
+      "scripts/validation_refresh_runner.py",
+      "tests/test_render_validation_templates.py",
+      "tests/test_validation_discovery_bootstrap.py"
+    ],
+    "issue_number": 10742,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10742",
+    "pr_number": 10746,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10746",
+    "run_attempt": "1",
+    "run_id": "47613305282",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47613305282"
   },
   "run_attempt": 1,
   "run_id": "47613305282",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-06T05:38:14Z",
+  "status": "completed",
+  "timestamp": "2026-12-06T05:53:47Z",
   "workflow": "implement"
 }
