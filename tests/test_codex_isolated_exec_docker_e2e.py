@@ -368,6 +368,12 @@ def test_real_lockfile_regen_writes_integrity_hashes_without_install_scripts(e2e
 		assert (root / "work" / "node_modules" / "ms" / "package.json").exists()
 		assert not (root / "work" / "node_modules" / "PREINSTALL_RAN").exists()
 		assert not (root / "work" / "PREINSTALL_RAN").exists() and not (repo / "PREINSTALL_RAN").exists()
+		# The stage (where a root lifecycle script would run) is removed after
+		# each turn, so also check the resolver output kept on the host: npm
+		# prints the `> e2e@1.0.0 preinstall` banner and the script text whenever
+		# it runs the script, in the lockfile-only pass or the frozen install.
+		resolver_log = (root / "lockfile-regen-container.log").read_text(errors="replace")
+		assert "PREINSTALL_RAN" not in resolver_log and "e2e@1.0.0 preinstall" not in resolver_log
 		assert not (repo / "node_modules").exists()
 	finally:
 		subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "cleanup", "--root", str(root)], env=env, capture_output=True, check=False)

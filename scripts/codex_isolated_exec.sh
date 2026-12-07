@@ -110,7 +110,10 @@
 #       matched by files_touched_scope_guard.py --strict-allowlist) and
 #       CODEX_LOCKFILE_REGEN_TIMEOUT_SECS (default 600, clamped to 60-900).
 #       A granted project that could not be regenerated (resolver, frozen
-#       install, project_limit, timeout, interrupt) is reported failed.
+#       install, project_limit, timeout, interrupt, or a project the plan
+#       skips: workspaces, file:, Yarn Berry, invalid manifest) is reported
+#       failed. The exact lockfiles written back are listed in
+#       ${root}/lockfile-regen-handed-back.txt (cleared at each run).
 #       One `CODEX_ISOLATION lockfile_regen project=<dir> outcome=<ok|failed|
 #       skipped> reason=<token> refresh=<ok|failed|skipped|none>[ code=E...]`
 #       line per project is appended to ${root}/lockfile-regen.log, never to
@@ -1181,7 +1184,8 @@ done
 docker_pid=""
 
 # Post-agent lockfile regeneration (issue #10862). Runs only on a persistent
-# workspace root prepared with --deps, after an uninterrupted agent turn.
+# workspace root prepared with --deps. After an interrupted agent turn only
+# the plan and the report run (no grant check, staging or resolver).
 # Fail-open: it never changes rc, and on any failure the work copy keeps the
 # agent's files and the normal write-back runs. Nothing is written to stderr:
 # status lines go to ${root}/lockfile-regen.log, detail to the container log.
@@ -1190,7 +1194,10 @@ lockfile_regen_phase()
 	local regen_log="${root}/lockfile-regen.log" detail_log="${root}/lockfile-regen-container.log"
 	local plan_file="${root}/lockfile-regen-plan.json" granted_file="${root}/lockfile-regen-granted.txt"
 	local stage="${root}/lock-stage" candidates grant_file guard lock_path staged container_state="none"
-	local timeout_secs="${CODEX_LOCKFILE_REGEN_TIMEOUT_SECS:-600}" regen_pid regen_rc=0 regen_report regen_started=0
+	local timeout_secs="${CODEX_LOCKFILE_REGEN_TIMEOUT_SECS:-600}" regen_pid regen_rc=0 regen_report regen_started=0 regen_broker_rc=0
+	# The exact lockfiles a hand-off wrote back (read by the syntax-repair
+	# step); never left over from an earlier run on this root.
+	rm -f -- "${root}/lockfile-regen-handed-back.txt"
 	case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}" in false|False|FALSE|0|no|off) return 0 ;; esac
 	# An interrupted agent turn still runs the (local) plan: its manifest edit
 	# is written back below, so every granted project it changed is reported
@@ -1213,7 +1220,13 @@ lockfile_regen_phase()
 	grant_file="${CODEX_LOCKFILE_REGEN_GRANT_FILE:-}"
 	guard="${support_dir}/files_touched_scope_guard.py"
 	: > "${granted_file}"
-	while IFS= read -r lock_path; do
+	if [ -n "${interrupted}" ]; then
+		# Interrupted agent turn: no grant checks, staging or resolver, so the
+		# write-back starts inside the caller's kill grace window. The hand-off
+		# reports every changed project with a lockfile as failed interrupted.
+		container_state="interrupted"
+	fi
+	[ -n "${interrupted}" ] || while IFS= read -r lock_path; do
 		[ -n "${lock_path}" ] || continue
 		if [ -z "${grant_file}" ] || [ -L "${grant_file}" ] || [ ! -f "${grant_file}" ] || ! grep -q '[^[:space:]]' "${grant_file}" 2>/dev/null \
 			|| [ ! -f "${guard}" ] || [ -L "${guard}" ]; then
@@ -1230,7 +1243,7 @@ lockfile_regen_phase()
 		fi
 	done <<< "${candidates}"
 	rm -f -- "${root}/lockfile-regen-staged-path.txt"
-	mkdir -m 0755 "${stage}" || container_state="stage_failed"
+	[ "${container_state}" != none ] || mkdir -m 0755 "${stage}" || container_state="stage_failed"
 	staged="0"
 	if [ "${container_state}" = none ]; then
 		staged="$(workspace_py lockfile-regen-stage "${root}/work" "${plan_file}" "${granted_file}" "${stage}" 2>>"${detail_log}")" || { staged="0"; container_state="stage_failed"; }
@@ -1248,7 +1261,10 @@ lockfile_regen_phase()
 			broker_pid=""
 		fi
 		rm -f -- "${root}/socket/provider.sock"
-		if ! deps_broker_start 2>>"${detail_log}"; then
+		deps_broker_start 2>>"${detail_log}" || regen_broker_rc=$?
+		if [ "${regen_broker_rc}" -eq 2 ]; then
+			container_state="proxy_support_missing"
+		elif [ "${regen_broker_rc}" -ne 0 ]; then
 			container_state="proxy_unavailable"
 		elif [ -n "${interrupted}" ]; then
 			# A signal during broker startup: never launch the resolver.

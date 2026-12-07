@@ -86,7 +86,9 @@ Subcommands:
       existing lockfile (package-lock.json, yarn.lock or pnpm-lock.yaml) and
       a skip reason (no_lockfile, manifest_invalid, workspaces,
       file_dependency, yarn_berry_unsupported) into OUT, and
-      print each regenerable lockfile path for the host's grant check.
+      print the lockfile path of every listed project that has one (skipped
+      ones too, so a granted one is reported failed) for the host's grant
+      check.
 
   lockfile-regen-stage WORK PLAN GRANTED STAGE
       Stage only package.json, the lockfile and a mode file of every project
@@ -99,9 +101,11 @@ Subcommands:
       Validate each regenerated lockfile (npm: every resolved entry has an
       integrity hash; a failed frozen install is refresh_failed), replace the
       existing WORK lockfile, move the refreshed
-      node_modules in as a prep root (never copied back to the host), and
-      print one `CODEX_ISOLATION lockfile_regen project=... outcome=...
-      reason=... refresh=...[ code=E...]` line per project on stdout.
+      node_modules in as a prep root (never copied back to the host), list
+      the exact lockfiles written back in lockfile-regen-handed-back.txt next
+      to PLAN, and print one `CODEX_ISOLATION lockfile_regen project=...
+      outcome=... reason=... refresh=...[ code=E...]` line per project on
+      stdout. A granted project the plan skipped is reported failed.
 
 Hidden paths: CODEX_ISOLATED_HIDE (comma-separated top-level file names,
 for example `CLAUDE.md` when the Claude engine's hide_claude_md is on) are
@@ -971,7 +975,7 @@ LOCKFILE_REGEN_DEP_FIELDS = ("dependencies", "devDependencies", "optionalDepende
 # Path forms only: a bare "~" would also match every npm tilde range (~1.2.3).
 LOCKFILE_REGEN_LOCAL_PREFIXES = ("file:", "link:", "portal:", "./", "../", "/", "~/")
 LOCKFILE_REGEN_STATUSES = ("resolved", "resolve_failed", "refresh_failed")
-LOCKFILE_REGEN_CONTAINER_STATES = ("none", "ran", "timeout", "killed", "proxy_unavailable", "interrupted", "stage_failed")
+LOCKFILE_REGEN_CONTAINER_STATES = ("none", "ran", "timeout", "killed", "proxy_unavailable", "proxy_support_missing", "interrupted", "stage_failed")
 # Container states after which a project that already wrote a terminal status
 # file is still handed back (the batch stopped while a later project ran).
 LOCKFILE_REGEN_PARTIAL_STATES = ("timeout", "killed", "interrupted")
@@ -979,6 +983,11 @@ LOCKFILE_REGEN_PARTIAL_STATES = ("timeout", "killed", "interrupted")
 # regenerated: reported as outcome=failed, so the implement step stops with
 # BLOCKED instead of committing the manifest with a stale lockfile.
 LOCKFILE_REGEN_GRANTED_FAILURES = ("project_limit", "handoff_rejected", "stage_failed")
+# Verdicts of the host-side grant check (lockfile-regen-stage's GRANTED file).
+LOCKFILE_REGEN_GRANT_VERDICTS = ("granted", "no_grant", "not_in_grant")
+# Host-side file, next to PLAN, listing the exact lockfile paths the hand-off
+# wrote back (one per line); the syntax-repair step allow-lists only these.
+LOCKFILE_REGEN_HANDED_BACK = "lockfile-regen-handed-back.txt"
 LOCKFILE_REGEN_CODE_RE = re.compile(r"E[A-Z0-9]{2,20}")
 LOCKFILE_REGEN_MAX_PROJECTS = 1 + MAX_NESTED_NODE_PROJECTS
 LOCKFILE_REGEN_MAX_NESTING = 64
@@ -1071,8 +1080,11 @@ def lockfile_regen_plan(work, manifest, out):
 
 	Compares every pre-run package.json entry of MANIFEST with WORK. Writes
 	OUT as a JSON list of {"path", "lock", "mode", "skip"} and prints the
-	lockfile path of every regenerable project on stdout, one per line, for
-	the host-side grant check. Reads file names and manifests only.
+	lockfile path of every changed project that has one on stdout, one per
+	line, for the host-side grant check; that includes projects skipped here
+	(workspaces, file_dependency, yarn_berry_unsupported, manifest_invalid),
+	so a granted one is reported failed instead of skipped. Reads file names
+	and manifests only.
 	"""
 	data = load_manifest(manifest)
 	entries = data["entries"]
@@ -1137,7 +1149,7 @@ def lockfile_regen_plan(work, manifest, out):
 		kept += 1
 	Path(out).write_text(json.dumps(planned), encoding="utf-8")
 	for item in planned:
-		if not item["skip"]:
+		if item["lock"]:
 			print(item["lock"])
 	log(f"lockfile-regen-plan changed={len(planned)} candidates={kept}")
 
@@ -1161,7 +1173,9 @@ def lockfile_regen_stage(work, plan, granted, stage):
 
 	GRANTED holds one `<verdict> <lock path>` line per candidate (verdict
 	`granted`, `no_grant` or `not_in_grant`), written by the host-side grant
-	check. Ungranted candidates get that verdict as their skip reason. PLAN
+	check. Ungranted candidates get that verdict as their skip reason; a
+	project the plan already skipped keeps its reason and records the verdict
+	as `grant`, so a granted one is reported failed. PLAN
 	(host-side, outside STAGE) is updated in place with each staged index and
 	is the only list the hand-off trusts. Prints the number staged.
 	"""
@@ -1169,13 +1183,15 @@ def lockfile_regen_stage(work, plan, granted, stage):
 	verdicts = {}
 	for line in Path(granted).read_text(encoding="utf-8").splitlines():
 		verdict, _, lock = line.partition(" ")
-		if verdict in ("granted", "no_grant", "not_in_grant") and lock:
+		if verdict in LOCKFILE_REGEN_GRANT_VERDICTS and lock:
 			verdicts[lock] = verdict
 	meta = stage / ".codex-lock"
 	meta.mkdir(parents=True, exist_ok=True)
 	staged = 0
 	for item in entries:
 		if item["skip"]:
+			if item["lock"]:
+				item["grant"] = verdicts.get(item["lock"], "no_grant")
 			continue
 		verdict = verdicts.get(item["lock"], "no_grant")
 		if verdict != "granted":
@@ -1328,6 +1344,8 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 	container could write STAGE, so only bounded no-follow reads are taken
 	from it, and only the error code token is reported. CONTAINER is the
 	host's verdict on the container run (LOCKFILE_REGEN_CONTAINER_STATES).
+	The exact lockfile paths written back are listed in
+	LOCKFILE_REGEN_HANDED_BACK next to PLAN.
 	"""
 	container = str(container)
 	if container not in LOCKFILE_REGEN_CONTAINER_STATES:
@@ -1336,16 +1354,29 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 	data = load_manifest(manifest)
 	prep_roots = data["prep_roots"]
 	roots_before = list(prep_roots)
+	handed_back = []
 	try:
 		for item in entries:
 			path = item["path"]
 			if item["skip"]:
-				outcome = "failed" if item["skip"] in LOCKFILE_REGEN_GRANTED_FAILURES else "skipped"
-				lockfile_regen_report(path, outcome, item["skip"])
+				if item["skip"] in LOCKFILE_REGEN_GRANTED_FAILURES or item.get("grant") == "granted":
+					# A granted lockfile whose changed manifest was not
+					# regenerated, also for a project the plan cannot regenerate
+					# (workspaces, file:, Yarn Berry, invalid manifest): failed,
+					# so the implement step stops with BLOCKED.
+					lockfile_regen_report(path, "failed", item["skip"])
+				elif (container in ("interrupted", "stage_failed") and item["lock"] and "grant" not in item
+					and item["skip"] not in LOCKFILE_REGEN_GRANT_VERDICTS):
+					# The grant was never recorded (interrupted turn, failed
+					# stage): fail closed.
+					lockfile_regen_report(path, "failed", container)
+				else:
+					lockfile_regen_report(path, "skipped", item["skip"])
 				continue
 			index = item.get("index")
 			if type(index) is not int or not 0 <= index < LOCKFILE_REGEN_MAX_PROJECTS:
-				lockfile_regen_report(path, "failed", "stage_failed" if container == "stage_failed" else "handoff_rejected")
+				reason = container if container in ("stage_failed", "interrupted") else "handoff_rejected"
+				lockfile_regen_report(path, "failed", reason)
 				continue
 			if container != "ran" and container not in LOCKFILE_REGEN_PARTIAL_STATES:
 				lockfile_regen_report(path, "failed", container)
@@ -1387,6 +1418,7 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 			except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
 				lockfile_regen_report(path, "failed", "handoff_rejected")
 				continue
+			handed_back.append(item["lock"])
 			refresh = lockfile_regen_refresh(stage, work, index, path, prep_roots)
 			lockfile_regen_report(path, "ok", "resolved", refresh=refresh)
 	finally:
@@ -1394,6 +1426,7 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 		# project raised.
 		if prep_roots != roots_before:
 			manifest.write_text(json.dumps(data), encoding="utf-8")
+		Path(plan).with_name(LOCKFILE_REGEN_HANDED_BACK).write_text("".join(f"{lock}\n" for lock in handed_back), encoding="utf-8")
 	log(f"lockfile-regen-handoff projects={len(entries)} container={container}")
 
 

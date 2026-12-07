@@ -52,33 +52,43 @@ export CODEX_ISOLATED_EXEC CODEX_ISOLATED_ROOT CODEX_ISOLATED_MODE
 CODEX_LOCKFILE_REGEN_GRANT_FILE="${CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE:-}"
 export CODEX_LOCKFILE_REGEN_GRANT_FILE
 # Its status lines are printed (filtered, host-built) after each repair run
-# and kept in repair_lockfile_regen_lines for the checks below.
+# and kept in repair_lockfile_regen_lines for the checks below; the exact
+# lockfiles the phase wrote back (host-written lockfile-regen-handed-back.txt)
+# are kept in repair_lockfile_regen_handed_back. Both files are emptied, so a
+# later run never reads an earlier run's entries.
 repair_lockfile_regen_lines=""
+repair_lockfile_regen_handed_back=""
 print_repair_lockfile_regen_log() {
   local repair_lockfile_regen_log="${CODEX_ISOLATED_ROOT:-}/lockfile-regen.log"
+  local repair_lockfile_regen_list="${CODEX_ISOLATED_ROOT:-}/lockfile-regen-handed-back.txt"
   repair_lockfile_regen_lines=""
-  [ -n "${CODEX_ISOLATED_ROOT:-}" ] && [ -f "${repair_lockfile_regen_log}" ] && [ ! -L "${repair_lockfile_regen_log}" ] || return 0
+  repair_lockfile_regen_handed_back=""
+  [ -n "${CODEX_ISOLATED_ROOT:-}" ] || return 0
+  if [ -f "${repair_lockfile_regen_list}" ] && [ ! -L "${repair_lockfile_regen_list}" ]; then
+    repair_lockfile_regen_handed_back="$(grep -E '^[A-Za-z0-9._@+/-]+$' "${repair_lockfile_regen_list}" || true)"
+    : > "${repair_lockfile_regen_list}" || true
+  fi
+  [ -f "${repair_lockfile_regen_log}" ] && [ ! -L "${repair_lockfile_regen_log}" ] || return 0
   repair_lockfile_regen_lines="$(grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${repair_lockfile_regen_log}" || true)"
   [ -z "${repair_lockfile_regen_lines}" ] || printf '%s\n' "${repair_lockfile_regen_lines}"
   : > "${repair_lockfile_regen_log}" || true
 }
-# A lockfile the phase regenerated (outcome=ok) belongs to the repaired
-# manifest: add it to the repair allow-list so the stray rollback below does
-# not restore the stale copy. Changed lockfiles are matched to the
-# report's project directory (sanitized the same way as the report).
+# A lockfile the phase regenerated belongs to the repaired manifest: add
+# exactly that path to the repair allow-list so the stray rollback below does
+# not restore the stale copy. Only when its package.json is allowed too: a
+# manifest the rollback restores takes its regenerated lockfile back with it,
+# so the pair never ends up mismatched.
 allow_repair_regenerated_lockfiles() {
-  local regen_line regen_project regen_lock regen_dir
-  while IFS= read -r regen_line; do
-    case "${regen_line}" in *" outcome=ok "*) ;; *) continue ;; esac
-    regen_project="${regen_line#*project=}"
-    regen_project="${regen_project%% *}"
-    while IFS= read -r -d '' regen_lock; do
-      case "$(basename -- "${regen_lock}")" in package-lock.json|yarn.lock|pnpm-lock.yaml) ;; *) continue ;; esac
-      regen_dir="$(dirname -- "${regen_lock}")"
-      [ "${regen_dir//[^A-Za-z0-9._\/-]/_}" = "${regen_project}" ] || continue
-      grep -Fqx -- "${regen_lock}" "${ALLOW_LIST_FILE}" 2>/dev/null || printf '%s\n' "${regen_lock}" >> "${ALLOW_LIST_FILE}"
-    done < <(git diff --name-only -z HEAD -- '*package-lock.json' '*yarn.lock' '*pnpm-lock.yaml')
-  done <<< "${repair_lockfile_regen_lines}"
+  local regen_lock regen_manifest
+  while IFS= read -r regen_lock; do
+    [ -n "${regen_lock}" ] || continue
+    case "${regen_lock}" in /*|../*|*/../*|*/..|*//*) continue ;; esac
+    case "$(basename -- "${regen_lock}")" in package-lock.json|yarn.lock|pnpm-lock.yaml) ;; *) continue ;; esac
+    regen_manifest="$(dirname -- "${regen_lock}")/package.json"
+    regen_manifest="${regen_manifest#./}"
+    is_allowed_path "${regen_manifest}" || continue
+    grep -Fqx -- "${regen_lock}" "${ALLOW_LIST_FILE}" 2>/dev/null || printf '%s\n' "${regen_lock}" >> "${ALLOW_LIST_FILE}"
+  done <<< "${repair_lockfile_regen_handed_back}"
 }
 repair_lockfile_regen_failed=""
 emit_implement_substate() {
@@ -479,6 +489,9 @@ for attempt in $(seq 1 "${max_attempts}"); do
     # regenerated; a later attempt would not retry (its snapshot holds the
     # repaired manifest), so fail the repair instead of committing a stale lockfile.
     echo "::error::Post-Codex syntax repair: lockfile regeneration failed after a package manifest change (${repair_lockfile_regen_failed#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile."
+    # Same terminal BLOCKED verdict as the implementation step's
+    # write_lockfile_regen_blocked, so the failure handlers name the resolver error.
+    printf '%s\n' "BLOCKED: lockfile regeneration failed after a package manifest change (${repair_lockfile_regen_failed#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile." > "${RUNTIME_DIR}/codex_blocked.flag"
     emit_implement_substate "implement_repair" "implement_repair" "Failed" "${attempt}" "${REPAIR_LOG_FILE}"
     break
   fi

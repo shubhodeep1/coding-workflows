@@ -1100,7 +1100,8 @@ def test_lockfile_regen_plan_skip_reasons(tmp_path, body, lock, lock_text, reaso
 	_bump(work, ".", body)
 	plan, candidates = _plan(tmp_path, work, manifest)
 	assert [item["skip"] for item in plan] == [reason]
-	assert candidates == []
+	# A project the plan skips still goes through the grant check.
+	assert candidates == ([lock] if lock else [])
 
 
 def test_lockfile_regen_plan_keeps_tilde_ranges(tmp_path):
@@ -1126,7 +1127,7 @@ def test_lockfile_regen_plan_skips_a_pnpm_workspace_root(tmp_path):
 	_bump(work, ".")
 	plan, candidates = _plan(tmp_path, work, manifest)
 	assert [item["skip"] for item in plan] == ["workspaces"]
-	assert candidates == []
+	assert candidates == ["pnpm-lock.yaml"]
 
 
 def test_lockfile_regen_plan_ignores_unsafe_directory_names(tmp_path):
@@ -1367,7 +1368,7 @@ def test_lockfile_regen_plan_skips_a_pnpm_workspace_the_agent_added(tmp_path):
 	_bump(work, ".")
 	plan, candidates = _plan(tmp_path, work, manifest)
 	assert [item["skip"] for item in plan] == ["workspaces"]
-	assert candidates == []
+	assert candidates == ["pnpm-lock.yaml"]
 
 
 def test_lockfile_regen_handoff_refresh_failure_is_a_failure(tmp_path):
@@ -1403,3 +1404,52 @@ def test_implement_and_repair_steps_block_on_every_lockfile_failure_path():
 	assert '*:true) ;;' in body
 	repair = (REPO_ROOT / "scripts" / "implement_step_post_codex_syntax_repair.sh").read_text(encoding="utf-8")
 	assert "allow_repair_regenerated_lockfiles" in repair and "repair_lockfile_regen_failed" in repair
+
+
+@pytest.mark.parametrize("verdict,expected", [
+	("granted", "outcome=failed reason=workspaces"),
+	("not_in_grant", "outcome=skipped reason=workspaces"),
+])
+def test_lockfile_regen_granted_project_the_plan_skips_is_a_failure(tmp_path, verdict, expected):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	_bump(work, ".", '{"name":"p","workspaces":["pkgs/*"],"dependencies":{"ws":"^8.18.0"}}')
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, {"package-lock.json": verdict})
+	assert staged == 0
+	assert _handoff(stage, work, plan_path, manifest, "none") == [f"CODEX_ISOLATION lockfile_regen project=. {expected} refresh=none"]
+	assert (work / "package-lock.json").read_text() == "{}\n"
+
+
+def test_lockfile_regen_interrupted_before_the_grant_check_fails_closed(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json", "w": "package-lock.json", "n": None})
+	_bump(work, ".")
+	_bump(work, "w", '{"name":"p","workspaces":["pkgs/*"]}')
+	_bump(work, "n")
+	plan_path = tmp_path / "plan.json"
+	run("lockfile-regen-plan", work, manifest, plan_path)
+	stage = tmp_path / "stage"
+	# The executor runs neither the grant check nor the stage on an interrupted turn.
+	assert _handoff(stage, work, plan_path, manifest, "interrupted") == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=interrupted refresh=none",
+		"CODEX_ISOLATION lockfile_regen project=n outcome=skipped reason=no_lockfile refresh=none",
+		"CODEX_ISOLATION lockfile_regen project=w outcome=failed reason=interrupted refresh=none",
+	]
+	assert (tmp_path / "lockfile-regen-handed-back.txt").read_text() == ""
+
+
+def test_lockfile_regen_handoff_lists_the_exact_lockfiles_written_back(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json", "w": "package-lock.json"})
+	_bump(work, ".")
+	_bump(work, "w")
+	plan_path, stage, _ = _staged(tmp_path, work, manifest, {"package-lock.json": "granted", "w/package-lock.json": "granted"})
+	_resolve(stage, 0)
+	_resolve(stage, 1, status="resolve_failed", code="E404")
+	_handoff(stage, work, plan_path, manifest)
+	assert (tmp_path / "lockfile-regen-handed-back.txt").read_text() == "package-lock.json\n"
+
+
+def test_repair_step_allows_only_exact_regenerated_lockfiles_with_an_allowed_manifest():
+	repair = (REPO_ROOT / "scripts" / "implement_step_post_codex_syntax_repair.sh").read_text(encoding="utf-8")
+	assert "lockfile-regen-handed-back.txt" in repair
+	assert 'is_allowed_path "${regen_manifest}" || continue' in repair
+	assert "regen_project" not in repair
+	assert '> "${RUNTIME_DIR}/codex_blocked.flag"' in repair
