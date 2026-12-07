@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "PR #10754 edited `review_autofix.yml`, `internal-review.yml` and `review_rb_judge_dispatch.yml`, plus the `workflow-templates/` copies and `unblock_judge.sh`/`unblock_ledger.py`. PR #10772 edited both `prompts/mode-judge-unblock.txt` and `prompts/_templates/mode-judge-unblock.txt`, and updated `tests/test_assemble_prompt.py`. Missing one copy leaves consumers or generated prompts out of sync.",
+  "fingerprint": "01f42d2310c94fb25a91ee02133322f9b2c559f666d44ed54c34b7dce6727ebd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47773581036",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47773581036",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10734",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10772",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10774",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10797",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10741",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10778",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10792",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10799"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261207075519_35c48b6b69",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Changes to unblock-judge or review-autofix behavior must stay in sync across the canonical workflows, the consumer `workflow-templates/` copies and the prompt templates.",
+  "timestamps": {
+    "created_at": "2026-12-07T07:55:19Z",
+    "promoted_at": "2026-12-07T07:55:48Z",
+    "superseded_at": null
+  }
+}
