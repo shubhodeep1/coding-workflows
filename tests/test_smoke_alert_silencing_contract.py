@@ -69,7 +69,7 @@ EXPECTED_STEP_DECLARATIONS = {
 	# 3 = two notification steps + "Hand off CI-triage issue whose PR is no
 	# longer open" (#7540), which sends one WARNING or DEBUG alert.
 	# 4 adds "Hand off issue whose PR base branch disappeared" (#10872), which
-	# sends one DEBUG alert.
+	# sends one DEBUG alert (WARNING when its marker comment failed).
 	"implement.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 4,
 	# Issue #6633 adds "Record Claude pool capacity", "Mark outage-caused
 	# review-blocked labels (autofix exhaustion)" and "Record model-provider

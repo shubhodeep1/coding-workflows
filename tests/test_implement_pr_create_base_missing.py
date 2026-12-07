@@ -73,7 +73,17 @@ if args[:2] == ["label", "create"]:
 if args and args[0] == "api":
 	endpoint = next((a for a in args[1:] if not a.startswith("-")), "")
 	if "/branches/" in endpoint:
-		mode = os.environ.get("MOCK_REF_MODE", "404")
+		# MOCK_REF_MODE is a comma list consumed one entry per branch read
+		# (the last entry repeats), e.g. "200,404" = present at preflight,
+		# gone after the create failed.
+		modes = os.environ.get("MOCK_REF_MODE", "404").split(",")
+		seq = os.environ["MOCK_REF_COUNTER"]
+		try:
+			reads = int(open(seq, encoding="utf-8").read().strip() or "0")
+		except FileNotFoundError:
+			reads = 0
+		open(seq, "w", encoding="utf-8").write(str(reads + 1))
+		mode = modes[min(reads, len(modes) - 1)].strip()
 		if mode == "404":
 			sys.stderr.write("gh: Not Found (HTTP 404)\n")
 			sys.exit(1)
@@ -161,6 +171,7 @@ def _setup(tmp: Path, **env_over: str) -> dict:
 			"MOCK_ISSUE_EDIT_LOG": str(tmp / "issue_edit_log"),
 			"MOCK_COMMENT_LOG": str(tmp / "comment_log"),
 			"MOCK_PR_CREATE_COUNTER": str(tmp / "pr_create_calls"),
+			"MOCK_REF_COUNTER": str(tmp / "ref_reads"),
 			"MOCK_PR_CREATE_STDERR": BASE_MISSING_STDERR,
 			"MOCK_REF_MODE": "404",
 			"MOCK_PULLS_JSON": "[]",
@@ -189,7 +200,7 @@ def _ref_reads(tmp: Path) -> int:
 	return sum("/branches/" in line for line in (tmp / "gh_log").read_text(encoding="utf-8").splitlines())
 
 
-def test_base_missing_hands_off(tmp_path: Path) -> None:
+def test_base_missing_at_preflight_hands_off_without_create(tmp_path: Path) -> None:
 	env = _setup(tmp_path)
 	proc = _run(tmp_path, CREATE_STEP, env)
 	out = (tmp_path / "github_output").read_text(encoding="utf-8")
@@ -197,8 +208,9 @@ def test_base_missing_hands_off(tmp_path: Path) -> None:
 	assert "base_missing=true" in out
 	assert "base_missing_ref=ai/issue-1017" in out
 	assert "pr_url=" not in out
-	assert _calls(tmp_path) == 1
+	assert _calls(tmp_path) == 0
 	assert _ref_reads(tmp_path) == 1
+	assert "stage=preflight" in proc.stdout
 	assert "ai%2Fissue-1017" in (tmp_path / "gh_log").read_text(encoding="utf-8")
 	assert "outcome=handoff reason=base_missing" in proc.stdout
 
@@ -214,6 +226,18 @@ def test_base_missing_hands_off(tmp_path: Path) -> None:
 	assert "gate=pr_base_missing outcome=handed_off" in handoff.stdout
 
 
+def test_base_deleted_after_preflight_hands_off(tmp_path: Path) -> None:
+	env = _setup(tmp_path, MOCK_REF_MODE="200,404")
+	proc = _run(tmp_path, CREATE_STEP, env)
+	out = (tmp_path / "github_output").read_text(encoding="utf-8")
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "base_missing=true" in out
+	assert "pr_url=" not in out
+	assert _calls(tmp_path) == 1
+	assert _ref_reads(tmp_path) == 2
+	assert "outcome=handoff reason=base_missing stage=create_failed" in proc.stdout
+
+
 @pytest.mark.parametrize("mode", ["200", "500"])
 def test_base_present_or_unreadable_fails_closed(tmp_path: Path, mode: str) -> None:
 	env = _setup(tmp_path, MOCK_REF_MODE=mode)
@@ -222,7 +246,9 @@ def test_base_present_or_unreadable_fails_closed(tmp_path: Path, mode: str) -> N
 	assert proc.returncode == 1
 	assert "base_missing" not in out
 	assert "outcome=give_up reason=no_existing_pr" in proc.stdout
-	assert _ref_reads(tmp_path) == 1
+	assert _calls(tmp_path) == 1
+	# One preflight read (fail-open on 500) plus one after the create failed.
+	assert _ref_reads(tmp_path) == 2
 
 
 @pytest.mark.parametrize(
@@ -243,12 +269,17 @@ def test_no_ref_read_when_preconditions_fail(tmp_path: Path, overrides: dict) ->
 
 
 def test_transient_error_still_retries(tmp_path: Path) -> None:
-	env = _setup(tmp_path, MOCK_PR_CREATE_STDERR="gh: Bad Gateway (HTTP 502)\n", MOCK_PR_CREATE_FAIL_TIMES="1")
+	env = _setup(
+		tmp_path,
+		MOCK_PR_CREATE_STDERR="gh: Bad Gateway (HTTP 502)\n",
+		MOCK_PR_CREATE_FAIL_TIMES="1",
+		MOCK_REF_MODE="200",
+	)
 	proc = _run(tmp_path, CREATE_STEP, env)
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert "pr_url=https://github.com/owner/repo/pull/555" in (tmp_path / "github_output").read_text(encoding="utf-8")
 	assert _calls(tmp_path) == 2
-	assert _ref_reads(tmp_path) == 0
+	assert _ref_reads(tmp_path) == 1
 
 
 def test_existing_head_pr_is_still_reused(tmp_path: Path) -> None:
@@ -260,13 +291,13 @@ def test_existing_head_pr_is_still_reused(tmp_path: Path) -> None:
 			"body": "",
 		}
 	]
-	env = _setup(tmp_path, MOCK_PULLS_JSON=json.dumps(pulls))
+	env = _setup(tmp_path, MOCK_PULLS_JSON=json.dumps(pulls), MOCK_REF_MODE="200")
 	proc = _run(tmp_path, CREATE_STEP, env)
 	out = (tmp_path / "github_output").read_text(encoding="utf-8")
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert "pr_url=https://github.com/owner/repo/pull/777" in out
 	assert "base_missing" not in out
-	assert _ref_reads(tmp_path) == 0
+	assert _ref_reads(tmp_path) == 1
 
 
 def test_handoff_label_failure_fails_without_comment(tmp_path: Path) -> None:
@@ -283,3 +314,39 @@ def test_static_contract() -> None:
 	assert "steps.create_pr.outputs.base_missing == 'true'" in handoff["if"]
 	assert "${{" not in handoff["run"]
 	assert handoff["env"]["BASE_MISSING_REF"] == "${{ steps.create_pr.outputs.base_missing_ref }}"
+	journal = _step("Record attempt journal entry (implement)")
+	assert journal["env"]["PR_BASE_MISSING"] == "${{ steps.create_pr.outputs.base_missing }}"
+	assert journal["env"]["PR_BASE_MISSING_HANDOFF_OUTCOME"] == "${{ steps.pr_base_missing_handoff.outcome }}"
+
+
+@pytest.mark.parametrize(
+	("base_missing", "handoff_outcome", "expected"),
+	[("true", "success", "blocked"), ("true", "failure", "fail"), ("", "skipped", "ok")],
+)
+def test_journal_outcome_for_base_missing(tmp_path: Path, base_missing: str, handoff_outcome: str, expected: str) -> None:
+	support = tmp_path / "support"
+	support.mkdir()
+	(support / "attempt_journal.py").write_text(
+		"import sys\nargs = sys.argv[1:]\nprint('JOURNAL_OUTCOME=' + args[args.index('--outcome') + 1])\n",
+		encoding="utf-8",
+	)
+	(tmp_path / "runtime").mkdir()
+	env = os.environ.copy()
+	env.update(
+		{
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"RUNTIME_DIR": str(tmp_path / "runtime"),
+			"IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(support),
+			"GITHUB_REPOSITORY": "owner/repo",
+			"ISSUE_NUMBER": "1022",
+			"PR_OUTCOME": "success",
+			"DID_COMMIT": "false",
+			"PR_BASE_MISSING": base_missing,
+			"PR_BASE_MISSING_HANDOFF_OUTCOME": handoff_outcome,
+		}
+	)
+	script = tmp_path / "journal.sh"
+	script.write_text(_step("Record attempt journal entry (implement)")["run"], encoding="utf-8")
+	proc = subprocess.run(["bash", str(script)], cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert f"JOURNAL_OUTCOME={expected}" in proc.stdout

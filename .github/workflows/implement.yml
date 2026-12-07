@@ -4320,6 +4320,38 @@ jobs:
           pr_create_attempt=1
           pr_create_max_attempts=3
           pr_create_transient_re='Something went wrong while executing your query|HTTP 50[0-4]|50[0-4] (Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)|i/o timeout|timed out|timeout awaiting|TLS handshake timeout|connection reset|connection refused|unexpected EOF|(^|[^[:alnum:]_])EOF([^[:alnum:]_]|$)'
+          # Base branch gone (#10872): a routed base (the head of a CI-triage
+          # PR) can be deleted while this run works. Confirm with one branch
+          # read (404 only) and hand the issue off instead of failing; never
+          # retarget, because the pushed branch carries that PR's commits.
+          # Any other result returns and keeps the fail-closed path below.
+          # §14: no earlier call in this step reads the base branch; the read
+          # runs only for a non-default base (routed runs), once before the
+          # create and once more only after a `Base ref must be a branch` error.
+          pr_base_handoff_if_missing() {
+            local pr_base_stage="$1" pr_base_encoded
+            [ -n "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH:-}" ] || return 0
+            [ -n "${PR_BASE_BRANCH:-}" ] || return 0
+            [ "${PR_BASE_BRANCH}" != "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH}" ] || return 0
+            [[ "${PR_BASE_BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] || return 0
+            [[ "${PR_BASE_BRANCH}" != *..* ]] || return 0
+            pr_base_encoded="$(jq -rn --arg r "${PR_BASE_BRANCH}" '$r|@uri')" || return 0
+            if gh api "repos/${GITHUB_REPOSITORY}/branches/${pr_base_encoded}" --jq '.name' \
+                >/dev/null 2> "${RUNTIME_DIR}/pr_base_ref_check.err"; then
+              [ "${pr_base_stage}" = preflight ] || echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_present stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
+              return 0
+            fi
+            if grep -qF '(HTTP 404)' "${RUNTIME_DIR}/pr_base_ref_check.err" 2>/dev/null; then
+              echo "IMPLEMENT_PR_CREATE issue=${ISSUE_NUMBER} head=${TARGET_BRANCH} attempt=${pr_create_attempt}/${pr_create_max_attempts} outcome=handoff reason=base_missing stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
+              echo "::warning::PR base branch ${PR_BASE_BRANCH} no longer exists; ${TARGET_BRANCH} is kept and the issue is handed to the unblock judge."
+              echo "base_missing=true" >> "$GITHUB_OUTPUT"
+              echo "base_missing_ref=${PR_BASE_BRANCH}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_check_failed stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
+            return 0
+          }
+          pr_base_handoff_if_missing preflight
           while ! gh pr create "${PR_CREATE_ARGS[@]}" > "${RUNTIME_DIR}/created_pr_url.txt" 2> "${RUNTIME_DIR}/created_pr_url.err"; do
             echo "PR creation failed. This may indicate a PR was created by another process during execution."
             if [ -s "${RUNTIME_DIR}/created_pr_url.err" ]; then
@@ -4394,30 +4426,10 @@ jobs:
               echo "pr_url=${EXISTING_PR}" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            # Base branch gone (#10872): a routed base (the head of a CI-triage
-            # PR) can be deleted while this run works. Confirm with one branch
-            # read (404 only) and hand the issue off instead of failing; never
-            # retarget, because the pushed branch carries that PR's commits.
-            # Any other result keeps the fail-closed path below.
-            if grep -qF 'Base ref must be a branch' "${RUNTIME_DIR}/created_pr_url.err" 2>/dev/null \
-              && [ -n "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH:-}" ] \
-              && [ -n "${PR_BASE_BRANCH:-}" ] \
-              && [ "${PR_BASE_BRANCH}" != "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH}" ] \
-              && [[ "${PR_BASE_BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] \
-              && [[ "${PR_BASE_BRANCH}" != *..* ]]; then
-              pr_base_encoded="$(jq -rn --arg r "${PR_BASE_BRANCH}" '$r|@uri')"
-              if gh api "repos/${GITHUB_REPOSITORY}/branches/${pr_base_encoded}" --jq '.name' \
-                  >/dev/null 2> "${RUNTIME_DIR}/pr_base_ref_check.err"; then
-                echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_present base=${PR_BASE_BRANCH}"
-              elif grep -qF '(HTTP 404)' "${RUNTIME_DIR}/pr_base_ref_check.err" 2>/dev/null; then
-                echo "IMPLEMENT_PR_CREATE issue=${ISSUE_NUMBER} head=${TARGET_BRANCH} attempt=${pr_create_attempt}/${pr_create_max_attempts} outcome=handoff reason=base_missing base=${PR_BASE_BRANCH}"
-                echo "::warning::PR base branch ${PR_BASE_BRANCH} no longer exists; ${TARGET_BRANCH} is kept and the issue is handed to the unblock judge."
-                echo "base_missing=true" >> "$GITHUB_OUTPUT"
-                echo "base_missing_ref=${PR_BASE_BRANCH}" >> "$GITHUB_OUTPUT"
-                exit 0
-              else
-                echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_check_failed base=${PR_BASE_BRANCH}"
-              fi
+            # The base can also vanish between the preflight read and this
+            # create (#10872): GitHub then answers `Base ref must be a branch`.
+            if grep -qF 'Base ref must be a branch' "${RUNTIME_DIR}/created_pr_url.err" 2>/dev/null; then
+              pr_base_handoff_if_missing create_failed
             fi
             if [ "${pr_create_attempt}" -lt "${pr_create_max_attempts}" ] \
               && grep -qiE "${pr_create_transient_re}" "${RUNTIME_DIR}/created_pr_url.err" 2>/dev/null; then
@@ -4482,8 +4494,19 @@ jobs:
             echo "::warning::Could not post the base-missing comment on #${ISSUE_NUMBER}; the issue is ai:blocked."
           fi
           echo "AI_PHASE_GATE_V1 phase=implement gate=pr_base_missing outcome=handed_off label=applied comment=${comment_state} issue=${ISSUE_NUMBER} base=${base:-unknown}"
+          # Without the marker comment the blocked issue has no explanation,
+          # so alert at WARNING then (as the #7540 hand-off does when incomplete).
+          tg_level=DEBUG
+          [ "${comment_state}" != failed ] || tg_level=WARNING
           if type tg_send_tracked >/dev/null 2>&1; then
-            tg_send_tracked "${ISSUE_NUMBER}" "Implementation for #${ISSUE_NUMBER} was pushed, but its PR base ${base:-unknown} no longer exists; handed to the unblock judge."$'\n'"Issue: ${ISSUE_URL:-}" DEBUG || true
+            tg_send_tracked "${ISSUE_NUMBER}" "Implementation for #${ISSUE_NUMBER} was pushed, but its PR base ${base:-unknown} no longer exists; handed to the unblock judge (marker comment: ${comment_state})."$'\n'"Issue: ${ISSUE_URL:-}" "${tg_level}" || true
+          fi
+          # Close the implement phase in memory: the success event needs a PR
+          # URL and the failure event a failed job, so neither fires here. Fail-open.
+          if source "${sup}/memory_helpers.sh" 2>/dev/null && type memory_record_run_event >/dev/null 2>&1; then
+            memory_record_run_event --run-id "${run_id:-0}" --workflow implement --event-type phase_completed \
+              --status blocked --message "Implementation pushed; PR base branch missing, handed to the unblock judge" \
+              --issue-number "${ISSUE_NUMBER}" --actor "${GITHUB_ACTOR:-unknown}" || true
           fi
           exit 0
 
@@ -4497,11 +4520,19 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           PR_OUTCOME: ${{ steps.create_pr.outcome }}
           DID_COMMIT: ${{ steps.commit_changes.outputs.did_commit }}
+          PR_BASE_MISSING: ${{ steps.create_pr.outputs.base_missing }}
+          PR_BASE_MISSING_HANDOFF_OUTCOME: ${{ steps.pr_base_missing_handoff.outcome }}
         run: |
           # Attempt journal (issue #8428, P1): gate fields from the pre-push gate's
           # final result (run2 after a repair turn, else run1); fail-open.
           outcome=fail gate=""
           [ "${PR_OUTCOME}" != success ] || outcome=ok
+          # #10872: a base-missing hand-off opens no PR, so it is not "ok":
+          # blocked when the hand-off step succeeded, fail when it did not.
+          if [ "${PR_BASE_MISSING:-}" = true ]; then
+            outcome=fail
+            [ "${PR_BASE_MISSING_HANDOFF_OUTCOME:-}" != success ] || outcome=blocked
+          fi
           # The repair loop (issue #8427, P3) can leave its final result in run3..run6.
           for g in "${RUNTIME_DIR}"/prepush_gate/run{6,5,4,3}/result.json "${RUNTIME_DIR}/prepush_gate/run2/result.json" "${RUNTIME_DIR}/prepush_gate/run1/result.json"; do
             if [ -f "${g}" ]; then gate="${g}"; break; fi
