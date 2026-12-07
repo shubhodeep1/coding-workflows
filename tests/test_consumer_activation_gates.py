@@ -599,3 +599,15 @@ def test_workflow_step_follows_delivery_and_fails_open() -> None:
 	assert "tr -d '[:space:]'" not in run
 	assert '"${GATES_ENABLED_VALUE}" != "true"' in run
 	assert UPDATE_WORKFLOWS.stat().st_size < 480_000
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", " true ", "\ntrue", "true\r\n", "\r\n True\t", "false", "\nfalse\n", "tr ue", "tr\nue", "  ", "maybe"])
+def test_workflow_kill_switch_trims_like_the_script(value: str) -> None:
+	"""The shell normalisation of the kill switch matches the script's `.strip().lower()`."""
+	step = next(s for s in _update_steps() if s.get("name") == "Track consumer activation gates")
+	lines = [line.strip() for line in step["run"].splitlines() if line.strip().startswith("GATES_ENABLED_VALUE=")]
+	assert lines
+	script = "\n".join(lines) + "\nprintf '%s' \"${GATES_ENABLED_VALUE}\"\n"
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True,
+		env={"PATH": os.environ.get("PATH", ""), "CONSUMER_ACTIVATION_GATES_ENABLED": value})
+	assert result.stdout == value.strip().lower()

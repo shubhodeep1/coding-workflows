@@ -2044,7 +2044,12 @@ jobs:
           if [ "${RELEASE_MANIFEST_VERIFIED:-}" != "true" ]; then
             gates_skip manifest_unverified
           fi
-          GATES_ENABLED_VALUE="$(printf '%s' "${CONSUMER_ACTIVATION_GATES_ENABLED:-true}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+          # Trim the whole value at both ends (newlines and CRs included) and
+          # keep interior whitespace, like the script's .strip().lower().
+          GATES_ENABLED_VALUE="${CONSUMER_ACTIVATION_GATES_ENABLED:-true}"
+          GATES_ENABLED_VALUE="${GATES_ENABLED_VALUE#"${GATES_ENABLED_VALUE%%[![:space:]]*}"}"
+          GATES_ENABLED_VALUE="${GATES_ENABLED_VALUE%"${GATES_ENABLED_VALUE##*[![:space:]]}"}"
+          GATES_ENABLED_VALUE="${GATES_ENABLED_VALUE,,}"
           # Same gate as the script: anything but true is off (a value that is
           # neither true nor false also warns), so no worktree is created.
           if [ "${GATES_ENABLED_VALUE}" != "true" ]; then
