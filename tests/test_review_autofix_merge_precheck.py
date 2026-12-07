@@ -345,7 +345,7 @@ def test_step_clean_commands_keep_ledger_files_on_disk(script, expected):
     for cmd in cmds:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            env = dict(base_env, REVIEW_LEDGER_PATH="././.ai//review_issue_ledger.txt")
+            env = dict(base_env, REVIEW_LEDGER_PATH="././.ai/.//review_issue_ledger.txt")
 
             def git(*args):
                 subprocess.run(["git", *args], cwd=root, check=True, env=env, capture_output=True)
