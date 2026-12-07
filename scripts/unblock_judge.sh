@@ -3998,7 +3998,10 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=marker_failed"
 		return 0
 	fi
-	if [ "${verdict_name}" = "close" ]; then
+	# #10796: a watchdog-stall item has no block label whose presence proves the
+	# stall persists, so every verdict on it (a retry posts /approved,
+	# /reclarify or dispatches a review) gets the same fresh recheck as a close.
+	if [ "${verdict_name}" = "close" ] || [ "${watchdog_stall_substituted}" = "true" ]; then
 		# Issue #6557: the decision and the model run can be minutes old, so a
 		# close is recorded and acted on only against a fresh, verified block
 		# state: the item must still be open and still carry the same stop.

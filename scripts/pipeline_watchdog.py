@@ -25,14 +25,15 @@ Kinds (`kind` in the output; 0 is never listed):
      required check -> `unblock_route reason=required_check_failed`; BLOCKED
      with a required check queued / pending (not running) past its budget ->
      `unblock_route reason=required_check_missing`; a required check still
-     running (`checks_running`), no required context reported or only green
+     running (`checks_running`, also beside a failed one), no required context reported or only green
      ones (`blocked_other`), DIRTY and UNKNOWN route nothing
   4  PR whose current head carries the trusted review fingerprint-cap marker
      past its budget, with no newer trusted `review-autofix-clean:v1` marker
-     for the same head -> `unblock_route reason=capped_head`
+     for the same head (the last line of an "AI autofix editor summary"
+     comment, the review gate's rule) -> `unblock_route reason=capped_head`
   5  newest completed clarify / plan / implement / review run failed, was
      cancelled or timed out, left no failure label, and no label changed
-     since -> `add_failure_label`
+     since it ended -> `add_failure_label`
   6  waiting on a person (`ai:needs-human`, `ai:scope-blocked`,
      `ai:destructive-blocked`, `ai:blocked` with a trusted "human input
      required" comment, an untrusted author's engine-labelled issue) or on a
@@ -51,9 +52,10 @@ references (`Refs` URL of `--repo`); the entry holds with
 markers, labels or `--repo` mean "not held / not covered" (fail open), so
 the order in which this and #10511 merge does not matter. Only the last
 non-empty line of a trusted comment is read as a hold marker (a summary that
-quotes an older marker does not count). When an item's comment history is
-longer than the fetched window and the window shows no hold marker for it,
-the hold state is unknown and the item is not routed (`comments_truncated`).
+quotes an older marker does not count). When an item an open audit-fix issue
+covers has a comment history longer than the fetched window and the window
+shows no hold marker for it, the hold state is unknown and the item is not
+routed (`comments_truncated`) until the fix closes.
 
 Exclusions before any kind: tracker labels, `ai:orchestrator-managed`
 (detect_stalls owns them), E2E fixture titles, draft PRs, `[skip ai]` titles,
@@ -184,6 +186,7 @@ CLEAN_MARKER_RE = re.compile(
 	r"^<!-- review-autofix-clean:v1 head=([0-9a-f]{40}) base=[0-9a-f]{40} support=(?:[0-9a-f]{40}|none) run=[0-9]+ -->$",
 	re.MULTILINE,
 )
+CLEAN_SUMMARY_PREFIX = "AI autofix editor summary"
 STATE_MARKER = "<!-- AI_STANDALONE_STALL_STATE_V1"
 # docs/plans/issue-pr-audit-act-and-operator-steps-plan.md "Markers".
 AUDIT_HOLD_RE = re.compile(r"<!-- ai:audit-hold:v1 item=([1-9][0-9]*) ([^<>]{0,300}?)\s*-->")
@@ -484,7 +487,7 @@ def _entry(item: int, is_pr: bool, kind: int, waits_on: str, reason: str, phase:
 
 
 def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: dict, trusted_login: str,
-	now: dt.datetime, config: dict, oldest_run: dt.datetime | None) -> tuple[dict | None, str, int]:
+	now: dt.datetime, config: dict, oldest_run: dt.datetime | None, covered_by_fix: bool = False) -> tuple[dict | None, str, int]:
 	"""(entry or None, skip reason, budget minutes) for one non-excluded item."""
 	number = int(item["number"])
 	is_pr = bool(item.get("is_pr") or item.get("pull_request"))
@@ -525,9 +528,12 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 	if labels & set(BLOCK_LABELS):
 		return None, "unblock_scan_owns", 0
 	# Every kind below routes. A comment history longer than the fetched window
-	# that shows no hold marker for the item leaves the hold state unknown:
-	# missing evidence is not an absent hold, so nothing is routed.
-	if info is not None and isinstance(info.get("comments_total"), int) \
+	# that shows no hold marker for the item leaves the hold state unknown, but
+	# a hold only exists while an open audit-fix issue covers the item. So the
+	# item waits (not routed) only while it is covered; the wait ends when the
+	# fix closes, and an uncovered item is never excluded for good. A fix filed
+	# in another repository is not seen here (fail open, as for #10511).
+	if covered_by_fix and info is not None and isinstance(info.get("comments_total"), int) \
 			and info["comments_total"] > len(info.get("comments") or []) and _audit_hold_marker(trusted, number) is None:
 		return None, "comments_truncated", 0
 
@@ -574,13 +580,15 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 					# approval, CODEOWNERS or conversation resolution (a person),
 					# which the rollup cannot tell apart from a missing check.
 					fallback = "blocked_other"
-				if any(str(check.get("conclusion") or "").upper() in FAILED_CHECK_STATES for check in checks):
+				running = any(str(check.get("status") or "").upper() == "IN_PROGRESS" for check in checks)
+				if not running and any(str(check.get("conclusion") or "").upper() in FAILED_CHECK_STATES for check in checks):
 					return _entry(number, True, 3, "pipeline", "required_check_failed", "none", enabled_at, now, "unblock_route", head), "", budget
 				pending = [check for check in checks if str(check.get("status") or "").upper() != "COMPLETED"]
 				if not checks:
 					pass
-				elif any(str(check.get("status") or "").upper() == "IN_PROGRESS" for check in pending):
-					# A required check that is running is a run in progress, never a stall.
+				elif running:
+					# A required check that is running is a run in progress, never a
+					# stall, also when another required check already failed.
 					fallback = "checks_running"
 				elif pending:
 					# Age a pending check from its own start (a fresh push restarts
@@ -601,8 +609,10 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 		if SHA_RE.match(head):
 			cap_budget = int(config["capped_head_minutes"])
 			for created, body in reversed(trusted):
-				if any(clean.group(1) == head for clean in CLEAN_MARKER_RE.finditer(body)):
-					# A trusted clean review of this head, newer than any cap marker.
+				clean = CLEAN_MARKER_RE.fullmatch(_last_line(body)) if body.startswith(CLEAN_SUMMARY_PREFIX) else None
+				if clean and clean.group(1) == head:
+					# A trusted clean review of this head, newer than any cap marker
+					# (the gate's rule: editor summary, marker on its last line).
 					break
 				match = CAP_MARKER_RE.search(body)
 				if match and match.group(1) == head:
@@ -677,7 +687,9 @@ def _failed_run_entry(number: int, is_pr: bool, family: str, runs: list, labels:
 		return None
 	if now - ended < dt.timedelta(minutes=int(config["failed_run_grace_minutes"])):
 		return None
-	if _labeled_after(info, started):
+	# Measured from the run's end: phase runs relabel the item while they run
+	# (plan.yml adds ai:planning), and that change is not progress past the failure.
+	if _labeled_after(info, ended):
 		return None
 	return _entry(number, is_pr, 5, "pipeline", f"{family}_run_{newest.get('conclusion')}", family, ended, now,
 		"add_failure_label", head, label)
@@ -734,7 +746,8 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 		if UNBLOCK_CLOSED_LABEL in labels:
 			skip("unblock_closed")
 			continue
-		entry, reason, budget = _classify_item(item, info, keyed_runs, head_runs, trusted_login, now, config, oldest_run)
+		entry, reason, budget = _classify_item(item, info, keyed_runs, head_runs, trusted_login, now, config, oldest_run,
+			number in audit_fix_covered)
 		if entry is None:
 			skip(reason)
 			continue
@@ -749,8 +762,11 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 				recorded = {}
 				entry["new_episode"] = True
 			elif entry.get("is_pr") and entry.get("head") and SHA_RE.match(str(recorded.get("head") or "")) \
-					and recorded["head"] != entry["head"]:
-				# A new PR head gets its own recovery attempts and heal latch.
+					and recorded["head"] != entry["head"] and recorded.get("route") != "update_branch":
+				# A new PR head gets its own recovery attempts and heal latch, except
+				# after the watchdog's own update-branch: moving the head is that
+				# route's expected effect, and resetting there would update a PR on
+				# a busy base every tick without ever reaching the attempt cap.
 				recorded = {}
 				entry["new_episode"] = True
 			attempts = recorded.get("attempts") if isinstance(recorded.get("attempts"), int) else 0

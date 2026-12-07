@@ -8617,3 +8617,13 @@ def test_watchdog_kind2_recheck_compares_the_marker_phase_fingerprint() -> None:
 	main = text[text.index("unblock_main()\n{"):]
 	assert "printf '2|phase_budget_exceeded|%s' \"${recheck_label}\" | sha1sum | cut -c1-12" in main
 	assert 'recheck_marker_fp="${recheck_marker_kind#* }"' in main
+
+
+def test_watchdog_stall_recheck_runs_for_every_verdict() -> None:
+	# #10796: a retry verdict on a watchdog-stall item gets the same fresh
+	# marker / head / phase recheck as a close before any action runs.
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	gate = 'if [ "${verdict_name}" = "close" ] || [ "${watchdog_stall_substituted}" = "true" ]; then'
+	assert gate in main
+	assert main.index(gate) < main.index("detail=watchdog_marker_") < main.index("detail=watchdog_phase_moved")

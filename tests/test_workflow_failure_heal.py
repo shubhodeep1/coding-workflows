@@ -16153,3 +16153,16 @@ def test_pipeline_stall_context_names_the_item_kind_and_stall_tokens() -> None:
 	lines = "\n".join(heal._context_lines(normalized, run_summaries=[]))
 	assert "Source pull request" in lines and "Escalation label" not in lines
 	assert "kind `3`, reason `automerge_behind`, phase `none`" in lines
+
+
+def test_pipeline_stall_binding_requires_a_verified_reporter() -> None:
+	# #10796: no label proof exists, so an unauthenticated stall report is refused.
+	normalized = heal.validate_payload(_stall_payload())
+	refused = heal.bind_report_claims(normalized)
+	assert (refused["ok"], refused["reason"]) == (False, "pipeline_stall_identity_required")
+	assert heal.bind_report_claims(normalized, trusted_excerpts=True)["ok"] is True
+	# A fetched item must match the claimed number and kind.
+	pr_item = {"number": 909, "pull_request": {"url": "x"}}
+	assert heal.bind_report_claims(normalized, issue_json=pr_item, trusted_excerpts=True)["ok"] is True
+	assert heal.bind_report_claims(normalized, issue_json={"number": 909}, trusted_excerpts=True)["reason"] == "kind_mismatch"
+	assert heal.bind_report_claims(normalized, issue_json={"number": 12}, trusted_excerpts=True)["reason"] == "issue_not_found"

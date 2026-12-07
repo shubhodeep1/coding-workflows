@@ -4137,6 +4137,20 @@ def bind_report_claims(
 		}
 		if not trusted_excerpts:
 			overrides["comments_excerpt"] = ""
+	elif kind == "pipeline_stall":
+		# #10796: a stall report names no escalation label, so binding has no
+		# label proof for it. Only a verified reporter (bound to the consumer's
+		# orchestrate_poll.yml run, REPORT_IDENTITY_WORKFLOW_BY_KIND) or the
+		# recovery scan's reconstruction may file one, whatever
+		# WORKFLOW_HEAL_REQUIRE_REPORT_AUTH says (fail closed).
+		if not trusted_excerpts:
+			return {"ok": False, "reason": "pipeline_stall_identity_required", "run_refs": [], "dropped": []}
+		# When the intake fetched the item, the claimed number and kind must match it.
+		if issue_json is not None:
+			if not isinstance(issue_json, dict) or issue_json.get("number") != number:
+				return {"ok": False, "reason": "issue_not_found", "run_refs": [], "dropped": []}
+			if bool(issue_json.get("pull_request")) != (payload.get("item_kind") == "pr"):
+				return {"ok": False, "reason": "kind_mismatch", "run_refs": [], "dropped": []}
 	elif kind == "autofix_failure":
 		if not isinstance(pull_json, dict) or pull_json.get("number") != number:
 			return {"ok": False, "reason": "pull_request_not_found", "run_refs": [], "dropped": []}

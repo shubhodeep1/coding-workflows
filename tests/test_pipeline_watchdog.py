@@ -607,7 +607,13 @@ def test_audit_hold_counts_only_on_the_last_line() -> None:
 def test_truncated_comment_history_without_a_hold_marker_is_not_routed() -> None:
 	info = _pr_info("BEHIND", 10)
 	info["comments_total"] = 45
-	assert _classify([_issue(909, pr=True)], {"909": info})["skipped"] == {"comments_truncated": 1}
+	# Only an item an open audit-fix issue covers can be held: its unknown hold
+	# state keeps it unrouted until the fix closes.
+	fix = dict(_issue(77, ["ai:audit-fix"], login=BOT), audit_fix={"marker": True, "refs": ["o/r#909"]})
+	covered = wd.classify([_issue(909, pr=True), fix], {"909": info, "77": {"labeled": [], "comments": []}}, [], [], {}, BOT, NOW, {}, "o/r")
+	assert covered["skipped"].get("comments_truncated") == 1 and all(e["item"] != 909 for e in covered["items"])
+	# An uncovered long thread is never excluded for good: it routes.
+	assert _only(_classify([_issue(909, pr=True)], {"909": info}))["kind"] == 3
 	# A complete history, or a visible hold marker, decides as before.
 	info["comments_total"] = 0
 	assert _only(_classify([_issue(909, pr=True)], {"909": info}))["kind"] == 3
@@ -618,7 +624,7 @@ def test_truncated_comment_history_without_a_hold_marker_is_not_routed() -> None
 
 def test_kind4_cap_ends_after_a_trusted_clean_marker_on_the_same_head() -> None:
 	cap = f"<!-- review-autofix-failure-cap:v1 head={HEAD} fp=0123 reason=same_failure count=3 support={'b' * 40} -->"
-	clean = f"Clean.\n<!-- review-autofix-clean:v1 head={HEAD} base={'c' * 40} support={'d' * 40} run=12 -->"
+	clean = f"AI autofix editor summary\n\nClean.\n<!-- review-autofix-clean:v1 head={HEAD} base={'c' * 40} support={'d' * 40} run=12 -->"
 	assert _classify([_issue(8, pr=True)], {"8": _pr_info(comments=[_comment(cap, 4), _comment(clean, 3)])})["skipped"] == {"not_stalled": 1}
 	# A forged clean marker, or one for another head, does not clear the cap.
 	assert _only(_classify([_issue(8, pr=True)], {"8": _pr_info(comments=[_comment(cap, 4), _comment(clean, 3, login="mallory")])}))["kind"] == 4
@@ -676,7 +682,9 @@ def test_poller_round3_guards() -> None:
 	assert "reason=audit_hold" in ladder and ladder.index("reason=audit_hold") < ladder.index('-ge "${cap}"')
 	assert 'ladder_outcome="abandoned"' in ladder and "ladder_count: $ladder_count" in ladder
 	heal = _function(text, "pipeline_watchdog_heal_report")
-	assert heal.count('PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT="true"') == 3
+	# helper_missing is transient (staged per tick): never permanent.
+	assert heal.count('PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT="true"') == 2
+	assert 'PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT="true"' not in heal[heal.index("reason=helper_missing"):heal.index("heal_repo_untrusted")]
 
 
 def test_watchdog_steps_receive_the_heal_kill_switch() -> None:
@@ -684,3 +692,61 @@ def test_watchdog_steps_receive_the_heal_kill_switch() -> None:
 	steps = [step for job in data["jobs"].values() for step in job.get("steps", []) if "PIPELINE_WATCHDOG_ENABLED" in (step.get("env") or {})]
 	assert len(steps) == 3
 	assert all(step["env"].get("WORKFLOW_HEAL_ENABLED") == "${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}" for step in steps)
+
+
+# --- review fixes, round 4 (#10796 autofix) ---------------------------------------
+
+def test_kind4_clean_marker_needs_the_gate_shape() -> None:
+	cap = f"<!-- review-autofix-failure-cap:v1 head={HEAD} fp=0123 reason=same_failure count=3 -->"
+	marker = f"<!-- review-autofix-clean:v1 head={HEAD} base={'c' * 40} support=none run=12 -->"
+	# Quoted (not the last line) or outside an editor summary: the cap still holds.
+	quoted = _comment(f"AI autofix editor summary\n{marker}\nmore text", 3)
+	plain = _comment(f"Clean.\n{marker}", 3)
+	for comment in (quoted, plain):
+		assert _only(_classify([_issue(8, pr=True)], {"8": _pr_info(comments=[_comment(cap, 4), comment])}))["kind"] == 4
+
+
+def test_kind5_run_relabel_during_the_run_is_not_progress() -> None:
+	# The plan run added ai:planning while it ran (after created_at, before it ended).
+	runs = [_run("Internal: AI Plan [issue:5]", "failure", 2)]
+	details = {"5": {"labeled": [{"label": "ai:planning", "created_at": _iso(1.95)},
+		{"label": "ai:clarification", "created_at": _iso(1.95), "removed": True}], "comments": []}}
+	entry = _only(_classify([_issue(5, ["ai:planning"], created_hours_ago=6)], details, runs))
+	assert (entry["kind"], entry["label"]) == (5, "ai:plan-failed")
+
+
+def test_running_required_check_beside_a_failed_one_is_not_a_stall() -> None:
+	checks = [{"name": "ci", "required": True, "status": "COMPLETED", "conclusion": "FAILURE"},
+		{"name": "lint", "required": True, "status": "IN_PROGRESS", "conclusion": None}]
+	assert _classify([_issue(7, pr=True)], {"7": _pr_info("BLOCKED", 3, checks)})["skipped"] == {"checks_running": 1}
+
+
+def test_update_branch_head_move_is_not_a_new_episode() -> None:
+	fp = wd.fingerprint(3, "automerge_behind", "none")
+	state = _state_for(909, fp, 1, 1)
+	state["items"][f"909:{fp}"].update(head="f" * 40, route="update_branch", outcome="ok")
+	entry = _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 10)}, state=state))
+	# The watchdog's own update moved the head: still the same episode, in cooldown.
+	assert (entry["route"], entry["reason_hold"], entry["attempts"]) == ("none", "route_cooldown", 1)
+	assert "new_episode" not in entry
+	state = _state_for(909, fp, 2, 3)
+	state["items"][f"909:{fp}"].update(head="f" * 40, route="update_branch", outcome="ok")
+	assert _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 10)}, state=state))["route"] == "heal_report"
+
+
+def test_poller_round4_guards() -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	body = _function(text, "run_pipeline_watchdog")
+	label_arm = body[body.index("      add_failure_label)"):body.index("      heal_report)")]
+	assert 'elif [ "${pr_reads}" -ge "${max_actions}" ]; then\n          outcome="skip reason=read_cap"' in label_arm
+	assert '"repos/${GITHUB_REPOSITORY}/pulls/${item}"' in label_arm and 'outcome="skip reason=head_moved"' in label_arm
+	assert label_arm.index("reason=head_moved") < label_arm.index('--add-label "${label}"')
+	assert '>> "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}"' in body
+	ladder = _function(text, "pipeline_watchdog_ladder_heal")
+	assert "reason=hold_state_unknown" in ladder and ladder.index("reason=hold_state_unknown") < ladder.index('-ge "${cap}"')
+	scan = _function(text, "run_unblock_scan")
+	assert '"${work_dir}/watchdog.json" > "${work_dir}/watchdog_unheld.json"' in scan
+	recovery = _function(text, "run_standalone_stall_recovery")
+	assert 'PIPELINE_WATCHDOG_ENROLL_SINCE_SEED="$(_pipeline_watchdog_enrolled_since "${issue_num}")"' in recovery
+	assert 'seed = os.environ.get("PIPELINE_WATCHDOG_ENROLL_SINCE_SEED", "").strip()' in recovery
+	assert 'state["status_since_ts"] = fresh_since' in recovery
