@@ -956,6 +956,84 @@ def test_ladder_shares_only_trusted_marker_enrollments() -> None:
 	assert body.index("reason=untrusted_enrollment_marker") < share
 
 
+REVIEW_CHECKOUT_STEPS = [{"name": "Set up job", "conclusion": "success"},
+	{"name": "Record GH_PAT budget at codex-agent start", "conclusion": "success"},
+	{"name": "Show disk usage (pre free-disk-space)", "conclusion": "success"},
+	{"name": "Free disk space", "conclusion": "success"},
+	{"name": "Show disk usage (post free-disk-space)", "conclusion": "success"},
+	{"name": "Checkout repo", "conclusion": "failure"},
+	{"name": "Run reviewer models", "conclusion": "skipped"},
+	{"name": "Post Checkout repo", "conclusion": "success"},
+	{"name": "Complete job", "conclusion": "success"}]
+FETCH_NOTES = [note("RPC failed; HTTP 408 curl 22 The requested URL returned error: 408"),
+	note("The process '/usr/bin/git' failed with exit code 128")]
+
+
+def test_review_job_checkout_fetch_failure_is_infra() -> None:
+	# The review wrapper's job runs disk preparation before a step named
+	# "Checkout repo" (.github/workflows/review_autofix.yml); a transient fetch
+	# failure there is checkout_fetch, so the head is re-dispatched.
+	fake = FakeGh([review_run(12, 1)], jobs={12: [job(120, steps=REVIEW_CHECKOUT_STEPS)]}, annotations={120: FETCH_NOTES})
+	assert _single(process(fake, [candidate(1)])) == ("dispatch", "checkout_fetch")
+	# The ci.yml predicate is unchanged: the review layout does not match it.
+	assert HELPER.job_failed_at_checkout(job(120, steps=REVIEW_CHECKOUT_STEPS)) is False
+	# An unknown step before the checkout fails closed.
+	odd = [{"name": "Run something else", "conclusion": "success"}] + REVIEW_CHECKOUT_STEPS
+	assert HELPER.job_failed_at_review_checkout(job(121, steps=odd)) is False
+	# A failure after the checkout is not a checkout failure.
+	later = [dict(step, conclusion="success") if step["name"] == "Checkout repo" else step for step in REVIEW_CHECKOUT_STEPS]
+	later[6] = {"name": "Run reviewer models", "conclusion": "failure"}
+	assert HELPER.job_failed_at_review_checkout(job(122, steps=later)) is False
+
+
+def test_classify_keeps_proven_runner_loss_when_another_log_is_missing() -> None:
+	# Job 84 is proven lost by a runner shutdown; job 85 has only a signal exit
+	# and its log is gone. The proven runner loss wins (a fresh dispatch).
+	for order in ((84, 85), (85, 84)):
+		fake = FakeGh(jobs={12: [job(n) for n in order]},
+			annotations={84: [note(SHUTDOWN), note("The operation was canceled.")],
+				85: [note("Process completed with exit code 137.")]}, log_missing=True)
+		with mock.patch.object(HELPER.subprocess, "run", side_effect=fake):
+			assert HELPER.classify_infra_crash(REPO, 12, read_logs=True, job_infra_classes=True, missing_log_unverified=True) == "runner_lost"
+
+
+def test_runner_lost_rerun_is_recorded_in_the_cycle_tracker(tmp_path: Path) -> None:
+	tracker = tmp_path / "tracker"
+	tracker.write_text("rb-judge:4\n", encoding="utf-8")
+	with mock.patch.dict(os.environ, {"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": str(tracker)}):
+		HELPER.review_runner_lost_record_rerun(5990)
+		assert HELPER.review_runner_lost_skip_prs() == {5990}
+	# Unset or missing file: nothing is written and nothing fails.
+	with mock.patch.dict(os.environ, {"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": str(tmp_path / "missing")}):
+		HELPER.review_runner_lost_record_rerun(1)
+	assert not (tmp_path / "missing").exists()
+	source = HELPER_PATH.read_text(encoding="utf-8")
+	start = source.index("def review_runner_lost_process(")
+	body = source[start:source.index("\ndef ", start + 1)]
+	assert '"rerun", "runner_lost")\n\t\t\treview_runner_lost_record_rerun(number)' in body
+
+
+def test_ladder_holds_unreadable_marker_hits_for_the_dead_review_pass() -> None:
+	script = POLLER.read_text(encoding="utf-8")
+	start = script.index("run_standalone_stall_recovery() {")
+	body = script[start:script.index("\n}\n", start)]
+	block = body.index('if [ "${_standalone_staged_support_cache_available}" = "false" ]')
+	assert body.index("reason=untrusted_enrollment_marker") < block
+	assert block < body.index('if [ "${has_marker}" -gt 0 ] && [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]]; then')
+	assert '"${marker_issues}"' in body[block:block + 400]
+
+
+def test_fallback_lookup_skips_prs_already_ineligible() -> None:
+	fakes = """
+_fetch_standalone_marker_issues_graphql() { printf 'search\\n' >> "${EVENTS}"; printf '%s' '{"state":[{"number":9}],"clarify":[]}'; }
+_fetch_candidate_issue_details_graphql() { printf 'details\\n' >> "${EVENTS}"; printf '%s' '{}'; }
+"""
+	for row, node in ((_row(1), _node(1, closing=((9, ("ai:done",)),))), (_row(1), _node(1, closing=((9, ("bug",)),), draft=True)),
+			(_row(1, cross=True), _node(1, closing=((9, ("bug",)),)))):
+		run = _run_pass([row], [node], pre_pass=fakes)
+		assert "search" not in run["events"] and "details" not in run["events"] and run["seen"] is None
+
+
 def test_empty_helper_answer_for_sent_candidates_is_logged() -> None:
 	run = _run_pass([_row(1)], [_node(1)], helper_out=[])
 	assert run["seen"] is not None and run["events"] == []

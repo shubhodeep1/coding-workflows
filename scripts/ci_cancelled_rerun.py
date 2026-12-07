@@ -401,6 +401,45 @@ def job_failed_at_checkout(job: dict) -> bool:
 		or step["name"] == "Complete job" for step in steps[failed_index + 1:])
 
 
+# Issue #10739 (review-dead-pr): the review wrapper's codex-agent job
+# (.github/workflows/review_autofix.yml) names its checkout step
+# "Checkout repo" and runs these preparation steps before it, so
+# job_failed_at_checkout (built for ci.yml's layout) never matches it.
+REVIEW_CHECKOUT_STEP_NAME = "Checkout repo"
+REVIEW_CHECKOUT_PREPARATION_STEPS = (
+	"Set up job",
+	"Record GH_PAT budget at codex-agent start",
+	"Show disk usage (pre free-disk-space)",
+	"Free disk space",
+	"Show disk usage (post free-disk-space)",
+)
+
+
+def job_failed_at_review_checkout(job: dict) -> bool:
+	# Issue #10739: job_failed_at_checkout for the review job's layout. True
+	# only when the first failed step is the review checkout step (or the
+	# CI checkout name / `Run actions/checkout` prefix), every step before it
+	# is one of REVIEW_CHECKOUT_PREPARATION_STEPS and succeeded, and
+	# everything after it was skipped apart from cleanup steps. Fails closed
+	# on a missing or malformed `steps` list. Used only by classify_infra_crash
+	# with job_infra_classes=True; ci.yml callers keep job_failed_at_checkout.
+	steps = job.get("steps")
+	if not isinstance(steps, list) or not steps \
+			or any(not isinstance(step, dict) or not isinstance(step.get("name"), str) for step in steps):
+		return False
+	failed_index = next((index for index, step in enumerate(steps) if step.get("conclusion") == "failure"), None)
+	if failed_index is None:
+		return False
+	name = steps[failed_index]["name"]
+	if name not in (REVIEW_CHECKOUT_STEP_NAME, CHECKOUT_STEP_NAME) and not name.startswith(CHECKOUT_STEP_PREFIX):
+		return False
+	if any(step["name"] not in REVIEW_CHECKOUT_PREPARATION_STEPS or step.get("conclusion") != "success"
+			for step in steps[:failed_index]):
+		return False
+	return all(step.get("conclusion") == "skipped" or step["name"].startswith("Post ")
+		or step["name"] == "Complete job" for step in steps[failed_index + 1:])
+
+
 def checkout_fetch_annotations(annotations: list[dict]) -> bool:
 	messages = [item["message"].strip() for item in annotations]
 	return bool(messages) \
@@ -1811,6 +1850,28 @@ def review_runner_lost_skip_prs() -> set[int]:
 	return {int(line.strip()) for line in text.splitlines() if re.fullmatch(r"[1-9][0-9]{0,9}", line.strip())}
 
 
+def review_runner_lost_record_rerun(number: int) -> None:
+	"""Append ``number`` to REVIEW_RUNNER_LOST_SKIP_PRS_FILE after an accepted rerun.
+
+	Issue #10739: the dead-review pass later in the same tick reads that
+	cycle-local tracker (review_runner_lost_skip_prs), so a review this pass
+	just restarted is not also re-dispatched or escalated
+	(dispatched_this_tick), and _dispatch_review_for_conflicts does not
+	dispatch a duplicate. Best effort: an unset or missing file, or a failed
+	write, changes nothing else.
+	"""
+	path = os.environ.get("REVIEW_RUNNER_LOST_SKIP_PRS_FILE", "").strip()
+	if not path or not positive_number(number):
+		return
+	try:
+		if not Path(path).is_file():
+			return
+		with open(path, "a", encoding="utf-8") as handle:
+			handle.write(f"{number}\n")
+	except OSError:
+		return
+
+
 def review_head_committed_at(repo: str, sha: str) -> datetime:
 	"""One git commit GET: the committer date of ``sha``; ValueError when unreadable."""
 	result = subprocess.run(
@@ -2088,6 +2149,7 @@ def review_runner_lost_process(repo: str, enabled: bool, dry_run: bool, now: dat
 			review_runner_lost_decision(number, log_head, run_id, "skipped", reason)
 		elif rerun_failed_jobs(repo, run_id):
 			review_runner_lost_decision(number, pr_head, run_id, "rerun", "runner_lost")
+			review_runner_lost_record_rerun(number)
 		else:
 			review_runner_lost_decision(number, pr_head, run_id, "skipped", "rerun_refused")
 
@@ -2332,7 +2394,8 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		stays "genuine".
 	- ``job_infra_classes``: a judged job also counts as infrastructure when
 		it failed at the checkout step with only checkout-fetch annotations
-		(job_failed_at_checkout + checkout_fetch_annotations: verdict
+		(job_failed_at_checkout, or job_failed_at_review_checkout for the
+		review job's layout, + checkout_fetch_annotations: verdict
 		"checkout_fetch") or ran no step and every failure annotation is the
 		ACTION_RESOLUTION_MESSAGE text (verdict "action_resolution"). Both use
 		the job and annotation data already read (no extra API read).
@@ -2342,14 +2405,16 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		proven to be a runner death, and the caller can end the head with one
 		escalation instead of re-classifying it. A job whose only failure is the
 		panel's generic exit 1 still gives "genuine" when its log is gone, and a
-		job already proven "memory_limit", "checkout_fetch" or
-		"action_resolution" (in any job of the run) keeps that verdict. The remaining failed jobs are still
+		job already proven "memory_limit", "checkout_fetch",
+		"action_resolution" or a runner loss (in any job of the run) keeps
+		that verdict. The remaining failed jobs are still
 		judged after a missing log, so any genuine failure among them still
 		gives "genuine". Callers that set this flag must handle "log_missing".
 	Precedence: "genuine" (any job) > "memory_limit" > "checkout_fetch" /
-	"action_resolution" (the first one seen) > "log_missing" > "runner_lost":
-	a class proven on any job of the run keeps its verdict when another job's
-	log is missing.
+	"action_resolution" (the first one seen) > "runner_lost" proven on a job
+	> "log_missing" > "runner_lost": a class proven on any job of the run
+	(a runner loss included) keeps its verdict when another job's log is
+	missing.
 
 	Reads one attempt of a run: one jobs GET plus at most
 	MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, with ``read_logs`` (review
@@ -2397,6 +2462,7 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			return "genuine"
 		memory_limit = False
 		log_missing = False
+		runner_lost_proven = False
 		job_class = ""
 		for job in failed:
 			if out_of_time():
@@ -2406,9 +2472,11 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			messages = [item["message"].strip() for item in annotations]
 			if any(runner_loss_message(text) for text in messages) \
 					and all(runner_loss_message(text) or text == SHUTDOWN_COMPANION_MESSAGE for text in messages):
+				runner_lost_proven = True
 				continue
 			if job_infra_classes:
-				if job_failed_at_checkout(job) and checkout_fetch_annotations(annotations):
+				if (job_failed_at_checkout(job) or job_failed_at_review_checkout(job)) \
+						and checkout_fetch_annotations(annotations):
 					job_class = job_class or "checkout_fetch"
 					continue
 				if job_ran_no_steps(job) and messages \
@@ -2451,16 +2519,17 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			if not log_memory_limit:
 				return "genuine"
 			memory_limit = True
-		# One rule for every proven infrastructure class: a memory-cap kill or a
-		# checkout_fetch / action_resolution failure proven on another job of
-		# the run keeps its verdict rather than becoming log_missing (a missing
-		# log proves nothing either way; the dispatch stays bounded by the
-		# caller's per-head cap). Only a run with no proven class is log_missing.
+		# One rule for every proven infrastructure class: a memory-cap kill, a
+		# checkout_fetch / action_resolution failure or a runner loss proven on
+		# another job of the run keeps its verdict rather than becoming
+		# log_missing (a missing log proves nothing either way; the dispatch
+		# stays bounded by the caller's per-head cap). Only a run with no
+		# proven class is log_missing.
 		if memory_limit:
 			return "memory_limit"
 		if job_class:
 			return job_class
-		return "log_missing" if log_missing else "runner_lost"
+		return "log_missing" if log_missing and not runner_lost_proven else "runner_lost"
 	except ValueError:
 		return "unverified"
 	except (OSError, subprocess.TimeoutExpired):

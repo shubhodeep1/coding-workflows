@@ -33597,6 +33597,14 @@ run_standalone_stall_recovery() {
       if [[ "${_std_marker_any}" =~ ^[0-9]+$ ]] && [ "${_std_marker_any}" -gt 0 ]; then
         echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
       fi
+      # Issue #10739: a marker-search hit whose comments could not be read is
+      # unproven either way. The ladder skips it, but the dead-review pass
+      # holds the PRs closing it for this tick, as its own fallback lookup
+      # does for an unreadable hit (only a skip; nothing is dispatched).
+      if [ "${_standalone_staged_support_cache_available}" = "false" ] && [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]] \
+        && printf '%s' "${marker_issues}" | jq -e --arg n "${issue_num}" 'any(.[]?; ((.number? // "") | tostring) == $n)' >/dev/null 2>&1; then
+        _STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -c --argjson n "${issue_num}" '. + [$n] | unique' 2>/dev/null || printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}")"
+      fi
       continue
     fi
     # Issue #10739: a trusted enrollment marker; the dead-review pass yields.
@@ -46720,8 +46728,9 @@ run_review_dead_pr_retry_pass() {
 	# leaves the marker-enrolled numbers in _STANDALONE_LADDER_MARKER_ISSUES_JSON
 	# when it ran in this shell (full poller). Otherwise, and only when some
 	# open PR with a pending head gate has a closing issue, the same batched
-	# helper is called once here; PRs without a pending gate can never be
-	# candidates, so their closing issues are neither searched nor read.
+	# helper is called once here; PRs without a pending gate (or already
+	# linked by label, draft, or from a fork) can never be candidates, so
+	# their closing issues are neither searched nor read.
 	# A search hit counts only after the ladder's own trusted-author check
 	# (#10337): the hits that are closing issues of such a PR are read once
 	# through the batched _fetch_candidate_issue_details_graphql, and an issue
@@ -46737,14 +46746,14 @@ run_review_dead_pr_retry_pass() {
 	# ladder-owned for this tick: only the PRs that close it are skipped
 	# (linked_pipeline_issue), every other PR proceeds.
 	if [ -z "${_STANDALONE_LADDER_MARKER_ISSUES_JSON+x}" ] \
-		&& printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -e -s 'any(.[]; ((.gate_status.state? // "") == "PENDING") and (((.closing_numbers? // []) | length) > 0))' >/dev/null 2>&1; then
+		&& printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -e -s 'any(.[]; ((.gate_status.state? // "") == "PENDING") and (.linked_pipeline? == false) and (.draft? == false) and ((.cross? // "") == "false") and (((.closing_numbers? // []) | length) > 0))' >/dev/null 2>&1; then
 		_STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
 		if declare -F _fetch_standalone_marker_issues_graphql >/dev/null 2>&1 \
 			&& declare -F _fetch_candidate_issue_details_graphql >/dev/null 2>&1; then
 			dead_marker_hits="$(_fetch_standalone_marker_issues_graphql 2>/dev/null | jq -c '[((.state // []) + (.clarify // []))[]? | .number? | numbers] | unique' 2>/dev/null || true)"
 			printf '%s' "${dead_marker_hits}" | jq -e 'type == "array"' >/dev/null 2>&1 || dead_marker_hits='[]'
 			dead_marker_hits="$(printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -c -s --argjson hits "${dead_marker_hits}" \
-				'[.[] | select((.gate_status.state? // "") == "PENDING") | (.closing_numbers? // [])[]? | numbers] | unique | map(select(. as $n | $hits | index($n) != null))' 2>/dev/null || echo '[]')"
+				'[.[] | select(((.gate_status.state? // "") == "PENDING") and (.linked_pipeline? == false) and (.draft? == false) and ((.cross? // "") == "false")) | (.closing_numbers? // [])[]? | numbers] | unique | map(select(. as $n | $hits | index($n) != null))' 2>/dev/null || echo '[]')"
 			if printf '%s' "${dead_marker_hits}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
 				dead_marker_details="$(_fetch_candidate_issue_details_graphql "${dead_marker_hits}" 2>/dev/null || true)"
 				# Slurped, so an empty (failed) read is [] and every hit stays unresolved.
