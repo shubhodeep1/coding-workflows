@@ -32,8 +32,12 @@ Kinds (`kind` in the output; 0 is never listed):
      for the same head (the last line of an "AI autofix editor summary"
      comment, the review gate's rule) -> `unblock_route reason=capped_head`
   5  newest completed clarify / plan / implement / review run failed, was
-     cancelled or timed out, left no failure label, and no label changed
-     since it ended -> `add_failure_label`
+     cancelled or timed out, left no failure label, no label changed since it
+     ended and the item carries no phase label past that family's run
+     (FAMILY_MOVED_ON_LABELS) -> `add_failure_label`
+  A PR with a required check in progress on its current head routes nothing
+  (`checks_running`), whatever its kind. A cap marker counts only as the last
+  line of a trusted comment, as the review gate writes it.
   6  waiting on a person (`ai:needs-human`, `ai:scope-blocked`,
      `ai:destructive-blocked`, `ai:blocked` with a trusted "human input
      required" comment, an untrusted author's engine-labelled issue) or on a
@@ -135,6 +139,16 @@ FAILURE_LABEL_BY_FAMILY = {
 	# Clarification Q3:A: the poller re-issues ai:implementation-failed itself.
 	"implement": "ai:implementation-failed",
 	"review": "ai:review-autofix-failed",
+}
+# Phase labels past each family's run: an item carrying one moved on (a plan
+# run posts its plan and moves the issue to ai:awaiting-approval before a later
+# step fails), so kind 5 never labels it. Measured on the item's current labels
+# because the run's own relabel happens before its end.
+FAMILY_MOVED_ON_LABELS = {
+	"clarify": frozenset({"ai:planning", "ai:awaiting-approval", "ai:implementing", "ai:done", "ai:ready-to-merge", "ai:review-blocked"}),
+	"plan": frozenset({"ai:awaiting-approval", "ai:implementing", "ai:done", "ai:ready-to-merge", "ai:review-blocked"}),
+	"implement": frozenset({"ai:done", "ai:ready-to-merge", "ai:review-blocked"}),
+	"review": frozenset(),
 }
 FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out")
 FAILED_CHECK_STATES = ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED")
@@ -561,6 +575,12 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 	if is_pr:
 		if info is None:
 			return None, "no_details", 0
+		# A required check running on the current head is a run in progress:
+		# no route for the PR at all (an update-branch would supersede it, and
+		# a capped-head or failed-review route would act on a head under test).
+		if any(isinstance(check, dict) and check.get("required") and str(check.get("status") or "").upper() == "IN_PROGRESS"
+				for check in pr.get("checks") or []):
+			return None, "checks_running", 0
 		# Kind 3: auto-merge on, not merged.
 		enabled_at = _time(pr.get("auto_merge_enabled_at"))
 		budget = int(config["automerge_stuck_minutes"])
@@ -614,7 +634,10 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 					# A trusted clean review of this head, newer than any cap marker
 					# (the gate's rule: editor summary, marker on its last line).
 					break
-				match = CAP_MARKER_RE.search(body)
+				# The producer writes the cap as its comment's last line
+				# (scripts/review_autofix_step_fingerprint_cap_block.sh); an inline
+				# quotation of an older cap ("First error") does not count.
+				match = CAP_MARKER_RE.match(_last_line(body))
 				if match and match.group(1) == head:
 					# A green review run is no proof the head was reviewed: the cap
 					# gate itself ends `success` without a reviewer
@@ -680,6 +703,8 @@ def _failed_run_entry(number: int, is_pr: bool, family: str, runs: list, labels:
 		return None
 	label = FAILURE_LABEL_BY_FAMILY[family]
 	if label in labels or any(name.endswith("-failed") for name in labels):
+		return None
+	if labels & FAMILY_MOVED_ON_LABELS.get(family, frozenset()):
 		return None
 	started = _time(newest.get("created_at"))
 	ended = _time(newest.get("updated_at")) or started
@@ -762,11 +787,14 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 				recorded = {}
 				entry["new_episode"] = True
 			elif entry.get("is_pr") and entry.get("head") and SHA_RE.match(str(recorded.get("head") or "")) \
-					and recorded["head"] != entry["head"] and recorded.get("route") != "update_branch":
+					and recorded["head"] != entry["head"] \
+					and not (recorded.get("route") == "update_branch" and recorded.get("outcome") == "ok"):
 				# A new PR head gets its own recovery attempts and heal latch, except
-				# after the watchdog's own update-branch: moving the head is that
-				# route's expected effect, and resetting there would update a PR on
-				# a busy base every tick without ever reaching the attempt cap.
+				# after the watchdog's own successful update-branch: moving the head
+				# is that route's expected effect, and resetting there would update a
+				# PR on a busy base every tick without ever reaching the attempt cap.
+				# A failed or deferred update moved nothing, so a new head then is
+				# someone else's push and starts its own episode.
 				recorded = {}
 				entry["new_episode"] = True
 			attempts = recorded.get("attempts") if isinstance(recorded.get("attempts"), int) else 0

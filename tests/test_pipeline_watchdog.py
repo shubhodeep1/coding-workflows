@@ -750,3 +750,57 @@ def test_poller_round4_guards() -> None:
 	assert 'PIPELINE_WATCHDOG_ENROLL_SINCE_SEED="$(_pipeline_watchdog_enrolled_since "${issue_num}")"' in recovery
 	assert 'seed = os.environ.get("PIPELINE_WATCHDOG_ENROLL_SINCE_SEED", "").strip()' in recovery
 	assert 'state["status_since_ts"] = fresh_since' in recovery
+
+
+# --- review fixes, round 5 (#10796 autofix) ---------------------------------------
+
+def test_kind5_skips_an_item_that_moved_past_the_failed_family() -> None:
+	# The plan run posted its plan and moved the issue to awaiting approval, then a later step failed.
+	runs = [_run("Internal: AI Plan [issue:5]", "failure", 2)]
+	details = {"5": {"labeled": [{"label": "ai:awaiting-approval", "created_at": _iso(1.95)}], "comments": []}}
+	result = _classify([_issue(5, ["ai:awaiting-approval"], created_hours_ago=6)], details, runs)
+	assert all(entry["kind"] != 5 for entry in result["items"])
+	# An implement run that failed while the issue is still implementing is labelled.
+	impl = {"5": {"labeled": [{"label": "ai:implementing", "created_at": _iso(5)}], "comments": []}}
+	entry = _only(_classify([_issue(5, ["ai:implementing"], created_hours_ago=6)], impl, [_run("AI Implement [issue:5]", "failure", 2)]))
+	assert entry["label"] == "ai:implementation-failed"
+
+
+def test_running_required_check_blocks_every_pr_route() -> None:
+	running = [{"name": "ci", "required": True, "status": "IN_PROGRESS", "conclusion": None}]
+	# BEHIND: no update-branch while the required check runs.
+	assert _classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 5, running)})["skipped"] == {"checks_running": 1}
+	# BLOCKED with an old cap marker: no capped-head route while the required check runs.
+	cap = f"<!-- review-autofix-failure-cap:v1 head={HEAD} fp=0123 reason=same_failure count=3 -->"
+	assert _classify([_issue(8, pr=True)], {"8": _pr_info("BLOCKED", 5, running, comments=[_comment(cap, 3)])})["skipped"] == {"checks_running": 1}
+	# A non-required running check does not hold the PR.
+	optional = [dict(running[0], required=False)]
+	assert _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 5, optional)}))["route"] == "update_branch"
+
+
+def test_kind4_inline_cap_quotation_does_not_count() -> None:
+	quoted = f"Earlier: <!-- review-autofix-failure-cap:v1 head={HEAD} fp=0123 reason=same_failure count=3 -->\nResolved since."
+	assert _classify([_issue(8, pr=True)], {"8": _pr_info(comments=[_comment(quoted, 3)])})["skipped"] == {"not_stalled": 1}
+
+
+def test_failed_or_deferred_update_branch_does_not_hold_a_new_head() -> None:
+	fp = wd.fingerprint(3, "automerge_behind", "none")
+	for outcome in ("failed", "deferred"):
+		state = _state_for(909, fp, 2, 3)
+		state["items"][f"909:{fp}"].update(head="f" * 40, route="update_branch", outcome=outcome)
+		entry = _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 10)}, state=state))
+		assert (entry["route"], entry["attempts"], entry["new_episode"]) == ("update_branch", 0, True), outcome
+
+
+def test_poller_round5_guards() -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	recovery = _function(text, "run_standalone_stall_recovery")
+	# The enrollment seed only backdates the `no_labels` phase it was recorded for.
+	assert 'fresh_since = int(seed) if phase == "no_labels" and seed.isdigit()' in recovery
+	ladder = _function(text, "pipeline_watchdog_ladder_heal")
+	# Without the helper, the pending ladder report is still kept (jq), so the hourly retry finds it.
+	fallback = ladder.index("if [ ! -f scripts/pipeline_watchdog.py ]; then")
+	assert fallback < ladder.index("python3 scripts/pipeline_watchdog.py record")
+	assert '> "${PIPELINE_WATCHDOG_STATE_FILE}.tmp"' in ladder[fallback:]
+	body = _function(text, "run_pipeline_watchdog")
+	assert body.count("comments(last: 30) { totalCount nodes { author { login } body createdAt url } }") == 2

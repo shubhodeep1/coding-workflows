@@ -8560,7 +8560,10 @@ def test_judge_substitutes_watchdog_stall_only_from_the_marker() -> None:
 	assert 'stop --labels-json "$(cat "${RUNTIME_DIR}/labels.json")" --watchdog-stall)"' in main
 	assert 'outcome=watchdog_stop' in main and 'reason=watchdog_marker_${watchdog_marker_state}' in main
 	# The pre-action recheck keeps a watchdog item a watchdog item only while it has no block label.
-	assert '[ "${watchdog_stall_substituted}" != "true" ] || recheck_watchdog_args=(--watchdog-stall)' in main
+	recheck = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	assert "local -a recheck_watchdog_args=(--watchdog-stall)" in recheck
+	# The kill switch and dry-run stop the substitution from posted markers.
+	assert 'reason=watchdog_disabled' in main and '${PIPELINE_WATCHDOG_ENABLED:-true}' in main and '${PIPELINE_WATCHDOG_DRY_RUN:-false}' in main
 
 
 def test_watchdog_stall_issue_resumes_and_close_recheck_revalidates_the_marker() -> None:
@@ -8573,9 +8576,9 @@ def test_watchdog_stall_issue_resumes_and_close_recheck_revalidates_the_marker()
 	assert not any(op.get("op") == "remove_label" for op in ops)
 	assert actions.reset_ops(dict(base, has_plan=False), "retry") == [{"op": "comment", "issue": 5, "body": "/reclarify"}]
 	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
-	main = text[text.index("unblock_main()\n{"):]
-	recheck = main.index('item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}"')
-	assert main.index("detail=stop_changed") < recheck < main.index("detail=watchdog_marker_")
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	recheck = body.index('item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}"')
+	assert body.index("detail=stop_changed") < recheck < body.index("detail=watchdog_marker_")
 
 
 def test_watchdog_stall_issue_with_an_open_pr_is_routed_through_the_pr(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -8593,11 +8596,11 @@ def test_watchdog_stall_issue_with_an_open_pr_is_routed_through_the_pr(monkeypat
 
 def test_watchdog_close_recheck_requires_the_kind2_phase_label() -> None:
 	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
-	main = text[text.index("unblock_main()\n{"):]
-	marker_check = main.index("detail=watchdog_marker_")
-	phase_check = main.index("detail=watchdog_phase_moved")
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	marker_check = body.index("detail=watchdog_marker_")
+	phase_check = body.index("detail=watchdog_phase_moved")
 	assert marker_check < phase_check
-	assert 'if [ "${recheck_marker_kind}" = "2" ]' in main and '"ai:validating"' in main[marker_check:phase_check]
+	assert 'if [ "${recheck_marker_kind}" = "2" ]' in body and '"ai:validating"' in body[marker_check:phase_check]
 
 
 def test_implementation_pr_lookup_covers_watchdog_stall() -> None:
@@ -8614,9 +8617,9 @@ def test_implementation_pr_lookup_covers_watchdog_stall() -> None:
 
 def test_watchdog_kind2_recheck_compares_the_marker_phase_fingerprint() -> None:
 	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
-	main = text[text.index("unblock_main()\n{"):]
-	assert "printf '2|phase_budget_exceeded|%s' \"${recheck_label}\" | sha1sum | cut -c1-12" in main
-	assert 'recheck_marker_fp="${recheck_marker_kind#* }"' in main
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	assert "printf '2|phase_budget_exceeded|%s' \"${recheck_label}\" | sha1sum | cut -c1-12" in body
+	assert 'read -r recheck_marker_kind recheck_marker_fp _ <<< "${recheck_ref}"' in body
 
 
 def test_watchdog_stall_recheck_runs_for_every_verdict() -> None:
@@ -8624,6 +8627,39 @@ def test_watchdog_stall_recheck_runs_for_every_verdict() -> None:
 	# marker / head / phase recheck as a close before any action runs.
 	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
 	main = text[text.index("unblock_main()\n{"):]
-	gate = 'if [ "${verdict_name}" = "close" ] || [ "${watchdog_stall_substituted}" = "true" ]; then'
-	assert gate in main
-	assert main.index(gate) < main.index("detail=watchdog_marker_") < main.index("detail=watchdog_phase_moved")
+	call = 'if [ "${watchdog_stall_substituted}" = "true" ] && ! unblock_watchdog_stall_recheck; then'
+	# Before the first side effect: the `wait` hold, the reissue guard and the round marker.
+	assert main.index(call) < main.index('if [ "${verdict_name}" = "wait" ]; then')
+	assert main.index(call) < main.index('if [ "${verdict_name}" = "reissue" ]')
+	assert main.index(call) < main.index('marker_line="$(unblock_py')
+	# The recheck is bound to the marker the verdict was based on.
+	assert 'watchdog_marker_ref="$(unblock_watchdog_marker_ref "${RUNTIME_DIR}/item_comments.json"' in main
+	assert "detail=watchdog_marker_changed" in _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+
+
+def _judge_function_10796(text: str, name: str) -> str:
+	start = text.index(f"{name}()\n{{")
+	return text[start:text.index("\n}\n", start)]
+
+
+def _marker_ref(tmp_path: Path, comments: list[dict], item: str) -> str:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	func = _judge_function_10796(text, "unblock_watchdog_marker_ref") + "\n}\n"
+	path = tmp_path / "ref_comments.json"
+	path.write_text(json.dumps(comments), encoding="utf-8")
+	result = subprocess.run(["bash", "-c", func + f'\nunblock_watchdog_marker_ref "{path}" "{item}" pipeline-bot\n'],
+		capture_output=True, text=True, check=False)
+	return result.stdout.rstrip("\n")
+
+
+def test_watchdog_marker_ref_names_the_newest_trusted_marker(tmp_path: Path) -> None:
+	head = "a" * 40
+	older = {"user": {"login": "pipeline-bot"}, "created_at": "2026-12-07T01:00:00Z",
+		"body": f"x\n<!-- ai:pipeline-watchdog-route:v1 item=7 kind=3 reason=required_check_missing fp=0123456789ab head={head} -->"}
+	newer = {"user": {"login": "pipeline-bot"}, "created_at": "2026-12-07T02:00:00Z",
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=7 kind=2 reason=phase_budget_exceeded fp=bbbbbbbbbbbb -->"}
+	forged = {"user": {"login": "mallory"}, "created_at": "2026-12-07T03:00:00Z",
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=7 kind=4 reason=x fp=cccccccccccc -->"}
+	assert _marker_ref(tmp_path, [older], "7") == f"3 0123456789ab {head}"
+	assert _marker_ref(tmp_path, [older, newer, forged], "7") == "2 bbbbbbbbbbbb "
+	assert _marker_ref(tmp_path, [older], "8") == ""

@@ -32154,6 +32154,32 @@ pipeline_watchdog_ladder_heal() {
     # before its dispatch uses no slot.
     [ "${PIPELINE_WATCHDOG_HEAL_DISPATCHED}" != "true" ] || PIPELINE_WATCHDOG_TICK_WRITES=$(( ${PIPELINE_WATCHDOG_TICK_WRITES:-0} + 1 ))
   fi
+  if [ ! -f scripts/pipeline_watchdog.py ]; then
+    # The helper is staged per tick and is missing now (the tick's watchdog
+    # skipped with support_missing, which is when the report waits as
+    # `pending`): keep the record with jq so the hourly retry finds it once
+    # the helper is back. Same entry shape as `pipeline_watchdog.py record`.
+    local ladder_now ladder_state
+    ladder_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mkdir -p "$(dirname -- "${PIPELINE_WATCHDOG_STATE_FILE}")" 2>/dev/null || true
+    ladder_state='{"schema":"pipeline_watchdog_state.v1","items":{},"needs_action":[]}'
+    if jq -e '.schema == "pipeline_watchdog_state.v1" and (.items | type == "object")' "${PIPELINE_WATCHDOG_STATE_FILE}" >/dev/null 2>&1; then
+      ladder_state="$(cat "${PIPELINE_WATCHDOG_STATE_FILE}")"
+    fi
+    if ! printf '%s' "${ladder_state}" | jq -c --arg k "${ladder_key}" --arg now "${ladder_now}" --arg outcome "${ladder_outcome}" \
+        --arg phase "${ladder_phase}" --argjson ladder_count "${ladder_count}" '
+        .updated_at = $now
+        | .items[$k] = ((.items[$k] // {attempts: 0, first_ts: $now, heal_sent: false, history: []})
+          + {last_ts: $now, kind: 7, route: "heal_report", outcome: $outcome, reason: "ladder_exhausted", ladder_count: $ladder_count}
+          | (if ($phase | test("^[a-z0-9][a-z0-9_:.-]{0,59}$")) then .phase = $phase else . end)
+          | (if $outcome == "ok" then .heal_sent = true else . end)
+          | .history = (((.history // []) + [{route: "heal_report", ts: $now}]) | .[-20:]))' \
+        > "${PIPELINE_WATCHDOG_STATE_FILE}.tmp" 2>/dev/null \
+      || ! mv -f "${PIPELINE_WATCHDOG_STATE_FILE}.tmp" "${PIPELINE_WATCHDOG_STATE_FILE}"; then
+      echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=state_write_failed"
+    fi
+    return 0
+  fi
   local ladder_routed
   ladder_routed="$(mktemp 2>/dev/null)" || return 0
   jq -cn --argjson item "${issue_num}" --arg fp "${ladder_fp}" --arg outcome "${ladder_outcome}" --arg phase "${ladder_phase}" \
@@ -32318,9 +32344,9 @@ run_pipeline_watchdog() {
       [[ "${n}" =~ ^[1-9][0-9]*$ ]] || continue
       fragment="${fragment} i${n}: issueOrPullRequest(number: ${n}) { __typename
         ... on Issue { timelineItems(last: 30, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename ... on LabeledEvent { createdAt label { name } } ... on UnlabeledEvent { createdAt label { name } } } }
-          comments(last: 30) { totalCount nodes { author { login } body createdAt } } }
+          comments(last: 30) { totalCount nodes { author { login } body createdAt url } } }
         ... on PullRequest { timelineItems(last: 30, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename ... on LabeledEvent { createdAt label { name } } ... on UnlabeledEvent { createdAt label { name } } } }
-          comments(last: 30) { totalCount nodes { author { login } body createdAt } }
+          comments(last: 30) { totalCount nodes { author { login } body createdAt url } }
           headRefOid isDraft isCrossRepository mergeStateStatus autoMergeRequest { enabledAt }
           commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename
             ... on CheckRun { name status conclusion startedAt isRequired(pullRequestNumber: ${n}) }
@@ -34535,9 +34561,11 @@ state = json.loads(sys.argv[1])
 phase = sys.argv[2]
 now = int(time.time())
 # Issue #10796: a fresh state of an issue the pipeline watchdog enrolled starts
-# its window at the stall start the watchdog saw, never in the future.
+# its window at the stall start the watchdog saw, never in the future, and only
+# while the issue is still in the `no_labels` phase it was enrolled for (a phase
+# entered since then starts now, like any other new phase).
 seed = os.environ.get("PIPELINE_WATCHDOG_ENROLL_SINCE_SEED", "").strip()
-fresh_since = int(seed) if seed.isdigit() and 0 < int(seed) <= now and not state.get("status_since_ts") else now
+fresh_since = int(seed) if phase == "no_labels" and seed.isdigit() and 0 < int(seed) <= now and not state.get("status_since_ts") else now
 last = state.get("last_seen_phase", "")
 if phase != last:
     state["last_seen_phase"] = phase
