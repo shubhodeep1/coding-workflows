@@ -413,6 +413,18 @@ REVIEW_CHECKOUT_PREPARATION_STEPS = (
 	"Free disk space",
 	"Show disk usage (post free-disk-space)",
 )
+# The same job's second checkout (actions/checkout of the workflow support
+# source into .codex-workflow-src) runs after "Checkout repo" and these steps,
+# still before any reviewer step, so a fetch failure there is the same
+# infrastructure class.
+REVIEW_SUPPORT_CHECKOUT_STEP_NAME = "Checkout workflow support source"
+REVIEW_SUPPORT_CHECKOUT_PREPARATION_STEPS = (
+	"Reject project OpenCode configuration before agent setup",
+	"Require safe-path Python before PR-tree helpers",
+	"Show disk usage (post checkout)",
+	"Configure git auth for memory helper clones",
+	"Resolve workflow support ref",
+)
 
 
 def job_failed_at_review_checkout(job: dict) -> bool:
@@ -436,6 +448,14 @@ def job_failed_at_review_checkout(job: dict) -> bool:
 	if failed_index is None:
 		return False
 	name = steps[failed_index]["name"]
+	if name == REVIEW_SUPPORT_CHECKOUT_STEP_NAME:
+		# The support-source checkout: every earlier step succeeded, "Checkout
+		# repo" among them, and each is a known step that runs before it.
+		allowed = REVIEW_CHECKOUT_PREPARATION_STEPS + (REVIEW_CHECKOUT_STEP_NAME,) \
+			+ REVIEW_SUPPORT_CHECKOUT_PREPARATION_STEPS
+		return any(step["name"] == REVIEW_CHECKOUT_STEP_NAME for step in steps[:failed_index]) \
+			and not any(step["name"] not in allowed or step.get("conclusion") != "success"
+				for step in steps[:failed_index])
 	if name not in (REVIEW_CHECKOUT_STEP_NAME, CHECKOUT_STEP_NAME) and not name.startswith(CHECKOUT_STEP_PREFIX):
 		return False
 	return not any(step["name"] not in REVIEW_CHECKOUT_PREPARATION_STEPS or step.get("conclusion") != "success"
@@ -445,15 +465,24 @@ def job_failed_at_review_checkout(job: dict) -> bool:
 # Issue #10739: a bookkeeping step that fails after the review checkout
 # failed adds this generic annotation to the same job.
 REVIEW_CHECKOUT_TAIL_EXIT_PATTERN = re.compile(r"Process completed with exit code [0-9]{1,3}\.\Z")
+# A `!cancelled()` step-script wrapper (e.g. "Post editor summary comment")
+# that runs after a failed checkout finds no staged support bundle and emits
+# this error; it is a consequence of the checkout failure, not a new one.
+REVIEW_CHECKOUT_TAIL_STEP_SCRIPT_PATTERN = re.compile(
+	r"review_autofix_step_[a-z0-9_]+\.sh not found in the staged support bundle or "
+	r"\.codex-workflow-src/scripts \(SCRIPT_REF=[^)\n]*\); cannot run step '[^'\n]*'\.\Z")
 
 
 def review_checkout_fetch_annotations(annotations: list[dict]) -> bool:
 	# Issue #10739: checkout_fetch_annotations for the review layout. The
 	# generic exit-code annotations of later bookkeeping steps are set aside;
+	# so is the step-script wrappers' "not found in the staged support
+	# bundle" error (the bundle cannot be staged without the checkout);
 	# the rest must still prove a checkout fetch failure (at least one strong
 	# message), so a job with no fetch evidence never matches.
 	kept = [item for item in annotations
-		if not REVIEW_CHECKOUT_TAIL_EXIT_PATTERN.fullmatch(item["message"].strip())]
+		if not REVIEW_CHECKOUT_TAIL_EXIT_PATTERN.fullmatch(item["message"].strip())
+		and not REVIEW_CHECKOUT_TAIL_STEP_SCRIPT_PATTERN.fullmatch(item["message"].strip())]
 	return checkout_fetch_annotations(kept)
 
 

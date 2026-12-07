@@ -1045,21 +1045,61 @@ def test_ladder_holds_unreadable_marker_hits_for_the_dead_review_pass() -> None:
 		assert json.loads(result.stdout) == json.loads(expected), (cache, issue, result.stdout)
 
 
+_LINKED_FAKES = """
+_fetch_candidate_issue_details_graphql() { printf 'details %s\\n' "$1" >> "${EVENTS}"; printf '%s' "${FAKE_DETAILS}"; }
+"""
+
+
+def _linked_details(labels: tuple[str, ...] = (), state: str = "open", number: int = 42) -> str:
+	return json.dumps({str(number): {"state": state, "labels": list(labels), "labels_complete": True,
+		"comments_available": True, "comments": []}})
+
+
 def test_ladder_linked_head_ref_and_implements_reference_are_skipped() -> None:
 	# The ladder also links a PR to issue N by head ref ai/issue-<n> or an
-	# explicit `Implements #N`; neither is a closing reference.
+	# explicit `Implements #N`; neither is a closing reference. The PR yields
+	# only when issue N is on the ladder (an open issue with a pipeline label).
 	row, node = _row(1), _node(1)
 	row["headRefName"] = node["headRefName"] = "ai/issue-42"
-	run = _run_pass([row], [node], helper_out=[_out(1, "dispatch", "runner_lost")])
-	assert run["seen"] is None and run["events"] == []
+	enrolled = _LINKED_FAKES + f"FAKE_DETAILS={shlex.quote(_linked_details(('ai:done',)))}"
+	run = _run_pass([row], [node], helper_out=[_out(1, "dispatch", "runner_lost")], pre_pass=enrolled)
+	assert run["seen"] is None and run["events"] == ["details [42]"]
 	assert run["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=linked_pipeline_issue"]
-	impl = _run_pass([_row(1)], [_node(1, body="Implements #42 for the blocked item.")], helper_out=[_out(1, "dispatch", "runner_lost")])
+	impl = _run_pass([_row(1)], [_node(1, body="Implements #42 for the blocked item.")], helper_out=[_out(1, "dispatch", "runner_lost")],
+		pre_pass=enrolled)
 	assert impl["seen"] is None
 	assert impl["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=linked_pipeline_issue"]
-	# A plain "Refs #42" or an "implementsX" word is no link.
-	for body in ("Refs #42", "reimplements #42"):
-		free = _run_pass([_row(1)], [_node(1, body=body)], helper_out=[])
+	# The same-repository forms of the reference count too.
+	for body in ("Implements o/r#42", "implements https://github.com/o/r/issues/42."):
+		held = _run_pass([_row(1)], [_node(1, body=body)], helper_out=[], pre_pass=enrolled)
+		assert held["seen"] is None, body
+	# A plain "Refs #42", an "implementsX" word or another repository is no link.
+	for body in ("Refs #42", "reimplements #42", "Implements other/repo#42", "Implements https://github.com/x/y/issues/42"):
+		free = _run_pass([_row(1)], [_node(1, body=body)], helper_out=[], pre_pass=enrolled)
 		assert free["seen"]["candidates"][0]["pr"] == 1, body
+		assert not any(e.startswith("details") for e in free["events"]), body
+
+
+def test_ladder_link_to_an_issue_the_ladder_does_not_follow_stays_eligible() -> None:
+	# An ordinary issue (no pipeline label, no marker) or a closed one is not on
+	# the ladder, so a PR that implements it is recovered by this pass.
+	for details in (_linked_details(), _linked_details(("bug",)), _linked_details(("ai:done",), state="closed")):
+		fakes = _LINKED_FAKES + f"FAKE_DETAILS={shlex.quote(details)}"
+		run = _run_pass([_row(1)], [_node(1, body="Implements #42")], helper_out=[_out(1, "dispatch", "runner_lost")], pre_pass=fakes)
+		assert run["seen"]["candidates"][0]["pr"] == 1, details
+		assert run["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=1 outcome=dispatched reason=runner_lost"], details
+	# A trusted enrollment marker puts the issue on the ladder.
+	marker = json.dumps({"42": {"state": "open", "labels": [], "labels_complete": True, "comments_available": True,
+		"comments": [{"id": 1, "body": "<!-- AI_STANDALONE_STALL_STATE_V1 {} -->", "author_association": "NONE", "user": {"login": LOGIN}}]}})
+	held = _run_pass([_row(1)], [_node(1, body="Implements #42")], helper_out=[], pre_pass=_LINKED_FAKES + f"FAKE_DETAILS={shlex.quote(marker)}")
+	assert held["seen"] is None
+	# An unreadable issue holds only the PR referencing it; another PR proceeds.
+	failed = _run_pass([_row(1), _row(2)], [_node(1, body="Implements #42"), _node(2, body="Implements #43")], helper_out=[],
+		pre_pass=_LINKED_FAKES + f"FAKE_DETAILS={shlex.quote(_linked_details(number=43))}")
+	assert [c["pr"] for c in failed["seen"]["candidates"]] == [2]
+	# Without the details helper every referencing PR is held (unproven).
+	nohelper = _run_pass([_row(1)], [_node(1, body="Implements #42")], helper_out=[])
+	assert nohelper["seen"] is None
 
 
 def test_fallback_lookup_skips_prs_with_an_excluded_label() -> None:
@@ -1086,6 +1126,39 @@ def test_empty_helper_answer_for_sent_candidates_is_logged() -> None:
 	run = _run_pass([_row(1)], [_node(1)], helper_out=[])
 	assert run["seen"] is not None and run["events"] == []
 	assert run["lines"] == ["REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=helper_error rc=0"]
+
+
+def test_fallback_lookup_skips_prs_held_or_with_a_foreign_gate() -> None:
+	fakes = """
+_fetch_standalone_marker_issues_graphql() { printf 'search\\n' >> "${EVENTS}"; printf '%s' '{"state":[{"number":9}],"clarify":[]}'; }
+_fetch_candidate_issue_details_graphql() { printf 'details\\n' >> "${EVENTS}"; printf '%s' '{}'; }
+"""
+	for node in (_node(1, closing=((9, ("bug",)),), title="[skip ai] wip"), _node(1, closing=((9, ("bug",)),), gate_creator="someone")):
+		run = _run_pass([_row(1)], [node], pre_pass=fakes)
+		assert "search" not in run["events"] and "details" not in run["events"] and run["seen"] is None
+
+
+def test_review_job_support_source_checkout_and_step_script_error_are_infra() -> None:
+	between = [{"name": n, "conclusion": "success"} for n in HELPER.REVIEW_SUPPORT_CHECKOUT_PREPARATION_STEPS]
+	head = [dict(step, conclusion="success") if step["name"] == "Checkout repo" else step for step in REVIEW_CHECKOUT_STEPS[:6]]
+	support = head + between + [{"name": "Checkout workflow support source", "conclusion": "failure"},
+		{"name": "Ensure workflow support source checkout", "conclusion": "skipped"},
+		{"name": "Post editor summary comment", "conclusion": "failure"}, {"name": "Complete job", "conclusion": "success"}]
+	assert HELPER.job_failed_at_review_checkout(job(124, steps=support)) is True
+	step_error = note("review_autofix_step_post_editor_summary.sh not found in the staged support bundle or .codex-workflow-src/scripts "
+		"(SCRIPT_REF=" + "c" * 40 + "); cannot run step 'Post editor summary comment'.")
+	fake = FakeGh([review_run(12, 1)], jobs={12: [job(124, steps=support)]},
+		annotations={124: FETCH_NOTES + [step_error, note("Process completed with exit code 1.")]})
+	assert _single(process(fake, [candidate(1)])) == ("dispatch", "checkout_fetch")
+	# The first checkout's follow-on step-script error is set aside the same way.
+	fake = FakeGh([review_run(12, 1)], jobs={12: [job(120, steps=REVIEW_CHECKOUT_STEPS)]}, annotations={120: FETCH_NOTES + [step_error]})
+	assert _single(process(fake, [candidate(1)])) == ("dispatch", "checkout_fetch")
+	# Without "Checkout repo" before it, or with an unknown earlier step, it fails closed.
+	assert HELPER.job_failed_at_review_checkout(job(125, steps=[s for s in support if s["name"] != "Checkout repo"])) is False
+	odd = support[:6] + [{"name": "Run reviewer models", "conclusion": "success"}] + support[6:]
+	assert HELPER.job_failed_at_review_checkout(job(126, steps=odd)) is False
+	# Neither set-aside annotation proves a fetch failure on its own.
+	assert HELPER.review_checkout_fetch_annotations([step_error]) is False
 
 
 if __name__ == "__main__":
