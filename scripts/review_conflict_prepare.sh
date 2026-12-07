@@ -129,7 +129,10 @@ for _conflict_prepare_ledger_path in .ai/review_issue_ledger .ai/review_runtime 
   while [[ "${_conflict_prepare_ledger_path}" == ./* ]]; do _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path#./}"; done
   _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path%/}"
   case "${_conflict_prepare_ledger_path}" in ""|/*|*..*) continue ;; esac
-  if [ -e "${_conflict_prepare_ledger_path}" ] && git check-ignore -q -- "${_conflict_prepare_ledger_path}" 2>/dev/null; then
+  # --no-index: check-ignore matches its argument against the index as a glob
+  # pathspec, so a tracked sibling (review1.txt for review[1].txt) would hide
+  # the ignore result. check-ignore rejects --literal-pathspecs / :(literal).
+  if [ -e "${_conflict_prepare_ledger_path}" ] && git check-ignore -q --no-index -- "${_conflict_prepare_ledger_path}" 2>/dev/null; then
     # Escape gitignore metacharacters (\ * ? [) so only the literal path is kept.
     _conflict_prepare_ledger_excludes+=(-e "/$(printf '%s' "${_conflict_prepare_ledger_path}" | sed 's/[\\*?[]/\\&/g')")
   fi
