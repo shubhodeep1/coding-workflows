@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "PR #10735 touched `auto_decisions.py`, `files_touched_scope_guard.py`, `orchestrate_poll_process.sh`, `stage_support_for_phase.sh`, and the `orchestrate_poll`, `plan` and `orchestrate_clarify_respond` workflows. Each of those had matching tests. Changing decision or scope semantics in only one of these places causes divergent behavior between phases.",
+  "fingerprint": "aa15ccf5492f1c4629679ee1c529a93869a8f68596db7bdf3371ad018bbbc575",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47773581036",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47773581036",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10734",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10772",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10774",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10797",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10741",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10778",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10792",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10799"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261207075603_7e5902893d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Scope-guard and auto-decision changes need to be wired through the poll, plan and clarify-respond workflows and their staging scripts, with tests for each.",
+  "timestamps": {
+    "created_at": "2026-12-07T07:56:03Z",
+    "promoted_at": "2026-12-07T07:56:37Z",
+    "superseded_at": null
+  }
+}
