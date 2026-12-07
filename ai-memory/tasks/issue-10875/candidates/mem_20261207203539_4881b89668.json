@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The repo does not say what PR #10855 changed. The re-issue path that opened this issue (`scripts/review_conflict_resolve.sh`, around lines 1031-1059, and `_provenance_line` in `scripts/unblock_actions.py`, around lines 750-756) puts only the instruction and the `ai:unblock-provenance:v1` marker in the body. That marker records the head as same-repo `shubhodeep1/coding-workflows` at `9dea4fe679a5c26d97c77d0299e43ba4ec08a6e5`, on branch `ai/issue-10817`, so the change can be read from git objects or the PR rather than guessed. Option B asks a human to paste data no one is waiting to give, which would loop. Option C cannot be shown from the repo: #10859 and #10864 were follow-ups to review findings on PR #10855 and PR #10860, not proof that #10855's own change reached main. C would also need the pipeline to close the issue, which it cannot do.\nQ2: Main's #10859 behaviour (each `SKIP_TESTS_JSON`/`SKIP_TESTS` entry is `.strip()`ped) and #10864 behaviour (`REPO_CHECKS_PLAIN_SKIP` / `REPO_CHECKS_PLAIN_CUSTOM` env handover) are both live in `workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2` (lines 16-21, 30-56, 70-96). `tests/test_validation_streaming_output.py` (lines 20-23) pins both, and `changelog.d/10859-repo-checks-skip-whitespace.md` and `changelog.d/10864-repo-checks-plain-fallback-env.md` record them. Both are later fixes for review findings on this same line of work, so they are the more refined behaviour. Keeping them is the lowest-risk choice and the change can be reversed.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - The provenance marker in the issue body: source_pr=10855, head_repo=shubhodeep1/coding-workflows, head_sha=9dea4fe679a5c26d97c77d0299e43ba4ec08a6e5, head branch `ai/issue-10817`\n    - workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2 (current main)\n    - tests/test_validation_streaming_output.py\n    - changelog.d/10859-repo-checks-skip-whitespace.md, changelog.d/10864-repo-checks-plain-fallback-env.md\n  steps:\n    - Read PR #10855's change from the full-depth checkout. Use the head commit `9dea4fe679a5c26d97c77d0299e43ba4ec08a6e5`, through `origin/ai/issue-10817` or `refs/pull/10855/head` if needed. Diff it against its merge-base with `origin/main`, and read PR #10855's linked issue #10817 for intent and acceptance criteria.\n    - Collect every file in that diff (the files_touched set), not just `40_repo_checks.sh.j2`.\n    - For each hunk, check whether current main already has the same behaviour: command `.strip()`, skip-entry `.strip()`, the plain-value env handover, or the streamed TAP-comment output with `PIPESTATUS` exit status. Drop hunks main already covers and port only what is missing onto current main.\n    - Add a changelog fragment `changelog.d/10817-<slug>.md` only if the ported change alters behaviour, and extend `tests/test_validation_streaming_output.py` (or the test file PR #10855 used) to cover the ported behaviour.\n    - If neither the head SHA nor issue #10817's body can be read, stop with `BLOCKED: PR #10855 diff (head 9dea4fe679a5) unreachable from checkout`. Do not invent a change.\n  replaces_acceptance_criterion: n/a\n  equivalence_argument: Porting the real diff, minus what main already has, is exactly what \"re-implement the change of PR #10855 on current main\" asks for.\n  reversibility: The result is a single PR on current main. Reverting that PR restores main's current template, tests and changelog.\n\nQ2: Not required (letter A). The planner ports only the parts of PR #10855 that are compatible. It leaves the #10859 strip-on-skip logic, the #10864 `REPO_CHECKS_PLAIN_*` env handover, their tests in `tests/test_validation_streaming_output.py`, and both changelog fragments unchanged. Any #10855 hunk that would undo those (for example splicing plain values back into a JSON literal, or comparing skip entries without trimming) is dropped, and the plan lists it as superseded.",
+  "fingerprint": "5e609cc6fe04dda3ed33d797ad2bcaa06bc4f891e10af4d06debd4c670a24481",
+  "lineage": {
+    "issue_number": 10875,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47911095195",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47911095195",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10875"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261207203539_4881b89668",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10875,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47911095195"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10875",
+  "timestamps": {
+    "created_at": "2026-12-07T20:35:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
