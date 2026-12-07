@@ -21,6 +21,10 @@
 #   4. heal_reproduce.sh runs them in the credential-free gate container
 #      with the planning HEAD as both tested commit and baseline.
 #   5. Every listed test must be not_reproduced/passes_at_failing_sha.
+#      When the only non-passing tests are not_reproduced/pre_existing (no
+#      unverified or timeout test), it ends blocked reason=env_red (#10720).
+#      Failed notes carry the detail, e.g. "(failed: regression)"; timeout
+#      notes have no detail token and stay "(timeout)".
 #   6. On pass: marker comment, close as completed, then the label swap (as
 #      implement.yml Guard 0), delete the progress comment. No Telegram page.
 #
@@ -38,7 +42,7 @@
 # Outputs: outcome=closed|blocked|skipped, note=<one line, at most 300 chars>.
 # Log (once per matching run):
 #   PLAN_NOTHING_TO_IMPLEMENT issue=<n> outcome=closed|blocked|skipped
-#     reason=passed|no_tests|failed|timeout|disabled tests=<k>[ detail=<[a-z_]+>]
+#     reason=passed|no_tests|failed|timeout|disabled|env_red tests=<k>[ detail=<[a-z_]+>]
 set -uo pipefail
 
 PNTI_REASON_LITERAL="work is already on the planning ref; nothing to implement"
@@ -106,7 +110,21 @@ esac
 
 pnti_note_failed()
 {
-	printf 'Verify: %s listed test(s) did not all pass on the planning ref (%s); the block stays.' "$1" "$2"
+	# Optional $3 is the detail token; with it the note reads "(failed: regression)".
+	# The leading text up to "(" is unchanged so existing readers keep matching.
+	local pnti_note_detail
+	pnti_note_detail="$(printf '%s' "${3:-}" | tr -cd 'a-z_' | cut -c1-64)"
+	if [ -n "${pnti_note_detail}" ]; then
+		printf 'Verify: %s listed test(s) did not all pass on the planning ref (%s: %s); the block stays.' "$1" "$2" "${pnti_note_detail}"
+	else
+		printf 'Verify: %s listed test(s) did not all pass on the planning ref (%s); the block stays.' "$1" "$2"
+	fi
+}
+# The env_red note must never contain the pass phrase that
+# scripts/unblock_judge.sh unblock_nothing_to_implement_verified matches.
+pnti_note_env_red()
+{
+	printf 'Verify: %s listed test(s) also fail in the gate container on the planning ref (pre_existing); this does not show missing work; the block stays.' "$1"
 }
 PNTI_NOTE_NO_TESTS="Verify: no tests found in the plan's ACCEPTANCE lines or the issue body; the block stays."
 
@@ -147,10 +165,10 @@ fi
 # 4. Run the tests: planning HEAD as tested commit and baseline.
 pnti_head="$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "${pnti_repo_dir}" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || pnti_head=""
 if ! [[ "${pnti_head}" =~ ^[0-9a-f]{40}$ ]]; then
-	pnti_finish blocked failed "${pnti_count}" head_unavailable "$(pnti_note_failed "${pnti_count}" failed)"
+	pnti_finish blocked failed "${pnti_count}" head_unavailable "$(pnti_note_failed "${pnti_count}" failed head_unavailable)"
 fi
 if [ ! -f "${pnti_reproduce}" ] || [ -L "${pnti_reproduce}" ]; then
-	pnti_finish blocked failed "${pnti_count}" support_missing "$(pnti_note_failed "${pnti_count}" failed)"
+	pnti_finish blocked failed "${pnti_count}" support_missing "$(pnti_note_failed "${pnti_count}" failed support_missing)"
 fi
 pnti_repro_json="${pnti_work}/repro.json"
 WORKFLOW_HEAL_REPRODUCE_TIMEOUT_SECS=600 timeout --kill-after=30s 900 \
@@ -168,16 +186,27 @@ pnti_verdict="$(jq -r --argjson want "${pnti_count}" '
 	elif ((.tests | type) != "array") or ((.tests | length) == 0) then "failed:" + ((.reason // "no_tests") | tostring)
 	elif (.tests | length) != $want then "failed:count_mismatch"
 	elif all(.tests[]; (.status == "not_reproduced") and (.reason == "passes_at_failing_sha")) then "passed:"
+	# AUD-001 (analysis/issue-pr-audit-2026-12-05.md, #10720): the container also
+	# fails these tests on the planning ref; env_red, not failed. Earlier branches
+	# already enforce schema, non-empty list, count and no timeout.
+	elif all(.tests[]; (.status == "not_reproduced") and ((.reason == "passes_at_failing_sha") or (.reason == "pre_existing")))
+		then "env_red:" + ([.tests[] | select(.reason == "pre_existing")] | length | tostring)
 	elif any(.tests[]; .status == "unverified") then "failed:" + ([.tests[] | select(.status == "unverified") | (.reason // "unverified") | tostring][0])
-	else "failed:"
+	# Detail: the first failure that is neither a pass nor pre_existing (the
+	# one that is not explained by the environment), e.g. "regression".
+	else "failed:" + ([.tests[] | select(((.status == "not_reproduced") and ((.reason == "passes_at_failing_sha") or (.reason == "pre_existing"))) | not) | (.reason // .status // "failed") | tostring][0] // "")
 	end' "${pnti_repro_json}" 2>/dev/null)" || pnti_verdict="failed:invalid_result"
 [ -n "${pnti_verdict}" ] || pnti_verdict="failed:invalid_result"
 pnti_kind="${pnti_verdict%%:*}"
 pnti_detail="$(printf '%s' "${pnti_verdict#*:}" | tr -cd 'a-z_' | cut -c1-64)"
 case "${pnti_kind}" in
 	passed) ;;
-	timeout) pnti_finish blocked timeout "${pnti_count}" "${pnti_detail}" "$(pnti_note_failed "${pnti_count}" timeout)" ;;
-	*) pnti_finish blocked failed "${pnti_count}" "${pnti_detail}" "$(pnti_note_failed "${pnti_count}" failed)" ;;
+	env_red)
+		pnti_env_red_count="${pnti_verdict#env_red:}"
+		[[ "${pnti_env_red_count}" =~ ^[1-9][0-9]{0,3}$ ]] || pnti_env_red_count="${pnti_count}"
+		pnti_finish blocked env_red "${pnti_count}" "" "$(pnti_note_env_red "${pnti_env_red_count}")" ;;
+	timeout) pnti_finish blocked timeout "${pnti_count}" "${pnti_detail}" "$(pnti_note_failed "${pnti_count}" timeout "${pnti_detail}")" ;;
+	*) pnti_finish blocked failed "${pnti_count}" "${pnti_detail}" "$(pnti_note_failed "${pnti_count}" failed "${pnti_detail}")" ;;
 esac
 
 # 6. Close on pass: comment, close, labels.

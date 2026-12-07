@@ -209,6 +209,8 @@
 #      UNBLOCK_JUDGE item= op=heal_already_fixed outcome=closed|judge|skip sibling= pr= status=|reason=
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=nothing_to_implement outcome=closed|skip reason=comment_failed|label_failed|close_failed
 #        (fixup=none on the #9946 no-wait path)
+#      UNBLOCK_JUDGE item= kind= stop= fixup=none op=nothing_to_implement outcome=skip reason=verify_failed
+#        (#10728: failed/timeout Verify note on the no-wait path; UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED)
 #      UNBLOCK_JUDGE item= kind= stop= fixup=none op=nothing_to_implement outcome=closed reason=verified_noop|outcome=skip reason=comment_failed|label_failed|close_failed
 #      UNBLOCK_JUDGE item= kind= stop= fixup= tracking= op=nothing_to_implement_orchestrator outcome=closed|skip reason=comment_failed|label_failed|close_failed|invalid_flag
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=fixup_delivered outcome=closed|resume|skip reason=|pr=
@@ -1025,6 +1027,39 @@ unblock_nothing_to_implement_verified()
 	' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1
 }
 
+# unblock_nothing_to_implement_verify_failed (#10728, AUD-001 part 2): 0 when
+# the newest trusted "Planning blocked" comment (pipeline login, first
+# non-blank line, CR removed, sorted by created_at: the selection of
+# unblock_nothing_to_implement_blocked and unblock_nothing_to_implement_verified)
+# has a `Verify: ` line whose note is failed or timeout (`did not all pass on
+# the planning ref (failed: <detail>)`, `(failed)` or `(timeout)`; see
+# pnti_note_failed in scripts/plan_nothing_to_implement_verify.sh, which writes
+# timeout notes without a detail; the match also accepts a `(timeout: ...)`
+# form in case a detail is added later). 1 otherwise: the env_red note,
+# the no_tests note, the pass note, no `Verify: ` line (blocks from before the
+# verify existed), or a missing/unreadable comments file all keep today's
+# close. The note must sit on its own `Verify: ` line, so the model-derived
+# `Reason:` text cannot satisfy it. Reads only the item_comments.json this run
+# already fetched; no API calls.
+unblock_nothing_to_implement_verify_failed()
+{
+	# jq -e exits 1 when no failed/timeout note is found; any higher exit
+	# (unreadable file, malformed JSON, filter error) still keeps today's close
+	# (fail-open) but leaves one stderr line so a broken check is visible.
+	local unti_vf_rc=0
+	jq -e --arg login "${UNBLOCK_LOGIN}" '
+		([.[] | select((.user.login // "") == $login)
+			| select(((.body // "") | split("\n") | map(rtrimstr("\r")) | map(select(test("\\S"))) | first // "") == "Planning blocked: human input required.")]
+			| sort_by(.created_at // "") | last // {}) as $block
+		| any((($block | .body // "") | split("\n")[] | rtrimstr("\r"));
+			startswith("Verify: ") and test("did not all pass on the planning ref \\((failed|timeout)[:)]"))
+	' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1 || unti_vf_rc=$?
+	if [ "${unti_vf_rc}" -gt 1 ]; then
+		echo "unblock_judge: item=${ITEM} verify-note check failed (jq exit ${unti_vf_rc}); keeping the nothing-to-implement close" >&2
+	fi
+	[ "${unti_vf_rc}" -eq 0 ]
+}
+
 # unblock_nothing_to_implement_write <fixup token> <comment text> <op> <log extra> [<marker>] [<closed suffix>]
 # (#8470, shared with #9808): posts the comment (the text, a blank line, then
 # the `<!-- ai:unblock-nothing-to-implement:v1 item=<n> fixup=<token> -->`
@@ -1092,6 +1127,14 @@ ${marker}" >/dev/null 2>&1; then
 # unblock_main: the block came after the fix-up wait ended, or there was never
 # a wait (#9215). The comment then names no fix-up, the marker and log carry
 # `fixup=none`, and no wait update follows.
+# #10728 (AUD-001 part 2): on that no-wait call (empty <fixup>, not verified),
+# a failed or timeout `Verify: ` note on the newest trusted block
+# (unblock_nothing_to_implement_verify_failed) returns 1 so the item gets a
+# normal judge round, logged as `fixup=none op=nothing_to_implement
+# outcome=skip reason=verify_failed`. env_red, no_tests, the pass note and no
+# note keep the close. UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED
+# (default true; only `false`, case-insensitive, turns it off) restores the
+# blind close. The fix-up, verified and orchestrator calls are unchanged.
 # The writes go through unblock_nothing_to_implement_write.
 # API budget: at most three writes (comment, label, close), no reads; the
 # fix-up caller then marks the fix-up wait `done` (one more write, not
@@ -1133,6 +1176,13 @@ unblock_nothing_to_implement_close()
 		marker="<!-- ai:unblock-nothing-to-implement:v1 item=${ITEM} verified -->"
 		close_text="Closing as completed: planning found nothing to implement for this issue (\`${UNBLOCK_NOTHING_TO_IMPLEMENT_REASON}\`), and the plan run's verify passed the listed tests on the planning ref (the comment ending in the \`ai:implement-success-noop:v1\` marker) but could not close the issue. A resume command would only stop planning again, so the unblock judge closed the issue instead. Reopen it and reply with \`/reclarify\` if work is still missing."
 	else
+		# #10728: a failed or timeout verify on the no-wait path is judged, not closed.
+		if [ -z "${fixup}" ] \
+			&& [ "$(printf '%s' "${UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" != "false" ] \
+			&& unblock_nothing_to_implement_verify_failed; then
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=none op=nothing_to_implement outcome=skip reason=verify_failed"
+			return 1
+		fi
 		# #9946: an empty <fixup> names no fix-up and carries `fixup=none`.
 		log_fixup="${fixup:-none}"
 		if [ -n "${fixup}" ]; then
