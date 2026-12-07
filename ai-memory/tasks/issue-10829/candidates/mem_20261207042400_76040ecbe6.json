@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The issue says to send with `tg_send_report_msg` and also to \"send at level WARNING\". The two helpers behave differently when `ALERT_MSG_LEVEL` is stricter than `WARNING` (for example `CRITICAL`). Which behaviour should the two spend messages have?\nChoices:\nA) Use `tg_send_report_msg`, as the issue names. Only `ALERT_MSG_LEVEL=SILENT` suppresses the message. Put a warning label (such as \"\u26a0\ufe0f WARNING \u2014\") in the message text itself, so it looks like a warning but is never filtered by level. A marker is saved only when a message_id comes back. (RECOMMENDED)\nB) Use the level-filtered `tg_send_msg ... WARNING` path, which adds the standard WARNING prefix. With `ALERT_MSG_LEVEL=CRITICAL` (or `SILENT`) the message is not sent. The script checks the level first and logs `outcome=skipped reason=alert_level`, then marks the check done for the day so it does not retry every tick.\nC) Same as B, but a message suppressed by level is not marked done, so it is tried again on every tick that day.",
+  "fingerprint": "82f5764336164457e7e83427e364c2136fda45b7f764cec72dd3ca54543650c6",
+  "lineage": {
+    "issue_number": 10829,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47746452101",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47746452101",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261207042400_76040ecbe6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10829,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47746452101"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #10829 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-07T04:24:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
