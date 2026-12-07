@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_chatgpt_findings_record.py:581 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: After the fold, the test searches the whole changelog for \"Refs #8969\". Other entries cite the same reference, so the assertion no longer binds the findings-record entry.\n  WHY: Deleting the findings-record entry at CHANGELOG.md:1011 leaves test_ci_and_docs_wiring green. Severity \"MAJOR\" is mapped to high. anthropic_claude-opus-5_5 checked this and judged it a loss of test precision, not a runtime defect.\n- tests/test_zombie_queued_guard_contract.py:118-122 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: On folded text, documents_section(text, \"Workflow architecture\") (tests/agents_doc.py:50-52) checks only that the heading exists. It does not check that the wedged-run documentation is present.\n  WHY: Removing the \"Wedged queued runs (issue #9473)\" subsection at agents.md:2376 leaves all assertions green. The same gap affects tests/test_rate_limit_requeue.py:813-817 and tests/test_review_chatgpt_findings_record.py:577-580. Severity \"MAJOR\" is mapped to high. anthropic_claude-opus-5_5 judged it a loss of test precision, not a defect.\n- tests/test_rate_limit_requeue.py:818-821 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Fixed\" classification is checked only while the changelog fragment exists. After the fold, only \"Refs #10031.\" is checked against the whole changelog.\n  WHY: Moving the entry at CHANGELOG.md:5960 out of \"Fixed\" still passes. Severity \"NIT\" is mapped to low. anthropic_claude-opus-5_5 judged it a loss of test precision, not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- tests/test_review_chatgpt_findings_record.py:581 | severity=MAJOR | confidence=5\n  PROBLEM: After the fold, the test searches the entire changelog for \"Refs #8969\". That reference identifies the reviewer trial, not the findings-record feature.\n  WHY: Deleting the findings-record entry at CHANGELOG.md:1011 leaves the test green, because the entries at lines 1009 and 1013 contain the same reference.\n- tests/test_zombie_queued_guard_contract.py:118-122 (test_log_prefix_is_registered_in_the_agents_fragment; tests/agents_doc.py:50-52, documents_section) | severity=MAJOR | confidence=5\n  PROBLEM: On folded text, documents_section checks only that the heading exists, not that the feature is documented under it.\n  WHY: Removing the \"Wedged queued runs (issue #9473)\" subsection at agents.md:2376 leaves all four assertions green. The same gap affects tests/test_rate_limit_requeue.py:813-817 and tests/test_review_chatgpt_findings_record.py:577-580.\n- tests/test_rate_limit_requeue.py:818-821 (test_fragments) | severity=NIT | confidence=5\n  PROBLEM: The \"Fixed\" classification is checked only while the changelog fragment exists.\n  WHY: Moving the entry at CHANGELOG.md:5960 from \"Fixed\" to \"Added\" still passes, because the only remaining assertion searches the whole file for \"Refs #10031.\".\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_chatgpt_findings_record.py:581 (with tests/agents_doc.py:55-59) | severity=MAJOR | confidence=5\n  PROBLEM: After the fold, changelog_fragment_or_text returns the entire CHANGELOG.md. The assertion matches any of the other entries that cite #8969, so it no longer binds the findings-record entry.\n  WHY: Deleting or mangling the \"Review findings record for the ChatGPT reviewer trial\" entry keeps test_ci_and_docs_wiring green.\n- tests/test_zombie_queued_guard_contract.py:117-122 (test_log_prefix_is_registered_in_the_agents_fragment; tests/agents_doc.py:50-52) | severity=MAJOR | confidence=5\n  PROBLEM: After the fold, documents_section(text, \"Workflow architecture\") verifies only that the parent heading exists (agents.md:39). Nothing asserts the \"### Wedged queued runs (issue #9473)\" subsection at agents.md:2376-2378. The two registry assertions bind only the log-prefix entries (agents.md:5790, 6457).\n  WHY: Deleting the whole \"Wedged queued runs\" subsection leaves all assertions in this test green.\n- tests/test_rate_limit_requeue.py:818-821 (test_fragments) | severity=NIT | confidence=5\n  PROBLEM: The `assert changelog.startswith(\"<!-- changelog: fixed -->\")` check is gated on `if CHANGELOG_FRAGMENT.is_file():`. After the fold, only the bare \"Refs #10031.\" string is checked against the whole changelog.\n  WHY: Moving the #10031 entry (CHANGELOG.md:5960) out of \"Fixed\", or reclassifying its marker, keeps test_fragments green.\n- HARDENING (3 related items):\n  - tests/test_zombie_queued_guard_contract.py:122 \u2014 replace the bare documents_section assertion with an assertion on a stable phrase from the subsection prose.\n  - tests/test_review_chatgpt_findings_record.py:581 \u2014 also assert a phrase unique to the findings-record entry.\n  - tests/test_rate_limit_requeue.py:818-821 \u2014 in the fallback branch, assert the entry sits under the folded \"### Fixed\" heading.\n  - HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2cb1b0a70b862b86f9fe830072bf2f73db98be74385d26887cb369e289c8c3df",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10813,
+    "run_id": "47735973343",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47735973343",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207035227_7bba8d17ca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10813,
+    "run_id": "47735973343"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T03:52:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
