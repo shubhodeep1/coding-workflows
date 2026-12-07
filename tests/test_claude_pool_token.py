@@ -51,6 +51,54 @@ emit({"type": "rate_limit_event", "rate_limit_info": {"status": entry.get("statu
 emit({"type": "result", "subtype": "success", "is_error": False, "result": "OK"})
 '''
 
+# Stand-in for curl, installed only when the test host has none (the pre-push
+# test gate image has no curl, so every stub-server case ended curl_missing).
+# It handles just the flags scripts/claude_pool_token.sh passes:
+# -sS -o FILE -w '%{http_code}' --max-time N -X METHOD -H VALUE|@FILE URL.
+# Like curl without -f: any HTTP status exits 0; no response prints 000, exit 7.
+FAKE_CURL = r'''#!/usr/bin/env python3
+import sys, urllib.error, urllib.request
+args, out, fmt, method, timeout, headers, url = sys.argv[1:], None, "", "GET", 30.0, [], None
+i = 0
+while i < len(args):
+	arg = args[i]
+	if arg in ("-o", "-w", "--max-time", "-X", "-H"):
+		i += 1
+		value = args[i]
+		if arg == "-o":
+			out = value
+		elif arg == "-w":
+			fmt = value
+		elif arg == "--max-time":
+			timeout = float(value)
+		elif arg == "-X":
+			method = value
+		elif value.startswith("@"):
+			headers.extend(line for line in open(value[1:], encoding="utf-8").read().splitlines() if line.strip())
+		else:
+			headers.append(value)
+	elif not arg.startswith("-"):
+		url = arg
+	i += 1
+request = urllib.request.Request(url, method=method, data=b"" if method == "POST" else None)
+for header in headers:
+	key, _, value = header.partition(":")
+	request.add_header(key.strip(), value.strip())
+code, body, rc = 0, None, 7
+try:
+	with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as response:
+		code, body, rc = response.status, response.read(), 0
+except urllib.error.HTTPError as error:
+	code, body, rc = error.code, error.read(), 0
+except OSError:
+	pass
+if body is not None and out:
+	with open(out, "wb") as handle:
+		handle.write(body)
+sys.stdout.write(fmt.replace("%{http_code}", f"{code:03d}"))
+sys.exit(rc)
+'''
+
 
 class _Stub(http.server.BaseHTTPRequestHandler):
 	protocol_version = "HTTP/1.0"
@@ -118,6 +166,13 @@ def env(tmp_path: Path):
 	fake = fake_bin / "claude"
 	fake.write_text(FAKE_CLAUDE, encoding="utf-8")
 	fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+	# A separate directory, so test_cli_missing (which drops the `claude` one) keeps curl.
+	curl_bin = tmp_path / "curl-bin"
+	curl_bin.mkdir()
+	if shutil.which("curl") is None:
+		fake_curl = curl_bin / "curl"
+		fake_curl.write_text(FAKE_CURL, encoding="utf-8")
+		fake_curl.chmod(fake_curl.stat().st_mode | stat.S_IXUSR)
 	runner_temp = tmp_path / "rt"
 	runner_temp.mkdir()
 	values = {
@@ -127,7 +182,7 @@ def env(tmp_path: Path):
 	}
 	values.update(
 		{
-			"PATH": f"{fake_bin}:{os.environ['PATH']}",
+			"PATH": f"{fake_bin}:{os.environ['PATH']}:{curl_bin}",
 			# Most cases exercise the loopback broker outside Actions; the Actions-only rejection test overrides this.
 			"GITHUB_ACTIONS": "false",
 			"RUNNER_TEMP": str(runner_temp),
