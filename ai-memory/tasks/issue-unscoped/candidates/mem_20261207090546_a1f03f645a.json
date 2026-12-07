@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The lite-pin guidance tells operators to change `REVIEW_TIER_LITE_REVIEWER_SLUG` only if it names Luna or astra. Lite pins naming other retired slugs (minimax/minimax-m3, google/gemini-3.1-flash-lite, anthropic/claude-sonnet-5.5) are left alone.\n  WHY: A stale lite pin is absent from `live_models_map`, so `resolve_review_tier_active_models` (scripts/review_run_reviewers.sh:1983-2005) falls back to the full panel. Every lite-sized PR then runs three reviewers instead of one. Reviewers rated this NIT, so the severity is low.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The listed panel slugs and the \"leave an empty variable empty\" rationale describe the default panel, not the panel after the ChatGPT slot swap. With the swap active, `chatgpt/<model>` is a valid pin, and an empty lite pin selects the account slots instead of the PR-seeded draw.\n  WHY: With the swap active, `reviewer_chatgpt_slot_resolve` (scripts/review_run_reviewers.sh:1804-1820) and `reviewer_chatgpt_tier_pin` (lines 1848-1851, 1935-1937) change which slugs are valid and what an empty pin selects. Operators following the text could drop a valid slug or misjudge the lite behaviour. Reviewers rated this NIT, so the severity is low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=3\n  PROBLEM: The lite-pin guidance says to change the pin to `openai/gpt-6.2-sol` only if it names Luna or astra. Pins naming other slugs that left the panel (minimax/minimax-m3, google/gemini-3.1-flash-lite) are not covered.\n  WHY: Such a pin is not in `live_models_map`, so `resolve_review_tier_active_models` (scripts/review_run_reviewers.sh:1983-2005) sets `fallback_full_invalid_subset` and every lite PR runs all three reviewers.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: The guidance covers Luna and Astra lite pins but addresses other retired models only for the standard list. A lite pin such as anthropic/claude-sonnet-5.5 also needs to be cleared or changed.\n  WHY: `resolve_review_tier_active_models` rejects the pin and selects the whole panel (scripts/review_run_reviewers.sh:1983-2005). `classify_review_tier` then promotes the review from lite to full with reason `invalid_lite_reviewer_slug` (lines 2138-2146).\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: The three listed slugs and the empty lite pin description cover the default panel, not the panel after the ChatGPT swap.\n  WHY: With the Sol swap active, `chatgpt/gpt-6.2-sol` is a valid pin (scripts/review_run_reviewers.sh:1804-1819). Removing it from a standard list leaves GLM as the sole standard reviewer (lines 1983-2025). An empty lite pin selects the account slots (lines 1848-1851 and 1932-1937).\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=4\n  PROBLEM: The corrective advice covers only two of the five stale slugs (Luna and astra). A lite pin naming minimax, gemini-lite or claude-sonnet-5.5 is left in place.\n  WHY: Such a pin is absent from `live_models_map` (scripts/review_run_reviewers.sh:1990-1993). That sets `fallback_full_invalid_subset` (lines 2001-2006) and forces `REVIEW_TIER=full` with reason `invalid_lite_reviewer_slug` (lines 2141-2148). Every lite PR then runs the full panel.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=4\n  PROBLEM: The \"keep only slugs on the new panel\" list and the \"leave an empty variable empty\" rationale describe the default panel, not the panel after the ChatGPT swap.\n  WHY: With the swap active (`REVIEWER_CHATGPT_REPLACES=openai/gpt-6.2-sol`), `reviewer_chatgpt_slot_resolve` (scripts/review_run_reviewers.sh:1804-1820) makes `chatgpt/<model>` a valid pin. An empty lite variable then routes to `reviewer_chatgpt_tier_pin` (lines 1935-1937), which pins the account slots (lines 1848-1851), not the PR-seeded draw.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5751d6f7c6e70f79bc5638426c7811d06a2f3f690352ee81f273ae3c4fb0c42a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10815,
+    "run_id": "47775050223",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47775050223",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207090546_a1f03f645a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10815,
+    "run_id": "47775050223"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T09:05:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
