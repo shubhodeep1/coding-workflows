@@ -584,4 +584,12 @@ def test_workflow_step_follows_delivery_and_fails_open() -> None:
 	assert 'worktree add -q --detach "${GATES_BASE_TREE}" "${GITHUB_SHA}"' in run
 	assert '--repo-root "${GATES_BASE_TREE}"' in run and "--repo-root ." not in run
 	assert "scripts/consumer_activation_gates.py\"" in run and "\"${GATES_SCRIPT}\" sync" in run
+	# A dispatch from a non-default ref writes nothing; the kill switch skips
+	# before the worktree exists; a stale registration from a killed run is pruned.
+	assert env["GATES_DEFAULT_BRANCH"] == "${{ github.event.repository.default_branch }}"
+	assert '"${GITHUB_REF:-}" != "refs/heads/${GATES_DEFAULT_BRANCH}"' in run and "gates_skip not_default_branch" in run
+	assert run.index("gates_skip not_default_branch") < run.index("worktree add")
+	assert run.index("gates_skip disabled") < run.index("worktree add")
+	assert run.index("git worktree prune") < run.index("worktree add")
+	assert step["timeout-minutes"] <= 15
 	assert UPDATE_WORKFLOWS.stat().st_size < 480_000

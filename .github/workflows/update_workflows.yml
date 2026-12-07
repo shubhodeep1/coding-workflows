@@ -2009,13 +2009,21 @@ jobs:
       # updates), so a wrapper the delivery PR only proposes does not count.
       # The updater declares only GH_PAT and TG_BOT_SECRET, so the tracker
       # posts with GH_PAT (no comment signing). Fails open and never fails
-      # the sync.
+      # the sync. A run whose ref is not the default branch (a
+      # workflow_dispatch from another branch, where GITHUB_SHA is that
+      # branch's tip) logs reason=not_default_branch and writes nothing, so
+      # applies_if is never read from a tree the default branch lacks.
+      # CONSUMER_ACTIVATION_GATES_ENABLED=false skips before the worktree is
+      # created. The step has its own timeout so a stalled API read cannot
+      # use up the job's deadline.
       - name: Track consumer activation gates
         id: consumer_gates
         if: ${{ github.repository != 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          GATES_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           UPSTREAM_DIR: ${{ steps.fetch.outputs.upstream_dir }}
           UPSTREAM_SHA: ${{ steps.fetch.outputs.upstream_sha }}
           RELEASE_MANIFEST_VERIFIED: ${{ steps.verify_release_manifest.outputs.verified }}
@@ -2029,6 +2037,18 @@ jobs:
           if [ "${RELEASE_MANIFEST_VERIFIED:-}" != "true" ]; then
             gates_skip manifest_unverified
           fi
+          GATES_ENABLED_VALUE="$(printf '%s' "${CONSUMER_ACTIVATION_GATES_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ "${GATES_ENABLED_VALUE}" = "false" ]; then
+            gates_skip disabled
+          fi
+          # 1 default-branch read, only when the event carries no repository payload.
+          if [ -z "${GATES_DEFAULT_BRANCH:-}" ]; then
+            GATES_DEFAULT_BRANCH="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch 2>/dev/null)" || gates_skip default_branch_unavailable
+          fi
+          [[ "${GATES_DEFAULT_BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] || gates_skip default_branch_unavailable
+          if [ "${GITHUB_REF:-}" != "refs/heads/${GATES_DEFAULT_BRANCH}" ]; then
+            gates_skip not_default_branch
+          fi
           UPSTREAM_ROOT="$(dirname "${UPSTREAM_DIR}")"
           GATES_SCRIPT="${UPSTREAM_ROOT}/scripts/consumer_activation_gates.py"
           if [ ! -f "${GATES_SCRIPT}" ]; then
@@ -2036,6 +2056,7 @@ jobs:
           fi
           GATES_BASE_TREE="${RUNNER_TEMP:-/tmp}/consumer-gates-base"
           rm -rf "${GATES_BASE_TREE}"
+          git worktree prune >/dev/null 2>&1 || true
           if ! git -c core.hooksPath=/dev/null worktree add -q --detach "${GATES_BASE_TREE}" "${GITHUB_SHA}" >/dev/null 2>&1; then
             gates_skip base_tree_unavailable
           fi
