@@ -3839,8 +3839,10 @@ source `tools/claude-pool-broker/`). A job that hosts a Claude role runs
    repository is coding-workflows or listed in
    `.github/ai/consumer_repos.json` (fetched from `main`, cached 10 minutes),
    and that `job_workflow_ref` is a coding-workflows workflow, then returns
-   the pool; anything else is `403` with a reason code. A SHA-pinned or
-   `promote-candidate` ref is checked against GitHub's compare API; a SHA
+   the pool; anything else is `403` with a reason code. A SHA-pinned,
+   `refs/tags/stable` (a consumer's `@stable` call) or `promote-candidate`
+   ref is granted only when its signed `job_workflow_sha` passes GitHub's
+   compare API (`refs/heads/stable` and other tags stay refused); a SHA
    GitHub reported as an ancestor of `main` or `stable` is cached in memory
    (6 hours) and in the Worker's `CHATGPT_ACCOUNTS` Durable Object instance
    `workflow-sha-cache` (7 days, at most 256 entries, positive-only), so it
