@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Examples are `review_autofix_step_fingerprint_cap_check_run.sh`, `promote_candidate_follow.sh`, `issue_pr_audit_run.sh` and `review_sweep_round_cap.sh`. Each change was paired with tests such as `tests/test_*wiring*.py` or the `review_autofix_step_scripts.py` registry. Putting logic in scripts keeps workflow files under the size guard and makes it testable. Plans should name the workflow, the script and the test file.",
+  "fingerprint": "53e5ebc4ae47338a94faeb5251eb7f348885eeebbaa752e7c00ebc8802415a07",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47773581036",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47773581036",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10734",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10772",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10774",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10797",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10741",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10778",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10792",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10799"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261207075435_40bcf451a5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to workflow behavior ship with a script under `scripts/`, a matching test under `tests/`, and sometimes README text. Large inline `run:` bodies live in scripts.",
+  "timestamps": {
+    "created_at": "2026-12-07T07:54:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
