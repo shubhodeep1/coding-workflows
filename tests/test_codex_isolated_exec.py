@@ -54,6 +54,8 @@ if action == "edit":
 	open("new_file.py", "w").write("y = 2\n")
 elif action == "symlink":
 	os.symlink("/etc/passwd", "evil")
+elif action == "bump_manifest":
+	open("package.json", "w").write('{"name":"test","dependencies":{"ws":"^8.18.0"},"overrides":{"tar":"^7.4.3"}}\n')
 print("FAKE_CODEX_OUTPUT")
 sys.exit(int(__EXIT__))
 '''
@@ -980,6 +982,39 @@ def test_solc_install_writes_verified_binary_and_links(tmp_path, monkeypatch):
 	assert fetched == [module.LIST_URL, module.BASE_URL + "solc-linux-amd64-v0.8.24+commit.e11b9ed9"]
 
 
+def test_solc_install_fetch_sends_explicit_user_agent(tmp_path, monkeypatch):
+	# binaries.soliditylang.org answers urllib's default User-Agent with a
+	# Cloudflare 403 (error 1010), which failed every sandbox image build.
+	module, _hardhat, _bin_dir = _load_solc_installer(tmp_path, monkeypatch)
+	sent = []
+
+	class FakeResponse:
+		def __enter__(self):
+			return self
+
+		def __exit__(self, *exc):
+			return False
+
+		def geturl(self):
+			return module.LIST_URL
+
+		def read(self, limit):
+			return b"{}"
+
+	class FakeOpener:
+		def open(self, request, timeout):
+			sent.append(request)
+			return FakeResponse()
+
+	monkeypatch.setattr(module.urllib.request, "build_opener", lambda *handlers: FakeOpener())
+	assert module.fetch(module.LIST_URL, module.LIST_LIMIT) == b"{}"
+	assert len(sent) == 1
+	assert sent[0].full_url == module.LIST_URL
+	user_agent = sent[0].get_header("User-agent")
+	assert user_agent == module.SOLC_INSTALL_USER_AGENT
+	assert not user_agent.startswith("Python-urllib")
+
+
 @pytest.mark.parametrize("case", ["traversal", "unknown", "bad_sha", "not_elf", "arch", "bad_arg"])
 def test_solc_install_rejects_untrusted_listing_and_inputs(tmp_path, monkeypatch, case):
 	module, hardhat, bin_dir = _load_solc_installer(tmp_path, monkeypatch)
@@ -1048,3 +1083,328 @@ def test_non_x86_64_runner_warns_and_builds_without_solc(tmp_path):
 	assert "::warning::CODEX_ISOLATION solc_versions_invalid reason=unsupported_arch" in proc.stderr
 	assert sorted(p.name for p in context.iterdir()) == ["Dockerfile"]
 	assert (context / "Dockerfile").read_bytes() == (default / "Dockerfile").read_bytes()
+
+
+# --- solc install failure falls back to an image without solc (issue #10801) --------
+
+SOLC_FAIL_DOCKER = r'''#!__PYTHON__
+import json, os, sys
+args = sys.argv[1:]
+solc = any(arg.startswith("SANDBOX_SOLC_VERSIONS=") for arg in args)
+if args[:1] == ["build"] and (solc or __FAIL_ALL__):
+	with open(__LOG__, "a", encoding="utf-8") as handle:
+		handle.write(json.dumps({"argv": args, "env": dict(os.environ)}) + "\n")
+	if solc:
+		# BuildKit-shaped: a step prefix, then enough output after the
+		# installer line that `tail -n 30` alone would lose it.
+		print("#8 0.41 CODEX_ISOLATION solc_install version=0.8.24 outcome=" + __OUTCOME__, file=sys.stderr)
+	for number in range(40):
+		print(f"#8 1.{number:02d} filler build output line {number}", file=sys.stderr)
+	sys.exit(1)
+os.execv(__REAL__, [__REAL__, *args])
+'''
+
+SOLC_FAIL_WARNING = "::warning::CODEX_ISOLATION solc_install_failed; building the sandbox image without solc"
+SOLC_OUTCOME_LINE = "CODEX_ISOLATION solc_install version=0.8.24 outcome=fetch_failed"
+
+
+def _install_solc_fail_docker(sandbox, tmp_path, fail_all=False, outcome="fetch_failed"):
+	real = install_fake_docker(tmp_path / "realbin", sandbox["docker_log"])
+	stub = (
+		SOLC_FAIL_DOCKER.replace("__PYTHON__", sys.executable)
+		.replace("__LOG__", repr(str(sandbox["docker_log"])))
+		.replace("__REAL__", repr(str(real)))
+		.replace("__FAIL_ALL__", repr(bool(fail_all)))
+		.replace("__OUTCOME__", repr(outcome))
+	)
+	target = sandbox["bin"] / "docker"
+	target.write_text(stub)
+	target.chmod(0o755)
+	_fake_uname(sandbox["bin"])
+
+
+def _has_solc_arg(entry):
+	return any(arg.startswith("SANDBOX_SOLC_VERSIONS=") for arg in entry["argv"])
+
+
+def _label_of(entry):
+	argv = entry["argv"]
+	return argv[argv.index("--label") + 1] if "--label" in argv else None
+
+
+@pytest.mark.parametrize("branch", ["plain_docker", "sandbox_image"])
+def test_solc_install_failure_falls_back_to_image_without_solc(sandbox, tmp_path, branch):
+	write_fake_codex(sandbox)
+	_install_solc_fail_docker(sandbox, tmp_path)
+	env = dict(RETRY_ENV)
+	if branch == "sandbox_image":
+		shutil.copy2(REPO_ROOT / "scripts" / "sandbox_image.sh", sandbox["scripts"] / "sandbox_image.sh")
+		env["SANDBOX_IMAGE_REGISTRY"] = "off"
+		# A plain no-solc run: its build label is the default context's input hash.
+		proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra=env)
+		assert proc.returncode == 0, proc.stderr
+		(default_build,) = builds_of(sandbox)
+		default_label = _label_of(default_build)
+		assert default_label
+		sandbox["docker_log"].unlink()
+		sandbox["codex_log"].unlink()
+	raw = "0.8.24, 0.8.20"
+	proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra={**env, "SANDBOX_SOLC_VERSIONS": raw})
+	assert proc.returncode == 0, proc.stderr
+	builds = builds_of(sandbox)
+	assert [_has_solc_arg(entry) for entry in builds] == [True, True, True, False]
+	assert "attempt=3/3 outcome=fail" in proc.stderr
+	lines = proc.stderr.splitlines()
+	assert SOLC_OUTCOME_LINE in lines, proc.stderr
+	# One extracted outcome line per failed opted-in attempt.
+	assert lines.count(SOLC_OUTCOME_LINE) == 3, proc.stderr
+	assert not any("#8 0.41" in line for line in lines)
+	assert SOLC_FAIL_WARNING in lines
+	assert lines.index(SOLC_FAIL_WARNING) > max(i for i, line in enumerate(lines) if line == SOLC_OUTCOME_LINE)
+	assert raw not in proc.stderr and "0.8.24_0.8.20" not in proc.stderr
+	assert "sandbox image build failed" not in proc.stderr
+	assert proc.stdout.strip() == "FAKE_CODEX_OUTPUT"
+	assert len(codex_records(sandbox)) == 1
+	if branch == "sandbox_image":
+		assert _label_of(builds[-1]) == default_label
+		assert all(_label_of(entry) != default_label for entry in builds[:3])
+
+
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+def test_solc_fallback_build_failure_still_fails_closed(sandbox, tmp_path, claude_engine, engine):
+	write_fake_codex(sandbox)
+	_install_solc_fail_docker(sandbox, tmp_path, fail_all=True)
+	env = {"SANDBOX_SOLC_VERSIONS": "0.8.24"}
+	if engine == "codex":
+		proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra=env)
+		assert proc.returncode == 1
+		assert "sandbox image build failed" in proc.stderr
+		assert codex_records(sandbox) == []
+	else:
+		proc = run_helper(sandbox, *claude_engine["args"], *CLAUDE_ARGS, env_extra=env)
+		assert proc.returncode == 75, proc.stderr
+		assert "CODEX_ISOLATION unavailable engine=claude reason=image_build_failed" in proc.stderr
+		assert claude_records(claude_engine) == []
+	builds = builds_of(sandbox)
+	assert [_has_solc_arg(entry) for entry in builds] == [True, False]
+	if engine == "claude":
+		assert all("CLAUDE_CLI_VERSION=2.1.289" in entry["argv"] for entry in builds)
+	assert SOLC_FAIL_WARNING in proc.stderr.splitlines()
+	assert SOLC_OUTCOME_LINE in proc.stderr.splitlines()
+	assert "image_build attempt=" not in proc.stderr
+	assert not docker_runs(sandbox["docker_log"])
+
+
+def test_image_build_failure_without_solc_has_no_fallback(sandbox):
+	write_fake_codex(sandbox)
+	_fake_uname(sandbox["bin"])
+	install_fake_docker(sandbox["bin"], sandbox["docker_log"], {"FAKE_DOCKER_BUILD_FAIL": "1"})
+	proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS)
+	assert proc.returncode == 1
+	assert len(builds_of(sandbox)) == 1
+	assert "solc_install_failed" not in proc.stderr
+	assert "solc_install" not in proc.stderr
+	assert "sandbox image build failed" in proc.stderr
+	assert codex_records(sandbox) == []
+
+
+def test_solc_outcome_token_with_digits_is_extracted_whole(sandbox, tmp_path):
+	write_fake_codex(sandbox)
+	_install_solc_fail_docker(sandbox, tmp_path, outcome="not_amd64_elf")
+	proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra={"SANDBOX_SOLC_VERSIONS": "0.8.24"})
+	assert proc.returncode == 0, proc.stderr
+	lines = proc.stderr.splitlines()
+	assert "CODEX_ISOLATION solc_install version=0.8.24 outcome=not_amd64_elf" in lines, proc.stderr
+	assert "CODEX_ISOLATION solc_install version=0.8.24 outcome=not_amd" not in lines
+	assert SOLC_FAIL_WARNING in lines
+
+
+def test_solc_outcome_inside_tail_window_is_logged_once_per_attempt(sandbox, tmp_path):
+	write_fake_codex(sandbox)
+	_install_solc_fail_docker(sandbox, tmp_path)
+	# No filler after the installer line: it sits inside the `tail -n 30` window.
+	target = sandbox["bin"] / "docker"
+	target.write_text(target.read_text().replace("range(40)", "range(0)"))
+	proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra={**RETRY_ENV, "SANDBOX_SOLC_VERSIONS": "0.8.24"})
+	assert proc.returncode == 0, proc.stderr
+	lines = proc.stderr.splitlines()
+	assert lines.count(SOLC_OUTCOME_LINE) == 3, proc.stderr
+	assert sum("solc_install version=" in line for line in lines) == 3, proc.stderr
+	assert not any("#8 0.41" in line for line in lines)
+	assert SOLC_FAIL_WARNING in lines
+
+
+# ---- Post-agent lockfile regeneration (issue #10862) ----
+
+ORIGINAL_LOCK = '{"name":"test","lockfileVersion":3,"packages":{}}\n'
+
+
+def _lockfile_project(sandbox, fake_env=None):
+	(sandbox["repo"] / "package.json").write_text('{"name":"test","dependencies":{"ws":"^8.0.0"}}\n')
+	(sandbox["repo"] / "package-lock.json").write_text(ORIGINAL_LOCK)
+	(sandbox["repo"] / ".npmrc").write_text("//registry.npmjs.org/:_authToken=npm_secret\n")
+	install_fake_docker(sandbox["bin"], sandbox["docker_log"], {"FAKE_DEPS_CREATE_NODE_MODULES": "1", **(fake_env or {})})
+
+
+def _grant(sandbox, *entries):
+	grant = sandbox["runner_temp"] / "grant.txt"
+	grant.write_text("".join(f"{entry}\n" for entry in entries))
+	return str(grant)
+
+
+def _lockfile_runs(sandbox):
+	return [entry for entry in docker_runs(sandbox["docker_log"])
+		if entry["argv"][entry["argv"].index("--name") + 1].startswith("codex-isolated-lockfile")]
+
+
+def _regen_lines(root):
+	log = Path(root) / "lockfile-regen.log"
+	return log.read_text().splitlines() if log.exists() else []
+
+
+def _prepare_and_bump(sandbox, deps=True, env_extra=None):
+	prep_args = ["prepare", "--deps"] if deps else ["prepare"]
+	prep = run_helper(sandbox, *prep_args)
+	assert prep.returncode == 0, prep.stderr
+	root = prep.stdout.strip()
+	write_fake_codex(sandbox, action="bump_manifest")
+	result = run_helper(sandbox, "run", "--mode", "workspace", "--root", root, *CODEX_ARGS, env_extra=env_extra)
+	return root, result
+
+
+def test_lockfile_regen_replaces_a_granted_lockfile_without_source_or_scripts(sandbox):
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1"})
+	root, result = _prepare_and_bump(sandbox, env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package.json", "package-lock.json")})
+	try:
+		assert result.returncode == 0, result.stderr
+		(lock_run,) = _lockfile_runs(sandbox)
+		argv = lock_run["argv"]
+		assert argv[argv.index("--network") + 1] == "none"
+		mounts = mounts_of(lock_run)
+		assert len(mounts) == 3
+		assert any(m == f"type=bind,src={root}/lock-stage,dst=/codex-lock" for m in mounts)
+		# Only the registry socket: never the socket directory with provider.sock.
+		assert any(m == f"type=bind,src={root}/socket/registry.sock,dst=/socket/registry.sock" for m in mounts)
+		assert not any(m.endswith("dst=/socket") or "provider.sock" in m for m in mounts)
+		assert any(m.endswith("dst=/support/dependency_registry_proxy.py,readonly") for m in mounts)
+		assert not any(f"src={root}/work" in m or "/opt/codex-venv" in m for m in mounts)
+		assert "npm_config_ignore_scripts=true" in argv
+		inner = argv[-1]
+		for command in ("npm install --package-lock-only", "npm ci", "install --lockfile-only", "install --frozen-lockfile", "yarn install"):
+			line = next(line for line in inner.splitlines() if command in line)
+			assert "--ignore-scripts" in line, line
+		assert "npm_secret" not in json.dumps(lock_run)
+		assert_no_secret_env(lock_run["env"])
+		lock = json.loads((sandbox["repo"] / "package-lock.json").read_text())
+		assert lock["packages"]["node_modules/ws"]["integrity"].startswith("sha512-")
+		assert "overrides" in (sandbox["repo"] / "package.json").read_text()
+		assert not (sandbox["repo"] / "node_modules").exists()
+		assert (Path(root) / "work" / "node_modules" / "marker").read_text() == "regenerated 0\n"
+		assert "node_modules" in json.loads((Path(root) / "manifest.json").read_text())["prep_roots"]
+		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok"]
+		assert "lockfile_regen" not in result.stderr
+		assert not (Path(root) / "lock-stage").exists()
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_lockfile_regen_never_stages_npmrc_or_source(sandbox, tmp_path):
+	stage_list = tmp_path / "stage-list.json"
+	# The fake resolver records every file it was given and writes nothing.
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_LIST": str(stage_list)})
+	(sandbox["repo"] / ".yarnrc.yml").write_text("yarnPath: ./evil.cjs\n")
+	root, result = _prepare_and_bump(sandbox, env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package-lock.json")})
+	try:
+		assert result.returncode == 0, result.stderr
+		(lock_run,) = _lockfile_runs(sandbox)
+		assert "src/app.py" not in json.dumps(lock_run)
+		# The resolver wrote nothing: the agent's lockfile stays and the phase reports it.
+		assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
+		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=resolve_failed refresh=none"]
+		assert json.loads(stage_list.read_text()) == [
+			".codex-lock/0/mode", ".codex-lock/0/package-lock.json", ".codex-lock/0/package.json"]
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_lockfile_regen_without_grant_is_skipped(sandbox):
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1"})
+	root, result = _prepare_and_bump(sandbox)
+	try:
+		assert result.returncode == 0, result.stderr
+		assert _lockfile_runs(sandbox) == []
+		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=skipped reason=no_grant refresh=none"]
+		assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_lockfile_regen_lockfile_outside_the_grant_is_never_regenerated(sandbox):
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1"})
+	root, result = _prepare_and_bump(sandbox, env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package.json", "src/**")})
+	try:
+		assert result.returncode == 0, result.stderr
+		assert _lockfile_runs(sandbox) == []
+		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=skipped reason=not_in_grant refresh=none"]
+		assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_lockfile_regen_switch_off_restores_todays_behaviour(sandbox):
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1"})
+	root, result = _prepare_and_bump(sandbox, env_extra={
+		"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package-lock.json"), "CODEX_LOCKFILE_REGEN_ENABLED": "false"})
+	try:
+		assert result.returncode == 0, result.stderr
+		assert _lockfile_runs(sandbox) == []
+		assert _regen_lines(root) == []
+		assert "overrides" in (sandbox["repo"] / "package.json").read_text()
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_lockfile_regen_needs_a_root_prepared_with_deps(sandbox):
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1"})
+	root, result = _prepare_and_bump(sandbox, deps=False, env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package-lock.json")})
+	try:
+		assert result.returncode == 0, result.stderr
+		assert _lockfile_runs(sandbox) == []
+		assert _regen_lines(root) == []
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_lockfile_regen_does_not_run_on_an_ephemeral_root(sandbox):
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1"})
+	write_fake_codex(sandbox, action="bump_manifest")
+	result = run_helper(sandbox, "run", "--mode", "workspace", *CODEX_ARGS,
+		env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package-lock.json")})
+	assert result.returncode == 0, result.stderr
+	assert _lockfile_runs(sandbox) == []
+	assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
+
+
+def test_lockfile_regen_resolve_failure_keeps_the_lockfile_and_names_the_code(sandbox):
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_FAIL": "1"})
+	root, result = _prepare_and_bump(sandbox, env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package-lock.json")})
+	try:
+		assert result.returncode == 0, result.stderr
+		assert len(_lockfile_runs(sandbox)) == 1
+		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=resolve_failed refresh=none code=E404"]
+		assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
+		assert "overrides" in (sandbox["repo"] / "package.json").read_text()
+		assert "lockfile_regen" not in result.stderr
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_lockfile_regen_rejects_a_lockfile_without_integrity(sandbox):
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1", "FAKE_LOCKFILE_REGEN_NO_INTEGRITY": "1"})
+	root, result = _prepare_and_bump(sandbox, env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package-lock.json")})
+	try:
+		assert result.returncode == 0, result.stderr
+		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=integrity_missing refresh=none"]
+		assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
