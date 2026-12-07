@@ -297,6 +297,7 @@ def test_probe_false_keeps_the_broker_order(env: dict) -> None:
 		(403, {"error": "workflow_ref_not_allowed"}, "broker_refused_workflow_ref_not_allowed"),
 		(403, {"error": "workflow_sha_unverifiable"}, "broker_refused_workflow_sha_unverifiable"),
 		(503, {"error": "pool_empty"}, "broker_unavailable_503"),
+		(502, {"error": "Weird!"}, "broker_unavailable_502"),
 		(200, {"accounts": "nope"}, "broker_response_invalid"),
 		(200, {"accounts": [{"name": "bad name", "token": "x"}]}, "no_accounts"),
 	],
@@ -308,18 +309,25 @@ def test_broker_failures(env: dict, status: int, body: dict, reason: str) -> Non
 	assert result.returncode == 0
 	assert (outputs["available"], outputs["reason"]) == ("false", reason)
 	assert not env["pool"].exists()
+	if status >= 500:
+		# Retried to the 3-attempt cap; the broker's token is logged when it
+		# passes the [a-z_]{1,40} guard, else `unknown` (#10527).
+		token = body["error"] if re.fullmatch(r"[a-z_]{1,40}", body["error"]) else "unknown"
+		assert len(_posts()) == 3
+		assert f"CLAUDE_POOL broker_retry attempt=3 code={status} error={token}" in result.stdout
+		assert f"CLAUDE_POOL broker_unavailable code={status} error={token}" in result.stdout
+	else:
+		# A 403, or a 200 with a bad body, is never retried (#10527).
+		assert len(_posts()) == 1
+		assert "broker_retry" not in result.stdout
 
 
-def test_unconfigured_broker(env: dict) -> None:
+# One function for both cases (it was two before #10527): see the comment
+# above test_broker_retry_recovers_after_503 on the CI shard split.
+@pytest.mark.parametrize("github_actions", ["false", "true"])
+def test_unconfigured_broker(env: dict, github_actions: str) -> None:
 	env["config"].write_text(json.dumps({"broker_url": ""}), encoding="utf-8")
-	_, outputs = _run(env)
-	assert (outputs["available"], outputs["reason"]) == ("false", "broker_not_configured")
-	assert _Stub.seen == []
-
-
-def test_unconfigured_broker_in_actions(env: dict) -> None:
-	env["config"].write_text(json.dumps({"broker_url": ""}), encoding="utf-8")
-	_, outputs = _run(env, GITHUB_ACTIONS="true")
+	_, outputs = _run(env, GITHUB_ACTIONS=github_actions)
 	assert (outputs["available"], outputs["reason"]) == ("false", "broker_not_configured")
 	assert _Stub.seen == []
 
@@ -350,8 +358,13 @@ def test_oidc_request_url_without_query_string(env: dict) -> None:
 
 
 def test_oidc_request_rejected(env: dict) -> None:
-	_, outputs = _run(env, ACTIONS_ID_TOKEN_REQUEST_TOKEN="wrong")
+	# A 401 is also never retried (#8481); this was test_oidc_401_is_not_retried
+	# before #10527 (see the shard-split comment above
+	# test_broker_retry_recovers_after_503).
+	result, outputs = _run(env, ACTIONS_ID_TOKEN_REQUEST_TOKEN="wrong", CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
 	assert (outputs["available"], outputs["reason"]) == ("false", "oidc_request_failed_401")
+	assert len(_gets()) == 1
+	assert "oidc_retry" not in result.stdout
 
 
 def _gets() -> list[dict]:
@@ -379,13 +392,6 @@ def test_oidc_retry_gives_up_after_three_503(env: dict) -> None:
 	assert "CLAUDE_POOL oidc_retry attempt=3 code=503" in result.stdout
 	assert "attempt=4" not in result.stdout
 	assert not env["pool"].exists()
-
-
-def test_oidc_401_is_not_retried(env: dict) -> None:
-	result, outputs = _run(env, ACTIONS_ID_TOKEN_REQUEST_TOKEN="wrong", CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
-	assert (outputs["available"], outputs["reason"]) == ("false", "oidc_request_failed_401")
-	assert len(_gets()) == 1
-	assert "oidc_retry" not in result.stdout
 
 
 def test_oidc_retry_flag_false_makes_one_attempt(env: dict) -> None:
@@ -418,85 +424,72 @@ def _posts() -> list[dict]:
 	return [entry for entry in _Stub.seen if entry["method"] == "POST"]
 
 
-def test_broker_retry_recovers_after_503(env: dict) -> None:
-	# The issue's stub: one 503, then a 200 with one account (#10527).
+# CI's tests-system-python job splits the collected test functions across its
+# 32 legs by position (NR % 32, parametrized cases grouped under their
+# function), so each function added here moves every later file to another
+# leg. Seven new functions moved base leg 0's load onto leg 7, which also runs
+# the ~7.5-minute validation self-test, and leg 7 hit its 20-minute timeout on
+# every final CI run (cancelled, no log). The #10527 cases are therefore
+# parametrized cases of a few functions, and two near-duplicate pairs above
+# were merged, so this file has as many test functions as before #10527.
+# The two names below are the PR's red-on-base acceptance targets.
+@pytest.mark.parametrize("retry_flag", [None, "FALSE", "maybe"])
+def test_broker_retry_recovers_after_503(env: dict, retry_flag: str | None) -> None:
+	# The issue's stub: one 503, then a 200 with one account (#10527). With the
+	# switch off (FALSE) or invalid (maybe: off with a warning) the same stub
+	# fails after one attempt.
 	one_account = dict(_Stub.broker_body, accounts=[{"name": "ALPHA", "token": "tok-alpha\n"}])
 	_Stub.broker_responses = [(503, {"error": "registry_unavailable"}), (200, one_account)]
-	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
-	assert (outputs["available"], outputs["reason"], outputs["accounts"]) == ("true", "selected", "1")
-	assert len(_posts()) == 2
-	assert "CLAUDE_POOL broker_retry attempt=2 code=503 error=registry_unavailable" in result.stdout
-	assert (env["pool"] / "tokens" / "ALPHA").read_text(encoding="utf-8") == "tok-alpha"
-	assert not (env["pool"] / "tokens" / "BETA").exists()
-	rest = _without_masks(result.stdout + result.stderr)
-	for secret in (REQUEST_TOKEN, JWT, "tok-alpha", "tok-beta"):
-		assert secret not in rest
-
-
-def test_broker_retry_gives_up_after_three_503(env: dict) -> None:
-	_Stub.broker_status = 503
-	_Stub.broker_body = {"error": "pool_empty"}
-	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
-	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_503")
-	assert len(_posts()) == 3
-	assert "CLAUDE_POOL broker_retry attempt=2 code=503 error=pool_empty" in result.stdout
-	assert "CLAUDE_POOL broker_retry attempt=3 code=503 error=pool_empty" in result.stdout
-	assert "attempt=4" not in result.stdout
-	assert "CLAUDE_POOL broker_unavailable code=503 error=pool_empty" in result.stdout
-	assert not env["pool"].exists()
-
-
-def test_broker_403_is_not_retried(env: dict) -> None:
-	_Stub.broker_responses = [(403, {"error": "repo_not_allowed"})]
-	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
-	assert (outputs["available"], outputs["reason"]) == ("false", "broker_refused_repo_not_allowed")
-	assert len(_posts()) == 1
-	assert "broker_retry" not in result.stdout
-
-
-def test_broker_retry_flag_false_makes_one_attempt(env: dict) -> None:
-	_Stub.broker_responses = [(503, {"error": "registry_unavailable"})]
-	result, outputs = _run(env, CLAUDE_POOL_BROKER_RETRY_ENABLED="FALSE", CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	result, outputs = _run(env, CLAUDE_POOL_BROKER_RETRY_ENABLED=retry_flag, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	if retry_flag is None:
+		assert (outputs["available"], outputs["reason"], outputs["accounts"]) == ("true", "selected", "1")
+		assert len(_posts()) == 2
+		assert "CLAUDE_POOL broker_retry attempt=2 code=503 error=registry_unavailable" in result.stdout
+		assert (env["pool"] / "tokens" / "ALPHA").read_text(encoding="utf-8") == "tok-alpha"
+		assert not (env["pool"] / "tokens" / "BETA").exists()
+		rest = _without_masks(result.stdout + result.stderr)
+		for secret in (REQUEST_TOKEN, JWT, "tok-alpha", "tok-beta"):
+			assert secret not in rest
+		return
 	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_503")
 	assert len(_posts()) == 1
 	assert "broker_retry" not in result.stdout
-	assert "::warning::" not in result.stderr
+	assert "CLAUDE_POOL broker_unavailable code=503 error=registry_unavailable" in result.stdout
+	if retry_flag == "maybe":
+		assert "::warning::" in result.stderr and "CLAUDE_POOL_BROKER_RETRY_ENABLED" in result.stderr
+		assert "maybe" not in result.stdout + result.stderr
+	else:
+		assert "::warning::" not in result.stderr
 
 
-def test_broker_retry_flag_invalid_is_off_with_warning(env: dict) -> None:
-	_Stub.broker_responses = [(503, {"error": "registry_unavailable"})]
-	result, outputs = _run(env, CLAUDE_POOL_BROKER_RETRY_ENABLED="maybe", CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
-	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_503")
-	assert len(_posts()) == 1
-	assert "::warning::" in result.stderr and "CLAUDE_POOL_BROKER_RETRY_ENABLED" in result.stderr
-	assert "maybe" not in result.stdout + result.stderr
-
-
-def test_broker_unknown_error_token_logged_as_unknown(env: dict) -> None:
-	_Stub.broker_status = 502
-	_Stub.broker_body = {"error": "Weird!"}
-	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
-	assert outputs["reason"] == "broker_unavailable_502"
-	assert "CLAUDE_POOL broker_unavailable code=502 error=unknown" in result.stdout
-
-
-def test_broker_connection_failure_is_retried_as_000(env: dict) -> None:
-	import socket
-
-	# Keep the probe bound but not listening for the whole run: a connect is
-	# refused (curl code 000) and no other process can take the port meanwhile.
-	probe = socket.socket()
-	probe.bind(("127.0.0.1", 0))
-	try:
-		port = probe.getsockname()[1]
-		env["config"].write_text(json.dumps({"broker_url": f"http://127.0.0.1:{port}/v1/pool", "gate_utilization": 0.9}), encoding="utf-8")
+@pytest.mark.parametrize("transport", ["http_503", "refused_000"])
+def test_broker_retry_gives_up_after_three_503(env: dict, transport: str) -> None:
+	if transport == "http_503":
+		_Stub.broker_status = 503
+		_Stub.broker_body = {"error": "pool_empty"}
 		result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
-	finally:
-		probe.close()
-	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_000")
-	assert "CLAUDE_POOL broker_retry attempt=2 code=000 error=unknown" in result.stdout
-	assert "CLAUDE_POOL broker_retry attempt=3 code=000 error=unknown" in result.stdout
-	assert "CLAUDE_POOL broker_unavailable code=000 error=unknown" in result.stdout
+		code, token = "503", "pool_empty"
+		assert len(_posts()) == 3
+	else:
+		import socket
+
+		# Keep the probe bound but not listening for the whole run: a connect is
+		# refused (curl code 000) and no other process can take the port meanwhile.
+		probe = socket.socket()
+		probe.bind(("127.0.0.1", 0))
+		try:
+			port = probe.getsockname()[1]
+			env["config"].write_text(json.dumps({"broker_url": f"http://127.0.0.1:{port}/v1/pool", "gate_utilization": 0.9}), encoding="utf-8")
+			result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+		finally:
+			probe.close()
+		code, token = "000", "unknown"
+	assert (outputs["available"], outputs["reason"]) == ("false", f"broker_unavailable_{code}")
+	assert f"CLAUDE_POOL broker_retry attempt=2 code={code} error={token}" in result.stdout
+	assert f"CLAUDE_POOL broker_retry attempt=3 code={code} error={token}" in result.stdout
+	assert "attempt=4" not in result.stdout
+	assert f"CLAUDE_POOL broker_unavailable code={code} error={token}" in result.stdout
+	assert not env["pool"].exists()
 
 
 def test_pool_token_script_is_in_engine_fallback_heal_scope() -> None:
