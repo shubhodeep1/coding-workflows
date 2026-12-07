@@ -1365,6 +1365,31 @@ def test_convergence_nit_only_keeps_blocking_cases() -> None:
 			assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
 
 
+def test_convergence_nit_only_critical_tag_in_narrowed_range_keeps_blocking() -> None:
+	# The floor helper stores only the first line of a cited range (10 for
+	# "10-40"); the consolidator narrowed the finding to line 30. The NIT-only
+	# branch must still see the critical tag inside the reviewer range.
+	reviewers = {
+		"alpha": _nit_finding("src/module.py", "10-40"),
+		"beta": _nit_finding("src/module.py", "10-40"),
+		"gamma": "No findings.\n",
+	}
+	floor = "src/module.py:10\tFLOOR_CRITICAL_KEYWORD:RESOURCE\treview_alpha\tleak\n"
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(lines="30"), reviewers=reviewers, floor_text=floor)
+		assert result.returncode == 0, result.stderr
+		log = _conv_log(result)
+		assert "blocking=1 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0" in log, log
+		assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+	# Control: the same finding with no critical tag is NIT-only advisory.
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(lines="30"), reviewers=reviewers)
+		assert result.returncode == 0, result.stderr
+		assert "blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=1" in _conv_log(result)
+
+
 def test_convergence_nit_only_rounds_and_docs_paths() -> None:
 	# Code path in round 2: the rule is not active, the NIT finding blocks.
 	reviewers = {"alpha": _nit_finding("src/module.py", 2), "beta": _nit_finding("src/module.py", 3), "gamma": "No findings.\n"}

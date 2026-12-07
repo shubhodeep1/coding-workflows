@@ -1294,13 +1294,24 @@ review_convergence_classify()
 		# that also sits in a non-NIT block of the section, or before its
 		# first block, is ambiguous: it still counts as support but never
 		# makes the section NIT (both the anchor and the quote path).
+		# It also sets conv_m_lo / conv_m_hi to the span of the matched
+		# anchors ("" when no anchor matched), so the NIT-only branch can
+		# widen its FLOOR_CRITICAL_KEYWORD check to the full reviewer range.
 		function conv_section_supports(s, file, has_range, lo, hi, nev, ev,    k, q, b, matched, nit_ok, found_nit) {
 			matched = 0
 			nit_ok = 1
+			conv_m_lo = ""
+			conv_m_hi = ""
 			if (has_range && file != "") {
 				for (k = 1; k <= nanc[s]; k++) {
 					if (anc_file[s, k] == file && anc_line[s, k] <= hi + tolerance && anc_hi[s, k] >= lo - tolerance) {
 						matched = 1
+						if (conv_m_lo == "" || anc_line[s, k] < conv_m_lo) {
+							conv_m_lo = anc_line[s, k]
+						}
+						if (conv_m_hi == "" || anc_hi[s, k] > conv_m_hi) {
+							conv_m_hi = anc_hi[s, k]
+						}
 						b = anc_blk[s, k]
 						if (b < 1 || blk_sev[s, b] != "NIT") {
 							nit_ok = 0
@@ -1343,7 +1354,7 @@ review_convergence_classify()
 			conv_nit_ok = (matched && nit_ok) ? 1 : 0
 			return matched
 		}
-		function process_block(    i, l, cls, cls_l, prior, p, has_round, file, lines, lens, sev, in_ev, nev, ev, r, lo, hi, t, has_range, s, k, q, sup, cnt, reviewers, exempt, ulens, eff, summary, extra, nit2, nit_all, any_sup, counts, nit_only, demote) {
+		function process_block(    i, l, cls, cls_l, prior, p, has_round, file, lines, lens, sev, in_ev, nev, ev, r, lo, hi, t, has_range, s, k, q, sup, cnt, reviewers, exempt, ulens, eff, summary, extra, nit2, nit_all, any_sup, counts, nit_only, demote, wlo, whi, nit_exempt) {
 			cls = ""
 			prior = ""
 			has_round = 0
@@ -1414,6 +1425,8 @@ review_convergence_classify()
 			rule_on = (applied || (docs_applied && is_doc_path(file)))
 			nit_all = 1
 			any_sup = 0
+			wlo = lo
+			whi = hi
 			if (rule_on) {
 				for (s = 1; s <= nsec; s++) {
 					sup[s] = 0
@@ -1423,6 +1436,14 @@ review_convergence_classify()
 					}
 					sup[s] = conv_section_supports(s, file, has_range, lo, hi, nev, ev)
 					nit2[s] = conv_nit_ok
+					if (sup[s] && conv_m_lo != "") {
+						if (conv_m_lo + 0 < wlo) {
+							wlo = conv_m_lo + 0
+						}
+						if (conv_m_hi + 0 > whi) {
+							whi = conv_m_hi + 0
+						}
+					}
 				}
 				# Every reviewer section whose own file supports the finding
 				# counts, whether or not FLAGGED_BY names it: the count comes
@@ -1479,10 +1500,21 @@ review_convergence_classify()
 			# is advisory too (same advisory-lone path), with every exemption
 			# above unchanged.
 			nit_only = (any_sup && nit_all)
+			# The floor helper stores only the first line of a cited range,
+			# so a consolidator that narrows the range can move LINES away
+			# from the tag. For the NIT-only branch, a FLOOR_CRITICAL_KEYWORD
+			# tag anywhere in the range of a matched supporting anchor (within the
+			# tolerance) also exempts the finding (fail closed).
+			nit_exempt = exempt
+			for (k = 1; rule_on && !nit_exempt && has_range && k <= ncrit; k++) {
+				if (crit_file[k] == file && crit_line[k] >= wlo - tolerance && crit_line[k] <= whi + tolerance) {
+					nit_exempt = 1
+				}
+			}
 			demote = 0
 			if (rule_on && cnt < min_reviewers + 0 && !exempt) {
 				demote = 1
-			} else if (rule_on && !exempt && nit_on + 0 == 1 && nit_only) {
+			} else if (rule_on && !nit_exempt && nit_on + 0 == 1 && nit_only) {
 				demote = 1
 			}
 			# advisory_nit counts every demoted NIT-only finding, whichever
