@@ -44988,7 +44988,10 @@ _poll_head_desync_idle_pass()
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=sweep_owned ${hdi_tag}" >&2
 		return 0
 	fi
-	if [ "${_conflict_sweep_list_failed:-false}" = "true" ] || [ "${_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED:-false}" = "true" ] \
+	# A failed GraphQL batch (_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED) does
+	# not skip the pass: the map holds only PRs a successful batch confirmed,
+	# so their sticky skips still apply; failed-batch PRs are simply absent.
+	if [ "${_conflict_sweep_list_failed:-false}" = "true" ] \
 		|| ! [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
 		|| ! declare -p _STANDALONE_ISSUELESS_RETRY_STATE >/dev/null 2>&1; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_incomplete ${hdi_tag}" >&2
@@ -45006,6 +45009,21 @@ _poll_head_desync_idle_pass()
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=helper_missing ${hdi_tag}" >&2
 		return 0
 	fi
+	# Switches before the actions-runs load (the helper re-checks them with the
+	# same defaults and values: _review_head_desync_switch_on, `0` turns off).
+	case "$(printf '%s' "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		false|0|no|off)
+			echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=disabled ${hdi_tag}" >&2
+			return 0 ;;
+	esac
+	if [[ "${PR_HEAD_DESYNC_IDLE_HOURS:-6}" =~ ^0+$ ]]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=idle_disabled ${hdi_tag}" >&2
+		return 0
+	fi
+	if [[ "${PR_HEAD_DESYNC_IDLE_MAX_PER_TICK:-10}" =~ ^0+$ ]]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=idle_cap_zero ${hdi_tag}" >&2
+		return 0
+	fi
 	# One "<number>\t<compact entry json>" line per snapshot PR.
 	for hdi_key in "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}"; do
 		[[ "${hdi_key}" =~ ^[1-9][0-9]*$ ]] || continue
@@ -45019,6 +45037,7 @@ _poll_head_desync_idle_pass()
 		| select(($e.oid | type) == "string" and ($e.oid | test("^[0-9a-f]{40}$")))
 		| select($e.draft == false)
 		| select($e.skip_ai != true)
+		| select($e.labels_complete == true)
 		| (($e.labels // []) | if type == "array" then . else [] end) as $l
 		| select([ "ai:merge-queued", $lease, "ai:claude-capacity-wait", "e2e-smoke-test" ] | all(. as $h | $l | index($h) == null))
 		| select(($active | index($e.ref)) == null and ($active | index("pr:" + ($n | tostring))) == null)
@@ -45036,16 +45055,32 @@ _poll_head_desync_idle_pass()
 	if [ "${hdi_input}" != "[]" ]; then
 		hdi_runs_file="$(mktemp "${RUNTIME_DIR:-${RUNNER_TEMP:-/tmp}}/poll-head-desync-idle-runs.XXXXXX" 2>/dev/null || true)"
 		hdi_active=""
+		# Fail closed: only a blob read live this tick counts, with a confirmed
+		# queued read (ACTIONS_QUEUED_TOTAL is reset per load and set only on
+		# success) and neither 50-row page full; a ttl_hit/etag_304 blob was
+		# written by an earlier run. Pending runs are not listed by the loader;
+		# GitHub holds them behind a queued or running run of the same group.
 		if [ -n "${hdi_runs_file}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1 \
 			&& _load_actions_runs_cached > "${hdi_runs_file}" 2>/dev/null \
-			&& [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" != "fallback" ]; then
-			hdi_active="$(jq -c 'if (.workflow_runs | type) != "array" then error("bad blob") else . end
+			&& [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "live" ] && [[ "${ACTIONS_QUEUED_TOTAL:-}" =~ ^[0-9]{1,9}$ ]]; then
+			# The PR key comes only from a dispatched wrapper run's exact name: a
+			# pull_request run's display title is the author's PR title.
+			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" 'if (.workflow_runs | type) != "array" then error("bad blob") else . end
+				| if ([.workflow_runs[] | select(type == "object" and .status == "in_progress")] | length) >= 50
+					or ([.workflow_runs[] | select(type == "object" and .status == "queued")] | length) < $hdi_qtotal
+					then error("page capped") else . end
 				| [ .workflow_runs[] | select(type == "object")
 					| select(((.status // "") | tostring) as $s | ["in_progress", "queued", "pending", "waiting", "requested"] | index($s) != null)
 					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))
 					| (((.head_branch // "") | tostring | select(. != "")),
-						((.display_title // "") | tostring | match("\\[pr:([1-9][0-9]*)\\]"; "g") | "pr:" + .captures[0].string)) ]
+						(select((.event // "") == "workflow_dispatch") | (.display_title // "") | tostring
+							| capture("^(AI Review|Internal: AI Review & Autofix) \\[pr:(?<n>[1-9][0-9]*)\\]$") | "pr:" + .n)) ]
 				| unique' "${hdi_runs_file}" 2>/dev/null || true)"
+			# Reviews this poller already dispatched this tick (the Actions blob is
+			# not refreshed after a dispatch): the cycle-local tracker, no API call.
+			if [ -n "${hdi_active}" ] && [ -n "${_CONFLICT_DISPATCH_TRACKER:-}" ] && [ -s "${_CONFLICT_DISPATCH_TRACKER}" ]; then
+				hdi_active="$(jq -R -s -c --argjson a "${hdi_active}" '$a + [split("\n")[] | select(test("^[1-9][0-9]*$")) | "pr:" + .] | unique' "${_CONFLICT_DISPATCH_TRACKER}" 2>/dev/null || true)"
+			fi
 		fi
 		[ -z "${hdi_runs_file}" ] || rm -f -- "${hdi_runs_file}"
 		if [ -z "${hdi_active}" ]; then
@@ -45185,7 +45220,14 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 			fi
 			_standalone_num="$(printf '%s' "${STANDALONE_PRS}" | jq -r ".[${_standalone_i}].number // empty")"
 			[[ "${_standalone_num}" =~ ^[1-9][0-9]*$ ]] || continue
-			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number title body state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
+			# title/body (issue #10834) only for the idle head-desync pass's pipeline
+			# refs, and not in coding-workflows, where the sweep owns that pass.
+			_standalone_text_fields=""
+			if [ "${GITHUB_REPOSITORY}" != "shubhodeep1/coding-workflows" ] \
+				&& [[ "${_standalone_ref}" =~ ^ai/issue-[1-9][0-9]*$ || "${_standalone_ref}" == orchestrator/* ]]; then
+				_standalone_text_fields="title body "
+			fi
+			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number ${_standalone_text_fields}state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { totalCount nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
 		done
 		[ -n "${_standalone_aliases}" ] || continue
 		_standalone_query="query { repository(owner: \"${_standalone_owner}\", name: \"${_standalone_name}\") { ${_standalone_aliases} } }"
@@ -45243,6 +45285,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							cross: ($row.isCrossRepository | if type == "boolean" then tostring else "unknown" end),
 							owner: (($row.headRepositoryOwner.login // "") | if type == "string" then . else "" end),
 							labels: [($n.labels.nodes // [])[]? | .name? | strings],
+							labels_complete: (($n.labels.totalCount | type) == "number" and $n.labels.totalCount <= (($n.labels.nodes // []) | if type == "array" then length else 0 end)),
 							closing_total: ($n.closingIssuesReferences.totalCount | if type == "number" then . else 2147483647 end),
 							closing_seen: ($closing | length),
 							linked_pipeline: any($closing[]; any((.labels.nodes // [])[]?; (.name? // "") as $l | $pipeline | index($l) != null)),
@@ -45260,7 +45303,8 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 					# skip_ai (issue #10834): read only for the idle head-desync
 					# pass's pipeline refs; other PRs keep false (the pass drops them).
 					_standalone_skip_ai="false"
-					if [[ "${_standalone_head}" =~ ^ai/issue-[1-9][0-9]*$ || "${_standalone_head}" == orchestrator/* ]]; then
+					if [ "${GITHUB_REPOSITORY}" != "shubhodeep1/coding-workflows" ] \
+						&& [[ "${_standalone_head}" =~ ^ai/issue-[1-9][0-9]*$ || "${_standalone_head}" == orchestrator/* ]]; then
 						_standalone_title="$(printf '%s' "${_standalone_response}" | jq -r --arg key "p${_standalone_num}" '.data.repository[$key].title // "" | strings' 2>/dev/null || true)"
 						if [[ "${_standalone_title}" == *"[skip ai]"* ]] \
 							|| printf '%s' "${_standalone_response}" | jq -r --arg key "p${_standalone_num}" '.data.repository[$key].body // "" | strings' 2>/dev/null | awk "${POLL_HEAD_DESYNC_IDLE_SKIP_AI_BODY_AWK}"; then
@@ -46682,9 +46726,20 @@ issue_dedup_gate_pending_tick() {
   if [[ "${GITHUB_RUN_NUMBER:-}" =~ ^[0-9]{1,12}$ ]]; then
     idg_offset=$(( 10#${GITHUB_RUN_NUMBER} % idg_hit_count ))
   fi
-  for (( idg_index = 0; idg_index < idg_hit_count && idg_index < idg_max_prs; idg_index++ )); do
-    idg_selected+=("${idg_hits[$(( (idg_offset + idg_index) % idg_hit_count ))]}")
+  for (( idg_index = 0; idg_index < idg_hit_count && ${#idg_selected[@]} < idg_max_prs; idg_index++ )); do
+    idg_pr="${idg_hits[$(( (idg_offset + idg_index) % idg_hit_count ))]}"
+    # Issue #10834: the idle head-desync pass resynced, parked or skipped this
+    # PR this tick (its head is stale); its marker waits for a later tick.
+    if [ -n "${_POLL_HEAD_DESYNC_IDLE_SKIP["${idg_pr}"]:-}" ]; then
+      echo "ISSUE_DEDUP_GATE op=pending pr=${idg_pr} outcome=skip reason=head_desync"
+      continue
+    fi
+    idg_selected+=("${idg_pr}")
   done
+  if [ "${#idg_selected[@]}" -eq 0 ]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=skip reason=head_desync prs=${idg_hit_count}"
+    return 0
+  fi
   idg_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/issue-dedup-gate-pending.XXXXXX" 2>/dev/null)" || {
     echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error reason=tmpdir"
     return 0

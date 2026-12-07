@@ -641,6 +641,14 @@ review_sweep_head_desync_escalate()
 			hde_tf+=" caller=${REVIEW_SWEEP_HEAD_DESYNC_CALLER}"
 		fi
 	fi
+	# Caller-aware wording (issue #10834): consumer repositories run no review
+	# sweep; there the orchestrator poller parks the PR. The sweep's text is unchanged.
+	local hde_lead="The review sweep has stopped dispatching reviews for this PR"
+	local hde_alert_lead="The review sweep stopped dispatching"
+	if [ -n "${hde_tf}" ] && [ "${REVIEW_SWEEP_HEAD_DESYNC_CALLER:-}" = "poll" ]; then
+		hde_lead="The orchestrator poller has parked this PR and skips its automatic recovery passes"
+		hde_alert_lead="The orchestrator poller parked it"
+	fi
 	hde_fields="pr=#${hde_pr//[^0-9]/} pr_head=${hde_pr_head//[^0-9a-f]/} branch_tip=${hde_tip//[^0-9a-f]/}"
 	if ! [[ "${hde_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${hde_repo}" == *..* ]] || ! [[ "${hde_pr}" =~ ^[1-9][0-9]*$ ]] \
 		|| ! [[ "${hde_pr_head}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${hde_tip}" =~ ^[0-9a-f]{40}$ ]] || [ "${hde_pr_head}" = "${hde_tip}" ]; then
@@ -682,7 +690,7 @@ review_sweep_head_desync_escalate()
 		not_confirmed) hde_resync_text="requested (\"update branch\" with the branch tip), but the pull request's head had not moved when the sweep checked again." ;;
 		*) hde_resync_text="not tried (turned off by PR_HEAD_DESYNC_RESYNC_ENABLED)." ;;
 	esac
-	hde_body="The review sweep has stopped dispatching reviews for this PR: GitHub did not move the pull request's recorded head to its branch tip after a push, so every review runs against a head that cannot change. The PR is labelled \`${REVIEW_SWEEP_ROUND_CAP_LABEL}\`.
+	hde_body="${hde_lead}: GitHub did not move the pull request's recorded head to its branch tip after a push, so every review runs against a head that cannot change. The PR is labelled \`${REVIEW_SWEEP_ROUND_CAP_LABEL}\`.
 
 - Head recorded on the pull request: \`${hde_pr_head}\`
 - Branch tip: \`${hde_tip}\`
@@ -709,7 +717,7 @@ What to do: use \"Update branch\" on the pull request or push to its branch, che
 	fi
 	if type tg_alert_configured >/dev/null 2>&1 && type tg_send_msg >/dev/null 2>&1; then
 		if tg_alert_configured CRITICAL; then
-			hde_msg_id="$(tg_send_msg "${hde_repo} PR ${hde_pr}: the pull request's recorded head ${hde_pr_head} is behind its branch tip ${hde_tip} (GitHub missed a head update; resync ${hde_resync}). The review sweep stopped dispatching and labelled it ${REVIEW_SWEEP_ROUND_CAP_LABEL}."$'\n'"https://github.com/${hde_repo}/pull/${hde_pr}" CRITICAL 2>/dev/null || true)"
+			hde_msg_id="$(tg_send_msg "${hde_repo} PR ${hde_pr}: the pull request's recorded head ${hde_pr_head} is behind its branch tip ${hde_tip} (GitHub missed a head update; resync ${hde_resync}). ${hde_alert_lead} and labelled it ${REVIEW_SWEEP_ROUND_CAP_LABEL}."$'\n'"https://github.com/${hde_repo}/pull/${hde_pr}" CRITICAL 2>/dev/null || true)"
 			if [ -n "${hde_msg_id}" ]; then
 				hde_alert="sent"
 			else

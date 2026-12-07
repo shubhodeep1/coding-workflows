@@ -1025,7 +1025,7 @@ def test_idle_pass_caller_tag_only_when_set(tmp_path: Path) -> None:
 
 
 def _entry(number: int, *, head_sha: str = OLD, updated_at: str = IDLE_AT, labels: list[str] | None = None,
-		draft: bool = False, cross: str = "false", skip_ai: bool = False) -> dict:
+		draft: bool = False, cross: str = "false", skip_ai: bool = False, labels_complete: bool = True) -> dict:
 	return {
 		"oid": head_sha,
 		"ref": f"ai/issue-{number + 100}",
@@ -1034,6 +1034,7 @@ def _entry(number: int, *, head_sha: str = OLD, updated_at: str = IDLE_AT, label
 		"cross": cross,
 		"owner": "o",
 		"labels": labels or [],
+		"labels_complete": labels_complete,
 		"closing_total": 0,
 		"closing_seen": 0,
 		"linked_pipeline": False,
@@ -1061,7 +1062,8 @@ def _poller(tmp_path: Path, entries: dict[int, dict], *, runs: list | None = Non
 	function = script[start:script.index("\n}\n", start) + 3]
 	harness = (
 		f'source "{GH_HELPERS}"; {TG_STUBS}\n'
-		'_load_actions_runs_cached() { _ACTIONS_RUNS_BLOB_SOURCE="${FAKE_RUNS_SOURCE}"; cat "${FAKE_GH_DIR}/runs.json"; }\n'
+		'_load_actions_runs_cached() { _ACTIONS_RUNS_BLOB_SOURCE="${FAKE_RUNS_SOURCE}"; '
+		'ACTIONS_QUEUED_TOTAL="${FAKE_QUEUED_TOTAL-0}"; cat "${FAKE_GH_DIR}/runs.json"; }\n'
 		f"{function}\n"
 		"set -euo pipefail\n"
 		"declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()\n"
@@ -1116,6 +1118,7 @@ def test_poller_idle_pass_failed_read_does_not_stop_later_prs(tmp_path: Path) ->
 
 ACTIVE_REVIEW_RUN = {
 	"status": "in_progress",
+	"event": "workflow_dispatch",
 	"path": ".github/workflows/internal-review.yml",
 	"head_branch": "main",
 	"display_title": "Internal: AI Review & Autofix [pr:5]",
@@ -1133,6 +1136,14 @@ ACTIVE_REVIEW_RUN = {
 	("fork", _entry(5, cross="true"), {}, None),
 	("source_repo", _entry(5), {"repo": "shubhodeep1/coding-workflows"}, "sweep_owned"),
 	("fallback_runs", _entry(5), {"runs_source": "fallback"}, "active_runs_unknown"),
+	("ttl_hit_runs", _entry(5), {"runs_source": "ttl_hit"}, "active_runs_unknown"),
+	("etag_304_runs", _entry(5), {"runs_source": "etag_304"}, "active_runs_unknown"),
+	("queued_read_failed", _entry(5), {"FAKE_QUEUED_TOTAL": ""}, "active_runs_unknown"),
+	("queued_page_capped", _entry(5), {"FAKE_QUEUED_TOTAL": "51"}, "active_runs_unknown"),
+	("labels_truncated", _entry(5, labels_complete=False), {}, None),
+	("guard_off", _entry(5), {"PR_HEAD_DESYNC_GUARD_ENABLED": "False"}, "disabled"),
+	("idle_hours_zero", _entry(5), {"PR_HEAD_DESYNC_IDLE_HOURS": "0"}, "idle_disabled"),
+	("idle_cap_zero", _entry(5), {"PR_HEAD_DESYNC_IDLE_MAX_PER_TICK": "0"}, "idle_cap_zero"),
 	("helper_missing", _entry(5), {"stage_helper": False}, "helper_missing"),
 ])
 def test_poller_idle_pass_prefilter_reads_nothing(tmp_path: Path, case: str, entry: dict, kwargs: dict,
@@ -1162,13 +1173,19 @@ def test_poller_wires_the_idle_pass() -> None:
 	assert "$e.draft == false" in function and "$e.skip_ai != true" in function
 	assert "(ai-review|internal-review|review_autofix)\\\\.yml" in function
 	assert '"pr:" + ($n | tostring)' in function
-	assert "_load_actions_runs_cached" in function and '"fallback"' in function
+	assert "_load_actions_runs_cached" in function and "ACTIONS_QUEUED_TOTAL" in function
 	# The call runs once, after the batch and before the conflict loop.
 	call = "\t_poll_head_desync_idle_pass || true\n"
 	assert poller.count(call) == 1
 	loop = "for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do"
 	assert poller.index("_STANDALONE_ISSUELESS_RETRY_STATE[\"${_standalone_num}\"]=") < poller.index(call) < poller.index(loop)
-	assert "number title body state headRefName headRefOid" in poller
+	assert "number ${_standalone_text_fields}state headRefName headRefOid" in poller
+	assert '_standalone_text_fields="title body "' in poller
+	assert "labels(first: 30) { totalCount nodes { name } }" in poller
+	assert "$e.labels_complete == true" in function
+	assert '"${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "live"' in function and "_CONFLICT_DISPATCH_TRACKER" in function
+	# The pending-triage pass skips them as well.
+	assert '_POLL_HEAD_DESYNC_IDLE_SKIP["${idg_pr}"]:-' in poller
 	# All four per-PR passes skip what the pass printed.
 	for key in ('"${S_PR}"', '"${N_PR}"', '"${pr}"'):
 		assert f"_POLL_HEAD_DESYNC_IDLE_SKIP[{key}]:-" in poller
@@ -1211,3 +1228,23 @@ def test_poller_idle_docs() -> None:
 	fragment = fragment_or_agents_text(REPO_ROOT / "agents.d" / "10834-poller-head-desync-idle.md")
 	assert documents_section(fragment, "Workflow architecture")
 	assert "_poll_head_desync_idle_pass" in fragment
+
+
+def test_poller_idle_pass_pr_title_does_not_mark_another_pr_active(tmp_path: Path) -> None:
+	# A pull_request run's display title is the author's PR title; only a
+	# dispatched wrapper run's exact name marks a PR as under review.
+	run = {"status": "in_progress", "event": "pull_request", "path": ".github/workflows/ai-review.yml",
+		"head_branch": "feature/x", "display_title": "AI Review [pr:5]"}
+	result = _poller(tmp_path, {5: _entry(5)}, runs=[run], tip=OLD)
+	assert "rc=0" in result.stdout, result.stderr
+	assert _ref_calls(tmp_path) == 1
+
+
+def test_poller_idle_pass_skips_prs_dispatched_this_tick(tmp_path: Path) -> None:
+	tracker = tmp_path / "tracker"
+	tracker.write_text("5\nrb-judge:6\n", encoding="utf-8")
+	result = _poller(tmp_path, {5: _entry(5), 6: _entry(6)}, tip=OLD, _CONFLICT_DISPATCH_TRACKER=str(tracker))
+	assert "rc=0" in result.stdout, result.stderr
+	# PR #5 was dispatched this tick; PR #6 only had a judge dispatch.
+	assert _ref_calls(tmp_path) == 1
+	assert "pr=#6" in result.stderr and "pr=#5" not in result.stderr

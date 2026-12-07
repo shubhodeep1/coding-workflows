@@ -1697,6 +1697,8 @@ jobs:
       # "checked recently" / sticky-skip file for review_sweep_head_desync_idle_pass.
       # A key distinct from the sweep's pr-head-desync-idle-v1-*; a miss starts empty.
       - name: Restore PR head desync idle poller state
+        # coding-workflows: the review sweep owns the pass (reason=sweep_owned).
+        if: github.repository != 'shubhodeep1/coding-workflows'
         continue-on-error: true
         uses: actions/cache/restore@v6
         with:
@@ -2508,7 +2510,7 @@ jobs:
           bash scripts/orchestrate_poll_process.sh
 
       - name: Save PR head desync idle poller state
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.repository != 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
