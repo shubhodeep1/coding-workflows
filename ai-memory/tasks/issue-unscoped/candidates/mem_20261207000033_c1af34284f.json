@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/codex_isolated_exec.sh:586 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The outcome/reason extraction regex `[a-z_]+` excludes digits, so the installer's `not_amd64_elf` outcome is truncated to `outcome=not_amd`.\n  WHY: Operators and log matchers see an outcome token the installer never emits, which breaks requirement (1) of issue #10801. Reviewers rated it MAJOR. The fix is `[a-z0-9_]+` in both groups, plus a test case.\n- scripts/codex_isolated_exec.sh:627-631,652-654 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment says the variable clearing runs in the `$(build_image)` subshell, but the `image` action calls `build_image` directly, so line 631 clears the global.\n  WHY: Nothing breaks today because `exit 0` follows, but the comment is false and later code added after `build_image` would see the cleared variable. Reviewers rated it NIT.\n- scripts/codex_isolated_exec.sh:570-575,583-587; scripts/sandbox_image.sh:111-119 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: Both build paths use `docker build -q`, which suppresses RUN-step output, so the extractor may not see the installer's stderr.\n  WHY: On a failed install the operator cannot tell a checksum mismatch from a download failure, and the stub test passes regardless of `-q`. Reviewer rated it MAJOR.\n- scripts/codex_isolated_exec.sh:568-575,612,636; write_image_context 237-264,443-448 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: `build_image_once` checks `mktemp` but not `write_image_context`, and errexit is not enforced because the function is called as an `if` condition.\n  WHY: If appending the solc instructions fails, Docker still builds the base image and the attempt is reported as successful without solc or a fallback warning. Reviewer rated it MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/codex_isolated_exec.sh:586 | severity=MAJOR | confidence=5\n  PROBLEM: The `build_image_once` grep `outcome=[a-z_]+( reason=[a-z_]+)?` excludes digits, so `not_amd64_elf` (raised at line 396, logged at line 307) is truncated to `outcome=not_amd`.\n  WHY: Operators and log matchers get the wrong outcome, against requirement (1) of issue #10801. No test covers an outcome containing digits. The fix is `[a-z0-9_]+` plus a stub case.\n- scripts/codex_isolated_exec.sh:627-631,652-654 | severity=NIT | confidence=4\n  PROBLEM: The comment says the clearing runs in the `$(build_image)` subshell, but the `image` action calls `build_image` directly, so line 631 clears the global.\n  WHY: Nothing breaks today because `exit 0` follows, but the comment is false and later code could see the cleared variable.\n- HARDENING_SUGGESTIONS: scripts/codex_isolated_exec.sh line 586 should use `[a-z0-9_]+` in both groups, with one stub-docker assertion that `outcome=not_amd64_elf` comes through unchanged. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/codex_isolated_exec.sh:570-575,583-587 (build_image_once); scripts/sandbox_image.sh:111-119 | severity=MAJOR | confidence=4\n  PROBLEM: Both build paths use `docker build -q`, but the extractor relies on Docker forwarding the installer's stderr, and BuildKit quiet mode suppresses RUN-step output.\n  WHY: On a failed install the operator cannot tell a checksum mismatch from a download failure. The stub at tests/test_codex_isolated_exec.py:1058-1067 prints the outcome regardless of `-q`, so the tests pass without exercising this.\n- scripts/codex_isolated_exec.sh:586 (build_image_once); installer lines 395-396, 432-434 | severity=MAJOR | confidence=5\n  PROBLEM: The outcome pattern accepts only lowercase letters and underscores, but the installer emits `not_amd64_elf`.\n  WHY: A binary that passes its checksum but fails the ELF check is logged as `outcome=not_amd`, so matchers looking for `not_amd64_elf` miss it.\n- scripts/codex_isolated_exec.sh:568-575,612,636; write_image_context 237-264,443-448 | severity=MAJOR | confidence=4\n  PROBLEM: `build_image_once` checks `mktemp` but not `write_image_context`, and errexit is not enforced because the function is called as an `if` condition.\n  WHY: If appending the solc instructions fails, Docker still builds the base image and the attempt is reported as successful without solc or a fallback warning.\n- HARDENING_SUGGESTIONS: tests/test_codex_isolated_exec.py, test_solc_install_failure_falls_back_to_image_without_solc, lines 1119-1125. The test requires only one extracted outcome for three failed builds. Assert that the exact outcome line occurs three times before the fallback warning. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/codex_isolated_exec.sh:586 | severity=MAJOR | confidence=5\n  PROBLEM: The `[a-z_]+` classes exclude digits, so the installer's `not_amd64_elf` (line 396, printed by `log()` at line 307) is extracted as `outcome=not_amd`.\n  WHY: This violates requirement (1) of issue #10801 and the contractual log-line registry, so operators and matchers see a fabricated token. The fix is `outcome=[a-z0-9_]+( reason=[a-z0-9_]+)?`.\n- scripts/codex_isolated_exec.sh:627-631,653 | severity=NIT | confidence=5\n  PROBLEM: The comment says the clearing runs in the `$(build_image)` subshell, but `build_image` is called via command substitution only at lines 703 and 971, and the `image` action calls it directly at line 653.\n  WHY: Nothing breaks today because `exit 0` at line 654 follows, but later code added after `build_image` would see the cleared variable.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ed08f6f149bc0b427889bf45437b8ce0e63d24071c47371828ec53e69d107fa3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10804,
+    "run_id": "47716995872",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47716995872",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207000033_c1af34284f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10804,
+    "run_id": "47716995872"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T00:00:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
