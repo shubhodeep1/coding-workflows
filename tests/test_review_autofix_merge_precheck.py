@@ -291,10 +291,11 @@ def test_pre_review_gate_preserves_restored_review_issue_ledger():
     )
     sections = (
         (_section("- name: Pre-review deterministic merge-topology gate", "\n      - name: Run reviewer models"), 3),
-        (_section("- name: Detect merge conflicts", "\n      - name: Prepare merge-conflict resolver prompt and pre-snapshot"), 2),
+        (_section("- name: Detect merge conflicts", "\n      - name: Prepare merge-conflict resolver prompt and pre-snapshot"), 3),
     )
     for section, expected in sections:
-        clean_lines = [ln for ln in section.splitlines() if "git clean -ffdx" in ln and not ln.lstrip().startswith(("#", "echo"))]
+        # Covers both -ffdx and the clean-merge path's plain `git clean -fd`.
+        clean_lines = [ln for ln in section.splitlines() if "git clean -f" in ln and not ln.lstrip().startswith(("#", "echo"))]
         assert len(clean_lines) >= expected, clean_lines
         for ln in clean_lines:
             assert "-e .ai/review_issue_ledger " in ln and "-e .ai/review_runtime " in ln, (
@@ -316,10 +317,10 @@ def _script_clean_commands(script: str) -> list[str]:
     setup = text[setup_start:text.index("\nesac\n", setup_start) + len("\nesac\n")]
     cmds = []
     for ln in text.splitlines():
-        if "git clean -ffdx" not in ln or ln.lstrip().startswith(("#", "echo")):
+        if "git clean -f" not in ln or ln.lstrip().startswith(("#", "echo")):
             continue
-        cmd = ln[ln.index("git clean -ffdx"):]
-        for stop in ("; then", " >/dev/null", " 2>/dev/null"):
+        cmd = ln[ln.index("git clean -f"):]
+        for stop in ("; then", " >/dev/null", " 2>/dev/null", " ||"):
             cmd = cmd.split(stop, 1)[0]
         cmds.append(setup + cmd + "\n")
     return cmds
@@ -327,12 +328,13 @@ def _script_clean_commands(script: str) -> list[str]:
 
 @pytest.mark.parametrize(
     "script,expected",
-    [("review_autofix_step_merge_topology_gate.sh", 3), ("review_autofix_step_detect_merge_conflicts.sh", 2)],
+    [("review_autofix_step_merge_topology_gate.sh", 3), ("review_autofix_step_detect_merge_conflicts.sh", 3)],
 )
 def test_step_clean_commands_keep_ledger_files_on_disk(script, expected):
     """Behavioural check: run each step script's own git clean (with a
-    legacy REVIEW_LEDGER_PATH override) against a real repo; the gitignored
-    ledger survives while other ignored files are removed."""
+    non-canonical, non-ignored legacy REVIEW_LEDGER_PATH override) against a
+    real repo; the ledger survives while other untracked files, ignored
+    files (for -x cleans) and same-named files below the root are removed."""
     if shutil.which("git") is None or shutil.which("bash") is None:
         pytest.skip("git and bash are required")
     cmds = _script_clean_commands(script)
@@ -343,14 +345,14 @@ def test_step_clean_commands_keep_ledger_files_on_disk(script, expected):
     for cmd in cmds:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            env = dict(base_env, REVIEW_LEDGER_PATH="./.ai/review_issue_ledger.txt")
+            env = dict(base_env, REVIEW_LEDGER_PATH="././.ai//review_issue_ledger.txt")
 
             def git(*args):
                 subprocess.run(["git", *args], cwd=root, check=True, env=env, capture_output=True)
 
             git("init", "-q")
             (root / ".gitignore").write_text(
-                ".ai/review_issue_ledger/\n.ai/review_runtime/\n.ai/review_issue_ledger.txt\n.ai/other/\n",
+                ".ai/review_issue_ledger/\n.ai/review_runtime/\n.ai/other/\n",
                 encoding="utf-8",
             )
             git("add", ".gitignore")
@@ -359,12 +361,15 @@ def test_step_clean_commands_keep_ledger_files_on_disk(script, expected):
             runtime = root / ".ai" / "review_runtime" / "state.json"
             legacy = root / ".ai" / "review_issue_ledger.txt"
             other = root / ".ai" / "other" / "junk.txt"
-            for f in (ledger, runtime, legacy, other):
+            untracked = root / "junk.txt"
+            nested_same_name = root / "sub" / ".ai" / "review_issue_ledger.txt"
+            for f in (ledger, runtime, legacy, other, untracked, nested_same_name):
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text("x", encoding="utf-8")
             subprocess.run(["bash", "-c", "set -euo pipefail\n" + cmd], cwd=root, check=True, env=env, capture_output=True)
             assert ledger.exists() and runtime.exists() and legacy.exists(), cmd
-            assert not other.exists(), cmd
+            assert not untracked.exists() and not nested_same_name.exists(), cmd
+            assert other.exists() != ("-ffdx" in cmd), cmd
 
 
 # ---------------------------------------------------------------------------

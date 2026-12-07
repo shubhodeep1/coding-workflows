@@ -49,9 +49,16 @@ rm -f scripts/ai_memory.py scripts/ai_memory_lib.py scripts/memory_helpers.sh sc
 # the legacy .ai/review_issue_ledger.txt) is restored by the same stage-in
 # step and is kept too. Absolute paths and paths containing ".." are skipped.
 _review_ledger_clean_excludes=()
-case "${REVIEW_LEDGER_PATH:-}" in
+# Normalise the override the way review_commit_changes.sh normalize_rel_path
+# does (collapse "//", strip leading "./" and a trailing "/"), and anchor the
+# exclude at the repository root so same-named files elsewhere are cleaned.
+_review_ledger_override="${REVIEW_LEDGER_PATH:-}"
+while [[ "${_review_ledger_override}" == *//* ]]; do _review_ledger_override="${_review_ledger_override//\/\//\/}"; done
+while [[ "${_review_ledger_override}" == ./* ]]; do _review_ledger_override="${_review_ledger_override#./}"; done
+_review_ledger_override="${_review_ledger_override%/}"
+case "${_review_ledger_override}" in
   ""|/*|*..*) ;;
-  *) _review_ledger_clean_excludes=(-e "${REVIEW_LEDGER_PATH#./}") ;;
+  *) _review_ledger_clean_excludes=(-e "/${_review_ledger_override}") ;;
 esac
 if ! git reset --hard HEAD; then
   echo "::warning::git reset --hard HEAD failed during pre-review merge-topology gate; fail-open to reviewer path."

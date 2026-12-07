@@ -49,9 +49,16 @@ rm -f scripts/ai_memory.py scripts/ai_memory_lib.py scripts/memory_helpers.sh sc
 # too. The paths are gitignored and never tracked, so the merge simulation is
 # unaffected. Absolute paths and paths containing ".." are not excluded.
 _review_ledger_clean_excludes=()
-case "${REVIEW_LEDGER_PATH:-}" in
+# Normalise the override the way review_commit_changes.sh normalize_rel_path
+# does (collapse "//", strip leading "./" and a trailing "/"), and anchor the
+# exclude at the repository root so same-named files elsewhere are cleaned.
+_review_ledger_override="${REVIEW_LEDGER_PATH:-}"
+while [[ "${_review_ledger_override}" == *//* ]]; do _review_ledger_override="${_review_ledger_override//\/\//\/}"; done
+while [[ "${_review_ledger_override}" == ./* ]]; do _review_ledger_override="${_review_ledger_override#./}"; done
+_review_ledger_override="${_review_ledger_override%/}"
+case "${_review_ledger_override}" in
   ""|/*|*..*) ;;
-  *) _review_ledger_clean_excludes=(-e "${REVIEW_LEDGER_PATH#./}") ;;
+  *) _review_ledger_clean_excludes=(-e "/${_review_ledger_override}") ;;
 esac
 git reset --hard HEAD
 # Use -ffdx: double-force clears nested git repos (-ff), and -x also
@@ -383,7 +390,7 @@ if [ -z "$(git ls-files --unmerged)" ]; then
     git merge --abort || true
   fi
   git reset --hard HEAD || true
-  git clean -fd || true
+  git clean -fd -e .ai/review_issue_ledger -e .ai/review_runtime ${_review_ledger_clean_excludes[@]+"${_review_ledger_clean_excludes[@]}"} || true
   rm -rf "${UNTRACKED_BACKUP}"
   rm -f "${MERGE_STDERR_FILE}"
   exit 0
