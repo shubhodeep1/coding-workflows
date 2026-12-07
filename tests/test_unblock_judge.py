@@ -1624,6 +1624,8 @@ def test_triage_fixup_merged_into_default_branch_is_unchanged(owner: dict, capsy
 	(_triage_owner(closed_head_ref="feature/x"), "triage_pr_project_head_unroutable"),
 	# The poller reads requests only from open tracking issues.
 	(_triage_owner(tracking_open=None), "triage_pr_tracking_closed"),
+	# A failed (not 404) tracker read is named, not reported as a closed tracker.
+	(_triage_owner(tracking_open=None, tracking_read_failed=True), "triage_pr_tracking_read_failed"),
 	# A failed (not 404) base read is named, not reported as a gone branch.
 	(_triage_owner(base_exists=None, base_read_failed=True), "triage_pr_base_read_failed"),
 	# An open PR whose head read failed is a head problem, not a base one.
@@ -2041,6 +2043,11 @@ if method == "GET" and endpoint == "repos/o/r/issues/7" and not jq:
 			sys.exit(1)
 		if os.environ.get("FAKE_GH_ITEM_RECHECK"):
 			done(os.environ["FAKE_GH_ITEM_RECHECK"])
+if endpoint == "repos/o/r/issues/40" and os.environ.get("FAKE_GH_TRACKER_ERROR"):
+	# #10877: a failed project tracker read.
+	json.dump(state, open(state_path, "w"))
+	print(os.environ["FAKE_GH_TRACKER_ERROR"], file=sys.stderr)
+	sys.exit(1)
 if endpoint.startswith("repos/o/r/issues/"):
 	number = endpoint.rsplit("/", 1)[1]
 	issue = state["issues"].get(number, {})
@@ -4154,6 +4161,15 @@ def test_judge_resolves_ci_owner_for_triage_operator_step(tmp_path: Path) -> Non
 	assert "route=none reason=triage_pr_tracking_closed" in result.stderr, result.stdout + result.stderr
 	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
 	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+
+	# A server error on the tracker read is named, not reported as a closed tracker.
+	tracker_failed_dir = tmp_path / "tracker_failed"
+	tracker_failed_dir.mkdir()
+	result, state = _judge(tracker_failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1",
+		FAKE_GH_TRACKER_ERROR="gh: Server Error (HTTP 502)")
+	assert "route=none reason=triage_pr_tracking_read_failed" in result.stderr, result.stdout + result.stderr
+	assert len(_tracker_reads(state)) == 1
+	assert len(state["created"]) == 1
 
 	# A server error on the base read is named, not reported as a gone branch.
 	failed_dir = tmp_path / "failed"

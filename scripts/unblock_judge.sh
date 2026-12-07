@@ -2609,7 +2609,8 @@ unblock_state_lists_issue()
 # its head is an `ai/issue-<n>` branch (`closed_head_ref`, the head the
 # poller's binding requires). A read failure other than a 404 sets
 # `base_read_failed` so the route log names it. When the base exists, one
-# issues/<n> read sets `tracking_open` (open and ai:orchestrator-tracking):
+# issues/<n> read sets `tracking_open` (open and ai:orchestrator-tracking),
+# or `tracking_read_failed` when it fails with anything but a 404:
 # the poller reads requests only from open tracking issues, and an abandoned
 # project keeps its branch. §14: no earlier call on this path reads the
 # project ref or its tracking issue. Fix-up mode takes the owning PR only
@@ -2618,7 +2619,7 @@ unblock_resolve_ci_owner()
 {
 	local owner_mode="${1:-}"
 	local owner_json owner_pr owner_reason declared pr_json owner_state="verified" owner_head_sha="" owner_head_ref="" owner_base_ref="" default_branch="" ref_json
-	local owner_lifecycle="" owner_base_exists="false" owner_closed_head_ref="" owner_base_read_failed="false" owner_tracking_open="false"
+	local owner_lifecycle="" owner_base_exists="false" owner_closed_head_ref="" owner_base_read_failed="false" owner_tracking_open="false" owner_tracking_read_failed="false"
 	local owner_ref_err="" owner_tracking_json=""
 	UNBLOCK_CI_OWNER_STATE=""
 	UNBLOCK_CI_OWNER_PR=""
@@ -2728,21 +2729,29 @@ unblock_resolve_ci_owner()
 				[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_base_read_failed="true"
 			fi
 			rm -f -- "${RUNTIME_DIR}/owner_ref.err"
-			if [ "${owner_base_exists}" = "true" ] \
-				&& owner_tracking_json="$(gh api "repos/${REPOSITORY}/issues/${owner_base_ref##*-}" 2>/dev/null)" \
-				&& jq -e '.state == "open" and (.pull_request == null) and any(.labels[]?; (.name // "") == "ai:orchestrator-tracking")' <<< "${owner_tracking_json}" >/dev/null 2>&1; then
-				owner_tracking_open="true"
+			if [ "${owner_base_exists}" = "true" ]; then
+				if owner_tracking_json="$(gh api "repos/${REPOSITORY}/issues/${owner_base_ref##*-}" 2>"${RUNTIME_DIR}/owner_tracking.err")"; then
+					if jq -e '.state == "open" and (.pull_request == null) and any(.labels[]?; (.name // "") == "ai:orchestrator-tracking")' <<< "${owner_tracking_json}" >/dev/null 2>&1; then
+						owner_tracking_open="true"
+					fi
+				else
+					# A failed (not 404) read is named in the route log, never
+					# reported as a closed tracker.
+					owner_ref_err="$(head -c 2000 "${RUNTIME_DIR}/owner_tracking.err" 2>/dev/null || true)"
+					[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_tracking_read_failed="true"
+				fi
+				rm -f -- "${RUNTIME_DIR}/owner_tracking.err"
 			fi
 		fi
 		unblock_log "item=${ITEM} op=ci_owner outcome=${owner_state} pr=${owner_pr}"
 	fi
 	if jq --argjson n "${owner_pr}" --arg state "${owner_state}" --arg sha "${owner_head_sha}" --arg ref "${owner_head_ref}" --arg base "${owner_base_ref}" \
 		--arg lifecycle "${owner_lifecycle}" --argjson base_exists "${owner_base_exists}" --arg closed_head "${owner_closed_head_ref}" \
-		--argjson base_read_failed "${owner_base_read_failed}" --argjson tracking_open "${owner_tracking_open}" \
+		--argjson base_read_failed "${owner_base_read_failed}" --argjson tracking_open "${owner_tracking_open}" --argjson tracking_read_failed "${owner_tracking_read_failed}" \
 		'. + {ci_owner: {number: $n, state: $state, head_sha: (if $sha == "" then null else $sha end), head_ref: (if $ref == "" then null else $ref end), base_ref: (if $base == "" then null else $base end),
 			lifecycle: (if $lifecycle == "" then null else $lifecycle end), base_exists: (if $base_exists then true else null end),
 			closed_head_ref: (if $closed_head == "" then null else $closed_head end), base_read_failed: (if $base_read_failed then true else null end),
-			tracking_open: (if $tracking_open then true else null end)}}' \
+			tracking_open: (if $tracking_open then true else null end), tracking_read_failed: (if $tracking_read_failed then true else null end)}}' \
 		"${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_owner.json" 2>/dev/null \
 		&& mv "${RUNTIME_DIR}/context_owner.json" "${RUNTIME_DIR}/context.json"; then
 		UNBLOCK_CI_OWNER_STATE="${owner_state}"

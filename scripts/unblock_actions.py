@@ -66,7 +66,7 @@ the network; the shell only executes.
       A missing or malformed object keeps today's re-issue unchanged. Only
       standalone, non-security issues use it. #10877: optional `lifecycle`
       (`open|closed|merged`), `base_exists`, `base_read_failed`,
-      `tracking_open` (`true` only) and `closed_head_ref` (an `ai/issue-<n>`
+      `tracking_open`, `tracking_read_failed` (`true` only) and `closed_head_ref` (an `ai/issue-<n>`
       head) let a `descope` or `operator_step` fix-up follow the owning PR
       (fixup_triage_route); a malformed value is dropped and never makes the
       owner `unverified`.
@@ -470,6 +470,7 @@ def _ci_owner(raw: object) -> dict | None:
 		"closed_head_ref": raw.get("closed_head_ref") if isinstance(raw.get("closed_head_ref"), str) and PR_FIXUP_HEAD_REF_RE.fullmatch(raw.get("closed_head_ref")) else None,
 		"base_read_failed": raw.get("base_read_failed") is True,
 		"tracking_open": raw.get("tracking_open") is True,
+		"tracking_read_failed": raw.get("tracking_read_failed") is True,
 	}
 
 
@@ -926,6 +927,9 @@ def fixup_triage_route(ctx: dict, env: object = None) -> dict:
 		if owner.get("base_read_failed") is True:
 			return result("none", "triage_pr_base_read_failed")
 		if owner.get("base_exists") is True:
+			if owner.get("tracking_read_failed") is True:
+				# A failed (not 404) tracker read is not reported as a closed tracker.
+				return result("none", "triage_pr_tracking_read_failed")
 			if owner.get("tracking_open") is not True:
 				# The poller reads requests only from open tracking issues.
 				return result("none", "triage_pr_tracking_closed")
