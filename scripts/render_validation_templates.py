@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import posixpath
 import re
 import shlex
 import sys
@@ -141,6 +142,93 @@ MAX_SCHEMA_BYTES = 2 * 1024 * 1024
 # --schema). Mirrors the project_name / canary_tools checks above.
 ENV_OVERRIDE_KEY_PATTERN = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 ENV_OVERRIDES_COMPOSE_PATH = Path("docker-compose.test.yml")
+# Families that render a validate.env (the host-side driver's env file, read
+# line by line by validate_driver.sh load_env_file) must carry every override
+# there too, written with the node families' escaping (issue #10774).
+ENV_OVERRIDES_VALIDATE_ENV_PATH = Path("validate.env")
+ENV_FILE_ASSIGNMENT_PATTERN = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z")
+# validate_driver.sh load_env_file exports every validate.env key into the
+# host-side driver (`export "${key}=${value}"` under `set -euo pipefail`). Keys
+# that would replace the environment the validation sandbox chose for the driver
+# (executable lookup, Docker endpoint, temp directory, shell start-up and loader
+# hooks), the paths the driver runs instead of the preflight-checked
+# validation/ files (COMPOSE_FILE, TEST_DIR, LOG_DIR, COMPOSE_LOG), the names
+# load_env_file declares `local` (the export binds the local and is lost when
+# the function returns), or names Bash keeps read-only (the export fails and the
+# driver aborts before Compose starts) are refused for families that render
+# validate.env. Families without a validate.env keep such overrides
+# container-only and are unaffected. ENV is deliberately not listed: the
+# non-interactive driver never reads it, and it is a common app variable name.
+ENV_OVERRIDES_DRIVER_RESERVED_KEYS = frozenset(
+	{
+		"PATH",
+		"DOCKER_HOST",
+		"DOCKER_CONTEXT",
+		"DOCKER_CONFIG",
+		"TMPDIR",
+		"COMPOSE_FILE",
+		"TEST_DIR",
+		"LOG_DIR",
+		"COMPOSE_LOG",
+		"BASH_ENV",
+		"LD_PRELOAD",
+		"LD_LIBRARY_PATH",
+		"LD_AUDIT",
+		"IFS",
+		"env_path",
+		"line",
+		"key",
+		"value",
+		"lineno",
+		"trimmed",
+		"first",
+		"last",
+		"UID",
+		"EUID",
+		"PPID",
+		"SHELLOPTS",
+		"BASHOPTS",
+		"BASH_VERSINFO",
+		# The driver's own python3 calls and its host-side `git archive HEAD`
+		# inherit the exported environment: these names change which code the
+		# interpreter imports (sitecustomize, user-site .pth files) or which
+		# repository and git helpers the snapshot reads, undoing the sandbox's
+		# scrub and pins (validation_harness_sandbox.sh strips GIT_CONFIG_* and
+		# pins GIT_CONFIG_GLOBAL / GIT_CONFIG_NOSYSTEM). PYTHONPATH is deliberately
+		# not listed: the driver's non-isolated `python3 -c` / `python3 -` already
+		# put the repository root (cwd) first on sys.path, so a PYTHONPATH override
+		# adds no import path the repository does not already control, and it is a
+		# common app setting (for example PYTHONPATH=/workspace/src).
+		"PYTHONHOME",
+		"PYTHONUSERBASE",
+		"GIT_DIR",
+		"GIT_WORK_TREE",
+		"GIT_COMMON_DIR",
+		"GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_EXEC_PATH",
+	}
+)
+# Prefix form of the reserved set: GIT_CONFIG_COUNT / GIT_CONFIG_KEY_<n> /
+# GIT_CONFIG_VALUE_<n> / GIT_CONFIG_PARAMETERS / GIT_CONFIG_GLOBAL /
+# GIT_CONFIG_SYSTEM / GIT_CONFIG_NOSYSTEM, mirroring the sandbox's GIT_CONFIG_* scrub.
+ENV_OVERRIDES_DRIVER_RESERVED_PREFIXES = ("GIT_CONFIG_",)
+# python-mongo-flask resolves one listen port from these overrides (FLASK_RUN_PORT
+# first, then APP_PORT) and interpolates it into the compose `ports:` mapping and
+# the healthcheck `sh -c` string, so the renderer restricts them to port numbers
+# itself, independent of the --schema a caller passes (issue #10774).
+FLASK_PORT_OVERRIDE_KEYS = ("FLASK_RUN_PORT", "APP_PORT")
+# python-mongo-repo-checks writes custom_tests / skip_tests into validate.env
+# lines that do not escape line breaks, so an entry holding CR or LF would start
+# a new validate.env assignment (for example PATH=...) that validate_driver.sh
+# exports into the host-side driver. Such an entry never produced a working
+# validate.env, so the renderer refuses it outright (issue #10774).
+VALIDATE_ENV_LINE_BREAK_LIST_KEYS = ("custom_tests", "skip_tests")
+VALIDATE_ENV_LINE_BREAK_FAMILIES = frozenset({"python-mongo-repo-checks"})
+# The same family writes slots.mongo_db_name raw into the MONGO_URL line of
+# validate.env (no escaping), so a CR/LF there would inject an assignment too.
+# The line is left out when MONGO_URL is overridden (issue #10774).
+VALIDATE_ENV_LINE_BREAK_SLOT_KEYS = (("mongo_db_name", "MONGO_URL"),)
 # For type python-mongo-flask, `entry` becomes FLASK_APP and Dockerfile.app runs
 # `python -m flask --app "${FLASK_APP}" run`, so it must be a Flask app target,
 # not a shell command (issue #10742: `entry: "python app.py"` made the app
@@ -429,6 +517,82 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 				)
 
 
+def enforce_flask_port_overrides(manifest: dict[str, Any]) -> None:
+	"""Reject python-mongo-flask port overrides that are not one valid port.
+
+	Runs after enforce_shell_safe_manifest, so env_overrides is already known to
+	be a mapping of strings. Error messages name keys only, never values.
+	"""
+	manifest_type = manifest.get("type")
+	if not isinstance(manifest_type, str) or manifest_type.strip() != FLASK_ENTRY_FAMILY:
+		return
+	env_overrides = manifest.get("env_overrides")
+	if not isinstance(env_overrides, dict):
+		return
+	present: dict[str, str] = {}
+	for key in FLASK_PORT_OVERRIDE_KEYS:
+		if key not in env_overrides:
+			continue
+		value = env_overrides[key]
+		if (
+			not isinstance(value, str)
+			or PORT_STRING_PATTERN.match(value) is None
+			or not 1 <= int(value) <= 65535
+			# The compose template interpolates the override verbatim into `ports:`
+			# and the healthcheck, so only the canonical spelling is accepted:
+			# "08000" is refused instead of being compared or published as-is.
+			or str(int(value)) != value
+		):
+			raise ManifestSafetyError(
+				f"Manifest safety check failed: /env_overrides/{key} must be a port number between 1 and 65535 "
+				"without leading zeros"
+			)
+		present[key] = value
+	if len(set(present.values())) > 1:
+		raise ManifestSafetyError(
+			"Manifest safety check failed: /env_overrides/"
+			+ " and /env_overrides/".join(FLASK_PORT_OVERRIDE_KEYS)
+			+ f" must be equal when both are set for type {FLASK_ENTRY_FAMILY} (one listen port drives "
+			"the published port, the healthcheck and APP_URL)"
+		)
+
+
+def enforce_validate_env_list_entries(manifest: dict[str, Any]) -> None:
+	"""Reject CR/LF in custom_tests / skip_tests / slots.mongo_db_name for families that would split them.
+
+	Runs regardless of env_overrides, so an injected validate.env assignment
+	cannot bypass the reserved-key refusal. Error messages name the JSON pointer
+	only, never the value.
+	"""
+	manifest_type = manifest.get("type")
+	if not isinstance(manifest_type, str) or manifest_type.strip() not in VALIDATE_ENV_LINE_BREAK_FAMILIES:
+		return
+	env_overrides = manifest.get("env_overrides")
+	for list_key in VALIDATE_ENV_LINE_BREAK_LIST_KEYS:
+		# Refused even when CUSTOM_TESTS / SKIP_TESTS is overridden: the repo-check
+		# runner still reads the *_JSON list and splits each entry on newlines into
+		# separate checks, so a multi-line entry would silently run as several.
+		entries = manifest.get(list_key)
+		if not isinstance(entries, list):
+			continue
+		for index, entry in enumerate(entries):
+			if isinstance(entry, str) and ("\n" in entry or "\r" in entry):
+				raise ManifestSafetyError(
+					f"Manifest safety check failed: /{list_key}/{index} must not contain line breaks "
+					f"for type {manifest_type.strip()} (it is written to one validate.env line)"
+				)
+	slots = manifest.get("slots")
+	for slot_key, override_key in VALIDATE_ENV_LINE_BREAK_SLOT_KEYS:
+		if isinstance(env_overrides, dict) and override_key in env_overrides:
+			continue
+		slot_value = slots.get(slot_key) if isinstance(slots, dict) else None
+		if isinstance(slot_value, str) and ("\n" in slot_value or "\r" in slot_value):
+			raise ManifestSafetyError(
+				f"Manifest safety check failed: /slots/{slot_key} must not contain line breaks "
+				f"for type {manifest_type.strip()} (it is written to one validate.env line)"
+			)
+
+
 def _flask_entry_target_parses(entry: str) -> bool:
 	"""Parse the part after `:` as Flask's `find_app_by_string` does.
 
@@ -560,6 +724,22 @@ def collect_templates(templates_root: Path, family: FamilySpec) -> list[Template
 
 def build_render_context(manifest: dict[str, Any], family: FamilySpec) -> dict[str, Any]:
 	stable_manifest = _stable_value(manifest)
+	# python-mongo-flask: one resolved listen port (issue #10774). The compose
+	# template resolves FLASK_RUN_PORT, else APP_PORT, else the manifest port; the
+	# host-side probes (tests/11_http_smoke.sh, tests/30_graceful_shutdown.sh)
+	# default APP_PORT to the manifest port. Resolve it here as well so every
+	# template that reads the manifest port follows the override.
+	# enforce_flask_port_overrides has already restricted both overrides to one
+	# canonical port number. stable_manifest is a copy, the caller's manifest
+	# (used by verify_env_overrides_rendered) keeps the original port.
+	if family.name == FLASK_ENTRY_FAMILY:
+		flask_env_overrides = stable_manifest.get("env_overrides")
+		if isinstance(flask_env_overrides, dict):
+			for flask_port_key in FLASK_PORT_OVERRIDE_KEYS:
+				flask_port_value = flask_env_overrides.get(flask_port_key)
+				if isinstance(flask_port_value, str) and PORT_STRING_PATTERN.match(flask_port_value):
+					stable_manifest["port"] = int(flask_port_value)
+					break
 	slots = stable_manifest.get("slots")
 	if not isinstance(slots, dict):
 		slots = {}
@@ -620,6 +800,9 @@ def verify_env_overrides_rendered(
 	Every key in env_overrides must reach services.app.environment of the
 	rendered docker-compose.test.yml with its value intact. Compose `$`
 	escaping (`$$`) is the only transformation that survives a YAML parse.
+	When the family also renders validate.env (the host-side driver's env
+	file), the last assignment of every key there must hold the value escaped
+	the node families' way; families without a validate.env skip that check.
 	Error messages name keys only, never values (they may hold test
 	credentials).
 	"""
@@ -714,6 +897,116 @@ def verify_env_overrides_rendered(
 		)
 	if missing:
 		raise _refuse(missing)
+	_verify_env_overrides_in_validate_env(env_overrides, family, rendered_files, services)
+
+
+def _validate_env_escaped(value: str) -> str:
+	"""Escape a value the way the family validate.env.j2 override loops do."""
+	return (
+		value.replace("\\", "\\\\")
+		.replace('"', '\\"')
+		.replace("$", "\\$")
+		.replace("`", "\\`")
+		.replace("\r", "\\r")
+		.replace("\n", "\\n")
+	)
+
+
+def _verify_env_overrides_in_validate_env(
+	env_overrides: dict[str, Any],
+	family: FamilySpec,
+	rendered_files: list[RenderedFile],
+	compose_services: Any = None,
+) -> None:
+	"""Refuse a rendered validate.env that drops or alters an env_override.
+
+	Parses the file the way validate_driver.sh load_env_file does: blank lines
+	and `#` comments are skipped, leading whitespace is ignored, one matching
+	pair of surrounding quotes is stripped, and the last assignment wins. A
+	line load_env_file would reject refuses the render (line number only).
+	A missing validate.env is accepted only when no rendered compose service
+	names it as an env_file (python-mongo-flask renders none on purpose).
+	"""
+	env_file = next(
+		(item for item in rendered_files if item.output_rel_path == ENV_OVERRIDES_VALIDATE_ENV_PATH),
+		None,
+	)
+	if env_file is None:
+		env_file_refs: list[Any] = []
+		services_map = compose_services if isinstance(compose_services, dict) else {}
+		for service in services_map.values():
+			declared = service.get("env_file") if isinstance(service, dict) else None
+			for entry in declared if isinstance(declared, list) else [declared]:
+				# Compose treats a long-form entry with `required: false` as optional.
+				if isinstance(entry, dict) and entry.get("required") is False:
+					continue
+				env_file_refs.append(entry.get("path") if isinstance(entry, dict) else entry)
+		# Compare the normalized path relative to the compose file's directory, so a
+		# nested file such as config/validate.env is not mistaken for the driver's.
+		if any(
+			isinstance(ref, str) and posixpath.normpath(ref) == ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()
+			for ref in env_file_refs
+		):
+			raise EnvOverridesNotRenderedError(
+				f"Rendered {ENV_OVERRIDES_COMPOSE_PATH.as_posix()} for family '{family.name}' declares "
+				f"{ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} as an env_file but the templates do not render it; "
+				"refusing to drop env_overrides"
+			)
+		return
+	reserved = sorted(
+		str(key)
+		for key in env_overrides
+		if str(key) in ENV_OVERRIDES_DRIVER_RESERVED_KEYS
+		or str(key).startswith(ENV_OVERRIDES_DRIVER_RESERVED_PREFIXES)
+	)
+	if reserved:
+		# Keys only, never values (they may hold test credentials).
+		raise ManifestSafetyError(
+			"Manifest safety check failed: "
+			+ ", ".join(f"/env_overrides/{key}" for key in reserved)
+			+ f" cannot be overridden for family '{family.name}': validate_driver.sh exports "
+			f"{ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} into the host-side driver, and these keys belong to "
+			"the validation sandbox or the driver, or are read-only in Bash"
+		)
+	# The driver probes an explicit APP_URL with `curl -fsS --max-time 2 "${APP_URL}"`
+	# (no `--`), so a value starting with `-` is read as a curl option (for example
+	# `--version` exits 0 without a request) and the probe passes without contacting
+	# the app. Such a value is never a URL; the empty-string opt-out stays allowed.
+	app_url_override = env_overrides.get("APP_URL")
+	if isinstance(app_url_override, str) and app_url_override.startswith("-"):
+		raise ManifestSafetyError(
+			"Manifest safety check failed: /env_overrides/APP_URL must not start with '-' "
+			f"for family '{family.name}' (validate_driver.sh passes it to curl as the probe URL)"
+		)
+	assignments: dict[str, str] = {}
+	for lineno, line in enumerate(env_file.content.split("\n"), start=1):
+		# POSIX [:space:] only, as the driver's `${line%%[![:space:]]*}` strips.
+		trimmed = line.rstrip("\r").lstrip(" \t\n\v\f\r")
+		if not trimmed or trimmed.startswith("#"):
+			continue
+		match = ENV_FILE_ASSIGNMENT_PATTERN.match(trimmed)
+		if match is None:
+			# load_env_file fails fast on this line; refuse at render time instead.
+			# The line content is not echoed: it can hold override values.
+			raise EnvOverridesNotRenderedError(
+				f"Rendered {ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} for family '{family.name}' has an "
+				f"unparseable line {lineno}; refusing to write a file validate_driver.sh cannot load"
+			)
+		value = match.group(2)
+		if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+			value = value[1:-1]
+		assignments[match.group(1)] = value
+	missing = sorted(
+		str(key)
+		for key, value in env_overrides.items()
+		if assignments.get(str(key)) != _validate_env_escaped(str(value))
+	)
+	if missing:
+		raise EnvOverridesNotRenderedError(
+			f"Manifest sets env_overrides but templates for family '{family.name}' do not render them "
+			f"into {ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} "
+			f"(missing or altered: {', '.join(missing)}); refusing to drop them"
+		)
 
 
 def _ensure_path_within_root(output_root: Path, candidate: Path) -> None:
@@ -773,6 +1066,8 @@ def main(argv: list[str] | None = None) -> int:
 		schema = load_schema(schema_path)
 		validate_manifest(manifest, schema)
 		enforce_shell_safe_manifest(manifest)
+		enforce_flask_port_overrides(manifest)
+		enforce_validate_env_list_entries(manifest)
 		family = resolve_family(manifest)
 		template_specs = collect_templates(templates_root, family)
 		context = build_render_context(manifest, family)
