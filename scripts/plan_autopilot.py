@@ -694,7 +694,7 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 		# The auto fields describe one issue: a replaced issue for the same
 		# plan starts clean, and an issue with no comment has no auto comment.
 		if helper is not None and int(before.get("number") or 0) == number:
-			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "member_qids", "auto_refused"):
+			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "member_qids", "auto_refused", "auto_unclassified"):
 				if field in before:
 					seen[path][field] = before[field]
 			if count == 0:
@@ -714,11 +714,14 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 			declared_open = seen[path].get("human_only_open")
 			if not isinstance(declared_open, list):
 				declared_open = None
-				if rediscover:
+				if rediscover or seen[path].get("auto_unclassified"):
 					# No classification on record for these questions (the
 					# switch was off, or a state was lost): the comment ID is
 					# rediscovered for editing only, and its picks count once
-					# decisions has classified the current questions.
+					# decisions has classified the current questions. The
+					# `auto_unclassified` flag keeps that rule for later
+					# collects too; decisions drops it when it classifies.
+					seen[path]["auto_unclassified"] = True
 					declared_open = _question_order(helper.parse_questions(asked_questions[path]))
 			auto = _collect_auto_answers(helper, comments, asked_questions[path], found, declared_open, member_texts=member_texts)
 			seen[path]["auto_comment_id"] = auto["comment_id"]
@@ -936,7 +939,8 @@ def validate_result(obj: Any) -> list[str]:
 			errors.append(f"{key} must be an array")
 			continue
 		spec = RESULT_SCHEMA[key]
-		optional = NEEDS_DECISION_OPTIONAL if key == "needs_decision" else None
+		# Switch off: the exact pre-#10848 field set (no `human_only`).
+		optional = NEEDS_DECISION_OPTIONAL if key == "needs_decision" and auto_decide_enabled() else None
 		for index, item in enumerate(value):
 			errors.extend(f"{key}[{index}].{e}" for e in _check_fields(item, spec, optional))
 	rec = obj["recommendation"]
@@ -1054,7 +1058,9 @@ def _needs_decision_errors(items: list[dict[str, Any]]) -> list[str]:
 			if qid not in known:
 				errors.append(f"needs_decision: human_only names unknown question {qid}")
 		questions_text = str(item["questions"])
-		if len(_clean(questions_text, len(questions_text) + 1)) > MAX_TEXT:
+		# Cut at MAX_TEXT + 1: _clean lengthens the text (`<!--`, `-->`,
+		# @-mentions) before it cuts, so a raw-length cut could hide the overflow.
+		if len(_clean(questions_text, MAX_TEXT + 1)) > MAX_TEXT:
 			# The decision issue body cuts the questions at MAX_TEXT: a question
 			# (or option) past the cut could never be shown or answered.
 			errors.append(f"needs_decision: questions longer than {MAX_TEXT} characters")
@@ -1692,7 +1698,7 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 	if full_questions:
 		hidden = sorted(set(_question_order(helper.parse_questions(full_questions))) - set(order), key=lambda q: int(q[1:]))
 		# A cut inside a question's options is a cut too, even with no Q-ID lost.
-		truncated = bool(hidden) or len(_clean(full_questions, len(full_questions) + 1)) > MAX_TEXT
+		truncated = bool(hidden) or len(_clean(full_questions, MAX_TEXT + 1)) > MAX_TEXT
 	if truncated or refused:
 		# The issue body cut the questions at MAX_TEXT: a question past the
 		# cut (maybe human-only) is not on the issue, so nothing is decided.
@@ -1828,7 +1834,13 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 		# so a late answer to the old questions is never paired with them.
 		same_questions = bool(existing) and asked_questions.get(path) == decision_questions(body)
 		refused = same_questions and (path in forwarded or bool((existing or {}).get("auto_refused")))
-		auto_plan = _auto_decide_plan(path, body, list(item.get("human_only") or []), existing or {}, same_questions, str(item["questions"]), refused, refused_now=same_questions and path in forwarded)
+		declared_human = list(item.get("human_only") or [])
+		if same_questions:
+			# A human-only hold lasts until the questions change or a member
+			# answers: an audit that re-asks them without the optional tag
+			# never releases it (#10848).
+			declared_human += [str(q) for q in (existing or {}).get("human_only_open") or [] if QUESTION_ID_RE.fullmatch(str(q)) and str(q) not in declared_human]
+		auto_plan = _auto_decide_plan(path, body, declared_human, existing or {}, same_questions, str(item["questions"]), refused, refused_now=same_questions and path in forwarded)
 		if _auto_status_shown(auto_plan):
 			body = decision_body(path, item["questions"], auto_plan["status"])
 		if existing and int(existing.get("number") or 0) > 0:
@@ -1847,6 +1859,11 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 			asked_at = str((existing or {}).get("asked_at") or "")
 		known[path] = {"number": number, "comments": int((known.get(path) or {}).get("comments") or 0), "asked_at": asked_at}
 		known[path].update(_auto_decide_write(repo, path, number, auto_plan, existing or {}))
+		if not same_questions and auto_plan.get("decided"):
+			# Changed questions whose rendered comment is unchanged (the hash
+			# skip writes nothing): the next collect must still read the
+			# comments, or the auto answers are never forwarded.
+			known[path]["comments"] = -1
 		opened[path] = number
 	# Only plans with a trusted (OWNER / MEMBER / COLLABORATOR) answer collected
 	# this run can be closed; the model's applied_decisions alone is not proof.

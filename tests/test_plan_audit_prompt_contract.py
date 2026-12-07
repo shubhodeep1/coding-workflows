@@ -94,6 +94,8 @@ def test_prompt_asks_for_recommended_options_and_human_only_tags() -> None:
 	assert "touch keys, wallets or accounts" in text
 	assert '`{"path", "questions", "human_only"}`' in text
 	assert "Auto-decided by the plan autopilot" in text
+	# The validator refuses these, so the prompt states them.
+	assert "Keep each `questions` text under 4,000 characters and give each Q-ID to one question only" in text
 
 
 def test_shared_rules_still_exist_in_the_interactive_command() -> None:

@@ -1396,9 +1396,10 @@ def test_result_schema_refuses_oversized_and_repeated_questions(monkeypatch: pyt
 	assert any("questions longer than" in e for e in pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": long_q}])))
 	repeated = AUTO_Q + "Q1: Which deadline?\nA) today\nB) tomorrow\n"
 	assert any("question Q1 appears more than once" in e for e in pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": repeated}])))
-	# Switch off: human_only is only type-checked, as before #10848.
+	# Switch off: the exact pre-#10848 field set, so `human_only` is refused.
 	monkeypatch.setenv(pa.AUTO_DECIDE_ENV, "false")
-	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q, "human_only": ["Q9"]}])) == []
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q, "human_only": ["Q9"]}]))
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q}])) == []
 
 
 def test_guard_reads_the_full_option_text() -> None:
@@ -1461,3 +1462,61 @@ def test_apply_accepts_a_fully_auto_answered_plan_and_decisions_closes_it(tmp_pa
 	monkeypatch.setattr(pa, "lookup_refs", stop)
 	with pytest.raises(Reached):
 		pa.run_apply("o/r", work, tmp_path, {"audit": {"result": result}, "collect": collect, "gate": {"status_issue": "9"}}, "t", "20261126")
+
+
+# ---------------------------------------------------------------- auto-decide review fixes (issue #10848, round 4)
+
+def test_rediscovered_picks_stay_unclassified_on_a_later_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	issue_body = pa.decision_body(PLAN_A, AUTO_Q)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q)], "GET repos/o/r/issues": listing}))
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z"}}}
+	first = pa.run_collect("o/r", _workdir(tmp_path / "a"), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert first["decision_issues"][PLAN_A]["auto_unclassified"] is True
+	# An unrelated comment later: the old picks still do not count.
+	chatter = {"author_association": "MEMBER", "body": "bump", "created_at": "2026-11-25T12:00:00Z"}
+	listing[0]["comments"] = 2
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q), chatter], "GET repos/o/r/issues": listing}))
+	second = pa.run_collect("o/r", _workdir(tmp_path / "b"), {"gate": {"prior_state": {"decision_issues": first["decision_issues"]}}}, "20261126", "a" * 40, "main")
+	assert second["answers"] == [] and second["held"] == [PLAN_A]
+	# Decisions classifies the questions and drops the flag.
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, dict(second["decision_issues"][PLAN_A]), pa.decision_questions(issue_body)))["decision_issues"][PLAN_A]
+	assert "auto_unclassified" not in entry and entry["human_only_open"] == []
+
+
+def test_reasked_questions_without_the_tag_keep_the_human_only_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 81}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, human_only=["Q1"]))["decision_issues"][PLAN_A]
+	assert entry["human_only_open"] == ["Q1"]
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(AUTO_Q, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert again["human_only_open"] == ["Q1"] and again["auto_decided"] == 0
+	assert not any("(plan-autopilot, Q1)" in str(b) for _m, _p, b in fake.calls)
+
+
+def test_cleaned_expansion_past_the_body_cut_is_measured() -> None:
+	# Raw text under 4,000 characters that grows past it once @-mentions are broken.
+	pad = "Q1: Which cache?\nA) Redis (RECOMMENDED)\nB) None @a @b "
+	questions = pad + "z" * (pa.MAX_TEXT - len(pad) - 1) + "\n"
+	assert len(questions) <= pa.MAX_TEXT < len(pa._clean(questions, pa.MAX_TEXT + 1))
+	assert any("questions longer than" in e for e in pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": questions}])))
+
+
+def test_changed_questions_with_an_unchanged_comment_force_a_reread(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q))["decision_issues"][PLAN_A]
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	# Emphasis the rendered comment strips: same comment hash, different questions.
+	emphasised = AUTO_Q.replace("A) Redis", "A) **Redis**")
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(emphasised, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert again["comments"] == -1
