@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1045,7 +1046,7 @@ def _entry(number: int, *, head_sha: str = OLD, updated_at: str = IDLE_AT, label
 
 def _poller(tmp_path: Path, entries: dict[int, dict], *, runs: list | None = None, runs_source: str = "live",
 		repo: str = "o/r", tip: str = NEW, heads: tuple[str, ...] = (OLD,), flags: tuple[str, ...] = (),
-		stage_helper: bool = True, **env: str) -> subprocess.CompletedProcess:
+		stage_helper: bool = True, extra: dict[int, dict] | None = None, **env: str) -> subprocess.CompletedProcess:
 	"""Run the poller's real _poll_head_desync_idle_pass against the fake gh."""
 	(tmp_path / "branch_tip").write_text(tip + "\n", encoding="utf-8")
 	_heads(tmp_path, *heads)
@@ -1053,6 +1054,9 @@ def _poller(tmp_path: Path, entries: dict[int, dict], *, runs: list | None = Non
 	(tmp_path / "runs.json").write_text(json.dumps({"workflow_runs": runs or []}), encoding="utf-8")
 	(tmp_path / "entries.tsv").write_text(
 		"".join(f"{number}\t{json.dumps(entry, separators=(',', ':'))}\n" for number, entry in entries.items()),
+		encoding="utf-8")
+	(tmp_path / "extra.tsv").write_text(
+		"".join(f"{number}\t{json.dumps(entry, separators=(',', ':'))}\n" for number, entry in (extra or {}).items()),
 		encoding="utf-8")
 	if stage_helper:
 		(tmp_path / "scripts").mkdir(exist_ok=True)
@@ -1070,6 +1074,8 @@ def _poller(tmp_path: Path, entries: dict[int, dict], *, runs: list | None = Non
 		"set -euo pipefail\n"
 		"declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()\n"
 		"while IFS=$'\\t' read -r n e; do _STANDALONE_ISSUELESS_RETRY_STATE[\"${n}\"]=\"${e}\"; done < \"${FAKE_GH_DIR}/entries.tsv\"\n"
+		"declare -A _POLL_HEAD_DESYNC_IDLE_EXTRA_STATE=()\n"
+		"while IFS=$'\\t' read -r n e; do _POLL_HEAD_DESYNC_IDLE_EXTRA_STATE[\"${n}\"]=\"${e}\"; done < \"${FAKE_GH_DIR}/extra.tsv\"\n"
 		"_conflict_sweep_list_failed=false\n"
 		"_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED=\"${FAKE_PREFETCH_FAILED:-false}\"\n"
 		"STANDALONE_PRS=\"${FAKE_STANDALONE_PRS:-}\"\n"
@@ -1251,9 +1257,10 @@ def test_poller_idle_pass_skips_prs_dispatched_this_tick(tmp_path: Path) -> None
 	tracker.write_text("5\nrb-judge:6\n", encoding="utf-8")
 	result = _poller(tmp_path, {5: _entry(5), 6: _entry(6)}, tip=OLD, _CONFLICT_DISPATCH_TRACKER=str(tracker))
 	assert "rc=0" in result.stdout, result.stderr
-	# PR #5 was dispatched this tick; PR #6 only had a judge dispatch.
-	assert _ref_calls(tmp_path) == 1
-	assert "pr=#6" in result.stderr and "pr=#5" not in result.stderr
+	# PR #5 had a review dispatch and PR #6 a review-blocked judge dispatch
+	# this tick: both count as under review, so neither is checked.
+	assert _ref_calls(tmp_path) == 0
+	assert "pr=#6" not in result.stderr and "pr=#5" not in result.stderr
 
 
 def test_poller_idle_pass_forces_one_live_reload_of_a_cached_blob(tmp_path: Path) -> None:
@@ -1298,7 +1305,8 @@ def test_poller_idle_pass_prefers_the_verified_support_copy(tmp_path: Path) -> N
 	assert "reason=helper_missing" in result.stderr and _ref_calls(tmp_path) == 0
 	shutil.copy(ROUND_CAP, tmp_path / ".codex-workflow-src" / "scripts" / "review_sweep_round_cap.sh")
 	(tmp_path / "scripts" / "review_sweep_round_cap.sh").write_text("exit 7\n", encoding="utf-8")
-	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD)
+	# stage_helper=False keeps the worktree sentinel, so sourcing it would fail.
+	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD, stage_helper=False)
 	assert "rc=0" in result.stdout, result.stderr
 	assert _ref_calls(tmp_path) == 1
 
@@ -1316,3 +1324,70 @@ def test_poller_idle_pass_keeps_state_of_prs_from_a_failed_batch(tmp_path: Path)
 	# #8 is still listed (its batch failed): kept; #9 is gone: pruned.
 	assert "8" in checked and "9" not in checked
 	assert _skips(result) == []
+
+
+def test_poller_idle_pass_failed_batch_keeps_sticky_skip_on_listing_head(tmp_path: Path) -> None:
+	listing = [{"number": 5, "headRefOid": OLD}, {"number": 8, "headRefOid": OLD}, {"number": 9, "headRefOid": NEW}]
+	dirs = []
+	for name in ("live", "unknown"):
+		state_dir = tmp_path / name / "pr-head-desync-idle-poll"
+		state_dir.mkdir(parents=True)
+		(state_dir / "state.json").write_text(json.dumps({"v": 1, "checked": {
+			"8": {"at": 1, "head": OLD, "desync": True},
+			"9": {"at": 1, "head": OLD, "desync": True}}}), encoding="utf-8")
+		dirs.append(tmp_path / name)
+	result = _poller(dirs[0], {5: _entry(5)}, tip=OLD, FAKE_PREFETCH_FAILED="true",
+		FAKE_STANDALONE_PRS=json.dumps(listing))
+	assert "rc=0" in result.stdout, result.stderr
+	# #8 (failed batch) is still parked on its listing head; #9 moved.
+	assert _skips(result) == [8]
+	assert _ref_calls(dirs[0]) == 1
+	# The same rows hold when the active runs are unknown.
+	fallback = _poller(dirs[1], {5: _entry(5)}, runs_source="fallback", FAKE_PREFETCH_FAILED="true",
+		FAKE_STANDALONE_PRS=json.dumps(listing))
+	assert "reason=active_runs_unknown" in fallback.stderr
+	assert _skips(fallback) == [8]
+
+
+def test_poller_idle_pass_reads_no_runs_when_nothing_is_due(tmp_path: Path) -> None:
+	state_dir = tmp_path / "pr-head-desync-idle-poll"
+	state_dir.mkdir()
+	now = int(time.time())
+	(state_dir / "state.json").write_text(json.dumps({"v": 1, "checked": {
+		"5": {"at": now, "head": OLD},
+		"6": {"at": 1, "head": OLD, "desync": True}}}), encoding="utf-8")
+	# #5 was checked on this head just now; #6 is parked (ai:needs-human).
+	entries = {5: _entry(5), 6: _entry(6, labels=["ai:needs-human"])}
+	result = _poller(tmp_path, entries, runs_source="fallback")
+	assert "rc=0" in result.stdout, result.stderr
+	assert "reason=active_runs_unknown" not in result.stderr
+	assert not _lines(tmp_path, "forced.log")
+	assert _ref_calls(tmp_path) == 0
+	assert _skips(result) == [6]
+
+
+def test_poller_idle_pass_proceeds_when_its_own_run_is_listed(tmp_path: Path) -> None:
+	own = {"id": 999, "status": "in_progress", "event": "schedule", "path": ".github/workflows/orchestrate_poll.yml",
+		"head_branch": "main", "display_title": "poll"}
+	result = _poller(tmp_path, {5: _entry(5)}, runs=[own], tip=OLD, GITHUB_RUN_ID="999")
+	assert "rc=0" in result.stdout, result.stderr
+	assert "reason=active_runs_unknown" not in result.stderr
+	assert _ref_calls(tmp_path) == 1
+
+
+def test_poller_idle_pass_covers_integration_branch_prs(tmp_path: Path) -> None:
+	# A sub-issue PR into orchestrator/project-* is fed through the extra map.
+	(tmp_path / "update_branch_expected").write_text(NEW, encoding="utf-8")
+	result = _poller(tmp_path, {}, extra={7: _entry(7)}, heads=(OLD, OLD, OTHER))
+	assert "rc=0" in result.stdout, result.stderr
+	assert _skips(result) == [7]
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=resynced pr=#7" in result.stderr
+
+
+def test_poller_idle_pass_refuses_an_untrusted_support_root(tmp_path: Path) -> None:
+	real = tmp_path / "elsewhere" / "scripts"
+	real.mkdir(parents=True)
+	shutil.copy(ROUND_CAP, real / "review_sweep_round_cap.sh")
+	(tmp_path / ".codex-workflow-src").symlink_to(tmp_path / "elsewhere")
+	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD)
+	assert "reason=helper_missing" in result.stderr and _ref_calls(tmp_path) == 0
