@@ -1188,7 +1188,7 @@ lockfile_regen_phase()
 	local regen_log="${root}/lockfile-regen.log" detail_log="${root}/lockfile-regen-container.log"
 	local plan_file="${root}/lockfile-regen-plan.json" granted_file="${root}/lockfile-regen-granted.txt"
 	local stage="${root}/lock-stage" candidates grant_file guard lock_path staged container_state="none"
-	local timeout_secs="${CODEX_LOCKFILE_REGEN_TIMEOUT_SECS:-600}" regen_pid regen_rc=0 regen_report
+	local timeout_secs="${CODEX_LOCKFILE_REGEN_TIMEOUT_SECS:-600}" regen_pid regen_rc=0 regen_report regen_started=0
 	case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}" in false|False|FALSE|0|no|off) return 0 ;; esac
 	[ "${mode}" = workspace ] && [ "${ephemeral}" = false ] && [ -f "${root}/deps-prepared" ] && [ -z "${interrupted}" ] || return 0
 	# From here a signal only marks the run interrupted (on_signal), so the
@@ -1234,19 +1234,34 @@ lockfile_regen_phase()
 	if [ "${staged}" -gt 0 ] && [ -n "${interrupted}" ]; then
 		container_state="interrupted"
 	elif [ "${staged}" -gt 0 ]; then
+		# The agent turn is over: stop the credential-backed model broker and
+		# remove provider.sock before any registry code runs, so the resolver
+		# can never reach the model relay (only registry.sock is mounted too).
+		if [ -n "${broker_pid}" ]; then
+			kill "${broker_pid}" 2>/dev/null || true
+			wait "${broker_pid}" 2>/dev/null || true
+			broker_pid=""
+		fi
+		rm -f -- "${root}/socket/provider.sock"
 		if ! deps_broker_start 2>>"${detail_log}"; then
 			container_state="proxy_unavailable"
+		elif [ -n "${interrupted}" ]; then
+			# A signal during broker startup: never launch the resolver.
+			container_state="interrupted"
+			deps_broker_stop
 		else
 			lockfile_regen_container="codex-isolated-lockfile-$$"
-			# Only the stage, the proxy socket and the proxy itself are mounted:
-			# no work copy, venv, include, codex home or .npmrc.
+			regen_started="${SECONDS}"
+			# Only the stage, the registry proxy socket and the proxy itself are
+			# mounted: no work copy, venv, include, codex home, provider socket
+			# or .npmrc.
 			# shellcheck disable=SC2016  # expanded inside the container
 			timeout --signal=TERM --kill-after=10s "${timeout_secs}s" env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --init \
 				--name "${lockfile_regen_container}" --label "coding-workflows.codex-isolated.root=${root}" \
 				--user "$(id -u):$(id -g)" --network none --cap-drop ALL --security-opt no-new-privileges \
 				--pids-limit 512 --memory 6g --cpus "$(cpu_limit 4)" \
 				--mount "type=bind,src=${stage},dst=/codex-lock" \
-				--mount "type=bind,src=${root}/socket,dst=/socket" \
+				--mount "type=bind,src=${root}/socket/registry.sock,dst=/socket/registry.sock" \
 				--mount "type=bind,src=${root}/support/dependency_registry_proxy.py,dst=/support/dependency_registry_proxy.py,readonly" \
 				--env HTTPS_PROXY=http://127.0.0.1:3128 --env https_proxy=http://127.0.0.1:3128 \
 				--env HTTP_PROXY=http://127.0.0.1:3128 --env http_proxy=http://127.0.0.1:3128 \
@@ -1270,9 +1285,14 @@ lockfile_regen_phase()
 									(cd "${project_dir}" && npm ci --ignore-scripts --no-audit --no-fund) >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
 								fi ;;
 							pnpm)
-								(cd "${project_dir}" && npx --yes pnpm install --lockfile-only --ignore-scripts) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed
+								# The pnpm version pinned by packageManager (host-validated in
+								# pm-version) when the project pins one; the host also rejects
+								# a changed lockfileVersion.
+								pnpm_spec=pnpm
+								[ ! -f "${project_dir}pm-version" ] || pnpm_spec="pnpm@$(cat "${project_dir}pm-version")"
+								(cd "${project_dir}" && npx --yes "${pnpm_spec}" install --lockfile-only --ignore-scripts) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed
 								if [ "${regen_status}" = resolved ]; then
-									(cd "${project_dir}" && npx --yes pnpm install --frozen-lockfile --ignore-scripts) >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
+									(cd "${project_dir}" && npx --yes "${pnpm_spec}" install --frozen-lockfile --ignore-scripts) >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
 								fi ;;
 							yarn)
 								(cd "${project_dir}" && npx --yes yarn install --ignore-scripts --non-interactive) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed ;;
@@ -1291,8 +1311,12 @@ lockfile_regen_phase()
 			docker_env rm -f "${lockfile_regen_container}" >/dev/null 2>&1 || true
 			if [ -n "${interrupted}" ]; then
 				container_state="interrupted"
-			elif [ "${regen_rc}" -eq 124 ] || [ "${regen_rc}" -eq 137 ]; then
+			elif [ "${regen_rc}" -eq 124 ] || { [ "${regen_rc}" -eq 137 ] && [ $((SECONDS - regen_started)) -ge "${timeout_secs}" ]; }; then
 				container_state="timeout"
+			elif [ "${regen_rc}" -eq 137 ]; then
+				# SIGKILL before the budget ran out (for example an OOM kill
+				# under --memory 6g): not a time-budget problem.
+				container_state="killed"
 			else
 				container_state="ran"
 			fi

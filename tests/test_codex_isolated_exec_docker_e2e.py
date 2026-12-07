@@ -303,9 +303,14 @@ E2E_PACKAGE = {"name": "e2e", "version": "1.0.0",
 	"scripts": {"preinstall": "mkdir -p node_modules && touch node_modules/PREINSTALL_RAN PREINSTALL_RAN"}}
 E2E_LOCK = {"name": "e2e", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
 	"packages": {"": {"name": "e2e", "version": "1.0.0"}}}
+# A scoped override of a transitive dependency (debug@4.3.4 pins ms@2.1.2):
+# npm rejects an override of a direct dependency whose spec differs
+# (EOVERRIDE), so the override targets ms under debug instead. The root
+# preinstall writes a marker if install scripts ever run (npm ci runs the
+# root project's own lifecycle scripts unless --ignore-scripts is set).
 BUMP = (
 	"python3 -c 'import json; p=json.load(open(\"package.json\")); "
-	"p[\"dependencies\"]={\"ws\":\"^8.17.0\"}; p[\"overrides\"]={\"ws\":\"8.18.0\"}; "
+	"p[\"dependencies\"]={\"debug\":\"4.3.4\"}; p[\"overrides\"]={\"debug\":{\"ms\":\"2.1.3\"}}; "
 	"json.dump(p, open(\"package.json\",\"w\"))'"
 )
 
@@ -336,12 +341,14 @@ def test_real_lockfile_regen_writes_integrity_hashes_without_install_scripts(e2e
 		)
 		assert proc.returncode == 0, proc.stderr
 		lines = (root / "lockfile-regen.log").read_text().splitlines()
-		assert lines and lines[0].startswith("CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved"), lines
+		assert lines == ["CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok"], lines
 		lock = json.loads((repo / "package-lock.json").read_text())
-		ws = lock["packages"]["node_modules/ws"]
-		assert ws["version"] == "8.18.0"
-		assert ws["resolved"].startswith("https://registry.npmjs.org/ws/-/")
-		assert ws["integrity"].startswith("sha512-")
+		ms = lock["packages"]["node_modules/ms"]
+		assert ms["version"] == "2.1.3"
+		assert ms["resolved"].startswith("https://registry.npmjs.org/ms/-/")
+		assert ms["integrity"].startswith("sha512-")
+		assert lock["packages"]["node_modules/debug"]["integrity"].startswith("sha512-")
+		assert (root / "work" / "node_modules" / "ms" / "package.json").exists()
 		assert not (root / "work" / "node_modules" / "PREINSTALL_RAN").exists()
 		assert not (root / "work" / "PREINSTALL_RAN").exists() and not (repo / "PREINSTALL_RAN").exists()
 		assert not (repo / "node_modules").exists()

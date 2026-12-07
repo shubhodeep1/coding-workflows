@@ -85,12 +85,13 @@ Subcommands:
       every Node project whose package.json differs from MANIFEST, with its
       existing lockfile (package-lock.json, yarn.lock or pnpm-lock.yaml) and
       a skip reason (no_lockfile, manifest_invalid, workspaces,
-      file_dependency, yarn_berry_unsupported, project_limit) into OUT, and
+      file_dependency, yarn_berry_unsupported) into OUT, and
       print each regenerable lockfile path for the host's grant check.
 
   lockfile-regen-stage WORK PLAN GRANTED STAGE
       Stage only package.json, the lockfile and a mode file of every project
-      GRANTED marks `granted` under `STAGE/.codex-lock/<n>/`; never .npmrc,
+      GRANTED marks `granted` (at most 7; the rest skip as project_limit)
+      under `STAGE/.codex-lock/<n>/`; never .npmrc,
       .yarnrc*, source or file: packages. PLAN is updated in place.
 
   lockfile-regen-handoff STAGE WORK PLAN MANIFEST CONTAINER
@@ -965,12 +966,24 @@ def stage_deps(work, stage):
 
 LOCKFILE_REGEN_MODES = {"package-lock.json": "npm", "yarn.lock": "yarn", "pnpm-lock.yaml": "pnpm"}
 LOCKFILE_REGEN_DEP_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions")
-LOCKFILE_REGEN_LOCAL_PREFIXES = ("file:", "link:", "portal:", ".", "/", "~")
+# Path forms only: a bare "~" would also match every npm tilde range (~1.2.3).
+LOCKFILE_REGEN_LOCAL_PREFIXES = ("file:", "link:", "portal:", "./", "../", "/", "~/")
 LOCKFILE_REGEN_STATUSES = ("resolved", "resolve_failed", "refresh_failed")
-LOCKFILE_REGEN_CONTAINER_STATES = ("none", "ran", "timeout", "proxy_unavailable", "interrupted", "stage_failed")
+LOCKFILE_REGEN_CONTAINER_STATES = ("none", "ran", "timeout", "killed", "proxy_unavailable", "interrupted", "stage_failed")
+# Container states after which a project that already wrote a terminal status
+# file is still handed back (the batch stopped while a later project ran).
+LOCKFILE_REGEN_PARTIAL_STATES = ("timeout", "killed", "interrupted")
 LOCKFILE_REGEN_CODE_RE = re.compile(r"E[A-Z0-9]{2,20}")
 LOCKFILE_REGEN_MAX_PROJECTS = 1 + MAX_NESTED_NODE_PROJECTS
 LOCKFILE_REGEN_MAX_NESTING = 64
+# Changed package.json entries listed in one plan (the plan loader's bound).
+LOCKFILE_REGEN_MAX_PLAN = 64
+# Directory name parts the files_touched guard's normalize_path leaves
+# unchanged, so the granted path is byte-for-byte the staged path.
+LOCKFILE_REGEN_PART_RE = re.compile(r"[A-Za-z0-9._@+-]+")
+LOCKFILE_REGEN_PNPM_PIN_RE = re.compile(r"pnpm@([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})(?:\+[A-Za-z0-9.:-]{1,200})?")
+LOCKFILE_REGEN_SRI_RE = re.compile(r"sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}(?: sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2})*")
+LOCKFILE_REGEN_PNPM_VERSION_RE = re.compile(rb"^lockfileVersion:[ \t]*['\"]?([0-9][0-9.]*)['\"]?[ \t]*$", re.M)
 
 
 def lockfile_regen_log_path(path):
@@ -990,7 +1003,8 @@ def lockfile_regen_local_spec(value, depth=0):
 	if depth > LOCKFILE_REGEN_MAX_NESTING:
 		return True
 	if isinstance(value, str):
-		return value.strip().lower().startswith(LOCKFILE_REGEN_LOCAL_PREFIXES)
+		spec = value.strip().lower()
+		return spec in (".", "..", "~") or spec.startswith(LOCKFILE_REGEN_LOCAL_PREFIXES)
 	if isinstance(value, dict):
 		return any(lockfile_regen_local_spec(item, depth + 1) for item in value.values())
 	if isinstance(value, list):
@@ -1005,7 +1019,7 @@ def lockfile_regen_project_ok(path):
 	parts = PurePosixPath(path).parts
 	return (readonly_allowed(path) and bool(parts) and len(parts) <= MAX_NESTED_NODE_DEPTH
 		and not PurePosixPath(path).is_absolute()
-		and not any(part.startswith(".") or part == "node_modules" for part in parts))
+		and not any(part.startswith(".") or part == "node_modules" or not LOCKFILE_REGEN_PART_RE.fullmatch(part) for part in parts))
 
 
 def lockfile_regen_rel(path, name):
@@ -1040,6 +1054,9 @@ def lockfile_regen_plan(work, manifest, out):
 			continue
 		if not stat.S_ISREG(node.lstat().st_mode):
 			continue
+		if len(planned) >= LOCKFILE_REGEN_MAX_PLAN:
+			log(f"lockfile-regen-plan truncated_at={LOCKFILE_REGEN_MAX_PLAN}")
+			break
 		item = {"path": path, "lock": "", "mode": "", "skip": ""}
 		planned.append(item)
 		lock_data = None
@@ -1062,7 +1079,8 @@ def lockfile_regen_plan(work, manifest, out):
 		if not isinstance(parsed, dict):
 			item["skip"] = "manifest_invalid"
 			continue
-		if "workspaces" in parsed:
+		# pnpm declares workspaces in pnpm-workspace.yaml, not package.json.
+		if "workspaces" in parsed or lockfile_regen_rel(path, "pnpm-workspace.yaml") in entries:
 			item["skip"] = "workspaces"
 			continue
 		if any(lockfile_regen_local_spec(parsed.get(field)) for field in LOCKFILE_REGEN_DEP_FIELDS):
@@ -1071,9 +1089,8 @@ def lockfile_regen_plan(work, manifest, out):
 		if item["mode"] == "yarn" and b"__metadata:" in lock_data:
 			item["skip"] = "yarn_berry_unsupported"
 			continue
-		if kept >= LOCKFILE_REGEN_MAX_PROJECTS:
-			item["skip"] = "project_limit"
-			continue
+		# The project_limit cap is applied in lockfile-regen-stage, after the
+		# grant check, so ungranted candidates never use up the slots.
 		kept += 1
 	Path(out).write_text(json.dumps(planned), encoding="utf-8")
 	for item in planned:
@@ -1087,7 +1104,9 @@ def lockfile_regen_load_plan(plan):
 	if not isinstance(entries, list):
 		raise Rejected("lockfile plan is not a list")
 	checked = []
-	for item in entries[:64]:
+	if len(entries) > LOCKFILE_REGEN_MAX_PLAN:
+		raise Rejected("lockfile plan has too many entries")
+	for item in entries:
 		if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("path", "lock", "mode", "skip")):
 			raise Rejected("malformed lockfile plan entry")
 		checked.append(item)
@@ -1125,16 +1144,28 @@ def lockfile_regen_stage(work, plan, granted, stage):
 			or item["lock"] != lockfile_regen_rel(item["path"], lock_name)):
 			item["skip"] = "handoff_rejected"
 			continue
+		if staged >= LOCKFILE_REGEN_MAX_PROJECTS:
+			item["skip"] = "project_limit"
+			continue
 		package = deps_manifest(work, lockfile_regen_rel(item["path"], "package.json"))
 		lock_data = deps_manifest(work, item["lock"])
 		if package is None or lock_data is None:
 			item["skip"] = "manifest_invalid"
 			continue
+		pnpm_pin = None
+		if item["mode"] == "pnpm":
+			try:
+				manager = json.loads(package.decode("utf-8")).get("packageManager")
+			except (ValueError, UnicodeError, AttributeError):
+				manager = None
+			pnpm_pin = LOCKFILE_REGEN_PNPM_PIN_RE.fullmatch(manager) if isinstance(manager, str) else None
 		target = meta / str(staged)
 		target.mkdir(parents=True)
 		(target / "package.json").write_bytes(package)
 		(target / lock_name).write_bytes(lock_data)
 		(target / "mode").write_text(item["mode"] + "\n", encoding="ascii")
+		if pnpm_pin:
+			(target / "pm-version").write_text(pnpm_pin.group(1) + "\n", encoding="ascii")
 		item["index"] = staged
 		staged += 1
 	Path(plan).write_text(json.dumps(entries), encoding="utf-8")
@@ -1161,8 +1192,13 @@ def lockfile_regen_valid_lock(mode, data):
 		return "lockfile_invalid"
 	if not text.strip():
 		return "lockfile_invalid"
+	if mode == "yarn":
+		# Classic yarn only (Berry is skipped in the plan).
+		return "" if "# yarn lockfile v1" in text else "lockfile_invalid"
+	if mode == "pnpm":
+		return "" if LOCKFILE_REGEN_PNPM_VERSION_RE.search(data) else "lockfile_invalid"
 	if mode != "npm":
-		return ""
+		return "lockfile_invalid"
 	try:
 		parsed = json.loads(text)
 	except ValueError:
@@ -1178,14 +1214,15 @@ def lockfile_regen_valid_lock(mode, data):
 		for value in table.values():
 			if not isinstance(value, dict):
 				continue
-			if "resolved" in value and not isinstance(value.get("integrity"), str):
+			integrity = value.get("integrity")
+			if "resolved" in value and not (isinstance(integrity, str) and LOCKFILE_REGEN_SRI_RE.fullmatch(integrity)):
 				return False
 			if not entries_ok(value.get("dependencies"), depth + 1):
 				return False
 		return True
 
 	packages = parsed.get("packages")
-	if packages is not None and not isinstance(packages, dict):
+	if (packages is not None or parsed["lockfileVersion"] >= 2) and not isinstance(packages, dict):
 		return "lockfile_invalid"
 	if not entries_ok(packages) or (parsed["lockfileVersion"] == 1 and not entries_ok(parsed.get("dependencies"))):
 		return "integrity_missing"
@@ -1256,42 +1293,58 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 	data = load_manifest(manifest)
 	prep_roots = data["prep_roots"]
 	roots_before = list(prep_roots)
-	for item in entries:
-		path = item["path"]
-		if item["skip"]:
-			lockfile_regen_report(path, "skipped", item["skip"])
-			continue
-		index = item.get("index")
-		if type(index) is not int or not 0 <= index < LOCKFILE_REGEN_MAX_PROJECTS:
-			lockfile_regen_report(path, "failed", "stage_failed" if container == "stage_failed" else "handoff_rejected")
-			continue
-		if container != "ran":
-			lockfile_regen_report(path, "failed", container)
-			continue
-		code = lockfile_regen_read_token(stage, f".codex-lock/{index}/error-code", LOCKFILE_REGEN_CODE_RE)
-		status = lockfile_regen_read_token(stage, f".codex-lock/{index}/status", re.compile("|".join(LOCKFILE_REGEN_STATUSES)))
-		if status not in ("resolved", "refresh_failed"):
-			lockfile_regen_report(path, "failed", "resolve_failed", code=code)
-			continue
-		lock_name = PurePosixPath(item["lock"]).name
-		if (not lockfile_regen_project_ok(path) or lock_name not in LOCKFILE_REGEN_MODES
-			or item["lock"] != lockfile_regen_rel(path, lock_name) or data["entries"].get(item["lock"], [""])[0] != "f"):
-			lockfile_regen_report(path, "failed", "handoff_rejected")
-			continue
-		lock_data = deps_manifest(stage, f".codex-lock/{index}/{lock_name}")
-		reason = "lockfile_invalid" if lock_data is None else lockfile_regen_valid_lock(item["mode"], lock_data)
-		if reason:
-			lockfile_regen_report(path, "failed", reason, code=code)
-			continue
-		try:
-			lockfile_regen_write(work, item["lock"], lock_data)
-		except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
-			lockfile_regen_report(path, "failed", "handoff_rejected")
-			continue
-		refresh = "failed" if status == "refresh_failed" else lockfile_regen_refresh(stage, work, index, path, prep_roots)
-		lockfile_regen_report(path, "ok", "resolved", refresh=refresh)
-	if prep_roots != roots_before:
-		manifest.write_text(json.dumps(data), encoding="utf-8")
+	try:
+		for item in entries:
+			path = item["path"]
+			if item["skip"]:
+				lockfile_regen_report(path, "skipped", item["skip"])
+				continue
+			index = item.get("index")
+			if type(index) is not int or not 0 <= index < LOCKFILE_REGEN_MAX_PROJECTS:
+				lockfile_regen_report(path, "failed", "stage_failed" if container == "stage_failed" else "handoff_rejected")
+				continue
+			if container != "ran" and container not in LOCKFILE_REGEN_PARTIAL_STATES:
+				lockfile_regen_report(path, "failed", container)
+				continue
+			code = lockfile_regen_read_token(stage, f".codex-lock/{index}/error-code", LOCKFILE_REGEN_CODE_RE)
+			status = lockfile_regen_read_token(stage, f".codex-lock/{index}/status", re.compile("|".join(LOCKFILE_REGEN_STATUSES)))
+			# A batch that stopped early still hands back every project that
+			# finished before it stopped; the rest report the container state.
+			if container != "ran" and status not in ("resolved", "refresh_failed"):
+				lockfile_regen_report(path, "failed", container)
+				continue
+			if status not in ("resolved", "refresh_failed"):
+				lockfile_regen_report(path, "failed", "resolve_failed", code=code)
+				continue
+			lock_name = PurePosixPath(item["lock"]).name
+			if (not lockfile_regen_project_ok(path) or lock_name not in LOCKFILE_REGEN_MODES
+				or item["lock"] != lockfile_regen_rel(path, lock_name) or data["entries"].get(item["lock"], [""])[0] != "f"):
+				lockfile_regen_report(path, "failed", "handoff_rejected")
+				continue
+			lock_data = deps_manifest(stage, f".codex-lock/{index}/{lock_name}")
+			reason = "lockfile_invalid" if lock_data is None else lockfile_regen_valid_lock(item["mode"], lock_data)
+			if not reason and item["mode"] == "pnpm":
+				# Never rewrite a pnpm lockfile to a format the project's pnpm cannot read.
+				before = deps_manifest(work, item["lock"]) or b""
+				old_version = LOCKFILE_REGEN_PNPM_VERSION_RE.search(before)
+				new_version = LOCKFILE_REGEN_PNPM_VERSION_RE.search(lock_data)
+				if old_version and (not new_version or new_version.group(1) != old_version.group(1)):
+					reason = "lockfile_version_changed"
+			if reason:
+				lockfile_regen_report(path, "failed", reason, code=code)
+				continue
+			try:
+				lockfile_regen_write(work, item["lock"], lock_data)
+			except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
+				lockfile_regen_report(path, "failed", "handoff_rejected")
+				continue
+			refresh = "failed" if status == "refresh_failed" else lockfile_regen_refresh(stage, work, index, path, prep_roots)
+			lockfile_regen_report(path, "ok", "resolved", refresh=refresh)
+	finally:
+		# Record a moved-in node_modules as a prep root even if a later
+		# project raised.
+		if prep_roots != roots_before:
+			manifest.write_text(json.dumps(data), encoding="utf-8")
 	log(f"lockfile-regen-handoff projects={len(entries)} container={container}")
 
 

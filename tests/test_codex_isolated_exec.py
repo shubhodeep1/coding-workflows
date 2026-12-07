@@ -1283,12 +1283,14 @@ def test_lockfile_regen_replaces_a_granted_lockfile_without_source_or_scripts(sa
 		mounts = mounts_of(lock_run)
 		assert len(mounts) == 3
 		assert any(m == f"type=bind,src={root}/lock-stage,dst=/codex-lock" for m in mounts)
-		assert any(m.endswith("dst=/socket") for m in mounts)
+		# Only the registry socket: never the socket directory with provider.sock.
+		assert any(m == f"type=bind,src={root}/socket/registry.sock,dst=/socket/registry.sock" for m in mounts)
+		assert not any(m.endswith("dst=/socket") or "provider.sock" in m for m in mounts)
 		assert any(m.endswith("dst=/support/dependency_registry_proxy.py,readonly") for m in mounts)
 		assert not any(f"src={root}/work" in m or "/opt/codex-venv" in m for m in mounts)
 		assert "npm_config_ignore_scripts=true" in argv
 		inner = argv[-1]
-		for command in ("npm install --package-lock-only", "npm ci", "pnpm install --lockfile-only", "pnpm install --frozen-lockfile", "yarn install"):
+		for command in ("npm install --package-lock-only", "npm ci", "install --lockfile-only", "install --frozen-lockfile", "yarn install"):
 			line = next(line for line in inner.splitlines() if command in line)
 			assert "--ignore-scripts" in line, line
 		assert "npm_secret" not in json.dumps(lock_run)

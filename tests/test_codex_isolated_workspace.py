@@ -1103,14 +1103,51 @@ def test_lockfile_regen_plan_skip_reasons(tmp_path, body, lock, lock_text, reaso
 	assert candidates == []
 
 
-def test_lockfile_regen_plan_caps_the_project_count(tmp_path):
-	projects = {f"p{index}": "package-lock.json" for index in range(9)}
+def test_lockfile_regen_plan_keeps_tilde_ranges(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	_bump(work, ".", '{"dependencies":{"typescript":"~5.4.0"},"overrides":{"tar":"~7.4.3"}}')
+	plan, candidates = _plan(tmp_path, work, manifest)
+	assert [item["skip"] for item in plan] == [""]
+	assert candidates == ["package-lock.json"]
+
+
+@pytest.mark.parametrize("spec", ["~/x", "./x", "../x", ".", "~"])
+def test_lockfile_regen_plan_skips_local_path_specs(tmp_path, spec):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	_bump(work, ".", json.dumps({"dependencies": {"x": spec}}))
+	plan, _candidates = _plan(tmp_path, work, manifest)
+	assert [item["skip"] for item in plan] == ["file_dependency"]
+
+
+def test_lockfile_regen_plan_skips_a_pnpm_workspace_root(tmp_path):
+	host, work, manifest = _regen_tree(tmp_path, {".": "pnpm-lock.yaml"})
+	(host / "pnpm-workspace.yaml").write_text("packages:\n  - pkgs/*\n")
+	run("snapshot-workspace", host, work, manifest)
+	_bump(work, ".")
+	plan, candidates = _plan(tmp_path, work, manifest)
+	assert [item["skip"] for item in plan] == ["workspaces"]
+	assert candidates == []
+
+
+def test_lockfile_regen_plan_ignores_unsafe_directory_names(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {" web": "package-lock.json", "web": "package-lock.json"})
+	_bump(work, " web")
+	assert _plan(tmp_path, work, manifest) == ([], [])
+
+
+def test_lockfile_regen_stage_caps_only_granted_projects(tmp_path):
+	projects = {f"p{index}": "package-lock.json" for index in range(10)}
 	_host, work, manifest = _regen_tree(tmp_path, projects)
 	for rel in projects:
 		_bump(work, rel)
-	plan, candidates = _plan(tmp_path, work, manifest)
-	assert len(candidates) == 7
-	assert [item["skip"] for item in plan].count("project_limit") == 2
+	_plan_entries, candidates = _plan(tmp_path, work, manifest)
+	assert len(candidates) == 10
+	# The first two are not granted; they must not use up the seven slots.
+	verdicts = {lock: ("not_in_grant" if index < 2 else "granted") for index, lock in enumerate(candidates)}
+	plan_path, _stage, staged = _staged(tmp_path, work, manifest, verdicts)
+	assert staged == 7
+	skips = [item["skip"] for item in json.loads(plan_path.read_text())]
+	assert skips.count("not_in_grant") == 2 and skips.count("project_limit") == 1
 
 
 def _staged(tmp_path, work, manifest, verdicts):
@@ -1243,12 +1280,14 @@ def test_lockfile_regen_handoff_symlinked_node_modules_is_not_moved(tmp_path):
 	assert not (work / "node_modules").exists()
 
 
-@pytest.mark.parametrize("container", ["timeout", "proxy_unavailable", "interrupted"])
+@pytest.mark.parametrize("container", ["timeout", "killed", "proxy_unavailable", "interrupted"])
 def test_lockfile_regen_handoff_reports_container_failures(tmp_path, container):
 	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
 	_bump(work, ".")
 	plan_path, stage, _ = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
 	_resolve(stage, 0)
+	# The project never finished: no terminal status file.
+	(stage / ".codex-lock" / "0" / "status").unlink()
 	assert _handoff(stage, work, plan_path, manifest, container) == [
 		f"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason={container} refresh=none"]
 	assert (work / "package-lock.json").read_text() == "{}\n"
@@ -1257,7 +1296,55 @@ def test_lockfile_regen_handoff_reports_container_failures(tmp_path, container):
 def test_implement_step_builds_the_lockfile_grant_and_prints_the_regen_log():
 	body = (REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
 	assert "--allowlist-out" in body and "lockfile_regen_grant.txt" in body
-	assert 'echo "CODEX_LOCKFILE_REGEN_GRANT_FILE=' in body and "GITHUB_ENV" in body
+	assert 'echo "CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE=' in body and "GITHUB_ENV" in body
+	assert 'echo "CODEX_LOCKFILE_REGEN_GRANT_FILE=' not in body
+	assert "lockfile_regen_failed_line" in body and "codex_blocked.flag" in body
 	assert "print_lockfile_regen_log" in body
 	repair = (REPO_ROOT / "scripts" / "implement_step_post_codex_syntax_repair.sh").read_text(encoding="utf-8")
 	assert "lockfile-regen.log" in repair
+	assert 'CODEX_LOCKFILE_REGEN_GRANT_FILE="${CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE:-}"' in repair
+
+
+@pytest.mark.parametrize("container", ["timeout", "killed", "interrupted"])
+def test_lockfile_regen_handoff_keeps_projects_finished_before_the_batch_stopped(tmp_path, container):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json", "w": "package-lock.json"})
+	_bump(work, ".")
+	_bump(work, "w")
+	plan_path, stage, _ = _staged(tmp_path, work, manifest, {"package-lock.json": "granted", "w/package-lock.json": "granted"})
+	_resolve(stage, 0)
+	_resolve(stage, 1)
+	(stage / ".codex-lock" / "1" / "status").unlink()
+	assert _handoff(stage, work, plan_path, manifest, container) == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok",
+		f"CODEX_ISOLATION lockfile_regen project=w outcome=failed reason={container} refresh=none",
+	]
+	assert (work / "package-lock.json").read_text() == GOOD_NPM_LOCK
+	assert (work / "w" / "package-lock.json").read_text() == "{}\n"
+
+
+@pytest.mark.parametrize("lock_text", [
+	json.dumps({"lockfileVersion": 3, "packages": {"node_modules/ws": {"resolved": "https://r/ws.tgz", "integrity": ""}}}),
+	json.dumps({"lockfileVersion": 3}),
+])
+def test_lockfile_regen_handoff_rejects_hashless_or_tableless_npm_lockfiles(tmp_path, lock_text):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	_bump(work, ".")
+	plan_path, stage, _ = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
+	_resolve(stage, 0, lock_text=lock_text)
+	(line,) = _handoff(stage, work, plan_path, manifest)
+	assert " outcome=failed " in line
+	assert (work / "package-lock.json").read_text() == "{}\n"
+
+
+def test_lockfile_regen_pnpm_pin_and_lockfile_version(tmp_path):
+	host, work, manifest = _regen_tree(tmp_path, {".": "pnpm-lock.yaml"})
+	(host / "pnpm-lock.yaml").write_text("lockfileVersion: '6.0'\n")
+	run("snapshot-workspace", host, work, manifest)
+	_bump(work, ".", '{"name":"p","packageManager":"pnpm@8.15.4+sha256.abc","dependencies":{"ws":"^8.18.0"}}')
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, {"pnpm-lock.yaml": "granted"})
+	assert staged == 1
+	assert (stage / ".codex-lock" / "0" / "pm-version").read_text() == "8.15.4\n"
+	_resolve(stage, 0, lock_name="pnpm-lock.yaml", lock_text="lockfileVersion: '9.0'\n")
+	assert _handoff(stage, work, plan_path, manifest) == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=lockfile_version_changed refresh=none"]
+	assert (work / "pnpm-lock.yaml").read_text() == "lockfileVersion: '6.0'\n"

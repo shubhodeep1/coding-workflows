@@ -141,7 +141,8 @@ if container_name.startswith("codex-isolated-lockfile"):
 					body = json.dumps({"lockfileVersion": 3, "packages": {"node_modules/ws": {
 						"resolved": "https://registry.npmjs.org/ws/-/ws-8.18.0.tgz"}}}) + "\n"
 			else:
-				body = "regenerated " + mode + "\n"
+				# Shapes the host-side check accepts (classic yarn, pnpm with a version).
+				body = "# yarn lockfile v1\n" if mode == "yarn" else "lockfileVersion: '9.0'\n"
 			open(os.path.join(project, lock_names.get(mode, "lock")), "w").write(body)
 			os.makedirs(os.path.join(project, "node_modules"), exist_ok=True)
 			open(os.path.join(project, "node_modules", "marker"), "w").write(f"regenerated {entry}\n")

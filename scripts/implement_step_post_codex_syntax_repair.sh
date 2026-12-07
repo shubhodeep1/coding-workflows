@@ -45,8 +45,12 @@ fi
 CODEX_ISOLATED_MODE="workspace"
 export CODEX_ISOLATED_EXEC CODEX_ISOLATED_ROOT CODEX_ISOLATED_MODE
 # The executor's post-agent lockfile phase (issue #10862) reads
-# CODEX_LOCKFILE_REGEN_GRANT_FILE, which the implementation step exported
-# through GITHUB_ENV; without it every project is skipped as no_grant.
+# CODEX_LOCKFILE_REGEN_GRANT_FILE. The implementation step exports the grant
+# through GITHUB_ENV as CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE (default
+# empty) so later steps such as the pre-push repair do not inherit it; this
+# step maps it back. Without it every project is skipped as no_grant.
+CODEX_LOCKFILE_REGEN_GRANT_FILE="${CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE:-}"
+export CODEX_LOCKFILE_REGEN_GRANT_FILE
 # Its status lines are printed (filtered, host-built) after each repair run.
 print_repair_lockfile_regen_log() {
   local repair_lockfile_regen_log="${CODEX_ISOLATED_ROOT:-}/lockfile-regen.log"
