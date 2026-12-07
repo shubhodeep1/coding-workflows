@@ -1679,6 +1679,10 @@ _FALLBACK_PUSH_RE = re.compile(r"(?<![\w-])git\b[^;&|\n]*\bpush\b")
 _UNPARSED_PUSH_RE = re.compile(r"(?<![\w-])git(?:\s+-[cC]\s+\S+|\s+-\S+)*\s+push\b")
 # Quoted shell words (commit messages, PR bodies) are removed before the
 # unparsed-push check, so `git commit -m "explain git push"` does not match.
+# Heredoc bodies Bash passes on as data (`git commit -F - <<'EOF'`, `cat <<EOF`)
+# are removed first with the guard's _strip_data_heredoc_bodies, so a commit
+# message that mentions a push does not match either; bodies a shell reads
+# (`bash <<'EOF'`) stay in the text.
 _QUOTED_WORD_RE = re.compile("'[^']*'|\"(?:\\\\.|[^\"\\\\])*\"")
 
 
@@ -1736,8 +1740,15 @@ def detect_pushes(command: str, cwd: str) -> tuple[list[tuple[str, str, str]], s
 		)
 		if (not tips and not bulk and not deletes) or (tips and mixed_non_branch):
 			pushes.append((directory, "", "non_branch"))
-	if not pushes and not any(getattr(i, "subcommand", "") == "push" for i in invocations) and _UNPARSED_PUSH_RE.search(_QUOTED_WORD_RE.sub("''", command)):
-		return [(cwd, "HEAD", "")], ""
+	if not pushes and not any(getattr(i, "subcommand", "") == "push" for i in invocations):
+		try:
+			unparsed_push_text = guard._strip_data_heredoc_bodies(command)
+		except Exception:  # noqa: BLE001 - keep the raw text: over-match rather than miss a push
+			unparsed_push_text = command
+		if not isinstance(unparsed_push_text, str):
+			unparsed_push_text = command
+		if _UNPARSED_PUSH_RE.search(_QUOTED_WORD_RE.sub("''", unparsed_push_text)):
+			return [(cwd, "HEAD", "")], ""
 	return pushes, ""
 
 

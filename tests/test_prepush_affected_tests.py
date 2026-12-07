@@ -1155,6 +1155,34 @@ def test_hook_ignores_git_push_inside_quoted_text(tmp_path):
 	assert _hook(_push(root, "echo 'git push'"), {"TMPDIR": str(tmp_path)}) == {}
 
 
+@pytest.mark.parametrize("command", [
+	# The 2026-12-02 false positive: a quoted-delimiter commit message that
+	# names a push in backticks, after other `&&` steps.
+	"git add -A && git commit -q -F - <<'EOF'\nFix the gate\n\nThe hook checks the stamp on `git push` outside the sandbox.\nEOF\ngit log --oneline -1",
+	"git commit -F - <<EOF\nthen git push origin main\nEOF",
+	"git commit -F - <<-\"EOF\"\n\tgit push --force origin main\n\tEOF",
+	"cat <<'EOF' > notes.md\ngit push -u origin feature\nEOF",
+])
+def test_hook_ignores_git_push_inside_data_heredocs(tmp_path, command):
+	root = _repo(tmp_path, {"a.txt": ""})
+	assert _hook(_push(root, command), {"TMPDIR": str(tmp_path)}) == {}
+
+
+@pytest.mark.parametrize("command", [
+	# A heredoc body a shell reads is still a push.
+	"bash <<'EOF'\ngit push origin HEAD\nEOF",
+	"cat <<'EOF' | sh\ngit push origin HEAD\nEOF",
+	# An unquoted delimiter expands command substitutions, so this push runs.
+	"git commit -F - <<EOF\nmessage `git push origin HEAD`\nEOF",
+	# A push after the heredoc is still found.
+	"git commit -F - <<'EOF'\nmessage\nEOF\ngit push origin HEAD",
+])
+def test_hook_still_checks_pushes_a_heredoc_runs(tmp_path, command):
+	root = _repo(tmp_path, {"a.txt": ""})
+	out = _hook(_push(root, command), {"TMPDIR": str(tmp_path)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
 @pytest.mark.parametrize("command", ["git push origin main refs/tags/v1", "git push --tags origin main", "git push --follow-tags origin main"])
 def test_hook_asks_for_mixed_branch_and_tag_pushes(tmp_path, command):
 	root = _repo(tmp_path, {"a.txt": ""})
