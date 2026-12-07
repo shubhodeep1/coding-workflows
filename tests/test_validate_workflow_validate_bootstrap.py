@@ -860,10 +860,10 @@ def test_self_repo_validation_templates_come_from_verified_support_commit() -> N
 			rendered_root = fixture_root / "rendered"
 			render_result = subprocess.run(
 				[sys.executable, str(REPO_ROOT / "scripts/render_validation_templates.py"),
-				 "--manifest", str(validation_manifest),
-				 "--schema", str(REPO_ROOT / "scripts/templates/slot_manifest.schema.json"),
-				 "--templates-root", str(workspace / "workflow-templates/validation-harness"),
-				 "--output-root", str(rendered_root)],
+				"--manifest", str(validation_manifest),
+				"--schema", str(REPO_ROOT / "scripts/templates/slot_manifest.schema.json"),
+				"--templates-root", str(workspace / "workflow-templates/validation-harness"),
+				"--output-root", str(rendered_root)],
 				cwd=workspace, capture_output=True, text=True, timeout=30,
 			)
 			assert render_result.returncode == 0, render_result.stdout + render_result.stderr
@@ -1031,6 +1031,29 @@ def test_self_repo_validation_renderer_rejects_directory_destination() -> None:
 
 
 def test_consumer_validation_renderer_keeps_the_preserve_rule() -> None:
+	# With VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED=false a consumer
+	# keeps its committed renderer, as before #10878.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+			extra_env={"VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED": "false"},
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert "VALIDATE_TRUSTED_RENDERER" not in result.stdout
+		assert f"VALIDATE_CONSUMER_RENDERER source=local reason=disabled path={_RENDERER_REL}" in result.stdout
+		assert "VALIDATE_CONSUMER_RENDERER_OVERRIDE" not in result.stdout
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _STALE_RENDERER
+
+
+def test_consumer_validation_renderer_follows_the_support_ref_templates() -> None:
+	# Issue #10878: consumers took templates from the support ref but kept their
+	# committed renderer, so a template using a newer filter
+	# (validate_env_plain_default, #10876) failed against an older renderer.
 	with tempfile.TemporaryDirectory() as tmpdir:
 		result, workspace = _run_validate_staging(
 			Path(tmpdir),
@@ -1041,8 +1064,50 @@ def test_consumer_validation_renderer_keeps_the_preserve_rule() -> None:
 			repository="other/repo",
 		)
 		assert result.returncode == 0, result.stdout + result.stderr
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _TRUSTED_RENDERER
+		assert os.access(workspace / _RENDERER_REL, os.X_OK)
+		assert f"VALIDATE_CONSUMER_RENDERER_OVERRIDE path={_RENDERER_REL}" in result.stdout
+		assert f"VALIDATE_CONSUMER_RENDERER source=support_ref path={_RENDERER_REL}" in result.stdout
 		assert "VALIDATE_TRUSTED_RENDERER" not in result.stdout
+		assert (workspace / _TEMPLATE_REL).read_text(encoding="utf-8") == _TRUSTED_CONTAINER_TEMPLATE
+		assert not (workspace / f"{_RENDERER_REL}.tmp").exists()
+
+
+def test_consumer_validation_renderer_kept_when_support_ref_has_none() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
 		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _STALE_RENDERER
+		assert os.access(workspace / _RENDERER_REL, os.X_OK)
+		assert f"VALIDATE_CONSUMER_RENDERER source=local reason=not_on_ref path={_RENDERER_REL}" in result.stdout
+		assert "VALIDATE_CONSUMER_RENDERER_OVERRIDE" not in result.stdout
+		assert not (workspace / f"{_RENDERER_REL}.tmp").exists()
+
+
+def test_consumer_validation_renderer_unsafe_path_keeps_the_preserve_rule() -> None:
+	# A symlinked `scripts` directory must not let the support-ref renderer be
+	# written outside the workspace; the consumer path falls back, not fails.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, _workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+			workspace_scripts_symlink=True,
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert f"VALIDATE_CONSUMER_RENDERER source=local reason=unsafe_path path={_RENDERER_REL}" in result.stdout
+		outside = Path(tmpdir) / "outside_scripts" / "render_validation_templates.py"
+		assert outside.read_text(encoding="utf-8") == _STALE_RENDERER
 
 
 def test_explicit_target_validation_renderer_keeps_the_preserve_rule() -> None:
@@ -1068,6 +1133,8 @@ def test_stage_workflow_support_helper_routes_self_repo_renderer_to_trusted_comm
 	assert "stage_self_repo_validation_renderer_entry" in helper
 	assert '[ "${repo_path}" = "scripts/render_validation_templates.py" ]' in helper
 	assert "VALIDATE_TRUSTED_RENDERER_OVERRIDE path=" in helper
+	assert "stage_consumer_validation_renderer_entry" in helper
+	assert "${VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED:-true}" in helper
 
 
 _SAFETY_ASSETS = (

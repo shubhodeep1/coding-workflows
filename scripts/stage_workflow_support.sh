@@ -441,6 +441,10 @@ fi
 }
 
 WORKFLOW_SUPPORT_SOURCE_REPO_DEFAULT="shubhodeep1/coding-workflows"
+# Issue #10878: consumer validate runs stage the template renderer from the
+# same support ref as the templates (stage_consumer_validation_renderer_entry).
+# Set to false in the job environment to keep a consumer's committed renderer.
+VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED="${VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED:-true}"
 # Directory of this helper. Callers run it from a trusted support checkout
 # (validate.yml clones the default branch; review_autofix.yml verifies
 # .codex-workflow-src), so its sibling scripts match its own CLI flags.
@@ -900,6 +904,74 @@ stage_self_repo_validation_renderer_entry()
 	echo "VALIDATE_TRUSTED_RENDERER path=${repo_path} ref=${ORIGINAL_SCRIPT_REF} source=${WORKFLOW_SOURCE_REPO}"
 }
 
+# Issue #10878: consumer runs had the same renderer/template skew the self-repo
+# path above fixed. Templates are copied from the support ref, but
+# stage_optional_preserve_entry kept a consumer's committed renderer, so a
+# template using a newer filter failed with "No filter named ..." against an
+# older renderer: validate_env_plain_default (#10876), validate_env_literal
+# (#10793) and shell_quote (#6569). Consumer runs without an explicit target
+# now take the renderer from the same source chain as the templates (support
+# ref, then main). The consumer copy is kept only when the ref has no renderer,
+# when VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED is not "true", or
+# when the destination path is unsafe (symlinked component or non-file); those
+# fall back to today's preserve rule instead of failing, because the consumer
+# checkout is the consumer's own content.
+stage_consumer_validation_renderer_entry()
+{
+	local repo_path="$1"
+	local executable="$2"
+	local track_path="$3"
+	local tmp_path inspected_consumer_renderer_path
+
+	if [ "${VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED:-true}" != "true" ]; then
+		echo "VALIDATE_CONSUMER_RENDERER source=local reason=disabled path=${repo_path}"
+		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+		return 0
+	fi
+
+	inspected_consumer_renderer_path="${repo_path}"
+	while :; do
+		if [ -L "${inspected_consumer_renderer_path}" ]; then
+			echo "VALIDATE_CONSUMER_RENDERER source=local reason=unsafe_path path=${repo_path}"
+			stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+			return 0
+		fi
+		[[ "${inspected_consumer_renderer_path}" == */* ]] || break
+		inspected_consumer_renderer_path="${inspected_consumer_renderer_path%/*}"
+	done
+	if [ -e "${repo_path}" ] && [ ! -f "${repo_path}" ]; then
+		echo "VALIDATE_CONSUMER_RENDERER source=local reason=unsafe_path path=${repo_path}"
+		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+		return 0
+	fi
+
+	tmp_path="${repo_path}.tmp"
+	rm -f "${tmp_path}"
+	if copy_from_ref_or_local "${repo_path}" "${tmp_path}" "false" "true" && [ -f "${tmp_path}" ]; then
+		if [ -e "${repo_path}" ] && ! cmp -s "${repo_path}" "${tmp_path}"; then
+			echo "VALIDATE_CONSUMER_RENDERER_OVERRIDE path=${repo_path} ref=${ORIGINAL_SCRIPT_REF}"
+		fi
+		mv -f "${tmp_path}" "${repo_path}"
+		if [ "${executable}" = "true" ]; then
+			chmod +x "${repo_path}"
+		fi
+		record_fetched_script "${track_path}"
+		echo "VALIDATE_CONSUMER_RENDERER source=support_ref path=${repo_path} ref=${ORIGINAL_SCRIPT_REF} source_repo=${WORKFLOW_SOURCE_REPO}"
+		return 0
+	fi
+	rm -f "${tmp_path}"
+
+	if [ -f "${repo_path}" ]; then
+		if [ "${executable}" = "true" ]; then
+			chmod +x "${repo_path}"
+		fi
+		record_fetched_script "${track_path}"
+		echo "VALIDATE_CONSUMER_RENDERER source=local reason=not_on_ref path=${repo_path} ref=${ORIGINAL_SCRIPT_REF}"
+	else
+		emit_optional_missing_notice "${repo_path}" || true
+	fi
+}
+
 # Issue #6865: the renderer above was not the only executable safety asset an
 # integration checkout could supply. Its slot schema (the project_name
 # allowlist), validate_process.sh (run on the host with GH_TOKEN and the model
@@ -1161,6 +1233,10 @@ stage_validate_support()
 		if [ "${IS_SELF_REPO}" = "true" ] && [ -z "${VALIDATE_AUTHORIZED_TARGET_SHA:-}" ] &&
 		   [ "${repo_path}" = "scripts/render_validation_templates.py" ]; then
 			stage_self_repo_validation_renderer_entry "${repo_path}" "true" "${repo_path#scripts/}"
+		elif [ "${IS_SELF_REPO}" != "true" ] && [ -z "${VALIDATE_AUTHORIZED_TARGET_SHA:-}" ] &&
+		   [ "${repo_path}" = "scripts/render_validation_templates.py" ]; then
+			# Consumer runs pair the renderer with the support-ref templates (#10878).
+			stage_consumer_validation_renderer_entry "${repo_path}" "true" "${repo_path#scripts/}"
 		else
 			stage_optional_preserve_entry "${repo_path}" "true" "${repo_path#scripts/}" "true"
 		fi
