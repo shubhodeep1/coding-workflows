@@ -671,13 +671,21 @@ def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 			continue
 		if str(key) in VALIDATE_ENV_JSON_LIST_OVERRIDE_KEYS:
 			# A JSON-escaped newline decodes to a real one, which the runner would
-			# split into separate checks; refused like custom_tests entries are.
+			# split into separate checks; refused like custom_tests entries are. A
+			# decoded NUL is refused too: the runner reads commands NUL-delimited, and
+			# no command argument can hold a NUL anyway.
 			try:
 				decoded = json.loads(str(value))
+			except RecursionError:
+				# Nesting too deep to decode: refuse with the key-only error instead
+				# of escaping main()'s handler as a traceback.
+				refused.append(str(key))
+				continue
 			except ValueError:
 				continue
 			if isinstance(decoded, list) and any(
-				isinstance(entry, str) and ("\n" in entry or "\r" in entry) for entry in decoded
+				isinstance(entry, str) and ("\n" in entry or "\r" in entry or "\x00" in entry)
+				for entry in decoded
 			):
 				refused.append(str(key))
 	if refused:
@@ -686,7 +694,7 @@ def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 			"Manifest safety check failed: "
 			+ ", ".join(f"/env_overrides/{key}" for key in refused)
 			+ f" cannot be written to {ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} byte-exact for type "
-			f"{manifest_type.strip()} (no line breaks, also none in decoded "
+			f"{manifest_type.strip()} (no line breaks, also none and no NUL in decoded "
 			+ " / ".join(VALIDATE_ENV_JSON_LIST_OVERRIDE_KEYS)
 			+ " entries; a value holding a single quote must not also hold "
 			"a double quote, backslash or $; a value must not end in a backslash)"
@@ -1111,7 +1119,9 @@ def _verify_env_overrides_in_validate_env(
 		# must not shadow an override given under its alternate name (issue #10793).
 		if "HOME" in env_overrides and "HOME" in assignments:
 			missing.append("HOME")
-		if "APP_SERVICE" in env_overrides and assignments.get("APP_SERVICE", "app") != "app":
+		# An explicit APP_SERVICE="app" is required: without it the driver keeps an
+		# APP_SERVICE inherited through the validation sandbox's env allowlist.
+		if "APP_SERVICE" in env_overrides and assignments.get("APP_SERVICE") != "app":
 			missing.append("APP_SERVICE")
 		for alternate_key, generated_key in VALIDATE_ENV_ALTERNATE_NAME_DEFAULTS:
 			if alternate_key in env_overrides and generated_key not in env_overrides and generated_key in assignments:

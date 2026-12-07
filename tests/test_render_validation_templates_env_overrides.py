@@ -972,6 +972,30 @@ def test_repo_checks_refuses_json_list_override_with_escaped_newline() -> None:
 		module.enforce_validate_env_override_values({"type": "node-runtime", "env_overrides": {key: bad}})
 
 
+def test_repo_checks_refuses_decoded_nul_deep_json_and_missing_app_service() -> None:
+	module = _load_renderer_module()
+	for key in ("CUSTOM_TESTS_JSON", "SKIP_TESTS_JSON"):
+		for bad in (json.dumps(["secret-cmd one\u0000secret-cmd two"]), "[" * 100000 + "]" * 100000):
+			assert "\x00" not in bad
+			with pytest.raises(module.ManifestSafetyError) as excinfo:
+				module.enforce_validate_env_override_values(
+					{"type": "python-mongo-repo-checks", "env_overrides": {key: bad, "PLAIN_OK": "1"}}
+				)
+			message = str(excinfo.value)
+			assert f"/env_overrides/{key}" in message and "PLAIN_OK" not in message
+			assert "secret-cmd" not in message
+	# An APP_SERVICE override with no APP_SERVICE assignment in validate.env lets an
+	# inherited APP_SERVICE reach the driver; the verifier requires APP_SERVICE="app".
+	repo_checks = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+	with pytest.raises(module.EnvOverridesNotRenderedError) as excinfo:
+		module._verify_env_overrides_in_validate_env(
+			{"APP_SERVICE": "worker", "K": "v"},
+			repo_checks,
+			[module.RenderedFile(output_rel_path=Path("validate.env"), content="K='v'\n")],
+		)
+	assert "APP_SERVICE" in str(excinfo.value) and "worker" not in str(excinfo.value)
+
+
 def main() -> int:
 	tests = [func for name, func in sorted(globals().items()) if name.startswith("test_")]
 	failures = 0
