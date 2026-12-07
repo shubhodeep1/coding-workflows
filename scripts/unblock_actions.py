@@ -1504,6 +1504,13 @@ def reset_ops(ctx: dict, note: str) -> list[dict]:
 	if stop in CLARIFY_STOPS:
 		ops = [{"op": "comment", "issue": item, "body": "/reclarify"}]
 		return ops + ([{"op": "remove_label", "issue": item, "label": present}] if present else [])
+	if stop == "watchdog-stall":
+		# #10796: a label-less stall the pipeline watchdog routed here has no
+		# block label to clear, so resume it the way needs-human does: re-run
+		# the approved plan when there is one, else start over at clarify.
+		if ctx["has_plan"]:
+			return _approve(item, ctx["labels"], "")
+		return [{"op": "comment", "issue": item, "body": "/reclarify"}]
 	# A side pipeline's dead end on an issue (escalated triage or heal chain,
 	# a failed log analysis): clearing the label lets the pipeline that set it
 	# try again, with the judge's instructions on record.

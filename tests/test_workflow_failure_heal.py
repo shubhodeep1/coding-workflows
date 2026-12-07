@@ -16146,3 +16146,10 @@ def test_build_stall_payload_cli(tmp_path) -> None:
 	bad = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
 		"--stall-kind", "9", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
 	assert bad.returncode != 0
+
+
+def test_pipeline_stall_context_names_the_item_kind_and_stall_tokens() -> None:
+	normalized = heal.validate_payload(_stall_payload())
+	lines = "\n".join(heal._context_lines(normalized, run_summaries=[]))
+	assert "Source pull request" in lines and "Escalation label" not in lines
+	assert "kind `3`, reason `automerge_behind`, phase `none`" in lines

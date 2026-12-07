@@ -51,7 +51,9 @@ def _pr_info(merge_state: str = "CLEAN", auto_merge_hours_ago: float | None = No
 
 
 def _run(name: str, conclusion: str, hours_ago: float, **extra) -> dict:
-	return dict({"id": 1, "name": name, "display_title": name, "status": "completed", "conclusion": conclusion,
+	# A real tagged run: workflow name plus the exact ` [issue:N]` / ` [pr:N]` suffix.
+	base = re.sub(r" \[(?:issue|pr):[0-9]+\]$", "", name)
+	return dict({"id": 1, "name": base, "display_title": name, "event": "issues", "status": "completed", "conclusion": conclusion,
 		"created_at": _iso(hours_ago), "updated_at": _iso(hours_ago - 0.1), "head_sha": "", "path": "", "pull_requests": []}, **extra)
 
 
@@ -140,7 +142,8 @@ def test_kind2_dedicated_phase_past_its_budget_routes_to_the_judge() -> None:
 	young = {"labeled": [{"label": "ai:validating", "created_at": _iso(2)}], "comments": []}
 	assert _classify([_issue(5, ["ai:validating"])], {"5": young})["skipped"] == {"within_budget": 1}
 	# waiting-on-dependency is off by default; a missing labeled event fails closed.
-	assert _classify([_issue(5, ["ai:waiting-on-dependency"])], {"5": info})["skipped"] == {"phase_budget_off": 1}
+	dependency = _only(_classify([_issue(5, ["ai:waiting-on-dependency"])], {"5": info}))
+	assert (dependency["kind"], dependency["waits_on"], dependency["route"], dependency["reason"]) == (6, "time", "none", "waiting_dependency")
 	assert _classify([_issue(5, ["ai:security-pass"])], {"5": {"labeled": [], "comments": []}})["skipped"] == {"phase_age_unknown": 1}
 	impl = {"labeled": [{"label": "ai:implementation-failed", "created_at": _iso(3)}], "comments": []}
 	assert _only(_classify([_issue(5, ["ai:implementation-failed"])], {"5": impl}))["kind"] == 2
@@ -164,7 +167,11 @@ def test_kind3_blocked_states() -> None:
 	pr = [_issue(7, pr=True)]
 	assert _only(_classify(pr, {"7": _pr_info("BLOCKED", 3, failed)}))["reason"] == "required_check_failed"
 	assert _only(_classify(pr, {"7": _pr_info("BLOCKED", 3, pending)}))["reason"] == "required_check_missing"
-	assert _only(_classify(pr, {"7": _pr_info("BLOCKED", 3, [])}))["reason"] == "required_check_missing"
+	# No required context reported: possibly an approval wait, never a pipeline stall.
+	assert _classify(pr, {"7": _pr_info("BLOCKED", 3, [])})["skipped"] == {"blocked_other": 1}
+	# A pending check aged from its own start: a fresh push is not missing yet.
+	restarted = [dict(pending[0], started_at=_iso(0.5))]
+	assert _classify(pr, {"7": _pr_info("BLOCKED", 3, restarted)})["skipped"] == {"checks_running": 1}
 	assert _classify(pr, {"7": _pr_info("BLOCKED", 3, green)})["skipped"] == {"blocked_other": 1}
 	assert _classify(pr, {"7": _pr_info("DIRTY", 3)})["skipped"] == {"conflict_sweep_owns": 1}
 	assert _classify(pr, {"7": _pr_info("UNKNOWN", 3)})["skipped"] == {"merge_state_unknown": 1}
@@ -262,8 +269,11 @@ def test_fingerprint_holds_no_item_number() -> None:
 
 def test_record_counts_attempts_marks_heal_and_prunes(tmp_path: Path) -> None:
 	state = wd.record({}, NOW, [{"item": 5, "fp": "0123456789ab", "kind": 3, "route": "update_branch", "outcome": "ok"},
-		{"item": 6, "fp": "0123456789ab", "kind": 3, "route": "update_branch", "outcome": "failed"}])
-	assert state["items"]["5:0123456789ab"]["attempts"] == 1 and "6:0123456789ab" not in state["items"]
+		{"item": 6, "fp": "0123456789ab", "kind": 3, "route": "update_branch", "outcome": "failed"},
+		{"item": 7, "fp": "0123456789ab", "kind": 3, "route": "update_branch", "outcome": "skip"}])
+	# A failed write counts as an attempt; a no-write skip is not recorded.
+	assert state["items"]["5:0123456789ab"]["attempts"] == 1 and state["items"]["6:0123456789ab"]["attempts"] == 1
+	assert "7:0123456789ab" not in state["items"]
 	state = wd.record(state, NOW, [{"item": 5, "fp": "0123456789ab", "kind": 7, "route": "heal_report", "outcome": "ok"}],
 		[{"item": 9, "waits_on": "person", "reason": "needs_human", "age_minutes": 30}], [{"number": 5}])
 	assert state["items"]["5:0123456789ab"]["heal_sent"] is True and state["items"]["5:0123456789ab"]["attempts"] == 1
@@ -325,12 +335,21 @@ def test_poller_runs_the_watchdog_inside_standalone_recovery_before_the_switch()
 	body = _function(text, "run_standalone_stall_recovery")
 	call = body.index('run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"')
 	assert call < body.index('if [ "${ENABLE_STANDALONE_STALL_RECOVERY}" != "true" ]; then')
-	assert text.count("run_pipeline_watchdog || echo") == 1
+	assert text.count("run_pipeline_watchdog || echo") == 2
+	# Idle ticks without standalone recovery run it before the sweep-only scan.
+	sweep = text[text.index('if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then'):]
+	assert sweep.index('[ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ]') < sweep.index("run_unblock_scan ||")
 	# Enrolled issues join the candidates and pass the no-label skip.
 	assert '<(printf \'%s\\n\' "${_pw_enrolled:-[]}")' in body
 	assert '[ "${has_marker}" -eq 0 ] && ! _pipeline_watchdog_enrolled "${issue_num}"; then' in body
-	# The ladder end reports once to heal intake (kind 7, second trigger).
-	assert 'pipeline_watchdog_heal_report "${issue_num}" "issue" 7 "ladder_exhausted"' in body
+	# The ladder end reports once to heal intake (kind 7, second trigger), only
+	# from the verified escalation branch, latched and inside the tick cap.
+	verified = body.index('if has_label "${escalated_labels}" "ai:needs-human"; then')
+	call = body.index('pipeline_watchdog_ladder_heal "${issue_num}" "${phase:-none}" "${recovery_count:-0}"')
+	assert verified < call < body.index("could not verify ai:needs-human label", verified)
+	ladder = _function(text, "pipeline_watchdog_ladder_heal")
+	assert 'PIPELINE_WATCHDOG_TICK_WRITES:-0}" -ge "${cap}"' in ladder and "heal_sent == true" in ladder
+	assert 'pipeline_watchdog_heal_report "${issue_num}" "issue" 7 "ladder_exhausted"' in ladder
 
 
 def test_poller_switches_defaults_and_fail_open() -> None:
@@ -386,3 +405,91 @@ def test_workflow_stages_the_helper_and_passes_the_knobs() -> None:
 		assert text.count(f"{name}: ${{{{ vars.{name} || '{default}' }}}}") == 3
 	yaml.safe_load(text)
 	assert len(text.encode("utf-8")) < 480_000
+
+
+# --- review fixes (#10796 autofix) ----------------------------------------------
+
+def test_forged_run_titles_never_link_to_an_item() -> None:
+	details = {"5": {"labeled": [], "comments": []}}
+	# A pull_request run titled like a clarify run does not count as one.
+	forged = dict(_run("AI Clarify [issue:5]", "success", 2), event="pull_request")
+	assert _only(_classify([_issue(5)], details, [forged]))["kind"] == 1
+	# Nor does a tag embedded in a longer title.
+	embedded = dict(_run("x", "success", 2), name="CI", display_title="fix AI Clarify [issue:5]")
+	assert _only(_classify([_issue(5)], details, [embedded]))["kind"] == 1
+	# A failed run under a forged title never labels the issue.
+	plan = {"5": {"labeled": [{"label": "ai:planning", "created_at": _iso(5)}], "comments": []}}
+	forged_plan = dict(_run("AI Plan [issue:5]", "failure", 2), event="push")
+	assert _classify([_issue(5, ["ai:planning"], created_hours_ago=6)], plan, [forged_plan])["skipped"] == {"not_stalled": 1}
+
+
+def test_real_review_runs_are_seen() -> None:
+	# PR-event runs of the shipped callers carry the PR title and the caller path.
+	for path in (".github/workflows/internal-review.yml", ".github/workflows/ai-review.yml"):
+		run = _run("Fix the thing", "failure", 2, head_sha=HEAD, path=path, event="pull_request", pull_requests=[{"number": 9}])
+		assert _only(_classify([_issue(9, pr=True)], {"9": _pr_info()}, [run]))["label"] == "ai:review-autofix-failed"
+	# A dispatched review runs on the default branch's SHA, not the PR head.
+	dispatched = _run("AI Review & Autofix [pr:9]", "failure", 2, head_sha="d" * 40, event="workflow_dispatch")
+	assert _only(_classify([_issue(9, pr=True)], {"9": _pr_info()}, [dispatched]))["kind"] == 5
+
+
+def test_owner_holds_and_closed_unblocks_are_excluded() -> None:
+	assert _classify([_issue(9, pr=True, title="Fix [skip ai] for now")], {"9": _pr_info("BEHIND", 5)})["skipped"] == {"owner_hold": 1}
+	draft = _pr_info("BEHIND", 5)
+	draft["pr"]["draft"] = True
+	assert _classify([_issue(9, pr=True)], {"9": draft})["skipped"] == {"owner_hold": 1}
+	assert _classify([_issue(9, ["ai:unblock-closed"], pr=True)], {"9": _pr_info("BEHIND", 5)})["skipped"] == {"unblock_closed": 1}
+
+
+def test_only_the_current_wait_line_parks_an_item() -> None:
+	info = {"labeled": [{"label": "ai:validating", "created_at": _iso(7)}],
+		"comments": [_comment("WAITING: release=v2", 9), _comment("Plan approved and implemented.", 8)]}
+	assert _only(_classify([_issue(5, ["ai:validating"], created_hours_ago=10)], {"5": info}))["kind"] == 2
+
+
+def test_kind2_phase_age_from_the_trusted_stall_marker() -> None:
+	since = int((NOW - dt.timedelta(hours=8)).timestamp())
+	marker = "<!-- AI_STANDALONE_STALL_STATE_V1\n" + json.dumps({"last_seen_phase": "ai:validating", "status_since_ts": since}) + "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	entry = _only(_classify([_issue(5, ["ai:validating"], created_hours_ago=10)], {"5": {"labeled": [], "comments": [_comment(marker, 1)]}}))
+	assert (entry["kind"], entry["age_minutes"]) == (2, 480)
+
+
+def test_kind4_cap_ends_after_a_later_successful_review() -> None:
+	cap = f"<!-- review-autofix-failure-cap:v1 head={HEAD} fp=0123 reason=same_failure count=3 -->"
+	ok = _run("Fix", "success", 1, head_sha=HEAD, path=".github/workflows/internal-review.yml", event="pull_request")
+	assert _classify([_issue(8, pr=True)], {"8": _pr_info(comments=[_comment(cap, 3)])}, [ok])["skipped"] == {"not_stalled": 1}
+
+
+def test_new_stall_episode_resets_attempts_and_heal_latch() -> None:
+	fp = wd.fingerprint(3, "automerge_behind", "none")
+	# Auto-merge (re)enabled after the last route: a new episode, routed again.
+	entry = _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 3)}, state=_state_for(909, fp, 2, 4, heal_sent=True)))
+	assert (entry["kind"], entry["route"], entry["attempts"]) == (3, "update_branch", 0)
+
+
+def test_cooldown_keeps_the_unblock_handoff_pending() -> None:
+	info = {"labeled": [{"label": "ai:validating", "created_at": _iso(9)}], "comments": []}
+	fp = wd.fingerprint(2, "phase_budget_exceeded", "ai:validating")
+	entry = _only(_classify([_issue(5, ["ai:validating"], created_hours_ago=10)], {"5": info}, state=_state_for(5, fp, 1, 1)))
+	assert (entry["route"], entry["reason_hold"], entry["held_route"]) == ("none", "route_cooldown", "unblock_route")
+
+
+def test_record_heal_failure_does_not_latch_and_keeps_needs_action() -> None:
+	state = wd.record({}, NOW, [], [{"item": 9, "waits_on": "person", "reason": "needs_human", "age_minutes": 30}])
+	state = wd.record(state, NOW, [{"item": 5, "fp": "0123456789ab", "kind": 7, "route": "heal_report", "outcome": "failed"}])
+	entry = state["items"]["5:0123456789ab"]
+	assert entry["heal_sent"] is False and entry["attempts"] == 0 and entry["last_ts"] == wd._iso(NOW)
+	assert state["needs_action"] == [{"item": 9, "waits_on": "person", "reason": "needs_human", "age_minutes": 30}]
+
+
+def test_poller_guards_evidence_and_destinations() -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	body = _function(text, "run_pipeline_watchdog")
+	assert 'echo "PIPELINE_WATCHDOG outcome=skip reason=active_set_unverifiable"' in body
+	assert '[ "${runs_max_pages}" -gt 0 ] || runs_truncated="true"' in body
+	assert '[ "${open_truncated}" = "true" ] || prune_args=(--open-items-file' in body
+	assert "_linked_pr_is_merge_queued" in body and "_linked_pr_is_capacity_waiting" in body
+	assert "applied=$((applied + wrote))" in body and "routed=\\($applied) heal=\\($heal)" in body
+	heal = _function(text, "pipeline_watchdog_heal_report")
+	assert 'reason=heal_repo_untrusted' in heal
+	assert heal.index("heal_repo_untrusted") < heal.index("request-report-identity")

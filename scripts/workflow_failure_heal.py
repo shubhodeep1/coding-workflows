@@ -7236,7 +7236,7 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 	lines = [f"- **Source repository:** `{payload['source_repo']}`"]
 	kind = payload.get("source_kind")
 	if payload.get("issue_number"):
-		noun = "Pull request" if kind in ("pull_request", "autofix_failure") else "Issue"
+		noun = "Pull request" if kind in ("pull_request", "autofix_failure") or (kind == "pipeline_stall" and payload.get("item_kind") == "pr") else "Issue"
 		url = payload.get("issue_url") or f"https://github.com/{payload['source_repo']}/issues/{payload['issue_number']}"
 		lines.append(f"- **Source {noun.lower()}:** {url} ({payload['source_repo']}#{payload['issue_number']})")
 		if kind == "autofix_failure":
@@ -7253,6 +7253,10 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 			lines.append(f"- **Normalised error signature:** `{signature or 'no-error-lines'}`")
 		elif kind == "unblock_harness":
 			lines.append("- **Reporter:** the unblock judge found this item's block harness-owned; the item has no escalation label")
+		elif kind == "pipeline_stall":
+			# #10796: the stall tokens, not a (nonexistent) escalation label.
+			lines.append(f"- **Watchdog stall:** kind `{safe_token(str(payload.get('stall_kind')), 4)}`, reason `{safe_token(str(payload.get('stall_reason')), 60)}`, phase `{safe_token(str(payload.get('stall_phase')), 60)}`")
+			lines.append(f"- **Routed attempts before this report:** {payload.get('stall_attempts') or 0}")
 		else:
 			lines.append(f"- **Escalation label:** `{payload.get('label')}`")
 	if kind == "engine_fallback":

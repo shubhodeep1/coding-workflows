@@ -32009,6 +32009,14 @@ pipeline_watchdog_heal_report() {
     echo "${log_prefix} outcome=skip reason=helper_missing"
     return 1
   fi
+  # The dispatch body carries the poller's OIDC token: only the heal intake
+  # repository (WORKFLOW_HEAL_UPSTREAM_REPO, default coding-workflows) may
+  # receive it, whatever PIPELINE_WATCHDOG_HEAL_REPO says.
+  if ! [[ "${PIPELINE_WATCHDOG_HEAL_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+    || [ "${PIPELINE_WATCHDOG_HEAL_REPO}" != "${WORKFLOW_HEAL_UPSTREAM_REPO:-shubhodeep1/coding-workflows}" ]; then
+    echo "${log_prefix} outcome=skip reason=heal_repo_untrusted"
+    return 1
+  fi
   if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
     echo "${log_prefix} outcome=skip reason=identity_unavailable"
     return 1
@@ -32019,7 +32027,9 @@ pipeline_watchdog_heal_report() {
     return 1
   fi
   printf '%s' "${history_json}" > "${work_dir}/history.json"
-  grep -E '^(PIPELINE_WATCHDOG|STALL_|UNBLOCK_SCAN)' "${PIPELINE_WATCHDOG_LOG_FILE:-/dev/null}" 2>/dev/null | tail -n 20 | cut -c1-300 > "${work_dir}/lines.txt" || : > "${work_dir}/lines.txt"
+  # Only this item's lines (route history is passed separately).
+  grep -E '^(PIPELINE_WATCHDOG|STALL_|UNBLOCK_SCAN)' "${PIPELINE_WATCHDOG_LOG_FILE:-/dev/null}" 2>/dev/null \
+    | grep -E "(item=|issue=|pr=|#)${item}([^0-9]|$)" | tail -n 20 | cut -c1-300 > "${work_dir}/lines.txt" || : > "${work_dir}/lines.txt"
   local -a build_args=(build-stall-payload --repo "${GITHUB_REPOSITORY}" --item "${item}" --item-kind "${item_kind}"
     --stall-kind "${stall_kind}" --reason "${reason}" --phase "${phase}" --fp "${fp}" --attempts "${attempts}"
     --route-history-file "${work_dir}/history.json" --poller-lines-file "${work_dir}/lines.txt")
@@ -32046,6 +32056,7 @@ pipeline_watchdog_heal_report() {
     return 1
   fi
   rm -f "${work_dir}/identity.jwt"
+  PIPELINE_WATCHDOG_HEAL_DISPATCHED="true"
   if ! GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api -X POST "repos/${PIPELINE_WATCHDOG_HEAL_REPO}/dispatches" --input "${work_dir}/dispatch.json" >/dev/null 2> "${work_dir}/error.txt"; then
     # Redacted: only a token-safe excerpt of the error reaches the log.
     detail="$(head -c 120 "${work_dir}/error.txt" 2>/dev/null | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-80)"
@@ -32055,6 +32066,46 @@ pipeline_watchdog_heal_report() {
   fi
   rm -rf "${work_dir}"
   echo "${log_prefix} outcome=ok stalled_kind=${stall_kind} reason=${reason} fp=${fp}"
+  return 0
+}
+
+# Issue #10796 (kind 7, second trigger): the standalone ladder ended in a
+# verified `escalate_human`. One report per issue and fingerprint: the send is
+# latched in the watchdog state (heal_sent), shares the tick's write cap with
+# run_pipeline_watchdog (PIPELINE_WATCHDOG_TICK_WRITES) and carries the item's
+# recorded route history. Never fatal.
+pipeline_watchdog_ladder_heal() {
+  local issue_num="$1" phase_raw="${2:-none}" ladder_count="${3:-0}" ladder_phase ladder_fp ladder_key ladder_history ladder_outcome="failed" cap
+  [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" != "false" ] || return 0
+  [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN:-false}" | tr '[:upper:]' '[:lower:]')" != "true" ] || return 0
+  [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]] || return 0
+  ladder_phase="$(printf '%s' "${phase_raw}" | tr -cd 'a-z0-9_:.-' | cut -c1-60)"
+  [ -n "${ladder_phase}" ] || ladder_phase="none"
+  ladder_fp="$(printf '7|ladder_exhausted|%s' "${ladder_phase}" | sha1sum | cut -c1-12)"
+  ladder_key="${issue_num}:${ladder_fp}"
+  cap="$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK}" 5)"
+  if [ "${PIPELINE_WATCHDOG_TICK_WRITES:-0}" -ge "${cap}" ]; then
+    echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=tick_cap"
+    return 0
+  fi
+  if jq -e --arg k "${ladder_key}" '.schema == "pipeline_watchdog_state.v1" and (.items[$k].heal_sent == true)' "${PIPELINE_WATCHDOG_STATE_FILE}" >/dev/null 2>&1; then
+    echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=heal_sent"
+    return 0
+  fi
+  ladder_history="$(jq -c --arg k "${ladder_key}" '[.items[$k].history[]? | select(type == "object")]' "${PIPELINE_WATCHDOG_STATE_FILE}" 2>/dev/null || echo '[]')"
+  [ -n "${ladder_history}" ] || ladder_history='[]'
+  PIPELINE_WATCHDOG_TICK_WRITES=$(( ${PIPELINE_WATCHDOG_TICK_WRITES:-0} + 1 ))
+  if pipeline_watchdog_heal_report "${issue_num}" "issue" 7 "ladder_exhausted" "${ladder_phase}" "${ladder_fp}" "${ladder_count}" "${ladder_history}"; then
+    ladder_outcome="ok"
+  fi
+  local ladder_routed
+  ladder_routed="$(mktemp 2>/dev/null)" || return 0
+  jq -cn --argjson item "${issue_num}" --arg fp "${ladder_fp}" --arg outcome "${ladder_outcome}" \
+    '[{item: $item, fp: $fp, kind: 7, route: "heal_report", outcome: $outcome}]' > "${ladder_routed}" 2>/dev/null \
+    && PYTHONDONTWRITEBYTECODE=1 python3 scripts/pipeline_watchdog.py record --state-file "${PIPELINE_WATCHDOG_STATE_FILE}" \
+      --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --routed-file "${ladder_routed}" >/dev/null 2>&1 \
+    || echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=state_write_failed"
+  rm -f "${ladder_routed}"
   return 0
 }
 
@@ -32072,7 +32123,9 @@ pipeline_watchdog_heal_report() {
 run_pipeline_watchdog() {
   local work_dir="${RUNNER_TEMP:-/tmp}/pipeline-watchdog" helper="scripts/pipeline_watchdog.py"
   local trusted_login now_iso page page_items page_count max_pages runs_max_pages lookback_hours since_iso runs_truncated="false"
-  local candidates count i batch query fragment n resp classified config_json max_actions applied=0
+  local candidates count i batch query fragment n resp classified config_json max_actions applied=0 open_truncated="false" wrote heal_ok=0
+  # Shared with pipeline_watchdog_ladder_heal (same tick, same write cap).
+  PIPELINE_WATCHDOG_TICK_WRITES=0
   if [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
     echo "PIPELINE_WATCHDOG outcome=skip reason=disabled"
     return 0
@@ -32103,8 +32156,24 @@ run_pipeline_watchdog() {
   if declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
     _ensure_actions_runs_blob_has_self_run || true
   fi
-  build_active_issue_set 2>/dev/null | grep -oE '^[0-9]+$' | jq -R 'tonumber' | jq -cs '.' > "${work_dir}/active.json" 2>/dev/null \
-    || printf '[]' > "${work_dir}/active.json"
+  # Missing run evidence is never proof of idleness: skip the tick.
+  if [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ]; then
+    echo "PIPELINE_WATCHDOG outcome=skip reason=active_set_unverifiable"
+    return 0
+  fi
+  # Issue numbers (build_active_issue_set) plus the PR numbers of running or
+  # recently queued runs (a review in flight), from the same cached blob.
+  local active_issue_nums active_pr_nums
+  active_issue_nums="$(build_active_issue_set 2>/dev/null | grep -E '^[0-9]+$' || true)"
+  active_pr_nums="$(_load_actions_runs_cached 2>/dev/null | jq -r '[.workflow_runs[]?
+      | select((.status // "") == "in_progress" or ((.status // "") == "queued"
+        and (((.created_at // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) > (now - 86400)))
+      | ((.pull_requests[]?.number // empty | tostring),
+         ((.display_title // "") | capture("\\[pr:(?<n>[1-9][0-9]{0,9})\\]$")? | .n))] | unique | .[]' 2>/dev/null || true)"
+  if ! printf '%s\n%s\n' "${active_issue_nums}" "${active_pr_nums}" | grep -E '^[1-9][0-9]*$' | sort -un \
+    | jq -R 'tonumber' | jq -cs '.' > "${work_dir}/active.json" 2>/dev/null; then
+    printf '[]' > "${work_dir}/active.json"
+  fi
 
   # 1) One open-issue listing (issues and PRs), at most max_pages pages.
   printf '[]' > "${work_dir}/open_items.json"
@@ -32115,37 +32184,56 @@ run_pipeline_watchdog() {
       echo "PIPELINE_WATCHDOG outcome=skip reason=open_items_failed"
       return 0
     fi
-    jq -c --argjson more "${page_items:-[]}" '. + $more' "${work_dir}/open_items.json" > "${work_dir}/open_items.tmp" 2>/dev/null \
-      && mv -f "${work_dir}/open_items.tmp" "${work_dir}/open_items.json"
+    if ! { jq -c --argjson more "${page_items:-[]}" '. + $more' "${work_dir}/open_items.json" > "${work_dir}/open_items.tmp" 2>/dev/null \
+      && mv -f "${work_dir}/open_items.tmp" "${work_dir}/open_items.json"; }; then
+      echo "PIPELINE_WATCHDOG outcome=skip reason=open_items_failed"
+      return 0
+    fi
     page_count="$(printf '%s' "${page_items}" | jq 'length' 2>/dev/null || echo 0)"
     [ "${page_count:-0}" -ge 100 ] 2>/dev/null || break
+    # A full last page: open items past the cap exist, so the listing is no
+    # proof that an item missing from it is closed (state is not pruned).
+    [ "${page}" -lt "${max_pages}" ] || open_truncated="true"
   done
+  [ "${max_pages}" -gt 0 ] || open_truncated="true"
 
   # 2) One completed-runs listing inside the lookback window.
   printf '[]' > "${work_dir}/runs.json"
   if [ -n "${since_iso}" ]; then
     for ((page = 1; page <= runs_max_pages; page++)); do
       if ! page_items="$(gh_retry gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/runs?status=completed&created=>=${since_iso}&per_page=100&page=${page}" \
-        --jq '[.workflow_runs[]? | {id, name, display_title, status, conclusion, created_at, updated_at, head_sha, path,
+        --jq '[.workflow_runs[]? | {id, name, display_title, event, status, conclusion, created_at, updated_at, head_sha, path,
           pull_requests: [.pull_requests[]? | {number}]}]' 2>/dev/null)"; then
         echo "PIPELINE_WATCHDOG outcome=skip reason=runs_failed"
         return 0
       fi
-      jq -c --argjson more "${page_items:-[]}" '. + $more' "${work_dir}/runs.json" > "${work_dir}/runs.tmp" 2>/dev/null \
-        && mv -f "${work_dir}/runs.tmp" "${work_dir}/runs.json"
+      if ! { jq -c --argjson more "${page_items:-[]}" '. + $more' "${work_dir}/runs.json" > "${work_dir}/runs.tmp" 2>/dev/null \
+        && mv -f "${work_dir}/runs.tmp" "${work_dir}/runs.json"; }; then
+        echo "PIPELINE_WATCHDOG outcome=skip reason=runs_failed"
+        return 0
+      fi
       page_count="$(printf '%s' "${page_items}" | jq 'length' 2>/dev/null || echo 0)"
       if [ "${page_count:-0}" -lt 100 ] 2>/dev/null; then break; fi
       [ "${page}" -lt "${runs_max_pages}" ] || runs_truncated="true"
     done
+    # No page read at all is no proof that no clarify run exists.
+    [ "${runs_max_pages}" -gt 0 ] || runs_truncated="true"
   else
     runs_truncated="true"
   fi
 
   # 3) Aliased GraphQL details for the oldest non-excluded candidates.
-  candidates="$(jq -c --argjson max "$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_CANDIDATES}" 100)" '
+  # Up to half the detail slots go to issues created inside the kind-1
+  # lookback window (newest first), the rest to the least recently updated
+  # items, so a busy repository does not starve new issues of details.
+  candidates="$(jq -c --argjson max "$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_CANDIDATES}" 100)" --arg since "${since_iso}" '
     [.[] | select((.labels | any(. == "ai:operator-step" or . == "ai:retro" or . == "ai:security-audit"
       or . == "ai:heal-intake-queue" or . == "ai:orchestrator-tracking" or . == "ai:orchestrator-managed")) | not)
-      | select(.draft != true)] | sort_by(.updated_at) | .[:$max] | map(.number)' "${work_dir}/open_items.json" 2>/dev/null || echo '[]')"
+      | select(.draft != true)] as $eligible
+    | (if $since == "" then [] else [$eligible[] | select((.is_pr | not) and ((.created_at // "") >= $since))]
+        | sort_by(.created_at) | reverse | .[:(($max / 2) | floor)] end) as $recent
+    | reduce (($recent + ($eligible | sort_by(.updated_at))) | .[] | .number) as $n ([]; if index([$n]) then . else . + [$n] end)
+    | .[:$max]' "${work_dir}/open_items.json" 2>/dev/null || echo '[]')"
   count="$(printf '%s' "${candidates}" | jq 'length' 2>/dev/null || echo 0)"
   printf '{}' > "${work_dir}/details.json"
   for ((i = 0; i < count; i += 25)); do
@@ -32160,8 +32248,8 @@ run_pipeline_watchdog() {
           comments(last: 30) { nodes { author { login } body createdAt } }
           headRefOid isDraft isCrossRepository mergeStateStatus autoMergeRequest { enabledAt }
           commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename
-            ... on CheckRun { name status conclusion isRequired(pullRequestNumber: ${n}) }
-            ... on StatusContext { context state isRequired(pullRequestNumber: ${n}) } } } } } } } } }"
+            ... on CheckRun { name status conclusion startedAt isRequired(pullRequestNumber: ${n}) }
+            ... on StatusContext { context state createdAt isRequired(pullRequestNumber: ${n}) } } } } } } } } }"
     done
     [ -n "${fragment}" ] || continue
     query="query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) { ${fragment} } }"
@@ -32176,8 +32264,8 @@ run_pipeline_watchdog() {
           cross_repo: (.value.isCrossRepository // false), merge_state: (.value.mergeStateStatus // ""),
           auto_merge_enabled_at: (.value.autoMergeRequest.enabledAt // null),
           checks: [.value.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? | if .__typename == "CheckRun"
-            then {name, required: (.isRequired // false), status, conclusion}
-            else {name: .context, required: (.isRequired // false), status: (if (.state == "PENDING" or .state == "EXPECTED") then "PENDING" else "COMPLETED" end), conclusion: .state} end]}
+            then {name, required: (.isRequired // false), status, conclusion, started_at: (.startedAt // null)}
+            else {name: .context, required: (.isRequired // false), status: (if (.state == "PENDING" or .state == "EXPECTED") then "PENDING" else "COMPLETED" end), conclusion: .state, started_at: (.createdAt // null)} end]}
           else null end)}}) | from_entries' > "${work_dir}/batch.json" 2>/dev/null || printf '{}' > "${work_dir}/batch.json"
     jq -c -s '.[0] + .[1]' "${work_dir}/details.json" "${work_dir}/batch.json" > "${work_dir}/details.tmp" 2>/dev/null \
       && mv -f "${work_dir}/details.tmp" "${work_dir}/details.json"
@@ -32223,20 +32311,21 @@ run_pipeline_watchdog() {
       echo "PIPELINE_WATCHDOG_ROUTE item=${item} kind=${kind} route=${route} age_minutes=${age} outcome=dry_run reason=${reason}" | tee -a "${PIPELINE_WATCHDOG_LOG_FILE}"
       continue
     fi
-    applied=$((applied + 1))
+    # The tick cap counts writes only: a no-write skip uses no slot.
+    wrote=0
     outcome="failed"
     case "${route}" in
       enroll_no_labels)
         if [ "${ENABLE_STANDALONE_STALL_RECOVERY}" != "true" ]; then
           outcome="skip reason=recovery_disabled"
-        elif printf '%s\n' "${item}" >> "${PIPELINE_WATCHDOG_ENROLL_FILE}"; then
+        elif wrote=1 && printf '%s\n' "${item}" >> "${PIPELINE_WATCHDOG_ENROLL_FILE}"; then
           outcome="ok"
         fi
         ;;
       unblock_route)
         if [ "${UNBLOCK_JUDGE_ENABLED:-true}" = "false" ]; then
           outcome="skip reason=unblock_disabled"
-        elif marker="$(PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" render-marker --item "${item}" --kind "${kind}" \
+        elif wrote=1 && marker="$(PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" render-marker --item "${item}" --kind "${kind}" \
           --reason "${reason}" --fp "${fp}" ${head:+--head "${head}"} 2>/dev/null | head -n 1)" \
           && [[ "${marker}" == "<!-- ai:pipeline-watchdog-route:v1 "* ]] \
           && gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${item}/comments" \
@@ -32258,13 +32347,22 @@ ${marker}" >/dev/null 2>&1; then
           outcome="skip reason=held"
         elif [ "$(jq -r '.head.sha // ""' <<< "${pr_json}" 2>/dev/null)" != "${head}" ] || [ -z "${head}" ]; then
           outcome="skip reason=head_moved"
-        elif GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${item}/update-branch" \
+        elif [[ "$(jq -r '.head.ref // ""' <<< "${pr_json}" 2>/dev/null)" == orchestrator/project-* ]] \
+          || [[ "$(jq -r '.base.ref // ""' <<< "${pr_json}" 2>/dev/null)" == orchestrator/project-* ]]; then
+          # The conflict sweep's exclusions: integration branches heal themselves,
+          # the merge train and the capacity-resume pass own their PRs.
+          outcome="skip reason=integration_branch"
+        elif declare -F _linked_pr_is_merge_queued >/dev/null 2>&1 && _linked_pr_is_merge_queued "${pr_json}"; then
+          outcome="skip reason=merge_queued"
+        elif declare -F _linked_pr_is_capacity_waiting >/dev/null 2>&1 && _linked_pr_is_capacity_waiting "${pr_json}"; then
+          outcome="skip reason=claude_capacity_wait"
+        elif wrote=1 && GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${item}/update-branch" \
           -X PUT -f expected_head_sha="${head}" >/dev/null 2>&1; then
           outcome="ok"
         fi
         ;;
       add_failure_label)
-        if [ -n "${label}" ] && gh_retry gh issue edit "${item}" --repo "${GITHUB_REPOSITORY}" --add-label "${label}" >/dev/null 2>&1 \
+        if [ -n "${label}" ] && wrote=1 && gh_retry gh issue edit "${item}" --repo "${GITHUB_REPOSITORY}" --add-label "${label}" >/dev/null 2>&1 \
           && has_label "$(get_issue_labels_json "${item}")" "${label}"; then
           outcome="ok"
         fi
@@ -32272,27 +32370,44 @@ ${marker}" >/dev/null 2>&1; then
       heal_report)
         stalled_kind="$(jq -r '.stalled_kind // 0' <<< "${row}")"; attempts="$(jq -r '.attempts // 0' <<< "${row}")"
         history="$(jq -c '.history // []' <<< "${row}")"
+        PIPELINE_WATCHDOG_HEAL_DISPATCHED="false"
         if pipeline_watchdog_heal_report "${item}" "${item_kind}" "${stalled_kind}" "${reason}" "${phase}" "${fp}" "${attempts}" "${history}"; then
           outcome="ok"
+          heal_ok=$((heal_ok + 1))
         fi
+        # A report skipped before its dispatch (no identity, helper missing)
+        # used no write; it still records as failed for the route cooldown.
+        [ "${PIPELINE_WATCHDOG_HEAL_DISPATCHED}" != "true" ] || wrote=1
         ;;
       *)
         outcome="skip reason=unknown_route"
         ;;
     esac
+    applied=$((applied + wrote))
+    PIPELINE_WATCHDOG_TICK_WRITES="${applied}"
     echo "PIPELINE_WATCHDOG_ROUTE item=${item} kind=${kind} route=${route} age_minutes=${age} outcome=${outcome}" | tee -a "${PIPELINE_WATCHDOG_LOG_FILE}"
     jq -cn --argjson item "${item}" --arg fp "${fp}" --argjson kind "${kind}" --arg route "${route}" --arg outcome "${outcome%% *}" \
       '{item: $item, fp: $fp, kind: $kind, route: $route, outcome: $outcome}' >> "${work_dir}/routed.jsonl" 2>/dev/null || true
   done < <(jq -c '.items[] | select(.route != "none")' "${work_dir}/classified.json" 2>/dev/null)
+  # A handoff still inside its cooldown stays pending for the unblock scan
+  # (its routing marker is already posted; no new comment), so an item the scan
+  # did not pick last tick is not dropped between routes.
+  jq -c --slurpfile held <(jq -c '[.items[] | select(.route == "none" and .reason_hold == "route_cooldown" and .held_route == "unblock_route")
+      | {number: .item, kind: (if .is_pr then "pr" else "issue" end), since}]' "${work_dir}/classified.json" 2>/dev/null || echo '[]') \
+    '(. + ($held[0] // [])) | unique_by(.number)' "${work_dir}/unblock_items.json" > "${work_dir}/unblock_items.tmp" 2>/dev/null \
+    && mv -f "${work_dir}/unblock_items.tmp" "${work_dir}/unblock_items.json"
   cp -f "${work_dir}/unblock_items.json" "${UNBLOCK_WATCHDOG_ITEMS_FILE}" 2>/dev/null || true
 
   # 5) Persist attempts and the person/release list (#10453 reads needs_action).
   jq -s '.' "${work_dir}/routed.jsonl" > "${work_dir}/routed.json" 2>/dev/null || printf '[]' > "${work_dir}/routed.json"
   jq -c '[.items[] | select(.waits_on != "pipeline") | {item, waits_on, reason, age_minutes}]' "${work_dir}/classified.json" > "${work_dir}/needs_action.json" 2>/dev/null \
     || printf '[]' > "${work_dir}/needs_action.json"
+  # Prune closed items only from a complete open listing.
+  local -a prune_args=()
+  [ "${open_truncated}" = "true" ] || prune_args=(--open-items-file "${work_dir}/open_items.json")
   PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" record --state-file "${PIPELINE_WATCHDOG_STATE_FILE}" --now "${now_iso}" \
     --routed-file "${work_dir}/routed.json" --needs-action-file "${work_dir}/needs_action.json" \
-    --open-items-file "${work_dir}/open_items.json" >/dev/null 2>&1 || echo "PIPELINE_WATCHDOG_ROUTE item=0 kind=0 route=none age_minutes=0 outcome=skip reason=state_write_failed"
+    ${prune_args[@]+"${prune_args[@]}"} >/dev/null 2>&1 || echo "PIPELINE_WATCHDOG_ROUTE item=0 kind=0 route=none age_minutes=0 outcome=skip reason=state_write_failed"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -w "${GITHUB_STEP_SUMMARY}" ] && jq -e 'length > 0' "${work_dir}/needs_action.json" >/dev/null 2>&1; then
     {
       echo "### Pipeline watchdog: waiting on a person, a release or time"
@@ -32301,8 +32416,9 @@ ${marker}" >/dev/null 2>&1; then
   fi
   local summary_outcome="ok"
   [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN}" | tr '[:upper:]' '[:lower:]')" = "true" ] && summary_outcome="dry_run"
-  printf '%s' "${classified}" | jq -r --arg outcome "${summary_outcome}" --argjson applied "${applied}" '.counts as $c
-    | "PIPELINE_WATCHDOG outcome=\($outcome) items=\($c.items) pipeline=\($c.pipeline) person=\($c.person) release=\($c.release) time=\($c.time) routed=\($applied) heal=\($c.heal)"' \
+  # routed= counts routing writes made this tick, heal= delivered heal reports.
+  printf '%s' "${classified}" | jq -r --arg outcome "${summary_outcome}" --argjson applied "${applied}" --argjson heal "${heal_ok}" '.counts as $c
+    | "PIPELINE_WATCHDOG outcome=\($outcome) items=\($c.items) pipeline=\($c.pipeline) person=\($c.person) release=\($c.release) time=\($c.time) routed=\($applied) heal=\($heal)"' \
     | tee -a "${PIPELINE_WATCHDOG_LOG_FILE}" || echo "PIPELINE_WATCHDOG outcome=skip reason=summary_failed"
   return 0
 }
@@ -35608,21 +35724,15 @@ To resume automation, remove `ai:needs-human` and apply the intended pipeline ph
 STALL_EOF
 )" >/dev/null 2>&1 || true
           tg_notify_issue "${issue_num}" "Standalone stall recovery escalated issue #${issue_num} to ai:needs-human after ${elapsed_minutes}m in '${phase}'." "WARNING"
+          # Issue #10796 (watchdog kind 7): a ladder that ended here is reported
+          # to heal intake once (latched), within the watchdog's tick cap, and
+          # only once the escalation is verified (an unverified one retries).
+          if declare -F pipeline_watchdog_ladder_heal >/dev/null 2>&1; then
+            pipeline_watchdog_ladder_heal "${issue_num}" "${phase:-none}" "${recovery_count:-0}" || true
+          fi
         else
           echo "::warning::Standalone stall recovery could not verify ai:needs-human label on #${issue_num}; continuing bounded recovery retries." >&2
           tg_notify_issue "${issue_num}" "Standalone stall recovery attempted escalation for issue #${issue_num} after ${elapsed_minutes}m in '${phase}', but ai:needs-human could not be verified." "WARNING"
-        fi
-        # Issue #10796 (watchdog kind 7): a ladder that ended here is reported
-        # to heal intake once, fail open, outside the watchdog's tick cap.
-        if [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" != "false" ] \
-          && [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN:-false}" | tr '[:upper:]' '[:lower:]')" != "true" ] \
-          && declare -F pipeline_watchdog_heal_report >/dev/null 2>&1; then
-          local _pw_ladder_phase _pw_ladder_fp
-          _pw_ladder_phase="$(printf '%s' "${phase:-none}" | tr -cd 'a-z0-9_:.-' | cut -c1-60)"
-          [ -n "${_pw_ladder_phase}" ] || _pw_ladder_phase="none"
-          _pw_ladder_fp="$(printf '7|ladder_exhausted|%s' "${_pw_ladder_phase}" | sha1sum | cut -c1-12)"
-          pipeline_watchdog_heal_report "${issue_num}" "issue" 7 "ladder_exhausted" "${_pw_ladder_phase}" "${_pw_ladder_fp}" \
-            "${recovery_count:-0}" "[]" || true
         fi
         STALL_RECOVERY_SHOULD_INCREMENT="true"
         took_action="true"
@@ -37926,6 +38036,12 @@ if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then
   # without the gate runs the scan as before.
   if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1 \
     || gh_poll_optional_step_gate unblock_scan idle; then
+    # Issue #10796: with standalone recovery off, the idle recovery step (which
+    # runs the watchdog first) is skipped, so the watchdog runs here instead,
+    # before the scan that reads its handoff file.
+    if [ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ] && declare -F run_pipeline_watchdog >/dev/null 2>&1; then
+      run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"
+    fi
     run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
   fi
   # Check after merge (#8427 P5) on idle ticks. This step runs on every idle

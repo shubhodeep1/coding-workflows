@@ -8561,3 +8561,18 @@ def test_judge_substitutes_watchdog_stall_only_from_the_marker() -> None:
 	assert 'outcome=watchdog_stop' in main and 'reason=watchdog_marker_${watchdog_marker_state}' in main
 	# The pre-action recheck keeps a watchdog item a watchdog item only while it has no block label.
 	assert '[ "${watchdog_stall_substituted}" != "true" ] || recheck_watchdog_args=(--watchdog-stall)' in main
+
+
+def test_watchdog_stall_issue_resumes_and_close_recheck_revalidates_the_marker() -> None:
+	actions = _load_10796("unblock_actions_10796b", "scripts/unblock_actions.py")
+	base = {"kind": "issue", "item": 5, "stop": "watchdog-stall", "labels": ["ai:validating"], "has_plan": True}
+	ctx = dict(base)
+	actions._existing_pr_route_ops = lambda ctx, text: []
+	ops = actions.reset_ops(ctx, "retry")
+	assert {"op": "comment", "issue": 5, "body": "/approved"} in ops
+	assert not any(op.get("op") == "remove_label" for op in ops)
+	assert actions.reset_ops(dict(base, has_plan=False), "retry") == [{"op": "comment", "issue": 5, "body": "/reclarify"}]
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	recheck = main.index('item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}"')
+	assert main.index("detail=stop_changed") < recheck < main.index("detail=watchdog_marker_")

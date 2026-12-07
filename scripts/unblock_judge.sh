@@ -4034,6 +4034,26 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=block_state_changed detail=stop_changed"
 				return 0
 			fi
+			if [ "${watchdog_stall_substituted}" = "true" ]; then
+				# #10796: label absence alone does not prove the routed stall still
+				# holds. Re-read the comments (and a PR's head) and require the
+				# trusted routing marker to be fresh and, for a PR, bound to the
+				# current head; any read failure fails closed.
+				local recheck_head="" recheck_marker_state=""
+				if [ "${ITEM_KIND}" = "pr" ]; then
+					recheck_head="$(gh_retry gh api "repos/${REPOSITORY}/pulls/${ITEM}" --jq '.head.sha // ""' 2>/dev/null || true)"
+				fi
+				if { [ "${ITEM_KIND}" = "pr" ] && ! [[ "${recheck_head}" =~ ^[0-9a-f]{40}$ ]]; } \
+					|| ! unblock_fetch_comments "${ITEM}" "${RUNTIME_DIR}/item_comments_watchdog_recheck.json"; then
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=block_state_recheck_unavailable"
+					return 0
+				fi
+				recheck_marker_state="$(unblock_watchdog_marker_status "${RUNTIME_DIR}/item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}")"
+				if [ "${recheck_marker_state}" != "ok" ]; then
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=block_state_changed detail=watchdog_marker_$(printf '%s' "${recheck_marker_state}" | tr -cd 'a-z_' | cut -c1-20)"
+					return 0
+				fi
+			fi
 		fi
 	fi
 	if [ "${project_failed_substituted}" = "true" ]; then

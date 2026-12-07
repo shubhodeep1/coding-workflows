@@ -142,14 +142,25 @@ DEFAULT_CONFIG = {
 
 # Verbatim copy of scripts/unblock_scan.py E2E_TEST_TITLE_RE.
 E2E_TEST_TITLE_RE = re.compile(r"\[E2E (?:Smoke Test|Orchestrate Smoke|Clarify Negative Test)\b", re.IGNORECASE)
-SKIP_AI_TITLE_RE = re.compile(r"^\s*\[skip ai\]", re.IGNORECASE)
+# Anywhere in the title, like the poller's owner-hold check (`*"[skip ai]"*`).
+SKIP_AI_TITLE_RE = re.compile(r"\[skip ai\]", re.IGNORECASE)
 RUN_FAMILY_RES = (
 	("clarify", re.compile(r"\bAI Clarify \[issue:([1-9][0-9]*)\]")),
 	("plan", re.compile(r"\bAI Plan \[issue:([1-9][0-9]*)\]")),
 	("implement", re.compile(r"\bAI Implement \[issue:([1-9][0-9]*)\]")),
 	("review", re.compile(r"\bAI Review(?: & Autofix)? \[pr:([1-9][0-9]*)\]")),
 )
-REVIEW_PATH_RE = re.compile(r"(^|/)(review_autofix|internal-review-autofix|ai-review-autofix)[^/]*\.ya?ml(@.*)?$")
+# The reusable workflow and both shipped callers (internal-review.yml here,
+# ai-review.yml in consumers); a pull_request-triggered review run carries the
+# caller's path and the PR title, not an `[pr:N]` run name.
+REVIEW_PATH_RE = re.compile(r"(^|/)(review_autofix|internal-review|ai-review)[^/]*\.ya?ml(@.*)?$")
+# A run name links to an item only for these events and only when the display
+# title is exactly `<workflow name> [issue:N]` / `[pr:N]` (the same rule as the
+# poller's build_active_issue_set), so a PR or commit title carrying a forged
+# tag cannot suppress enrollment or mislabel another item.
+RUN_LINK_EVENTS = ("issues", "issue_comment", "workflow_dispatch")
+UNBLOCK_CLOSED_LABEL = "ai:unblock-closed"
+ROUTE_MARKER_PREFIX = "<!-- ai:pipeline-watchdog-route:v1 "
 CAP_MARKER_RE = re.compile(r"<!-- review-autofix-failure-cap:v1 head=([0-9a-f]{40}) ")
 STATE_MARKER = "<!-- AI_STANDALONE_STALL_STATE_V1"
 HUMAN_INPUT_RE = re.compile(r"human input required", re.IGNORECASE)
@@ -263,6 +274,26 @@ def _newest_labeled(info: dict, label: str) -> dt.datetime | None:
 	return newest
 
 
+def _marker_phase_since(trusted: list[tuple[dt.datetime, str]], label: str) -> dt.datetime | None:
+	"""The phase start from the newest trusted stall-state marker, when it names this phase."""
+	for _, body in reversed(trusted):
+		start = body.find(STATE_MARKER)
+		if start < 0:
+			continue
+		end = body.find("AI_STANDALONE_STALL_STATE_V1 -->", start + len(STATE_MARKER))
+		try:
+			state = json.loads(body[start + len(STATE_MARKER):end if end > 0 else None].strip())
+		except ValueError:
+			return None
+		if not isinstance(state, dict) or str(state.get("last_seen_phase") or "") not in (label, label.removeprefix("ai:")):
+			return None
+		since_ts = state.get("status_since_ts")
+		if isinstance(since_ts, bool) or not isinstance(since_ts, (int, float)) or since_ts <= 0:
+			return None
+		return dt.datetime.fromtimestamp(since_ts, dt.timezone.utc)
+	return None
+
+
 def _labeled_after(info: dict, since: dt.datetime) -> bool:
 	for event in info.get("labeled") or []:
 		if not isinstance(event, dict) or not str(event.get("label") or "").startswith("ai:"):
@@ -288,13 +319,18 @@ def _runs_by_item(runs: object) -> dict[tuple[int, str], list[dict]]:
 	for run in runs if isinstance(runs, list) else []:
 		if not isinstance(run, dict):
 			continue
-		name = str(run.get("display_title") or run.get("name") or "")
-		for family, pattern in RUN_FAMILY_RES:
-			match = pattern.search(name)
-			if match:
-				keyed.setdefault((int(match.group(1)), family), []).append(run)
-				break
-		else:
+		name = str(run.get("name") or "")
+		title = str(run.get("display_title") or "")
+		linked = False
+		if str(run.get("event") or "") in RUN_LINK_EVENTS and name:
+			for family, pattern in RUN_FAMILY_RES:
+				match = pattern.search(title)
+				tag = "pr" if family == "review" else "issue"
+				if match and title == f"{name} [{tag}:{match.group(1)}]":
+					keyed.setdefault((int(match.group(1)), family), []).append(run)
+					linked = True
+					break
+		if not linked:
 			if REVIEW_PATH_RE.search(str(run.get("path") or "")):
 				for pr in run.get("pull_requests") or []:
 					if isinstance(pr, dict) and str(pr.get("number", "")).isdigit():
@@ -369,7 +405,12 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 	if "ai:blocked" in labels and any(HUMAN_INPUT_RE.search(body) for _, body in trusted):
 		since = (_newest_labeled(info, "ai:blocked") if info else None) or _time(item.get("updated_at"))
 		return _entry(number, is_pr, 6, "person", "human_input_required", "ai:blocked", since, now), "", 0
-	for created, body in reversed(trusted):
+	# Only the newest trusted pipeline comment (stall-state and routing markers
+	# aside) can declare a current wait: an older WAITING: line whose wait has
+	# since ended must not park the item for good.
+	current = [pair for pair in trusted if STATE_MARKER not in pair[1] and ROUTE_MARKER_PREFIX not in pair[1]]
+	if current:
+		created, body = current[-1]
 		match = WAITING_RE.search(body)
 		if match:
 			target = match.group(1).lower()
@@ -384,10 +425,15 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 			continue
 		budget = int(config.get(key) or 0)
 		if budget <= 0:
+			if label == "ai:waiting-on-dependency":
+				# The dependency handler owns it (DEPENDENCY_WAIT_ESCALATE_DAYS):
+				# listed as a time wait, never routed.
+				since = (_newest_labeled(info, label) if info else None) or _time(item.get("updated_at"))
+				return _entry(number, is_pr, 6, "time", "waiting_dependency", label, since, now), "", 0
 			return None, "phase_budget_off", 0
 		if info is None:
 			return None, "no_details", 0
-		since = _newest_labeled(info, label)
+		since = _marker_phase_since(trusted, label) or _newest_labeled(info, label)
 		if since is None:
 			return None, "phase_age_unknown", 0
 		if now - since < dt.timedelta(minutes=budget):
@@ -408,10 +454,22 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 				return _entry(number, True, 3, "pipeline", "automerge_behind", "none", enabled_at, now, "update_branch", head), "", budget
 			if state == "BLOCKED":
 				checks = [check for check in pr.get("checks") or [] if isinstance(check, dict) and check.get("required")]
+				if not checks:
+					# No required context reported: the block may be a review
+					# approval, CODEOWNERS or conversation resolution (a person),
+					# which the rollup cannot tell apart from a missing check.
+					return None, "blocked_other", 0
 				if any(str(check.get("conclusion") or "").upper() in FAILED_CHECK_STATES for check in checks):
 					return _entry(number, True, 3, "pipeline", "required_check_failed", "none", enabled_at, now, "unblock_route", head), "", budget
-				if not checks or any(str(check.get("status") or "").upper() != "COMPLETED" for check in checks):
-					return _entry(number, True, 3, "pipeline", "required_check_missing", "none", enabled_at, now, "unblock_route", head), "", budget
+				pending = [check for check in checks if str(check.get("status") or "").upper() != "COMPLETED"]
+				if pending:
+					# Age a pending check from its own start (a fresh push restarts
+					# it), not from when auto-merge was turned on.
+					started = [t for t in (_time(check.get("started_at")) for check in pending) if t is not None]
+					since = max([enabled_at] + started)
+					if now - since < dt.timedelta(minutes=budget):
+						return None, "checks_running", 0
+					return _entry(number, True, 3, "pipeline", "required_check_missing", "none", since, now, "unblock_route", head), "", budget
 				return None, "blocked_other", 0
 			if state == "DIRTY":
 				return None, "conflict_sweep_owns", 0
@@ -423,7 +481,11 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 			for created, body in reversed(trusted):
 				match = CAP_MARKER_RE.search(body)
 				if match and match.group(1) == head:
-					if now - created >= dt.timedelta(minutes=cap_budget):
+					# A re-armed cap that later reviewed successfully on the same
+					# head is no longer capped.
+					later_ok = any(run.get("conclusion") == "success" and (_time(run.get("created_at")) or created) > created
+						for run in head_runs.get(head, []) + keyed_runs.get((number, "review"), []))
+					if not later_ok and now - created >= dt.timedelta(minutes=cap_budget):
 						return _entry(number, True, 4, "pipeline", "capped_head", "none", created, now, "unblock_route", head), "", cap_budget
 					break
 		# Kind 5: the newest review run failed and left no label.
@@ -475,7 +537,8 @@ def _failed_run_entry(number: int, is_pr: bool, family: str, runs: list, labels:
 	newest = next((run for run in runs if run.get("conclusion") != "skipped"), None)
 	if newest is None or newest.get("conclusion") not in FAILED_CONCLUSIONS:
 		return None
-	if is_pr and head and str(newest.get("head_sha") or "").lower() not in ("", head):
+	if is_pr and head and str(newest.get("event") or "") != "workflow_dispatch" \
+			and str(newest.get("head_sha") or "").lower() not in ("", head):
 		return None
 	label = FAILURE_LABEL_BY_FAMILY[family]
 	if label in labels or any(name.endswith("-failed") for name in labels):
@@ -536,6 +599,12 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 			skip("active_run")
 			continue
 		info = details.get(str(number))
+		if isinstance(info, dict) and isinstance(info.get("pr"), dict) and info["pr"].get("draft") is True:
+			skip("owner_hold")
+			continue
+		if UNBLOCK_CLOSED_LABEL in labels:
+			skip("unblock_closed")
+			continue
 		entry, reason, budget = _classify_item(item, info, keyed_runs, head_runs, trusted_login, now, config, oldest_run)
 		if entry is None:
 			skip(reason)
@@ -543,11 +612,18 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 		if entry["route"] != "none":
 			recorded = entries_state.get(f"{number}:{entry['fp']}")
 			recorded = recorded if isinstance(recorded, dict) else {}
+			last_route = _time(recorded.get("last_ts"))
+			if last_route is not None and (_time(entry.get("since")) or now) > last_route:
+				# The stall started after the last route: a new episode, so the
+				# old attempts and heal latch do not carry over.
+				recorded = {}
 			attempts = recorded.get("attempts") if isinstance(recorded.get("attempts"), int) else 0
 			last = _time(recorded.get("last_ts"))
 			entry["attempts"] = attempts
 			if last is not None and now - last < dt.timedelta(minutes=max(budget, 1)):
-				# Routed recently: give the route one budget to work.
+				# Routed recently: give the route one budget to work. The poller
+				# keeps an unblock handoff pending meanwhile (held_route).
+				entry["held_route"] = entry["route"]
 				entry["route"] = "none"
 				entry["reason_hold"] = "route_cooldown"
 			elif attempts >= attempts_max > 0:
@@ -600,12 +676,16 @@ def record(state: object, now: dt.datetime, routed: object = None, needs_action:
 		if not isinstance(row, dict) or not str(row.get("item", "")).isdigit() or not FP_RE.match(str(row.get("fp") or "")):
 			continue
 		route = row.get("route")
-		if route not in ROUTES or route == "none" or row.get("outcome") != "ok":
+		# A write that ran and failed counts like one that succeeded (cooldown
+		# and the attempt cap apply); a deliberate no-write skip is not recorded.
+		if route not in ROUTES or route == "none" or row.get("outcome") not in ("ok", "failed"):
 			continue
 		key = f"{int(row['item'])}:{row['fp']}"
 		current = entries.get(key) or {"attempts": 0, "first_ts": stamp, "heal_sent": False, "history": []}
 		if route == "heal_report":
-			current["heal_sent"] = True
+			# Only a delivered report latches; a failed one waits one budget.
+			if row.get("outcome") == "ok":
+				current["heal_sent"] = True
 		else:
 			current["attempts"] = int(current.get("attempts") or 0) + 1
 		history = current.get("history") if isinstance(current.get("history"), list) else []
@@ -622,6 +702,10 @@ def record(state: object, now: dt.datetime, routed: object = None, needs_action:
 		newest = sorted(entries.items(), key=lambda pair: str(pair[1].get("last_ts")), reverse=True)[:STATE_MAX_ENTRIES]
 		entries = dict(newest)
 	listed = []
+	if needs_action is None:
+		# Not given (the ladder-end heal latch): keep the last tick's list.
+		previous = state.get("needs_action") if isinstance(state, dict) and state.get("schema") == STATE_SCHEMA else None
+		needs_action = previous if isinstance(previous, list) else []
 	for row in needs_action if isinstance(needs_action, list) else []:
 		if isinstance(row, dict) and str(row.get("item", "")).isdigit() and row.get("waits_on") in WAITS_ON:
 			listed.append({
@@ -678,7 +762,7 @@ def run(argv: list[str] | None = None) -> tuple[str, object]:
 			# A corrupt state file is reset, never fatal.
 			state = {}
 		updated = record(state, _now(args.now), _read_json(args.routed_file, "--routed-file", []),
-			_read_json(args.needs_action_file, "--needs-action-file", []),
+			_read_json(args.needs_action_file, "--needs-action-file", None) if args.needs_action_file else None,
 			_read_json(args.open_items_file, "--open-items-file", None))
 		path = Path(args.state_file)
 		path.parent.mkdir(parents=True, exist_ok=True)
