@@ -302,10 +302,15 @@ while :; do
 	broker_code="$(curl -sS -o "${work}/broker.json" -w '%{http_code}' --max-time 30 -X POST \
 		-H @"${work}/broker-request-headers" -H 'Content-Length: 0' \
 		"${broker_url}" 2>/dev/null)"
+	broker_curl_rc=$?
 	# Keep a status curl already received even when it exits nonzero (a body
 	# cut off after the headers), so a 403 is not retried as 000; only output
 	# that is not a 3-digit HTTP code becomes 000.
 	[[ "${broker_code}" =~ ^[1-5][0-9][0-9]$ ]] || broker_code="000"
+	# A 200 whose transfer failed (curl exit 18/28/56: body cut off) is not a
+	# usable answer: treat it as no response (000), so it is retried and never
+	# parsed as the account list.
+	[ "${broker_curl_rc}" -eq 0 ] || [ "${broker_code}" != "200" ] || broker_code="000"
 	[ "${broker_code}" != "200" ] || break
 	[ "${broker_attempt}" -lt "${broker_max_attempts}" ] || break
 	[[ "${broker_code}" =~ ^(000|429|5[0-9][0-9])$ ]] || break
