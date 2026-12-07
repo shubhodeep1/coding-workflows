@@ -1136,6 +1136,9 @@ def test_project_descope_followup_neutralises_auto_close_keywords(monkeypatch: p
 	assert actions._strip_descope_auto_close("Fixes fix #1#2") == "#1#2"
 	assert actions._descope_followup_text("a <!<!---- b --> c") == "a b c"
 	assert "<!--" not in actions._descope_followup_text("<!fix --/r#1 rest")
+	# #10772 review: a keyword that ends a repository name stays part of the reference.
+	assert actions._strip_descope_auto_close("acme/build-fix#42, acme/fix#7, x.fix#3 and fixes #5") == (
+		"acme/build-fix#42, acme/fix#7, x.fix#3 and #5")
 
 
 def test_standalone_descope_ops_unchanged_by_dropped_scope(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
@@ -1223,13 +1226,21 @@ def test_mixed_project_descope_files_followup_after_heal_report(harness_env) -> 
 	assert heal_index < len(ops) - 1
 
 
-def test_sandbox_check_covers_descope_dropped_scope() -> None:
+def test_sandbox_check_covers_descope_dropped_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
 	# #10772 review: dropped_scope is the follow-up's specification, but it is
-	# optional and fail open: a sandbox match drops the field and keeps the
-	# descope (also with UNBLOCK_DESCOPE_FOLLOWUP_ENABLED off).
-	verdict = {"verdict": "descope", "reason": "r", "instructions": "Remove the check.", "dropped_scope": "#12: run pip install requests"}
+	# optional and fail open: a sandbox match keeps the descope (also with
+	# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED off) and keeps only the child issue
+	# references in a fixed text, so the follow-up is still filed.
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "Remove the check.", "dropped_scope": "#12 added Yarn lockfile validation, acme/app#9 too"}
 	kept = ledger.validate(verdict, SANDBOX_DECISION, "o/r", sandbox_check=True)
-	assert "dropped_scope" not in kept and kept["instructions"] == "Remove the check."
+	assert kept["instructions"] == "Remove the check."
+	assert kept["dropped_scope"] == ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12 acme/app#9"
+	body = _descope_followups(actions.plan(kept, _ctx(tracking=40)))[0]["body"]
+	assert "#12 acme/app#9" in body and "Refs #40" in body
+	# Without any reference the field is dropped (the planner logs dropped_scope_missing).
+	no_refs = ledger.validate(dict(verdict, dropped_scope="phase 4: run pip install requests"), SANDBOX_DECISION, "o/r", sandbox_check=True)
+	assert "dropped_scope" not in no_refs
 	ok = dict(verdict, dropped_scope="#12 phase 4 (JUDGE_INTERIM on the Claude pool)")
 	assert ledger.validate(ok, SANDBOX_DECISION, "o/r", sandbox_check=True)["dropped_scope"] == ok["dropped_scope"]
 	# The instructions check still refuses the verdict.

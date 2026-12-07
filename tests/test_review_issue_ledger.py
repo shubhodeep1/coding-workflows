@@ -1391,6 +1391,11 @@ def _seed_template_twin(workspace_dir: Path, text: str = "import sys\n\nsys.exit
 	# from the live copy (drift).
 	twin = workspace_dir / "workflow-templates" / _LIVE_HOOK_PATH
 	twin.parent.mkdir(parents=True, exist_ok=True)
+	# The sync reader needs the divergence allowlist; without it the ledger keeps the follow-up.
+	allow = workspace_dir / ".github" / "ai" / "claude_template_divergence.json"
+	allow.parent.mkdir(parents=True, exist_ok=True)
+	if not allow.exists():
+		allow.write_text('{"divergent": {}}\n', encoding="utf-8")
 	twin.write_text(text, encoding="utf-8")
 	subprocess.run(["git", "add", str(twin.relative_to(workspace_dir))], cwd=workspace_dir, check=True)
 	subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "twin"], cwd=workspace_dir, check=True)

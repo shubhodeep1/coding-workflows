@@ -1308,6 +1308,9 @@ def _clean_dropped_scope(value: str) -> str:
 	the text is cut at half the cap instead and the lost references follow as
 	`(also: #a #b)`, whole references only, within MAX_TEXT.
 	"""
+	# Bound the model-supplied input before the reference scans (#10772
+	# review): the cut keeps at most MAX_TEXT characters anyway.
+	value = value[: MAX_TEXT * 8]
 	cut = _clean_text_word_cut(value)
 	text = " ".join(_strip_comment_delimiters(value).split())
 	kept = set(_DROPPED_SCOPE_REF_RE.findall(cut))
@@ -1325,6 +1328,31 @@ def _clean_dropped_scope(value: str) -> str:
 			break
 		refs.append(ref)
 	return f"{head} (also: {' '.join(refs)})" if refs else cut
+
+
+DROPPED_SCOPE_REFS_ONLY_PREFIX = "Dropped child issues (description withheld by the sandbox check):"
+
+
+def _dropped_scope_refs_only(value: str) -> str:
+	"""Fixed text naming only the issue references of `value`, within MAX_TEXT, else "" (#10772 review).
+
+	Used when the description matches a sandbox pattern: the references are
+	what the follow-up needs to trace the dropped work. The result is checked
+	again and is "" when it still matches or names no reference.
+	"""
+	refs: list[str] = []
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(value[: MAX_TEXT * 8])):
+		if len(DROPPED_SCOPE_REFS_ONLY_PREFIX) + len(" ".join(refs + [ref])) + 1 > MAX_TEXT:
+			break
+		refs.append(ref)
+	if not refs:
+		return ""
+	text = f"{DROPPED_SCOPE_REFS_ONLY_PREFIX} {' '.join(refs)}"
+	try:
+		_check_sandbox_instructions(text)
+	except UsageError:
+		return ""
+	return text
 
 
 def _clean_path(value: object) -> str:
@@ -1585,15 +1613,19 @@ def validate(
 		_check_sandbox_instructions(normalised.get("instructions", ""))
 		# #10772 review: a descope's dropped_scope becomes the follow-up issue's
 		# specification, so it gets the same check as accept_with_followup's
-		# instructions. The field is optional and fail open: a match drops it
-		# (the planner then logs dropped_scope_missing and files no follow-up)
-		# instead of refusing an otherwise valid descope, also when
-		# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED is off.
+		# instructions. The field is optional and fail open: a match never
+		# refuses an otherwise valid descope (also when
+		# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED is off). The description is
+		# replaced by a fixed text that keeps only its child issue references,
+		# so the follow-up is still filed; only without any reference is the
+		# field dropped (the planner then logs dropped_scope_missing).
 		if normalised.get("dropped_scope"):
 			try:
 				_check_sandbox_instructions(normalised["dropped_scope"])
 			except UsageError:
-				normalised.pop("dropped_scope", None)
+				normalised["dropped_scope"] = _dropped_scope_refs_only(normalised["dropped_scope"])
+				if not normalised["dropped_scope"]:
+					normalised.pop("dropped_scope", None)
 	# Issue #10754: a PR item's retry_budget is a review dispatch, so its
 	# instructions must not need the review editor to write an excluded path.
 	if sandbox_check and name == "retry_budget" and isinstance(pr_head, dict):

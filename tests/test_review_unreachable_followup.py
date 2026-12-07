@@ -962,11 +962,20 @@ def test_nonactionable_and_no_change_site_notes_counted_together(tmp_path: Path)
 	assert summary.count(" - rated non-actionable by the review consolidator") == 1
 
 
+def _seed_divergence_allowlist(root: Path) -> None:
+	# The sync reader needs the divergence allowlist; without it the ledger keeps the follow-up.
+	allow = root / ".github" / "ai" / "claude_template_divergence.json"
+	allow.parent.mkdir(parents=True, exist_ok=True)
+	if not allow.exists():
+		allow.write_text(json.dumps({"divergent": {}}), encoding="utf-8")
+
+
 def test_paired_live_copy_note_rendered(tmp_path: Path) -> None:
 	# Issue #10721 (AUD-002): a non-security finding on a paired live copy in
 	# the workflow source repository is an author-side note, rendered from the
 	# summary column, and opens no follow-up issue.
 	_seed_repo(tmp_path)
+	_seed_divergence_allowlist(tmp_path)
 	hook_path = ".claude/hooks/pr_merge_status_guard.py"
 	hook = tmp_path / hook_path
 	hook.parent.mkdir(parents=True, exist_ok=True)
@@ -996,6 +1005,7 @@ def test_paired_live_copy_note_reactivated_by_failing_check(tmp_path: Path) -> N
 	# #10721 review: a paired-live-copy note from an earlier round is kept for
 	# the editor again once its block names a failing check.
 	_seed_repo(tmp_path)
+	_seed_divergence_allowlist(tmp_path)
 	hook_path = ".claude/hooks/pr_merge_status_guard.py"
 	for path, text in ((hook_path, "import sys\n\nsys.exit(0)\n"), (f"workflow-templates/{hook_path}", "import sys\n\nsys.exit(1)\n")):
 		(tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1018,6 +1028,7 @@ def test_paired_live_copy_note_reactivated_by_failing_check(tmp_path: Path) -> N
 
 
 def _seed_paired_hook(root: Path, live: str, twin: str) -> str:
+	_seed_divergence_allowlist(root)
 	hook_path = ".claude/hooks/pr_merge_status_guard.py"
 	for path, text in ((hook_path, live), (f"workflow-templates/{hook_path}", twin)):
 		(root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1070,14 +1081,37 @@ def test_paired_live_copy_divergence_allowlist_keeps_followup(tmp_path: Path) ->
 	assert _tsv_rows(tmp_path, "review_no_change_site_notes.tsv") == []
 
 
-def test_paired_live_copy_executable_bit_drift_is_drift(tmp_path: Path) -> None:
-	# #10721 review: mode-only drift is drift (the parity check and sync compare the executable bit).
+def test_paired_live_copy_executable_bit_only_keeps_followup(tmp_path: Path) -> None:
+	# #10721 review: identical content with only the executable bit apart is a
+	# defect shared by both copies; a mode sync cannot fix it, so the content
+	# finding keeps the follow-up.
 	_seed_repo(tmp_path)
 	hook_path = _seed_paired_hook(tmp_path, "import sys\n\nsys.exit(0)\n", "import sys\n\nsys.exit(0)\n")
 	(tmp_path / hook_path).chmod(0o755)
 	(tmp_path / "workflow-templates" / hook_path).chmod(0o644)
 	_run_ledger(tmp_path, _issue_block("001", hook_path, "CORRECTNESS & LOGIC"), 1)
-	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+	assert _tsv_rows(tmp_path, "review_no_change_site_notes.tsv") == []
+
+
+@pytest.mark.parametrize("allowlist", ["missing", "symlink", "blank_reason"])
+def test_paired_live_copy_invalid_allowlist_keeps_followup(tmp_path: Path, allowlist: str) -> None:
+	# #10721 review: the sync cannot run without a valid allowlist, so drift is not carried.
+	_seed_repo(tmp_path)
+	allow = tmp_path / ".github" / "ai" / "claude_template_divergence.json"
+	allow.parent.mkdir(parents=True, exist_ok=True)
+	if allowlist == "symlink":
+		target = tmp_path / "allow_target.json"
+		target.write_text(json.dumps({"divergent": {}}), encoding="utf-8")
+		allow.symlink_to(target)
+	elif allowlist == "blank_reason":
+		allow.write_text(json.dumps({"divergent": {"hooks/other.py": " "}}), encoding="utf-8")
+	hook_path = _seed_paired_hook(tmp_path, "import sys\n\nsys.exit(0)\n", "import sys\n\nsys.exit(1)\n")
+	if allowlist == "missing":
+		allow.unlink()
+	_run_ledger(tmp_path, _issue_block("001", hook_path, "CORRECTNESS & LOGIC"), 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+	assert _tsv_rows(tmp_path, "review_no_change_site_notes.tsv") == []
 
 
 def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
