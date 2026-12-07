@@ -34,7 +34,8 @@ Batching contract (unattended instructions §14):
   when needed.
 - output: one `CONSUMER_ACTIVATION_GATE` line per gate and one
   `CONSUMER_ACTIVATION_GATES` summary line on stdout.
-- fail-open: every read failure logs a `reason=` and writes nothing; a failed
+- fail-open: every read failure (including a failed ancestry read,
+  `reason=ancestry_unknown`) logs a `reason=` and writes nothing; a failed
   read never counts a gate as decided. The exit code is 0 in sync mode except
   for argparse usage errors.
 
@@ -117,6 +118,10 @@ def validate_gate_list(data: object) -> dict:
 			raise GateListError("gate_fields")
 		variable = gate.get("variable")
 		if not isinstance(variable, str) or not VARIABLE_RE.match(variable) or variable in seen:
+			raise GateListError("variable")
+		# The derived tracker key must pass operator_step_issue's KEY_RE (at
+		# most 64 characters), or upsert would reject it on every sync.
+		if not osi.KEY_RE.match(gate_key(variable)):
 			raise GateListError("variable")
 		seen.add(variable)
 		introduced_in = gate.get("introduced_in")
@@ -280,9 +285,12 @@ def read_tracker_state(repo: str) -> tuple[str, dict[str, str]]:
 		raise osi.ApiError("identity unavailable")
 	listing = osi._gh(["api", f"repos/{repo}/issues?labels={osi.LABEL}&state=open&per_page=30"])
 	try:
-		issues = json.loads(listing or "[]")
-	except ValueError as exc:
+		issues = json.loads(listing)
+	except (TypeError, ValueError) as exc:
 		raise osi.ApiError("unreadable issue list") from exc
+	if not isinstance(issues, list):
+		# A failed read must never count as "no tracker" (that would upsert).
+		raise osi.ApiError("unreadable issue list")
 	candidates = osi.find_issues(issues)
 	if not candidates:
 		return login, {}
@@ -308,7 +316,10 @@ def read_tracker_state(repo: str) -> tuple[str, dict[str, str]]:
 
 
 def sync(repo: str, repo_root: Path, upstream_root: Path, stable_sha: str, dry_run: bool = False) -> dict:
-	if os.environ.get(ENABLED_ENV, "true").strip() != "true":
+	enabled = os.environ.get(ENABLED_ENV, "true").strip().lower()
+	if enabled != "true":
+		if enabled != "false":
+			_log(f"::warning::{ENABLED_ENV} is neither true nor false; consumer activation gate tracking stays off.")
 		return _summary("skip", "disabled")
 	if not isinstance(repo, str) or not osi.REPO_RE.match(repo):
 		return _summary("skip", "invalid_repo")
@@ -343,6 +354,10 @@ def sync(repo: str, repo_root: Path, upstream_root: Path, stable_sha: str, dry_r
 	for gate in gates:
 		if gate["variable"] in gate_states:
 			_log(f"CONSUMER_ACTIVATION_GATE variable={gate['variable']} state={gate_states[gate['variable']]} action=unchanged")
+	if "ancestry_unknown" in gate_states.values():
+		# A failed history read: write nothing this run (not even for gates
+		# with a null SHA) and say so, so it never reads as a healthy sync.
+		return _summary("skip", "ancestry_unknown")
 	if not active:
 		return _summary("synced", "no_active_gates")
 	try:

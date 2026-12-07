@@ -203,19 +203,31 @@ def test_introduced_sha_is_a_commit_of_this_repository() -> None:
 	shas = [gate["introduced_sha"] for gate in gates if gate["introduced_sha"]]
 	if not shas:
 		return
-	shallow = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--is-shallow-repository"],
+	# Object lookup, not ancestry of HEAD: CI checks out at depth 1 and the
+	# pre-push snapshot has a single commit, so a real merge commit is often
+	# absent locally. A missing commit is fetched from origin; only a
+	# checkout with no origin remote (the snapshot) skips.
+	def has_commit(sha: str) -> bool:
+		return subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "-e", f"{sha}^{{commit}}"],
+			capture_output=True, text=True, check=False).returncode == 0
+
+	missing = [sha for sha in shas if not has_commit(sha)]
+	if not missing:
+		return
+	origin = subprocess.run(["git", "-C", str(REPO_ROOT), "remote", "get-url", "origin"],
 		capture_output=True, text=True, check=False)
-	if shallow.returncode != 0 or shallow.stdout.strip() != "false":
-		pytest.skip("shallow checkout: ancestry of introduced_sha is enforced at runtime (D2)")
-	for sha in shas:
-		result = subprocess.run(["git", "-C", str(REPO_ROOT), "merge-base", "--is-ancestor", sha, "HEAD"],
-			capture_output=True, text=True, check=False)
-		assert result.returncode == 0, sha
+	if origin.returncode != 0:
+		pytest.skip("no origin remote: introduced_sha cannot be looked up in this checkout")
+	for sha in missing:
+		subprocess.run(["git", "-C", str(REPO_ROOT), "fetch", "-q", "--no-tags", "--depth=1", "--filter=tree:0", "origin", sha],
+			capture_output=True, text=True, check=False, timeout=120)
+		assert has_commit(sha), f"introduced_sha {sha} is not a commit of this repository"
 
 
 @pytest.mark.parametrize("mutate", [
 	lambda d: d.update(schema="other"),
 	lambda d: d["gates"][0].update(variable="lower_case"),
+	lambda d: d["gates"][0].update(variable="A" * 51),
 	lambda d: d["gates"][0].update(introduced_in=0),
 	lambda d: d["gates"][0].update(introduced_sha="ABC"),
 	lambda d: d["gates"][0].pop("introduced_sha"),
@@ -473,10 +485,44 @@ def test_upstream_metadata_failure_skips(monkeypatch, consumer, writes, capsys, 
 	assert result["reason"] == "upstream_read_failed"
 
 
+def test_ancestry_unknown_skips_every_write(monkeypatch, upstream, consumer, writes, capsys) -> None:
+	def no_gh(*_args, **_kwargs):
+		raise AssertionError("no API call expected")
+	monkeypatch.setattr(osi, "_gh", no_gh)
+	monkeypatch.setattr(cag, "shipped", lambda gates, root, sha: {
+		gate["variable"]: ("shipped" if gate["introduced_sha"] is None else "ancestry_unknown") for gate in gates})
+	data = _gate_list(_gate("A_ENABLED", introduced_sha="b" * 40), _gate("B_ENABLED"))
+	result, out = _run(upstream(data), consumer, capsys)
+	assert not writes["upsert"] and not writes["done"]
+	assert "variable=A_ENABLED state=ancestry_unknown action=unchanged" in out
+	assert result["outcome"] == "skip" and result["reason"] == "ancestry_unknown"
+
+
+def test_unreadable_tracker_listing_is_a_read_failure(monkeypatch, upstream, consumer, writes, capsys) -> None:
+	fake = FakeGitHub(variables=[])
+
+	def gh(args, *, allow_existing_label=False):
+		if "issues?labels=" in " ".join(args):
+			return '{"message": "oops"}'
+		return fake(args, allow_existing_label=allow_existing_label)
+
+	monkeypatch.setattr(osi, "_gh", gh)
+	result, _ = _run(upstream(_gate_list(_gate())), consumer, capsys)
+	assert result["reason"] == "tracker_read_failed" and not writes["upsert"]
+
+
 def test_kill_switch_and_invalid_inputs(monkeypatch, upstream, consumer, writes, capsys) -> None:
 	root = upstream(_gate_list(_gate()))
 	monkeypatch.setenv(cag.ENABLED_ENV, "false")
 	assert _run(root, consumer, capsys)[0]["reason"] == "disabled"
+	monkeypatch.setenv(cag.ENABLED_ENV, "FALSE")
+	assert _run(root, consumer, capsys)[0]["reason"] == "disabled"
+	monkeypatch.setenv(cag.ENABLED_ENV, "maybe")
+	result, out = _run(root, consumer, capsys)
+	assert result["reason"] == "disabled" and "::warning::" in out
+	monkeypatch.setattr(osi, "_gh", FakeGitHub(variables=["FEATURE_X_ENABLED"]))
+	monkeypatch.setenv(cag.ENABLED_ENV, "True")
+	assert _run(root, consumer, capsys)[0]["reason"] == "none"
 	monkeypatch.setenv(cag.ENABLED_ENV, "true")
 	assert cag.sync("not a repo", consumer, root, STABLE)["reason"] == "invalid_repo"
 	assert cag.sync(REPO, consumer, root, "xyz")["reason"] == "invalid_stable_sha"
@@ -527,8 +573,15 @@ def test_workflow_step_follows_delivery_and_fails_open() -> None:
 	assert env["CONSUMER_ACTIVATION_GATES_ENABLED"] == "${{ vars.CONSUMER_ACTIVATION_GATES_ENABLED || 'true' }}"
 	assert env["UPSTREAM_SHA"] == "${{ steps.fetch.outputs.upstream_sha }}"
 	assert env["UPSTREAM_DIR"] == "${{ steps.fetch.outputs.upstream_dir }}"
+	assert env["RELEASE_MANIFEST_VERIFIED"] == "${{ steps.verify_release_manifest.outputs.verified }}"
+	# Undeclared in workflow_call.secrets: actionlint rejects it.
+	assert "AI_COMMENT_SIGNING_SECRET" not in env
 	run = step["run"]
 	assert "${{" not in run
-	assert "reason=script_absent" in run
+	assert "reason=script_absent" in run or "gates_skip script_absent" in run
+	assert '"${RELEASE_MANIFEST_VERIFIED:-}" != "true"' in run and "gates_skip manifest_unverified" in run
+	# applies_if reads the checked-out default-branch commit, not the updated tree.
+	assert 'worktree add -q --detach "${GATES_BASE_TREE}" "${GITHUB_SHA}"' in run
+	assert '--repo-root "${GATES_BASE_TREE}"' in run and "--repo-root ." not in run
 	assert "scripts/consumer_activation_gates.py\"" in run and "\"${GATES_SCRIPT}\" sync" in run
 	assert UPDATE_WORKFLOWS.stat().st_size < 480_000

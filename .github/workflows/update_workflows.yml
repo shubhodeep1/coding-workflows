@@ -1997,33 +1997,52 @@ jobs:
             pr_log refreshed "${PUSH_REASON}"
           fi
 
-      # Consumer activation gates (#10806). Runs only after the signed and
-      # attested manifest checks passed (implicit success()) and after the
-      # delivery above, so it never changes the delivered tree. Opens one
-      # operator step per shipped, applicable default-off consumer opt-in
-      # that this repository has not decided, and ticks it once the variable
-      # is set to any value. Fails open and never fails the sync.
+      # Consumer activation gates (#10806). Runs after the delivery above, so
+      # it never changes the delivered tree, and only when the attested
+      # release manifest check returned verified=true (checked in the body:
+      # verified=skipped, with UPDATER_VERIFY_RELEASE_MANIFEST=false, logs
+      # reason=manifest_unverified and writes nothing). Opens one operator
+      # step per shipped, applicable default-off consumer opt-in that this
+      # repository has not decided, and ticks it once the variable is set to
+      # any value. applies_if is read from a detached worktree of the commit
+      # this job checked out (the default branch before this sync's own
+      # updates), so a wrapper the delivery PR only proposes does not count.
+      # The updater declares only GH_PAT and TG_BOT_SECRET, so the tracker
+      # posts with GH_PAT (no comment signing). Fails open and never fails
+      # the sync.
       - name: Track consumer activation gates
         id: consumer_gates
         if: ${{ github.repository != 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
-          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           UPSTREAM_DIR: ${{ steps.fetch.outputs.upstream_dir }}
           UPSTREAM_SHA: ${{ steps.fetch.outputs.upstream_sha }}
+          RELEASE_MANIFEST_VERIFIED: ${{ steps.verify_release_manifest.outputs.verified }}
           CONSUMER_ACTIVATION_GATES_ENABLED: ${{ vars.CONSUMER_ACTIVATION_GATES_ENABLED || 'true' }}
         run: |
           set -uo pipefail
+          gates_skip() {
+            echo "CONSUMER_ACTIVATION_GATES outcome=skip pending=0 decided=0 reason=$1 opened=0 ticked=0 failed=0"
+            exit 0
+          }
+          if [ "${RELEASE_MANIFEST_VERIFIED:-}" != "true" ]; then
+            gates_skip manifest_unverified
+          fi
           UPSTREAM_ROOT="$(dirname "${UPSTREAM_DIR}")"
           GATES_SCRIPT="${UPSTREAM_ROOT}/scripts/consumer_activation_gates.py"
           if [ ! -f "${GATES_SCRIPT}" ]; then
-            echo "CONSUMER_ACTIVATION_GATES outcome=skip pending=0 decided=0 reason=script_absent opened=0 ticked=0 failed=0"
-            exit 0
+            gates_skip script_absent
           fi
-          PYTHONDONTWRITEBYTECODE=1 python3 "${GATES_SCRIPT}" sync --repo "${GITHUB_REPOSITORY}" --repo-root . \
+          GATES_BASE_TREE="${RUNNER_TEMP:-/tmp}/consumer-gates-base"
+          rm -rf "${GATES_BASE_TREE}"
+          if ! git -c core.hooksPath=/dev/null worktree add -q --detach "${GATES_BASE_TREE}" "${GITHUB_SHA}" >/dev/null 2>&1; then
+            gates_skip base_tree_unavailable
+          fi
+          PYTHONDONTWRITEBYTECODE=1 python3 "${GATES_SCRIPT}" sync --repo "${GITHUB_REPOSITORY}" --repo-root "${GATES_BASE_TREE}" \
             --upstream-root "${UPSTREAM_ROOT}" --stable-sha "${UPSTREAM_SHA}" \
             || echo "::warning::Consumer activation gate tracking failed; the next sync retries."
+          git worktree remove --force "${GATES_BASE_TREE}" >/dev/null 2>&1 || true
 
       - name: Send Telegram notification
         if: steps.update.outputs.has_updates == 'true' || steps.audit_gate.outputs.status == 'applied' || steps.claude_sync.outputs.claude_has_changes == 'true' || steps.retired_files.outputs.retired_has_changes == 'true' || steps.claude_md_sync.outputs.claude_md_changed == 'true' || steps.changelog_sync.outputs.changelog_assets_has_changes == 'true' || steps.dependabot_sync.outputs.dependabot_has_changes == 'true' || steps.changelog_assemble.outputs.changelog_assembled == 'true' || steps.agents_assemble.outputs.agents_assembled == 'true'

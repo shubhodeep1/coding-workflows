@@ -362,19 +362,24 @@ def test_consumer_opt_in_gates_get_a_consumers_table(command: Path) -> None:
 		".github/ai/consumer_activation_gates.json",
 		"`consumer-gate-<variable in lower case, _ as ->`",
 		"**PENDING**",
-		"**LIVE** — the entry is done and the variable reads `true`",
-		"**OFF on purpose** — the entry is done and the variable holds any other value",
+		"**LIVE** — the variable reads `true`",
+		"**OFF on purpose** — the variable holds any other value (`false` included)",
+		"a done entry is supporting evidence, not a requirement",
+		"**UNVERIFIED** — the variable read failed",
 		"**N/A** — the gate's `applies_if` does not hold",
 	):
 		assert required in text, (command, required)
 	assert "| Consumer | Gate variable | State |" in output_format, command
-	assert "PENDING / LIVE / OFF on purpose / N/A" in output_format, command
+	assert "PENDING / LIVE / OFF on purpose / UNVERIFIED / N/A" in output_format, command
 	if "deploy-activate" in command.name:
 		assert "## Consumers" in text.split("## Activation Log", 1)[1], command
 		assert "- **No PENDING consumer before LIVE (#10806).**" in text.split("## Rules", 1)[1], command
-		assert "requires no PENDING row" in text or "not to be PENDING" in text, command
+		assert "requires no PENDING or UNVERIFIED row" in text or "not to be PENDING or UNVERIFIED" in text, command
+		# A cached `Status: LIVE` log is not accepted before the Consumers rows are refreshed.
+		assert "report LIVE and stop, except for" in text, command
+		assert "also when an earlier log already says `Status: LIVE`" in text, command
 	else:
-		assert "DORMANT, never LIVE" in text, command
+		assert "DORMANT, never LIVE, unless the implementation or correctness check already made it INCOMPLETE" in text, command
 		assert "is LIVE only when" in text, command
 
 
@@ -393,3 +398,4 @@ def test_template_copies_read_this_repos_row(command: Path) -> None:
 	assert "this repo's own `ai:operator-step` issue" in text
 	gate_bullet = text.split("Consumer opt-in gates", 1)[1].split(" - **", 1)[0]
 	assert "consumer_repos.json" not in gate_bullet
+	assert "in neither `gates` nor `not_consumer_opt_in`" in gate_bullet
