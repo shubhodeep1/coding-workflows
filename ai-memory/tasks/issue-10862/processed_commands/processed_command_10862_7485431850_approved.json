@@ -5,13 +5,35 @@
   "entry_id": "processed_command_10862_7485431850_approved",
   "issue_number": 10862,
   "metadata": {
+    "branch": "ai/issue-10862",
+    "changed_files": [
+      ".github/workflows/implement.yml",
+      "README.md",
+      "agents.d/10862-lockfile-regen-phase.md",
+      "changelog.d/10862-lockfile-regen-phase.md",
+      "prompts/_templates/mode-implement.txt",
+      "prompts/mode-implement.txt",
+      "scripts/codex_isolated_exec.sh",
+      "scripts/codex_isolated_workspace.py",
+      "scripts/implement_step_post_codex_syntax_repair.sh",
+      "scripts/implement_step_run_codex_implementation.sh",
+      "tests/codex_isolation_fakes.py",
+      "tests/test_codex_isolated_exec.py",
+      "tests/test_codex_isolated_exec_docker_e2e.py",
+      "tests/test_codex_isolated_workspace.py"
+    ],
+    "issue_number": 10862,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10862",
+    "pr_number": 10866,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10866",
+    "run_attempt": "1",
+    "run_id": "47844266375",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47844266375"
   },
   "run_attempt": 1,
   "run_id": "47844266375",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-07T14:49:06Z",
+  "status": "completed",
+  "timestamp": "2026-12-07T15:28:52Z",
   "workflow": "implement"
 }
