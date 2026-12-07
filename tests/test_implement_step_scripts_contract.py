@@ -92,6 +92,7 @@ STEP_METADATA: dict[str, dict] = {
 			"TARGETED_FILE_CONTEXT_MAX_BYTES": "${{ vars.TARGETED_FILE_CONTEXT_MAX_BYTES || '102400' }}",
 			"IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS": "${{ vars.IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS || '1048576' }}",
 			"IMPLEMENT_ISOLATED_BASE_BRANCH": "${{ github.event.repository.default_branch }}",
+			"CODEX_PROJECT_DOTFILE_WRITE_ENABLED": "${{ vars.CODEX_PROJECT_DOTFILE_WRITE_ENABLED || 'true' }}",
 			"GH_TOKEN": "${{ secrets.GH_PAT }}",
 			"AI_COMMENT_SIGNING_SECRET": "${{ secrets.AI_COMMENT_SIGNING_SECRET }}",
 			"AI_COMMENT_JOB_TOKEN": "${{ github.token }}",
@@ -308,6 +309,21 @@ def test_wrapper_fails_closed_without_the_trusted_copy() -> None:
 		(run_dir / script).write_text("echo ran-trusted\n", encoding="utf-8")
 		trusted = subprocess.run(["bash", "-c", wrapper], env={**env, "IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(run_dir)}, text=True, capture_output=True, check=False)
 		assert trusted.returncode == 0 and "ran-trusted" in trusted.stdout
+
+
+def test_editor_step_passes_the_dotfile_scope_only_to_this_step() -> None:
+	"""#10863: the `.npmrc` write-back scope is exported before `prepare`, from the trusted copy."""
+	script = (SCRIPTS_DIR / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+	export_at = script.index('export CODEX_ISOLATED_DOTFILE_SCOPE_FILE="${dotfile_scope_out}"')
+	assert export_at < script.index('prepare --workdir "$(pwd)" --deps')
+	assert script.index("unset CODEX_ISOLATED_DOTFILE_SCOPE_FILE") < export_at
+	assert '"${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py"' in script
+	assert '--allowlist-out "${dotfile_scope_out}"' in script
+	assert '[ "${HEAL_ROUTE:-false}" != true ]' in script
+	assert '[ "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" = "true" ]' in script
+	for line in script.splitlines():
+		if "GITHUB_ENV" in line:
+			assert "DOTFILE" not in line
 
 
 def main() -> int:

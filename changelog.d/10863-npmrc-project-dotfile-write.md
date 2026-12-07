@@ -1,0 +1,8 @@
+<!-- changelog: changed -->
+- **The implement sandbox can now change a credential-free project `.npmrc` that the issue's `files_touched` scope names.** Refs shubhodeep1/fun-token-multi-chain#993 (issue #10863).
+
+  - `scripts/codex_isolated_workspace.py` keeps `.npmrc` in its credential filter, but `snapshot-workspace` and `transfer` now admit an exact `.npmrc` path (root or nested; no globs; every parent directory allowed) listed in `CODEX_ISOLATED_DOTFILE_SCOPE_FILE`. The committed file enters the copy, and the agent's version is written back, only when each non-blank, non-comment line passes a deny-by-default allowlist (`legacy-peer-deps`, `engine-strict`, `save-exact`, an `https://` `registry=` without userinfo, and similar). Auth keys, `//host/:` lines, `${...}` and unknown keys reject the whole transfer before any host write and log `CODEX_ISOLATION dotfile_rejected path=<p> reason=<key>`; values are never logged.
+  - `scripts/implement_step_run_codex_implementation.sh` builds the scope file from the trusted `files_touched_scope_guard.py --allowlist-out` and exports it for the "Run Codex implementation" step only. Implement-repair, syntax repair and the heal route keep the block.
+  - `.netrc`, `.pypirc`, `.docker`, `.ssh`, read-only snapshots, the synthetic git and the security-audit export are unchanged.
+
+What this means for consumer repos: an implement run whose issue names `.npmrc` in `files_touched` can now add a comment or change a resolver setting there instead of stopping with `BLOCKED`. Set the repository variable `CODEX_PROJECT_DOTFILE_WRITE_ENABLED` to `false` to keep the old block.

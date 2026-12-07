@@ -642,6 +642,29 @@ delta_is_substantive() {
     echo "::notice::CODEX_ISOLATION base_branch=unset_or_invalid outcome=skipped; the sandbox git has no isolated-base branch."
   fi
   export CODEX_ISOLATED_GIT_BASE_REF
+  # Project dotfile write-back (#10863): an exact `.npmrc` path in this
+  # issue's files_touched scope may be edited when its content stays
+  # credential-free (checked on the host by codex_isolated_workspace.py).
+  # The scope comes from the trusted copy of the scope guard and lives
+  # outside the workspace. It is exported for this step only (never
+  # GITHUB_ENV), so syntax repair, implement-repair and the heal route keep
+  # today's block. Any failure leaves the variable unset: fail closed.
+  unset CODEX_ISOLATED_DOTFILE_SCOPE_FILE
+  if [ "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" = "true" ] && [ "${HEAL_ROUTE:-false}" != true ] \
+    && [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ] && [ -s "${ISSUE_BODY_FILE:-}" ]; then
+    dotfile_scope_staged="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-staged.XXXXXX" 2>/dev/null || true)"
+    dotfile_scope_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-scope.XXXXXX" 2>/dev/null || true)"
+    if [ -n "${dotfile_scope_staged}" ] && [ -n "${dotfile_scope_out}" ]; then
+      python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" \
+        --issue-body-file "${ISSUE_BODY_FILE}" --staged-file "${dotfile_scope_staged}" \
+        --allowlist-out "${dotfile_scope_out}" </dev/null >/dev/null 2>&1 || true
+      if [ -s "${dotfile_scope_out}" ]; then
+        export CODEX_ISOLATED_DOTFILE_SCOPE_FILE="${dotfile_scope_out}"
+        echo "CODEX_ISOLATION dotfile_scope_source entries=$(grep -c '\.npmrc$' "${dotfile_scope_out}" 2>/dev/null || true)"
+      fi
+    fi
+    rm -f "${dotfile_scope_staged:-}"
+  fi
   # Only the sandbox image build is retried (bounded, #7196); every
   # other isolation failure still fails the step on its first try.
   if ! CODEX_ISOLATED_ROOT="$(CODEX_ISOLATED_IMAGE_BUILD_ATTEMPTS=3 bash "${CODEX_ISOLATED_EXEC}" prepare --workdir "$(pwd)" --deps)"; then

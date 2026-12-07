@@ -86,6 +86,20 @@ treated like credential paths by every subcommand: never copied into the
 container, absent from the synthetic git tree, and never written back, so the
 host file is never moved or replaced.
 
+Project dotfiles (issue #10863): `.npmrc` is a credential path, but a
+committed project `.npmrc` normally holds only resolver settings. When
+CODEX_PROJECT_DOTFILE_WRITE_ENABLED (default `true`; any other non-empty value
+turns this off) is on and CODEX_ISOLATED_DOTFILE_SCOPE_FILE (default empty: no
+exception) names a file listing the run's `files_touched` scope, every exact
+`.npmrc` path in that list (no globs, every parent directory allowed) is
+handled by snapshot-workspace and transfer only: it enters the copy when each
+non-comment line passes a deny-by-default allowlist (npmrc_verdict), and a
+changed or new copy is written back only when it passes the same check on the
+host, before the first host write. A failure logs
+`CODEX_ISOLATION dotfile_rejected path=<p> reason=<key>` and rejects the whole
+transfer. Read-only snapshots, seed-git, export-oversized, stage-deps and
+copy-include never expose `.npmrc`.
+
 Every failure prints `::error::CODEX_ISOLATION ...` and exits 1.
 """
 
@@ -133,6 +147,25 @@ READONLY_BAD_PARTS = {
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
 HIDDEN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
+# Project dotfiles a run's files_touched scope may open for writing (#10863).
+# Only `.npmrc`; `.netrc`, `.pypirc`, `.docker`, `.ssh` and the rest of
+# READONLY_BAD_PARTS stay blocked unchanged.
+PROJECT_DOTFILE_NAMES = frozenset({".npmrc"})
+PROJECT_DOTFILE_MAX_BYTES = 64 * 1024
+PROJECT_DOTFILE_SCOPE_MAX_BYTES = 1024 * 1024
+NPMRC_ALLOWED_KEYS = frozenset({
+	"legacy-peer-deps", "strict-peer-deps", "engine-strict", "save-exact", "save-prefix", "fund", "audit",
+	"audit-level", "package-lock", "auto-install-peers", "node-linker", "prefer-offline", "ignore-scripts",
+})
+NPMRC_REGISTRY_KEY_RE = re.compile(r"^(registry|@[A-Za-z0-9][A-Za-z0-9._~-]*:registry)$")
+NPMRC_PLAIN_VALUE_RE = re.compile(r"^[A-Za-z0-9._^~-]{0,64}$")
+# Denied keys that may be logged by name; any other unknown key logs as
+# `unknown_key`, so a token pasted as a bare key never reaches the log.
+NPMRC_NAMED_DENY_KEYS = frozenset({
+	"_auth", "_authtoken", "_password", "username", "email", "certfile", "keyfile", "cafile",
+	"cert", "key", "ca", "otp", "always-auth", "token",
+})
+
 
 def hidden_names():
 	"""Top-level file names CODEX_ISOLATED_HIDE keeps out of the container."""
@@ -148,6 +181,7 @@ def hidden_names():
 
 
 HIDDEN_NAMES = frozenset()
+PROJECT_DOTFILE_PATHS = frozenset()
 
 
 class Rejected(Exception):
@@ -225,6 +259,121 @@ def readonly_allowed(name):
 					or lower.rsplit(".", 1)[0].endswith(("_secret", "_secrets", "_credential", "_credentials", "-secret", "-secrets", "-credential", "-credentials", ".secret", ".secrets", ".credential", ".credentials"))))):
 			return False
 	return True
+
+
+def project_dotfile_paths():
+	"""Exact `.npmrc` paths the run's scope file opens for writing (#10863).
+
+	Empty (today's block) unless CODEX_PROJECT_DOTFILE_WRITE_ENABLED is unset,
+	empty or `true` and CODEX_ISOLATED_DOTFILE_SCOPE_FILE names a readable
+	regular file. Other scope lines (ordinary files, globs, directories) are
+	ignored. Fails closed: an unreadable scope file gives no exception.
+	"""
+	switch = os.environ.get("CODEX_PROJECT_DOTFILE_WRITE_ENABLED", "").strip().lower()
+	if switch not in ("", "true"):
+		return frozenset()
+	scope_path = os.environ.get("CODEX_ISOLATED_DOTFILE_SCOPE_FILE", "")
+	if not scope_path:
+		return frozenset()
+	try:
+		info = os.lstat(scope_path)
+		if not stat.S_ISREG(info.st_mode) or info.st_size > PROJECT_DOTFILE_SCOPE_MAX_BYTES:
+			raise OSError("scope file is not a bounded regular file")
+		fd = os.open(scope_path, os.O_RDONLY | os.O_NOFOLLOW)
+		with os.fdopen(fd, "rb") as handle:
+			opened = os.fstat(handle.fileno())
+			if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+				raise OSError("scope file changed during read")
+			raw = handle.read(PROJECT_DOTFILE_SCOPE_MAX_BYTES + 1)
+		if len(raw) > PROJECT_DOTFILE_SCOPE_MAX_BYTES:
+			raise OSError("scope file too large")
+		text = raw.decode("utf-8")
+	except (OSError, UnicodeError):
+		log("dotfile_scope outcome=unreadable")
+		return frozenset()
+	paths = set()
+	for line in text.splitlines():
+		name = line.strip()
+		while name.startswith("./"):
+			name = name[2:]
+		if not name or not safe_name(name) or has_git_part(name) or any(char in name for char in "*?[") or name.endswith("/"):
+			continue
+		pure = PurePosixPath(name)
+		if pure.name not in PROJECT_DOTFILE_NAMES or name in HIDDEN_NAMES:
+			continue
+		parent = pure.parent.as_posix()
+		if parent != "." and not readonly_allowed(parent):
+			continue
+		paths.add(pure.as_posix())
+	if paths:
+		log(f"dotfile_scope enabled=true paths={len(paths)}")
+	return frozenset(paths)
+
+
+def dotfile_only(name):
+	"""True for a scoped project dotfile the ordinary filter would hide."""
+	return name in PROJECT_DOTFILE_PATHS and not readonly_allowed(name)
+
+
+def npmrc_verdict(data):
+	"""None when every `.npmrc` line is allowed, else a loggable reason (deny by default).
+
+	A reason is a fixed token or a key name, never a value.
+	"""
+	if len(data) > PROJECT_DOTFILE_MAX_BYTES:
+		return "too_large"
+	if b"\0" in data:
+		return "undecodable"
+	try:
+		text = data.decode("utf-8")
+	except UnicodeError:
+		return "undecodable"
+	for raw in text.splitlines():
+		line = raw.strip()
+		if not line or line.startswith(("#", ";")):
+			continue
+		if "${" in line:
+			return "env_reference"
+		if line.startswith("//"):
+			return "scoped_auth"
+		if "=" not in line or line.startswith("["):
+			return "malformed"
+		key, value = (part.strip() for part in line.split("=", 1))
+		if NPMRC_REGISTRY_KEY_RE.match(key):
+			try:
+				parsed = urlsplit(value)
+				hostname = parsed.hostname
+				userinfo = parsed.username is not None or parsed.password is not None
+			except ValueError:
+				return key
+			if parsed.scheme != "https" or not hostname or "@" in parsed.netloc or userinfo:
+				return key
+			continue
+		if key in NPMRC_ALLOWED_KEYS:
+			if not NPMRC_PLAIN_VALUE_RE.match(value):
+				return key
+			continue
+		return key.lower() if key.lower() in NPMRC_NAMED_DENY_KEYS else "unknown_key"
+	return None
+
+
+def npmrc_bytes_verdict(path):
+	"""Read one file without following symlinks (capped) and return its npmrc_verdict."""
+	try:
+		info = os.lstat(path)
+		if not stat.S_ISREG(info.st_mode):
+			return "not_regular"
+		if info.st_size > PROJECT_DOTFILE_MAX_BYTES:
+			return "too_large"
+		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+		with os.fdopen(fd, "rb") as handle:
+			opened = os.fstat(handle.fileno())
+			if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+				return "not_regular"
+			data = handle.read(PROJECT_DOTFILE_MAX_BYTES + 1)
+	except OSError:
+		return "unreadable"
+	return npmrc_verdict(data)
 
 
 def walk_no_follow(path, name):
@@ -548,7 +697,8 @@ def snapshot_workspace(host, dest, manifest):
 			(dest / name).mkdir(parents=True, exist_ok=True)
 		for child in sorted(files):
 			name = (rel / child).as_posix()
-			if not readonly_allowed(name) or under_prep_root(name, prep_roots):
+			scoped_dotfile = dotfile_only(name)
+			if (not readonly_allowed(name) and not scoped_dotfile) or under_prep_root(name, prep_roots):
 				continue  # A worktree's .git file points back at the host repository.
 			if not safe_name(name):
 				raise Rejected("unsafe workspace path")
@@ -556,6 +706,32 @@ def snapshot_workspace(host, dest, manifest):
 			info = path.lstat()
 			if len(entries) >= MAX_WORKSPACE_ENTRIES:
 				raise Rejected("workspace entry limit exceeded")
+			if scoped_dotfile:
+				# #10863: copy, then check the copied bytes (no race with the
+				# host); a file that fails stays hidden, as before.
+				hidden_reason = None
+				if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID):
+					hidden_reason = "not_regular"
+				elif info.st_size > PROJECT_DOTFILE_MAX_BYTES:
+					hidden_reason = "too_large"
+				else:
+					try:
+						digest, size, mode = copy_regular(path, dest / name, info, PROJECT_DOTFILE_MAX_BYTES)
+					except Rejected:
+						hidden_reason = "changed_during_copy"
+					else:
+						hidden_reason = npmrc_bytes_verdict(dest / name)
+				if hidden_reason is not None:
+					if (dest / name).exists() or (dest / name).is_symlink():
+						(dest / name).unlink()
+					log(f"dotfile_hidden path={log_field(name)} reason={log_field(hidden_reason)}")
+					continue
+				total += size
+				if total > MAX_WORKSPACE_TOTAL:
+					raise Rejected("workspace size limit exceeded")
+				entries[name] = ["f", digest, mode]
+				log(f"dotfile_admitted path={log_field(name)}")
+				continue
 			if stat.S_ISLNK(info.st_mode):
 				link = os.readlink(path)
 				target = dest / name
@@ -595,6 +771,10 @@ def copy_tree_state(dest, prep_roots):
 			name = (rel / child).as_posix()
 			if not readonly_allowed(name) or under_prep_root(name, prep_roots):
 				dirs.remove(child)
+				if dotfile_only(name) and not under_prep_root(name, prep_roots):
+					# A directory or directory symlink at a scoped dotfile
+					# path is recorded, so transfer rejects the symlink.
+					state[name] = current_state(Path(directory) / child)
 				continue
 			path = Path(directory) / child
 			if path.is_symlink():
@@ -604,7 +784,7 @@ def copy_tree_state(dest, prep_roots):
 			state[name] = ["d"]
 		for child in files:
 			name = (rel / child).as_posix()
-			if not readonly_allowed(name) or under_prep_root(name, prep_roots):
+			if (not readonly_allowed(name) and not dotfile_only(name)) or under_prep_root(name, prep_roots):
 				continue
 			if len(state) > MAX_WORKSPACE_ENTRIES:
 				raise Rejected("result entry limit exceeded")
@@ -968,6 +1148,12 @@ def transfer(host, dest, manifest):
 	for name in sorted(set(entries) | set(results)):
 		if has_git_part(name) or under_prep_root(name, prep_roots):
 			continue
+		if not readonly_allowed(name) and not dotfile_only(name):
+			# Only a scoped project dotfile can be filtered and still be in
+			# the manifest. When the scope changed between snapshot and
+			# transfer, its missing result must not delete the host file
+			# (#10863).
+			continue
 		old = entries.get(name)
 		new = results.get(name)
 		if old == new:
@@ -1020,6 +1206,11 @@ def transfer(host, dest, manifest):
 			if not stat.S_ISDIR(info.st_mode):
 				raise Rejected(f"result parent is not a host directory: {name}")
 		target = host / name
+		if old is None and dotfile_only(name) and (target.exists() or target.is_symlink()):
+			# The host file was hidden at snapshot (it failed the content
+			# check, or is not a regular file): never overwrite it (#10863).
+			log(f"dotfile_rejected path={log_field(name)} reason=hidden_on_host")
+			raise Rejected(f"dotfile hidden on host: {name}")
 		if old is not None and old[0] == "d":
 			if not (target.is_dir() and not target.is_symlink()):
 				raise Rejected(f"host path changed since snapshot: {name}")
@@ -1048,6 +1239,13 @@ def transfer(host, dest, manifest):
 			digest, _size, mode = copy_regular(dest / name, staged / "after" / name, (dest / name).lstat(), MAX_WORKSPACE_FILE)
 			if [digest, mode] != new[1:]:
 				raise Rejected(f"result changed during transfer: {name}")
+			if dotfile_only(name):
+				# #10863: the content check runs on the staged bytes, before
+				# the first host write, so a rejection changes no host file.
+				dotfile_reason = npmrc_bytes_verdict(staged / "after" / name)
+				if dotfile_reason is not None:
+					log(f"dotfile_rejected path={log_field(name)} reason={log_field(dotfile_reason)}")
+					raise Rejected(f"dotfile content not allowed: {name}")
 		changed = []
 		written = 0
 		try:
@@ -1285,9 +1483,12 @@ def main():
 	if command == "seed-git" and len(args) == 3:
 		# BASE_REF is a git ref, not a path; an empty value means none.
 		args[-1] = sys.argv[4]
-	global HIDDEN_NAMES
+	global HIDDEN_NAMES, PROJECT_DOTFILE_PATHS
 	try:
 		HIDDEN_NAMES = hidden_names()
+		if command in ("snapshot-workspace", "prep-finalize", "transfer"):
+			# Only the workspace copy and its write-back honour the scope.
+			PROJECT_DOTFILE_PATHS = project_dotfile_paths()
 		if command == "snapshot-readonly":
 			snapshot_readonly(*args)
 		elif command == "export-oversized":
