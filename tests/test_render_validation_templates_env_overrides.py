@@ -913,6 +913,65 @@ def test_node_validate_env_verifier_keeps_escaped_form() -> None:
 		module._verify_env_overrides_in_validate_env({"K": value}, repo_checks, [escaped])
 
 
+def test_byte_exact_verifier_refuses_leaked_container_only_and_shadowing_defaults() -> None:
+	module = _load_renderer_module()
+	repo_checks = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+
+	def _file(content: str):
+		return [module.RenderedFile(output_rel_path=Path("validate.env"), content=content)]
+
+	# A stale template that writes container-only overrides into validate.env.
+	for overrides, content in (
+		({"HOME": "/h"}, 'APP_SERVICE="app"\nHOME=\'/h\'\n'),
+		({"APP_SERVICE": "worker"}, "APP_SERVICE='worker'\n"),
+	):
+		with pytest.raises(module.EnvOverridesNotRenderedError) as excinfo:
+			module._verify_env_overrides_in_validate_env(overrides, repo_checks, _file(content))
+		assert "/h" not in str(excinfo.value) and "worker" not in str(excinfo.value)
+	# A generated default still shadowing an alternate-name override.
+	with pytest.raises(module.EnvOverridesNotRenderedError) as excinfo:
+		module._verify_env_overrides_in_validate_env(
+			{"HEALTH_TIMEOUT": "600"},
+			repo_checks,
+			_file("HEALTH_TIMEOUT_SECONDS=\"120\"\nHEALTH_TIMEOUT='600'\n"),
+		)
+	assert "HEALTH_TIMEOUT_SECONDS" in str(excinfo.value)
+	# Both names overridden explicitly: the manifest chose the precedence.
+	module._verify_env_overrides_in_validate_env(
+		{"HEALTH_TIMEOUT": "600", "HEALTH_TIMEOUT_SECONDS": "30"},
+		repo_checks,
+		_file("HEALTH_TIMEOUT='600'\nHEALTH_TIMEOUT_SECONDS='30'\n"),
+	)
+	# Node families keep their own semantics.
+	node = module.FAMILY_REGISTRY["node-runtime"]
+	module._verify_env_overrides_in_validate_env(
+		{"HEALTH_TIMEOUT": "600"}, node, _file('HEALTH_TIMEOUT_SECONDS="120"\nHEALTH_TIMEOUT="600"\n')
+	)
+
+
+def test_repo_checks_refuses_json_list_override_with_escaped_newline() -> None:
+	module = _load_renderer_module()
+	for key in ("CUSTOM_TESTS_JSON", "SKIP_TESTS_JSON"):
+		bad = json.dumps(["secret-cmd one\nsecret-cmd two"])
+		assert "\n" not in bad
+		with pytest.raises(module.ManifestSafetyError) as excinfo:
+			module.enforce_validate_env_override_values(
+				{"type": "python-mongo-repo-checks", "env_overrides": {key: bad, "PLAIN_OK": "1"}}
+			)
+		assert f"/env_overrides/{key}" in str(excinfo.value)
+		assert "secret-cmd" not in str(excinfo.value)
+		assert "PLAIN_OK" not in str(excinfo.value)
+		# Single-line entries, and values that are not JSON, keep rendering.
+		module.enforce_validate_env_override_values(
+			{"type": "python-mongo-repo-checks", "env_overrides": {key: '["pytest -q", "ruff check ."]'}}
+		)
+		module.enforce_validate_env_override_values(
+			{"type": "python-mongo-repo-checks", "env_overrides": {key: "not json"}}
+		)
+		# Other families are unaffected.
+		module.enforce_validate_env_override_values({"type": "node-runtime", "env_overrides": {key: bad}})
+
+
 def main() -> int:
 	tests = [func for name, func in sorted(globals().items()) if name.startswith("test_")]
 	failures = 0

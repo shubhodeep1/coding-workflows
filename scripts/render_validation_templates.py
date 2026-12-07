@@ -159,6 +159,19 @@ VALIDATE_ENV_BYTE_EXACT_FAMILIES = frozenset({"python-mongo-repo-checks"})
 # (the Docker CLI falls back to HOME for its config and plugins). Mirrors the
 # loop filter in python-mongo-repo-checks/validate.env.j2 (issue #10793).
 VALIDATE_ENV_CONTAINER_ONLY_KEYS = frozenset({"APP_SERVICE", "HOME"})
+# (alternate name, generated default) pairs where the generated default takes
+# precedence in the driver / repo-check runner. For VALIDATE_ENV_BYTE_EXACT_FAMILIES
+# the verifier refuses a validate.env that still carries the generated default
+# when only the alternate name is overridden (issue #10793).
+VALIDATE_ENV_ALTERNATE_NAME_DEFAULTS = (
+	("HEALTH_TIMEOUT", "HEALTH_TIMEOUT_SECONDS"),
+	("HEALTH_POLL_INTERVAL", "HEALTH_POLL_INTERVAL_SECONDS"),
+	("CUSTOM_TESTS", "CUSTOM_TESTS_JSON"),
+	("SKIP_TESTS", "SKIP_TESTS_JSON"),
+)
+# Overrides holding a JSON list the repo-check runner decodes and splits on
+# newlines, like custom_tests / skip_tests (VALIDATE_ENV_LINE_BREAK_LIST_KEYS).
+VALIDATE_ENV_JSON_LIST_OVERRIDE_KEYS = ("CUSTOM_TESTS_JSON", "SKIP_TESTS_JSON")
 ENV_FILE_ASSIGNMENT_PATTERN = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z")
 # validate_driver.sh load_env_file exports every validate.env key into the
 # host-side driver (`export "${key}=${value}"` under `set -euo pipefail`). Keys
@@ -655,13 +668,27 @@ def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 			validate_env_literal(value)
 		except ManifestSafetyError:
 			refused.append(str(key))
+			continue
+		if str(key) in VALIDATE_ENV_JSON_LIST_OVERRIDE_KEYS:
+			# A JSON-escaped newline decodes to a real one, which the runner would
+			# split into separate checks; refused like custom_tests entries are.
+			try:
+				decoded = json.loads(str(value))
+			except ValueError:
+				continue
+			if isinstance(decoded, list) and any(
+				isinstance(entry, str) and ("\n" in entry or "\r" in entry) for entry in decoded
+			):
+				refused.append(str(key))
 	if refused:
 		refused.sort()
 		raise ManifestSafetyError(
 			"Manifest safety check failed: "
 			+ ", ".join(f"/env_overrides/{key}" for key in refused)
 			+ f" cannot be written to {ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} byte-exact for type "
-			f"{manifest_type.strip()} (no line breaks; a value holding a single quote must not also hold "
+			f"{manifest_type.strip()} (no line breaks, also none in decoded "
+			+ " / ".join(VALIDATE_ENV_JSON_LIST_OVERRIDE_KEYS)
+			+ " entries; a value holding a single quote must not also hold "
 			"a double quote, backslash or $; a value must not end in a backslash)"
 		)
 
@@ -1079,6 +1106,17 @@ def _verify_env_overrides_in_validate_env(
 		if not (byte_exact and str(key) in VALIDATE_ENV_CONTAINER_ONLY_KEYS)
 		and assignments.get(str(key)) != (str(value) if byte_exact else _validate_env_escaped(str(value)))
 	)
+	if byte_exact:
+		# Container-only overrides must not reach the driver, and a generated default
+		# must not shadow an override given under its alternate name (issue #10793).
+		if "HOME" in env_overrides and "HOME" in assignments:
+			missing.append("HOME")
+		if "APP_SERVICE" in env_overrides and assignments.get("APP_SERVICE", "app") != "app":
+			missing.append("APP_SERVICE")
+		for alternate_key, generated_key in VALIDATE_ENV_ALTERNATE_NAME_DEFAULTS:
+			if alternate_key in env_overrides and generated_key not in env_overrides and generated_key in assignments:
+				missing.append(generated_key)
+		missing.sort()
 	if missing:
 		raise EnvOverridesNotRenderedError(
 			f"Manifest sets env_overrides but templates for family '{family.name}' do not render them "
