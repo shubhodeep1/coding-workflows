@@ -1403,6 +1403,29 @@ def test_convergence_nit_only_critical_tag_in_narrowed_range_keeps_blocking() ->
 			assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
 
 
+def test_convergence_quote_backed_supporter_widens_critical_tag_window() -> None:
+	# Alpha cites line 10 (critical tag there) and supports LINES: 30 only
+	# through the EVIDENCE quote; beta cites line 30. The same-file anchor of
+	# alpha's quoted block must widen the floor window, on the quorum branch
+	# (beta dropped by pass 1) and on the NIT-only branch (no pass 1).
+	quote = "the cleanup path leaks the open handle"
+	floor = "src/module.py:10\tFLOOR_CRITICAL_KEYWORD:RESOURCE\treview_alpha\tleak\n"
+	issue = _conv_issue("001", lines="30", flagged_by="alpha, beta", evidence=f'alpha> "{quote}"')
+	for severity, pass1_on in (("MAJOR", True), ("NIT", False)):
+		p2 = {
+			"alpha": _nit_finding("src/module.py", 10, severity=severity, problem=quote),
+			"beta": _nit_finding("src/module.py", 30, severity=severity, problem="same concern here"),
+			"gamma": "No findings.\n",
+		}
+		pass1 = {"alpha": p2["alpha"], "beta": "No findings.\n", "gamma": "No findings.\n"} if pass1_on else None
+		for floor_text, expected in ((floor, "blocking=1 advisory_lone=0"), ("", "blocking=0 advisory_lone=1")):
+			with tempfile.TemporaryDirectory() as td:
+				workspace = _conv_workspace(td)
+				result = _run_convergence(workspace, issue, reviewers=p2, pass1_reviewers=pass1, floor_text=floor_text)
+				assert result.returncode == 0, result.stderr
+				assert expected in _conv_log(result), (severity, floor_text, _conv_log(result))
+
+
 def test_convergence_nit_only_rounds_and_docs_paths() -> None:
 	# Code path in round 2: the rule is not active, the NIT finding blocks.
 	reviewers = {"alpha": _nit_finding("src/module.py", 2), "beta": _nit_finding("src/module.py", 3), "gamma": "No findings.\n"}

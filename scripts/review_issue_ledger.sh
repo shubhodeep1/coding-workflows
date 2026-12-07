@@ -1295,9 +1295,10 @@ review_convergence_classify()
 		# first block, is ambiguous: it still counts as support but never
 		# makes the section NIT (both the anchor and the quote path).
 		# It also sets conv_m_lo / conv_m_hi to the span of the matched
-		# anchors ("" when no anchor matched), so the NIT-only branch can
-		# widen its FLOOR_CRITICAL_KEYWORD check to the full reviewer range.
-		function conv_section_supports(s, file, has_range, lo, hi, nev, ev,    k, q, b, matched, nit_ok, found_nit) {
+		# anchors, or, on the quote path, of the same-file anchors of every
+		# finding block that holds a matched quote ("" when none), so the
+		# FLOOR_CRITICAL_KEYWORD check can widen to the full reviewer range.
+		function conv_section_supports(s, file, has_range, lo, hi, nev, ev,    k, q, b, matched, nit_ok, found_nit, qb, qk) {
 			matched = 0
 			nit_ok = 1
 			conv_m_lo = ""
@@ -1333,6 +1334,24 @@ review_convergence_classify()
 						}
 						if (!found_nit) {
 							nit_ok = 0
+						}
+						# The same-file anchors of the quoted block widen the
+						# floor window too (fail closed): a FLOOR_CRITICAL_KEYWORD
+						# tag at the line a quote-backed reviewer cited still exempts.
+						for (qb = 0; qb <= cur_blk[s]; qb++) {
+							if (index(blk_text[s, qb], q) == 0) {
+								continue
+							}
+							for (qk = 1; qk <= nanc[s]; qk++) {
+								if (anc_blk[s, qk] == qb && anc_file[s, qk] == file) {
+									if (conv_m_lo == "" || anc_line[s, qk] < conv_m_lo) {
+										conv_m_lo = anc_line[s, qk]
+									}
+									if (conv_m_hi == "" || anc_hi[s, qk] > conv_m_hi) {
+										conv_m_hi = anc_hi[s, qk]
+									}
+								}
+							}
 						}
 					}
 				}
