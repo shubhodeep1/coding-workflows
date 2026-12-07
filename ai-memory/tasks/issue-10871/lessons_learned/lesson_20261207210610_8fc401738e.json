@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-07T21:06:10Z",
+  "issue_number": 10871,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=workflow-templates/validation-harness/python-mongo-repo-checks/docker-compose.test.yml.j2:63-68; cited_path=workflow-templates/validation-harness/python-mongo-repo-checks/docker-compose.test.yml.j2; files_touched=changelog.d/10871-repo-checks-plain-default-byte-exact.md, scripts/render_validation_templates.py, tests/test_render_validation_templates_env_overrides.py, tests/test_validation_streaming_output.py, workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2, workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2.",
+  "phase": "review_autofix",
+  "pr_number": 10876,
+  "record_id": "lesson_20261207210610_8fc401738e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "workflow-templates/validation-harness/python-mongo-repo-checks/docker-compose.test.yml.j2",
+    "changelog.d/10871-repo-checks-plain-default-byte-exact.md",
+    "scripts/render_validation_templates.py",
+    "tests/test_render_validation_templates_env_overrides.py",
+    "tests/test_validation_streaming_output.py",
+    "workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2",
+    "workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2"
+  ]
+}
