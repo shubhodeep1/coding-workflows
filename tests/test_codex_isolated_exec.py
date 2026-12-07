@@ -980,6 +980,39 @@ def test_solc_install_writes_verified_binary_and_links(tmp_path, monkeypatch):
 	assert fetched == [module.LIST_URL, module.BASE_URL + "solc-linux-amd64-v0.8.24+commit.e11b9ed9"]
 
 
+def test_solc_install_fetch_sends_explicit_user_agent(tmp_path, monkeypatch):
+	# binaries.soliditylang.org answers urllib's default User-Agent with a
+	# Cloudflare 403 (error 1010), which failed every sandbox image build.
+	module, _hardhat, _bin_dir = _load_solc_installer(tmp_path, monkeypatch)
+	sent = []
+
+	class FakeResponse:
+		def __enter__(self):
+			return self
+
+		def __exit__(self, *exc):
+			return False
+
+		def geturl(self):
+			return module.LIST_URL
+
+		def read(self, limit):
+			return b"{}"
+
+	class FakeOpener:
+		def open(self, request, timeout):
+			sent.append(request)
+			return FakeResponse()
+
+	monkeypatch.setattr(module.urllib.request, "build_opener", lambda *handlers: FakeOpener())
+	assert module.fetch(module.LIST_URL, module.LIST_LIMIT) == b"{}"
+	assert len(sent) == 1
+	assert sent[0].full_url == module.LIST_URL
+	user_agent = sent[0].get_header("User-agent")
+	assert user_agent == module.SOLC_INSTALL_USER_AGENT
+	assert not user_agent.startswith("Python-urllib")
+
+
 @pytest.mark.parametrize("case", ["traversal", "unknown", "bad_sha", "not_elf", "arch", "bad_arg"])
 def test_solc_install_rejects_untrusted_listing_and_inputs(tmp_path, monkeypatch, case):
 	module, hardhat, bin_dir = _load_solc_installer(tmp_path, monkeypatch)
