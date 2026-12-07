@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Several merged PRs (#10742, #10750, #10774) changed `scripts/render_validation_templates.py`, the `workflow-templates/validation-harness/*` `.j2` files and `tests/test_render_validation_templates*.py` as one set. Python env overrides, such as the driver, the port and the entry target, have to be handled the same way across the python-mongo-flask, python-mongo-repo-checks and python-repo-checks families. Check every family and its tests when planning a template change.",
+  "fingerprint": "5fee940b53435179f8802dc76cb476af7da6680c0073da672cc7a697bbc99696",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47773581036",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47773581036",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10734",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10772",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10774",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10797",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10741",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10778",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10792",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10799"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261207075308_a6653c1b5d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to the validation-harness template renderer must touch the renderer script, the Jinja templates and the env-override tests together.",
+  "timestamps": {
+    "created_at": "2026-12-07T07:53:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
