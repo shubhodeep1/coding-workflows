@@ -1787,9 +1787,12 @@ def heal_release_wait_relabel_plan(events: Any, trusted_login: Any, marker: Any,
 	"""What stall recovery's #10835 backstop does for a pending heal fix wait without its label.
 
 	Returns ``("released", [])`` when the trusted login applied
-	``ai:waiting-on-dependency`` at or after the marker's ``since`` (the park
-	succeeded and the label was later removed on purpose, for example by the
-	park comment's manual hand-off: the backstop must not put it back),
+	``ai:waiting-on-dependency`` at or after the marker's ``since`` and the
+	newest event for that label is its removal (the park succeeded and the
+	label was later removed on purpose, for example by the park comment's
+	manual hand-off: the backstop must not put it back), or when the live
+	labels hold another phase's stage label and none of the marker's phase
+	(the item moved on, as ``park_release_fix``'s ``phase_mismatch``),
 	``("unreadable", [])`` when *events* or *marker* is malformed, otherwise
 	``("relabel", [stage labels to remove])``: the park's label add failed, so
 	the backstop finishes it the way ``_repair_half_park`` does. *events* is
@@ -1813,13 +1816,22 @@ def heal_release_wait_relabel_plan(events: Any, trusted_login: Any, marker: Any,
 		else:
 			flat.append(item)
 	login = trusted_login.lower()
+	# Released only when the trusted login applied the wait label at or after
+	# since AND the newest wait-label event is a removal. A bare add means the
+	# park finished after the poller's label snapshot: the label is on, so
+	# relabel (an idempotent add) rather than letting the ladder run.
+	trusted_add_seen = False
+	last_wait_event = ""
 	for event in flat:
-		if not isinstance(event, dict) or event.get("event") != "labeled":
+		if not isinstance(event, dict) or event.get("event") not in ("labeled", "unlabeled"):
 			continue
 		label = event.get("label")
-		actor = event.get("actor")
 		if not isinstance(label, dict) or label.get("name") != HEAL_RELEASE_WAIT_LABEL:
 			continue
+		last_wait_event = event["event"]
+		if last_wait_event != "labeled":
+			continue
+		actor = event.get("actor")
 		if not isinstance(actor, dict) or not isinstance(actor.get("login"), str) or actor["login"].lower() != login:
 			continue
 		created = event.get("created_at")
@@ -1828,13 +1840,21 @@ def heal_release_wait_relabel_plan(events: Any, trusted_login: Any, marker: Any,
 		except ValueError:
 			created_dt = None
 		if created_dt is not None and created_dt.tzinfo is not None and created_dt >= since_dt:
-			return "released", []
+			trusted_add_seen = True
+	if trusted_add_seen and last_wait_event == "unlabeled":
+		return "released", []
 	names = set()
 	for label in labels if isinstance(labels, list) else []:
 		name = label.get("name") if isinstance(label, dict) else label
 		if isinstance(name, str):
 			names.add(name)
-	strip = HEAL_RELEASE_WAIT_STRIP_LABELS.get(marker.get("phase") if isinstance(marker.get("phase"), str) else "", ())
+	phase = marker.get("phase") if isinstance(marker.get("phase"), str) else ""
+	strip = HEAL_RELEASE_WAIT_STRIP_LABELS.get(phase, ())
+	other_stage = {name for other, group in HEAL_RELEASE_WAIT_STRIP_LABELS.items() if other != phase for name in group}
+	if names & other_stage and not names & set(strip):
+		# The item moved to another phase since the park (for example a
+		# /reclarify): the wait is over, as park_release_fix's phase_mismatch.
+		return "released", []
 	return "relabel", [name for name in strip if name in names]
 
 

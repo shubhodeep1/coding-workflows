@@ -4831,12 +4831,25 @@ def test_standalone_stall_recovery_honours_a_deliberate_wait_release_and_the_swi
 	comments = [_heal_wait_comment(since=since)]
 	# The pipeline labelled this wait after its since and a person removed the
 	# label (the park comment's manual hand-off): never put it back.
-	events = json.dumps([[{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "pipeline-bot"}, "created_at": labelled}]])
+	events = json.dumps([[
+		{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "pipeline-bot"}, "created_at": labelled},
+		{"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "human"}, "created_at": labelled},
+	]])
 	result, gh_calls = _run_standalone_heal_guard(comments, events=events)
 	assert result.returncode == 0, result.stderr
 	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=released" in result.stdout
 	assert "issue edit" not in gh_calls and "STALL_SKIP" not in result.stdout
 	assert "RECOVERY_ACTION issue=986" in result.stdout
+	# The park finished after the poller's label snapshot (add, no removal):
+	# the label is on, so the skip stands and the ladder never runs.
+	added_only = json.dumps([json.loads(events)[0][:1]])
+	result, gh_calls = _run_standalone_heal_guard(comments, events=added_only)
+	assert "STALL_SKIP issue=986 reason=heal_release_wait_pending" in result.stdout
+	assert "RECOVERY_ACTION" not in result.stdout
+	# The item moved to another phase (a /reclarify after a failed implement park): no relabel.
+	result, gh_calls = _run_standalone_heal_guard(comments, labels=("ai:clarification",))
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=released" in result.stdout
+	assert "issue edit" not in gh_calls
 	# An earlier, finished wait's label event is not a release of this one.
 	old = json.dumps([[{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "pipeline-bot"}, "created_at": "2026-01-01T00:00:00Z"}]])
 	result, gh_calls = _run_standalone_heal_guard(comments, events=old, labels=())
@@ -4865,8 +4878,14 @@ def test_heal_release_wait_relabel_plan_and_strip_label_parity():
 	# A release counts only from the trusted login, and only at or after since.
 	event = {"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "mallory"}, "created_at": _HEAL_SINCE}
 	assert plan([event], "pipeline-bot", marker, [])[0] == "relabel"
-	assert plan([dict(event, actor={"login": "Pipeline-Bot"})], "pipeline-bot", marker, [])[0] == "released"
-	assert plan([dict(event, actor={"login": "pipeline-bot"}, created_at=None)], "pipeline-bot", marker, [])[0] == "relabel"
+	assert plan([dict(event, actor={"login": "Pipeline-Bot"})], "pipeline-bot", marker, [])[0] == "relabel"
+	removed = {"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "human"}, "created_at": _HEAL_SINCE}
+	assert plan([dict(event, actor={"login": "Pipeline-Bot"}), removed], "pipeline-bot", marker, [])[0] == "released"
+	# Removed, then labelled again: the label is on, so no release.
+	assert plan([dict(event, actor={"login": "pipeline-bot"}), removed, event], "pipeline-bot", marker, [])[0] == "relabel"
+	# Another phase's stage label and none of the marker's: the wait is over.
+	assert plan([], "pipeline-bot", marker, ["ai:awaiting-approval"]) == ("released", [])
+	assert plan([dict(event, actor={"login": "pipeline-bot"}, created_at=None), removed], "pipeline-bot", marker, [])[0] == "relabel"
 	assert orchestrate_lib.heal_release_wait_pending_marker([_heal_wait_comment()], "pipeline-bot", now=_HEAL_NOW)["since"] == _HEAL_SINCE
 
 

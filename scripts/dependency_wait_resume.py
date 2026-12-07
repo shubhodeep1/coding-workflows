@@ -210,11 +210,13 @@ HEAL_PARK_STRIP_LABELS: dict[str, tuple[str, ...]] = {
 PLAN_COMMENT_RE = re.compile(r"(?im)^\s*implementation\s+plan\b")
 # An approval is a comment that opens with /approved (used with .match): every
 # plan comment ends with a "To proceed reply: /approved" footer line, which is
-# an instruction, not an approval.
-APPROVED_COMMAND_RE = re.compile(r"\s*/approved\b", re.IGNORECASE)
+# an instruction, not an approval. Same gate as implement.yml's trigger
+# (startsWith(body, '/approved'), case-sensitive, no leading whitespace).
+APPROVED_COMMAND_RE = re.compile(r"/approved\b")
 TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
 # implement.yml ("Extract approved plan") selects a plan only from these bot
-# logins (REST ``[bot]`` form and GraphQL form) or an OWNER/MEMBER/COLLABORATOR.
+# logins (REST ``[bot]`` form and GraphQL form) with a Bot account type, or an
+# OWNER/MEMBER/COLLABORATOR.
 PLAN_AUTHOR_BOT_LOGINS = frozenset(("github-actions[bot]", "codex-bot[bot]", "github-actions", "codex-bot"))
 CONSUMER_SWITCH_VARIABLE = "DEPENDENCY_WAIT_RESUME_ENABLED"
 PARK_ISSUE_QUERY_TEMPLATE = (
@@ -225,7 +227,7 @@ PARK_ISSUE_QUERY_TEMPLATE = (
 
 _ISSUE_FIELDS = (
 	"number body labels(first: 50) { nodes { name } } "
-	"comments(last: %d) { totalCount nodes { author { login } authorAssociation body createdAt } }" % COMMENT_WINDOW
+	"comments(last: %d) { totalCount nodes { author { login __typename } authorAssociation body createdAt } }" % COMMENT_WINDOW
 )
 CANDIDATES_QUERY = (
 	"query($owner: String!, $name: String!) { viewer { login } "
@@ -418,12 +420,15 @@ def _normalize_comment(raw: Any) -> dict[str, Any] | None:
 		return None
 	author = raw.get("author") if isinstance(raw.get("author"), dict) else raw.get("user")
 	login = author.get("login") if isinstance(author, dict) else ""
+	# GraphQL author.__typename or REST user.type ("Bot" / "User").
+	author_type = (author.get("__typename") or author.get("type") or "") if isinstance(author, dict) else ""
 	body = raw.get("body")
 	return {
 		"author": login if isinstance(login, str) else "",
 		"body": body if isinstance(body, str) else "",
 		"created_at": raw.get("createdAt") or raw.get("created_at") or "",
 		"association": raw.get("authorAssociation") or raw.get("author_association") or "",
+		"author_type": author_type if isinstance(author_type, str) else "",
 	}
 
 
@@ -748,7 +753,9 @@ def _plan_superseded(comments: list[dict[str, Any]], login: str) -> bool:
 		body = comment.get("body") or ""
 		if PLAN_COMMENT_RE.search(body):
 			# A plan comment never approves itself (its footer names /approved).
-			if (login and comment.get("author") == login) or comment.get("author") in PLAN_AUTHOR_BOT_LOGINS \
+			# A User account named like a bot is not the bot (implement.yml checks user.type).
+			if (login and comment.get("author") == login) \
+				or (comment.get("author") in PLAN_AUTHOR_BOT_LOGINS and comment.get("author_type") == "Bot") \
 				or comment.get("association") in TRUSTED_ASSOCIATIONS:
 				last_plan = index
 		elif APPROVED_COMMAND_RE.match(body) and (
@@ -1352,6 +1359,24 @@ def _clear_stall_latch(gh: Any, issue: IssueSnapshot, login: str, phase: str, ru
 	return "latch_kept"
 
 
+def _remove_verified_latch(gh: Any, issue: IssueSnapshot, clear_needs_human: bool) -> str:
+	"""Remove the verified stall latch BEFORE the wait label goes on.
+
+	A parked item must never keep ``ai:needs-human``: the scan holds such a
+	wait (``held detail=needs_human``) once the pin moves, and only this
+	wait's own escalation latch is cleared there. A failed removal therefore
+	stops the park before the wait label (``label_failed detail=latch_kept``):
+	the item keeps today's ``ai:needs-human`` state and a retried heal finishes
+	the park through ``_repair_half_park``. Empty when nothing was to remove.
+	"""
+	if not clear_needs_human:
+		return ""
+	if gh.remove_label(issue.number, NEEDS_HUMAN_LABEL):
+		issue.labels.discard(NEEDS_HUMAN_LABEL)
+		return "latch_cleared"
+	return "latch_kept"
+
+
 def _repair_half_park(
 	gh: Any, issue: IssueSnapshot, login: str, found: tuple[int, dict[str, Any]], run_ids: tuple[str, ...],
 	result: dict[str, str], clear_needs_human: bool = False,
@@ -1387,16 +1412,15 @@ def _repair_half_park(
 		for event in events
 	):
 		return dict(result, status="already_parked", detail="released")
+	latch_detail = _remove_verified_latch(gh, issue, clear_needs_human)
+	if latch_detail == "latch_kept":
+		return dict(result, status="label_failed", detail="latch_kept")
 	if not gh.add_labels(issue.number, [WAIT_LABEL]):
 		return dict(result, status="label_failed", detail="marker_posted")
 	issue.labels.add(WAIT_LABEL)
 	details = ["repaired"] + ([] if _strip_stage_labels(gh, issue, phase) else ["stage_label_kept"])
-	if clear_needs_human:
-		if gh.remove_label(issue.number, NEEDS_HUMAN_LABEL):
-			issue.labels.discard(NEEDS_HUMAN_LABEL)
-			details.append("latch_cleared")
-		else:
-			details.append("latch_kept")
+	if latch_detail:
+		details.append(latch_detail)
 	return dict(result, status="parked", detail=",".join(details))
 
 
@@ -1503,16 +1527,15 @@ def park_release_fix(
 	lines.append(f"<!-- {WAIT_MARKER_TOKEN} {json.dumps(marker, separators=(',', ':'))} -->")
 	if not gh.comment(issue.number, "\n".join(lines)):
 		return dict(result, status="comment_failed")
+	latch_detail = _remove_verified_latch(gh, issue, clear_needs_human)
+	if latch_detail == "latch_kept":
+		return dict(result, status="label_failed", detail="latch_kept")
 	if not gh.add_labels(issue.number, [WAIT_LABEL]):
 		return dict(result, status="label_failed", detail="marker_posted")
 	issue.labels.add(WAIT_LABEL)
 	details = [] if _strip_stage_labels(gh, issue, phase) else ["stage_label_kept"]
-	if clear_needs_human:
-		if gh.remove_label(issue.number, NEEDS_HUMAN_LABEL):
-			issue.labels.discard(NEEDS_HUMAN_LABEL)
-			details.append("latch_cleared")
-		else:
-			details.append("latch_kept")
+	if latch_detail:
+		details.append(latch_detail)
 	return dict(result, status="parked", detail=",".join(details))
 
 

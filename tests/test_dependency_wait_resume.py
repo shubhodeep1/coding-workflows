@@ -65,7 +65,7 @@ class FakeGitHub:
 			"labels": {"nodes": [{"name": name} for name in sorted(issue["labels"])]},
 			"comments": {
 				"totalCount": len(issue["comments"]),
-				"nodes": [{"author": {"login": c["author"]}, "authorAssociation": c.get("association", ""), "body": c["body"], "createdAt": c["created_at"]} for c in window],
+				"nodes": [{"author": {"login": c["author"], "__typename": c.get("author_type", "")}, "authorAssociation": c.get("association", ""), "body": c["body"], "createdAt": c["created_at"]} for c in window],
 			},
 		}
 
@@ -1003,7 +1003,8 @@ def test_heal_park_clears_only_a_stall_exhaustion_latch() -> None:
 	gh.events[42] = [{"event": "labeled", "label": {"name": dwr.NEEDS_HUMAN_LABEL}, "actor": {"login": LOGIN}, "created_at": "2026-11-05T05:38:20Z"}]
 	result = _park_fix(gh)
 	assert result == {"status": "parked", "phase": "implement", "detail": "latch_cleared"}
-	assert gh.label_ops == [("add", 42, dwr.WAIT_LABEL), ("remove", 42, "ai:awaiting-approval"), ("remove", 42, dwr.NEEDS_HUMAN_LABEL)]
+	# The latch comes off before the wait label, so a parked item never keeps it.
+	assert gh.label_ops == [("remove", 42, dwr.NEEDS_HUMAN_LABEL), ("add", 42, dwr.WAIT_LABEL), ("remove", 42, "ai:awaiting-approval")]
 
 
 @pytest.mark.parametrize("case", ("human_actor", "no_comment", "late_comment", "other_phase", "other_latch", "other_run", "no_run_ids"))
@@ -1330,3 +1331,34 @@ def test_scan_fix_wait_ignores_an_outsider_plan_and_skips_events_after_escalatio
 	out = _scan(gh, capsys)
 	assert "outcome=waiting detail=plan_superseded" in out
 	assert gh.event_reads == [] and gh.posted == [] and gh.label_ops == []
+
+
+def test_heal_park_failed_latch_removal_stops_before_the_wait_label() -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(42, {"ai:awaiting-approval", dwr.NEEDS_HUMAN_LABEL}, [_c(EXHAUSTED, created="2026-11-05T05:38:30Z")])
+	gh.events[42] = [{"event": "labeled", "label": {"name": dwr.NEEDS_HUMAN_LABEL}, "actor": {"login": LOGIN}, "created_at": "2026-11-05T05:38:20Z"}]
+	real_remove = gh.remove_label
+	gh.remove_label = lambda number, label: False if label == dwr.NEEDS_HUMAN_LABEL else real_remove(number, label)
+	assert _park_fix(gh) == {"status": "label_failed", "phase": "implement", "detail": "latch_kept"}
+	# Marker posted, no wait label: the item keeps today's ai:needs-human state.
+	assert len(gh.posted) == 1 and dwr.WAIT_LABEL not in gh.issues[42]["labels"]
+	# A retried heal finishes the park without a second marker once the removal works.
+	gh.remove_label = real_remove
+	assert _park_fix(gh) == {"status": "parked", "phase": "implement", "detail": "repaired,latch_cleared"}
+	assert len(gh.posted) == 1 and gh.issues[42]["labels"] == {dwr.WAIT_LABEL}
+
+
+def test_plan_superseded_matches_the_implement_gate() -> None:
+	# implement.yml acts only on a body that starts with "/approved": an
+	# indented or capitalised approval does not approve the replacement plan.
+	for approval in ("  /approved", "/Approved"):
+		comments = [_c(_plan("v1")), _c("/approved"), _c(_plan("v2")), _c(approval)]
+		assert dwr._plan_superseded([dwr._normalize_comment({"author": {"login": c["author"]}, "body": c["body"]}) for c in comments], LOGIN) is True
+	# A User account named like the bot is not the bot; the Bot account is.
+	user_plan = {"author": {"login": "codex-bot", "__typename": "User"}, "authorAssociation": "NONE", "body": _plan("v2")}
+	bot_plan = {"author": {"login": "codex-bot", "__typename": "Bot"}, "authorAssociation": "NONE", "body": _plan("v2")}
+	base = [{"author": {"login": LOGIN}, "body": _plan("v1")}, {"author": {"login": LOGIN}, "body": "/approved"}]
+	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [user_plan]], LOGIN) is False
+	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [bot_plan]], LOGIN) is True
+	rest_bot = {"user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE", "body": _plan("v2")}
+	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [rest_bot]], LOGIN) is True
