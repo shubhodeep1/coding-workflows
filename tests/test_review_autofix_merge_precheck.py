@@ -372,6 +372,34 @@ def test_step_clean_commands_keep_ledger_files_on_disk(script, expected):
             assert other.exists() != ("-ffdx" in cmd), cmd
 
 
+@pytest.mark.parametrize(
+    "script",
+    ["review_autofix_step_merge_topology_gate.sh", "review_autofix_step_detect_merge_conflicts.sh"],
+)
+def test_step_clean_commands_keep_literal_metacharacter_override(script):
+    """A REVIEW_LEDGER_PATH override with gitignore metacharacters is kept
+    literally (escaped), while a neighbour the unescaped pattern would match
+    is still cleaned."""
+    if shutil.which("git") is None or shutil.which("bash") is None:
+        pytest.skip("git and bash are required")
+    base_env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        base_env.pop(key, None)
+    env = dict(base_env, REVIEW_LEDGER_PATH=".ai/review?ledger[1]*.txt")
+    for cmd in _script_clean_commands(script):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, env=env, capture_output=True)
+            literal = root / ".ai" / "review?ledger[1]*.txt"
+            neighbour = root / ".ai" / "reviewXledger1abc.txt"
+            literal.parent.mkdir(parents=True, exist_ok=True)
+            for f in (literal, neighbour):
+                f.write_text("x", encoding="utf-8")
+            subprocess.run(["bash", "-c", "set -euo pipefail\n" + cmd], cwd=root, check=True, env=env, capture_output=True)
+            assert literal.exists(), cmd
+            assert not neighbour.exists(), cmd
+
+
 # ---------------------------------------------------------------------------
 # Fix 1b: deterministic merge-topology gate runs before reviewers
 # ---------------------------------------------------------------------------

@@ -49,18 +49,19 @@ rm -f scripts/ai_memory.py scripts/ai_memory_lib.py scripts/memory_helpers.sh sc
 # too. The paths are gitignored and never tracked, so the merge simulation is
 # unaffected. Absolute paths and paths containing ".." are not excluded.
 _review_ledger_clean_excludes=()
-# Normalise the override the way review_commit_changes.sh normalize_rel_path
-# does (collapse "//" and interior "/./", strip leading "./" and a trailing
-# "/"), skip values with gitignore wildcards (* ? [ \), and anchor the
-# exclude at the repository root so same-named files elsewhere are cleaned.
+# Normalise the override in this order: collapse repeated "/", collapse
+# interior "/./", strip every leading "./" and a trailing "/". Then escape
+# the gitignore metacharacters (\ * ? [) so the exclude matches only that
+# literal path, and anchor it at the repository root so same-named files
+# elsewhere are cleaned.
 _review_ledger_override="${REVIEW_LEDGER_PATH:-}"
 while [[ "${_review_ledger_override}" == *//* ]]; do _review_ledger_override="${_review_ledger_override//\/\//\/}"; done
 while [[ "${_review_ledger_override}" == */./* ]]; do _review_ledger_override="${_review_ledger_override//\/.\//\/}"; done
 while [[ "${_review_ledger_override}" == ./* ]]; do _review_ledger_override="${_review_ledger_override#./}"; done
 _review_ledger_override="${_review_ledger_override%/}"
 case "${_review_ledger_override}" in
-  ""|/*|*..*|*'*'*|*'?'*|*'['*|*'\'*) ;;
-  *) _review_ledger_clean_excludes=(-e "/${_review_ledger_override}") ;;
+  ""|/*|*..*) ;;
+  *) _review_ledger_clean_excludes=(-e "/$(printf '%s' "${_review_ledger_override}" | sed 's/[\\*?[]/\\&/g')") ;;
 esac
 git reset --hard HEAD
 # Use -ffdx: double-force clears nested git repos (-ff), and -x also

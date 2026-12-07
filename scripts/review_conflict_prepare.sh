@@ -128,9 +128,10 @@ for _conflict_prepare_ledger_path in .ai/review_issue_ledger .ai/review_runtime 
   while [[ "${_conflict_prepare_ledger_path}" == */./* ]]; do _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path//\/.\//\/}"; done
   while [[ "${_conflict_prepare_ledger_path}" == ./* ]]; do _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path#./}"; done
   _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path%/}"
-  case "${_conflict_prepare_ledger_path}" in ""|/*|*..*|*'*'*|*'?'*|*'['*|*'\'*) continue ;; esac
+  case "${_conflict_prepare_ledger_path}" in ""|/*|*..*) continue ;; esac
   if [ -e "${_conflict_prepare_ledger_path}" ] && git check-ignore -q -- "${_conflict_prepare_ledger_path}" 2>/dev/null; then
-    _conflict_prepare_ledger_excludes+=(-e "/${_conflict_prepare_ledger_path}")
+    # Escape gitignore metacharacters (\ * ? [) so only the literal path is kept.
+    _conflict_prepare_ledger_excludes+=(-e "/$(printf '%s' "${_conflict_prepare_ledger_path}" | sed 's/[\\*?[]/\\&/g')")
   fi
 done
 unset _conflict_prepare_ledger_path
