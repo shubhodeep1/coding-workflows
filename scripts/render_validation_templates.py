@@ -676,7 +676,10 @@ def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 			# no command argument can hold a NUL anyway. The decoded value replaces the
 			# manifest's custom_tests / skip_tests (schema: a list of strings), so an
 			# object or a list with a non-string entry is refused as well: the runner
-			# keeps only string entries and would drop the rest without a warning.
+			# keeps only string entries and would drop the rest without a warning. Any
+			# other decoded value (string, number, boolean, null) is refused too: the
+			# runner iterates it directly, so a string runs one character per check and
+			# the rest raise TypeError.
 			try:
 				decoded = json.loads(str(value))
 			except RecursionError:
@@ -686,12 +689,9 @@ def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 				continue
 			except ValueError:
 				continue
-			if isinstance(decoded, dict) or (
-				isinstance(decoded, list)
-				and any(
-					not isinstance(entry, str) or "\n" in entry or "\r" in entry or "\x00" in entry
-					for entry in decoded
-				)
+			if not isinstance(decoded, list) or any(
+				not isinstance(entry, str) or "\n" in entry or "\r" in entry or "\x00" in entry
+				for entry in decoded
 			):
 				refused.append(str(key))
 	if refused:
@@ -702,7 +702,7 @@ def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 			+ f" cannot be written to {ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} byte-exact for type "
 			f"{manifest_type.strip()} (no line breaks, also none and no NUL in decoded "
 			+ " / ".join(VALIDATE_ENV_JSON_LIST_OVERRIDE_KEYS)
-			+ " entries, which must be a list of strings, not an object or a list with non-string entries, "
+			+ " entries, which must be a list of strings, not an object, a scalar or a list with non-string entries, "
 			"and not nested too deeply to decode; a value holding a single quote must not also hold "
 			"a double quote, backslash or $; a value must not end in a backslash)"
 		)

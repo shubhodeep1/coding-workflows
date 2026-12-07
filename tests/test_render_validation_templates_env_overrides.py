@@ -987,7 +987,15 @@ def test_repo_checks_refuses_decoded_nul_deep_json_and_missing_app_service() -> 
 	# A decoded object, or a list with a non-string entry, is not the list of strings
 	# custom_tests / skip_tests holds; the message names nesting depth and shape.
 	for key in ("CUSTOM_TESTS_JSON", "SKIP_TESTS_JSON"):
-		for bad in ('{"secret-cmd one": 1}', '["pytest -q", ["secret-cmd two"]]', '["pytest -q", 1]'):
+		for bad in (
+			'{"secret-cmd one": 1}',
+			'["pytest -q", ["secret-cmd two"]]',
+			'["pytest -q", 1]',
+			'"secret-cmd three"',
+			"1",
+			"true",
+			"null",
+		):
 			with pytest.raises(module.ManifestSafetyError) as excinfo:
 				module.enforce_validate_env_override_values(
 					{"type": "python-mongo-repo-checks", "env_overrides": {key: bad, "PLAIN_OK": "1"}}
