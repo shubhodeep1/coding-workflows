@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10527, suggested fix item 3: \"Fix the broker comment. Change the comment in tools/claude-pool-broker/src/index.ts:32-34: since plan item 3e a 503 refuses the role under the capacity policy, so the comment no longer matches what clients do.\"\n  expected_change_site: tools/claude-pool-broker/src/index.ts header comment (lines 35-37 on current ref)\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  EVIDENCE: tools/claude-pool-broker/src/index.ts:36-37 still says 503 is treated as \"Claude unavailable\" and runs codex (plan D1), and no PR hunk touches this file. The PR description lists it as deferred in the ai:partial-delivery:v1 block, and it is outside the ai:workflow-heal-scope:v1 paths. Severity NIT (anthropic_claude-opus-5_5). openai_gpt-6_2-sol noted it only as a scope note, and z-ai_glm-5_3-flash noted it as previously accepted.\n- requirement: Show that the broker retry regression fails on the release used by the reporting run and passes with the fix, and record both results in the PR.\n  expected_change_site: PR #10639 Acceptance section for test_broker_retry_recovers_after_503 and test_broker_retry_gives_up_after_three_503 (tests/test_claude_pool_token.py:438-494)\n  confidence=[5]\n  flagged_by: [openai_gpt-6_2-sol]\n  EVIDENCE: Both acceptance rows still say \"not run.\" The PR discussion reports failures against a single-attempt script reconstructed from the diff, not against the script from reported release e6384379cf7133500e39ef9e5363d0bbc15a5b18. Severity MAJOR (openai_gpt-6_2-sol). anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash did not re-raise it, saying it concerns the PR description and was accepted in earlier rounds.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP:\n  Requirement: Issue #10527, suggested fix item 3: \"Fix the broker comment. Change the comment in tools/claude-pool-broker/src/index.ts:32-34: since plan item 3e a 503 refuses the role under the capacity policy, so the comment no longer matches what clients do.\"\n  Expected change site: the broker header comment in tools/claude-pool-broker/src/index.ts, at lines 35-37 on the current ref.\n  Evidence of absence: Lines 36-37 still say \"503, which clients treat as \"Claude unavailable\" and run codex (plan D1)\". No hunk in the PR diff touches this file. The PR description lists this item as deferred scope in its ai:partial-delivery:v1 block. The file is also outside the paths in the issue's ai:workflow-heal-scope:v1 marker. The change would touch only a comment and has no runtime effect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Notes: The last autofix run changed only a comment in tests/test_claude_pool_token.py (lines 427-437). The edit is comment-only, and the current head has no failed check runs. The \"record the base-versus-fix run in the PR\" gap was not re-raised as a code finding.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- TASK_GAP:\n  Requirement: Show that the broker retry regression fails on the release used by the reporting run and passes with the fix, and record both results in the PR.\n  Expected change site: PR #10639's Acceptance section for test_broker_retry_recovers_after_503 and test_broker_retry_gives_up_after_three_503 in tests/test_claude_pool_token.py:438-494.\n  Evidence of absence: Both acceptance rows still say \"not run.\" The PR discussion reports failures against a single-attempt script reconstructed from the diff and passes with the fix. It does not record a run against the script from the reported release, e6384379cf7133500e39ef9e5363d0bbc15a5b18.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- Scope note: The stale broker header at tools/claude-pool-broker/src/index.ts:35-37 is outside the issue's explicit workflow-heal path list and is recorded as deferred in the PR description.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- No new gaps. The last run's only change is a comment-only clarification in tests/test_claude_pool_token.py:427-437, and it introduces no code and no new deliverable.\n- Two previously raised gaps remain deferred and were not re-raised:\n  - Issue fix item 3, the broker header comment at tools/claude-pool-broker/src/index.ts:37. It is deferred in the PR body under ai:partial-delivery:v1, lies outside the ai:workflow-heal-scope:v1 paths, and was accepted as NIT in prior rounds.\n  - The \"record in the PR that you ran it both ways\" acceptance-table gap. It concerns the PR description, not a repository file, and the both-ways result is recorded in PR comment entry[7].\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "29c84c0f81abd5e4d70aa92a3831f375fce3db3128371a69c5b4b4a9600636d0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47875569449",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47875569449",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207173436_601efe42ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47875569449"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T17:34:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
