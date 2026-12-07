@@ -53,6 +53,8 @@ HTTP_TIMEOUT_SECS = 20
 OVERALL_DEADLINE_SECS = 30
 KEYS_PAGE_SIZE = 100
 MAX_BODY_BYTES = 8 * 1024 * 1024
+# Only the default for a direct send_report() call: on the alert path the
+# deadline leaves at most 30 s, so _Run sends always get SEND_MIN_TIMEOUT_SECS.
 SEND_TIMEOUT_SECS = 35
 # Every send outlives the helper's `curl --max-time 30` (tg_helpers.sh
 # tg_send_report_msg): a subprocess timeout kills only bash, so a shorter one
@@ -543,6 +545,13 @@ class _Run:
 	def _send_budget(self) -> float:
 		return max(SEND_MIN_TIMEOUT_SECS, self.deadline - time.monotonic())
 
+	def _send_deadline_passed(self) -> bool:
+		# A send never starts after the overall deadline: each send must
+		# outlive curl's 30 s, so a second send past the deadline would add
+		# another 31 s. The skipped alert writes no marker and is retried on
+		# the next tick, so a tick spends at most one send past the fetches.
+		return time.monotonic() >= self.deadline
+
 	def today(self) -> None:
 		cfg = self.cfg
 		try:
@@ -574,6 +583,9 @@ class _Run:
 		if not fire:
 			log_line("today", "below_threshold", reason, today_usd=today_usd, baseline_usd=baseline_log, ratio=ratio)
 			return
+		if self._send_deadline_passed():
+			log_line("today", "error", "deadline", today_usd=today_usd, baseline_usd=baseline_log, ratio=ratio)
+			return
 		text = format_today_message(self.run_date.isoformat(), today_usd, baseline, baseline_days, threshold, cfg, keys, truncated)
 		if not send_report(text, timeout=self._send_budget()):
 			log_line("today", "error", "telegram_failed", today_usd=today_usd, baseline_usd=baseline_log, ratio=ratio)
@@ -598,6 +610,9 @@ class _Run:
 			self.outputs["models_done"] = "true"
 			_write_marker("models")
 			log_line("models", "below_threshold", "no_model_flagged")
+			return
+		if self._send_deadline_passed():
+			log_line("models", "error", "deadline", flagged=len(flagged))
 			return
 		if not send_report(format_models_message(yesterday.isoformat(), flagged, cfg), timeout=self._send_budget()):
 			log_line("models", "error", "telegram_failed", flagged=len(flagged))

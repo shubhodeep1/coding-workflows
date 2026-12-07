@@ -385,6 +385,22 @@ def test_send_timeout_outlives_helper_curl(env, monkeypatch):
 	assert seen == {"timeout": osa.SEND_MIN_TIMEOUT_SECS, "stderr": None}
 
 
+def test_no_send_starts_after_the_overall_deadline(env, monkeypatch, capsys):
+	# Each send runs at least 31 s; a send started past the deadline would
+	# stretch the tick, so both are skipped (no marker) and retried next tick.
+	monkeypatch.setattr(osa, "OVERALL_DEADLINE_SECS", 0)
+	yesterday = TODAY - dt.timedelta(days=1)
+	rows = _activity_rows() + [{"date": yesterday.isoformat(), "model": "new/m", "usage": _d("90"), "requests": 1, "prompt_tokens": 1, "cached_tokens": 0}]
+	sender = FakeSender()
+	out = _run(monkeypatch, env, http=FakeHTTP(keys=_keys_payload({"a": "500"}), activity=_activity_payload(rows)), sender=sender)
+	assert sender.texts == []
+	assert out == {"today_sent": "false", "models_sent": "false", "models_done": "false"}
+	assert not (env / "markers").exists()
+	stdout = capsys.readouterr().out
+	assert "check=today outcome=error reason=deadline" in stdout
+	assert "check=models outcome=error reason=deadline" in stdout
+
+
 def test_marker_write_failure_is_logged(env, monkeypatch, capsys):
 	blocker = env / "not-a-dir"
 	blocker.write_text("x", encoding="utf-8")
