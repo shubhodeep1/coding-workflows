@@ -5830,7 +5830,9 @@ case "${CLASSIFICATION}" in
 			echo
 			echo "<details><summary>Automated diagnosis</summary>"
 			echo
-			cat "${DIAG_FILE}"
+			# #10835: defang dependency-wait marker tokens in the model's text, so
+			# this trusted comment never carries a wait marker the poller reads.
+			sed 's/AI_DEPENDENCY_WAIT/AI-DEPENDENCY-WAIT/g' "${DIAG_FILE}"
 			echo
 			echo "</details>"
 			echo
@@ -5846,6 +5848,24 @@ case "${CLASSIFICATION}" in
 		ALREADY_FIXED_NEWEST="$(jq -r '.newest_commit // ""' "${ALREADY_FIXED_CHECK_FILE:-/dev/null}" 2>/dev/null || echo "")"
 		ALREADY_FIXED_PARK_HELPER="$(dirname "${HEAL_PY}")/dependency_wait_resume.py"
 		ALREADY_FIXED_PARK_SKIP=""
+		# The phase of the diagnosed run (consumer wrapper names, see
+		# workflow-templates/ai-implement.yml / ai-plan.yml): the helper parks
+		# only when the item's live labels still match it.
+		ALREADY_FIXED_PARK_PHASE=""
+		case "${PAYLOAD_WORKFLOW_NAME:-}" in
+			"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
+			"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
+		esac
+		if [ -z "${ALREADY_FIXED_PARK_PHASE}" ]; then
+			case "${FIRST_WORKFLOW_NAME:-}" in
+				"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
+				"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
+			esac
+		fi
+		# Run ids of the diagnosed failure: the helper clears a stall-exhaustion
+		# ai:needs-human only when that comment lists one of them.
+		ALREADY_FIXED_PARK_RUN_IDS="$(jq -r '[.run_refs[]?.run_id | tostring | select(test("^[1-9][0-9]{0,19}$"))] | unique | .[:20] | join(",")' "${PAYLOAD_FILE}" 2>/dev/null || echo "")"
+		[[ "${ALREADY_FIXED_PARK_RUN_IDS}" =~ ^[0-9,]{0,500}$ ]] || ALREADY_FIXED_PARK_RUN_IDS=""
 		if [ "${SOURCE_REPO}" = "${SELF_REPO}" ]; then
 			ALREADY_FIXED_PARK_SKIP="self_repo"
 		elif [ "${SOURCE_KIND}" = "release_blocker" ]; then
@@ -5854,6 +5874,12 @@ case "${CLASSIFICATION}" in
 			ALREADY_FIXED_PARK_SKIP="no_issue_number"
 		elif ! [[ "${WRAPPER_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || [ "${PROGRESS_SHA}" != "${WRAPPER_SHA}" ]; then
 			ALREADY_FIXED_PARK_SKIP="no_wrapper_pin"
+		elif [ "${PROGRESS_BRANCH}" != "stable" ]; then
+			# The park waits for a wrapper sync to stable; a fix found on another
+			# heal target branch (WORKFLOW_HEAL_TARGET_BRANCH) is not on stable.
+			ALREADY_FIXED_PARK_SKIP="target_not_stable"
+		elif [ -z "${ALREADY_FIXED_PARK_PHASE}" ]; then
+			ALREADY_FIXED_PARK_SKIP="phase_unknown"
 		elif [ "${REPORT_AUTH}" = "reconstructed" ]; then
 			ALREADY_FIXED_PARK_SKIP="reconstructed"
 		elif [ "${VALIDATION_ROUTE_ARMED}" = "true" ]; then
@@ -5868,6 +5894,7 @@ case "${CLASSIFICATION}" in
 		else
 			ALREADY_FIXED_PARK_OUT="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${ALREADY_FIXED_PARK_HELPER}" park-release-fix \
 				--repo "${SOURCE_REPO}" --issue-number "${ISSUE_NUMBER}" --fix-sha "${ALREADY_FIXED_NEWEST}" --run-url "${RUN_URL}" \
+				--failed-phase "${ALREADY_FIXED_PARK_PHASE}" --run-ids "${ALREADY_FIXED_PARK_RUN_IDS}" \
 				2>"${RUNTIME_DIR}/already_fixed_park.err" | tail -n 1 || true)"
 			ALREADY_FIXED_PARK_STATUS="$(printf '%s' "${ALREADY_FIXED_PARK_OUT}" | jq -r '.status // "error"' 2>/dev/null || echo error)"
 			[[ "${ALREADY_FIXED_PARK_STATUS}" =~ ^[a-z_]{1,32}$ ]] || ALREADY_FIXED_PARK_STATUS="error"

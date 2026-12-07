@@ -1660,6 +1660,12 @@ HEAL_RELEASE_WAIT_RESUMED_RE = re.compile(
 	r"<!--\s*AI_DEPENDENCY_WAIT_RESUMED_V1 issue=([0-9]{1,10}) target=(\S{1,200}) since=(\S{1,64}) outcome=(answer|reclarify|approved)\s*-->"
 )
 HEAL_RELEASE_WAIT_SOURCE = "heal_already_fixed"
+HEAL_RELEASE_WAIT_HEADING = "Waiting on release: fix `"
+HEAL_RELEASE_WAIT_DISABLED_TOKEN = "AI_DEPENDENCY_WAIT_DISABLED_V1"
+# A later /approved or /answer (the park and escalation comments' manual
+# hand-off) ends the wait as far as stall recovery is concerned.
+HEAL_RELEASE_WAIT_MANUAL_RE = re.compile(r"(?im)^\s*/(?:approved|answer)\b")
+HEAL_RELEASE_WAIT_MAX_AGE_DAYS = 7
 
 
 def _heal_release_comment_author(comment: dict[str, Any]) -> str:
@@ -1670,7 +1676,14 @@ def _heal_release_comment_author(comment: dict[str, Any]) -> str:
 	return ""
 
 
-def heal_release_wait_pending(comments: Any, trusted_login: Any) -> bool:
+def _heal_release_max_age_days() -> int:
+	raw = os.environ.get("DEPENDENCY_WAIT_ESCALATE_DAYS", str(HEAL_RELEASE_WAIT_MAX_AGE_DAYS)).strip()
+	if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 9999:
+		return HEAL_RELEASE_WAIT_MAX_AGE_DAYS
+	return int(raw)
+
+
+def heal_release_wait_pending(comments: Any, trusted_login: Any, now: datetime | None = None, max_age_days: int | None = None) -> bool:
 	"""True when the newest trusted wait marker is a pending heal fix wait.
 
 	Stall recovery's backstop for an item whose ``AI_DEPENDENCY_WAIT_V1``
@@ -1678,20 +1691,27 @@ def heal_release_wait_pending(comments: Any, trusted_login: Any) -> bool:
 	failed: the re-approve ladder must not run while the consumer's wrapper
 	pin still lacks the fix. Accepts REST (``user.login``) and GraphQL
 	(``author.login``) comment shapes, in posting order. A marker counts only
-	from *trusted_login*; a later trusted ``AI_DEPENDENCY_WAIT_RESUMED_V1``
-	with the same ``since`` ends the wait. Malformed input returns False.
+	from *trusted_login* and only in a comment that starts with the park
+	heading. The wait ends (False) on a later trusted
+	``AI_DEPENDENCY_WAIT_RESUMED_V1`` with the same ``since``, a later trusted
+	``AI_DEPENDENCY_WAIT_DISABLED_V1`` (switch-off), a later ``/approved`` or
+	``/answer`` (manual hand-off), or once ``since`` is older than
+	``DEPENDENCY_WAIT_ESCALATE_DAYS`` (default 7), so the skip is bounded.
+	Malformed input returns False.
 	"""
 	if not isinstance(comments, list) or not isinstance(trusted_login, str) or not trusted_login:
 		return False
 	login = trusted_login.lower()
-	trusted = [
-		comment.get("body") for comment in comments
+	now = now or datetime.now(timezone.utc)
+	days = max_age_days if isinstance(max_age_days, int) and max_age_days > 0 else _heal_release_max_age_days()
+	entries = [
+		(comment.get("body"), _heal_release_comment_author(comment).lower() == login)
+		for comment in comments
 		if isinstance(comment, dict) and isinstance(comment.get("body"), str)
-		and _heal_release_comment_author(comment).lower() == login
 	]
-	for index in range(len(trusted) - 1, -1, -1):
-		body = trusted[index]
-		if "AI_DEPENDENCY_WAIT_V1" not in body:
+	for index in range(len(entries) - 1, -1, -1):
+		body, trusted = entries[index]
+		if not trusted or "AI_DEPENDENCY_WAIT_V1" not in body:
 			continue
 		matches = HEAL_RELEASE_WAIT_MARKER_RE.findall(body)
 		if not matches:
@@ -1700,13 +1720,29 @@ def heal_release_wait_pending(comments: Any, trusted_login: Any) -> bool:
 			payload = json.loads(matches[-1])
 		except ValueError:
 			return False
+		if isinstance(payload, dict) and payload.get("kind") == "release" and "fix_sha" in payload \
+			and not body.startswith(HEAL_RELEASE_WAIT_HEADING):
+			# A fix marker quoted inside another pipeline comment is not a wait.
+			continue
 		if not isinstance(payload, dict) or payload.get("kind") != "release" or payload.get("source") != HEAL_RELEASE_WAIT_SOURCE:
 			return False
 		fix_sha = payload.get("fix_sha")
 		since = payload.get("since")
 		if not isinstance(fix_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", fix_sha) or not isinstance(since, str) or not since:
 			return False
-		for later in trusted[index + 1:]:
+		try:
+			since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+		except ValueError:
+			return False
+		if since_dt.tzinfo is None or (now - since_dt).total_seconds() > days * 86400:
+			return False
+		for later, later_trusted in entries[index + 1:]:
+			if HEAL_RELEASE_WAIT_MANUAL_RE.search(later):
+				return False
+			if not later_trusted:
+				continue
+			if HEAL_RELEASE_WAIT_DISABLED_TOKEN in later:
+				return False
 			for match in HEAL_RELEASE_WAIT_RESUMED_RE.finditer(later):
 				if match.group(3) == since:
 					return False

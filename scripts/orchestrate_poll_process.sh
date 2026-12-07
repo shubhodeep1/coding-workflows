@@ -33854,6 +33854,10 @@ PY
     # resume yet). The wait label normally removes it from recovery already;
     # this backstop covers a marker whose label add failed. Reads only the
     # cached comments (no API call); any error means no skip (today's path).
+    # Python starts only when the marker token is present at all.
+    _std_heal_release_wait="false"
+    case "${comments_json}" in
+      *AI_DEPENDENCY_WAIT_V1*)
     _std_heal_release_wait="$(printf '%s' "${comments_json}" | python3 -c '
 import json, sys
 sys.path.insert(0, "scripts")
@@ -33864,6 +33868,8 @@ except ValueError:
     comments = []
 print("true" if heal_release_wait_pending(comments, sys.argv[1]) else "false")
 ' "${UNBLOCK_TRUSTED_LOGIN}" 2>/dev/null || echo "false")"
+        ;;
+    esac
     if [ "${_std_heal_release_wait}" = "true" ]; then
       echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"
       continue
