@@ -287,6 +287,7 @@ BINARY_LIMIT = 128 * 1024 * 1024
 MAX_VERSIONS = 5
 VERSION_RE = re.compile(r"0\.[0-9]{1,2}\.[0-9]{1,3}")
 SHA256_RE = re.compile(r"0x[0-9a-f]{64}")
+SOLC_INSTALL_USER_AGENT = "coding-workflows-solc-install/1"
 
 
 class InstallError(Exception):
@@ -316,7 +317,10 @@ def fetch(url, limit):
 	if not url.startswith("https://"):
 		raise ValueError("https only")
 	# Refuse an off-host redirect before following it; the check below stays.
-	with urllib.request.build_opener(AllowedHostRedirect).open(url, timeout=60) as response:
+	# binaries.soliditylang.org (Cloudflare) answers urllib's default
+	# "Python-urllib/x.y" User-Agent with 403 error 1010, so send our own.
+	request = urllib.request.Request(url, headers={"User-Agent": SOLC_INSTALL_USER_AGENT})
+	with urllib.request.build_opener(AllowedHostRedirect).open(request, timeout=60) as response:
 		final = urllib.parse.urlsplit(response.geturl())
 		if final.scheme != "https" or final.hostname != "binaries.soliditylang.org":
 			raise ValueError("redirected off binaries.soliditylang.org")

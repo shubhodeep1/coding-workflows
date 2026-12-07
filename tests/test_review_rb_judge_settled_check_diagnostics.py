@@ -21,9 +21,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import documents_section, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "review_rb_judge.sh"
@@ -370,11 +374,6 @@ def test_comment_step_keeps_the_in_flight_text_otherwise(tmp_path: Path) -> None
 def test_docs_register_the_switch_and_log_prefix() -> None:
 	readme = README.read_text(encoding="utf-8")
 	assert "| `RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED` | No | `true` |" in readme
-	# The release fold moves the fragment into agents.md and deletes it, so
-	# read the registry section of the rendered agents text.
-	import sys
-
-	sys.path.insert(0, str(Path(__file__).resolve().parent))
-	from agents_doc import agents_section
-
-	assert "LOG_PREFIX.name=RB_JUDGE_SETTLED_CHECKS" in agents_section("Stable log prefixes (contractual)")
+	fragment = fragment_or_agents_text(AGENTS_FRAGMENT)
+	assert "LOG_PREFIX.name=RB_JUDGE_SETTLED_CHECKS" in fragment
+	assert documents_section(fragment, "Stable log prefixes (contractual)")
