@@ -1477,8 +1477,10 @@ def test_lockfile_regen_granted_invalid_manifest_is_left_to_syntax_repair(tmp_pa
 
 
 @pytest.mark.parametrize("edit,expected", [
-	({"scripts": {"test": "node t.js"}, "version": "2.0.0"}, "outcome=skipped reason=workspaces"),
+	({"scripts": {"test": "node t.js"}}, "outcome=skipped reason=workspaces"),
 	({"dependencies": {"ws": "^8.18.0"}}, "outcome=failed reason=workspaces"),
+	# package-lock.json records the root name and version: not neutral for npm.
+	({"version": "2.0.0"}, "outcome=failed reason=workspaces"),
 ])
 def test_lockfile_regen_dependency_neutral_edit_of_a_skipped_project_is_not_a_failure(tmp_path, edit, expected):
 	host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
@@ -1530,3 +1532,67 @@ def test_executor_interrupt_stops_the_grant_loop_and_captures_pnpm_and_yarn_code
 	assert 'grep -oE "ERR_PNPM_[A-Z0-9_]+"' in body and "Request failed" in body
 	assert '"${container_state}" "${granted_file}"' in body
 	assert '"${plan_file}" "${workdir}"' in body
+
+
+def test_lockfile_regen_plan_accepts_a_bom_manifest(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	(work / "package.json").write_bytes(b"\xef\xbb\xbf" + b'{"name":"p","dependencies":{"ws":"^8.18.0"}}\n')
+	plan, candidates = _plan(tmp_path, work, manifest)
+	# The changed-file syntax check accepts a BOM, so it is never manifest_invalid.
+	assert [item["skip"] for item in plan] == [""]
+	assert candidates == ["package-lock.json"]
+
+
+def test_lockfile_regen_workspace_member_ties_to_the_root_lockfile(tmp_path):
+	host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json", "pkgs/a": None, "other": None})
+	(host / "package.json").write_text(json.dumps({"name": "p", "workspaces": ["pkgs/*"]}) + "\n")
+	(host / "pkgs" / "a" / "package.json").write_text('{"name":"a"}\n')
+	run("snapshot-workspace", host, work, manifest)
+	_bump(work, "pkgs/a", '{"name":"a","dependencies":{"ws":"^8.18.0"}}\n')
+	plan_path = tmp_path / "plan.json"
+	proc = run("lockfile-regen-plan", work, manifest, plan_path, host)
+	assert proc.stdout.splitlines() == ["package-lock.json"]
+	assert [(item["path"], item["lock"], item["skip"]) for item in json.loads(plan_path.read_text())] == [
+		("pkgs/a", "package-lock.json", "workspaces")]
+	granted = tmp_path / "granted.txt"
+	granted.write_text("granted package-lock.json\n")
+	stage = tmp_path / "stage"
+	stage.mkdir()
+	assert run("lockfile-regen-stage", work, plan_path, granted, stage).stdout.strip() == "0"
+	assert _handoff(stage, work, plan_path, manifest, "none") == [
+		"CODEX_ISOLATION lockfile_regen project=pkgs/a outcome=failed reason=workspaces refresh=none"]
+	assert (tmp_path / "lockfile-regen-failed-projects.txt").read_text() == "pkgs/a\n"
+
+
+def test_lockfile_regen_project_without_a_workspace_root_stays_no_lockfile(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json", "tools/x": None})
+	_bump(work, "tools/x")
+	plan, candidates = _plan(tmp_path, work, manifest)
+	assert [(item["path"], item["skip"]) for item in plan] == [("tools/x", "no_lockfile")]
+	assert candidates == []
+
+
+def test_lockfile_regen_handoff_appends_its_records(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {"a+b": "package-lock.json", "w": "package-lock.json"})
+	_bump(work, "a+b")
+	_bump(work, "w")
+	plan_path, stage, _ = _staged(tmp_path, work, manifest, {"a+b/package-lock.json": "granted", "w/package-lock.json": "granted"})
+	(tmp_path / "lockfile-regen-handed-back.txt").write_text("earlier/package-lock.json\n")
+	_resolve(stage, 0, status="resolve_failed", code="E404")
+	_resolve(stage, 1)
+	assert _handoff(stage, work, plan_path, manifest)[0].startswith("CODEX_ISOLATION lockfile_regen project=a_b outcome=failed ")
+	# A resumed run's record survives a later run on the same root.
+	assert (tmp_path / "lockfile-regen-handed-back.txt").read_text() == "earlier/package-lock.json\nw/package-lock.json\n"
+	# The exact project path, not the lossy report label.
+	assert (tmp_path / "lockfile-regen-failed-projects.txt").read_text() == "a+b\n"
+
+
+def test_repair_step_waives_only_exact_stray_failures_after_a_clean_exit():
+	repair = (REPO_ROOT / "scripts" / "implement_step_post_codex_syntax_repair.sh").read_text(encoding="utf-8")
+	assert "lockfile-regen-failed-projects.txt" in repair
+	assert '[ "${repair_direct_rc}" -eq 0 ] || repair_lockfile_regen_waivable=false' in repair
+	assert 'git diff --quiet HEAD -- "${regen_manifest}"' in repair
+	assert "clear_repair_lockfile_regen_records\n  repair_direct_rc=0" in repair
+	executor = (REPO_ROOT / "scripts" / "codex_isolated_exec.sh").read_text(encoding="utf-8")
+	assert 'rm -f -- "${root}/lockfile-regen-handed-back.txt"' not in executor
+	assert 'rm -f -- "${root}/lockfile-regen-staged-path.txt"\n\t# A signal during the last guard call' in executor

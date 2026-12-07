@@ -724,6 +724,10 @@ delta_is_substantive() {
     grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${lockfile_regen_log}" || true
     [ -n "${lockfile_regen_failed_line}" ] || lockfile_regen_failed_line="$(grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${lockfile_regen_log}" | grep -E ' outcome=failed ' | head -n 1 || true)"
     : > "${lockfile_regen_log}" || true
+    # The executor appends these records and only the syntax-repair step
+    # reads them: empty them here so they never carry this step's entries.
+    : > "${CODEX_ISOLATED_ROOT}/lockfile-regen-handed-back.txt" 2>/dev/null || true
+    : > "${CODEX_ISOLATED_ROOT}/lockfile-regen-failed-projects.txt" 2>/dev/null || true
   }
   # Writes the BLOCKED verdict for a recorded lockfile failure (salvage paths).
   write_lockfile_regen_blocked()

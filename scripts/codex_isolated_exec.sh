@@ -114,8 +114,9 @@
 #       skips: workspaces, file:, Yarn Berry, path_unsupported, unless its
 #       dependency fields are unchanged) is reported failed; an invalid
 #       manifest stays skipped for syntax repair. The exact lockfiles written
-#       back are listed in
-#       ${root}/lockfile-regen-handed-back.txt (cleared at each run).
+#       back are appended to ${root}/lockfile-regen-handed-back.txt and the
+#       exact failed project paths to ${root}/lockfile-regen-failed-projects.txt
+#       (the implement and repair steps empty both after reading).
 #       One `CODEX_ISOLATION lockfile_regen project=<dir> outcome=<ok|failed|
 #       skipped> reason=<token> refresh=<ok|failed|skipped|none>[ code=E...]`
 #       line per project is appended to ${root}/lockfile-regen.log, never to
@@ -1197,9 +1198,12 @@ lockfile_regen_phase()
 	local plan_file="${root}/lockfile-regen-plan.json" granted_file="${root}/lockfile-regen-granted.txt"
 	local stage="${root}/lock-stage" candidates grant_file guard lock_path staged container_state="none"
 	local timeout_secs="${CODEX_LOCKFILE_REGEN_TIMEOUT_SECS:-600}" regen_pid regen_rc=0 regen_report regen_started=0 regen_broker_rc=0
-	# The exact lockfiles a hand-off wrote back (read by the syntax-repair
-	# step); never left over from an earlier run on this root.
-	rm -f -- "${root}/lockfile-regen-handed-back.txt"
+	# The hand-off appends the exact lockfiles it wrote back and the exact
+	# failed project paths to ${root}/lockfile-regen-handed-back.txt and
+	# ${root}/lockfile-regen-failed-projects.txt. They are not truncated here:
+	# one syntax-repair turn can be a resumed run plus a second, fresh run on
+	# this root, and the record of the first must survive the second. The
+	# implement and repair steps empty both files when they read them.
 	case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}" in false|False|FALSE|0|no|off) return 0 ;; esac
 	# An interrupted agent turn still runs the (local) plan: its manifest edit
 	# is written back below, so every granted project it changed is reported
@@ -1250,6 +1254,8 @@ lockfile_regen_phase()
 		fi
 	done <<< "${candidates}"
 	rm -f -- "${root}/lockfile-regen-staged-path.txt"
+	# A signal during the last guard call: skip staging and the resolver too.
+	[ -z "${interrupted}" ] || container_state="interrupted"
 	[ "${container_state}" != none ] || mkdir -m 0755 "${stage}" || container_state="stage_failed"
 	staged="0"
 	if [ "${container_state}" = none ]; then

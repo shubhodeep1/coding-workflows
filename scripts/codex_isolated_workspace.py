@@ -88,7 +88,9 @@ Subcommands:
       workspaces, file_dependency, yarn_berry_unsupported) into OUT, and
       print the lockfile path of every listed project that has one (skipped
       ones too, so a granted one is reported failed) for the host's grant
-      check. With HOST (the run's snapshot source), a skipped project whose
+      check. A changed workspace member without its own lockfile is listed
+      with its workspace root's lockfile and skip workspaces. With HOST (the
+      run's snapshot source), a skipped project whose
       dependency fields and pnpm-workspace.yaml are unchanged is marked
       deps_unchanged.
 
@@ -104,8 +106,10 @@ Subcommands:
       integrity hash; a failed frozen install is refresh_failed), replace the
       existing WORK lockfile, move the refreshed
       node_modules in as a prep root (never copied back to the host), list
-      the exact lockfiles written back in lockfile-regen-handed-back.txt next
-      to PLAN, and print one `CODEX_ISOLATION lockfile_regen project=...
+      the exact lockfiles written back in lockfile-regen-handed-back.txt and
+      the exact project path of every failed line in
+      lockfile-regen-failed-projects.txt next to PLAN (both appended to; the
+      reader empties them), and print one `CODEX_ISOLATION lockfile_regen project=...
       outcome=... reason=... refresh=...[ code=...]` line per project on
       stdout. A granted project the plan skipped is reported failed, unless
       its manifest is invalid (left to syntax repair) or its dependency
@@ -997,11 +1001,23 @@ LOCKFILE_REGEN_SKIPS_NEVER_FAILED = ("manifest_invalid",)
 # (and pnpm-workspace.yaml) unchanged keeps a correct lockfile, so a granted
 # one is reported skipped, not failed (for example a `scripts` edit).
 LOCKFILE_REGEN_GRAPH_FIELDS = ("workspaces", "packageManager", "bundleDependencies", "bundledDependencies", "peerDependenciesMeta", "dependenciesMeta", "pnpm")
+# package-lock.json also records the project's own name and version (top
+# level and packages[""], or packages["<member>"] for a workspace member), so
+# for npm a change to either is not dependency-neutral. yarn.lock and
+# pnpm-lock.yaml do not record them.
+LOCKFILE_REGEN_NPM_ROOT_FIELDS = ("name", "version")
 # Verdicts of the host-side grant check (lockfile-regen-stage's GRANTED file).
 LOCKFILE_REGEN_GRANT_VERDICTS = ("granted", "no_grant", "not_in_grant")
 # Host-side file, next to PLAN, listing the exact lockfile paths the hand-off
 # wrote back (one per line); the syntax-repair step allow-lists only these.
 LOCKFILE_REGEN_HANDED_BACK = "lockfile-regen-handed-back.txt"
+# Host-side file, next to PLAN, listing the exact project directory ("." for
+# the root) of every outcome=failed report line, one per line. The report
+# line's project= label is lossy (lockfile_regen_log_path), so the
+# syntax-repair step decides rollbacks from these exact paths only. Both
+# files are appended to (one repair turn can be a resume plus a fresh run on
+# the same root); the consumer empties them after reading.
+LOCKFILE_REGEN_FAILED_PROJECTS = "lockfile-regen-failed-projects.txt"
 # npm error codes (E404, EINTEGRITY; yarn classic HTTP failures are mapped
 # to E<status> in the container) and pnpm's ERR_PNPM_* codes.
 LOCKFILE_REGEN_CODE_RE = re.compile(r"E[A-Z0-9]{2,20}|ERR_PNPM_[A-Z0-9_]{1,40}")
@@ -1022,7 +1038,13 @@ def lockfile_regen_log_path(path):
 	return re.sub(r"[^A-Za-z0-9._/-]", "_", str(path))[:200] or "_"
 
 
+# Exact project paths of the failed lines the current hand-off printed.
+lockfile_regen_failed_paths = []
+
+
 def lockfile_regen_report(path, outcome, reason, refresh="none", code=""):
+	if outcome == "failed":
+		lockfile_regen_failed_paths.append(str(path))
 	line = f"CODEX_ISOLATION lockfile_regen project={lockfile_regen_log_path(path)} outcome={outcome} reason={reason} refresh={refresh}"
 	if code and LOCKFILE_REGEN_CODE_RE.fullmatch(code):
 		line += f" code={code}"
@@ -1073,14 +1095,49 @@ def lockfile_regen_parse(data):
 	"""The parsed (unfenced) package.json object, or None."""
 	package = lockfile_regen_unfence(data)
 	try:
-		parsed = json.loads(package.decode("utf-8")) if package is not None else None
+		# utf-8-sig: a leading BOM is accepted, as npm and the changed-file
+		# syntax check (json.load on bytes) accept it; only a manifest that
+		# check also rejects is planned as manifest_invalid.
+		parsed = json.loads(package.decode("utf-8-sig")) if package is not None else None
 	except (ValueError, UnicodeError):
 		return None
 	return parsed if isinstance(parsed, dict) else None
 
 
-def lockfile_regen_graph_view(parsed):
-	return {field: parsed.get(field) for field in LOCKFILE_REGEN_DEP_FIELDS + LOCKFILE_REGEN_GRAPH_FIELDS}
+def lockfile_regen_graph_view(parsed, mode=""):
+	fields = LOCKFILE_REGEN_DEP_FIELDS + LOCKFILE_REGEN_GRAPH_FIELDS + (LOCKFILE_REGEN_NPM_ROOT_FIELDS if mode == "npm" else ())
+	return {field: parsed.get(field) for field in fields}
+
+
+def lockfile_regen_workspace_lock(work, entries, path):
+	"""(lock, mode) of the workspace root that records project PATH, or None.
+
+	A workspace member has no lockfile of its own; its dependencies live in
+	the lockfile of the nearest ancestor that has one. That ancestor counts
+	as its workspace root only when it declares workspaces (`workspaces` in
+	its package.json, or a pnpm-workspace.yaml), so a granted root lockfile
+	fails closed instead of being committed stale.
+	"""
+	if path == ".":
+		return None
+	parent = PurePosixPath(path).parent
+	while True:
+		ancestor = "." if str(parent) in ("", ".") else str(parent)
+		for lock_name, _ in NESTED_NODE_LOCKS:
+			rel = lockfile_regen_rel(ancestor, lock_name)
+			if entries.get(rel, [""])[0] != "f":
+				continue
+			pnpm_workspace = lockfile_regen_rel(ancestor, "pnpm-workspace.yaml")
+			if pnpm_workspace in entries or lockfile_regen_present(work, pnpm_workspace):
+				return rel, LOCKFILE_REGEN_MODES[lock_name]
+			parsed = lockfile_regen_parse(deps_manifest(work, lockfile_regen_rel(ancestor, "package.json")))
+			if parsed is not None and "workspaces" in parsed:
+				return rel, LOCKFILE_REGEN_MODES[lock_name]
+			# The nearest lockfile belongs to a project without workspaces.
+			return None
+		if ancestor == ".":
+			return None
+		parent = parent.parent
 
 
 def lockfile_regen_baseline(host, name, entry):
@@ -1186,7 +1243,21 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 				item["lock"], item["mode"] = rel, LOCKFILE_REGEN_MODES[lock_name]
 				break
 		if lock_data is None:
-			item["skip"] = "no_lockfile"
+			owner = lockfile_regen_workspace_lock(work, entries, path)
+			if owner is None:
+				item["skip"] = "no_lockfile"
+				continue
+			# A workspace member: its changes are recorded in the root
+			# lockfile, which the phase does not regenerate (workspaces).
+			item["lock"], item["mode"] = owner
+			item["skip"] = "workspaces"
+			member = lockfile_regen_parse(deps_manifest(work, name))
+			if member is None:
+				item["skip"] = "manifest_invalid"
+				continue
+			baseline = lockfile_regen_baseline(host, name, entries[name])
+			if baseline is not None and lockfile_regen_graph_view(baseline, item["mode"]) == lockfile_regen_graph_view(member, item["mode"]):
+				item["deps_unchanged"] = True
 			continue
 		parsed = lockfile_regen_parse(deps_manifest(work, name))
 		if parsed is None:
@@ -1194,7 +1265,7 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 			continue
 		pnpm_workspace = lockfile_regen_rel(path, "pnpm-workspace.yaml")
 		baseline = lockfile_regen_baseline(host, name, entries[name])
-		if baseline is not None and lockfile_regen_graph_view(baseline) == lockfile_regen_graph_view(parsed):
+		if baseline is not None and lockfile_regen_graph_view(baseline, item["mode"]) == lockfile_regen_graph_view(parsed, item["mode"]):
 			try:
 				workspace_now = current_state(walk_no_follow(work, pnpm_workspace))
 			except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
@@ -1286,7 +1357,7 @@ def lockfile_regen_stage(work, plan, granted, stage):
 		pnpm_pin = None
 		if item["mode"] == "pnpm":
 			try:
-				manager = json.loads(package.decode("utf-8")).get("packageManager")
+				manager = json.loads(package.decode("utf-8-sig")).get("packageManager")
 			except (ValueError, UnicodeError, AttributeError):
 				manager = None
 			pnpm_pin = LOCKFILE_REGEN_PNPM_PIN_RE.fullmatch(manager) if isinstance(manager, str) else None
@@ -1436,6 +1507,7 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container, granted=None)
 	prep_roots = data["prep_roots"]
 	roots_before = list(prep_roots)
 	handed_back = []
+	lockfile_regen_failed_paths.clear()
 	try:
 		for item in entries:
 			path = item["path"]
@@ -1517,7 +1589,11 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container, granted=None)
 		# project raised.
 		if prep_roots != roots_before:
 			manifest.write_text(json.dumps(data), encoding="utf-8")
-		Path(plan).with_name(LOCKFILE_REGEN_HANDED_BACK).write_text("".join(f"{lock}\n" for lock in handed_back), encoding="utf-8")
+		# Appended, never truncated here: the consumer empties both files.
+		with open(Path(plan).with_name(LOCKFILE_REGEN_HANDED_BACK), "a", encoding="utf-8") as sink:
+			sink.write("".join(f"{lock}\n" for lock in handed_back))
+		with open(Path(plan).with_name(LOCKFILE_REGEN_FAILED_PROJECTS), "a", encoding="utf-8") as sink:
+			sink.write("".join(f"{failed}\n" for failed in lockfile_regen_failed_paths))
 	log(f"lockfile-regen-handoff projects={len(entries)} container={container}")
 
 
