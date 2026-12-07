@@ -65,9 +65,11 @@ the network; the shell only executes.
       the verified PR head ref), `verified` (the marker only) or `unverified`.
       A missing or malformed object keeps today's re-issue unchanged. Only
       standalone, non-security issues use it. #10877: optional `lifecycle`
-      (`open|closed|merged`) and `base_exists` (`true` only) let a `descope`
-      or `operator_step` fix-up follow the owning PR (fixup_triage_route); a
-      malformed value is dropped and never makes the owner `unverified`.
+      (`open|closed|merged`), `base_exists`, `base_read_failed`,
+      `tracking_open` (`true` only) and `closed_head_ref` (an `ai/issue-<n>`
+      head) let a `descope` or `operator_step` fix-up follow the owning PR
+      (fixup_triage_route); a malformed value is dropped and never makes the
+      owner `unverified`.
       Optional `implementation_pr` (issues only, #9809): the issue's own open
       implementation PR (`impl-pr` below). For the stops in
       EXISTING_PR_ROUTED_STOPS, reset_ops then posts the judge's note on that
@@ -463,6 +465,11 @@ def _ci_owner(raw: object) -> dict | None:
 		"base_ref": base_ref if isinstance(base_ref, str) and _safe_branch_ref(base_ref) else None,
 		"lifecycle": lifecycle if lifecycle in CI_OWNER_LIFECYCLES else None,
 		"base_exists": raw.get("base_exists") is True,
+		# The closed or merged PR's `ai/issue-<n>` head the poller's binding
+		# needs; only the project route reads it.
+		"closed_head_ref": raw.get("closed_head_ref") if isinstance(raw.get("closed_head_ref"), str) and PR_FIXUP_HEAD_REF_RE.fullmatch(raw.get("closed_head_ref")) else None,
+		"base_read_failed": raw.get("base_read_failed") is True,
+		"tracking_open": raw.get("tracking_open") is True,
 	}
 
 
@@ -892,10 +899,12 @@ def fixup_head_route(ctx: dict, env: object = None) -> dict:
 def fixup_triage_route(ctx: dict, env: object = None) -> dict:
 	"""Where a standalone check-triage issue's fix-up goes (#10877); no network.
 
-	`project`: the owning PR is closed or merged into an existing
-	`orchestrator/project-<n>` branch, so the fix-up request goes to tracking
-	issue <n> (the poller files it into the current wave; no `Integration
-	branch:` line, project heads stay refused). `head`: the owning PR is open
+	`project`: the owning PR is closed or merged from an `ai/issue-<n>` head
+	into an existing `orchestrator/project-<n>` branch whose tracking issue is
+	open, so the fix-up request goes to tracking issue <n> (the poller files
+	it into the current wave; no `Integration branch:` line, project heads
+	stay refused). Any of those facts missing keeps today's fix-up, with the
+	reason logged. `head`: the owning PR is open
 	with a verified `ai/issue-<n>` head (#9938 rule). `none`: today's
 	standalone fix-up on the default branch.
 	"""
@@ -909,11 +918,23 @@ def fixup_triage_route(ctx: dict, env: object = None) -> dict:
 	if not _fixup_head_routing_enabled(env):
 		return result("none", "disabled")
 	base, lifecycle = owner.get("base_ref"), owner.get("lifecycle")
-	if lifecycle in ("closed", "merged") and isinstance(base, str) and FIXUP_PROJECT_HEAD_RE.fullmatch(base) and owner.get("base_exists") is True:
-		return result("project", "triage_pr_project_base", int(base.rsplit("-", 1)[1]))
-	if owner.get("state") == "open":
+	if lifecycle in ("closed", "merged") and isinstance(base, str) and FIXUP_PROJECT_HEAD_RE.fullmatch(base):
+		closed_head = owner.get("closed_head_ref")
+		if not (isinstance(closed_head, str) and PR_FIXUP_HEAD_REF_RE.fullmatch(closed_head)):
+			# The poller binds a project request only through an `ai/issue-<n>` head.
+			return result("none", "triage_pr_project_head_unroutable")
+		if owner.get("base_read_failed") is True:
+			return result("none", "triage_pr_base_read_failed")
+		if owner.get("base_exists") is True:
+			if owner.get("tracking_open") is not True:
+				# The poller reads requests only from open tracking issues.
+				return result("none", "triage_pr_tracking_closed")
+			return result("project", "triage_pr_project_base", int(base.rsplit("-", 1)[1]))
+	if owner.get("state") == "open" or lifecycle == "open":
 		head = owner.get("head_ref")
-		if isinstance(head, str) and PR_FIXUP_HEAD_REF_RE.fullmatch(head):
+		# Only a verified (`state == "open"`) head is routable; an open PR whose
+		# head read failed is logged as a head problem, not a base one.
+		if owner.get("state") == "open" and isinstance(head, str) and PR_FIXUP_HEAD_REF_RE.fullmatch(head):
 			return result("head", "triage_pr_open_head")
 		return result("none", "triage_pr_head_unroutable")
 	return result("none", "triage_pr_base_unroutable")
