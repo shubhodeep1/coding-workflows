@@ -1130,10 +1130,20 @@ def test_lockfile_regen_plan_skips_a_pnpm_workspace_root(tmp_path):
 	assert candidates == ["pnpm-lock.yaml"]
 
 
-def test_lockfile_regen_plan_ignores_unsafe_directory_names(tmp_path):
-	_host, work, manifest = _regen_tree(tmp_path, {" web": "package-lock.json", "web": "package-lock.json"})
-	_bump(work, " web")
-	assert _plan(tmp_path, work, manifest) == ([], [])
+def test_lockfile_regen_plan_lists_unsupported_directory_names(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {"frontend app": "package-lock.json", "web": "package-lock.json"})
+	_bump(work, "frontend app")
+	out = tmp_path / "plan.json"
+	proc = run("lockfile-regen-plan", work, manifest, out)
+	# Never dropped without a status line: planned as path_unsupported and
+	# still printed for the grant check, so a granted one fails closed.
+	assert json.loads(out.read_text()) == [
+		{"path": "frontend app", "lock": "frontend app/package-lock.json", "mode": "npm", "skip": "path_unsupported"}]
+	assert proc.stdout.splitlines() == ["frontend app/package-lock.json"]
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, {"frontend app/package-lock.json": "granted"})
+	assert staged == 0
+	assert _handoff(stage, work, plan_path, manifest, "none") == [
+		"CODEX_ISOLATION lockfile_regen project=frontend_app outcome=failed reason=path_unsupported refresh=none"]
 
 
 def test_lockfile_regen_stage_caps_only_granted_projects(tmp_path):
@@ -1450,6 +1460,73 @@ def test_lockfile_regen_handoff_lists_the_exact_lockfiles_written_back(tmp_path)
 def test_repair_step_allows_only_exact_regenerated_lockfiles_with_an_allowed_manifest():
 	repair = (REPO_ROOT / "scripts" / "implement_step_post_codex_syntax_repair.sh").read_text(encoding="utf-8")
 	assert "lockfile-regen-handed-back.txt" in repair
-	assert 'is_allowed_path "${regen_manifest}" || continue' in repair
+	assert 'if ! is_allowed_path "${regen_manifest}"; then' in repair
+	assert 'is_repair_regen_stray_lock "${changed_path}"' in repair
+	assert "repair_regen_failure_is_stray" in repair and "drop_repair_regen_stray_node_modules" in repair
 	assert "regen_project" not in repair
 	assert '> "${RUNTIME_DIR}/codex_blocked.flag"' in repair
+
+
+def test_lockfile_regen_granted_invalid_manifest_is_left_to_syntax_repair(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	_bump(work, ".", '{"name":"p",}')
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
+	assert staged == 0
+	assert _handoff(stage, work, plan_path, manifest, "none") == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=skipped reason=manifest_invalid refresh=none"]
+
+
+@pytest.mark.parametrize("edit,expected", [
+	({"scripts": {"test": "node t.js"}, "version": "2.0.0"}, "outcome=skipped reason=workspaces"),
+	({"dependencies": {"ws": "^8.18.0"}}, "outcome=failed reason=workspaces"),
+])
+def test_lockfile_regen_dependency_neutral_edit_of_a_skipped_project_is_not_a_failure(tmp_path, edit, expected):
+	host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	base = {"name": "p", "workspaces": ["pkgs/*"]}
+	(host / "package.json").write_text(json.dumps(base) + "\n")
+	run("snapshot-workspace", host, work, manifest)
+	_bump(work, ".", json.dumps({**base, **edit}))
+	plan_path = tmp_path / "plan.json"
+	run("lockfile-regen-plan", work, manifest, plan_path, host)
+	granted = tmp_path / "granted.txt"
+	granted.write_text("granted package-lock.json\n")
+	stage = tmp_path / "stage"
+	stage.mkdir()
+	assert run("lockfile-regen-stage", work, plan_path, granted, stage).stdout.strip() == "0"
+	assert _handoff(stage, work, plan_path, manifest, "none") == [f"CODEX_ISOLATION lockfile_regen project=. {expected} refresh=none"]
+
+
+def test_lockfile_regen_stage_failure_fails_only_granted_projects(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {"a": "package-lock.json", "b": "package-lock.json", "w": "package-lock.json"})
+	_bump(work, "a")
+	_bump(work, "b")
+	_bump(work, "w", '{"name":"p","workspaces":["pkgs/*"],"dependencies":{"ws":"^8.18.0"}}')
+	plan_path = tmp_path / "plan.json"
+	run("lockfile-regen-plan", work, manifest, plan_path)
+	granted = tmp_path / "granted.txt"
+	granted.write_text("granted a/package-lock.json\nnot_in_grant b/package-lock.json\nnot_in_grant w/package-lock.json\n")
+	stage = tmp_path / "stage"
+	# The stage never ran: PLAN holds no grant verdicts; GRANTED does.
+	lines = run("lockfile-regen-handoff", stage, work, plan_path, manifest, "stage_failed", granted).stdout.splitlines()
+	assert lines == [
+		"CODEX_ISOLATION lockfile_regen project=a outcome=failed reason=stage_failed refresh=none",
+		"CODEX_ISOLATION lockfile_regen project=b outcome=skipped reason=not_in_grant refresh=none",
+		"CODEX_ISOLATION lockfile_regen project=w outcome=skipped reason=workspaces refresh=none",
+	]
+
+
+def test_lockfile_regen_handoff_names_a_pnpm_error_code(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "pnpm-lock.yaml"})
+	_bump(work, ".")
+	plan_path, stage, _ = _staged(tmp_path, work, manifest, {"pnpm-lock.yaml": "granted"})
+	_resolve(stage, 0, lock_name="pnpm-lock.yaml", lock_text="# lock\n", status="resolve_failed", code="ERR_PNPM_FETCH_404")
+	assert _handoff(stage, work, plan_path, manifest) == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=resolve_failed refresh=none code=ERR_PNPM_FETCH_404"]
+
+
+def test_executor_interrupt_stops_the_grant_loop_and_captures_pnpm_and_yarn_codes():
+	body = (REPO_ROOT / "scripts" / "codex_isolated_exec.sh").read_text(encoding="utf-8")
+	assert '[ -z "${interrupted}" ] || { container_state="interrupted"; break; }' in body
+	assert 'grep -oE "ERR_PNPM_[A-Z0-9_]+"' in body and "Request failed" in body
+	assert '"${container_state}" "${granted_file}"' in body
+	assert '"${plan_file}" "${workdir}"' in body

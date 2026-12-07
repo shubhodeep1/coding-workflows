@@ -77,18 +77,64 @@ print_repair_lockfile_regen_log() {
 # exactly that path to the repair allow-list so the stray rollback below does
 # not restore the stale copy. Only when its package.json is allowed too: a
 # manifest the rollback restores takes its regenerated lockfile back with it,
-# so the pair never ends up mismatched.
+# so the pair never ends up mismatched. Such a lockfile is recorded in
+# repair_lockfile_regen_stray_locks and rolled back even when it is on the
+# allow-list itself (for example the lockfile under syntax repair).
+repair_lockfile_regen_stray_locks=""
 allow_repair_regenerated_lockfiles() {
   local regen_lock regen_manifest
+  repair_lockfile_regen_stray_locks=""
   while IFS= read -r regen_lock; do
     [ -n "${regen_lock}" ] || continue
     case "${regen_lock}" in /*|../*|*/../*|*/..|*//*) continue ;; esac
     case "$(basename -- "${regen_lock}")" in package-lock.json|yarn.lock|pnpm-lock.yaml) ;; *) continue ;; esac
     regen_manifest="$(dirname -- "${regen_lock}")/package.json"
     regen_manifest="${regen_manifest#./}"
-    is_allowed_path "${regen_manifest}" || continue
+    if ! is_allowed_path "${regen_manifest}"; then
+      repair_lockfile_regen_stray_locks="${repair_lockfile_regen_stray_locks}${regen_lock}"$'\n'
+      continue
+    fi
     grep -Fqx -- "${regen_lock}" "${ALLOW_LIST_FILE}" 2>/dev/null || printf '%s\n' "${regen_lock}" >> "${ALLOW_LIST_FILE}"
   done <<< "${repair_lockfile_regen_handed_back}"
+}
+is_repair_regen_stray_lock() {
+  [ -n "${repair_lockfile_regen_stray_locks}" ] && grep -Fqx -- "$1" <<< "${repair_lockfile_regen_stray_locks}"
+}
+# The hand-off also moved the node_modules resolved for a stray manifest into
+# the persistent sandbox. The rollback restores the manifest and lockfile, so
+# drop that dependency tree too: the next repair turn then runs without it
+# instead of against dependencies of the discarded edit. Only a real directory
+# path inside the sandbox work copy (no symlinked component) is removed.
+drop_repair_regen_stray_node_modules() {
+  local regen_lock regen_dir regen_work regen_parent
+  [ -n "${CODEX_ISOLATED_ROOT:-}" ] && [ -d "${CODEX_ISOLATED_ROOT}/work" ] || return 0
+  regen_work="$(realpath -e -- "${CODEX_ISOLATED_ROOT}/work" 2>/dev/null)" || return 0
+  while IFS= read -r regen_lock; do
+    [ -n "${regen_lock}" ] || continue
+    regen_dir="$(dirname -- "${regen_lock}")"
+    if [ "${regen_dir}" = . ]; then regen_parent="${regen_work}"; else regen_parent="${regen_work}/${regen_dir}"; fi
+    [ "$(realpath -e -- "${regen_parent}" 2>/dev/null)" = "${regen_parent}" ] || continue
+    if [ -e "${regen_parent}/node_modules" ] || [ -L "${regen_parent}/node_modules" ]; then
+      rm -rf -- "${regen_parent}/node_modules" || true
+      echo "::notice::Post-Codex syntax repair: dropped the sandbox node_modules regenerated for the rolled-back ${regen_dir}/package.json."
+    fi
+  done <<< "${repair_lockfile_regen_stray_locks}"
+}
+# A failed regeneration line whose manifest the agent changed out of scope is
+# not terminal: the stray rollback restores that manifest (its lockfile was
+# not handed back) and the next attempt runs. Any other failed line, or one
+# whose project cannot be mapped to a changed manifest, stays terminal.
+repair_regen_failure_is_stray() {
+  local regen_line="$1" regen_failed_project regen_manifest regen_base regen_current
+  regen_failed_project="${regen_line#*project=}"
+  regen_failed_project="${regen_failed_project%% *}"
+  case "${regen_failed_project}" in ""|-) return 1 ;; esac
+  if [ "${regen_failed_project}" = . ]; then regen_manifest="package.json"; else regen_manifest="${regen_failed_project}/package.json"; fi
+  is_allowed_path "${regen_manifest}" && return 1
+  [ -f "${regen_manifest}" ] && [ ! -L "${regen_manifest}" ] || return 1
+  regen_base="$(get_blob_for_source "${BASELINE_COMMIT}" "${regen_manifest}")"
+  regen_current="$(git hash-object -- "${regen_manifest}" 2>/dev/null || echo "__MISSING__")"
+  [ "${regen_base}" != "${regen_current}" ]
 }
 repair_lockfile_regen_failed=""
 emit_implement_substate() {
@@ -483,7 +529,16 @@ for attempt in $(seq 1 "${max_attempts}"); do
     env -u STAGED_SUPPORT_LEDGER -u STAGED_SUPPORT_BASE_DIR -u STAGED_SUPPORT_EDITOR_HEAD_LEDGER -u IMPLEMENT_STAGED_SUPPORT_RUN_DIR \
     bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_thread_reuse.sh" direct-run || repair_direct_rc=$?
   print_repair_lockfile_regen_log
-  repair_lockfile_regen_failed="$(printf '%s\n' "${repair_lockfile_regen_lines}" | grep -E ' outcome=failed ' | head -n 1 || true)"
+  repair_lockfile_regen_failed=""
+  while IFS= read -r repair_lockfile_regen_line; do
+    case "${repair_lockfile_regen_line}" in *" outcome=failed "*) ;; *) continue ;; esac
+    if repair_regen_failure_is_stray "${repair_lockfile_regen_line}"; then
+      echo "::warning::Post-Codex syntax repair: lockfile regeneration failed for an out-of-scope manifest edit; the stray rollback restores it (${repair_lockfile_regen_line#CODEX_ISOLATION lockfile_regen })."
+      continue
+    fi
+    repair_lockfile_regen_failed="${repair_lockfile_regen_line}"
+    break
+  done <<< "${repair_lockfile_regen_lines}"
   if [ -n "${repair_lockfile_regen_failed}" ]; then
     # Issue #10862: the repaired manifest's granted lockfile could not be
     # regenerated; a later attempt would not retry (its snapshot holds the
@@ -513,7 +568,7 @@ for attempt in $(seq 1 "${max_attempts}"); do
   tracked_strays=()
   while IFS= read -r -d '' changed_path; do
     [ -n "${changed_path}" ] || continue
-    if ! is_allowed_path "${changed_path}"; then
+    if ! is_allowed_path "${changed_path}" || is_repair_regen_stray_lock "${changed_path}"; then
       baseline_blob="$(get_blob_for_source "${BASELINE_COMMIT}" "${changed_path}")"
       if [ -f "${changed_path}" ]; then
         current_blob="$(git hash-object -- "${changed_path}" 2>/dev/null || echo "__MISSING__")"
@@ -538,6 +593,7 @@ for attempt in $(seq 1 "${max_attempts}"); do
 
   if [ "${#tracked_strays[@]}" -gt 0 ] || [ "${#untracked_strays[@]}" -gt 0 ]; then
     echo "::warning::Repair attempt ${attempt} produced out-of-scope edits. Rolling back stray files."
+    drop_repair_regen_stray_node_modules
     if [ "${#tracked_strays[@]}" -gt 0 ]; then
       restore_from_baseline=()
       remove_from_baseline=()

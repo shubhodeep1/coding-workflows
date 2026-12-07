@@ -80,15 +80,17 @@ Subcommands:
       symlinks, no .git) to TARGET; the helper mounts it read-only at SRC's
       absolute path, or places it inside a read-only workdir snapshot.
 
-  lockfile-regen-plan WORK MANIFEST OUT
+  lockfile-regen-plan WORK MANIFEST OUT [HOST]
       After an agent turn on a root prepared with --deps (issue #10862): list
       every Node project whose package.json differs from MANIFEST, with its
       existing lockfile (package-lock.json, yarn.lock or pnpm-lock.yaml) and
-      a skip reason (no_lockfile, manifest_invalid, workspaces,
-      file_dependency, yarn_berry_unsupported) into OUT, and
+      a skip reason (no_lockfile, manifest_invalid, path_unsupported,
+      workspaces, file_dependency, yarn_berry_unsupported) into OUT, and
       print the lockfile path of every listed project that has one (skipped
       ones too, so a granted one is reported failed) for the host's grant
-      check.
+      check. With HOST (the run's snapshot source), a skipped project whose
+      dependency fields and pnpm-workspace.yaml are unchanged is marked
+      deps_unchanged.
 
   lockfile-regen-stage WORK PLAN GRANTED STAGE
       Stage only package.json, the lockfile and a mode file of every project
@@ -97,15 +99,18 @@ Subcommands:
       package.json is stripped, as the syntax check does); never .npmrc,
       .yarnrc*, source or file: packages. PLAN is updated in place.
 
-  lockfile-regen-handoff STAGE WORK PLAN MANIFEST CONTAINER
+  lockfile-regen-handoff STAGE WORK PLAN MANIFEST CONTAINER [GRANTED]
       Validate each regenerated lockfile (npm: every resolved entry has an
       integrity hash; a failed frozen install is refresh_failed), replace the
       existing WORK lockfile, move the refreshed
       node_modules in as a prep root (never copied back to the host), list
       the exact lockfiles written back in lockfile-regen-handed-back.txt next
       to PLAN, and print one `CODEX_ISOLATION lockfile_regen project=...
-      outcome=... reason=... refresh=...[ code=E...]` line per project on
-      stdout. A granted project the plan skipped is reported failed.
+      outcome=... reason=... refresh=...[ code=...]` line per project on
+      stdout. A granted project the plan skipped is reported failed, unless
+      its manifest is invalid (left to syntax repair) or its dependency
+      fields are unchanged. After stage_failed, GRANTED supplies the grant
+      verdicts the stage could not record.
 
 Hidden paths: CODEX_ISOLATED_HIDE (comma-separated top-level file names,
 for example `CLAUDE.md` when the Claude engine's hide_claude_md is on) are
@@ -983,12 +988,23 @@ LOCKFILE_REGEN_PARTIAL_STATES = ("timeout", "killed", "interrupted")
 # regenerated: reported as outcome=failed, so the implement step stops with
 # BLOCKED instead of committing the manifest with a stale lockfile.
 LOCKFILE_REGEN_GRANTED_FAILURES = ("project_limit", "handoff_rejected", "stage_failed")
+# Plan skip reasons that never fail a granted project: an unparseable
+# manifest is left to the workflow's changed-file syntax check and syntax
+# repair (no resolver ran, so blaming lockfile regeneration would be wrong).
+LOCKFILE_REGEN_SKIPS_NEVER_FAILED = ("manifest_invalid",)
+# package.json fields besides LOCKFILE_REGEN_DEP_FIELDS that change what a
+# lockfile records. A plan-skipped project whose edit leaves all of them
+# (and pnpm-workspace.yaml) unchanged keeps a correct lockfile, so a granted
+# one is reported skipped, not failed (for example a `scripts` edit).
+LOCKFILE_REGEN_GRAPH_FIELDS = ("workspaces", "packageManager", "bundleDependencies", "bundledDependencies", "peerDependenciesMeta", "dependenciesMeta", "pnpm")
 # Verdicts of the host-side grant check (lockfile-regen-stage's GRANTED file).
 LOCKFILE_REGEN_GRANT_VERDICTS = ("granted", "no_grant", "not_in_grant")
 # Host-side file, next to PLAN, listing the exact lockfile paths the hand-off
 # wrote back (one per line); the syntax-repair step allow-lists only these.
 LOCKFILE_REGEN_HANDED_BACK = "lockfile-regen-handed-back.txt"
-LOCKFILE_REGEN_CODE_RE = re.compile(r"E[A-Z0-9]{2,20}")
+# npm error codes (E404, EINTEGRITY; yarn classic HTTP failures are mapped
+# to E<status> in the container) and pnpm's ERR_PNPM_* codes.
+LOCKFILE_REGEN_CODE_RE = re.compile(r"E[A-Z0-9]{2,20}|ERR_PNPM_[A-Z0-9_]{1,40}")
 LOCKFILE_REGEN_MAX_PROJECTS = 1 + MAX_NESTED_NODE_PROJECTS
 LOCKFILE_REGEN_MAX_NESTING = 64
 # Changed package.json entries listed in one plan (the plan loader's bound).
@@ -1037,6 +1053,50 @@ def lockfile_regen_project_ok(path):
 		and not any(part.startswith(".") or part == "node_modules" or not LOCKFILE_REGEN_PART_RE.fullmatch(part) for part in parts))
 
 
+def lockfile_regen_project_shape_ok(path):
+	"""A project directory find_nested_node_projects would also consider.
+
+	Wider than lockfile_regen_project_ok (any directory name characters): a
+	changed project that fails only the name check is planned as
+	path_unsupported instead of being dropped without a status line.
+	"""
+	if path == ".":
+		return True
+	parts = PurePosixPath(path).parts
+	return (readonly_allowed(path) and bool(parts) and len(parts) <= MAX_NESTED_NODE_DEPTH
+		and not PurePosixPath(path).is_absolute()
+		and not any(part.startswith(".") or part == "node_modules" for part in parts)
+		and not any(ord(char) < 0x20 or ord(char) == 0x7F for char in path))
+
+
+def lockfile_regen_parse(data):
+	"""The parsed (unfenced) package.json object, or None."""
+	package = lockfile_regen_unfence(data)
+	try:
+		parsed = json.loads(package.decode("utf-8")) if package is not None else None
+	except (ValueError, UnicodeError):
+		return None
+	return parsed if isinstance(parsed, dict) else None
+
+
+def lockfile_regen_graph_view(parsed):
+	return {field: parsed.get(field) for field in LOCKFILE_REGEN_DEP_FIELDS + LOCKFILE_REGEN_GRAPH_FIELDS}
+
+
+def lockfile_regen_baseline(host, name, entry):
+	"""The pre-run package.json of HOST (the run's snapshot source), parsed.
+
+	Only returned when its sha256 matches the MANIFEST entry, so it is the
+	exact file the agent started from; None otherwise (callers fail closed).
+	"""
+	if host is None or entry[:1] != ["f"] or len(entry) < 2:
+		return None
+	data = deps_manifest(host, name)
+	if data is None or hashlib.sha256(data).hexdigest() != entry[1]:
+		return None
+	return lockfile_regen_parse(data)
+
+
 def lockfile_regen_rel(path, name):
 	return name if path == "." else f"{path}/{name}"
 
@@ -1075,7 +1135,7 @@ def lockfile_regen_unfence(data):
 	return text.encode("utf-8")
 
 
-def lockfile_regen_plan(work, manifest, out):
+def lockfile_regen_plan(work, manifest, out, host=None):
 	"""List the Node projects whose package.json the agent changed.
 
 	Compares every pre-run package.json entry of MANIFEST with WORK. Writes
@@ -1084,7 +1144,12 @@ def lockfile_regen_plan(work, manifest, out):
 	line, for the host-side grant check; that includes projects skipped here
 	(workspaces, file_dependency, yarn_berry_unsupported, manifest_invalid),
 	so a granted one is reported failed instead of skipped. Reads file names
-	and manifests only.
+	and manifests only. HOST (optional) is the run's snapshot source: a
+	skipped project whose dependency fields and pnpm-workspace.yaml match the
+	pre-run package.json there gets "deps_unchanged": true (its lockfile is
+	still correct, so the hand-off reports it skipped even when granted).
+	A project whose directory name the grant guard cannot match byte for
+	byte is listed as path_unsupported rather than dropped.
 	"""
 	data = load_manifest(manifest)
 	entries = data["entries"]
@@ -1096,7 +1161,7 @@ def lockfile_regen_plan(work, manifest, out):
 		if PurePosixPath(name).name != "package.json" or entries[name][:1] != ["f"]:
 			continue
 		path = posixpath.dirname(name) or "."
-		if not readonly_allowed(name) or under_prep_root(name, prep_roots) or not lockfile_regen_project_ok(path):
+		if not readonly_allowed(name) or under_prep_root(name, prep_roots) or not lockfile_regen_project_shape_ok(path):
 			continue
 		try:
 			node = walk_no_follow(work, name)
@@ -1123,18 +1188,25 @@ def lockfile_regen_plan(work, manifest, out):
 		if lock_data is None:
 			item["skip"] = "no_lockfile"
 			continue
-		package = lockfile_regen_unfence(deps_manifest(work, name))
-		try:
-			parsed = json.loads(package.decode("utf-8")) if package is not None else None
-		except (ValueError, UnicodeError):
-			parsed = None
-		if not isinstance(parsed, dict):
+		parsed = lockfile_regen_parse(deps_manifest(work, name))
+		if parsed is None:
 			item["skip"] = "manifest_invalid"
+			continue
+		pnpm_workspace = lockfile_regen_rel(path, "pnpm-workspace.yaml")
+		baseline = lockfile_regen_baseline(host, name, entries[name])
+		if baseline is not None and lockfile_regen_graph_view(baseline) == lockfile_regen_graph_view(parsed):
+			try:
+				workspace_now = current_state(walk_no_follow(work, pnpm_workspace))
+			except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
+				workspace_now = None
+			if workspace_now == entries.get(pnpm_workspace):
+				item["deps_unchanged"] = True
+		if not lockfile_regen_project_ok(path):
+			item["skip"] = "path_unsupported"
 			continue
 		# pnpm declares workspaces in pnpm-workspace.yaml, not package.json;
 		# checked in the snapshot and in the edited work copy (the agent may
 		# have just added it).
-		pnpm_workspace = lockfile_regen_rel(path, "pnpm-workspace.yaml")
 		if "workspaces" in parsed or pnpm_workspace in entries or lockfile_regen_present(work, pnpm_workspace):
 			item["skip"] = "workspaces"
 			continue
@@ -1337,7 +1409,7 @@ def lockfile_regen_refresh(stage, work, index, path, prep_roots):
 	return "ok"
 
 
-def lockfile_regen_handoff(stage, work, plan, manifest, container):
+def lockfile_regen_handoff(stage, work, plan, manifest, container, granted=None):
 	"""Hand regenerated lockfiles and node_modules back into WORK; print one report line per project.
 
 	PLAN is the host-side list lockfile-regen-stage updated; the resolver
@@ -1345,12 +1417,21 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 	from it, and only the error code token is reported. CONTAINER is the
 	host's verdict on the container run (LOCKFILE_REGEN_CONTAINER_STATES).
 	The exact lockfile paths written back are listed in
-	LOCKFILE_REGEN_HANDED_BACK next to PLAN.
+	LOCKFILE_REGEN_HANDED_BACK next to PLAN. GRANTED (optional) is the
+	host's grant-check output: after stage_failed, when the stage never
+	recorded verdicts in PLAN, only `granted` projects are reported failed.
 	"""
 	container = str(container)
 	if container not in LOCKFILE_REGEN_CONTAINER_STATES:
 		raise Rejected("unknown container state")
 	entries = lockfile_regen_load_plan(plan)
+	verdicts = None
+	if container == "stage_failed" and granted is not None and Path(granted).is_file() and not Path(granted).is_symlink():
+		verdicts = {}
+		for line in Path(granted).read_text(encoding="utf-8").splitlines():
+			verdict, _, lock = line.partition(" ")
+			if verdict in LOCKFILE_REGEN_GRANT_VERDICTS and lock:
+				verdicts[lock] = verdict
 	data = load_manifest(manifest)
 	prep_roots = data["prep_roots"]
 	roots_before = list(prep_roots)
@@ -1358,15 +1439,25 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 	try:
 		for item in entries:
 			path = item["path"]
+			if container == "stage_failed" and verdicts is not None and item["lock"] and "grant" not in item and "index" not in item:
+				# The stage never recorded the grant: use the host's verdicts.
+				verdict = verdicts.get(item["lock"], "no_grant")
+				if item["skip"]:
+					item["grant"] = verdict
+				elif verdict != "granted":
+					item["skip"] = verdict
+			# A skip the lockfile does not depend on (unchanged dependency
+			# fields, or an invalid manifest left to syntax repair) never fails.
+			exempt = item["skip"] in LOCKFILE_REGEN_SKIPS_NEVER_FAILED or item.get("deps_unchanged") is True
 			if item["skip"]:
-				if item["skip"] in LOCKFILE_REGEN_GRANTED_FAILURES or item.get("grant") == "granted":
+				if item["skip"] in LOCKFILE_REGEN_GRANTED_FAILURES or (item.get("grant") == "granted" and not exempt):
 					# A granted lockfile whose changed manifest was not
 					# regenerated, also for a project the plan cannot regenerate
 					# (workspaces, file:, Yarn Berry, invalid manifest): failed,
 					# so the implement step stops with BLOCKED.
 					lockfile_regen_report(path, "failed", item["skip"])
 				elif (container in ("interrupted", "stage_failed") and item["lock"] and "grant" not in item
-					and item["skip"] not in LOCKFILE_REGEN_GRANT_VERDICTS):
+					and item["skip"] not in LOCKFILE_REGEN_GRANT_VERDICTS and not exempt):
 					# The grant was never recorded (interrupted turn, failed
 					# stage): fail closed.
 					lockfile_regen_report(path, "failed", container)
@@ -1771,7 +1862,9 @@ def main():
 		"lockfile-regen-plan": 3, "lockfile-regen-stage": 4, "lockfile-regen-handoff": 5}
 	if command not in arity or (len(sys.argv) != arity[command] + 2
 		and not (command == "export-oversized" and len(sys.argv) == 8)
-		and not (command == "seed-git" and len(sys.argv) == 5)):
+		and not (command == "seed-git" and len(sys.argv) == 5)
+		and not (command == "lockfile-regen-plan" and len(sys.argv) == 6)
+		and not (command == "lockfile-regen-handoff" and len(sys.argv) == 8)):
 		print("usage: codex_isolated_workspace.py <snapshot-readonly|export-oversized|snapshot-workspace|prep-finalize|stage-deps|handoff-nested-deps|transfer|seed-git|copy-include|lockfile-regen-plan|lockfile-regen-stage|lockfile-regen-handoff> ARGS", file=sys.stderr)
 		raise SystemExit(2)
 	args = [Path(value) for value in sys.argv[2:]]
@@ -1804,7 +1897,7 @@ def main():
 		elif command == "lockfile-regen-stage":
 			lockfile_regen_stage(*args)
 		elif command == "lockfile-regen-handoff":
-			lockfile_regen_handoff(*args[:4], sys.argv[6])
+			lockfile_regen_handoff(*args[:4], sys.argv[6], *args[5:])
 		else:
 			copy_include(*args)
 	except (OSError, ValueError, UnicodeError, Rejected, subprocess.CalledProcessError) as exc:

@@ -111,8 +111,10 @@
 #       CODEX_LOCKFILE_REGEN_TIMEOUT_SECS (default 600, clamped to 60-900).
 #       A granted project that could not be regenerated (resolver, frozen
 #       install, project_limit, timeout, interrupt, or a project the plan
-#       skips: workspaces, file:, Yarn Berry, invalid manifest) is reported
-#       failed. The exact lockfiles written back are listed in
+#       skips: workspaces, file:, Yarn Berry, path_unsupported, unless its
+#       dependency fields are unchanged) is reported failed; an invalid
+#       manifest stays skipped for syntax repair. The exact lockfiles written
+#       back are listed in
 #       ${root}/lockfile-regen-handed-back.txt (cleared at each run).
 #       One `CODEX_ISOLATION lockfile_regen project=<dir> outcome=<ok|failed|
 #       skipped> reason=<token> refresh=<ok|failed|skipped|none>[ code=E...]`
@@ -1210,7 +1212,9 @@ lockfile_regen_phase()
 	[ "${timeout_secs}" -ge 60 ] || timeout_secs=60
 	[ "${timeout_secs}" -le 900 ] || timeout_secs=900
 	rm -rf -- "${stage}" "${plan_file}" "${granted_file}"
-	candidates="$(workspace_py lockfile-regen-plan "${root}/work" "${root}/manifest.json" "${plan_file}" 2>>"${detail_log}")" || {
+	# ${workdir} is this run's snapshot source (unchanged until the transfer
+	# below): the plan compares a skipped project's dependency fields with it.
+	candidates="$(workspace_py lockfile-regen-plan "${root}/work" "${root}/manifest.json" "${plan_file}" "${workdir}" 2>>"${detail_log}")" || {
 		echo "CODEX_ISOLATION lockfile_regen project=- outcome=failed reason=plan_failed refresh=none" >> "${regen_log}"
 		lockfile_regen_active=""
 		return 0
@@ -1227,6 +1231,9 @@ lockfile_regen_phase()
 		container_state="interrupted"
 	fi
 	[ -n "${interrupted}" ] || while IFS= read -r lock_path; do
+		# A signal during the grant checks: stop here and skip staging and
+		# the resolver, so the write-back starts inside the kill grace window.
+		[ -z "${interrupted}" ] || { container_state="interrupted"; break; }
 		[ -n "${lock_path}" ] || continue
 		if [ -z "${grant_file}" ] || [ -L "${grant_file}" ] || [ ! -f "${grant_file}" ] || ! grep -q '[^[:space:]]' "${grant_file}" 2>/dev/null \
 			|| [ ! -f "${guard}" ] || [ -L "${guard}" ]; then
@@ -1319,7 +1326,14 @@ lockfile_regen_phase()
 								(cd "${project_dir}" && npx --yes yarn install --ignore-scripts --non-interactive) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed ;;
 							*) regen_status=resolve_failed ;;
 						esac
-						grep -oE "npm (ERR!|error) code E[A-Z0-9]+" "${project_dir}resolve.log" 2>/dev/null | head -n 1 | awk "{print \$NF}" > "${project_dir}error-code" || true
+						# One error token for the report: an npm code, a pnpm
+						# ERR_PNPM_* code, or a yarn classic HTTP status as E<status>.
+						# The host keeps it only when it matches its own pattern.
+						{
+							grep -oE "npm (ERR!|error) code E[A-Z0-9]+" "${project_dir}resolve.log" 2>/dev/null | awk "{print \$NF}"
+							grep -oE "ERR_PNPM_[A-Z0-9_]+" "${project_dir}resolve.log" 2>/dev/null
+							grep -oE "Request failed [^0-9]{0,3}[0-9]{3}" "${project_dir}resolve.log" 2>/dev/null | grep -oE "[0-9]{3}$" | sed "s/^/E/"
+						} | head -n 1 > "${project_dir}error-code" || true
 						printf "%s\n" "${regen_status}" > "${project_dir}status"
 						cat "${project_dir}resolve.log" 2>/dev/null || true
 					done
@@ -1348,7 +1362,7 @@ lockfile_regen_phase()
 			deps_broker_stop
 		fi
 	fi
-	regen_report="$(workspace_py lockfile-regen-handoff "${stage}" "${root}/work" "${plan_file}" "${root}/manifest.json" "${container_state}" 2>>"${detail_log}")" \
+	regen_report="$(workspace_py lockfile-regen-handoff "${stage}" "${root}/work" "${plan_file}" "${root}/manifest.json" "${container_state}" "${granted_file}" 2>>"${detail_log}")" \
 		|| regen_report="CODEX_ISOLATION lockfile_regen project=- outcome=failed reason=handoff_rejected refresh=none"
 	[ -z "${regen_report}" ] || printf '%s\n' "${regen_report}" >> "${regen_log}"
 	rm -rf -- "${stage}" "${plan_file}" "${granted_file}"
