@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:4483-4546 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: With the attempt journal enabled and no journal comment yet, the journal step posts an \"AI attempt journal\" comment after the base-missing hand-off comment, and the unblock judge then uses that journal comment as the failure reason.\n  WHY: scripts/unblock_judge.sh:2191-2200 picks the newest pipeline comment without excluding journals, so the fingerprint at lines 3460-3461 is keyed on the generic heading instead of the base-missing reason. Severity is MAJOR in both sources. anthropic_claude-opus-5_5 reviewed this and dropped it as pre-existing and not specific to this PR.\n- .github/workflows/implement.yml:4483-4511 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: On a core-profile installation with no unblock judge, the hand-off step reports success after applying ai:blocked, so the issue stays blocked with nothing to pick it up.\n  WHY: workflow-templates/profiles/core.txt:1-8 and README.md:1667-1679 show the core manifest ships Implement but neither the poller nor the judge dispatch wrapper.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: For a non-default PR base, check the exact ref at repos/<repo>/git/ref/heads/<PR_BASE_BRANCH>.\n  expected_change_site: .github/workflows/implement.yml:4331-4344, pr_base_handoff_if_missing\n  confidence=4\n  flagged_by: [openai_gpt-6_2-sol]\n  EVIDENCE: The helper calls branches/<ref> and discards the returned name, so a redirected renamed branch counts as existing, and tests/test_implement_pr_create_base_missing.py:73-94 stubs only direct branches/<ref> responses.\n- requirement: A base-ref read error other than a confirmed 404 must fail closed with exit 1.\n  expected_change_site: .github/workflows/implement.yml:4351-4355, the base preflight and its caller\n  confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  EVIDENCE: A non-404 read failure logs a warning and returns 0, so the caller proceeds to gh pr create and can exit successfully, and tests/test_implement_pr_create_base_missing.py:251-261 pairs the read failure with a failing create, so it does not cover this path.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- .github/workflows/implement.yml:4491-4492, 4513-4546 | severity=high | confidence=5\n  PROBLEM: When the attempt journal is enabled and the issue has no journal yet, the journal comment is posted after the missing-base comment and becomes the judge's failure reason.\n  WHY: scripts/attempt_journal.py:336-346,683-686 creates a new \"AI attempt journal\" comment, and scripts/unblock_judge.sh:2191-2200 selects the newest pipeline comment without excluding journals. The fingerprint at lines 3460-3461 feeds scripts/unblock_ledger.py:1005-1009,1042-1068.\n- .github/workflows/implement.yml:4483-4511 | severity=high | confidence=5\n  PROBLEM: The workflow reports a successful hand-off even on a fresh core-profile installation, where there is no unblock judge to receive it.\n  WHY: workflow-templates/profiles/core.txt:1-8 and README.md:1667-1679 show the core manifest ships neither the poller nor the judge dispatch wrapper, so the issue stays ai:blocked until someone intervenes.\n- TASK_GAP:\n  Requirement: For a non-default PR base, check the exact ref at repos/<repo>/git/ref/heads/<PR_BASE_BRANCH>.\n  Expected change site: .github/workflows/implement.yml:4331-4344, pr_base_handoff_if_missing\n  Evidence of absence: The helper calls branches/<ref> and discards the returned name, so a redirected renamed branch counts as existing. tests/test_implement_pr_create_base_missing.py:73-94 stubs only direct branches/<ref> responses.\n  severity=high | ISSUE_CONFIDENCE: 4\n- TASK_GAP:\n  Requirement: A base-ref read error other than a confirmed 404 must fail closed with exit 1.\n  Expected change site: .github/workflows/implement.yml:4351-4355, the base preflight and its caller\n  Evidence of absence: A non-404 read failure logs a warning and returns 0, and the caller proceeds to gh pr create. tests/test_implement_pr_create_base_missing.py:251-261 does not exercise this path.\n  severity=high | ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:4491-4493, 4513-4524 | severity=high | confidence=4\n  PROBLEM: On the base-missing hand-off path with PERSIST_JOURNAL_ENABLED=true and no prior journal comment, the journal step posts its \"### AI attempt journal\" comment after the hand-off marker comment, and the judge's evidence reason becomes \"AI attempt journal\".\n  WHY: scripts/attempt_journal.py:72 and :683-686 post a new journal comment, and scripts/unblock_judge.sh:2192-2200 does not exclude it. The fingerprint at :3460-3461 and the ledger history are therefore keyed on a constant instead of the base-missing reason, and tests/test_implement_pr_create_base_missing.py:239-252 does not cover the journal comment.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "427ad5cba973df3cb55c5d4626f97794305b654eaf3152cefb135ffe8393f94c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10873,
+    "run_id": "47923175780",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47923175780",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207215922_973d92f2e5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10873,
+    "run_id": "47923175780"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T21:59:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
