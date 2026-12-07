@@ -1688,7 +1688,9 @@ rb_judge_fix_no_change_item_blocking()
 {
   local item="${1-}"
   if grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" <<< "${item}"; then
-    grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE}" <<< "${item}"
+    # Markdown emphasis (`**BLOCKER**:`, `_HIGH_`) is dropped first, so
+    # "NIT: wording. **BLOCKER**: missing stub" still blocks (fail closed).
+    grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE}" <<< "${item//[*_]/}"
   else
     grep -qiwE 'blocker|critical|high|major' <<< "${item}"
   fi
@@ -1742,13 +1744,16 @@ rb_judge_remaining_severity_class()
 
 # Prints the remaining-issue items a retry pass must fix: the blocking items
 # (rb_judge_fix_no_change_item_blocking, so a BLOCKER sharing a line with an
-# earlier NIT item is kept), or the whole summary when none names one.
+# earlier NIT item is kept), or the whole summary when none names one. An
+# empty summary (unclassified, AD-2) gets a fixed pointer to the judge context.
 rb_judge_fix_no_change_targets()
 {
   local text="${RB_REMAINING:-}" lines=""
   lines="$(rb_judge_fix_no_change_blocking_items "${text}")"
   if [ -n "${lines}" ]; then
     printf '%s\n' "${lines}"
+  elif [ -z "${text//[[:space:]]/}" ]; then
+    printf '%s\n' "The judge named no remaining issues. Re-check the blocking findings in the judge context above and fix them."
   else
     printf '%s\n' "${text}"
   fi
@@ -1919,6 +1924,36 @@ rb_judge_fix_no_change_restore_cleanup()
   return "${restore_rc}"
 }
 
+# A fix pass that only creates files stages nothing (`git add -u`), so it
+# reaches the in-run retry with those files still on disk; the retry would see
+# them and could commit an import of a file that is never committed. Removes
+# the untracked files (git ls-files --others --exclude-standard) that are not
+# in the NUL-separated list $1 taken before the first pass, leaving paths under
+# RUNTIME_DIR alone. Returns 1 when either list cannot be read or a removal
+# fails; the caller then records the round instead of retrying.
+rb_judge_fix_no_change_drop_new_untracked()
+{
+  local baseline="${1:-}" now_file="" path="" dropped=0
+  local -A rb_fnc_known_untracked=()
+  [ -n "${baseline}" ] && [ -f "${baseline}" ] || return 1
+  now_file="${baseline}.now"
+  git ls-files --others --exclude-standard -z > "${now_file}" 2>/dev/null || return 1
+  while IFS= read -r -d '' path; do
+    rb_fnc_known_untracked["${path}"]=1
+  done < "${baseline}"
+  while IFS= read -r -d '' path; do
+    [ -z "${rb_fnc_known_untracked["${path}"]+x}" ] || continue
+    if [ -n "${RUNTIME_DIR:-}" ]; then
+      case "${PWD%/}/${path}" in "${RUNTIME_DIR%/}"/*) continue ;; esac
+    fi
+    rm -f -- "${path}" || return 1
+    dropped="$((dropped + 1))"
+  done < "${now_file}"
+  rm -f -- "${now_file}"
+  [ "${dropped}" -eq 0 ] || echo "Removed ${dropped} untracked file(s) the previous fix pass created; new files are never committed by a judge fix."
+  return 0
+}
+
 # Logs the start of retry pass <attempt> (1-based).
 rb_judge_fix_no_change_retry_log()
 {
@@ -2009,6 +2044,9 @@ rb_judge_fix_no_change_terminal_check()
     return 0
   fi
   trusted="$(rb_judge_fix_no_change_field "${RB_FIX_NO_CHANGE_SCAN}" trusted)"
+  # Without a marker the budget was spent on [judge-fix] commits; the
+  # pre-#10738 "final fix means merge" path then stays as it was for every
+  # summary (#10738 covers only fix passes that changed nothing).
   [[ "${trusted}" =~ ^[0-9]+$ ]] && [ "${trusted}" -gt 0 ] || return 0
   RB_FIX_NO_CHANGE_TERMINAL_HOLD="true"
   echo "Judge returned 'fix' on the final attempt, but a fix pass on this PR already made no changes and blocking items remain; holding the terminal merge of head ${RB_JUDGED_HEAD_SHA}."
@@ -4760,6 +4798,10 @@ case "${RB_ACTION}" in
       # run; the loop body keeps its original indentation.
       rb_fix_pass_no=0
       RB_FIX_NO_CHANGE_TARGETS_FILE="${RUNTIME_DIR}/rb_fix_no_change_targets.txt"
+      # Untracked files before the first pass; a retry drops any the pass adds.
+      RB_FIX_UNTRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_untracked_baseline.txt"
+      git ls-files --others --exclude-standard -z > "${RB_FIX_UNTRACKED_BASELINE_FILE}" 2>/dev/null \
+        || RB_FIX_UNTRACKED_BASELINE_FILE=""
       while :; do
       # Re-run the judge in editing mode on the PR branch
       RB_FIX_PROMPT="${RUNTIME_DIR}/rb_fix_prompt.txt"
@@ -4780,7 +4822,8 @@ case "${RB_ACTION}" in
         echo
         if [ "${rb_fix_pass_no}" -gt 0 ]; then
           echo "=== PREVIOUS FIX PASS MADE NO CHANGES ==="
-          echo "The previous fix pass in this run changed no file, so the blocking issues below are still present."
+          echo "The previous fix pass in this run made no committable change (new files it created were removed: a judge fix never commits new files), so the blocking issues below are still present."
+          echo "Edit existing tracked files."
           echo "Fix each of them now with a concrete file edit; do not finish without a successful write."
           rb_judge_fix_no_change_targets > "${RB_FIX_NO_CHANGE_TARGETS_FILE}" 2>/dev/null || : > "${RB_FIX_NO_CHANGE_TARGETS_FILE}"
           emit_review_rb_untrusted_file "REMAINING BLOCKING ISSUES" "${RB_FIX_NO_CHANGE_TARGETS_FILE}" 8000
@@ -5055,6 +5098,11 @@ ${RB_FIX_DESC}"
           rb_fix_no_change_decision="$(rb_judge_fix_no_change_decide "${rb_fix_pass_no}")"
           if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
             rb_fix_pass_no="$((rb_fix_pass_no + 1))"
+            if ! rb_judge_fix_no_change_drop_new_untracked "${RB_FIX_UNTRACKED_BASELINE_FILE:-}"; then
+              echo "::warning::Could not drop the untracked files of the previous fix pass; recording the no-change round instead of retrying."
+              rb_judge_fix_no_change_fail fix_pass
+              break
+            fi
             if ! rb_judge_fix_no_change_restore_cleanup; then
               rb_judge_fix_no_change_fail fix_pass
               break

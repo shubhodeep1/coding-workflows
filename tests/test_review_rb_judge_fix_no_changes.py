@@ -176,6 +176,11 @@ def _stdout_value(run: dict, key: str) -> str:
 	("NIT: wording. Critical.", "blocking 1"),
 	("NIT: wording. High-level docs", "nonblocking 0"),
 	("LOW: severity higher than expected wording", "nonblocking 0"),
+	# Markdown emphasis around a blocking label inside a labelled item still blocks.
+	("NIT: wording. **BLOCKER**: missing test stub", "blocking 1"),
+	("NIT: wording, SEVERITY: **HIGH**", "blocking 1"),
+	("LOW: typo; NIT: *(major)* regression", "blocking 1"),
+	("NIT: rename `_high_level` helper", "nonblocking 0"),
 ])
 def test_severity_classifier(tmp_path: Path, summary: str, expected: str) -> None:
 	run = _run(tmp_path, 'echo "CLASS=$(rb_judge_remaining_severity_class)"', RB_REMAINING=summary)
@@ -302,7 +307,8 @@ def _site(message: str) -> str:
 	return text[start:end]
 
 
-LOOP = 'rb_fix_pass_no=0\npasses=0\nwhile :; do\npasses=$((passes + 1))\n{site}\necho MERGE_PATH\nbreak\ndone\necho "PASSES=${{passes}}"\n'
+# The retry drops untracked files, so the loop runs in a scratch repo, never the checkout.
+LOOP = 'cd "${{RUNTIME_DIR}}" && git init -q . && RB_FIX_UNTRACKED_BASELINE_FILE="${{RUNTIME_DIR}}/baseline" && : > "${{RB_FIX_UNTRACKED_BASELINE_FILE}}"\nrb_fix_pass_no=0\npasses=0\nwhile :; do\npasses=$((passes + 1))\n{site}\necho MERGE_PATH\nbreak\ndone\necho "PASSES=${{passes}}"\n'
 
 
 @pytest.mark.parametrize("message", SITES)
@@ -369,6 +375,40 @@ def test_retry_targets_keep_a_blocker_sharing_a_line_with_a_nit(tmp_path: Path) 
 	summary = "NIT: rename variable; BLOCKER: tests fail with NameError\n- LOW: typo. HIGH: broken import"
 	run = _run(tmp_path, "rb_judge_fix_no_change_targets", RB_REMAINING=summary)
 	assert run["result"].stdout.splitlines() == ["BLOCKER: tests fail with NameError", "- LOW: typo. HIGH: broken import"]
+
+
+@pytest.mark.parametrize("summary", ["", "  \n"])
+def test_retry_targets_point_at_the_judge_context_for_an_empty_summary(tmp_path: Path, summary: str) -> None:
+	run = _run(tmp_path, "rb_judge_fix_no_change_targets", RB_REMAINING=summary)
+	assert "Re-check the blocking findings in the judge context above" in run["result"].stdout
+
+
+def test_retry_drops_untracked_files_the_previous_pass_created(tmp_path: Path) -> None:
+	work = tmp_path / "work"
+	work.mkdir()
+	runtime = work / "runtime"
+	runtime.mkdir()
+	tail = (
+		f'cd "{work}"\ngit init -q . && git config user.email t@t.invalid && git config user.name t\n'
+		'echo a > tracked.py && git add tracked.py && git commit -qm init\n'
+		'echo ctx > agents.md\n'
+		'base="${RUNTIME_DIR}/baseline"; git ls-files --others --exclude-standard -z > "${base}"\n'
+		'mkdir -p pkg && echo h > pkg/helper.py && echo "x y" > "new file.txt"\n'
+		'if rb_judge_fix_no_change_drop_new_untracked "${base}"; then echo DROP=ok; else echo DROP=failed; fi\n'
+		'if rb_judge_fix_no_change_drop_new_untracked ""; then echo EMPTY=ok; else echo EMPTY=failed; fi\n'
+	)
+	run = _run(tmp_path, tail, RUNTIME_DIR=str(runtime))
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert _stdout_value(run, "DROP") == "ok"
+	assert _stdout_value(run, "EMPTY") == "failed"
+	assert not (work / "pkg" / "helper.py").exists()
+	assert not (work / "new file.txt").exists()
+	assert (work / "agents.md").read_text(encoding="utf-8") == "ctx\n"
+	assert (work / "tracked.py").exists()
+	text = _text()
+	drop = text.index('if ! rb_judge_fix_no_change_drop_new_untracked "${RB_FIX_UNTRACKED_BASELINE_FILE:-}"; then')
+	assert drop < text.index("if ! rb_judge_fix_no_change_restore_cleanup; then") < text.index('echo "Judge staged no effective changes. Treating as merge."')
+	assert text.index('RB_FIX_UNTRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_untracked_baseline.txt"') < text.index("      while :; do\n")
 
 
 def test_failed_cleanup_restore_records_fix_failed(tmp_path: Path) -> None:
