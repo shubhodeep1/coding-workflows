@@ -16966,13 +16966,15 @@ def _no_labels_state_body_10337() -> str:
 	)
 
 
-def _run_standalone_marker_enrollment_tick_10337(marker_comment: str | dict) -> dict:
+def _run_standalone_marker_enrollment_tick_10337(
+	marker_comment: str | dict, labels_830: list[str] | None = None,
+) -> dict:
 	# Issue 830 carries no pipeline label; only the marker search returns it.
 	return _run_poller(
 		state=_base_state(status="complete"),
 		enable_validation="false",
 		max_validate_cycles="3",
-		issue_labels={10: ["ai:merged"], 830: []},
+		issue_labels={10: ["ai:merged"], 830: list(labels_830 or [])},
 		issue_comments={830: [marker_comment]},
 		mock_gh_issue_list_label_filter=True,
 		enable_stall_human_terminalization="false",
@@ -17086,6 +17088,18 @@ def test_standalone_state_exact_shape_selector_flag_off_keeps_substring_match_10
 		result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", off_value)
 		assert result.stdout.strip() == "15", off_value
 		assert "::warning::" not in result.stderr
+		# A newest mid-line quote proves the legacy match-anywhere behaviour.
+		midline = _exact_shape_fixture_comments_10343() + [
+			{"id": 16, "created_at": "2026-12-03T00:00:00Z", "user": {"login": "pipeline-bot"},
+				"body": _quoted_marker_plan_body_10343()},
+		]
+		mid = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718(
+				"pipeline-bot", midline, "_extract_standalone_state_comment_id_from_comments", off_value,
+			)],
+			capture_output=True, text=True, check=False,
+		)
+		assert mid.returncode == 0 and mid.stdout.strip() == "16", (off_value, mid.stderr)
 	# Any other value is off and warns on stderr only.
 	invalid = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", "maybe")
 	assert invalid.stdout.strip() == "15"
@@ -17146,10 +17160,12 @@ def test_standalone_state_quoted_marker_plan_comment_not_patched_10343():
 	plan_comments = [c for c in comments if "ai:plan-proposal:v1" in str(c.get("body", ""))]
 	assert len(plan_comments) == 1, log
 	assert plan_comments[0]["body"] == plan_body, log
+	# The mock makes the quoting plan pipeline-authored too, so count only
+	# comments in the writer's shape (open-marker first line).
 	pipeline_states = [
 		comment for comment in comments
 		if (comment.get("user") or {}).get("login") == "github-actions[bot]"
-		and "AI_STANDALONE_STALL_STATE_V1" in str(comment.get("body", ""))
+		and str(comment.get("body", "")).startswith(_STATE_MARKER_OPEN_10343 + "\n")
 	]
 	state = _extract_latest_standalone_state(pipeline_states)
 	assert state is not None, log
@@ -17179,6 +17195,19 @@ def test_standalone_marker_enrollment_requires_exact_shape_10343():
 	control = _run_standalone_marker_enrollment_tick_10337(_no_labels_state_body_10337())
 	control_log = control["stdout"] + control["stderr"]
 	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+def test_standalone_marker_enrollment_non_pipeline_label_requires_exact_shape_10343():
+	# #10343: a non-pipeline label (e.g. `bug`) must not count as a pipeline
+	# label, so a quote-only issue the marker search returns is still skipped.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_standalone_marker_enrollment_tick_10337(plan_body, ["bug"])
+	log = result["stdout"] + result["stderr"]
+	assert "STALL_SKIP issue=830 reason=marker_not_exact_shape action=none" in log, log
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == plan_body, log
 
 
 def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():

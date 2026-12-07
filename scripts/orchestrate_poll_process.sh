@@ -33588,12 +33588,6 @@ run_standalone_stall_recovery() {
     if _security_audit_tracker_stall_guard "${issue_num}" "${labels_json}" "${pipeline_labels}"; then
       continue
     fi
-    has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[] | select($wanted | index(.))] | length')"
-    # Security (#10337): any commenter can post an enrollment marker, so a
-    # comment enrolls the issue only when it is trusted: the state marker must
-    # come from the pipeline login (the same filter the #9718 state parsers
-    # use; an empty login trusts none), and the clarification marker from the
-    # pipeline login or an OWNER/MEMBER/COLLABORATOR author.
     # #10343: the state marker counts only in the exact shape the writer
     # posts (see _standalone_state_exact_shape_selector_enabled); with the
     # flag off the pre-#10343 substring match runs.
@@ -33601,6 +33595,23 @@ run_standalone_stall_recovery() {
     if _standalone_state_exact_shape_selector_enabled; then
       _std_marker_exact="true"
     fi
+    if [ "${_std_marker_exact}" = "true" ]; then
+      # #10343: count only labels that are in pipeline_labels. The legacy
+      # filter's `$wanted | index(.)` searches $wanted for itself (always 0,
+      # truthy), so any label (e.g. `bug`) skipped the enrollment gate below
+      # for an issue the marker search returned because a comment quoted the
+      # marker. Labels may be names or {name} objects; a jq failure counts 0
+      # (fail closed: the issue then needs a trusted marker to enroll).
+      has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[]? | (if type == "object" then .name else . end) as $n | select($n != null and ($wanted | any(. == $n)))] | length' 2>/dev/null || echo 0)"
+      [[ "${has_pipeline_label}" =~ ^[0-9]+$ ]] || has_pipeline_label=0
+    else
+      has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[] | select($wanted | index(.))] | length')"
+    fi
+    # Security (#10337): any commenter can post an enrollment marker, so a
+    # comment enrolls the issue only when it is trusted: the state marker must
+    # come from the pipeline login (the same filter the #9718 state parsers
+    # use; an empty login trusts none), and the clarification marker from the
+    # pipeline login or an OWNER/MEMBER/COLLABORATOR author.
     has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_marker_exact}" '[.[] | select(
         (((.body // "") as $b | if $exact == "true" then (($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $smarker) and (([$l[] | select(length > 0)] | last) == $sclose)) else ($b | contains($smarker)) end)
           and ($login != "") and ((.user.login // "") == $login))
