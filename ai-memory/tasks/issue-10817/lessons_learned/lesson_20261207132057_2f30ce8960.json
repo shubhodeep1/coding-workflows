@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-07T13:20:57Z",
+  "issue_number": 10817,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/stage_workflow_support.sh:1202-1218; cited_path=scripts/stage_workflow_support.sh (stage_required_entry, required_scripts loop at lines 1202-1205); files_touched=agents.d/10817-validation-consumer-renderer.md, changelog.d/10817-validation-renderer-and-text-override-json.md, scripts/stage_workflow_support.sh, tests/test_repo_checks_text_override_json.py, tests/test_validate_workflow_validate_bootstrap.py, workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2.",
+  "phase": "review_autofix",
+  "pr_number": 10855,
+  "record_id": "lesson_20261207132057_2f30ce8960",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/stage_workflow_support.sh (stage_required_entry, required_scripts loop at lines 1202-1205)",
+    "scripts/stage_workflow_support.sh",
+    "agents.d/10817-validation-consumer-renderer.md",
+    "changelog.d/10817-validation-renderer-and-text-override-json.md",
+    "tests/test_repo_checks_text_override_json.py",
+    "tests/test_validate_workflow_validate_bootstrap.py",
+    "workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2"
+  ]
+}
