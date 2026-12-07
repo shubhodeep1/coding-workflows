@@ -17220,6 +17220,41 @@ def test_standalone_marker_enrollment_non_pipeline_label_requires_exact_shape_10
 	assert comments[0]["body"] == plan_body, log
 
 
+def _run_marker_beyond_window_tick_10343(old_comment: str | dict) -> dict:
+	# Issue 830 has no label; its only marker is older than the newest 100
+	# comments, so only the full-history re-check can see it.
+	fillers = [f"filler comment {i}" for i in range(100)]
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 830: []},
+		issue_comments={830: [old_comment, *fillers]},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		tracking_issues_override=[],
+		env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		mock_store_extra={"standalone_marker_search_issues": [830]},
+	)
+
+
+def test_standalone_full_history_recheck_counts_only_state_marker_10343():
+	# #10343: a trusted exact-shape state comment beyond the window enrolls.
+	state = _run_marker_beyond_window_tick_10343(_no_labels_state_body_10337())
+	state_log = state["stdout"] + state["stderr"]
+	assert "Issue #830 stuck in 'no_labels'" in state_log, state_log
+	# An old trusted clarification marker beyond the window keeps its
+	# pre-#10343 outcome: not enrolled, no state comment written.
+	clar = _run_marker_beyond_window_tick_10343({
+		"body": "<!-- ai:clarification-questions -->\nQ1: ?",
+		"author_association": "OWNER",
+	})
+	clar_log = clar["stdout"] + clar["stderr"]
+	assert "Issue #830 stuck in 'no_labels'" not in clar_log, clar_log
+	assert _reclarify_bodies_10337(clar, "830") == [], clar_log
+	assert len(clar["issues"]["830"]["comments"]) == 101, clar_log
+
+
 def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
 	# Security #10337: an outsider-authored issue in ai:awaiting-approval is
 	# never auto-approved by standalone stall recovery.

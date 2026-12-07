@@ -33633,15 +33633,25 @@ run_standalone_stall_recovery() {
     # trust + exact-shape filter. API audit (§14): the candidate batch is the
     # only earlier comment read and cannot prove a marker absent beyond 100
     # comments. A failed read keeps the skip (fail closed). Flag off: unchanged.
+    # The re-check counts only the trusted exact-shape STATE marker: an old
+    # clarification marker beyond the window keeps its pre-#10343 outcome
+    # (skip). The full history replaces comments_json only when it enrolls the
+    # issue, so the skip log below still reads the cached window as before.
     if [ "${_std_marker_exact}" = "true" ] && [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ] \
       && [ "${_standalone_staged_support_cache_available}" != "complete" ] \
       && [ "${_standalone_staged_support_comments_unavailable}" != "true" ]; then
       local _std_marker_full_comments=""
+      local _std_marker_full_count=0
+      local _std_state_marker_only_jq='[.[] | select(((.body // "") as $b | ($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $smarker) and (([$l[] | select(length > 0)] | last) == $sclose))
+          and ($login != "") and ((.user.login // "") == $login))] | length'
       if _std_marker_full_comments="$(_security_dependency_complete_comments "${issue_num}" "${comments_json}" "${_standalone_staged_support_cache_available}")"; then
-        comments_json="${_std_marker_full_comments}"
-        _standalone_staged_support_cache_available="complete"
-        has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_marker_exact}" "${_std_marker_jq}" 2>/dev/null || echo 0)"
-        [[ "${has_marker}" =~ ^[0-9]+$ ]] || has_marker=0
+        _std_marker_full_count="$(echo "${_std_marker_full_comments}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" "${_std_state_marker_only_jq}" 2>/dev/null || echo 0)"
+        [[ "${_std_marker_full_count}" =~ ^[0-9]+$ ]] || _std_marker_full_count=0
+        if [ "${_std_marker_full_count}" -gt 0 ]; then
+          comments_json="${_std_marker_full_comments}"
+          _standalone_staged_support_cache_available="complete"
+          has_marker="${_std_marker_full_count}"
+        fi
       else
         echo "::warning::[standalone-stall] complete comment history unavailable for issue #${issue_num}; enrollment check uses the cached window." >&2
       fi
@@ -33765,7 +33775,10 @@ ${_security_dependency_release_marker}" >/dev/null; then
     elif [ "${_security_dependency_status}" = "ready" ]; then
       # An unavailable or full comment window cannot prove the release
       # marker absent. Fetch complete history only on that rare path.
-      if [ "${_standalone_staged_support_cache_available}" != "true" ] || [ "$(printf '%s' "${comments_json}" | jq 'length' 2>/dev/null || echo 100)" -ge 100 ]; then
+      # #10343: "complete" already holds the full history (a paginated read
+      # earlier this tick); do not read it a second time.
+      if [ "${_standalone_staged_support_cache_available}" != "complete" ] \
+        && { [ "${_standalone_staged_support_cache_available}" != "true" ] || [ "$(printf '%s' "${comments_json}" | jq 'length' 2>/dev/null || echo 100)" -ge 100 ]; }; then
         if ! comments_json="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments?per_page=100" 2>/dev/null | jq -s 'add // []' 2>/dev/null)"; then
           echo "STALL_SKIP issue=${issue_num} reason=security_dependency_comments_unavailable action=none"
           continue
@@ -33830,7 +33843,10 @@ ${_security_dependency_release_marker}" >/dev/null; then
           continue
         fi
         _pr_dependency_comments_complete="false"
-        if [ "${_standalone_staged_support_cache_available}" = "true" ] && [ "$(printf '%s' "${comments_json}" | jq 'length' 2>/dev/null || echo 100)" -lt 100 ]; then
+        if [ "${_standalone_staged_support_cache_available}" = "complete" ]; then
+          # #10343: already the full history from a paginated read this tick.
+          _pr_dependency_comments_complete="true"
+        elif [ "${_standalone_staged_support_cache_available}" = "true" ] && [ "$(printf '%s' "${comments_json}" | jq 'length' 2>/dev/null || echo 100)" -lt 100 ]; then
           _pr_dependency_comments_complete="true"
         fi
         if [ "${_pr_dependency_comments_complete}" != "true" ]; then
