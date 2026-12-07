@@ -40784,10 +40784,16 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     # current recorded head (a confirmed desync in its restored state file,
     # read only; no API call). update-branch or a conflict review would run on
     # that stale head, so wait until the head moves.
+    # Honours the pass's switches (guard off, idle hours 0, cap 0), so turning
+    # the pass off also releases parks restored from the cache; the file is
+    # read as the pass reads it (regular file of at most 65,536 bytes, v=1).
     _ip_hdi_state="${RUNNER_TEMP:-/tmp}/pr-head-desync-idle-poll/state.json"
     if [ "${GITHUB_REPOSITORY:-}" != "shubhodeep1/coding-workflows" ] && [ -f "${_ip_hdi_state}" ] && [ ! -L "${_ip_hdi_state}" ] \
+      && ! [[ "$(printf '%s' "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" =~ ^(false|0|no|off)$ ]] \
+      && ! [[ "${PR_HEAD_DESYNC_IDLE_HOURS:-6}" =~ ^0+$ ]] && ! [[ "${PR_HEAD_DESYNC_IDLE_MAX_PER_TICK:-10}" =~ ^0+$ ]] \
+      && [ "$(wc -c < "${_ip_hdi_state}" 2>/dev/null | tr -d '[:space:]' || echo 65537)" -le 65536 ] 2>/dev/null \
       && jq -e --arg pr "${IP_PR}" --arg head "$(_jq_field "${_ip_pr_json}" '.head.sha')" \
-        '($head | test("^[0-9a-f]{40}$")) and ((.checked[$pr] // {}) | .desync == true and .head == $head)' "${_ip_hdi_state}" >/dev/null 2>&1; then
+        '($head | test("^[0-9a-f]{40}$")) and (.v // 0) == 1 and ((.checked[$pr] // {}) | .desync == true and .head == $head)' "${_ip_hdi_state}" >/dev/null 2>&1; then
       echo "  Issue #${ip_issue}: PR #${IP_PR} is parked by the idle head-desync pass on its current head; skipping conflict dispatch (REVIEW_SWEEP_HEAD_DESYNC reason=desync_confirmed)."
       continue
     fi

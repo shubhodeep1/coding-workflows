@@ -1453,6 +1453,11 @@ def test_poller_tracking_loop_and_batch_honour_the_idle_pass() -> None:
 	loop = poller[poller.index('is ai:merge-queued (merge train); skipping conflict dispatch until released."'):]
 	loop = loop[:loop.index('pulls/${IP_PR}/update-branch"')]
 	assert "pr-head-desync-idle-poll/state.json" in loop and ".desync == true and .head == $head" in loop
+	# The skip honours the pass's switches, so turning the pass off releases parks.
+	assert '"${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"' in loop and "^(false|0|no|off)$" in loop
+	assert '"${PR_HEAD_DESYNC_IDLE_HOURS:-6}" =~ ^0+$' in loop
+	assert '"${PR_HEAD_DESYNC_IDLE_MAX_PER_TICK:-10}" =~ ^0+$' in loop
+	assert "(.v // 0) == 1" in loop and "-le 65536" in loop
 	# Final PRs are not read for the pass; the idle-only fields follow the switches.
 	assert '[[ "${_standalone_ref}" != orchestrator/project-* ]]' in poller
 	assert poller.count('[ "${_poll_hdi_fields_on}" = "true" ]') == 3
