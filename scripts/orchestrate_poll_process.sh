@@ -32560,7 +32560,9 @@ release_head_bound_needs_human_latches() {
     # own login, the same rule its writer applies; the login is resolved
     # (once per tick) only for a PR that carries such a marker.
     hl_stall_login=""
-    if printf '%s' "${hl_comments}" | grep -q 'ai:automerge-stall:v1'; then
+    # Substring test, not printf | grep -q: under pipefail an early grep
+    # match SIGPIPEs printf on a long comment list and reads as no match.
+    if [[ "${hl_comments}" == *'ai:automerge-stall:v1'* ]]; then
       unblock_trusted_login >/dev/null 2>&1 || true
       hl_stall_login="${UNBLOCK_TRUSTED_LOGIN:-}"
     fi
@@ -46491,7 +46493,8 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # authorizes a label removal. A failed marker write skips the action. An
 # alert that reached nobody while the park did not run rolls its marker back
 # to alerted=<previous> so a later cycle retries it; a failed park keeps
-# alerted=1, because the park may already have added the label. A PR with
+# alerted=1 only when ai:needs-human is on the PR afterwards (the park adds
+# the label first), and rolls back like the others otherwise. A PR with
 # more than 100 comments is acted on even when its marker is older than the
 # last 100 (at most one repeat per head: the new marker is then in view).
 # The fresh GraphQL node must still show auto-merge armed and not draft.
@@ -46544,7 +46547,10 @@ _automerge_stall_decide() {
 		| any($markers[]; .recovered == "1" and .head != $head) as $prior_recovered
 		| ([$markers[] | select(.recovered == "1") | .created | ts | select(. != null)] | min) as $first_recovery
 		| (($n.autoMergeRequest.enabledAt // null) | ts) as $armed_at
-		| ([([$failing[] | .at | ts | select(. != null)] | min), $first_recovery] | map(select(. != null)) | min) as $oldest
+		# The recovery clock extends only the integrity-only stall that
+		# recovery handles; any other failure is timed from its own entry.
+		| (if (($failing | map(.name) | unique) == [$integrity]) then $first_recovery else null end) as $recovery_clock
+		| ([([$failing[] | .at | ts | select(. != null)] | min), $recovery_clock] | map(select(. != null)) | min) as $oldest
 		| ([$armed_at, $oldest] | map(select(. != null)) | max) as $stuck
 		| {
 			number: ($n.number // null),
@@ -46598,6 +46604,7 @@ run_automerge_stall_pass() {
 	local recovery_ran park_state send_state msg_id outcome park_reason
 	local comments_ok same_head_cid alert_cid alert_rolled_back
 	local prior_rec alert_flag inbox_mode tg_text ok_batches=0
+	local nh_labels_json nh_label_state
 	echo ""
 	echo "========================================"
 	echo "Stuck auto-merge pass"
@@ -46795,11 +46802,29 @@ run_automerge_stall_pass() {
 				[ -n "${msg_id}" ] || send_state="failed"
 			fi
 			# Nothing reached a person (the send failed and the park did not
-			# run): roll the marker back so a later cycle retries this alert. A
-			# failed park keeps the marker, because needs-human park adds the
-			# label before its digest write and the marker is that label's latch.
+			# run): roll the marker back so a later cycle retries this alert.
+			# A failed park keeps the marker only when ai:needs-human is on the
+			# PR: needs-human park adds the label before its digest write, the
+			# marker is that label's latch, and the needs-human scan re-judges a
+			# labelled item the digest does not list. A park that failed before
+			# the label landed reached nobody, so it rolls back too. An
+			# unreadable label list keeps the marker (the label may be there).
+			nh_label_state="unknown"
+			if [ "${send_state}" = "failed" ] && [ "${park_state}" = "failed" ]; then
+				# Audited before adding: the GraphQL node's labels predate the park,
+				# and no other read in this pass sees the PR's labels after it. This
+				# read runs only when both Telegram and the park failed.
+				# gh-loop-ok: one label read per alert whose send and park both failed
+				if nh_labels_json="$(gh_retry gh api "repos/${repo}/issues/${num}/labels?per_page=100" 2>/dev/null)" &&
+					printf '%s' "${nh_labels_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+					nh_label_state="absent"
+					if printf '%s' "${nh_labels_json}" | jq -e 'any(.[]; (.name // "") == "ai:needs-human")' >/dev/null 2>&1; then
+						nh_label_state="present"
+					fi
+				fi
+			fi
 			alert_rolled_back="false"
-			if [ "${send_state}" = "failed" ] && { [ "${park_state}" = "disabled" ] || [ "${park_state}" = "support_missing" ]; } && [[ "${alert_cid}" =~ ^[1-9][0-9]*$ ]]; then
+			if [ "${send_state}" = "failed" ] && { [ "${park_state}" = "disabled" ] || [ "${park_state}" = "support_missing" ] || { [ "${park_state}" = "failed" ] && [ "${nh_label_state}" = "absent" ]; }; } && [[ "${alert_cid}" =~ ^[1-9][0-9]*$ ]]; then
 				# gh-loop-ok: one marker rollback per undelivered alert
 				if _automerge_stall_write_marker "${num}" "${alert_cid}" "${head}" "${keep_rec}" "${keep_alert}" \
 					"Auto-merge is armed but required check(s) ${names} have failed on \`${head:0:7}\` for ${stuck_hours}h. The alert could not be delivered; the pipeline will retry." >/dev/null; then

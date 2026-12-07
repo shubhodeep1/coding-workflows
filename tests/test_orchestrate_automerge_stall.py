@@ -128,6 +128,7 @@ def _run_pass(
 	tg_ok: bool = True,
 	park_rc: int = 0,
 	login: str = LOGIN,
+	labels: tuple[str, ...] = (),
 ) -> dict:
 	_require_jq()
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
@@ -164,6 +165,7 @@ def _run_pass(
 			f"TG_LOG={shlex.quote(str(tmp_path / 'tg.log'))}",
 			f"export PARK_LOG={shlex.quote(str(tmp_path / 'park.log'))}",
 			f"export PARK_RC={park_rc}",
+			f"LABELS_OUT={shlex.quote(json.dumps([{'name': name} for name in labels]))}",
 			"gh() {",
 			"  local n",
 			"  n=\"$(ls \"${CALL_DIR}\" | wc -l | tr -d ' ')\"",
@@ -171,6 +173,7 @@ def _run_pass(
 			"  if [ \"${2:-}\" = graphql ]; then [ \"${GRAPHQL_OK}\" = 1 ] || return 1; cat \"${GRAPHQL_FILE}\"; return 0; fi",
 			"  case \"${2:-}\" in",
 			"    */update-branch) return \"${UPDATE_RC}\" ;;",
+			"    */labels*) printf '%s' \"${LABELS_OUT}\"; return 0 ;;",
 			"    */comments|*/comments/*) [ \"${MARKER_RC}\" = 0 ] || return \"${MARKER_RC}\"; echo '{\"id\": 555}'; return 0 ;;",
 			"  esac",
 			"  return 0",
@@ -209,7 +212,8 @@ def _run_pass(
 		"alert": [ALERT_RE.match(line).groupdict() for line in out if line.startswith("AUTOMERGE_STALL_ALERT ")],
 		"scan": [line for line in out if line.startswith("AUTOMERGE_STALL_SCAN ")],
 		"calls": gh_calls,
-		"writes": [call for call in gh_calls if call[1] != "graphql"],
+		"writes": [call for call in gh_calls if call[1] != "graphql" and "/labels" not in call[1]],
+		"label_reads": [call for call in gh_calls if "/labels" in call[1]],
 		"tg": tg,
 		"parks": parks,
 	}
@@ -544,12 +548,37 @@ def test_automerge_stall_newer_optional_entry_does_not_hide_required_failure() -
 
 def test_automerge_stall_failed_park_keeps_the_latch_marker() -> None:
 	# needs-human park adds the label before its digest write, so a failed
-	# park keeps alerted=1 (the label's latch) even when Telegram failed too.
-	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], tg_ok=False, park_rc=1)
+	# park that left the label keeps alerted=1 (the label's latch) even when
+	# Telegram failed too.
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], tg_ok=False, park_rc=1, labels=("ai:needs-human",))
 	assert [line["outcome"] for line in run["alert"]] == ["send_failed"]
 	assert "retry=false" in run["stdout"]
+	assert len(run["label_reads"]) == 1
 	assert len(run["writes"]) == 1
 	assert f"head={HEAD_A} recovered=0 alerted=1 -->" in _body(run["writes"][0])
+
+
+def test_automerge_stall_park_failed_before_the_label_rolls_back() -> None:
+	# The park failed before the label landed and Telegram failed too: nothing
+	# reached a person, so the marker rolls back and a later cycle retries.
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], tg_ok=False, park_rc=1)
+	assert [line["outcome"] for line in run["alert"]] == ["send_failed"]
+	assert "retry=true" in run["stdout"]
+	claim, rollback = run["writes"]
+	assert f"head={HEAD_A} recovered=0 alerted=1 -->" in _body(claim)
+	assert rollback[1] == "repos/o/r/issues/comments/555" and rollback[2:4] == ["-X", "PATCH"]
+	assert f"head={HEAD_A} recovered=0 alerted=0 -->" in _body(rollback)
+	assert run["scan"] == ["AUTOMERGE_STALL_SCAN outcome=ok armed=1 recovered=0 alerted=0"]
+
+
+def test_automerge_stall_recovery_clock_does_not_age_an_unrelated_failure() -> None:
+	# HEAD_A was recovered 30 hours ago; HEAD_B now fails ci/build, an hour
+	# old. The recovery clock belongs to the integrity stall only.
+	node = _node(909, head=HEAD_B, failing=("ci/build",), failed_hours_ago=1, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
+	node["comments"]["nodes"][0]["createdAt"] = _iso(30)
+	run = _run_pass([_row(909, head=HEAD_B)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "skip", "reason": "not_integrity_only"}]
+	assert run["alert"] == [] and run["tg"] == [] and run["parks"] == [] and run["writes"] == []
 
 
 def test_automerge_stall_alert_without_park_is_not_a_latch() -> None:
@@ -603,4 +632,7 @@ def test_head_latch_release_binds_trusted_stall_marker_on_created_at() -> None:
 	assert 'created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "automerge_stall_head_moved"' in release
 	assert "$c.updated_at" not in release
 	assert 'elif [ "${hl_reason}" = "automerge_stall_head_moved" ]; then' in release
+	# No printf | grep -q pipeline: pipefail turns an early match into a miss.
+	assert "grep -q 'ai:automerge-stall:v1'" not in release
+	assert "[[ \"${hl_comments}\" == *'ai:automerge-stall:v1'* ]]" in release
 	assert release.count('test("(?:^|\\n)<!-- ai:automerge-stall:v1 head=[0-9a-f]{40} recovered=[01] alerted=1 -->") or contains(') == 3
