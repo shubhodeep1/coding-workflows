@@ -1388,6 +1388,19 @@ def test_convergence_nit_only_critical_tag_in_narrowed_range_keeps_blocking() ->
 		result = _run_convergence(workspace, _nit_issue(lines="30"), reviewers=reviewers)
 		assert result.returncode == 0, result.stderr
 		assert "blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=1" in _conv_log(result)
+	# Pass-1 filtering drops beta (silent in pass 1), so cnt falls below the
+	# quorum; the quorum branch must still honour the widened window, for a
+	# NIT-only finding and for a MAJOR one.
+	for severity in ("NIT", "MAJOR"):
+		p2 = {name: (_nit_finding("src/module.py", "10-40", severity=severity) if name != "gamma" else text) for name, text in reviewers.items()}
+		pass1 = {"alpha": p2["alpha"], "beta": "No findings.\n", "gamma": "No findings.\n"}
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			result = _run_convergence(workspace, _nit_issue(lines="30"), reviewers=p2, pass1_reviewers=pass1, floor_text=floor)
+			assert result.returncode == 0, result.stderr
+			log = _conv_log(result)
+			assert "blocking=1 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0 pass1_support=on" in log, (severity, log)
+			assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
 
 
 def test_convergence_nit_only_rounds_and_docs_paths() -> None:

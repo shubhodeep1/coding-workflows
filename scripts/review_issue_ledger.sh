@@ -1354,7 +1354,7 @@ review_convergence_classify()
 			conv_nit_ok = (matched && nit_ok) ? 1 : 0
 			return matched
 		}
-		function process_block(    i, l, cls, cls_l, prior, p, has_round, file, lines, lens, sev, in_ev, nev, ev, r, lo, hi, t, has_range, s, k, q, sup, cnt, reviewers, exempt, ulens, eff, summary, extra, nit2, nit_all, any_sup, counts, nit_only, demote, wlo, whi, nit_exempt) {
+		function process_block(    i, l, cls, cls_l, prior, p, has_round, file, lines, lens, sev, in_ev, nev, ev, r, lo, hi, t, has_range, s, k, q, sup, cnt, reviewers, exempt, ulens, eff, summary, extra, nit2, nit_all, any_sup, counts, nit_only, demote, wlo, whi, nit_exempt, p1_dropped) {
 			cls = ""
 			prior = ""
 			has_round = 0
@@ -1425,6 +1425,7 @@ review_convergence_classify()
 			rule_on = (applied || (docs_applied && is_doc_path(file)))
 			nit_all = 1
 			any_sup = 0
+			p1_dropped = 0
 			wlo = lo
 			whi = hi
 			if (rule_on) {
@@ -1473,6 +1474,7 @@ review_convergence_classify()
 							}
 						} else {
 							counts = 0
+							p1_dropped = 1
 						}
 					}
 					if (counts) {
@@ -1512,7 +1514,13 @@ review_convergence_classify()
 				}
 			}
 			demote = 0
-			if (rule_on && cnt < min_reviewers + 0 && !exempt) {
+			# The quorum branch also honours the widened window when the
+			# finding is NIT-only or the pass-1 filter dropped a supporter:
+			# a floor-tagged finding two pass-2 reviewers raised is never
+			# demoted just because pass-1 filtering lowered cnt. With both
+			# #10856 switches off neither holds, so the earlier LINES-only
+			# window applies unchanged.
+			if (rule_on && cnt < min_reviewers + 0 && !exempt && !(nit_exempt && ((nit_on + 0 == 1 && nit_only) || p1_dropped))) {
 				demote = 1
 			} else if (rule_on && !nit_exempt && nit_on + 0 == 1 && nit_only) {
 				demote = 1
