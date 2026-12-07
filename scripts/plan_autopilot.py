@@ -47,7 +47,9 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
   collect:   one ai:plan-decision issue listing, plus one comments listing
              only for decision issues whose comment count changed since the
              state marker recorded it. Auto-decide (#10848) reads the
-             auto-decisions comment from that same listing: no new call.
+             auto-decisions comment from that same listing: no new call,
+             except one comments listing per decision issue that has
+             comments but no auto comment ID on record yet (once).
   apply:     one ai:orchestrator-tracking re-listing (projects started
              during the audit own their plans), one GET /issues/{n} per
              archived plan's Refs issue (at most MAX_REFS_LOOKUPS), the
@@ -173,8 +175,12 @@ AUTO_DECIDE_HEADER = "Auto-decided by the plan autopilot (RECOMMENDED options):"
 # One entry line auto_decisions._format_entry writes with source plan-autopilot:
 # question ID, cleaned question text, pick.
 AUTO_ENTRY_RE = re.compile(r"^- \*\*AD-[1-9][0-9]*\*\* \(plan-autopilot, (Q[1-9][0-9]*)\) (.*?) → \*\*([A-Za-z](?:\+[A-Za-z])*)\*\*", re.M)
-# A member's `Q2: B` (or `Q2: B because ...`) answer line.
-MEMBER_ANSWER_RE = re.compile(r"^\s*\*?\*?(Q[1-9][0-9]*)\*?\*?\s*:\s*\*?\*?([A-Za-z](?:\+[A-Za-z])*)\b", re.M)
+# A member's `Q2: B` answer line. The upper-case pick must end the line, or
+# be followed by a closing `.`/`)` at the end of the line, ` - <reason>` or
+# ` (<reason>)`, so prose such as `Q3: A bit later` or `Q2: a decision is
+# pending` never counts as choosing option A (auto_decisions.ANSWER_RE is
+# stricter still).
+MEMBER_ANSWER_RE = re.compile(r"^[ \t]*\*?\*?(Q[1-9][0-9]*)\*?\*?[ \t]*:[ \t]*\*?\*?([A-Z](?:\+[A-Z])*)\*?\*?(?=[ \t]*$|[.)][ \t]*$|[ \t]+[-—–][ \t]|[ \t]*\()", re.M)
 QUESTION_ID_RE = re.compile(r"Q[1-9][0-9]*")
 # Deterministic safety net next to the model's `human_only` tag: a question
 # whose text or options mention funds, trading parameters, keys, wallets or
@@ -649,19 +655,24 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 		# The auto fields describe one issue: a replaced issue for the same
 		# plan starts clean, and an issue with no comment has no auto comment.
 		if helper is not None and int(before.get("number") or 0) == number:
-			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "member_qids"):
+			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "member_qids", "auto_refused"):
 				if field in before:
 					seen[path][field] = before[field]
 			if count == 0:
 				seen[path].pop("auto_comment_id", None)
 				seen[path].pop("auto_hash", None)
 		asked_questions[path] = decision_questions(str(issue.get("body") or ""))
-		if count == 0 or count == int(before.get("comments") or -1):
+		# With auto-decide on and no auto comment ID on record (first run with
+		# the switch on, or the switch was off), read the comments once so an
+		# existing auto-decisions comment is edited, never posted twice.
+		rediscover = helper is not None and "auto_comment_id" not in seen[path]
+		if count == 0 or (count == int(before.get("comments") or -1) and not rediscover):
 			continue
 		comments = gh_list(f"repos/{repo}/issues/{number}/comments")
 		found = trusted_answers(comments, str(before.get("asked_at") or ""))
 		if helper is not None:
-			auto = _collect_auto_answers(helper, comments, asked_questions[path], found)
+			declared_open = seen[path].get("human_only_open")
+			auto = _collect_auto_answers(helper, comments, asked_questions[path], found, declared_open if isinstance(declared_open, list) else None)
 			seen[path]["auto_comment_id"] = auto["comment_id"]
 			if not auto["comment_id"]:
 				seen[path].pop("auto_hash", None)
@@ -697,7 +708,7 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 	return {"decision_issues": seen, "answers": sorted(answers), "input": bundle, "collected_at": collected_at, "asked_questions": asked_questions, "held": held}
 
 
-def _collect_auto_answers(helper: Any, comments: list[dict[str, Any]], questions_text: str, found: list[str]) -> dict[str, Any]:
+def _collect_auto_answers(helper: Any, comments: list[dict[str, Any]], questions_text: str, found: list[str], declared: list[str] | None = None) -> dict[str, Any]:
 	"""Merge the trusted auto-decisions comment with member answers (issue #10848).
 
 	Only OWNER / MEMBER / COLLABORATOR comments count (find_comment alone would
@@ -712,7 +723,15 @@ def _collect_auto_answers(helper: Any, comments: list[dict[str, Any]], questions
 	letter is one of that question's options, and free text without a
 	`Q<n>:` line answers no question: every question without an auto pick
 	needs an explicit member answer before the plan is complete.
+
+	`declared` is the decision issue's stored `human_only_open` list: an AD
+	entry for a question the audit tagged human-only is never accepted (a
+	failed comment edit can leave an older pick on the issue), and a listed
+	question that is not on the issue (cut at MAX_TEXT) keeps the plan
+	incomplete. The validated picks are forwarded first, so the MAX_TEXT
+	slice in run_collect can only cut the members' free-form comments.
 	"""
+	declared_ids = {str(q) for q in declared or [] if QUESTION_ID_RE.fullmatch(str(q))}
 	parsed = helper.parse_questions(questions_text)
 	order = _question_order(parsed)
 	texts: dict[str, str] = {}
@@ -720,7 +739,7 @@ def _collect_auto_answers(helper: Any, comments: list[dict[str, Any]], questions
 	for decision in parsed.get("decisions") or []:
 		texts[str(decision["qid"])] = str(decision.get("question") or "") or "(question text not parsed)"
 		current[str(decision["qid"])] = str(decision.get("pick") or "").upper()
-	guarded = _human_only_set(parsed, [])
+	guarded = _human_only_set(parsed, sorted(declared_ids))
 	blocks, _block_order = helper._question_blocks(questions_text)
 	letters = {str(q): {str(o.get("letter") or "").upper() for o in b.get("options") or []} for q, b in blocks.items()}
 	comment = helper.find_comment([c for c in comments if isinstance(c, dict) and trusted(c)])
@@ -729,24 +748,32 @@ def _collect_auto_answers(helper: Any, comments: list[dict[str, Any]], questions
 		for qid, question, pick in AUTO_ENTRY_RE.findall(str(comment.get("body") or "")):
 			if qid in texts and question == texts[qid] and pick.upper() == current.get(qid) and qid not in guarded and qid not in picks:
 				picks[qid] = pick.upper()
-	member_qids = sorted(
-		{m.group(1) for a in found for m in MEMBER_ANSWER_RE.finditer(a) if m.group(1) in letters and set(m.group(2).upper().split("+")) <= letters[m.group(1)]},
-		key=lambda q: int(q[1:]),
-	)
-	complete = bool(order) and all(q in picks or q in member_qids for q in order)
+	# The latest valid member line per question wins (comments are in order).
+	member_picks: dict[str, str] = {}
+	for answer in found:
+		for m in MEMBER_ANSWER_RE.finditer(answer):
+			if m.group(1) in letters and set(m.group(2).split("+")) <= letters[m.group(1)]:
+				member_picks[m.group(1)] = m.group(2)
+	member_qids = sorted(member_picks, key=lambda q: int(q[1:]))
+	hidden = declared_ids - set(order)
+	complete = bool(order) and not hidden and all(q in picks or q in member_qids for q in order)
 	auto_lines = [f"{q}: {picks[q]}" for q in order if q in picks and q not in member_qids]
 	parts: list[str] = []
 	if auto_lines:
 		parts.append("\n".join([AUTO_DECIDE_HEADER, *auto_lines]))
+	if member_qids:
+		parts.append("\n".join(["Member answers:", *[f"{q}: {member_picks[q]}" for q in member_qids]]))
 	if found:
-		parts.append(("Member answers:\n" if auto_lines else "") + "\n\n".join(found))
+		parts.append(("Member comments:\n" if auto_lines or member_qids else "") + "\n\n".join(found))
 	try:
 		comment_id = int((comment or {}).get("id") or 0)
 	except (TypeError, ValueError):
 		comment_id = 0
 	# active: the completeness rule applies (an auto pick, or a member answer to
-	# parsed questions); otherwise collect keeps its legacy path.
-	active = bool(order) and (bool(picks) or bool(found))
+	# a question set that carries RECOMMENDED options); a question set written
+	# before #10848 (no RECOMMENDED option, maybe inline options) keeps the
+	# legacy path.
+	active = bool(parsed.get("decisions")) and (bool(picks) or bool(found))
 	return {"comment_id": comment_id, "has_entries": bool(picks), "active": active, "complete": complete, "member_qids": member_qids, "text": "\n\n".join(parts)}
 
 
@@ -952,6 +979,11 @@ def _needs_decision_errors(items: list[dict[str, Any]]) -> list[str]:
 	"""
 	errors: list[str] = []
 	helper = None
+	paths = [item.get("path") for item in items]
+	if auto_decide_enabled() and len(paths) != len(set(paths)):
+		# One decision issue per plan: a second item would replace the first
+		# question set (and its human-only tags) on the same issue.
+		errors.append("needs_decision: duplicate plan path")
 	for item in items:
 		declared = item.get("human_only", [])
 		if not all(isinstance(q, str) and QUESTION_ID_RE.fullmatch(q) for q in declared) or len(set(declared)) != len(declared):
@@ -1385,6 +1417,14 @@ def run_apply(repo: str, workdir: Path, support: Path, state: dict[str, Any], to
 	result = (state.get("audit") or {}).get("result")
 	if not isinstance(result, dict):
 		raise ApplyError("no_result", "audit result missing")
+	if auto_decide_enabled():
+		# Issue #10848: a decision is applied only once collect forwarded a
+		# complete answer set for it; a held (or never answered) plan reported
+		# as applied would land in the maintenance PR without that answer.
+		forwarded = set((state.get("collect") or {}).get("answers") or [])
+		unbacked = sorted({str(i.get("path")) for i in result.get("applied_decisions") or [] if isinstance(i, dict)} - forwarded)
+		if unbacked:
+			raise ApplyError("result_mismatch", f"applied_decisions without a collected answer: {', '.join(_one_line(p, 120) for p in unbacked[:5])}")
 	gate = state.get("gate") or {}
 	status_issue = str(gate.get("status_issue") or "")
 	input_dir = workdir / INPUT_DIR
@@ -1535,11 +1575,14 @@ def _auto_intro(waiting: list[str]) -> str:
 	)
 
 
-def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: dict[str, Any], same_questions: bool, full_questions: str = "") -> dict[str, Any]:
+def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: dict[str, Any], same_questions: bool, full_questions: str = "", refused: bool = False) -> dict[str, Any]:
 	"""What auto-decide writes for one decision issue (issue #10848); no GitHub call.
 
 	outcome is "disabled" (switch off), "skipped" (helper missing) or "pending"
-	(write decided by _auto_decide_write).
+	(write decided by _auto_decide_write). refused: the audit asked the same
+	questions again after collect forwarded a complete answer set, so it did
+	not take those answers; every question then waits for a member (until the
+	questions change) instead of re-forwarding the same picks.
 	"""
 	if not auto_decide_enabled():
 		return {"outcome": "disabled", "status": None, "decided": [], "human": set()}
@@ -1550,17 +1593,29 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 	parsed = helper.parse_questions(decision_questions(plain_body))
 	human = _human_only_set(parsed, declared)
 	order = _question_order(parsed)
-	if full_questions and set(_question_order(helper.parse_questions(full_questions))) - set(order):
+	hidden: list[str] = []
+	truncated = False
+	if full_questions:
+		hidden = sorted(set(_question_order(helper.parse_questions(full_questions))) - set(order), key=lambda q: int(q[1:]))
+		# A cut inside a question's options is a cut too, even with no Q-ID lost.
+		truncated = bool(hidden) or len(_clean(full_questions, len(full_questions) + 1)) > MAX_TEXT
+	if truncated or refused:
 		# The issue body cut the questions at MAX_TEXT: a question past the
 		# cut (maybe human-only) is not on the issue, so nothing is decided.
+		# A refused answer set is not offered again either.
 		human.update(order)
 	decided = [d for d in parsed.get("decisions") or [] if str(d["qid"]) not in human]
-	answered = set(entry.get("member_qids") or []) if same_questions else set()
+	answered = set(entry.get("member_qids") or []) if same_questions and not refused else set()
 	waiting = [q for q in order if q in human and q not in answered]
 	if not parsed.get("decisions"):
 		# No question carries a RECOMMENDED option (a question set written
 		# before #10848): nothing to decide and no waiting list to announce.
 		waiting = []
+	else:
+		# A question past the cut stays waiting (it is stored in
+		# human_only_open), so collect never counts the plan complete and
+		# dispatch skips it until the audit asks a shorter question set.
+		waiting += hidden
 	body = ""
 	if decided or waiting or entry.get("auto_comment_id"):
 		# Rendered from scratch for the current question set: AD numbering
@@ -1576,6 +1631,7 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 		"member_qids": sorted(answered, key=lambda q: int(q[1:])),
 		"body": body,
 		"plain_body": plain_body,
+		"refused": refused,
 	}
 
 
@@ -1647,6 +1703,8 @@ def _auto_decide_write(repo: str, path: str, number: int, plan: dict[str, Any], 
 			"human_only_open": list(plan["waiting"]),
 			"member_qids": list(plan["member_qids"]),
 		})
+		if plan.get("refused"):
+			fields["auto_refused"] = True
 	auto_log_line(path, number, 0 if failed else len(plan["decided"]), len(plan["human"]), outcome)
 	return fields
 
@@ -1660,6 +1718,8 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 	now = str((state.get("collect") or {}).get("collected_at") or "") or _iso(_now())
 	asked_questions = (state.get("collect") or {}).get("asked_questions") or {}
 	held = set((state.get("collect") or {}).get("held") or [])
+	# Plans whose complete answer set collect forwarded to this audit.
+	forwarded = set((state.get("collect") or {}).get("answers") or [])
 	opened: dict[str, int] = {}
 	closed: list[int] = []
 	if result.get("needs_decision"):
@@ -1673,7 +1733,8 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 		# New or changed questions: the window starts when they are written,
 		# so a late answer to the old questions is never paired with them.
 		same_questions = bool(existing) and asked_questions.get(path) == decision_questions(body)
-		auto_plan = _auto_decide_plan(path, body, list(item.get("human_only") or []), existing or {}, same_questions, str(item["questions"]))
+		refused = same_questions and (path in forwarded or bool((existing or {}).get("auto_refused")))
+		auto_plan = _auto_decide_plan(path, body, list(item.get("human_only") or []), existing or {}, same_questions, str(item["questions"]), refused)
 		if _auto_status_shown(auto_plan):
 			body = decision_body(path, item["questions"], auto_plan["status"])
 		if existing and int(existing.get("number") or 0) > 0:
@@ -1683,10 +1744,12 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 			created = gh_api(f"repos/{repo}/issues", "POST", {"title": f"Plan decision needed: {path.rsplit('/', 1)[1]}", "body": body, "labels": [DECISION_LABEL]})
 			number = int((created or {}).get("number") or 0)
 		asked_at = now if same_questions else _iso(_now())
-		if same_questions and (path in held or (existing or {}).get("member_qids")):
+		if same_questions and path not in forwarded and (path in held or (existing or {}).get("member_qids")):
 			# Partial answers held for the human-only questions (#10848): keep
 			# the earlier window so they still count once the rest arrive,
-			# also in a run whose collect did not re-read the comments.
+			# also in a run whose collect did not re-read the comments. An
+			# answer set the audit received and did not take (asked again)
+			# restarts the window, so it is never paired with them again.
 			asked_at = str((existing or {}).get("asked_at") or "")
 		known[path] = {"number": number, "comments": int((known.get(path) or {}).get("comments") or 0), "asked_at": asked_at}
 		known[path].update(_auto_decide_write(repo, path, number, auto_plan, existing or {}))
