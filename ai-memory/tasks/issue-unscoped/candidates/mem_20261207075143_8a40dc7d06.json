@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/render_validation_templates.py:689-696 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: enforce_validate_env_override_values refuses JSON objects and lists with non-string entries but accepts decoded JSON scalars (string, number, bool, null) in CUSTOM_TESTS_JSON / SKIP_TESTS_JSON, even though the message at line 705 says the value \"must be a list of strings\".\n  WHY: The runner iterates the decoded value directly, so a string is split per character into separate commands and the skip does nothing, while numbers and booleans raise TypeError. All three reviewers rated it MAJOR. Confidence ranged from 3 to 5. The reviewers differ on null: opus would keep null accepted, while astra and glm treat it as a TypeError in the runner.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/render_validation_templates.py:689-696 | severity=MAJOR | confidence=3\n  PROBLEM: The shape check refuses JSON objects and lists with non-string entries but accepts other JSON values such as '\"pytest -q\"', '1' and 'true', which are written to validate.env unchanged.\n  WHY: The runner decodes with json.loads and iterates the value, so a string runs one character at a time, a skip silently does nothing, and a number or boolean raises TypeError. Suggested fix: refuse when `decoded is not None and not isinstance(decoded, list)`, and add test cases '\"pytest -q\"' and '1'.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/render_validation_templates.py:689-696 | severity=MAJOR | confidence=5\n  PROBLEM: The new guard rejects JSON objects and invalid list entries but accepts every JSON scalar, e.g. a CUSTOM_TESTS_JSON override of the JSON string \"pytest -q\".\n  WHY: workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:81-85 iterates the decoded string per character, and the skip loop at lines 48-50 does the same. Numbers, booleans and null raise TypeError.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/render_validation_templates.py:689-696 (message text at 705) | severity=MAJOR | confidence=4\n  PROBLEM: The shape check refuses decoded objects and lists with non-string entries, but decoded JSON scalars ('\"pytest -q\"', '1', 'true', 'null') pass, contradicting the \"must be a list of strings\" message at line 705.\n  WHY: 40_repo_checks.sh.j2 lines 44-50 and 76-85 iterate the decoded value directly. A string is split per character into garbled commands, and a number, bool or null raises TypeError.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cc778dc854316662b480ecfa85055faf23128bd7e4223376edde7ba6f73eb2b8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10812,
+    "run_id": "47767226605",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47767226605",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207075143_8a40dc7d06",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10812,
+    "run_id": "47767226605"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T07:51:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
