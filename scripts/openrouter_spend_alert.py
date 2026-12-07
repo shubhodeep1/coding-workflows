@@ -408,7 +408,19 @@ def _http_get_json(url: str, key: str, deadline: float):
 	try:
 		context = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or None)
 		with urllib.request.urlopen(request, timeout=min(HTTP_TIMEOUT_SECS, remaining), context=context) as response:
-			body = response.read(MAX_BODY_BYTES + 1)
+			# Chunked so the deadline also bounds a slow-drip body: the socket
+			# timeout only bounds the gap between reads, not the whole download.
+			chunks: list[bytes] = []
+			size = 0
+			while size <= MAX_BODY_BYTES:
+				if time.monotonic() >= deadline:
+					raise FetchError("deadline")
+				chunk = response.read(min(65536, MAX_BODY_BYTES + 1 - size))
+				if not chunk:
+					break
+				chunks.append(chunk)
+				size += len(chunk)
+			body = b"".join(chunks)
 	except urllib.error.HTTPError as exc:
 		code = int(exc.code or 0)
 		try:
@@ -530,6 +542,7 @@ class _Run:
 		self._activity_fetched = False
 		self._activity_rows: list[dict] | None = None
 		self._activity_error = ""
+		self._send_attempted = False
 
 	def activity(self) -> tuple[list[dict] | None, str]:
 		if not self._activity_fetched:
@@ -546,11 +559,13 @@ class _Run:
 		return max(SEND_MIN_TIMEOUT_SECS, self.deadline - time.monotonic())
 
 	def _send_deadline_passed(self) -> bool:
-		# A send never starts after the overall deadline: each send must
-		# outlive curl's 30 s, so a second send past the deadline would add
+		# The first send of a tick always starts, even when the fetches used
+		# the whole 30 s (a timed-out /activity still leaves the fallback
+		# alert to deliver). Only a second send is held back once the deadline
+		# has passed: each send must outlive curl's 30 s, so it would add
 		# another 31 s. The skipped alert writes no marker and is retried on
-		# the next tick, so a tick spends at most one send past the fetches.
-		return time.monotonic() >= self.deadline
+		# the next tick, so a tick spends at most one send past the deadline.
+		return self._send_attempted and time.monotonic() >= self.deadline
 
 	def today(self) -> None:
 		cfg = self.cfg
@@ -587,6 +602,7 @@ class _Run:
 			log_line("today", "error", "deadline", today_usd=today_usd, baseline_usd=baseline_log, ratio=ratio)
 			return
 		text = format_today_message(self.run_date.isoformat(), today_usd, baseline, baseline_days, threshold, cfg, keys, truncated)
+		self._send_attempted = True
 		if not send_report(text, timeout=self._send_budget()):
 			log_line("today", "error", "telegram_failed", today_usd=today_usd, baseline_usd=baseline_log, ratio=ratio)
 			return
@@ -614,6 +630,7 @@ class _Run:
 		if self._send_deadline_passed():
 			log_line("models", "error", "deadline", flagged=len(flagged))
 			return
+		self._send_attempted = True
 		if not send_report(format_models_message(yesterday.isoformat(), flagged, cfg), timeout=self._send_budget()):
 			log_line("models", "error", "telegram_failed", flagged=len(flagged))
 			return

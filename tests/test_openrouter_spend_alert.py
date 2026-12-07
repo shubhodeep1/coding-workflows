@@ -385,20 +385,51 @@ def test_send_timeout_outlives_helper_curl(env, monkeypatch):
 	assert seen == {"timeout": osa.SEND_MIN_TIMEOUT_SECS, "stderr": None}
 
 
-def test_no_send_starts_after_the_overall_deadline(env, monkeypatch, capsys):
-	# Each send runs at least 31 s; a send started past the deadline would
-	# stretch the tick, so both are skipped (no marker) and retried next tick.
+def test_only_the_first_send_starts_after_the_overall_deadline(env, monkeypatch, capsys):
+	# Each send runs at least 31 s. The first send of a tick always goes, even
+	# past the deadline; a second one would stretch the tick, so it is skipped
+	# (no marker) and retried next tick.
 	monkeypatch.setattr(osa, "OVERALL_DEADLINE_SECS", 0)
 	yesterday = TODAY - dt.timedelta(days=1)
 	rows = _activity_rows() + [{"date": yesterday.isoformat(), "model": "new/m", "usage": _d("90"), "requests": 1, "prompt_tokens": 1, "cached_tokens": 0}]
 	sender = FakeSender()
 	out = _run(monkeypatch, env, http=FakeHTTP(keys=_keys_payload({"a": "500"}), activity=_activity_payload(rows)), sender=sender)
-	assert sender.texts == []
-	assert out == {"today_sent": "false", "models_sent": "false", "models_done": "false"}
-	assert not (env / "markers").exists()
+	assert len(sender.texts) == 1 and sender.texts[0].startswith("⚠️ WARNING — OpenRouter spend jump (today)")
+	assert out == {"today_sent": "true", "models_sent": "false", "models_done": "false"}
+	assert (env / "markers" / "today-sent").is_file() and not (env / "markers" / "models-sent").exists()
 	stdout = capsys.readouterr().out
-	assert "check=today outcome=error reason=deadline" in stdout
+	assert "check=today outcome=sent reason=ratio_exceeded" in stdout
 	assert "check=models outcome=error reason=deadline" in stdout
+
+
+def test_fallback_alert_sends_after_activity_used_the_deadline(env, monkeypatch, capsys):
+	# /activity timed out at the deadline: the fallback alert still goes out.
+	monkeypatch.setattr(osa, "OVERALL_DEADLINE_SECS", 0)
+	sender = FakeSender()
+	out = _run(monkeypatch, env, http=FakeHTTP(keys=_keys_payload({"a": "120"}), activity_error="deadline"), sender=sender, models_due=False)
+	assert out["today_sent"] == "true" and len(sender.texts) == 1
+	assert "check=today outcome=sent reason=fallback_baseline" in capsys.readouterr().out
+
+
+def test_slow_drip_body_stops_at_the_deadline(monkeypatch):
+	now = [100.0]
+
+	class _Drip:
+		def __enter__(self):
+			return self
+
+		def __exit__(self, *exc):
+			return False
+
+		def read(self, size):
+			now[0] += 10
+			return b" "
+
+	monkeypatch.setattr(osa, "time", type("_Clock", (), {"monotonic": staticmethod(lambda: now[0])}))
+	monkeypatch.setattr(osa.urllib.request, "urlopen", lambda *a, **k: _Drip())
+	with pytest.raises(osa.FetchError) as caught:
+		osa._http_get_json(osa.ACTIVITY_URL, SECRET, 130.0)
+	assert caught.value.reason == "deadline"
 
 
 def test_marker_write_failure_is_logged(env, monkeypatch, capsys):
