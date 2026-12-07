@@ -188,6 +188,11 @@ def _stdout_value(run: dict, key: str) -> str:
 	("NIT: wording. SEVERITY: `BLOCKER`: missing test stub", "blocking 1"),
 	("NIT: wording. `HIGH`: broken import", "blocking 1"),
 	("NIT: rename `high_level` helper", "nonblocking 0"),
+	# A code span around an identifier named after a severity word is not a label.
+	("SEVERITY: NIT: Rename `major`: use a more descriptive name", "nonblocking 0"),
+	("NIT: rename `high` - it shadows a builtin", "nonblocking 0"),
+	("LOW: drop the (`critical`) suffix", "nonblocking 0"),
+	("NIT: wording. `**BLOCKER**`: missing test stub", "blocking 1"),
 ])
 def test_severity_classifier(tmp_path: Path, summary: str, expected: str) -> None:
 	run = _run(tmp_path, 'echo "CLASS=$(rb_judge_remaining_severity_class)"', RB_REMAINING=summary)

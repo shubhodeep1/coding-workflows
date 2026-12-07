@@ -1696,9 +1696,11 @@ rb_judge_fix_no_change_item_blocking()
     # "NIT: wording. **BLOCKER**: missing stub" still blocks (fail closed).
     # Only `*` and `_` runs at a word edge are emphasis; an `_` inside an
     # identifier (`severity_high`) stays, so it cannot form "severityhigh".
-    # Backticks (a code span such as SEVERITY: `BLOCKER`:) are dropped too.
+    # A code span that holds exactly one uppercase severity word (SEVERITY:
+    # `BLOCKER`:) is unwrapped too; any other code span keeps its backticks,
+    # so an identifier such as `major`: in a NIT item is not read as a label.
     local unemphasized=""
-    unemphasized="$(sed -E 's/\*+//g; s/`+//g; s/(^|[^[:alnum:]])_+/\1/g; s/_+([^[:alnum:]]|$)/\1/g' <<< "${item}")"
+    unemphasized="$(sed -E 's/\*+//g; s/(^|[^[:alnum:]])_+/\1/g; s/_+([^[:alnum:]]|$)/\1/g; s/`+(BLOCKER|CRITICAL|HIGH|MAJOR)`+/\1/g' <<< "${item}")"
     grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE}" <<< "${unemphasized}"
   else
     grep -qiwE 'blocker|critical|high|major' <<< "${item}"
@@ -5202,6 +5204,9 @@ ${RB_FIX_DESC}"
             rb_judge_fix_no_change_fail fix_pass
             break
           fi
+          # No retry follows a merge decision: drop the cleanup copy (#10738).
+          [ -z "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] || rm -rf -- "${RB_FIX_CLEANUP_BACKUP_DIR}"
+          RB_FIX_CLEANUP_BACKUP_DIR=""
           echo "Judge staged no effective changes. Treating as merge."
           if [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true" ]; then
             rb_judge_comments_incomplete_defer_merge "fix_no_changes"
