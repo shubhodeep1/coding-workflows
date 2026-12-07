@@ -131,6 +131,7 @@ def _run_pass(
 	login: str = LOGIN,
 	labels: tuple[str, ...] = (),
 	tg_configured: bool = True,
+	labels_rc: int = 0,
 ) -> dict:
 	_require_jq()
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
@@ -168,6 +169,7 @@ def _run_pass(
 			f"export PARK_LOG={shlex.quote(str(tmp_path / 'park.log'))}",
 			f"export PARK_RC={park_rc}",
 			f"LABELS_OUT={shlex.quote(json.dumps([{'name': name} for name in labels]))}",
+			f"LABELS_RC={labels_rc}",
 			"gh() {",
 			"  local n",
 			"  n=\"$(ls \"${CALL_DIR}\" | wc -l | tr -d ' ')\"",
@@ -175,7 +177,7 @@ def _run_pass(
 			"  if [ \"${2:-}\" = graphql ]; then [ \"${GRAPHQL_OK}\" = 1 ] || return 1; cat \"${GRAPHQL_FILE}\"; return 0; fi",
 			"  case \"${2:-}\" in",
 			"    */update-branch) return \"${UPDATE_RC}\" ;;",
-			"    */labels*) printf '%s' \"${LABELS_OUT}\"; return 0 ;;",
+			"    */labels*) [ \"${LABELS_RC}\" = 0 ] || return 1; printf '%s' \"${LABELS_OUT}\"; return 0 ;;",
 			"    */comments|*/comments/*) [ \"${MARKER_RC}\" = 0 ] || return \"${MARKER_RC}\"; echo '{\"id\": 555}'; return 0 ;;",
 			"  esac",
 			"  return 0",
@@ -577,7 +579,7 @@ def test_automerge_stall_park_failed_before_the_label_rolls_back() -> None:
 def test_automerge_stall_recovery_clock_does_not_age_an_unrelated_failure() -> None:
 	# HEAD_A was recovered 30 hours ago; HEAD_B now fails ci/build, an hour
 	# old. The recovery clock belongs to the integrity stall only.
-	node = _node(909, head=HEAD_B, failing=("ci/build",), failed_hours_ago=1, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
+	node = _node(909, head=HEAD_B, failing=("ci/build",), failed_hours_ago=1, parent=HEAD_A, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
 	node["comments"]["nodes"][0]["createdAt"] = _iso(30)
 	run = _run_pass([_row(909, head=HEAD_B)], [node])
 	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "skip", "reason": "not_integrity_only"}]
@@ -607,7 +609,7 @@ def test_automerge_stall_stops_recovering_once_the_alert_is_due() -> None:
 
 
 def test_automerge_stall_recovers_a_new_head_before_the_alert_is_due() -> None:
-	node = _node(909, head=HEAD_B, failed_hours_ago=1, armed_hours_ago=2, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
+	node = _node(909, head=HEAD_B, failed_hours_ago=1, armed_hours_ago=2, parent=HEAD_A, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
 	node["comments"]["nodes"][0]["createdAt"] = _iso(2)
 	run = _run_pass([_row(909, head=HEAD_B)], [node])
 	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "requested", "reason": "none"}]
@@ -703,3 +705,93 @@ def test_automerge_stall_long_check_name_list_is_capped() -> None:
 	names = tuple(f"ci/matrix-leg-{idx:03d}" for idx in range(60))
 	run = _run_pass([_row(909)], [_node(909, failing=names)])
 	assert len(run["tg"]) == 1 and len(run["tg"][0]) < 1000
+
+
+# ── Review fixes, round 5 ────────────────────────────────────────────────
+
+
+def _episode_marker(head: str, since_hours_ago: float) -> str:
+	since = int((datetime.now(timezone.utc) - timedelta(hours=since_hours_ago)).timestamp())
+	return f"Recovery note.\n\n<!-- ai:automerge-stall-episode:v1 since={since} -->\n\n<!-- ai:automerge-stall:v1 head={head} recovered=1 alerted=0 -->"
+
+
+def _since(body: str) -> int:
+	match = re.search(r"<!-- ai:automerge-stall-episode:v1 since=([0-9]+) -->", body)
+	assert match, body
+	return int(match.group(1))
+
+
+def test_automerge_stall_episode_clock_ignores_unrelated_recovery_inside_the_window() -> None:
+	# HEAD_C was recovered 25 hours ago (another head, not an ancestor);
+	# HEAD_A was recovered 2 hours ago and produced HEAD_B. Only the parent's
+	# recovery ages HEAD_B, so it is recovered rather than sent to alert_due.
+	head_c = "c" * 40
+	comments = ((LOGIN, _marker(head_c, recovered=1)), (LOGIN, _marker(HEAD_A, recovered=1)))
+	node = _node(909, head=HEAD_B, failed_hours_ago=1, armed_hours_ago=200, parent=HEAD_A, comments=comments)
+	node["comments"]["nodes"][0]["createdAt"] = _iso(25)
+	node["comments"]["nodes"][1]["createdAt"] = _iso(2)
+	run = _run_pass([_row(909, head=HEAD_B)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "requested", "reason": "none"}]
+	assert run["alert"] == []
+	# The new recovery carries the parent's episode start forward.
+	expected = int((datetime.now(timezone.utc) - timedelta(hours=2)).timestamp())
+	assert abs(_since(_body(run["writes"][0])) - expected) < 120
+
+
+def test_automerge_stall_first_recovery_starts_a_new_episode() -> None:
+	run = _run_pass([_row(909)], [_node(909, failed_hours_ago=1)])
+	assert abs(_since(_body(run["writes"][0])) - int(datetime.now(timezone.utc).timestamp())) < 120
+
+
+def test_automerge_stall_episode_start_travels_along_the_chain() -> None:
+	# HEAD_A's recovery 1 hour ago continued an episode that began 30 hours
+	# ago; HEAD_B (first parent HEAD_A) is therefore due for the alert.
+	node = _node(909, head=HEAD_B, failed_hours_ago=1, parent=HEAD_A, comments=((LOGIN, _episode_marker(HEAD_A, 30)),))
+	node["comments"]["nodes"][0]["createdAt"] = _iso(1)
+	run = _run_pass([_row(909, head=HEAD_B)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "skip", "reason": "alert_due"}]
+	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
+	assert int(run["alert"][0]["hours"]) >= 29
+
+
+def test_automerge_stall_unreadable_labels_flag_the_alert_for_recheck() -> None:
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], tg_configured=False, park_rc=1, labels_rc=1)
+	assert [line["outcome"] for line in run["alert"]] == ["park_failed"]
+	assert "retry=recheck" in run["stdout"]
+	claim, flag = run["writes"]
+	assert claim[1] == "repos/o/r/issues/909/comments"
+	assert flag[1:4] == ["repos/o/r/issues/comments/555", "-X", "PATCH"]
+	# The latch stays (the label may be there), flagged for a later re-check.
+	assert f"head={HEAD_A} recovered=0 alerted=1 -->" in _body(flag)
+	assert "<!-- ai:automerge-stall-unconfirmed:v1 -->" in _body(flag)
+	assert run["scan"] == ["AUTOMERGE_STALL_SCAN outcome=ok armed=1 recovered=0 alerted=0"]
+
+
+def _unconfirmed_marker() -> str:
+	return f"Alert.\n\n<!-- ai:automerge-stall-unconfirmed:v1 -->\n\n<!-- ai:automerge-stall:v1 head={HEAD_A} recovered=0 alerted=1 -->"
+
+
+def test_automerge_stall_unconfirmed_alert_without_label_is_sent_again() -> None:
+	node = _node(909, failing=("ci/build",), comments=((LOGIN, _unconfirmed_marker()),))
+	run = _run_pass([_row(909)], [node])
+	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
+	assert run["writes"][0][1] == "repos/o/r/issues/909/comments"
+	assert len(run["tg"]) == 1 and len(run["parks"]) == 1
+
+
+def test_automerge_stall_unconfirmed_alert_with_label_is_confirmed() -> None:
+	node = _node(909, failing=("ci/build",), labels=("ai:needs-human",), comments=((LOGIN, _unconfirmed_marker()),))
+	run = _run_pass([_row(909)], [node])
+	assert [(line["outcome"], line["reason"]) for line in run["alert"]] == [("skip", "delivery_confirmed")]
+	assert len(run["writes"]) == 1
+	confirm = run["writes"][0]
+	assert confirm[1:4] == ["repos/o/r/issues/comments/100", "-X", "PATCH"]
+	assert f"head={HEAD_A} recovered=0 alerted=1 -->" in _body(confirm)
+	assert "automerge-stall-unconfirmed" not in _body(confirm)
+	assert run["tg"] == [] and run["parks"] == []
+
+
+def test_automerge_stall_rollback_delete_is_one_attempt() -> None:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = script[script.index(BLOCK_START):script.index(BLOCK_END)]
+	assert 'GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${repo}/issues/comments/${alert_cid}" -X DELETE' in block
