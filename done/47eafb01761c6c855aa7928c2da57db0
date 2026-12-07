@@ -1,0 +1,8 @@
+{
+ "classification": "environmental",
+ "dry_run": false,
+ "processed_at": "2026-12-07T01:35:49Z",
+ "route": "done",
+ "run_id": "47728760005",
+ "schema": "alert_triage_done.v1"
+}
