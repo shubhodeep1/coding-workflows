@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10871-repo-checks-plain-default-byte-exact.md:4 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says a consumer can keep a command holding a single quote together with `$` (for example `printf '%s' $HOME`) by overriding the plain `CUSTOM_TESTS` / `SKIP_TESTS` key, but that workaround fails.\n  WHY: `enforce_validate_env_override_values` runs `validate_env_literal` on every override value (scripts/render_validation_templates.py:650-657, 690-735), so the render exits 1 with \"Manifest safety check failed\". Only keeping the `*_JSON` default works. All three reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/10871-repo-checks-plain-default-byte-exact.md:4 | severity=NIT | confidence=5\n  PROBLEM: The changelog's first workaround (override the plain `CUSTOM_TESTS` / `SKIP_TESTS` key) does not work for its own example, `printf '%s' $HOME`. `validate_env_literal` (lines 650-657) refuses a value holding `'` together with `$`. `enforce_validate_env_override_values` (line 695, refusal at lines 724-735) applies it to overrides before the plain-default loop at lines 736-740.\n  WHY: A consumer following the documented workaround still gets \"Manifest safety check failed: /env_overrides/CUSTOM_TESTS cannot be written to validate.env byte-exact\". Only keeping the `*_JSON` default works. Suggested fix: drop the override option from the sentence, or limit it to commands without the refused quote mix.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- changelog.d/10871-repo-checks-plain-default-byte-exact.md:4 (also scripts/render_validation_templates.py:650-657, 690-735, 1249-1259) | severity=NIT | confidence=5\n  PROBLEM: The changelog recommends a plain `CUSTOM_TESTS` or `SKIP_TESTS` override to keep the command unchanged, but explicit plain overrides get the same quoting restriction as generated plain defaults.\n  WHY: Putting `printf '%s' $HOME` in `env_overrides.CUSTOM_TESTS` still makes the renderer exit 1 before it writes the harness, because the value holds both a single quote and `$`. Keeping the generated JSON default is the only option that preserves the command.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10871-repo-checks-plain-default-byte-exact.md:4 | severity=NIT | confidence=5\n  PROBLEM: The changelog tells operators to \"override the plain `CUSTOM_TESTS` / `SKIP_TESTS` key ... to keep such a command\", but that workaround is false. `enforce_validate_env_override_values` (scripts/render_validation_templates.py:691-698) validates every non-container-only override through `validate_env_literal` (scripts/render_validation_templates.py:650-657). That function refuses a value with a single quote together with `$`. tests/test_render_validation_templates_env_overrides.py:856-868 lists `f\"it's {secret} $HOME\"` among the refused override values.\n  WHY: An operator who sets the plain override still gets exit 1, and the only working documented option is keeping the `*_JSON` default.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "254485d86a9257bac046cc152137a58fc3723cd5764938fe495d93626c37c206",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10876,
+    "run_id": "47919585941",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47919585941",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207212514_1667af400f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10876,
+    "run_id": "47919585941"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T21:25:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
