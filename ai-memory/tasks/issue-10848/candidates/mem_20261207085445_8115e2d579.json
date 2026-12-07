@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10848,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10848\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10850\",\"pr_number\":10850,\"branch\":\"ai/issue-10848\",\"run_id\":\"47780434802\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47780434802\",\"changed_files\":[\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/10848-plan-autopilot-auto-decide.md\",\"changelog.d/10848-plan-autopilot-auto-decide.md\",\"prompts/_templates/mode-plan-audit.txt\",\"prompts/mode-plan-audit.txt\",\"scripts/auto_decisions.py\",\"scripts/plan_autopilot.py\",\"tests/test_auto_decisions.py\",\"tests/test_plan_audit_prompt_contract.py\",\"tests/test_plan_autopilot.py\",\"tests/test_plan_autopilot_workflow_contract.py\"]}",
+  "fingerprint": "2ac086937fc1727b6a15246dea9fa9f2ab419cb64d1ce288fd2b2759e64ffdf9",
+  "lineage": {
+    "issue_number": 10848,
+    "parent_ids": [],
+    "pr_number": 10850,
+    "run_id": "47780434802",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47780434802",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261207085445_8115e2d579",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10848,
+    "level": "run",
+    "pr_number": 10850,
+    "run_id": "47780434802"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10848: https://github.com/shubhodeep1/coding-workflows/pull/10850",
+  "timestamps": {
+    "created_at": "2026-12-07T08:54:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
