@@ -884,3 +884,232 @@ def test_seeded_targets_share_one_batched_read() -> None:
 	assert gh.calls == 2
 	assert gh.comment_reads == []
 	assert len(gh.posted) == 3
+
+
+# ---------------------------------------------------------------------------
+# #10835: heal `already-fixed` release waits keyed on the consumer's wrapper pin
+# ---------------------------------------------------------------------------
+
+FIX = "f" * 40
+OLD_PIN = "d" * 40
+NEW_PIN = "e" * 40
+EXHAUSTED = (
+	"## ⏸️ Stall recovery exhausted: escalated for the unblock judge\n\n"
+	"Standalone stall recovery exhausted (3 attempts in 'ai:awaiting-approval' phase, limit 3; stuck 90 minutes this time)."
+)
+
+
+def _wrapper(pin: str, reusable: str = "implement.yml") -> str:
+	return f"jobs:\n  run:\n    uses: shubhodeep1/coding-workflows/.github/workflows/{reusable}@{pin} # stable\n"
+
+
+class HealFakeGitHub(FakeGitHub):
+	def __init__(self) -> None:
+		super().__init__()
+		self.wrappers: dict[str, str | None] = {"ai-implement.yml": _wrapper(OLD_PIN), "ai-plan.yml": _wrapper(OLD_PIN, "plan.yml")}
+		self.ref_status: dict[tuple[str, str], str | None] = {(FIX, OLD_PIN): "behind", (FIX, NEW_PIN): "ahead"}
+		self.wrapper_reads: list[str] = []
+		self.ref_compares: list[tuple[str, str]] = []
+		self.park_node_override: dict | None = None
+
+	def graphql(self, query: str, variables: dict) -> dict | None:
+		match = re.search(r"issueOrPullRequest\(number: (\d+)\)", query)
+		if "viewer" in query and match:
+			self.calls += 1
+			if self.graphql_fail:
+				return None
+			number = int(match.group(1))
+			if self.park_node_override is not None:
+				node = self.park_node_override
+			else:
+				node = dict(self._node(number), __typename="Issue", state="OPEN")
+			return {"data": {"viewer": {"login": self.login}, "repository": {"issueOrPullRequest": node}}}
+		return super().graphql(query, variables)
+
+	def compare_refs(self, base: str, head: str):
+		self.calls += 1
+		self.ref_compares.append((base, head))
+		status = self.ref_status.get((base, head))
+		return {"status": status} if status else None
+
+	def wrapper_file(self, path: str):
+		self.calls += 1
+		self.wrapper_reads.append(path)
+		return self.wrappers.get(path)
+
+
+def _fix_body(phase: str = "implement", since: str = SINCE, extra: dict | None = None) -> str:
+	payload = {"kind": "release", "repo": dwr.UPSTREAM_REPO, "fix_sha": FIX, "phase": phase, "pin": OLD_PIN, "since": since, "source": dwr.HEAL_PARK_SOURCE, **(extra or {})}
+	return f"Waiting on release\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+
+
+def _park_fix(gh: HealFakeGitHub, number: int = 42) -> dict:
+	return dwr.park_release_fix(gh, REPO, number, FIX, "https://github.com/shubhodeep1/coding-workflows/actions/runs/9", NOW)
+
+
+def test_heal_park_pin_predates_fix_parks_without_needs_human() -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(42, {"ai:implementing"})
+	result = _park_fix(gh)
+	assert result == {"status": "parked", "phase": "implement", "detail": ""}
+	assert gh.label_ops == [("add", 42, dwr.WAIT_LABEL)]
+	assert dwr.NEEDS_HUMAN_LABEL not in gh.issues[42]["labels"]
+	body = gh.posted[0][1]
+	assert body.startswith(f"Waiting on release: fix `{FIX[:12]}` is on `stable`, but `ai-implement.yml` pins `{OLD_PIN[:12]}`")
+	payload = json.loads(dwr.WAIT_MARKER_RE.search(body).group(1))
+	assert payload == {"kind": "release", "repo": dwr.UPSTREAM_REPO, "fix_sha": FIX, "phase": "implement", "pin": OLD_PIN, "since": "2026-11-05T12:00:00Z", "source": "heal_already_fixed"}
+	assert "number" not in payload
+	assert gh.ref_compares == [(FIX, OLD_PIN)] and gh.wrapper_reads == ["ai-implement.yml"]
+	# A retried heal finds its own marker and writes nothing.
+	assert _park_fix(gh)["status"] == "already_parked"
+	assert len(gh.posted) == 1
+
+
+def test_heal_park_pin_contains_fix_or_unreadable_writes_nothing() -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(42, {"ai:awaiting-approval"})
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	assert _park_fix(gh)["status"] == "already_resolved"
+	gh.wrappers["ai-implement.yml"] = _wrapper("stable")
+	gh.compares[FIX] = "ahead"
+	assert _park_fix(gh)["status"] == "already_resolved"
+	gh.wrappers["ai-implement.yml"] = _wrapper(OLD_PIN)
+	gh.ref_status[(FIX, OLD_PIN)] = None
+	assert _park_fix(gh) == {"status": "read_failed", "phase": "implement", "detail": "compare"}
+	gh.wrappers["ai-implement.yml"] = None
+	assert _park_fix(gh)["status"] == "pin_unreadable"
+	gh.wrappers["ai-implement.yml"] = _wrapper(OLD_PIN) + _wrapper(NEW_PIN)
+	assert _park_fix(gh)["status"] == "pin_unreadable"
+	gh.graphql_fail = True
+	assert _park_fix(gh)["status"] == "read_failed"
+	assert gh.posted == [] and gh.label_ops == []
+
+
+def test_heal_park_clears_only_a_stall_exhaustion_latch() -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(42, {"ai:awaiting-approval", dwr.NEEDS_HUMAN_LABEL}, [_c(EXHAUSTED, created="2026-11-05T05:38:30Z")])
+	gh.events[42] = [{"event": "labeled", "label": {"name": dwr.NEEDS_HUMAN_LABEL}, "actor": {"login": LOGIN}, "created_at": "2026-11-05T05:38:20Z"}]
+	result = _park_fix(gh)
+	assert result == {"status": "parked", "phase": "implement", "detail": "latch_cleared"}
+	assert gh.label_ops == [("add", 42, dwr.WAIT_LABEL), ("remove", 42, dwr.NEEDS_HUMAN_LABEL)]
+
+
+@pytest.mark.parametrize("case", ("human_actor", "no_comment", "late_comment", "other_phase", "other_latch"))
+def test_heal_park_keeps_a_human_latch(case: str) -> None:
+	gh = HealFakeGitHub()
+	labels = {"ai:awaiting-approval", dwr.NEEDS_HUMAN_LABEL}
+	comment = EXHAUSTED
+	created = "2026-11-05T05:38:30Z"
+	actor = LOGIN
+	if case == "human_actor":
+		actor = "human"
+	elif case == "late_comment":
+		created = "2026-11-05T06:38:30Z"
+	elif case == "other_phase":
+		comment = EXHAUSTED.replace("'ai:awaiting-approval'", "'ai:planning'")
+	elif case == "other_latch":
+		labels = {"ai:awaiting-approval", "ai:scope-blocked"}
+	gh.add_issue(42, labels, [] if case == "no_comment" else [_c(comment, created=created)])
+	gh.events[42] = [{"event": "labeled", "label": {"name": dwr.NEEDS_HUMAN_LABEL}, "actor": {"login": actor}, "created_at": "2026-11-05T05:38:20Z"}]
+	assert _park_fix(gh)["status"] == "latched"
+	assert gh.posted == [] and gh.label_ops == []
+
+
+def test_heal_park_rejects_pr_clarify_and_bad_args(monkeypatch: pytest.MonkeyPatch) -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(42, {"ai:clarification"})
+	assert _park_fix(gh)["status"] == "phase_unsupported"
+	gh.park_node_override = {"__typename": "PullRequest", "state": "OPEN"}
+	assert _park_fix(gh)["status"] == "not_issue"
+	assert dwr.park_release_fix(gh, REPO, 42, "abc", "", NOW)["status"] == "invalid_args"
+	monkeypatch.setenv("DEPENDENCY_WAIT_RESUME_ENABLED", "off")
+	assert _park_fix(gh)["status"] == "disabled"
+	assert gh.posted == [] and gh.label_ops == []
+
+
+def test_heal_fix_wait_validation_and_legacy_markers() -> None:
+	good = {"kind": "release", "repo": dwr.UPSTREAM_REPO, "fix_sha": FIX, "phase": "implement", "since": SINCE}
+	wait = dwr._validate_wait(good, REPO, 10, NOW)
+	assert wait is not None and dwr.target_label(wait) == f"release:{FIX}"
+	for bad in ({"number": 7}, {"phase": "clarify"}, {"fix_sha": "abc"}, {"repo": REPO}, {"pin": "main"}, {"since": "2027-01-01T00:00:00Z"}):
+		assert dwr._validate_wait({**good, **bad}, REPO, 10, NOW) is None, bad
+	legacy = {"kind": "release", "repo": dwr.UPSTREAM_REPO, "number": 9, "since": SINCE}
+	assert dwr.target_label(dwr._validate_wait(legacy, REPO, 10, NOW)) == f"release:{dwr.UPSTREAM_REPO}#9@stable"
+
+
+def test_scan_resumes_fix_wait_with_approved_once_when_pin_moves(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:implementing"}, [_c(_fix_body())])
+	gh.add_issue(11, {dwr.WAIT_LABEL, "ai:awaiting-approval"}, [_c(_fix_body())])
+	out = _scan(gh, capsys)
+	assert f"issue=10 target=release:{FIX} outcome=waiting" in out
+	assert gh.posted == [] and gh.target_queries == 0
+	assert gh.wrapper_reads == ["ai-implement.yml"] and gh.ref_compares == [(FIX, OLD_PIN)]
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	out = _scan(gh, capsys)
+	assert [n for n, _ in gh.posted] == [10, 11]
+	body = gh.posted[0][1]
+	assert body.startswith("/approved\n")
+	assert f"<!-- AI_DEPENDENCY_WAIT_RESUMED_V1 issue=10 target=release:{FIX} since={SINCE} outcome=approved -->" in body
+	assert gh.issues[10]["labels"] == {"ai:awaiting-approval"}
+	assert gh.issues[11]["labels"] == {"ai:awaiting-approval"}
+	assert ("remove", 10, "ai:implementing") in gh.label_ops
+	assert f"issue=10 target=release:{FIX} outcome=resumed" in out
+	_scan(gh, capsys)
+	assert len(gh.posted) == 2
+
+
+def test_scan_fix_wait_unreadable_pin_keeps_waiting_then_escalates_with_approved_hint(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = None
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:awaiting-approval"}, [_c(_fix_body())])
+	out = _scan(gh, capsys)
+	assert "outcome=read_failed detail=pin_unreadable" in out and gh.posted == []
+	gh.issues[10]["comments"] = [_c(_fix_body(since=OLD_SINCE))]
+	out = _scan(gh, capsys)
+	assert "outcome=escalated detail=pin_unreadable" in out
+	assert f"replace `{dwr.WAIT_LABEL}` with `ai:awaiting-approval` and then reply `/approved`" in gh.posted[0][1]
+	assert gh.issues[10]["labels"] == {dwr.WAIT_LABEL, "ai:awaiting-approval", dwr.NEEDS_HUMAN_LABEL}
+
+
+def test_scan_plan_phase_fix_wait_resumes_with_answer() -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-plan.yml"] = _wrapper(NEW_PIN, "plan.yml")
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:plan-failed"}, [_c(_fix_body(phase="plan"))])
+	_scan(gh)
+	assert gh.posted[0][1].startswith("/answer [auto-answered-by-poller]")
+	assert dwr.BLOCKED_LABEL in gh.issues[10]["labels"] and dwr.WAIT_LABEL not in gh.issues[10]["labels"]
+
+
+def test_scan_failed_approved_post_rolls_back_awaiting_label() -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:implementing"}, [_c(_fix_body())])
+	gh.comment_fail = True
+	_scan(gh)
+	assert gh.posted == [] and dwr.WAIT_LABEL in gh.issues[10]["labels"]
+	assert "ai:awaiting-approval" not in gh.issues[10]["labels"]
+
+
+def test_switch_off_moves_implement_fix_wait_to_awaiting_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setenv("DEPENDENCY_WAIT_RESUME_ENABLED", "false")
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {dwr.WAIT_LABEL}, [_c(_fix_body())])
+	_scan(gh)
+	assert gh.issues[10]["labels"] == {"ai:awaiting-approval"}
+	assert "Reply `/approved`" in gh.posted[0][1]
+	assert gh.wrapper_reads == []
+
+
+def test_cli_park_release_fix_prints_one_json_line(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(42, {"ai:awaiting-approval"})
+	argv = ["park-release-fix", "--repo", REPO, "--issue-number", "42", "--fix-sha", FIX]
+	assert dwr.main(argv, github_factory=lambda _repo: gh) == 0
+	captured = capsys.readouterr()
+	assert json.loads(captured.out) == {"status": "parked", "target": f"release:{FIX}", "phase": "implement"}
+	assert f"DEPENDENCY_WAIT_PARK op=park issue=42 target=release:{FIX} phase=implement outcome=parked" in captured.err
+	assert dwr.main(["park-release-fix", "--repo", REPO, "--issue-number", "42", "--fix-sha", "nothex"]) == 0
+	assert json.loads(capsys.readouterr().out)["status"] == "invalid_args"
+	assert dwr.main(["park-release-fix", "--repo", REPO]) == 0
+	assert json.loads(capsys.readouterr().out) == {"status": "error"}

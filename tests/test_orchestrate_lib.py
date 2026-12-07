@@ -4685,6 +4685,69 @@ def test_linked_pr_evidence_ignores_merge_into_non_target_base():
 	assert "linked_pr_state" in json.dumps(legacy)
 
 
+# ---------------------------------------------------------------------------
+# #10835: stall recovery skips a pending heal `already-fixed` release wait
+# ---------------------------------------------------------------------------
+
+_HEAL_FIX = "f" * 40
+_HEAL_SINCE = "2026-12-07T05:47:00Z"
+
+
+def _heal_wait_comment(login="pipeline-bot", shape="rest", **overrides):
+	payload = {"kind": "release", "repo": "shubhodeep1/coding-workflows", "fix_sha": _HEAL_FIX, "phase": "implement", "pin": "d" * 40, "since": _HEAL_SINCE, "source": "heal_already_fixed"}
+	payload.update(overrides)
+	body = f"Waiting on release\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+	return {"user": {"login": login}, "body": body} if shape == "rest" else {"author": {"login": login}, "body": body}
+
+
+def _heal_resumed_comment(login="pipeline-bot", since=_HEAL_SINCE):
+	return {"user": {"login": login}, "body": f"/approved\n<!-- AI_DEPENDENCY_WAIT_RESUMED_V1 issue=986 target=release:{_HEAL_FIX} since={since} outcome=approved -->"}
+
+
+def test_heal_release_wait_pending_trusted_marker():
+	fn = orchestrate_lib.heal_release_wait_pending
+	assert fn([_heal_wait_comment()], "pipeline-bot") is True
+	assert fn([_heal_wait_comment(shape="graphql")], "Pipeline-Bot") is True
+	assert fn([{"user": {"login": "x"}, "body": "hi"}, _heal_wait_comment(), {"user": {"login": "human"}, "body": "ping"}], "pipeline-bot") is True
+	# Resumed afterwards (same since) ends the wait; another since does not.
+	assert fn([_heal_wait_comment(), _heal_resumed_comment()], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(), _heal_resumed_comment(since="2026-01-01T00:00:00Z")], "pipeline-bot") is True
+	assert fn([_heal_wait_comment(), _heal_resumed_comment(login="mallory")], "pipeline-bot") is True
+
+
+def test_heal_release_wait_pending_rejects_untrusted_and_malformed():
+	fn = orchestrate_lib.heal_release_wait_pending
+	assert fn([_heal_wait_comment(login="mallory")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment()], "") is False
+	assert fn(None, "pipeline-bot") is False
+	assert fn("[]", "pipeline-bot") is False
+	assert fn([None, 3, {"body": None}], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(source="seed")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(fix_sha="abc")], "pipeline-bot") is False
+	assert fn([{"user": {"login": "pipeline-bot"}, "body": "<!-- AI_DEPENDENCY_WAIT_V1 {not json} -->"}], "pipeline-bot") is False
+	# A newer, non-heal wait marker supersedes the heal one.
+	pr_wait = {"user": {"login": "pipeline-bot"}, "body": '<!-- AI_DEPENDENCY_WAIT_V1 {"kind":"pr","repo":"o/r","number":7,"since":"2026-12-07T06:00:00Z"} -->'}
+	assert fn([_heal_wait_comment(), pr_wait], "pipeline-bot") is False
+
+
+def test_heal_release_wait_regex_parity_with_dependency_wait_resume():
+	import dependency_wait_resume as dwr
+
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_MARKER_RE.pattern == dwr.WAIT_MARKER_RE.pattern
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_RESUMED_RE.pattern == dwr.RESUME_MARKER_RE.pattern
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_SOURCE == dwr.HEAL_PARK_SOURCE
+
+
+def test_standalone_stall_recovery_skips_pending_heal_release_wait():
+	text = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	start = text.index("run_standalone_stall_recovery() {")
+	body = text[start:text.index("\n}\n", start)]
+	assert "from orchestrate_lib import heal_release_wait_pending" in body
+	assert 'echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"' in body
+	# The guard runs after the trusted login is resolved and before any recovery action.
+	assert body.index("STANDALONE_STATE_AUTHOR_FILTER") < body.index("reason=heal_release_wait_pending") < body.index("_extract_standalone_state_comment_id_from_comments")
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())
 

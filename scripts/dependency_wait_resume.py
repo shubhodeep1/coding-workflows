@@ -43,6 +43,18 @@ Batching contract (§14):
   write. Both print exactly one JSON line on stdout, log one
   ``DEPENDENCY_WAIT_PARK op=parse|park issue=<n> target=<t> phase=<p> outcome=<o>``
   line on stderr and always exit 0; ``{"status":"error"}`` on any failure.
+- **Heal fix waits (#10835).** A release wait that carries ``fix_sha`` (no
+  ``number``) waits for the consumer's own wrapper pin, not for ``stable``.
+  The scan makes one REST contents read of ``.github/workflows/ai-<phase>.yml``
+  per phase per tick, only when such a wait is pending (no node is added to
+  call 2), and one REST ``compare/<fix>...<pin>`` per distinct ``(fix, pin)``
+  per tick. ``park-release-fix`` (the heal intake's ``already-fixed`` arm)
+  makes one GraphQL read (viewer plus the issue), at most one paginated
+  comments read, one ``issues/<n>/events`` read only when ``ai:needs-human``
+  is set, one contents read, one compare, then one marker comment, one label
+  add and at most one ``ai:needs-human`` removal. It prints one JSON line,
+  logs one ``DEPENDENCY_WAIT_PARK op=park ... target=release:<fix>`` line on
+  stderr and always exits 0; an unreadable pin or compare writes nothing.
 - **Output.** One ``DEPENDENCY_WAIT_RESUME issue=<n> target=<t> outcome=<o>``
   line per issue acted on, plus one ``DEPENDENCY_WAIT_RESUME op=scan ...``
   summary line.
@@ -96,7 +108,7 @@ WAIT_MARKER_TOKEN = "AI_DEPENDENCY_WAIT_V1"
 WAIT_MARKER_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_V1\s+(\{[^<>]{1,1000}\})\s*-->")
 RESUME_MARKER = "AI_DEPENDENCY_WAIT_RESUMED_V1"
 RESUME_MARKER_RE = re.compile(
-	r"<!--\s*AI_DEPENDENCY_WAIT_RESUMED_V1 issue=([0-9]{1,10}) target=(\S{1,200}) since=(\S{1,64}) outcome=(answer|reclarify)\s*-->"
+	r"<!--\s*AI_DEPENDENCY_WAIT_RESUMED_V1 issue=([0-9]{1,10}) target=(\S{1,200}) since=(\S{1,64}) outcome=(answer|reclarify|approved)\s*-->"
 )
 DISABLED_MARKER = "AI_DEPENDENCY_WAIT_DISABLED_V1"
 SEED_DECLINED_MARKER = "AI_DEPENDENCY_WAIT_SEED_DECLINED_V1"
@@ -131,6 +143,45 @@ WAITING_RELEASE_RE = re.compile(
 WAITING_LINE_LIMIT = 300
 WAITING_OUTPUT_LIMIT = 4 * 1024 * 1024
 RUN_URL_RE = re.compile(r"^https://\S{1,300}$")
+
+# Heal fix waits (#10835): the heal intake parks a consumer item whose failure
+# is already fixed on ``stable`` until the consumer's own wrapper pin contains
+# the fix commit. The marker carries ``fix_sha`` and ``phase`` and no
+# ``number``, so helpers older than this change log ``invalid_marker`` and
+# never resume it early with the wrong command.
+HEAL_PARK_SOURCE = "heal_already_fixed"
+HEAL_PARK_PHASES = ("plan", "implement")
+# phase -> (consumer wrapper file, upstream reusable workflow it calls)
+PHASE_WRAPPER: dict[str, tuple[str, str]] = {
+	"plan": ("ai-plan.yml", "plan.yml"),
+	"implement": ("ai-implement.yml", "implement.yml"),
+}
+# Live stage labels -> phase group a heal fix wait resumes.
+HEAL_PARK_PHASE_LABELS: dict[str, tuple[str, ...]] = {
+	"implement": ("ai:awaiting-approval", "ai:implementing", "ai:implementation-failed"),
+	"plan": ("ai:planning", "ai:plan-failed"),
+}
+AWAITING_APPROVAL_LABEL = "ai:awaiting-approval"
+IMPLEMENTING_LABEL = "ai:implementing"
+IMPLEMENTATION_FAILED_LABEL = "ai:implementation-failed"
+WRAPPER_FILE_LIMIT = 256 * 1024
+WRAPPER_PIN_RES: dict[str, re.Pattern[str]] = {
+	phase: re.compile(
+		r"^\s*uses:\s*" + re.escape(UPSTREAM_REPO) + r"/\.github/workflows/" + re.escape(reusable)
+		+ r"@([0-9a-f]{40}|" + re.escape(UPSTREAM_RELEASE_REF) + r")\s*(?:#.*)?$"
+	)
+	for phase, (_wrapper, reusable) in PHASE_WRAPPER.items()
+}
+# Comment orchestrate_poll_process.sh posts when standalone stall recovery
+# runs out and adds ai:needs-human; the park clears only that latch.
+STALL_EXHAUSTED_TEXT = "Stall recovery exhausted: escalated for the unblock judge"
+STALL_EXHAUSTED_PHASE_RE = re.compile(r"in '(ai:[a-z-]{1,40})' phase")
+STALL_LATCH_WINDOW_SECONDS = 600
+PARK_ISSUE_QUERY_TEMPLATE = (
+	"query($owner: String!, $name: String!) { viewer { login } "
+	"repository(owner: $owner, name: $name) { issueOrPullRequest(number: %d) { __typename "
+	"... on Issue { state %s } } } }"
+)
 
 _ISSUE_FIELDS = (
 	"number body labels(first: 50) { nodes { name } } "
@@ -273,6 +324,20 @@ class GitHub:
 		data = self._json(["api", f"repos/{UPSTREAM_REPO}/compare/{sha}...{UPSTREAM_RELEASE_REF}"])
 		return data if isinstance(data, dict) else None
 
+	def compare_refs(self, base: str, head: str) -> dict[str, Any] | None:
+		"""``compare/<base>...<head>`` in the upstream repo; both are validated by the caller."""
+		data = self._json(["api", f"repos/{UPSTREAM_REPO}/compare/{base}...{head}"])
+		return data if isinstance(data, dict) else None
+
+	def wrapper_file(self, path: str) -> str | None:
+		"""Raw text of ``.github/workflows/<path>`` on the default branch, or None."""
+		if path not in {wrapper for wrapper, _reusable in PHASE_WRAPPER.values()}:
+			return None
+		result = self._run(["api", "-H", "Accept: application/vnd.github.raw", f"repos/{self.repository}/contents/.github/workflows/{path}"])
+		if result.returncode != 0 or not isinstance(result.stdout, str) or len(result.stdout) > WRAPPER_FILE_LIMIT:
+			return None
+		return result.stdout
+
 	def label_events(self, number: int) -> list[dict[str, Any]] | None:
 		pages = self._json(["api", "--paginate", "--slurp", f"repos/{self.repository}/issues/{number}/events?per_page=100"])
 		if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages) or len(pages) > MAX_EVENT_PAGES:
@@ -328,9 +393,36 @@ def _trusted(comments: list[dict[str, Any]], login: str) -> list[tuple[int, dict
 	return [(index, comment) for index, comment in enumerate(comments) if login and comment.get("author") == login]
 
 
+def _validate_fix_wait(payload: dict[str, Any], now: dt.datetime) -> dict[str, Any] | None:
+	"""A heal fix wait (#10835): release kind, 40-hex ``fix_sha``, a parkable phase, no ``number``."""
+	fix_sha = payload.get("fix_sha")
+	phase = payload.get("phase")
+	target_repo = payload.get("repo")
+	since = _parse_ts(payload.get("since"))
+	pin = payload.get("pin", "")
+	if "number" in payload or not isinstance(fix_sha, str) or not SHA_RE.match(fix_sha):
+		return None
+	if phase not in HEAL_PARK_PHASES:
+		return None
+	if not isinstance(target_repo, str) or target_repo.lower() != UPSTREAM_REPO:
+		return None
+	if since is None or since > now:
+		return None
+	if not isinstance(pin, str) or (pin and pin != UPSTREAM_RELEASE_REF and not SHA_RE.match(pin)):
+		return None
+	source = payload.get("source") if isinstance(payload.get("source"), str) else ""
+	return {"kind": "release", "repo": target_repo, "number": 0, "fix_sha": fix_sha, "phase": phase, "pin": pin, "since": payload["since"], "since_dt": since, "source": source}
+
+
+def _is_fix_wait(wait: dict[str, Any] | None) -> bool:
+	return isinstance(wait, dict) and bool(wait.get("fix_sha"))
+
+
 def _validate_wait(payload: Any, repo: str, issue_number: int, now: dt.datetime) -> dict[str, Any] | None:
 	if not isinstance(payload, dict):
 		return None
+	if payload.get("kind") == "release" and "fix_sha" in payload:
+		return _validate_fix_wait(payload, now)
 	kind = payload.get("kind")
 	number = payload.get("number")
 	target_repo = payload.get("repo")
@@ -372,6 +464,8 @@ def newest_trusted_wait(comments: list[dict[str, Any]], login: str, repo: str, i
 
 
 def target_label(wait: dict[str, Any]) -> str:
+	if _is_fix_wait(wait):
+		return f"release:{wait['fix_sha']}"
 	if wait["kind"] == "release":
 		return f"release:{wait['repo']}#{wait['number']}@{UPSTREAM_RELEASE_REF}"
 	return f"{wait['kind']}:{wait['repo']}#{wait['number']}"
@@ -515,6 +609,64 @@ def release_contains(gh: Any, sha: str, cache: dict[str, bool | None]) -> bool |
 	return cache[sha]
 
 
+def consumer_wrapper_pin(gh: Any, phase: str, cache: dict[str, str | None]) -> str | None:
+	"""The single ref (40-hex SHA or ``stable``) the consumer's ``ai-<phase>.yml`` calls.
+
+	None when the file is unreadable, has no matching ``uses:`` line, or its
+	lines disagree. Cached per phase for the tick.
+	"""
+	if phase not in PHASE_WRAPPER:
+		return None
+	if phase not in cache:
+		text = gh.wrapper_file(PHASE_WRAPPER[phase][0])
+		pins: set[str] = set()
+		if isinstance(text, str) and len(text) <= WRAPPER_FILE_LIMIT:
+			for line in text.splitlines():
+				match = WRAPPER_PIN_RES[phase].match(line)
+				if match:
+					pins.add(match.group(1))
+		cache[phase] = next(iter(pins)) if len(pins) == 1 else None
+	return cache[phase]
+
+
+def pin_contains(gh: Any, fix_sha: str, pin: str | None, cache: dict[tuple[str, str], bool | None]) -> bool | None:
+	"""True when ``pin`` contains ``fix_sha``; None when unreadable. One compare per ``(fix, pin)`` per tick.
+
+	In ``<fix>...<pin>``, ``ahead`` or ``identical`` means the pin has the fix.
+	"""
+	if not isinstance(fix_sha, str) or not SHA_RE.match(fix_sha):
+		return None
+	if not isinstance(pin, str) or (pin != UPSTREAM_RELEASE_REF and not SHA_RE.match(pin)):
+		return None
+	key = (fix_sha, pin)
+	if key not in cache:
+		data = gh.compare(fix_sha) if pin == UPSTREAM_RELEASE_REF else gh.compare_refs(fix_sha, pin)
+		status = data.get("status") if isinstance(data, dict) else None
+		cache[key] = None if status not in ("ahead", "identical", "behind", "diverged") else status in ("ahead", "identical")
+	return cache[key]
+
+
+def decide_fix(wait: dict[str, Any], contained: bool | None, now: dt.datetime, days: int) -> str:
+	"""resume_approved | resume_answer | waiting | escalate | read_failed for a heal fix wait.
+
+	An unreadable pin or compare still ages toward escalation, so a wrapper
+	that is gone for good cannot strand the item silently.
+	"""
+	overdue = now - wait["since_dt"] > dt.timedelta(days=days)
+	if contained is True:
+		return "resume_approved" if wait.get("phase") == "implement" else "resume_answer"
+	if contained is False:
+		return "escalate" if overdue else "waiting"
+	return "escalate" if overdue else "read_failed"
+
+
+def _resume_hint(wait: dict[str, Any] | None) -> tuple[str, str]:
+	"""(label to swap the wait label for, command to reply) when a person resumes by hand."""
+	if _is_fix_wait(wait) and wait.get("phase") == "implement":
+		return AWAITING_APPROVAL_LABEL, "/approved"
+	return BLOCKED_LABEL, "/answer"
+
+
 # ---------------------------------------------------------------------------
 # Decision
 # ---------------------------------------------------------------------------
@@ -585,13 +737,30 @@ def clear_latch(gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, Any])
 
 def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -> str:
 	target = target_label(wait)
-	command = "/answer [auto-answered-by-poller]" if decision == "resume_answer" else "/reclarify"
-	outcome_token = "answer" if decision == "resume_answer" else "reclarify"
-	reason = "Dependency resolved" if decision == "resume_answer" else "Dependency closed without merging; re-checking the premise"
+	if decision == "resume_approved":
+		command, outcome_token, reason = "/approved", "approved", "Dependency resolved"
+	elif decision == "resume_answer":
+		command, outcome_token, reason = "/answer [auto-answered-by-poller]", "answer", "Dependency resolved"
+	else:
+		command, outcome_token, reason = "/reclarify", "reclarify", "Dependency closed without merging; re-checking the premise"
 	body = (
 		f"{command}\n\n_{reason}: {target}._\n"
 		f"<!-- {RESUME_MARKER} issue={issue.number} target={target} since={wait['since']} outcome={outcome_token} -->"
 	)
+	added_awaiting = False
+	if decision == "resume_approved":
+		# implement.yml's approval gate needs ai:awaiting-approval and no
+		# ai:implementing (the same swap stall recovery makes before /approved).
+		# A stale ai:implementation-failed is dropped too, so the item's phase
+		# reads as awaiting approval again. Best effort: the add is what gates.
+		for stale_label in (IMPLEMENTING_LABEL, IMPLEMENTATION_FAILED_LABEL):
+			if stale_label in issue.labels and gh.remove_label(issue.number, stale_label):
+				issue.labels.discard(stale_label)
+		if AWAITING_APPROVAL_LABEL not in issue.labels:
+			if not gh.add_labels(issue.number, [AWAITING_APPROVAL_LABEL]):
+				return "read_failed"
+			added_awaiting = True
+			issue.labels.add(AWAITING_APPROVAL_LABEL)
 	if decision == "resume_answer":
 		# plan.yml's /answer gate accepts ai:blocked (-> ai:planning) but not the
 		# wait label, so add ai:blocked BEFORE posting: the comment starts plan.yml
@@ -604,6 +773,11 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 		if decision == "resume_answer" and not gh.remove_label(issue.number, BLOCKED_LABEL):
 			# Both labels remain: the issue stays in the waiting scan and retries.
 			_log(issue.number, target, "read_failed", "rollback_failed")
+		if added_awaiting:
+			if gh.remove_label(issue.number, AWAITING_APPROVAL_LABEL):
+				issue.labels.discard(AWAITING_APPROVAL_LABEL)
+			else:
+				_log(issue.number, target, "read_failed", "rollback_failed")
 		return "read_failed"
 	issue.comments.append({"author": "", "body": body, "created_at": ""})
 	if gh.remove_label(issue.number, WAIT_LABEL):
@@ -611,7 +785,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 		# neither removes the wait label. A failed removal is retried by the
 		# already_resumed branch of scan().
 		issue.labels.discard(WAIT_LABEL)
-	return "resumed" if decision == "resume_answer" else "reclarified"
+	return "reclarified" if decision == "resume_reclarify" else "resumed"
 
 
 def escalate(gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, Any], days: int) -> str:
@@ -619,11 +793,13 @@ def escalate(gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, Any], da
 		return "waiting"
 	target = target_label(wait)
 	if not _has_trusted_latch(issue.comments, login, wait["since"]):
+		hint_label, hint_command = _resume_hint(wait)
+		workflow = "implement" if hint_command == "/approved" else "plan"
 		body = (
 			f"This issue has waited more than {days} day(s) on its dependency {target} "
 			f"(waiting since {wait['since']}). It keeps `{WAIT_LABEL}` and still resumes on its own when the "
-			f"dependency lands. To resume it now, replace `{WAIT_LABEL}` with `{BLOCKED_LABEL}` and then reply "
-			f"`/answer` (the plan workflow does not act on `/answer` while only the wait label is set).\n"
+			f"dependency lands. To resume it now, replace `{WAIT_LABEL}` with `{hint_label}` and then reply "
+			f"`{hint_command}` (the {workflow} workflow does not act on `{hint_command}` while only the wait label is set).\n"
 			f"<!-- ai:needs-human-latch reason=dependency_wait target={target} since={wait['since']} -->"
 		)
 		if not gh.comment(issue.number, body):
@@ -717,15 +893,18 @@ def switch_off(gh: Any, issue: IssueSnapshot, repo: str, login: str, now: dt.dat
 		# Already resumed into another phase: drop the stale wait label only,
 		# never add ai:blocked beside the issue's current phase label.
 		return "disabled_moved" if gh.remove_label(issue.number, WAIT_LABEL) else "read_failed"
+	# An implement-phase heal fix wait goes back to ai:awaiting-approval (the
+	# pre-#10835 stall-recovery state); every other wait goes to ai:blocked.
+	back_label, back_command = _resume_hint(found[1] if found is not None else {})
 	if not _has_trusted_disabled(issue.comments, login, issue.number, after_index):
 		body = (
 			"Automatic dependency resume is disabled (`DEPENDENCY_WAIT_RESUME_ENABLED=false`), so this issue moves "
-			f"back to `{BLOCKED_LABEL}`. Reply `/answer` once the dependency lands.\n"
+			f"back to `{back_label}`. Reply `{back_command}` once the dependency lands.\n"
 			f"<!-- {DISABLED_MARKER} issue={issue.number} -->"
 		)
 		if not gh.comment(issue.number, body):
 			return "read_failed"
-	if not gh.add_labels(issue.number, [BLOCKED_LABEL]):
+	if not gh.add_labels(issue.number, [back_label]):
 		return "read_failed"
 	if not gh.remove_label(issue.number, WAIT_LABEL):
 		return "read_failed"
@@ -896,6 +1075,147 @@ def _park_command(args: argparse.Namespace, github_factory: Callable[[str], Any]
 
 
 # ---------------------------------------------------------------------------
+# Park a heal ``already-fixed`` item until the consumer's wrapper pin has the fix (#10835)
+# ---------------------------------------------------------------------------
+
+
+def _heal_park_phase(labels: set[str]) -> str:
+	"""implement | plan from the live stage labels; empty when none or both match."""
+	matched = [phase for phase, names in HEAL_PARK_PHASE_LABELS.items() if labels & set(names)]
+	return matched[0] if len(matched) == 1 else ""
+
+
+def _stall_latch_is_ours(gh: Any, issue: IssueSnapshot, login: str, phase: str) -> str:
+	"""ours | not_ours | read_failed for the issue's ai:needs-human label.
+
+	Ours only when the newest ``labeled ai:needs-human`` event's actor is the
+	pipeline login and the newest trusted stall-exhaustion comment was posted
+	0-600 s after it, naming a stage label of the same phase group.
+	"""
+	events = gh.label_events(issue.number)
+	if events is None:
+		return "read_failed"
+	newest: dict[str, Any] | None = None
+	for event in events:
+		if event.get("event") == "labeled" and isinstance(event.get("label"), dict) and event["label"].get("name") == NEEDS_HUMAN_LABEL:
+			newest = event
+	if newest is None:
+		return "not_ours"
+	actor = newest.get("actor")
+	labeled_at = _parse_ts(newest.get("created_at"))
+	if not isinstance(actor, dict) or actor.get("login") != login or labeled_at is None:
+		return "not_ours"
+	for _index, comment in reversed(_trusted(issue.comments, login)):
+		if STALL_EXHAUSTED_TEXT not in comment["body"]:
+			continue
+		posted_at = _parse_ts(comment.get("created_at"))
+		match = STALL_EXHAUSTED_PHASE_RE.search(comment["body"])
+		if posted_at is None or match is None:
+			return "not_ours"
+		delta = (posted_at - labeled_at).total_seconds()
+		if not 0 <= delta <= STALL_LATCH_WINDOW_SECONDS:
+			return "not_ours"
+		return "ours" if match.group(1) in HEAL_PARK_PHASE_LABELS.get(phase, ()) else "not_ours"
+	return "not_ours"
+
+
+def park_release_fix(gh: Any, repo: str, issue_number: int, fix_sha: str, run_url: str = "", now: dt.datetime | None = None) -> dict[str, str]:
+	"""Park a consumer item whose failure is fixed on ``stable`` but not in its wrapper pin.
+
+	status: parked | already_parked | already_resolved | disabled | invalid_args |
+	not_issue | phase_unsupported | latched | pin_unreadable | read_failed |
+	comment_failed | label_failed. Only ``parked`` / ``label_failed`` write.
+	Never adds ai:needs-human; removes it only when stall exhaustion set it.
+	"""
+	now = now or _now()
+	result = {"status": "", "phase": "", "detail": ""}
+	if not _resume_enabled():
+		return dict(result, status="disabled")
+	if not isinstance(repo, str) or not REPO_RE.match(repo) or isinstance(issue_number, bool) or not isinstance(issue_number, int) \
+		or not 0 < issue_number <= 9_999_999_999 or not isinstance(fix_sha, str) or not SHA_RE.match(fix_sha):
+		return dict(result, status="invalid_args")
+	owner, name = repo.split("/", 1)
+	data = gh.graphql(PARK_ISSUE_QUERY_TEMPLATE % (int(issue_number), _ISSUE_FIELDS), {"owner": owner, "name": name})
+	if not isinstance(data, dict) or data.get("errors"):
+		return dict(result, status="read_failed", detail="issue")
+	payload = data.get("data") or {}
+	login = ((payload.get("viewer") or {}).get("login")) or ""
+	node = ((payload.get("repository") or {}).get("issueOrPullRequest"))
+	if not isinstance(login, str) or not login:
+		return dict(result, status="read_failed", detail="identity")
+	if not isinstance(node, dict) or node.get("__typename") != "Issue" or node.get("state") != "OPEN":
+		return dict(result, status="not_issue")
+	node = dict(node, number=issue_number)
+	issue = IssueSnapshot(node)
+	if not issue.ensure_full_history(gh):
+		return dict(result, status="read_failed", detail="comments")
+	found = newest_trusted_wait(issue.comments, login, repo, issue.number, now)
+	if found is not None and _is_fix_wait(found[1]) and found[1]["fix_sha"] == fix_sha \
+		and not already_resumed(issue.comments, login, issue.number, found[1]["since"], found[0]):
+		return dict(result, status="already_parked", phase=found[1]["phase"])
+	if WAIT_LABEL in issue.labels:
+		# Already waiting on another dependency: never replace that wait.
+		return dict(result, status="already_parked", detail="other_wait")
+	phase = _heal_park_phase(issue.labels)
+	if not phase:
+		return dict(result, status="phase_unsupported")
+	result["phase"] = phase
+	if issue.labels & (SEED_HUMAN_LATCH_LABELS - {NEEDS_HUMAN_LABEL}) or SECURITY_LABEL in issue.labels:
+		return dict(result, status="latched")
+	clear_needs_human = False
+	if NEEDS_HUMAN_LABEL in issue.labels:
+		ours = _stall_latch_is_ours(gh, issue, login, phase)
+		if ours == "read_failed":
+			return dict(result, status="read_failed", detail="events")
+		if ours != "ours":
+			return dict(result, status="latched")
+		clear_needs_human = True
+	pin = consumer_wrapper_pin(gh, phase, {})
+	if pin is None:
+		return dict(result, status="pin_unreadable")
+	contained = pin_contains(gh, fix_sha, pin, {})
+	if contained is None:
+		return dict(result, status="read_failed", detail="compare")
+	if contained:
+		return dict(result, status="already_resolved")
+	days = _escalate_days()
+	since = _iso(now)
+	hint_label, hint_command = (AWAITING_APPROVAL_LABEL, "/approved") if phase == "implement" else (BLOCKED_LABEL, "/answer")
+	resume_command = "`/approved`" if phase == "implement" else "`/answer`"
+	marker = {"kind": "release", "repo": UPSTREAM_REPO, "fix_sha": fix_sha, "phase": phase, "pin": pin, "since": since, "source": HEAL_PARK_SOURCE}
+	wrapper = PHASE_WRAPPER[phase][0]
+	lines = [
+		f"Waiting on release: fix `{fix_sha[:12]}` is on `{UPSTREAM_RELEASE_REF}`, but `{wrapper}` pins `{pin[:12]}`, which does not contain it yet.",
+		"",
+		f"Workflow failure heal classified the last {phase} failure as `already-fixed`, so this issue is parked in "
+		f"`{WAIT_LABEL}` instead of being retried. The poller replies {resume_command} once this repository's "
+		f"wrapper pin contains the fix, and asks for a person after {days} day(s) (`DEPENDENCY_WAIT_ESCALATE_DAYS`). "
+		f"To resume sooner, replace `{WAIT_LABEL}` with `{hint_label}` and then reply `{hint_command}`.",
+	]
+	if isinstance(run_url, str) and RUN_URL_RE.match(run_url):
+		lines.extend(["", f"Run: {run_url}"])
+	lines.append(f"<!-- {WAIT_MARKER_TOKEN} {json.dumps(marker, separators=(',', ':'))} -->")
+	if not gh.comment(issue.number, "\n".join(lines)):
+		return dict(result, status="comment_failed")
+	if not gh.add_labels(issue.number, [WAIT_LABEL]):
+		return dict(result, status="label_failed", detail="marker_posted")
+	if clear_needs_human:
+		result["detail"] = "latch_cleared" if gh.remove_label(issue.number, NEEDS_HUMAN_LABEL) else "latch_kept"
+	return dict(result, status="parked")
+
+
+def _park_release_fix_command(args: argparse.Namespace, github_factory: Callable[[str], Any]) -> dict[str, Any]:
+	fix_sha = args.fix_sha or ""
+	target = f"release:{fix_sha}" if SHA_RE.match(fix_sha) else "-"
+	if not REPO_RE.match(args.repo or "") or not re.fullmatch(r"[1-9][0-9]{0,9}", args.issue_number or "") or target == "-":
+		_park_log("park", args.issue_number or "-", target, "-", "invalid_args")
+		return {"status": "invalid_args", "target": target}
+	outcome = park_release_fix(github_factory(args.repo), args.repo, int(args.issue_number), fix_sha, args.run_url or "")
+	_park_log("park", args.issue_number, target, outcome.get("phase") or "-", outcome["status"], outcome.get("detail", ""))
+	return {"status": outcome["status"], "target": target, "phase": outcome.get("phase", "")}
+
+
+# ---------------------------------------------------------------------------
 # Scan
 # ---------------------------------------------------------------------------
 
@@ -962,14 +1282,26 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 			continue
 		pending.append((issue, wait, index))
 
-	targets = sorted({(wait["repo"], wait["number"]) for _issue, wait, _index in pending})
+	# Heal fix waits (#10835) resolve on the consumer's wrapper pin and add no
+	# node to the batched target query.
+	targets = sorted({(wait["repo"], wait["number"]) for _issue, wait, _index in pending if not _is_fix_wait(wait)})
 	nodes = fetch_targets(gh, targets) if targets else {}
 	release_cache: dict[str, bool | None] = {}
+	pin_cache: dict[str, str | None] = {}
+	contains_cache: dict[tuple[str, str], bool | None] = {}
 	for issue, wait, _index in pending:
 		target = target_label(wait)
-		decision = decide(wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, days)
+		fix_detail = ""
+		if _is_fix_wait(wait):
+			pin = consumer_wrapper_pin(gh, wait["phase"], pin_cache)
+			contained = pin_contains(gh, wait["fix_sha"], pin, contains_cache) if pin is not None else None
+			if contained is None:
+				fix_detail = "pin_unreadable" if pin is None else "compare_unreadable"
+			decision = decide_fix(wait, contained, now, days)
+		else:
+			decision = decide(wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, days)
 		if decision in ("waiting", "invalid_marker", "read_failed"):
-			_log(issue.number, target, decision)
+			_log(issue.number, target, decision, fix_detail)
 			continue
 		# A write is due: make sure the dedupe checks saw the whole history.
 		if not issue.complete:
@@ -983,7 +1315,7 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 			if already_resumed(issue.comments, login, issue.number, wait["since"], found[0]):
 				_log(issue.number, target, "already_resumed")
 				continue
-		if decision in ("resume_answer", "resume_reclarify"):
+		if decision in ("resume_answer", "resume_reclarify", "resume_approved"):
 			outcome = resume(gh, issue, wait, decision)
 			_log(issue.number, target, outcome)
 			if outcome in ("resumed", "reclarified"):
@@ -992,7 +1324,7 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 					_log(issue.number, target, latch)
 		else:
 			outcome = escalate(gh, issue, login, wait, days)
-			_log(issue.number, target, outcome, "invalid_target" if decision == "invalid_escalate" else "")
+			_log(issue.number, target, outcome, "invalid_target" if decision == "invalid_escalate" else fix_detail)
 	print(f"{LOG_PREFIX} op=scan waiting={summary['waiting']} seeded={summary['seeded']} api_calls={gh.calls}", flush=True)
 	return summary
 
@@ -1016,8 +1348,13 @@ def main(argv: list[str] | None = None, github_factory: Callable[[str], Any] = G
 	park_parser.add_argument("--number", required=True)
 	park_parser.add_argument("--phase", required=True, choices=PARK_PHASES)
 	park_parser.add_argument("--run-url", default="")
+	park_fix_parser = sub.add_parser("park-release-fix")
+	park_fix_parser.add_argument("--repo", required=True)
+	park_fix_parser.add_argument("--issue-number", required=True)
+	park_fix_parser.add_argument("--fix-sha", required=True)
+	park_fix_parser.add_argument("--run-url", default="")
 	argv_list = list(sys.argv[1:] if argv is None else argv)
-	json_command = bool(argv_list) and argv_list[0] in ("parse-waiting", "park")
+	json_command = bool(argv_list) and argv_list[0] in ("parse-waiting", "park", "park-release-fix")
 	try:
 		args = parser.parse_args(argv_list)
 	except SystemExit:
@@ -1028,10 +1365,12 @@ def main(argv: list[str] | None = None, github_factory: Callable[[str], Any] = G
 			return 0
 		print(f"{LOG_PREFIX} op=scan outcome=skip reason=bad_arguments", flush=True)
 		return 0
-	if args.command in ("parse-waiting", "park"):
+	if args.command in ("parse-waiting", "park", "park-release-fix"):
 		try:
 			if args.command == "parse-waiting":
 				result = _parse_waiting_command(args)
+			elif args.command == "park-release-fix":
+				result = _park_release_fix_command(args, github_factory)
 			else:
 				result = _park_command(args, github_factory)
 		except Exception as exc:  # noqa: BLE001 - fail-open: the caller takes the BLOCKED path

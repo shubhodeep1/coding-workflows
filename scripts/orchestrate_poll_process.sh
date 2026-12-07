@@ -33484,6 +33484,8 @@ run_standalone_stall_recovery() {
   local _std_marker_trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
   local _std_issue_author_trusted="false"
   local _std_marker_any=0
+  # #10835 heal release-wait backstop result for the current candidate.
+  local _std_heal_release_wait="false"
 
   for ((c_idx=0; c_idx<c_count; c_idx++)); do
     issue_num="$(echo "${candidates}" | jq -r ".[${c_idx}].number")"
@@ -33845,6 +33847,25 @@ PY
     unblock_trusted_login >/dev/null 2>&1 || true
     if [ -z "${UNBLOCK_TRUSTED_LOGIN:-}" ]; then
       echo "::warning::STANDALONE_STATE_AUTHOR_FILTER issue=${issue_num} outcome=identity_unavailable action=skip" >&2
+      continue
+    fi
+    # #10835: the heal parked this item until the consumer's wrapper pin
+    # contains its fix (trusted AI_DEPENDENCY_WAIT_V1 heal fix marker, no
+    # resume yet). The wait label normally removes it from recovery already;
+    # this backstop covers a marker whose label add failed. Reads only the
+    # cached comments (no API call); any error means no skip (today's path).
+    _std_heal_release_wait="$(printf '%s' "${comments_json}" | python3 -c '
+import json, sys
+sys.path.insert(0, "scripts")
+from orchestrate_lib import heal_release_wait_pending
+try:
+    comments = json.load(sys.stdin)
+except ValueError:
+    comments = []
+print("true" if heal_release_wait_pending(comments, sys.argv[1]) else "false")
+' "${UNBLOCK_TRUSTED_LOGIN}" 2>/dev/null || echo "false")"
+    if [ "${_std_heal_release_wait}" = "true" ]; then
+      echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"
       continue
     fi
     state_comment_id="$(_extract_standalone_state_comment_id_from_comments "${comments_json}")"

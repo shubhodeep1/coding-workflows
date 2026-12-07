@@ -1650,6 +1650,69 @@ def stall_recovery_latch_label(labels: Any) -> str | None:
 			return latch_label
 	return None
 
+
+# Heal `already-fixed` release waits (#10835). Copied from
+# scripts/dependency_wait_resume.py (WAIT_MARKER_RE / RESUME_MARKER_RE /
+# HEAL_PARK_SOURCE), not imported: that helper runs as ``python3 -I``.
+# A parity test keeps the copies aligned.
+HEAL_RELEASE_WAIT_MARKER_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_V1\s+(\{[^<>]{1,1000}\})\s*-->")
+HEAL_RELEASE_WAIT_RESUMED_RE = re.compile(
+	r"<!--\s*AI_DEPENDENCY_WAIT_RESUMED_V1 issue=([0-9]{1,10}) target=(\S{1,200}) since=(\S{1,64}) outcome=(answer|reclarify|approved)\s*-->"
+)
+HEAL_RELEASE_WAIT_SOURCE = "heal_already_fixed"
+
+
+def _heal_release_comment_author(comment: dict[str, Any]) -> str:
+	for key in ("user", "author"):
+		author = comment.get(key)
+		if isinstance(author, dict) and isinstance(author.get("login"), str):
+			return author["login"]
+	return ""
+
+
+def heal_release_wait_pending(comments: Any, trusted_login: Any) -> bool:
+	"""True when the newest trusted wait marker is a pending heal fix wait.
+
+	Stall recovery's backstop for an item whose ``AI_DEPENDENCY_WAIT_V1``
+	heal fix marker posted but whose ``ai:waiting-on-dependency`` label add
+	failed: the re-approve ladder must not run while the consumer's wrapper
+	pin still lacks the fix. Accepts REST (``user.login``) and GraphQL
+	(``author.login``) comment shapes, in posting order. A marker counts only
+	from *trusted_login*; a later trusted ``AI_DEPENDENCY_WAIT_RESUMED_V1``
+	with the same ``since`` ends the wait. Malformed input returns False.
+	"""
+	if not isinstance(comments, list) or not isinstance(trusted_login, str) or not trusted_login:
+		return False
+	login = trusted_login.lower()
+	trusted = [
+		comment.get("body") for comment in comments
+		if isinstance(comment, dict) and isinstance(comment.get("body"), str)
+		and _heal_release_comment_author(comment).lower() == login
+	]
+	for index in range(len(trusted) - 1, -1, -1):
+		body = trusted[index]
+		if "AI_DEPENDENCY_WAIT_V1" not in body:
+			continue
+		matches = HEAL_RELEASE_WAIT_MARKER_RE.findall(body)
+		if not matches:
+			return False
+		try:
+			payload = json.loads(matches[-1])
+		except ValueError:
+			return False
+		if not isinstance(payload, dict) or payload.get("kind") != "release" or payload.get("source") != HEAL_RELEASE_WAIT_SOURCE:
+			return False
+		fix_sha = payload.get("fix_sha")
+		since = payload.get("since")
+		if not isinstance(fix_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", fix_sha) or not isinstance(since, str) or not since:
+			return False
+		for later in trusted[index + 1:]:
+			for match in HEAL_RELEASE_WAIT_RESUMED_RE.finditer(later):
+				if match.group(3) == since:
+					return False
+		return True
+	return False
+
 # Escalating recovery actions per detected phase.
 # The poller indexes into this list using the per-issue stall_recovery_count.
 # If recovery_count exceeds the list length, the last entry is repeated.

@@ -5837,6 +5837,44 @@ case "${CLASSIFICATION}" in
 			echo "Heal intake run: ${RUN_URL}"
 		} > "${RUNTIME_DIR}/source_comment.md"
 		_comment_on_source "${RUNTIME_DIR}/source_comment.md"
+		# #10835: park the consumer item in ai:waiting-on-dependency while its
+		# wrapper pin lacks the fix, so stall recovery stops re-approving a run
+		# that cannot pass before the next wrapper sync; the poller's "Resume
+		# dependency waits" scan replies /approved (or /answer) once the pin
+		# contains the fix. Fail open: any skip or helper failure is logged and
+		# the intake carries on exactly as before.
+		ALREADY_FIXED_NEWEST="$(jq -r '.newest_commit // ""' "${ALREADY_FIXED_CHECK_FILE:-/dev/null}" 2>/dev/null || echo "")"
+		ALREADY_FIXED_PARK_HELPER="$(dirname "${HEAL_PY}")/dependency_wait_resume.py"
+		ALREADY_FIXED_PARK_SKIP=""
+		if [ "${SOURCE_REPO}" = "${SELF_REPO}" ]; then
+			ALREADY_FIXED_PARK_SKIP="self_repo"
+		elif [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			ALREADY_FIXED_PARK_SKIP="release_blocker"
+		elif ! [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+			ALREADY_FIXED_PARK_SKIP="no_issue_number"
+		elif ! [[ "${WRAPPER_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || [ "${PROGRESS_SHA}" != "${WRAPPER_SHA}" ]; then
+			ALREADY_FIXED_PARK_SKIP="no_wrapper_pin"
+		elif [ "${REPORT_AUTH}" = "reconstructed" ]; then
+			ALREADY_FIXED_PARK_SKIP="reconstructed"
+		elif [ "${VALIDATION_ROUTE_ARMED}" = "true" ]; then
+			ALREADY_FIXED_PARK_SKIP="validation_route"
+		elif ! [[ "${ALREADY_FIXED_NEWEST}" =~ ^[0-9a-f]{40}$ ]]; then
+			ALREADY_FIXED_PARK_SKIP="fix_unknown"
+		elif [ ! -f "${ALREADY_FIXED_PARK_HELPER}" ] || [ -L "${ALREADY_FIXED_PARK_HELPER}" ]; then
+			ALREADY_FIXED_PARK_SKIP="helper_missing"
+		fi
+		if [ -n "${ALREADY_FIXED_PARK_SKIP}" ]; then
+			log "already_fixed_park status=skipped reason=${ALREADY_FIXED_PARK_SKIP} source=${SOURCE_LABEL} fp=${FP}"
+		else
+			ALREADY_FIXED_PARK_OUT="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${ALREADY_FIXED_PARK_HELPER}" park-release-fix \
+				--repo "${SOURCE_REPO}" --issue-number "${ISSUE_NUMBER}" --fix-sha "${ALREADY_FIXED_NEWEST}" --run-url "${RUN_URL}" \
+				2>"${RUNTIME_DIR}/already_fixed_park.err" | tail -n 1 || true)"
+			ALREADY_FIXED_PARK_STATUS="$(printf '%s' "${ALREADY_FIXED_PARK_OUT}" | jq -r '.status // "error"' 2>/dev/null || echo error)"
+			[[ "${ALREADY_FIXED_PARK_STATUS}" =~ ^[a-z_]{1,32}$ ]] || ALREADY_FIXED_PARK_STATUS="error"
+			# The helper's own DEPENDENCY_WAIT_PARK line (sanitized tokens only).
+			grep -E '^DEPENDENCY_WAIT_PARK ' "${RUNTIME_DIR}/already_fixed_park.err" 2>/dev/null | head -n 5 || true
+			log "already_fixed_park status=${ALREADY_FIXED_PARK_STATUS} fix=${ALREADY_FIXED_NEWEST:0:12} source=${SOURCE_LABEL} fp=${FP}"
+		fi
 		SUMMARY_LINE="$(sed -n '/^## Summary/,/^## /p' "${DIAG_FILE}" | sed '1d;/^## /d' | tr '\n' ' ' | head -c 400)"
 		log "no_issue classification=${CLASSIFICATION} fixed_by=${ALREADY_FIXED_COMMITS} branch=${PROGRESS_BRANCH} source=${SOURCE_LABEL} fp=${FP}"
 		if [ "${SOURCE_KIND}" = "release_blocker" ]; then
