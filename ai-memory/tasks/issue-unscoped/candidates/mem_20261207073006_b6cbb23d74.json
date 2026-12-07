@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1743-1752 (also .claude/hooks/prepush_affected_tests.py; _hook_findings 1808-1810) | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra]\n  PROBLEM: The detect_pushes fallback strips heredoc bodies run by readers missing from the guard's literal list (e.g. `$SHELL <<'EOF'`, `python3 - <<'EOF'`), so a push inside them is not detected and _hook_findings returns before the stamp check.\n  WHY: The push goes through with no affected-test gate. Disclosed in the changelog and tracked in #10832. Severity disagreement: opus-5_5 said MAJOR and gpt-6_2-astra said BLOCKER, so the highest is used (BLOCKER mapped to critical). glm-5_3-flash verified the bypass but did not flag it, because it is disclosed.\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The advice to run `source` as its own command first is wrong, because a sourced environment does not persist into the next Bash tool call.\n  WHY: The commit then runs without the sourced variables (e.g. GIT_AUTHOR_EMAIL, GIT_DIR) and gets the wrong identity or repository, or fails. The advice should be to keep `source` and `git commit` in one invocation, with `&&` ending the previous line or a physical newline.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1743-1751 (live twin .claude/hooks/prepush_affected_tests.py; _hook_findings 1808-1810; pr_merge_status_guard.py 145-156, 544) | severity=MAJOR | confidence=4\n  PROBLEM: The fallback drops heredoc bodies run by readers not on the guard's literal list, so a push in them is no longer detected.\n  WHY: `$SHELL <<'EOF'\\ngit push origin HEAD\\nEOF` used to be caught by the raw-text fallback. Now detect_pushes returns [] and no stamp check runs. Disclosed, tracked in #10832.\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=MAJOR | confidence=4\n  PROBLEM: \"run `git add .` (or the `source`) as its own command first\" is wrong for `source`, because each Bash call starts a new shell.\n  WHY: The environment is lost before the commit runs. The fix is to put the step on the previous line of the same command and end it with `&&`.\n- HARDENING: changelog.d/10814-prepush-heredoc-push-false-positive.md line 8 | HARDENING_RISK_SCORE=1\n  PROBLEM: A bare `EOF` line in the commit message ends the heredoc early, and Bash runs the rest as commands.\n  WHY: Suggest a quoted delimiter that does not appear as a whole line in the message, used on the closing line too.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py:1743-1752; _hook_findings 1808-1810 | severity=BLOCKER | confidence=5\n  PROBLEM: The fallback discards a heredoc body even when it cannot establish that the reader treats the body as data. The stamp check is absent.\n  WHY: A shell chosen through SHELL is not in the reader list at pr_merge_status_guard.py:145-156. The body is discarded, no push is detected, and _hook_findings exits before the stamp check. Fix: keep the raw fallback for unknown readers.\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=MAJOR | confidence=4\n  PROBLEM: Staging persists across Bash tool calls, but the environment from `source` does not.\n  WHY: A commit in the next call loses e.g. GIT_AUTHOR_EMAIL. Tell readers to keep `source` and `git commit` in the same invocation, with a physical newline after `&&`.\n- HARDENING: changelog.d/10814-prepush-heredoc-push-false-positive.md line 8 | HARDENING_RISK_SCORE=1\n  PROBLEM: A standalone EOF in a commit message ends the heredoc early.\n  WHY: Recommend a quoted identifier that does not occur as a whole line in the message, used on the closing line too.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=MAJOR | confidence=4\n  PROBLEM: The advice is correct for `git add` but wrong for `source`, because a sourced file's environment does not persist into the next Bash tool call.\n  WHY: The commit runs with the default identity or fails with none. Fix: keep `source` and the commit in the same invocation with a physical newline between them, and keep the separate-command advice only for `git add`.\n- SECURITY (not flagged): the unknown-reader bypass (`$SHELL <<'EOF'`, `python3 - <<'EOF'`) is verified real at .claude/hooks/prepush_affected_tests.py:1745 and pr_merge_status_guard.py:145-150. It is disclosed in the changelog line 8, tracked in #10832, and accepted as residual by prior editor rounds, so it is not re-flagged.\n- HARDENING: changelog.d/10814-prepush-heredoc-push-false-positive.md line 8 | HARDENING_RISK_SCORE=1\n  PROBLEM: `<<'EOF'` collides when the commit message has a bare `EOF` line, and the guard's parser at pr_merge_status_guard.py:539 ends the heredoc there too.\n  WHY: Recommend a quoted delimiter that does not appear as a whole line in the message (e.g. `<<'GATEMSG'`), used on the opening and closing lines.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dc7fe57412def63a17d8c182614e6da5330e4617a53995814c787e85e12291d7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10814,
+    "run_id": "47761486645",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47761486645",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207073006_b6cbb23d74",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10814,
+    "run_id": "47761486645"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T07:30:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
