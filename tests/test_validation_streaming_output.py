@@ -244,15 +244,24 @@ def test_repo_checks_skip_matches_command_with_surrounding_spaces(family: str) -
 		_assert_command_was_skipped(result, root)
 
 
-def test_repo_checks_plain_skip_var_matches_command_with_surrounding_spaces() -> None:
+@pytest.mark.parametrize(
+	("custom_tests", "skip_tests"),
+	[
+		# Different padding on each side: both values must be trimmed to match.
+		("echo ran-skipped-cmd ", " echo ran-skipped-cmd"),
+		# The same value, padded on both ends, in both variables.
+		("  echo ran-skipped-cmd  ", "  echo ran-skipped-cmd  "),
+	],
+)
+def test_repo_checks_plain_skip_var_matches_command_with_surrounding_spaces(custom_tests: str, skip_tests: str) -> None:
 	# Only python-mongo-repo-checks has the plain CUSTOM_TESTS/SKIP_TESTS fallback.
 	with tempfile.TemporaryDirectory() as td:
 		root = Path(td)
 		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
 			"CUSTOM_TESTS_JSON": "",
 			"SKIP_TESTS_JSON": "",
-			"CUSTOM_TESTS": "echo ran-skipped-cmd ",
-			"SKIP_TESTS": " echo ran-skipped-cmd",
+			"CUSTOM_TESTS": custom_tests,
+			"SKIP_TESTS": skip_tests,
 		})
 		_assert_command_was_skipped(result, root)
 
