@@ -114,9 +114,14 @@ function stub(): Stub
 			if (input.startsWith(`${GITHUB_API}/compare/`)) {
 				headers[input] = { ...((init?.headers as Record<string, string>) ?? {}) };
 				// Only an explicit `heads/<branch>` base is answered: a bare name could
-				// resolve to the `stable` tag, so a bare-name URL gets the 404 default.
+				// resolve to the `stable` tag. Any other base shape throws (the broker
+				// then reports workflow_sha_unverifiable), so a URL-shape regression
+				// cannot pass as an ordinary "unknown SHA" 404.
 				const base = input.slice(`${GITHUB_API}/compare/`.length).replace(/\?per_page=1$/, "");
-				const key = base.startsWith("heads/") ? base.slice("heads/".length) : "";
+				if (!base.startsWith("heads/")) {
+					throw new Error(`unexpected compare base: ${base}`);
+				}
+				const key = base.slice("heads/".length);
 				const answer = compare[key] ?? { status: 404, body: { message: "Not Found" } };
 				if (answer === "throw") {
 					throw new Error("network down");
