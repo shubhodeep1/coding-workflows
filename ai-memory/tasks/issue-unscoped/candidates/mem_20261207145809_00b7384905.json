@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_workflow_support.sh:941-951 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: Only the renderer is restricted to the pinned support checkout; consumer templates still use the per-file main fallback (stage_optional_copy_entry 779-783, copy_from_ref_or_local 616-621, stage_validate_support 1248-1256) and copy errors are swallowed, so a main template can be paired with the pinned renderer.\n  WHY: A main-only template using a newer filter (e.g. validate_env_literal) makes Jinja fail during harness generation. Severity is MAJOR from both reviewers. anthropic_claude-opus-5_5 checked this and dropped it as not a regression, since the manifest and the tree come from the same pinned commit (disagreement).\n- scripts/stage_workflow_support.sh:941-943 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: When the pinned ref lacks the renderer and the consumer has no local copy, stage_optional_preserve_entry (748-764) deletes the checkout's scripts/render_validation_templates.py.tmp and installs main's renderer via the per-file main fallback (line 758) beside the pinned templates.\n  WHY: This contradicts the documented pinned-only rule, and the regression test at tests/test_validate_workflow_validate_bootstrap.py:1118-1135 always supplies a local renderer, so this branch is untested. Severity is MAJOR from both reviewers. anthropic_claude-opus-5_5 judged it unreachable and pre-existing behavior (disagreement).\n- scripts/stage_workflow_support.sh:950-957 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: No test covers the fail-closed branch (\"::error::Failed to stage validation renderer\" and exit 1) of stage_consumer_validation_renderer_entry.\n  WHY: A later edit that restores preserve-on-copy-failure would pass the whole suite and silently bring back the stale-renderer pairing. This is a regression risk, not a current failure (NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/stage_workflow_support.sh:941-951 (also 1248-1256, 779-783) | severity=MAJOR | confidence=5\n  PROBLEM: Only the renderer is restricted to the selected support checkout. Consumer templates still use the per-file main fallback at lines 616-621, and template copy errors are discarded.\n  WHY: When the pin has the renderer but lacks a listed template, main's template is installed beside the pinned renderer. A filter the renderer does not register then stops Jinja harness generation.\n- scripts/stage_workflow_support.sh:941-943 (also 748-760) | severity=MAJOR | confidence=5\n  PROBLEM: When neither the pin nor the consumer has a renderer, the preserve helper deletes the checkout's scripts/render_validation_templates.py.tmp and enables the per-file main fallback. The regression test at tests/test_validate_workflow_validate_bootstrap.py:1118-1135 always supplies a local renderer, so it never reaches this path.\n  WHY: An existing temporary file is deleted even when no renderer can be fetched, and main's renderer is installed beside the pinned templates despite the pinned-only rule.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stage_workflow_support.sh:937-944 (also 779-783, 618-621, 1253-1255) | severity=MAJOR | confidence=4\n  PROBLEM: The renderer is pinned to SUPPORT_PRIMARY_ROOT, but consumer templates still stage file by file through stage_optional_copy_entry. That function calls copy_from_ref_or_local with allow_main_fallback=\"true\" and swallows copy failures with `|| true`.\n  WHY: A main-only template using a newer filter (validate_env_literal) paired with the pinned renderer fails in Jinja (\"No filter named 'validate_env_literal'\"). This is the mismatch class the PR claims to have removed.\n- scripts/stage_workflow_support.sh:941-943 (also 748-764) | severity=MAJOR | confidence=4\n  PROBLEM: When SUPPORT_PRIMARY_ROOT lacks the renderer and the consumer has no local copy, stage_optional_preserve_entry runs `rm -f` on the checkout-owned `.tmp` path and copies main's renderer through the fallback at line 758.\n  WHY: This installs main's renderer beside the pinned templates. The new regression test passes a local copy via workspace_files, so this branch is never tested.\n- scripts/stage_workflow_support.sh:950-957; tests/test_validate_workflow_validate_bootstrap.py:1772-1780 | severity=NIT | confidence=4\n  PROBLEM: None of the seven consumer-renderer tests exercises the `::error::Failed to stage validation renderer` and exit 1 path.\n  WHY: A future edit that restores preserve-on-copy-failure would pass the suite. This is a regression risk, not a current failure.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f95a6ecc4d8f6697506f899c785d1f6518a23a8f2cb37f125ec5fdae59c97f6c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10855,
+    "run_id": "47836623577",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47836623577",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207145809_00b7384905",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10855,
+    "run_id": "47836623577"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T14:58:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
