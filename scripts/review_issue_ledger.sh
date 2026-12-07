@@ -1854,16 +1854,33 @@ case "$(printf '%s' "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED}" | 
 esac
 # review_paired_live_copy_drifted <live path> (#10721 review): 0 only when the
 # live copy and its workflow-templates/ twin are both regular files in the
-# checkout and differ (drift the parity check and the sync/pre-merge hold
-# carry). Identical copies (a defect shared by both), a missing or symlinked
-# twin, or a cmp error return 1, so the finding keeps today's follow-up.
+# checkout and differ in content or executable bit (drift the parity check
+# and scripts/sync_claude_live_copies.py carry). Identical copies (a defect
+# shared by both), a missing twin, a symlink anywhere on either path (the
+# sync refuses symlinked parents), a path the divergence allowlist
+# (.github/ai/claude_template_divergence.json) keeps apart on purpose or an
+# unreadable allowlist, or a cmp error return 1, so the finding keeps
+# today's follow-up.
 review_paired_live_copy_drifted()
 {
-	local rpl_root rpl_live rpl_twin rpl_rc=0
+	local rpl_root rpl_live rpl_twin rpl_allow rpl_rc=0 rpl_live_x=0 rpl_twin_x=0
 	rpl_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+	rpl_root="$(cd "${rpl_root}" 2>/dev/null && pwd -P)" || return 1
 	rpl_live="${rpl_root}/$1"
 	rpl_twin="${rpl_root}/workflow-templates/$1"
 	[ -f "${rpl_live}" ] && [ ! -L "${rpl_live}" ] && [ -f "${rpl_twin}" ] && [ ! -L "${rpl_twin}" ] || return 1
+	[ "$(realpath -e -- "${rpl_live}" 2>/dev/null)" = "${rpl_live}" ] \
+		&& [ "$(realpath -e -- "${rpl_twin}" 2>/dev/null)" = "${rpl_twin}" ] || return 1
+	rpl_allow="${rpl_root}/.github/ai/claude_template_divergence.json"
+	if [ -e "${rpl_allow}" ]; then
+		jq -e --arg p "${1#.claude/}" '(.divergent | type == "object") and ((.divergent | has($p)) | not)' \
+			"${rpl_allow}" >/dev/null 2>&1 || return 1
+	fi
+	# Mode bits as the sync compares them (st_mode & 0o111), not access(2),
+	# which a noexec mount answers false; an unreadable mode counts as 0.
+	rpl_live_x="$(stat -c '%a' -- "${rpl_live}" 2>/dev/null)" && [[ "${rpl_live_x}" =~ ^[0-7]{3,4}$ ]] && rpl_live_x=$(( 8#${rpl_live_x} & 8#111 )) || rpl_live_x=0
+	rpl_twin_x="$(stat -c '%a' -- "${rpl_twin}" 2>/dev/null)" && [[ "${rpl_twin_x}" =~ ^[0-7]{3,4}$ ]] && rpl_twin_x=$(( 8#${rpl_twin_x} & 8#111 )) || rpl_twin_x=0
+	[ "${rpl_live_x}" != "${rpl_twin_x}" ] && return 0
 	cmp -s "${rpl_live}" "${rpl_twin}" || rpl_rc=$?
 	[ "${rpl_rc}" -eq 1 ]
 }
@@ -2262,12 +2279,20 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	paired_live_copy_note=0
 	# #10721 review: an author-side note on a paired live copy restored from an
 	# earlier round (persist count still under the limit, so not a persist-limit
-	# acceptance) is kept for the editor again once its block names a failing
-	# check, as the sticky unreachable path is; the persist count is unchanged.
-	if [ "${prior_status}" = "accepted-residual" ] && [ "${status}" = "accepted-residual" ] \
+	# acceptance) is re-evaluated when its block names a failing check (kept for
+	# the editor, as the sticky unreachable path is) or the copies no longer
+	# drift (it then takes the normal unreachable follow-up path). The persist
+	# count is unchanged. Gated like the note branch below, so with the switch
+	# off or in a consumer repository restored notes stay accepted-residual. A
+	# #10438/#10680 note on such a path is re-noted by its own branch below
+	# unless its block is CI-exempt, which those branches also exclude.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE}" = "1" ] \
+		&& [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] \
+		&& [ "${prior_status}" = "accepted-residual" ] && [ "${status}" = "accepted-residual" ] \
 		&& [ "${persist_count}" -lt "${REVIEW_LEDGER_PERSIST_LIMIT}" ] \
-		&& [ -n "${current_block}" ] && [ -n "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
-		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ]; then
+		&& [ -n "${current_block}" ] \
+		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ] \
+		&& { [ -n "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] || ! review_paired_live_copy_drifted "${CURRENT_FILE["${issue_id}"]}"; }; then
 		status="PERSISTING"
 	fi
 	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \

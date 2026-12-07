@@ -1292,17 +1292,21 @@ def _clean_text_word_cut(value: str) -> str:
 	return window.rsplit(" ", 1)[0]
 
 
-# Issue references kept by `_clean_dropped_scope` (`#N`, also inside `owner/repo#N`).
-_DROPPED_SCOPE_REF_RE = re.compile(r"#[0-9]+(?![0-9])")
+# Issue references kept by `_clean_dropped_scope`, as whole tokens: an issue
+# URL, `owner/repo#N` or `#N`, so a cross-repository reference is never
+# re-emitted as a bare local `#N` (#10772 review).
+_DROPPED_SCOPE_REF_RE = re.compile(
+	r"https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+(?![0-9])|(?:[\w.-]+/[\w.-]+)?#[0-9]+(?![0-9])"
+)
 
 
 def _clean_dropped_scope(value: str) -> str:
 	"""`_clean_text_word_cut` for `dropped_scope` that keeps every issue reference (#10772 review).
 
 	The follow-up exists to name the dropped child issues, so when the word cut
-	at MAX_TEXT would lose a `#N` reference, the text is cut at half the cap
-	instead and the lost references follow as `(also: #a #b)`, whole
-	references only, within MAX_TEXT.
+	at MAX_TEXT would lose a reference (`#N`, `owner/repo#N` or an issue URL),
+	the text is cut at half the cap instead and the lost references follow as
+	`(also: #a #b)`, whole references only, within MAX_TEXT.
 	"""
 	cut = _clean_text_word_cut(value)
 	text = " ".join(_strip_comment_delimiters(value).split())
@@ -1581,8 +1585,15 @@ def validate(
 		_check_sandbox_instructions(normalised.get("instructions", ""))
 		# #10772 review: a descope's dropped_scope becomes the follow-up issue's
 		# specification, so it gets the same check as accept_with_followup's
-		# instructions.
-		_check_sandbox_instructions(normalised.get("dropped_scope", ""))
+		# instructions. The field is optional and fail open: a match drops it
+		# (the planner then logs dropped_scope_missing and files no follow-up)
+		# instead of refusing an otherwise valid descope, also when
+		# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED is off.
+		if normalised.get("dropped_scope"):
+			try:
+				_check_sandbox_instructions(normalised["dropped_scope"])
+			except UsageError:
+				normalised.pop("dropped_scope", None)
 	# Issue #10754: a PR item's retry_budget is a review dispatch, so its
 	# instructions must not need the review editor to write an excluded path.
 	if sandbox_check and name == "retry_budget" and isinstance(pr_head, dict):

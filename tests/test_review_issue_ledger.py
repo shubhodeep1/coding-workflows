@@ -1472,6 +1472,7 @@ def test_paired_live_copy_keeps_security_and_dot_directory_rows() -> None:
 	with tempfile.TemporaryDirectory() as td:
 		workspace = Path(td)
 		_seed_live_hook_repo(workspace)
+		_seed_template_twin(workspace)  # drifted twin: only the guard under test keeps the follow-up
 		result = _run_ledger(
 			workspace,
 			"",
@@ -1525,6 +1526,7 @@ def test_paired_live_copy_switch_off_restores_unreachable() -> None:
 		with tempfile.TemporaryDirectory() as td:
 			workspace = Path(td)
 			_seed_live_hook_repo(workspace)
+			_seed_template_twin(workspace)  # drifted twin: only the guard under test keeps the follow-up
 			result = _run_ledger(
 				workspace,
 				"",
@@ -1549,6 +1551,7 @@ def test_paired_live_copy_consumer_repo_keeps_followup() -> None:
 	with tempfile.TemporaryDirectory() as td:
 		workspace = Path(td)
 		_seed_live_hook_repo(workspace)
+		_seed_template_twin(workspace)  # drifted twin: only the guard under test keeps the follow-up
 		result = _run_ledger(
 			workspace,
 			"",

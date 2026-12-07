@@ -1017,6 +1017,69 @@ def test_paired_live_copy_note_reactivated_by_failing_check(tmp_path: Path) -> N
 	assert _issues(tmp_path) == block
 
 
+def _seed_paired_hook(root: Path, live: str, twin: str) -> str:
+	hook_path = ".claude/hooks/pr_merge_status_guard.py"
+	for path, text in ((hook_path, live), (f"workflow-templates/{hook_path}", twin)):
+		(root / path).parent.mkdir(parents=True, exist_ok=True)
+		(root / path).write_text(text, encoding="utf-8")
+		subprocess.run(["git", "add", path], cwd=root, check=True)
+	subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "hook"], cwd=root, check=True)
+	return hook_path
+
+
+def test_paired_live_copy_note_reconsidered_when_copies_match(tmp_path: Path) -> None:
+	# #10721 review: a restored paired-live-copy note whose copies no longer
+	# drift takes the normal unreachable follow-up path.
+	_seed_repo(tmp_path)
+	hook_path = _seed_paired_hook(tmp_path, "import sys\n\nsys.exit(0)\n", "import sys\n\nsys.exit(1)\n")
+	block = _issue_block("001", hook_path, "CORRECTNESS & LOGIC")
+	_run_ledger(tmp_path, block, 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	(tmp_path / "workflow-templates" / hook_path).write_text("import sys\n\nsys.exit(0)\n", encoding="utf-8")
+	_run_ledger(tmp_path, block, 2)
+	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+	assert len(_tsv_rows(tmp_path, "review_unreachable_new.tsv")) == 1
+
+
+def test_paired_live_copy_restored_note_untouched_with_switch_off(tmp_path: Path) -> None:
+	# #10721 review: with the switch off, restored notes stay accepted-residual,
+	# even when the copies match or the block names a failing check.
+	_seed_repo(tmp_path)
+	hook_path = _seed_paired_hook(tmp_path, "import sys\n\nsys.exit(0)\n", "import sys\n\nsys.exit(1)\n")
+	context = tmp_path / "runtime" / "pr_check_runs_context.txt"
+	context.parent.mkdir(parents=True, exist_ok=True)
+	context.write_text("PR_CHECK_RUNS_CONTEXT\ncollection_status: ready\nfailed_count: 0\n", encoding="utf-8")
+	block = _issue_block("001", hook_path, "CORRECTNESS & LOGIC", "The unit-tests check fails on the head.")
+	_run_ledger(tmp_path, block, 1, PR_CHECK_RUNS_CONTEXT_FILE=str(context))
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	(tmp_path / "workflow-templates" / hook_path).write_text("import sys\n\nsys.exit(0)\n", encoding="utf-8")
+	context.write_text("PR_CHECK_RUNS_CONTEXT\nfailed_count: 1\n\nfailed[0].name: unit-tests\nfailed[0].conclusion: failure\n", encoding="utf-8")
+	_run_ledger(tmp_path, block, 2, PR_CHECK_RUNS_CONTEXT_FILE=str(context), REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED="false")
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+
+
+def test_paired_live_copy_divergence_allowlist_keeps_followup(tmp_path: Path) -> None:
+	# #10721 review: a pair the divergence allowlist keeps apart is not drift the sync carries.
+	_seed_repo(tmp_path)
+	allow = tmp_path / ".github" / "ai" / "claude_template_divergence.json"
+	allow.parent.mkdir(parents=True, exist_ok=True)
+	allow.write_text(json.dumps({"divergent": {"hooks/pr_merge_status_guard.py": "repo-specific"}}), encoding="utf-8")
+	hook_path = _seed_paired_hook(tmp_path, "import sys\n\nsys.exit(0)\n", "import sys\n\nsys.exit(1)\n")
+	_run_ledger(tmp_path, _issue_block("001", hook_path, "CORRECTNESS & LOGIC"), 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+	assert _tsv_rows(tmp_path, "review_no_change_site_notes.tsv") == []
+
+
+def test_paired_live_copy_executable_bit_drift_is_drift(tmp_path: Path) -> None:
+	# #10721 review: mode-only drift is drift (the parity check and sync compare the executable bit).
+	_seed_repo(tmp_path)
+	hook_path = _seed_paired_hook(tmp_path, "import sys\n\nsys.exit(0)\n", "import sys\n\nsys.exit(0)\n")
+	(tmp_path / hook_path).chmod(0o755)
+	(tmp_path / "workflow-templates" / hook_path).chmod(0o644)
+	_run_ledger(tmp_path, _issue_block("001", hook_path, "CORRECTNESS & LOGIC"), 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+
+
 def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
 	_seed_repo(tmp_path)
 	plain = _issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY")

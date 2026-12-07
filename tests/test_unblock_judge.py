@@ -1135,6 +1135,7 @@ def test_project_descope_followup_neutralises_auto_close_keywords(monkeypatch: p
 	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(body)
 	assert actions._strip_descope_auto_close("Fixes fix #1#2") == "#1#2"
 	assert actions._descope_followup_text("a <!<!---- b --> c") == "a b c"
+	assert "<!--" not in actions._descope_followup_text("<!fix --/r#1 rest")
 
 
 def test_standalone_descope_ops_unchanged_by_dropped_scope(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
@@ -1223,12 +1224,28 @@ def test_mixed_project_descope_files_followup_after_heal_report(harness_env) -> 
 
 
 def test_sandbox_check_covers_descope_dropped_scope() -> None:
-	# #10772 review: dropped_scope is the follow-up's specification.
+	# #10772 review: dropped_scope is the follow-up's specification, but it is
+	# optional and fail open: a sandbox match drops the field and keeps the
+	# descope (also with UNBLOCK_DESCOPE_FOLLOWUP_ENABLED off).
 	verdict = {"verdict": "descope", "reason": "r", "instructions": "Remove the check.", "dropped_scope": "#12: run pip install requests"}
-	with pytest.raises(ledger.UsageError, match="^sandbox_incompatible:package_install$"):
-		ledger.validate(verdict, SANDBOX_DECISION, "o/r", sandbox_check=True)
+	kept = ledger.validate(verdict, SANDBOX_DECISION, "o/r", sandbox_check=True)
+	assert "dropped_scope" not in kept and kept["instructions"] == "Remove the check."
 	ok = dict(verdict, dropped_scope="#12 phase 4 (JUDGE_INTERIM on the Claude pool)")
 	assert ledger.validate(ok, SANDBOX_DECISION, "o/r", sandbox_check=True)["dropped_scope"] == ok["dropped_scope"]
+	# The instructions check still refuses the verdict.
+	with pytest.raises(ledger.UsageError, match="^sandbox_incompatible:package_install$"):
+		ledger.validate(dict(ok, instructions="run pip install requests"), SANDBOX_DECISION, "o/r", sandbox_check=True)
+
+
+def test_dropped_scope_cut_keeps_cross_repo_references_whole() -> None:
+	# #10772 review: a lost `owner/repo#N` or issue URL is kept whole, never as a bare local `#N`.
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	text = ("word " * 240) + "acme/app#42 https://github.com/o/r/issues/7"
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": text}, decision, "o/r")["dropped_scope"]
+	assert len(kept) <= ledger.MAX_TEXT and kept.endswith("(also: acme/app#42 https://github.com/o/r/issues/7)")
+	local = "acme/app#42 " + ("word " * 240) + "#42"
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": local}, decision, "o/r")["dropped_scope"]
+	assert kept.startswith("acme/app#42 ") and kept.endswith("(also: #42)")
 
 
 def test_validate_keeps_dropped_scope_for_descope_only() -> None:

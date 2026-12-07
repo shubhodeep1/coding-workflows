@@ -1147,10 +1147,12 @@ def _descope_followup_text(text: object) -> str:
 	raw = str(text or "")
 	# Defence in depth (#10772 review): the ledger already strips comment
 	# delimiters; strip again until none is left so a verdict that skipped
-	# validate() cannot open or close an HTML comment in the issue body.
+	# validate() cannot open or close an HTML comment in the issue body. The
+	# auto-close strip runs inside the same loop, so removing a keyword cannot
+	# join leftover text into a new delimiter (`<!fix --/r#1` -> `<!--/r#1`).
 	previous = None
 	while previous != raw:
-		previous, raw = raw, raw.replace("<!--", "").replace("-->", "")
+		previous, raw = raw, _strip_descope_auto_close(raw).replace("<!--", "").replace("-->", "")
 	collapsed = " ".join(raw.split())
 	if len(collapsed) <= DESCOPE_FOLLOWUP_TEXT_MAX:
 		return collapsed
