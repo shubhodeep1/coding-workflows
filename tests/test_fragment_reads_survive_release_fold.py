@@ -17,8 +17,15 @@ falls back to agents.md, not CHANGELOG.md), or inside the value assigned to a
 name that is passed to that helper (``AGENTS_FRAGMENT = ROOT / "agents.d" / ...``
 plus ``fragment_or_agents_text(AGENTS_FRAGMENT)``). Calls are found with ``ast``,
 so a comment, a docstring, an import, or a helper call on another fragment in
-the same file covers nothing. A name passed to the helper is trusted for all its
-uses; a second, direct read of that same name is not detected.
+the same file covers nothing; a bare mention of a real fragment in a comment, a
+docstring or a message is itself a reference and is flagged, so name a synthetic
+or folded fragment there instead. Every name inside the helper argument is
+followed (``REPO_ROOT / FRAGMENT``, ``Path(FRAGMENT)``, ``self.FRAGMENT``), but
+only to the assignment that Python would resolve it to: the enclosing function
+that binds it, else module level (``self.X`` / ``cls.X`` go to the enclosing
+class), so a same-named local in another test is not covered. A name passed to
+the helper is trusted for all its uses in that scope; a second, direct read of
+that same name is not detected.
 Synthetic fragment names that only live in a temporary repo are not flagged,
 because no such file exists here, and neither is a reference rooted directly
 at a ``tmp``-named path (``tmp_path / "agents.d" / ...``,
@@ -42,9 +49,11 @@ TESTS_DIR = REPO_ROOT / "tests"
 # Each fragment directory needs the helper that falls back to its own folded file.
 _HELPER_FOR_DIR = {"agents.d": "fragment_or_agents_text", "changelog.d": "changelog_fragment_or_text"}
 # Separators: "agents.d/x.md", "agents.d" / "x.md", Path("agents.d") / "x.md",
-# joinpath("agents.d", "x.md") and os.path.join(..., "agents.d", "x.md").
+# joinpath("agents.d", "x.md"), os.path.join(..., "agents.d", "x.md") and the
+# chained (ROOT / "agents.d").joinpath("x.md") / Path("agents.d").joinpath("x.md").
 _FRAGMENT_REF = re.compile(
-	r"""(?P<dir>agents\.d|changelog\.d)(?:/|["']\s*\)?\s*[/,]\s*["'])(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*\.md)"""
+	r"""(?P<dir>agents\.d|changelog\.d)(?:/|["']\s*\)?\s*[/,]\s*["']|["']\s*\)\s*\.\s*joinpath\(\s*["'])"""
+	r"""(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*\.md)"""
 )
 # A reference rooted directly at a tmp-named path never reads the checkout.
 # The comma form counts only as the first argument of a join call, so a plain
@@ -52,10 +61,6 @@ _FRAGMENT_REF = re.compile(
 _TMP_ROOT = re.compile(
 	r"""(?:\b\w*tmp\w*\s*(?:/|\.joinpath\()|\b(?:join|joinpath|Path)\(\s*\w*tmp\w*\s*,)\s*["']?$""", re.IGNORECASE
 )
-
-
-def _existing_fragment_refs(text: str) -> set[str]:
-	return {rel for rel, _pos in _existing_fragment_ref_positions(text)}
 
 
 def _existing_fragment_ref_positions(text: str) -> list[tuple[str, tuple[int, int]]]:
@@ -82,6 +87,10 @@ def _call_name(call: ast.Call) -> str:
 	return ""
 
 
+# Nodes that open a new name scope; a class body is skipped when a nested function resolves a bare name.
+_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
 def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple[int, int]]]]:
 	"""Per helper, the source spans its fragment_path argument covers: inline or through a name assigned to it."""
 	try:
@@ -93,15 +102,21 @@ def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple
 	def _add(helper: str, node: ast.AST) -> None:
 		spans.setdefault(helper, []).append(((node.lineno, node.col_offset), (node.end_lineno, node.end_col_offset)))
 
-	passed_names = set()
-	for node in ast.walk(tree):
-		if not isinstance(node, ast.Call) or _call_name(node) not in _HELPER_FOR_DIR.values():
-			continue
-		args = node.args[:1] or [kw.value for kw in node.keywords if kw.arg == "fragment_path"]
-		for arg in args:
-			_add(_call_name(node), arg)
-			if isinstance(arg, ast.Name):
-				passed_names.add((_call_name(node), arg.id))
+	parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+	def _scope_chain(node: ast.AST) -> list[ast.AST]:
+		"""Enclosing scope nodes, innermost first, ending with the module."""
+		chain = []
+		cur = parents.get(node)
+		while cur is not None:
+			if isinstance(cur, _SCOPE_NODES):
+				chain.append(cur)
+			cur = parents.get(cur)
+		return chain + [tree]
+
+	# (scope node, name) -> assigned values. A Name target binds in its own scope; an
+	# attribute target (self.X = ...) binds X on the enclosing class, like a class-body X.
+	bindings: dict[tuple[ast.AST, str], list[ast.AST]] = {}
 	for node in ast.walk(tree):
 		if isinstance(node, ast.Assign):
 			targets, value = node.targets, node.value
@@ -109,9 +124,36 @@ def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple
 			targets, value = [node.target], node.value
 		else:
 			continue
+		chain = _scope_chain(node)
 		for target in targets:
-			for helper, name in passed_names:
-				if isinstance(target, ast.Name) and target.id == name:
+			if isinstance(target, ast.Name):
+				bindings.setdefault((chain[0], target.id), []).append(value)
+			elif isinstance(target, ast.Attribute):
+				owner = next((scope for scope in chain if isinstance(scope, ast.ClassDef)), None)
+				if owner is not None:
+					bindings.setdefault((owner, target.attr), []).append(value)
+
+	for node in ast.walk(tree):
+		if not isinstance(node, ast.Call) or _call_name(node) not in _HELPER_FOR_DIR.values():
+			continue
+		helper = _call_name(node)
+		chain = _scope_chain(node)
+		# Python resolves a bare name in the innermost scope, then enclosing functions, then
+		# the module; an enclosing class body is visible only when it is the innermost scope.
+		name_scopes = chain[:1] + [scope for scope in chain[1:] if not isinstance(scope, ast.ClassDef)]
+		owner = next((scope for scope in chain if isinstance(scope, ast.ClassDef)), None)
+		args = node.args[:1] or [kw.value for kw in node.keywords if kw.arg == "fragment_path"]
+		for arg in args:
+			_add(helper, arg)
+			for sub in ast.walk(arg):
+				if isinstance(sub, ast.Name):
+					scope = next((scope for scope in name_scopes if (scope, sub.id) in bindings), None)
+					values = bindings.get((scope, sub.id), []) if scope is not None else []
+				elif isinstance(sub, ast.Attribute) and owner is not None:
+					values = bindings.get((owner, sub.attr), [])
+				else:
+					continue
+				for value in values:
 					_add(helper, value)
 	return spans
 
@@ -122,12 +164,15 @@ def _offenders() -> dict[str, list[str]]:
 		if path.resolve() == Path(__file__).resolve():
 			continue
 		text = path.read_text(encoding="utf-8", errors="replace")
+		refs = _existing_fragment_ref_positions(text)
+		if not refs:
+			continue
 		# Per reference, not per file: each reference must sit in the argument of a
 		# real call to its own kind's helper (an import or a comment does not count).
 		spans = _helper_read_spans(text)
 		missing = {
 			rel
-			for rel, pos in _existing_fragment_ref_positions(text)
+			for rel, pos in refs
 			if not any(start <= pos < end for start, end in spans.get(_HELPER_FOR_DIR[rel.split("/", 1)[0]], ()))
 		}
 		if missing:
@@ -140,7 +185,8 @@ def test_fragment_reads_use_fold_safe_helper():
 	assert not offenders, (
 		"These tests read agents.d/ or changelog.d/ fragments that the release fold deletes. "
 		"Read them through tests/agents_doc.py fragment_or_agents_text / changelog_fragment_or_text "
-		f"(documents_section for section markers): {offenders}"
+		"(documents_section for section markers). A bare mention of a real fragment in a comment, "
+		f"docstring or message counts as a reference too: {offenders}"
 	)
 
 
@@ -150,6 +196,8 @@ def test_pattern_matches_both_reference_shapes():
 		'ROOT / "changelog.d/10385-pr-head-desync.md"',
 		'REPO_ROOT.joinpath("agents.d", "10386-a.md")',
 		'Path("changelog.d") / "10386-a.md"',
+		'(REPO_ROOT / "agents.d").joinpath("10387-b.md")',
+		'Path("changelog.d").joinpath("10387-b.md")',
 	]
 	found = {m.group("dir") + "/" + m.group("name") for shape in shapes for m in _FRAGMENT_REF.finditer(shape)}
 	assert found == {
@@ -157,6 +205,8 @@ def test_pattern_matches_both_reference_shapes():
 		"changelog.d/10385-pr-head-desync.md",
 		"agents.d/10386-a.md",
 		"changelog.d/10386-a.md",
+		"agents.d/10387-b.md",
+		"changelog.d/10387-b.md",
 	}
 
 
@@ -192,12 +242,27 @@ def test_offenders_end_to_end(tmp_path, monkeypatch):
 		encoding="utf-8",
 	)
 	(tests_dir / "test_tmp_arg.py").write_text('copy_fixture(tmp_path, "agents.d/1-x.md")\n', encoding="utf-8")
+	# A helper call on a local in one function does not cover a same-named local in another.
+	(tests_dir / "test_scope.py").write_text(
+		'def test_a():\n\tpath = ROOT / "agents.d" / "1-x.md"\n\tfragment_or_agents_text(path)\n'
+		'def test_b():\n\tpath = ROOT / "agents.d" / "1-x.md"\n\tpath.read_text()\n',
+		encoding="utf-8",
+	)
+	# Names wrapped in a larger argument (call-site join, Path(...), self.X) are followed.
+	(tests_dir / "test_compound_arg.py").write_text(
+		'FRAG = "agents.d/1-x.md"\nclass T:\n\tCL = "changelog.d/1-x.md"\n\tdef test(self):\n'
+		"\t\tfragment_or_agents_text(ROOT / FRAG)\n\t\tchangelog_fragment_or_text(Path(self.CL))\n",
+		encoding="utf-8",
+	)
+	(tests_dir / "test_joinpath_chain.py").write_text('(ROOT / "agents.d").joinpath("1-x.md").read_text()\n', encoding="utf-8")
 	monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
 	monkeypatch.setattr(sys.modules[__name__], "TESTS_DIR", tests_dir)
 	assert _offenders() == {
 		"tests/test_comment.py": ["changelog.d/1-x.md"],
 		"tests/test_direct.py": ["agents.d/1-x.md"],
+		"tests/test_joinpath_chain.py": ["agents.d/1-x.md"],
 		"tests/test_mixed.py": ["agents.d/1-x.md"],
+		"tests/test_scope.py": ["agents.d/1-x.md"],
 		"tests/test_tmp_arg.py": ["agents.d/1-x.md"],
 		"tests/test_wrong_helper.py": ["changelog.d/1-x.md"],
 	}
