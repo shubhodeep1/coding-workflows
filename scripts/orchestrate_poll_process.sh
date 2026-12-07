@@ -33430,8 +33430,11 @@ run_standalone_stall_recovery() {
   marker_issues="$(jq -s 'add | unique_by(.number)' <(printf '%s\n' "${marker_state}") <(printf '%s\n' "${marker_clarify}"))"
   # Issue #10739: share the marker-enrolled issue numbers with
   # run_review_dead_pr_retry_pass (same shell, later in the tick), so it yields
-  # to ladder-enrolled issues without another search.
-  _STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${marker_issues}" | jq -c '[.[]? | .number? | numbers] | unique' 2>/dev/null || echo '[]')"
+  # to ladder-enrolled issues without another search. Only issues whose marker
+  # passes the trusted-author check below (#10337) are added, in the candidate
+  # loop: a raw search hit from an untrusted commenter enrolls nothing in the
+  # ladder, so it must not make the dead-review pass yield either.
+  _STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
 
   local candidates
   candidates="$(jq -s 'add | unique_by(.number)' <(printf '%s\n' "${labeled_issues}") <(printf '%s\n' "${marker_issues}"))"
@@ -33595,6 +33598,10 @@ run_standalone_stall_recovery() {
         echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
       fi
       continue
+    fi
+    # Issue #10739: a trusted enrollment marker; the dead-review pass yields.
+    if [ "${has_marker}" -gt 0 ] && [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]]; then
+      _STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -c --argjson n "${issue_num}" '. + [$n] | unique' 2>/dev/null || printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}")"
     fi
 
     # A generated security follow-up waits for the previous same-file fix.
@@ -46677,6 +46684,7 @@ run_review_dead_pr_retry_pass() {
 	local -a pr_keys=()
 	local out_pr out_head out_run out_action out_reason next body dispatch_rc steps_file comment_state marker_run
 	local recorded_run marker_id void_state step_rc dead_switch recorded_at comments_partial
+	local dead_marker_hits dead_marker_details
 	local cap_reason cap_title cap_detail cap_text step_written
 	local -A sent_heads=() sent_attempts=() sent_partial=() handled=()
 	echo ""
@@ -46712,15 +46720,39 @@ run_review_dead_pr_retry_pass() {
 	# leaves the marker-enrolled numbers in _STANDALONE_LADDER_MARKER_ISSUES_JSON
 	# when it ran in this shell (full poller). Otherwise, and only when some
 	# open PR has a closing issue, the same batched helper is called once here.
+	# A search hit counts only after the ladder's own trusted-author check
+	# (#10337): the hits that are closing issues of an open PR are read once
+	# through the batched _fetch_candidate_issue_details_graphql, and an issue
+	# is kept only when a state marker comes from the pipeline login, or a
+	# clarification marker from the pipeline login or an
+	# OWNER/MEMBER/COLLABORATOR author. An untrusted marker therefore cannot
+	# make this pass yield to a ladder that ignores the issue.
 	# §14 audit: the open-PR batch carries closing-issue labels, not comment
 	# markers, and no other cache holds marker enrollment on the PR-sweep path.
-	# Fail open: a failed search yields [] (the label check still applies).
+	# Fail open: a failed search or details read yields [] (the label check
+	# still applies).
 	if [ -z "${_STANDALONE_LADDER_MARKER_ISSUES_JSON+x}" ] \
 		&& printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -e -s 'any(.[]; ((.closing_numbers? // []) | length) > 0)' >/dev/null 2>&1; then
 		_STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
-		if declare -F _fetch_standalone_marker_issues_graphql >/dev/null 2>&1; then
-			_STANDALONE_LADDER_MARKER_ISSUES_JSON="$(_fetch_standalone_marker_issues_graphql 2>/dev/null | jq -c '[((.state // []) + (.clarify // []))[]? | .number? | numbers] | unique' 2>/dev/null || true)"
-			printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1 || _STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
+		if declare -F _fetch_standalone_marker_issues_graphql >/dev/null 2>&1 \
+			&& declare -F _fetch_candidate_issue_details_graphql >/dev/null 2>&1; then
+			dead_marker_hits="$(_fetch_standalone_marker_issues_graphql 2>/dev/null | jq -c '[((.state // []) + (.clarify // []))[]? | .number? | numbers] | unique' 2>/dev/null || true)"
+			printf '%s' "${dead_marker_hits}" | jq -e 'type == "array"' >/dev/null 2>&1 || dead_marker_hits='[]'
+			dead_marker_hits="$(printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -c -s --argjson hits "${dead_marker_hits}" \
+				'[.[] | (.closing_numbers? // [])[]? | numbers] | unique | map(select(. as $n | $hits | index($n) != null))' 2>/dev/null || echo '[]')"
+			if printf '%s' "${dead_marker_hits}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
+				dead_marker_details="$(_fetch_candidate_issue_details_graphql "${dead_marker_hits}" 2>/dev/null || true)"
+				_STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${dead_marker_details}" | jq -c --arg login "${login}" '
+					[to_entries[]? | select((.value.comments_available == true) and ((.value.comments | type) == "array"))
+						| select(any(.value.comments[]?;
+							(((.body // "") | contains("<!-- AI_STANDALONE_STALL_STATE_V1"))
+								and ($login != "") and ((.user.login // "") == $login))
+							or (((.body // "") | contains("<!-- ai:clarification-questions -->"))
+								and ((($login != "") and ((.user.login // "") == $login))
+									or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))))
+						| .key | select(test("^[1-9][0-9]*$")) | tonumber] | unique' 2>/dev/null || true)"
+				printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1 || _STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
+			fi
 		fi
 	fi
 	mapfile -t pr_keys < <(printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n)
@@ -46805,6 +46837,11 @@ run_review_dead_pr_retry_pass() {
 		rm -f "${candidates_file}" "${out_file}"
 		echo "Dead-review retry pass complete. Dispatched: 0."
 		return 0
+	fi
+	# The helper answers every candidate it is sent; an empty array means its
+	# exception path ran (only a stderr warning), so log it under the prefix.
+	if jq -e 'length == 0' "${out_file}" >/dev/null 2>&1; then
+		echo "REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=helper_error rc=0"
 	fi
 	while IFS=$'\t' read -r out_pr out_head out_run out_action out_reason; do
 		# Re-validate every helper field against what was sent before any write.

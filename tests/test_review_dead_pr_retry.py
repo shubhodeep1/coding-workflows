@@ -859,5 +859,68 @@ def test_classify_keeps_proven_job_class_when_a_later_log_is_missing() -> None:
 		assert HELPER.classify_infra_crash(REPO, 8, read_logs=True, job_infra_classes=True, missing_log_unverified=True) == "checkout_fetch"
 
 
+def test_classify_judges_jobs_after_a_missing_log() -> None:
+	# A proven checkout_fetch job, then a signal-exit job whose log is gone, then
+	# a job that failed for a real reason: the run is genuine, never infra.
+	checkout_steps = [{"name": "Set up job", "conclusion": "success"}, {"name": "Checkout repository", "conclusion": "failure"},
+		{"name": "Run review", "conclusion": "skipped"}, {"name": "Complete job", "conclusion": "success"}]
+	fake = FakeGh(jobs={9: [job(90, steps=checkout_steps), job(91), job(92)]},
+		annotations={90: [note("RPC failed; HTTP 408 curl 22 The requested URL returned error: 408"), note("The process '/usr/bin/git' failed with exit code 128")],
+			91: [note("Process completed with exit code 137.")], 92: [note("Tests failed: 3 assertions")]}, log_missing=True)
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake):
+		assert HELPER.classify_infra_crash(REPO, 9, read_logs=True, job_infra_classes=True, missing_log_unverified=True) == "genuine"
+	# The missing-log job first, a genuine job after it: still genuine.
+	fake = FakeGh(jobs={10: [job(100), job(101)]},
+		annotations={100: [note("Process completed with exit code 137.")], 101: [note("Tests failed: 3 assertions")]}, log_missing=True)
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake):
+		assert HELPER.classify_infra_crash(REPO, 10, read_logs=True, job_infra_classes=True, missing_log_unverified=True) == "genuine"
+
+
+_FALLBACK_FAKES = """
+_fetch_standalone_marker_issues_graphql() { printf '%s' '{"state":[{"number":9}],"clarify":[]}'; }
+_fetch_candidate_issue_details_graphql() { printf '%s' "${FAKE_DETAILS}"; }
+"""
+
+
+def _details(author: str, association: str = "NONE", body: str = "<!-- AI_STANDALONE_STALL_STATE_V1 {} -->") -> str:
+	return json.dumps({"9": {"comments_available": True,
+		"comments": [{"id": 1, "body": body, "author_association": association, "user": {"login": author}}]}})
+
+
+def test_fallback_marker_hits_count_only_from_trusted_authors() -> None:
+	# An untrusted commenter's marker enrolls nothing in the ladder (#10337), so
+	# the dead-review pass must not yield to it.
+	untrusted = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[],
+		pre_pass=_FALLBACK_FAKES + f"FAKE_DETAILS={shlex.quote(_details('someone'))}")
+	assert untrusted["seen"] is not None and untrusted["seen"]["candidates"][0]["pr"] == 1
+	trusted = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[],
+		pre_pass=_FALLBACK_FAKES + f"FAKE_DETAILS={shlex.quote(_details(LOGIN))}")
+	assert trusted["seen"] is None
+	assert trusted["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=linked_pipeline_issue"]
+	# A clarification marker from a collaborator is trusted, as in the ladder.
+	clarify = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[],
+		pre_pass=_FALLBACK_FAKES + "FAKE_DETAILS=" + shlex.quote(_details("someone", "COLLABORATOR", "<!-- ai:clarification-questions -->")))
+	assert clarify["seen"] is None
+	# A failed details read fails open: no yield.
+	failed = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[],
+		pre_pass=_FALLBACK_FAKES + "FAKE_DETAILS='{}'")
+	assert failed["seen"] is not None
+
+
+def test_ladder_shares_only_trusted_marker_enrollments() -> None:
+	script = POLLER.read_text(encoding="utf-8")
+	start = script.index("run_standalone_stall_recovery() {")
+	body = script[start:script.index("\n}\n", start)]
+	assert "_STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'" in body
+	share = body.index('if [ "${has_marker}" -gt 0 ] && [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]]; then')
+	assert body.index("reason=untrusted_enrollment_marker") < share
+
+
+def test_empty_helper_answer_for_sent_candidates_is_logged() -> None:
+	run = _run_pass([_row(1)], [_node(1)], helper_out=[])
+	assert run["seen"] is not None and run["events"] == []
+	assert run["lines"] == ["REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=helper_error rc=0"]
+
+
 if __name__ == "__main__":
 	raise SystemExit(pytest.main([__file__, "-q"]))

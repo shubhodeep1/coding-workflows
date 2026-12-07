@@ -2342,10 +2342,14 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		proven to be a runner death, and the caller can end the head with one
 		escalation instead of re-classifying it. A job whose only failure is the
 		panel's generic exit 1 still gives "genuine" when its log is gone, and a
-		job already proven "checkout_fetch" / "action_resolution" keeps that
-		verdict. Callers that set this flag must handle "log_missing".
-	Precedence: "memory_limit" > "checkout_fetch" / "action_resolution" (the
-	first one seen) > "runner_lost".
+		job already proven "checkout_fetch" / "action_resolution" (in any job
+		of the run) keeps that verdict. The remaining failed jobs are still
+		judged after a missing log, so any genuine failure among them still
+		gives "genuine". Callers that set this flag must handle "log_missing".
+	Precedence: "genuine" (any job) > "checkout_fetch" / "action_resolution"
+	(the first one seen) > "log_missing" > "memory_limit" > "runner_lost"
+	when a log is missing; otherwise "memory_limit" > "checkout_fetch" /
+	"action_resolution" > "runner_lost".
 
 	Reads one attempt of a run: one jobs GET plus at most
 	MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, with ``read_logs`` (review
@@ -2392,6 +2396,7 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		if len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
 			return "genuine"
 		memory_limit = False
+		log_missing = False
 		job_class = ""
 		for job in failed:
 			if out_of_time():
@@ -2432,18 +2437,28 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			# missing log ("genuine"), so an ordinary review failure is never
 			# escalated just because its log expired.
 			signal_exit = any(INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text) for text in messages)
-			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining, require_panel_failure=panel_exit,
-					missing_log_unverified=missing_log_unverified and signal_exit):
+			try:
+				log_memory_limit = infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining,
+					require_panel_failure=panel_exit, missing_log_unverified=missing_log_unverified and signal_exit)
+			except ValueError as exc:
+				if not (missing_log_unverified and str(exc) == "log_missing"):
+					raise
+				# Remember the missing log and keep judging the remaining failed
+				# jobs: a later genuine failure must still return "genuine", so an
+				# earlier job's infrastructure verdict never hides it.
+				log_missing = True
+				continue
+			if not log_memory_limit:
 				return "genuine"
 			memory_limit = True
-		if memory_limit:
-			return "memory_limit"
-		return job_class or "runner_lost"
-	except ValueError as exc:
-		if missing_log_unverified and str(exc) == "log_missing":
+		if log_missing:
 			# A job already proven checkout_fetch / action_resolution keeps that
 			# verdict (documented precedence) rather than becoming log_missing.
 			return job_class or "log_missing"
+		if memory_limit:
+			return "memory_limit"
+		return job_class or "runner_lost"
+	except ValueError:
 		return "unverified"
 	except (OSError, subprocess.TimeoutExpired):
 		return "unverified"
