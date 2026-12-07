@@ -1351,3 +1351,113 @@ def test_apply_refuses_a_decision_applied_without_a_collected_answer(tmp_path: P
 	with pytest.raises(pa.ApplyError) as exc:
 		pa.run_apply("o/r", _workdir(tmp_path), tmp_path, state, "t", "20261126")
 	assert exc.value.reason == "result_mismatch" and fake.calls == []
+
+
+# ---------------------------------------------------------------- auto-decide review fixes (issue #10848, round 3)
+
+def test_crlf_and_long_member_comments_keep_every_answer_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	member = {"author_association": "MEMBER", "body": "Q2: B\r\nQ3: B\r\n", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "crlf", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert out["answers"] == [PLAN_A] and "Member answers:\nQ2: B\nQ3: B" in out["input"]["decision_answers"][PLAN_A]
+	# A multi-line CRLF override of an auto pick wins too.
+	member = {"author_association": "MEMBER", "body": "Q1: B\r\nQ2: B\r\nQ3: B", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "override", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert "Q1: B" in out["input"]["decision_answers"][PLAN_A] and out["decision_issues"][PLAN_A]["member_qids"] == ["Q1", "Q2", "Q3"]
+	# An answer line past the 4,000-character cut of one comment still counts,
+	# and prose cut right after a letter never becomes an answer.
+	member = {"author_association": "MEMBER", "body": "context " + "y" * 4100 + "\nQ2: B\nQ3: B", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "long", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert out["answers"] == [PLAN_A]
+	member = {"author_association": "MEMBER", "body": "Q2: B\n" + "y" * (pa.MAX_TEXT - 12) + "\nQ3: A bit later", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "cut", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert out["answers"] == [] and out["held"] == [PLAN_A]
+
+
+def test_member_answers_after_a_refusal_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q_HUMAN))
+	prior = {"number": 3, "comments": 2, "asked_at": "2026-11-20T00:00:00Z", "auto_comment_id": 77, "auto_hash": "x", "member_qids": ["Q2", "Q3"]}
+	refused = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, prior, asked, answers=[PLAN_A]))["decision_issues"][PLAN_A]
+	assert refused["member_qids"] == [] and refused["human_only_open"] == ["Q1", "Q2", "Q3"]
+	# The next collect read a member answer to Q1: it is kept, not wiped.
+	after = dict(refused, comments=-1, member_qids=["Q1"])
+	kept = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, after, asked, held=[PLAN_A]))["decision_issues"][PLAN_A]
+	assert kept["member_qids"] == ["Q1"] and kept["human_only_open"] == ["Q2", "Q3"] and kept["auto_refused"] is True
+	# A quiet run keeps the window that holds the Q1 answer.
+	quiet = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, dict(kept, comments=5), asked))["decision_issues"][PLAN_A]
+	assert quiet["asked_at"] == kept["asked_at"] == refused["asked_at"] and quiet["member_qids"] == ["Q1"]
+
+
+def test_result_schema_refuses_oversized_and_repeated_questions(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	long_q = "Q1: Which cache?\nA) Redis (RECOMMENDED)\nB) None " + "z" * 4100 + "\n"
+	assert any("questions longer than" in e for e in pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": long_q}])))
+	repeated = AUTO_Q + "Q1: Which deadline?\nA) today\nB) tomorrow\n"
+	assert any("question Q1 appears more than once" in e for e in pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": repeated}])))
+	# Switch off: human_only is only type-checked, as before #10848.
+	monkeypatch.setenv(pa.AUTO_DECIDE_ENV, "false")
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q, "human_only": ["Q9"]}])) == []
+
+
+def test_guard_reads_the_full_option_text() -> None:
+	helper = pa._auto_decisions_module()
+	questions = "Q1: Which payout path?\nA) " + "x " * 220 + "then move it to the hot wallet (RECOMMENDED)\nB) Keep it\n"
+	parsed = helper.parse_questions(questions)
+	assert "wallet" not in parsed["decisions"][0]["picked"][0]["text"]
+	assert "Q1" not in pa._human_only_set(parsed, [])
+	assert "Q1" in pa._human_only_set(parsed, [], questions)
+	# A continuation line under an option counts too.
+	follow = "Q1: Which path?\nA) Fast (RECOMMENDED)\n   this sends the treasury balance out\nB) Slow\n"
+	assert "Q1" in pa._human_only_set(helper.parse_questions(follow), [], follow)
+
+
+def test_rediscovered_comment_picks_wait_for_a_classification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	issue_body = pa.decision_body(PLAN_A, AUTO_Q)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q)], "GET repos/o/r/issues": listing}))
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z"}}}
+	out = pa.run_collect("o/r", _workdir(tmp_path), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert out["decision_issues"][PLAN_A]["auto_comment_id"] == 77
+	assert out["answers"] == [] and PLAN_A not in out["input"]["decision_answers"]
+
+
+def test_legacy_audit_prompt_restores_the_pre_auto_decide_prompt() -> None:
+	text = (Path(pa.__file__).resolve().parent.parent / "prompts" / "mode-plan-audit.txt").read_text(encoding="utf-8")
+	legacy = pa.legacy_audit_prompt(text)
+	assert "RECOMMENDED" not in legacy and "human_only" not in legacy and "Auto-decided by the plan autopilot" not in legacy
+	assert pa.LEGACY_PROMPT_NEEDS_DECISION in legacy.split("\n")
+	assert "`A)`, `B)`, ...). A NEEDS DECISION plan" in legacy
+	assert len(text.split("\n")) - len(legacy.split("\n")) == len(pa.AUTO_DECIDE_PROMPT_PREFIXES)
+
+
+def test_apply_accepts_a_fully_auto_answered_plan_and_decisions_closes_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	collect = _collect_with(monkeypatch, tmp_path / "collect", AUTO_Q, [_auto_comment(AUTO_Q)])
+	assert collect["answers"] == [PLAN_A]
+	monkeypatch.setattr(pa, "gh_api", fake)
+	applied = [{"path": PLAN_A, "issue": 3}]
+	# The answer needed no file change: apply passes the gate and opens no PR.
+	state = {"audit": {"result": _result(applied_decisions=applied)}, "collect": collect, "gate": {"status_issue": "9"}}
+	state["apply"] = pa.run_apply("o/r", _git_repo(tmp_path / "nochange"), tmp_path, state, "t", "20261126")
+	assert state["apply"]["pr_number"] == ""
+	assert pa.run_decisions("o/r", state)["closed"] == [3]
+	assert ("PATCH", "repos/o/r/issues/3", {"state": "closed", "state_reason": "completed"}) in fake.calls
+	# With a refresh, the gate and the diff check both accept the edit.
+	work = _git_repo(tmp_path / "refresh")
+	(work / "docs" / "plans" / "a.md").write_text("# Plan a.md\n\nGoal, decided: Redis.\n", encoding="utf-8")
+	result = _result(applied_decisions=applied, refreshed=[{"path": PLAN_A, "stale": "x", "changed": "Q1: A"}])
+
+	class Reached(Exception):
+		pass
+
+	def stop(*_a: Any, **_k: Any) -> Any:
+		raise Reached
+
+	monkeypatch.setattr(pa, "lookup_refs", stop)
+	with pytest.raises(Reached):
+		pa.run_apply("o/r", work, tmp_path, {"audit": {"result": result}, "collect": collect, "gate": {"status_issue": "9"}}, "t", "20261126")
