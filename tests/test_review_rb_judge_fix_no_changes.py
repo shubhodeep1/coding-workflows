@@ -184,6 +184,10 @@ def _stdout_value(run: dict, key: str) -> str:
 	("NIT: wording. _BLOCKER_: missing test stub", "blocking 1"),
 	# An `_` inside an identifier is not emphasis: "severity_high" never becomes "severityhigh".
 	("NIT: rename the severity_high flag", "nonblocking 0"),
+	# A Markdown code span around a blocking label inside a labelled item still blocks.
+	("NIT: wording. SEVERITY: `BLOCKER`: missing test stub", "blocking 1"),
+	("NIT: wording. `HIGH`: broken import", "blocking 1"),
+	("NIT: rename `high_level` helper", "nonblocking 0"),
 ])
 def test_severity_classifier(tmp_path: Path, summary: str, expected: str) -> None:
 	run = _run(tmp_path, 'echo "CLASS=$(rb_judge_remaining_severity_class)"', RB_REMAINING=summary)
@@ -444,6 +448,76 @@ def test_retry_refuses_to_build_on_uncommittable_tracked_edits(tmp_path: Path) -
 	assert "scripts/helper.py" in run["result"].stdout
 	text = _text()
 	assert text.index('RB_FIX_TRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_tracked_baseline.diff"') < text.index("      while :; do\n")
+
+
+def test_tracked_check_ignores_the_restored_static_context(tmp_path: Path) -> None:
+	"""A tracked pre_assembled_static.txt overwritten by the workflow and restored by cleanup is not a fix-pass edit."""
+	work = tmp_path / "work"
+	work.mkdir()
+	runtime = work / "runtime"
+	runtime.mkdir()
+	tail = (
+		f'cd "{work}"\ngit init -q . && git config user.email t@t.invalid && git config user.name t\n'
+		'echo head > pre_assembled_static.txt && echo a > a.py && echo b > b.py && git add . && git commit -qm init\n'
+		'echo generated > pre_assembled_static.txt && echo staged > a.py\n'
+		'base="${RUNTIME_DIR}/tracked"; git diff --no-ext-diff --no-color --binary HEAD "${RB_FIX_TRACKED_DIFF_PATHSPEC[@]}" > "${base}"\n'
+		'git restore --source=HEAD --worktree -- pre_assembled_static.txt\n'
+		'if rb_judge_fix_no_change_tracked_unchanged "${base}"; then echo RESTORED=ok; else echo RESTORED=changed; fi\n'
+		'echo edited >> b.py\n'
+		'if rb_judge_fix_no_change_tracked_unchanged "${base}"; then echo EDITED=ok; else echo EDITED=changed; fi\n'
+	)
+	run = _run(tmp_path, tail, RUNTIME_DIR=str(runtime))
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert _stdout_value(run, "RESTORED") == "ok"
+	assert _stdout_value(run, "EDITED") == "changed"
+	warning = [line for line in run["result"].stdout.splitlines() if "never commits:" in line]
+	# Only the path the pass changed is named, not the baseline's a.py.
+	assert warning and "b.py" in warning[-1] and "a.py" not in warning[-1]
+	assert 'HEAD "${RB_FIX_TRACKED_DIFF_PATHSPEC[@]}" > "${RB_FIX_TRACKED_BASELINE_FILE}"' in _text()
+
+
+def test_drop_reports_how_many_files_it_removed(tmp_path: Path) -> None:
+	work = tmp_path / "work"
+	work.mkdir()
+	tail = (
+		f'cd "{work}"\ngit init -q . && mkdir -p rt && : > rt/base\n'
+		'rb_judge_fix_no_change_drop_new_untracked rt/base; echo "NONE=${RB_FIX_NO_CHANGE_DROPPED_COUNT}"\n'
+		'echo n > new.txt; rb_judge_fix_no_change_drop_new_untracked rt/base; echo "ONE=${RB_FIX_NO_CHANGE_DROPPED_COUNT}"\n'
+	)
+	run = _run(tmp_path, tail, RUNTIME_DIR="./rt")
+	assert _stdout_value(run, "NONE") == "0"
+	assert _stdout_value(run, "ONE") == "1"
+	assert '[ "${RB_FIX_NO_CHANGE_DROPPED_COUNT:-0}" = "0" ] || rb_fix_untracked_dropped=true' in _text()
+
+
+def test_failed_cleanup_backup_refuses_the_retry(tmp_path: Path) -> None:
+	work = tmp_path / "work"
+	work.mkdir()
+	tail = (
+		f'cd "{work}"\necho ctx > agents.md\n'
+		'RB_FIX_CLEANUP_BACKUP_DIR="${RUNTIME_DIR}/rb_fix_cleanup_backup"; mkdir -p "${RB_FIX_CLEANUP_BACKUP_DIR}"\n'
+		'cp() { return 1; }; rb_judge_fix_no_change_backup_artifact agents.md; unset -f cp\n'
+		'echo "LATCH=${RB_FIX_CLEANUP_BACKUP_FAILED}"\n'
+		'if rb_judge_fix_no_change_restore_cleanup; then echo RESTORE=ok; else echo RESTORE=failed; fi\n'
+		'echo "AFTER=${RB_FIX_CLEANUP_BACKUP_FAILED}"\n'
+		'RB_FIX_CLEANUP_BACKUP_FAILED=true; RB_FIX_CLEANUP_BACKUP_DIR=""\n'
+		'if rb_judge_fix_no_change_restore_cleanup; then echo NODIR=ok; else echo NODIR=failed; fi\n'
+	)
+	run = _run(tmp_path, tail)
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert _stdout_value(run, "LATCH") == "true"
+	assert _stdout_value(run, "RESTORE") == "failed"
+	assert _stdout_value(run, "AFTER") == "false"
+	assert _stdout_value(run, "NODIR") == "failed"
+	assert "Could not back up staged context file agents.md" in run["result"].stdout
+
+
+def test_capacity_wait_in_a_retry_pass_records_the_round() -> None:
+	block = _text().split("  fix)\n", 1)[1].split("  merge_with_followup)", 1)[0]
+	capacity = block.index('if [ "${rb_fix_claude_rc}" -eq 80 ]; then')
+	record = block.index("rb_judge_fix_no_change_fail fix_pass", capacity)
+	exit_1 = block.index("exit 1", capacity)
+	assert capacity < block.index('if [ "${rb_fix_pass_no:-0}" -gt 0 ]; then', capacity) < record < exit_1
 
 
 def test_drop_keeps_files_under_a_relative_runtime_dir(tmp_path: Path) -> None:

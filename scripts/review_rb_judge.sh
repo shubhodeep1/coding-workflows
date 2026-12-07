@@ -1605,6 +1605,10 @@ RB_FIX_NO_CHANGE_SCAN=""
 RB_FIX_NO_CHANGE_TERMINAL_HOLD="false"
 RB_FIX_NO_CHANGE_BUDGET_SOURCE=""
 RB_FIX_CLEANUP_BACKUP_DIR=""
+# Latched when the cleanup copy could not be made; the retry is then refused.
+RB_FIX_CLEANUP_BACKUP_FAILED="false"
+# Untracked files the last rb_judge_fix_no_change_drop_new_untracked removed.
+RB_FIX_NO_CHANGE_DROPPED_COUNT=0
 
 # Prints the number of extra fix passes allowed in this run (0..3).
 rb_judge_fix_no_change_retries()
@@ -1692,8 +1696,9 @@ rb_judge_fix_no_change_item_blocking()
     # "NIT: wording. **BLOCKER**: missing stub" still blocks (fail closed).
     # Only `*` and `_` runs at a word edge are emphasis; an `_` inside an
     # identifier (`severity_high`) stays, so it cannot form "severityhigh".
+    # Backticks (a code span such as SEVERITY: `BLOCKER`:) are dropped too.
     local unemphasized=""
-    unemphasized="$(sed -E 's/\*+//g; s/(^|[^[:alnum:]])_+/\1/g; s/_+([^[:alnum:]]|$)/\1/g' <<< "${item}")"
+    unemphasized="$(sed -E 's/\*+//g; s/`+//g; s/(^|[^[:alnum:]])_+/\1/g; s/_+([^[:alnum:]]|$)/\1/g' <<< "${item}")"
     grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE}" <<< "${unemphasized}"
   else
     grep -qiwE 'blocker|critical|high|major' <<< "${item}"
@@ -1910,15 +1915,24 @@ rb_judge_fix_no_change_decide()
 rb_judge_fix_no_change_backup_artifact()
 {
   [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -e "$1" ] || return 0
-  cp -a --parents -- "$1" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null || true
+  if ! cp -a --parents -- "$1" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null; then
+    echo "::warning::Could not back up staged context file $1 before cleanup."
+    RB_FIX_CLEANUP_BACKUP_FAILED="true"
+  fi
 }
 
-# Returns 1 when the restore failed; the caller then records the round as a
+# Returns 1 when the restore failed, or when the copy itself could not be
+# made (RB_FIX_CLEANUP_BACKUP_FAILED); the caller then records the round as a
 # failed no-change fix instead of running a retry pass without those files.
 rb_judge_fix_no_change_restore_cleanup()
 {
   local restore_rc=0
-  [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -d "${RB_FIX_CLEANUP_BACKUP_DIR}" ] || return 0
+  if [ "${RB_FIX_CLEANUP_BACKUP_FAILED:-false}" = "true" ]; then
+    echo "::warning::The staged context files were not fully backed up before cleanup; not running the fix retry pass without them."
+    RB_FIX_CLEANUP_BACKUP_FAILED="false"
+    restore_rc=1
+  fi
+  [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -d "${RB_FIX_CLEANUP_BACKUP_DIR}" ] || return "${restore_rc}"
   if ! cp -a -- "${RB_FIX_CLEANUP_BACKUP_DIR}/." ./ 2>/dev/null; then
     echo "::warning::Could not restore the staged context files before the fix retry pass."
     restore_rc=1
@@ -1939,6 +1953,7 @@ rb_judge_fix_no_change_drop_new_untracked()
 {
   local baseline="${1:-}" now_file="" path="" dropped=0 runtime_abs=""
   local -A rb_fnc_known_untracked=()
+  RB_FIX_NO_CHANGE_DROPPED_COUNT=0
   [ -n "${baseline}" ] && [ -f "${baseline}" ] || return 1
   # A relative RUNTIME_DIR is made absolute so its files are always kept.
   if [ -n "${RUNTIME_DIR:-}" ]; then
@@ -1962,6 +1977,7 @@ rb_judge_fix_no_change_drop_new_untracked()
     dropped="$((dropped + 1))"
   done < "${now_file}"
   rm -f -- "${now_file}"
+  RB_FIX_NO_CHANGE_DROPPED_COUNT="${dropped}"
   [ "${dropped}" -eq 0 ] || echo "Removed ${dropped} untracked file(s) the previous fix pass created; new files are never committed by a judge fix."
   return 0
 }
@@ -1973,16 +1989,24 @@ rb_judge_fix_no_change_drop_new_untracked()
 # could push a caller of code that was never committed. Succeeds only when
 # `git diff HEAD` matches the file $1 taken before the first pass; returns 1
 # otherwise (or when either diff cannot be read), and the caller then records
-# the round instead of retrying (fail closed).
+# the round instead of retrying (fail closed). Both diffs leave out
+# pre_assembled_static.txt (RB_FIX_TRACKED_DIFF_PATHSPEC): the cleanup restores
+# a tracked copy to HEAD on purpose, which is not an edit of the fix pass.
+RB_FIX_TRACKED_DIFF_PATHSPEC=(-- . ':(exclude)pre_assembled_static.txt')
 rb_judge_fix_no_change_tracked_unchanged()
 {
-  local baseline="${1:-}" now_file=""
+  local baseline="${1:-}" now_file="" changed_paths=""
   [ -n "${baseline}" ] && [ -f "${baseline}" ] || return 1
   now_file="${baseline}.now"
-  git diff --no-ext-diff --no-color --binary HEAD > "${now_file}" 2>/dev/null || return 1
+  git diff --no-ext-diff --no-color --binary HEAD "${RB_FIX_TRACKED_DIFF_PATHSPEC[@]}" > "${now_file}" 2>/dev/null || return 1
   if ! cmp -s -- "${baseline}" "${now_file}"; then
+    # Name only the files whose diff header is new since the baseline; fall
+    # back to every changed path when the pass edited an already-changed file.
+    changed_paths="$(comm -13 <(grep '^diff --git ' "${baseline}" | sort -u) <(grep '^diff --git ' "${now_file}" | sort -u) \
+      | sed 's|^diff --git a/||; s| b/.*$||' | head -n 20 | tr '\n' ' ')" || true
+    [ -n "${changed_paths// /}" ] || changed_paths="$(git diff --name-only HEAD "${RB_FIX_TRACKED_DIFF_PATHSPEC[@]}" 2>/dev/null | head -n 20 | tr '\n' ' ')" || true
     rm -f -- "${now_file}"
-    echo "::warning::The previous fix pass changed tracked files the judge fix never commits: $(git diff --name-only HEAD 2>/dev/null | head -n 20 | tr '\n' ' ')"
+    echo "::warning::The previous fix pass changed tracked files the judge fix never commits: ${changed_paths}"
     return 1
   fi
   rm -f -- "${now_file}"
@@ -4839,7 +4863,7 @@ case "${RB_ACTION}" in
         || RB_FIX_UNTRACKED_BASELINE_FILE=""
       # Tracked edits before the first pass; a retry refuses to build on new ones.
       RB_FIX_TRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_tracked_baseline.diff"
-      git diff --no-ext-diff --no-color --binary HEAD > "${RB_FIX_TRACKED_BASELINE_FILE}" 2>/dev/null \
+      git diff --no-ext-diff --no-color --binary HEAD "${RB_FIX_TRACKED_DIFF_PATHSPEC[@]}" > "${RB_FIX_TRACKED_BASELINE_FILE}" 2>/dev/null \
         || RB_FIX_TRACKED_BASELINE_FILE=""
       rb_fix_untracked_dropped=false
       while :; do
@@ -4931,6 +4955,13 @@ __EDIT_DISCIPLINE__
       if [ "${rb_fix_claude_rc}" -eq 80 ]; then
         # Claude capacity wait (issue #7370): no OpenCode fallback, no commit.
         echo "AI_ENGINE_CAPACITY_WAIT role=RB_JUDGE outcome=deferred" >&2
+        if [ "${rb_fix_pass_no:-0}" -gt 0 ]; then
+          # Issue #10738: an earlier pass of this run already changed nothing
+          # while blocking items remain; record that round (marker, failing
+          # head gate) before the capacity deferral, so it spends the budget.
+          echo "::warning::The judge fix retry pass hit a Claude capacity wait; recording the no-change round."
+          rb_judge_fix_no_change_fail fix_pass
+        fi
         if [ -n "${GITHUB_ENV:-}" ]; then echo "AUTOFIX_FAILURE_REASON=claude_capacity" >> "${GITHUB_ENV}" || true; fi
         exit 1
       fi
@@ -5064,7 +5095,12 @@ __EDIT_DISCIPLINE__
             if [ "${rb_fix_pass_no:-0}" -lt "$(rb_judge_fix_no_change_retries 2>/dev/null)" ]; then
               RB_FIX_CLEANUP_BACKUP_DIR="${RUNTIME_DIR}/rb_fix_cleanup_backup"
               rm -rf -- "${RB_FIX_CLEANUP_BACKUP_DIR}"
-              mkdir -p -- "${RB_FIX_CLEANUP_BACKUP_DIR}" || RB_FIX_CLEANUP_BACKUP_DIR=""
+              RB_FIX_CLEANUP_BACKUP_FAILED="false"
+              if ! mkdir -p -- "${RB_FIX_CLEANUP_BACKUP_DIR}"; then
+                echo "::warning::Could not create the cleanup backup directory; a fix retry pass would lack the staged context files."
+                RB_FIX_CLEANUP_BACKUP_DIR=""
+                RB_FIX_CLEANUP_BACKUP_FAILED="true"
+              fi
             fi
             for _rb_cleanup_artifact in \
               pre_assembled_static.txt unattended_system_instructions.md ai_pipeline.md agents.md probably_unnecessary_but_read_if_stuck.md \
@@ -5081,8 +5117,10 @@ __EDIT_DISCIPLINE__
               fi
               # Issue #10738: same copy as rb_judge_fix_no_change_backup_artifact,
               # inlined so this loop stays self-contained.
-              if [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -e "${_rb_cleanup_artifact}" ]; then
-                cp -a --parents -- "${_rb_cleanup_artifact}" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null || true
+              if [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -e "${_rb_cleanup_artifact}" ] \
+                && ! cp -a --parents -- "${_rb_cleanup_artifact}" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null; then
+                echo "::warning::Could not back up staged context file ${_rb_cleanup_artifact} before cleanup."
+                RB_FIX_CLEANUP_BACKUP_FAILED="true"
               fi
               rm -rf -- "${_rb_cleanup_artifact}"
             done
@@ -5151,7 +5189,8 @@ ${RB_FIX_DESC}"
               rb_judge_fix_no_change_fail fix_pass
               break
             fi
-            rb_fix_untracked_dropped=true
+            rb_fix_untracked_dropped=false
+            [ "${RB_FIX_NO_CHANGE_DROPPED_COUNT:-0}" = "0" ] || rb_fix_untracked_dropped=true
             if ! rb_judge_fix_no_change_tracked_unchanged "${RB_FIX_TRACKED_BASELINE_FILE:-}"; then
               echo "::warning::The previous fix pass left uncommittable tracked edits; recording the no-change round instead of retrying."
               rb_judge_fix_no_change_fail fix_pass
