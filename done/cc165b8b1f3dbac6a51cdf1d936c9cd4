@@ -1,0 +1,8 @@
+{
+ "classification": "noise",
+ "dry_run": false,
+ "processed_at": "2026-12-07T03:49:12Z",
+ "route": "done",
+ "run_id": "47742673339",
+ "schema": "alert_triage_done.v1"
+}
