@@ -880,6 +880,19 @@ def test_idle_pass_due_desync_pr_back_in_sync_ends_the_skip(tmp_path: Path) -> N
 	assert "sticky=0" in _summary(result)
 
 
+def test_idle_pass_live_head_moved_to_tip_skips_the_stale_row(tmp_path: Path) -> None:
+	# Snapshot head OLD, live head and branch tip NEW: a push landed after the
+	# snapshot. The row is stale, so the pass prints it (skip this tick) and
+	# records nothing for OLD.
+	result = _idle(tmp_path, [_pr(5)], tip=NEW, heads=(NEW,))
+	assert result.returncode == 0
+	assert result.stdout == "5\n"
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#5 pr_head={NEW} trigger=idle" in result.stderr
+	assert "snapshot_stale=1" in _summary(result)
+	assert "5" not in _state(tmp_path)["checked"]
+	assert not _lines(tmp_path, "update_branch.log") and not _lines(tmp_path, "comments.log")
+
+
 def test_capped_check_in_sync_prints_nothing_on_stdout(tmp_path: Path) -> None:
 	# The in_sync token is for the idle pass only; the capped caller reads any
 	# non-empty stdout as a branch tip.

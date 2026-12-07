@@ -264,7 +264,9 @@
 #   When that re-check cannot read the tip or the live head, the PR is
 #   still printed and its `"desync":true` entry is re-recorded, so a failed
 #   read never ends the skip; an `in_sync` re-check ends it (the check prints
-#   `in_sync` on stdout only when REVIEW_SWEEP_HEAD_DESYNC_TRIGGER is set).
+#   `in_sync` on stdout only when REVIEW_SWEEP_HEAD_DESYNC_TRIGGER is set and
+#   the tip equals <head_sha>; a live head already moved to the tip prints
+#   `snapshot_stale` then, so the stale row is skipped this tick).
 #   The sticky flag lives only in <state file>: after a cache miss a parked
 #   (labelled) PR is no longer a candidate and is not skipped by this pass;
 #   the round cap still bounds its reviews.
@@ -599,7 +601,9 @@ review_sweep_head_desync_check()
 	fi
 	if [ "${hdc_live}" = "${hdc_tip}" ]; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#${hdc_pr} pr_head=${hdc_live}${hdc_tf}" >&2
-		[ -z "${hdc_tf}" ] || printf 'in_sync\n'
+		# Idle pass only: the live head moved off <head_sha> during the tick, so
+		# the caller's row is stale; skip it this tick (the capped path prints nothing).
+		[ -z "${hdc_tf}" ] || printf 'snapshot_stale\n'
 		return 0
 	fi
 	if [ "${hdc_live}" != "${hdc_sha}" ]; then
