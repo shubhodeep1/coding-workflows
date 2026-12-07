@@ -274,6 +274,8 @@ def test_repo_checks_plain_skip_var_matches_command_with_surrounding_spaces(cust
 		("echo ran-skipped-cmd", "\techo ran-skipped-cmd\t"),
 		("\techo ran-skipped-cmd ", " echo ran-skipped-cmd\t"),
 		('echo "ran-skipped-cmd"', ' echo "ran-skipped-cmd" '),
+		# A literal backslash was an invalid JSON escape in the old splice.
+		("echo ran-skipped-cmd\\x", " echo ran-skipped-cmd\\x\t"),
 	],
 )
 def test_repo_checks_plain_vars_survive_tab_and_quote_padding(custom_tests: str, skip_tests: str) -> None:
@@ -317,7 +319,7 @@ def test_repo_checks_json_var_wins_over_plain_var() -> None:
 		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
 			"CUSTOM_TESTS_JSON": '["echo ran-skipped-cmd"]',
 			"SKIP_TESTS_JSON": "[]",
-			"CUSTOM_TESTS": "",
+			"CUSTOM_TESTS": "echo plain-must-not-run",
 			"SKIP_TESTS": "echo ran-skipped-cmd",
 		})
 	lines = result.stdout.splitlines()
@@ -325,6 +327,8 @@ def test_repo_checks_json_var_wins_over_plain_var() -> None:
 	# A non-empty SKIP_TESTS_JSON wins, so the plain SKIP_TESTS is ignored.
 	assert "ok 1 - repo check command: echo ran-skipped-cmd" in lines, lines
 	assert "# ran-skipped-cmd" in lines, lines
+	# A non-empty CUSTOM_TESTS_JSON wins, so the plain CUSTOM_TESTS never runs.
+	assert "# plain-must-not-run" not in lines, lines
 
 
 def main() -> int:
