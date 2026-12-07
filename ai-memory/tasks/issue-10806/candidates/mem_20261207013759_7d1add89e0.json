@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10806,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10806\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10809\",\"pr_number\":10809,\"branch\":\"ai/issue-10806\",\"run_id\":\"47723621139\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47723621139\",\"changed_files\":[\".claude/commands/deploy-activate.md\",\".claude/commands/verify-activation.md\",\".github/ai/consumer_activation_gates.json\",\".github/workflows/ci.yml\",\".github/workflows/update_workflows.yml\",\"README.md\",\"agents.d/10806-consumer-activation-gates.md\",\"changelog.d/10806-consumer-activation-gates.md\",\"docs/INVENTORY.md\",\"docs/scripts-pending-removal.md\",\"scripts/consumer_activation_gates.py\",\"tests/test_consumer_activation_gates.py\",\"tests/test_deploy_activate_command.py\",\"workflow-templates/.claude/commands/deploy-activate.md\",\"workflow-templates/.claude/commands/verify-activation.md\"]}",
+  "fingerprint": "c77c39803be3749288befc033e1af95dc13cb51f426dc2f165262c76b1f7ab08",
+  "lineage": {
+    "issue_number": 10806,
+    "parent_ids": [],
+    "pr_number": 10809,
+    "run_id": "47723621139",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47723621139",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10809"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261207013759_7d1add89e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10806,
+    "level": "run",
+    "pr_number": 10809,
+    "run_id": "47723621139"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10806: https://github.com/shubhodeep1/coding-workflows/pull/10809",
+  "timestamps": {
+    "created_at": "2026-12-07T01:37:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
