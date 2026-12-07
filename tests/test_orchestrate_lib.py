@@ -4768,6 +4768,22 @@ def test_heal_release_wait_pending_is_bounded():
 	assert fn([quoted], "pipeline-bot") is False
 
 
+def test_heal_release_wait_pending_matches_the_wrapper_triggers():
+	fn = _heal_pending
+	# An indented command starts no wrapper run (startsWith does not trim), so it does not end the skip.
+	indented = {"user": {"login": "human"}, "author_association": "OWNER", "body": "  /approved"}
+	assert fn([_heal_wait_comment(), indented], "pipeline-bot") is True
+	# Letter case does not matter to startsWith, so "/Approved" is a hand-off.
+	capital = dict(indented, body="/Approved")
+	assert fn([_heal_wait_comment(), capital], "pipeline-bot") is False
+	# A collaborator's /reclarify sends the item back to clarification: the wait is over.
+	reclarify = {"user": {"login": "human"}, "author_association": "COLLABORATOR", "body": "/reclarify"}
+	assert fn([_heal_wait_comment(), reclarify], "pipeline-bot") is False
+	# Markers the resume helper rejects (unsupported phase, future since) are not pending waits.
+	assert fn([_heal_wait_comment(phase="clarify")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(since="2026-12-07T09:00:00Z")], "pipeline-bot") is False
+
+
 def test_standalone_stall_recovery_skips_pending_heal_release_wait():
 	text = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
 	start = text.index("run_standalone_stall_recovery() {")

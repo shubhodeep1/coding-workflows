@@ -211,8 +211,15 @@ PLAN_COMMENT_RE = re.compile(r"(?im)^\s*implementation\s+plan\b")
 # An approval is a comment that opens with /approved (used with .match): every
 # plan comment ends with a "To proceed reply: /approved" footer line, which is
 # an instruction, not an approval. Same gate as implement.yml's trigger
-# (startsWith(body, '/approved'), case-sensitive, no leading whitespace).
-APPROVED_COMMAND_RE = re.compile(r"/approved\b")
+# (startsWith(body, '/approved'): no leading whitespace, and GitHub's
+# startsWith ignores letter case).
+APPROVED_COMMAND_RE = re.compile(r"/approved\b", re.IGNORECASE)
+# The consumer wrapper (workflow-templates/ai-implement.yml) rejects a
+# collaborator's /approved carrying this marker when AI_PIPELINE_APPROVER_LOGIN
+# is set. The helper cannot read that consumer variable, so such a comment
+# counts as an approval only from the pipeline login or an OWNER (fail closed:
+# an uncounted approval holds the wait, it never approves a plan).
+AUTO_APPROVAL_BODY_MARKER = "[auto-approved-by-plan]"
 TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
 # implement.yml ("Extract approved plan") selects a plan only from these bot
 # logins (REST ``[bot]`` form and GraphQL form) with a Bot account type, or an
@@ -759,7 +766,11 @@ def _plan_superseded(comments: list[dict[str, Any]], login: str) -> bool:
 				or comment.get("association") in TRUSTED_ASSOCIATIONS:
 				last_plan = index
 		elif APPROVED_COMMAND_RE.match(body) and (
-			(login and comment.get("author") == login) or comment.get("association") in TRUSTED_ASSOCIATIONS
+			(login and comment.get("author") == login)
+			or (
+				comment.get("association") in TRUSTED_ASSOCIATIONS
+				and (AUTO_APPROVAL_BODY_MARKER not in body or comment.get("association") == "OWNER")
+			)
 		):
 			last_approved = index
 	return last_plan > last_approved

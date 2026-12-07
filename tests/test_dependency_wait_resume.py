@@ -1350,10 +1350,11 @@ def test_heal_park_failed_latch_removal_stops_before_the_wait_label() -> None:
 
 def test_plan_superseded_matches_the_implement_gate() -> None:
 	# implement.yml acts only on a body that starts with "/approved": an
-	# indented or capitalised approval does not approve the replacement plan.
-	for approval in ("  /approved", "/Approved"):
+	# indented approval does not approve the replacement plan.
+	# implement.yml acts on "/Approved" too (GitHub's startsWith ignores case).
+	for approval, superseded in (("  /approved", True), ("/Approved", False)):
 		comments = [_c(_plan("v1")), _c("/approved"), _c(_plan("v2")), _c(approval)]
-		assert dwr._plan_superseded([dwr._normalize_comment({"author": {"login": c["author"]}, "body": c["body"]}) for c in comments], LOGIN) is True
+		assert dwr._plan_superseded([dwr._normalize_comment({"author": {"login": c["author"]}, "body": c["body"]}) for c in comments], LOGIN) is superseded
 	# A User account named like the bot is not the bot; the Bot account is.
 	user_plan = {"author": {"login": "codex-bot", "__typename": "User"}, "authorAssociation": "NONE", "body": _plan("v2")}
 	bot_plan = {"author": {"login": "codex-bot", "__typename": "Bot"}, "authorAssociation": "NONE", "body": _plan("v2")}
@@ -1362,3 +1363,17 @@ def test_plan_superseded_matches_the_implement_gate() -> None:
 	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [bot_plan]], LOGIN) is True
 	rest_bot = {"user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE", "body": _plan("v2")}
 	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [rest_bot]], LOGIN) is True
+
+
+def test_plan_superseded_ignores_a_collaborator_auto_approval_marker() -> None:
+	# The consumer wrapper rejects a collaborator's marker-carrying /approved
+	# when AI_PIPELINE_APPROVER_LOGIN is set; the helper fails closed on it.
+	base = [{"author": {"login": LOGIN}, "body": _plan("v1")}, {"author": {"login": LOGIN}, "body": "/approved"}, {"author": {"login": LOGIN}, "body": _plan("v2")}]
+	marked = "/approved [auto-approved-by-plan]"
+	collaborator = {"author": {"login": "alice", "__typename": "User"}, "authorAssociation": "COLLABORATOR", "body": marked}
+	owner = dict(collaborator, authorAssociation="OWNER")
+	plain = dict(collaborator, body="/approved")
+	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [collaborator]], LOGIN) is True
+	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [owner]], LOGIN) is False
+	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [plain]], LOGIN) is False
+	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [{"author": {"login": LOGIN}, "body": marked}]], LOGIN) is False

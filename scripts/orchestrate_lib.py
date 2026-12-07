@@ -1663,11 +1663,13 @@ HEAL_RELEASE_WAIT_SOURCE = "heal_already_fixed"
 HEAL_RELEASE_WAIT_HEADING = "Waiting on release: fix `"
 HEAL_RELEASE_WAIT_DISABLED_TOKEN = "AI_DEPENDENCY_WAIT_DISABLED_V1"
 # A later /approved or /answer (the park and escalation comments' manual
-# hand-off) ends the wait as far as stall recovery is concerned. It counts only
-# when it opens the comment (used with .match, so a plan comment's
-# "To proceed reply: /approved" footer never does) and comes from the trusted
-# login or an OWNER/MEMBER/COLLABORATOR.
-HEAL_RELEASE_WAIT_MANUAL_RE = re.compile(r"\s*/(?:approved|answer)\b", re.IGNORECASE)
+# hand-off), or a /reclarify (a person sent the item back to clarification),
+# ends the wait as far as stall recovery is concerned. It counts only when it
+# opens the comment at character zero, as the wrappers' startsWith triggers
+# require (used with .match, no leading whitespace, any letter case, so a plan
+# comment's "To proceed reply: /approved" footer never does) and comes from
+# the trusted login or an OWNER/MEMBER/COLLABORATOR.
+HEAL_RELEASE_WAIT_MANUAL_RE = re.compile(r"/(?:approved|answer|reclarify)\b", re.IGNORECASE)
 HEAL_RELEASE_WAIT_TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
 HEAL_RELEASE_WAIT_MAX_AGE_DAYS = 7
 
@@ -1758,6 +1760,10 @@ def heal_release_wait_pending_marker(comments: Any, trusted_login: Any, now: dat
 		except ValueError:
 			return None
 		if since_dt.tzinfo is None or (now - since_dt).total_seconds() > days * 86400:
+			return None
+		if since_dt > now or payload.get("phase") not in HEAL_RELEASE_WAIT_STRIP_LABELS:
+			# Same rejections as dependency_wait_resume._validate_fix_wait, so a
+			# relabel never hands the scan a marker it reports as invalid.
 			return None
 		for later, later_trusted, later_collaborator in entries[index + 1:]:
 			if (later_trusted or later_collaborator) and HEAL_RELEASE_WAIT_MANUAL_RE.match(later):
