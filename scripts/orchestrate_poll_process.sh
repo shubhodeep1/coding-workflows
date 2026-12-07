@@ -46475,7 +46475,10 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 #    most once per head and AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE per cycle.
 #    Once an earlier head was recovered and the stall has lasted the alert
 #    window, recovery stops (alert_due) so the alert can fire on a head that
-#    stays put; the stall clock starts at the first recovery marker.
+#    stays put; the integrity entry's stall clock starts at the first
+#    recovery marker. An earlier head counts only when it is the current
+#    head's first parent (the merge commit update-branch made from it), so
+#    a recovery before a passing head or a push does not age a new failure.
 #  - Stuck alert (AUTOMERGE_STALL_ALERT): when a required check has failed for
 #    more than AUTOMERGE_STALL_ALERT_HOURS with auto-merge armed, park the PR in
 #    the needs-human digest and send a Telegram WARNING, once per head.
@@ -46491,10 +46494,12 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # (the label may be on the PR) and is the only latch value; alerted=2 means
 # the alert went out with the digest switched off or missing, so it never
 # authorizes a label removal. A failed marker write skips the action. An
-# alert that reached nobody while the park did not run rolls its marker back
-# to alerted=<previous> so a later cycle retries it; a failed park keeps
-# alerted=1 only when ai:needs-human is on the PR afterwards (the park adds
-# the label first), and rolls back like the others otherwise. A PR with
+# alert that reached nobody is rolled back (its fresh claim comment is
+# deleted, or rewritten to the previous values if the delete fails) so a
+# later cycle retries it: a failed send while the park did not run, or a
+# failed park while Telegram reached nobody (failed, filtered or
+# unconfigured) and ai:needs-human is not on the PR (the park adds the label
+# first, so a labelled PR keeps alerted=1 as the latch). A PR with
 # more than 100 comments is acted on even when its marker is older than the
 # last 100 (at most one repeat per head: the new marker is then in view).
 # The fresh GraphQL node must still show auto-merge armed and not draft.
@@ -46503,7 +46508,7 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 AUTOMERGE_STALL_MARKER_TAG="ai:automerge-stall:v1"
 AUTOMERGE_STALL_INTEGRITY_CONTEXT="coding-workflows/workflow-integrity"
 
-# _automerge_stall_decide <alias_node_json> <trusted_login> <now_epoch>
+# _automerge_stall_decide <alias_node_json> <trusted_login> <now_epoch> [gap_seconds]
 # Pure jq: prints one compact JSON object
 # {number, state, head, armed, armed_at, required_failing: [{name, at}],
 #  draft, comments_complete,
@@ -46512,15 +46517,17 @@ AUTOMERGE_STALL_INTEGRITY_CONTEXT="coding-workflows/workflow-integrity"
 #  prior_recovered, stuck_since, stuck_hours}, or nothing on malformed input.
 # marker is the newest trusted marker for the current head (else the newest
 # overall); prior_recovered is true when a trusted recovered=1 marker exists
-# for another head. A required check counts only among required entries.
+# for the head commit's first parent (the head update-branch merged from).
+# A required check counts only among required entries.
 # A required check counts as failing only when the newest entry for its kind
 # (status or check run) and name on the head commit failed; an unfinished
 # check run counts as newest. STALE counts as failed, as in
 # scripts/collect_pr_check_runs_context.py.
 _automerge_stall_decide() {
-	local node="${1:-}" login="${2:-}" now="${3:-0}"
+	local node="${1:-}" login="${2:-}" now="${3:-0}" gap="${4:-86400}"
 	[[ "${now}" =~ ^[0-9]+$ ]] || now=0
-	printf '%s' "${node}" | jq -c --arg login "${login}" --argjson now "${now}" --arg integrity "${AUTOMERGE_STALL_INTEGRITY_CONTEXT}" '
+	[[ "${gap}" =~ ^[0-9]+$ ]] || gap=86400
+	printf '%s' "${node}" | jq -c --arg login "${login}" --argjson now "${now}" --argjson gap "${gap}" --arg integrity "${AUTOMERGE_STALL_INTEGRITY_CONTEXT}" '
 		def ts: if type == "string" and . != "" then (try fromdateiso8601 catch null) else null end;
 		def status_failed: . == "FAILURE" or . == "ERROR";
 		def run_failed: . == "FAILURE" or . == "TIMED_OUT" or . == "CANCELLED" or . == "ACTION_REQUIRED" or . == "STARTUP_FAILURE" or . == "STALE";
@@ -46544,13 +46551,31 @@ _automerge_stall_decide() {
 			| (.body // "") | capture("(?:\\A|\n)<!-- ai:automerge-stall:v1 head=(?<head>[0-9a-f]{40}) recovered=(?<recovered>[01]) alerted=(?<alerted>[012]) -->(?=\r?\n|\\z)")?
 			| {comment_id: $id, head, recovered, alerted, created: $created}] as $markers
 		| ((([$markers[] | select(.head == $head)] | last) // ($markers | last)) | if . == null then null else {comment_id, head, recovered, alerted} end) as $marker
-		| any($markers[]; .recovered == "1" and .head != $head) as $prior_recovered
-		| ([$markers[] | select(.recovered == "1") | .created | ts | select(. != null)] | min) as $first_recovery
+		# A recovery episode continues only on the merge commit update-branch
+		# made from a recovered head (its first parent): after a head on which
+		# integrity passed, or a push on top of it, an old recovery no longer
+		# ages a new integrity failure nor sends it straight to alert_due.
+		| (if $commit.oid == $head then ((($commit.parents.nodes // []) | if type == "array" then first else null end) // {} | .oid // "") else "" end) as $parent
+		| ($parent != "" and any($markers[]; .recovered == "1" and .head != $head and .head == $parent)) as $prior_recovered
+		# The episode clock starts at the oldest recovery chained back from the
+		# parent recovery: walking older recovered markers, each must be within $gap
+		# (the alert window) of the next newer one, so a recovery from an
+		# earlier, separate episode does not age this one.
+		| ([$markers[] | select(.recovered == "1" and .head == $parent) | .created | ts | select(. != null)] | max) as $parent_recovered_at
+		| (if $prior_recovered and $parent_recovered_at != null then
+			([$markers[] | select(.recovered == "1") | .created | ts | select(. != null)] | sort | reverse
+			| reduce .[] as $t ({prev: $parent_recovered_at, open: true, first: $parent_recovered_at};
+				if .open and $t >= (.prev - $gap) then {prev: ([.prev, $t] | min), open: true, first: ([.first, $t] | min)} else .open = false end)
+			| .first)
+		  else null end) as $first_recovery
 		| (($n.autoMergeRequest.enabledAt // null) | ts) as $armed_at
-		# The recovery clock extends only the integrity-only stall that
-		# recovery handles; any other failure is timed from its own entry.
-		| (if (($failing | map(.name) | unique) == [$integrity]) then $first_recovery else null end) as $recovery_clock
-		| ([([$failing[] | .at | ts | select(. != null)] | min), $recovery_clock] | map(select(. != null)) | min) as $oldest
+		# The recovery clock ages only the integrity entry, the stall recovery
+		# handles; any other failing check is timed from its own entry, and an
+		# extra failure cannot push back an integrity alert that is already due.
+		| $first_recovery as $recovery_clock
+		| ([$failing[] | (.at | ts) as $t
+			| if .name == $integrity and $recovery_clock != null then ([$t, $recovery_clock] | map(select(. != null)) | min) else $t end
+			| select(. != null)] | min) as $oldest
 		| ([$armed_at, $oldest] | map(select(. != null)) | max) as $stuck
 		| {
 			number: ($n.number // null),
@@ -46602,7 +46627,7 @@ run_automerge_stall_pass() {
 	local head nfail names integrity_only checks_ok files_ok touches cross state
 	local m_id m_head m_rec m_alert stuck_hours keep_rec keep_alert reason
 	local recovery_ran park_state send_state msg_id outcome park_reason
-	local comments_ok same_head_cid alert_cid alert_rolled_back
+	local same_head_cid alert_cid alert_rolled_back
 	local prior_rec alert_flag inbox_mode tg_text ok_batches=0
 	local nh_labels_json nh_label_state
 	echo ""
@@ -46646,7 +46671,7 @@ run_automerge_stall_pass() {
 		aliases=""
 		for (( i=offset; i<offset+30 && i<armed_count; i++ )); do
 			num="${armed_prs[${i}]}"
-			aliases+="p${num}: pullRequest(number: ${num}) { number state isDraft isCrossRepository headRefOid autoMergeRequest { enabledAt } labels(first: 30) { nodes { name } } files(first: 100) { totalCount nodes { path changeType } } commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on StatusContext { context state createdAt isRequired(pullRequestNumber: ${num}) } ... on CheckRun { name conclusion completedAt isRequired(pullRequestNumber: ${num}) } } } } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId createdAt author { login } } } } "
+			aliases+="p${num}: pullRequest(number: ${num}) { number state isDraft isCrossRepository headRefOid autoMergeRequest { enabledAt } labels(first: 30) { nodes { name } } files(first: 100) { totalCount nodes { path changeType } } commits(last: 1) { nodes { commit { oid parents(first: 1) { nodes { oid } } statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on StatusContext { context state createdAt isRequired(pullRequestNumber: ${num}) } ... on CheckRun { name conclusion completedAt isRequired(pullRequestNumber: ${num}) } } } } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId createdAt author { login } } } } "
 		done
 		query="query { repository(owner: \"${repo%%/*}\", name: \"${repo#*/}\") { ${aliases} } }"
 		# Audited before adding: the conflict sweep's 30-PR GraphQL batch is the
@@ -46664,7 +46689,7 @@ run_automerge_stall_pass() {
 			num="${armed_prs[${i}]}"
 			node="$(printf '%s' "${response}" | jq -c --arg key "p${num}" '.data.repository[$key] // empty' 2>/dev/null || true)"
 			[ -n "${node}" ] || continue
-			decision="$(_automerge_stall_decide "${node}" "${login}" "${now}")"
+			decision="$(_automerge_stall_decide "${node}" "${login}" "${now}" "$((hours * 3600))")"
 			[ -n "${decision}" ] || continue
 			line="$(printf '%s' "${decision}" | jq -r --argjson num "${num}" '
 				# The fresh node, not the older STANDALONE_PRS snapshot, decides:
@@ -46678,7 +46703,10 @@ run_automerge_stall_pass() {
 				 ((.marker.comment_id // "") | tostring), (.marker.head // ""), (.marker.recovered // "0"), (.marker.alerted // "0"),
 				 (.stuck_hours | tostring), (.comments_complete | tostring), (.prior_recovered | tostring)] | join("|") end' 2>/dev/null || true)"
 			[ -n "${line}" ] || continue
-			IFS='|' read -r state head nfail names integrity_only checks_ok files_ok touches cross m_id m_head m_rec m_alert stuck_hours comments_ok prior_rec <<< "${line}"
+			IFS='|' read -r state head nfail names integrity_only checks_ok files_ok touches cross m_id m_head m_rec m_alert stuck_hours _ prior_rec <<< "${line}"
+			# Cap the check-name list so a large failing matrix cannot push the
+			# Telegram message past its 4096-character limit.
+			[ "${#names}" -le 300 ] || names="${names:0:300}..."
 			[ "${state}" = "OPEN" ] || continue
 			[[ "${head}" =~ ^[0-9a-f]{40}$ ]] || continue
 			[[ "${stuck_hours}" =~ ^-?[0-9]+$ ]] || stuck_hours=0
@@ -46801,19 +46829,23 @@ run_automerge_stall_pass() {
 				fi
 				[ -n "${msg_id}" ] || send_state="failed"
 			fi
-			# Nothing reached a person (the send failed and the park did not
-			# run): roll the marker back so a later cycle retries this alert.
-			# A failed park keeps the marker only when ai:needs-human is on the
-			# PR: needs-human park adds the label before its digest write, the
+			# Nothing reached a person: roll the claim back so a later cycle
+			# retries this alert. Telegram reached nobody when the send failed,
+			# was filtered by ALERT_MSG_LEVEL or is not configured (TG_BOT_SECRET
+			# is optional). A park that did not run (digest off or helper
+			# missing) is retried only after a failed send: filtered and
+			# unconfigured do not change on the next cycle, so retrying them
+			# would only churn comments. A failed park is retried whenever
+			# Telegram reached nobody, unless ai:needs-human is on the PR:
+			# needs-human park adds the label before its digest write, the
 			# marker is that label's latch, and the needs-human scan re-judges a
-			# labelled item the digest does not list. A park that failed before
-			# the label landed reached nobody, so it rolls back too. An
-			# unreadable label list keeps the marker (the label may be there).
+			# labelled item the digest does not list. An unreadable label list
+			# keeps the marker (the label may be there).
 			nh_label_state="unknown"
-			if [ "${send_state}" = "failed" ] && [ "${park_state}" = "failed" ]; then
+			if [ "${park_state}" = "failed" ] && [ "${send_state}" != "ok" ] && [ "${send_state}" != "routed" ]; then
 				# Audited before adding: the GraphQL node's labels predate the park,
 				# and no other read in this pass sees the PR's labels after it. This
-				# read runs only when both Telegram and the park failed.
+				# read runs only when the park failed and Telegram reached nobody.
 				# gh-loop-ok: one label read per alert whose send and park both failed
 				if nh_labels_json="$(gh_retry gh api "repos/${repo}/issues/${num}/labels?per_page=100" 2>/dev/null)" &&
 					printf '%s' "${nh_labels_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -46824,9 +46856,17 @@ run_automerge_stall_pass() {
 				fi
 			fi
 			alert_rolled_back="false"
-			if [ "${send_state}" = "failed" ] && { [ "${park_state}" = "disabled" ] || [ "${park_state}" = "support_missing" ] || { [ "${park_state}" = "failed" ] && [ "${nh_label_state}" = "absent" ]; }; } && [[ "${alert_cid}" =~ ^[1-9][0-9]*$ ]]; then
+			if [[ "${alert_cid}" =~ ^[1-9][0-9]*$ ]] && {
+				{ [ "${send_state}" = "failed" ] && { [ "${park_state}" = "disabled" ] || [ "${park_state}" = "support_missing" ]; }; } ||
+				{ [ "${park_state}" = "failed" ] && [ "${nh_label_state}" = "absent" ]; }; }; then
+				# The claim is always a fresh comment, so deleting it restores the
+				# head's previous marker state and adds no comment per retry. Only
+				# when the delete fails is it rewritten to the previous values.
 				# gh-loop-ok: one marker rollback per undelivered alert
-				if _automerge_stall_write_marker "${num}" "${alert_cid}" "${head}" "${keep_rec}" "${keep_alert}" \
+				if gh_retry gh api "repos/${repo}/issues/comments/${alert_cid}" -X DELETE >/dev/null 2>&1; then
+					alert_rolled_back="true"
+				# gh-loop-ok: rollback fallback when the delete failed
+				elif _automerge_stall_write_marker "${num}" "${alert_cid}" "${head}" "${keep_rec}" "${keep_alert}" \
 					"Auto-merge is armed but required check(s) ${names} have failed on \`${head:0:7}\` for ${stuck_hours}h. The alert could not be delivered; the pipeline will retry." >/dev/null; then
 					alert_rolled_back="true"
 				fi

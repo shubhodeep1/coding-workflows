@@ -90,6 +90,7 @@ def _node(
 	comments: tuple[tuple[str, str], ...] = (),
 	extra_contexts: tuple[dict, ...] = (),
 	labels: tuple[str, ...] = ("ai:review-skipped",),
+	parent: str | None = None,
 ) -> dict:
 	contexts = [
 		{"__typename": "CheckRun", "name": "Workflow Ref Pinning Gate", "conclusion": "SUCCESS", "completedAt": _iso(40), "isRequired": True},
@@ -105,7 +106,7 @@ def _node(
 		"autoMergeRequest": {"enabledAt": _iso(armed_hours_ago)},
 		"labels": {"nodes": [{"name": name} for name in labels]},
 		"files": {"totalCount": len(files) if files_total is None else files_total, "nodes": [{"path": path} for path in files]},
-		"commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"contexts": {
+		"commits": {"nodes": [{"commit": {"oid": head, "parents": {"nodes": [{"oid": parent}] if parent else []}, "statusCheckRollup": {"contexts": {
 			"totalCount": len(contexts) if contexts_total is None else contexts_total,
 			"nodes": contexts,
 		}}}}]},
@@ -129,6 +130,7 @@ def _run_pass(
 	park_rc: int = 0,
 	login: str = LOGIN,
 	labels: tuple[str, ...] = (),
+	tg_configured: bool = True,
 ) -> dict:
 	_require_jq()
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
@@ -184,6 +186,8 @@ def _run_pass(
 			"tg_send_msg() { printf '%s\\t%s\\n' \"${2:-}\" \"${1//$'\\n'/ }\" >> \"${TG_LOG}\"; [ \"${TG_OK}\" = 1 ] || return 1; echo 4242; }",
 			"_gh_url() { printf 'https://github.com/o/r/%s' \"$1\"; }",
 		]
+		if not tg_configured:
+			lines.append("tg_alert_configured() { return 1; }")
 		for key, value in (env or {}).items():
 			lines.append(f"{key}={shlex.quote(value)}")
 		lines += [block, BLOCK_END, 'echo "SLICE_DONE"']
@@ -481,8 +485,8 @@ def test_automerge_stall_undelivered_alert_rolls_marker_back() -> None:
 	assert claim[1] == "repos/o/r/issues/909/comments"
 	# The park did not run, so the claim is not a needs-human latch.
 	assert f"head={HEAD_A} recovered=0 alerted=2 -->" in _body(claim)
-	assert rollback[1] == "repos/o/r/issues/comments/555" and rollback[2:4] == ["-X", "PATCH"]
-	assert f"head={HEAD_A} recovered=0 alerted=0 -->" in _body(rollback)
+	# The fresh claim is deleted, so retries add no comment per cycle.
+	assert rollback[1:] == ["repos/o/r/issues/comments/555", "-X", "DELETE"]
 	assert run["scan"] == ["AUTOMERGE_STALL_SCAN outcome=ok armed=1 recovered=0 alerted=0"]
 
 
@@ -566,8 +570,7 @@ def test_automerge_stall_park_failed_before_the_label_rolls_back() -> None:
 	assert "retry=true" in run["stdout"]
 	claim, rollback = run["writes"]
 	assert f"head={HEAD_A} recovered=0 alerted=1 -->" in _body(claim)
-	assert rollback[1] == "repos/o/r/issues/comments/555" and rollback[2:4] == ["-X", "PATCH"]
-	assert f"head={HEAD_A} recovered=0 alerted=0 -->" in _body(rollback)
+	assert rollback[1:] == ["repos/o/r/issues/comments/555", "-X", "DELETE"]
 	assert run["scan"] == ["AUTOMERGE_STALL_SCAN outcome=ok armed=1 recovered=0 alerted=0"]
 
 
@@ -592,10 +595,10 @@ def test_automerge_stall_alert_without_park_is_not_a_latch() -> None:
 
 
 def test_automerge_stall_stops_recovering_once_the_alert_is_due() -> None:
-	# HEAD_A was recovered 30 hours ago; the update produced HEAD_B, which
-	# still fails integrity only an hour in. The stall clock starts at the
-	# first recovery, so the alert fires instead of another update.
-	node = _node(909, head=HEAD_B, failed_hours_ago=1, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
+	# HEAD_A was recovered 30 hours ago; the update produced HEAD_B (first
+	# parent HEAD_A), which still fails integrity only. The stall clock starts
+	# at the first recovery, so the alert fires instead of another update.
+	node = _node(909, head=HEAD_B, failed_hours_ago=1, parent=HEAD_A, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
 	node["comments"]["nodes"][0]["createdAt"] = _iso(30)
 	run = _run_pass([_row(909, head=HEAD_B)], [node])
 	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "skip", "reason": "alert_due"}]
@@ -636,3 +639,67 @@ def test_head_latch_release_binds_trusted_stall_marker_on_created_at() -> None:
 	assert "grep -q 'ai:automerge-stall:v1'" not in release
 	assert "[[ \"${hl_comments}\" == *'ai:automerge-stall:v1'* ]]" in release
 	assert release.count('test("(?:^|\\n)<!-- ai:automerge-stall:v1 head=[0-9a-f]{40} recovered=[01] alerted=1 -->") or contains(') == 3
+
+
+# ── Review fixes, round 4 ────────────────────────────────────────────────
+
+
+def test_automerge_stall_unconfigured_telegram_and_failed_park_rolls_back() -> None:
+	# TG_BOT_SECRET is optional: with Telegram unconfigured and a park that
+	# failed before the label, nobody was told, so the claim is rolled back.
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], tg_configured=False, park_rc=1)
+	assert [line["outcome"] for line in run["alert"]] == ["park_failed"]
+	assert "send=unconfigured" in run["stdout"] and "retry=true" in run["stdout"]
+	assert run["tg"] == [] and len(run["label_reads"]) == 1
+	claim, rollback = run["writes"]
+	assert f"head={HEAD_A} recovered=0 alerted=1 -->" in _body(claim)
+	assert rollback[1:] == ["repos/o/r/issues/comments/555", "-X", "DELETE"]
+	assert run["scan"] == ["AUTOMERGE_STALL_SCAN outcome=ok armed=1 recovered=0 alerted=0"]
+
+
+def test_automerge_stall_unconfigured_telegram_with_park_ok_keeps_the_alert() -> None:
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], tg_configured=False)
+	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
+	assert "retry=false" in run["stdout"] and run["label_reads"] == []
+	assert len(run["writes"]) == 1 and len(run["parks"]) == 1
+
+
+def test_automerge_stall_extra_failure_does_not_postpone_a_due_integrity_alert() -> None:
+	# The recovery episode ages the integrity entry even when another
+	# required check fails beside it.
+	node = _node(909, head=HEAD_B, failing=(INTEGRITY, "ci/build"), failed_hours_ago=1, parent=HEAD_A, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
+	node["comments"]["nodes"][0]["createdAt"] = _iso(30)
+	run = _run_pass([_row(909, head=HEAD_B)], [node])
+	assert run["recover"][0]["reason"] == "not_integrity_only"
+	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
+	assert int(run["alert"][0]["hours"]) >= 29
+
+
+def test_automerge_stall_recovery_of_an_unrelated_head_starts_no_episode() -> None:
+	# HEAD_A was recovered 30 hours ago, but HEAD_B is not the merge commit
+	# update-branch made from it: a new integrity failure gets its own update.
+	node = _node(909, head=HEAD_B, failed_hours_ago=1, parent="c" * 40, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
+	node["comments"]["nodes"][0]["createdAt"] = _iso(30)
+	run = _run_pass([_row(909, head=HEAD_B)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "requested", "reason": "none"}]
+	assert run["alert"] == []
+
+
+def test_automerge_stall_episode_clock_ignores_an_earlier_separate_episode() -> None:
+	# HEAD_C was recovered 100 hours ago (an earlier episode); HEAD_A was
+	# recovered 2 hours ago and produced HEAD_B. Only the chained recovery
+	# ages HEAD_B, so it is recovered rather than sent to alert_due.
+	head_c = "c" * 40
+	comments = ((LOGIN, _marker(head_c, recovered=1)), (LOGIN, _marker(HEAD_A, recovered=1)))
+	node = _node(909, head=HEAD_B, failed_hours_ago=1, armed_hours_ago=200, parent=HEAD_A, comments=comments)
+	node["comments"]["nodes"][0]["createdAt"] = _iso(100)
+	node["comments"]["nodes"][1]["createdAt"] = _iso(2)
+	run = _run_pass([_row(909, head=HEAD_B)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "requested", "reason": "none"}]
+	assert run["alert"] == []
+
+
+def test_automerge_stall_long_check_name_list_is_capped() -> None:
+	names = tuple(f"ci/matrix-leg-{idx:03d}" for idx in range(60))
+	run = _run_pass([_row(909)], [_node(909, failing=names)])
+	assert len(run["tg"]) == 1 and len(run["tg"][0]) < 1000
