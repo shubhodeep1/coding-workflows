@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10871_7495047337_approved",
   "issue_number": 10871,
   "metadata": {
+    "branch": "ai/issue-10871",
+    "changed_files": [
+      "changelog.d/10871-repo-checks-plain-default-byte-exact.md",
+      "scripts/render_validation_templates.py",
+      "tests/test_render_validation_templates_env_overrides.py",
+      "tests/test_validation_streaming_output.py",
+      "workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2",
+      "workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2"
+    ],
+    "issue_number": 10871,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10871",
+    "pr_number": 10876,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10876",
+    "run_attempt": "1",
+    "run_id": "47910962344",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47910962344"
   },
   "run_attempt": 1,
   "run_id": "47910962344",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-07T20:31:15Z",
+  "status": "completed",
+  "timestamp": "2026-12-07T20:41:57Z",
   "workflow": "implement"
 }
