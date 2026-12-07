@@ -17,7 +17,10 @@ name: Workflow Wrapper Integrity
 # (from the compare API), not with the base tip, so a branch cut before a
 # wrapper sync does not "change" every managed wrapper (#10791). When the
 # merge base cannot be resolved or fetched it falls back to the base tip,
-# the stricter comparison. Push runs keep comparing with the old tip.
+# the stricter comparison. The base tip still decides which files count as
+# managed, so a wrapper the base made managed after the branch was cut is
+# still checked when the pull request edits it. Push runs keep comparing
+# with the old tip.
 #
 # On pull_request_target the caller wrapper runs from the base branch, so a
 # pull request cannot edit the check that judges it. The result is posted as
@@ -163,8 +166,9 @@ jobs:
             extract REPO SHA DEST   copy the top-level .github/workflows entries of
                                     commit SHA into DEST; symlinks and other non-blob
                                     entries are recorded in DEST/.entry-modes.json.
-            detect BASE HEAD        print the managed-candidate files whose bytes or
-                                    presence differ between the two extracted trees.
+            detect BASE HEAD [TIP]  print the managed-candidate files whose bytes or
+                                    presence differ between the two extracted trees;
+                                    files the optional TIP tree manages are candidates too.
             pin HEAD                print the one release SHA the head's integrity
                                     wrapper pins coding-workflows to.
             compare BASE HEAD RENDERED PROFILE SHA
@@ -248,11 +252,14 @@ jobs:
               return bool(USES_RE.search(content.decode("utf-8", "replace")))
 
 
-          def detect(base_dir, head_dir):
+          def detect(base_dir, head_dir, tip_dir=None):
               base, _ = load_tree(base_dir)
               head, _ = load_tree(head_dir)
+              trees = [base, head]
+              if tip_dir is not None:
+                  trees.append(load_tree(tip_dir)[0])
               candidates = {INTEGRITY_WRAPPER, UPDATER_WRAPPER}
-              for tree in (base, head):
+              for tree in trees:
                   candidates.update(name for name, content in tree.items() if references_upstream(content))
               changed = sorted(name for name in candidates if base.get(name) != head.get(name))
               print(",".join(changed))
@@ -332,8 +339,8 @@ jobs:
           def main(argv):
               if len(argv) == 4 and argv[0] == "extract":
                   extract(argv[1], argv[2], argv[3])
-              elif len(argv) == 3 and argv[0] == "detect":
-                  detect(argv[1], argv[2])
+              elif len(argv) in (3, 4) and argv[0] == "detect":
+                  detect(*argv[1:])
               elif len(argv) == 2 and argv[0] == "pin":
                   pin(argv[1])
               elif len(argv) == 6 and argv[0] == "compare":
@@ -375,6 +382,10 @@ jobs:
               COMPARE_REASON=merge_base_invalid
             elif ! consumer_fetch "${MERGE_BASE_SHA}"; then
               COMPARE_REASON=merge_base_fetch_failed
+            elif ! consumer_fetch "${BASE_SHA}" || ! python3 -I "${INTEGRITY_PY}" extract "${REPO_DIR}" "${BASE_SHA}" "${WORK}/base_tip" >/dev/null; then
+              # The base tip decides which files are managed (see detect), so
+              # without it keep the base-tip comparison.
+              COMPARE_REASON=base_tip_fetch_failed
             else
               COMPARE_SOURCE=merge_base
               BASE_SHA="${MERGE_BASE_SHA}"
@@ -402,7 +413,11 @@ jobs:
             echo '{}' > "${WORK}/base/.entry-modes.json"
           fi
 
-          CHANGED="$(python3 -I "${INTEGRITY_PY}" detect "${WORK}/base" "${WORK}/head")" || error_out detect_failed
+          DETECT_TIP_ARGS=()
+          if [ "${COMPARE_SOURCE:-}" = merge_base ]; then
+            DETECT_TIP_ARGS=("${WORK}/base_tip")
+          fi
+          CHANGED="$(python3 -I "${INTEGRITY_PY}" detect "${WORK}/base" "${WORK}/head" "${DETECT_TIP_ARGS[@]}")" || error_out detect_failed
           echo "WORKFLOW_INTEGRITY outcome=detect changed=${CHANGED:-none}"
           echo "integrity_py=${INTEGRITY_PY}" >> "$GITHUB_OUTPUT"
           echo "changed=${CHANGED}" >> "$GITHUB_OUTPUT"

@@ -436,6 +436,27 @@ def test_pr_editing_a_wrapper_is_still_checked_against_merge_base(checker, consu
 	assert "modified file=ai-plan.yml" in result.stdout.splitlines()
 
 
+def test_wrapper_managed_only_on_the_base_tip_is_still_a_candidate(checker, consumer, tmp_path) -> None:
+	"""The base made local.yml a managed wrapper after the branch was cut."""
+	local = "name: local\non: push\njobs: {}\n"
+	files = _pristine(OTHER_SHA)
+	files["local.yml"] = local
+	old = _commit(consumer, files, "local workflow")
+	tip = _commit(consumer, {"local.yml": _render("ai-plan.yml", RELEASE_SHA)}, "local.yml becomes managed")
+	_git(consumer, "checkout", "-q", "--detach", old)
+	head = _commit(consumer, {"local.yml": local + "# pr edit\n"}, "edit local.yml")
+	base_dir = _extract(checker, consumer, old, tmp_path / "mb")
+	head_dir = _extract(checker, consumer, head, tmp_path / "h")
+	tip_dir = _extract(checker, consumer, tip, tmp_path / "tip")
+	# Merge base and head alone do not see local.yml as managed ...
+	assert _run(checker, "detect", str(base_dir), str(head_dir)).stdout.strip() == ""
+	# ... the base tip does, so the PR's edit to it is checked.
+	assert _run(checker, "detect", str(base_dir), str(head_dir), str(tip_dir)).stdout.strip() == "local.yml"
+	# A tip-managed file the PR leaves alone is not reported.
+	untouched = _run(checker, "detect", str(base_dir), str(base_dir), str(tip_dir))
+	assert untouched.returncode == 0 and untouched.stdout.strip() == ""
+
+
 def test_pull_request_mode_resolves_the_merge_base_before_detect() -> None:
 	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 	trees = next(step for step in workflow["jobs"]["integrity"]["steps"] if step.get("id") == "trees")
@@ -452,6 +473,9 @@ def test_pull_request_mode_resolves_the_merge_base_before_detect() -> None:
 	base_extract = run.index('extract "${REPO_DIR}" "${BASE_SHA}" "${WORK}/base"')
 	detect = run.index('"${INTEGRITY_PY}" detect')
 	assert head_extract < mode_gate < compare_call < parse < fetch < adopt < log < base_extract < detect
+	# The base tip still decides which files are managed (#10791 review).
+	assert 'extract "${REPO_DIR}" "${BASE_SHA}" "${WORK}/base_tip"' in run and "COMPARE_REASON=base_tip_fetch_failed" in run
+	assert 'DETECT_TIP_ARGS=("${WORK}/base_tip")' in run
 	# Failures keep the base tip; the push-mode fallback block is unchanged.
 	assert "COMPARE_SOURCE=base_tip" in run and "COMPARE_REASON=compare_failed" in run
 	assert "COMPARE_REASON=merge_base_invalid" in run and "COMPARE_REASON=merge_base_fetch_failed" in run

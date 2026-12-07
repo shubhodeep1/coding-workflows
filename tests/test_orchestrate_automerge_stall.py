@@ -355,7 +355,10 @@ def test_automerge_stall_alert_after_recovery_already_attempted() -> None:
 	assert run["recover"][0]["reason"] == "already_attempted"
 	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
 	assert f"head={HEAD_A} recovered=1 alerted=1 -->" in _body(run["writes"][0])
-	assert run["writes"][0][1] == "repos/o/r/issues/comments/100"
+	# The alert always posts a new marker: its created_at binds the label, and
+	# a later recovery PATCH of the same comment cannot move that time.
+	assert run["writes"][0][1] == "repos/o/r/issues/909/comments"
+	assert "PATCH" not in run["writes"][0]
 
 
 def test_automerge_stall_alert_ignores_untrusted_marker() -> None:
@@ -408,6 +411,8 @@ def test_automerge_stall_list_failure_skips_once() -> None:
 def test_automerge_stall_graphql_failure_skips_batch() -> None:
 	run = _run_pass([_row(909)], [_node(909)], graphql_ok=False)
 	assert run["scan"][0] == "AUTOMERGE_STALL_SCAN outcome=skip reason=prefetch_unavailable batch_offset=0"
+	# Nothing was inspected, so the summary is not outcome=ok.
+	assert run["scan"][-1] == "AUTOMERGE_STALL_SCAN outcome=skip reason=prefetch_unavailable armed=1 recovered=0 alerted=0"
 	assert run["writes"] == [] and run["recover"] == [] and run["alert"] == []
 
 
@@ -470,18 +475,21 @@ def test_automerge_stall_undelivered_alert_rolls_marker_back() -> None:
 	assert "retry=true" in run["stdout"]
 	claim, rollback = run["writes"]
 	assert claim[1] == "repos/o/r/issues/909/comments"
+	# The park did not run, so the claim is not a needs-human latch.
+	assert f"head={HEAD_A} recovered=0 alerted=2 -->" in _body(claim)
 	assert rollback[1] == "repos/o/r/issues/comments/555" and rollback[2:4] == ["-X", "PATCH"]
 	assert f"head={HEAD_A} recovered=0 alerted=0 -->" in _body(rollback)
 	assert run["scan"] == ["AUTOMERGE_STALL_SCAN outcome=ok armed=1 recovered=0 alerted=0"]
 
 
-def test_automerge_stall_missing_marker_in_truncated_comments_skips() -> None:
+def test_automerge_stall_missing_marker_in_truncated_comments_still_acts() -> None:
+	# Skipping would repeat every cycle (the same page is read); acting
+	# repeats at most once per head, because the new marker is then in view.
 	node = _node(909)
 	node["comments"]["pageInfo"]["hasPreviousPage"] = True
 	run = _run_pass([_row(909)], [node])
-	assert run["recover"] == [{"pr": "909", "head": HEAD_A, "outcome": "skip", "reason": "comments_unverified"}]
-	assert [line["reason"] for line in run["alert"]] == ["comments_unverified"]
-	assert run["writes"] == []
+	assert run["recover"] == [{"pr": "909", "head": HEAD_A, "outcome": "requested", "reason": "none"}]
+	assert "comments_unverified" not in run["stdout"]
 
 
 def test_automerge_stall_stale_required_check_blocks_integrity_only_recovery() -> None:
@@ -523,3 +531,76 @@ def test_head_latch_release_recognises_the_alerted_marker() -> None:
 	release = release[:release.index("\n}\n")]
 	assert 'reason: "automerge_stall_head_moved"' in release
 	assert release.count("claude_live_copy_premerge_cleared|automerge_stall_head_moved) pr=") == 4
+
+
+# ── Review fixes, round 2 ────────────────────────────────────────────────
+
+
+def test_automerge_stall_newer_optional_entry_does_not_hide_required_failure() -> None:
+	optional = {"__typename": "StatusContext", "context": "ci/build", "state": "SUCCESS", "createdAt": _iso(1), "isRequired": False}
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",), extra_contexts=(optional,))])
+	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
+
+
+def test_automerge_stall_failed_park_keeps_the_latch_marker() -> None:
+	# needs-human park adds the label before its digest write, so a failed
+	# park keeps alerted=1 (the label's latch) even when Telegram failed too.
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], tg_ok=False, park_rc=1)
+	assert [line["outcome"] for line in run["alert"]] == ["send_failed"]
+	assert "retry=false" in run["stdout"]
+	assert len(run["writes"]) == 1
+	assert f"head={HEAD_A} recovered=0 alerted=1 -->" in _body(run["writes"][0])
+
+
+def test_automerge_stall_alert_without_park_is_not_a_latch() -> None:
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], env={"NEEDS_HUMAN_DIGEST_ENABLED": "false"})
+	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
+	assert f"head={HEAD_A} recovered=0 alerted=2 -->" in _body(run["writes"][0])
+	assert run["parks"] == []
+	# alerted=2 counts as already alerted on this head.
+	again = _run_pass([_row(909)], [_node(909, failing=("ci/build",), comments=((LOGIN, _marker(HEAD_A, alerted=2)),))])
+	assert again["alert"] == [] and again["writes"] == []
+
+
+def test_automerge_stall_stops_recovering_once_the_alert_is_due() -> None:
+	# HEAD_A was recovered 30 hours ago; the update produced HEAD_B, which
+	# still fails integrity only an hour in. The stall clock starts at the
+	# first recovery, so the alert fires instead of another update.
+	node = _node(909, head=HEAD_B, failed_hours_ago=1, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
+	node["comments"]["nodes"][0]["createdAt"] = _iso(30)
+	run = _run_pass([_row(909, head=HEAD_B)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "skip", "reason": "alert_due"}]
+	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
+	assert not any(call[1].endswith("/update-branch") for call in run["calls"])
+
+
+def test_automerge_stall_recovers_a_new_head_before_the_alert_is_due() -> None:
+	node = _node(909, head=HEAD_B, failed_hours_ago=1, armed_hours_ago=2, comments=((LOGIN, _marker(HEAD_A, recovered=1)),))
+	node["comments"]["nodes"][0]["createdAt"] = _iso(2)
+	run = _run_pass([_row(909, head=HEAD_B)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_B, "outcome": "requested", "reason": "none"}]
+
+
+def test_automerge_stall_prefers_the_current_head_marker() -> None:
+	# A -> B -> A: B's marker is newer, but A's marker still records A's state.
+	comments = ((LOGIN, _marker(HEAD_A, recovered=1, alerted=1)), (LOGIN, _marker(HEAD_B)))
+	run = _run_pass([_row(909)], [_node(909, comments=comments)])
+	assert run["recover"][0]["reason"] == "already_attempted"
+	assert run["alert"] == [] and run["writes"] == []
+
+
+def test_automerge_stall_update_branch_is_one_request_per_attempt() -> None:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = script[script.index(BLOCK_START):script.index(BLOCK_END)]
+	assert 'GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${repo}/pulls/${num}/update-branch"' in block
+
+
+def test_head_latch_release_binds_trusted_stall_marker_on_created_at() -> None:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	release = script[script.index("release_head_bound_needs_human_latches() {"):]
+	release = release[:release.index("\n}\n")]
+	assert '$stall_login != "" and ($c.user.login // "") == $stall_login' in release
+	assert 'created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "automerge_stall_head_moved"' in release
+	assert "$c.updated_at" not in release
+	assert 'elif [ "${hl_reason}" = "automerge_stall_head_moved" ]; then' in release
+	assert release.count('test("(?:^|\\n)<!-- ai:automerge-stall:v1 head=[0-9a-f]{40} recovered=[01] alerted=1 -->") or contains(') == 3
