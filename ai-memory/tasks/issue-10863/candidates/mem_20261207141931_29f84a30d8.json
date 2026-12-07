@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should happen to `.yarnrc.yml`? It is not blocked today, and the proposed `key=value` content check does not fit its YAML format.\nChoices:\nA) Leave `.yarnrc.yml` out of this change. It stays freely writable as it is today, and the content check covers `.npmrc` only. (RECOMMENDED)\nB) Add a separate YAML-aware allowlist check for `.yarnrc.yml` at write-back (for example `nodeLinker`, `enableStrictSsl`, and `npmRegistryServer` with an `https://` value and no userinfo; reject `npmAuthToken`, `npmAuthIdent`, `npmScopes.*.npmAuth*`, `${...}` and unknown keys). This makes `.yarnrc.yml` stricter than it is today, so some edits that pass now would be rejected.\nC) Add `.yarnrc.yml` to the read-side blocklist as well, using the same rule as `.npmrc`. This blocks agents from a file they can edit today, so it is the most restrictive option.\nQ2: The write-back step has no `files_touched` input today. Where should \"the file is in `files_touched`\" come from, and which runs get the exception?\nChoices:\nA) Pass the implement run's `files_touched` scope into the write-back. The `.npmrc` exception applies only when that scope names the exact path. Any run that writes back through this helper without a scope (implement-repair, or any other phase using `codex_isolated_exec.sh`) keeps today's block. (RECOMMENDED)\nB) Also pass a scope from implement-repair and from any other phase that uses `codex_isolated_exec.sh` and has a scope list, so each of them gets the exception for paths its scope names.\nC) Don't check scope inside the helper. Rely on the existing `scripts/files_touched_scope_guard.py` to catch out-of-scope edits later, and apply only the content check at write-back.\nQ3: Which `.npmrc` paths does the exception cover?\nChoices:\nA) Any path whose last part is exactly `.npmrc` (for example `packages/web/.npmrc`), as long as the scope and git-tracked conditions hold and no parent directory is itself blocked. (RECOMMENDED)\nB) Only the repository-root `.npmrc`. Nested `.npmrc` files stay blocked as they are today.",
+  "fingerprint": "555adf68294d4011f3957d4af0f046dbf4eb9bf713c191fd728ff0a9aeb0a25f",
+  "lineage": {
+    "issue_number": 10863,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47837404610",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47837404610",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261207141931_29f84a30d8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10863,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47837404610"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10863 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-07T14:19:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
