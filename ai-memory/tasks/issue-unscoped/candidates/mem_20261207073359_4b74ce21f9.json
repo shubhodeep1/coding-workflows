@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/claude-pool-broker/src/index.ts:815,833-836 | severity=high | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: compareStatus now uses a `compare/heads/${branch}...${sha}` base, and a 404 or 422 maps to \"no\". If GitHub does not resolve the `heads/` form, every uncached SHA is refused with workflow_sha_unverified.\n  WHY: The reviewer rated it MAJOR. No other compare call in the repo uses a `heads/` base. The test stub only answers `heads/`-prefixed bases, so the suite cannot detect a real 404 or 422. A failure would break SHA-pinned callers, promote-candidate and `@stable` after redeploy.\n- tools/claude-pool-broker/src/index.ts:635-672,875-907,949-956 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: Durable cache entries (sha -> verifiedAt) carry no rule version, so verdicts from the old compare check are still honored after redeploy.\n  WHY: Unexpired entries can grant requests for up to 7 days without the new branch-qualified comparison. Severity disagreement: openai_gpt-6_2-astra rated it MAJOR with confidence 4, z-ai_glm-5_3-flash rated it NIT with confidence 3. anthropic_claude-opus-5_5 reviewed the same concern in pass 1 and dropped it, so it is not counted as a flagger here.\n- agents.md:6642 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The Cloudflare resources row says the broker \"Grants only\" main, SHA pins and the stable tag. It omits the self-repo `refs/heads/promote-candidate` grant that `authorize` makes (tools/claude-pool-broker/src/index.ts lines 1152-1164).\n  WHY: The credential registry understates who can obtain the pool, which misleads an operator auditing access. All three reviewers rated it NIT.\n- .github/workflows/issue_dedup_gate.yml:146-150 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The broker-refusal ::warning:: is skipped for every refs/tags/stable caller, whatever the broker decided.\n  WHY: If the stable tag has diverged and the broker refuses, the gate holds candidates for up to 6 hours with no run diagnostic.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/claude-pool-broker/src/index.ts:815,833-836 | severity=high (reported as MAJOR) | confidence=2\n  PROBLEM: compareStatus uses a `heads/${branch}` compare base. The test stub in tools/claude-pool-broker/test/broker.test.ts lines 116-119 answers only `heads/` bases, so the suite cannot detect a real GitHub 404 or 422. No vitest run was done.\n  WHY: If GitHub does not resolve `heads/main`, it returns 404 or 422. That maps to \"no\", so every uncached SHA is refused with 403 workflow_sha_unverified.\n- agents.md:6642 | severity=low (reported as NIT) | confidence=4\n  PROBLEM: The \"Grants only\" list omits the self-repo `refs/heads/promote-candidate` grant that `authorize` makes at index.ts line 1155.\n  WHY: Runtime behaviour does not change, but the credential registry understates who can get the pool.\n- HARDENING_SUGGESTIONS (2 related items): (1) tools/claude-pool-broker/test/broker.test.ts stub(), lines 116-119: the stub turns an unrecognised compare base into a silent 404, so make it throw an explicit failure instead (about 3 lines). (2) tools/claude-pool-broker/src/index.ts line 815: use `compare/refs/heads/${branch}...${sha}` and update the stub and the exact-URL assertions (about 6 lines).\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- tools/claude-pool-broker/src/index.ts:815; ChatgptAccount.fetch 635-636; verifyTrustedSha 949-956 | severity=high (reported as MAJOR) | confidence=4\n  PROBLEM: Durable cache entries hold only the SHA and a verification timestamp. They do not record whether the old bare-ref check or the new explicit branch check produced them.\n  WHY: After redeploy, an unexpired legacy entry grants an eligible @stable request without the new check for up to 7 days. The reviewer suggests versioning the durable cache key.\n- agents.md:6642; tools/claude-pool-broker/src/index.ts authorize 1152-1164 | severity=low (reported as NIT) | confidence=5\n  PROBLEM: The credential-access list omits `refs/heads/promote-candidate` for the source repository.\n  WHY: An expected grant on promote-candidate looks like an authorization failure to an operator reading the registry.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:6642 | severity=low (reported as NIT) | confidence=5\n  PROBLEM: The Cloudflare resources row says \"Grants only\" main, SHA pins and the stable tag. The code (tools/claude-pool-broker/src/index.ts authorize, lines 1155-1164) also grants `refs/heads/promote-candidate` for the self repo, and the cs_investigate.yml comment at lines 128-137 names it.\n  WHY: This is a documented-contract mismatch, not a runtime failure. An operator auditing grants reads an incomplete \"only\" list.\n- tools/claude-pool-broker/src/index.ts:635-672,875-907,815 | severity=low (reported as NIT) | confidence=3\n  PROBLEM: Durable cache entries carry no schema or rule version. durableShaVerifiedAt returns any unexpired entry on sha and TTL alone.\n  WHY: After redeploy, an entry written before the change can grant a caller that the new rule would refuse, for up to 7 days. The memory cache has the same shape but only a 6-hour TTL.\n- .github/workflows/issue_dedup_gate.yml:146-150 | severity=low (reported as NIT) | confidence=3\n  PROBLEM: The warning is now skipped for every refs/tags/stable caller, whatever the broker decided.\n  WHY: A diverged stable tag causes a silent 6-hour hold with no ::warning:: in the run.\n- HARDENING_SUGGESTIONS (1 item): tools/claude-pool-broker/test/broker.test.ts stub() lines 114-119: throw or return 400 for a compare base that does not start with \"heads/\", so a wrong URL shape fails visibly (about 3 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "def4e8a318fb8a84081a804c6642efb0a959e6f7167bfbd16092905c2c5a0755",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10831,
+    "run_id": "47761373773",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47761373773",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207073359_4b74ce21f9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10831,
+    "run_id": "47761373773"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T07:33:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
