@@ -41,11 +41,23 @@ done
 # In the source repo these files are tracked, so git reset --hard HEAD
 # will restore them after this removal — no data loss occurs.
 rm -f scripts/ai_memory.py scripts/ai_memory_lib.py scripts/memory_helpers.sh scripts/openrouter_prompt_cache.py scripts/cost_audit.py scripts/codex_heartbeat.sh scripts/review_run_reviewers.sh scripts/review_apply_fixes.sh scripts/review_rb_judge.sh scripts/pr_checks_lib.sh scripts/summarize_reviewer_consensus.sh scripts/check_external_branch_advance.sh 2>/dev/null || true
+# Keep the review-issue ledger (.ai/review_issue_ledger, .ai/review_runtime
+# and a REVIEW_LEDGER_PATH override) that "Stage restored review-issue ledger
+# into workspace" restored from the actions cache. On partial-finalize runs
+# the ledger is staged for the cache save only after this step, and the
+# review-blocked judge reads it for unresolved security holds after this step
+# too. The paths are gitignored and never tracked, so the merge simulation is
+# unaffected. Absolute paths and paths containing ".." are not excluded.
+_review_ledger_clean_excludes=()
+case "${REVIEW_LEDGER_PATH:-}" in
+  ""|/*|*..*) ;;
+  *) _review_ledger_clean_excludes=(-e "${REVIEW_LEDGER_PATH#./}") ;;
+esac
 git reset --hard HEAD
 # Use -ffdx: double-force clears nested git repos (-ff), and -x also
 # removes files matching .gitignore so nothing
 # ignored can survive to block the upcoming merge simulation.
-git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main
+git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e .ai/review_issue_ledger -e .ai/review_runtime ${_review_ledger_clean_excludes[@]+"${_review_ledger_clean_excludes[@]}"}
 
 # The scripts may have been removed during artifact cleanup in the
 # commit step (caller repos delete fetched scripts before committing)
@@ -160,7 +172,7 @@ done
 # git merge refuses to proceed when an untracked working-tree file
 # would be overwritten; this ensures the tree is fully clean before
 # the merge simulation.  Tracked files are never removed by git clean.
-git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main 2>/dev/null || true
+git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e .ai/review_issue_ledger -e .ai/review_runtime ${_review_ledger_clean_excludes[@]+"${_review_ledger_clean_excludes[@]}"} 2>/dev/null || true
 
 # Guardrail diagnostics: emit working tree state before merge so any
 # future untracked-file collision is immediately obvious in CI logs.

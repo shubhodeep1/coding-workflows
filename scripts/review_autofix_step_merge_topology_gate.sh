@@ -45,11 +45,19 @@ rm -f scripts/ai_memory.py scripts/ai_memory_lib.py scripts/memory_helpers.sh sc
 # in this gate keeps them. Wiping them reset each review round to iteration 2
 # with no prior entries, and the review loop then opened a new "autofix editor
 # cannot reach" follow-up issue every round (fun-token-multi-chain PR #999).
+# A REVIEW_LEDGER_PATH override outside those two directories (for example
+# the legacy .ai/review_issue_ledger.txt) is restored by the same stage-in
+# step and is kept too. Absolute paths and paths containing ".." are skipped.
+_review_ledger_clean_excludes=()
+case "${REVIEW_LEDGER_PATH:-}" in
+  ""|/*|*..*) ;;
+  *) _review_ledger_clean_excludes=(-e "${REVIEW_LEDGER_PATH#./}") ;;
+esac
 if ! git reset --hard HEAD; then
   echo "::warning::git reset --hard HEAD failed during pre-review merge-topology gate; fail-open to reviewer path."
   exit 0
 fi
-if ! git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime; then
+if ! git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime ${_review_ledger_clean_excludes[@]+"${_review_ledger_clean_excludes[@]}"}; then
   echo "::warning::git clean -ffdx failed during pre-review merge-topology gate; fail-open to reviewer path."
   exit 0
 fi
@@ -116,7 +124,7 @@ cleanup_pre_review_merge_probe() {
     git merge --abort >/dev/null 2>&1 || true
   fi
   git reset --hard HEAD >/dev/null 2>&1 || true
-  git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime >/dev/null 2>&1 || true
+  git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime ${_review_ledger_clean_excludes[@]+"${_review_ledger_clean_excludes[@]}"} >/dev/null 2>&1 || true
   for d in scripts prompts ai-memory .codex-workflow-src .codex-workflow-src-main; do
     if [ -d "${MERGE_STASH}/${d}" ]; then
       cp -a "${MERGE_STASH}/${d}/." "${d}/" 2>/dev/null || cp -a "${MERGE_STASH}/${d}" "${d}" 2>/dev/null || true
@@ -142,7 +150,7 @@ for d in scripts prompts ai-memory .codex-workflow-src .codex-workflow-src-main;
     fi
   fi
 done
-git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime 2>/dev/null || true
+git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime ${_review_ledger_clean_excludes[@]+"${_review_ledger_clean_excludes[@]}"} 2>/dev/null || true
 
 echo "=== pre-review merge working tree state ==="
 git status --porcelain 2>/dev/null || true

@@ -117,7 +117,21 @@ done
 # Safety net: remove any remaining untracked files (including
 # .gitignore'd ones) that the loop above may have missed, preventing
 # "Untracked working tree file … would be overwritten by merge."
-git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main 2>/dev/null || true
+# Keep the review-issue ledger restored from the actions cache
+# (.ai/review_issue_ledger, .ai/review_runtime and a REVIEW_LEDGER_PATH
+# override): the review-blocked judge and the partial-finalize cache save
+# read it after this step. Only paths git already ignores are kept, because
+# the resolver later stages every untracked, non-ignored file.
+_conflict_prepare_ledger_excludes=()
+for _conflict_prepare_ledger_path in .ai/review_issue_ledger .ai/review_runtime "${REVIEW_LEDGER_PATH:-}"; do
+  case "${_conflict_prepare_ledger_path}" in ""|/*|*..*) continue ;; esac
+  _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path#./}"
+  if [ -e "${_conflict_prepare_ledger_path}" ] && git check-ignore -q -- "${_conflict_prepare_ledger_path}" 2>/dev/null; then
+    _conflict_prepare_ledger_excludes+=(-e "${_conflict_prepare_ledger_path}")
+  fi
+done
+unset _conflict_prepare_ledger_path
+git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main ${_conflict_prepare_ledger_excludes[@]+"${_conflict_prepare_ledger_excludes[@]}"} 2>/dev/null || true
 
 # Capture the merge exit code explicitly rather than swallowing
 # it with `|| true`.  We must distinguish:
