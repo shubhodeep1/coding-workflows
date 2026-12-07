@@ -1182,3 +1182,18 @@ def test_solc_outcome_token_with_digits_is_extracted_whole(sandbox, tmp_path):
 	assert "CODEX_ISOLATION solc_install version=0.8.24 outcome=not_amd64_elf" in lines, proc.stderr
 	assert "CODEX_ISOLATION solc_install version=0.8.24 outcome=not_amd" not in lines
 	assert SOLC_FAIL_WARNING in lines
+
+
+def test_solc_outcome_inside_tail_window_is_logged_once_per_attempt(sandbox, tmp_path):
+	write_fake_codex(sandbox)
+	_install_solc_fail_docker(sandbox, tmp_path)
+	# No filler after the installer line: it sits inside the `tail -n 30` window.
+	target = sandbox["bin"] / "docker"
+	target.write_text(target.read_text().replace("range(40)", "range(0)"))
+	proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra={**RETRY_ENV, "SANDBOX_SOLC_VERSIONS": "0.8.24"})
+	assert proc.returncode == 0, proc.stderr
+	lines = proc.stderr.splitlines()
+	assert lines.count(SOLC_OUTCOME_LINE) == 3, proc.stderr
+	assert sum("solc_install version=" in line for line in lines) == 3, proc.stderr
+	assert not any("#8 0.41" in line for line in lines)
+	assert SOLC_FAIL_WARNING in lines

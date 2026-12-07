@@ -580,7 +580,12 @@ build_image_once()
 		printf '%s\n' "${image}"
 		return 0
 	fi
-	tail -n 30 "${context}.err" >&2 || true
+	if [ -n "${sandbox_solc_versions_arg}" ]; then
+		# The installer's outcome is printed once, as the extracted copy below.
+		tail -n 30 "${context}.err" | grep -v 'CODEX_ISOLATION solc_install' >&2 || true
+	else
+		tail -n 30 "${context}.err" >&2 || true
+	fi
 	if [ -n "${sandbox_solc_versions_arg}" ]; then
 		# Build output is untrusted: only the strict installer token is copied
 		# out (no BuildKit prefix, no leading `::`), once each, in order.
