@@ -37840,16 +37840,21 @@ def _run_ensure_eager_final_pr_10865(
 	listed: str = "",
 	pr_state: str = "",
 	tracking_num: str = "5811",
+	repeat: int = 1,
 ) -> dict:
 	"""Issue #10865 harness: run the extracted ensure_eager_final_pr under
 	``set -euo pipefail`` with stubbed gh / gh_retry / _safe_gh_jq and a
-	stubbed tracking-issue reader whose body is ``read_body``."""
+	stubbed tracking-issue reader whose body is ``read_body``. Each call runs
+	in a command substitution, as the poller's callers do; ``repeat`` calls
+	it that many times in one process (one tick)."""
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	func = _extract_bash_function(script, "ensure_eager_final_pr() {")
 	state_file = tmp_path / "state.json"
 	state_file.write_text(json.dumps(state), encoding="utf-8")
 	gh_log = tmp_path / "gh.log"
 	read_log = tmp_path / "read.log"
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir()
 	gh_log.write_text("", encoding="utf-8")
 	read_log.write_text("", encoding="utf-8")
 	harness = f"""
@@ -37870,7 +37875,11 @@ get_issue_state_labels_json() {{
 }}
 {func}
 rc=0
-ensure_eager_final_pr "orchestrator/project-5811" "main" "Project 5811" || rc=$?
+for _call in $(seq 1 {int(repeat)}); do
+  rc=0
+  out="$(ensure_eager_final_pr "orchestrator/project-5811" "main" "Project 5811")" || rc=$?
+  printf '%s\\n' "${{out}}"
+done
 exit "${{rc}}"
 """
 	env = dict(os.environ)
@@ -37879,6 +37888,8 @@ exit "${{rc}}"
 			"STATE_FILE": str(state_file),
 			"TRACKING_NUM": tracking_num,
 			"GITHUB_REPOSITORY": "o/r",
+			"GITHUB_RUN_ID": "47834226313",
+			"RUNTIME_DIR": str(runtime_dir),
 			"GH_LOG": str(gh_log),
 			"READ_LOG": str(read_log),
 			"STUB_LISTED": listed,
@@ -37902,15 +37913,22 @@ exit "${{rc}}"
 	}
 
 
-def test_eager_final_pr_skips_create_when_tracking_closed_at_create_point(tmp_path):
+_EAGER_FINAL_PR_10865_CLOSED_BODY = (
+	"""echo '{"state":"closed","state_reason":"not_planned","labels":[]}'"""
+)
+
+
+def test_eager_final_pr_skips_create_when_tracking_closed_at_create_point():
 	"""Issue #10865: the tracking issue was listed open at tick start but
-	reads closed at the create point, so no final PR is created."""
-	result = _run_ensure_eager_final_pr_10865(
-		tmp_path,
-		state={},
-		read_body="""echo '{"state":"closed","state_reason":"not_planned","labels":[]}'""",
-	)
-	assert result["rc"] == 1, result
+	reads closed at the create point, so no final PR is created and the
+	helper returns the distinct skip code 2."""
+	with tempfile.TemporaryDirectory() as td:
+		result = _run_ensure_eager_final_pr_10865(
+			Path(td),
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+		)
+	assert result["rc"] == 2, result
 	assert result["stdout"].strip() == "", result
 	assert (
 		"EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed"
@@ -37922,41 +37940,59 @@ def test_eager_final_pr_skips_create_when_tracking_closed_at_create_point(tmp_pa
 	assert "final_merge_pr" not in result["state"], result
 
 
-def test_eager_final_pr_existing_open_pr_returned_without_tracking_read(tmp_path):
+def test_eager_final_pr_tracking_closed_verdict_kept_for_the_tick():
+	"""Issue #10865: once a call confirms the closure, later create-path
+	calls in the same poller process skip with no second read, so a failed
+	second read cannot fall open and create the orphan PR."""
+	with tempfile.TemporaryDirectory() as td:
+		result = _run_ensure_eager_final_pr_10865(
+			Path(td),
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			repeat=3,
+		)
+	assert result["rc"] == 2, result
+	assert result["read_log"].count("READ") == 1, result
+	assert result["stderr"].count("EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed") == 3, result
+	assert "pr create" not in result["gh_log"], result
+	assert "final_merge_pr" not in result["state"], result
+
+
+def test_eager_final_pr_existing_open_pr_returned_without_tracking_read():
 	"""Issue #10865: an existing open final PR is still returned, and the
 	tracking-issue re-read never runs off the create path."""
-	closed_body = """echo '{"state":"closed","state_reason":"not_planned","labels":[]}'"""
-	case_a = tmp_path / "a"
-	case_a.mkdir()
-	result = _run_ensure_eager_final_pr_10865(
-		case_a,
-		state={"final_merge_pr": 6000},
-		read_body=closed_body,
-		pr_state="open",
-	)
-	assert result["rc"] == 0, result
-	assert result["stdout"].strip() == "6000", result
-	assert result["read_log"] == "", result
-	assert "pr list" not in result["gh_log"], result
-	assert "pr create" not in result["gh_log"], result
+	with tempfile.TemporaryDirectory() as td:
+		case_a = Path(td) / "a"
+		case_a.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_a,
+			state={"final_merge_pr": 6000},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			pr_state="open",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6000", result
+		assert result["read_log"] == "", result
+		assert "pr list" not in result["gh_log"], result
+		assert "pr create" not in result["gh_log"], result
 
-	case_b = tmp_path / "b"
-	case_b.mkdir()
-	result = _run_ensure_eager_final_pr_10865(
-		case_b,
-		state={},
-		read_body=closed_body,
-		listed="6001",
-	)
-	assert result["rc"] == 0, result
-	assert result["stdout"].strip() == "6001", result
-	assert result["state"].get("final_merge_pr") == 6001, result
-	assert result["read_log"] == "", result
-	assert "pr create" not in result["gh_log"], result
-	assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+		case_b = Path(td) / "b"
+		case_b.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_b,
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			listed="6001",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6001", result
+		assert result["state"].get("final_merge_pr") == 6001, result
+		assert result["read_log"] == "", result
+		assert "pr create" not in result["gh_log"], result
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
 
 
-def test_eager_final_pr_creates_when_tracking_open_or_read_fails(tmp_path):
+def test_eager_final_pr_creates_when_tracking_open_or_read_fails():
 	"""Issue #10865: fail-open. An open tracking issue, a failed read or a
 	non-JSON / empty reply all create the PR as before."""
 	bodies = {
@@ -37965,30 +38001,31 @@ def test_eager_final_pr_creates_when_tracking_open_or_read_fails(tmp_path):
 		"notjson": "echo 'not json'",
 		"empty": "echo ''",
 	}
-	for name, body in bodies.items():
-		case_dir = tmp_path / name
-		case_dir.mkdir()
-		result = _run_ensure_eager_final_pr_10865(case_dir, state={}, read_body=body)
-		assert result["rc"] == 0, (name, result)
-		assert result["stdout"].strip() == "6124", (name, result)
-		assert "EAGER_DRAFT_PR_CREATED pr=6124" in result["stderr"], (name, result)
-		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], (name, result)
-		assert result["read_log"].count("READ") == 1, (name, result)
-		assert "pr create" in result["gh_log"], (name, result)
-		assert result["state"].get("final_merge_pr") == 6124, (name, result)
+	with tempfile.TemporaryDirectory() as td:
+		for name, body in bodies.items():
+			case_dir = Path(td) / name
+			case_dir.mkdir()
+			result = _run_ensure_eager_final_pr_10865(case_dir, state={}, read_body=body)
+			assert result["rc"] == 0, (name, result)
+			assert result["stdout"].strip() == "6124", (name, result)
+			assert "EAGER_DRAFT_PR_CREATED pr=6124" in result["stderr"], (name, result)
+			assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], (name, result)
+			assert result["read_log"].count("READ") == 1, (name, result)
+			assert "pr create" in result["gh_log"], (name, result)
+			assert result["state"].get("final_merge_pr") == 6124, (name, result)
 
-	case_dir = tmp_path / "no-tracking"
-	case_dir.mkdir()
-	result = _run_ensure_eager_final_pr_10865(
-		case_dir,
-		state={},
-		read_body="""echo '{"state":"closed","state_reason":"","labels":[]}'""",
-		tracking_num="",
-	)
-	assert result["rc"] == 0, result
-	assert result["stdout"].strip() == "6124", result
-	assert result["read_log"] == "", result
-	assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+		case_dir = Path(td) / "no-tracking"
+		case_dir.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_dir,
+			state={},
+			read_body="""echo '{"state":"closed","state_reason":"","labels":[]}'""",
+			tracking_num="",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6124", result
+		assert result["read_log"] == "", result
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
 
 
 def test_eager_final_pr_tracking_read_sits_on_create_path_only():
@@ -38005,6 +38042,19 @@ def test_eager_final_pr_tracking_read_sits_on_create_path_only():
 	assert create_branch < read_at < create_at
 	assert "EAGER_FINAL_PR_SKIPPED tracking_issue=${TRACKING_NUM} reason=tracking_closed\" >&2" in body
 
+
+def test_finalize_treats_eager_tracking_closed_skip_as_budget_ineligible():
+	"""Static guard, issue #10865: finalize_integration_merge_if_needed turns
+	the helper's skip code 2 into a budget-ineligible return before the
+	"Final merge could not start" failure arm."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "finalize_integration_merge_if_needed() {")
+	call = 'final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _eager_final_pr_rc=$?'
+	assert call in body
+	skip_at = body.index('if [ "${_eager_final_pr_rc}" -eq 2 ]; then')
+	ineligible_at = body.index('FINAL_MERGE_BUDGET_ELIGIBLE="0"', skip_at)
+	failure_arm_at = body.index("Final merge could not start")
+	assert body.index(call) < skip_at < ineligible_at < failure_arm_at
 
 if __name__ == "__main__":
 	raise SystemExit(main())
