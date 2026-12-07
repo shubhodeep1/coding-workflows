@@ -64,7 +64,10 @@ the network; the shell only executes.
       the triage PR marker and a standalone `- Integration branch:` line with
       the verified PR head ref), `verified` (the marker only) or `unverified`.
       A missing or malformed object keeps today's re-issue unchanged. Only
-      standalone, non-security issues use it.
+      standalone, non-security issues use it. #10877: optional `lifecycle`
+      (`open|closed|merged`) and `base_exists` (`true` only) let a `descope`
+      or `operator_step` fix-up follow the owning PR (fixup_triage_route); a
+      malformed value is dropped and never makes the owner `unverified`.
       Optional `implementation_pr` (issues only, #9809): the issue's own open
       implementation PR (`impl-pr` below). For the stops in
       EXISTING_PR_ROUTED_STOPS, reset_ops then posts the judge's note on that
@@ -333,6 +336,8 @@ CHECK_TRIAGE_BASE_HEADER_RES = (
 )
 CHECK_TRIAGE_BASE_MARKER_RE = re.compile(r"<!-- check-failure-triage:base=([A-Za-z0-9._/-]{1,200}) -->")
 CI_OWNER_STATES = ("superseded", "open", "verified", "unverified")
+# #10877: the owning PR's lifecycle, read by the triage fix-up route only.
+CI_OWNER_LIFECYCLES = ("open", "closed", "merged")
 CI_OWNER_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 # A fix-up that already delivered a heal issue's fix (#8530): the issue's
 # `## Affected files` entries, `- owner/repo: `path`` (the repository part may
@@ -449,7 +454,16 @@ def _ci_owner(raw: object) -> dict | None:
 		return unverified
 	if state == "open" and head_ref is None:
 		return unverified
-	return {"number": number, "state": state, "head_sha": head_sha, "head_ref": head_ref}
+	# #10877: extra facts for the triage fix-up route. A malformed value is
+	# dropped (None), never a reason to mark the owner unverified, so the
+	# reissue path above is unchanged.
+	base_ref, lifecycle = raw.get("base_ref"), raw.get("lifecycle")
+	return {
+		"number": number, "state": state, "head_sha": head_sha, "head_ref": head_ref,
+		"base_ref": base_ref if isinstance(base_ref, str) and _safe_branch_ref(base_ref) else None,
+		"lifecycle": lifecycle if lifecycle in CI_OWNER_LIFECYCLES else None,
+		"base_exists": raw.get("base_exists") is True,
+	}
 
 
 def _fixup_delivered_path_ok(path: str) -> bool:
@@ -875,8 +889,44 @@ def fixup_head_route(ctx: dict, env: object = None) -> dict:
 	return result("head", "writable_head")
 
 
+def fixup_triage_route(ctx: dict, env: object = None) -> dict:
+	"""Where a standalone check-triage issue's fix-up goes (#10877); no network.
+
+	`project`: the owning PR is closed or merged into an existing
+	`orchestrator/project-<n>` branch, so the fix-up request goes to tracking
+	issue <n> (the poller files it into the current wave; no `Integration
+	branch:` line, project heads stay refused). `head`: the owning PR is open
+	with a verified `ai/issue-<n>` head (#9938 rule). `none`: today's
+	standalone fix-up on the default branch.
+	"""
+	owner = ctx.get("ci_owner") if ctx["kind"] == "issue" else None
+
+	def result(route: str, reason: str, tracking: int | None = None) -> dict:
+		return {"route": route, "reason": reason, "tracking": tracking, "owner_pr": owner["number"] if owner and "number" in owner else None}
+
+	if ctx["kind"] != "issue" or ctx["tracking"] or _is_security_issue(ctx) or not owner or owner.get("state") == "unverified":
+		return result("none", "not_triage_issue")
+	if not _fixup_head_routing_enabled(env):
+		return result("none", "disabled")
+	base, lifecycle = owner.get("base_ref"), owner.get("lifecycle")
+	if lifecycle in ("closed", "merged") and isinstance(base, str) and FIXUP_PROJECT_HEAD_RE.fullmatch(base) and owner.get("base_exists") is True:
+		return result("project", "triage_pr_project_base", int(base.rsplit("-", 1)[1]))
+	if owner.get("state") == "open":
+		head = owner.get("head_ref")
+		if isinstance(head, str) and PR_FIXUP_HEAD_REF_RE.fullmatch(head):
+			return result("head", "triage_pr_open_head")
+		return result("none", "triage_pr_head_unroutable")
+	return result("none", "triage_pr_base_unroutable")
+
+
 def _fixup_head_line_ref(ctx: dict) -> str | None:
 	"""The head a fix-up's `- Integration branch:` line names, or None (#9938, #10383)."""
+	if ctx["kind"] == "issue":
+		# #10877: only an open owning PR's `ai/issue-<n>` head; a project
+		# route never gets a line.
+		if fixup_triage_route(ctx)["route"] == "head":
+			return ctx["ci_owner"]["head_ref"]
+		return None
 	route = fixup_head_route(ctx)["route"]
 	head = ctx.get("pr_head_ref")
 	if not isinstance(head, str):
@@ -1694,6 +1744,26 @@ def _fixup_body(ctx: dict, verdict: dict, kind_word: str) -> str:
 def _fixup_ops(ctx: dict, verdict: dict, kind_word: str) -> list[dict]:
 	body = _fixup_body(ctx, verdict, kind_word)
 	title = f"Unblock {kind_word} for #{ctx['item']}: {_lineage_title(ctx)}"[:240]
+	triage = fixup_triage_route(ctx)
+	if triage["reason"] != "not_triage_issue":
+		# Stdout carries the ops JSON; the route line goes to the job log.
+		print(
+			f"UNBLOCK_FIXUP_ROUTE item={ctx['item']} pr={triage['owner_pr']} route={triage['route']} reason={triage['reason']}"
+			+ (f" tracking={triage['tracking']}" if triage["tracking"] else ""),
+			file=sys.stderr,
+		)
+	if triage["route"] == "project":
+		# #10877: the fix-up belongs on the project branch the owning PR merged
+		# into; the poller binds the request through `owner_pr` (never model text).
+		request = "\n".join(
+			[
+				f"<!-- ai:unblock-fixup-request:v1 item={ctx['item']} id=unblock-{ctx['item']}-r{verdict['round']} owner_pr={triage['owner_pr']} -->",
+				f"### {title}",
+				"",
+				body,
+			]
+		)
+		return [{"op": "comment", "issue": triage["tracking"], "body": request}]
 	if ctx["tracking"]:
 		# A project's state is the poller's: it files the fix-up into the
 		# current wave (adopt_unblock_fixup_requests) and posts the wait marker.

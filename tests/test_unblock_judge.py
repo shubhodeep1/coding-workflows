@@ -1546,6 +1546,99 @@ def test_security_and_tracked_issues_ignore_ci_owner() -> None:
 		assert actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=_owner("superseded"), **extra)) == baseline
 
 
+# --- #10877: a check-triage fix-up follows its owning PR ---------------------
+
+TRIAGE_OPERATOR = {"instructions": "pin the lockfile", "placeholder": "NIGHTLY_ENABLED", "operator_instructions": "none"}
+
+
+def _triage_owner(lifecycle: str = "merged", base_ref: str = "orchestrator/project-40", base_exists: object = True, **extra) -> dict:
+	state = extra.pop("state", "open" if lifecycle == "open" else "verified")
+	owner = _owner(state, head_ref="ai/issue-6789" if state == "open" else None, base_ref=base_ref, lifecycle=lifecycle, base_exists=base_exists)
+	owner.update(extra)
+	return owner
+
+
+def _route_lines(err: str) -> list[str]:
+	return [line for line in err.splitlines() if line.startswith("UNBLOCK_FIXUP_ROUTE ")]
+
+
+@pytest.mark.parametrize("verdict_name", ["operator_step", "descope"])
+def test_triage_fixup_merged_into_project_branch_goes_to_tracking_request(verdict_name: str, capsys: pytest.CaptureFixture[str]) -> None:
+	verdict = _verdict(verdict_name, **TRIAGE_OPERATOR)
+	ops = actions.plan(verdict, _ctx(ci_owner=_triage_owner()))
+	assert not any(op["op"] == "create_issue" for op in ops)
+	requests = [op for op in ops if op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ")]
+	assert len(requests) == 1 and requests[0]["issue"] == 40
+	lines = requests[0]["body"].splitlines()
+	assert lines[0] == "<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 owner_pr=6786 -->"
+	assert lines[1].startswith("### Unblock ")
+	# A project head is never named: the poller's metadata block adds the branch.
+	assert "Integration branch" not in requests[0]["body"]
+	assert list(actions.INTEGRATION_BRANCH_LINE_RE.finditer(requests[0]["body"])) == []
+	assert _route_lines(capsys.readouterr().err) == [
+		"UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=project reason=triage_pr_project_base tracking=40"]
+	# A closed (unmerged) PR into a live project branch routes the same way.
+	closed = actions.plan(verdict, _ctx(ci_owner=_triage_owner(lifecycle="closed")))
+	assert [op["issue"] for op in closed if op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ")] == [40]
+
+
+def test_triage_fixup_open_owner_with_writable_head_gets_head_line(capsys: pytest.CaptureFixture[str]) -> None:
+	ops = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=_triage_owner(lifecycle="open", base_exists=None)))
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1 and created[0]["wait_on"] == 7
+	assert [m.group(1) for m in actions.INTEGRATION_BRANCH_LINE_RE.finditer(created[0]["body"])] == ["ai/issue-6789"]
+	assert "\n- Integration branch: `ai/issue-6789`" in created[0]["body"]
+	assert not any(op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ") for op in ops)
+	assert _route_lines(capsys.readouterr().err) == ["UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=head reason=triage_pr_open_head"]
+	# An open PR whose head is not an `ai/issue-<n>` branch (here a project
+	# branch) gets no line: project heads stay refused.
+	for head in ("orchestrator/project-40", "feature/x"):
+		baseline = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx())
+		owner = _triage_owner(lifecycle="open", base_exists=None, head_ref=head)
+		assert actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=owner)) == baseline, head
+		assert "reason=triage_pr_head_unroutable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("owner", [
+	_triage_owner(base_ref="main"),
+	_triage_owner(base_ref="release/1"),
+	_triage_owner(base_exists=None),
+	_triage_owner(base_exists="true"),
+	_triage_owner(lifecycle="gone"),
+	_triage_owner(lifecycle=None),
+	_triage_owner(base_ref="orchestrator/project-0"),
+	_triage_owner(base_ref="orchestrator/project-4..0"),
+])
+def test_triage_fixup_merged_into_default_branch_is_unchanged(owner: dict, capsys: pytest.CaptureFixture[str]) -> None:
+	baseline = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx())
+	assert _route_lines(capsys.readouterr().err) == []
+	assert actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=owner)) == baseline
+	assert _route_lines(capsys.readouterr().err) == ["UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=none reason=triage_pr_base_unroutable"]
+
+
+def test_triage_fixup_route_switch_tracked_security_and_unverified_keep_todays_fixup(monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str]) -> None:
+	verdict = _verdict("operator_step", **TRIAGE_OPERATOR)
+	for extra in ({"labels": ["ai:blocked", "ai:security"], "security_finding_id": "abc-1"}, {"tracking": 12}, {}):
+		baseline = actions.plan(verdict, _ctx(**extra))
+		owner = _triage_owner() if extra else {"state": "unverified", "number": 6786}
+		assert actions.plan(verdict, _ctx(ci_owner=owner, **extra)) == baseline, extra
+	assert _route_lines(capsys.readouterr().err) == []
+	monkeypatch.setenv("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED", "false")
+	baseline = actions.plan(verdict, _ctx())
+	assert actions.plan(verdict, _ctx(ci_owner=_triage_owner())) == baseline
+	assert actions.plan(verdict, _ctx(ci_owner=_triage_owner(lifecycle="open", base_exists=None))) == baseline
+	assert "route=none reason=disabled" in capsys.readouterr().err
+
+
+def test_triage_route_fields_never_change_the_reissue() -> None:
+	for state in ("superseded", "open", "verified"):
+		plain = _owner(state, head_ref=None) if state == "verified" else _owner(state)
+		routed = dict(plain, lifecycle="merged", base_ref="orchestrator/project-40", base_exists=True)
+		assert actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=routed)) == \
+			actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=plain)), state
+
+
 def test_ci_owner_cli_reports_the_pr_and_declared_branch(tmp_path: Path) -> None:
 	item = tmp_path / "item.json"
 	item.write_text(json.dumps({"body": "<!-- check-failure-triage:pr=6786 -->\n- Integration branch: `orchestrator/project-9`", "labels": [{"name": "ai:blocked"}]}), encoding="utf-8")
@@ -3986,6 +4079,58 @@ def test_open_owner_pr_reissue_records_its_head_branch(tmp_path: Path) -> None:
 
 def _owner_pr_reads(state: dict) -> list[list[str]]:
 	return [call for call in state["calls"] if "repos/o/r/pulls/6786" in call]
+
+
+TRIAGE_OPERATOR_VERDICT = {"verdict": "operator_step", "reason": "r", "instructions": "pin the lockfile",
+	"placeholder": "NIGHTLY_ENABLED", "operator_instructions": "none"}
+
+
+def _ref_reads(state: dict, branch: str) -> list[list[str]]:
+	return [call for call in state["calls"] if f"repos/o/r/git/ref/heads/{branch}" in call]
+
+
+def test_judge_resolves_ci_owner_for_triage_operator_step(tmp_path: Path) -> None:
+	# #10877 (fun-token-multi-chain#1022): the owning PR merged into a project
+	# branch, so the fix-up request goes to that project's tracking issue.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1")
+	out = result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, out
+	assert "UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=project reason=triage_pr_project_base tracking=40" in result.stderr, out
+	assert len(_owner_pr_reads(state)) == 1
+	assert len(_ref_reads(state, "orchestrator/project-40")) == 1
+	# The reissue-only required-checks gate is not run for a fix-up.
+	assert not any("check-runs" in " ".join(call) for call in state["calls"])
+	assert state["created"] == []
+	requests = [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+	assert len(requests) == 1
+	assert requests[0]["body"].splitlines()[0] == "<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 owner_pr=6786 -->"
+	assert "Integration branch" not in requests[0]["body"]
+
+	# The project branch is gone: today's standalone fix-up, logged.
+	gone_dir = tmp_path / "gone"
+	gone_dir.mkdir()
+	result, state = _judge(gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(merged))
+	assert "route=none reason=triage_pr_base_unroutable" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+
+	# Merged into the default branch: no ref read, today's fix-up.
+	main_dir = tmp_path / "main"
+	main_dir.mkdir()
+	result, state = _judge(main_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(_owner_pr()), FAKE_GH_OWNER_REF="1")
+	assert "route=none reason=triage_pr_base_unroutable" in result.stderr, result.stdout + result.stderr
+	assert len(_owner_pr_reads(state)) == 1
+	assert not any(any("git/ref/heads/" in arg for arg in call) for call in state["calls"])
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+
+def test_judge_triage_operator_step_with_open_owner_names_its_head(tmp_path: Path) -> None:
+	open_pr = _owner_pr(state="open", merged=False)
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr), FAKE_GH_OWNER_REF="1")
+	assert "UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=head reason=triage_pr_open_head" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert [m.group(1) for m in actions.INTEGRATION_BRANCH_LINE_RE.finditer(state["created"][0]["body"])] == ["ai/issue-6789"]
 
 
 def test_base_keyed_ci_issue_reissue_stays_on_the_default_branch(tmp_path: Path) -> None:

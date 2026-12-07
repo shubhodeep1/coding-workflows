@@ -2602,9 +2602,15 @@ unblock_state_lists_issue()
 # Fails open: an unreadable fact leaves today's reissue (no or `unverified`
 # ci_owner). §14: no earlier call on this path reads the owning PR, its check
 # runs or its head ref (the item read is an issue read).
+# #10877: `unblock_resolve_ci_owner fixup` (descope / operator_step) skips the
+# merged-PR required-checks gate (reissue only) and adds `lifecycle`
+# (open|closed|merged) and `base_exists`: one git/ref read of the base, only
+# when a closed or merged PR's base is an orchestrator/project-<n> branch.
 unblock_resolve_ci_owner()
 {
+	local owner_mode="${1:-}"
 	local owner_json owner_pr owner_reason declared pr_json owner_state="verified" owner_head_sha="" owner_head_ref="" owner_base_ref="" default_branch="" ref_json
+	local owner_lifecycle="" owner_base_exists="false"
 	UNBLOCK_CI_OWNER_STATE=""
 	UNBLOCK_CI_OWNER_PR=""
 	UNBLOCK_CI_OWNER_HEAD=""
@@ -2641,10 +2647,11 @@ unblock_resolve_ci_owner()
 		owner_head_ref="$(jq -r '.head.ref // ""' <<< "${pr_json}")"
 		owner_base_ref="$(jq -r '.base.ref // ""' <<< "${pr_json}")"
 		default_branch="$(jq -r '.base.repo.default_branch // ""' <<< "${pr_json}")"
+		owner_lifecycle="$(jq -r 'if .merged == true then "merged" elif .state == "open" then "open" else "closed" end' <<< "${pr_json}" 2>/dev/null || true)"
 		if jq -e '.merged == true' <<< "${pr_json}" >/dev/null 2>&1; then
 			# Merged into the default branch or the issue's declared integration
 			# branch, with the shared required-checks gate green on its head.
-			if [ -n "${owner_base_ref}" ] && { [ "${owner_base_ref}" = "${default_branch}" ] || [ "${owner_base_ref}" = "${declared}" ]; } \
+			if [ "${owner_mode}" != "fixup" ] && [ -n "${owner_base_ref}" ] && { [ "${owner_base_ref}" = "${default_branch}" ] || [ "${owner_base_ref}" = "${declared}" ]; } \
 				&& [ -f "${SUPPORT_DIR}/scripts/gh_helpers.sh" ] && [ -f "${SUPPORT_DIR}/scripts/pr_checks_lib.sh" ] \
 				&& (
 					# shellcheck source=/dev/null
@@ -2691,10 +2698,20 @@ unblock_resolve_ci_owner()
 			fi
 		fi
 		[ "${owner_state}" = "open" ] || owner_head_ref=""
+		# #10877: a closed or merged PR's project base must still exist before
+		# its fix-up is routed to that project (a 404 or read error: unroutable).
+		if [ "${owner_mode}" = "fixup" ] && [ "${owner_lifecycle}" != "open" ] \
+			&& [[ "${owner_base_ref}" =~ ^orchestrator/project-[1-9][0-9]*$ ]] \
+			&& ref_json="$(gh api "repos/${REPOSITORY}/git/ref/heads/${owner_base_ref}" 2>/dev/null)" \
+			&& jq -e --arg ref "refs/heads/${owner_base_ref}" '.ref == $ref' <<< "${ref_json}" >/dev/null 2>&1; then
+			owner_base_exists="true"
+		fi
 		unblock_log "item=${ITEM} op=ci_owner outcome=${owner_state} pr=${owner_pr}"
 	fi
 	if jq --argjson n "${owner_pr}" --arg state "${owner_state}" --arg sha "${owner_head_sha}" --arg ref "${owner_head_ref}" --arg base "${owner_base_ref}" \
-		'. + {ci_owner: {number: $n, state: $state, head_sha: (if $sha == "" then null else $sha end), head_ref: (if $ref == "" then null else $ref end), base_ref: (if $base == "" then null else $base end)}}' \
+		--arg lifecycle "${owner_lifecycle}" --argjson base_exists "${owner_base_exists}" \
+		'. + {ci_owner: {number: $n, state: $state, head_sha: (if $sha == "" then null else $sha end), head_ref: (if $ref == "" then null else $ref end), base_ref: (if $base == "" then null else $base end),
+			lifecycle: (if $lifecycle == "" then null else $lifecycle end), base_exists: (if $base_exists then true else null end)}}' \
 		"${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_owner.json" 2>/dev/null \
 		&& mv "${RUNTIME_DIR}/context_owner.json" "${RUNTIME_DIR}/context.json"; then
 		UNBLOCK_CI_OWNER_STATE="${owner_state}"
@@ -4090,6 +4107,11 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 	if [ "${verdict_name}" = "reissue" ] && [ "${ITEM_KIND}" = "issue" ] && [ -z "${tracking}" ] \
 		&& ! jq -e 'index("ai:security") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
 		unblock_resolve_ci_owner
+	elif { [ "${verdict_name}" = "descope" ] || [ "${verdict_name}" = "operator_step" ]; } && [ "${ITEM_KIND}" = "issue" ] && [ -z "${tracking}" ] \
+		&& ! jq -e 'index("ai:security") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
+		# #10877: a check-triage fix-up follows its owning PR (unblock_actions.py
+		# fixup_triage_route); same trust and scope rules as the reissue read.
+		unblock_resolve_ci_owner fixup
 	fi
 	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" plan --verdict-file "${RUNTIME_DIR}/verdict.json" \
 		--context-file "${RUNTIME_DIR}/context.json" > "${ops_file}"; then
