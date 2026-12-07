@@ -1,0 +1,37 @@
+{
+  "category": "patterns",
+  "confidence": 0.9,
+  "details": "status=pass; raw_status=pass; summary=Runtime validation passed (10/10 tests, 375s).; failure_summary=",
+  "fingerprint": "45f5985a6df7c50082d720728e77cda14050b74fc8688125d50b490bf0da8352",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47766606468",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47766606468",
+    "source_refs": [],
+    "workflow": "validate"
+  },
+  "record_id": "mem_20261207070639_dbbe3b8d6d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47766606468"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Runtime validation passed (10/10 tests, 375s).",
+  "timestamps": {
+    "created_at": "2026-12-07T07:06:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
