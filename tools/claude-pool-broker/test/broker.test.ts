@@ -674,6 +674,104 @@ describe("promote-candidate branch", () => {
 	});
 });
 
+describe("stable tag", () => {
+	function tagged(extra: Record<string, unknown> = {}): Record<string, unknown>
+	{
+		return claims({ repository: "shubhodeep1/digital_pa", job_workflow_ref: `${WF}cs_investigate.yml@refs/tags/stable`, job_workflow_sha: SHA, ...extra });
+	}
+
+	for (const status of ["behind", "identical"]) {
+		it(`is granted to a consumer repository when the signed SHA is ${status} main`, async () => {
+			const s = stub();
+			s.compare[`main...${SHA}`] = { status: 200, body: { status } };
+			expect((await call(s, request(await sign(tagged())))).status).toBe(200);
+			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+		});
+	}
+
+	it("is granted when the signed SHA is diverged from main but identical to stable", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "identical" } };
+		expect((await call(s, request(await sign(tagged())))).status).toBe(200);
+		expect(compareCalls(s).length).toBe(2);
+	});
+
+	it("is granted to the self repo too", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		expect((await call(s, request(await sign(tagged({ repository: "shubhodeep1/coding-workflows" }))))).status).toBe(200);
+	});
+
+	it("is refused when the signed SHA is diverged from main and stable", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		const { status, body } = await call(s, request(await sign(tagged())));
+		expect([status, body.error]).toEqual([403, "workflow_sha_unverified"]);
+	});
+
+	it("is refused when the signed SHA is ahead of main and stable", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "ahead" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "ahead" } };
+		const { status, body } = await call(s, request(await sign(tagged())));
+		expect([status, body.error]).toEqual([403, "workflow_sha_unverified"]);
+	});
+
+	it("is refused when the signed SHA is unknown to GitHub", async () => {
+		const s = stub();
+		const { status, body } = await call(s, request(await sign(tagged())));
+		expect([status, body.error]).toEqual([403, "workflow_sha_unverified"]);
+	});
+
+	for (const [name, answer] of [["a 503", { status: 503, body: {} }], ["a network error", "throw"]] as const) {
+		it(`is refused as unverifiable on ${name} from the compare API`, async () => {
+			const s = stub();
+			s.compare[`main...${SHA}`] = answer;
+			s.compare[`stable...${SHA}`] = answer;
+			const { status, body } = await call(s, request(await sign(tagged())));
+			expect([status, body.error]).toEqual([403, "workflow_sha_unverifiable"]);
+		});
+	}
+
+	for (const [name, sha] of [["missing", undefined], ["malformed", "abc123"], ["uppercase", SHA.toUpperCase()]] as const) {
+		it(`is refused when the SHA claim is ${name}`, async () => {
+			const s = stub();
+			s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+			const { status, body } = await call(s, request(await sign(tagged({ job_workflow_sha: sha }))));
+			expect([status, body.error]).toEqual([403, "workflow_sha_mismatch"]);
+			expect(compareCalls(s)).toEqual([]);
+		});
+	}
+
+	for (const ref of ["refs/heads/stable", "refs/tags/Stable", "refs/tags/stable-old", "refs/tags/stable/x", "stable"]) {
+		it(`still refuses ${ref} even with a trusted signed SHA`, async () => {
+			const s = stub();
+			s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+			const { status, body } = await call(s, request(await sign(tagged({ job_workflow_ref: `${WF}cs_investigate.yml@${ref}` }))));
+			expect([status, body.error]).toEqual([403, "workflow_ref_not_allowed"]);
+			expect(compareCalls(s)).toEqual([]);
+		});
+	}
+
+	it("is refused for a workflow file outside the allowlist", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const { status, body } = await call(s, request(await sign(tagged({ job_workflow_ref: `${WF}evil.yml@refs/tags/stable` }))));
+		expect([status, body.error]).toEqual([403, "workflow_not_allowed"]);
+		expect(compareCalls(s)).toEqual([]);
+	});
+
+	it("is refused for a repository outside the registry", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const { status, body } = await call(s, request(await sign(tagged({ repository: "shubhodeep1/not_registered" }))));
+		expect([status, body.error]).toEqual([403, "repo_not_allowed"]);
+		expect(compareCalls(s)).toEqual([]);
+	});
+});
+
 describe("parseWorkflowRef", () => {
 	it("splits the file and ref", () => {
 		expect(parseWorkflowRef(`${WF}plan.yml@refs/heads/main`)).toEqual({ file: "plan.yml", ref: "refs/heads/main" });
