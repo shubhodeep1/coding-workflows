@@ -17068,6 +17068,15 @@ def test_standalone_state_parsers_exact_shape_ignores_quoted_marker_10343():
 	)
 	assert crlf.returncode == 0, crlf.stderr
 	assert crlf.stdout.strip() == "21"
+	# The JSON reader must read the same CRLF comment back, not the default.
+	crlf_json = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", crlf_comments, "_extract_standalone_state_json_from_comments",
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert crlf_json.returncode == 0, crlf_json.stderr
+	assert json.loads(crlf_json.stdout.strip())["stall_recovery_count"] == 3
 
 
 def test_standalone_state_exact_shape_selector_flag_off_keeps_substring_match_10343():
@@ -17085,6 +17094,11 @@ def test_standalone_state_exact_shape_selector_flag_off_keeps_substring_match_10
 		"exact-shape state selector is off"
 	) in invalid.stderr
 	assert "::warning::" not in invalid.stdout
+	assert invalid.stderr.count("::warning::") == 1
+	# A trailing newline is part of the value: "false\n" is invalid and warns.
+	newline = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", "false\n")
+	assert newline.stdout.strip() == "15"
+	assert "::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED" in newline.stderr
 	invalid_json = _run_state_parser_10343("_extract_standalone_state_json_from_comments", "maybe")
 	assert "::warning::" not in invalid_json.stdout
 	json.loads(invalid_json.stdout.strip())
@@ -17106,7 +17120,7 @@ def test_standalone_state_quoted_marker_plan_comment_not_patched_10343():
 		max_validate_cycles="3",
 		issue_labels={10: ["ai:merged"], 823: ["ai:ready-to-merge"]},
 		issue_comments={823: [
-			_standalone_state_body_9718(0),
+			{"id": 501, "body": _standalone_state_body_9718(0)},
 			# No explicit author: the mock makes it pipeline-authored because
 			# the body carries the marker name.
 			{"body": plan_body, "created_at": "2026-12-01T00:00:00Z"},
@@ -17140,6 +17154,9 @@ def test_standalone_state_quoted_marker_plan_comment_not_patched_10343():
 	state = _extract_latest_standalone_state(pipeline_states)
 	assert state is not None, log
 	assert state["stall_recovery_count"] == 1, log
+	# The update lands on the seeded state comment (PATCH), not a new POST.
+	assert [c.get("id") for c in pipeline_states] == [501], log
+	assert _extract_latest_standalone_state(pipeline_states[:1])["stall_recovery_count"] == 1, log
 	assert "Action: attempt_merge" in result["stdout"]
 
 
@@ -17151,6 +17168,9 @@ def test_standalone_marker_enrollment_requires_exact_shape_10343():
 	log = result["stdout"] + result["stderr"]
 	assert _reclarify_bodies_10337(result, "830") == [], log
 	assert "Issue #830 stuck in 'no_labels'" not in log, log
+	# The pipeline's own quote is logged apart from a forged marker.
+	assert "STALL_SKIP issue=830 reason=marker_not_exact_shape action=none" in log, log
+	assert "reason=untrusted_enrollment_marker" not in log, log
 	comments = result["issues"]["830"]["comments"]
 	assert len(comments) == 1, log
 	assert comments[0]["body"] == plan_body, log

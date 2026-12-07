@@ -23015,13 +23015,20 @@ _standalone_state_trusted_login() {
 # pre-#10343 substring match runs. The warning goes to stderr because the
 # extractors run inside $(...) and their stdout is the selected id or JSON.
 _standalone_state_exact_shape_selector_enabled() {
-  local _sses_value
-  _sses_value="$(printf '%s' "${STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED-true}" | tr '[:upper:]' '[:lower:]')"
+  # Lowercase the whole value in place: a $(...) round-trip would strip
+  # trailing newlines and hide an invalid value from the check below.
+  local _sses_value="${STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED-true}"
+  _sses_value="${_sses_value,,}"
   case "${_sses_value}" in
     ""|true) return 0 ;;
     false) return 1 ;;
   esac
-  echo "::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED is not true or false; exact-shape state selector is off" >&2
+  # Warn once per shell: the enrollment check calls this in the parent shell
+  # before the extractors' $(...) subshells, which inherit the marker.
+  if [ -z "${_STANDALONE_STATE_EXACT_SHAPE_WARNED:-}" ]; then
+    echo "::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED is not true or false; exact-shape state selector is off" >&2
+    _STANDALONE_STATE_EXACT_SHAPE_WARNED=1
+  fi
   return 1
 }
 
@@ -23068,6 +23075,12 @@ _extract_standalone_state_json_from_comments() {
     return
   fi
 
+  # #10343: the exact-shape selector tolerates a trailing \r per line, so
+  # strip CRs before the anchored sed range or a selected CRLF state comment
+  # would read back as the default state. Flag off: unchanged extraction.
+  if [ "${_std_exact:-false}" = "true" ]; then
+    state_raw="$(printf '%s' "${state_raw}" | tr -d '\r')"
+  fi
   local extracted
   extracted="$(printf '%s' "${state_raw}" | sed -n "/^${STANDALONE_STATE_MARKER_OPEN}$/,/^${STANDALONE_STATE_MARKER_CLOSE}$/p" | sed '1d;$d')"
   if [ -z "${extracted}" ]; then
@@ -33518,6 +33531,7 @@ run_standalone_stall_recovery() {
   local _std_marker_trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
   local _std_issue_author_trusted="false"
   local _std_marker_any=0
+  local _std_marker_untrusted=0
 
   for ((c_idx=0; c_idx<c_count; c_idx++)); do
     issue_num="$(echo "${candidates}" | jq -r ".[${c_idx}].number")"
@@ -33599,7 +33613,14 @@ run_standalone_stall_recovery() {
     if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then
       _std_marker_any="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length' 2>/dev/null || echo 0)"
       if [[ "${_std_marker_any}" =~ ^[0-9]+$ ]] && [ "${_std_marker_any}" -gt 0 ]; then
-        echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
+        # #10343: a pipeline-login comment that only quotes the state marker
+        # (not the exact writer shape) is not a forgery; log it apart.
+        _std_marker_untrusted="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" '[.[] | select(((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->")) and (($login == "") or ((.user.login // "") != $login)))] | length' 2>/dev/null || echo 1)"
+        if [ "${_std_marker_exact}" = "true" ] && [ "${_std_marker_untrusted}" = "0" ]; then
+          echo "STALL_SKIP issue=${issue_num} reason=marker_not_exact_shape action=none"
+        else
+          echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
+        fi
       fi
       continue
     fi
