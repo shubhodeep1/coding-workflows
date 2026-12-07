@@ -906,8 +906,11 @@ stage_self_repo_validation_renderer_entry()
 # templates from the support ref, so a consumer whose renderer predated #10812
 # rendered the new validate.env.j2 and failed with "No filter named
 # 'validate_env_literal'". Consumer runs without an explicit target now take the
-# renderer from the same copy_from_ref_or_local source as their templates. A
-# support ref without a renderer keeps today's preserve rule. The symlink and
+# renderer from the support checkout their templates come from
+# (SUPPORT_PRIMARY_ROOT, never the per-file main fallback). A support ref
+# without a renderer keeps today's preserve rule; a renderer the ref has but
+# that fails to copy stops staging. ref= in the logs is RESOLVED_SCRIPT_REF,
+# the ref that checkout actually holds. The symlink and
 # non-regular-destination guard matches the self-repo renderer path, so the
 # copy cannot be written outside the validation workspace.
 stage_consumer_validation_renderer_entry()
@@ -931,23 +934,36 @@ stage_consumer_validation_renderer_entry()
 		exit 1
 	fi
 
-	consumer_renderer_tmp="${repo_path}.tmp"
-	rm -f "${consumer_renderer_tmp}"
-	if copy_from_ref_or_local "${repo_path}" "${consumer_renderer_tmp}" "false" "true" &&
-	   [ -f "${consumer_renderer_tmp}" ]; then
-		if [ -e "${repo_path}" ] && ! cmp -s "${repo_path}" "${consumer_renderer_tmp}"; then
-			echo "VALIDATE_CONSUMER_RENDERER_OVERRIDE path=${repo_path} ref=${ORIGINAL_SCRIPT_REF}"
-		fi
-		mv -f -- "${consumer_renderer_tmp}" "${repo_path}"
-		if [ "${executable}" = "true" ]; then
-			chmod +x "${repo_path}"
-		fi
-		record_fetched_script "${track_path}"
-		echo "VALIDATE_CONSUMER_RENDERER path=${repo_path} ref=${ORIGINAL_SCRIPT_REF} source=${WORKFLOW_SOURCE_REPO}"
+	# Only the support checkout the templates come from (SUPPORT_PRIMARY_ROOT)
+	# may supply the renderer: the per-file main fallback would pair a main
+	# renderer with pinned templates, the mismatch this function removes. A
+	# support ref without a renderer keeps the preserve rule.
+	if [ -z "${SUPPORT_PRIMARY_ROOT}" ] || [ ! -f "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ]; then
+		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
 		return 0
 	fi
+
+	# Stage under this invocation's private SUPPORT_STAGE_ROOT so no
+	# checkout-owned sibling path is deleted or written.
+	consumer_renderer_tmp="${SUPPORT_STAGE_ROOT}/consumer-renderer/${repo_path##*/}"
 	rm -f "${consumer_renderer_tmp}"
-	stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+	if ! copy_from_ref_or_local "${repo_path}" "${consumer_renderer_tmp}" "false" "false" ||
+	   [ ! -f "${consumer_renderer_tmp}" ]; then
+		# The ref has a renderer but it could not be staged: fail closed rather
+		# than validating with a stale local renderer and the ref's templates.
+		rm -f "${consumer_renderer_tmp}"
+		echo "::error::Failed to stage validation renderer '${repo_path}' from ${RESOLVED_SCRIPT_REF}." >&2
+		exit 1
+	fi
+	if [ -e "${repo_path}" ] && ! cmp -s "${repo_path}" "${consumer_renderer_tmp}"; then
+		echo "VALIDATE_CONSUMER_RENDERER_OVERRIDE path=${repo_path} ref=${RESOLVED_SCRIPT_REF}"
+	fi
+	mv -f -- "${consumer_renderer_tmp}" "${repo_path}"
+	if [ "${executable}" = "true" ]; then
+		chmod +x "${repo_path}"
+	fi
+	record_fetched_script "${track_path}"
+	echo "VALIDATE_CONSUMER_RENDERER path=${repo_path} ref=${RESOLVED_SCRIPT_REF} source=${WORKFLOW_SOURCE_REPO}"
 }
 
 # Issue #6865: the renderer above was not the only executable safety asset an

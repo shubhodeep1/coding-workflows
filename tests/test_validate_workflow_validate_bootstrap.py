@@ -768,6 +768,7 @@ def _run_validate_staging(
 	extra_env: dict[str, str] | None = None,
 	workspace_scripts_symlink: bool = False,
 	workspace_renderer_directory: bool = False,
+	source_main_followup_files: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
 	overlay_files = {
 		"scripts/load_workflow_overlay.py": (REPO_ROOT / "scripts" / "load_workflow_overlay.py").read_text(encoding="utf-8"),
@@ -776,6 +777,15 @@ def _run_validate_staging(
 	source = tmp / "source"
 	source_sha = _init_repo(source, {**overlay_files, **source_files})
 	_git(source, "config", "uploadpack.allowAnySHA1InWant", "true")
+	if source_main_followup_files:
+		# A later main commit, so the pinned support ref (source_sha) and main
+		# differ (#10817: the consumer renderer must not take main's copy).
+		for rel, content in source_main_followup_files.items():
+			target = source / rel
+			target.parent.mkdir(parents=True, exist_ok=True)
+			target.write_text(content, encoding="utf-8")
+		_git(source, "add", "-A")
+		_git(source, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "followup")
 	workspace = tmp / "workspace"
 	_init_repo(workspace, {**overlay_files, _TEMPLATE_REL: _STALE_HOST_TEMPLATE, **(workspace_files or {})})
 	if workspace_template_symlink is not None:
@@ -1105,6 +1115,26 @@ def test_consumer_validation_renderer_keeps_local_copy_when_ref_lacks_renderer()
 		assert not (workspace / f"{_RENDERER_REL}.tmp").exists()
 
 
+def test_consumer_validation_renderer_ignores_main_when_pinned_ref_lacks_renderer() -> None:
+	# The pinned ref ships the templates but no renderer; main has one. The
+	# consumer's own renderer is preserved instead of pairing main's renderer
+	# with the pinned templates.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			source_main_followup_files={_RENDERER_REL: _TRUSTED_RENDERER},
+			repository="other/repo",
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _STALE_RENDERER
+		assert "VALIDATE_CONSUMER_RENDERER" not in result.stdout
+		assert (workspace / _TEMPLATE_REL).read_text(encoding="utf-8") == _TRUSTED_CONTAINER_TEMPLATE
+
+
 def test_consumer_validation_renderer_rejects_symlinked_scripts_dir() -> None:
 	# The new consumer write path must not follow a checked-out `scripts`
 	# symlink and place the renderer outside the validation workspace.
@@ -1169,7 +1199,8 @@ def test_stage_workflow_support_helper_routes_consumer_renderer_to_templates_ref
 	helper = _helper_text()
 	assert "stage_consumer_validation_renderer_entry()" in helper
 	assert 'stage_consumer_validation_renderer_entry "${repo_path}" "true" "${repo_path#scripts/}"' in helper
-	assert 'copy_from_ref_or_local "${repo_path}" "${consumer_renderer_tmp}" "false" "true"' in helper
+	assert 'copy_from_ref_or_local "${repo_path}" "${consumer_renderer_tmp}" "false" "false"' in helper
+	assert 'consumer_renderer_tmp="${SUPPORT_STAGE_ROOT}/consumer-renderer/' in helper
 	assert "VALIDATE_CONSUMER_RENDERER_OVERRIDE path=" in helper
 	assert "VALIDATE_CONSUMER_RENDERER path=" in helper
 
@@ -1742,6 +1773,7 @@ def main() -> int:
 	test_consumer_validation_renderer_without_local_copy_fetches_from_ref()
 	test_consumer_validation_renderer_unchanged_copy_logs_no_override()
 	test_consumer_validation_renderer_keeps_local_copy_when_ref_lacks_renderer()
+	test_consumer_validation_renderer_ignores_main_when_pinned_ref_lacks_renderer()
 	test_consumer_validation_renderer_rejects_symlinked_scripts_dir()
 	test_consumer_validation_renderer_rejects_directory_destination()
 	test_explicit_target_validation_renderer_keeps_the_preserve_rule()
