@@ -33286,11 +33286,21 @@ run_review_runner_lost_rerun() {
   if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ]; then
     _rrl_default_branch="${_REVIEW_RUN_DEFAULT_BRANCH:-}"
   fi
-  local _rrl_rc=0
-  REVIEW_RUNNER_LOST_RERUN_ENABLED="${_rrl_switch}" PYTHONDONTWRITEBYTECODE=1 \
+  local _rrl_rc=0 _rrl_output="" _rrl_line
+  _rrl_output="$(REVIEW_RUNNER_LOST_RERUN_ENABLED="${_rrl_switch}" PYTHONDONTWRITEBYTECODE=1 \
     REVIEW_RUNNER_LOST_SKIP_PRS_FILE="${_CONFLICT_DISPATCH_TRACKER:-}" \
     REVIEW_RUNNER_LOST_DEFAULT_BRANCH="${_rrl_default_branch}" \
-    timeout 300 python3 scripts/ci_cancelled_rerun.py review-runner-lost --repo "${GITHUB_REPOSITORY}" || _rrl_rc=$?
+    timeout 300 python3 scripts/ci_cancelled_rerun.py review-runner-lost --repo "${GITHUB_REPOSITORY}")" || _rrl_rc=$?
+  # The helper's lines are printed unchanged. Issue #10834: PRs whose review
+  # was re-run go into the cycle-local _REVIEW_RUNNER_LOST_RERUN_PRS, so the
+  # idle head-desync pass (whose memoised runs blob predates the re-run)
+  # counts them as under review this tick. No API call.
+  while IFS= read -r _rrl_line; do
+    printf '%s\n' "${_rrl_line}"
+    if [[ "${_rrl_line}" =~ ^REVIEW_RUNNER_LOST_RERUN\ pr=([1-9][0-9]*)\ .*\ outcome=rerun\  ]]; then
+      _REVIEW_RUNNER_LOST_RERUN_PRS="${_REVIEW_RUNNER_LOST_RERUN_PRS:-} ${BASH_REMATCH[1]}"
+    fi
+  done < <(printf '%s' "${_rrl_output}"; [ -z "${_rrl_output}" ] || printf '\n')
   if [ "${_rrl_rc}" -ne 0 ]; then
     echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=error rc=${_rrl_rc}"
   fi
@@ -44977,7 +44987,11 @@ ${STANDALONE_CONFLICT_ATTEMPTS_MARKER}head=${head} attempts=${attempts} alerted=
 # Logs: the helper's REVIEW_SWEEP_HEAD_DESYNC lines end with
 # `trigger=idle caller=poll`; this wrapper adds
 # `REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=<sweep_owned|
-# snapshot_incomplete|active_runs_unknown|helper_missing> trigger=idle caller=poll`.
+# snapshot_incomplete|disabled|idle_disabled|idle_cap_zero|
+# active_runs_unknown|helper_missing> trigger=idle caller=poll`. On
+# active_runs_unknown the PRs whose state entry records a confirmed desync on
+# their snapshot head are still skipped (sticky skip, read from the state
+# file, no API call; `outcome=skipped reason=desync_confirmed`).
 _poll_head_desync_idle_pass()
 {
 	local hdi_tag="trigger=idle caller=poll" hdi_lib_dir hdi_helper="" hdi_candidate hdi_key
@@ -44998,13 +45012,28 @@ _poll_head_desync_idle_pass()
 		return 0
 	fi
 	# Optional staged helper (orchestrate_poll.yml stages it when present).
-	hdi_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
-	for hdi_candidate in "${hdi_lib_dir}/review_sweep_round_cap.sh" "scripts/review_sweep_round_cap.sh"; do
-		if [ -f "${hdi_candidate}" ]; then
-			hdi_helper="${hdi_candidate}"
-			break
-		fi
-	done
+	# It is sourced with the poller's PAT late in the tick, after a tracking
+	# judge checkout may have left an integration branch's tracked
+	# scripts/review_sweep_round_cap.sh in the worktree, so when a verified
+	# support checkout exists (every workflow run) only that copy is used, the
+	# same sources the staging step copies from; the worktree copy is used only
+	# without one (local runs and tests).
+	if [ -d ".codex-workflow-src" ] || [ -d ".codex-workflow-src-main" ]; then
+		for hdi_candidate in ".codex-workflow-src/scripts/review_sweep_round_cap.sh" ".codex-workflow-src-main/scripts/review_sweep_round_cap.sh"; do
+			if [ -f "${hdi_candidate}" ] && [ ! -L "${hdi_candidate}" ]; then
+				hdi_helper="${hdi_candidate}"
+				break
+			fi
+		done
+	else
+		hdi_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
+		for hdi_candidate in "${hdi_lib_dir}/review_sweep_round_cap.sh" "scripts/review_sweep_round_cap.sh"; do
+			if [ -f "${hdi_candidate}" ]; then
+				hdi_helper="${hdi_candidate}"
+				break
+			fi
+		done
+	fi
 	if [ -z "${hdi_helper}" ]; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=helper_missing ${hdi_tag}" >&2
 		return 0
@@ -45036,7 +45065,8 @@ _poll_head_desync_idle_pass()
 		| select(($e.ref | type) == "string" and (($e.ref | test("^ai/issue-[1-9][0-9]*$")) or ($e.ref | startswith("orchestrator/"))))
 		| select(($e.oid | type) == "string" and ($e.oid | test("^[0-9a-f]{40}$")))
 		| select($e.draft == false)
-		| select($e.skip_ai != true)
+		| select($e.cross == "false")
+		| select($e.skip_ai == false)
 		| select($e.labels_complete == true)
 		| (($e.labels // []) | if type == "array" then . else [] end) as $l
 		| select([ "ai:merge-queued", $lease, "ai:claude-capacity-wait", "e2e-smoke-test" ] | all(. as $h | $l | index($h) == null))
@@ -45050,6 +45080,7 @@ _poll_head_desync_idle_pass()
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_incomplete ${hdi_tag}" >&2
 		return 0
 	fi
+	hdi_state_file="${RUNNER_TEMP:-/tmp}/pr-head-desync-idle-poll/state.json"
 	# Active review runs, only when a candidate is left: this tick's memoised
 	# actions-runs blob, loaded in this shell through a file so the memo stays.
 	if [ "${hdi_input}" != "[]" ]; then
@@ -45057,18 +45088,35 @@ _poll_head_desync_idle_pass()
 		hdi_active=""
 		# Fail closed: only a blob read live this tick counts, with a confirmed
 		# queued read (ACTIONS_QUEUED_TOTAL is reset per load and set only on
-		# success) and neither 50-row page full; a ttl_hit/etag_304 blob was
-		# written by an earlier run. Pending runs are not listed by the loader;
-		# GitHub holds them behind a queued or running run of the same group.
-		if [ -n "${hdi_runs_file}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1 \
-			&& _load_actions_runs_cached > "${hdi_runs_file}" 2>/dev/null \
+		# success), neither 50-row page full and, when GITHUB_RUN_ID is set, this
+		# poller run itself listed (it is always in progress, so a live blob
+		# without it lost its rows, for example to the loader's serialization
+		# fallback). A ttl_hit/etag_304 memo (often the cache an earlier step of
+		# this run wrote) gets one forced live reload, as in
+		# _ensure_actions_runs_blob_has_self_run (3 REST reads, only on ticks
+		# with candidates). Pending runs are not listed by the loader; GitHub
+		# holds them behind a queued or running run of the same group.
+		if [ -n "${hdi_runs_file}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1; then
+			_load_actions_runs_cached > "${hdi_runs_file}" 2>/dev/null || true
+			case "${_ACTIONS_RUNS_BLOB_SOURCE:-}" in
+				ttl_hit|etag_304)
+					_ACTIONS_RUNS_BLOB_READY='false'
+					_ACTIONS_RUNS_FORCE_LIVE='true'
+					_load_actions_runs_cached > "${hdi_runs_file}" 2>/dev/null || true
+					_ACTIONS_RUNS_FORCE_LIVE='false'
+					;;
+			esac
+		fi
+		if [ -n "${hdi_runs_file}" ] && [ -s "${hdi_runs_file}" ] \
 			&& [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "live" ] && [[ "${ACTIONS_QUEUED_TOTAL:-}" =~ ^[0-9]{1,9}$ ]]; then
 			# The PR key comes only from a dispatched wrapper run's exact name: a
 			# pull_request run's display title is the author's PR title.
-			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" 'if (.workflow_runs | type) != "array" then error("bad blob") else . end
+			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" --arg hdi_self "${GITHUB_RUN_ID:-}" 'if (.workflow_runs | type) != "array" then error("bad blob") else . end
 				| if ([.workflow_runs[] | select(type == "object" and .status == "in_progress")] | length) >= 50
 					or ([.workflow_runs[] | select(type == "object" and .status == "queued")] | length) < $hdi_qtotal
 					then error("page capped") else . end
+				| if ($hdi_self | test("^[0-9]+$")) and (any(.workflow_runs[]; type == "object" and ((.id // "") | tostring) == $hdi_self) | not)
+					then error("self run missing") else . end
 				| [ .workflow_runs[] | select(type == "object")
 					| select(((.status // "") | tostring) as $s | ["in_progress", "queued", "pending", "waiting", "requested"] | index($s) != null)
 					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))
@@ -45076,15 +45124,33 @@ _poll_head_desync_idle_pass()
 						(select((.event // "") == "workflow_dispatch") | (.display_title // "") | tostring
 							| capture("^(AI Review|Internal: AI Review & Autofix) \\[pr:(?<n>[1-9][0-9]*)\\]$") | "pr:" + .n)) ]
 				| unique' "${hdi_runs_file}" 2>/dev/null || true)"
-			# Reviews this poller already dispatched this tick (the Actions blob is
-			# not refreshed after a dispatch): the cycle-local tracker, no API call.
-			if [ -n "${hdi_active}" ] && [ -n "${_CONFLICT_DISPATCH_TRACKER:-}" ] && [ -s "${_CONFLICT_DISPATCH_TRACKER}" ]; then
-				hdi_active="$(jq -R -s -c --argjson a "${hdi_active}" '$a + [split("\n")[] | select(test("^[1-9][0-9]*$")) | "pr:" + .] | unique' "${_CONFLICT_DISPATCH_TRACKER}" 2>/dev/null || true)"
+			# Reviews this poller already dispatched (the cycle-local tracker) or
+			# re-ran (_REVIEW_RUNNER_LOST_RERUN_PRS) this tick: the Actions blob is
+			# not refreshed after either. No API call.
+			if [ -n "${hdi_active}" ]; then
+				hdi_active="$( { [ -z "${_CONFLICT_DISPATCH_TRACKER:-}" ] || cat -- "${_CONFLICT_DISPATCH_TRACKER}" 2>/dev/null || true
+					printf '\n%s\n' "${_REVIEW_RUNNER_LOST_RERUN_PRS:-}" | tr ' ' '\n'; } \
+					| jq -R -s -c --argjson a "${hdi_active}" '$a + [split("\n")[] | select(test("^[1-9][0-9]*$")) | "pr:" + .] | unique' 2>/dev/null || true)"
 			fi
 		fi
 		[ -z "${hdi_runs_file}" ] || rm -f -- "${hdi_runs_file}"
 		if [ -z "${hdi_active}" ]; then
-			echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=active_runs_unknown ${hdi_tag}" >&2
+			echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=active_runs_unknown source=${_ACTIONS_RUNS_BLOB_SOURCE:-unknown} queued_total=${ACTIONS_QUEUED_TOTAL:-unknown} ${hdi_tag}" >&2
+			# A park recorded on an earlier tick still holds while the snapshot
+			# head is unchanged (the standalone conflict loop has no
+			# ai:needs-human gate of its own); this reads only the state file.
+			if [ -f "${hdi_state_file}" ] && [ ! -L "${hdi_state_file}" ]; then
+				while IFS= read -r hdi_pr; do
+					[[ "${hdi_pr}" =~ ^[1-9][0-9]*$ ]] || continue
+					_POLL_HEAD_DESYNC_IDLE_SKIP["${hdi_pr}"]=1
+					echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=desync_confirmed pr=#${hdi_pr} ${hdi_tag}" >&2
+				done < <(printf '%s' "${hdi_entries}" | jq -R -s -r --slurpfile hdi_st "${hdi_state_file}" '
+					(($hdi_st[0] // {}) | if type == "object" and (.checked | type) == "object" then .checked else {} end) as $c
+					| split("\n")[] | (capture("^(?<n>[1-9][0-9]*)\t(?<e>.*)$") // empty)
+					| (.e | try fromjson catch null) as $e | .n as $n
+					| select(($e | type) == "object" and ($c[$n] | type) == "object")
+					| select($c[$n].desync == true and ($e.oid | type) == "string" and $c[$n].head == $e.oid) | $n' 2>/dev/null || true)
+			fi
 			return 0
 		fi
 		hdi_input="$(printf '%s' "${hdi_entries}" | jq -R -s -c --arg repo "${GITHUB_REPOSITORY}" \
@@ -45094,11 +45160,20 @@ _poll_head_desync_idle_pass()
 			return 0
 		fi
 	fi
+	# A failed 30-PR GraphQL batch leaves its PRs out of the input; give each
+	# PR the successful listing still holds a bare {number} row, so the
+	# helper's prune keeps its state entry (it is never a candidate).
+	if [ "${_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED:-false}" = "true" ] && [ -n "${STANDALONE_PRS:-}" ]; then
+		hdi_input="$(printf '%s' "${STANDALONE_PRS}" | jq -c --argjson in "${hdi_input}" '
+			($in | map(.number)) as $seen
+			| $in + [ (if type == "array" then .[] else empty end) | select(type == "object") | (.number // null)
+				| select(type == "number" and . >= 1 and (. | floor) == .) | . as $k
+				| select(($seen | any(.[]; . == $k)) | not) | {number: $k} ]' 2>/dev/null || printf '%s' "${hdi_input}")"
+	fi
 	# The helper is sourced in a subshell so its functions and globals stay
 	# out of the poller. GH_TOKEN is the poller's PAT, so an update-branch
 	# merge commit starts a synchronize review; READ_TOKEN is unset here and
 	# the helper falls back to GH_TOKEN. The poller has no dry-run switch.
-	hdi_state_file="${RUNNER_TEMP:-/tmp}/pr-head-desync-idle-poll/state.json"
 	mapfile -t hdi_handled < <(
 		# shellcheck disable=SC1090
 		if ! source "${hdi_helper}" >/dev/null 2>&1 || ! declare -F review_sweep_head_desync_idle_pass >/dev/null 2>&1; then

@@ -1063,13 +1063,16 @@ def _poller(tmp_path: Path, entries: dict[int, dict], *, runs: list | None = Non
 	harness = (
 		f'source "{GH_HELPERS}"; {TG_STUBS}\n'
 		'_load_actions_runs_cached() { _ACTIONS_RUNS_BLOB_SOURCE="${FAKE_RUNS_SOURCE}"; '
+		'if [ "${_ACTIONS_RUNS_FORCE_LIVE:-false}" = true ]; then echo forced >> "${FAKE_GH_DIR}/forced.log"; '
+		'_ACTIONS_RUNS_BLOB_SOURCE="${FAKE_FORCED_SOURCE:-${FAKE_RUNS_SOURCE}}"; fi; '
 		'ACTIONS_QUEUED_TOTAL="${FAKE_QUEUED_TOTAL-0}"; cat "${FAKE_GH_DIR}/runs.json"; }\n'
 		f"{function}\n"
 		"set -euo pipefail\n"
 		"declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()\n"
 		"while IFS=$'\\t' read -r n e; do _STANDALONE_ISSUELESS_RETRY_STATE[\"${n}\"]=\"${e}\"; done < \"${FAKE_GH_DIR}/entries.tsv\"\n"
 		"_conflict_sweep_list_failed=false\n"
-		"_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED=false\n"
+		"_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED=\"${FAKE_PREFETCH_FAILED:-false}\"\n"
+		"STANDALONE_PRS=\"${FAKE_STANDALONE_PRS:-}\"\n"
 		"declare -A _POLL_HEAD_DESYNC_IDLE_SKIP=()\n"
 		"_poll_head_desync_idle_pass\n"
 		"echo \"rc=$?\"\n"
@@ -1140,6 +1143,7 @@ ACTIVE_REVIEW_RUN = {
 	("etag_304_runs", _entry(5), {"runs_source": "etag_304"}, "active_runs_unknown"),
 	("queued_read_failed", _entry(5), {"FAKE_QUEUED_TOTAL": ""}, "active_runs_unknown"),
 	("queued_page_capped", _entry(5), {"FAKE_QUEUED_TOTAL": "51"}, "active_runs_unknown"),
+	("self_run_missing", _entry(5), {"GITHUB_RUN_ID": "999"}, "active_runs_unknown"),
 	("labels_truncated", _entry(5, labels_complete=False), {}, None),
 	("guard_off", _entry(5), {"PR_HEAD_DESYNC_GUARD_ENABLED": "False"}, "disabled"),
 	("idle_hours_zero", _entry(5), {"PR_HEAD_DESYNC_IDLE_HOURS": "0"}, "idle_disabled"),
@@ -1153,10 +1157,11 @@ def test_poller_idle_pass_prefilter_reads_nothing(tmp_path: Path, case: str, ent
 	assert _ref_calls(tmp_path) == 0, case
 	assert _skips(result) == [], case
 	if reason:
-		assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason={reason} trigger=idle caller=poll" in result.stderr
+		assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason={reason}" in result.stderr, (case, result.stderr)
+		assert "trigger=idle caller=poll" in result.stderr
 	else:
-		# A fork reaches the helper with head_repo "" and the helper drops it.
-		expected = "candidates=1 idle=0 recent=0 checked=0" if case == "fork" else "candidates=0 idle=0 recent=0 checked=0"
+		# Forks and unknown-origin PRs are dropped before the runs load.
+		expected = "candidates=0 idle=0 recent=0 checked=0"
 		assert f"outcome=idle_pass trigger=idle caller=poll {expected}" in result.stderr, (case, result.stderr)
 
 
@@ -1170,7 +1175,8 @@ def test_poller_wires_the_idle_pass() -> None:
 	assert '"shubhodeep1/coding-workflows"' in function and "reason=sweep_owned" in function
 	for label in ('"ai:merge-queued"', "$lease", '"ai:claude-capacity-wait"', '"e2e-smoke-test"'):
 		assert label in function
-	assert "$e.draft == false" in function and "$e.skip_ai != true" in function
+	assert "$e.draft == false" in function and "$e.skip_ai == false" in function
+	assert '$e.cross == "false"' in function
 	assert "(ai-review|internal-review|review_autofix)\\\\.yml" in function
 	assert '"pr:" + ($n | tostring)' in function
 	assert "_load_actions_runs_cached" in function and "ACTIONS_QUEUED_TOTAL" in function
@@ -1248,3 +1254,65 @@ def test_poller_idle_pass_skips_prs_dispatched_this_tick(tmp_path: Path) -> None
 	# PR #5 was dispatched this tick; PR #6 only had a judge dispatch.
 	assert _ref_calls(tmp_path) == 1
 	assert "pr=#6" in result.stderr and "pr=#5" not in result.stderr
+
+
+def test_poller_idle_pass_forces_one_live_reload_of_a_cached_blob(tmp_path: Path) -> None:
+	# A ttl_hit memo (often the cache an earlier step of this run wrote) gets
+	# one forced live reload instead of skipping the pass.
+	result = _poller(tmp_path, {5: _entry(5)}, runs_source="ttl_hit", tip=OLD, FAKE_FORCED_SOURCE="live")
+	assert "rc=0" in result.stdout, result.stderr
+	assert _lines(tmp_path, "forced.log") == ["forced"]
+	assert _ref_calls(tmp_path) == 1
+	assert "reason=active_runs_unknown" not in result.stderr
+
+
+def test_poller_idle_pass_keeps_sticky_skips_when_runs_are_unknown(tmp_path: Path) -> None:
+	state_dir = tmp_path / "pr-head-desync-idle-poll"
+	state_dir.mkdir()
+	(state_dir / "state.json").write_text(json.dumps({"v": 1, "checked": {
+		"5": {"at": 1, "head": OLD, "desync": True},
+		"6": {"at": 1, "head": NEW, "desync": True},
+		"7": {"at": 1, "head": OLD}}}), encoding="utf-8")
+	entries = {5: _entry(5, labels=["ai:needs-human"]), 6: _entry(6), 7: _entry(7)}
+	result = _poller(tmp_path, entries, runs_source="fallback")
+	assert "rc=0" in result.stdout, result.stderr
+	assert "reason=active_runs_unknown" in result.stderr
+	assert _ref_calls(tmp_path) == 0
+	# Only the same-head desync entry is skipped; #6 moved, #7 was in sync.
+	assert _skips(result) == [5]
+	assert "outcome=skipped reason=desync_confirmed pr=#5 trigger=idle caller=poll" in result.stderr
+
+
+def test_poller_idle_pass_counts_lost_runner_reruns_as_active(tmp_path: Path) -> None:
+	result = _poller(tmp_path, {5: _entry(5), 6: _entry(6)}, tip=OLD, _REVIEW_RUNNER_LOST_RERUN_PRS=" 5")
+	assert "rc=0" in result.stdout, result.stderr
+	assert _ref_calls(tmp_path) == 1
+	assert "pr=#6" in result.stderr and "pr=#5" not in result.stderr
+
+
+def test_poller_idle_pass_prefers_the_verified_support_copy(tmp_path: Path) -> None:
+	# A worktree copy (an integration branch's tracked file after a judge
+	# checkout) is never sourced while a verified support checkout exists.
+	(tmp_path / ".codex-workflow-src" / "scripts").mkdir(parents=True)
+	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD)
+	assert "reason=helper_missing" in result.stderr and _ref_calls(tmp_path) == 0
+	shutil.copy(ROUND_CAP, tmp_path / ".codex-workflow-src" / "scripts" / "review_sweep_round_cap.sh")
+	(tmp_path / "scripts" / "review_sweep_round_cap.sh").write_text("exit 7\n", encoding="utf-8")
+	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD)
+	assert "rc=0" in result.stdout, result.stderr
+	assert _ref_calls(tmp_path) == 1
+
+
+def test_poller_idle_pass_keeps_state_of_prs_from_a_failed_batch(tmp_path: Path) -> None:
+	state_dir = tmp_path / "pr-head-desync-idle-poll"
+	state_dir.mkdir()
+	(state_dir / "state.json").write_text(json.dumps({"v": 1, "checked": {
+		"8": {"at": 1, "head": OLD, "desync": True},
+		"9": {"at": 1, "head": OLD, "desync": True}}}), encoding="utf-8")
+	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD, FAKE_PREFETCH_FAILED="true",
+		FAKE_STANDALONE_PRS=json.dumps([{"number": 5}, {"number": 8}]))
+	assert "rc=0" in result.stdout, result.stderr
+	checked = _poll_state(tmp_path)["checked"]
+	# #8 is still listed (its batch failed): kept; #9 is gone: pruned.
+	assert "8" in checked and "9" not in checked
+	assert _skips(result) == []

@@ -644,10 +644,11 @@ review_sweep_head_desync_escalate()
 	# Caller-aware wording (issue #10834): consumer repositories run no review
 	# sweep; there the orchestrator poller parks the PR. The sweep's text is unchanged.
 	local hde_lead="The review sweep has stopped dispatching reviews for this PR"
-	local hde_alert_lead="The review sweep stopped dispatching"
+	local hde_alert_lead="The review sweep stopped dispatching" hde_checker="the sweep"
 	if [ -n "${hde_tf}" ] && [ "${REVIEW_SWEEP_HEAD_DESYNC_CALLER:-}" = "poll" ]; then
 		hde_lead="The orchestrator poller has parked this PR and skips its automatic recovery passes"
 		hde_alert_lead="The orchestrator poller parked it"
+		hde_checker="the poller"
 	fi
 	hde_fields="pr=#${hde_pr//[^0-9]/} pr_head=${hde_pr_head//[^0-9a-f]/} branch_tip=${hde_tip//[^0-9a-f]/}"
 	if ! [[ "${hde_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${hde_repo}" == *..* ]] || ! [[ "${hde_pr}" =~ ^[1-9][0-9]*$ ]] \
@@ -687,7 +688,7 @@ review_sweep_head_desync_escalate()
 	fi
 	case "${hde_resync}" in
 		refused) hde_resync_text="tried (\"update branch\" with the branch tip) and refused by GitHub, for example because the branch is already up to date with its base or has a conflict." ;;
-		not_confirmed) hde_resync_text="requested (\"update branch\" with the branch tip), but the pull request's head had not moved when the sweep checked again." ;;
+		not_confirmed) hde_resync_text="requested (\"update branch\" with the branch tip), but the pull request's head had not moved when ${hde_checker} checked again." ;;
 		*) hde_resync_text="not tried (turned off by PR_HEAD_DESYNC_RESYNC_ENABLED)." ;;
 	esac
 	hde_body="${hde_lead}: GitHub did not move the pull request's recorded head to its branch tip after a push, so every review runs against a head that cannot change. The PR is labelled \`${REVIEW_SWEEP_ROUND_CAP_LABEL}\`.
