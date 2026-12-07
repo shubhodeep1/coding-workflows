@@ -1,0 +1,721 @@
+#!/usr/bin/env python3
+"""State-based stall detection for the poller (issue #10796).
+
+The pipeline's stuck-work mechanisms pick candidates by label. This helper
+looks at every open issue and pull request instead and works out who each one
+is waiting on (the pipeline, a person, a release or time). The poller
+(`run_pipeline_watchdog` in scripts/orchestrate_poll_process.sh) fetches the
+data, calls `classify`, and applies each route through existing mechanisms
+only. Like scripts/unblock_scan.py it decides offline:
+
+  classify --open-items-file PATH --details-file PATH --runs-file PATH
+           --active-file PATH --state-file PATH --trusted-login LOGIN
+           --now ISO8601 [--config-json JSON]
+  render-marker --item N --kind K --reason TOKEN --fp HEX12 [--head SHA]
+  record --state-file PATH --now ISO8601 [--routed-file PATH]
+         [--needs-action-file PATH] [--open-items-file PATH]
+
+Kinds (`kind` in the output; 0 is never listed):
+  1  issue that never entered the pipeline (trusted author, created inside
+     the lookback window, older than the no-labels threshold, no clarify run,
+     no trusted stall-state marker) -> route `enroll_no_labels`
+  2  dedicated-handler phase past its budget -> `unblock_route`
+  3  PR with auto-merge on and not merged past its budget: BEHIND ->
+     `update_branch` (same-repository PRs only); BLOCKED with a failed
+     required check -> `unblock_route reason=required_check_failed`; BLOCKED
+     with a required check pending or none reported ->
+     `unblock_route reason=required_check_missing`; DIRTY / UNKNOWN skip
+  4  PR whose current head carries the trusted review fingerprint-cap marker
+     past its budget -> `unblock_route reason=capped_head`
+  5  newest completed clarify / plan / implement / review run failed, was
+     cancelled or timed out, left no failure label, and no label changed
+     since -> `add_failure_label`
+  6  waiting on a person (`ai:needs-human`, `ai:scope-blocked`,
+     `ai:destructive-blocked`, `ai:blocked` with a trusted "human input
+     required" comment, an untrusted author's engine-labelled issue) or on a
+     release (trusted `WAITING: release=` line); `WAITING: pr=` / `issue=`
+     waits on time. Never routed.
+  7  a pipeline stall whose fingerprint already has
+     `route_attempts_max` recorded attempts and is still stuck after its
+     budget -> `heal_report`, at most once per item and fingerprint.
+
+Exclusions before any kind: tracker labels, `ai:orchestrator-managed`
+(detect_stalls owns them), E2E fixture titles, draft PRs, `[skip ai]` titles,
+and items with a run in progress (the active set). An item carrying any
+unblock block label (scripts/unblock_ledger.py BLOCK_LABELS) is left to the
+unblock scan, except for the person labels, which are listed as kind 6.
+
+The fingerprint is sha1("kind|reason|phase")[:12]: it holds no item number,
+so one root cause maps to one heal issue.
+
+Inputs are untrusted GitHub data: titles and bodies only feed fixed regex
+tests and never reach the output. No GitHub API calls and no network.
+Exit 0 ok, 1 bad arguments, 2 unreadable input.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+STATE_SCHEMA = "pipeline_watchdog_state.v1"
+STATE_MAX_ENTRIES = 500
+STATE_MAX_HISTORY = 20
+NEEDS_ACTION_MAX = 200
+
+TRACKER_LABELS = frozenset({
+	"ai:operator-step",
+	"ai:retro",
+	"ai:security-audit",
+	"ai:heal-intake-queue",
+	"ai:orchestrator-tracking",
+})
+MANAGED_LABEL = "ai:orchestrator-managed"
+ENGINE_LABELS = frozenset({"ai:engine-claude", "ai:codex"})
+# Same order and content as scripts/unblock_ledger.py BLOCK_LABELS (copied so
+# this helper loads without its sibling; tests keep the two identical).
+BLOCK_LABELS = (
+	"ai:scope-blocked",
+	"ai:destructive-blocked",
+	"ai:blocked",
+	"ai:needs-human",
+	"ai:harness-broken",
+	"ai:security-pass-failed",
+	"ai:validation-failed",
+	"ai:resolver-escalated",
+	"ai:check-triage-escalated",
+	"ai:workflow-heal-escalated",
+	"ai:clarify-failed",
+	"ai:clarify-respond-failed",
+	"ai:plan-failed",
+	"ai:implement-diagnose-failed",
+	"ai:review-autofix-failed",
+	"ai:validate-failed",
+	"ai:integration-judge-failed",
+	"ai:log-analysis-failed",
+	"ai:memory-maintenance-failed",
+)
+PERSON_LABELS = ("ai:needs-human", "ai:scope-blocked", "ai:destructive-blocked")
+# Dedicated-handler phases (standalone stall recovery skips them) and the
+# config key holding each budget in minutes (0 turns the budget off).
+DEDICATED_PHASES = {
+	"ai:validating": "validating_max_minutes",
+	"ai:validation-fixing": "validation_fixing_max_minutes",
+	"ai:security-pass": "security_pass_max_minutes",
+	"ai:security-pass-fixing": "security_pass_max_minutes",
+	"ai:implementation-failed": "implementation_failed_max_minutes",
+	"ai:waiting-on-dependency": "waiting_on_dependency_max_minutes",
+}
+FAILURE_LABEL_BY_FAMILY = {
+	"clarify": "ai:clarify-failed",
+	"plan": "ai:plan-failed",
+	# Clarification Q3:A: the poller re-issues ai:implementation-failed itself.
+	"implement": "ai:implementation-failed",
+	"review": "ai:review-autofix-failed",
+}
+FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out")
+FAILED_CHECK_STATES = ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED")
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+TRUSTED_BOT_LOGINS = ("github-actions[bot]", "github-actions")
+ROUTES = ("none", "enroll_no_labels", "unblock_route", "update_branch", "add_failure_label", "heal_report")
+WAITS_ON = ("pipeline", "person", "release", "time")
+
+DEFAULT_CONFIG = {
+	"no_labels_minutes": 60,
+	"no_labels_lookback_hours": 72,
+	"validating_max_minutes": 360,
+	"validation_fixing_max_minutes": 360,
+	"security_pass_max_minutes": 180,
+	"implementation_failed_max_minutes": 120,
+	"waiting_on_dependency_max_minutes": 0,
+	"automerge_stuck_minutes": 120,
+	"capped_head_minutes": 120,
+	"failed_run_grace_minutes": 30,
+	"route_attempts_max": 2,
+	"runs_truncated": False,
+}
+
+# Verbatim copy of scripts/unblock_scan.py E2E_TEST_TITLE_RE.
+E2E_TEST_TITLE_RE = re.compile(r"\[E2E (?:Smoke Test|Orchestrate Smoke|Clarify Negative Test)\b", re.IGNORECASE)
+SKIP_AI_TITLE_RE = re.compile(r"^\s*\[skip ai\]", re.IGNORECASE)
+RUN_FAMILY_RES = (
+	("clarify", re.compile(r"\bAI Clarify \[issue:([1-9][0-9]*)\]")),
+	("plan", re.compile(r"\bAI Plan \[issue:([1-9][0-9]*)\]")),
+	("implement", re.compile(r"\bAI Implement \[issue:([1-9][0-9]*)\]")),
+	("review", re.compile(r"\bAI Review(?: & Autofix)? \[pr:([1-9][0-9]*)\]")),
+)
+REVIEW_PATH_RE = re.compile(r"(^|/)(review_autofix|internal-review-autofix|ai-review-autofix)[^/]*\.ya?ml(@.*)?$")
+CAP_MARKER_RE = re.compile(r"<!-- review-autofix-failure-cap:v1 head=([0-9a-f]{40}) ")
+STATE_MARKER = "<!-- AI_STANDALONE_STALL_STATE_V1"
+HUMAN_INPUT_RE = re.compile(r"human input required", re.IGNORECASE)
+WAITING_RE = re.compile(r"^\s*WAITING:\s*(release|pr|issue)=", re.IGNORECASE | re.MULTILINE)
+TOKEN_RE = re.compile(r"^[a-z0-9_]{1,60}$")
+FP_RE = re.compile(r"^[0-9a-f]{12}$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$")
+
+
+class UsageError(Exception):
+	"""Bad arguments: exit 1."""
+
+
+class InputError(Exception):
+	"""An unreadable input file: exit 2."""
+
+
+class _Parser(argparse.ArgumentParser):
+	def error(self, message: str) -> None:
+		raise UsageError(message)
+
+
+def _read_json(path: str | None, flag: str, default: object) -> object:
+	if not path:
+		return default
+	try:
+		text = Path(path).read_text(encoding="utf-8")
+	except FileNotFoundError:
+		return default
+	except (OSError, UnicodeDecodeError) as exc:
+		raise InputError(f"cannot read {flag} {path}: {exc}") from exc
+	if not text.strip():
+		return default
+	try:
+		return json.loads(text)
+	except ValueError as exc:
+		raise InputError(f"cannot read {flag} {path}: {exc}") from exc
+
+
+def _time(value: object) -> dt.datetime | None:
+	if not isinstance(value, str) or not value:
+		return None
+	try:
+		parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+
+
+def _iso(value: dt.datetime) -> str:
+	return value.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _minutes(delta: dt.timedelta) -> int:
+	return max(0, int(delta.total_seconds() // 60))
+
+
+def fingerprint(kind: int, reason: str, phase: str) -> str:
+	"""12 hex of sha1 over kind, reason and phase (no item number)."""
+	return hashlib.sha1(f"{kind}|{reason}|{phase}".encode("utf-8")).hexdigest()[:12]
+
+
+def _label_names(item: dict) -> set[str]:
+	names = set()
+	for label in item.get("labels") or []:
+		name = label.get("name") if isinstance(label, dict) else label
+		if isinstance(name, str):
+			names.add(name)
+	return names
+
+
+def _config(raw: object) -> dict:
+	config = dict(DEFAULT_CONFIG)
+	if isinstance(raw, dict):
+		for key, default in DEFAULT_CONFIG.items():
+			value = raw.get(key)
+			if isinstance(default, bool):
+				if isinstance(value, bool):
+					config[key] = value
+				elif isinstance(value, str):
+					config[key] = value.strip().lower() == "true"
+				continue
+			try:
+				number = int(str(value).strip())
+			except (TypeError, ValueError):
+				continue
+			if 0 <= number <= 1_000_000:
+				config[key] = number
+	return config
+
+
+def _trusted_comments(info: dict, trusted_login: str) -> list[tuple[dt.datetime, str]]:
+	found = []
+	for comment in info.get("comments") or []:
+		if not isinstance(comment, dict) or not trusted_login or comment.get("login") != trusted_login:
+			continue
+		created = _time(comment.get("created_at"))
+		if created is not None:
+			found.append((created, str(comment.get("body") or "")))
+	return sorted(found, key=lambda pair: pair[0])
+
+
+def _newest_labeled(info: dict, label: str) -> dt.datetime | None:
+	newest = None
+	for event in info.get("labeled") or []:
+		if isinstance(event, dict) and event.get("label") == label:
+			created = _time(event.get("created_at"))
+			if created and (newest is None or created > newest):
+				newest = created
+	return newest
+
+
+def _labeled_after(info: dict, since: dt.datetime) -> bool:
+	for event in info.get("labeled") or []:
+		if not isinstance(event, dict) or not str(event.get("label") or "").startswith("ai:"):
+			continue
+		created = _time(event.get("created_at"))
+		if created and created > since:
+			return True
+	return False
+
+
+def _author_trusted(item: dict, trusted_login: str) -> bool:
+	login = str(item.get("author_login") or "")
+	return (
+		str(item.get("author_association") or "") in TRUSTED_ASSOCIATIONS
+		or (bool(trusted_login) and login == trusted_login)
+		or login in TRUSTED_BOT_LOGINS
+	)
+
+
+def _runs_by_item(runs: object) -> dict[tuple[int, str], list[dict]]:
+	"""Completed runs keyed by (item number, family), newest first."""
+	keyed: dict[tuple[int, str], list[dict]] = {}
+	for run in runs if isinstance(runs, list) else []:
+		if not isinstance(run, dict):
+			continue
+		name = str(run.get("display_title") or run.get("name") or "")
+		for family, pattern in RUN_FAMILY_RES:
+			match = pattern.search(name)
+			if match:
+				keyed.setdefault((int(match.group(1)), family), []).append(run)
+				break
+		else:
+			if REVIEW_PATH_RE.search(str(run.get("path") or "")):
+				for pr in run.get("pull_requests") or []:
+					if isinstance(pr, dict) and str(pr.get("number", "")).isdigit():
+						keyed.setdefault((int(pr["number"]), "review"), []).append(run)
+	for runs_list in keyed.values():
+		runs_list.sort(key=lambda run: str(run.get("created_at") or ""), reverse=True)
+	return keyed
+
+
+def _review_runs_by_head(runs: object) -> dict[str, list[dict]]:
+	keyed: dict[str, list[dict]] = {}
+	for run in runs if isinstance(runs, list) else []:
+		if isinstance(run, dict) and REVIEW_PATH_RE.search(str(run.get("path") or "")):
+			head = str(run.get("head_sha") or "").lower()
+			if SHA_RE.match(head):
+				keyed.setdefault(head, []).append(run)
+	for runs_list in keyed.values():
+		runs_list.sort(key=lambda run: str(run.get("created_at") or ""), reverse=True)
+	return keyed
+
+
+def _oldest_run(runs: object) -> dt.datetime | None:
+	oldest = None
+	for run in runs if isinstance(runs, list) else []:
+		created = _time(run.get("created_at")) if isinstance(run, dict) else None
+		if created and (oldest is None or created < oldest):
+			oldest = created
+	return oldest
+
+
+def _state_entries(state: object) -> dict:
+	if isinstance(state, dict) and state.get("schema") == STATE_SCHEMA and isinstance(state.get("items"), dict):
+		return state["items"]
+	return {}
+
+
+def _entry(item: int, is_pr: bool, kind: int, waits_on: str, reason: str, phase: str, since: dt.datetime | None,
+	now: dt.datetime, route: str = "none", head: str = "", label: str = "") -> dict:
+	since = since or now
+	return {
+		"item": item,
+		"is_pr": is_pr,
+		"kind": kind,
+		"waits_on": waits_on,
+		"reason": reason,
+		"phase": phase,
+		"age_minutes": _minutes(now - since),
+		"since": _iso(since),
+		"route": route,
+		"fp": fingerprint(kind, reason, phase),
+		"head": head if SHA_RE.match(head or "") else "",
+		"label": label,
+	}
+
+
+def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: dict, trusted_login: str,
+	now: dt.datetime, config: dict, oldest_run: dt.datetime | None) -> tuple[dict | None, str, int]:
+	"""(entry or None, skip reason, budget minutes) for one non-excluded item."""
+	number = int(item["number"])
+	is_pr = bool(item.get("is_pr") or item.get("pull_request"))
+	labels = _label_names(item)
+	info = info if isinstance(info, dict) else None
+	trusted = _trusted_comments(info, trusted_login) if info else []
+	pr = info.get("pr") if info and isinstance(info.get("pr"), dict) else {}
+	head = str(pr.get("head") or "").lower()
+
+	# Kind 6: person and release waits are listed, never routed.
+	for label in PERSON_LABELS:
+		if label in labels:
+			since = (_newest_labeled(info, label) if info else None) or _time(item.get("updated_at"))
+			return _entry(number, is_pr, 6, "person", label.removeprefix("ai:").replace("-", "_"), label, since, now), "", 0
+	if "ai:blocked" in labels and any(HUMAN_INPUT_RE.search(body) for _, body in trusted):
+		since = (_newest_labeled(info, "ai:blocked") if info else None) or _time(item.get("updated_at"))
+		return _entry(number, is_pr, 6, "person", "human_input_required", "ai:blocked", since, now), "", 0
+	for created, body in reversed(trusted):
+		match = WAITING_RE.search(body)
+		if match:
+			target = match.group(1).lower()
+			waits_on = "release" if target == "release" else "time"
+			return _entry(number, is_pr, 6, waits_on, f"waiting_{target}", "none", created, now), "", 0
+	if labels & set(BLOCK_LABELS):
+		return None, "unblock_scan_owns", 0
+
+	# Kind 2: dedicated-handler phases.
+	for label, key in DEDICATED_PHASES.items():
+		if label not in labels:
+			continue
+		budget = int(config.get(key) or 0)
+		if budget <= 0:
+			return None, "phase_budget_off", 0
+		if info is None:
+			return None, "no_details", 0
+		since = _newest_labeled(info, label)
+		if since is None:
+			return None, "phase_age_unknown", 0
+		if now - since < dt.timedelta(minutes=budget):
+			return None, "within_budget", 0
+		return _entry(number, is_pr, 2, "pipeline", "phase_budget_exceeded", label, since, now, "unblock_route", head), "", budget
+
+	if is_pr:
+		if info is None:
+			return None, "no_details", 0
+		# Kind 3: auto-merge on, not merged.
+		enabled_at = _time(pr.get("auto_merge_enabled_at"))
+		budget = int(config["automerge_stuck_minutes"])
+		if enabled_at and now - enabled_at >= dt.timedelta(minutes=budget):
+			state = str(pr.get("merge_state") or "").upper()
+			if state == "BEHIND":
+				if pr.get("cross_repo"):
+					return None, "cross_repository", 0
+				return _entry(number, True, 3, "pipeline", "automerge_behind", "none", enabled_at, now, "update_branch", head), "", budget
+			if state == "BLOCKED":
+				checks = [check for check in pr.get("checks") or [] if isinstance(check, dict) and check.get("required")]
+				if any(str(check.get("conclusion") or "").upper() in FAILED_CHECK_STATES for check in checks):
+					return _entry(number, True, 3, "pipeline", "required_check_failed", "none", enabled_at, now, "unblock_route", head), "", budget
+				if not checks or any(str(check.get("status") or "").upper() != "COMPLETED" for check in checks):
+					return _entry(number, True, 3, "pipeline", "required_check_missing", "none", enabled_at, now, "unblock_route", head), "", budget
+				return None, "blocked_other", 0
+			if state == "DIRTY":
+				return None, "conflict_sweep_owns", 0
+			if state in ("", "UNKNOWN"):
+				return None, "merge_state_unknown", 0
+		# Kind 4: review gate capped on the current head.
+		if SHA_RE.match(head):
+			cap_budget = int(config["capped_head_minutes"])
+			for created, body in reversed(trusted):
+				match = CAP_MARKER_RE.search(body)
+				if match and match.group(1) == head:
+					if now - created >= dt.timedelta(minutes=cap_budget):
+						return _entry(number, True, 4, "pipeline", "capped_head", "none", created, now, "unblock_route", head), "", cap_budget
+					break
+		# Kind 5: the newest review run failed and left no label.
+		review_runs = list(keyed_runs.get((number, "review"), []))
+		if SHA_RE.match(head):
+			review_runs += head_runs.get(head, [])
+		review_runs.sort(key=lambda run: str(run.get("created_at") or ""), reverse=True)
+		found = _failed_run_entry(number, True, "review", review_runs, labels, info, now, config, head)
+		if found:
+			return found, "", int(config["failed_run_grace_minutes"])
+		return None, "not_stalled", 0
+
+	# Issues: kind 5 for clarify / plan / implement.
+	for family in ("implement", "plan", "clarify"):
+		found = _failed_run_entry(number, False, family, keyed_runs.get((number, family), []), labels, info, now, config, "")
+		if found:
+			return found, "", int(config["failed_run_grace_minutes"])
+
+	# Kind 1: an issue that never entered the pipeline.
+	if any(label.startswith("ai:") and label not in ENGINE_LABELS for label in labels):
+		return None, "not_stalled", 0
+	created = _time(item.get("created_at"))
+	if created is None:
+		return None, "not_stalled", 0
+	if now - created > dt.timedelta(hours=int(config["no_labels_lookback_hours"])):
+		return None, "outside_lookback", 0
+	budget = int(config["no_labels_minutes"])
+	if now - created < dt.timedelta(minutes=budget):
+		return None, "within_budget", 0
+	if keyed_runs.get((number, "clarify")):
+		return None, "clarify_ran", 0
+	if not _author_trusted(item, trusted_login):
+		if labels & ENGINE_LABELS:
+			return _entry(number, False, 6, "person", "untrusted_author_engine_label", "none", created, now), "", 0
+		return None, "untrusted_author", 0
+	if config.get("runs_truncated") and (oldest_run is None or created <= oldest_run):
+		return None, "runs_window_incomplete", 0
+	if info is None:
+		return None, "no_details", 0
+	if any(STATE_MARKER in body for _, body in trusted):
+		return None, "stall_marker_present", 0
+	return _entry(number, False, 1, "pipeline", "never_entered", "no_labels", created, now, "enroll_no_labels"), "", budget
+
+
+def _failed_run_entry(number: int, is_pr: bool, family: str, runs: list, labels: set[str], info: dict | None,
+	now: dt.datetime, config: dict, head: str) -> dict | None:
+	if not runs:
+		return None
+	newest = next((run for run in runs if run.get("conclusion") != "skipped"), None)
+	if newest is None or newest.get("conclusion") not in FAILED_CONCLUSIONS:
+		return None
+	if is_pr and head and str(newest.get("head_sha") or "").lower() not in ("", head):
+		return None
+	label = FAILURE_LABEL_BY_FAMILY[family]
+	if label in labels or any(name.endswith("-failed") for name in labels):
+		return None
+	started = _time(newest.get("created_at"))
+	ended = _time(newest.get("updated_at")) or started
+	if started is None or ended is None or info is None:
+		return None
+	if now - ended < dt.timedelta(minutes=int(config["failed_run_grace_minutes"])):
+		return None
+	if _labeled_after(info, started):
+		return None
+	return _entry(number, is_pr, 5, "pipeline", f"{family}_run_{newest.get('conclusion')}", family, ended, now,
+		"add_failure_label", head, label)
+
+
+def classify(open_items: object, details: object, runs: object, active: object, state: object, trusted_login: str,
+	now: dt.datetime, raw_config: object = None) -> dict:
+	config = _config(raw_config)
+	details = details if isinstance(details, dict) else {}
+	active_set = {int(n) for n in (active if isinstance(active, list) else []) if str(n).isdigit()}
+	entries_state = _state_entries(state)
+	keyed_runs = _runs_by_item(runs)
+	head_runs = _review_runs_by_head(runs)
+	oldest_run = _oldest_run(runs)
+	attempts_max = int(config["route_attempts_max"])
+	skipped: dict[str, int] = {}
+	listed: list[dict] = []
+	seen: set[int] = set()
+	considered = 0
+
+	def skip(reason: str) -> None:
+		skipped[reason] = skipped.get(reason, 0) + 1
+
+	for item in open_items if isinstance(open_items, list) else []:
+		if not isinstance(item, dict) or not str(item.get("number", "")).isdigit():
+			continue
+		number = int(item["number"])
+		if number in seen:
+			continue
+		seen.add(number)
+		considered += 1
+		labels = _label_names(item)
+		title = str(item.get("title") or "")
+		if labels & TRACKER_LABELS:
+			skip("tracker")
+			continue
+		if MANAGED_LABEL in labels:
+			skip("orchestrator_managed")
+			continue
+		if E2E_TEST_TITLE_RE.search(title):
+			skip("e2e_test_item")
+			continue
+		if item.get("draft") or SKIP_AI_TITLE_RE.search(title):
+			skip("owner_hold")
+			continue
+		if number in active_set:
+			skip("active_run")
+			continue
+		info = details.get(str(number))
+		entry, reason, budget = _classify_item(item, info, keyed_runs, head_runs, trusted_login, now, config, oldest_run)
+		if entry is None:
+			skip(reason)
+			continue
+		if entry["route"] != "none":
+			recorded = entries_state.get(f"{number}:{entry['fp']}")
+			recorded = recorded if isinstance(recorded, dict) else {}
+			attempts = recorded.get("attempts") if isinstance(recorded.get("attempts"), int) else 0
+			last = _time(recorded.get("last_ts"))
+			entry["attempts"] = attempts
+			if last is not None and now - last < dt.timedelta(minutes=max(budget, 1)):
+				# Routed recently: give the route one budget to work.
+				entry["route"] = "none"
+				entry["reason_hold"] = "route_cooldown"
+			elif attempts >= attempts_max > 0:
+				if recorded.get("heal_sent") is True:
+					entry["route"] = "none"
+					entry["reason_hold"] = "heal_sent"
+				else:
+					entry["stalled_kind"] = entry["kind"]
+					entry["kind"] = 7
+					entry["route"] = "heal_report"
+					history = recorded.get("history") if isinstance(recorded.get("history"), list) else []
+					entry["history"] = [h for h in history if isinstance(h, dict)][-STATE_MAX_HISTORY:]
+		listed.append(entry)
+
+	listed.sort(key=lambda entry: (-entry["age_minutes"], entry["item"]))
+	counts = {"items": considered, "pipeline": 0, "person": 0, "release": 0, "time": 0, "routed": 0, "heal": 0}
+	for entry in listed:
+		counts[entry["waits_on"]] += 1
+		if entry["route"] != "none":
+			counts["routed"] += 1
+		if entry["route"] == "heal_report":
+			counts["heal"] += 1
+	return {"items": listed, "counts": counts, "skipped": skipped}
+
+
+def render_marker(item: object, kind: object, reason: str, fp: str, head: str = "") -> str:
+	if not str(item).isdigit() or int(str(item)) < 1:
+		raise UsageError("--item must be a positive integer")
+	if not str(kind).isdigit() or not 1 <= int(str(kind)) <= 7:
+		raise UsageError("--kind must be 1-7")
+	if not TOKEN_RE.match(reason or ""):
+		raise UsageError("--reason must match ^[a-z0-9_]{1,60}$")
+	if not FP_RE.match(fp or ""):
+		raise UsageError("--fp must be 12 lowercase hex characters")
+	if head and not SHA_RE.match(head):
+		raise UsageError("--head must be a 40-hex commit SHA")
+	suffix = f" head={head}" if head else ""
+	return f"<!-- ai:pipeline-watchdog-route:v1 item={int(str(item))} kind={int(str(kind))} reason={reason} fp={fp}{suffix} -->"
+
+
+def record(state: object, now: dt.datetime, routed: object = None, needs_action: object = None, open_items: object = None) -> dict:
+	"""The updated state: one attempt per routed entry with outcome `ok`, pruned and capped."""
+	entries = {}
+	for key, value in _state_entries(state).items():
+		if isinstance(key, str) and re.fullmatch(r"[1-9][0-9]*:[0-9a-f]{12}", key) and isinstance(value, dict) \
+				and isinstance(value.get("attempts"), int) and _time(value.get("last_ts")):
+			entries[key] = value
+	stamp = _iso(now)
+	for row in routed if isinstance(routed, list) else []:
+		if not isinstance(row, dict) or not str(row.get("item", "")).isdigit() or not FP_RE.match(str(row.get("fp") or "")):
+			continue
+		route = row.get("route")
+		if route not in ROUTES or route == "none" or row.get("outcome") != "ok":
+			continue
+		key = f"{int(row['item'])}:{row['fp']}"
+		current = entries.get(key) or {"attempts": 0, "first_ts": stamp, "heal_sent": False, "history": []}
+		if route == "heal_report":
+			current["heal_sent"] = True
+		else:
+			current["attempts"] = int(current.get("attempts") or 0) + 1
+		history = current.get("history") if isinstance(current.get("history"), list) else []
+		current["history"] = (history + [{"route": route, "ts": stamp}])[-STATE_MAX_HISTORY:]
+		current["last_ts"] = stamp
+		kind = row.get("kind")
+		current["kind"] = kind if isinstance(kind, int) and 1 <= kind <= 7 else 0
+		current["route"] = route
+		entries[key] = current
+	if isinstance(open_items, list):
+		open_numbers = {str(item.get("number")) for item in open_items if isinstance(item, dict)}
+		entries = {key: value for key, value in entries.items() if key.split(":", 1)[0] in open_numbers}
+	if len(entries) > STATE_MAX_ENTRIES:
+		newest = sorted(entries.items(), key=lambda pair: str(pair[1].get("last_ts")), reverse=True)[:STATE_MAX_ENTRIES]
+		entries = dict(newest)
+	listed = []
+	for row in needs_action if isinstance(needs_action, list) else []:
+		if isinstance(row, dict) and str(row.get("item", "")).isdigit() and row.get("waits_on") in WAITS_ON:
+			listed.append({
+				"item": int(row["item"]),
+				"waits_on": row["waits_on"],
+				"reason": str(row.get("reason") or "") if TOKEN_RE.match(str(row.get("reason") or "")) else "unknown",
+				"age_minutes": int(row.get("age_minutes") or 0) if str(row.get("age_minutes") or 0).isdigit() else 0,
+			})
+	return {"schema": STATE_SCHEMA, "updated_at": stamp, "items": entries, "needs_action": listed[:NEEDS_ACTION_MAX]}
+
+
+def build_parser() -> argparse.ArgumentParser:
+	parser = _Parser(description=__doc__.splitlines()[0])
+	sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
+	cmd = sub.add_parser("classify")
+	cmd.add_argument("--open-items-file", required=True)
+	cmd.add_argument("--details-file", required=True)
+	cmd.add_argument("--runs-file", required=True)
+	cmd.add_argument("--active-file")
+	cmd.add_argument("--state-file")
+	cmd.add_argument("--trusted-login", required=True)
+	cmd.add_argument("--now", required=True)
+	cmd.add_argument("--config-json", default="{}")
+	marker = sub.add_parser("render-marker")
+	marker.add_argument("--item", required=True)
+	marker.add_argument("--kind", required=True)
+	marker.add_argument("--reason", required=True)
+	marker.add_argument("--fp", required=True)
+	marker.add_argument("--head", default="")
+	rec = sub.add_parser("record")
+	rec.add_argument("--state-file", required=True)
+	rec.add_argument("--now", required=True)
+	rec.add_argument("--routed-file")
+	rec.add_argument("--needs-action-file")
+	rec.add_argument("--open-items-file")
+	return parser
+
+
+def _now(value: str) -> dt.datetime:
+	now = _time(value)
+	if now is None:
+		raise UsageError(f"--now is not an ISO 8601 time: {value!r}")
+	return now
+
+
+def run(argv: list[str] | None = None) -> tuple[str, object]:
+	args = build_parser().parse_args(argv)
+	if args.command == "render-marker":
+		return "text", render_marker(args.item, args.kind, args.reason, args.fp, args.head)
+	if args.command == "record":
+		try:
+			state = _read_json(args.state_file, "--state-file", {})
+		except InputError:
+			# A corrupt state file is reset, never fatal.
+			state = {}
+		updated = record(state, _now(args.now), _read_json(args.routed_file, "--routed-file", []),
+			_read_json(args.needs_action_file, "--needs-action-file", []),
+			_read_json(args.open_items_file, "--open-items-file", None))
+		path = Path(args.state_file)
+		path.parent.mkdir(parents=True, exist_ok=True)
+		tmp = path.with_name(path.name + ".tmp")
+		tmp.write_text(json.dumps(updated, sort_keys=True), encoding="utf-8")
+		tmp.replace(path)
+		return "json", {"entries": len(updated["items"]), "needs_action": len(updated["needs_action"])}
+	if not LOGIN_RE.match(args.trusted_login):
+		raise UsageError(f"--trusted-login is not a GitHub login: {args.trusted_login!r}")
+	try:
+		config = json.loads(args.config_json or "{}")
+	except ValueError as exc:
+		raise UsageError(f"--config-json is not JSON: {exc}") from exc
+	try:
+		state = _read_json(args.state_file, "--state-file", {})
+	except InputError:
+		state = {}
+	open_items = _read_json(args.open_items_file, "--open-items-file", [])
+	runs = _read_json(args.runs_file, "--runs-file", [])
+	if isinstance(runs, dict):
+		runs = runs.get("workflow_runs", [])
+	return "json", classify(open_items, _read_json(args.details_file, "--details-file", {}), runs,
+		_read_json(args.active_file, "--active-file", []), state, args.trusted_login, _now(args.now), config)
+
+
+def main(argv: list[str] | None = None) -> int:
+	try:
+		mode, result = run(argv)
+	except UsageError as exc:
+		print(json.dumps({"error": str(exc)}))
+		return 1
+	except InputError as exc:
+		print(json.dumps({"error": str(exc)}))
+		return 2
+	print(result if mode == "text" else json.dumps(result))
+	return 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())

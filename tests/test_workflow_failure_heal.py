@@ -16077,3 +16077,72 @@ def test_build_issue_payload_redacts_the_unblock_harness_change() -> None:
 	payload = _unblock_harness_payload(change=f"Rotate the token {secret} in the harness hook")
 	assert secret not in payload["harness_change"]
 	assert payload["harness_change"] == heal.validate_payload(payload)["harness_change"]
+
+
+# --- issue #10796: the pipeline watchdog's `pipeline_stall` report ---------------
+
+def _stall_payload(**overrides):
+	args = dict(repo="shubhodeep1/fun-token-multi-chain", item=909, item_kind="pr", stall_kind=3, reason="automerge_behind",
+		phase="none", fp="0123456789ab", attempts=2, route_history=[{"route": "update_branch", "ts": "2026-12-06T10:00:00Z"},
+		{"route": "bogus", "ts": "2026-12-06T10:00:00Z"}], poller_lines=["PIPELINE_WATCHDOG_ROUTE item=909 kind=3", "secret text"],
+		reporter_run={"run_id": "123", "run_attempt": "1"})
+	args.update(overrides)
+	return heal.build_stall_payload(**args)
+
+
+def test_pipeline_stall_kind_and_reporter_allowlist() -> None:
+	assert "pipeline_stall" in heal.SOURCE_KINDS
+	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["pipeline_stall"] == ("orchestrate_poll.yml",)
+
+
+def test_pipeline_stall_payload_validates_with_tokens_only() -> None:
+	normalized = heal.validate_payload(_stall_payload())
+	assert normalized["source_kind"] == "pipeline_stall" and normalized["issue_number"] == 909
+	assert normalized["failure_reason"] == "pipeline_stall" and normalized["failure_streak"] == 2
+	assert normalized["route_history"] == [{"route": "update_branch", "ts": "2026-12-06T10:00:00Z"}]
+	assert normalized["poller_lines"] == ["PIPELINE_WATCHDOG_ROUTE item=909 kind=3"]
+	assert "secret text" not in json.dumps(normalized)
+	assert normalized["issue_excerpt"] == "" and normalized["labels"] == []
+	assert heal.compose_issue_title(normalized, workflow_name=None).startswith("Workflow heal: Pipeline stall: watchdog kind 3 automerge_behind")
+	# Re-validating the normalised payload (compose-issue / compose-occurrence) is stable.
+	assert heal.validate_payload(normalized) == normalized
+
+
+def test_pipeline_stall_fingerprint_ignores_item_and_repository() -> None:
+	first = heal.validate_payload(_stall_payload())
+	second = heal.validate_payload(_stall_payload(item=12, repo="shubhodeep1/other"))
+	third = heal.validate_payload(_stall_payload(reason="required_check_missing"))
+	assert first["pipeline_stall_fingerprint"] == second["pipeline_stall_fingerprint"] != third["pipeline_stall_fingerprint"]
+	assert re.fullmatch(r"[0-9a-f]{64}", first["pipeline_stall_fingerprint"])
+
+
+@pytest.mark.parametrize("key,value", [
+	("issue_number", None),
+	("item_kind", "project"),
+	("stall_kind", 8),
+	("stall_kind", "3"),
+	("stall_reason", "Has Spaces"),
+	("stall_phase", ""),
+	("stall_fp", "XYZ"),
+	("stall_attempts", -1),
+	("route_history", [{"route": "update_branch", "ts": "yesterday"}]),
+])
+def test_pipeline_stall_rejects_malformed_fields(key: str, value) -> None:
+	payload = _stall_payload()
+	payload[key] = value
+	with pytest.raises(ValueError):
+		heal.validate_payload(payload)
+
+
+def test_build_stall_payload_cli(tmp_path) -> None:
+	history = tmp_path / "history.json"
+	history.write_text(json.dumps([{"route": "unblock_route", "ts": "2026-12-06T10:00:00Z"}]), encoding="utf-8")
+	result = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
+		"--stall-kind", "2", "--reason", "phase_budget_exceeded", "--phase", "ai:validating", "--fp", "0123456789ab",
+		"--attempts", "2", "--route-history-file", str(history)], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	payload = json.loads(result.stdout)
+	assert payload["source_kind"] == "pipeline_stall" and payload["route_history"][0]["route"] == "unblock_route"
+	bad = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
+		"--stall-kind", "9", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
+	assert bad.returncode != 0

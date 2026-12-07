@@ -73,7 +73,7 @@ verdict, 2 unreadable input):
 
   labels
       The block labels the scan searches for, in a fixed order.
-  stop --labels-json <json> [--project-failed]
+  stop --labels-json <json> [--project-failed] [--watchdog-stall]
       The stop id for an item from its labels (the first block label in
       `labels` order wins); `project-failed` for a failed project.
   fingerprint --stop <id> --evidence-file <path>
@@ -175,7 +175,17 @@ BLOCK_LABELS = (
 	"ai:memory-maintenance-failed",
 )
 PROJECT_FAILED_STOP = "project-failed"
-STOP_IDS = tuple(label[len("ai:"):] for label in BLOCK_LABELS) + (PROJECT_FAILED_STOP,)
+# #10796: an item the pipeline watchdog routed to the judge without any block
+# label. The judge substitutes it only from a fresh routing marker posted by
+# the pipeline login (WATCHDOG_ROUTE_MARKER_RE, scripts/unblock_judge.sh).
+WATCHDOG_STALL_STOP = "watchdog-stall"
+STOP_IDS = tuple(label[len("ai:"):] for label in BLOCK_LABELS) + (PROJECT_FAILED_STOP, WATCHDOG_STALL_STOP)
+# The pipeline watchdog's routing marker (scripts/pipeline_watchdog.py
+# render-marker): the last non-empty line of a pipeline-login comment.
+WATCHDOG_ROUTE_MARKER_RE = re.compile(
+	r"^<!-- ai:pipeline-watchdog-route:v1 item=(?P<item>[1-9][0-9]*) kind=(?P<kind>[1-7]) "
+	r"reason=(?P<reason>[a-z0-9_]{1,60}) fp=(?P<fp>[0-9a-f]{12})(?: head=(?P<head>[0-9a-f]{40}))? -->$"
+)
 
 VERDICTS = (
 	"retry_budget",
@@ -494,7 +504,7 @@ def fingerprint(stop: str, evidence: object) -> str:
 	return hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:12]
 
 
-def stop_for_labels(labels: object, project_failed: bool) -> str:
+def stop_for_labels(labels: object, project_failed: bool, watchdog_stall: bool = False) -> str:
 	if project_failed:
 		return PROJECT_FAILED_STOP
 	if not isinstance(labels, list):
@@ -503,6 +513,9 @@ def stop_for_labels(labels: object, project_failed: bool) -> str:
 	for label in BLOCK_LABELS:
 		if label in names:
 			return label[len("ai:"):]
+	# #10796: only when no block label is present; a real label always wins.
+	if watchdog_stall:
+		return WATCHDOG_STALL_STOP
 	raise UsageError("no block label on this item")
 
 
@@ -1550,6 +1563,7 @@ def build_parser() -> argparse.ArgumentParser:
 	stop_cmd = sub.add_parser("stop")
 	stop_cmd.add_argument("--labels-json", default="[]")
 	stop_cmd.add_argument("--project-failed", action="store_true")
+	stop_cmd.add_argument("--watchdog-stall", action="store_true")
 	fp_cmd = sub.add_parser("fingerprint")
 	fp_cmd.add_argument("--stop", required=True)
 	fp_cmd.add_argument("--evidence-file", required=True)
@@ -1628,7 +1642,7 @@ def run(argv: list[str] | None = None) -> dict:
 			labels = json.loads(args.labels_json)
 		except ValueError as exc:
 			raise UsageError(f"--labels-json is not JSON: {exc}") from exc
-		return {"stop": stop_for_labels(labels, args.project_failed)}
+		return {"stop": stop_for_labels(labels, args.project_failed, args.watchdog_stall)}
 	if args.command == "fingerprint":
 		evidence = _read_json(args.evidence_file, "--evidence-file")
 		return {"stop": args.stop, "fingerprint": fingerprint(args.stop, evidence)}

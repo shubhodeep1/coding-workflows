@@ -773,7 +773,8 @@ def _untrusted_pr_ops(ctx: dict, verdict_name: str) -> list[dict]:
 
 
 def _stop_label(stop: str) -> str:
-	return f"ai:{stop}" if stop and stop != "project-failed" else ""
+	# #10796: a watchdog-stall item carries no block label to remove either.
+	return f"ai:{stop}" if stop and stop not in ("project-failed", "watchdog-stall") else ""
 
 
 def _is_security_issue(ctx: dict) -> bool:

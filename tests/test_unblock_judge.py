@@ -8490,3 +8490,74 @@ def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
 def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
 	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
 	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow
+
+
+# --- issue #10796: the `watchdog-stall` stop for label-less items the pipeline watchdog routed ---
+
+def _load_10796(name: str, path: str):
+	spec = importlib.util.spec_from_file_location(name, ROOT / path)
+	module = importlib.util.module_from_spec(spec)
+	sys.modules[name] = module
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_watchdog_stall_stop_applies_only_without_a_block_label() -> None:
+	ledger = _load_10796("unblock_ledger_10796", "scripts/unblock_ledger.py")
+	assert "watchdog-stall" in ledger.STOP_IDS
+	assert ledger.stop_for_labels([], False, True) == "watchdog-stall"
+	assert ledger.stop_for_labels(["ai:blocked"], False, True) == "blocked"
+	with pytest.raises(ledger.UsageError):
+		ledger.stop_for_labels([], False)
+	run = subprocess.run([sys.executable, str(ROOT / "scripts/unblock_ledger.py"), "stop", "--labels-json", "[]", "--watchdog-stall"],
+		capture_output=True, text=True, check=False)
+	assert run.returncode == 0 and json.loads(run.stdout) == {"stop": "watchdog-stall"}
+	# The verdict marker grammar accepts the new stop.
+	assert ledger.fingerprint("watchdog-stall", {}) and re.fullmatch(r"[0-9a-f]{12}", ledger.fingerprint("watchdog-stall", {}))
+
+
+def test_watchdog_stall_removes_no_label() -> None:
+	actions = _load_10796("unblock_actions_10796", "scripts/unblock_actions.py")
+	assert actions._stop_label("watchdog-stall") == ""
+	assert actions._stop_label("project-failed") == "" and actions._stop_label("blocked") == "ai:blocked"
+
+
+def _marker_status(tmp_path: Path, comments: list[dict], item: str, head: str = "", max_hours: str = "24") -> str:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	start = text.index("unblock_watchdog_marker_status()\n{")
+	func = text[start:text.index("\n}\n", start) + 3]
+	path = tmp_path / "comments.json"
+	path.write_text(json.dumps(comments), encoding="utf-8")
+	env = dict(os.environ, PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS=max_hours)
+	result = subprocess.run(["bash", "-c", func + f'\nunblock_watchdog_marker_status "{path}" "{item}" pipeline-bot "{head}"\n'],
+		env=env, capture_output=True, text=True, check=False)
+	return result.stdout.strip()
+
+
+def test_judge_trusts_only_a_fresh_pipeline_marker_bound_to_the_head(tmp_path: Path) -> None:
+	now = dt.datetime.now(dt.timezone.utc)
+	recent = (now - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	old = (now - dt.timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	head = "a" * 40
+	marker = f"Handed to the judge.\n<!-- ai:pipeline-watchdog-route:v1 item=7 kind=3 reason=required_check_missing fp=0123456789ab head={head} -->\n"
+	trusted = {"user": {"login": "pipeline-bot"}, "created_at": recent, "body": marker}
+	assert _marker_status(tmp_path, [trusted], "7", head) == "ok"
+	assert _marker_status(tmp_path, [trusted], "7", "b" * 40) == "wrong_head"
+	assert _marker_status(tmp_path, [dict(trusted, user={"login": "mallory"})], "7", head) == "untrusted"
+	assert _marker_status(tmp_path, [dict(trusted, created_at=old)], "7", head) == "stale"
+	assert _marker_status(tmp_path, [dict(trusted, body=marker + "quoted after")], "7", head) == "none"
+	assert _marker_status(tmp_path, [trusted], "8", head) == "none"
+	issue_marker = {"user": {"login": "pipeline-bot"}, "created_at": recent,
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=9 kind=2 reason=phase_budget_exceeded fp=0123456789ab -->"}
+	assert _marker_status(tmp_path, [issue_marker], "9") == "ok"
+
+
+def test_judge_substitutes_watchdog_stall_only_from_the_marker() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	not_blocked = main.index('outcome=skip reason=not_blocked"')
+	assert main.index('watchdog_marker_state="$(unblock_watchdog_marker_status') < not_blocked
+	assert 'stop --labels-json "$(cat "${RUNTIME_DIR}/labels.json")" --watchdog-stall)"' in main
+	assert 'outcome=watchdog_stop' in main and 'reason=watchdog_marker_${watchdog_marker_state}' in main
+	# The pre-action recheck keeps a watchdog item a watchdog item only while it has no block label.
+	assert '[ "${watchdog_stall_substituted}" != "true" ] || recheck_watchdog_args=(--watchdog-stall)' in main

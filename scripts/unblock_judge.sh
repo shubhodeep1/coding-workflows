@@ -3000,11 +3000,32 @@ unblock_protected_context_merge()
 	return 1
 }
 
+# #10796: whether the pipeline watchdog routed this label-less item here.
+# Prints ok | none | untrusted | stale | wrong_head | error for the newest
+# routing marker (`ai:pipeline-watchdog-route:v1`, the comment's last
+# non-empty line) naming the item. Only the pipeline login's marker counts;
+# it must be younger than PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS (default
+# 24) and, for a PR, name the current head. Comment text decides nothing else.
+unblock_watchdog_marker_status()
+{
+	local comments_file="$1" item="$2" login="$3" head="${4:-}" max_hours="${PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS:-24}"
+	[[ "${max_hours}" =~ ^[0-9]{1,4}$ ]] || max_hours=24
+	jq -r --arg login "${login}" --arg item "${item}" --arg head "${head}" --argjson maxh "${max_hours}" '
+		def marker: ((.body // "") | split("\n") | map(rtrimstr("\r") | gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (last // ""))
+			| capture("^<!-- ai:pipeline-watchdog-route:v1 item=(?<item>[1-9][0-9]*) kind=(?<kind>[1-7]) reason=(?<reason>[a-z0-9_]{1,60}) fp=(?<fp>[0-9a-f]{12})(?: head=(?<head>[0-9a-f]{40}))? -->$");
+		[.[]? | select(type == "object") | {login: (.user.login // ""), created: (.created_at // ""), m: marker} | select(.m.item == $item)] as $all
+		| ($all | map(select(.login == $login)) | sort_by(.created) | last) as $t
+		| if $t == null then (if ($all | length) > 0 then "untrusted" else "none" end)
+			elif ((try ($t.created | fromdateiso8601) catch 0) as $c | (now - $c) > ($maxh * 3600)) then "stale"
+			elif ($head != "" and ($t.m.head // "") != $head) then "wrong_head"
+			else "ok" end' "${comments_file}" 2>/dev/null || echo "error"
+}
+
 unblock_main()
 {
 	local now stop_json fp verdict_name round marker_line comment_body terminal ops_file wait
 	UNBLOCK_PROTECTED_REJECTION_LOADED=""
-	local project_failed_substituted="false" project_status=""
+	local project_failed_substituted="false" project_status="" watchdog_stall_substituted="false" watchdog_marker_state=""
 	if [ "${UNBLOCK_JUDGE_ENABLED:-true}" = "false" ]; then
 		unblock_log "item=${ITEM:-} outcome=skip reason=disabled"
 		return 0
@@ -3124,8 +3145,21 @@ unblock_main()
 			project_failed_substituted="true"
 			stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop --project-failed)"
 		else
-			unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=skip reason=not_blocked"
-			return 0
+			# #10796: a label-less item the pipeline watchdog routed here is
+			# judged as `watchdog-stall`, only from the pipeline login's fresh
+			# routing marker (bound to the current head for a PR).
+			watchdog_marker_state="$(unblock_watchdog_marker_status "${RUNTIME_DIR}/item_comments.json" "${ITEM}" "${UNBLOCK_LOGIN}" "$([ "${ITEM_KIND}" = "pr" ] && printf '%s' "${head_sha}")")"
+			if [ "${watchdog_marker_state}" = "ok" ] \
+				&& stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop --labels-json "$(cat "${RUNTIME_DIR}/labels.json")" --watchdog-stall)"; then
+				watchdog_stall_substituted="true"
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=watchdog_stop"
+			else
+				case "${watchdog_marker_state}" in
+					untrusted|stale|wrong_head) unblock_log "item=${ITEM} kind=${ITEM_KIND} op=watchdog_marker outcome=rejected reason=watchdog_marker_${watchdog_marker_state}" ;;
+				esac
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=skip reason=not_blocked"
+				return 0
+			fi
 		fi
 	fi
 	ITEM_STOP="$(jq -r '.stop' <<< "${stop_json}")"
@@ -3981,8 +4015,11 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		if [ "${project_failed_substituted}" != "true" ]; then
 			# A failed project without a block label is re-checked against its
 			# trusted state just below instead.
+			# #10796: a watchdog-stall item stays one only while it has no block label.
+			local -a recheck_watchdog_args=()
+			[ "${watchdog_stall_substituted}" != "true" ] || recheck_watchdog_args=(--watchdog-stall)
 			if ! recheck_stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
-				--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" 2>/dev/null)"; then
+				--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" ${recheck_watchdog_args[@]+"${recheck_watchdog_args[@]}"} 2>/dev/null)"; then
 				# Only the ledger's own "no block label" error means the item was
 				# unblocked; any other failure (crash, bad input) is a failed recheck.
 				if [ "$(jq -r '.error // ""' <<< "${recheck_stop_json}" 2>/dev/null || true)" = "no block label on this item" ]; then
