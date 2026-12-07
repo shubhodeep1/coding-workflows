@@ -5,13 +5,28 @@
   "entry_id": "processed_command_10877_7496172298_approved",
   "issue_number": 10877,
   "metadata": {
+    "branch": "ai/issue-10877",
+    "changed_files": [
+      "agents.d/10877-triage-fixup-project-route.md",
+      "changelog.d/10877-triage-fixup-project-route.md",
+      "scripts/orchestrate_poll_process.sh",
+      "scripts/unblock_actions.py",
+      "scripts/unblock_judge.sh",
+      "tests/test_unblock_judge.py",
+      "tests/test_unblock_scan.py"
+    ],
+    "issue_number": 10877,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10877",
+    "pr_number": 10880,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10880",
+    "run_attempt": "1",
+    "run_id": "47919408824",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47919408824"
   },
   "run_attempt": 1,
   "run_id": "47919408824",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-07T21:10:30Z",
+  "status": "completed",
+  "timestamp": "2026-12-07T21:47:05Z",
   "workflow": "implement"
 }
