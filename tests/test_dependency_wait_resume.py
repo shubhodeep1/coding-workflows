@@ -65,7 +65,7 @@ class FakeGitHub:
 			"labels": {"nodes": [{"name": name} for name in sorted(issue["labels"])]},
 			"comments": {
 				"totalCount": len(issue["comments"]),
-				"nodes": [{"author": {"login": c["author"]}, "body": c["body"], "createdAt": c["created_at"]} for c in window],
+				"nodes": [{"author": {"login": c["author"]}, "authorAssociation": c.get("association", ""), "body": c["body"], "createdAt": c["created_at"]} for c in window],
 			},
 		}
 
@@ -1150,7 +1150,7 @@ def test_scan_fix_wait_holds_on_human_latch_or_replaced_plan(capsys: pytest.Capt
 	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
 	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:scope-blocked"}, [_c(_fix_body())])
 	gh.add_issue(11, {dwr.WAIT_LABEL, dwr.NEEDS_HUMAN_LABEL}, [_c(_fix_body())])
-	gh.add_issue(12, {dwr.WAIT_LABEL}, [_c("Implementation plan v1"), _c("/approved"), _c(_fix_body()), _c("Implementation Plan v2", author="human")])
+	gh.add_issue(12, {dwr.WAIT_LABEL}, [_c("Implementation plan v1"), _c("/approved"), _c(_fix_body()), dict(_c("Implementation Plan v2", author="human"), association="COLLABORATOR")])
 	out = _scan(gh, capsys)
 	assert "issue=10 target=" in out and "outcome=held detail=human_latch" in out
 	assert "issue=11 target=" in out and "outcome=held detail=needs_human" in out
@@ -1312,3 +1312,21 @@ def test_heal_park_repair_is_bounded_and_rechecks_the_gates() -> None:
 	gh.add_issue(46, {dwr.WAIT_LABEL, "ai:awaiting-approval"}, [_c(_fix_body())])
 	assert _park_fix(gh, 46)["status"] == "already_parked"
 	assert gh.issues[46]["labels"] == {dwr.WAIT_LABEL}
+
+
+def test_scan_fix_wait_ignores_an_outsider_plan_and_skips_events_after_escalation(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	# implement.yml never selects an outsider's plan, so it does not replace the approved one.
+	outsider = dict(_c("Implementation Plan v2", author="mallory"), association="NONE")
+	gh.add_issue(10, {dwr.WAIT_LABEL}, [_c(_plan("v1")), _c("/approved"), _c(_fix_body()), outsider])
+	_scan(gh, capsys)
+	assert [n for n, _ in gh.posted] == [10] and gh.posted[0][1].startswith("/approved\n")
+	# An escalated replaced-plan wait stays held without an events read on later ticks.
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	latch = f"Escalated.\n<!-- ai:needs-human-latch reason=dependency_wait target=release:{FIX} since={OLD_SINCE} -->"
+	gh.add_issue(11, {dwr.WAIT_LABEL, dwr.NEEDS_HUMAN_LABEL}, [_c(_plan("v1")), _c("/approved"), _c(_fix_body(since=OLD_SINCE)), _c(_plan("v2")), _c(latch)])
+	out = _scan(gh, capsys)
+	assert "outcome=waiting detail=plan_superseded" in out
+	assert gh.event_reads == [] and gh.posted == [] and gh.label_ops == []

@@ -213,6 +213,9 @@ PLAN_COMMENT_RE = re.compile(r"(?im)^\s*implementation\s+plan\b")
 # an instruction, not an approval.
 APPROVED_COMMAND_RE = re.compile(r"\s*/approved\b", re.IGNORECASE)
 TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
+# implement.yml ("Extract approved plan") selects a plan only from these bot
+# logins (REST ``[bot]`` form and GraphQL form) or an OWNER/MEMBER/COLLABORATOR.
+PLAN_AUTHOR_BOT_LOGINS = frozenset(("github-actions[bot]", "codex-bot[bot]", "github-actions", "codex-bot"))
 CONSUMER_SWITCH_VARIABLE = "DEPENDENCY_WAIT_RESUME_ENABLED"
 PARK_ISSUE_QUERY_TEMPLATE = (
 	"query($owner: String!, $name: String!) { viewer { login } "
@@ -734,7 +737,9 @@ def _plan_superseded(comments: list[dict[str, Any]], login: str) -> bool:
 
 	implement.yml runs the newest plan before the triggering ``/approved``, so
 	an automatic ``/approved`` after a re-plan would approve a plan nobody
-	approved. Plans from any author count (more holds, never fewer); approvals
+	approved. A plan counts only when implement.yml would select it (the
+	pipeline login, its bots, or an OWNER/MEMBER/COLLABORATOR), so an
+	outsider's plan-like text cannot hold the wait or escalate it; approvals
 	count only from the pipeline login or an OWNER/MEMBER/COLLABORATOR.
 	"""
 	last_plan = -1
@@ -743,7 +748,9 @@ def _plan_superseded(comments: list[dict[str, Any]], login: str) -> bool:
 		body = comment.get("body") or ""
 		if PLAN_COMMENT_RE.search(body):
 			# A plan comment never approves itself (its footer names /approved).
-			last_plan = index
+			if (login and comment.get("author") == login) or comment.get("author") in PLAN_AUTHOR_BOT_LOGINS \
+				or comment.get("association") in TRUSTED_ASSOCIATIONS:
+				last_plan = index
 		elif APPROVED_COMMAND_RE.match(body) and (
 			(login and comment.get("author") == login) or comment.get("association") in TRUSTED_ASSOCIATIONS
 		):
@@ -774,6 +781,10 @@ def _fix_wait_hold(gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, An
 	if NEEDS_HUMAN_LABEL in issue.labels:
 		if not _newest_trusted_latch_is_ours(issue.comments, login, wait["since"]):
 			return "needs_human"
+		if wait.get("phase") == "implement" and _plan_superseded(issue.comments, login):
+			# Held either way: skip the events read (§14), which an escalated
+			# replaced-plan wait would otherwise pay on every tick.
+			return "plan_superseded"
 		events = gh.label_events(issue.number)
 		if events is None or _newest_needs_human_actor(events) != login:
 			return "needs_human"
