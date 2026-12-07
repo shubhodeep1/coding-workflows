@@ -1113,9 +1113,10 @@ def _descope_followup_enabled(env: object = None) -> bool:
 # Same reference shapes as AUTO_CLOSE_RE in scripts/plan_autopilot.py (`#N`,
 # `owner/repo#N`, the issues URL); the reference is kept, only the keyword goes.
 # The lookbehind keeps a keyword that ends a repository name (`acme/build-fix#42`,
-# `acme/fix#42`) as part of that reference (#10772 review).
+# `acme/fix#42`) as part of that reference (#10772 review); the lookahead
+# keeps a keyword that starts an owner or repository name (`fix-tools/widget#42`).
 _DESCOPE_AUTO_CLOSE_RE = re.compile(
-	r"(?<![\w./-])\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*((?:[\w.-]+/[\w.-]+)?#\d+|https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+)",
+	r"(?<![\w./-])\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?![.-])\s*:?\s*((?:[\w.-]+/[\w.-]+)?#\d+|https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+)",
 	re.I,
 )
 

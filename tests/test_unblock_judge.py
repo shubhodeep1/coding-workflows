@@ -1139,6 +1139,9 @@ def test_project_descope_followup_neutralises_auto_close_keywords(monkeypatch: p
 	# #10772 review: a keyword that ends a repository name stays part of the reference.
 	assert actions._strip_descope_auto_close("acme/build-fix#42, acme/fix#7, x.fix#3 and fixes #5") == (
 		"acme/build-fix#42, acme/fix#7, x.fix#3 and #5")
+	# A keyword that starts an owner or repository name stays part of the reference.
+	assert actions._strip_descope_auto_close("fix-tools/widget#42, fix.io/x#1 and Fixes: #6") == (
+		"fix-tools/widget#42, fix.io/x#1 and #6")
 
 
 def test_standalone_descope_ops_unchanged_by_dropped_scope(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
@@ -1246,6 +1249,19 @@ def test_sandbox_check_covers_descope_dropped_scope(monkeypatch: pytest.MonkeyPa
 	# The instructions check still refuses the verdict.
 	with pytest.raises(ledger.UsageError, match="^sandbox_incompatible:package_install$"):
 		ledger.validate(dict(ok, instructions="run pip install requests"), SANDBOX_DECISION, "o/r", sandbox_check=True)
+
+
+def test_dropped_scope_references_end_at_a_token_boundary() -> None:
+	# A hex colour such as `#2563eb` is not an issue reference.
+	assert ledger._DROPPED_SCOPE_REF_RE.findall("#12 theme color #2563eb, https://github.com/o/r/issues/7x") == ["#12"]
+	# One reference whose repository name matches a sandbox pattern is left out alone.
+	assert ledger._dropped_scope_refs_only("#12 phase 4; see yarnpkg/yarn#9 and acme/app#3") == (
+		ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12 acme/app#3")
+	# A plain slice that cuts a reference's digits never yields another issue number.
+	assert ledger._trim_cut_reference("see #105", "85 more") == "see #"
+	assert ledger._trim_cut_reference("see #105", " more") == "see #105"
+	long_text = ("word " * 1919) + "#10585"
+	assert "#105" not in ledger._dropped_scope_refs_only("#12 yarn " + long_text)
 
 
 def test_dropped_scope_cut_keeps_cross_repo_references_whole() -> None:

@@ -1879,9 +1879,10 @@ review_paired_live_copy_drifted()
 	# the change; read only a regular, non-symlinked file inside the checkout.
 	[ -f "${rpl_allow}" ] && [ ! -L "${rpl_allow}" ] \
 		&& [ "$(realpath -e -- "${rpl_allow}" 2>/dev/null)" = "${rpl_allow}" ] || return 1
-	jq -e --arg p "${1#.claude/}" '(.divergent | type == "object")
+	# -s: exactly one JSON document, as load_divergent's json.loads requires.
+	jq -s -e --arg p "${1#.claude/}" 'length == 1 and (.[0] | (.divergent | type == "object")
 		and all(.divergent[]; type == "string" and test("\\S"))
-		and ((.divergent | has($p)) | not)' "${rpl_allow}" >/dev/null 2>&1 || return 1
+		and ((.divergent | has($p)) | not))' "${rpl_allow}" >/dev/null 2>&1 || return 1
 	cmp -s "${rpl_live}" "${rpl_twin}" || rpl_rc=$?
 	[ "${rpl_rc}" -eq 1 ]
 }

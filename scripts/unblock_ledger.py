@@ -1296,8 +1296,15 @@ def _clean_text_word_cut(value: str) -> str:
 # URL, `owner/repo#N` or `#N`, so a cross-repository reference is never
 # re-emitted as a bare local `#N` (#10772 review).
 _DROPPED_SCOPE_REF_RE = re.compile(
-	r"https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+(?![0-9])|(?:[\w.-]+/[\w.-]+)?#[0-9]+(?![0-9])"
+	r"https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+(?![0-9A-Za-z_])|(?:[\w.-]+/[\w.-]+)?#[0-9]+(?![0-9A-Za-z_])"
 )
+
+
+def _trim_cut_reference(head: str, rest: str) -> str:
+	"""Drop the digits of a reference a plain slice cut in two (`#10585` -> `#105`), so it is not read as another issue."""
+	if rest[:1].isalnum() or rest[:1] == "_":
+		return re.sub(r"(#|/issues/)[0-9]+$", r"\1", head)
+	return head
 
 
 def _clean_dropped_scope(value: str) -> str:
@@ -1310,7 +1317,7 @@ def _clean_dropped_scope(value: str) -> str:
 	"""
 	# Bound the model-supplied input before the reference scans (#10772
 	# review): the cut keeps at most MAX_TEXT characters anyway.
-	value = value[: MAX_TEXT * 8]
+	value = _trim_cut_reference(value[: MAX_TEXT * 8], value[MAX_TEXT * 8 :])
 	cut = _clean_text_word_cut(value)
 	text = " ".join(_strip_comment_delimiters(value).split())
 	kept = set(_DROPPED_SCOPE_REF_RE.findall(cut))
@@ -1318,7 +1325,7 @@ def _clean_dropped_scope(value: str) -> str:
 		return cut
 	# Here the text is longer than MAX_TEXT, so it is longer than half the cap.
 	window = text[: MAX_TEXT // 2 + 1]
-	head = window.rsplit(" ", 1)[0] if " " in window else text[: MAX_TEXT // 2]
+	head = window.rsplit(" ", 1)[0] if " " in window else _trim_cut_reference(text[: MAX_TEXT // 2], text[MAX_TEXT // 2 :])
 	head_refs = set(_DROPPED_SCOPE_REF_RE.findall(head))
 	refs: list[str] = []
 	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(text)):
@@ -1341,7 +1348,14 @@ def _dropped_scope_refs_only(value: str) -> str:
 	again and is "" when it still matches or names no reference.
 	"""
 	refs: list[str] = []
-	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(value[: MAX_TEXT * 8])):
+	bounded = _trim_cut_reference(value[: MAX_TEXT * 8], value[MAX_TEXT * 8 :])
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(bounded)):
+		# A reference whose own text matches a sandbox pattern (for example
+		# `yarnpkg/yarn#9`) is left out alone, so it cannot drop the others.
+		try:
+			_check_sandbox_instructions(f"{DROPPED_SCOPE_REFS_ONLY_PREFIX} {ref}")
+		except UsageError:
+			continue
 		if len(DROPPED_SCOPE_REFS_ONLY_PREFIX) + len(" ".join(refs + [ref])) + 1 > MAX_TEXT:
 			break
 		refs.append(ref)
