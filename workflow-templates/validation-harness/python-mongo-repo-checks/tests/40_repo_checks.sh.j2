@@ -18,7 +18,9 @@ mkdir -p "${LOG_DIR}"
 # being spliced into a JSON literal here, so tabs, quotes and backslashes in a
 # plain value survive and are trimmed like spaces. A non-empty *_JSON value
 # still wins. Both -e flags are always passed, even when empty, so a variable
-# set in the container never leaks in (Refs #10864).
+# set in the container never leaks in (Refs #10864). A plain value holding CR
+# or LF is refused, since the newline-delimited read below would split it into
+# several commands or skip entries (Refs #10871).
 if [ -z "${CUSTOM_TESTS_JSON}" ] && [ -z "${CUSTOM_TESTS}" ]; then
 	echo "1..1"
 	echo "not ok 1 - custom tests are configured"
@@ -45,6 +47,9 @@ if payload:
 		raise SystemExit(1)
 else:
 	plain = os.environ.get("REPO_CHECKS_PLAIN_SKIP", "")
+	if "\n" in plain or "\r" in plain:
+		print("# invalid SKIP_TESTS: a line break would split one entry", file=sys.stderr)
+		raise SystemExit(1)
 	items = [plain] if plain else []
 for item in items:
 	if isinstance(item, str):
@@ -85,6 +90,9 @@ if payload:
 		raise SystemExit(1)
 else:
 	plain = os.environ.get("REPO_CHECKS_PLAIN_CUSTOM", "")
+	if "\n" in plain or "\r" in plain:
+		print("# invalid CUSTOM_TESTS: a line break would split one entry", file=sys.stderr)
+		raise SystemExit(1)
 	items = [plain] if plain else []
 for item in items:
 	if isinstance(item, str):

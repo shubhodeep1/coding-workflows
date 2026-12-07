@@ -1,0 +1,7 @@
+<!-- changelog: fixed -->
+- **python-mongo-repo-checks plain `CUSTOM_TESTS` / `SKIP_TESTS` defaults now reach the runner unchanged.**
+  - The rendered `validate.env` writes the generated plain defaults byte-exact, so a custom test such as `echo "x"` no longer runs as `echo \"x\"` when `CUSTOM_TESTS_JSON` is overridden to an empty string.
+  - The renderer refuses a `custom_tests` / `skip_tests` list it cannot write byte-exact when the matching `*_JSON` override is empty; otherwise the unused plain default is written empty.
+  - The rendered `tests/40_repo_checks.sh` refuses a plain `CUSTOM_TESTS` / `SKIP_TESTS` value holding CR or LF instead of splitting it into several commands or skip entries.
+
+Refs #10871.
