@@ -12730,6 +12730,25 @@ ensure_eager_final_pr() {
     --jq '.[0].number // empty' 2>/dev/null || true)"
 
   if [ -z "${discovered}" ]; then
+    # Issue #10865: the tick's tracking-issue listing is read at tick start
+    # and can be stale by the time we get here. A project closed mid-tick
+    # (tele-funtoken-msg-scoring#5811, closed 14:00:02; run 47834226313
+    # then opened PR #6124 at 14:03:51) must not get a new final PR that no
+    # later tick will ever process. Re-read the tracking issue state once,
+    # only on this create path (one REST GET per project per tick, only on
+    # ticks that would create a PR; the reuse/discovery paths above add no
+    # call). Fail-open like judge_tracking_issue_closed_skip (#8953): a read
+    # error or non-JSON reply creates the PR as before.
+    if [[ "${TRACKING_NUM:-}" =~ ^[1-9][0-9]*$ ]]; then
+      local eager_tracking_json eager_tracking_state
+      eager_tracking_json="$(get_issue_state_labels_json "${TRACKING_NUM}" 2>/dev/null || true)"
+      eager_tracking_state="$(printf '%s' "${eager_tracking_json}" | jq -r '.state // ""' 2>/dev/null || true)"
+      if [ "${eager_tracking_state}" = "closed" ]; then
+        echo "EAGER_FINAL_PR_SKIPPED tracking_issue=${TRACKING_NUM} reason=tracking_closed" >&2
+        echo ""
+        return 1
+      fi
+    fi
     local pr_url
     mapfile -t _engine_label_args < <(engine_label_create_args)
     pr_url="$(gh_retry gh pr create "${_engine_label_args[@]}" \

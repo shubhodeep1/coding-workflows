@@ -37832,5 +37832,179 @@ def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
 
 
+def _run_ensure_eager_final_pr_10865(
+	tmp_path: Path,
+	*,
+	state: dict,
+	read_body: str,
+	listed: str = "",
+	pr_state: str = "",
+	tracking_num: str = "5811",
+) -> dict:
+	"""Issue #10865 harness: run the extracted ensure_eager_final_pr under
+	``set -euo pipefail`` with stubbed gh / gh_retry / _safe_gh_jq and a
+	stubbed tracking-issue reader whose body is ``read_body``."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	func = _extract_bash_function(script, "ensure_eager_final_pr() {")
+	state_file = tmp_path / "state.json"
+	state_file.write_text(json.dumps(state), encoding="utf-8")
+	gh_log = tmp_path / "gh.log"
+	read_log = tmp_path / "read.log"
+	gh_log.write_text("", encoding="utf-8")
+	read_log.write_text("", encoding="utf-8")
+	harness = f"""
+set -euo pipefail
+gh_retry() {{ "$@"; }}
+_safe_gh_jq() {{ echo "${{STUB_PR_STATE:-}}"; }}
+gh() {{
+  printf '%s\\n' "$*" >> "${{GH_LOG}}"
+  case "$1 $2" in
+    "pr list") if [ -n "${{STUB_LISTED:-}}" ]; then printf '%s\\n' "${{STUB_LISTED}}"; fi ;;
+    "pr create") echo "https://github.com/o/r/pull/6124" ;;
+  esac
+}}
+engine_label_create_args() {{ :; }}
+get_issue_state_labels_json() {{
+  echo READ >> "${{READ_LOG}}"
+  {read_body}
+}}
+{func}
+rc=0
+ensure_eager_final_pr "orchestrator/project-5811" "main" "Project 5811" || rc=$?
+exit "${{rc}}"
+"""
+	env = dict(os.environ)
+	env.update(
+		{
+			"STATE_FILE": str(state_file),
+			"TRACKING_NUM": tracking_num,
+			"GITHUB_REPOSITORY": "o/r",
+			"GH_LOG": str(gh_log),
+			"READ_LOG": str(read_log),
+			"STUB_LISTED": listed,
+			"STUB_PR_STATE": pr_state,
+		}
+	)
+	proc = subprocess.run(
+		["bash", "-c", harness],
+		capture_output=True,
+		text=True,
+		env=env,
+		timeout=60,
+	)
+	return {
+		"rc": proc.returncode,
+		"stdout": proc.stdout,
+		"stderr": proc.stderr,
+		"gh_log": gh_log.read_text(encoding="utf-8"),
+		"read_log": read_log.read_text(encoding="utf-8"),
+		"state": json.loads(state_file.read_text(encoding="utf-8")),
+	}
+
+
+def test_eager_final_pr_skips_create_when_tracking_closed_at_create_point(tmp_path):
+	"""Issue #10865: the tracking issue was listed open at tick start but
+	reads closed at the create point, so no final PR is created."""
+	result = _run_ensure_eager_final_pr_10865(
+		tmp_path,
+		state={},
+		read_body="""echo '{"state":"closed","state_reason":"not_planned","labels":[]}'""",
+	)
+	assert result["rc"] == 1, result
+	assert result["stdout"].strip() == "", result
+	assert (
+		"EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed"
+		in result["stderr"]
+	), result
+	assert "EAGER_DRAFT_PR_CREATED" not in result["stderr"], result
+	assert "pr create" not in result["gh_log"], result
+	assert result["read_log"].count("READ") == 1, result
+	assert "final_merge_pr" not in result["state"], result
+
+
+def test_eager_final_pr_existing_open_pr_returned_without_tracking_read(tmp_path):
+	"""Issue #10865: an existing open final PR is still returned, and the
+	tracking-issue re-read never runs off the create path."""
+	closed_body = """echo '{"state":"closed","state_reason":"not_planned","labels":[]}'"""
+	case_a = tmp_path / "a"
+	case_a.mkdir()
+	result = _run_ensure_eager_final_pr_10865(
+		case_a,
+		state={"final_merge_pr": 6000},
+		read_body=closed_body,
+		pr_state="open",
+	)
+	assert result["rc"] == 0, result
+	assert result["stdout"].strip() == "6000", result
+	assert result["read_log"] == "", result
+	assert "pr list" not in result["gh_log"], result
+	assert "pr create" not in result["gh_log"], result
+
+	case_b = tmp_path / "b"
+	case_b.mkdir()
+	result = _run_ensure_eager_final_pr_10865(
+		case_b,
+		state={},
+		read_body=closed_body,
+		listed="6001",
+	)
+	assert result["rc"] == 0, result
+	assert result["stdout"].strip() == "6001", result
+	assert result["state"].get("final_merge_pr") == 6001, result
+	assert result["read_log"] == "", result
+	assert "pr create" not in result["gh_log"], result
+	assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+
+
+def test_eager_final_pr_creates_when_tracking_open_or_read_fails(tmp_path):
+	"""Issue #10865: fail-open. An open tracking issue, a failed read or a
+	non-JSON / empty reply all create the PR as before."""
+	bodies = {
+		"open": """echo '{"state":"open","state_reason":"","labels":[]}'""",
+		"fail": "return 1",
+		"notjson": "echo 'not json'",
+		"empty": "echo ''",
+	}
+	for name, body in bodies.items():
+		case_dir = tmp_path / name
+		case_dir.mkdir()
+		result = _run_ensure_eager_final_pr_10865(case_dir, state={}, read_body=body)
+		assert result["rc"] == 0, (name, result)
+		assert result["stdout"].strip() == "6124", (name, result)
+		assert "EAGER_DRAFT_PR_CREATED pr=6124" in result["stderr"], (name, result)
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], (name, result)
+		assert result["read_log"].count("READ") == 1, (name, result)
+		assert "pr create" in result["gh_log"], (name, result)
+		assert result["state"].get("final_merge_pr") == 6124, (name, result)
+
+	case_dir = tmp_path / "no-tracking"
+	case_dir.mkdir()
+	result = _run_ensure_eager_final_pr_10865(
+		case_dir,
+		state={},
+		read_body="""echo '{"state":"closed","state_reason":"","labels":[]}'""",
+		tracking_num="",
+	)
+	assert result["rc"] == 0, result
+	assert result["stdout"].strip() == "6124", result
+	assert result["read_log"] == "", result
+	assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+
+
+def test_eager_final_pr_tracking_read_sits_on_create_path_only():
+	"""Static guard, issue #10865: the tracking-issue re-read in
+	ensure_eager_final_pr sits inside the create branch, before gh pr create,
+	and appears exactly once."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "ensure_eager_final_pr() {")
+	read_call = 'get_issue_state_labels_json "${TRACKING_NUM}"'
+	assert body.count(read_call) == 1, body.count(read_call)
+	create_branch = body.index('if [ -z "${discovered}" ]; then')
+	read_at = body.index(read_call)
+	create_at = body.index("gh pr create")
+	assert create_branch < read_at < create_at
+	assert "EAGER_FINAL_PR_SKIPPED tracking_issue=${TRACKING_NUM} reason=tracking_closed\" >&2" in body
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())

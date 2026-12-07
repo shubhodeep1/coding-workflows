@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `EAGER_FINAL_PR_SKIPPED` — `ensure_eager_final_pr` (`scripts/orchestrate_poll_process.sh`, issue #10865) found no open final PR to reuse and re-read the tracking issue once before `gh pr create`; the issue was closed after the tick listed it, so no PR is created and the function returns empty / 1. Shape: `EAGER_FINAL_PR_SKIPPED tracking_issue=<n> reason=tracking_closed`, written to stderr (callers read the PR number from stdout). One REST read, only on the create path; a read error or non-JSON reply creates the PR as before (fail-open, like the #8953 judge guard).
+LOG_PREFIX.name=EAGER_FINAL_PR_SKIPPED
