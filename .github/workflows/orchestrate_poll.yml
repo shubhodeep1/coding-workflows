@@ -2446,6 +2446,11 @@ jobs:
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
           PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
+          # Issue #10796: the idle watchdog fallback runs only when standalone
+          # recovery (which runs the watchdog first) is off, and kind 1 reads the
+          # no-label threshold.
+          ENABLE_STANDALONE_STALL_RECOVERY: ${{ vars.ENABLE_STANDALONE_STALL_RECOVERY || 'true' }}
+          STALL_THRESHOLD_NO_LABELS_MINUTES: ${{ vars.STALL_THRESHOLD_NO_LABELS_MINUTES || '' }}
           PYTHONDONTWRITEBYTECODE: "1"
         # Issue #10567: the poller gates only run_unblock_scan in this mode; the
         # head-bound latch release and the post-merge verify run every idle tick.

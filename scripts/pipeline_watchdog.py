@@ -10,7 +10,7 @@ only. Like scripts/unblock_scan.py it decides offline:
 
   classify --open-items-file PATH --details-file PATH --runs-file PATH
            --active-file PATH --state-file PATH --trusted-login LOGIN
-           --now ISO8601 [--config-json JSON]
+           --now ISO8601 [--config-json JSON] [--repo OWNER/NAME]
   render-marker --item N --kind K --reason TOKEN --fp HEX12 [--head SHA]
   record --state-file PATH --now ISO8601 [--routed-file PATH]
          [--needs-action-file PATH] [--open-items-file PATH]
@@ -38,6 +38,15 @@ Kinds (`kind` in the output; 0 is never listed):
   7  a pipeline stall whose fingerprint already has
      `route_attempts_max` recorded attempts and is still stuck after its
      budget -> `heal_report`, at most once per item and fingerprint.
+
+Audit coordination (PR comment 7469256512, project #10453): an item whose
+newest trusted `ai:audit-hold:v1` marker naming it has no `state=` waits on
+its audit fix (kind 6, `waits_on=time`, reason `audit_hold`, never routed).
+A kind-7 report is not sent for an item an open trusted `ai:audit-fix` issue
+references (`Refs` URL of `--repo`); the entry holds with
+`reason_hold=audit_fix_covered` and names that issue in `audit_fix`. Absent
+markers, labels or `--repo` mean "not held / not covered" (fail open), so
+the order in which this and #10511 merge does not matter.
 
 Exclusions before any kind: tracker labels, `ai:orchestrator-managed`
 (detect_stalls owns them), E2E fixture titles, draft PRs, `[skip ai]` titles,
@@ -163,10 +172,17 @@ UNBLOCK_CLOSED_LABEL = "ai:unblock-closed"
 ROUTE_MARKER_PREFIX = "<!-- ai:pipeline-watchdog-route:v1 "
 CAP_MARKER_RE = re.compile(r"<!-- review-autofix-failure-cap:v1 head=([0-9a-f]{40}) ")
 STATE_MARKER = "<!-- AI_STANDALONE_STALL_STATE_V1"
+# docs/plans/issue-pr-audit-act-and-operator-steps-plan.md "Markers".
+AUDIT_HOLD_RE = re.compile(r"<!-- ai:audit-hold:v1 item=([1-9][0-9]*) ([^<>]{0,300}?)\s*-->")
+AUDIT_FIX_LABEL = "ai:audit-fix"
+# scripts/dependency_wait_resume.py WAIT_MARKER_RE (the parked dependency).
+DEPENDENCY_WAIT_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_V1\s+(\{[^<>]{1,1000}\})\s*-->")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 HUMAN_INPUT_RE = re.compile(r"human input required", re.IGNORECASE)
 WAITING_RE = re.compile(r"^\s*WAITING:\s*(release|pr|issue)=", re.IGNORECASE | re.MULTILINE)
 TOKEN_RE = re.compile(r"^[a-z0-9_]{1,60}$")
 FP_RE = re.compile(r"^[0-9a-f]{12}$")
+PHASE_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_:.-]{0,59}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$")
 
@@ -290,8 +306,55 @@ def _marker_phase_since(trusted: list[tuple[dt.datetime, str]], label: str) -> d
 		since_ts = state.get("status_since_ts")
 		if isinstance(since_ts, bool) or not isinstance(since_ts, (int, float)) or since_ts <= 0:
 			return None
-		return dt.datetime.fromtimestamp(since_ts, dt.timezone.utc)
+		try:
+			return dt.datetime.fromtimestamp(since_ts, dt.timezone.utc)
+		except (ValueError, OverflowError, OSError):
+			return None
 	return None
+
+
+def _audit_held(trusted: list[tuple[dt.datetime, str]], number: int) -> dt.datetime | None:
+	"""When the newest trusted audit-hold marker for this item has no `state=`, its time."""
+	for created, body in reversed(trusted):
+		matches = [m for m in AUDIT_HOLD_RE.finditer(body) if int(m.group(1)) == number]
+		if matches:
+			return None if "state=" in matches[-1].group(2) else created
+	return None
+
+
+def _dependency_release_since(trusted: list[tuple[dt.datetime, str]]) -> dt.datetime | None:
+	"""The start of a release wait from the newest trusted AI_DEPENDENCY_WAIT_V1 marker."""
+	for created, body in reversed(trusted):
+		matches = list(DEPENDENCY_WAIT_RE.finditer(body))
+		if not matches:
+			continue
+		try:
+			payload = json.loads(matches[-1].group(1))
+		except ValueError:
+			return None
+		if not isinstance(payload, dict) or payload.get("kind") != "release":
+			return None
+		return _time(payload.get("since")) or created
+	return None
+
+
+def _audit_fix_coverage(open_items: object, trusted_login: str, repo: str) -> dict[int, int]:
+	"""Item number -> the open trusted `ai:audit-fix` issue whose body references it."""
+	covered: dict[int, int] = {}
+	if not trusted_login or not REPO_RE.match(repo or ""):
+		return covered
+	for item in open_items if isinstance(open_items, list) else []:
+		if not isinstance(item, dict) or not str(item.get("number", "")).isdigit() or item.get("is_pr"):
+			continue
+		fix = item.get("audit_fix")
+		if AUDIT_FIX_LABEL not in _label_names(item) or item.get("author_login") != trusted_login \
+				or not isinstance(fix, dict) or fix.get("marker") is not True:
+			continue
+		for ref in fix.get("refs") or []:
+			ref_repo, _, ref_number = str(ref).partition("#")
+			if ref_repo.lower() == repo.lower() and ref_number.isdigit():
+				covered.setdefault(int(ref_number), int(item["number"]))
+	return covered
 
 
 def _labeled_after(info: dict, since: dt.datetime) -> bool:
@@ -397,6 +460,10 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 	pr = info.get("pr") if info and isinstance(info.get("pr"), dict) else {}
 	head = str(pr.get("head") or "").lower()
 
+	# Kind 6: an audit-held item waits on its own audit fix (#10453); never routed.
+	held_since = _audit_held(trusted, number)
+	if held_since is not None:
+		return _entry(number, is_pr, 6, "time", "audit_hold", "none", held_since, now), "", 0
 	# Kind 6: person and release waits are listed, never routed.
 	for label in PERSON_LABELS:
 		if label in labels:
@@ -416,6 +483,11 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 			target = match.group(1).lower()
 			waits_on = "release" if target == "release" else "time"
 			return _entry(number, is_pr, 6, waits_on, f"waiting_{target}", "none", created, now), "", 0
+	if "ai:waiting-on-dependency" in labels:
+		# The dependency handler's own marker names a release wait.
+		release_since = _dependency_release_since(trusted)
+		if release_since is not None:
+			return _entry(number, is_pr, 6, "release", "waiting_release", "ai:waiting-on-dependency", release_since, now), "", 0
 	if labels & set(BLOCK_LABELS):
 		return None, "unblock_scan_owns", 0
 
@@ -446,6 +518,9 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 		# Kind 3: auto-merge on, not merged.
 		enabled_at = _time(pr.get("auto_merge_enabled_at"))
 		budget = int(config["automerge_stuck_minutes"])
+		# A kind-3 state that routes nothing does not rule out kinds 4 and 5:
+		# its reason is only returned when neither of them fires.
+		fallback = "not_stalled"
 		if enabled_at and now - enabled_at >= dt.timedelta(minutes=budget):
 			state = str(pr.get("merge_state") or "").upper()
 			if state == "BEHIND":
@@ -458,34 +533,37 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 					# No required context reported: the block may be a review
 					# approval, CODEOWNERS or conversation resolution (a person),
 					# which the rollup cannot tell apart from a missing check.
-					return None, "blocked_other", 0
+					fallback = "blocked_other"
 				if any(str(check.get("conclusion") or "").upper() in FAILED_CHECK_STATES for check in checks):
 					return _entry(number, True, 3, "pipeline", "required_check_failed", "none", enabled_at, now, "unblock_route", head), "", budget
 				pending = [check for check in checks if str(check.get("status") or "").upper() != "COMPLETED"]
-				if pending:
+				if not checks:
+					pass
+				elif pending:
 					# Age a pending check from its own start (a fresh push restarts
 					# it), not from when auto-merge was turned on.
 					started = [t for t in (_time(check.get("started_at")) for check in pending) if t is not None]
 					since = max([enabled_at] + started)
 					if now - since < dt.timedelta(minutes=budget):
-						return None, "checks_running", 0
-					return _entry(number, True, 3, "pipeline", "required_check_missing", "none", since, now, "unblock_route", head), "", budget
-				return None, "blocked_other", 0
-			if state == "DIRTY":
-				return None, "conflict_sweep_owns", 0
-			if state in ("", "UNKNOWN"):
-				return None, "merge_state_unknown", 0
+						fallback = "checks_running"
+					else:
+						return _entry(number, True, 3, "pipeline", "required_check_missing", "none", since, now, "unblock_route", head), "", budget
+				else:
+					fallback = "blocked_other"
+			elif state == "DIRTY":
+				fallback = "conflict_sweep_owns"
+			elif state in ("", "UNKNOWN"):
+				fallback = "merge_state_unknown"
 		# Kind 4: review gate capped on the current head.
 		if SHA_RE.match(head):
 			cap_budget = int(config["capped_head_minutes"])
 			for created, body in reversed(trusted):
 				match = CAP_MARKER_RE.search(body)
 				if match and match.group(1) == head:
-					# A re-armed cap that later reviewed successfully on the same
-					# head is no longer capped.
-					later_ok = any(run.get("conclusion") == "success" and (_time(run.get("created_at")) or created) > created
-						for run in head_runs.get(head, []) + keyed_runs.get((number, "review"), []))
-					if not later_ok and now - created >= dt.timedelta(minutes=cap_budget):
+					# A green review run is no proof the head was reviewed: the cap
+					# gate itself ends `success` without a reviewer
+					# (AUTOFIX_FINGERPRINT_CAP_ALREADY_APPLIED). Only a new head ends it.
+					if now - created >= dt.timedelta(minutes=cap_budget):
 						return _entry(number, True, 4, "pipeline", "capped_head", "none", created, now, "unblock_route", head), "", cap_budget
 					break
 		# Kind 5: the newest review run failed and left no label.
@@ -496,7 +574,7 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 		found = _failed_run_entry(number, True, "review", review_runs, labels, info, now, config, head)
 		if found:
 			return found, "", int(config["failed_run_grace_minutes"])
-		return None, "not_stalled", 0
+		return None, fallback, 0
 
 	# Issues: kind 5 for clarify / plan / implement.
 	for family in ("implement", "plan", "clarify"):
@@ -537,8 +615,12 @@ def _failed_run_entry(number: int, is_pr: bool, family: str, runs: list, labels:
 	newest = next((run for run in runs if run.get("conclusion") != "skipped"), None)
 	if newest is None or newest.get("conclusion") not in FAILED_CONCLUSIONS:
 		return None
-	if is_pr and head and str(newest.get("event") or "") != "workflow_dispatch" \
-			and str(newest.get("head_sha") or "").lower() not in ("", head):
+	if is_pr and str(newest.get("event") or "") == "workflow_dispatch":
+		# A dispatched review runs on the default branch's SHA, so nothing binds
+		# it to the PR's current head; a push since then would get the label
+		# for a head nobody reviewed. Fail closed (no label).
+		return None
+	if is_pr and head and str(newest.get("head_sha") or "").lower() not in ("", head):
 		return None
 	label = FAILURE_LABEL_BY_FAMILY[family]
 	if label in labels or any(name.endswith("-failed") for name in labels):
@@ -556,8 +638,9 @@ def _failed_run_entry(number: int, is_pr: bool, family: str, runs: list, labels:
 
 
 def classify(open_items: object, details: object, runs: object, active: object, state: object, trusted_login: str,
-	now: dt.datetime, raw_config: object = None) -> dict:
+	now: dt.datetime, raw_config: object = None, repo: str = "") -> dict:
 	config = _config(raw_config)
+	audit_fix_covered = _audit_fix_coverage(open_items, trusted_login, repo)
 	details = details if isinstance(details, dict) else {}
 	active_set = {int(n) for n in (active if isinstance(active, list) else []) if str(n).isdigit()}
 	entries_state = _state_entries(state)
@@ -615,21 +698,32 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 			last_route = _time(recorded.get("last_ts"))
 			if last_route is not None and (_time(entry.get("since")) or now) > last_route:
 				# The stall started after the last route: a new episode, so the
-				# old attempts and heal latch do not carry over.
+				# old attempts and heal latch do not carry over; record() starts a
+				# fresh entry from the routed row's flag.
 				recorded = {}
+				entry["new_episode"] = True
 			attempts = recorded.get("attempts") if isinstance(recorded.get("attempts"), int) else 0
 			last = _time(recorded.get("last_ts"))
 			entry["attempts"] = attempts
 			if last is not None and now - last < dt.timedelta(minutes=max(budget, 1)):
 				# Routed recently: give the route one budget to work. The poller
-				# keeps an unblock handoff pending meanwhile (held_route).
-				entry["held_route"] = entry["route"]
+				# keeps an unblock handoff pending meanwhile (held_route), only when
+				# the last write was a delivered routing marker and no heal report
+				# ended the item's routing.
+				if recorded.get("route") == entry["route"] == "unblock_route" and recorded.get("outcome", "ok") == "ok" \
+						and recorded.get("heal_sent") is not True:
+					entry["held_route"] = entry["route"]
 				entry["route"] = "none"
 				entry["reason_hold"] = "route_cooldown"
 			elif attempts >= attempts_max > 0:
 				if recorded.get("heal_sent") is True:
 					entry["route"] = "none"
 					entry["reason_hold"] = "heal_sent"
+				elif number in audit_fix_covered:
+					# PR comment 7469256512: reference the open audit fix instead.
+					entry["route"] = "none"
+					entry["reason_hold"] = "audit_fix_covered"
+					entry["audit_fix"] = audit_fix_covered[number]
 				else:
 					entry["stalled_kind"] = entry["kind"]
 					entry["kind"] = 7
@@ -646,7 +740,8 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 			counts["routed"] += 1
 		if entry["route"] == "heal_report":
 			counts["heal"] += 1
-	return {"items": listed, "counts": counts, "skipped": skipped}
+	return {"items": listed, "counts": counts, "skipped": skipped,
+		"audit_fix_covered": {str(n): m for n, m in sorted(audit_fix_covered.items())}}
 
 
 def render_marker(item: object, kind: object, reason: str, fp: str, head: str = "") -> str:
@@ -678,10 +773,16 @@ def record(state: object, now: dt.datetime, routed: object = None, needs_action:
 		route = row.get("route")
 		# A write that ran and failed counts like one that succeeded (cooldown
 		# and the attempt cap apply); a deliberate no-write skip is not recorded.
-		if route not in ROUTES or route == "none" or row.get("outcome") not in ("ok", "failed"):
+		# `pending`: a ladder-end report deferred by the tick cap (retried later).
+		outcome = row.get("outcome")
+		if route not in ROUTES or route == "none" or outcome not in ("ok", "failed", "pending") \
+				or (outcome == "pending" and route != "heal_report"):
 			continue
 		key = f"{int(row['item'])}:{row['fp']}"
 		current = entries.get(key) or {"attempts": 0, "first_ts": stamp, "heal_sent": False, "history": []}
+		if row.get("new_episode") is True:
+			# classify() saw a stall that began after the last route: a new episode.
+			current = {"attempts": 0, "first_ts": stamp, "heal_sent": False, "history": []}
 		if route == "heal_report":
 			# Only a delivered report latches; a failed one waits one budget.
 			if row.get("outcome") == "ok":
@@ -694,6 +795,11 @@ def record(state: object, now: dt.datetime, routed: object = None, needs_action:
 		kind = row.get("kind")
 		current["kind"] = kind if isinstance(kind, int) and 1 <= kind <= 7 else 0
 		current["route"] = route
+		current["outcome"] = outcome
+		for token_key in ("reason", "phase"):
+			value = row.get(token_key)
+			if isinstance(value, str) and PHASE_TOKEN_RE.match(value):
+				current[token_key] = value
 		entries[key] = current
 	if isinstance(open_items, list):
 		open_numbers = {str(item.get("number")) for item in open_items if isinstance(item, dict)}
@@ -729,6 +835,7 @@ def build_parser() -> argparse.ArgumentParser:
 	cmd.add_argument("--trusted-login", required=True)
 	cmd.add_argument("--now", required=True)
 	cmd.add_argument("--config-json", default="{}")
+	cmd.add_argument("--repo", default="")
 	marker = sub.add_parser("render-marker")
 	marker.add_argument("--item", required=True)
 	marker.add_argument("--kind", required=True)
@@ -785,7 +892,7 @@ def run(argv: list[str] | None = None) -> tuple[str, object]:
 	if isinstance(runs, dict):
 		runs = runs.get("workflow_runs", [])
 	return "json", classify(open_items, _read_json(args.details_file, "--details-file", {}), runs,
-		_read_json(args.active_file, "--active-file", []), state, args.trusted_login, _now(args.now), config)
+		_read_json(args.active_file, "--active-file", []), state, args.trusted_login, _now(args.now), config, args.repo)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -8576,3 +8576,25 @@ def test_watchdog_stall_issue_resumes_and_close_recheck_revalidates_the_marker()
 	main = text[text.index("unblock_main()\n{"):]
 	recheck = main.index('item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}"')
 	assert main.index("detail=stop_changed") < recheck < main.index("detail=watchdog_marker_")
+
+
+def test_watchdog_stall_issue_with_an_open_pr_is_routed_through_the_pr(monkeypatch: pytest.MonkeyPatch) -> None:
+	# A kind-2 issue (ai:validating) has an open implementation PR: `/approved`
+	# would do nothing there, so the reset goes to the PR's review instead.
+	monkeypatch.delenv("UNBLOCK_EXISTING_PR_ROUTING_ENABLED", raising=False)
+	actions = _load_10796("unblock_actions_10796c", "scripts/unblock_actions.py")
+	assert "watchdog-stall" in actions.EXISTING_PR_ROUTED_STOPS
+	ctx = {"kind": "issue", "item": 5, "stop": "watchdog-stall", "labels": ["ai:validating"], "has_plan": True, "implementation_pr": 42}
+	ops = actions.reset_ops(ctx, "retry")
+	assert {"op": "dispatch_review", "pr": 42} in ops
+	assert not any(op.get("body") == "/approved" for op in ops)
+	assert not any(op.get("op") == "remove_label" for op in ops)
+
+
+def test_watchdog_close_recheck_requires_the_kind2_phase_label() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	marker_check = main.index("detail=watchdog_marker_")
+	phase_check = main.index("detail=watchdog_phase_moved")
+	assert marker_check < phase_check
+	assert 'if [ "${recheck_marker_kind}" = "2" ]' in main and '"ai:validating"' in main[marker_check:phase_check]

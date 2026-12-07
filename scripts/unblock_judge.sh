@@ -4053,6 +4053,22 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=block_state_changed detail=watchdog_marker_$(printf '%s' "${recheck_marker_state}" | tr -cd 'a-z_' | cut -c1-20)"
 					return 0
 				fi
+				# A kind-2 marker (dedicated phase past its budget) holds only while
+				# the item still carries one of those phase labels: a phase that
+				# moved on during the judge run is no longer that stall. Kinds 3
+				# and 4 stay bound to the current head above.
+				local recheck_marker_kind
+				recheck_marker_kind="$(jq -r --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
+					[.[]? | select(type == "object" and (.user.login // "") == $login)
+						| {created: (.created_at // ""), m: ((.body // "") | split("\n") | map(rtrimstr("\r") | gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (last // "")
+							| capture("^<!-- ai:pipeline-watchdog-route:v1 item=(?<item>[1-9][0-9]*) kind=(?<kind>[1-7]) ")?)}
+						| select(.m.item == $item)] | sort_by(.created) | (last.m.kind // "")' "${RUNTIME_DIR}/item_comments_watchdog_recheck.json" 2>/dev/null || true)"
+				if [ "${recheck_marker_kind}" = "2" ] && ! jq -e '[.labels[]?.name] | any(. == "ai:validating" or . == "ai:validation-fixing"
+					or . == "ai:security-pass" or . == "ai:security-pass-fixing" or . == "ai:implementation-failed"
+					or . == "ai:waiting-on-dependency")' "${RUNTIME_DIR}/item_recheck.json" >/dev/null 2>&1; then
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=block_state_changed detail=watchdog_phase_moved"
+					return 0
+				fi
 			fi
 		fi
 	fi

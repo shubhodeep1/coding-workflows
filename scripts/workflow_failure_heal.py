@@ -9053,9 +9053,12 @@ def compose_issue_body(
 	parts.append(f"- **Heal intake run:** {intake_run_url}")
 	parts.append("")
 	# #10642: an unblock_harness report's evidence is the judge's harness change text.
-	if payload.get("source_kind") in ("autofix_failure", "unblock_harness") and payload.get("failure_evidence"):
+	# #10796: a pipeline_stall report's evidence is its route history and poller lines.
+	if payload.get("source_kind") in ("autofix_failure", "unblock_harness", "pipeline_stall") and payload.get("failure_evidence"):
 		if payload.get("source_kind") == "unblock_harness":
 			parts.append("<details open><summary>Change needed in the harness, from the unblock judge (UNTRUSTED, routing-neutralized)</summary>")
+		elif payload.get("source_kind") == "pipeline_stall":
+			parts.append("<details open><summary>Route history and poller lines from the pipeline watchdog (UNTRUSTED, routing-neutralized)</summary>")
 		else:
 			parts.append("<details><summary>Failure evidence from the reporting run (UNTRUSTED, routing-neutralized)</summary>")
 		parts.append("")

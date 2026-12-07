@@ -253,7 +253,9 @@ CLARIFY_STOPS = ("clarify-failed", "clarify-respond-failed", "plan-failed")
 GUARD_STOPS = ("scope-blocked", "destructive-blocked")
 # Issue stops whose reset posts `/approved` (or re-plans); with an open
 # implementation PR the reset goes to that PR instead (#9809).
-EXISTING_PR_ROUTED_STOPS = ("needs-human", "blocked", "implement-diagnose-failed") + GUARD_STOPS
+# #10796: a watchdog-stall issue (kind 2: validating, security pass) usually has
+# an open PR, where `/approved` does nothing; route it through that PR.
+EXISTING_PR_ROUTED_STOPS = ("needs-human", "blocked", "implement-diagnose-failed", "watchdog-stall") + GUARD_STOPS
 IMPL_PR_TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 CLOSED_LABEL = "ai:unblock-closed"
 SECURITY_LABEL = "ai:security"
