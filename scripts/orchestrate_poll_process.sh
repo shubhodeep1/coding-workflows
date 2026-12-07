@@ -46850,7 +46850,7 @@ run_review_dead_pr_retry_pass() {
 
 <!-- ${REVIEW_DEAD_PR_RETRY_MARKER_TAG} head=${head} n=${next} at=${now} run=${out_run} void=1 -->"
 						# gh-loop-ok: void edit of this tick's own marker after a failed dispatch
-						if GH_RETRY_IDEMPOTENT=true gh_retry gh api "repos/${repo}/issues/comments/${marker_id}" -X PATCH -f body="${body}" >/dev/null 2>&1; then
+						if gh_retry gh api "repos/${repo}/issues/comments/${marker_id}" -X PATCH -f body="${body}" >/dev/null 2>&1; then
 							void_state="written"
 						fi
 					fi
