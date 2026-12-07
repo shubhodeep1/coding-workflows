@@ -12,13 +12,16 @@ Text-based on purpose: no PyYAML needed.
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import changelog_fragment_or_text, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HELPERS = REPO_ROOT / "scripts" / "gh_helpers.sh"
@@ -560,7 +563,8 @@ def test_new_variables_are_documented_in_readme() -> None:
 
 
 def test_log_prefixes_are_registered() -> None:
-	fragment = (REPO_ROOT / "agents.d" / "10567-poll-pat-budget.md").read_text()
+	# Fold-safe: a release fold deletes both fragments after writing them into agents.md / CHANGELOG.md.
+	fragment = fragment_or_agents_text(REPO_ROOT / "agents.d" / "10567-poll-pat-budget.md")
 	for prefix in ("GH_PAT_STEP_CALLS", "POLL_BUDGET_DEFER", "POLL_IDLE_SWEEP"):
 		assert f"LOG_PREFIX.name={prefix}" in fragment, prefix
-	assert os.path.exists(REPO_ROOT / "changelog.d" / "10567-poll-pat-budget.md")
+	assert "The poll job spends less of the shared GH_PAT budget." in changelog_fragment_or_text(REPO_ROOT / "changelog.d" / "10567-poll-pat-budget.md")

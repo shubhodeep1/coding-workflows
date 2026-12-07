@@ -19,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import changelog_fragment_or_text, documents_section, fragment_or_agents_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "review_findings_record.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
@@ -571,11 +574,18 @@ def test_workflow_steps_contract() -> None:
 
 def test_ci_and_docs_wiring() -> None:
 	assert "tests/test_review_chatgpt_findings_record.py" in CI.read_text(encoding="utf-8")
-	fragment = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Review pipeline consolidator + ledger contract" -->' in fragment
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in fragment
+	fragment = fragment_or_agents_text(AGENTS_FRAGMENT)
+	assert documents_section(fragment, "Review pipeline consolidator + ledger contract")
+	assert documents_section(fragment, "Stable log prefixes (contractual)")
 	assert "LOG_PREFIX.name=REVIEW_FINDINGS_RECORD" in fragment
-	assert "Refs #8969" in CHANGELOG_FRAGMENT.read_text(encoding="utf-8")
+	changelog = changelog_fragment_or_text(CHANGELOG_FRAGMENT)
+	# Entry-specific: "Refs #8969" alone also matches other trial-plan entries in CHANGELOG.md,
+	# so the reference must sit inside this entry (headline up to the next entry bullet).
+	headline = "Review findings record for the ChatGPT reviewer trial."
+	assert headline in changelog
+	start = changelog.index(headline)
+	end = changelog.find("\n- ", start)
+	assert "Refs #8969" in changelog[start:end if end != -1 else len(changelog)]
 
 
 def test_passthrough_only_issues_file_is_not_a_consolidator_run(tmp_path: Path) -> None:
