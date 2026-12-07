@@ -984,6 +984,18 @@ def test_repo_checks_refuses_decoded_nul_deep_json_and_missing_app_service() -> 
 			message = str(excinfo.value)
 			assert f"/env_overrides/{key}" in message and "PLAIN_OK" not in message
 			assert "secret-cmd" not in message
+	# A decoded object, or a list with a non-string entry, is not the list of strings
+	# custom_tests / skip_tests holds; the message names nesting depth and shape.
+	for key in ("CUSTOM_TESTS_JSON", "SKIP_TESTS_JSON"):
+		for bad in ('{"secret-cmd one": 1}', '["pytest -q", ["secret-cmd two"]]', '["pytest -q", 1]'):
+			with pytest.raises(module.ManifestSafetyError) as excinfo:
+				module.enforce_validate_env_override_values(
+					{"type": "python-mongo-repo-checks", "env_overrides": {key: bad, "PLAIN_OK": "1"}}
+				)
+			message = str(excinfo.value)
+			assert f"/env_overrides/{key}" in message and "PLAIN_OK" not in message
+			assert "secret-cmd" not in message
+			assert "list of strings" in message and "nested too deeply" in message
 	# An APP_SERVICE override with no APP_SERVICE assignment in validate.env lets an
 	# inherited APP_SERVICE reach the driver; the verifier requires APP_SERVICE="app".
 	repo_checks = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
