@@ -907,12 +907,15 @@ stage_self_repo_validation_renderer_entry()
 # filter newer than that renderer then failed with "No filter named
 # 'validate_env_literal'". The renderer and its templates are one unit, so
 # consumer runs without an explicit target now stage the renderer from the
-# same support checkout (SUPPORT_PRIMARY_ROOT only, never the per-file main
-# fallback, so a main renderer is never paired with ref templates). This
-# pairs the renderer with every template the ref supplies; a template the
-# ref lacks still falls back per file, as before. When that ref has no
-# renderer (an older pin), the earlier preserve rule keeps a regular
-# consumer copy. The destination guard matches the self-repo function above
+# same support checkout. When the ref has a renderer it is copied only from
+# SUPPORT_PRIMARY_ROOT, never the per-file main fallback, so a main renderer
+# is never paired with that ref's templates. This pairs the renderer with
+# every template the ref supplies; a template the ref lacks still falls back
+# per file, as before. When that ref has no renderer (an older pin), the
+# earlier preserve rule applies unchanged: it keeps a regular consumer copy,
+# and when the consumer has none it keeps that rule's per-file main fallback
+# (templates the older ref lacks come from main the same way). The
+# destination guard matches the self-repo function above
 # and runs before either branch, so a symlinked or non-file renderer path
 # fails closed on older pins too instead of being chmod'ed through and later
 # run on the host.
