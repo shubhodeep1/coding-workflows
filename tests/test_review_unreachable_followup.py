@@ -199,9 +199,12 @@ def test_workflow_file_finding_recorded_once_and_followup_created(tmp_path: Path
 
 	sync = _run_sync(tmp_path)
 	calls = _gh_calls(tmp_path)
-	assert len(calls) == 1
-	assert calls[0].startswith("issue create")
-	assert "--label ai:clarification" in calls[0]
+	# Issue #10564: no recorded number, so one lookup runs before the create.
+	assert len(calls) == 2
+	assert calls[0].startswith("issue list")
+	assert "ai:clarification" not in calls[0]
+	assert calls[1].startswith("issue create")
+	assert "--label ai:clarification" in calls[1]
 	assert "REVIEW_UNREACHABLE pr=4242 round=1 findings=1 followup=777 outcome=recorded" in sync.stdout
 	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
 	assert "Refs #4242" in body
@@ -221,7 +224,7 @@ def test_next_round_same_finding_no_second_issue_no_fix_round(tmp_path: Path) ->
 	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
 	_run_ledger(tmp_path, block, 1)
 	_run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 1
+	assert len(_gh_calls(tmp_path)) == 2
 	first_persist = _entry_fields(tmp_path)["PERSIST_COUNT"]
 
 	_run_ledger(tmp_path, block, 2)
@@ -236,7 +239,7 @@ def test_next_round_same_finding_no_second_issue_no_fix_round(tmp_path: Path) ->
 	assert "=== ISSUE 001 ===" not in issues
 	assert "FOLLOWUP: #777" in issues
 	sync = _run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 1
+	assert len(_gh_calls(tmp_path)) == 2
 	assert "findings=0 followup=777 outcome=skipped" in sync.stdout
 
 
@@ -249,8 +252,9 @@ def test_new_finding_appends_to_existing_followup(tmp_path: Path) -> None:
 	_run_ledger(tmp_path, second, 2)
 	sync = _run_sync(tmp_path)
 	calls = _gh_calls(tmp_path)
-	assert len(calls) == 2
-	assert calls[1].startswith("issue comment 777")
+	# A recorded number means no lookup: only the comment is added.
+	assert len(calls) == 3
+	assert calls[2].startswith("issue comment 777")
 	assert "findings=1 followup=777 outcome=recorded" in sync.stdout
 	assert "dot_directory" in _ledger_text(tmp_path)
 
@@ -267,7 +271,7 @@ def test_security_finding_on_unreachable_file_stays_blocking(tmp_path: Path) -> 
 
 	sync = _run_sync(tmp_path)
 	assert "outcome=recorded" in sync.stdout
-	assert _gh_calls(tmp_path)[0].startswith("issue create")
+	assert any(call.startswith("issue create") for call in _gh_calls(tmp_path))
 	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
 	assert "keeps the PR blocked" in body
 
@@ -372,7 +376,7 @@ def test_switch_off_output_identical(tmp_path: Path) -> None:
 	assert not (root / "runtime" / "review_unreachable_new.tsv").exists()
 	sync = _run_sync(root, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
 	assert _gh_calls(root) == []
-	assert "outcome=skipped" in sync.stdout
+	assert "outcome=skipped nonactionable=0" in sync.stdout
 
 
 def test_protected_prefix_rule_matches_commit_guard() -> None:
@@ -619,10 +623,13 @@ def test_orphan_create_recovers_number_without_second_issue(tmp_path: Path) -> N
 	_run_ledger(tmp_path, _issue_block("001", "prompts/mode-x.txt", "CORRECTNESS & LOGIC"), 1, IS_WORKFLOW_SOURCE_REPO="false")
 	bin_dir = _fake_gh(tmp_path)
 	gh = bin_dir / "gh"
+	# The issue is listed only once the create has run: the pre-create lookup
+	# (issue #10564) finds nothing, the recovery lookup finds 778.
+	created_flag = tmp_path / "created.flag"
 	gh.write_text(
 		gh.read_text(encoding="utf-8").replace(
 			'echo "https://github.com/octo/repo/issues/777"; fi',
-			'echo "created"; fi\nif [ "$1 $2" = "issue list" ]; then echo 778; fi',
+			f'touch "{created_flag}"; echo "created"; fi\nif [ "$1 $2" = "issue list" ] && [ -f "{created_flag}" ]; then echo 778; fi',
 		),
 		encoding="utf-8",
 	)
@@ -641,7 +648,7 @@ def test_orphan_create_recovers_number_without_second_issue(tmp_path: Path) -> N
 	assert "followup=778 outcome=recorded" in sync.stdout
 	assert "UNREACHABLE_FOLLOWUP_ISSUE: 778" in _ledger_text(tmp_path)
 	calls = _gh_calls(tmp_path)
-	assert [call.split()[:2] for call in calls] == [["issue", "create"], ["issue", "list"]]
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"], ["issue", "list"]]
 
 
 def test_resumed_rows_keep_reviewer_text(tmp_path: Path) -> None:
@@ -807,3 +814,415 @@ def test_unavailable_ci_context_marks_no_new_finding_unreachable(tmp_path: Path)
 	context.write_text("", encoding="utf-8")
 	_run_ledger(tmp_path, block, 2, IS_WORKFLOW_SOURCE_REPO="false", PR_CHECK_RUNS_CONTEXT_FILE=str(context))
 	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+
+
+# Issue #10438: findings with no repository change site (`CHANGE_SITE: none`).
+
+
+def _mark_no_change_site(block: str, suggested: str | None = None) -> str:
+	marked = block.replace("CLASSIFICATION: must-fix\n", "CLASSIFICATION: must-fix\nCHANGE_SITE: none\n", 1)
+	if suggested is not None:
+		marked = marked.replace("  Add the guard.\n", f"  {suggested}\n", 1)
+	return marked
+
+
+def _tsv_rows(root: Path, name: str) -> list[str]:
+	path = root / "runtime" / name
+	return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def test_no_change_site_finding_on_unreachable_path_becomes_author_note(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _mark_no_change_site(
+		_issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"),
+		"Note the hook sync in the PR body, see #10249 @someone <b>x</b>.",
+	)
+	result = _run_ledger(tmp_path, block, 1)
+	fields = _entry_fields(tmp_path)
+	assert fields["STATUS"] == "accepted-residual"
+	assert "UNREACHABLE" not in _ledger_text(tmp_path)
+	assert "accepted_residual_added=0" in result.stderr
+	issues = _issues(tmp_path)
+	assert "=== RESIDUAL ISSUE 001 ===" in issues
+	assert "=== ISSUE 001 ===" not in issues
+	assert "UNREACHABLE" not in issues
+	assert _tsv_rows(tmp_path, "review_unreachable_new.tsv") == []
+	assert _tsv_rows(tmp_path, "review_unreachable_all.tsv") == []
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 1
+	assert notes[0].split("\t")[1:5] == [".github/workflows/ci.yml", "3", "NAMING / BACKWARD COMPATIBILITY", "high"]
+
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+	assert "findings=0 followup=none outcome=skipped author_notes=1" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Author-side notes (no repository change site)")
+	assert "Unreachable findings" not in summary
+	assert "Note the hook sync in the PR body, see 10249 someone bx/b." in summary
+	for forbidden in ("#", "@", "<", ">"):
+		assert forbidden not in summary.split("\n", 1)[1]
+
+	# The note repeats while the finding persists; still no follow-up issue.
+	_run_ledger(tmp_path, block, 2)
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	assert len(_tsv_rows(tmp_path, "review_no_change_site_notes.tsv")) == 1
+	_run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+
+
+def test_ordinary_unreachable_finding_still_filed(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY")
+	_run_ledger(tmp_path, block, 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+	assert "=== UNREACHABLE ISSUE 001 ===" in _issues(tmp_path)
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	sync = _run_sync(tmp_path)
+	calls = _gh_calls(tmp_path)
+	# Issue #10564: no recorded number, so one lookup runs before the create.
+	assert len(calls) == 2
+	assert calls[0].startswith("issue list")
+	assert calls[1].startswith("issue create")
+	assert "findings=1 followup=777 outcome=recorded author_notes=0" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "Author-side notes" not in summary
+
+
+def test_no_change_site_marker_keeps_security_hold(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _mark_no_change_site(_issue_block("001", ".github/workflows/ci.yml", "SECURITY & INPUT VALIDATION"))
+	_run_ledger(tmp_path, block, 1)
+	fields = _entry_fields(tmp_path)
+	assert fields["STATUS"] == "unreachable"
+	assert fields["UNREACHABLE_SECURITY"] == "true"
+	assert "=== ISSUE 001 ===\nUNREACHABLE: security-hold\n" in _issues(tmp_path)
+	all_rows = _tsv_rows(tmp_path, "review_unreachable_all.tsv")
+	assert len(all_rows) == 1 and all_rows[0].split("\t")[4] == "true"
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	sync = _run_sync(tmp_path)
+	# Issue #10564: one lookup runs before the create; the security finding
+	# is still filed in the follow-up issue.
+	calls = _gh_calls(tmp_path)
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"]]
+	assert "author_notes=0" in sync.stdout
+
+
+# Issue #10680: a finding the consolidator rated non-actionable on a path the
+# editor cannot change is listed as an author-side note, not filed.
+
+
+def _mark_nonactionable(block: str, suggested: str | None = None) -> str:
+	marked = block.replace(
+		"CLASSIFICATION: must-fix\n",
+		"CLASSIFICATION: non-actionable\nREJECTION_KIND: reviewer-wrong\nNOTES:\n  No change needed beyond ISSUE 001.\n",
+		1,
+	)
+	if suggested is not None:
+		marked = marked.replace("  Add the guard.\n", f"  {suggested}\n", 1)
+	return marked
+
+
+def test_nonactionable_note_listed_and_counted(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _mark_nonactionable(
+		_issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"),
+		"Leave the workflow as it is.",
+	)
+	_run_ledger(tmp_path, block, 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	assert "UNREACHABLE" not in _ledger_text(tmp_path)
+	assert _tsv_rows(tmp_path, "review_unreachable_new.tsv") == []
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 1 and notes[0].split("\t")[6] == "nonactionable"
+
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+	assert "findings=0 followup=none outcome=skipped author_notes=1 nonactionable=1" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Author-side notes (no repository change site)")
+	assert "Leave the workflow as it is." in summary
+	assert " - rated non-actionable by the review consolidator" in summary
+	assert "rejected by the review consolidator" in summary
+
+
+def test_nonactionable_and_no_change_site_notes_counted_together(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	no_site = _mark_no_change_site(_issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"))
+	nonactionable = _mark_nonactionable(
+		_issue_block("002", ".github/workflows/ci.yml", "CORRECTNESS").replace("LINES: 3\n", "LINES: 1\n", 1)
+	)
+	_run_ledger(tmp_path, no_site + nonactionable, 1)
+	assert _tsv_rows(tmp_path, "review_unreachable_new.tsv") == []
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 2
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+	assert "author_notes=2 nonactionable=1" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.count(" - rated non-actionable by the review consolidator") == 1
+
+
+def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	plain = _issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY")
+	_run_ledger(tmp_path, plain, 1)
+	_run_sync(tmp_path)
+	# Issue #10564: one lookup plus the create in round 1.
+	assert len(_gh_calls(tmp_path)) == 2
+	# Round 2 adds the marker: the sticky unreachable entry from the older
+	# ledger is kept as is and no second issue is opened.
+	result = _run_ledger(tmp_path, _mark_no_change_site(plain), 2)
+	assert "ledger_reset=0" in result.stderr
+	fields = _entry_fields(tmp_path)
+	assert fields["STATUS"] == "unreachable"
+	assert fields["UNREACHABLE_FOLLOWUP"] == "#777"
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	sync = _run_sync(tmp_path)
+	assert len(_gh_calls(tmp_path)) == 2
+	assert "findings=0 followup=777 outcome=skipped author_notes=0" in sync.stdout
+
+
+def test_no_change_site_marker_inert_on_reachable_path(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _mark_no_change_site(_issue_block("001", "scripts/x.sh", "NAMING / BACKWARD COMPATIBILITY"))
+	_run_ledger(tmp_path, block, 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "NEW"
+	assert _issues(tmp_path) == block
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	# Switched off, the marker is never read.
+	root = tmp_path / "off"
+	_seed_repo(root)
+	off_block = _mark_no_change_site(_issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"))
+	_run_ledger(root, off_block, 1, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
+	assert _entry_fields(root)["STATUS"] == "NEW"
+	assert _issues(root) == off_block
+
+
+def test_editor_prompt_lists_author_note_paths(tmp_path: Path) -> None:
+	# Issue #10438: an author-side note's anchor path is not in
+	# review_unreachable_all.tsv; the scope note must still list it, with a
+	# reason the post-editor-summary step does not count as sandbox-excluded.
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.claude/hooks/x.py\t1\tNAMING / BACKWARD COMPATIBILITY\tmed\tNote it\niss_b\tbad path\t1\tX\tmed\tNote\n",
+		encoding="utf-8",
+	)
+	driver = tmp_path / "note_driver.sh"
+	driver.write_text(
+		_extract_shell_function(APPLY_FIXES, "_review_unreachable_editor_scope_note")
+		+ 'printf "A%s\\nB\\n" "$(_review_unreachable_editor_scope_note)"\n',
+		encoding="utf-8",
+	)
+	env = os.environ.copy()
+	env["RUNTIME_DIR"] = str(runtime)
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	on = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert "- .claude/hooks/x.py" in on
+	assert "bad path" not in on
+	assert '"author-side note (no repository change site)"' in on
+	assert "unreachable paths, recorded" not in on
+	env["REVIEW_UNREACHABLE_FOLLOWUP_ENABLED"] = "false"
+	off = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert off == "A\nB\n"
+
+
+def test_editor_prompt_nonactionable_sentence_gated_on_rows(tmp_path: Path) -> None:
+	# Issue #10680: the non-actionable sentence appears only when a note row
+	# carries the seventh field `nonactionable`.
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	notes = runtime / "review_no_change_site_notes.tsv"
+	driver = tmp_path / "note_driver.sh"
+	driver.write_text(
+		_extract_shell_function(APPLY_FIXES, "_review_unreachable_editor_scope_note")
+		+ 'printf "A%s\\nB\\n" "$(_review_unreachable_editor_scope_note)"\n',
+		encoding="utf-8",
+	)
+	env = os.environ.copy()
+	env["RUNTIME_DIR"] = str(runtime)
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	sentence = "rated non-actionable on these files are listed the same way"
+	notes.write_text("iss_a\t.claude/hooks/x.py\t1\tNAMING\tmed\tNote it\n", encoding="utf-8")
+	plain = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert "no follow-up issue is opened. Do not edit these files" in plain
+	assert sentence not in plain
+	notes.write_text("iss_a\t.claude/hooks/x.py\t1\tNAMING\tmed\tNote it\tnonactionable\n", encoding="utf-8")
+	marked = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert sentence in marked
+	assert '"author-side note (no repository change site)"' in marked
+
+
+def test_nonactionable_sentence_counts_rows_past_cap(tmp_path: Path) -> None:
+	# Issue #10680: a non-actionable row past the 20-row cap still gets the
+	# explanatory sentence and is counted on the omitted-rows line.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	rows = "".join(
+		f"iss_{i:02d}\t.github/workflows/ci.yml\t{i}\tNAMING\tlow\tNote {i}\n" for i in range(20)
+	)
+	rows += "iss_99\t.github/workflows/ci.yml\t99\tCORRECTNESS\tlow\tLate note\tnonactionable\n"
+	(runtime / "review_no_change_site_notes.tsv").write_text(rows, encoding="utf-8")
+	sync = _run_sync(tmp_path)
+	assert "author_notes=21 nonactionable=1" in sync.stdout
+	summary = (runtime / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "rejected by the review consolidator" in summary
+	assert "- 1 more author-side note(s) not listed here" in summary
+	assert "- 1 of them rated non-actionable by the review consolidator." in summary
+
+
+def test_author_note_summary_disarms_urls(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tSee https://evil.example/x and www.evil.example for details.\n"
+		# Interleaved characters the filter strips must not rebuild a URL.
+		"iss_b\t.github/workflows/ci.yml\t4\tNAMING / BACKWARD COMPATIBILITY\thigh\tAlso https:?//evil2.example and ww!w.evil3.example here.\n"
+		# A word character before www. (no \b boundary) must still be disarmed.
+		"iss_c\t.github/workflows/ci.yml\t5\tNAMING / BACKWARD COMPATIBILITY\thigh\tThen _www.evil4.example too.\n",
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=3" in sync.stdout
+	assert _gh_calls(tmp_path) == []
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "Author-side notes" in summary
+	assert "://" not in summary
+	assert "www." not in summary
+	assert "evil.example/x" in summary
+	assert "evil2.example" in summary and "evil3.example" in summary
+	assert "evil4.example" in summary
+
+
+def test_author_note_summary_disarms_urls_in_label_fields(tmp_path: Path) -> None:
+	# Lens, severity and line range are rendered outside a code span and pass
+	# through the parser as given, so they are disarmed like the summary.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.github/workflows/ci.yml\thttps://evil5.example\tSee https://evil.example/x\twww.evil2.example\tNote.\n"
+		"iss_b\t.github/workflows/ci.yml\t3\tCORRECTNESS & LOGIC\thigh\tPlain note.\n",
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=2" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "://" not in summary
+	assert "www." not in summary
+	assert "evil.example/x" in summary and "evil2.example" in summary and "evil5.example" in summary
+	assert "- CORRECTNESS & LOGIC (high): Plain note." in summary
+
+
+def test_author_note_summary_drops_ampersand(tmp_path: Path) -> None:
+	# Free-text summaries drop "&", so no character reference (for example
+	# "&commat;user" or "&#35;1234") reaches the PR comment renderer.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tPing &commat;user about &#35;1234 and &num;99.\n",
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=1" in sync.stdout
+	assert _gh_calls(tmp_path) == []
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "Ping commatuser about 351234 and num99." in summary
+	assert "&" not in summary.split("\n", 1)[1]
+
+
+def test_author_note_summary_counts_rows_past_the_cap(tmp_path: Path) -> None:
+	# More than 20 notes: 20 are listed, the rest are counted in the comment,
+	# and the anchor path sits in a code span so it is never autolinked.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"".join(f"iss_{n:02d}\twww.example/x.yml\t{n}\tNAMING / BACKWARD COMPATIBILITY\tmed\tNote {n}.\n" for n in range(23)),
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=23" in sync.stdout
+	assert _gh_calls(tmp_path) == []
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.count("(anchor `www.example/x.yml` lines") == 20
+	assert "- 3 more author-side note(s) not listed here" in summary
+
+
+def test_author_note_count_skips_rows_the_render_drops(tmp_path: Path) -> None:
+	# The log count uses the render's six-field rule, so a malformed row is
+	# neither shown nor counted.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tNote.\n"
+		"iss_b\tshort\trow\n",
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=1" in sync.stdout
+	assert "may be cut" not in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.count("(anchor `") == 1
+
+
+def _simulate_ledger_cache_miss(root: Path, block: str, iteration: int) -> None:
+	# The ledger survives between runs only through actions/cache; a cache
+	# miss starts the next run with no ledger, so no recorded number.
+	(root / LEDGER_REL).unlink()
+	_run_ledger(root, block, iteration)
+	assert "UNREACHABLE_FOLLOWUP_ISSUE" not in _ledger_text(root)
+	log = root / "gh_calls.log"
+	if log.exists():
+		log.unlink()
+
+
+def test_missing_ledger_number_comments_on_existing_followup(tmp_path: Path) -> None:
+	# Issue #10564: a lost ledger must not open a second follow-up issue.
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
+	_run_ledger(tmp_path, block, 1)
+	_run_sync(tmp_path)
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in _ledger_text(tmp_path)
+
+	_simulate_ledger_cache_miss(tmp_path, block, 2)
+	sync = _run_sync_with(tmp_path, _write_gh(tmp_path, "created", "echo 777"), 2)
+	calls = _gh_calls(tmp_path)
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "comment"]]
+	assert calls[1].startswith("issue comment 777")
+	assert not any(call.startswith("issue create") for call in calls)
+	assert "followup=777 outcome=recorded" in sync.stdout
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in _ledger_text(tmp_path)
+
+
+def test_missing_ledger_number_no_match_creates_after_lookup(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
+	_run_ledger(tmp_path, block, 1)
+	sync = _run_sync_with(tmp_path, _write_gh(tmp_path, "https://github.com/octo/repo/issues/777", "true"), 1)
+	calls = _gh_calls(tmp_path)
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"]]
+	assert "followup=777 outcome=recorded" in sync.stdout
+	assert "lookup_failed" not in sync.stdout
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in _ledger_text(tmp_path)
+
+
+def test_plain_path_lookup_failure_still_creates(tmp_path: Path) -> None:
+	# Without the orphan sentinel a failed lookup falls back to the create,
+	# so a lookup outage never holds findings back.
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
+	_run_ledger(tmp_path, block, 1)
+	sync = _run_sync_with(tmp_path, _write_gh(tmp_path, "https://github.com/octo/repo/issues/777", "exit 1"), 1)
+	calls = _gh_calls(tmp_path)
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"]]
+	assert "lookup_failed=1" in sync.stdout
+	assert "orphan_lookup_failed" not in sync.stdout
+	assert "followup=777 outcome=recorded" in sync.stdout
+	ledger = _ledger_text(tmp_path)
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in ledger
+	assert "orphan" not in ledger

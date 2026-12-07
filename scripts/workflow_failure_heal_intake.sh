@@ -111,6 +111,26 @@
 #      issue list only (dedup is per fingerprint across consumers, so the
 #      source repository's list is not read), one comment POST on the
 #      tracking issue, and on a duplicate one occurrence POST.
+#      Duplicate-issue gate (docs/plans/issue-dedup-gate-plan.md, Phase 2,
+#      Refs #10644): after the scope guard permits creation and before the
+#      create, scripts/issue_dedup_gate.py `check --creator heal_intake` is
+#      asked whether the failure already has an open issue or PR, or a merged
+#      fix (ISSUE_DEDUP_GATE_ENABLED / ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED,
+#      default on; off runs nothing and the create is unchanged):
+#        create                        -> issue as above
+#        duplicate (gate)              -> occurrence comment on the target
+#          (`issue-dedup-gate:occurrence:v1` marker, once per key + run) and
+#          the source / routing comment (`duplicate`), no issue
+#        already-fixed (gate)          -> source / routing comment
+#          (`already-fixed`) + Telegram DEBUG, no issue
+#        previous fix did not hold / hold expired -> issue with a note line
+#        held                          -> signed held:v1 comment on the heal
+#          queue issue (scripts/workflow_failure_heal_queue.sh held-upsert),
+#          source comment `held`, no issue; the hourly recovery-scan job
+#          replays it (held-replay) until a final decision. validation_failure
+#          and identity-bound kinds are never held: they are opened unchecked.
+#      A missing gate script, a failed run or unusable output means create.
+#      Every gate path logs one `dedup_gate creator=heal_intake` line.
 #
 # The opened issue is a normal issue, so the existing clarify -> plan ->
 # implement -> review pipeline picks it up. This script never pushes code.
@@ -213,6 +233,11 @@
 #                                         (default ${RUNTIME_DIR}/report_identity.jwt)
 #   WORKFLOW_HEAL_REPORT_IDENTITY_STATE   present | absent | malformed (default absent),
 #                                         set by the workflow's materialize step
+#   ISSUE_DEDUP_GATE_SCRIPT               duplicate-issue gate CLI (default
+#                                         scripts/issue_dedup_gate.py; a test hook)
+#   ISSUE_DEDUP_GATE_HELD_KEY, ISSUE_DEDUP_GATE_HELD_FIRST_AT
+#                                         set only by the queue script's held-replay
+#                                         from a verified held marker (default empty)
 #   WORKFLOW_HEAL_OIDC_JWKS_FILE          test hook: read the JWKS from this file instead of
 #                                         fetching it (default empty)
 #   HEAL_INTAKE_SCOPE_GUARD_ENABLED       default "true": issue creation is enabled, and then
@@ -746,6 +771,12 @@ if [ "${SOURCE_KIND}" = "synced_security_finding" ] || [ "${SOURCE_KIND}" = "syn
 		_report_auth_reject "release_mismatch"
 	fi
 fi
+# An unblock_harness report (#10642) names no escalation label, so binding has
+# no label proof for it: it needs a verified identity (bound to the consumer's
+# unblock_judge.yml run) whatever WORKFLOW_HEAL_REQUIRE_REPORT_AUTH says.
+if [ "${SOURCE_KIND}" = "unblock_harness" ] && [ "${REPORT_AUTH}" != "verified" ]; then
+	_report_auth_reject "unblock_harness_identity_required"
+fi
 # An alert_triage report (#9394 phase 2) comes only from this repository's own
 # alert-triage.yml run: the source must be this repository and the report must
 # carry a verified OIDC identity (verify-report-identity binds it to
@@ -842,10 +873,11 @@ if [ "${REPORT_AUTH}" != "event" ]; then
 	BIND_ISSUE_FILE="${RUNTIME_DIR}/bind_issue.json"
 	BIND_PULL_FILE="${RUNTIME_DIR}/bind_pull.json"
 	BIND_ARGS=(--payload-json "${PAYLOAD_FILE}" --jobs-dir "${JOBS_DIR}")
-	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ]; then
+	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ] || [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 		if [[ "${ISSUE_NUMBER}" =~ ^[0-9]+$ ]] && gh_api_json_to_file "${BIND_ISSUE_FILE}" gh api "repos/${SOURCE_REPO}/issues/${ISSUE_NUMBER}" 2>/dev/null; then
 			BIND_ARGS+=(--issue-json "${BIND_ISSUE_FILE}")
-			if ! jq -e --arg l "${LABEL}" '[.labels[]? | if type == "object" then .name else . end] | index($l) != null' "${BIND_ISSUE_FILE}" >/dev/null 2>&1; then
+			# An unblock_harness report (#10642) names no label, so there is none to check.
+			if [ "${SOURCE_KIND}" != "unblock_harness" ] && ! jq -e --arg l "${LABEL}" '[.labels[]? | if type == "object" then .name else . end] | index($l) != null' "${BIND_ISSUE_FILE}" >/dev/null 2>&1; then
 				# The label may have been removed since the report; its
 				# labeled event still proves the escalation happened.
 				BIND_EVENTS_FILE="${RUNTIME_DIR}/bind_events.json"
@@ -885,7 +917,8 @@ if [ "${REPORT_AUTH}" != "event" ]; then
 	# earlier run it rejects. A release_blocker's claimed gate runs must belong
 	# to this repository and have failed (bind-report: no_bound_runs otherwise).
 	BIND_RUNS_HERE=false
-	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ] || [ "${SOURCE_KIND}" = "release_blocker" ]; then
+	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ] || [ "${SOURCE_KIND}" = "release_blocker" ] \
+		|| [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 		BIND_RUNS_HERE=true
 	fi
 	while [ "${BIND_RUNS_HERE}" = "true" ] && IFS= read -r bind_run_id; do
@@ -1141,8 +1174,11 @@ _heal_intake_scope_guard_permits_create()
 	if [ ! -s "${scope_guard_body_file}" ]; then
 		# Name the cause: a missing/empty composed body is not a marker problem.
 		scope_guard_status="body_missing"
-	elif jq -n --rawfile body "${scope_guard_body_file}" --arg label "${HEAL_LABEL}" \
-		'{body: $body, author_login: "heal-intake-precreate", pipeline_login: "heal-intake-precreate", labels: [$label], last_edited_at: null}' \
+	# `$lbl`, not `$label`: jq 1.6 rejects the keyword `label` as a variable
+	# name (a compile error that read as status=unavailable and refused every
+	# create); jq 1.7+ accepts both, so the input JSON is unchanged.
+	elif jq -n --rawfile body "${scope_guard_body_file}" --arg lbl "${HEAL_LABEL}" \
+		'{body: $body, author_login: "heal-intake-precreate", pipeline_login: "heal-intake-precreate", labels: [$lbl], last_edited_at: null}' \
 		> "${scope_guard_input}" 2>/dev/null; then
 		scope_guard_status="$(PYTHONDONTWRITEBYTECODE=1 python3 "${HEAL_PY}" heal-scope verify --input-json "${scope_guard_input}" 2>/dev/null \
 			| jq -r '.status // empty' 2>/dev/null || true)"
@@ -2133,6 +2169,7 @@ while IFS=$'\t' read -r run_id run_url; do
 		fi
 		RAW_LOG="${LOG_DIR}/run-${run_id}-job-${job_id}.raw"
 		FILTERED_LOG="${LOG_DIR}/run-${run_id}-job-${job_id}.txt"
+		job_last_snapshot=""
 		# Job logs carry ANSI colour codes; without --allow-escape-sequences gh
 		# refuses the body ("the response contains terminal escape sequences")
 		# even when stdout is a file, and every job read as "(job log
@@ -2167,6 +2204,14 @@ while IFS=$'\t' read -r run_id run_url; do
 						;;
 				esac
 			fi
+			# Issue #10495: a job whose log names a lost runner carries the last
+			# RUNNER_RESOURCE_SNAPSHOT line (or none) into the heal issue. Read
+			# from RAW_LOG (the tail filter can cut it) before it is removed; no
+			# API call. Empty for every other job, so their issues are unchanged.
+			job_last_snapshot="$(python3 "${HEAL_PY}" runner-resource-snapshot --log-file "${RAW_LOG}" 2>/dev/null || true)"
+			if [ -n "${job_last_snapshot}" ]; then
+				log "runner_lost_snapshot source=${SOURCE_REPO} run=${run_id} job=${job_id} last_snapshot=${job_last_snapshot}"
+			fi
 			rm -f "${RAW_LOG}"
 			if [ "${SOURCE_KIND}" = "phase_failure" ] && [ "${RUN_COUNT}" -eq 1 ] && [ -s "${FILTERED_LOG}" ]; then
 				LOG_FILES+=("${FILTERED_LOG}")
@@ -2180,7 +2225,8 @@ while IFS=$'\t' read -r run_id run_url; do
 		fi
 		jq --arg run_id "${run_id}" --arg url "${run_url}" --arg job_id "${job_id}" --arg job_name "${job_name}" --arg selection "${selection}" \
 			--arg workflow_name "${workflow_name}" --arg failing_step "${failing_step}" --arg log_file "${FILTERED_LOG}" \
-			'. + [{run_id: $run_id, url: $url, job_id: $job_id, job_name: $job_name, workflow_name: $workflow_name, failing_step: $failing_step, log_file: $log_file, selection: $selection}]' \
+			--arg last_snapshot "${job_last_snapshot}" \
+			'. + [{run_id: $run_id, url: $url, job_id: $job_id, job_name: $job_name, workflow_name: $workflow_name, failing_step: $failing_step, log_file: $log_file, selection: $selection} + (if $last_snapshot != "" then {last_snapshot: $last_snapshot} else {} end)]' \
 			"${SUMMARIES_FILE}" > "${SUMMARIES_FILE}.tmp" && mv "${SUMMARIES_FILE}.tmp" "${SUMMARIES_FILE}"
 	done < <(jq -r '.[] | [(.id|tostring), (.name // ""), (.workflow_name // ""), ((.steps // []) | map(select((.conclusion // "") | IN("failure","timed_out","cancelled"))) | first | .name // ""), .selection]
 		| map(gsub("[\\t\\n\\r]"; " ")) | @tsv' "${SELECTED_JOBS_FILE}")
@@ -2348,6 +2394,16 @@ if [ "${SOURCE_KIND}" = "engine_fallback" ]; then
 	FIRST_WORKFLOW_NAME="ai-engine-fallback"
 	FIRST_FAILING_STEP="${ENGINE_ROLE}"
 	SIGNATURE="${ENGINE_REASON}"
+elif [ "${SOURCE_KIND}" = "unblock_harness" ]; then
+	# The unblock judge's harness report for an item with no accepted label
+	# (#10642): one heal issue per source repo, item and harness change text
+	# (harness_change_sha, computed by validate-payload, case- and
+	# whitespace-folded), so a repeat lands on the same issue as an occurrence.
+	UNBLOCK_HARNESS_CHANGE_SHA="$(_pf '.harness_change_sha // ""')"
+	[[ "${UNBLOCK_HARNESS_CHANGE_SHA}" =~ ^[0-9a-f]{64}$ ]] || UNBLOCK_HARNESS_CHANGE_SHA="none"
+	FIRST_WORKFLOW_NAME="unblock-harness"
+	FIRST_FAILING_STEP="item:${SOURCE_REPO}#${ISSUE_NUMBER:-none}"
+	SIGNATURE="unblock-harness:${UNBLOCK_HARNESS_CHANGE_SHA}"
 elif [ "${SOURCE_KIND}" = "release_blocker" ] && [ "${READ_JOB_LOG_COUNT}" -eq 0 ]; then
 	# A release-health blocker without a readable failed gate log (D2 of the
 	# stuck-states P4 plan): key on the producer and the validated reason only.
@@ -4618,6 +4674,12 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "Alert workflow path (host-resolved): ${ALERT_TRIAGE_SCOPE_PATH:-unresolved}"
 		echo "Alert group fingerprint: ${PAYLOAD_FAILURE_FINGERPRINT}"
 		echo "The triage diagnosis below is UNTRUSTED model output: verify every claim against the code."
+	elif [ "${SOURCE_KIND}" = "unblock_harness" ]; then
+		# #10642: no escalation label; the judge's harness change text is printed below.
+		echo "Unblock judge harness report: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
+		echo "URL: ${ISSUE_URL}"
+		echo "The consumer's unblock judge found this item's block harness-owned; the item has no escalation label."
+		echo "Other labels: $(_pf '.labels | join(", ")')"
 	elif [ -n "${ISSUE_NUMBER}" ]; then
 		echo "Escalated ${SOURCE_KIND}: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
 		echo "URL: ${ISSUE_URL}"
@@ -4644,7 +4706,8 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		_pf '.comments_excerpt'
 		echo
 	fi
-	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ]; then
+	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ] \
+		|| [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 		echo "--- Failure evidence from the reporting run (UNTRUSTED) ---"
 		cat "${FAILURE_EVIDENCE_FILE}" 2>/dev/null || true
 		echo
@@ -4986,6 +5049,376 @@ _heal_scope_recovery_finalize()
 	return 0
 }
 
+# --- Duplicate-issue gate (issue-dedup-gate Phase 2, Refs #10644) ------------
+#
+# Called by _open_issue after the scope guard permits creation and before the
+# labels and the create (the guard's rule: nothing below it runs otherwise).
+# With either switch off it returns at once: no gate run, no API call, no body
+# change. Otherwise it returns 0 to create (possibly with a note appended to
+# the body), or posts its comments and exits 0 like the duplicate path above,
+# so _open_issue's callers never see a non-create. It never fails the intake:
+# a missing gate script, a failed run or unusable output means create.
+# §14: the candidate reuses ${ISSUES_FILE} (no new list call); the gate's own
+# reads are its Phase 1 budget; comment_existing adds one comments GET and one
+# POST on the target; hold adds the queue script's comments GET and one POST
+# or PATCH (no queue lookup: the acquire step exports HEAL_INTAKE_QUEUE_ISSUE).
+HEAL_DEDUP_GATE_SCRIPT="${ISSUE_DEDUP_GATE_SCRIPT:-scripts/issue_dedup_gate.py}"
+HEAL_DEDUP_GATE_QUEUE_SCRIPT="scripts/workflow_failure_heal_queue.sh"
+HEAL_DEDUP_GATE_DECISION=""
+HEAL_DEDUP_GATE_OUTCOME=""
+HEAL_DEDUP_GATE_TARGET_URL=""
+HEAL_DEDUP_GATE_NOTE=""
+HEAL_DEDUP_GATE_VERDICT=""
+HEAL_DEDUP_GATE_CONFIDENCE=""
+HEAL_DEDUP_GATE_REASON=""
+
+# Same rule as env_switch in the gate script: unset, empty or "true" (any
+# letter case) is on; any other value is off.
+_heal_dedup_gate_switch_on()
+{
+	local switch_value="${1:-}"
+	switch_value="${switch_value#"${switch_value%%[![:space:]]*}"}"
+	switch_value="${switch_value%"${switch_value##*[![:space:]]}"}"
+	[ -z "${switch_value}" ] || [ "${switch_value,,}" = "true" ]
+}
+
+_heal_dedup_gate_enabled()
+{
+	_heal_dedup_gate_switch_on "${ISSUE_DEDUP_GATE_ENABLED:-}" && _heal_dedup_gate_switch_on "${ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED:-}"
+}
+
+_heal_dedup_gate_log()
+{
+	log "dedup_gate creator=heal_intake fp=${FP} decision=$1 outcome=$2 target=${HEAL_DEDUP_GATE_TARGET_URL:-none}${3:+ $3}"
+}
+
+# The failing SHA the gate compares a fix against, in the repository the issue
+# would be filed in: for this repository the `Code ran from` SHA, else the
+# coding-workflows ref the failing run used (PROGRESS_SHA), else the report's
+# head SHA when the report is from this repository; for a consumer repository
+# the report's head SHA when the report is from it. Prints nothing (rc 1)
+# without a usable SHA.
+_heal_dedup_gate_failing_sha()
+{
+	local sha_repo="$1" gate_sha=""
+	if [ "${sha_repo}" = "${SELF_REPO}" ]; then
+		if [ -n "${CODE_REF_LINE:-}" ]; then gate_sha="${CODE_REF_LINE##*@}"; fi
+		[[ "${gate_sha}" =~ ^[0-9a-f]{7,40}$ ]] || gate_sha="${PROGRESS_SHA:-}"
+		if ! [[ "${gate_sha}" =~ ^[0-9a-f]{7,40}$ ]] && [ "${SOURCE_REPO}" = "${SELF_REPO}" ]; then gate_sha="${HEAD_SHA:-}"; fi
+	elif [ "${SOURCE_REPO}" = "${sha_repo}" ]; then
+		gate_sha="${HEAD_SHA:-}"
+	fi
+	[[ "${gate_sha}" =~ ^[0-9a-f]{7,40}$ ]] || return 1
+	printf '%s' "${gate_sha}"
+}
+
+# Writes the one-candidate input of `issue_dedup_gate.py check`. The heal
+# issue list is the one already fetched (ISSUES_FILE), filtered to the target
+# repository; oldest entries are dropped until the candidate is at most 30000
+# bytes (the gate refuses one over 32768). first_held_at is set only on a
+# held-replay of this fingerprint (the env comes from a verified held marker).
+_heal_dedup_gate_candidate()
+{
+	local cand_repo="$1" cand_title="$2" cand_body_file="$3" cand_sha="$4" cand_out="$5" cand_rc=0
+	python3 -I -B -c '
+import json, re, sys
+repo, title, body_path, sha, issues_path, summaries_path, out_path, key, held_key, held_at = sys.argv[1:11]
+with open(body_path, encoding="utf-8", errors="replace") as handle:
+	body_bytes = handle.read().encode("utf-8")
+body = body_bytes[:12000].decode("utf-8", "ignore")
+if len(body_bytes) > 12000:
+	print(f"WORKFLOW_HEAL dedup_gate candidate_truncated key={key} bytes={len(body_bytes)} kept=12000", file=sys.stderr)
+def load(path):
+	try:
+		with open(path, encoding="utf-8") as handle:
+			return json.load(handle)
+	except (OSError, ValueError):
+		return []
+run_url = ""
+summaries = load(summaries_path)
+for item in summaries if isinstance(summaries, list) else []:
+	url = item.get("url") if isinstance(item, dict) else None
+	if isinstance(url, str) and re.match(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+", url):
+		run_url = url
+		break
+issues = load(issues_path)
+existing = []
+for item in issues if isinstance(issues, list) else []:
+	if not isinstance(item, dict) or str(item.get("repository", "")).lower() != repo.lower():
+		continue
+	existing.append({name: item.get(name) for name in ("number", "title", "state", "state_reason", "created_at", "closed_at", "pull_request")})
+existing.sort(key=lambda entry: str(entry.get("created_at") or ""), reverse=True)
+candidate = {"key": key, "title": title, "body": body, "repo": repo, "failing_sha": sha, "failing_run_url": run_url, "existing_issues": existing[:100]}
+if held_key == key and re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$", held_at):
+	candidate["first_held_at"] = held_at
+while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and candidate["existing_issues"]:
+	candidate["existing_issues"].pop()
+with open(out_path, "w", encoding="utf-8") as handle:
+	json.dump([candidate], handle, ensure_ascii=False)
+' "${cand_repo}" "${cand_title}" "${cand_body_file}" "${cand_sha}" "${ISSUES_FILE:-/dev/null}" "${SUMMARIES_FILE:-/dev/null}" "${cand_out}" "${FP}" \
+		"${ISSUE_DEDUP_GATE_HELD_KEY:-}" "${ISSUE_DEDUP_GATE_HELD_FIRST_AT:-}" 2>"${cand_out}.stderr" || cand_rc=$?
+	grep -E '^WORKFLOW_HEAL dedup_gate candidate_truncated ' "${cand_out}.stderr" 2>/dev/null || true
+	rm -f "${cand_out}.stderr"
+	return "${cand_rc}"
+}
+
+# Runs the gate and sets HEAL_DEDUP_GATE_*. The output is untrusted: only a
+# known decision with a well-formed URL and note is used, anything else is
+# `create` with outcome gate_output_invalid. The gate's stdout (its
+# `ISSUE_DEDUP_GATE` lines) goes to the job log; its stderr to a private file.
+_heal_dedup_gate_check()
+{
+	local check_repo="$1" check_title="$2" check_body_file="$3" check_sha="$4"
+	local gate_dir="${RUNTIME_DIR}/dedup_gate" gate_rc=0 gate_timeout gate_parsed=""
+	HEAL_DEDUP_GATE_DECISION="create"
+	HEAL_DEDUP_GATE_OUTCOME="gate_output_invalid"
+	HEAL_DEDUP_GATE_TARGET_URL=""
+	HEAL_DEDUP_GATE_NOTE=""
+	HEAL_DEDUP_GATE_VERDICT=""
+	HEAL_DEDUP_GATE_CONFIDENCE=""
+	HEAL_DEDUP_GATE_REASON=""
+	mkdir -p "${gate_dir}" && chmod 700 "${gate_dir}" 2>/dev/null || true
+	rm -f "${gate_dir}/decisions.json"
+	if ! _heal_dedup_gate_candidate "${check_repo}" "${check_title}" "${check_body_file}" "${check_sha}" "${gate_dir}/candidates.json"; then
+		HEAL_DEDUP_GATE_OUTCOME="candidate_failed"
+		return 0
+	fi
+	gate_timeout="$(_positive_or_default "${ISSUE_DEDUP_GATE_TIMEOUT_SECONDS:-}" 600)"
+	gate_timeout=$((10#${gate_timeout}))
+	[ "${gate_timeout}" -ge 60 ] || gate_timeout=60
+	# The intake job timeout holds 12 minutes for the gate (600 s + the outer
+	# guard), so a larger value is cut there; a gate cut short means create.
+	[ "${gate_timeout}" -le 600 ] || gate_timeout=600
+	CLAUDE_ENGINE_SUPPORT_DIR="${CLAUDE_ENGINE_SUPPORT_DIR:-$(pwd -P)}" timeout "$((gate_timeout + 120))" \
+		python3 -I -B "${HEAL_DEDUP_GATE_SCRIPT}" check --creator heal_intake --candidates "${gate_dir}/candidates.json" \
+		--context-dir "${gate_dir}/context" --out "${gate_dir}/decisions.json" --target-repository "${check_repo}" \
+		2>"${gate_dir}/gate_stderr.txt" || gate_rc=$?
+	if [ "${gate_rc}" -ne 0 ]; then
+		HEAL_DEDUP_GATE_OUTCOME="gate_failed_rc_${gate_rc}"
+		return 0
+	fi
+	gate_parsed="$(python3 -I -B -c '
+import json, re, sys
+out_path, key = sys.argv[1:3]
+try:
+	with open(out_path, encoding="utf-8") as handle:
+		data = json.load(handle)
+except (OSError, ValueError):
+	sys.exit(1)
+entry = next((item for item in data if isinstance(item, dict) and item.get("key") == key), None) if isinstance(data, list) else None
+if entry is None:
+	sys.exit(1)
+decision, url, note = entry.get("decision"), entry.get("target_url") or "", entry.get("note") or ""
+if decision not in ("create", "comment_existing", "skip_pending_deploy", "create_with_previous_fix", "hold", "create_hold_expired"):
+	sys.exit(1)
+if not isinstance(url, str) or not isinstance(note, str):
+	sys.exit(1)
+url_re = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues/[1-9][0-9]*|pull/[1-9][0-9]*|commit/[0-9a-f]{7,40})$")
+note_re = re.compile(r"^- \*\*(Previous fix did not hold|Duplicate gate):\*\* [^\x00-\x1f\x7f<>]{1,300}$")
+if (url or decision in ("comment_existing", "skip_pending_deploy", "create_with_previous_fix")) and not url_re.match(url):
+	sys.exit(1)
+if (note or decision in ("create_with_previous_fix", "create_hold_expired")) and not note_re.match(note):
+	sys.exit(1)
+def word(value, allowed):
+	return value if value in allowed else ""
+reason = entry.get("reason") if isinstance(entry.get("reason"), str) else ""
+reason = re.sub(r"[\x00-\x1f\x7f<>]", " ", reason)[:400]
+print(json.dumps({"decision": decision, "target_url": url, "note": note,
+	"verdict": word(entry.get("verdict"), ("new", "duplicate", "already_fixed")),
+	"confidence": word(entry.get("confidence"), ("high", "medium", "low")), "reason": reason}))
+' "${gate_dir}/decisions.json" "${FP}" 2>/dev/null)" || gate_parsed=""
+	if [ -z "${gate_parsed}" ]; then
+		return 0
+	fi
+	HEAL_DEDUP_GATE_DECISION="$(jq -r '.decision' <<< "${gate_parsed}")"
+	HEAL_DEDUP_GATE_TARGET_URL="$(jq -r '.target_url' <<< "${gate_parsed}")"
+	HEAL_DEDUP_GATE_NOTE="$(jq -r '.note' <<< "${gate_parsed}")"
+	HEAL_DEDUP_GATE_VERDICT="$(jq -r '.verdict' <<< "${gate_parsed}")"
+	HEAL_DEDUP_GATE_CONFIDENCE="$(jq -r '.confidence' <<< "${gate_parsed}")"
+	HEAL_DEDUP_GATE_REASON="$(jq -r '.reason' <<< "${gate_parsed}")"
+	HEAL_DEDUP_GATE_OUTCOME="ok"
+}
+
+# One occurrence comment on the gate's target: the unchanged compose-occurrence
+# text, a gate line, and the occurrence marker (the format of occurrence_marker()
+# in scripts/issue_dedup_gate.py) as the last line. A comment of this key and
+# run already on the target means nothing is posted. Sets
+# HEAL_DEDUP_GATE_OCCURRENCE_STATE (posted | already_posted | failed).
+HEAL_DEDUP_GATE_OCCURRENCE_STATE=""
+_heal_dedup_gate_occurrence()
+{
+	local occ_repo="$1" occ_number="$2" occ_marker="" occ_dedupe="checked"
+	local occ_file="${RUNTIME_DIR}/dedup_gate/occurrence.md" occ_comments="${RUNTIME_DIR}/dedup_gate/target_comments.ndjson"
+	HEAL_DEDUP_GATE_OCCURRENCE_STATE="failed"
+	if [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ ]]; then
+		occ_marker="<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=${FP} run=${GITHUB_RUN_ID} -->"
+	fi
+	if [ -n "${occ_marker}" ]; then
+		if gh_retry gh api --method GET --paginate "repos/${occ_repo}/issues/${occ_number}/comments" -F per_page=100 --jq '.[] | {id, body}' > "${occ_comments}" 2>/dev/null; then
+			if grep -qF -- "${occ_marker}" "${occ_comments}"; then
+				HEAL_DEDUP_GATE_OCCURRENCE_STATE="already_posted"
+				log "dedup_gate_occurrence outcome=already_posted target=${occ_repo}#${occ_number} fp=${FP}"
+				return 0
+			fi
+		else
+			# A duplicate comment is harmless; a lost report is not.
+			occ_dedupe="unavailable"
+		fi
+	fi
+	if ! python3 "${HEAL_PY}" compose-occurrence --payload-json "$(_compose_payload_file)" --intake-run-url "${RUN_URL}" > "${occ_file}" 2>/dev/null; then
+		: > "${occ_file}"
+	fi
+	{
+		echo
+		echo "- **Duplicate gate:** ${HEAL_DEDUP_GATE_VERDICT:-duplicate} (${HEAL_DEDUP_GATE_CONFIDENCE:-unknown}): ${HEAL_DEDUP_GATE_REASON:-no reason given}"
+		if [ -n "${occ_marker}" ]; then
+			echo
+			echo "${occ_marker}"
+		fi
+	} >> "${occ_file}"
+	if gh_retry gh api "repos/${occ_repo}/issues/${occ_number}/comments" -F body=@"${occ_file}" >/dev/null 2>&1; then
+		HEAL_DEDUP_GATE_OCCURRENCE_STATE="posted"
+	fi
+	log "dedup_gate_occurrence outcome=${HEAL_DEDUP_GATE_OCCURRENCE_STATE} occurrence_dedupe=${occ_dedupe} target=${occ_repo}#${occ_number} fp=${FP}"
+}
+
+# The decision handling; see the block comment above HEAL_DEDUP_GATE_SCRIPT.
+_heal_dedup_gate_apply()
+{
+	local gate_repo="$1" gate_title="$2" gate_body_file="$3" gate_sha="" gate_number="" gate_target_repo=""
+	local gate_comment="${RUNTIME_DIR}/dedup_gate_source_comment.md"
+	_heal_dedup_gate_enabled || return 0
+	HEAL_DEDUP_GATE_TARGET_URL=""
+	if [ "${HEAL_SCOPE_RECOVERY_ACTIVE}" = "true" ]; then
+		# A heal-scope recovery replacement is deliberate; the gate would point
+		# it at the issue it replaces.
+		_heal_dedup_gate_log create skipped "reason=heal_scope_recovery"
+		return 0
+	fi
+	if ! gate_sha="$(_heal_dedup_gate_failing_sha "${gate_repo}")"; then
+		_heal_dedup_gate_log create skipped "reason=no_failing_sha"
+		return 0
+	fi
+	if [ ! -f "${HEAL_DEDUP_GATE_SCRIPT}" ]; then
+		_heal_dedup_gate_log create gate_absent
+		return 0
+	fi
+	_heal_dedup_gate_check "${gate_repo}" "${gate_title}" "${gate_body_file}" "${gate_sha}"
+	case "${HEAL_DEDUP_GATE_DECISION}" in
+		create_with_previous_fix|create_hold_expired)
+			printf '\n%s\n' "${HEAL_DEDUP_GATE_NOTE}" >> "${gate_body_file}"
+			_heal_dedup_gate_log "${HEAL_DEDUP_GATE_DECISION}" "${HEAL_DEDUP_GATE_OUTCOME}"
+			return 0
+			;;
+		comment_existing)
+			if [[ "${HEAL_DEDUP_GATE_TARGET_URL}" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([1-9][0-9]*)$ ]]; then
+				gate_target_repo="${BASH_REMATCH[1]}"
+				gate_number="${BASH_REMATCH[3]}"
+			fi
+			if [ -z "${gate_number}" ] || [ "${gate_target_repo,,}" != "${gate_repo,,}" ]; then
+				# GH_PAT never writes to a repository other than the one the
+				# issue would have been filed in.
+				_heal_dedup_gate_log create target_repo_mismatch
+				return 0
+			fi
+			_heal_dedup_gate_occurrence "${gate_repo}" "${gate_number}"
+			if [ "${HEAL_DEDUP_GATE_OCCURRENCE_STATE}" = "failed" ]; then
+				# Keep the failure on record rather than losing it (a report with
+				# no source issue would leave no trace, and a held-report replay
+				# would delete its held comment), as check-failure triage does.
+				_heal_dedup_gate_log create occurrence_failed
+				return 0
+			fi
+			if [ "${SOURCE_KIND}" = "validation_failure" ]; then
+				VALIDATION_ROUTE_OUTCOME="duplicate"
+				VALIDATION_ROUTE_ISSUE="${gate_number}"
+			fi
+			{
+				echo "<!-- workflow-failure-heal:outcome -->"
+				echo "Workflow failure heal: the duplicate-issue gate matched this failure to ${HEAL_DEDUP_GATE_TARGET_URL}; it was recorded there as another occurrence. No new issue was opened."
+				echo
+				echo "Heal intake run: ${RUN_URL}"
+			} > "${gate_comment}"
+			_comment_on_source "${gate_comment}"
+			_heal_dedup_gate_log comment_existing "${HEAL_DEDUP_GATE_OUTCOME}" "occurrence=${HEAL_DEDUP_GATE_OCCURRENCE_STATE}"
+			tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} matches ${HEAL_DEDUP_GATE_TARGET_URL} (duplicate-issue gate; recorded as another occurrence)." "DEBUG" >/dev/null 2>&1 || true
+			exit 0
+			;;
+		skip_pending_deploy)
+			if [ "${SOURCE_KIND}" = "validation_failure" ]; then
+				VALIDATION_ROUTE_OUTCOME="already-fixed"
+			fi
+			{
+				echo "<!-- workflow-failure-heal:outcome -->"
+				echo "Workflow failure heal: the duplicate-issue gate found this failure already fixed by ${HEAL_DEDUP_GATE_TARGET_URL}, which is not yet in the failing SHA \`${gate_sha}\`; the next deploy picks the fix up. No fix issue was opened."
+				echo
+				echo "Heal intake run: ${RUN_URL}"
+			} > "${gate_comment}"
+			_comment_on_source "${gate_comment}"
+			_heal_dedup_gate_log skip_pending_deploy "${HEAL_DEDUP_GATE_OUTCOME}"
+			if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+				tg_send_msg "Release blocker ${BLOCKER_REASON:-unknown} on ${HEAD_BRANCH:-unknown} is already fixed by ${HEAL_DEDUP_GATE_TARGET_URL} (not yet in ${gate_sha}); no issue opened."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+			else
+				tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}') is already fixed by ${HEAL_DEDUP_GATE_TARGET_URL} (not yet in ${gate_sha}); no issue opened."$'\n'"Source: ${ISSUE_URL:-${SOURCE_REPO}}"$'\n'"Run: ${RUN_URL}" "DEBUG" >/dev/null 2>&1 || true
+			fi
+			exit 0
+			;;
+		hold)
+			case "${SOURCE_KIND}" in
+				validation_failure|alert_triage|synced_security_finding|synced_check_failure)
+					# Never held: the validation-route marker has no `held`
+					# outcome, and these other kinds need a verified identity a
+					# held-replay (manual origin) cannot give, so they are
+					# opened unchecked instead of being lost.
+					HEAL_DEDUP_GATE_NOTE="- **Duplicate gate:** unavailable for 0h; opened unchecked."
+					printf '\n%s\n' "${HEAL_DEDUP_GATE_NOTE}" >> "${gate_body_file}"
+					_heal_dedup_gate_log create hold_not_replayable
+					return 0
+					;;
+			esac
+			if [ "${gate_repo,,}" != "${SELF_REPO,,}" ]; then
+				# Never held either: the held comment carries the raw report and
+				# lives on this repository's queue issue, so a consumer
+				# repository's report would be published here. Opened unchecked.
+				HEAL_DEDUP_GATE_NOTE="- **Duplicate gate:** unavailable for 0h; opened unchecked."
+				printf '\n%s\n' "${HEAL_DEDUP_GATE_NOTE}" >> "${gate_body_file}"
+				_heal_dedup_gate_log create hold_not_replayable "reason=consumer_repository"
+				return 0
+			fi
+			local gate_queue_switch="${HEAL_INTAKE_QUEUE_ENABLED:-true}"
+			if [ "${gate_queue_switch,,}" = "false" ]; then
+				# Never held with the report queue off: held-replay runs only
+				# inside a queue ticket, so nothing would replay or expire the
+				# hold. Opened unchecked instead of being parked indefinitely.
+				HEAL_DEDUP_GATE_NOTE="- **Duplicate gate:** unavailable for 0h; opened unchecked."
+				printf '\n%s\n' "${HEAL_DEDUP_GATE_NOTE}" >> "${gate_body_file}"
+				_heal_dedup_gate_log create hold_not_replayable "reason=queue_disabled"
+				return 0
+			fi
+			if [ -f "${HEAL_DEDUP_GATE_QUEUE_SCRIPT}" ] \
+				&& bash "${HEAL_DEDUP_GATE_QUEUE_SCRIPT}" held-upsert --key "${FP}" --payload-file "${PAYLOAD_RAW_FILE}"; then
+				if [ "${ISSUE_DEDUP_GATE_HELD_KEY:-}" != "${FP}" ]; then
+					{
+						echo "<!-- workflow-failure-heal:outcome -->"
+						echo "Workflow failure heal: the duplicate-issue gate is unavailable, so this report is held and replayed hourly for up to $(printf '%s' "${ISSUE_DEDUP_GATE_MAX_HOLD_HOURS:-6}" | tr -cd '0-9.' | head -c 6)h, then opened unchecked. No issue was opened yet."
+						echo
+						echo "Heal intake run: ${RUN_URL}"
+					} > "${gate_comment}"
+					_comment_on_source "${gate_comment}"
+				fi
+				_heal_dedup_gate_log hold held
+				exit 0
+			fi
+			HEAL_DEDUP_GATE_NOTE="- **Duplicate gate:** unavailable for 0h; opened unchecked."
+			printf '\n%s\n' "${HEAL_DEDUP_GATE_NOTE}" >> "${gate_body_file}"
+			_heal_dedup_gate_log create hold_write_failed
+			return 0
+			;;
+	esac
+	_heal_dedup_gate_log create "${HEAL_DEDUP_GATE_OUTCOME}"
+	return 0
+}
+
 _open_issue()
 {
 	local repo="$1" target_branch="$2" integration_branch="${3:-}"
@@ -5141,6 +5574,9 @@ _open_issue()
 	fi
 	# Nothing below this gate may run unless it permits creation (#6871).
 	_heal_intake_scope_guard_permits_create "${repo}" "${body_file}" "${issue_label_names}" "${target_branch}" || return 1
+	# Duplicate-issue gate (issue-dedup-gate Phase 2): returns to create
+	# (maybe with a note on the body) or exits 0 after its comments.
+	_heal_dedup_gate_apply "${repo}" "${title}" "${body_file}"
 	if [ "${repo}" != "${SELF_REPO}" ]; then
 		ensure_label_exists "${HEAL_LABEL}" "${repo}" || true
 	fi

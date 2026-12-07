@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -4162,17 +4163,114 @@ def test_security_audit_path_diagnostic_names_renderer_not_found_errors(tmp_path
 		assert ("captured_path_error=" in proc.stderr) is expected, (mode, proc.stderr)
 
 
+# CI_SUBTEST_SLOW (wfopt-2026-11-28-2 finding S2): the script-style runner
+# below times every case and, when it ends (pass or fail), prints the slowest
+# ones so the lane-0 cost of this module is measured rather than estimated.
+# Plain module constants on purpose: no env var tunes them.
+CI_SUBTEST_SLOW_THRESHOLD_MS = 1000
+CI_SUBTEST_SLOW_LIMIT = 25
+CI_SUBTEST_SLOW_NAME_MAX = 120
+
+
+def _ci_subtest_slow_case_name(func_name: str, index: int | None) -> str:
+	"""Case name for a CI_SUBTEST_SLOW line: the function name plus the
+	parametrize index, never the parametrize values (they can hold env-like
+	fixtures). Sanitised to ``[A-Za-z0-9_.:-]`` and capped in length."""
+	raw = func_name if index is None else f"{func_name}:{index}"
+	return re.sub(r"[^A-Za-z0-9_.:-]", "_", raw)[:CI_SUBTEST_SLOW_NAME_MAX]
+
+
+def _ci_subtest_slow_lines(
+	timings: list[tuple[str, int]],
+	threshold_ms: int = CI_SUBTEST_SLOW_THRESHOLD_MS,
+	limit: int = CI_SUBTEST_SLOW_LIMIT,
+) -> list[str]:
+	"""Slowest cases first (ties by name), at or above ``threshold_ms``,
+	at most ``limit`` lines."""
+	kept = [(name, max(0, int(elapsed))) for name, elapsed in timings]
+	kept = [entry for entry in kept if entry[1] >= threshold_ms]
+	kept.sort(key=lambda entry: (-entry[1], entry[0]))
+	return [f"CI_SUBTEST_SLOW case={name} elapsed_ms={elapsed}" for name, elapsed in kept[:max(0, limit)]]
+
+
+def _emit_ci_subtest_slow(timings: list[tuple[str, int]]) -> None:
+	"""Print the slow-case lines; a timing or formatting error never raises,
+	so it cannot replace a test failure or change the exit code."""
+	try:
+		for line in _ci_subtest_slow_lines(timings):
+			print(line, flush=True)
+	except Exception:
+		try:
+			print("CI_SUBTEST_SLOW_EMIT_FAILED", file=sys.stderr, flush=True)
+		except Exception:
+			pass
+
+
+def test_ci_subtest_slow_lines_sanitise_cap_and_order() -> None:
+	line_re = re.compile(r"^CI_SUBTEST_SLOW case=[A-Za-z0-9_.:-]{1,120} elapsed_ms=\d+$")
+	assert _ci_subtest_slow_case_name("test_x", 3) == "test_x:3"
+	assert _ci_subtest_slow_case_name("test_x", None) == "test_x"
+	assert _ci_subtest_slow_case_name("test a[b]/c=d\u00e9\n", 0) == "test_a_b__c_d__:0"
+	assert len(_ci_subtest_slow_case_name("t" * 300, 7)) == CI_SUBTEST_SLOW_NAME_MAX
+
+	lines = _ci_subtest_slow_lines([("fast", 999), ("edge", 1000), ("b", 2000), ("a", 2000), ("slowest", 5000)])
+	assert lines == [
+		"CI_SUBTEST_SLOW case=slowest elapsed_ms=5000",
+		"CI_SUBTEST_SLOW case=a elapsed_ms=2000",
+		"CI_SUBTEST_SLOW case=b elapsed_ms=2000",
+		"CI_SUBTEST_SLOW case=edge elapsed_ms=1000",
+	]
+
+	many = [(_ci_subtest_slow_case_name(f"test_case_{i:02d}", None), 1000 + i) for i in range(30)]
+	capped = _ci_subtest_slow_lines(many)
+	assert len(capped) == CI_SUBTEST_SLOW_LIMIT == 25
+	assert capped[0] == "CI_SUBTEST_SLOW case=test_case_29 elapsed_ms=1029"
+	assert capped[-1] == "CI_SUBTEST_SLOW case=test_case_05 elapsed_ms=1005"
+
+	long_name = _ci_subtest_slow_case_name("x" * 300, None)
+	for line in [*capped, *lines, *_ci_subtest_slow_lines([(long_name, 1500)])]:
+		assert line_re.match(line), line
+
+	assert _ci_subtest_slow_lines([("neg", -5)], threshold_ms=0) == ["CI_SUBTEST_SLOW case=neg elapsed_ms=0"]
+	assert _ci_subtest_slow_lines([("neg", -5)]) == []
+
+
 def main() -> int:
-	for name in sorted(globals()):
-		if name.startswith("test_") and callable(globals()[name]):
-			for kwargs in _parametrize_cases(globals()[name]):
-				# Supply pytest's tmp_path fixture when a test declares it,
-				# since this runner calls tests without pytest.
-				if "tmp_path" in inspect.signature(globals()[name]).parameters and "tmp_path" not in kwargs:
-					with tempfile.TemporaryDirectory(prefix="security-audit-tmp-path-") as tmp_dir:
-						globals()[name](tmp_path=Path(tmp_dir), **kwargs)
-					continue
-				globals()[name](**kwargs)
+	slow_case_timings: list[tuple[str, int]] = []
+	try:
+		for name in sorted(globals()):
+			if name.startswith("test_") and callable(globals()[name]):
+				is_parametrized = any(
+					getattr(mark, "name", None) == "parametrize"
+					for mark in getattr(globals()[name], "pytestmark", [])
+				)
+				for case_index, kwargs in enumerate(_parametrize_cases(globals()[name])):
+					# Timing must never change the outcome (#10307): a clock error
+					# drops this case's timing instead of skipping or failing it.
+					try:
+						started: float | None = time.monotonic()
+					except Exception:
+						started = None
+					try:
+						# Supply pytest's tmp_path fixture when a test declares it,
+						# since this runner calls tests without pytest.
+						if "tmp_path" in inspect.signature(globals()[name]).parameters and "tmp_path" not in kwargs:
+							with tempfile.TemporaryDirectory(prefix="security-audit-tmp-path-") as tmp_dir:
+								globals()[name](tmp_path=Path(tmp_dir), **kwargs)
+						else:
+							globals()[name](**kwargs)
+					finally:
+						try:
+							slow_case_timings.append(
+								(
+									_ci_subtest_slow_case_name(name, case_index if is_parametrized else None),
+									round((time.monotonic() - started) * 1000),
+								)
+							)
+						except Exception:
+							pass  # never replace the case's own exception
+	finally:
+		_emit_ci_subtest_slow(slow_case_timings)
 	return 0
 
 

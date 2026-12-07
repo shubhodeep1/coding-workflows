@@ -201,6 +201,8 @@ jobs:
           UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED: ${{ vars.UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED || 'true' }}
           # Refuse verdict instructions the network-less implementer cannot run, and re-ask once.
           UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED: ${{ vars.UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED || 'true' }}
+          # #10754: refuse retry_budget on a PR head with a non-retryable review failure cap; `false` turns it off.
+          UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}
           # Q129: the check-triage resolution gate clarify runs (#7095).
           CHECK_TRIAGE_RESOLVED_GATE_ENABLED: ${{ vars.CHECK_TRIAGE_RESOLVED_GATE_ENABLED || 'true' }}
           # Q148: close a heal issue whose failure a sibling already fixed.
@@ -214,6 +216,8 @@ jobs:
           UNBLOCK_PROTECTED_HANDOFF_ENABLED: ${{ vars.UNBLOCK_PROTECTED_HANDOFF_ENABLED || 'false' }}
           # Harness routing: a harness-owned verdict sends a heal report instead of a fix-up.
           UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED: ${{ vars.UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED || 'true' }}
+          # #10642: an item with no accepted escalation label sends an `unblock_harness` heal report; `false` restores the skip.
+          UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED: ${{ vars.UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED || 'true' }}
           WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           # The automation-path re-check runs the implement guard with the
           # same ALLOW_WORKFLOW_EDITS default implement.yml uses.

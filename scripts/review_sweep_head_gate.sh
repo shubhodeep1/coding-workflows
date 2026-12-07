@@ -27,7 +27,11 @@
 #           An annotated row also gains `head_committed_at`, the head commit's
 #           committer date normalised to UTC (`YYYY-MM-DDTHH:MM:SSZ`), when
 #           GitHub returned a parseable one; the same query field, so no extra
-#           call. scripts/review_sweep_round_cap.sh counts a PR's review rounds
+#           call. An annotated row also gains `ci_final_state` (issue #10489), the
+#           lowercase state of the head's `ci/final` commit status (`absent`
+#           when there is none), from a `ciFinal` alias in the same query;
+#           scripts/review_final_ci_sweep.sh skips a head whose `ci/final` is
+#           already success (the review gate's activation-log fast path). scripts/review_sweep_round_cap.sh counts a PR's review rounds
 #           from that time, so dispatches of an earlier head do not count
 #           against a new push.
 #   API:    one GraphQL query per 100 open PRs (`gh api graphql --paginate`),
@@ -52,6 +56,64 @@
 #           The sweep calls it only for a gate-success head that is about to
 #           be dispatched, so at most one call per such head per tick.
 #   Fail-open: `read_failed` never suppresses a dispatch.
+#   Failed-at (issue #10712): when the answer is `failure` and
+#           REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE (default unset) names a path
+#           that is not a symlink, the newest `created_at`
+#           (`YYYY-MM-DDTHH:MM:SSZ`) of the full (not `[sync-quick]` or
+#           `[delta]`), failed runs for that head and workflow is written
+#           there, from the same runs read (no extra call). Nothing is written
+#           for any other answer or when no such run carries a usable time.
+#           `created_at`, not `updated_at`: the failed run's own hand-back
+#           (review_final_ci_failed.sh) dispatches the repair round before
+#           the run completes. stdout is unchanged.
+#
+# review_sweep_final_ci_repair_retry <owner/repo> <pr> <head sha> <failed at>
+#   <pr runs json> <truncated> <window start>
+#   Issue #10712: the sweep skips an approved head whose final CI failed
+#   (`approved_head_final_ci_failed`) because the failed run's hand-back
+#   dispatches one repair review round. When that round dies on
+#   infrastructure (PR #10702, 2026-12-05: the runner shut down, exit 143),
+#   nothing else retries it. This decides whether the sweep dispatches the
+#   review again instead of skipping.
+#   <failed at>: the failed-at time above. <pr runs json>: the PR's array
+#   from review_sweep_round_counts' REVIEW_SWEEP_ROUND_RUNS_FILE
+#   (scripts/review_sweep_round_cap.sh). <truncated>: that file's flag
+#   (`true` when the file is missing). <window start>: that file's
+#   `window_start` (the listing's created>= cutoff, empty when missing).
+#   SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES (default 2; 0 off; 0-9999) bounds the
+#   retries per head. `used` = the repair runs created since <failed at>
+#   beyond the first, plus every re-run attempt (`run_attempt` - 1) of them,
+#   whoever made it (this sweep, the poller's review-runner-lost re-run or a
+#   person), so both tools share one bound. <failed at> is the failed run's
+#   created_at (the hand-back dispatches before that run completes), so a
+#   review the sweep dispatched while that final CI was still running (an
+#   approved head not reported MERGEABLE) also counts: such a head gets
+#   fewer retries, never more (fail-closed).
+#   stdout: exactly one line, `retry <run> <used> <max>` or
+#           `skip <reason> <run|none> <used> <max>`. Reasons, checked in
+#           order: disabled (max 0), listing_unavailable (bad input, a
+#           truncated or missing listing or window start),
+#           failed_at_unavailable (no usable failed-at time),
+#           failed_ci_outside_window (the failed final CI is older than the
+#           listing's window start, so its repair history may be cut off),
+#           no_repair_run, repair_in_flight (the newest repair run is not
+#           completed, or an older one is in_progress), repair_finished (the
+#           newest repair run did not end cancelled or failure),
+#           repair_retry_budget_exhausted, not_infra, unverified.
+#   Infrastructure failure: scripts/ci_cancelled_rerun.py
+#           classify-review-runner-lost answers `runner_lost` for the newest
+#           repair run's newest attempt (every failed job, or every
+#           cancelled job when none failed, carries a runner-loss or shutdown
+#           annotation, nothing else). The
+#           failure_class=memory_limit signal is not read (it needs a job-log
+#           download, and since #10660 a memory kill no longer ends the run).
+#   API (§14): none until the last step; then one jobs GET plus at most
+#           MAX_FAILED_JOBS_CLASSIFIED (10) annotation GETs, only for an
+#           approved head whose final CI failed, whose newest repair run ended
+#           cancelled or failure and that has retries left. The verdict is not
+#           cached, so this cost recurs on every sweep tick while the head
+#           stays in that state (bounded by the round-cap window).
+#   Fail-closed: every answer except `retry` keeps today's skip. Returns 0.
 #
 # Verdict-wait fields (issue #9991): the same query (same number of calls)
 #   also reads the PR's mergeable state and autoMergeRequest, the head-gate
@@ -182,6 +244,7 @@ REVIEW_SWEEP_HEAD_GATE_QUERY='query($owner: String!, $name: String!, $endCursor:
           context(name: "ai-review/head-gate") { state createdAt }
           judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt }
           verdictWaitAlert: context(name: "ai-review/verdict-wait-alert") { state }
+          ciFinal: context(name: "ci/final") { state }
         } } } }
       }
     }
@@ -206,6 +269,7 @@ REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY='query($owner: String!, $name: String!, $e
           context(name: "ai-review/head-gate") { state createdAt }
           judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt }
           verdictWaitAlert: context(name: "ai-review/verdict-wait-alert") { state }
+          ciFinal: context(name: "ci/final") { state }
         } } } }
       }
     }
@@ -272,6 +336,7 @@ review_sweep_annotate_head_gate()
 			| select(($c.oid // "") == (.headRefOid // "") and ($c.oid // "") != "")
 			| {key: (.number | tostring),
 				value: {sha: $c.oid, state: (($c.status.context.state // "absent") | ascii_downcase), committed_at: ($c.committedDate | gate_utc_ts),
+					ci_final: (if ($c.status.ciFinal.state | type) == "string" then ($c.status.ciFinal.state | ascii_downcase) else "absent" end),
 					vw: {head_gate_created_at: ($c.status.context.createdAt | gate_utc_ts),
 						judge_merge_pending_state: (if ($c.status.judgeMergePending.state | type) == "string" then ($c.status.judgeMergePending.state | ascii_downcase) else null end),
 						judge_merge_pending_created_at: ($c.status.judgeMergePending.createdAt | gate_utc_ts),
@@ -285,7 +350,7 @@ review_sweep_annotate_head_gate()
 			| from_entries) as $gate
 		| map(if type == "object" and ($gate[(.number | tostring)] // null) != null
 				and $gate[(.number | tostring)].sha == (.head_sha // "")
-			then . + {head_gate_state: $gate[(.number | tostring)].state}
+			then . + {head_gate_state: $gate[(.number | tostring)].state, ci_final_state: $gate[(.number | tostring)].ci_final}
 				+ (if ($gate[(.number | tostring)].committed_at | type) == "string"
 					then {head_committed_at: $gate[(.number | tostring)].committed_at} else {} end)
 				# Verdict-wait fields (issue #9991): same query, no extra call.
@@ -325,9 +390,130 @@ review_sweep_final_ci_state()
 	case "$(printf '%s' "${fci_runs}" | jq -r --arg path ".github/workflows/${fci_wf}" --arg sha "${fci_sha}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)" in
 		"exists in_flight") echo "in_flight" ;;
 		"exists success") echo "success" ;;
-		"exists failure") echo "failure" ;;
+		"exists failure")
+			_review_sweep_final_ci_failed_at_write "${fci_runs}" "${fci_wf}" "${fci_sha}"
+			echo "failure"
+			;;
 		"dispatch "*) echo "none" ;;
 		*) echo "read_failed" ;;
+	esac
+	return 0
+}
+
+# Writes the failed-at time for review_sweep_final_ci_state (issue #10712).
+_review_sweep_final_ci_failed_at_write()
+{
+	local fca_file="${REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE:-}" fca_at
+	[ -n "${fca_file}" ] && [ ! -L "${fca_file}" ] || return 0
+	fca_at="$(printf '%s' "${1:-}" | jq -r --arg path ".github/workflows/${2:-}" --arg sha "${3:-}" '
+		[.workflow_runs[]?
+			| select(type == "object")
+			| select(((.path // "") | split("@") | .[0]) == $path)
+			| select((.head_sha // "") == $sha)
+			| select(((.display_title // "") | (endswith(" [sync-quick]") or endswith(" [delta]"))) | not)
+			| select((.conclusion // "") == "failure")
+			| (.created_at // "")
+			| select(type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))]
+		| max // empty' 2>/dev/null || true)"
+	if [[ "${fca_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+		printf '%s\n' "${fca_at}" > "${fca_file}" 2>/dev/null || true
+	fi
+	return 0
+}
+
+review_sweep_final_ci_repair_retry()
+{
+	local frr_repo="${1:-}" frr_pr="${2:-}" frr_sha="${3:-}" frr_failed_at="${4:-}" frr_runs="${5:-}" frr_truncated="${6:-true}"
+	local frr_window_start="${7:-}"
+	local frr_max="${SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES:-2}" frr_plan frr_kind frr_run frr_used frr_attempt frr_verdict
+	local frr_helper="${REVIEW_SWEEP_HEAD_GATE_SCRIPT_DIR}/ci_cancelled_rerun.py"
+	local frr_iso_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+	if ! [[ "${frr_max}" =~ ^[0-9]{1,4}$ ]]; then
+		# The value is echoed with only safe characters, at most 20 of them.
+		echo "::warning::SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES=$(printf '%s' "${frr_max}" | tr -cd 'A-Za-z0-9._-' | cut -c1-20) is not an integer from 0 to 9999; using 2." >&2
+		frr_max=2
+	fi
+	frr_max=$((10#${frr_max}))
+	if [ "${frr_max}" -eq 0 ]; then
+		echo "skip disabled none 0 0"
+		return 0
+	fi
+	if ! [[ "${frr_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${frr_repo}" == *..* ]] \
+		|| ! [[ "${frr_pr}" =~ ^[1-9][0-9]*$ ]] \
+		|| ! [[ "${frr_sha}" =~ ^[0-9a-f]{40}$ ]] \
+		|| [ "${frr_truncated}" != "false" ] \
+		|| ! [[ "${frr_window_start}" =~ ${frr_iso_re} ]]; then
+		echo "skip listing_unavailable none 0 ${frr_max}"
+		return 0
+	fi
+	if ! [[ "${frr_failed_at}" =~ ${frr_iso_re} ]]; then
+		echo "skip failed_at_unavailable none 0 ${frr_max}"
+		return 0
+	fi
+	# The listing only holds runs created at or after its window start
+	# (SWEEP_REVIEW_ROUND_WINDOW_HOURS): a failed final CI older than that
+	# could have repair runs (and used retries) the listing no longer shows,
+	# so neither no_repair_run nor the budget could be trusted. Fail closed.
+	if [[ "${frr_failed_at}" < "${frr_window_start}" ]]; then
+		echo "skip failed_ci_outside_window none 0 ${frr_max}"
+		return 0
+	fi
+	# Pure jq over the runs the round-cap listing already returned (no call).
+	frr_plan="$(printf '%s' "${frr_runs}" | jq -r --arg since "${frr_failed_at}" '
+		def ok: type == "object"
+			and ((.run | type) == "number") and .run >= 1 and (.run | floor) == .run
+			and ((.created_at | type) == "string")
+			and (.created_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+			and (((.run_attempt // 1) | type) == "number");
+		if type != "array" or (all(.[]; ok) | not) then "invalid"
+		else
+			[.[] | select(.created_at >= $since)] as $r
+			| if ($r | length) == 0 then "none"
+			else
+				($r | sort_by([.created_at, .run]) | last) as $n
+				| ((($r | length) - 1) + ([$r[] | ((.run_attempt // 1) | floor | if . < 1 then 1 else . end) - 1] | add)) as $used
+				| ($n.run_attempt // 1 | floor | if . < 1 then 1 else . end) as $attempt
+				# In flight: the newest run, or an older one that is running. An
+				# older run wedged in queued no longer hides a newer finished one.
+				| if (($n.status // "") != "completed") or any($r[]; (.status // "") == "in_progress") then "in_flight \($n.run) \($used) \($attempt)"
+				elif (($n.conclusion // "") as $c | ($c == "cancelled" or $c == "failure")) | not then "finished \($n.run) \($used) \($attempt)"
+				else "candidate \($n.run) \($used) \($attempt)" end
+			end
+		end' 2>/dev/null || true)"
+	read -r frr_kind frr_run frr_used frr_attempt <<< "${frr_plan}" || true
+	if [ "${frr_kind:-}" = "none" ]; then
+		echo "skip no_repair_run none 0 ${frr_max}"
+		return 0
+	fi
+	if ! [[ "${frr_run:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${frr_used:-}" =~ ^[0-9]{1,6}$ ]] \
+		|| ! [[ "${frr_attempt:-}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+		echo "skip listing_unavailable none 0 ${frr_max}"
+		return 0
+	fi
+	case "${frr_kind}" in
+		in_flight) echo "skip repair_in_flight ${frr_run} ${frr_used} ${frr_max}"; return 0 ;;
+		finished) echo "skip repair_finished ${frr_run} ${frr_used} ${frr_max}"; return 0 ;;
+		candidate) ;;
+		*) echo "skip listing_unavailable none 0 ${frr_max}"; return 0 ;;
+	esac
+	if [ "${frr_used}" -ge "${frr_max}" ]; then
+		echo "skip repair_retry_budget_exhausted ${frr_run} ${frr_used} ${frr_max}"
+		return 0
+	fi
+	# §14: the sweep's existing reads are the round-cap runs listing (run
+	# status and conclusion only) and the final-CI runs read (ci.yml runs);
+	# neither carries job annotations, so whether the repair run lost its
+	# runner needs this one jobs read plus its failed jobs' annotation reads.
+	# Made only for a candidate that passed every gate above.
+	frr_verdict=""
+	if [ -f "${frr_helper}" ] && [ ! -L "${frr_helper}" ]; then
+		frr_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 180 python3 "${frr_helper}" classify-review-runner-lost \
+			--repo "${frr_repo}" --run-id "${frr_run}" --attempt "${frr_attempt}" 2>/dev/null | tail -n1 || true)"
+	fi
+	case "${frr_verdict}" in
+		runner_lost) echo "retry ${frr_run} ${frr_used} ${frr_max}" ;;
+		genuine) echo "skip not_infra ${frr_run} ${frr_used} ${frr_max}" ;;
+		*) echo "skip unverified ${frr_run} ${frr_used} ${frr_max}" ;;
 	esac
 	return 0
 }

@@ -33,7 +33,7 @@ Expected YAML shape (top-level `type` and `slots` are REQUIRED; everything else 
   - `project_name` (REQUIRED, non-empty string): short identifier used by rendered compose/test files (e.g. the repo or service slug).
   - `canary_tools` (REQUIRED, non-empty list of strings): tools the canary test must verify are runnable inside the harness container (e.g. `["python", "pip"]` for Python repos, `["node", "npx"]` for Node repos).
   - `tap_plan` (optional, positive integer): expected TAP test count when known.
-- `entry`: entrypoint path or command target
+- `entry`: entrypoint path or command target. For `type: python-mongo-flask`, `entry` is passed to `python -m flask --app`, so it MUST be a Flask app target, never a shell command: a module path or a relative `.py` file, optionally followed by `:app` or a factory call such as `:create_app()` (e.g. `entry: app.py`, `entry: app:app`). A value with whitespace or a bare `python`/`flask`/`gunicorn` (such as `python app.py`) is rejected by the schema; omit `entry` when no app target is known.
 - `port`: app port number (for network services)
 - `health_check`: health route/path when available
 - `services`: list of required local services (e.g. `postgres:16`, `redis:7`, `mongo:7`)

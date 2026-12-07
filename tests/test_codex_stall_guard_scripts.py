@@ -565,6 +565,203 @@ def test_stall_guard_script_and_callers_keep_the_expected_contract() -> None:
 			assert snippet not in text, f"unexpected {snippet!r} in {relative_path}"
 
 
+# Issue #10495: the RUNNER_RESOURCE_SNAPSHOT line printed after each heartbeat.
+HEARTBEAT_SCRIPT = REPO_ROOT / "scripts" / "codex_heartbeat.sh"
+RESOURCE_SNAPSHOT_RE = re.compile(
+	r"RUNNER_RESOURCE_SNAPSHOT: phase=(?P<phase>[A-Za-z0-9_.:-]{1,64}) mem_total_mb=(?P<mem_total_mb>\d+) mem_avail_mb=(?P<mem_avail_mb>\d+)"
+	r" swap_used_mb=(?P<swap_used_mb>\d+) mem_psi_some10=(?P<mem_psi_some10>\d+\.\d+|na) load1=(?P<load1>\d+(?:\.\d+)?) nproc=(?P<nproc>\d+)"
+	r" disk_free_mb=(?P<disk_free_mb>\d+) top_rss=(?P<top_rss>none|[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d+(?:,[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d+){0,4})"
+	r"(?P<signal> reason=signal signum=\d{1,2})?"
+)
+RESOURCE_SNAPSHOT_HELPER_BEGIN = "# --- RUNNER_RESOURCE_SNAPSHOT helper begin (issue #10495) ---"
+RESOURCE_SNAPSHOT_HELPER_END = "# --- RUNNER_RESOURCE_SNAPSHOT helper end ---"
+
+
+def _snapshot_guard_env(tmp: Path) -> dict[str, str]:
+	env = _stall_guard_test_env()
+	env["CODEX_HEARTBEAT_ENABLED"] = "1"
+	env["CODEX_HEARTBEAT_INTERVAL_SECS"] = "1"
+	env["CODEX_STALL_GUARD_ENABLED"] = "false"
+	env["CODEX_STALL_TIMEOUT_SECONDS"] = "60"
+	env["CODEX_STALL_KILL_GRACE_SECONDS"] = "1"
+	env["CODEX_STALL_HEARTBEAT_DIR"] = str(tmp / "heartbeats")
+	return env
+
+
+def _run_snapshot_guard(script: Path, tmp: Path, label: str, child_body: str) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+	stdout_file = tmp / f"{label}.stdout"
+	stderr_file = tmp / f"{label}.stderr"
+	result = subprocess.run(
+		[
+			"bash",
+			str(script),
+			"--phase",
+			"guard_snapshot_test",
+			"--stdout-file",
+			str(stdout_file),
+			"--stderr-file",
+			str(stderr_file),
+			"--status-file",
+			str(tmp / f"{label}.status"),
+			"--",
+			"python3",
+			"-c",
+			child_body,
+		],
+		env=_snapshot_guard_env(tmp),
+		capture_output=True,
+		text=True,
+		timeout=20,
+	)
+	return result, stdout_file, stderr_file
+
+
+def test_codex_stall_guard_emits_resource_snapshot_after_each_heartbeat() -> None:
+	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-snapshot-") as td:
+		tmp = Path(td)
+		result, stdout_file, stderr_file = _run_snapshot_guard(
+			STALL_GUARD_SCRIPT,
+			tmp,
+			"snapshot",
+			"import sys, time; print('out'); sys.stdout.flush(); print('err', file=sys.stderr); sys.stderr.flush(); time.sleep(2.5)",
+		)
+
+		assert result.returncode == 0, result.stderr
+		lines = result.stderr.splitlines()
+		heartbeat_indexes = [index for index, line in enumerate(lines) if line.startswith("CODEX_HEARTBEAT: phase=guard_snapshot_test ")]
+		assert len(heartbeat_indexes) >= 2, result.stderr
+		for index in heartbeat_indexes:
+			assert re.fullmatch(r"CODEX_HEARTBEAT: phase=guard_snapshot_test elapsed_secs=\d+", lines[index]), lines[index]
+			assert index + 1 < len(lines), result.stderr
+			match = RESOURCE_SNAPSHOT_RE.fullmatch(lines[index + 1])
+			assert match is not None, lines[index + 1]
+			assert match.group("phase") == "guard_snapshot_test"
+			assert match.group("signal") is None
+			assert int(match.group("mem_total_mb")) > 0
+			assert 0 <= int(match.group("mem_avail_mb")) <= int(match.group("mem_total_mb"))
+			assert int(match.group("nproc")) >= 1
+			assert float(match.group("load1")) >= 0
+			assert int(match.group("disk_free_mb")) >= 0
+		assert len([line for line in lines if line.startswith("RUNNER_RESOURCE_SNAPSHOT:")]) == len(heartbeat_indexes), result.stderr
+		assert stdout_file.read_text(encoding="utf-8") == "out\n"
+		child_stderr = stderr_file.read_text(encoding="utf-8")
+		assert child_stderr == "err\n"
+		assert "RUNNER_RESOURCE_SNAPSHOT:" not in child_stderr and "CODEX_HEARTBEAT:" not in child_stderr
+
+
+def test_codex_stall_guard_sigterm_emits_one_signal_snapshot() -> None:
+	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-sigterm-") as td:
+		tmp = Path(td)
+		# The wrapper's stderr goes to a file, not a pipe: mixing a buffered
+		# readline() with communicate() drops what readline() already buffered
+		# (communicate() reads the raw fd), which lost lines on CI.
+		wrapper_stderr_path = tmp / "wrapper.stderr"
+		with open(wrapper_stderr_path, "wb") as wrapper_stderr:
+			proc = subprocess.Popen(
+				[
+					"bash",
+					str(STALL_GUARD_SCRIPT),
+					"--phase",
+					"guard_sigterm_test",
+					"--stdout-file",
+					str(tmp / "child.stdout"),
+					"--stderr-file",
+					str(tmp / "child.stderr"),
+					"--status-file",
+					str(tmp / "guard.status"),
+					"--",
+					"python3",
+					"-c",
+					"import time; time.sleep(20)",
+				],
+				env=_snapshot_guard_env(tmp),
+				stdout=subprocess.DEVNULL,
+				stderr=wrapper_stderr,
+			)
+		try:
+			heartbeat_prefix = b"CODEX_HEARTBEAT: phase=guard_sigterm_test "
+			deadline = time.monotonic() + 15
+			while time.monotonic() < deadline and proc.poll() is None:
+				if heartbeat_prefix in wrapper_stderr_path.read_bytes():
+					break
+				time.sleep(0.05)
+			assert heartbeat_prefix in wrapper_stderr_path.read_bytes(), wrapper_stderr_path.read_text(encoding="utf-8", errors="replace")
+			proc.send_signal(signal.SIGTERM)
+			# wait() is bounded, so a hung wrapper fails the test.
+			returncode = proc.wait(timeout=15)
+			stderr = wrapper_stderr_path.read_text(encoding="utf-8", errors="replace")
+		finally:
+			if proc.poll() is None:
+				proc.kill()
+				proc.wait()
+
+		assert returncode == 143, stderr
+		signal_lines = [line for line in stderr.splitlines() if line.startswith("RUNNER_RESOURCE_SNAPSHOT:") and " reason=signal" in line]
+		assert len(signal_lines) == 1, stderr
+		match = RESOURCE_SNAPSHOT_RE.fullmatch(signal_lines[0])
+		assert match is not None, signal_lines[0]
+		assert match.group("signal") == " reason=signal signum=15"
+		assert "RUNNER_RESOURCE_SNAPSHOT:" not in (tmp / "child.stderr").read_text(encoding="utf-8")
+
+
+def test_codex_stall_guard_unreadable_proc_emits_no_snapshot() -> None:
+	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-noproc-") as td:
+		tmp = Path(td)
+		source = STALL_GUARD_SCRIPT.read_text(encoding="utf-8")
+		seam = 'RESOURCE_SNAPSHOT_PROC_ROOT = "/proc"'
+		assert source.count(seam) == 1
+		patched_script = tmp / "codex_stall_guard.sh"
+		patched_script.write_text(source.replace(seam, f'RESOURCE_SNAPSHOT_PROC_ROOT = "{tmp / "missing-proc"}"'), encoding="utf-8")
+		child_body = "import sys, time; print('out'); sys.stdout.flush(); print('err', file=sys.stderr); sys.stderr.flush(); time.sleep(1.6); raise SystemExit(5)"
+
+		original, original_out, original_err = _run_snapshot_guard(STALL_GUARD_SCRIPT, tmp, "original", child_body)
+		unreadable, unreadable_out, unreadable_err = _run_snapshot_guard(patched_script, tmp, "unreadable", child_body)
+
+		assert original.returncode == unreadable.returncode == 5
+		assert original_out.read_text(encoding="utf-8") == unreadable_out.read_text(encoding="utf-8") == "out\n"
+		assert original_err.read_text(encoding="utf-8") == unreadable_err.read_text(encoding="utf-8") == "err\n"
+		assert "CODEX_HEARTBEAT: phase=guard_snapshot_test " in unreadable.stderr
+		assert "RUNNER_RESOURCE_SNAPSHOT:" not in unreadable.stderr
+		assert "RUNNER_RESOURCE_SNAPSHOT:" in original.stderr
+
+
+def test_runner_resource_snapshot_helper_is_identical_in_both_wrappers() -> None:
+	blocks = []
+	for script in (HEARTBEAT_SCRIPT, STALL_GUARD_SCRIPT):
+		text = script.read_text(encoding="utf-8")
+		assert text.count(RESOURCE_SNAPSHOT_HELPER_BEGIN) == 1, script
+		assert text.count(RESOURCE_SNAPSHOT_HELPER_END) == 1, script
+		start = text.index(RESOURCE_SNAPSHOT_HELPER_BEGIN)
+		end = text.index(RESOURCE_SNAPSHOT_HELPER_END) + len(RESOURCE_SNAPSHOT_HELPER_END)
+		block = text[start:end]
+		# No subprocess and no per-process cmdline / environ reads (code lines only).
+		code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
+		assert "subprocess" not in code and "cmdline" not in code and "environ" not in code
+		blocks.append(block)
+	assert blocks[0] == blocks[1]
+
+
+def test_both_wrappers_set_snapshot_root_pid_and_slot_label_after_popen() -> None:
+	# Issue #10660: the slot tag is wired outside the shared helper block, right
+	# after the child is spawned, in both wrappers; the block itself never
+	# reads the environment.
+	for script in (HEARTBEAT_SCRIPT, STALL_GUARD_SCRIPT):
+		text = script.read_text(encoding="utf-8")
+		helper_end = text.index(RESOURCE_SNAPSHOT_HELPER_END)
+		popen = text.index("child = subprocess.Popen(")
+		root = text.index("RESOURCE_SNAPSHOT_ROOT_PID = child.pid")
+		label = text.index('RESOURCE_SNAPSHOT_SLOT_LABEL = os.environ.get("CODEX_HEARTBEAT_SLOT_LABEL", "")')
+		assert helper_end < popen < root < label, script
+		block = text[text.index(RESOURCE_SNAPSHOT_HELPER_BEGIN):helper_end]
+		assert 'RESOURCE_SNAPSHOT_SLOT_LABEL = ""' in block and "RESOURCE_SNAPSHOT_ROOT_PID = 0" in block, script
+
+
+def test_review_run_reviewers_passes_slot_label_to_both_wrappers() -> None:
+	text = (REPO_ROOT / "scripts" / "review_run_reviewers.sh").read_text(encoding="utf-8")
+	assert 'CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_STALL_GUARD_HELPER}"' in text
+	assert 'CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_HEARTBEAT_HELPER}"' in text
+
+
 def main() -> int:
 	test_codex_stall_guard_observe_only_records_event_idle_without_killing_child()
 	test_codex_stall_guard_kill_mode_terminates_idle_child_and_returns_nonzero()
@@ -572,6 +769,12 @@ def main() -> int:
 	test_stall_guard_caller_contracts_cover_observe_only_mode()
 	test_stall_guard_caller_contracts_cover_kill_mode()
 	test_stall_guard_script_and_callers_keep_the_expected_contract()
+	test_codex_stall_guard_emits_resource_snapshot_after_each_heartbeat()
+	test_codex_stall_guard_sigterm_emits_one_signal_snapshot()
+	test_codex_stall_guard_unreadable_proc_emits_no_snapshot()
+	test_runner_resource_snapshot_helper_is_identical_in_both_wrappers()
+	test_both_wrappers_set_snapshot_root_pid_and_slot_label_after_popen()
+	test_review_run_reviewers_passes_slot_label_to_both_wrappers()
 	print("OK: codex stall guard helper contract holds")
 	return 0
 

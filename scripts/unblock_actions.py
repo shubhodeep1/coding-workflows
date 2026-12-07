@@ -179,8 +179,13 @@ Output: one JSON line `{"ops": [...]}`. Operations:
       (the work belongs in shubhodeep1/coding-workflows: send an issue-kind
       workflow failure heal report for item n, also for a pull request, with
       its block label when the heal intake accepts it (HEAL_REPORT_LABELS),
-      else another accepted label on the item; an empty label, and
-      `sendable: false`, mean none could be named and no report can be sent)
+      else another accepted label on the item. With no accepted label the
+      op is `"kind": "unblock_harness"`, `"label": ""`, `"sendable": true`
+      and `"harness_change": s` (the verdict's instructions, else its
+      reason, one line, at most 1,000 characters; #10642, switch
+      UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED, default on). With that
+      switch `false`, an empty label and `sendable: false` mean no report
+      can be sent)
   {"op": "hold_request", "issue": n, "fingerprint": s, "body": s}
       (a project item routed to the harness: post `body`, which ends with
       `<!-- ai:unblock-harness-hold-request:v1 item=<n> fingerprint=<fp> -->`,
@@ -786,6 +791,24 @@ def _target_repo_guard_enabled(env: object = None) -> bool:
 	return False
 
 
+# #10642: the heal-report kind for a harness-owned verdict on an item with no
+# label the heal intake accepts (workflow_failure_heal.SOURCE_KINDS).
+UNBLOCK_HARNESS_REPORT_KIND = "unblock_harness"
+# The harness change text the report carries (the intake caps it the same way).
+UNBLOCK_HARNESS_CHANGE_MAX = 1000
+
+
+def _harness_report_unlabelled_enabled(env: object = None) -> bool:
+	"""UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED: unset, empty or `true` is on, `false` off (#10642)."""
+	env = os.environ if env is None else env
+	value = str(env.get("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "") or "").strip()
+	if value == "" or value.lower() == "true":
+		return True
+	if value.lower() != "false":
+		print("warning: UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED is not true or false; unlabelled harness reports are off", file=sys.stderr)
+	return False
+
+
 def _existing_pr_routing_enabled(env: object = None) -> bool:
 	"""UNBLOCK_EXISTING_PR_ROUTING_ENABLED: unset, empty or `true` is on, `false` off (#9809)."""
 	env = os.environ if env is None else env
@@ -1330,7 +1353,7 @@ def _harness_route(verdict: dict, ctx: dict, env: object = None) -> dict:
 	return route
 
 
-def _heal_report_op(ctx: dict, verdict: dict, route: dict) -> dict:
+def _heal_report_op(ctx: dict, verdict: dict, route: dict, env: object = None) -> dict:
 	# The intake rejects a label outside HEAL_REPORT_LABELS; prefer the stop's
 	# own label, then ai:harness-broken, then any accepted label on the item.
 	stop_label = _stop_label(ctx["stop"])
@@ -1342,11 +1365,11 @@ def _heal_report_op(ctx: dict, verdict: dict, route: dict) -> dict:
 	else:
 		label = present[0] if present else ""
 	fp = verdict.get("fingerprint")
-	return {
+	op = {
 		"op": "heal_report",
 		"issue": ctx["item"],
-		# Always issue-kind: unblock_judge.yml is authorized only for `issue`
-		# reports, and the issues API also reads a pull request by number.
+		# Issue-kind when the item carries an accepted label: the issues API
+		# also reads a pull request by number.
 		"kind": "issue",
 		"label": label,
 		# False when no accepted label exists: the intake would reject the report.
@@ -1356,15 +1379,28 @@ def _heal_report_op(ctx: dict, verdict: dict, route: dict) -> dict:
 		"harness_paths": route["harness_paths"][:HARNESS_SHOWN_PATHS],
 		"project_paths": route["project_paths"][:HARNESS_SHOWN_PATHS],
 	}
+	# #10642: no accepted label; send the dedicated `unblock_harness` kind,
+	# keyed by the intake on repo, item and the harness change text, instead
+	# of leaving a person to file the change. `false` restores the skip. A
+	# pull request keeps today's skip: the intake binds this kind only to an
+	# issue (kind_mismatch), and the judge skips PR items (pull_request_item).
+	if not label and ctx["kind"] != "pr" and _harness_report_unlabelled_enabled(env):
+		# One line, whitespace collapsed; _one_line's 300-character cap is too short here.
+		change = " ".join(str(verdict.get("instructions") or "").split()) or " ".join(str(verdict.get("reason") or "").split())
+		change = change[:UNBLOCK_HARNESS_CHANGE_MAX]
+		if change:
+			op.update(kind=UNBLOCK_HARNESS_REPORT_KIND, sendable=True, harness_change=change)
+	return op
 
 
-def _harness_ops(ctx: dict, verdict: dict, route: dict) -> list[dict]:
+def _harness_ops(ctx: dict, verdict: dict, route: dict, env: object = None) -> list[dict]:
 	"""A harness-owned verdict: no fix-up here, a heal report instead; the item stays blocked."""
 	item = ctx["item"]
-	heal = _heal_report_op(ctx, verdict, route)
-	# The heal intake rejects a report without an accepted label (HEAL_REPORT_LABELS),
-	# so say so and page a person instead of claiming a report is on its way.
-	sendable = bool(heal["label"])
+	heal = _heal_report_op(ctx, verdict, route, env)
+	# The heal intake rejects an issue report without an accepted label
+	# (HEAL_REPORT_LABELS); with the unlabelled `unblock_harness` kind off
+	# (#10642), say so and page a person instead of claiming a report is on its way.
+	sendable = bool(heal["sendable"])
 	status = (
 		" A workflow-failure heal report is being requested (if it cannot be sent, a WARNING asks a person to file the harness change), and the item stays blocked until the harness fix ships."
 		if sendable else
@@ -1399,11 +1435,11 @@ def _harness_ops(ctx: dict, verdict: dict, route: dict) -> list[dict]:
 	return ops
 
 
-def _mixed_heal_ops(ctx: dict, verdict: dict, route: dict) -> list[dict]:
+def _mixed_heal_ops(ctx: dict, verdict: dict, route: dict, env: object = None) -> list[dict]:
 	"""The heal report for a mixed verdict's harness part, plus a WARNING when no report can be sent."""
-	heal = _heal_report_op(ctx, verdict, route)
+	heal = _heal_report_op(ctx, verdict, route, env)
 	ops: list[dict] = [heal]
-	if not heal["label"]:
+	if not heal["sendable"]:
 		ops.append({"op": "telegram", "level": "WARNING", "text": f"Unblock judge found a harness-owned part in #{ctx['item']} ({ctx['stop']}), but it has no escalation label for a heal report; a person must file the harness change."})
 	return ops
 

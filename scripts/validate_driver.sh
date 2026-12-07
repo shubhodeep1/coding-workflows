@@ -106,6 +106,9 @@ TEST_DIR="${TEST_DIR:-validation/tests}"
 LOG_DIR="${LOG_DIR:-validation/logs}"
 COMPOSE_LOG="${COMPOSE_LOG:-${LOG_DIR}/compose.log}"
 TAIL_LINES="${TAIL_LINES:-30}"
+# Lines of the app service log kept as app_log_tail in a failing result
+# (issue #10740): the scheduled-validation fix issue quotes them, redacted.
+RESULT_APP_LOG_TAIL_LINES="${RESULT_APP_LOG_TAIL_LINES:-200}"
 CANARY_PATTERN="${CANARY_PATTERN:-*canary*.sh}"
 CANARY_REQUIRED="${CANARY_REQUIRED:-1}"
 # Helper/library scripts live alongside tests but are meant to be sourced,
@@ -147,6 +150,10 @@ fi
 
 if ! is_positive_int "${TAIL_LINES}"; then
 	TAIL_LINES=30
+fi
+
+if ! is_positive_int "${RESULT_APP_LOG_TAIL_LINES}"; then
+	RESULT_APP_LOG_TAIL_LINES=200
 fi
 
 # Synthesised behavioural smoke tests (synth_round_*.sh) are model-written
@@ -264,6 +271,32 @@ with open(failures_path, "w", encoding="utf-8") as handle:
 PY
 }
 
+# Prints the path of a temp file holding the last RESULT_APP_LOG_TAIL_LINES
+# lines of the app service log, or nothing (issue #10740). The service log is
+# captured only when it is missing or empty, because capture_service_logs
+# empties its target first. A symlinked log is never read.
+capture_result_app_log_tail()
+{
+	local result_app_log="${LOG_DIR}/${APP_SERVICE//[^A-Za-z0-9_.-]/_}.log"
+	local result_app_tail_file=""
+
+	if [ -L "${result_app_log}" ]; then
+		return 0
+	fi
+	if [ ! -s "${result_app_log}" ]; then
+		capture_service_logs "${APP_SERVICE}" >/dev/null 2>&1 || true
+	fi
+	if [ -L "${result_app_log}" ] || [ ! -f "${result_app_log}" ] || [ ! -s "${result_app_log}" ]; then
+		return 0
+	fi
+	result_app_tail_file="$(mktemp "${TMPDIR:-/tmp}/validate_app_tail.XXXXXX" 2>/dev/null)" || return 0
+	if ! tail -n "${RESULT_APP_LOG_TAIL_LINES}" -- "${result_app_log}" > "${result_app_tail_file}" 2>/dev/null; then
+		rm -f "${result_app_tail_file}" >/dev/null 2>&1 || true
+		return 0
+	fi
+	printf '%s\n' "${result_app_tail_file}"
+}
+
 emit_result()
 {
 	if [ "${RESULT_EMITTED}" = "1" ]; then
@@ -275,6 +308,11 @@ emit_result()
 	local duration
 	duration=$(( $(date +%s) - START_TS ))
 
+	local result_app_tail_path=""
+	if [ "${RESULT}" = "fail" ]; then
+		result_app_tail_path="$(capture_result_app_log_tail 2>/dev/null || true)"
+	fi
+
 	RESULT="${RESULT}" \
 	PHASE="${PHASE}" \
 	TOTAL_TESTS="${TOTAL_TESTS}" \
@@ -282,6 +320,7 @@ emit_result()
 	FAILED_TESTS="${FAILED_TESTS}" \
 	DURATION="${duration}" \
 	FAILURES_FILE_PATH="${FAILURES_FILE}" \
+	APP_LOG_TAIL_FILE_PATH="${result_app_tail_path}" \
 	python3 -c '
 import json
 import os
@@ -295,20 +334,40 @@ if failures_path:
     except Exception:
         failures = []
 
-print(
-    json.dumps(
-        {
-            "result": os.environ["RESULT"],
-            "phase": os.environ["PHASE"],
-            "total_tests": int(os.environ["TOTAL_TESTS"]),
-            "passed_tests": int(os.environ["PASSED_TESTS"]),
-            "failed_tests": int(os.environ["FAILED_TESTS"]),
-            "failures": failures,
-            "duration_seconds": int(os.environ["DURATION"]),
-        }
-    )
+payload = dict(
+    result=os.environ["RESULT"],
+    phase=os.environ["PHASE"],
+    total_tests=int(os.environ["TOTAL_TESTS"]),
+    passed_tests=int(os.environ["PASSED_TESTS"]),
+    failed_tests=int(os.environ["FAILED_TESTS"]),
+    failures=failures,
+    duration_seconds=int(os.environ["DURATION"]),
 )
+
+# Optional (issue #10740): the last lines of the app service log, at most
+# 24,000 bytes from the end (the most the scheduled sink quotes; the field
+# also reaches diagnose prompts, so it is kept no larger). Any error leaves
+# the field out.
+app_log_tail_path = os.environ.get("APP_LOG_TAIL_FILE_PATH", "")
+if app_log_tail_path:
+    try:
+        with open(app_log_tail_path, "rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            handle.seek(max(0, size - 24000))
+            app_log_tail = handle.read().decode("utf-8", errors="replace")
+        if app_log_tail:
+            payload["app_log_tail"] = app_log_tail
+    except Exception:
+        pass
+
+print(json.dumps(payload))
 '
+	local emit_status=$?
+	if [ -n "${result_app_tail_path}" ]; then
+		rm -f "${result_app_tail_path}" >/dev/null 2>&1 || true
+	fi
+	return "${emit_status}"
 }
 
 teardown()

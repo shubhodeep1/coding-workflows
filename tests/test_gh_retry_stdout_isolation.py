@@ -481,14 +481,17 @@ gh_pat_budget end review_autofix gate "{snapshot}"
 gh_call_counter_summary
 '''
 	result = subprocess.run(["bash", "-c", counted], env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
+		# The runner sets GITHUB_ACTION; clear it so the step reads `unknown` here as it does locally.
 		"RUNNER_TEMP": str(tmp_path / "runner"), "GH_CALL_COUNTER_LOG": str(tmp_path / "counter.log"),
-		"GH_TOKEN": "fake", "FAKE_BUDGET": json.dumps({"resources": {"core": {"remaining": 80, "reset": 1000}}})},
+		"GH_TOKEN": "fake", "GITHUB_ACTION": "", "FAKE_BUDGET": json.dumps({"resources": {"core": {"remaining": 80, "reset": 1000}}})},
 		capture_output=True, text=True)
 	assert result.returncode == 0, result.stderr
 	lines = result.stdout.splitlines()
 	assert lines[0] == ("GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=80 reset=1000 used_in_job=20 "
 		"calls_in_job=1 paginated_in_job=1 calls_by_token=pat:1,github_token:0,other:0")
-	assert lines[1].startswith("calls_in_job=2 ")
+	# Issue #10567: the per-step line follows the unchanged GH_PAT_BUDGET line.
+	assert lines[1] == "GH_PAT_STEP_CALLS job=gate top=unknown:1"
+	assert lines[2].startswith("calls_in_job=2 ")
 	headers = ("HTTP/2 200\r\nx-ratelimit-resource: core\r\nx-ratelimit-remaining: 65\r\n"
 		"x-ratelimit-reset: 3000\r\n\r\n" + json.dumps({"resources": {"core": {"remaining": 20, "reset": 4000}}}))
 	result = subprocess.run(["bash", "-c", script], env={**os.environ, "PHASE": "start", "FAKE_BUDGET": headers},
