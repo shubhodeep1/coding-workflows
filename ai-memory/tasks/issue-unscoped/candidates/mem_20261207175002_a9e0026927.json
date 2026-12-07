@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_issue_ledger.sh:1300-1526 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: When a reviewer's support comes through the EVIDENCE-quote fallback in conv_section_supports, conv_m_lo and conv_m_hi stay \"\", so that reviewer's own same-file anchors never widen the FLOOR_CRITICAL_KEYWORD window wlo..whi; the new p1_dropped quorum guard at 1523 (and, per z-ai_glm-5_3-flash, the NIT-only branch at 1525) can then demote a floor-tagged finding to advisory-lone, and the run logs outcome=approve.\n  WHY: All three reviewers rated it MAJOR (mapped to high). Concrete case: alpha cites line 10 and is tagged there, beta cites line 30, the consolidator writes LINES: 30 and quotes alpha, beta is silent in pass 1 so cnt=1, exempt and nit_exempt stay 0, and the finding is demoted. This is a regression from cnt=2 before the PR and contradicts the guarantee stated in agents.d and in the comment at 1517-1522. test_convergence_nit_only_critical_tag_in_narrowed_range_keeps_blocking (tests/test_review_issue_ledger.py:1391\u20131403) covers only overlapping numeric anchors.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_issue_ledger.sh:conv_section_supports, lines 1305-1339 (conv_m_lo and conv_m_hi are set only inside the anchor loop at 1306-1320; the EVIDENCE-quote fallback at 1322-1338 sets matched=1 and leaves them \"\"); process_block, lines 1440-1447 (the window grows only when conv_m_lo != \"\"), lines 1511-1515 (nit_exempt loop) and line 1523 (the quorum branch's new p1_dropped condition from the last run) | severity=MAJOR | confidence=4\n  PROBLEM: The widened window wlo..whi counts only line-anchor supporters. A reviewer supporting through the EVIDENCE quote adds nothing to it, even when the quoted block has its own same-file anchor. So a supporter dropped in pass 1 can still demote a FLOOR_CRITICAL_KEYWORD finding, which scripts/review_floor_rules.sh (around line 576) stores at one reviewer's cited first line.\n  WHY: Alpha cites 10 and is floor-tagged there; beta cites 30; LINES: 30 quotes alpha; beta is silent in pass 1, so p1_dropped=1 and cnt=1. exempt=0 (line 1493) and nit_exempt=0 (line 1512), so demote=1, the finding becomes advisory-lone and the run logs outcome=approve. This is a regression from cnt=2 and contradicts the agents.d text \"never demotes such a floor-tagged finding\". Minimal fix: in the quote fallback, widen conv_m_lo/conv_m_hi with every anchor k where anc_blk[s, k] == b and anc_file[s, k] == file (about 6-8 lines).\n- HARDENING: tests/test_review_issue_ledger.py test_convergence_nit_only_critical_tag_in_narrowed_range_keeps_blocking. Add a quote-backed supporter case: alpha line 10 floor-tagged, beta line 30, lines=\"30\", EVIDENCE quotes alpha (24 or more characters), beta silent in pass 1; assert blocking=1. Estimated lines changed: 8. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/review_issue_ledger.sh:conv_section_supports, lines 1300\u20131338; process_block, lines 1438\u20131447 and 1469\u20131526. | severity=MAJOR | confidence=5\n  PROBLEM: The widened floor exemption includes numeric anchor matches but not the anchors of finding blocks matched by an EVIDENCE quote. The quote branch returns support without updating conv_m_lo/conv_m_hi, so the new p1_dropped guard misses a critical floor tag attached to that block.\n  WHY: Alpha is tagged at line 10, beta cites 30, LINES: 30 quotes alpha, and beta is silent in pass 1. The count falls from 2 to 1, the floor-tagged finding is rewritten as advisory-lone, and the run logs outcome=approve. Fix: include the same-file anchors of the quote-matched pass-2 block in the floor check. The regression test at tests/test_review_issue_ledger.py:1391\u20131403 exercises only overlapping numeric anchors.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_issue_ledger.sh:conv_section_supports lines 1300-1356 (conv_m_lo/conv_m_hi initialized \"\" at 1303-1304, set only inside the anchor-match branch at 1305-1321); process_block widening gate at 1440 (`if (sup[s] && conv_m_lo != \"\")`); nit_exempt window loop at 1511-1515; quorum demotion at 1523 and NIT-only demotion at 1525. | severity=MAJOR | confidence=4\n  PROBLEM: A reviewer section whose support comes through the EVIDENCE-quote fallback adds nothing to the widened FLOOR_CRITICAL_KEYWORD window, so a critical tag at that reviewer's cited line is invisible to both demotion branches. In the quorum branch at 1523, beta is silent in pass 1, so cnt=1 and the finding is demoted. In the NIT-only branch at 1525, two NIT supporters with one quote-only demote the finding with no pass-1 involvement.\n  WHY: This violates the guarantee in the comment at 1517-1522 and the issue's constraint that floor-tagged findings stay exempt; with no other blocker the run logs outcome=approve. The quote fallback is a documented first-class support path, and test_convergence_nit_only_critical_tag_in_narrowed_range_keeps_blocking covers only overlapping numeric anchors.\n- HARDENING: scripts/review_issue_ledger.sh conv_section_supports quote-fallback branch (lines 1322-1338). When the quote fallback matches, also scan nanc[s] for anchors with anc_file[s, k] == file and set conv_m_lo/conv_m_hi to their span without changing the match result; this only widens the exemption, so it fails closed. Estimated lines changed: 8. HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9e5efef2f6e8eef18aecd6c151f15c33e4176386c8519bed98242c8542117137",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10861,
+    "run_id": "47880097413",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47880097413",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207175002_a9e0026927",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10861,
+    "run_id": "47880097413"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T17:50:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
