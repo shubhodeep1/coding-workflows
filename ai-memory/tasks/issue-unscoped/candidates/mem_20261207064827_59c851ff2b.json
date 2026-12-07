@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/render_validation_templates.py:678-690 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: enforce_validate_env_override_values checks decoded JSON only for line breaks and NUL, not for a list of strings, so decoded objects and non-string list entries pass (e.g. [\"pytest -q\", [\"ruff check .\"]]).\n  WHY: The runner (40_repo_checks.sh.j2:75-98) emits only string entries, so validation can pass without running some commands, and SKIP_TESTS_JSON entries can be silently un-skipped. Both reviewers rated it MAJOR, which is mapped to high. anthropic_claude-opus-5_5 could not confirm it because the runner template is not in its checkout.\n- scripts/render_validation_templates.py:679-701 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The RecursionError branch adds the key to the shared refused list, but the error message (lines 693-701) never names excessive JSON nesting as a reason.\n  WHY: The error message disagrees with the changelog, so an operator cannot tell what to fix. The refusal itself still fails closed. Severity is NIT per two reviewers; openai_gpt-6_2-astra raised it only as a hardening suggestion.\n- scripts/render_validation_templates.py:1045-1066 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: The new APP_SERVICE check in _verify_env_overrides_in_validate_env rejects a missing assignment but accepts a missing validate.env file, because the verifier returns early (also lines 1122-1125).\n  WHY: With a custom template root and an optional validate.env, an inherited APP_SERVICE=worker reaches the driver, which then polls the wrong service until timeout. Two other reviewers examined this claim and dropped it as pre-existing behaviour. The severity is MAJOR, mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/render_validation_templates.py:679-683, 693-701 | severity=NIT | confidence=3\n  PROBLEM: A CUSTOM_TESTS_JSON or SKIP_TESTS_JSON value nested too deeply to decode is added to the shared refused list, but the error message never names nesting depth. The changelog does name it.\n  WHY: The render still fails closed. The message gives reasons that do not apply, so the operator cannot tell what to fix.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/render_validation_templates.py:678-690 | severity=MAJOR | confidence=5\n  PROBLEM: The decoded JSON is checked for line breaks and NUL but not for the list-of-strings shape. A mixed list such as [\"pytest -q\", [\"ruff check .\"]] passes.\n  WHY: The runner (40_repo_checks.sh.j2:75-98) emits only string entries and counts only the commands it emitted, so validation can pass without running Ruff.\n- scripts/render_validation_templates.py:1045-1066, 1122-1125 | severity=MAJOR | confidence=5\n  PROBLEM: The new APP_SERVICE check rejects a missing assignment but accepts a missing validate.env file, because the verifier returns early.\n  WHY: validation_harness_sandbox.sh:175-183 forwards APP_SERVICE, and validate_driver.sh:75-81 keeps an inherited APP_SERVICE=worker. wait_for_health then polls worker until timeout.\n- HARDENING: scripts/render_validation_templates.py:679-683, 693-700 | confidence=1 (HARDENING_RISK_SCORE)\n  PROBLEM: The error message lists only character and quoting restrictions, not excessive JSON nesting.\n  WHY: A deeply nested value can satisfy every restriction the message names.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/render_validation_templates.py:686-690 | severity=MAJOR | confidence=4\n  PROBLEM: The guard inspects entries only when `decoded` is a list and the entry is already a string. A decoded JSON object (e.g. `{\"pytest -q\": 1}`) or a list of non-string entries (`[1, [\"a\"]]`) passes unrefused.\n  WHY: The runner (40_repo_checks.sh.j2:77-86) keeps only `isinstance(item, str)` items, and iterating an object yields its keys. So `{\"rm -rf /workspace\": 1}` would run an object key as a command, and non-string entries are silently dropped, which un-skips tests for SKIP_TESTS_JSON.\n- scripts/render_validation_templates.py:679-683, 693-701 | severity=NIT | confidence=4\n  PROBLEM: The RecursionError refusal feeds the shared message, which does not list nesting depth. The changelog says the renderer refuses values \"nested too deeply to decode\".\n  WHY: The reason list cannot match the operator's value, so the diagnostic misleads. The refusal itself works.\n- HARDENING: scripts/render_validation_templates.py:686-690 | confidence=3 (HARDENING_RISK_SCORE)\n  PROBLEM: Suggested fix: refuse decoded values that are not a list of plain strings, with a key-only error (3-4 lines).\n  WHY: This matches the runner's own `isinstance(item, str)` filter.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c843573b7ef9490d97edaa0f9f66a603ef6136bba6e74fdb81571dc66c61fdfa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10812,
+    "run_id": "47753931252",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47753931252",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207064827_59c851ff2b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10812,
+    "run_id": "47753931252"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T06:48:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
