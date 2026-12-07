@@ -908,9 +908,14 @@ stage_self_repo_validation_renderer_entry()
 # 'validate_env_literal'". The renderer and its templates are one unit, so
 # consumer runs without an explicit target now stage the renderer from the
 # same support checkout (SUPPORT_PRIMARY_ROOT only, never the per-file main
-# fallback, so a main renderer is never paired with ref templates). When
-# that ref has no renderer (an older pin), the earlier preserve rule applies
-# unchanged. The destination guard matches the self-repo function above.
+# fallback, so a main renderer is never paired with ref templates). This
+# pairs the renderer with every template the ref supplies; a template the
+# ref lacks still falls back per file, as before. When that ref has no
+# renderer (an older pin), the earlier preserve rule keeps a regular
+# consumer copy. The destination guard matches the self-repo function above
+# and runs before either branch, so a symlinked or non-file renderer path
+# fails closed on older pins too instead of being chmod'ed through and later
+# run on the host.
 stage_consumer_validation_renderer_entry()
 {
 	local repo_path="$1"
@@ -918,18 +923,10 @@ stage_consumer_validation_renderer_entry()
 	local track_path="$3"
 	local consumer_renderer_src consumer_renderer_tmp inspected_consumer_renderer_path
 
-	consumer_renderer_src=""
-	if [ -n "${SUPPORT_PRIMARY_ROOT:-}" ] && [ -f "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ] &&
-	   [ ! -L "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ]; then
-		consumer_renderer_src="${SUPPORT_PRIMARY_ROOT}/${repo_path}"
-	fi
-	if [ -z "${consumer_renderer_src}" ]; then
-		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
-		return 0
-	fi
-
 	# Refuse a symlink at any component (e.g. a checked-out `scripts`
-	# symlink), so mkdir/cp cannot write outside the validation workspace.
+	# symlink), so mkdir/cp/chmod cannot write outside the validation
+	# workspace. Runs before both branches below (ref copy and older-pin
+	# preserve).
 	inspected_consumer_renderer_path="${repo_path}"
 	while :; do
 		if [ -L "${inspected_consumer_renderer_path}" ]; then
@@ -944,8 +941,20 @@ stage_consumer_validation_renderer_entry()
 		exit 1
 	fi
 
+	consumer_renderer_src=""
+	if [ -n "${SUPPORT_PRIMARY_ROOT:-}" ] && [ -f "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ] &&
+	   [ ! -L "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ]; then
+		consumer_renderer_src="${SUPPORT_PRIMARY_ROOT}/${repo_path}"
+	fi
+	if [ -z "${consumer_renderer_src}" ]; then
+		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+		return 0
+	fi
+
+	consumer_renderer_tmp=""
 	if ! consumer_renderer_tmp="$(mktemp "${SUPPORT_STAGE_ROOT}/consumer-renderer-XXXXXX")" ||
 	   ! cp -- "${consumer_renderer_src}" "${consumer_renderer_tmp}"; then
+		[ -z "${consumer_renderer_tmp}" ] || rm -f -- "${consumer_renderer_tmp}"
 		echo "::error::Failed to stage validation renderer ${repo_path} from ${RESOLVED_SCRIPT_REF}." >&2
 		exit 1
 	fi

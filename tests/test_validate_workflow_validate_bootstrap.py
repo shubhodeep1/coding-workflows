@@ -1122,6 +1122,27 @@ def test_consumer_validation_renderer_rejects_symlinked_parent_directory() -> No
 		assert outside.read_text(encoding="utf-8") == _STALE_RENDERER
 
 
+def test_consumer_validation_renderer_older_pin_rejects_symlinked_parent_directory() -> None:
+	# The older-pin fallback (no renderer on the support ref) used to chmod
+	# through a symlinked destination and leave it for the host to run; the
+	# destination guard now runs before that fallback too.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, _workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+			workspace_scripts_symlink=True,
+		)
+		assert result.returncode != 0, result.stdout + result.stderr
+		assert "symlinked validation renderer path" in result.stderr
+		outside = Path(tmpdir) / "outside_scripts" / "render_validation_templates.py"
+		assert outside.read_text(encoding="utf-8") == _STALE_RENDERER
+		assert not os.access(outside, os.X_OK)
+
+
 def test_consumer_validation_renderer_rejects_directory_destination() -> None:
 	with tempfile.TemporaryDirectory() as tmpdir:
 		result, workspace = _run_validate_staging(
@@ -1741,6 +1762,7 @@ def main() -> int:
 	test_consumer_validation_renderer_is_staged_when_missing()
 	test_consumer_validation_renderer_keeps_the_preserve_rule_when_the_ref_has_none()
 	test_consumer_validation_renderer_rejects_symlinked_parent_directory()
+	test_consumer_validation_renderer_older_pin_rejects_symlinked_parent_directory()
 	test_consumer_validation_renderer_rejects_directory_destination()
 	test_stage_workflow_support_helper_routes_consumer_renderer_to_the_support_ref()
 	test_explicit_target_validation_renderer_keeps_the_preserve_rule()
