@@ -19,9 +19,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import documents_section, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GH_HELPERS = REPO_ROOT / "scripts" / "gh_helpers.sh"
@@ -522,8 +526,8 @@ def test_readme_lists_both_switches() -> None:
 
 
 def test_agents_fragment_registers_both_prefixes() -> None:
-	text = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in text
+	text = fragment_or_agents_text(AGENTS_FRAGMENT)
+	assert documents_section(text, "Stable log prefixes (contractual)")
 	for prefix in ("AUTOFIX_PUSH_PR_HEAD", "REVIEW_SWEEP_HEAD_DESYNC"):
 		assert f"- `{prefix}`" in text
 		assert f"LOG_PREFIX.name={prefix}" in text

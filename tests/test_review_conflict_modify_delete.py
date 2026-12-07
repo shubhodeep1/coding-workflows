@@ -24,9 +24,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import fragment_or_agents_text  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -553,7 +557,7 @@ def test_switch_defaults_and_forwarding() -> None:
 	readme = README.read_text(encoding="utf-8")
 	table = readme[readme.index("<!-- anchor:required-variables-table -->"):]
 	assert "| `CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED` | `true` |" in table
-	fragment = AGENTS_FRAGMENT.read_text(encoding="utf-8")
+	fragment = fragment_or_agents_text(AGENTS_FRAGMENT)
 	assert "LOG_PREFIX.name=Modify/delete take-base:" in fragment
 	assert "LOG_PREFIX.name=Modify/delete context:" in fragment
 	# The keep/delete rule lives only in the stage-context block, so the switch
