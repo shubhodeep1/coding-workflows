@@ -301,7 +301,11 @@ while :; do
 	rm -f -- "${work}/broker.json"
 	broker_code="$(curl -sS -o "${work}/broker.json" -w '%{http_code}' --max-time 30 -X POST \
 		-H @"${work}/broker-request-headers" -H 'Content-Length: 0' \
-		"${broker_url}" 2>/dev/null)" || broker_code="000"
+		"${broker_url}" 2>/dev/null)"
+	# Keep a status curl already received even when it exits nonzero (a body
+	# cut off after the headers), so a 403 is not retried as 000; only output
+	# that is not a 3-digit HTTP code becomes 000.
+	[[ "${broker_code}" =~ ^[1-5][0-9][0-9]$ ]] || broker_code="000"
 	[ "${broker_code}" != "200" ] || break
 	[ "${broker_attempt}" -lt "${broker_max_attempts}" ] || break
 	[[ "${broker_code}" =~ ^(000|429|5[0-9][0-9])$ ]] || break
