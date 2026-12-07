@@ -25,7 +25,12 @@ Subcommands, in job order:
             ai/plan-autopilot-<YYYYMMDD>-<sha7>, lint the PR body with
             scripts/lint_pr_body_auto_close.py and open the maintenance PR.
   decisions Upsert one ai:plan-decision issue per NEEDS DECISION plan and
-            close the ones whose answers this run applied.
+            close the ones whose answers this run applied. Unless
+            PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED is `false` (issue #10848), it
+            also posts or updates one `<!-- ai:auto-decisions:v1 -->` comment
+            per decision issue that picks each question's RECOMMENDED option,
+            except the human-only questions (funds, trading behaviour, keys,
+            wallets, accounts), which wait for a repository member.
   dispatch  Start the recommended plan (or bundle) as one orchestrator
             project with engine=claude.
   report    Upsert the ai:plan-autopilot status issue (report plus state
@@ -41,7 +46,8 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
              listing (fail open).
   collect:   one ai:plan-decision issue listing, plus one comments listing
              only for decision issues whose comment count changed since the
-             state marker recorded it.
+             state marker recorded it. Auto-decide (#10848) reads the
+             auto-decisions comment from that same listing: no new call.
   apply:     one ai:orchestrator-tracking re-listing (projects started
              during the audit own their plans), one GET /issues/{n} per
              archived plan's Refs issue (at most MAX_REFS_LOOKUPS), the
@@ -49,7 +55,10 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
              status issue yet) one label create and one status-issue create,
              so the PR body and commits can carry `Refs #N`.
   decisions: one label create per label, one create or edit per decision
-             issue, one comment and one close per applied decision.
+             issue, one comment and one close per applied decision. With
+             auto-decide on, at most one comment create or edit per decision
+             issue (two when the edit of a deleted comment falls back to a
+             create), and none when the rendered comment is unchanged.
   dispatch:  one ai:orchestrator-tracking re-listing and one wrapper runs
              listing (the idle re-check right before dispatching), one
              dispatch POST (two on the engine fallback), at most
@@ -70,6 +79,8 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -152,6 +163,31 @@ PREFLIGHT_NOT_PASSED_RE = re.compile(
 # The verdict must be followed by a colon and non-empty evidence, as the
 # prompt asks: a bare "pass" (or "Pass-through") carries no evidence.
 PREFLIGHT_PASSED_RE = re.compile(r"\s*pass(?:ed)?\s*:\s*\S", re.IGNORECASE)
+
+# Auto-decide for plan decision issues (issue #10848). Only the literal value
+# `false` turns it off; any other value (or none) keeps it on.
+AUTO_DECIDE_ENV = "PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED"
+AUTO_DECIDE_LOG_PREFIX = "PLAN_AUTOPILOT_AUTO_DECIDE"
+AUTO_DECIDE_SOURCE = "plan-autopilot"
+AUTO_DECIDE_HEADER = "Auto-decided by the plan autopilot (RECOMMENDED options):"
+# One entry line auto_decisions._format_entry writes with source plan-autopilot:
+# question ID, cleaned question text, pick.
+AUTO_ENTRY_RE = re.compile(r"^- \*\*AD-[1-9][0-9]*\*\* \(plan-autopilot, (Q[1-9][0-9]*)\) (.*?) → \*\*([A-Za-z](?:\+[A-Za-z])*)\*\*", re.M)
+# A member's `Q2: B` (or `Q2: B because ...`) answer line.
+MEMBER_ANSWER_RE = re.compile(r"^\s*\*?\*?(Q[1-9][0-9]*)\*?\*?\s*:\s*\*?\*?([A-Za-z](?:\+[A-Za-z])*)\b", re.M)
+QUESTION_ID_RE = re.compile(r"Q[1-9][0-9]*")
+# Deterministic safety net next to the model's `human_only` tag: a question
+# whose text or options mention funds, trading parameters, keys, wallets or
+# accounts is never auto-decided, whatever the model listed. Plan text can
+# steer the model; a false positive only leaves a question for a person.
+HUMAN_ONLY_GUARD_RE = re.compile(
+	r"\b(?:fund(?:s|ed|ing)?|seed(?:s|ed|ing)?|budgets?|siz(?:e|es|ed|ing)|edges?|hedg(?:e|es|ed|ing)|orders?|venues?|routing"
+	r"|ladders?|wallets?|keys?|accounts?|trad(?:e|es|ed|ing)|capital|leverage|positions?|withdraw\w*|deposit\w*"
+	r"|transfer\w*|balances?|treasury|liquidity)\b",
+	re.IGNORECASE,
+)
+# Optional needs_decision fields (absent means []).
+NEEDS_DECISION_OPTIONAL: dict[str, Any] = {"human_only": list}
 
 RESULT_KEYS = (
 	"classification", "refreshed", "needs_decision", "applied_decisions", "archived",
@@ -280,6 +316,63 @@ def valid_repo(repo: str) -> bool:
 
 def valid_branch(name: str) -> bool:
 	return bool(re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", name or "")) and ".." not in name
+
+
+# --------------------------------------------------------------------------
+# Auto-decide helpers (issue #10848)
+# --------------------------------------------------------------------------
+
+_AUTO_DECISIONS_CACHE: dict[str, Any] = {}
+
+
+def auto_decide_enabled() -> bool:
+	return os.environ.get(AUTO_DECIDE_ENV, "true").strip().lower() != "false"
+
+
+def _auto_decisions_module() -> Any:
+	"""scripts/auto_decisions.py next to this script, loaded once; None when it cannot load.
+
+	The job runs `python3 -I`, which keeps the script directory off sys.path,
+	so a plain import would not find it. Callers treat None as auto-decide off.
+	"""
+	if "module" in _AUTO_DECISIONS_CACHE:
+		return _AUTO_DECISIONS_CACHE["module"]
+	module = None
+	try:
+		spec = importlib.util.spec_from_file_location("plan_autopilot_auto_decisions", Path(__file__).resolve().parent / "auto_decisions.py")
+		if spec is None or spec.loader is None:
+			raise ImportError("no loader")
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+	except Exception as exc:  # any load failure turns auto-decide off for this run
+		print(f"::warning::plan autopilot: scripts/auto_decisions.py could not be loaded ({type(exc).__name__}); auto-decide is off this run.")
+		module = None
+	_AUTO_DECISIONS_CACHE["module"] = module
+	return module
+
+
+def _human_only_set(parsed: dict[str, Any], declared: list[str]) -> set[str]:
+	"""Questions never auto-decided: the model's tag, questions without a pick, and guard matches."""
+	human = {q for q in declared if isinstance(q, str)}
+	human.update(str(q) for q in parsed.get("undecided") or [])
+	for decision in parsed.get("decisions") or []:
+		texts = [str(decision.get("question") or "")]
+		texts += [str(o.get("text") or "") for o in (decision.get("picked") or []) + (decision.get("alternatives") or [])]
+		if any(HUMAN_ONLY_GUARD_RE.search(text) for text in texts):
+			human.add(str(decision["qid"]))
+	return human
+
+
+def _question_order(parsed: dict[str, Any]) -> list[str]:
+	"""Q-IDs in the order the questions appear (decisions and undecided interleaved)."""
+	ids = [str(d["qid"]) for d in parsed.get("decisions") or []] + [str(q) for q in parsed.get("undecided") or []]
+	return sorted(set(ids), key=lambda q: int(q[1:]))
+
+
+def auto_log_line(path: str, number: Any, decided: int, human_only: int, outcome: str) -> str:
+	line = f"{AUTO_DECIDE_LOG_PREFIX} plan={path} issue={number or 'none'} decided={decided} human_only={human_only} outcome={outcome}"
+	print(line)
+	return line
 
 
 # --------------------------------------------------------------------------
@@ -537,16 +630,38 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 	# the same questions and restarts it when the questions change.
 	asked_questions: dict[str, str] = {}
 	seen: dict[str, dict[str, Any]] = {}
+	# Issue #10848: only consulted when auto-decide is on; off keeps today's flow.
+	helper = _auto_decisions_module() if auto_decide_enabled() else None
+	# Plans whose answers are held until every question has one (run state).
+	held: list[str] = []
 	for path, issue in sorted(decisions.items()):
 		number = int(issue.get("number") or 0)
 		count = int(issue.get("comments") or 0)
 		before = prior.get(path) if isinstance(prior.get(path), dict) else {}
 		seen[path] = {"number": number, "comments": count, "asked_at": str(before.get("asked_at") or "")}
+		if helper is not None:
+			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "member_qids"):
+				if field in before:
+					seen[path][field] = before[field]
 		asked_questions[path] = decision_questions(str(issue.get("body") or ""))
 		if count == 0 or count == int(before.get("comments") or -1):
 			continue
 		comments = gh_list(f"repos/{repo}/issues/{number}/comments")
 		found = trusted_answers(comments, str(before.get("asked_at") or ""))
+		if helper is not None:
+			auto = _collect_auto_answers(helper, comments, asked_questions[path], found)
+			seen[path]["auto_comment_id"] = auto["comment_id"]
+			if not auto["comment_id"]:
+				seen[path].pop("auto_hash", None)
+			seen[path]["member_qids"] = auto["member_qids"]
+			if auto["has_entries"]:
+				if not auto["complete"]:
+					# Applied only once every question has an answer, auto or human.
+					held.append(path)
+					continue
+				answers[path] = auto["text"][:MAX_TEXT * 2]
+				questions[path] = decision_questions(str(issue.get("body") or ""))
+				continue
 		if found:
 			answers[path] = "\n\n".join(found)[:MAX_TEXT * 2]
 			# The questions the answer refers to, from the issue body this
@@ -564,7 +679,44 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 	target = workdir / INPUT_FILE
 	target.parent.mkdir(parents=True, exist_ok=True)
 	target.write_text(json.dumps(bundle, indent=2, sort_keys=True), encoding="utf-8")
-	return {"decision_issues": seen, "answers": sorted(answers), "input": bundle, "collected_at": collected_at, "asked_questions": asked_questions}
+	return {"decision_issues": seen, "answers": sorted(answers), "input": bundle, "collected_at": collected_at, "asked_questions": asked_questions, "held": held}
+
+
+def _collect_auto_answers(helper: Any, comments: list[dict[str, Any]], questions_text: str, found: list[str]) -> dict[str, Any]:
+	"""Merge the trusted auto-decisions comment with member answers (issue #10848).
+
+	Only OWNER / MEMBER / COLLABORATOR comments count (find_comment alone would
+	also trust any `[bot]` login). An AD entry counts only when its question ID
+	and cleaned question text match the issue's current questions, so a stale
+	comment for older questions is ignored. A member's `Q<n>:` line overrides
+	the auto pick for that question; a member answer without any `Q<n>:` line
+	counts as answering every question.
+	"""
+	parsed = helper.parse_questions(questions_text)
+	order = _question_order(parsed)
+	texts: dict[str, str] = {}
+	for decision in parsed.get("decisions") or []:
+		texts[str(decision["qid"])] = str(decision.get("question") or "") or "(question text not parsed)"
+	comment = helper.find_comment([c for c in comments if isinstance(c, dict) and trusted(c)])
+	picks: dict[str, str] = {}
+	if comment:
+		for qid, question, pick in AUTO_ENTRY_RE.findall(str(comment.get("body") or "")):
+			if qid in texts and question == texts[qid] and qid not in picks:
+				picks[qid] = pick.upper()
+	member_qids = sorted({m.group(1) for a in found for m in MEMBER_ANSWER_RE.finditer(a)}, key=lambda q: int(q[1:]))
+	free_text = any(not MEMBER_ANSWER_RE.search(a) for a in found)
+	complete = bool(order) and (free_text or all(q in picks or q in member_qids for q in order))
+	auto_lines = [f"{q}: {picks[q]}" for q in order if q in picks and q not in member_qids]
+	parts: list[str] = []
+	if auto_lines:
+		parts.append("\n".join([AUTO_DECIDE_HEADER, *auto_lines]))
+	if found:
+		parts.append(("Member answers:\n" if auto_lines else "") + "\n\n".join(found))
+	try:
+		comment_id = int((comment or {}).get("id") or 0)
+	except (TypeError, ValueError):
+		comment_id = 0
+	return {"comment_id": comment_id, "has_entries": bool(picks), "complete": complete, "member_qids": member_qids, "text": "\n\n".join(parts)}
 
 
 def _git_head(workdir: Path) -> str:
@@ -674,8 +826,9 @@ def validate_result(obj: Any) -> list[str]:
 			errors.append(f"{key} must be an array")
 			continue
 		spec = RESULT_SCHEMA[key]
+		optional = NEEDS_DECISION_OPTIONAL if key == "needs_decision" else None
 		for index, item in enumerate(value):
-			errors.extend(f"{key}[{index}].{e}" for e in _check_fields(item, spec))
+			errors.extend(f"{key}[{index}].{e}" for e in _check_fields(item, spec, optional))
 	rec = obj["recommendation"]
 	errors.extend(f"recommendation.{e}" for e in _check_fields(rec, RESULT_SCHEMA["recommendation"]))
 	if not errors:
@@ -683,14 +836,17 @@ def validate_result(obj: Any) -> list[str]:
 	return errors
 
 
-def _check_fields(item: Any, spec: dict[str, Any]) -> list[str]:
+def _check_fields(item: Any, spec: dict[str, Any], optional: dict[str, Any] | None = None) -> list[str]:
+	"""Exact field set; fields named in `optional` may be absent (typed when present)."""
 	if not isinstance(item, dict):
 		return ["must be an object"]
 	errors = []
-	if set(item) != set(spec):
-		errors.append(f"fields must be exactly {sorted(spec)}")
+	optional = optional or {}
+	if not set(spec) <= set(item) or not set(item) <= set(spec) | set(optional):
+		errors.append(f"fields must be exactly {sorted(spec)}" + (f" (optional: {sorted(optional)})" if optional else ""))
 		return errors
-	for field, kind in spec.items():
+	present = {**spec, **{k: v for k, v in optional.items() if k in item}}
+	for field, kind in present.items():
 		value = item[field]
 		if isinstance(kind, tuple):
 			if value not in kind:
@@ -709,6 +865,7 @@ def _semantic_errors(obj: dict[str, Any]) -> list[str]:
 		for item in obj[key]:
 			if not PLAN_PATH_RE.match(item["path"]) and not (key == "classification" and re.fullmatch(r"docs/completed/[A-Za-z0-9._-]{1,200}\.md", item["path"])):
 				errors.append(f"{key}: invalid plan path {_one_line(item['path'], 80)!r}")
+	errors.extend(_needs_decision_errors(obj["needs_decision"]))
 	for item in obj["archived"]:
 		if not PLAN_PATH_RE.match(item["from"]) or item["to"] != "docs/completed/" + item["from"].rsplit("/", 1)[1]:
 			errors.append(f"archived: invalid move {_one_line(item['from'], 80)!r}")
@@ -750,6 +907,33 @@ def _semantic_errors(obj: dict[str, Any]) -> list[str]:
 		blocked = {item["path"] for item in obj["needs_decision"]}
 		if blocked & set(plans):
 			errors.append("recommendation.plans: a plan that needs a decision is never recommended")
+	return errors
+
+
+def _needs_decision_errors(items: list[dict[str, Any]]) -> list[str]:
+	"""Issue #10848: `human_only` names questions of its item; every question has a RECOMMENDED option.
+
+	An item with no parseable `Q<n>` question is not rejected (it stays fully
+	human). Without the helper module only the type checks run, and
+	auto-decide is off in that case.
+	"""
+	errors: list[str] = []
+	helper = None
+	for item in items:
+		declared = item.get("human_only", [])
+		if not all(isinstance(q, str) and QUESTION_ID_RE.fullmatch(q) for q in declared) or len(set(declared)) != len(declared):
+			errors.append("needs_decision: human_only must list Q-IDs")
+			continue
+		helper = helper or _auto_decisions_module()
+		if helper is None:
+			continue
+		parsed = helper.parse_questions(str(item["questions"]))
+		known = {d["qid"] for d in parsed["decisions"]} | set(parsed["undecided"])
+		for qid in declared:
+			if qid not in known:
+				errors.append(f"needs_decision: human_only names unknown question {qid}")
+		for qid in parsed["undecided"]:
+			errors.append(f"needs_decision: question {qid} has no (RECOMMENDED) option")
 	return errors
 
 
@@ -1271,20 +1455,117 @@ def ensure_label(repo: str, name: str) -> None:
 			raise
 
 
-def decision_body(path: str, questions: str) -> str:
-	return "\n".join([
+def decision_body(path: str, questions: str, auto_status: dict[str, Any] | None = None) -> str:
+	"""The decision issue body. auto_status=None gives exactly the pre-#10848 body."""
+	lines = [
 		f"The plan autopilot could not refresh `{path}` without a decision.",
 		"",
 		"Answer in a comment with one line per question, for example `Q1: A`.",
 		"Do not start the comment with `/answer`: that command starts the plan workflow on this issue.",
 		"A later audit applies the answer in its maintenance PR and then closes this issue.",
 		"",
+	]
+	decided = [q for q in (auto_status or {}).get("decided") or [] if QUESTION_ID_RE.fullmatch(str(q))]
+	waiting = [q for q in (auto_status or {}).get("waiting") or [] if QUESTION_ID_RE.fullmatch(str(q))]
+	if decided:
+		lines += [
+			f"Auto-decided: {', '.join(decided)}. The plan autopilot picked each question's RECOMMENDED option (see the auto-decisions comment). To change a pick, reply with a line such as `{decided[0]}: B`.",
+			f"Waiting for you: {', '.join(waiting)} (funds, trading behaviour, keys, wallets or accounts)." if waiting else "Waiting for you: none. The next audit applies these decisions.",
+			"",
+		]
+	return "\n".join(lines + [
 		"## Questions",
 		"",
 		_clean(questions),
 		"",
 		f"<!-- ai:plan-decision:v1 plan={path} -->",
 	])
+
+
+def _auto_intro(waiting: list[str]) -> str:
+	return (
+		"The plan autopilot picked each question's RECOMMENDED option from the repository evidence its audit read "
+		"(`PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED`). To change a pick, reply with a line such as `Q1: B`: a repository "
+		"member's reply overrides the pick for that question. Do not start the comment with `/answer`. "
+		"Questions that commit funds, set trading behaviour or touch keys, wallets or accounts are never auto-decided. "
+		f"Waiting for you: {', '.join(waiting) if waiting else 'none'}."
+	)
+
+
+def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: dict[str, Any], same_questions: bool) -> dict[str, Any]:
+	"""What auto-decide writes for one decision issue (issue #10848); no GitHub call.
+
+	outcome is "disabled" (switch off), "skipped" (helper missing) or "pending"
+	(write decided by _auto_decide_write).
+	"""
+	if not auto_decide_enabled():
+		return {"outcome": "disabled", "status": None, "decided": [], "human": set()}
+	helper = _auto_decisions_module()
+	if helper is None:
+		return {"outcome": "skipped", "status": None, "decided": [], "human": set()}
+	# The text collect parses later: the issue body's own Questions section.
+	parsed = helper.parse_questions(decision_questions(plain_body))
+	human = _human_only_set(parsed, declared)
+	order = _question_order(parsed)
+	decided = [d for d in parsed.get("decisions") or [] if str(d["qid"]) not in human]
+	answered = set(entry.get("member_qids") or []) if same_questions else set()
+	waiting = [q for q in order if q in human and q not in answered]
+	body = ""
+	if decided or entry.get("auto_comment_id"):
+		# Rendered from scratch for the current question set: AD numbering
+		# restarts at 1 and entries left from older questions drop out, so a
+		# re-run edits the one comment in place instead of appending.
+		body = helper.render([], {"decisions": decided}, AUTO_DECIDE_SOURCE, intro=_auto_intro(waiting))["body"]
+	return {
+		"outcome": "pending",
+		"status": {"decided": [str(d["qid"]) for d in decided], "waiting": waiting},
+		"decided": decided,
+		"human": human,
+		"waiting": waiting,
+		"member_qids": sorted(answered, key=lambda q: int(q[1:])),
+		"body": body,
+	}
+
+
+def _auto_decide_write(repo: str, path: str, number: int, plan: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+	"""Post or edit the auto-decisions comment; returns the marker fields to keep."""
+	outcome = plan["outcome"]
+	fields: dict[str, Any] = {}
+	if outcome == "pending":
+		body = plan["body"]
+		digest = hashlib.sha256(body.encode("utf-8")).hexdigest() if body else ""
+		try:
+			comment_id = max(int(entry.get("auto_comment_id") or 0), 0)
+		except (TypeError, ValueError):
+			comment_id = 0
+		if not body:
+			outcome = "skipped"
+		elif comment_id and digest == entry.get("auto_hash"):
+			outcome = "skipped"
+		else:
+			created = None
+			if comment_id:
+				try:
+					gh_api(f"repos/{repo}/issues/comments/{comment_id}", "PATCH", {"body": body})
+					outcome = "updated"
+				except ReadError as exc:
+					print(f"::warning::plan autopilot: auto-decisions comment edit failed ({_one_line(exc, 200)}); posting a new one.")
+					comment_id = 0
+			if not comment_id:
+				created = gh_api(f"repos/{repo}/issues/{number}/comments", "POST", {"body": body})
+				comment_id = int((created or {}).get("id") or 0)
+				outcome = "posted"
+			# The next collect must read the new or edited comment.
+			fields["comments"] = -1
+		fields.update({
+			"auto_comment_id": comment_id,
+			"auto_hash": digest if comment_id else "",
+			"auto_decided": len(plan["decided"]),
+			"human_only_open": list(plan["waiting"]),
+			"member_qids": list(plan["member_qids"]),
+		})
+	auto_log_line(path, number, len(plan["decided"]), len(plan["human"]), outcome)
+	return fields
 
 
 def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
@@ -1295,6 +1576,7 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 	# comment count saved below is from then too), never at this later step.
 	now = str((state.get("collect") or {}).get("collected_at") or "") or _iso(_now())
 	asked_questions = (state.get("collect") or {}).get("asked_questions") or {}
+	held = set((state.get("collect") or {}).get("held") or [])
 	opened: dict[str, int] = {}
 	closed: list[int] = []
 	if result.get("needs_decision"):
@@ -1308,13 +1590,22 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 		# New or changed questions: the window starts when they are written,
 		# so a late answer to the old questions is never paired with them.
 		same_questions = bool(existing) and asked_questions.get(path) == decision_questions(body)
+		auto_plan = _auto_decide_plan(path, body, list(item.get("human_only") or []), existing or {}, same_questions)
+		if auto_plan["status"] and auto_plan["status"]["decided"]:
+			body = decision_body(path, item["questions"], auto_plan["status"])
 		if existing and int(existing.get("number") or 0) > 0:
 			number = int(existing["number"])
 			gh_api(f"repos/{repo}/issues/{number}", "PATCH", {"body": body})
 		else:
 			created = gh_api(f"repos/{repo}/issues", "POST", {"title": f"Plan decision needed: {path.rsplit('/', 1)[1]}", "body": body, "labels": [DECISION_LABEL]})
 			number = int((created or {}).get("number") or 0)
-		known[path] = {"number": number, "comments": int((known.get(path) or {}).get("comments") or 0), "asked_at": now if same_questions else _iso(_now())}
+		asked_at = now if same_questions else _iso(_now())
+		if same_questions and path in held:
+			# Partial answers held for the human-only questions (#10848): keep
+			# the earlier window so they still count once the rest arrive.
+			asked_at = str((existing or {}).get("asked_at") or "")
+		known[path] = {"number": number, "comments": int((known.get(path) or {}).get("comments") or 0), "asked_at": asked_at}
+		known[path].update(_auto_decide_write(repo, path, number, auto_plan, existing or {}))
 		opened[path] = number
 	# Only plans with a trusted (OWNER / MEMBER / COLLABORATOR) answer collected
 	# this run can be closed; the model's applied_decisions alone is not proof.
@@ -1608,7 +1899,7 @@ def render_report(state: dict[str, Any], outcome: str, reason: str, data: dict[s
 		lines += ["## Refreshed", ""] + [f"- `{r['path']}` — {_one_line(r['changed'], 300)}" for r in result["refreshed"]] + [""]
 	pending = (state.get("decisions") or {}).get("decision_issues") or data.get("decision_issues") or {}
 	if pending:
-		lines += ["## Decisions pending", ""] + [f"- `{p}` — #{v.get('number')}" for p, v in sorted(pending.items()) if isinstance(v, dict)] + [""]
+		lines += ["## Decisions pending", ""] + [f"- `{p}` — #{v.get('number')}{_auto_report_suffix(v)}" for p, v in sorted(pending.items()) if isinstance(v, dict)] + [""]
 	pr = (state.get("apply") or {}).get("pr_number")
 	lines.append(f"Maintenance PR: {'#' + str(pr) if pr else 'none'}")
 	dispatch = state.get("dispatch") or {}
@@ -1622,6 +1913,18 @@ def render_report(state: dict[str, Any], outcome: str, reason: str, data: dict[s
 		lines += ["", "<details><summary>Audit report</summary>", "", "```text", _clean(result["summary"], 30000).replace("```", "'''"), "```", "", "</details>"]
 	lines += ["", TRACKER_MARKER, render_state_marker(data)]
 	return "\n".join(lines) + "\n"
+
+
+def _auto_report_suffix(entry: dict[str, Any]) -> str:
+	"""Auto-decided count and open human-only questions of one decision issue (#10848)."""
+	if "auto_decided" not in entry:
+		return ""
+	waiting = [str(q) for q in entry.get("human_only_open") or [] if QUESTION_ID_RE.fullmatch(str(q))]
+	try:
+		count = int(entry.get("auto_decided") or 0)
+	except (TypeError, ValueError):
+		count = 0
+	return f" — auto-decided: {count}; waiting for you: {', '.join(waiting) if waiting else 'none'}"
 
 
 def run_report(repo: str, state: dict[str, Any], now: dt.datetime | None = None) -> dict[str, Any]:
