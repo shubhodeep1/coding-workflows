@@ -4244,6 +4244,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          IMPLEMENT_PR_CREATE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -4393,6 +4394,31 @@ jobs:
               echo "pr_url=${EXISTING_PR}" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            # Base branch gone (#10872): a routed base (the head of a CI-triage
+            # PR) can be deleted while this run works. Confirm with one branch
+            # read (404 only) and hand the issue off instead of failing; never
+            # retarget, because the pushed branch carries that PR's commits.
+            # Any other result keeps the fail-closed path below.
+            if grep -qF 'Base ref must be a branch' "${RUNTIME_DIR}/created_pr_url.err" 2>/dev/null \
+              && [ -n "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH:-}" ] \
+              && [ -n "${PR_BASE_BRANCH:-}" ] \
+              && [ "${PR_BASE_BRANCH}" != "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH}" ] \
+              && [[ "${PR_BASE_BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+              && [[ "${PR_BASE_BRANCH}" != *..* ]]; then
+              pr_base_encoded="$(jq -rn --arg r "${PR_BASE_BRANCH}" '$r|@uri')"
+              if gh api "repos/${GITHUB_REPOSITORY}/branches/${pr_base_encoded}" --jq '.name' \
+                  >/dev/null 2> "${RUNTIME_DIR}/pr_base_ref_check.err"; then
+                echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_present base=${PR_BASE_BRANCH}"
+              elif grep -qF '(HTTP 404)' "${RUNTIME_DIR}/pr_base_ref_check.err" 2>/dev/null; then
+                echo "IMPLEMENT_PR_CREATE issue=${ISSUE_NUMBER} head=${TARGET_BRANCH} attempt=${pr_create_attempt}/${pr_create_max_attempts} outcome=handoff reason=base_missing base=${PR_BASE_BRANCH}"
+                echo "::warning::PR base branch ${PR_BASE_BRANCH} no longer exists; ${TARGET_BRANCH} is kept and the issue is handed to the unblock judge."
+                echo "base_missing=true" >> "$GITHUB_OUTPUT"
+                echo "base_missing_ref=${PR_BASE_BRANCH}" >> "$GITHUB_OUTPUT"
+                exit 0
+              else
+                echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_check_failed base=${PR_BASE_BRANCH}"
+              fi
+            fi
             if [ "${pr_create_attempt}" -lt "${pr_create_max_attempts}" ] \
               && grep -qiE "${pr_create_transient_re}" "${RUNTIME_DIR}/created_pr_url.err" 2>/dev/null; then
               pr_create_wait_secs=$(( pr_create_attempt * 10 ))
@@ -4415,6 +4441,51 @@ jobs:
             exit 1
           fi
           echo "pr_url=${PR_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Hand off issue whose PR base branch disappeared
+        if: env.SKIP_IMPLEMENT != 'true' && steps.create_pr.outputs.base_missing == 'true'
+        id: pr_base_missing_handoff
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          BASE_MISSING_REF: ${{ steps.create_pr.outputs.base_missing_ref }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+        run: |
+          # #10872: the PR base chosen at run start was deleted before the PR
+          # could be opened. Keep the pushed branch, block the issue and leave
+          # the decision to the unblock judge (same pattern as #7540).
+          set -uo pipefail
+          sup="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}"
+          source "${sup}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+          source "${sup}/label_helpers.sh" 2>/dev/null || true
+          source "${sup}/tg_helpers.sh" 2>/dev/null || true
+          base="$(printf '%s' "${BASE_MISSING_REF:-}" | tr -cd 'A-Za-z0-9._/-')"
+          head="$(printf '%s' "${TARGET_BRANCH:-}" | tr -cd 'A-Za-z0-9._/-')"
+          run_id="$(printf '%s' "${GITHUB_RUN_ID:-}" | tr -cd '0-9')"
+          type ensure_label_exists >/dev/null 2>&1 && { ensure_label_exists "ai:blocked" "${REPO_SLUG}" || true; }
+          if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --add-label 'ai:blocked' \
+              --remove-label 'ai:implementing' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1; then
+            echo "AI_PHASE_GATE_V1 phase=implement gate=pr_base_missing outcome=label_failed issue=${ISSUE_NUMBER} base=${base:-unknown}"
+            echo "::error::Could not label #${ISSUE_NUMBER} ai:blocked after its PR base branch ${base:-unknown} disappeared."
+            exit 1
+          fi
+          # Comment only after the label landed, so a failed run does not post it twice.
+          comment_state=posted
+          body="The implementation was pushed to \`${head:-unknown}\` and kept, but the pull request could not be opened: its base branch \`${base:-unknown}\`, chosen when this run started, no longer exists. The unblock judge decides whether to close or re-issue this issue."$'\n\n'"<!-- ai:implement-base-missing:v1 base=${base:-unknown} run=${run_id} -->"
+          gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${body}" >/dev/null 2>&1 || comment_state=failed
+          if [ "${comment_state}" = failed ]; then
+            echo "::warning::Could not post the base-missing comment on #${ISSUE_NUMBER}; the issue is ai:blocked."
+          fi
+          echo "AI_PHASE_GATE_V1 phase=implement gate=pr_base_missing outcome=handed_off label=applied comment=${comment_state} issue=${ISSUE_NUMBER} base=${base:-unknown}"
+          if type tg_send_tracked >/dev/null 2>&1; then
+            tg_send_tracked "${ISSUE_NUMBER}" "Implementation for #${ISSUE_NUMBER} was pushed, but its PR base ${base:-unknown} no longer exists; handed to the unblock judge."$'\n'"Issue: ${ISSUE_URL:-}" DEBUG || true
+          fi
+          exit 0
 
       - name: Record attempt journal entry (implement)
         if: always() && env.PERSIST_JOURNAL_ENABLED == 'true' && env.SKIP_IMPLEMENT != 'true'
