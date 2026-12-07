@@ -2020,7 +2020,10 @@ jobs:
         id: consumer_gates
         if: ${{ github.repository != 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
-        timeout-minutes: 10
+        # 5 min fits the job's 35-min budget even after a full 25-min
+        # manifest-fetch rate-limit wait: continue-on-error does not cover a
+        # job-level timeout, so this step must never outlast the headroom.
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           GATES_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -2038,7 +2041,12 @@ jobs:
             gates_skip manifest_unverified
           fi
           GATES_ENABLED_VALUE="$(printf '%s' "${CONSUMER_ACTIVATION_GATES_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-          if [ "${GATES_ENABLED_VALUE}" = "false" ]; then
+          # Same gate as the script: anything but true is off (a value that is
+          # neither true nor false also warns), so no worktree is created.
+          if [ "${GATES_ENABLED_VALUE}" != "true" ]; then
+            if [ "${GATES_ENABLED_VALUE}" != "false" ]; then
+              echo "::warning::CONSUMER_ACTIVATION_GATES_ENABLED is neither true nor false; consumer activation gate tracking stays off."
+            fi
             gates_skip disabled
           fi
           # 1 default-branch read, only when the event carries no repository payload.

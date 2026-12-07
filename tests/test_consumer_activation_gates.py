@@ -591,5 +591,7 @@ def test_workflow_step_follows_delivery_and_fails_open() -> None:
 	assert run.index("gates_skip not_default_branch") < run.index("worktree add")
 	assert run.index("gates_skip disabled") < run.index("worktree add")
 	assert run.index("git worktree prune") < run.index("worktree add")
-	assert step["timeout-minutes"] <= 15
+	# Must fit the job's headroom after a full 25-min rate-limit wait (35-min job).
+	assert step["timeout-minutes"] <= 5
+	assert '"${GATES_ENABLED_VALUE}" != "true"' in run
 	assert UPDATE_WORKFLOWS.stat().st_size < 480_000
