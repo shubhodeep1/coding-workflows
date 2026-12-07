@@ -1294,16 +1294,20 @@ def _clean_text_word_cut(value: str) -> str:
 
 # Issue references kept by `_clean_dropped_scope`, as whole tokens: an issue
 # URL, `owner/repo#N` or `#N`, so a cross-repository reference is never
-# re-emitted as a bare local `#N` (#10772 review).
+# re-emitted as a bare local `#N` (#10772 review). A `#N` that is the label of
+# a Markdown link (`[#42](https://github.com/acme/other/issues/42)`) is not a
+# reference of its own: the link destination names the issue.
 _DROPPED_SCOPE_REF_RE = re.compile(
-	r"https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+(?![0-9A-Za-z_])|(?:[\w.-]+/[\w.-]+)?#[0-9]+(?![0-9A-Za-z_])"
+	r"https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+(?![0-9A-Za-z_])|(?:[\w.-]+/[\w.-]+)?#[0-9]+(?![0-9A-Za-z_]|\]\()"
 )
 
 
 def _trim_cut_reference(head: str, rest: str) -> str:
 	"""Drop the digits of a reference a plain slice cut in two (`#10585` -> `#105`), so it is not read as another issue."""
 	if rest[:1].isalnum() or rest[:1] == "_":
-		return re.sub(r"(#|/issues/)[0-9]+$", r"\1", head)
+		# \Z, not $: `$` also matches before a trailing newline, which would
+		# trim a complete reference such as "#105\n".
+		return re.sub(r"(#|/issues/)[0-9]+\Z", r"\1", head)
 	return head
 
 

@@ -1094,7 +1094,7 @@ def test_paired_live_copy_executable_bit_only_keeps_followup(tmp_path: Path) -> 
 	assert _tsv_rows(tmp_path, "review_no_change_site_notes.tsv") == []
 
 
-@pytest.mark.parametrize("allowlist", ["missing", "symlink", "blank_reason", "two_documents"])
+@pytest.mark.parametrize("allowlist", ["missing", "symlink", "blank_reason", "two_documents", "bom"])
 def test_paired_live_copy_invalid_allowlist_keeps_followup(tmp_path: Path, allowlist: str) -> None:
 	# #10721 review: the sync cannot run without a valid allowlist, so drift is not carried.
 	_seed_repo(tmp_path)
@@ -1109,6 +1109,9 @@ def test_paired_live_copy_invalid_allowlist_keeps_followup(tmp_path: Path, allow
 	elif allowlist == "two_documents":
 		# load_divergent's json.loads rejects a stream of documents.
 		allow.write_text(json.dumps({"divergent": {}}) + "\n" + json.dumps({"divergent": {}}) + "\n", encoding="utf-8")
+	elif allowlist == "bom":
+		# load_divergent's json.loads rejects a leading UTF-8 byte-order mark.
+		allow.write_bytes(b"\xef\xbb\xbf" + json.dumps({"divergent": {}}).encode("utf-8"))
 	hook_path = _seed_paired_hook(tmp_path, "import sys\n\nsys.exit(0)\n", "import sys\n\nsys.exit(1)\n")
 	if allowlist == "missing":
 		allow.unlink()

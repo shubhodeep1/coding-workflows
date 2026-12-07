@@ -1879,6 +1879,8 @@ review_paired_live_copy_drifted()
 	# the change; read only a regular, non-symlinked file inside the checkout.
 	[ -f "${rpl_allow}" ] && [ ! -L "${rpl_allow}" ] \
 		&& [ "$(realpath -e -- "${rpl_allow}" 2>/dev/null)" = "${rpl_allow}" ] || return 1
+	# load_divergent's json.loads rejects a leading UTF-8 byte-order mark that jq skips.
+	[ "$(head -c 3 -- "${rpl_allow}" 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "efbbbf" ] || return 1
 	# -s: exactly one JSON document, as load_divergent's json.loads requires.
 	jq -s -e --arg p "${1#.claude/}" 'length == 1 and (.[0] | (.divergent | type == "object")
 		and all(.divergent[]; type == "string" and test("\\S"))

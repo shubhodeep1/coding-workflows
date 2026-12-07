@@ -1115,6 +1115,12 @@ def test_project_descope_with_dropped_scope_files_one_followup(monkeypatch: pyte
 	assert followup["title"] == "Follow-up to #7: T"
 	assert followup["wait_on"] is None and followup["labels"] == []
 	assert "Refs #40" in followup["body"] and scope in followup["body"]
+	# #10772 review: the source item is named in a line the scope guard's origin walk reads.
+	assert "\n- Source issue: #7\n" in followup["body"]
+	ftsg_spec = importlib.util.spec_from_file_location("ftsg_10772_origin", ROOT / "scripts" / "files_touched_scope_guard.py")
+	ftsg = importlib.util.module_from_spec(ftsg_spec)
+	ftsg_spec.loader.exec_module(ftsg)
+	assert ftsg.origin_references(followup["body"])[0] == [7]
 	assert "Descope reason: because" in followup["body"]
 	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(followup["body"])
 	assert "UNBLOCK_DESCOPE_FOLLOWUP item=7 tracking=40 outcome=filed reason=none" in capsys.readouterr().err
@@ -1260,8 +1266,16 @@ def test_dropped_scope_references_end_at_a_token_boundary() -> None:
 	# A plain slice that cuts a reference's digits never yields another issue number.
 	assert ledger._trim_cut_reference("see #105", "85 more") == "see #"
 	assert ledger._trim_cut_reference("see #105", " more") == "see #105"
-	long_text = ("word " * 1919) + "#10585"
-	assert "#105" not in ledger._dropped_scope_refs_only("#12 yarn " + long_text)
+	# `$` would also match before a trailing newline; a complete reference stays.
+	assert ledger._trim_cut_reference("see #105\n", "85 more") == "see #105\n"
+	# The MAX_TEXT * 8 input bound cuts inside the digits of `#10585` (head ends `#105`).
+	straddling = "#12 " + ("x" * 9591) + " #10585"
+	assert straddling[: ledger.MAX_TEXT * 8].endswith(" #105")
+	assert ledger._dropped_scope_refs_only(straddling) == ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12"
+	assert ledger._clean_dropped_scope(straddling) == "#12"
+	# #10772 review: a Markdown link's `#N` label is not a second, local reference.
+	assert ledger._DROPPED_SCOPE_REF_RE.findall("[#42](https://github.com/acme/other/issues/42) and #12") == [
+		"https://github.com/acme/other/issues/42", "#12"]
 
 
 def test_dropped_scope_cut_keeps_cross_repo_references_whole() -> None:

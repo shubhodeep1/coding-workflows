@@ -1208,6 +1208,12 @@ def _descope_followup_ops(ctx: dict, verdict: dict) -> list[dict]:
 			# is stated for the planner.
 			f"Plan this only after the descope fix-up of #{item} has merged, and check first that the dropped scope is absent from the target branch.",
 			"",
+			# #10772 review: a line ORIGIN_REFERENCE_PATTERNS in
+			# scripts/files_touched_scope_guard.py recognises, so the scope guard
+			# walks the source item (Q82) instead of granting automation paths
+			# to a pipeline-authored issue with no named origin.
+			f"- Source issue: #{item}",
+			"",
 			f"Refs #{ctx['tracking']}",
 		]
 	)
