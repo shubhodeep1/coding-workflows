@@ -1057,7 +1057,7 @@ def test_consumer_validation_renderer_comes_from_the_templates_ref() -> None:
 		)
 		assert result.returncode == 0, result.stdout + result.stderr
 		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _TRUSTED_RENDERER
-		assert os.access(workspace / _RENDERER_REL, os.X_OK)
+		assert (workspace / _RENDERER_REL).stat().st_mode & 0o100
 		assert f"VALIDATE_CONSUMER_RENDERER_OVERRIDE path={_RENDERER_REL} ref=" in result.stdout
 		assert f"VALIDATE_CONSUMER_RENDERER path={_RENDERER_REL} ref=" in result.stdout
 		assert "VALIDATE_TRUSTED_RENDERER" not in result.stdout
@@ -1077,7 +1077,7 @@ def test_consumer_validation_renderer_without_local_copy_fetches_from_ref() -> N
 		)
 		assert result.returncode == 0, result.stdout + result.stderr
 		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _TRUSTED_RENDERER
-		assert os.access(workspace / _RENDERER_REL, os.X_OK)
+		assert (workspace / _RENDERER_REL).stat().st_mode & 0o100
 		assert "VALIDATE_CONSUMER_RENDERER_OVERRIDE" not in result.stdout
 		assert f"VALIDATE_CONSUMER_RENDERER path={_RENDERER_REL} ref=" in result.stdout
 
@@ -1168,6 +1168,32 @@ def test_consumer_validation_renderer_rejects_directory_destination() -> None:
 		assert result.returncode != 0, result.stdout + result.stderr
 		assert "::error::Refusing non-file or symlinked validation renderer path" in result.stderr
 		assert (workspace / _RENDERER_REL).is_dir()
+
+
+def test_consumer_validation_renderer_fails_closed_when_the_copy_fails() -> None:
+	# The ref has a renderer but copying it fails: staging must stop rather
+	# than keep the stale local renderer beside the ref's templates (#10817).
+	# An exported bash function (not a PATH shim) so the test also works on a
+	# noexec temporary filesystem: it fails only the consumer renderer copy.
+	cp_override = (
+		'() { local last; for last in "$@"; do :; done; '
+		'case "$last" in */consumer-renderer/*) echo "cp override refused $last" >&2; return 1;; esac; '
+		'command cp "$@"; }'
+	)
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			extra_env={"BASH_FUNC_cp%%": cp_override},
+			repository="other/repo",
+		)
+		assert result.returncode != 0, result.stdout + result.stderr
+		assert "::error::Failed to stage validation renderer" in result.stderr
+		assert "VALIDATE_CONSUMER_RENDERER path=" not in result.stdout
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _STALE_RENDERER
 
 
 def test_explicit_target_validation_renderer_keeps_the_preserve_rule() -> None:
@@ -1776,6 +1802,7 @@ def main() -> int:
 	test_consumer_validation_renderer_ignores_main_when_pinned_ref_lacks_renderer()
 	test_consumer_validation_renderer_rejects_symlinked_scripts_dir()
 	test_consumer_validation_renderer_rejects_directory_destination()
+	test_consumer_validation_renderer_fails_closed_when_the_copy_fails()
 	test_explicit_target_validation_renderer_keeps_the_preserve_rule()
 	test_stage_workflow_support_helper_routes_self_repo_renderer_to_trusted_commit()
 	test_stage_workflow_support_helper_routes_consumer_renderer_to_templates_ref()
