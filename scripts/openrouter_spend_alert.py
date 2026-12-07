@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import datetime as dt
 import decimal
+import http.client
 import json
 import os
 import re
@@ -53,6 +54,9 @@ OVERALL_DEADLINE_SECS = 30
 KEYS_PAGE_SIZE = 100
 MAX_BODY_BYTES = 8 * 1024 * 1024
 SEND_TIMEOUT_SECS = 35
+# A send started after the fetches used most of the overall budget still gets
+# this long, so one tick stays near OVERALL_DEADLINE_SECS.
+SEND_MIN_TIMEOUT_SECS = 5
 MESSAGE_MAX_CHARS = 3900
 TOP_KEYS = 5
 KEY_NAME_MAX_CHARS = 64
@@ -116,7 +120,10 @@ def _env_decimal(name: str, default: Decimal) -> Decimal:
 
 
 def _env_bool_enabled(name: str) -> bool:
-	return _env(name).lower() not in ("false", "0", "no", "off")
+	# Only `true` (or unset, the workflow default) is on, the same rule as
+	# `_value_class` in scripts/stage_switch_watch.py, so the daily stage-switch
+	# watch and this check never disagree about the switch's state.
+	return _env(name).lower() in ("", "true")
 
 
 def _alert_silent() -> bool:
@@ -194,7 +201,8 @@ def _data_list(payload) -> list:
 def parse_keys(payload) -> list[tuple[str, Decimal]]:
 	"""(name, usage_daily) per key. Never reads `label`, `hash` or key values."""
 	result: list[tuple[str, Decimal]] = []
-	for row in _data_list(payload):
+	data = _data_list(payload)
+	for row in data:
 		if not isinstance(row, dict):
 			continue
 		usage = _to_decimal(row.get("usage_daily"))
@@ -202,12 +210,16 @@ def parse_keys(payload) -> list[tuple[str, Decimal]]:
 			continue
 		name = _clean_text(row.get("name"), KEY_NAME_MAX_CHARS) or "(unnamed)"
 		result.append((name, usage))
+	if data and not result:
+		# A non-empty page without one usable spend is malformed, not a $0 day.
+		raise ValueError("no usable key rows")
 	return result
 
 
 def parse_activity(payload) -> list[dict]:
 	result: list[dict] = []
-	for row in _data_list(payload):
+	data = _data_list(payload)
+	for row in data:
 		if not isinstance(row, dict):
 			continue
 		date = row.get("date")
@@ -226,6 +238,8 @@ def parse_activity(payload) -> list[dict]:
 				"cached_tokens": _to_int(row.get("cached_tokens")),
 			}
 		)
+	if data and not result:
+		raise ValueError("no usable activity rows")
 	return result
 
 
@@ -337,14 +351,26 @@ def format_today_message(
 
 
 def format_models_message(day: str, flagged: list[dict], cfg: dict) -> str:
-	lines = [f"{WARNING_LABEL} by model ({day})"]
+	header = f"{WARNING_LABEL} by model ({day})"
+	footer = f"Flagged at >= ${_fmt_usd(cfg['min_usd'])} and >= {cfg['ratio']}x the {cfg['days']}-day model baseline, or new."
+	rows = []
 	for item in flagged:
 		baseline = "new" if item["new"] else f"baseline ${_fmt_usd(item['baseline'])}/day"
-		lines.append(
+		rows.append(
 			f"• {item['model']}: ${_fmt_usd(item['usd'])} ({baseline}), "
 			f"{item['requests']} requests, prompt {item['prompt_tokens']} / cached {item['cached_tokens']} tokens"
 		)
-	lines.append(f"Flagged at >= ${_fmt_usd(cfg['min_usd'])} and >= {cfg['ratio']}x the {cfg['days']}-day model baseline, or new.")
+	# Whole rows only: a row that would not fit is counted, never cut in half.
+	budget = MESSAGE_MAX_CHARS - len(header) - len(footer) - 80
+	lines = [header]
+	used = 0
+	for index, row in enumerate(rows):
+		if used + len(row) + 1 > budget:
+			lines.append(f"… and {len(rows) - index} more flagged models not listed")
+			break
+		lines.append(row)
+		used += len(row) + 1
+	lines.append(footer)
 	return _cap("\n".join(lines))
 
 
@@ -385,7 +411,8 @@ def _http_get_json(url: str, key: str, deadline: float):
 		if 500 <= code <= 599:
 			raise FetchError("http_5xx") from None
 		raise FetchError(f"http_{code}") from None
-	except (urllib.error.URLError, OSError, ValueError, ssl.SSLError):
+	except (urllib.error.URLError, OSError, ValueError, ssl.SSLError, http.client.HTTPException):
+		# HTTPException covers a body cut off mid-read (IncompleteRead).
 		raise FetchError("network") from None
 	if len(body) > MAX_BODY_BYTES:
 		raise FetchError("bad_json")
@@ -399,19 +426,22 @@ def _tg_helpers_path() -> Path:
 	return Path(__file__).resolve().parent / "tg_helpers.sh"
 
 
-def send_report(text: str) -> str:
+def send_report(text: str, timeout: float = SEND_TIMEOUT_SECS) -> str:
 	"""Send through tg_send_report_msg; return the message_id or "" (no-op fallback)."""
 	helper = _tg_helpers_path()
 	if not helper.is_file():
 		return ""
-	child_env = {name: value for name, value in os.environ.items() if name not in SECRET_ENV_NAMES}
+	# Names first: an excluded variable's value is never read (D4).
+	child_env = {name: os.environ.get(name, "") for name in list(os.environ) if name not in SECRET_ENV_NAMES}
 	try:
 		proc = subprocess.run(
 			["bash", "-c", 'source "$1" && tg_send_report_msg "$2"', "_", str(helper), text],
 			env=child_env,
 			stdout=subprocess.PIPE,
 			stdin=subprocess.DEVNULL,
-			timeout=SEND_TIMEOUT_SECS,
+			# The structured telegram_failed line is the failure signal.
+			stderr=subprocess.DEVNULL,
+			timeout=max(1.0, min(SEND_TIMEOUT_SECS, timeout)),
 			text=True,
 			check=False,
 		)
@@ -448,7 +478,7 @@ def _write_marker(check: str) -> None:
 		directory.mkdir(parents=True, exist_ok=True)
 		(directory / f"{check}-sent").write_text(dt.datetime.now(tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") + "\n", encoding="utf-8")
 	except OSError:
-		pass
+		print(f"{LOG_PREFIX} check={check} marker_write_failed=true", flush=True)
 
 
 # ---------------------------------------------------------------- subcommands
@@ -503,6 +533,9 @@ class _Run:
 				self._activity_error = "bad_json"
 		return self._activity_rows, self._activity_error
 
+	def _send_budget(self) -> float:
+		return max(SEND_MIN_TIMEOUT_SECS, self.deadline - time.monotonic())
+
 	def today(self) -> None:
 		cfg = self.cfg
 		try:
@@ -515,12 +548,18 @@ class _Run:
 		except ValueError:
 			log_line("today", "error", "bad_json")
 			return
+		if truncated:
+			# One page only (two-call budget): the total may be understated.
+			print(f"{LOG_PREFIX} check=today keys_truncated=true keys_page_size={KEYS_PAGE_SIZE}", flush=True)
 		today_usd = sum((usd for _, usd in keys), Decimal(0))
 		if today_usd < cfg["min_usd"]:
 			# D2: below the floor no threshold can fire, so /activity is not fetched.
 			log_line("today", "below_threshold", "below_floor", today_usd=today_usd)
 			return
-		rows, _error = self.activity()
+		rows, error = self.activity()
+		if rows is None:
+			# The fallback threshold still applies; the fetch failure stays visible.
+			print(f"{LOG_PREFIX} check=today baseline_error={error or 'network'}", flush=True)
 		baseline, baseline_days = (None, 0) if rows is None else account_baseline(rows, self.run_date, cfg["days"])
 		fire, reason, threshold = evaluate_today(today_usd, baseline, cfg["min_usd"], cfg["ratio"])
 		ratio = today_usd / baseline if baseline is not None and baseline > 0 else "na"
@@ -529,7 +568,7 @@ class _Run:
 			log_line("today", "below_threshold", reason, today_usd=today_usd, baseline_usd=baseline_log, ratio=ratio)
 			return
 		text = format_today_message(self.run_date.isoformat(), today_usd, baseline, baseline_days, threshold, cfg, keys, truncated)
-		if not send_report(text):
+		if not send_report(text, timeout=self._send_budget()):
 			log_line("today", "error", "telegram_failed", today_usd=today_usd, baseline_usd=baseline_log, ratio=ratio)
 			return
 		self.outputs["today_sent"] = "true"
@@ -550,9 +589,10 @@ class _Run:
 		if not flagged:
 			# D3: the day's answer is final; the marker stops refetching /activity.
 			self.outputs["models_done"] = "true"
+			_write_marker("models")
 			log_line("models", "below_threshold", "no_model_flagged")
 			return
-		if not send_report(format_models_message(yesterday.isoformat(), flagged, cfg)):
+		if not send_report(format_models_message(yesterday.isoformat(), flagged, cfg), timeout=self._send_budget()):
 			log_line("models", "error", "telegram_failed", flagged=len(flagged))
 			return
 		self.outputs["models_sent"] = "true"

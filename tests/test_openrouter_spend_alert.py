@@ -131,9 +131,11 @@ class FakeSender:
 	def __init__(self, msg_id: str = "777"):
 		self.msg_id = msg_id
 		self.texts: list[str] = []
+		self.timeouts: list = []
 
-	def __call__(self, text):
+	def __call__(self, text, timeout=None):
 		self.texts.append(text)
+		self.timeouts.append(timeout)
 		return self.msg_id
 
 
@@ -264,24 +266,38 @@ def test_money_is_never_float():
 
 
 def test_regression_2026_12_06_both_checks_fire(env, monkeypatch, capsys):
-	yesterday = TODAY - dt.timedelta(days=1)
-	astra = {"date": yesterday.isoformat(), "model": "openai/gpt-6.2-astra", "usage": _d("141.29"), "requests": 352, "prompt_tokens": 900000, "cached_tokens": 100000}
-	rows = _activity_rows(today=yesterday, days=7) + _activity_rows(today=TODAY, days=1) + [astra]
-	http = FakeHTTP(keys=_keys_payload({"coding-workflows": "180", "consumer-a": "30", "consumer-b": "14"}), activity=_activity_payload(rows))
+	# Tick 1, 2026-12-06: $224 today against about $80/day for 12-01..05.
+	luna_history = _activity_rows(today=TODAY, days=5)
+	http = FakeHTTP(keys=_keys_payload({"coding-workflows": "180", "consumer-a": "30", "consumer-b": "14"}), activity=_activity_payload(luna_history))
 	sender = FakeSender("901")
-	out = _run(monkeypatch, env, http=http, sender=sender)
-	assert out == {"today_sent": "true", "models_sent": "true", "models_done": "true"}
+	out = _run(monkeypatch, env, http=http, sender=sender, models_due=False)
+	assert out["today_sent"] == "true"
 	assert http.calls == [osa.KEYS_URL, osa.ACTIVITY_URL]
-	today_msg, models_msg = sender.texts
+	(today_msg,) = sender.texts
 	assert today_msg.startswith("⚠️ WARNING — OpenRouter spend")
 	assert "$224.00" in today_msg and "coding-workflows: $180.00" in today_msg
+	assert "Baseline: $80.00/day (mean of 5 completed days)" in today_msg and "Ratio: 2.80x" in today_msg
 	assert today_msg.rstrip().endswith("per-model attribution follows tomorrow after 01:00 UTC")
-	assert models_msg.startswith("⚠️ WARNING — OpenRouter spend by model (2026-12-05)")
-	assert "openai/gpt-6.2-astra: $141.29 (new)" in models_msg
 	stdout = capsys.readouterr().out
-	assert "OPENROUTER_SPEND_ALERT check=today outcome=sent reason=ratio_exceeded today_usd=224.00" in stdout
-	assert "OPENROUTER_SPEND_ALERT check=models outcome=sent reason=model_flagged" in stdout
-	assert (env / "markers" / "today-sent").is_file() and (env / "markers" / "models-sent").is_file()
+	assert "OPENROUTER_SPEND_ALERT check=today outcome=sent reason=ratio_exceeded today_usd=224.00 baseline_usd=80.00 ratio=2.80" in stdout
+	assert (env / "markers" / "today-sent").is_file()
+
+	# Tick 2, 2026-12-07 morning: Astra's $141.29 on 12-06 is attributed as new.
+	(env / "github_output").write_text("", encoding="utf-8")
+	incident = TODAY.isoformat()
+	astra = {"date": incident, "model": "openai/gpt-6.2-astra", "usage": _d("141.29"), "requests": 352, "prompt_tokens": 900000, "cached_tokens": 100000}
+	luna = {"date": incident, "model": "openai/gpt-6-luna", "usage": _d("82.71"), "requests": 100, "prompt_tokens": 1000, "cached_tokens": 500}
+	http = FakeHTTP(activity=_activity_payload(luna_history + [astra, luna]))
+	sender = FakeSender("902")
+	out = _run(monkeypatch, env, http=http, sender=sender, today_due=False, date=TODAY + dt.timedelta(days=1))
+	assert out == {"today_sent": "false", "models_sent": "true", "models_done": "true"}
+	assert http.calls == [osa.ACTIVITY_URL]
+	(models_msg,) = sender.texts
+	assert models_msg.startswith("⚠️ WARNING — OpenRouter spend by model (2026-12-06)")
+	assert "openai/gpt-6.2-astra: $141.29 (new)" in models_msg
+	assert "openai/gpt-6-luna" not in models_msg
+	assert "OPENROUTER_SPEND_ALERT check=models outcome=sent reason=model_flagged" in capsys.readouterr().out
+	assert (env / "markers" / "models-sent").is_file()
 
 
 def test_below_floor_skips_activity_call(env, monkeypatch, capsys):
@@ -293,6 +309,69 @@ def test_below_floor_skips_activity_call(env, monkeypatch, capsys):
 	assert "check=today outcome=below_threshold reason=below_floor today_usd=10.00" in capsys.readouterr().out
 
 
+def test_parse_rejects_pages_without_usable_rows():
+	with pytest.raises(ValueError):
+		osa.parse_keys({"data": [{"name": "a", "usage_daily": "abc"}]})
+	with pytest.raises(ValueError):
+		osa.parse_activity({"data": [{"date": "bad", "usage": Decimal("1")}]})
+	assert osa.parse_keys({"data": []}) == [] and osa.parse_activity({"data": []}) == []
+
+
+def test_enabled_switch_matches_stage_switch_watch(monkeypatch):
+	for value, enabled in (("", True), ("true", True), ("TRUE", True), ("false", False), ("yes", False), ("1", False), ("on", False)):
+		monkeypatch.setenv("OPENROUTER_SPEND_ALERT_ENABLED", value)
+		assert osa._config()["enabled"] is enabled, value
+
+
+def test_keys_truncation_is_logged_below_threshold(env, monkeypatch, capsys):
+	spends = {f"k{index}": "0.10" for index in range(osa.KEYS_PAGE_SIZE)}
+	_run(monkeypatch, env, http=FakeHTTP(keys=_keys_payload(spends)), sender=FakeSender(), models_due=False)
+	stdout = capsys.readouterr().out
+	assert "OPENROUTER_SPEND_ALERT check=today keys_truncated=true" in stdout
+	assert "check=today outcome=below_threshold reason=below_floor" in stdout
+
+
+def test_models_message_lists_whole_rows_only():
+	flagged = [
+		{"model": f"vendor/model-{index:03d}-" + "x" * 100, "usd": Decimal("60"), "baseline": Decimal(0), "new": True, "requests": 1, "prompt_tokens": 1, "cached_tokens": 0}
+		for index in range(60)
+	]
+	text = osa.format_models_message("2026-12-06", flagged, {"min_usd": Decimal("50"), "ratio": Decimal("2"), "days": 7})
+	assert len(text) <= osa.MESSAGE_MAX_CHARS
+	lines = text.splitlines()
+	assert lines[-1].startswith("Flagged at >= $50.00")
+	listed = [line for line in lines if line.startswith("• ")]
+	assert all(line.endswith("cached 0 tokens") for line in listed)
+	assert lines[-2] == f"… and {60 - len(listed)} more flagged models not listed"
+
+
+def test_incomplete_read_is_network(monkeypatch):
+	import http.client
+
+	def incomplete(*args, **kwargs):
+		raise http.client.IncompleteRead(b"partial")
+
+	monkeypatch.setattr(osa.urllib.request, "urlopen", incomplete)
+	with pytest.raises(osa.FetchError) as caught:
+		osa._http_get_json(osa.ACTIVITY_URL, SECRET, osa.time.monotonic() + 10)
+	assert caught.value.reason == "network"
+
+
+def test_sends_get_the_remaining_budget(env, monkeypatch):
+	sender = FakeSender()
+	_run(monkeypatch, env, http=FakeHTTP(keys=_keys_payload({"a": "500"}), activity=_activity_payload(_activity_rows())), sender=sender, models_due=False)
+	(timeout,) = sender.timeouts
+	assert osa.SEND_MIN_TIMEOUT_SECS <= timeout <= osa.OVERALL_DEADLINE_SECS
+
+
+def test_marker_write_failure_is_logged(env, monkeypatch, capsys):
+	blocker = env / "not-a-dir"
+	blocker.write_text("x", encoding="utf-8")
+	monkeypatch.setenv("OPENROUTER_SPEND_ALERT_MARKER_DIR", str(blocker / "markers"))
+	osa._write_marker("today")
+	assert "OPENROUTER_SPEND_ALERT check=today marker_write_failed=true" in capsys.readouterr().out
+
+
 def test_activity_error_uses_fallback_threshold(env, monkeypatch, capsys):
 	http = FakeHTTP(keys=_keys_payload({"a": "120"}), activity_error="http_5xx")
 	sender = FakeSender()
@@ -301,6 +380,7 @@ def test_activity_error_uses_fallback_threshold(env, monkeypatch, capsys):
 	assert "Baseline: unavailable — fallback threshold $100.00" in sender.texts[0]
 	stdout = capsys.readouterr().out
 	assert "check=today outcome=sent reason=fallback_baseline" in stdout
+	assert "OPENROUTER_SPEND_ALERT check=today baseline_error=http_5xx" in stdout
 	# The failed /activity fetch is not retried for the models check.
 	assert http.calls.count(osa.ACTIVITY_URL) == 1
 	assert "check=models outcome=error reason=http_5xx" in stdout
@@ -326,6 +406,8 @@ def test_models_nothing_flagged_marks_done_without_send(env, monkeypatch, capsys
 	out = _run(monkeypatch, env, http=FakeHTTP(activity=_activity_payload(_activity_rows())), sender=sender, today_due=False)
 	assert out == {"today_sent": "false", "models_sent": "false", "models_done": "true"}
 	assert sender.texts == []
+	# The save step gated on models_done needs the file, or every tick refetches /activity.
+	assert (env / "markers" / "models-sent").is_file()
 	assert "check=models outcome=below_threshold reason=no_model_flagged" in capsys.readouterr().out
 
 
@@ -374,7 +456,8 @@ def _stub_script_dir(tmp_path: Path, helper_body: str) -> Path:
 def test_send_report_strips_management_keys_from_child_env(env, monkeypatch):
 	script_dir = _stub_script_dir(
 		env,
-		'tg_send_report_msg() { printf "%s" "$1" > "$STUB_TEXT_FILE"; env > "$STUB_ENV_FILE"; printf "4242"; }\n',
+		# Records only whether the two names are set; never dumps the environment.
+		'tg_send_report_msg() { printf "%s" "$1" > "$STUB_TEXT_FILE"; printf "%s|%s" "${OPENROUTER_MGMT_KEY+set}" "${OR_MGMT_KEY+set}" > "$STUB_ENV_FILE"; printf "4242"; }\n',
 	)
 	monkeypatch.setattr(osa, "__file__", str(script_dir / SCRIPT.name))
 	monkeypatch.setenv("OPENROUTER_MGMT_KEY", SECRET)
@@ -383,9 +466,7 @@ def test_send_report_strips_management_keys_from_child_env(env, monkeypatch):
 	monkeypatch.setenv("STUB_ENV_FILE", str(env / "child_env"))
 	assert osa.send_report("hello $(id) `x`") == "4242"
 	assert (env / "text").read_text(encoding="utf-8") == "hello $(id) `x`"
-	child_env = (env / "child_env").read_text(encoding="utf-8")
-	assert SECRET not in child_env and "OPENROUTER_MGMT_KEY" not in child_env
-	assert "session-key-value" not in child_env and "OR_MGMT_KEY" not in child_env
+	assert (env / "child_env").read_text(encoding="utf-8") == "|"
 
 
 def test_send_report_no_op_fallbacks(env, monkeypatch):
