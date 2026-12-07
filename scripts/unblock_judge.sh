@@ -1178,7 +1178,7 @@ unblock_nothing_to_implement_close()
 	else
 		# #10728: a failed or timeout verify on the no-wait path is judged, not closed.
 		if [ -z "${fixup}" ] \
-			&& [ "$(printf '%s' "${UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ] \
+			&& [ "$(printf '%s' "${UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" != "false" ] \
 			&& unblock_nothing_to_implement_verify_failed; then
 			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=none op=nothing_to_implement outcome=skip reason=verify_failed"
 			return 1

@@ -1386,10 +1386,21 @@ def test_nonactionable_skip_switch_off_restores_unreachable() -> None:
 _PAIRED_LIVE_COPY_SUMMARY = "paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change"
 
 
+def _seed_template_twin(workspace_dir: Path, text: str = "import sys\n\nsys.exit(1)\n") -> None:
+	# The workflow-templates/ twin of the live hook; the default text differs
+	# from the live copy (drift).
+	twin = workspace_dir / "workflow-templates" / _LIVE_HOOK_PATH
+	twin.parent.mkdir(parents=True, exist_ok=True)
+	twin.write_text(text, encoding="utf-8")
+	subprocess.run(["git", "add", str(twin.relative_to(workspace_dir))], cwd=workspace_dir, check=True)
+	subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "twin"], cwd=workspace_dir, check=True)
+
+
 def test_paired_live_copy_must_fix_becomes_accepted_residual() -> None:
 	with tempfile.TemporaryDirectory() as td:
 		workspace = Path(td)
 		_seed_live_hook_repo(workspace)
+		_seed_template_twin(workspace)
 		result = _run_ledger(
 			workspace,
 			"",
@@ -1429,6 +1440,32 @@ def test_paired_live_copy_must_fix_becomes_accepted_residual() -> None:
 		notes = _runtime_rows(workspace, "review_no_change_site_notes.tsv")
 		assert len(notes) == 1
 		assert notes[0].split("\t")[6] == "nonactionable"
+
+
+def test_paired_live_copy_without_drift_keeps_followup() -> None:
+	# #10721 review: the note holds only for drift. Identical copies (a defect
+	# shared by the live hook and its template) or a missing twin keep the
+	# unreachable follow-up.
+	for twin in ("identical", "missing"):
+		with tempfile.TemporaryDirectory() as td:
+			workspace = Path(td)
+			_seed_live_hook_repo(workspace)
+			if twin == "identical":
+				_seed_template_twin(workspace, (workspace / _LIVE_HOOK_PATH).read_text(encoding="utf-8"))
+			result = _run_ledger(
+				workspace,
+				"",
+				1,
+				review_issues_text=_hook_issue("001", "must-fix"),
+				workflow_source_repo="true",
+			)
+			assert result.returncode == 0, result.stderr
+			entries = _parse_ledger_entries(workspace / ".ai" / "review_issue_ledger.txt")
+			entry = entries[_first_issue_id(entries)]
+			assert entry["STATUS"] == "unreachable", (twin, entry)
+			assert entry["UNREACHABLE_REASON"] == "live_safety_hook"
+			assert len(_runtime_rows(workspace, "review_unreachable_new.tsv")) == 1
+			assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
 
 
 def test_paired_live_copy_keeps_security_and_dot_directory_rows() -> None:

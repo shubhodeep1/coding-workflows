@@ -971,7 +971,10 @@ def test_paired_live_copy_note_rendered(tmp_path: Path) -> None:
 	hook = tmp_path / hook_path
 	hook.parent.mkdir(parents=True, exist_ok=True)
 	hook.write_text("import sys\n\nsys.exit(0)\n", encoding="utf-8")
-	subprocess.run(["git", "add", hook_path], cwd=tmp_path, check=True)
+	twin = tmp_path / "workflow-templates" / hook_path
+	twin.parent.mkdir(parents=True, exist_ok=True)
+	twin.write_text("import sys\n\nsys.exit(1)\n", encoding="utf-8")
+	subprocess.run(["git", "add", hook_path, f"workflow-templates/{hook_path}"], cwd=tmp_path, check=True)
 	subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "hook"], cwd=tmp_path, check=True)
 	_run_ledger(tmp_path, _issue_block("001", hook_path, "CORRECTNESS & LOGIC"), 1)
 	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
@@ -987,6 +990,31 @@ def test_paired_live_copy_note_rendered(tmp_path: Path) -> None:
 	assert "paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change" in summary
 	assert hook_path in summary
 	assert " - rated non-actionable" not in summary
+
+
+def test_paired_live_copy_note_reactivated_by_failing_check(tmp_path: Path) -> None:
+	# #10721 review: a paired-live-copy note from an earlier round is kept for
+	# the editor again once its block names a failing check.
+	_seed_repo(tmp_path)
+	hook_path = ".claude/hooks/pr_merge_status_guard.py"
+	for path, text in ((hook_path, "import sys\n\nsys.exit(0)\n"), (f"workflow-templates/{hook_path}", "import sys\n\nsys.exit(1)\n")):
+		(tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+		(tmp_path / path).write_text(text, encoding="utf-8")
+		subprocess.run(["git", "add", path], cwd=tmp_path, check=True)
+	subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "hook"], cwd=tmp_path, check=True)
+	context = tmp_path / "runtime" / "pr_check_runs_context.txt"
+	context.parent.mkdir(parents=True, exist_ok=True)
+	block = _issue_block("001", hook_path, "CORRECTNESS & LOGIC", "The unit-tests check fails on the head.")
+	context.write_text("PR_CHECK_RUNS_CONTEXT\ncollection_status: ready\nfailed_count: 0\n", encoding="utf-8")
+	_run_ledger(tmp_path, block, 1, PR_CHECK_RUNS_CONTEXT_FILE=str(context))
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	context.write_text(
+		"PR_CHECK_RUNS_CONTEXT\nfailed_count: 1\n\nfailed[0].name: unit-tests\nfailed[0].conclusion: failure\n",
+		encoding="utf-8",
+	)
+	_run_ledger(tmp_path, block, 2, PR_CHECK_RUNS_CONTEXT_FILE=str(context))
+	assert _entry_fields(tmp_path)["STATUS"] == "PERSISTING"
+	assert _issues(tmp_path) == block
 
 
 def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:

@@ -1852,6 +1852,21 @@ case "$(printf '%s' "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED}" | 
 		REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE=1
 		;;
 esac
+# review_paired_live_copy_drifted <live path> (#10721 review): 0 only when the
+# live copy and its workflow-templates/ twin are both regular files in the
+# checkout and differ (drift the parity check and the sync/pre-merge hold
+# carry). Identical copies (a defect shared by both), a missing or symlinked
+# twin, or a cmp error return 1, so the finding keeps today's follow-up.
+review_paired_live_copy_drifted()
+{
+	local rpl_root rpl_live rpl_twin rpl_rc=0
+	rpl_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+	rpl_live="${rpl_root}/$1"
+	rpl_twin="${rpl_root}/workflow-templates/$1"
+	[ -f "${rpl_live}" ] && [ ! -L "${rpl_live}" ] && [ -f "${rpl_twin}" ] && [ ! -L "${rpl_twin}" ] || return 1
+	cmp -s "${rpl_live}" "${rpl_twin}" || rpl_rc=$?
+	[ "${rpl_rc}" -eq 1 ]
+}
 UNREACHABLE_NEW_FILE="${UNREACHABLE_NEW_FILE:-${RUNTIME_DIR}/review_unreachable_new.tsv}"
 UNREACHABLE_ALL_FILE="${UNREACHABLE_ALL_FILE:-${RUNTIME_DIR}/review_unreachable_all.tsv}"
 UNREACHABLE_PRE_ISSUES_FILE="${UNREACHABLE_PRE_ISSUES_FILE:-${RUNTIME_DIR}/review_issues.pre_unreachable.txt}"
@@ -2245,6 +2260,16 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	no_change_site_note=0
 	nonactionable_note=0
 	paired_live_copy_note=0
+	# #10721 review: an author-side note on a paired live copy restored from an
+	# earlier round (persist count still under the limit, so not a persist-limit
+	# acceptance) is kept for the editor again once its block names a failing
+	# check, as the sticky unreachable path is; the persist count is unchanged.
+	if [ "${prior_status}" = "accepted-residual" ] && [ "${status}" = "accepted-residual" ] \
+		&& [ "${persist_count}" -lt "${REVIEW_LEDGER_PERSIST_LIMIT}" ] \
+		&& [ -n "${current_block}" ] && [ -n "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ]; then
+		status="PERSISTING"
+	fi
 	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \
 		&& [ -n "${current_block}" ] && [ -n "${NO_CHANGE_SITE_BLOCK["${current_block}"]:-}" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
@@ -2291,7 +2316,8 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 		&& [ -n "${current_block}" ] \
 		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
-		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}" \
+		&& review_paired_live_copy_drifted "${CURRENT_FILE["${issue_id}"]}"; then
 		paired_live_copy_note=1
 		status="accepted-residual"
 		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change"$'\t'"paired_live_copy"$'\n'

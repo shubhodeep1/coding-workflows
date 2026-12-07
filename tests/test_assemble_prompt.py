@@ -468,7 +468,9 @@ def test_unblock_judge_prompt_and_template_require_dropped_scope() -> None:
 	sentence = (
 		" For an item of an orchestrator project (`block.tracking_issue` is set; decide from that field, not from the labels), "
 		"also set `dropped_scope`: one short plain-text line naming the dropped child "
-		"issue numbers and what they delivered; the pipeline files a follow-up issue for it."
+		"issue numbers and what they delivered; the pipeline files a follow-up issue for it. "
+		"Set it only when the fix-up reverts or removes work a child issue already delivered; "
+		"leave it out when the descope only narrows work not yet delivered."
 	)
 	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
 		text = path.read_text(encoding="utf-8")

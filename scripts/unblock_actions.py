@@ -1144,7 +1144,14 @@ def _descope_followup_text(text: object) -> str:
 	hard-cut. The ledger (`_clean_text_word_cut` in scripts/unblock_ledger.py)
 	applies the same rule to a validated verdict.
 	"""
-	collapsed = " ".join(str(text or "").split())
+	raw = str(text or "")
+	# Defence in depth (#10772 review): the ledger already strips comment
+	# delimiters; strip again until none is left so a verdict that skipped
+	# validate() cannot open or close an HTML comment in the issue body.
+	previous = None
+	while previous != raw:
+		previous, raw = raw, raw.replace("<!--", "").replace("-->", "")
+	collapsed = " ".join(raw.split())
 	if len(collapsed) <= DESCOPE_FOLLOWUP_TEXT_MAX:
 		return collapsed
 	window = collapsed[: DESCOPE_FOLLOWUP_TEXT_MAX + 1]
@@ -1192,6 +1199,9 @@ def _descope_followup_ops(ctx: dict, verdict: dict) -> list[dict]:
 			f"Descope reason: {_strip_descope_auto_close(_descope_followup_text(verdict.get('reason')))}",
 			"",
 			"Deliver the dropped scope in a separate change; the descope fix-up removes it from the project.",
+			# #10772 review: clarify has no issue-level dependency, so the order
+			# is stated for the planner.
+			f"Plan this only after the descope fix-up of #{item} has merged, and check first that the dropped scope is absent from the target branch.",
 			"",
 			f"Refs #{ctx['tracking']}",
 		]

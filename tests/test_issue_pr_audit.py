@@ -321,10 +321,17 @@ def test_release_gate_fixture_pr_on_fixture_branch_is_not_flagged() -> None:
 		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "ai/issue-30"})
 	other = _item(number=32, pr=True, title="AI implementation for issue #99", author="pipeline-bot", association="NONE", state="closed",
 		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "ai/issue-99"})
-	entries = _classify_window([fixture, pr, other])
+	integration = _item(number=33, pr=True, title="feat: E2E orchestrate smoke", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "orchestrator/project-30"})
+	other_integration = _item(number=34, pr=True, title="feat: project 99", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "orchestrator/project-99"})
+	entries = _classify_window([fixture, pr, other, integration, other_integration])
 	assert "closed_unmerged_pr" not in entries[31]["signals"]
 	assert entries[31]["category"] == "release_gate_fixture_clean"
 	assert "closed_unmerged_pr" in entries[32]["signals"]
+	# #10729 review: the orchestrate fixture's integration PR is a fixture too.
+	assert "closed_unmerged_pr" not in entries[33]["signals"]
+	assert "closed_unmerged_pr" in entries[34]["signals"]
 
 
 def test_fixture_title_from_another_author_is_still_flagged() -> None:

@@ -128,7 +128,10 @@ RELEASE_GATE_FIXTURE_RUN_RE = re.compile(r"\(run [1-9][0-9]{4,19}\)|E2E Orchestr
 # carry neither the fixture label nor an E2E title, so they are found through
 # their tracking issue.
 RELEASE_GATE_TRACKING_REF_RE = re.compile(r"^[ \t]*- Tracking issue: #([0-9]{1,10})\b", re.MULTILINE)
-RELEASE_GATE_PR_HEAD_RE = re.compile(r"^ai/issue-([0-9]{1,10})$")
+# PR heads of fixture issues: `ai/issue-<n>`, and the orchestrate fixture's
+# integration PR `orchestrator/project-<tracking>`, which the release-gate
+# cleanup also closes unmerged (#10729 review).
+RELEASE_GATE_PR_HEAD_RE = re.compile(r"^(?:ai/issue|orchestrator/project)-([0-9]{1,10})$")
 RUN_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([0-9]{1,20})")
 SECRET_RE = re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -734,7 +737,8 @@ def release_gate_fixture(item: dict[str, Any], detail: dict[str, Any] | None, se
 	Beyond the item's own markers, ``settings["release_gate_fixture_issues"]``
 	(built per repository by ``classify`` from collected peers; no API calls)
 	adds orchestrator fixture children (``- Tracking issue: #N`` footer) and
-	pull requests on ``ai/issue-<n>`` heads of fixture issues.
+	pull requests on ``ai/issue-<n>`` or ``orchestrator/project-<n>`` heads of
+	fixture issues.
 	"""
 	if _release_gate_fixture_marked(item, settings):
 		return True

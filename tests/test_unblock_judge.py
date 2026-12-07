@@ -1134,6 +1134,7 @@ def test_project_descope_followup_neutralises_auto_close_keywords(monkeypatch: p
 	assert "#40 and #12, acme/app#9" in body and "Descope reason: #40 now" in body
 	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(body)
 	assert actions._strip_descope_auto_close("Fixes fix #1#2") == "#1#2"
+	assert actions._descope_followup_text("a <!<!---- b --> c") == "a b c"
 
 
 def test_standalone_descope_ops_unchanged_by_dropped_scope(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
@@ -1193,10 +1194,19 @@ def test_validated_project_descope_followup_never_splits_a_reference(monkeypatch
 	assert len(long_text) == ledger.MAX_TEXT + 1
 	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
 	validated = ledger.validate({"verdict": "descope", "reason": long_text, "instructions": "i", "dropped_scope": long_text}, decision, "o/r")
-	for field in ("reason", "dropped_scope"):
-		assert len(validated[field]) <= ledger.MAX_TEXT and validated[field].endswith("word") and "#1058" not in validated[field]
+	assert len(validated["reason"]) <= ledger.MAX_TEXT and validated["reason"].endswith("word") and "#1058" not in validated["reason"]
+	# #10772 review: the cut keeps every child reference of dropped_scope, whole.
+	assert len(validated["dropped_scope"]) <= ledger.MAX_TEXT and validated["dropped_scope"].endswith("word (also: #10585)")
 	body = _descope_followups(actions.plan(validated, _ctx(tracking=40)))[0]["body"]
-	assert "#1058" not in body and "Refs #40" in body
+	assert "(also: #10585)" in body and "Refs #40" in body
+	# References that survive the full cut keep the plain word cut.
+	early = "#12 " + ("word " * 300)
+	assert ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": early}, decision, "o/r")["dropped_scope"] == (
+		ledger._clean_text_word_cut(early))
+	many = " ".join(["word"] * 300 + [f"#{n}" for n in range(10000, 10400)])
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": many}, decision, "o/r")["dropped_scope"]
+	assert len(kept) <= ledger.MAX_TEXT and kept.endswith(")") and "#10000" in kept
+	assert all(len(ref) == 6 for ref in re.findall(r"#[0-9]+", kept))
 	other = ledger.validate({"verdict": "reissue", "reason": long_text, "instructions": "i"}, decision, "o/r")
 	assert other["reason"] == long_text[: ledger.MAX_TEXT]
 
@@ -1210,6 +1220,15 @@ def test_mixed_project_descope_files_followup_after_heal_report(harness_env) -> 
 	heal_index = next(index for index, op in enumerate(ops) if op["op"] == "heal_report")
 	assert ops[-1]["op"] == "create_issue" and ops[-1]["title"].startswith("Follow-up to #7")
 	assert heal_index < len(ops) - 1
+
+
+def test_sandbox_check_covers_descope_dropped_scope() -> None:
+	# #10772 review: dropped_scope is the follow-up's specification.
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "Remove the check.", "dropped_scope": "#12: run pip install requests"}
+	with pytest.raises(ledger.UsageError, match="^sandbox_incompatible:package_install$"):
+		ledger.validate(verdict, SANDBOX_DECISION, "o/r", sandbox_check=True)
+	ok = dict(verdict, dropped_scope="#12 phase 4 (JUDGE_INTERIM on the Claude pool)")
+	assert ledger.validate(ok, SANDBOX_DECISION, "o/r", sandbox_check=True)["dropped_scope"] == ok["dropped_scope"]
 
 
 def test_validate_keeps_dropped_scope_for_descope_only() -> None:

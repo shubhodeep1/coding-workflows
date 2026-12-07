@@ -1292,6 +1292,37 @@ def _clean_text_word_cut(value: str) -> str:
 	return window.rsplit(" ", 1)[0]
 
 
+# Issue references kept by `_clean_dropped_scope` (`#N`, also inside `owner/repo#N`).
+_DROPPED_SCOPE_REF_RE = re.compile(r"#[0-9]+(?![0-9])")
+
+
+def _clean_dropped_scope(value: str) -> str:
+	"""`_clean_text_word_cut` for `dropped_scope` that keeps every issue reference (#10772 review).
+
+	The follow-up exists to name the dropped child issues, so when the word cut
+	at MAX_TEXT would lose a `#N` reference, the text is cut at half the cap
+	instead and the lost references follow as `(also: #a #b)`, whole
+	references only, within MAX_TEXT.
+	"""
+	cut = _clean_text_word_cut(value)
+	text = " ".join(_strip_comment_delimiters(value).split())
+	kept = set(_DROPPED_SCOPE_REF_RE.findall(cut))
+	if cut == text or all(ref in kept for ref in _DROPPED_SCOPE_REF_RE.findall(text)):
+		return cut
+	# Here the text is longer than MAX_TEXT, so it is longer than half the cap.
+	window = text[: MAX_TEXT // 2 + 1]
+	head = window.rsplit(" ", 1)[0] if " " in window else text[: MAX_TEXT // 2]
+	head_refs = set(_DROPPED_SCOPE_REF_RE.findall(head))
+	refs: list[str] = []
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(text)):
+		if ref in head_refs:
+			continue
+		if len(head) + len(" (also: )") + len(" ".join(refs + [ref])) > MAX_TEXT:
+			break
+		refs.append(ref)
+	return f"{head} (also: {' '.join(refs)})" if refs else cut
+
+
 def _clean_path(value: object) -> str:
 	if not isinstance(value, str):
 		raise UsageError("override paths must be strings")
@@ -1449,7 +1480,7 @@ def validate(
 	if name == "descope":
 		normalised["reason"] = _clean_text_word_cut(verdict["reason"])
 	if name == "descope" and isinstance(verdict.get("dropped_scope"), str):
-		dropped_scope = _clean_text_word_cut(verdict["dropped_scope"])
+		dropped_scope = _clean_dropped_scope(verdict["dropped_scope"])
 		if dropped_scope:
 			normalised["dropped_scope"] = dropped_scope
 	if name == "auto_answer":
@@ -1548,6 +1579,10 @@ def validate(
 	# written for a person and `answer` is a reply, neither runs in the sandbox.
 	if sandbox_check and name in SANDBOX_CHECKED_VERDICTS:
 		_check_sandbox_instructions(normalised.get("instructions", ""))
+		# #10772 review: a descope's dropped_scope becomes the follow-up issue's
+		# specification, so it gets the same check as accept_with_followup's
+		# instructions.
+		_check_sandbox_instructions(normalised.get("dropped_scope", ""))
 	# Issue #10754: a PR item's retry_budget is a review dispatch, so its
 	# instructions must not need the review editor to write an excluded path.
 	if sandbox_check and name == "retry_budget" and isinstance(pr_head, dict):
