@@ -1062,7 +1062,7 @@ if args[:1] == ["build"] and (solc or __FAIL_ALL__):
 	if solc:
 		# BuildKit-shaped: a step prefix, then enough output after the
 		# installer line that `tail -n 30` alone would lose it.
-		print("#8 0.41 CODEX_ISOLATION solc_install version=0.8.24 outcome=fetch_failed", file=sys.stderr)
+		print("#8 0.41 CODEX_ISOLATION solc_install version=0.8.24 outcome=" + __OUTCOME__, file=sys.stderr)
 	for number in range(40):
 		print(f"#8 1.{number:02d} filler build output line {number}", file=sys.stderr)
 	sys.exit(1)
@@ -1073,13 +1073,14 @@ SOLC_FAIL_WARNING = "::warning::CODEX_ISOLATION solc_install_failed; building th
 SOLC_OUTCOME_LINE = "CODEX_ISOLATION solc_install version=0.8.24 outcome=fetch_failed"
 
 
-def _install_solc_fail_docker(sandbox, tmp_path, fail_all=False):
+def _install_solc_fail_docker(sandbox, tmp_path, fail_all=False, outcome="fetch_failed"):
 	real = install_fake_docker(tmp_path / "realbin", sandbox["docker_log"])
 	stub = (
 		SOLC_FAIL_DOCKER.replace("__PYTHON__", sys.executable)
 		.replace("__LOG__", repr(str(sandbox["docker_log"])))
 		.replace("__REAL__", repr(str(real)))
 		.replace("__FAIL_ALL__", repr(bool(fail_all)))
+		.replace("__OUTCOME__", repr(outcome))
 	)
 	target = sandbox["bin"] / "docker"
 	target.write_text(stub)
@@ -1120,6 +1121,8 @@ def test_solc_install_failure_falls_back_to_image_without_solc(sandbox, tmp_path
 	assert "attempt=3/3 outcome=fail" in proc.stderr
 	lines = proc.stderr.splitlines()
 	assert SOLC_OUTCOME_LINE in lines, proc.stderr
+	# One extracted outcome line per failed opted-in attempt.
+	assert lines.count(SOLC_OUTCOME_LINE) == 3, proc.stderr
 	assert not any("#8 0.41" in line for line in lines)
 	assert SOLC_FAIL_WARNING in lines
 	assert lines.index(SOLC_FAIL_WARNING) > max(i for i, line in enumerate(lines) if line == SOLC_OUTCOME_LINE)
@@ -1168,3 +1171,14 @@ def test_image_build_failure_without_solc_has_no_fallback(sandbox):
 	assert "solc_install" not in proc.stderr
 	assert "sandbox image build failed" in proc.stderr
 	assert codex_records(sandbox) == []
+
+
+def test_solc_outcome_token_with_digits_is_extracted_whole(sandbox, tmp_path):
+	write_fake_codex(sandbox)
+	_install_solc_fail_docker(sandbox, tmp_path, outcome="not_amd64_elf")
+	proc = run_helper(sandbox, "run", "--mode", "read-only", *CODEX_ARGS, env_extra={"SANDBOX_SOLC_VERSIONS": "0.8.24"})
+	assert proc.returncode == 0, proc.stderr
+	lines = proc.stderr.splitlines()
+	assert "CODEX_ISOLATION solc_install version=0.8.24 outcome=not_amd64_elf" in lines, proc.stderr
+	assert "CODEX_ISOLATION solc_install version=0.8.24 outcome=not_amd" not in lines
+	assert SOLC_FAIL_WARNING in lines
