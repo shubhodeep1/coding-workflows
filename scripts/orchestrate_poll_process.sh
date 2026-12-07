@@ -23005,13 +23005,40 @@ _standalone_state_trusted_login() {
   printf '%s' "${UNBLOCK_TRUSTED_LOGIN:-}"
 }
 
+# #10343: off switch; unset/empty/true on, false off, other off with warning.
+# When on, a state comment counts only in the exact shape
+# write_standalone_state_json posts: the first line is exactly
+# STANDALONE_STATE_MARKER_OPEN and the last non-empty line is exactly
+# STANDALONE_STATE_MARKER_CLOSE (a trailing \r per line is tolerated). A
+# pipeline comment (plan, journal) that quotes the marker mid-line is then
+# never selected, never PATCHed and never enrolls an issue. When off, the
+# pre-#10343 substring match runs. The warning goes to stderr because the
+# extractors run inside $(...) and their stdout is the selected id or JSON.
+_standalone_state_exact_shape_selector_enabled() {
+  local _sses_value
+  _sses_value="$(printf '%s' "${STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED-true}" | tr '[:upper:]' '[:lower:]')"
+  case "${_sses_value}" in
+    ""|true) return 0 ;;
+    false) return 1 ;;
+  esac
+  echo "::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED is not true or false; exact-shape state selector is off" >&2
+  return 1
+}
+
 _extract_standalone_state_comment_id_from_comments() {
   local comments_json="$1"
   local _std_state_login
   _std_state_login="$(_standalone_state_trusted_login)"
   [ -n "${_std_state_login}" ] || return 0
+  # #10343: exact-shape predicate; keep identical to
+  # _extract_standalone_state_json_from_comments so the id and JSON come from
+  # the same comment.
+  local _std_exact="false"
+  if _standalone_state_exact_shape_selector_enabled; then
+    _std_exact="true"
+  fi
   printf '%s' "${comments_json:-[]}" \
-    | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") | contains($marker)))] | max_by(.created_at // "") | .id // ""' \
+    | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg close "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_exact}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") as $b | if $exact == "true" then (($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $marker) and (([$l[] | select(length > 0)] | last) == $close)) else ($b | contains($marker)) end))] | max_by(.created_at // "") | .id // ""' \
     2>/dev/null || true
 }
 
@@ -23024,8 +23051,15 @@ _extract_standalone_state_json_from_comments() {
   _std_state_login="$(_standalone_state_trusted_login)"
   state_raw=""
   if [ -n "${_std_state_login}" ]; then
+    # #10343: this predicate must stay identical to the one in
+    # _extract_standalone_state_comment_id_from_comments, so the selected id
+    # and the selected JSON always come from the same comment.
+    local _std_exact="false"
+    if _standalone_state_exact_shape_selector_enabled; then
+      _std_exact="true"
+    fi
     state_raw="$(printf '%s' "${comments_json:-[]}" \
-      | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") | contains($marker)))] | max_by(.created_at // "") | .body // ""' \
+      | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg close "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_exact}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") as $b | if $exact == "true" then (($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $marker) and (([$l[] | select(length > 0)] | last) == $close)) else ($b | contains($marker)) end))] | max_by(.created_at // "") | .body // ""' \
       2>/dev/null || echo "")"
   fi
 
@@ -33546,8 +33580,15 @@ run_standalone_stall_recovery() {
     # come from the pipeline login (the same filter the #9718 state parsers
     # use; an empty login trusts none), and the clarification marker from the
     # pipeline login or an OWNER/MEMBER/COLLABORATOR author.
-    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" '[.[] | select(
-        (((.body // "") | contains("<!-- AI_STANDALONE_STALL_STATE_V1"))
+    # #10343: the state marker counts only in the exact shape the writer
+    # posts (see _standalone_state_exact_shape_selector_enabled); with the
+    # flag off the pre-#10343 substring match runs.
+    local _std_marker_exact="false"
+    if _standalone_state_exact_shape_selector_enabled; then
+      _std_marker_exact="true"
+    fi
+    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_marker_exact}" '[.[] | select(
+        (((.body // "") as $b | if $exact == "true" then (($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $smarker) and (([$l[] | select(length > 0)] | last) == $sclose)) else ($b | contains($smarker)) end)
           and ($login != "") and ((.user.login // "") == $login))
         or (((.body // "") | contains("<!-- ai:clarification-questions -->"))
           and ((($login != "") and ((.user.login // "") == $login))

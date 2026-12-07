@@ -16898,21 +16898,31 @@ def test_standalone_stall_state_skips_candidate_when_pipeline_login_unavailable(
 	assert comments[1]["body"] == _standalone_state_body_9718(99)
 
 
-def _standalone_state_parsers_script_9718(login: str, comments: list[dict], helper: str) -> str:
+def _standalone_state_parsers_script_9718(
+	login: str, comments: list[dict], helper: str, flag: str | None = None,
+) -> str:
 	source = POLLER_SCRIPT.read_text(encoding="utf-8")
 
 	def _fn(name: str) -> str:
 		body = source.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0]
 		return f"{name}() {{{body}\n}}\n"
 
+	# #10343: flag None leaves STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED
+	# unset (the script default, on); any string is exported verbatim.
+	flag_line = (
+		"unset STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED\n" if flag is None
+		else f"STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED={shlex.quote(flag)}\n"
+	)
 	return (
 		"set -euo pipefail\n"
 		'STANDALONE_STATE_MARKER_OPEN="<!-- AI_STANDALONE_STALL_STATE_V1"\n'
 		'STANDALONE_STATE_MARKER_CLOSE="AI_STANDALONE_STALL_STATE_V1 -->"\n'
-		f"UNBLOCK_TRUSTED_LOGIN={shlex.quote(login)}\n"
+		+ flag_line
+		+ f"UNBLOCK_TRUSTED_LOGIN={shlex.quote(login)}\n"
 		f"UNBLOCK_TRUSTED_LOGIN_STATE={'ok' if login else 'failed'}\n"
 		"unblock_trusted_login() { printf '%s' \"${UNBLOCK_TRUSTED_LOGIN}\"; }\n"
 		+ _fn("_standalone_state_trusted_login")
+		+ _fn("_standalone_state_exact_shape_selector_enabled")
 		+ _fn("_extract_standalone_state_comment_id_from_comments")
 		+ _fn("_extract_standalone_state_json_from_comments")
 		+ f"{helper} {shlex.quote(json.dumps(comments))}\n"
@@ -17001,6 +17011,153 @@ def test_standalone_stall_marker_from_other_author_does_not_enroll_issue_10337()
 	control = _run_standalone_marker_enrollment_tick_10337(_no_labels_state_body_10337())
 	control_log = control["stdout"] + control["stderr"]
 	assert "reason=untrusted_enrollment_marker" not in control_log, control_log
+	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+_STATE_MARKER_OPEN_10343 = "<!-- AI_STANDALONE_STALL_STATE_V1"
+
+
+def _quoted_marker_plan_body_10343() -> str:
+	# A pipeline plan comment that quotes the state marker mid-line.
+	return (
+		"Implementation Plan\n\n"
+		f"The writer posts `{_STATE_MARKER_OPEN_10343}` as the first line of the state comment.\n"
+		"<!-- ai:plan-proposal:v1 -->"
+	)
+
+
+def _exact_shape_fixture_comments_10343() -> list[dict]:
+	return [
+		{"id": 11, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _standalone_state_body_9718(2)},
+		{"id": 14, "created_at": "2026-12-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _quoted_marker_plan_body_10343()},
+		{"id": 15, "created_at": "2026-12-02T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _STATE_MARKER_OPEN_10343 + "\n{\"stall_recovery_count\": 5}\n"},
+	]
+
+
+def _run_state_parser_10343(helper: str, flag: str | None = None) -> subprocess.CompletedProcess:
+	result = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", _exact_shape_fixture_comments_10343(), helper, flag,
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	return result
+
+
+def test_standalone_state_parsers_exact_shape_ignores_quoted_marker_10343():
+	# #10343: a newer pipeline comment that quotes the marker mid-line, or
+	# opens with it but has no close line, is never the state comment.
+	id_result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments")
+	assert id_result.stdout.strip() == "11"
+	json_result = _run_state_parser_10343("_extract_standalone_state_json_from_comments")
+	assert json.loads(json_result.stdout.strip())["stall_recovery_count"] == 2
+	# CRLF line endings and a trailing blank line keep the real state comment.
+	crlf_comments = [
+		{"id": 21, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _standalone_state_body_9718(3).replace("\n", "\r\n") + "\r\n\r\n"},
+	]
+	crlf = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", crlf_comments, "_extract_standalone_state_comment_id_from_comments",
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert crlf.returncode == 0, crlf.stderr
+	assert crlf.stdout.strip() == "21"
+
+
+def test_standalone_state_exact_shape_selector_flag_off_keeps_substring_match_10343():
+	# #10343: `false` (any case) restores the substring match: the newest
+	# marker-bearing pipeline comment wins, as before the change.
+	for off_value in ("false", "FALSE"):
+		result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", off_value)
+		assert result.stdout.strip() == "15", off_value
+		assert "::warning::" not in result.stderr
+	# Any other value is off and warns on stderr only.
+	invalid = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", "maybe")
+	assert invalid.stdout.strip() == "15"
+	assert (
+		"::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED is not true or false; "
+		"exact-shape state selector is off"
+	) in invalid.stderr
+	assert "::warning::" not in invalid.stdout
+	invalid_json = _run_state_parser_10343("_extract_standalone_state_json_from_comments", "maybe")
+	assert "::warning::" not in invalid_json.stdout
+	json.loads(invalid_json.stdout.strip())
+	# Unset, empty or `true` (any case) keep the exact-shape selector on.
+	for on_value in (None, "", "true", "TRUE"):
+		result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", on_value)
+		assert result.stdout.strip() == "11", on_value
+		assert "::warning::" not in result.stderr
+
+
+def test_standalone_state_quoted_marker_plan_comment_not_patched_10343():
+	# #10343 / #10693: the pipeline's plan comment quoting the marker is newer
+	# than the real state comment; the state write must PATCH the real state
+	# comment and leave the plan byte-identical.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 823: ["ai:ready-to-merge"]},
+		issue_comments={823: [
+			_standalone_state_body_9718(0),
+			# No explicit author: the mock makes it pipeline-authored because
+			# the body carries the marker name.
+			{"body": plan_body, "created_at": "2026-12-01T00:00:00Z"},
+		]},
+		issue_linked_prs={823: 825},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		prs=[{
+			"number": 825,
+			"body": "Closes #823",
+			"baseRefName": "main",
+			"headRefName": "ai/issue-823",
+			"headRefFromApi": "ai/issue-823",
+			"headSha": "0000000000000000000000000000000000000825",
+			"state": "open",
+			"merged": False,
+			"mergeable": True,
+			"mergeable_state": "clean",
+		}],
+	)
+	comments = result["issues"]["823"]["comments"]
+	log = result["stdout"] + result["stderr"]
+	plan_comments = [c for c in comments if "ai:plan-proposal:v1" in str(c.get("body", ""))]
+	assert len(plan_comments) == 1, log
+	assert plan_comments[0]["body"] == plan_body, log
+	pipeline_states = [
+		comment for comment in comments
+		if (comment.get("user") or {}).get("login") == "github-actions[bot]"
+		and "AI_STANDALONE_STALL_STATE_V1" in str(comment.get("body", ""))
+	]
+	state = _extract_latest_standalone_state(pipeline_states)
+	assert state is not None, log
+	assert state["stall_recovery_count"] == 1, log
+	assert "Action: attempt_merge" in result["stdout"]
+
+
+def test_standalone_marker_enrollment_requires_exact_shape_10343():
+	# #10343: a pipeline-authored comment that only quotes the state marker
+	# mid-line must not enroll an unlabeled issue, nor be PATCHed.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_standalone_marker_enrollment_tick_10337(plan_body)
+	log = result["stdout"] + result["stderr"]
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	assert "Issue #830 stuck in 'no_labels'" not in log, log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == plan_body, log
+
+	# Control: an exact-shape state comment from the pipeline still enrolls.
+	control = _run_standalone_marker_enrollment_tick_10337(_no_labels_state_body_10337())
+	control_log = control["stdout"] + control["stderr"]
 	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
 
 
