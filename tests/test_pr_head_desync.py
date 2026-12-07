@@ -99,6 +99,7 @@ sys.exit(1)
 FAKE_GIT = r'''#!/usr/bin/env bash
 root="${FAKE_GH_DIR}"
 echo "$*" >> "${root}/git.log"
+if [ "${1:-}" = "-C" ]; then shift 2; fi
 case "${1:-}" in
 	rev-parse) cat "${root}/local_head" ;;
 	ls-remote)
@@ -1068,6 +1069,7 @@ def _poller(tmp_path: Path, entries: dict[int, dict], *, runs: list | None = Non
 		f'source "{GH_HELPERS}"; {TG_STUBS}\n'
 		'_load_actions_runs_cached() { _ACTIONS_RUNS_BLOB_SOURCE="${FAKE_RUNS_SOURCE}"; '
 		'if [ "${_ACTIONS_RUNS_FORCE_LIVE:-false}" = true ]; then echo forced >> "${FAKE_GH_DIR}/forced.log"; '
+		'echo "${AI_MEMORY_ENABLED:-unset}" >> "${FAKE_GH_DIR}/memory.log"; '
 		'_ACTIONS_RUNS_BLOB_SOURCE="${FAKE_FORCED_SOURCE:-${FAKE_RUNS_SOURCE}}"; fi; '
 		'ACTIONS_QUEUED_TOTAL="${FAKE_QUEUED_TOTAL-0}"; cat "${FAKE_GH_DIR}/runs.json"; }\n'
 		f"{function}\n"
@@ -1083,6 +1085,7 @@ def _poller(tmp_path: Path, entries: dict[int, dict], *, runs: list | None = Non
 		"_poll_head_desync_idle_pass\n"
 		"echo \"rc=$?\"\n"
 		"for k in \"${!_POLL_HEAD_DESYNC_IDLE_SKIP[@]}\"; do echo \"SKIP ${k}\"; done\n"
+		"echo \"SOURCE ${_ACTIONS_RUNS_BLOB_SOURCE:-}\"\n"
 	)
 	return subprocess.run(["bash", "-c", harness, "poller"],
 		env=_env(tmp_path, GITHUB_REPOSITORY=repo, FAKE_RUNS_SOURCE=runs_source, **env),
@@ -1261,6 +1264,8 @@ def test_poller_idle_pass_skips_prs_dispatched_this_tick(tmp_path: Path) -> None
 	# this tick: both count as under review, so neither is checked.
 	assert _ref_calls(tmp_path) == 0
 	assert "pr=#6" not in result.stderr and "pr=#5" not in result.stderr
+	# Neither is due, so no runs are read at all.
+	assert not _lines(tmp_path, "forced.log")
 
 
 def test_poller_idle_pass_forces_one_live_reload_of_a_cached_blob(tmp_path: Path) -> None:
@@ -1269,6 +1274,8 @@ def test_poller_idle_pass_forces_one_live_reload_of_a_cached_blob(tmp_path: Path
 	result = _poller(tmp_path, {5: _entry(5)}, runs_source="ttl_hit", tip=OLD, FAKE_FORCED_SOURCE="live")
 	assert "rc=0" in result.stdout, result.stderr
 	assert _lines(tmp_path, "forced.log") == ["forced"]
+	# The forced reload runs with ai-memory off.
+	assert _lines(tmp_path, "memory.log") == ["false"]
 	assert _ref_calls(tmp_path) == 1
 	assert "reason=active_runs_unknown" not in result.stderr
 
@@ -1391,3 +1398,61 @@ def test_poller_idle_pass_refuses_an_untrusted_support_root(tmp_path: Path) -> N
 	(tmp_path / ".codex-workflow-src").symlink_to(tmp_path / "elsewhere")
 	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD)
 	assert "reason=helper_missing" in result.stderr and _ref_calls(tmp_path) == 0
+
+
+def test_poller_idle_pass_keeps_sticky_skip_of_a_parked_pr_the_filter_drops(tmp_path: Path) -> None:
+	# Parked on an earlier tick; ai:needs-human pushed it past 30 labels, so the
+	# filter drops it. Its same-head park must still be printed.
+	state_dir = tmp_path / "pr-head-desync-idle-poll"
+	state_dir.mkdir()
+	(state_dir / "state.json").write_text(json.dumps({"v": 1, "checked": {
+		"5": {"at": 1, "head": OLD, "desync": True}}}), encoding="utf-8")
+	entries = {5: _entry(5, labels=["ai:needs-human"], labels_complete=False)}
+	result = _poller(tmp_path, entries)
+	assert "rc=0" in result.stdout, result.stderr
+	assert _skips(result) == [5]
+	assert _ref_calls(tmp_path) == 0
+	assert "outcome=skipped reason=desync_confirmed pr=#5" in result.stderr
+
+
+def test_poller_idle_pass_refuses_a_support_checkout_off_the_pin(tmp_path: Path) -> None:
+	(tmp_path / ".codex-workflow-src" / "scripts").mkdir(parents=True)
+	shutil.copy(ROUND_CAP, tmp_path / ".codex-workflow-src" / "scripts" / "review_sweep_round_cap.sh")
+	# The fake git answers rev-parse with local_head.
+	(tmp_path / "local_head").write_text(OTHER + "\n", encoding="utf-8")
+	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD, SCRIPT_REF=NEW)
+	assert "reason=helper_missing" in result.stderr and _ref_calls(tmp_path) == 0
+	(tmp_path / "local_head").write_text(NEW + "\n", encoding="utf-8")
+	result = _poller(tmp_path, {5: _entry(5)}, tip=OLD, SCRIPT_REF=NEW)
+	assert "reason=helper_missing" not in result.stderr and _ref_calls(tmp_path) == 1
+
+
+def test_poller_idle_pass_skips_the_reload_when_the_memo_is_capped(tmp_path: Path) -> None:
+	# This tick's memo was read live and lists more queued runs than the
+	# 50-row queued page: a reload would fail the gate too.
+	result = _poller(tmp_path, {5: _entry(5)}, _ACTIONS_RUNS_BLOB_READY="true",
+		_ACTIONS_RUNS_BLOB_SOURCE="live", ACTIONS_QUEUED_TOTAL="60")
+	assert "rc=0" in result.stdout, result.stderr
+	assert not _lines(tmp_path, "forced.log")
+	assert "reason=active_runs_unknown source=live queued_total=60" in result.stderr
+	assert _ref_calls(tmp_path) == 0
+
+
+def test_poller_idle_pass_restores_the_memo_after_a_failed_reload(tmp_path: Path) -> None:
+	result = _poller(tmp_path, {5: _entry(5)}, runs_source="fallback", _ACTIONS_RUNS_BLOB_READY="true",
+		_ACTIONS_RUNS_BLOB_SOURCE="live", ACTIONS_QUEUED_TOTAL="3")
+	assert "rc=0" in result.stdout, result.stderr
+	assert _lines(tmp_path, "forced.log") == ["forced"]
+	assert "reason=active_runs_unknown source=fallback" in result.stderr
+	assert "SOURCE live" in result.stdout.splitlines()
+
+
+def test_poller_tracking_loop_and_batch_honour_the_idle_pass() -> None:
+	poller = POLLER.read_text(encoding="utf-8")
+	# The tracking loop's conflict path skips a PR parked on its current head.
+	loop = poller[poller.index('is ai:merge-queued (merge train); skipping conflict dispatch until released."'):]
+	loop = loop[:loop.index('pulls/${IP_PR}/update-branch"')]
+	assert "pr-head-desync-idle-poll/state.json" in loop and ".desync == true and .head == $head" in loop
+	# Final PRs are not read for the pass; the idle-only fields follow the switches.
+	assert '[[ "${_standalone_ref}" != orchestrator/project-* ]]' in poller
+	assert poller.count('[ "${_poll_hdi_fields_on}" = "true" ]') == 3
