@@ -1,0 +1,7 @@
+<!-- agents: section="Validation harness isolation" -->
+- Consumer validation runs without an explicit `target_ref` stage `scripts/render_validation_templates.py` from the same pinned support checkout as their validation-harness templates (`stage_consumer_validation_renderer_entry` in `scripts/stage_workflow_support.sh`, routed from the `optional_preserve_scripts_before_templates` loop). Before this, the preserve rule kept the consumer's own older renderer while the templates came from the support ref, so a template using a newer filter failed with "No filter named 'validate_env_literal'" (#10812, #10817, re-issued as #10875). The copy comes only from the primary support checkout, never the per-file main fallback, so a main renderer is never paired with ref templates. When that ref has no renderer (an older pin) the earlier preserve rule applies unchanged. The destination guard matches the self-repo renderer path: a symlink at any path component or a non-file destination fails closed with `::error::Refusing non-file or symlinked validation renderer path`, and a copy failure fails closed with `::error::Failed to stage validation renderer`. It logs `VALIDATE_CONSUMER_RENDERER_OVERRIDE` when the consumer's copy differed and `VALIDATE_CONSUMER_RENDERER` once staged. Self-repo and explicit-target runs are unchanged.
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `VALIDATE_CONSUMER_RENDERER_OVERRIDE`
+- `VALIDATE_CONSUMER_RENDERER`
+LOG_PREFIX.name=VALIDATE_CONSUMER_RENDERER_OVERRIDE
+LOG_PREFIX.name=VALIDATE_CONSUMER_RENDERER
