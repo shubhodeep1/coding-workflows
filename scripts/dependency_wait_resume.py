@@ -187,6 +187,12 @@ STALL_LATCH_WINDOW_SECONDS = 600
 # Run column of the "Recent failure fingerprints" table in that comment; the
 # park clears the latch only when it lists a run the heal diagnosed.
 STALL_EXHAUSTED_RUN_RE = re.compile(r"^\|\s*`[a-z][a-z0-9-]{0,31}`\s*\|\s*`[0-9a-f]{12}`\s*\|\s*([1-9][0-9]{0,19})\s*\|\s*$", re.MULTILINE)
+# First line of the comment the repeated-failure breaker posts when it adds
+# ai:needs-human (orchestrate_poll_process.sh _failure_fingerprint_breaker_apply);
+# the park clears that latch on the same terms as the exhaustion latch.
+STALL_BREAKER_MARKER_RE = re.compile(
+	r"<!--\s*AI_FAILURE_FINGERPRINT_BREAKER_V1 phase=([a-z][a-z0-9-]{0,31}) fp=\S{1,80} runs=([0-9,]{1,500})\s*-->"
+)
 # First line of every heal fix-wait comment. A fix-wait marker counts only in a
 # comment that starts with it, so a marker quoted inside another pipeline
 # comment (the heal outcome comment embeds the model's diagnosis) never does.
@@ -202,7 +208,10 @@ HEAL_PARK_STRIP_LABELS: dict[str, tuple[str, ...]] = {
 }
 # implement.yml runs the newest plan comment before the triggering /approved.
 PLAN_COMMENT_RE = re.compile(r"(?im)^\s*implementation\s+plan\b")
-APPROVED_COMMAND_RE = re.compile(r"(?im)^\s*/approved\b")
+# An approval is a comment that opens with /approved (used with .match): every
+# plan comment ends with a "To proceed reply: /approved" footer line, which is
+# an instruction, not an approval.
+APPROVED_COMMAND_RE = re.compile(r"\s*/approved\b", re.IGNORECASE)
 TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
 CONSUMER_SWITCH_VARIABLE = "DEPENDENCY_WAIT_RESUME_ENABLED"
 PARK_ISSUE_QUERY_TEMPLATE = (
@@ -294,13 +303,17 @@ class GitHub:
 	def __init__(self, repository: str):
 		self.repository = repository
 		self.calls = 0
+		# True when the last call timed out: a write may still have landed.
+		self.last_timed_out = False
 
 	def _run(self, arguments: list[str]) -> subprocess.CompletedProcess[str]:
 		self.calls += 1
+		self.last_timed_out = False
 		try:
 			return subprocess.run(["gh", *arguments], capture_output=True, text=True, check=False, timeout=120)
 		except subprocess.TimeoutExpired:
 			# A slow read is an unreadable result for this target, not a failed tick.
+			self.last_timed_out = True
 			return subprocess.CompletedProcess(["gh", *arguments], 124, "", "timeout")
 
 	def _json(self, arguments: list[str]) -> Any | None:
@@ -729,24 +742,41 @@ def _plan_superseded(comments: list[dict[str, Any]], login: str) -> bool:
 	for index, comment in enumerate(comments):
 		body = comment.get("body") or ""
 		if PLAN_COMMENT_RE.search(body):
+			# A plan comment never approves itself (its footer names /approved).
 			last_plan = index
-		if APPROVED_COMMAND_RE.search(body) and (
+		elif APPROVED_COMMAND_RE.match(body) and (
 			(login and comment.get("author") == login) or comment.get("association") in TRUSTED_ASSOCIATIONS
 		):
 			last_approved = index
 	return last_plan > last_approved
 
 
-def _fix_wait_hold(issue: IssueSnapshot, login: str, wait: dict[str, Any]) -> str:
+def _newest_needs_human_actor(events: list[dict[str, Any]]) -> str | None:
+	"""Login that applied the newest ``labeled ai:needs-human`` event, if any."""
+	newest_actor = None
+	for event in events:
+		if event.get("event") == "labeled" and ((event.get("label") or {}).get("name")) == NEEDS_HUMAN_LABEL:
+			actor = event.get("actor") or {}
+			newest_actor = actor.get("login") if isinstance(actor, dict) else None
+	return newest_actor
+
+
+def _fix_wait_hold(gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, Any]) -> str:
 	"""Why a heal fix wait must not resume now (empty when it may).
 
 	A human latch added during the wait holds it, except this wait's own
-	escalation latch; an implement wait also holds when its plan was replaced.
+	escalation latch, and only while the pipeline applied the current
+	``ai:needs-human`` (checked before anything is posted; an unreadable
+	events list holds). An implement wait also holds when its plan was replaced.
 	"""
 	if issue.labels & (SEED_HUMAN_LATCH_LABELS - {NEEDS_HUMAN_LABEL}) or SECURITY_LABEL in issue.labels:
 		return "human_latch"
-	if NEEDS_HUMAN_LABEL in issue.labels and not _newest_trusted_latch_is_ours(issue.comments, login, wait["since"]):
-		return "needs_human"
+	if NEEDS_HUMAN_LABEL in issue.labels:
+		if not _newest_trusted_latch_is_ours(issue.comments, login, wait["since"]):
+			return "needs_human"
+		events = gh.label_events(issue.number)
+		if events is None or _newest_needs_human_actor(events) != login:
+			return "needs_human"
 	if wait.get("phase") == "implement" and _plan_superseded(issue.comments, login):
 		return "plan_superseded"
 	return ""
@@ -871,6 +901,12 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 			return "read_failed"
 		issue.labels.add(BLOCKED_LABEL)
 	if not gh.comment(issue.number, body):
+		if getattr(gh, "last_timed_out", False):
+			# The POST timed out, so the command may have landed: keep the label
+			# swap. The next tick either sees the resume marker (already_resumed)
+			# or retries this resume, which is idempotent on labels.
+			_log(issue.number, target, "read_failed", "comment_timeout")
+			return "read_failed"
 		if decision == "resume_answer" and not gh.remove_label(issue.number, BLOCKED_LABEL):
 			# Both labels remain: the issue stays in the waiting scan and retries.
 			_log(issue.number, target, "read_failed", "rollback_failed")
@@ -1233,18 +1269,30 @@ def _stall_latch_is_ours(gh: Any, issue: IssueSnapshot, login: str, phase: str, 
 	if not isinstance(actor, dict) or actor.get("login") != login or labeled_at is None:
 		return "not_ours"
 	for _index, comment in reversed(_trusted(issue.comments, login)):
-		if STALL_EXHAUSTED_TEXT not in comment["body"]:
+		body = comment["body"]
+		# Only the canonical first line counts, never a quoted sentence.
+		first_line = body.lstrip().split("\n", 1)[0]
+		breaker = STALL_BREAKER_MARKER_RE.match(first_line)
+		exhausted = first_line.startswith("## ") and STALL_EXHAUSTED_TEXT in first_line
+		if breaker is None and not exhausted:
 			continue
 		posted_at = _parse_ts(comment.get("created_at"))
-		match = STALL_EXHAUSTED_PHASE_RE.search(comment["body"])
-		if posted_at is None or match is None:
+		if posted_at is None:
 			return "not_ours"
 		delta = (posted_at - labeled_at).total_seconds()
 		if not 0 <= delta <= STALL_LATCH_WINDOW_SECONDS:
 			return "not_ours"
-		if match.group(1) not in HEAL_PARK_PHASE_LABELS.get(phase, ()):
-			return "not_ours"
-		listed = set(STALL_EXHAUSTED_RUN_RE.findall(comment["body"]))
+		if breaker is not None:
+			# The repeated-failure breaker names the phase (implement / plan) and runs.
+			if breaker.group(1) != phase:
+				return "not_ours"
+			listed = {run_id for run_id in breaker.group(2).split(",") if run_id}
+		else:
+			match = STALL_EXHAUSTED_PHASE_RE.search(body)
+			# Same label set the park accepts (plan includes the ai:clarification rollback).
+			if match is None or match.group(1) not in HEAL_PARK_STRIP_LABELS.get(phase, ()):
+				return "not_ours"
+			listed = set(STALL_EXHAUSTED_RUN_RE.findall(body))
 		return "ours" if listed & set(run_ids) else "not_ours"
 	return "not_ours"
 
@@ -1293,36 +1341,52 @@ def _clear_stall_latch(gh: Any, issue: IssueSnapshot, login: str, phase: str, ru
 	return "latch_kept"
 
 
-def _repair_half_park(gh: Any, issue: IssueSnapshot, login: str, found: tuple[int, dict[str, Any]], run_ids: tuple[str, ...], result: dict[str, str]) -> dict[str, str]:
+def _repair_half_park(
+	gh: Any, issue: IssueSnapshot, login: str, found: tuple[int, dict[str, Any]], run_ids: tuple[str, ...],
+	result: dict[str, str], clear_needs_human: bool = False,
+) -> dict[str, str]:
 	"""Finish this helper's own park when its marker posted but a label write failed.
 
-	Never posts a second marker. A wait the pipeline labelled before, or one
-	switched off since, was released on purpose and is left alone.
+	Never posts a second marker. With the wait label present it retries the
+	stage-label strip and the latch removal. Without it (called only after
+	park_release_fix's normal gates passed), a wait the pipeline labelled at or
+	after this wait's ``since``, or one switched off since, was released on
+	purpose and is left alone.
 	"""
 	index, wait = found
 	phase = wait["phase"]
 	result = dict(result, phase=phase)
-	if WAIT_LABEL not in issue.labels:
-		if _has_trusted_disabled(issue.comments, login, issue.number, index):
-			return dict(result, status="already_parked", detail="released")
-		events = gh.label_events(issue.number)
-		if events is None:
-			return dict(result, status="read_failed", detail="events")
-		if any(
-			event.get("event") == "labeled"
-			and isinstance(event.get("label"), dict) and event["label"].get("name") == WAIT_LABEL
-			and isinstance(event.get("actor"), dict) and event["actor"].get("login") == login
-			for event in events
-		):
-			return dict(result, status="already_parked", detail="released")
-		if not gh.add_labels(issue.number, [WAIT_LABEL]):
-			return dict(result, status="label_failed", detail="marker_posted")
-		issue.labels.add(WAIT_LABEL)
-		_strip_stage_labels(gh, issue, phase)
+	if WAIT_LABEL in issue.labels:
+		details = [] if _strip_stage_labels(gh, issue, phase) else ["stage_label_kept"]
 		latch = _clear_stall_latch(gh, issue, login, phase, run_ids)
-		return dict(result, status="parked", detail="repaired" + (f"_{latch}" if latch else ""))
-	latch = _clear_stall_latch(gh, issue, login, phase, run_ids)
-	return dict(result, status="already_parked", detail=latch)
+		if latch:
+			details.append(latch)
+		return dict(result, status="already_parked", detail=",".join(details))
+	if _has_trusted_disabled(issue.comments, login, issue.number, index):
+		return dict(result, status="already_parked", detail="released")
+	events = gh.label_events(issue.number)
+	if events is None:
+		return dict(result, status="read_failed", detail="events")
+	if any(
+		event.get("event") == "labeled"
+		and isinstance(event.get("label"), dict) and event["label"].get("name") == WAIT_LABEL
+		and isinstance(event.get("actor"), dict) and event["actor"].get("login") == login
+		# An earlier, finished wait's label event says nothing about this one.
+		and (_parse_ts(event.get("created_at")) or wait["since_dt"] - dt.timedelta(seconds=1)) >= wait["since_dt"]
+		for event in events
+	):
+		return dict(result, status="already_parked", detail="released")
+	if not gh.add_labels(issue.number, [WAIT_LABEL]):
+		return dict(result, status="label_failed", detail="marker_posted")
+	issue.labels.add(WAIT_LABEL)
+	details = ["repaired"] + ([] if _strip_stage_labels(gh, issue, phase) else ["stage_label_kept"])
+	if clear_needs_human:
+		if gh.remove_label(issue.number, NEEDS_HUMAN_LABEL):
+			issue.labels.discard(NEEDS_HUMAN_LABEL)
+			details.append("latch_cleared")
+		else:
+			details.append("latch_kept")
+	return dict(result, status="parked", detail=",".join(details))
 
 
 def park_release_fix(
@@ -1369,8 +1433,9 @@ def park_release_fix(
 	if not issue.ensure_full_history(gh):
 		return dict(result, status="read_failed", detail="comments")
 	found = newest_trusted_wait(issue.comments, login, repo, issue.number, now)
-	if found is not None and _is_fix_wait(found[1]) and found[1]["fix_sha"] == fix_sha \
-		and not already_resumed(issue.comments, login, issue.number, found[1]["since"], found[0]):
+	own = found is not None and _is_fix_wait(found[1]) and found[1]["fix_sha"] == fix_sha \
+		and not already_resumed(issue.comments, login, issue.number, found[1]["since"], found[0])
+	if own and WAIT_LABEL in issue.labels:
 		return _repair_half_park(gh, issue, login, found, run_ids, result)
 	if WAIT_LABEL in issue.labels:
 		# Already waiting on another dependency: never replace that wait.
@@ -1402,6 +1467,12 @@ def park_release_fix(
 		return dict(result, status="read_failed", detail="compare")
 	if contained:
 		return dict(result, status="already_resolved")
+	if own:
+		# Our marker posted but its label did not: finish that park (no second
+		# marker), now that the live phase, latches, plan and pin still allow it.
+		if found[1]["phase"] != phase:
+			return dict(result, status="phase_mismatch")
+		return _repair_half_park(gh, issue, login, found, run_ids, result, clear_needs_human)
 	days = _escalate_days()
 	since = _iso(now)
 	hint_label, hint_command = (AWAITING_APPROVAL_LABEL, "/approved") if phase == "implement" else (BLOCKED_LABEL, "/answer")
@@ -1551,8 +1622,13 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 				_log(issue.number, target, "already_resumed")
 				continue
 		if _is_fix_wait(wait) and decision in ("resume_answer", "resume_approved"):
-			hold = _fix_wait_hold(issue, login, wait)
+			hold = _fix_wait_hold(gh, issue, login, wait)
 			if hold:
+				if hold == "plan_superseded" and now - wait["since_dt"] > dt.timedelta(days=days):
+					# A replaced plan nobody approved would hold forever without a
+					# person-facing label: escalate once, as an overdue wait does.
+					_log(issue.number, target, escalate(gh, issue, login, wait, days), hold)
+					continue
 				# Nothing is written: the wait stays pending until the hold lifts.
 				_log(issue.number, target, "held", hold)
 				continue

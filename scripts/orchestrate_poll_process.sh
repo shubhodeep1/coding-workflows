@@ -33872,6 +33872,17 @@ print("true" if heal_release_wait_pending(comments, sys.argv[1]) else "false")
     esac
     if [ "${_std_heal_release_wait}" = "true" ]; then
       echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"
+      # #10835: an item that reaches here has the heal marker but not the wait
+      # label (the park's label add failed), so the "Resume dependency waits"
+      # scan, which selects by that label, would never resume or escalate it.
+      # Re-add the label so the next scan takes it over. §14: one write, only
+      # for this rare state; no existing call in this loop writes labels for
+      # it. Failure is logged and the skip stands (the next tick retries).
+      if gh_retry gh issue edit "${issue_num}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:waiting-on-dependency" >/dev/null 2>&1; then
+        echo "STALL_HEAL_RELEASE_WAIT_RELABEL issue=${issue_num} outcome=labelled"
+      else
+        echo "STALL_HEAL_RELEASE_WAIT_RELABEL issue=${issue_num} outcome=label_failed"
+      fi
       continue
     fi
     state_comment_id="$(_extract_standalone_state_comment_id_from_comments "${comments_json}")"

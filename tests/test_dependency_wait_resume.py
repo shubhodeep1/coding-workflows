@@ -1191,7 +1191,8 @@ def test_heal_park_repairs_a_half_applied_park_once() -> None:
 	assert result == {"status": "parked", "phase": "implement", "detail": "repaired"}
 	assert gh.posted == []
 	assert gh.label_ops == [("add", 42, dwr.WAIT_LABEL), ("remove", 42, "ai:implementing")]
-	# The pipeline labelled it before, so a later removal was deliberate.
+	# The pipeline labelled it after this wait's since, so a later removal was deliberate.
+	gh.events[42][-1]["created_at"] = "2026-11-05T12:00:00Z"
 	gh.issues[42]["labels"] = {"ai:awaiting-approval"}
 	assert _park_fix(gh) == {"status": "already_parked", "phase": "implement", "detail": "released"}
 	assert len(gh.label_ops) == 2
@@ -1208,3 +1209,106 @@ def test_heal_park_binds_to_the_failed_phase_and_approved_plan() -> None:
 	gh.add_issue(43, {"ai:clarification"})
 	assert _park_fix(gh, 43, failed_phase="plan")["status"] == "parked"
 	assert gh.issues[43]["labels"] == {dwr.WAIT_LABEL}
+
+
+# Footer plan.yml appends to every plan comment (pipeline login).
+PLAN_FOOTER = "\n\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n"
+BREAKER = (
+	"<!-- AI_FAILURE_FINGERPRINT_BREAKER_V1 phase=implement fp=0123456789ab runs=7,9 -->\n"
+	"## 🛑 Repeated failure detected: automatic retries stopped\n"
+)
+
+
+def _plan(text: str) -> str:
+	return f"Implementation Plan\n\n{text}{PLAN_FOOTER}"
+
+
+def test_heal_park_plan_footer_is_not_an_approval() -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(42, {"ai:awaiting-approval"}, [_c(_plan("v1")), _c("/approved"), _c(_plan("v2"))])
+	assert _park_fix(gh)["status"] == "plan_superseded"
+	gh.issues[42]["comments"] = [_c(_plan("v1"))]
+	assert _park_fix(gh)["status"] == "plan_superseded"
+	assert gh.posted == [] and gh.label_ops == []
+	gh.issues[42]["comments"] = [_c(_plan("v1")), _c("/approved")]
+	assert _park_fix(gh)["status"] == "parked"
+
+
+def test_scan_holds_a_replaced_plan_with_the_footer_then_escalates_when_overdue(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL}, [_c(_plan("v1")), _c("/approved"), _c(_fix_body()), _c(_plan("v2"))])
+	out = _scan(gh, capsys)
+	assert "outcome=held detail=plan_superseded" in out
+	assert gh.posted == [] and gh.label_ops == []
+	gh.issues[10]["comments"] = [_c(_plan("v1")), _c("/approved"), _c(_fix_body(since=OLD_SINCE)), _c(_plan("v2"))]
+	out = _scan(gh, capsys)
+	assert "outcome=escalated detail=plan_superseded" in out
+	assert not gh.posted[0][1].startswith("/approved")
+	assert dwr.NEEDS_HUMAN_LABEL in gh.issues[10]["labels"] and dwr.WAIT_LABEL in gh.issues[10]["labels"]
+
+
+def test_scan_holds_when_a_person_reapplied_needs_human(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	latch = f"Escalated.\n<!-- ai:needs-human-latch reason=dependency_wait target=release:{FIX} since={SINCE} -->"
+	gh.add_issue(10, {dwr.WAIT_LABEL, dwr.NEEDS_HUMAN_LABEL}, [_c(_fix_body()), _c(latch)])
+	gh.events[10] = [{"event": "labeled", "label": {"name": dwr.NEEDS_HUMAN_LABEL}, "actor": {"login": "human"}}]
+	out = _scan(gh, capsys)
+	assert "outcome=held detail=needs_human" in out
+	assert gh.posted == []
+	# The pipeline's own escalation latch: the wait resumes and the latch clears.
+	gh.events[10] = [{"event": "labeled", "label": {"name": dwr.NEEDS_HUMAN_LABEL}, "actor": {"login": LOGIN}}]
+	_scan(gh, capsys)
+	assert gh.posted[0][1].startswith("/approved\n")
+	assert dwr.NEEDS_HUMAN_LABEL not in gh.issues[10]["labels"]
+
+
+def test_scan_comment_timeout_keeps_the_label_swap(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:implementing"}, [_c(_fix_body())])
+	gh.comment_fail = True
+	gh.last_timed_out = True
+	out = _scan(gh, capsys)
+	assert "detail=comment_timeout" in out
+	# The /approved may have landed: no rollback to ai:implementing.
+	assert gh.issues[10]["labels"] == {dwr.WAIT_LABEL, "ai:awaiting-approval"}
+
+
+def test_heal_park_clears_a_breaker_or_rollback_latch() -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(42, {"ai:awaiting-approval", dwr.NEEDS_HUMAN_LABEL}, [_c(BREAKER, created="2026-11-05T05:38:30Z")])
+	gh.events[42] = [{"event": "labeled", "label": {"name": dwr.NEEDS_HUMAN_LABEL}, "actor": {"login": LOGIN}, "created_at": "2026-11-05T05:38:20Z"}]
+	assert _park_fix(gh) == {"status": "parked", "phase": "implement", "detail": "latch_cleared"}
+	# A breaker for another phase, or one whose runs do not include the diagnosed run, is not ours.
+	gh.add_issue(44, {"ai:awaiting-approval", dwr.NEEDS_HUMAN_LABEL}, [_c(BREAKER.replace("runs=7,9", "runs=7,8"), created="2026-11-05T05:38:30Z")])
+	gh.events[44] = list(gh.events[42][:1])
+	assert _park_fix(gh, 44)["status"] == "latched"
+	# A failed plan rolled back to ai:clarification and then exhausted.
+	exhausted = EXHAUSTED.replace("'ai:awaiting-approval'", "'ai:clarification'")
+	gh.add_issue(43, {"ai:clarification", dwr.NEEDS_HUMAN_LABEL}, [_c(exhausted, created="2026-11-05T05:38:30Z")])
+	gh.events[43] = list(gh.events[42][:1])
+	assert _park_fix(gh, 43, failed_phase="plan") == {"status": "parked", "phase": "plan", "detail": "latch_cleared"}
+	# The exhaustion sentence quoted inside another comment is not the record.
+	gh.add_issue(45, {"ai:awaiting-approval", dwr.NEEDS_HUMAN_LABEL}, [_c("Heal outcome\n> " + EXHAUSTED, created="2026-11-05T05:38:30Z")])
+	gh.events[45] = list(gh.events[42][:1])
+	assert _park_fix(gh, 45)["status"] == "latched"
+
+
+def test_heal_park_repair_is_bounded_and_rechecks_the_gates() -> None:
+	gh = HealFakeGitHub()
+	# An earlier, finished wait's label event does not mark this wait as released.
+	gh.add_issue(42, {"ai:implementing"}, [_c(_fix_body())])
+	gh.events[42] = [{"event": "labeled", "label": {"name": dwr.WAIT_LABEL}, "actor": {"login": LOGIN}, "created_at": "2026-10-01T00:00:00Z"}]
+	assert _park_fix(gh) == {"status": "parked", "phase": "implement", "detail": "repaired"}
+	# The pin already has the fix or the item moved phase: no repair write.
+	gh.add_issue(43, {"ai:awaiting-approval"}, [_c(_fix_body())])
+	assert _park_fix(gh, 43, failed_phase="plan")["status"] == "phase_mismatch"
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	assert _park_fix(gh, 43)["status"] == "already_resolved"
+	assert not any(op[1] == 43 for op in gh.label_ops)
+	# Wait label present: a retried heal strips a stage label left behind.
+	gh.add_issue(46, {dwr.WAIT_LABEL, "ai:awaiting-approval"}, [_c(_fix_body())])
+	assert _park_fix(gh, 46)["status"] == "already_parked"
+	assert gh.issues[46]["labels"] == {dwr.WAIT_LABEL}

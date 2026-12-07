@@ -4752,8 +4752,13 @@ def test_heal_release_wait_pending_is_bounded():
 	# Switch-off, a manual hand-off and the escalation age all end the skip.
 	disabled = {"user": {"login": "pipeline-bot"}, "body": "<!-- AI_DEPENDENCY_WAIT_DISABLED_V1 issue=986 -->"}
 	assert fn([_heal_wait_comment(), disabled], "pipeline-bot") is False
-	manual = {"user": {"login": "human"}, "body": "/approved"}
+	manual = {"user": {"login": "human"}, "author_association": "OWNER", "body": "/approved"}
 	assert fn([_heal_wait_comment(), manual], "pipeline-bot") is False
+	# An outsider's command, or a later plan comment's "/approved" footer, does not end it.
+	outsider = {"user": {"login": "mallory"}, "author_association": "NONE", "body": "/answer"}
+	assert fn([_heal_wait_comment(), outsider], "pipeline-bot") is True
+	plan = {"user": {"login": "pipeline-bot"}, "body": "Implementation Plan\n\nv2\n\nTo proceed reply:\n\n/approved\n"}
+	assert fn([_heal_wait_comment(), plan], "pipeline-bot") is True
 	late = __import__("datetime").datetime(2026, 12, 15, 6, 0, tzinfo=__import__("datetime").timezone.utc)
 	assert fn([_heal_wait_comment()], "pipeline-bot", now=late) is False
 	assert fn([_heal_wait_comment()], "pipeline-bot", now=late, max_age_days=30) is True
@@ -4771,6 +4776,45 @@ def test_standalone_stall_recovery_skips_pending_heal_release_wait():
 	assert 'echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"' in body
 	# The guard runs after the trusted login is resolved and before any recovery action.
 	assert body.index("STANDALONE_STATE_AUTHOR_FILTER") < body.index("reason=heal_release_wait_pending") < body.index("_extract_standalone_state_comment_id_from_comments")
+
+
+def _run_standalone_heal_guard(comments):
+	"""Run the real guard block of run_standalone_stall_recovery inside a one-item loop."""
+	text = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	start = text.index("run_standalone_stall_recovery() {")
+	body = text[start:text.index("\n}\n", start)]
+	snippet = body[body.index('    _std_heal_release_wait="false"\n    case'):body.index('    state_comment_id="$(_extract_standalone_state_comment_id_from_comments')]
+	script = (
+		"set -u\nUNBLOCK_TRUSTED_LOGIN=pipeline-bot\nGITHUB_REPOSITORY=o/r\n"
+		"gh_retry() { printf 'GH %s\\n' \"$*\" >> \"${GH_CALL_LOG}\"; }\n"
+		"for issue_num in 986; do\n  phase=ai:awaiting-approval\n  comments_json=\"${COMMENTS_JSON}\"\n"
+		+ snippet
+		+ "  echo \"RECOVERY_ACTION issue=${issue_num} comment=/approved\"\ndone\n"
+	)
+	with tempfile.TemporaryDirectory() as tmp:
+		log = Path(tmp) / "gh_calls.log"
+		log.write_text("", encoding="utf-8")
+		env = dict(os.environ, COMMENTS_JSON=json.dumps(comments), PYTHONDONTWRITEBYTECODE="1", GH_CALL_LOG=str(log))
+		result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60)
+		return result, log.read_text(encoding="utf-8")
+
+
+def test_standalone_stall_recovery_does_not_reapprove_a_parked_item():
+	from datetime import datetime, timedelta, timezone
+
+	since = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	result, gh_calls = _run_standalone_heal_guard([_heal_wait_comment(since=since)])
+	assert result.returncode == 0, result.stderr
+	assert "STALL_SKIP issue=986 reason=heal_release_wait_pending phase=ai:awaiting-approval action=none" in result.stdout
+	# The missing wait label is put back so the resume scan takes the item over.
+	assert "issue edit 986 --repo o/r --add-label ai:waiting-on-dependency" in gh_calls
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=labelled" in result.stdout
+	assert "RECOVERY_ACTION" not in result.stdout
+	# Without a pending heal wait the ladder runs as before.
+	result, gh_calls = _run_standalone_heal_guard([{"user": {"login": "pipeline-bot"}, "body": "hello"}])
+	assert gh_calls == ""
+	assert result.returncode == 0, result.stderr
+	assert "RECOVERY_ACTION issue=986" in result.stdout and "STALL_SKIP" not in result.stdout
 
 
 if __name__ == "__main__":

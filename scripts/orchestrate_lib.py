@@ -1663,8 +1663,12 @@ HEAL_RELEASE_WAIT_SOURCE = "heal_already_fixed"
 HEAL_RELEASE_WAIT_HEADING = "Waiting on release: fix `"
 HEAL_RELEASE_WAIT_DISABLED_TOKEN = "AI_DEPENDENCY_WAIT_DISABLED_V1"
 # A later /approved or /answer (the park and escalation comments' manual
-# hand-off) ends the wait as far as stall recovery is concerned.
-HEAL_RELEASE_WAIT_MANUAL_RE = re.compile(r"(?im)^\s*/(?:approved|answer)\b")
+# hand-off) ends the wait as far as stall recovery is concerned. It counts only
+# when it opens the comment (used with .match, so a plan comment's
+# "To proceed reply: /approved" footer never does) and comes from the trusted
+# login or an OWNER/MEMBER/COLLABORATOR.
+HEAL_RELEASE_WAIT_MANUAL_RE = re.compile(r"\s*/(?:approved|answer)\b", re.IGNORECASE)
+HEAL_RELEASE_WAIT_TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
 HEAL_RELEASE_WAIT_MAX_AGE_DAYS = 7
 
 
@@ -1674,6 +1678,12 @@ def _heal_release_comment_author(comment: dict[str, Any]) -> str:
 		if isinstance(author, dict) and isinstance(author.get("login"), str):
 			return author["login"]
 	return ""
+
+
+def _heal_release_comment_association(comment: dict[str, Any]) -> str:
+	"""REST ``author_association`` or GraphQL ``authorAssociation``; empty when absent."""
+	value = comment.get("author_association") or comment.get("authorAssociation") or ""
+	return value.upper() if isinstance(value, str) else ""
 
 
 def _heal_release_max_age_days() -> int:
@@ -1694,8 +1704,9 @@ def heal_release_wait_pending(comments: Any, trusted_login: Any, now: datetime |
 	from *trusted_login* and only in a comment that starts with the park
 	heading. The wait ends (False) on a later trusted
 	``AI_DEPENDENCY_WAIT_RESUMED_V1`` with the same ``since``, a later trusted
-	``AI_DEPENDENCY_WAIT_DISABLED_V1`` (switch-off), a later ``/approved`` or
-	``/answer`` (manual hand-off), or once ``since`` is older than
+	``AI_DEPENDENCY_WAIT_DISABLED_V1`` (switch-off), a later comment that opens
+	with ``/approved`` or ``/answer`` from the trusted login or an
+	OWNER/MEMBER/COLLABORATOR (manual hand-off), or once ``since`` is older than
 	``DEPENDENCY_WAIT_ESCALATE_DAYS`` (default 7), so the skip is bounded.
 	Malformed input returns False.
 	"""
@@ -1705,12 +1716,16 @@ def heal_release_wait_pending(comments: Any, trusted_login: Any, now: datetime |
 	now = now or datetime.now(timezone.utc)
 	days = max_age_days if isinstance(max_age_days, int) and max_age_days > 0 else _heal_release_max_age_days()
 	entries = [
-		(comment.get("body"), _heal_release_comment_author(comment).lower() == login)
+		(
+			comment.get("body"),
+			_heal_release_comment_author(comment).lower() == login,
+			_heal_release_comment_association(comment) in HEAL_RELEASE_WAIT_TRUSTED_ASSOCIATIONS,
+		)
 		for comment in comments
 		if isinstance(comment, dict) and isinstance(comment.get("body"), str)
 	]
 	for index in range(len(entries) - 1, -1, -1):
-		body, trusted = entries[index]
+		body, trusted, _collaborator = entries[index]
 		if not trusted or "AI_DEPENDENCY_WAIT_V1" not in body:
 			continue
 		matches = HEAL_RELEASE_WAIT_MARKER_RE.findall(body)
@@ -1736,8 +1751,8 @@ def heal_release_wait_pending(comments: Any, trusted_login: Any, now: datetime |
 			return False
 		if since_dt.tzinfo is None or (now - since_dt).total_seconds() > days * 86400:
 			return False
-		for later, later_trusted in entries[index + 1:]:
-			if HEAL_RELEASE_WAIT_MANUAL_RE.search(later):
+		for later, later_trusted, later_collaborator in entries[index + 1:]:
+			if (later_trusted or later_collaborator) and HEAL_RELEASE_WAIT_MANUAL_RE.match(later):
 				return False
 			if not later_trusted:
 				continue

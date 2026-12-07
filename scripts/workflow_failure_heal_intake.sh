@@ -5852,19 +5852,33 @@ case "${CLASSIFICATION}" in
 		# workflow-templates/ai-implement.yml / ai-plan.yml): the helper parks
 		# only when the item's live labels still match it.
 		ALREADY_FIXED_PARK_PHASE=""
-		case "${PAYLOAD_WORKFLOW_NAME:-}" in
-			"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
-			"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
-		esac
-		if [ -z "${ALREADY_FIXED_PARK_PHASE}" ]; then
-			case "${FIRST_WORKFLOW_NAME:-}" in
+		# Run ids of the diagnosed failure: the helper clears a stall-exhaustion
+		# or breaker ai:needs-human only when that comment lists one of them.
+		ALREADY_FIXED_PARK_RUN_IDS=""
+		if [ "${SOURCE_KIND}" = "phase_failure" ]; then
+			# verify-phase-provenance already bound failure_reason and the current
+			# run (run_refs[0]) to the consumer's wrapper path: use those, never a
+			# display name, and only the current run (the one diagnosed).
+			case "${FAILURE_REASON:-}" in
+				implement_failed) ALREADY_FIXED_PARK_PHASE="implement" ;;
+				plan_failed) ALREADY_FIXED_PARK_PHASE="plan" ;;
+			esac
+			ALREADY_FIXED_PARK_RUN_IDS="${PHASE_RUN_ID:-}"
+		else
+			case "${PAYLOAD_WORKFLOW_NAME:-}" in
 				"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
 				"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
 			esac
+			if [ -z "${ALREADY_FIXED_PARK_PHASE}" ]; then
+				case "${FIRST_WORKFLOW_NAME:-}" in
+					"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
+					"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
+				esac
+			fi
+			# Only the runs whose logs fed the diagnosis (rejected and runner-lost
+			# runs never reach the summaries), not every payload run reference.
+			ALREADY_FIXED_PARK_RUN_IDS="$(jq -r '[.[]?.run_id | tostring | select(test("^[1-9][0-9]{0,19}$"))] | unique | .[:20] | join(",")' "${SUMMARIES_FILE:-/dev/null}" 2>/dev/null || echo "")"
 		fi
-		# Run ids of the diagnosed failure: the helper clears a stall-exhaustion
-		# ai:needs-human only when that comment lists one of them.
-		ALREADY_FIXED_PARK_RUN_IDS="$(jq -r '[.run_refs[]?.run_id | tostring | select(test("^[1-9][0-9]{0,19}$"))] | unique | .[:20] | join(",")' "${PAYLOAD_FILE}" 2>/dev/null || echo "")"
 		[[ "${ALREADY_FIXED_PARK_RUN_IDS}" =~ ^[0-9,]{0,500}$ ]] || ALREADY_FIXED_PARK_RUN_IDS=""
 		if [ "${SOURCE_REPO}" = "${SELF_REPO}" ]; then
 			ALREADY_FIXED_PARK_SKIP="self_repo"

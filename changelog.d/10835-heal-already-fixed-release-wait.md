@@ -6,5 +6,6 @@
   - Standalone stall recovery skips an item whose newest trusted wait is such a pending heal wait (`STALL_SKIP reason=heal_release_wait_pending`).
   - Fail open: an unreadable wrapper pin or compare parks nothing and leaves today's behaviour.
   - Safety: the park reads the consumer's own `DEPENDENCY_WAIT_RESUME_ENABLED` variable, binds to the diagnosed run's phase and runs, skips heal targets other than `stable`, and declines when the plan changed since the last approval. A human latch added during the wait holds the resume, and the stall-recovery skip ends on switch-off, a manual `/approved` or `/answer`, or after `DEPENDENCY_WAIT_ESCALATE_DAYS`.
+  - Hardening: a plan comment's `/approved` footer never counts as an approval, an `ai:needs-human` a person re-applied holds the resume, an overdue replaced-plan hold escalates, the repeated-failure breaker latch and a plan rolled back to `ai:clarification` can be cleared for the diagnosed run, and stall recovery puts back a wait label the park failed to add (`STALL_HEAL_RELEASE_WAIT_RELABEL`).
 
 What this means for consumer repos: nothing to configure. After the next wrapper sync, items like these resume on their own once a later sync brings the fix; `DEPENDENCY_WAIT_RESUME_ENABLED=false` turns the park and the resume off.
