@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-07T21:30:32Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/review_autofix.yml:4004-4004; cited_path=.github/workflows/review_autofix.yml; files_touched=changelog.d/10870-keep-review-ledger-through-gate.md, scripts/review_autofix_step_detect_merge_conflicts.sh, scripts/review_autofix_step_merge_topology_gate.sh, scripts/review_conflict_prepare.sh, tests/test_review_autofix_merge_precheck.py.",
+  "phase": "review_autofix",
+  "pr_number": 10870,
+  "record_id": "lesson_20261207213032_c5aac09939",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    "changelog.d/10870-keep-review-ledger-through-gate.md",
+    "scripts/review_autofix_step_detect_merge_conflicts.sh",
+    "scripts/review_autofix_step_merge_topology_gate.sh",
+    "scripts/review_conflict_prepare.sh",
+    "tests/test_review_autofix_merge_precheck.py"
+  ]
+}
