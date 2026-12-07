@@ -18,7 +18,9 @@ These tests pin that:
   echo each command's output as TAP comments while it runs, keep its exit
   status, and never let a line from the command count as a TAP result;
 - skip_tests entries are matched after the same leading/trailing whitespace
-  trimming as custom_tests commands (issue #10859).
+  trimming as custom_tests commands (issue #10859);
+- plain CUSTOM_TESTS / SKIP_TESTS values reach the decoder as one env string,
+  not spliced into JSON, so tab, quote and backslash padding survive (#10864).
 """
 
 from __future__ import annotations
@@ -264,6 +266,69 @@ def test_repo_checks_plain_skip_var_matches_command_with_surrounding_spaces(cust
 			"SKIP_TESTS": skip_tests,
 		})
 		_assert_command_was_skipped(result, root)
+
+
+@pytest.mark.parametrize(
+	("custom_tests", "skip_tests"),
+	[
+		("echo ran-skipped-cmd", "\techo ran-skipped-cmd\t"),
+		("\techo ran-skipped-cmd ", " echo ran-skipped-cmd\t"),
+		('echo "ran-skipped-cmd"', ' echo "ran-skipped-cmd" '),
+		# A literal backslash was an invalid JSON escape in the old splice.
+		("echo ran-skipped-cmd\\x", " echo ran-skipped-cmd\\x\t"),
+	],
+)
+def test_repo_checks_plain_vars_survive_tab_and_quote_padding(custom_tests: str, skip_tests: str) -> None:
+	# Plain values used to be spliced into a JSON literal, so a tab or a quote
+	# made json.loads fail and aborted the run (issue #10864).
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": "",
+			"SKIP_TESTS_JSON": "",
+			"CUSTOM_TESTS": custom_tests,
+			"SKIP_TESTS": skip_tests,
+		})
+		_assert_command_was_skipped(result, root)
+
+
+def test_repo_checks_plain_custom_var_with_quotes_runs() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": "",
+			"SKIP_TESTS_JSON": "",
+			"CUSTOM_TESTS": 'echo "ran-plain-cmd"',
+			"SKIP_TESTS": "",
+		})
+		script_text = (root / "out" / "tests" / "40_repo_checks.sh").read_text(encoding="utf-8")
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "# ran-plain-cmd" in lines, lines
+	assert 'ok 1 - repo check command: echo "ran-plain-cmd"' in lines, lines
+	# The plain values travel as env vars, never spliced into a JSON literal.
+	assert '[\\"${SKIP_TESTS}\\"]' not in script_text
+	assert '[\\"${CUSTOM_TESTS}\\"]' not in script_text
+	assert '-e REPO_CHECKS_PLAIN_SKIP="${SKIP_TESTS}"' in script_text
+	assert '-e REPO_CHECKS_PLAIN_CUSTOM="${CUSTOM_TESTS}"' in script_text
+
+
+def test_repo_checks_json_var_wins_over_plain_var() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": '["echo ran-skipped-cmd"]',
+			"SKIP_TESTS_JSON": "[]",
+			"CUSTOM_TESTS": "echo plain-must-not-run",
+			"SKIP_TESTS": "echo ran-skipped-cmd",
+		})
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	# A non-empty SKIP_TESTS_JSON wins, so the plain SKIP_TESTS is ignored.
+	assert "ok 1 - repo check command: echo ran-skipped-cmd" in lines, lines
+	assert "# ran-skipped-cmd" in lines, lines
+	# A non-empty CUSTOM_TESTS_JSON wins, so the plain CUSTOM_TESTS never runs.
+	assert "# plain-must-not-run" not in lines, lines
 
 
 def main() -> int:
