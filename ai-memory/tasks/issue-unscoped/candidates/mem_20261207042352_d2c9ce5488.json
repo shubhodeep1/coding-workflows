@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_run_reviewers.sh:6317-6335 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The sole-reviewer rescue now requires openai/gpt-6.2-sol in REVIEWER_MODELS (line 6324), so a roster that retains Astra loses the rescue. The single-reviewer run then exits 1 with \"All reviewers failed\" (lines 6766-6778).\n  WHY: Both reviewers rate it MAJOR. A sole Claude reviewer that returns skipped_pool never dispatches Astra. anthropic_claude-opus-5_5 rejected this finding, arguing REVIEWER_MODELS has no vars.* override and the rescue was always tied to a single slug.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The migration note tells only Astra-pinned operators to update. Consumers pinned to openai/gpt-6-luna in REVIEW_TIER_LITE_REVIEWER_SLUG, or with an opted-in ChatGPT pool slot that replaces Luna, are not told to update.\n  WHY: A stale Luna pin hits the unknown-pin fail-open (scripts/review_run_reviewers.sh:1990-2005) and runs the full panel. The ChatGPT swap becomes a no-op via replaces_not_in_panel (scripts/review_run_reviewers.sh:1813-1815), because .github/ai/chatgpt_pool.json keeps replaces: openai/gpt-6-luna.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR description: \"README.md, agents.md: roster, rescue and failback text corrected.\"\n  expected_change_site: README.md:3235, the REVIEW_TIER_LITE_REVIEWER_SLUG row's rescue-history note\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: The README history note still says Luna until the 2026-12 panel trim. It omits the Astra period until the 2026-12-07 cost cut, which agents.md (~line 6710) and the comment at scripts/review_run_reviewers.sh:6313-6316 document.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:3235 | severity=NIT | confidence=4 (TASK_GAP)\n  Requirement: The PR description says \"README.md, agents.md: roster, rescue and failback text corrected.\"\n  Expected change site: the REVIEW_TIER_LITE_REVIEWER_SLUG row in README.md, line 3235, in the rescue-history note.\n  Evidence of absence: The README hunk changes only the two current rescue slugs from gpt-6.2-astra to gpt-6.2-sol. The history note is unchanged, so it omits the Astra period and disagrees with agents.md and the script comment. This is documentation only.\n- Reviewer rejected two pass-1 findings: the sole-reviewer rescue being tied to Sol (scripts/review_run_reviewers.sh:6317-6335), and the spend projection at changelog.d/review-panel-sol-cost-cut.md:11. The remaining checks (failback chain, status file rename, workflow slug swaps) were reported as no defect.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/review_run_reviewers.sh:6317-6335 (zero-success handling 6766-6778) | severity=MAJOR | confidence=5\n  PROBLEM: A roster that retains Astra instead of Sol loses its previously working sole-reviewer rescue. The new guard requires Sol to be present.\n  WHY: If Claude is the sole active reviewer and returns skipped_pool, Astra is never dispatched. The run exits 1 with \"All reviewers failed.\"\n- changelog.d/review-panel-sol-cost-cut.md:13 (scripts/review_run_reviewers.sh:1813-1815, 1990-2005) | severity=NIT | confidence=5\n  PROBLEM: The note says stable consumers move from Luna to Sol, but tells only Astra-pinned operators to update.\n  WHY: A consumer retaining REVIEW_TIER_LITE_REVIEWER_SLUG=openai/gpt-6-luna gets all three reviewers instead of one. An opted-in ChatGPT slot targeting Luna logs replaces_not_in_panel and leaves the paid OpenRouter seat active.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_run_reviewers.sh:6324 (failure path 6766-6778) | severity=MAJOR | confidence=4\n  PROBLEM: The sole-reviewer rescue now requires openai/gpt-6.2-sol in REVIEWER_MODELS. Rosters that pin Astra no longer satisfy the check.\n  WHY: A roster of anthropic/claude-opus-5.5,openai/gpt-6.2-astra whose sole reviewer returns skipped_pool no longer triggers the rescue. The run exits 1 with \"All reviewers failed.\" (lines 6777-6778).\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=4\n  PROBLEM: The guidance omits Luna-pinned tier variables, and .github/ai/chatgpt_pool.json keeps replaces: openai/gpt-6-luna.\n  WHY: Stale Luna pins hit the unknown-pin fail-open (scripts/review_run_reviewers.sh:1990-2005). The pool swap becomes a no-op via replaces_not_in_panel (scripts/review_run_reviewers.sh:1813-1815). Both failures are silent.\n- README.md:3235 | severity=NIT | confidence=4 (TASK_GAP)\n  Requirement: PR description: \"README.md, agents.md: roster, rescue and failback text corrected.\"\n  Expected change site: README.md line 3235, the REVIEW_TIER_LITE_REVIEWER_SLUG row's rescue-history parenthetical.\n  Evidence of absence: The parenthetical still ends at Luna until the 2026-12 panel trim and omits the Astra interim period. This contradicts agents.md (~line 6710) and the script comment (scripts/review_run_reviewers.sh:6313-6316).\n- HARDENING: scripts/review_run_reviewers.sh:6324 | The rescue precondition is a single hardcoded slug. Accept an ordered candidate list (Sol, then Astra). Risk score 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b5fa199f3a39e35f8f2d8f2dcce9d07e4618bd4519fb739dcdfd5772a9758e93",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10815,
+    "run_id": "47740444875",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47740444875",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207042352_d2c9ce5488",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10815,
+    "run_id": "47740444875"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T04:23:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
