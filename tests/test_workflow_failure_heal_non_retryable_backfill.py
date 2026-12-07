@@ -594,7 +594,12 @@ def test_sweep_step_wiring() -> None:
 	job = yaml.safe_load(SWEEP_YML.read_text(encoding="utf-8"))["jobs"]["sweep"]
 	names = [step.get("name", "") for step in job["steps"]]
 	index = names.index("Backfill non-retryable autofix failure reports")
-	assert names[index - 1] == "Enumerate open PRs and dispatch internal-review.yml"
+	# Issue #10734: the idle head desync state is saved right after the
+	# enumerate step that writes it, so it sits between enumerate and backfill.
+	assert names[index - 2:index] == [
+		"Enumerate open PRs and dispatch internal-review.yml",
+		"Save PR head desync idle state",
+	]
 	assert names[index + 1] == "Re-run cancelled CI failed jobs once"
 	# Issue #9887: the budget end step is last, so it counts every later gh call.
 	assert names[-1] == "Record GH_PAT budget at sweep end"
