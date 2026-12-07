@@ -428,8 +428,10 @@ def _posts() -> list[dict]:
 # 32 legs by position (NR % 32, parametrized cases grouped under their
 # function), so each function added here moves every later file to another
 # leg. Seven new functions moved base leg 0's load onto leg 7, which also runs
-# the ~7.5-minute validation self-test, and leg 7 hit its 20-minute timeout on
-# every final CI run (cancelled, no log). The #10527 cases are therefore
+# the ~7.5-minute validation self-test. Leg 7 still passed on head 5c2f8fd, but
+# from head ee9fd358 on it was cancelled on every final CI run (20-minute
+# timeout most likely; no log), so the extra load is a suspected cause, not a
+# proven one. The #10527 cases are therefore
 # parametrized cases of a few functions, and two near-duplicate pairs above
 # were merged, so this file has as many test functions as before #10527.
 # The two names below are the PR's red-on-base acceptance targets.
