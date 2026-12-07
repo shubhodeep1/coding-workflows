@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10693_7467310562_approved",
   "issue_number": 10693,
   "metadata": {
+    "branch": "ai/issue-10693",
+    "changed_files": [
+      "changelog.d/10343-standalone-state-exact-shape.md",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_orchestrate_poll_process.py"
+    ],
+    "issue_number": 10693,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10693",
+    "pr_number": 10807,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10807",
+    "run_attempt": "1",
+    "run_id": "47718259595",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47718259595"
   },
   "run_attempt": 1,
   "run_id": "47718259595",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-06T23:55:20Z",
+  "status": "completed",
+  "timestamp": "2026-12-07T00:49:42Z",
   "workflow": "implement"
 }
