@@ -46719,9 +46719,11 @@ run_review_dead_pr_retry_pass() {
 	# so the PR is skipped as linked_pipeline_issue. run_standalone_stall_recovery
 	# leaves the marker-enrolled numbers in _STANDALONE_LADDER_MARKER_ISSUES_JSON
 	# when it ran in this shell (full poller). Otherwise, and only when some
-	# open PR has a closing issue, the same batched helper is called once here.
+	# open PR with a pending head gate has a closing issue, the same batched
+	# helper is called once here; PRs without a pending gate can never be
+	# candidates, so their closing issues are neither searched nor read.
 	# A search hit counts only after the ladder's own trusted-author check
-	# (#10337): the hits that are closing issues of an open PR are read once
+	# (#10337): the hits that are closing issues of such a PR are read once
 	# through the batched _fetch_candidate_issue_details_graphql, and an issue
 	# is kept only when a state marker comes from the pipeline login, or a
 	# clarification marker from the pipeline login or an
@@ -46729,29 +46731,37 @@ run_review_dead_pr_retry_pass() {
 	# make this pass yield to a ladder that ignores the issue.
 	# §14 audit: the open-PR batch carries closing-issue labels, not comment
 	# markers, and no other cache holds marker enrollment on the PR-sweep path.
-	# Fail open: a failed search or details read yields [] (the label check
-	# still applies).
+	# A failed search yields [] (fail open; the label check still applies). A
+	# hit whose details could not be read (missing from the batched result, or
+	# comments_available != true) is unproven either way, so it counts as
+	# ladder-owned for this tick: only the PRs that close it are skipped
+	# (linked_pipeline_issue), every other PR proceeds.
 	if [ -z "${_STANDALONE_LADDER_MARKER_ISSUES_JSON+x}" ] \
-		&& printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -e -s 'any(.[]; ((.closing_numbers? // []) | length) > 0)' >/dev/null 2>&1; then
+		&& printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -e -s 'any(.[]; ((.gate_status.state? // "") == "PENDING") and (((.closing_numbers? // []) | length) > 0))' >/dev/null 2>&1; then
 		_STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
 		if declare -F _fetch_standalone_marker_issues_graphql >/dev/null 2>&1 \
 			&& declare -F _fetch_candidate_issue_details_graphql >/dev/null 2>&1; then
 			dead_marker_hits="$(_fetch_standalone_marker_issues_graphql 2>/dev/null | jq -c '[((.state // []) + (.clarify // []))[]? | .number? | numbers] | unique' 2>/dev/null || true)"
 			printf '%s' "${dead_marker_hits}" | jq -e 'type == "array"' >/dev/null 2>&1 || dead_marker_hits='[]'
 			dead_marker_hits="$(printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -c -s --argjson hits "${dead_marker_hits}" \
-				'[.[] | (.closing_numbers? // [])[]? | numbers] | unique | map(select(. as $n | $hits | index($n) != null))' 2>/dev/null || echo '[]')"
+				'[.[] | select((.gate_status.state? // "") == "PENDING") | (.closing_numbers? // [])[]? | numbers] | unique | map(select(. as $n | $hits | index($n) != null))' 2>/dev/null || echo '[]')"
 			if printf '%s' "${dead_marker_hits}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
 				dead_marker_details="$(_fetch_candidate_issue_details_graphql "${dead_marker_hits}" 2>/dev/null || true)"
-				_STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${dead_marker_details}" | jq -c --arg login "${login}" '
-					[to_entries[]? | select((.value.comments_available == true) and ((.value.comments | type) == "array"))
+				# Slurped, so an empty (failed) read is [] and every hit stays unresolved.
+				_STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${dead_marker_details}" | jq -c -s --arg login "${login}" --argjson hits "${dead_marker_hits}" '
+					(.[0] // {} | if type == "object" then . else {} end) as $d
+					| [$d | to_entries[] | select((.value.comments_available == true) and ((.value.comments | type) == "array"))] as $read
+					| [$read[] | .key | select(test("^[1-9][0-9]*$")) | tonumber] as $resolved
+					| [$read[]
 						| select(any(.value.comments[]?;
 							(((.body // "") | contains("<!-- AI_STANDALONE_STALL_STATE_V1"))
 								and ($login != "") and ((.user.login // "") == $login))
 							or (((.body // "") | contains("<!-- ai:clarification-questions -->"))
 								and ((($login != "") and ((.user.login // "") == $login))
 									or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))))
-						| .key | select(test("^[1-9][0-9]*$")) | tonumber] | unique' 2>/dev/null || true)"
-				printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1 || _STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
+						| .key | select(test("^[1-9][0-9]*$")) | tonumber] as $trusted
+					| ($trusted + [$hits[] | select(. as $n | $resolved | index($n) == null)]) | unique' 2>/dev/null || true)"
+				printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1 || _STANDALONE_LADDER_MARKER_ISSUES_JSON="${dead_marker_hits}"
 			fi
 		fi
 	fi

@@ -24,6 +24,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -32,6 +33,9 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import changelog_fragment_or_text, documents_section, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POLLER = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
@@ -461,13 +465,16 @@ def test_pass_wiring_and_alias_field() -> None:
 
 
 def test_fragments() -> None:
-	agents = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Workflow architecture" -->' in agents
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in agents
+	# Fold-aware: a release fold deletes the fragments after writing them into
+	# agents.md / CHANGELOG.md, so read through the shared helpers.
+	agents = fragment_or_agents_text(AGENTS_FRAGMENT)
+	assert documents_section(agents, "Workflow architecture")
+	assert documents_section(agents, "Stable log prefixes (contractual)")
 	assert "- `REVIEW_DEAD_PR_RETRY`" in agents
 	assert "\nLOG_PREFIX.name=REVIEW_DEAD_PR_RETRY\n" in agents + "\n"
-	changelog = CHANGELOG_FRAGMENT.read_text(encoding="utf-8")
-	assert changelog.startswith("<!-- changelog: added -->")
+	changelog = changelog_fragment_or_text(CHANGELOG_FRAGMENT)
+	if CHANGELOG_FRAGMENT.is_file():
+		assert changelog.startswith("<!-- changelog: added -->")
 	assert "Refs #10739." in changelog
 
 
@@ -859,6 +866,21 @@ def test_classify_keeps_proven_job_class_when_a_later_log_is_missing() -> None:
 		assert HELPER.classify_infra_crash(REPO, 8, read_logs=True, job_infra_classes=True, missing_log_unverified=True) == "checkout_fetch"
 
 
+def test_classify_keeps_proven_memory_limit_when_another_log_is_missing() -> None:
+	# Job 82 is proven a memory-cap kill by its annotation; job 83 has only a
+	# signal exit and its log is gone. The proven class wins (a fresh dispatch),
+	# like a proven checkout_fetch does, instead of an attempt-0 escalation.
+	fake = FakeGh(jobs={11: [job(82), job(83)]},
+		annotations={82: [note("reviewer failure_class=memory_limit"), note("Process completed with exit code 137.")],
+			83: [note("Process completed with exit code 137.")]}, log_missing=True)
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake):
+		assert HELPER.classify_infra_crash(REPO, 11, read_logs=True, job_infra_classes=True, missing_log_unverified=True) == "memory_limit"
+	reversed_order = FakeGh(jobs={11: [job(83), job(82)]},
+		annotations={82: [note("reviewer failure_class=memory_limit")], 83: [note("Process completed with exit code 137.")]}, log_missing=True)
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=reversed_order):
+		assert HELPER.classify_infra_crash(REPO, 11, read_logs=True, job_infra_classes=True, missing_log_unverified=True) == "memory_limit"
+
+
 def test_classify_judges_jobs_after_a_missing_log() -> None:
 	# A proven checkout_fetch job, then a signal-exit job whose log is gone, then
 	# a job that failed for a real reason: the run is genuine, never infra.
@@ -901,10 +923,28 @@ def test_fallback_marker_hits_count_only_from_trusted_authors() -> None:
 	clarify = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[],
 		pre_pass=_FALLBACK_FAKES + "FAKE_DETAILS=" + shlex.quote(_details("someone", "COLLABORATOR", "<!-- ai:clarification-questions -->")))
 	assert clarify["seen"] is None
-	# A failed details read fails open: no yield.
-	failed = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[],
-		pre_pass=_FALLBACK_FAKES + "FAKE_DETAILS='{}'")
-	assert failed["seen"] is not None
+	# A failed details read leaves the hit unproven: only the PR closing it is
+	# skipped this tick (it may be ladder-owned); another PR still proceeds.
+	failed = _run_pass([_row(1), _row(2)], [_node(1, closing=((9, ("bug",)),)), _node(2, closing=((10, ("bug",)),))],
+		helper_out=[], pre_pass=_FALLBACK_FAKES + "FAKE_DETAILS='{}'")
+	assert [c["pr"] for c in failed["seen"]["candidates"]] == [2]
+	assert f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=linked_pipeline_issue" in failed["lines"]
+	empty = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[],
+		pre_pass=_FALLBACK_FAKES + "FAKE_DETAILS=''")
+	assert empty["seen"] is None
+
+
+def test_fallback_lookup_runs_only_for_pending_gate_prs() -> None:
+	# A PR without a pending gate can never be a candidate: its closing issues
+	# are neither searched nor read.
+	fakes = """
+_fetch_standalone_marker_issues_graphql() { printf 'search\\n' >> "${EVENTS}"; printf '%s' '{"state":[{"number":9}],"clarify":[]}'; }
+_fetch_candidate_issue_details_graphql() { printf 'details\\n' >> "${EVENTS}"; printf '%s' '{}'; }
+"""
+	run = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),), gate_state="SUCCESS")], pre_pass=fakes)
+	assert run["events"] == [] and run["seen"] is None
+	pending = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[], pre_pass=fakes)
+	assert pending["events"][:2] == ["search", "details"]
 
 
 def test_ladder_shares_only_trusted_marker_enrollments() -> None:
