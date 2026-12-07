@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10859_7483703328_approved",
   "issue_number": 10859,
   "metadata": {
+    "branch": "ai/issue-10859",
+    "changed_files": [
+      "changelog.d/10859-repo-checks-skip-whitespace.md",
+      "tests/test_validation_streaming_output.py",
+      "workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2"
+    ],
+    "issue_number": 10859,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10859",
+    "pr_number": 10860,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10860",
+    "run_attempt": "1",
+    "run_id": "47832137521",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47832137521"
   },
   "run_attempt": 1,
   "run_id": "47832137521",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-07T13:42:35Z",
+  "status": "completed",
+  "timestamp": "2026-12-07T13:56:25Z",
   "workflow": "implement"
 }
