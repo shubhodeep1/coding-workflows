@@ -23,7 +23,10 @@ or folded fragment there instead. Every name inside the helper argument is
 followed (``REPO_ROOT / FRAGMENT``, ``Path(FRAGMENT)``, ``self.FRAGMENT``), but
 only to the assignment that Python would resolve it to: the enclosing function
 that binds it, else module level (``self.X`` / ``cls.X`` go to the enclosing
-class), so a same-named local in another test is not covered. A name passed to
+class), so a same-named local in another test is not covered. A parameter or a
+for/with/walrus target stops the lookup with nothing covered, an attribute is
+followed only on a ``self`` / ``cls`` receiver, and ``PATHS["a"]`` covers only
+the literal entry under that constant key. A name passed to
 the helper is trusted for all its uses in that scope; a second, direct read of
 that same name is not detected.
 Synthetic fragment names that only live in a temporary repo are not flagged,
@@ -53,7 +56,8 @@ _HELPER_FOR_DIR = {"agents.d": "fragment_or_agents_text", "changelog.d": "change
 # chained (ROOT / "agents.d").joinpath("x.md") / Path("agents.d").joinpath("x.md").
 _FRAGMENT_REF = re.compile(
 	r"""(?P<dir>agents\.d|changelog\.d)(?:/|["']\s*\)?\s*[/,]\s*["']|["']\s*\)\s*\.\s*joinpath\(\s*["'])"""
-	r"""(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*\.md)"""
+	# The lookahead keeps "x.md.bak" / "x.mdx" from matching as the fragment "x.md".
+	r"""(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*\.md)(?![A-Za-z0-9._-])"""
 )
 # A reference rooted directly at a tmp-named path never reads the checkout.
 # The comma form counts only as the first argument of a join call, so a plain
@@ -89,6 +93,20 @@ def _call_name(call: ast.Call) -> str:
 
 # Nodes that open a new name scope; a class body is skipped when a nested function resolves a bare name.
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+# Receivers whose attributes resolve to the enclosing class (self.X / cls.X); any other receiver is unknown.
+_CLASS_RECEIVERS = ("self", "cls")
+
+
+def _subscript_entries(value: ast.AST, key: ast.AST) -> list[ast.AST]:
+	"""The entries of a literal container that a constant subscript selects; none when that cannot be told."""
+	if not isinstance(key, ast.Constant):
+		return []
+	if isinstance(value, ast.Dict):
+		return [entry for k, entry in zip(value.keys, value.values) if isinstance(k, ast.Constant) and k.value == key.value]
+	if isinstance(value, (ast.List, ast.Tuple)) and type(key.value) is int and not any(isinstance(e, ast.Starred) for e in value.elts):
+		if -len(value.elts) <= key.value < len(value.elts):
+			return [value.elts[key.value]]
+	return []
 
 
 def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple[int, int]]]]:
@@ -118,6 +136,11 @@ def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple
 	# attribute target (self.X = ...) binds X on the enclosing class, like a class-body X.
 	bindings: dict[tuple[ast.AST, str], list[ast.AST]] = {}
 	for node in ast.walk(tree):
+		# Parameters and for/with/walrus/comprehension targets bind a name with no tracked value, so
+		# the lookup stops in that scope instead of falling through to a same-named outer assignment.
+		if isinstance(node, ast.arg) or (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)):
+			bindings.setdefault((_scope_chain(node)[0], node.arg if isinstance(node, ast.arg) else node.id), [])
+			continue
 		if isinstance(node, ast.Assign):
 			targets, value = node.targets, node.value
 		elif isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -128,7 +151,7 @@ def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple
 		for target in targets:
 			if isinstance(target, ast.Name):
 				bindings.setdefault((chain[0], target.id), []).append(value)
-			elif isinstance(target, ast.Attribute):
+			elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id in _CLASS_RECEIVERS:
 				owner = next((scope for scope in chain if isinstance(scope, ast.ClassDef)), None)
 				if owner is not None:
 					bindings.setdefault((owner, target.attr), []).append(value)
@@ -149,10 +172,19 @@ def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple
 				if isinstance(sub, ast.Name):
 					scope = next((scope for scope in name_scopes if (scope, sub.id) in bindings), None)
 					values = bindings.get((scope, sub.id), []) if scope is not None else []
-				elif isinstance(sub, ast.Attribute) and owner is not None:
+				elif (
+					isinstance(sub, ast.Attribute)
+					and owner is not None
+					and isinstance(sub.value, ast.Name)
+					and sub.value.id in _CLASS_RECEIVERS
+				):
 					values = bindings.get((owner, sub.attr), [])
 				else:
 					continue
+				# PATHS["a"] covers only the entry it selects, never the sibling entries of the literal.
+				container = parents.get(sub)
+				if isinstance(container, ast.Subscript) and container.value is sub:
+					values = [entry for value in values for entry in _subscript_entries(value, container.slice)]
 				for value in values:
 					_add(helper, value)
 	return spans
@@ -198,6 +230,9 @@ def test_pattern_matches_both_reference_shapes():
 		'Path("changelog.d") / "10386-a.md"',
 		'(REPO_ROOT / "agents.d").joinpath("10387-b.md")',
 		'Path("changelog.d").joinpath("10387-b.md")',
+		# A longer name that only starts like a fragment is not a fragment reference.
+		'ROOT / "agents.d/10388-c.md.bak"',
+		'ROOT / "changelog.d" / "10388-c.mdx"',
 	]
 	found = {m.group("dir") + "/" + m.group("name") for shape in shapes for m in _FRAGMENT_REF.finditer(shape)}
 	assert found == {
@@ -255,6 +290,25 @@ def test_offenders_end_to_end(tmp_path, monkeypatch):
 		encoding="utf-8",
 	)
 	(tests_dir / "test_joinpath_chain.py").write_text('(ROOT / "agents.d").joinpath("1-x.md").read_text()\n', encoding="utf-8")
+	(tmp_path / "agents.d" / "2-y.md").write_text("y", encoding="utf-8")
+	# A wrapper parameter named like a module constant does not cover that constant.
+	(tests_dir / "test_param.py").write_text(
+		'FRAG = ROOT / "agents.d" / "1-x.md"\ndef _read(FRAG):\n\treturn fragment_or_agents_text(FRAG)\nFRAG.read_text()\n',
+		encoding="utf-8",
+	)
+	# fixture.path is not self.path.
+	(tests_dir / "test_receiver.py").write_text(
+		'class T:\n\tdef setup_method(self):\n\t\tself.path = ROOT / "agents.d" / "1-x.md"\n'
+		"\tdef test(self, fixture):\n\t\tfragment_or_agents_text(fixture.path)\n\t\tself.path.read_text()\n",
+		encoding="utf-8",
+	)
+	# Passing one dict entry covers only that entry, not its sibling.
+	(tests_dir / "test_subscript.py").write_text(
+		'PATHS = {"safe": ROOT / "agents.d" / "1-x.md", "direct": ROOT / "agents.d" / "2-y.md"}\n'
+		'fragment_or_agents_text(PATHS["safe"])\nPATHS["direct"].read_text()\n',
+		encoding="utf-8",
+	)
+	(tests_dir / "test_backup_name.py").write_text('(ROOT / "agents.d/1-x.md.bak").read_text()\n', encoding="utf-8")
 	monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
 	monkeypatch.setattr(sys.modules[__name__], "TESTS_DIR", tests_dir)
 	assert _offenders() == {
@@ -262,7 +316,10 @@ def test_offenders_end_to_end(tmp_path, monkeypatch):
 		"tests/test_direct.py": ["agents.d/1-x.md"],
 		"tests/test_joinpath_chain.py": ["agents.d/1-x.md"],
 		"tests/test_mixed.py": ["agents.d/1-x.md"],
+		"tests/test_param.py": ["agents.d/1-x.md"],
+		"tests/test_receiver.py": ["agents.d/1-x.md"],
 		"tests/test_scope.py": ["agents.d/1-x.md"],
+		"tests/test_subscript.py": ["agents.d/2-y.md"],
 		"tests/test_tmp_arg.py": ["agents.d/1-x.md"],
 		"tests/test_wrong_helper.py": ["changelog.d/1-x.md"],
 	}
