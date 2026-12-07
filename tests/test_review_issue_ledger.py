@@ -1442,6 +1442,52 @@ def test_convergence_pass1_non_nit_rating_keeps_blocking() -> None:
 		assert "blocking=1 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0 pass1_support=on" in _conv_log(result)
 
 
+_AMBIGUOUS_QUOTE = "the wording overstates the cost saving"
+
+
+def test_convergence_nit_quote_also_in_non_nit_block_keeps_blocking() -> None:
+	# The same EVIDENCE quote sits in a NIT block and a MAJOR block of alpha:
+	# ambiguous, so it never makes alpha NIT (quote fallback and anchor path).
+	nit_q = _nit_finding("src/module.py", 2, problem=_AMBIGUOUS_QUOTE)
+	major_q = _nit_finding("src/module.py", 40, severity="MAJOR", problem=_AMBIGUOUS_QUOTE)
+	beta = _nit_finding("src/module.py", 3, problem=_AMBIGUOUS_QUOTE)
+	for lines in ("90", "2"):
+		for alpha, expected in ((nit_q, "blocking=0 advisory_lone=1"), (nit_q + major_q, "blocking=1 advisory_lone=0")):
+			reviewers = {"alpha": alpha, "beta": beta, "gamma": "No findings.\n"}
+			with tempfile.TemporaryDirectory() as td:
+				workspace = _conv_workspace(td)
+				issue = _conv_issue("001", lines=lines, flagged_by="alpha, beta", evidence=f'alpha> "{_AMBIGUOUS_QUOTE}"')
+				result = _run_convergence(workspace, issue, reviewers=reviewers)
+				assert result.returncode == 0, result.stderr
+				assert expected in _conv_log(result), (lines, _conv_log(result))
+
+
+def test_convergence_advisory_nit_counts_below_quorum_nit() -> None:
+	# One NIT supporter: demoted by the quorum branch, still counted NIT-only.
+	reviewers = {"alpha": _nit_finding("src/module.py", 2), "beta": "No findings.\n", "gamma": "No findings.\n"}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(), reviewers=reviewers)
+		assert "blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=1" in _conv_log(result)
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(), reviewers=reviewers, nit_enabled="false")
+		assert "blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=0" in _conv_log(result)
+
+
+def test_convergence_floor_failure_marker_keeps_blocking() -> None:
+	reviewers = {"alpha": _nit_finding("src/module.py", 2), "beta": _nit_finding("src/module.py", 3), "gamma": "No findings.\n"}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		(workspace / "runtime").mkdir(parents=True, exist_ok=True)
+		(workspace / "runtime" / "floor_tags.txt.failed").write_text("", encoding="utf-8")
+		issues = _nit_issue()
+		result = _run_convergence(workspace, issues, reviewers=reviewers)
+		assert result.returncode == 0, result.stderr
+		assert "blocking=1 advisory_lone=0 outcome=continue applied=0 reason=input_unavailable advisory_nit=0" in _conv_log(result)
+		assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+
+
 def _pr10815_fixture(round_shape: int) -> tuple[str, dict[str, str], dict[str, str]]:
 	path = "changelog.d/review-panel-sol-cost-cut.md"
 	two = _nit_finding(path, 13, problem="the sentence overstates the saving") + _nit_finding(

@@ -940,6 +940,10 @@ build_reviewer_bundle_pass1() {
   local pass1_bytes=""
   local bundle_tmp="${bundle_out}.tmp"
   rm -f "${bundle_out}" "${bundle_tmp}"
+  # Nothing reads the bundle while the convergence rule itself is off.
+  case "$(printf '%s' "${REVIEW_CONVERGENCE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) return 0 ;;
+  esac
   case "$(printf '%s' "${REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     0|false|no|off) return 0 ;;
   esac
@@ -1097,15 +1101,22 @@ floor_rules_script=""
 if autofix_resume_can_reuse_stage "consolidator" "${FLOOR_TAGS_FILE}"; then
 	echo "Resume: reusing cached floor_tags.txt from same-head partial state."
 elif floor_rules_script="$(resolve_support_script review_floor_rules.sh)"; then
+  # Issue #10856: "${FLOOR_TAGS_FILE}.failed" marks an empty floor_tags.txt
+  # left by a failed or missing helper, so the review convergence rule in
+  # scripts/review_issue_ledger.sh keeps every finding blocking
+  # (reason=input_unavailable) instead of reading it as a clean scan.
+  rm -f "${FLOOR_TAGS_FILE}.failed"
   if [ "${REVIEW_FLOOR_RULES_ENABLED:-1}" = "0" ]; then
     : > "${FLOOR_TAGS_FILE}"
     echo "stage=floor_rules disabled=1"
   elif ! bash "${floor_rules_script}" "${REVIEWER_BUNDLE_FILE}" "${FLOOR_TAGS_FILE}"; then
     echo "::warning::review_floor_rules.sh failed; continuing with empty floor_tags.txt"
     : > "${FLOOR_TAGS_FILE}"
+    : > "${FLOOR_TAGS_FILE}.failed"
   fi
 else
   : > "${FLOOR_TAGS_FILE}"
+  : > "${FLOOR_TAGS_FILE}.failed"
   echo "::warning::review_floor_rules.sh not found; skipping floor stage"
 fi
 
@@ -2065,7 +2076,7 @@ Treat ${RUNTIME_DIR}/floor_tags.txt as non-skippable floor findings that must be
 	if [ -z "${review_convergence_prompt_round}" ]; then
 		review_convergence_prompt_round="$(sed -n 's/^CONVERGENCE_ROUND:[[:space:]]*//p' "${RUNTIME_DIR}/review_issues.txt" 2>/dev/null | head -n 1 | tr -cd '0-9')"
 	fi
-	printf '\n%s' "REVIEW CONVERGENCE: the findings listed in ${RUNTIME_DIR}/review_convergence_advisory.txt and every \`=== ADVISORY ISSUE\` stub in ${RUNTIME_DIR}/review_issues.txt are NOT blocking in this round (only one reviewer raised each one). Make no edits for them. List each one under \"Ignored suggestions (with short reason):\" with the fixed reason \`not blocking: one reviewer (convergence round ${review_convergence_prompt_round:-unknown})\`. For these findings this overrides the non-skippable wording for a FLOOR_HIGH_CONFIDENCE-only row at the same place and overrides the raw reviewer files in ${RUNTIME_DIR}/reviewer_bundle.txt. This never applies to a failure listed in ${PR_CHECK_RUNS_CONTEXT_FILE:-the CI / lint check-run snapshot}: a CI failure on the head always blocks, so fix it in this run even when the only finding that covers it is listed above. A finding listed there may also be one that every reviewer who raised it rated NIT (issue #10856); treat it the same way and use the same fixed reason."
+	printf '\n%s' "REVIEW CONVERGENCE: the findings listed in ${RUNTIME_DIR}/review_convergence_advisory.txt and every \`=== ADVISORY ISSUE\` stub in ${RUNTIME_DIR}/review_issues.txt are NOT blocking in this round (only one reviewer raised each one). Make no edits for them. List each one under \"Ignored suggestions (with short reason):\" with the fixed reason \`not blocking: one reviewer (convergence round ${review_convergence_prompt_round:-unknown})\`. For these findings this overrides the non-skippable wording for a FLOOR_HIGH_CONFIDENCE-only row at the same place and overrides the raw reviewer files in ${RUNTIME_DIR}/reviewer_bundle.txt. This never applies to a failure listed in ${PR_CHECK_RUNS_CONTEXT_FILE:-the CI / lint check-run snapshot}: a CI failure on the head always blocks, so fix it in this run even when the only finding that covers it is listed above. A finding listed there may also be one that every reviewer who raised it rated NIT (issue #10856), so several reviewers may have raised it; treat it the same way and use the same fixed reason. For every listed finding this also overrides the non-skippable wording for a FLOOR_MULTI_REVIEWER row at the same place; a finding with a FLOOR_CRITICAL_KEYWORD row at its place is never listed there, and that row still has to be addressed."
 fi)
 Treat ${RUNTIME_DIR}/ledger_status.txt as retry history for issue persistence across iterations.
 For issues marked PERSISTING or RESURGENT, prior fix attempts failed: use a materially different approach or explicitly accept residual risk with rationale.

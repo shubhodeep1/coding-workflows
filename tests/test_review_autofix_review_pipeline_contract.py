@@ -11668,7 +11668,7 @@ def _conv_run_pass1_builder(tmp_path: Path, extra_env: dict[str, str] | None = N
 	env = {
 		k: v
 		for k, v in os.environ.items()
-		if k not in ("ENABLE_REVIEWER_TWO_PASS", "REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED")
+		if k not in ("ENABLE_REVIEWER_TWO_PASS", "REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED", "REVIEW_CONVERGENCE_ENABLED")
 	}
 	env["PREVIOUS_REVIEWS_DIR"] = str(reviews)
 	env.update(extra_env or {})
@@ -11694,6 +11694,7 @@ def test_review_convergence_pass1_bundle_gated_and_stale_copy_removed(tmp_path: 
 		{"ENABLE_REVIEWER_TWO_PASS": "OFF"},
 		{"REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED": "false"},
 		{"REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED": "0"},
+		{"REVIEW_CONVERGENCE_ENABLED": "false"},
 	):
 		case_dir = tmp_path / str(len(list(tmp_path.iterdir())))
 		case_dir.mkdir()
@@ -11741,7 +11742,10 @@ def test_review_convergence_editor_prompt_mentions_nit_findings(tmp_path: Path) 
 	assert "`not blocking: one reviewer (convergence round 3)`" in rendered
 	assert (
 		"even when the only finding that covers it is listed above. A finding listed there may also be one that every "
-		"reviewer who raised it rated NIT (issue #10856); treat it the same way and use the same fixed reason."
+		"reviewer who raised it rated NIT (issue #10856), so several reviewers may have raised it; treat it the same way "
+		"and use the same fixed reason. For every listed finding this also overrides the non-skippable wording for a "
+		"FLOOR_MULTI_REVIEWER row at the same place; a finding with a FLOOR_CRITICAL_KEYWORD row at its place is never "
+		"listed there, and that row still has to be addressed."
 	) in rendered
 
 

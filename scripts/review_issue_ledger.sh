@@ -950,6 +950,12 @@ review_convergence_classify()
 		floor_in="/dev/null"
 		force_reason="input_unavailable"
 	fi
+	# Issue #10856: scripts/review_apply_fixes.sh writes this marker when the
+	# floor-rules helper failed or was not found, so the empty floor_tags.txt
+	# it leaves behind is not read as a clean scan with no critical tags.
+	if [ -e "${FLOOR_TAGS_FILE}.failed" ]; then
+		force_reason="input_unavailable"
+	fi
 	if [ ! -f "${issues_in}" ] || [ ! -r "${issues_in}" ]; then
 		issues_in="/dev/null"
 	fi
@@ -1284,7 +1290,10 @@ review_convergence_classify()
 		# every matched anchor (or, without an anchor, every matched quote)
 		# sits in a finding block whose severity is NIT; an anchor before the
 		# first block, a block with no severity and a quote found only across
-		# blocks are not NIT.
+		# blocks are not NIT. A matched EVIDENCE quote (24 or more characters)
+		# that also sits in a non-NIT block of the section, or before its
+		# first block, is ambiguous: it still counts as support but never
+		# makes the section NIT (both the anchor and the quote path).
 		function conv_section_supports(s, file, has_range, lo, hi, nev, ev,    k, q, b, matched, nit_ok, found_nit) {
 			matched = 0
 			nit_ok = 1
@@ -1313,6 +1322,20 @@ review_convergence_classify()
 						}
 						if (!found_nit) {
 							nit_ok = 0
+						}
+					}
+				}
+			}
+			if (matched && nit_ok) {
+				for (k = 1; k <= nev; k++) {
+					q = norm_text(evidence_text(ev[k]))
+					if (length(q) < 24 || index(sec_text[s], q) == 0) {
+						continue
+					}
+					for (b = 0; b <= cur_blk[s]; b++) {
+						if (blk_sev[s, b] != "NIT" && index(blk_text[s, b], q) > 0) {
+							nit_ok = 0
+							break
 						}
 					}
 				}
@@ -1461,6 +1484,11 @@ review_convergence_classify()
 				demote = 1
 			} else if (rule_on && !exempt && nit_on + 0 == 1 && nit_only) {
 				demote = 1
+			}
+			# advisory_nit counts every demoted NIT-only finding, whichever
+			# branch demoted it, so it stays the NIT-only subset of
+			# advisory_lone.
+			if (demote && nit_on + 0 == 1 && nit_only) {
 				nit_advisory++
 			}
 			if (demote) {
