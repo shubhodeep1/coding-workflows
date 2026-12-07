@@ -23,10 +23,14 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import documents_section, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
@@ -491,8 +495,8 @@ def test_issueless_retry_workflow_env_and_agents_fragment() -> None:
 	assert workflow.count("          ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}\n") == 3
 	assert workflow.count("          ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}\n") == 3
 	assert workflow.count("STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{") == 3
-	fragment = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in fragment
+	fragment = fragment_or_agents_text(AGENTS_FRAGMENT)
+	assert documents_section(fragment, "Stable log prefixes (contractual)")
 	assert "\nLOG_PREFIX.name=ISSUELESS_REVIEW_RETRY\n" in fragment
 	script = _poller_text()
 	assert 'ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE="${ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE:-5}"' in script
