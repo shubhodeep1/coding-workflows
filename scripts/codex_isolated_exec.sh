@@ -92,6 +92,36 @@
 #       Empty, invalid or skipped, the image context and build args are
 #       unchanged, so the prebuilt image hashes are too. Read by run,
 #       prepare, image and image-context.
+#       Lockfile regeneration (issue #10862): a workspace `run` on a
+#       persistent root that `prepare --deps` created runs a post-agent
+#       lockfile phase before the write-back. For every Node project whose
+#       package.json the agent changed and whose existing lockfile the
+#       grant covers, only that package.json and lockfile (never .npmrc,
+#       .yarnrc*, source or file: packages) are staged into one
+#       --network none container that reaches the registry only through
+#       dependency_registry_proxy.py and runs the package manager with
+#       --ignore-scripts (npm install --package-lock-only, then npm ci;
+#       pnpm --lockfile-only, then --frozen-lockfile; classic yarn install).
+#       The validated lockfile replaces the work copy's, and the refreshed
+#       node_modules becomes a prep root that is never copied back.
+#       CODEX_LOCKFILE_REGEN_ENABLED (default true; `false` turns the phase
+#       off), CODEX_LOCKFILE_REGEN_GRANT_FILE (default empty: every project
+#       is skipped as no_grant; one files_touched allowlist entry per line,
+#       matched by files_touched_scope_guard.py --strict-allowlist) and
+#       CODEX_LOCKFILE_REGEN_TIMEOUT_SECS (default 600, clamped to 60-900).
+#       A granted project that could not be regenerated (resolver, frozen
+#       install, project_limit, timeout, interrupt, or a project the plan
+#       skips: workspaces, file:, Yarn Berry, path_unsupported, unless its
+#       dependency fields are unchanged) is reported failed; an invalid
+#       manifest stays skipped for syntax repair. The exact lockfiles written
+#       back are appended to ${root}/lockfile-regen-handed-back.txt and the
+#       exact failed project paths to ${root}/lockfile-regen-failed-projects.txt
+#       (the implement and repair steps empty both after reading).
+#       One `CODEX_ISOLATION lockfile_regen project=<dir> outcome=<ok|failed|
+#       skipped> reason=<token> refresh=<ok|failed|skipped|none>[ code=E...]`
+#       line per project is appended to ${root}/lockfile-regen.log, never to
+#       stderr (callers classify the agent's last stderr lines); raw resolver
+#       output stays in ${root}/lockfile-regen-container.log.
 #   codex_isolated_exec.sh cleanup --root DIR
 #   codex_isolated_exec.sh image
 #       Build (or pull) the codex sandbox image and print its reference, with
@@ -113,6 +143,9 @@
 # Stable log prefix: CODEX_ISOLATION.
 #
 # supports: CODEX_ISOLATED_STATIC_CONTEXT_FILES
+# supports: CODEX_LOCKFILE_REGEN_ENABLED
+# supports: CODEX_LOCKFILE_REGEN_GRANT_FILE
+# supports: CODEX_LOCKFILE_REGEN_TIMEOUT_SECS
 
 set -euo pipefail
 
@@ -665,17 +698,46 @@ if [ "${action}" = image ]; then
 	exit 0
 fi
 
+# Registry proxy broker shared by the prepare dependency phase and the
+# post-agent lockfile phase (issue #10862). Holds no credential; the
+# container reaches it only through ${root}/socket/registry.sock.
+# deps_broker_start: 0 when the socket is up, 2 when the proxy support file
+# is missing, 1 when the broker did not come up (already stopped).
+deps_broker_pid=""
+deps_broker_start()
+{
+	if [ ! -f "${support_dir}/dependency_registry_proxy.py" ] || [ -L "${support_dir}/dependency_registry_proxy.py" ]; then
+		return 2
+	fi
+	install -m 0644 "${support_dir}/dependency_registry_proxy.py" "${root}/support/dependency_registry_proxy.py" || return 1
+	env -i PATH="${PATH}" PYTHONDONTWRITEBYTECODE=1 "${python_bin}" "${root}/support/dependency_registry_proxy.py" broker "${root}/socket/registry.sock" "${DEPENDENCY_PROXY_ALLOWED_HOSTS:-}" &
+	deps_broker_pid=$!
+	for _ in $(seq 1 50); do
+		[ -S "${root}/socket/registry.sock" ] && break
+		kill -0 "${deps_broker_pid}" 2>/dev/null || break
+		command -p sleep 0.1
+	done
+	if [ ! -S "${root}/socket/registry.sock" ]; then
+		deps_broker_stop
+		return 1
+	fi
+	return 0
+}
+deps_broker_stop()
+{
+	if [ -n "${deps_broker_pid}" ]; then
+		kill "${deps_broker_pid}" 2>/dev/null || true
+		wait "${deps_broker_pid}" 2>/dev/null || true
+		deps_broker_pid=""
+	fi
+	rm -f -- "${root}/socket/registry.sock"
+}
+
 if [ "${action}" = prepare ]; then
 	root="$(new_root)"
-	deps_broker_pid=""
 	stop_deps_broker()
 	{
-		if [ -n "${deps_broker_pid}" ]; then
-			kill "${deps_broker_pid}" 2>/dev/null || true
-			wait "${deps_broker_pid}" 2>/dev/null || true
-			deps_broker_pid=""
-		fi
-		rm -f -- "${root}/socket/registry.sock"
+		deps_broker_stop
 	}
 	trap 'stop_deps_broker; remove_root_containers "${root}"; rm -rf -- "${root}"' EXIT
 	workspace_py snapshot-workspace "${workdir}" "${root}/work" "${root}/manifest.json" || fail "workspace snapshot failed"
@@ -689,24 +751,13 @@ if [ "${action}" = prepare ]; then
 			if [ -f "${stage}/.codex-deps/nested.json" ] && [ ! -L "${stage}/.codex-deps/nested.json" ]; then
 				cp -- "${stage}/.codex-deps/nested.json" "${root}/nested-deps.json"
 			fi
-			if [ ! -f "${support_dir}/dependency_registry_proxy.py" ] || [ -L "${support_dir}/dependency_registry_proxy.py" ]; then
-				echo "::warning::CODEX_ISOLATION deps_skipped reason=proxy_support_missing" >&2
-			else
-				install -m 0644 "${support_dir}/dependency_registry_proxy.py" "${root}/support/dependency_registry_proxy.py"
-				env -i PATH="${PATH}" PYTHONDONTWRITEBYTECODE=1 "${python_bin}" "${root}/support/dependency_registry_proxy.py" broker "${root}/socket/registry.sock" "${DEPENDENCY_PROXY_ALLOWED_HOSTS:-}" &
-				deps_broker_pid=$!
-				for _ in $(seq 1 50); do
-					[ -S "${root}/socket/registry.sock" ] && break
-					kill -0 "${deps_broker_pid}" 2>/dev/null || break
-					command -p sleep 0.1
-				done
-				if [ ! -S "${root}/socket/registry.sock" ]; then
-					echo "::warning::CODEX_ISOLATION deps_skipped reason=proxy_unavailable" >&2
-					stop_deps_broker
-				else
-					proxy_state="on"
-				fi
-			fi
+			deps_broker_rc=0
+			deps_broker_start || deps_broker_rc=$?
+			case "${deps_broker_rc}" in
+				0) proxy_state="on" ;;
+				2) echo "::warning::CODEX_ISOLATION deps_skipped reason=proxy_support_missing" >&2 ;;
+				*) echo "::warning::CODEX_ISOLATION deps_skipped reason=proxy_unavailable" >&2 ;;
+			esac
 		else
 			echo "::warning::CODEX_ISOLATION dependency staging failed; the agent runs without preinstalled dependencies." >&2
 		fi
@@ -796,6 +847,9 @@ if [ "${action}" = prepare ]; then
 		fi
 		rm -rf -- "${stage}"
 		workspace_py prep-finalize "${workdir}" "${root}/work" "${root}/manifest.json" || fail "dependency phase output rejected"
+		# Host-only marker outside work/: this root may run the post-agent
+		# lockfile phase (issue #10862).
+		: > "${root}/deps-prepared"
 	fi
 	trap - EXIT
 	echo "CODEX_ISOLATION prepare root=${root} workdir=${workdir} deps=${want_deps} proxy=${proxy_state}" >&2
@@ -866,10 +920,16 @@ container="codex-isolated-$$-${RANDOM}"
 broker_pid=""
 docker_pid=""
 interrupted=""
+lockfile_regen_container=""
+lockfile_regen_active=""
 finish()
 {
 	[ -z "${broker_pid}" ] || { kill "${broker_pid}" 2>/dev/null || true; wait "${broker_pid}" 2>/dev/null || true; }
 	docker_env rm -f "${container}" >/dev/null 2>&1 || true
+	if [ -n "${lockfile_regen_container}" ]; then
+		docker_env rm -f "${lockfile_regen_container}" >/dev/null 2>&1 || true
+	fi
+	deps_broker_stop
 	rm -f "${root}/socket/provider.sock" "${root}/prompt"
 	if [ "${ephemeral}" = true ]; then
 		rm -rf -- "${root}"
@@ -879,6 +939,11 @@ trap finish EXIT
 on_signal()
 {
 	interrupted="$1"
+	if [ -n "${lockfile_regen_active}" ]; then
+		# The lockfile phase stops its container and the write-back still runs.
+		[ -z "${lockfile_regen_container}" ] || docker_env kill "${lockfile_regen_container}" >/dev/null 2>&1 || true
+		return 0
+	fi
 	if [ -z "${docker_pid}" ]; then
 		exit "${interrupted}"
 	fi
@@ -1121,7 +1186,198 @@ while :; do
 done
 docker_pid=""
 
+# Post-agent lockfile regeneration (issue #10862). Runs only on a persistent
+# workspace root prepared with --deps. After an interrupted agent turn only
+# the plan and the report run (no grant check, staging or resolver).
+# Fail-open: it never changes rc, and on any failure the work copy keeps the
+# agent's files and the normal write-back runs. Nothing is written to stderr:
+# status lines go to ${root}/lockfile-regen.log, detail to the container log.
+lockfile_regen_phase()
+{
+	local regen_log="${root}/lockfile-regen.log" detail_log="${root}/lockfile-regen-container.log"
+	local plan_file="${root}/lockfile-regen-plan.json" granted_file="${root}/lockfile-regen-granted.txt"
+	local stage="${root}/lock-stage" candidates grant_file guard lock_path staged container_state="none"
+	local timeout_secs="${CODEX_LOCKFILE_REGEN_TIMEOUT_SECS:-600}" regen_pid regen_rc=0 regen_report regen_started=0 regen_broker_rc=0
+	# The hand-off appends the exact lockfiles it wrote back and the exact
+	# failed project paths to ${root}/lockfile-regen-handed-back.txt and
+	# ${root}/lockfile-regen-failed-projects.txt. They are not truncated here:
+	# one syntax-repair turn can be a resumed run plus a second, fresh run on
+	# this root, and the record of the first must survive the second. The
+	# implement and repair steps empty both files when they read them.
+	case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}" in false|False|FALSE|0|no|off) return 0 ;; esac
+	# An interrupted agent turn still runs the (local) plan: its manifest edit
+	# is written back below, so every granted project it changed is reported
+	# outcome=failed reason=interrupted and the caller can stop with BLOCKED.
+	[ "${mode}" = workspace ] && [ "${ephemeral}" = false ] && [ -f "${root}/deps-prepared" ] || return 0
+	# From here a signal only marks the run interrupted (on_signal), so the
+	# agent's edits still reach the write-back.
+	lockfile_regen_active="true"
+	[[ "${timeout_secs}" =~ ^[0-9]{1,4}$ ]] || timeout_secs=600
+	[ "${timeout_secs}" -ge 60 ] || timeout_secs=60
+	[ "${timeout_secs}" -le 900 ] || timeout_secs=900
+	rm -rf -- "${stage}" "${plan_file}" "${granted_file}"
+	# ${workdir} is this run's snapshot source (unchanged until the transfer
+	# below): the plan compares a skipped project's dependency fields with it.
+	candidates="$(workspace_py lockfile-regen-plan "${root}/work" "${root}/manifest.json" "${plan_file}" "${workdir}" 2>>"${detail_log}")" || {
+		echo "CODEX_ISOLATION lockfile_regen project=- outcome=failed reason=plan_failed refresh=none" >> "${regen_log}"
+		lockfile_regen_active=""
+		return 0
+	}
+	# No changed package.json: silent.
+	[ -s "${plan_file}" ] && [ "$(cat "${plan_file}")" != "[]" ] || { rm -f -- "${plan_file}"; lockfile_regen_active=""; return 0; }
+	grant_file="${CODEX_LOCKFILE_REGEN_GRANT_FILE:-}"
+	guard="${support_dir}/files_touched_scope_guard.py"
+	: > "${granted_file}"
+	if [ -n "${interrupted}" ]; then
+		# Interrupted agent turn: no grant checks, staging or resolver, so the
+		# write-back starts inside the caller's kill grace window. The hand-off
+		# reports every changed project with a lockfile as failed interrupted.
+		container_state="interrupted"
+	fi
+	[ -n "${interrupted}" ] || while IFS= read -r lock_path; do
+		# A signal during the grant checks: stop here and skip staging and
+		# the resolver, so the write-back starts inside the kill grace window.
+		[ -z "${interrupted}" ] || { container_state="interrupted"; break; }
+		[ -n "${lock_path}" ] || continue
+		if [ -z "${grant_file}" ] || [ -L "${grant_file}" ] || [ ! -f "${grant_file}" ] || ! grep -q '[^[:space:]]' "${grant_file}" 2>/dev/null \
+			|| [ ! -f "${guard}" ] || [ -L "${guard}" ]; then
+			printf 'no_grant %s\n' "${lock_path}" >> "${granted_file}"
+			continue
+		fi
+		printf '%s\n' "${lock_path}" > "${root}/lockfile-regen-staged-path.txt"
+		# --strict-allowlist: the guard otherwise auto-allows every lockfile.
+		if env -i PATH="${PATH}" PYTHONDONTWRITEBYTECODE=1 "${python_bin}" -I -B "${guard}" --allowlist-file "${grant_file}" --strict-allowlist \
+			--staged-file "${root}/lockfile-regen-staged-path.txt" >>"${detail_log}" 2>&1; then
+			printf 'granted %s\n' "${lock_path}" >> "${granted_file}"
+		else
+			printf 'not_in_grant %s\n' "${lock_path}" >> "${granted_file}"
+		fi
+	done <<< "${candidates}"
+	rm -f -- "${root}/lockfile-regen-staged-path.txt"
+	# A signal during the last guard call: skip staging and the resolver too.
+	[ -z "${interrupted}" ] || container_state="interrupted"
+	[ "${container_state}" != none ] || mkdir -m 0755 "${stage}" || container_state="stage_failed"
+	staged="0"
+	if [ "${container_state}" = none ]; then
+		staged="$(workspace_py lockfile-regen-stage "${root}/work" "${plan_file}" "${granted_file}" "${stage}" 2>>"${detail_log}")" || { staged="0"; container_state="stage_failed"; }
+	fi
+	[[ "${staged}" =~ ^[0-9]+$ ]] || { staged="0"; container_state="stage_failed"; }
+	if [ "${staged}" -gt 0 ] && [ -n "${interrupted}" ]; then
+		container_state="interrupted"
+	elif [ "${staged}" -gt 0 ]; then
+		# The agent turn is over: stop the credential-backed model broker and
+		# remove provider.sock before any registry code runs, so the resolver
+		# can never reach the model relay (only registry.sock is mounted too).
+		if [ -n "${broker_pid}" ]; then
+			kill "${broker_pid}" 2>/dev/null || true
+			wait "${broker_pid}" 2>/dev/null || true
+			broker_pid=""
+		fi
+		rm -f -- "${root}/socket/provider.sock"
+		deps_broker_start 2>>"${detail_log}" || regen_broker_rc=$?
+		if [ "${regen_broker_rc}" -eq 2 ]; then
+			container_state="proxy_support_missing"
+		elif [ "${regen_broker_rc}" -ne 0 ]; then
+			container_state="proxy_unavailable"
+		elif [ -n "${interrupted}" ]; then
+			# A signal during broker startup: never launch the resolver.
+			container_state="interrupted"
+			deps_broker_stop
+		else
+			lockfile_regen_container="codex-isolated-lockfile-$$"
+			regen_started="${SECONDS}"
+			# Only the stage, the registry proxy socket and the proxy itself are
+			# mounted: no work copy, venv, include, codex home, provider socket
+			# or .npmrc.
+			# shellcheck disable=SC2016  # expanded inside the container
+			timeout --signal=TERM --kill-after=10s "${timeout_secs}s" env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --init \
+				--name "${lockfile_regen_container}" --label "coding-workflows.codex-isolated.root=${root}" \
+				--user "$(id -u):$(id -g)" --network none --cap-drop ALL --security-opt no-new-privileges \
+				--pids-limit 512 --memory 6g --cpus "$(cpu_limit 4)" \
+				--mount "type=bind,src=${stage},dst=/codex-lock" \
+				--mount "type=bind,src=${root}/socket/registry.sock,dst=/socket/registry.sock" \
+				--mount "type=bind,src=${root}/support/dependency_registry_proxy.py,dst=/support/dependency_registry_proxy.py,readonly" \
+				--env HTTPS_PROXY=http://127.0.0.1:3128 --env https_proxy=http://127.0.0.1:3128 \
+				--env HTTP_PROXY=http://127.0.0.1:3128 --env http_proxy=http://127.0.0.1:3128 \
+				--env npm_config_https_proxy=http://127.0.0.1:3128 --env npm_config_proxy=http://127.0.0.1:3128 \
+				--env YARN_HTTPS_PROXY=http://127.0.0.1:3128 --env YARN_HTTP_PROXY=http://127.0.0.1:3128 \
+				--env NO_PROXY= --env no_proxy= --env npm_config_ignore_scripts=true \
+				--env HOME=/tmp/agent-home --env PYTHONDONTWRITEBYTECODE=1 --workdir /codex-lock "${image}" /bin/bash -c '
+					set -u
+					python3 /support/dependency_registry_proxy.py bridge /socket/registry.sock 3128 &
+					bridge_pid=$!
+					trap "kill ${bridge_pid} 2>/dev/null || true" EXIT
+					python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",3128)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)" \
+						|| { echo "lockfile regen: proxy bridge unavailable"; exit 0; }
+					for project_dir in /codex-lock/.codex-lock/*/; do
+						[ -f "${project_dir}mode" ] || continue
+						regen_status=resolved
+						case "$(cat "${project_dir}mode")" in
+							npm)
+								(cd "${project_dir}" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed
+								if [ "${regen_status}" = resolved ]; then
+									(cd "${project_dir}" && npm ci --ignore-scripts --no-audit --no-fund) >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
+								fi ;;
+							pnpm)
+								# The pnpm version pinned by packageManager (host-validated in
+								# pm-version) when the project pins one; the host also rejects
+								# a changed lockfileVersion.
+								pnpm_spec=pnpm
+								[ ! -f "${project_dir}pm-version" ] || pnpm_spec="pnpm@$(cat "${project_dir}pm-version")"
+								(cd "${project_dir}" && npx --yes "${pnpm_spec}" install --lockfile-only --ignore-scripts) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed
+								if [ "${regen_status}" = resolved ]; then
+									(cd "${project_dir}" && npx --yes "${pnpm_spec}" install --frozen-lockfile --ignore-scripts) >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
+								fi ;;
+							yarn)
+								(cd "${project_dir}" && npx --yes yarn install --ignore-scripts --non-interactive) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed ;;
+							*) regen_status=resolve_failed ;;
+						esac
+						# One error token for the report: an npm code, a pnpm
+						# ERR_PNPM_* code, or a yarn classic HTTP status as E<status>.
+						# The host keeps it only when it matches its own pattern.
+						{
+							grep -oE "npm (ERR!|error) code E[A-Z0-9]+" "${project_dir}resolve.log" 2>/dev/null | awk "{print \$NF}"
+							grep -oE "ERR_PNPM_[A-Z0-9_]+" "${project_dir}resolve.log" 2>/dev/null
+							grep -oE "Request failed [^0-9]{0,3}[0-9]{3}" "${project_dir}resolve.log" 2>/dev/null | grep -oE "[0-9]{3}$" | sed "s/^/E/"
+						} | head -n 1 > "${project_dir}error-code" || true
+						printf "%s\n" "${regen_status}" > "${project_dir}status"
+						cat "${project_dir}resolve.log" 2>/dev/null || true
+					done
+				' < /dev/null >> "${detail_log}" 2>&1 &
+			regen_pid=$!
+			# Poll instead of a blocking wait: a signal that arrived before Docker
+			# registered the container made on_signal's single kill miss it, so the
+			# kill is re-issued while the run is interrupted.
+			while kill -0 "${regen_pid}" 2>/dev/null; do
+				[ -z "${interrupted}" ] || docker_env kill "${lockfile_regen_container}" >/dev/null 2>&1 || true
+				command -p sleep 0.5
+			done
+			wait "${regen_pid}" && regen_rc=0 || regen_rc=$?
+			docker_env rm -f "${lockfile_regen_container}" >/dev/null 2>&1 || true
+			if [ -n "${interrupted}" ]; then
+				container_state="interrupted"
+			elif [ "${regen_rc}" -eq 124 ] || { [ "${regen_rc}" -eq 137 ] && [ $((SECONDS - regen_started)) -ge "${timeout_secs}" ]; }; then
+				container_state="timeout"
+			elif [ "${regen_rc}" -eq 137 ]; then
+				# SIGKILL before the budget ran out (for example an OOM kill
+				# under --memory 6g): not a time-budget problem.
+				container_state="killed"
+			else
+				container_state="ran"
+			fi
+			deps_broker_stop
+		fi
+	fi
+	regen_report="$(workspace_py lockfile-regen-handoff "${stage}" "${root}/work" "${plan_file}" "${root}/manifest.json" "${container_state}" "${granted_file}" 2>>"${detail_log}")" \
+		|| regen_report="CODEX_ISOLATION lockfile_regen project=- outcome=failed reason=handoff_rejected refresh=none"
+	[ -z "${regen_report}" ] || printf '%s\n' "${regen_report}" >> "${regen_log}"
+	rm -rf -- "${stage}" "${plan_file}" "${granted_file}"
+	lockfile_regen_active=""
+	return 0
+}
+
 if [ "${mode}" = workspace ]; then
+	lockfile_regen_phase || true
 	# Copied back after a failed or interrupted attempt too: an edit made on
 	# the host before isolation survived those cases, and implement's retry
 	# logic reads the worktree delta.
