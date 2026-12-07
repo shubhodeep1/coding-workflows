@@ -24,9 +24,11 @@ followed (``REPO_ROOT / FRAGMENT``, ``Path(FRAGMENT)``, ``self.FRAGMENT``), but
 only to the assignment that Python would resolve it to: the enclosing function
 that binds it, else module level (``self.X`` / ``cls.X`` go to the enclosing
 class), so a same-named local in another test is not covered. A parameter or a
-for/with/walrus target stops the lookup with nothing covered, an attribute is
-followed only on a ``self`` / ``cls`` receiver, and ``PATHS["a"]`` covers only
-the literal entry under that constant key. A name passed to
+for/with/walrus target stops the lookup from falling through to an outer scope
+(an ordinary assignment to that name in the same scope is still followed), a
+comprehension target binds only inside its comprehension, an attribute is
+followed only on a ``self`` / ``cls`` receiver, and ``PATHS["a"]`` /
+``PATHS[-1]`` covers only the literal entry under that constant key. A name passed to
 the helper is trusted for all its uses in that scope; a second, direct read of
 that same name is not detected.
 Synthetic fragment names that only live in a temporary repo are not flagged,
@@ -93,12 +95,22 @@ def _call_name(call: ast.Call) -> str:
 
 # Nodes that open a new name scope; a class body is skipped when a nested function resolves a bare name.
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+# Comprehensions keep their targets local (Python 3), but a walrus inside one binds in the enclosing scope.
+_COMPREHENSION_SCOPES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 # Receivers whose attributes resolve to the enclosing class (self.X / cls.X); any other receiver is unknown.
 _CLASS_RECEIVERS = ("self", "cls")
 
 
 def _subscript_entries(value: ast.AST, key: ast.AST) -> list[ast.AST]:
 	"""The entries of a literal container that a constant subscript selects; none when that cannot be told."""
+	# ast keeps a negative literal index such as FRAGS[-1] as UnaryOp(USub, Constant(1)).
+	if (
+		isinstance(key, ast.UnaryOp)
+		and isinstance(key.op, ast.USub)
+		and isinstance(key.operand, ast.Constant)
+		and type(key.operand.value) is int
+	):
+		key = ast.Constant(-key.operand.value)
 	if not isinstance(key, ast.Constant):
 		return []
 	if isinstance(value, ast.Dict):
@@ -127,7 +139,7 @@ def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple
 		chain = []
 		cur = parents.get(node)
 		while cur is not None:
-			if isinstance(cur, _SCOPE_NODES):
+			if isinstance(cur, _SCOPE_NODES + _COMPREHENSION_SCOPES):
 				chain.append(cur)
 			cur = parents.get(cur)
 		return chain + [tree]
@@ -139,7 +151,10 @@ def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple
 		# Parameters and for/with/walrus/comprehension targets bind a name with no tracked value, so
 		# the lookup stops in that scope instead of falling through to a same-named outer assignment.
 		if isinstance(node, ast.arg) or (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)):
-			bindings.setdefault((_scope_chain(node)[0], node.arg if isinstance(node, ast.arg) else node.id), [])
+			target_chain = _scope_chain(node)
+			if isinstance(parents.get(node), ast.NamedExpr):
+				target_chain = [scope for scope in target_chain if not isinstance(scope, _COMPREHENSION_SCOPES)]
+			bindings.setdefault((target_chain[0], node.arg if isinstance(node, ast.arg) else node.id), [])
 			continue
 		if isinstance(node, ast.Assign):
 			targets, value = node.targets, node.value
@@ -309,6 +324,16 @@ def test_offenders_end_to_end(tmp_path, monkeypatch):
 		encoding="utf-8",
 	)
 	(tests_dir / "test_backup_name.py").write_text('(ROOT / "agents.d/1-x.md.bak").read_text()\n', encoding="utf-8")
+	# A negative literal index selects its entry like a positive one.
+	(tests_dir / "test_negative_index.py").write_text(
+		'FRAGS = [ROOT / "agents.d" / "1-x.md"]\nfragment_or_agents_text(FRAGS[-1])\n', encoding="utf-8"
+	)
+	# A comprehension target named like a module constant does not hide that constant from the helper.
+	(tests_dir / "test_comprehension.py").write_text(
+		'path = ROOT / "agents.d" / "1-x.md"\ndef test():\n\tfragment_or_agents_text(path)\n'
+		"\t[path.name for path in tmp_path.iterdir()]\n",
+		encoding="utf-8",
+	)
 	monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
 	monkeypatch.setattr(sys.modules[__name__], "TESTS_DIR", tests_dir)
 	assert _offenders() == {
