@@ -860,10 +860,10 @@ def test_self_repo_validation_templates_come_from_verified_support_commit() -> N
 			rendered_root = fixture_root / "rendered"
 			render_result = subprocess.run(
 				[sys.executable, str(REPO_ROOT / "scripts/render_validation_templates.py"),
-				 "--manifest", str(validation_manifest),
-				 "--schema", str(REPO_ROOT / "scripts/templates/slot_manifest.schema.json"),
-				 "--templates-root", str(workspace / "workflow-templates/validation-harness"),
-				 "--output-root", str(rendered_root)],
+				"--manifest", str(validation_manifest),
+				"--schema", str(REPO_ROOT / "scripts/templates/slot_manifest.schema.json"),
+				"--templates-root", str(workspace / "workflow-templates/validation-harness"),
+				"--output-root", str(rendered_root)],
 				cwd=workspace, capture_output=True, text=True, timeout=30,
 			)
 			assert render_result.returncode == 0, render_result.stdout + render_result.stderr
@@ -1030,7 +1030,12 @@ def test_self_repo_validation_renderer_rejects_directory_destination() -> None:
 		assert list((workspace / _RENDERER_REL).iterdir()) == []
 
 
-def test_consumer_validation_renderer_keeps_the_preserve_rule() -> None:
+def test_consumer_validation_renderer_comes_from_the_templates_ref() -> None:
+	# Issue #10817 (from PR #10812's review): consumers kept their own renderer
+	# through the preserve rule while their templates came from the support ref,
+	# so a renderer older than #10812 rendered validate.env.j2 and failed with
+	# "No filter named 'validate_env_literal'". The renderer now comes from the
+	# same ref as the templates.
 	with tempfile.TemporaryDirectory() as tmpdir:
 		result, workspace = _run_validate_staging(
 			Path(tmpdir),
@@ -1041,8 +1046,98 @@ def test_consumer_validation_renderer_keeps_the_preserve_rule() -> None:
 			repository="other/repo",
 		)
 		assert result.returncode == 0, result.stdout + result.stderr
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _TRUSTED_RENDERER
+		assert os.access(workspace / _RENDERER_REL, os.X_OK)
+		assert f"VALIDATE_CONSUMER_RENDERER_OVERRIDE path={_RENDERER_REL} ref=" in result.stdout
+		assert f"VALIDATE_CONSUMER_RENDERER path={_RENDERER_REL} ref=" in result.stdout
 		assert "VALIDATE_TRUSTED_RENDERER" not in result.stdout
+		assert (workspace / _TEMPLATE_REL).read_text(encoding="utf-8") == _TRUSTED_CONTAINER_TEMPLATE
+		assert not (workspace / f"{_RENDERER_REL}.tmp").exists()
+		assert "render_validation_templates.py" in (workspace / "scripts" / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_consumer_validation_renderer_without_local_copy_fetches_from_ref() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _TRUSTED_RENDERER
+		assert os.access(workspace / _RENDERER_REL, os.X_OK)
+		assert "VALIDATE_CONSUMER_RENDERER_OVERRIDE" not in result.stdout
+		assert f"VALIDATE_CONSUMER_RENDERER path={_RENDERER_REL} ref=" in result.stdout
+
+
+def test_consumer_validation_renderer_unchanged_copy_logs_no_override() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _TRUSTED_RENDERER
+		assert "VALIDATE_CONSUMER_RENDERER_OVERRIDE" not in result.stdout
+		assert f"VALIDATE_CONSUMER_RENDERER path={_RENDERER_REL} ref=" in result.stdout
+
+
+def test_consumer_validation_renderer_keeps_local_copy_when_ref_lacks_renderer() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
 		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _STALE_RENDERER
+		assert "VALIDATE_CONSUMER_RENDERER" not in result.stdout
+		assert "VALIDATE_TRUSTED_RENDERER" not in result.stdout
+		assert not (workspace / f"{_RENDERER_REL}.tmp").exists()
+
+
+def test_consumer_validation_renderer_rejects_symlinked_scripts_dir() -> None:
+	# The new consumer write path must not follow a checked-out `scripts`
+	# symlink and place the renderer outside the validation workspace.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, _workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			workspace_scripts_symlink=True,
+			repository="other/repo",
+		)
+		assert result.returncode != 0, result.stdout + result.stderr
+		assert "::error::Refusing non-file or symlinked validation renderer path" in result.stderr
+		outside = Path(tmpdir) / "outside_scripts" / "render_validation_templates.py"
+		assert outside.read_text(encoding="utf-8") == _STALE_RENDERER
+
+
+def test_consumer_validation_renderer_rejects_directory_destination() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			workspace_renderer_directory=True,
+			repository="other/repo",
+		)
+		assert result.returncode != 0, result.stdout + result.stderr
+		assert "::error::Refusing non-file or symlinked validation renderer path" in result.stderr
+		assert (workspace / _RENDERER_REL).is_dir()
 
 
 def test_explicit_target_validation_renderer_keeps_the_preserve_rule() -> None:
@@ -1068,6 +1163,15 @@ def test_stage_workflow_support_helper_routes_self_repo_renderer_to_trusted_comm
 	assert "stage_self_repo_validation_renderer_entry" in helper
 	assert '[ "${repo_path}" = "scripts/render_validation_templates.py" ]' in helper
 	assert "VALIDATE_TRUSTED_RENDERER_OVERRIDE path=" in helper
+
+
+def test_stage_workflow_support_helper_routes_consumer_renderer_to_templates_ref() -> None:
+	helper = _helper_text()
+	assert "stage_consumer_validation_renderer_entry()" in helper
+	assert 'stage_consumer_validation_renderer_entry "${repo_path}" "true" "${repo_path#scripts/}"' in helper
+	assert 'copy_from_ref_or_local "${repo_path}" "${consumer_renderer_tmp}" "false" "true"' in helper
+	assert "VALIDATE_CONSUMER_RENDERER_OVERRIDE path=" in helper
+	assert "VALIDATE_CONSUMER_RENDERER path=" in helper
 
 
 _SAFETY_ASSETS = (
@@ -1634,9 +1738,15 @@ def main() -> int:
 	test_self_repo_validation_renderer_fails_closed_when_the_trusted_copy_is_missing()
 	test_self_repo_validation_renderer_rejects_symlinked_parent_directory()
 	test_self_repo_validation_renderer_rejects_directory_destination()
-	test_consumer_validation_renderer_keeps_the_preserve_rule()
+	test_consumer_validation_renderer_comes_from_the_templates_ref()
+	test_consumer_validation_renderer_without_local_copy_fetches_from_ref()
+	test_consumer_validation_renderer_unchanged_copy_logs_no_override()
+	test_consumer_validation_renderer_keeps_local_copy_when_ref_lacks_renderer()
+	test_consumer_validation_renderer_rejects_symlinked_scripts_dir()
+	test_consumer_validation_renderer_rejects_directory_destination()
 	test_explicit_target_validation_renderer_keeps_the_preserve_rule()
 	test_stage_workflow_support_helper_routes_self_repo_renderer_to_trusted_commit()
+	test_stage_workflow_support_helper_routes_consumer_renderer_to_templates_ref()
 	test_self_repo_validation_safety_assets_come_from_verified_support_commit()
 	test_self_repo_validation_safety_assets_fail_closed_when_the_trusted_copy_is_missing()
 	test_self_repo_validation_safety_assets_fail_closed_without_trusted_commit()

@@ -13,12 +13,36 @@ SKIP_TESTS_JSON="${SKIP_TESTS_JSON:-}"
 
 mkdir -p "${LOG_DIR}"
 
+# Issue #10817: a CUSTOM_TESTS / SKIP_TESTS text override is one command (or
+# one skip entry) and must reach the container as a JSON string. Wrapping the
+# raw value in quotes made an override such as pytest -k "not slow" invalid
+# JSON, so json.loads failed and the script stopped before any check ran.
+# Pure bash on purpose: the host has no guaranteed python3. Escapes the
+# backslash first, then the double quote, then bytes 0x01-0x1F as \u00XX;
+# every other byte passes through unchanged, which is valid JSON for UTF-8.
+repo_checks_json_string_array()
+{
+	local value="$1"
+	local backslash='\'
+	local quote='"'
+	local code hex ctrl escaped
+	value="${value//"${backslash}"/"${backslash}${backslash}"}"
+	value="${value//"${quote}"/"${backslash}${quote}"}"
+	for ((code = 1; code < 32; code++)); do
+		printf -v hex '%02x' "${code}"
+		printf -v ctrl "\\x${hex}"
+		escaped="${backslash}u00${hex}"
+		value="${value//"${ctrl}"/"${escaped}"}"
+	done
+	printf '[%s%s%s]' "${quote}" "${value}" "${quote}"
+}
+
 if [ -z "${CUSTOM_TESTS_JSON}" ] && [ -n "${CUSTOM_TESTS}" ]; then
-	CUSTOM_TESTS_JSON="[\"${CUSTOM_TESTS}\"]"
+	CUSTOM_TESTS_JSON="$(repo_checks_json_string_array "${CUSTOM_TESTS}")"
 fi
 
 if [ -z "${SKIP_TESTS_JSON}" ] && [ -n "${SKIP_TESTS}" ]; then
-	SKIP_TESTS_JSON="[\"${SKIP_TESTS}\"]"
+	SKIP_TESTS_JSON="$(repo_checks_json_string_array "${SKIP_TESTS}")"
 fi
 
 if [ -z "${CUSTOM_TESTS_JSON}" ]; then

@@ -1,0 +1,8 @@
+<!-- agents: section="Validation harness isolation" -->
+- **Consumer renderer staging (#10817).** Consumer validation runs (`IS_SELF_REPO != true`, no `VALIDATE_AUTHORIZED_TARGET_SHA`) take `scripts/render_validation_templates.py` from the support ref that supplies their validation-harness templates. `scripts/stage_workflow_support.sh::stage_consumer_validation_renderer_entry` copies it through `copy_from_ref_or_local`, the same source the templates use, and replaces any consumer copy, so a template that needs a newer filter (for example `validate_env_literal`, #10812) never meets an older renderer. A symlink at the renderer path or one of its parents, or a non-regular destination, fails closed with `::error::Refusing non-file or symlinked validation renderer path`; a support ref without a renderer keeps the earlier preserve rule. Self-repo and explicit-target runs are unchanged. Tests: `tests/test_validate_workflow_validate_bootstrap.py::test_consumer_validation_renderer_comes_from_the_templates_ref` and its neighbours.
+
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `VALIDATE_CONSUMER_RENDERER_OVERRIDE` — `scripts/stage_workflow_support.sh` `stage_consumer_validation_renderer_entry`: `VALIDATE_CONSUMER_RENDERER_OVERRIDE path=<repo path> ref=<support ref>`, printed when a consumer validation run replaces a local renderer that differs from the support-ref copy (issue #10817).
+LOG_PREFIX.name=VALIDATE_CONSUMER_RENDERER_OVERRIDE
+- `VALIDATE_CONSUMER_RENDERER` — same function: `VALIDATE_CONSUMER_RENDERER path=<repo path> ref=<support ref> source=<workflow source repo>`, printed after a consumer validation run stages the renderer from the support ref (issue #10817).
+LOG_PREFIX.name=VALIDATE_CONSUMER_RENDERER

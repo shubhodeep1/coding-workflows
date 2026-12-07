@@ -900,6 +900,56 @@ stage_self_repo_validation_renderer_entry()
 	echo "VALIDATE_TRUSTED_RENDERER path=${repo_path} ref=${ORIGINAL_SCRIPT_REF} source=${WORKFLOW_SOURCE_REPO}"
 }
 
+# Issues #10812 / #10817: the renderer/template unit above held only for
+# self-repo runs. Consumer runs kept their own scripts/render_validation_templates.py
+# through stage_optional_preserve_entry while optional_copy_files always took the
+# templates from the support ref, so a consumer whose renderer predated #10812
+# rendered the new validate.env.j2 and failed with "No filter named
+# 'validate_env_literal'". Consumer runs without an explicit target now take the
+# renderer from the same copy_from_ref_or_local source as their templates. A
+# support ref without a renderer keeps today's preserve rule. The symlink and
+# non-regular-destination guard matches the self-repo renderer path, so the
+# copy cannot be written outside the validation workspace.
+stage_consumer_validation_renderer_entry()
+{
+	local repo_path="$1"
+	local executable="$2"
+	local track_path="$3"
+	local inspected_consumer_renderer_path consumer_renderer_tmp
+
+	inspected_consumer_renderer_path="${repo_path}"
+	while :; do
+		if [ -L "${inspected_consumer_renderer_path}" ]; then
+			echo "::error::Refusing non-file or symlinked validation renderer path '${repo_path}'." >&2
+			exit 1
+		fi
+		[[ "${inspected_consumer_renderer_path}" == */* ]] || break
+		inspected_consumer_renderer_path="${inspected_consumer_renderer_path%/*}"
+	done
+	if [ -e "${repo_path}" ] && [ ! -f "${repo_path}" ]; then
+		echo "::error::Refusing non-file or symlinked validation renderer path '${repo_path}'." >&2
+		exit 1
+	fi
+
+	consumer_renderer_tmp="${repo_path}.tmp"
+	rm -f "${consumer_renderer_tmp}"
+	if copy_from_ref_or_local "${repo_path}" "${consumer_renderer_tmp}" "false" "true" &&
+	   [ -f "${consumer_renderer_tmp}" ]; then
+		if [ -e "${repo_path}" ] && ! cmp -s "${repo_path}" "${consumer_renderer_tmp}"; then
+			echo "VALIDATE_CONSUMER_RENDERER_OVERRIDE path=${repo_path} ref=${ORIGINAL_SCRIPT_REF}"
+		fi
+		mv -f -- "${consumer_renderer_tmp}" "${repo_path}"
+		if [ "${executable}" = "true" ]; then
+			chmod +x "${repo_path}"
+		fi
+		record_fetched_script "${track_path}"
+		echo "VALIDATE_CONSUMER_RENDERER path=${repo_path} ref=${ORIGINAL_SCRIPT_REF} source=${WORKFLOW_SOURCE_REPO}"
+		return 0
+	fi
+	rm -f "${consumer_renderer_tmp}"
+	stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+}
+
 # Issue #6865: the renderer above was not the only executable safety asset an
 # integration checkout could supply. Its slot schema (the project_name
 # allowlist), validate_process.sh (run on the host with GH_TOKEN and the model
@@ -1161,6 +1211,11 @@ stage_validate_support()
 		if [ "${IS_SELF_REPO}" = "true" ] && [ -z "${VALIDATE_AUTHORIZED_TARGET_SHA:-}" ] &&
 		   [ "${repo_path}" = "scripts/render_validation_templates.py" ]; then
 			stage_self_repo_validation_renderer_entry "${repo_path}" "true" "${repo_path#scripts/}"
+		elif [ "${IS_SELF_REPO}" != "true" ] && [ -z "${VALIDATE_AUTHORIZED_TARGET_SHA:-}" ] &&
+		     [ "${repo_path}" = "scripts/render_validation_templates.py" ]; then
+			# Consumers: the renderer comes from the ref their templates come
+			# from (#10817).
+			stage_consumer_validation_renderer_entry "${repo_path}" "true" "${repo_path#scripts/}"
 		else
 			stage_optional_preserve_entry "${repo_path}" "true" "${repo_path#scripts/}" "true"
 		fi
