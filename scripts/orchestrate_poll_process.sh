@@ -16049,8 +16049,14 @@ heal_integration_branch_conflict() {
 
   ensure_integration_conflict_state_fields
 
-  local final_pr
-  final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}" || true)"
+  local final_pr _heal_eager_final_pr_rc=0
+  final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _heal_eager_final_pr_rc=$?
+  if [ "${_heal_eager_final_pr_rc}" -eq 2 ]; then
+    # Issue #10865: the tracking issue was closed after this tick listed it
+    # and no final PR was created on purpose. Not a heal failure: no warning
+    # and no integration_sync conflict state for a closed project.
+    return 0
+  fi
   if [ -z "${final_pr}" ]; then
     echo "::warning::heal_integration_branch_conflict could not obtain a final PR for ${integration_branch}." >&2
     jq --arg err "${error_msg}" \

@@ -38056,5 +38056,19 @@ def test_finalize_treats_eager_tracking_closed_skip_as_budget_ineligible():
 	failure_arm_at = body.index("Final merge could not start")
 	assert body.index(call) < skip_at < ineligible_at < failure_arm_at
 
+
+def test_heal_conflict_treats_eager_tracking_closed_skip_as_no_op():
+	"""Static guard, issue #10865: heal_integration_branch_conflict returns
+	on the helper's skip code 2 before the "could not obtain a final PR"
+	warning and the integration_sync conflict state write."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "heal_integration_branch_conflict() {")
+	call = 'final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _heal_eager_final_pr_rc=$?'
+	assert call in body
+	skip_at = body.index('if [ "${_heal_eager_final_pr_rc}" -eq 2 ]; then')
+	return_at = body.index("return 0", skip_at)
+	warning_at = body.index("could not obtain a final PR")
+	assert body.index(call) < skip_at < return_at < warning_at
+
 if __name__ == "__main__":
 	raise SystemExit(main())
