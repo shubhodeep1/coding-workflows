@@ -1,5 +1,5 @@
 {
-  "capture_enabled": false,
+  "capture_enabled": true,
   "route_warning_error_to_inbox": false,
   "pipeline_self_files": [
     ".github/workflows/implement.yml",

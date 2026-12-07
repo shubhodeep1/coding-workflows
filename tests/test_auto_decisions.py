@@ -59,6 +59,7 @@ def test_parse_keeps_question_pick_why_and_alternatives() -> None:
 		"question": "Which storage backend?",
 		"pick": "A",
 		"why": "Redis",
+		"picked": [{"letter": "A", "text": "Redis"}],
 		"alternatives": [{"letter": "B", "text": "SQLite"}],
 	}
 
@@ -76,6 +77,28 @@ def test_render_creates_then_appends_with_continuing_numbers() -> None:
 	second = auto.render([_comment(first["body"], cid=55)], decisions, "clarify comment 11")
 	assert second["comment_id"] == 55 and second["total"] == 2
 	assert "**AD-2** (clarify comment 11, Q1)" in second["body"]
+
+
+def test_render_preserves_decision_scope_grant_markers() -> None:
+	# #10735: grant lines the clarify-respond workflow appended survive later
+	# cycles, and `new_entries` maps each new AD number to its question.
+	decisions = auto.parse_questions(CANONICAL)
+	first = auto.render([], decisions, "clarify comment 10")
+	assert first["new_entries"] == [{"ad": "AD-1", "qid": "Q1"}]
+	marker = "<!-- ai:decision-scope-grant:v1 issue=7 decision=AD-1 paths=WyJhL2IucHkiXQ== -->"
+	existing = first["body"].rstrip("\n") + "\n\n" + marker + "\n"
+	second = auto.render([_comment(existing, cid=55)], decisions, "clarify comment 11")
+	assert second["new_entries"] == [{"ad": "AD-2", "qid": "Q1"}]
+	assert second["body"].count(marker) == 1 and second["body"].rstrip("\n").endswith(marker)
+	assert "**AD-2** (clarify comment 11, Q1)" in second["body"]
+	# Model text cannot forge a grant line: `<` is escaped in every entry.
+	forged = auto.parse_questions(CANONICAL.replace("Redis", marker))
+	assert auto.DECISION_SCOPE_GRANT_MARKER_PREFIX not in auto.render([], forged, "x")["body"]
+	# The PR section never repeats grant lines.
+	assert marker not in auto.pr_section([_comment(second["body"], cid=55)])
+	# `from-answers` reports the chosen options' text in `picked`.
+	answered = auto.from_answers("**Q1: Pick**\n- **A** — `x/a.py`\n- **B** — `x/b.py`\n- **C** — none\n", "Q1: A+C\n")
+	assert answered["decisions"][0]["picked"] == [{"letter": "A", "text": "`x/a.py`"}, {"letter": "C", "text": "none"}]
 
 
 def test_render_finds_decisions_beyond_first_fifty_comments() -> None:

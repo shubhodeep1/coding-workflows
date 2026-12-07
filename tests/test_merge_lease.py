@@ -1305,7 +1305,9 @@ class JudgeDecisionLeaseGrant(unittest.TestCase):
 		_gates_ok(st, 4)
 		_head_gate(st, _sha(6), "pending")
 		_judge_status(st, _sha(6), login="someone-else")
-		h, out = _p2_tick(st, env={MAXH_ENV: "2"})
+		# Issue #10571 would re-dispatch the idle, green holder 4 once; this
+		# test is about waiter 6 only.
+		h, out = _p2_tick(st, env={MAXH_ENV: "2", "MERGE_LEASE_HOLDER_REDISPATCH_ENABLED": "false"})
 		self.assertIn("pr=6 base=main mode=tick outcome=skipped reason=no_head_gate", out)
 		self.assertNotIn("dispatched", h.state)
 
@@ -1551,6 +1553,53 @@ class LeaseRecordCompat(unittest.TestCase):
 		held = self._write(state="held", pr=4)
 		self.assertEqual(_skips(held), [f"6:{_sha(6)}"])
 		self.assertTrue(held.endswith(f"skip=6:{_sha(6)}\npaths:\na.py"), held)
+
+
+	# Issue #10571: the optional `redispatch=` record line.
+
+	RD_ROWS = f'"4 {_sha(4)} 9999999999 1 2"$\'\\n\'"6 {"e" * 40} 9999999999 1 2"'
+	RD_MARKERS = f'MERGE_LEASE_REDISPATCHED="4:{_sha(4)}"$\'\\n\'"6:{_sha(6)}"$\'\\n\'"7:{_sha(7)}"; '
+
+	def _rd_lib(self, body: str) -> _Harness:
+		h = _Harness({"pulls": []})
+		res = h.lib(f'MERGE_LEASE_SHA=""; MERGE_LEASE_TREE={"f" * 40}; MERGE_LEASE_SKIPS="9:{_sha(9)}"; ' + self.RD_MARKERS + body + "; echo rc=$?")
+		self.assertIn("rc=0", res.stdout, res.stderr)
+		return h
+
+	def test_redispatch_marker_write_holders_keeps_only_live_holders(self) -> None:
+		rec = self._rd_lib(f"_merge_lease_write_holders main {self.RD_ROWS}").record()
+		# 6 is a holder on another row head (kept: the marker names the PR
+		# head, which a freshness-sync push moves past the row head); 7 is no
+		# holder (dropped).
+		self.assertEqual(_redispatched(rec), [f"4:{_sha(4)}", f"6:{_sha(6)}"])
+		self.assertIn(f"skip=9:{_sha(9)}\nredispatch=4:{_sha(4)}\nredispatch=6:{_sha(6)}\nholder=4 ", rec)
+
+	def test_redispatch_marker_one_row_write_holders_keeps_the_marker(self) -> None:
+		rec = self._rd_lib(f'_merge_lease_write_holders main "4 {_sha(4)} 9999999999 1 2"').record()
+		self.assertEqual(_redispatched(rec), [f"4:{_sha(4)}"])
+		self.assertIn(f"redispatch=4:{_sha(4)}\npaths:\n", rec)
+
+	def test_redispatch_marker_held_write_keeps_its_own_and_released_write_drops_all(self) -> None:
+		held = self._rd_lib(f'_merge_lease_write main held 4 {_sha(4)} "a.py" 5').record()
+		self.assertEqual(_redispatched(held), [f"4:{_sha(4)}"])
+		released = self._rd_lib(f'_merge_lease_write main released 4 {_sha(4)} "" 5').record()
+		self.assertEqual(_redispatched(released), [])
+
+	def test_redispatch_marker_read_parses_valid_lines_before_paths_only(self) -> None:
+		record = _record(4, paths=f"a.py\nredispatch=8:{_sha(8)}").replace("paths:\n",
+			f"redispatch=6:{_sha(6)}\nredispatch=bad\nredispatch=0:{_sha(5)}\nredispatch=6:{_sha(6)}\nredispatch=7:{_sha(7)}\nredispatch=8:waited\nredispatch=9:wait\npaths:\n", 1)
+		st: dict = {}
+		_seed_lease(st, record)
+		res = _Harness(st).lib('_merge_lease_read main; echo rc=$?; printf "RD<%s>\\nPATHS<%s>\\n" "$MERGE_LEASE_REDISPATCHED" "$MERGE_LEASE_PATHS"')
+		self.assertIn("rc=0", res.stdout, res.stderr)
+		self.assertIn(f"RD<6:{_sha(6)}\n7:{_sha(7)}\n8:waited>", res.stdout)
+		self.assertIn(f"PATHS<a.py\nredispatch=8:{_sha(8)}>", res.stdout)
+
+	def test_redispatch_marker_record_without_the_line_reads_an_empty_list(self) -> None:
+		st: dict = {}
+		_seed_lease(st, _record(4))
+		res = _Harness(st).lib('MERGE_LEASE_REDISPATCHED=stale; _merge_lease_read main; echo "rc=$? RD<$MERGE_LEASE_REDISPATCHED>"')
+		self.assertIn("rc=0 RD<>", res.stdout, res.stderr)
 
 
 FM = "auto/forward-merge-stable-123-1"
@@ -1925,6 +1974,222 @@ _merge_lease_paths_intersect "" "other.py"; echo "d=$?"
 
 
 
+# --- Soft probe: holder's current head and base drift (issue #10664) -------
+
+def _drift_edit(repo: Path, name: str, index: int, text: str) -> None:
+	lines = (repo / name).read_text(encoding="utf-8").splitlines(keepends=True)
+	lines[index] = text
+	(repo / name).write_text("".join(lines), encoding="utf-8")
+
+
+def _drift_repo() -> tuple[Path, dict[str, str]]:
+	"""main M0 has README.md and hook.py. Holder H_old branches from M0 and
+	edits README line 10 and hook.py line 1; main then moves to M1, which
+	edits hook.py line 5; own O branches from M1 and edits README line 1.
+	H_stale (README line 1, conflicts with O) and H_cur (README line 10)
+	branch from M1. A bare `origin` holds main=M1. Returns (repo, shas)."""
+	if shutil.which("git") is None:
+		raise unittest.SkipTest("git binary not available in test environment")
+	repo = Path(tempfile.mkdtemp(prefix="merge_lease_drift_"))
+	_soft_git(repo, "init", "-q", "-b", "main")
+	(repo / "README.md").write_text("".join(f"line {i}\n" for i in range(1, 11)), encoding="utf-8")
+	(repo / "hook.py").write_text("".join(f"h{i} = {i}\n" for i in range(1, 7)), encoding="utf-8")
+	_soft_git(repo, "add", "-A")
+	_soft_git(repo, "commit", "-q", "-m", "M0")
+	shas = {"M0": _soft_git(repo, "rev-parse", "HEAD")}
+	_soft_git(repo, "checkout", "-q", "-b", "holder", "main")
+	_drift_edit(repo, "README.md", 9, "holder line\n")
+	_drift_edit(repo, "hook.py", 0, "h1 = 100\n")
+	_soft_git(repo, "commit", "-q", "-am", "H_old")
+	shas["H_old"] = _soft_git(repo, "rev-parse", "HEAD")
+	_soft_git(repo, "checkout", "-q", "main")
+	_drift_edit(repo, "hook.py", 4, "h5 = 500\n")
+	_soft_git(repo, "commit", "-q", "-am", "M1")
+	shas["M1"] = _soft_git(repo, "rev-parse", "HEAD")
+	for branch, name, index, text in (("own", "O", 0, "own line 1\n"), ("stale", "H_stale", 0, "stale line 1\n"),
+			("cur", "H_cur", 9, "current line 10\n")):
+		_soft_git(repo, "checkout", "-q", "-b", branch, "main")
+		_drift_edit(repo, "README.md", index, text)
+		_soft_git(repo, "commit", "-q", "-am", name)
+		shas[name] = _soft_git(repo, "rev-parse", "HEAD")
+	_soft_git(repo, "checkout", "-q", "own")
+	origin = Path(tempfile.mkdtemp(prefix="merge_lease_drift_origin_"))
+	_soft_git(origin, "init", "-q", "--bare", "-b", "main")
+	_soft_git(repo, "remote", "add", "origin", str(origin))
+	_soft_git(repo, "push", "-q", "origin", "main")
+	return repo, shas
+
+
+def _drift_pull_ref(repo: Path, pr: int, sha: str) -> None:
+	"""refs/pull/<pr>/head in the bare origin (as GitHub serves it)."""
+	_soft_git(repo, "push", "-q", "origin", f"{sha}:refs/pull/{pr}/head")
+
+
+def _drift_gate(repo: Path, own: str, row_head: str, holder_paths: list[str], own_files: list[str]) -> tuple[int, str]:
+	"""Holders 8 (earlier, row head <row_head>) and 7 (own head <own>); run
+	7's merge-mode gate in <repo>."""
+	now = int(time.time())
+	st = {"pulls": [_pull(7), _pull(8)], "files": {"7": own_files}}
+	_seed_lease(st, _multi_record([(8, row_head, now + 3600, now - 60, now - 60, holder_paths),
+		(7, own, now + 3600, now - 30, now - 30, ["README.md"])]))
+	res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {own} merge; rc=$?; '
+		'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON drift=${MERGE_LEASE_SOFT_DRIFT:-0}"',
+		{"GIT_CONFIG_NOSYSTEM": "1", MAXH: "3"})
+	assert res.returncode == 0, res.stderr
+	line = [ln for ln in res.stdout.splitlines() if ln.startswith("rc=")][-1]
+	return int(line.split()[0][3:]), res.stdout + res.stderr
+
+
+def _merge_lease_lines(out: str) -> list[str]:
+	return [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE ")]
+
+
+class LeaseSoftBaseDrift(unittest.TestCase):
+	def test_a_holder_on_an_older_base_proceeds_self_past_base_drift(self) -> None:
+		"""The 2026-12-04 case (#10631 against holder #10252): the only shared
+		path is README.md (soft); hook.py is combined only because main moved
+		past the holder's base, and only the holder edits it."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_old"])
+		rc, out = _drift_gate(repo, shas["O"], shas["H_old"], ["README.md", "hook.py"], ["README.md"])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("rc=0 outcome=self reason=self drift=1", out)
+		lines = _merge_lease_lines(out)
+		self.assertTrue(lines, out)
+		self.assertRegex(lines[-1], r"mode=merge outcome=proceed reason=self .* holders=2 soft_drift=1$")
+
+	def test_a_holder_on_an_older_base_still_waits_without_the_base_tip(self) -> None:
+		"""No readable base tip: the drift filter cannot decide (fail closed)."""
+		repo, shas = _drift_repo()
+		_soft_git(repo, "remote", "set-url", "origin", str(repo / "missing-origin"))
+		rc, out = _drift_gate(repo, shas["O"], shas["H_old"], ["README.md", "hook.py"], ["README.md"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=holder_shares_paths drift=0", out)
+		self.assertNotIn("soft_drift=", out)
+
+	def test_the_probe_uses_the_holders_current_pr_head(self) -> None:
+		"""The row head (acquisition) conflicts with O on README line 1; the
+		holder's current head only edits line 10."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_cur"])
+		rc, out = _drift_gate(repo, shas["O"], shas["H_stale"], ["README.md"], ["README.md"])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("rc=0 outcome=self reason=self drift=0", out)
+		self.assertNotIn("soft_drift=", out)
+		# The scratch ref is deleted after reading.
+		self.assertEqual(_soft_git(repo, "for-each-ref", "refs/merge-lease-probe/"), "")
+
+	def test_an_unreadable_holder_head_keeps_the_row_head_result(self) -> None:
+		repo, shas = _drift_repo()
+		rc, out = _drift_gate(repo, shas["O"], shas["H_stale"], ["README.md"], ["README.md"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=holder_shares_paths", out)
+
+	def test_a_soft_path_renamed_to_a_hard_path_still_waits_with_the_drift_filter(self) -> None:
+		"""Single-holder merge path: the base x holder merge does not combine
+		scripts/x.sh, so the rename guard keeps the wait."""
+		repo, own, _ = _soft_heads(False)
+		_soft_git(repo, "checkout", "-q", "-b", "renamer", "main")
+		(repo / "scripts").mkdir()
+		_soft_git(repo, "mv", "README.md", "scripts/x.sh")
+		_soft_git(repo, "commit", "-q", "-m", "rename")
+		holder = _soft_git(repo, "rev-parse", "HEAD")
+		origin = Path(tempfile.mkdtemp(prefix="merge_lease_drift_origin_"))
+		_soft_git(origin, "init", "-q", "--bare", "-b", "main")
+		_soft_git(repo, "remote", "add", "origin", str(origin))
+		_soft_git(repo, "push", "-q", "origin", "main")
+		_drift_pull_ref(repo, 8, holder)
+		st = {"pulls": [_pull(7), _pull(8)], "files": {"7": ["README.md"]}}
+		_seed_lease(st, _record(8, paths="README.md\nscripts/x.sh").replace(f"head={'b' * 40}", f"head={holder}"))
+		res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {own} merge; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON hard=$_PR_PROBE_HARD_COMBINED"',
+			{"GIT_CONFIG_NOSYSTEM": "1"})
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths hard=scripts/x.sh", res.stdout, res.stdout + res.stderr)
+		self.assertNotIn("soft_drift=", res.stdout)
+
+	def test_a_soft_path_renamed_to_a_hard_path_still_waits_when_main_edited_the_soft_path(self) -> None:
+		"""The holder renames README.md to scripts/x.sh from M0; main M1 then
+		edits README.md and the caller (from M1) edits README.md too. Both the
+		own x holder and the base x holder merges combine scripts/x.sh, but the
+		caller's edit lands there as well, so the rename guard keeps the wait."""
+		if shutil.which("git") is None:
+			raise unittest.SkipTest("git binary not available in test environment")
+		repo = Path(tempfile.mkdtemp(prefix="merge_lease_drift_rename_"))
+		_soft_git(repo, "init", "-q", "-b", "main")
+		(repo / "README.md").write_text("".join(f"line {i}\n" for i in range(1, 11)), encoding="utf-8")
+		(repo / "shared.py").write_text("x = 1\n", encoding="utf-8")
+		_soft_git(repo, "add", "-A")
+		_soft_git(repo, "commit", "-q", "-m", "M0")
+		_soft_git(repo, "checkout", "-q", "-b", "renamer", "main")
+		(repo / "scripts").mkdir()
+		_soft_git(repo, "mv", "README.md", "scripts/x.sh")
+		_soft_git(repo, "commit", "-q", "-m", "rename")
+		holder = _soft_git(repo, "rev-parse", "HEAD")
+		_soft_git(repo, "checkout", "-q", "main")
+		_drift_edit(repo, "README.md", 4, "main line 5\n")
+		_soft_git(repo, "commit", "-q", "-am", "M1")
+		_soft_git(repo, "checkout", "-q", "-b", "own", "main")
+		_drift_edit(repo, "README.md", 0, "own line 1\n")
+		_soft_git(repo, "commit", "-q", "-am", "O")
+		own = _soft_git(repo, "rev-parse", "HEAD")
+		origin = Path(tempfile.mkdtemp(prefix="merge_lease_drift_origin_"))
+		_soft_git(origin, "init", "-q", "--bare", "-b", "main")
+		_soft_git(repo, "remote", "add", "origin", str(origin))
+		_soft_git(repo, "push", "-q", "origin", "main")
+		_drift_pull_ref(repo, 8, holder)
+		st = {"pulls": [_pull(7), _pull(8)], "files": {"7": ["README.md"]}}
+		_seed_lease(st, _record(8, paths="README.md\nscripts/x.sh").replace(f"head={'b' * 40}", f"head={holder}"))
+		res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {own} merge; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON hard=$_PR_PROBE_HARD_COMBINED"',
+			{"GIT_CONFIG_NOSYSTEM": "1"})
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths hard=scripts/x.sh", res.stdout, res.stdout + res.stderr)
+		self.assertNotIn("soft_drift=", res.stdout)
+
+	def test_a_drift_path_the_own_pr_lists_is_not_dropped(self) -> None:
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_old"])
+		rc, out = _drift_gate(repo, shas["O"], shas["H_old"], ["README.md"], ["README.md", "hook.py"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=holder_shares_paths drift=0", out)
+		self.assertNotIn("soft_drift=", out)
+
+	def test_a_later_holders_wait_line_carries_no_earlier_soft_drift(self) -> None:
+		"""Holder 8 passes only through a base-drift drop; holder 9 then shares
+		a hard path with 7, so 7 waits on 9 and that wait line must not report
+		holder 8's soft_drift count."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_old"])
+		now = int(time.time())
+		st = {"pulls": [_pull(7), _pull(8), _pull(9)], "files": {"7": ["README.md", "own.py"]}}
+		_seed_lease(st, _multi_record([(8, shas["H_old"], now + 3600, now - 90, now - 90, ["README.md", "hook.py"]),
+			(9, "c" * 40, now + 3600, now - 60, now - 60, ["own.py"]),
+			(7, shas["O"], now + 3600, now - 30, now - 30, ["README.md"])]))
+		res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {shas["O"]} merge; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON blocker=$MERGE_LEASE_BLOCKER drift=${MERGE_LEASE_SOFT_DRIFT:-0}"',
+			{"GIT_CONFIG_NOSYSTEM": "1", MAXH: "3"})
+		out = res.stdout + res.stderr
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths blocker=9 drift=1", out)
+		lines = _merge_lease_lines(out)
+		self.assertTrue(lines, out)
+		self.assertRegex(lines[-1], r"outcome=wait reason=holder_shares_paths .*blocker=9 holders=3$")
+		self.assertNotIn("soft_drift=", out)
+
+	def test_four_argument_intersection_fetches_nothing(self) -> None:
+		"""Callers outside the merge-mode lease (update mode, merge train)
+		keep the row head and the fail-closed combined-path rule."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_cur"])
+		res = _Harness({}).lib(f'cd {str(repo)!r} || exit 9\n'
+			f'_merge_lease_paths_intersect "README.md" "README.md" {shas["O"]} {shas["H_stale"]}; echo "a=$?"\n'
+			f'_merge_lease_paths_intersect "README.md" "README.md" {shas["O"]} {shas["H_old"]}; echo "b=$?"\n'
+			'echo "cache=$( (set +u; echo "${#_MERGE_LEASE_HOLDER_HEAD_CACHE[@]}") ) drift=${MERGE_LEASE_SOFT_DRIFT:-0}"',
+			{"GIT_CONFIG_NOSYSTEM": "1"})
+		self.assertIn("a=0\nb=0\ncache=0 drift=0", res.stdout, res.stdout + res.stderr)
+
+
 # --- Several holders per base (merge-lease Phase 5, Refs #9781) ------------
 
 MAXH = "MERGE_LEASE_MAX_HOLDERS"
@@ -2093,13 +2358,13 @@ class MultiHolderLease(unittest.TestCase):
 		self.assertIn("outcome=self", out)
 
 	def test_holder_that_grew_onto_an_earlier_holder_waits_in_merge_mode(self) -> None:
-		def run(pr: int, files: dict[str, list[str]], fail: list[str] | None = None) -> tuple[int, str, _Harness]:
+		def run(pr: int, files: dict[str, list[str]], fail: list[str] | None = None, env: dict[str, str] | None = None) -> tuple[int, str, _Harness]:
 			st = {"pulls": [_pull(8), _pull(9)], "files": files}
 			if fail:
 				st["fail"] = fail
 			_seed_lease(st, _multi_record([_row(8, ["a.py"]), _row(9, ["b.py"])]))
 			h = _Harness(st)
-			rc, out = _gate(h, pr, "merge")
+			rc, out = _gate(h, pr, "merge", env)
 			return rc, out, h
 		rc, out, h = run(9, {"9": ["a.py", "b.py"]})
 		self.assertEqual(rc, 1, out)
@@ -2109,7 +2374,10 @@ class MultiHolderLease(unittest.TestCase):
 		# sweep skips labelled PRs, so the label would strand it.
 		self.assertNotIn("ai:merge-lease-wait", h.state.get("labels", {}).get("9", []))
 		# The earlier holder proceeds without a files read, so they never deadlock.
-		rc, out, h = run(8, {"8": ["a.py", "b.py"]})
+		# Issue #10612: the review path hands the gate the freshness check's
+		# file list (as _pr_base_fresh_for_merge does), which the `.claude`
+		# live-copy hold reuses, so the gate still reads no files.
+		rc, out, h = run(8, {"8": ["a.py", "b.py"]}, env={"PR_BASE_FRESHNESS_PR_PATHS_FOR": "8", "PR_BASE_FRESHNESS_PR_PATHS": "a.py\nb.py"})
 		self.assertEqual(rc, 0, out)
 		self.assertIn("outcome=self", out)
 		self.assertFalse(any("pulls/8/files" in c for c in h.calls), h.calls)
@@ -3156,6 +3424,285 @@ class LeaseSourceIssueGuard(unittest.TestCase):
 		for path in (POLL, CLOSE, REVIEW):
 			text = path.read_text()
 			self.assertEqual(text.count(line), text.count("MERGE_LEASE_REVOKE_ENABLED:"), path.name)
+
+
+
+RD = "MERGE_LEASE_HOLDER_REDISPATCH"
+RD_ENV = "MERGE_LEASE_HOLDER_REDISPATCH_ENABLED"
+
+
+def _redispatched(record: str) -> list[str]:
+	return re.findall(r"^redispatch=(\S+)$", record, re.M)
+
+
+def _rd_lines(out: str) -> list[str]:
+	return [ln for ln in out.splitlines() if ln.startswith(RD + " ")]
+
+
+def _ci_run(pr: int, *, status: str = "in_progress") -> dict:
+	"""The final CI run of a PR (`CI [pr:<n>]` on the default branch)."""
+	return dict(_dispatch_run(pr, run_id=77, status=status), name=f"CI [pr:{pr}]", display_title=f"CI [pr:{pr}]",
+		path=".github/workflows/ci.yml")
+
+
+# The release pass (_mt_release) seeds the tick's active-run listing when a
+# merge-queued PR is on the base; the re-dispatch only reads that cache.
+_RD_SEED = ('_rd_seed_rc=0; _mt_inflight_review_branches >/dev/null || _rd_seed_rc=$?; '
+	'_mt_lease_runs_seed "${_rd_seed_rc}"; [ "${_MT_LEASE_RUNS_STATE}" != "ok" ] || _MT_LEASE_RUNS_SEEDED=1; ')
+
+
+def _rd_tick(st: dict, env: dict[str, str] | None = None, listing: list[dict] | None = None) -> tuple[_Harness, str]:
+	"""_p2_tick after the release pass filled the tick's run listing."""
+	pulls = listing if listing is not None else st.get("pulls", [])
+	h = _Harness(st)
+	res = h.train_fn(_RD_SEED + '_mt_merge_lease_tick "${PRS_JSONL}" ""',
+		{"PRS_JSONL": _p2_jsonl(pulls, st.get("labels", {})), **(env or {})})
+	return h, res.stdout + res.stderr
+
+
+class HolderRedispatch(unittest.TestCase):
+	"""Issue #10571: a holder that waited on an earlier holder
+	(`mode=merge outcome=wait reason=holder_shares_paths`, no wait label) is
+	re-dispatched by the tick once no earlier holder blocks it, its head-gate
+	is green and nothing runs for it, at most once per (PR, head) per hold.
+	PR #10522 kept a slot for 1 h 32 min after its blocker #10460 merged."""
+
+	def _blocker_left(self, *, extra: dict | None = None) -> dict:
+		"""Holder 4 (primary) closed; holder 6 shares a.py with it and is green."""
+		st = {"pulls": [_pull(6)], "closed": [4], "active_runs": [], **(extra or {})}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["a.py"])]))
+		_gates_ok(st, 6)
+		return st
+
+	def test_blocker_closed_this_tick_redispatches_the_later_holder(self) -> None:
+		# The switch is left unset: the helper's default is on.
+		h, out = _rd_tick(self._blocker_left(), env={MAXH: "2"})
+		self.assertIn("pr=4 base=main mode=tick outcome=released reason=holder_closed", out)
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=dispatched reason=blocker_left blocker=4"])
+		self.assertEqual([d for d in h.state.get("dispatched", []) if "pr_number=6" in d][0][2], "ai-review.yml")
+		self.assertEqual(len(h.state["dispatched"]), 1)
+		rec = h.record()
+		self.assertEqual(_redispatched(rec), [f"6:{_sha(6)}"])
+		self.assertEqual(_v1_fields(rec)["pr"], "6")
+		# The marker line sits before `paths:` and changes no holder field.
+		self.assertIn(f"redispatch=6:{_sha(6)}\npaths:\na.py", rec)
+
+	def test_earlier_overlapping_holder_still_blocks(self) -> None:
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [_dispatch_run(4)]}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["a.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _rd_tick(st, env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [
+			f"{RD} pr=4 base=main head={_sha(4)} outcome=skipped reason=runs_active blocker=-",
+			f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=4",
+		])
+		self.assertNotIn("dispatched", h.state)
+		# The blocked holder is marked once per hold; a second tick writes nothing.
+		self.assertEqual(_redispatched(h.record()), ["6:waited"])
+		ref = h.state["refs"][REF]
+		h2, out2 = _rd_tick(h.state, env={MAXH: "2"})
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=4", out2)
+		self.assertEqual(h2.state["refs"][REF], ref)
+
+	def test_holder_grown_onto_an_earlier_holders_paths_is_still_blocked(self) -> None:
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [_dispatch_run(4)], "files": {"6": ["b.py", "a.py"]}}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["b.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _rd_tick(st, env={MAXH: "2"})
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=4", out)
+		self.assertNotIn("dispatched", h.state)
+
+	def test_disjoint_earlier_holder_does_not_block(self) -> None:
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [_dispatch_run(4)], "files": {"6": ["b.py"]}}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["b.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _rd_tick(st, env={MAXH: "2"})
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=dispatched reason=blocker_left blocker=-", out)
+		self.assertTrue(any("pr_number=6" in d for d in h.state["dispatched"]))
+
+	def test_active_review_run_skips(self) -> None:
+		h, out = _rd_tick(self._blocker_left(extra={"active_runs": [_dispatch_run(6)]}), env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+		self.assertNotIn("dispatched", h.state)
+		self.assertEqual(_redispatched(h.record()), [])
+
+	def test_second_tick_on_the_same_head_is_already_dispatched(self) -> None:
+		h, _ = _rd_tick(self._blocker_left(), env={MAXH: "2"})
+		h2, out = _rd_tick(h.state, env={MAXH: "2"}, listing=[_pull(6)])
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=already_dispatched blocker=-"])
+		self.assertEqual(len(h2.state["dispatched"]), 1)
+		self.assertEqual(_redispatched(h2.record()), [f"6:{_sha(6)}"])
+
+	def test_switch_off_keeps_the_old_tick(self) -> None:
+		for value in ("false", "0", "TRUE", ""):
+			with self.subTest(value=value):
+				h, out = _p2_tick(self._blocker_left(), env={MAXH: "2", RD_ENV: value})
+				if value == "":
+					# An empty value is the helper default (on).
+					self.assertEqual(len(_rd_lines(out)), 1)
+					continue
+				self.assertNotIn(RD, out)
+				self.assertNotIn("dispatched", h.state)
+				self.assertEqual(_redispatched(h.record()), [])
+				self.assertFalse(any("actions/runs?status=" in c for c in h.calls))
+
+	def test_dispatch_failure_warns_keeps_the_marker_and_the_tick_goes_on(self) -> None:
+		h, out = _rd_tick(self._blocker_left(extra={"fail": ["workflow run"]}), env={MAXH: "2"})
+		self.assertIn(f"::warning::{RD} pr=6 base=main: review dispatch failed", out)
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=dispatch_failed blocker=4", out)
+		self.assertIn("MERGE_LEASE_QUEUE base=main holder=6", out)
+		self.assertEqual(_redispatched(h.record()), [f"6:{_sha(6)}"])
+
+	def test_lost_marker_write_does_not_dispatch(self) -> None:
+		st = self._blocker_left()
+		winner = "d" * 40
+		st["commits"][winner] = {"message": _record(8), "tree": "f" * 40, "parents": ["c" * 40]}
+		# The release write wins; the marker write loses to a peer.
+		st["move_ref_on_patch"] = {REF: ["c" * 40, winner]}
+		h, out = _rd_tick(st, env={MAXH: "2"})
+		self.assertIn(f"::warning::{RD} pr=6 base=main: marker write lost_race", out)
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=dispatch_failed blocker=4", out)
+		self.assertNotIn("dispatched", h.state)
+		self.assertEqual(h.state["refs"][REF], winner)
+
+	def test_pending_head_gate_is_not_redispatched(self) -> None:
+		st = self._blocker_left()
+		_head_gate(st, _sha(6), "pending")
+		h, out = _rd_tick(st, env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=head_gate_not_success blocker=-"])
+		self.assertNotIn("dispatched", h.state)
+
+	def test_synced_head_is_redispatched_on_the_pr_head(self) -> None:
+		"""The row head is written before a freshness-sync push, so a synced
+		holder's PR head differs from its row: it is re-dispatched on the PR
+		head, and the marker on that head survives later writes."""
+		new = "e" * 40
+		st = {"pulls": [_pull(6, sha=new)], "closed": [4], "active_runs": []}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["a.py"])]))
+		_head_gate(st, new)
+		h, out = _rd_tick(st, env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={new} outcome=dispatched reason=blocker_left blocker=4"])
+		self.assertEqual(len(h.state["dispatched"]), 1)
+		self.assertEqual(_redispatched(h.record()), [f"6:{new}"])
+		h2, out2 = _rd_tick(h.state, env={MAXH: "2"}, listing=[_pull(6, sha=new)])
+		self.assertEqual(_rd_lines(out2), [f"{RD} pr=6 base=main head={new} outcome=skipped reason=already_dispatched blocker=-"])
+		self.assertEqual(len(h2.state["dispatched"]), 1)
+
+	def test_failed_files_read_is_not_redispatched(self) -> None:
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [_dispatch_run(4)], "fail": ["pulls/6/files"]}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["b.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _rd_tick(st, env={MAXH: "2"})
+		self.assertIn(f"::warning::{RD} pr=6 base=main: files read failed or empty", out)
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=-", out)
+		self.assertNotIn("dispatched", h.state)
+
+	def test_replay_of_pr_10522(self) -> None:
+		"""#10460 left in an earlier tick while #10522's final CI ran; the
+		first tick after the CI is green re-dispatches it (blocker=-)."""
+		st = {"pulls": [_pull(6)], "active_runs": [_ci_run(6)]}
+		_seed_lease(st, _multi_record([_row(6, ["a.py"])]))
+		_gates_ok(st, 6)
+		h, out = _rd_tick(st, env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+		self.assertNotIn("dispatched", h.state)
+		later = h.state
+		later["active_runs"] = []
+		h2, out2 = _rd_tick(later, env={MAXH: "2"}, listing=[_pull(6)])
+		self.assertEqual(_rd_lines(out2), [f"{RD} pr=6 base=main head={_sha(6)} outcome=dispatched reason=blocker_left blocker=-"])
+		self.assertEqual(len(h2.state["dispatched"]), 1)
+
+	def test_unseeded_tick_lists_once_for_a_holder_whose_blocker_left(self) -> None:
+		"""No tick listing (no merge-queued PR): a holder whose blocker this
+		tick released gets the tick's one listing pass, and is re-dispatched."""
+		h, out = _p2_tick(self._blocker_left(), env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=dispatched reason=blocker_left blocker=4"])
+		self.assertEqual(len(h.state["dispatched"]), 1)
+		self.assertEqual(_redispatched(h.record()), [f"6:{_sha(6)}"])
+
+	def test_unseeded_tick_healthy_holder_makes_no_listing(self) -> None:
+		"""#10266/#10339: a holder that never waited on an earlier holder gets
+		no listing: unknown (runs_active), and the sweep retries."""
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [], "files": {"6": ["b.py"]}}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["b.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [
+			f"{RD} pr=4 base=main head={_sha(4)} outcome=skipped reason=runs_active blocker=-",
+			f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-",
+		])
+		self.assertNotIn("dispatched", h.state)
+		self.assertFalse(any("actions/runs?status=" in c for c in h.calls), h.calls)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_replay_of_pr_10522_without_a_tick_listing(self) -> None:
+		"""The #10522 timeline with no merge-queued PR: the tick marks the
+		blocked holder, the blocker leaves while its final CI (`CI [pr:6]` on
+		the default branch) runs, and the first tick after that CI ends
+		re-dispatches it, without the review sweep."""
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [_dispatch_run(4), _ci_run(6)]}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["a.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=4", out)
+		self.assertEqual(_redispatched(h.record()), ["6:waited"])
+		self.assertFalse(any("actions/runs?status=" in c for c in h.calls), h.calls)
+		st = h.state
+		st["pulls"] = [_pull(6)]
+		st["closed"] = [4]
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn("pr=4 base=main mode=tick outcome=released reason=holder_closed", out)
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+		self.assertNotIn("dispatched", h.state)
+		self.assertEqual(_redispatched(h.record()), ["6:waited"])
+		st = h.state
+		st["active_runs"] = []
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=dispatched reason=blocker_left blocker=-"])
+		self.assertEqual(len(h.state["dispatched"]), 1)
+		self.assertEqual(_redispatched(h.record()), [f"6:{_sha(6)}"])
+		h, out = _p2_tick(h.state, env={MAXH: "2"})
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=already_dispatched blocker=-", out)
+		self.assertEqual(len(h.state["dispatched"]), 1)
+
+	def test_unseeded_tick_live_head_ci_skips(self) -> None:
+		"""No tick listing and a live CI run on the head: runs_active."""
+		live = {"id": 41, "name": "CI", "status": "in_progress", "event": "pull_request", "created_at": _iso(60)}
+		h, out = _p2_tick(self._blocker_left(extra={"runs": {_sha(6): [live]}}), env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+		self.assertNotIn("dispatched", h.state)
+		self.assertFalse(any("actions/runs?status=" in c for c in h.calls), h.calls)
+
+	def test_unseeded_tick_unread_head_runs_skips(self) -> None:
+		"""The release pass could not read the head runs and the listing
+		fails: unknown counts as active, the sweep retries (fail open)."""
+		h, out = _p2_tick(self._blocker_left(extra={"fail": ["head_sha=", "actions/runs?status="]}), env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+		self.assertNotIn("dispatched", h.state)
+		self.assertEqual(_redispatched(h.record()), [])
+
+	def test_unseeded_tick_default_branch_dispatch_is_not_redispatched(self) -> None:
+		"""A review (the sweep's) or a final CI dispatched on the default
+		branch as `[pr:6]` is invisible to the head CI read; the listing (the
+		tick's own pass, or the release pass's) sees it, so the holder is not
+		re-dispatched a second time."""
+		for run in (_dispatch_run(6), _ci_run(6, status="queued")):
+			with self.subTest(run=run["display_title"]):
+				h, out = _p2_tick(self._blocker_left(extra={"active_runs": [run]}), env={MAXH: "2"})
+				self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+				self.assertNotIn("dispatched", h.state)
+				self.assertEqual(_redispatched(h.record()), [])
+				h2, out2 = _rd_tick(self._blocker_left(extra={"active_runs": [run]}), env={MAXH: "2"})
+				self.assertEqual(_rd_lines(out2), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+				self.assertNotIn("dispatched", h2.state)
+
+	def test_single_holder_tick_is_untouched(self) -> None:
+		st = {"pulls": [_pull(6)], "active_runs": []}
+		_seed_lease(st, _record(6).replace(f"head={'b' * 40}", f"head={_sha(6)}"))
+		_gates_ok(st, 6)
+		h, out = _p2_tick(st)
+		self.assertNotIn(RD, out)
+		self.assertNotIn("dispatched", h.state)
 
 
 if __name__ == "__main__":

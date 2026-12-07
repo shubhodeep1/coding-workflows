@@ -179,8 +179,13 @@ Output: one JSON line `{"ops": [...]}`. Operations:
       (the work belongs in shubhodeep1/coding-workflows: send an issue-kind
       workflow failure heal report for item n, also for a pull request, with
       its block label when the heal intake accepts it (HEAL_REPORT_LABELS),
-      else another accepted label on the item; an empty label, and
-      `sendable: false`, mean none could be named and no report can be sent)
+      else another accepted label on the item. With no accepted label the
+      op is `"kind": "unblock_harness"`, `"label": ""`, `"sendable": true`
+      and `"harness_change": s` (the verdict's instructions, else its
+      reason, one line, at most 1,000 characters; #10642, switch
+      UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED, default on). With that
+      switch `false`, an empty label and `sendable: false` mean no report
+      can be sent)
   {"op": "hold_request", "issue": n, "fingerprint": s, "body": s}
       (a project item routed to the harness: post `body`, which ends with
       `<!-- ai:unblock-harness-hold-request:v1 item=<n> fingerprint=<fp> -->`,
@@ -198,7 +203,10 @@ operator step for #N: `). `unblock_ledger.py decide` counts those prefixes and
 takes the four verdicts off the menu at MAX_CHAIN_DEPTH (see its "Chain depth
 cap"). A PR title carries no prefix, so for a trusted PR the new issue's title
 is built from `chain_title` when that has chain prefixes; the count then
-survives the PR hop (#9190 -> #9261 -> PR #9283 -> #9670).
+survives the PR hop (#9190 -> #9261 -> PR #9283 -> #9670). A `descope` on an
+item of an orchestrator project whose verdict carries `dropped_scope` also
+files a `Follow-up to #N: ` issue naming the dropped scope, ending with
+`Refs #<tracking>` (#10772, switch UNBLOCK_DESCOPE_FOLLOWUP_ENABLED, default on).
 
 Harness routing (Phase 3 of docs/plans/validation-failure-harness-routing-plan.md,
 switch UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED, default on; `false` restores
@@ -786,6 +794,24 @@ def _target_repo_guard_enabled(env: object = None) -> bool:
 	return False
 
 
+# #10642: the heal-report kind for a harness-owned verdict on an item with no
+# label the heal intake accepts (workflow_failure_heal.SOURCE_KINDS).
+UNBLOCK_HARNESS_REPORT_KIND = "unblock_harness"
+# The harness change text the report carries (the intake caps it the same way).
+UNBLOCK_HARNESS_CHANGE_MAX = 1000
+
+
+def _harness_report_unlabelled_enabled(env: object = None) -> bool:
+	"""UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED: unset, empty or `true` is on, `false` off (#10642)."""
+	env = os.environ if env is None else env
+	value = str(env.get("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "") or "").strip()
+	if value == "" or value.lower() == "true":
+		return True
+	if value.lower() != "false":
+		print("warning: UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED is not true or false; unlabelled harness reports are off", file=sys.stderr)
+	return False
+
+
 def _existing_pr_routing_enabled(env: object = None) -> bool:
 	"""UNBLOCK_EXISTING_PR_ROUTING_ENABLED: unset, empty or `true` is on, `false` off (#9809)."""
 	env = os.environ if env is None else env
@@ -1078,6 +1104,133 @@ def _reissue_own_pr_guard_enabled(env: object = None) -> bool:
 	return str(env.get("UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED", "") or "").strip().lower() != "false"
 
 
+def _descope_followup_enabled(env: object = None) -> bool:
+	"""UNBLOCK_DESCOPE_FOLLOWUP_ENABLED (#10772): only `false` (any case) turns the descope follow-up off."""
+	env = os.environ if env is None else env
+	return str(env.get("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", "") or "").strip().lower() != "false"
+
+
+# Same reference shapes as AUTO_CLOSE_RE in scripts/plan_autopilot.py (`#N`,
+# `owner/repo#N`, the issues URL); the reference is kept, only the keyword goes.
+# The lookbehind keeps a keyword that ends a repository name (`acme/build-fix#42`,
+# `acme/fix#42`) as part of that reference (#10772 review); the lookahead
+# keeps a keyword that starts an owner or repository name (`fix-tools/widget#42`).
+_DESCOPE_AUTO_CLOSE_RE = re.compile(
+	r"(?<![\w./-])\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?![.-])\s*:?\s*((?:[\w.-]+/[\w.-]+)?#\d+|https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+)",
+	re.I,
+)
+
+
+def _strip_descope_auto_close(text: str) -> str:
+	"""Drop close/fix/resolve keywords before issue references until none is left (§21).
+
+	`fixes #12` becomes `#12`. Every substitution removes a keyword, so the
+	text shortens and the loop ends.
+	"""
+	previous = None
+	while previous != text:
+		previous, text = text, _DESCOPE_AUTO_CLOSE_RE.sub(r"\1", text)
+	return text
+
+
+# The ledger caps verdict text at 1200 characters (MAX_TEXT in
+# scripts/unblock_ledger.py). The follow-up keeps that whole value instead of
+# the 300-character MAX_COMMAND_TEXT cut, so no child issue number is lost.
+DESCOPE_FOLLOWUP_TEXT_MAX = 1200
+
+
+def _descope_followup_text(text: object) -> str:
+	"""One line, at most DESCOPE_FOLLOWUP_TEXT_MAX characters, cut on a word boundary.
+
+	The cut falls on the last space within the cap when there is one, so
+	`#10585` never becomes `#10`; a single token longer than the cap is
+	hard-cut. The ledger (`_clean_text_word_cut` in scripts/unblock_ledger.py)
+	applies the same rule to a validated verdict.
+	"""
+	raw = str(text or "")
+	# Defence in depth (#10772 review): the ledger already strips comment
+	# delimiters; strip again until none is left so a verdict that skipped
+	# validate() cannot open or close an HTML comment in the issue body. The
+	# auto-close strip runs inside the same loop, so removing a keyword cannot
+	# join leftover text into a new delimiter (`<!fix --/r#1` -> `<!--/r#1`).
+	previous = None
+	while previous != raw:
+		previous, raw = raw, _strip_descope_auto_close(raw).replace("<!--", "").replace("-->", "")
+	collapsed = " ".join(raw.split())
+	if len(collapsed) <= DESCOPE_FOLLOWUP_TEXT_MAX:
+		return collapsed
+	window = collapsed[: DESCOPE_FOLLOWUP_TEXT_MAX + 1]
+	if " " not in window:
+		return collapsed[:DESCOPE_FOLLOWUP_TEXT_MAX]
+	return window.rsplit(" ", 1)[0]
+
+
+def _descope_followup_log(ctx: dict, outcome: str, reason: str) -> None:
+	# stderr only: stdout carries the ops JSON. Tokens only, no model text.
+	print(
+		f"UNBLOCK_DESCOPE_FOLLOWUP item={ctx['item']} tracking={ctx['tracking']} outcome={outcome} reason={reason}",
+		file=sys.stderr,
+	)
+
+
+def _descope_followup_ops(ctx: dict, verdict: dict) -> list[dict]:
+	"""A follow-up issue for the scope a project descope drops (#10772), else [].
+
+	Only for an item of an orchestrator project (`ctx["tracking"]` set). A
+	standalone descope is unchanged and logs nothing. A project descope without
+	`dropped_scope` keeps today's ops and logs `reason=dropped_scope_missing`
+	(fail open: the verdict stays valid). Security issues are unchanged.
+	"""
+	if not ctx["tracking"]:
+		return []
+	if not _descope_followup_enabled():
+		_descope_followup_log(ctx, "disabled", "switch_off")
+		return []
+	if _is_security_issue(ctx):
+		_descope_followup_log(ctx, "skipped", "security_issue")
+		return []
+	raw_scope = verdict.get("dropped_scope")
+	dropped_scope = _descope_followup_text(raw_scope) if isinstance(raw_scope, str) else ""
+	if not dropped_scope:
+		_descope_followup_log(ctx, "skipped", "dropped_scope_missing")
+		return []
+	item = ctx["item"]
+	body = "\n".join(
+		[
+			f"Scope dropped by the unblock judge's descope of #{item} (stop `{ctx['stop']}`, round {verdict.get('round')}).",
+			"",
+			f"Dropped scope: {_strip_descope_auto_close(dropped_scope)}",
+			"",
+			f"Descope reason: {_strip_descope_auto_close(_descope_followup_text(verdict.get('reason')))}",
+			"",
+			"Deliver the dropped scope in a separate change; the descope fix-up removes it from the project.",
+			# #10772 review: clarify has no issue-level dependency, so the order
+			# is stated for the planner.
+			f"Plan this only after the descope fix-up of #{item} has merged, and check first that the dropped scope is absent from the target branch.",
+			"",
+			# #10772 review: a line ORIGIN_REFERENCE_PATTERNS in
+			# scripts/files_touched_scope_guard.py recognises, so the scope guard
+			# walks the source item (Q82) instead of granting automation paths
+			# to a pipeline-authored issue with no named origin.
+			f"- Source issue: #{item}",
+			"",
+			f"Refs #{ctx['tracking']}",
+		]
+	)
+	if ctx["kind"] == "pr":
+		body += "\n\n" + _provenance_line(ctx)
+	_descope_followup_log(ctx, "filed", "none")
+	return [
+		{
+			"op": "create_issue",
+			"title": f"Follow-up to #{item}: {_lineage_title(ctx)}"[:240],
+			"body": body,
+			"labels": [],
+			"wait_on": None,
+		}
+	]
+
+
 def own_pr_guard(ctx: dict, env: object = None) -> dict | None:
 	"""Refuse a standalone issue's `reissue` while its own PR is the work (#10241, G2), else None.
 
@@ -1330,7 +1483,7 @@ def _harness_route(verdict: dict, ctx: dict, env: object = None) -> dict:
 	return route
 
 
-def _heal_report_op(ctx: dict, verdict: dict, route: dict) -> dict:
+def _heal_report_op(ctx: dict, verdict: dict, route: dict, env: object = None) -> dict:
 	# The intake rejects a label outside HEAL_REPORT_LABELS; prefer the stop's
 	# own label, then ai:harness-broken, then any accepted label on the item.
 	stop_label = _stop_label(ctx["stop"])
@@ -1342,11 +1495,11 @@ def _heal_report_op(ctx: dict, verdict: dict, route: dict) -> dict:
 	else:
 		label = present[0] if present else ""
 	fp = verdict.get("fingerprint")
-	return {
+	op = {
 		"op": "heal_report",
 		"issue": ctx["item"],
-		# Always issue-kind: unblock_judge.yml is authorized only for `issue`
-		# reports, and the issues API also reads a pull request by number.
+		# Issue-kind when the item carries an accepted label: the issues API
+		# also reads a pull request by number.
 		"kind": "issue",
 		"label": label,
 		# False when no accepted label exists: the intake would reject the report.
@@ -1356,15 +1509,28 @@ def _heal_report_op(ctx: dict, verdict: dict, route: dict) -> dict:
 		"harness_paths": route["harness_paths"][:HARNESS_SHOWN_PATHS],
 		"project_paths": route["project_paths"][:HARNESS_SHOWN_PATHS],
 	}
+	# #10642: no accepted label; send the dedicated `unblock_harness` kind,
+	# keyed by the intake on repo, item and the harness change text, instead
+	# of leaving a person to file the change. `false` restores the skip. A
+	# pull request keeps today's skip: the intake binds this kind only to an
+	# issue (kind_mismatch), and the judge skips PR items (pull_request_item).
+	if not label and ctx["kind"] != "pr" and _harness_report_unlabelled_enabled(env):
+		# One line, whitespace collapsed; _one_line's 300-character cap is too short here.
+		change = " ".join(str(verdict.get("instructions") or "").split()) or " ".join(str(verdict.get("reason") or "").split())
+		change = change[:UNBLOCK_HARNESS_CHANGE_MAX]
+		if change:
+			op.update(kind=UNBLOCK_HARNESS_REPORT_KIND, sendable=True, harness_change=change)
+	return op
 
 
-def _harness_ops(ctx: dict, verdict: dict, route: dict) -> list[dict]:
+def _harness_ops(ctx: dict, verdict: dict, route: dict, env: object = None) -> list[dict]:
 	"""A harness-owned verdict: no fix-up here, a heal report instead; the item stays blocked."""
 	item = ctx["item"]
-	heal = _heal_report_op(ctx, verdict, route)
-	# The heal intake rejects a report without an accepted label (HEAL_REPORT_LABELS),
-	# so say so and page a person instead of claiming a report is on its way.
-	sendable = bool(heal["label"])
+	heal = _heal_report_op(ctx, verdict, route, env)
+	# The heal intake rejects an issue report without an accepted label
+	# (HEAL_REPORT_LABELS); with the unlabelled `unblock_harness` kind off
+	# (#10642), say so and page a person instead of claiming a report is on its way.
+	sendable = bool(heal["sendable"])
 	status = (
 		" A workflow-failure heal report is being requested (if it cannot be sent, a WARNING asks a person to file the harness change), and the item stays blocked until the harness fix ships."
 		if sendable else
@@ -1399,11 +1565,11 @@ def _harness_ops(ctx: dict, verdict: dict, route: dict) -> list[dict]:
 	return ops
 
 
-def _mixed_heal_ops(ctx: dict, verdict: dict, route: dict) -> list[dict]:
+def _mixed_heal_ops(ctx: dict, verdict: dict, route: dict, env: object = None) -> list[dict]:
 	"""The heal report for a mixed verdict's harness part, plus a WARNING when no report can be sent."""
-	heal = _heal_report_op(ctx, verdict, route)
+	heal = _heal_report_op(ctx, verdict, route, env)
 	ops: list[dict] = [heal]
-	if not heal["label"]:
+	if not heal["sendable"]:
 		ops.append({"op": "telegram", "level": "WARNING", "text": f"Unblock judge found a harness-owned part in #{ctx['item']} ({ctx['stop']}), but it has no escalation label for a heal report; a person must file the harness change."})
 	return ops
 
@@ -1674,6 +1840,10 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	name = verdict.get("verdict")
 	item = ctx["item"]
 	ops: list[dict] = []
+	# #10772: a descope's follow-up goes last, after any mixed heal ops, so a
+	# failed best-effort create can never skip the heal report (the executor
+	# skips later ops once one fails).
+	descope_followup: list[dict] = []
 	if name == "wait":
 		# A hold acts later, when its condition is met (hold-followup); the
 		# judge posts the hold itself and never asks for operations here.
@@ -1731,6 +1901,9 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			ops.append({"op": "remove_label", "issue": item, "label": _stop_label(ctx["stop"])})
 	elif name == "descope":
 		ops += _fixup_ops(ctx, verdict, "descope")
+		# #10772: a project descope files a follow-up for the scope it drops
+		# (fail open when `dropped_scope` is missing); appended at the end.
+		descope_followup = _descope_followup_ops(ctx, verdict)
 	elif name == "operator_step":
 		ops += _fixup_ops(ctx, verdict, "operator step")
 		if _placeholder_needs_person(verdict["placeholder"]):
@@ -1905,6 +2078,7 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	if route["mode"] == "mixed":
 		# The verdict's own fix-up stays; the harness part goes to a heal report.
 		ops += _mixed_heal_ops(ctx, verdict, route)
+	ops += descope_followup
 	return ops
 
 

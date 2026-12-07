@@ -143,6 +143,8 @@ env:
   # wait and by scripts/review_enable_auto_merge.sh. Empty (the default, and
   # every workflow_dispatch run of this file) keeps today's behaviour.
   REVIEW_FINAL_CI_WORKFLOW: ${{ inputs.final_ci_workflow || '' }}
+  # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+  FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
   # Resolve base-branch conflicts BEFORE the reviewer/editor spend when the
   # pre-review merge-topology gate sees a content conflict (default on).
   PRE_REVIEW_CONFLICT_RESOLVE_ENABLED: ${{ vars.PRE_REVIEW_CONFLICT_RESOLVE_ENABLED || 'true' }}
@@ -158,14 +160,14 @@ env:
   EVENTS_JSONL_ENABLED: ${{ vars.EVENTS_JSONL_ENABLED || 'false' }}
   UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED: ${{ vars.UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED || 'false' }}
   REVIEWER_MODELS: |
-    anthropic/claude-sonnet-5.5
+    anthropic/claude-opus-5.5
     z-ai/glm-5.3-flash
-    openai/gpt-6-luna
+    openai/gpt-6.2-astra
   # The anthropic/claude-* slot above runs on the Claude account pool, not
   # OpenRouter (scripts/review_run_reviewers.sh run_pool_reviewer). When its
-  # Sonnet run does not succeed it retries once on this pool model; a
+  # Opus run does not succeed it retries once on this pool model; a
   # pool-wide outage skips the slot (status skipped_pool).
-  REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-haiku-5-5' }}
+  REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-sonnet-5-5' }}
   # ChatGPT account reviewer slot (trial plan Phase 2, Refs #8969). Off unless
   # the trusted .github/ai/chatgpt_pool.json has reviewer_slot_enabled: true
   # (shipped false). REVIEWER_CHATGPT_SLOT_ENABLED=true|false overrides the
@@ -183,7 +185,7 @@ env:
   # slug (or clear it) to disable the switch. Inherited by review_apply_fixes.sh
   # via the step environment.
   MODEL_EDITOR_FALLBACK: ${{ vars.WORKFLOW_EDITOR_FALLBACK_MODEL || 'openai/gpt-5.6-sol' }}
-  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6-luna
+  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6.2-astra
   # slot) sit outside the gpt-6-sol editor `high` default. Override per-repo via vars.THINKING_LEVEL_REVIEWER; the smoke
   # path forces `low` separately in the "Detect smoke test" step.
   REVIEWER_REASONING_EFFORT: ${{ vars.THINKING_LEVEL_REVIEWER || 'xhigh' }}
@@ -194,6 +196,9 @@ env:
   # same input) ends the attempt as a retryable `tool_repeat` failure.
   REVIEWER_MAX_STEPS: ${{ vars.REVIEWER_MAX_STEPS || '120' }}
   REVIEWER_TOOL_REPEAT_LIMIT: ${{ vars.REVIEWER_TOOL_REPEAT_LIMIT || '10' }}
+  # Reviewer memory cap (#10660): the watchdog kills an attempt whose process-tree
+  # RSS reaches REVIEWER_MAX_RSS_MB as a non-retryable `memory_limit` failure; 0 = off.
+  REVIEWER_MAX_RSS_MB: ${{ vars.REVIEWER_MAX_RSS_MB || '6000' }}
   REVIEWER_VERBOSITY: ${{ vars.VERBOSITY_REVIEWER || 'low' }}
   # Pass-2 diff-size gate (review_run_reviewers.sh): by default, small diffs
   # run a shallower second-pass review than large diffs while preserving the
@@ -207,7 +212,7 @@ env:
   REVIEWER_PASS2_REASONING_LARGE: ${{ vars.REVIEWER_PASS2_REASONING_LARGE || 'xhigh' }}
   # Review tiers (scripts/review_run_reviewers.sh classify_review_tier): a diff
   # of <= REVIEW_TIER_LITE_MAX_LOC lines touching no protected path gets one
-  # reviewer, any diff of <= REVIEW_TIER_STANDARD_MAX_LOC lines gets four, the
+  # reviewer, any diff of <= REVIEW_TIER_STANDARD_MAX_LOC lines gets four (capped at the panel size), the
   # rest the full panel. With both slug variables empty (the default), the
   # lite and standard tiers draw their reviewers at random from the whole
   # REVIEWER_MODELS panel, seeded by the PR number, so a PR keeps the same
@@ -391,6 +396,9 @@ jobs:
       fingerprint_cap_non_retryable: ${{ steps.evaluate.outputs.fingerprint_cap_non_retryable }}
       fingerprint_cap_marker_author_login: ${{ steps.evaluate.outputs.fingerprint_cap_marker_author_login }}
       force_rb_judge_conflict_skip: ${{ steps.evaluate.outputs.force_rb_judge_conflict_skip }}
+      # #10489: an activation-log-only PR got head-gate (and ci/final) success
+      # and auto-merge from the gate; no reviewer, security pass or final CI.
+      activation_log_fast_path: ${{ steps.head_gate.outputs.activation_log_fast_path }}
     steps:
       - name: Bootstrap GitHub API retry helper
         continue-on-error: true
@@ -663,6 +671,8 @@ jobs:
             scripts/build_sync_manifest.py
             workflow-templates/
             scripts/review_autofix_step_evaluate_gate.sh
+            scripts/ci_final_status.sh
+            scripts/review_autofix_step_fingerprint_cap_check_run.sh
           sparse-checkout-cone-mode: false
 
       - name: Verify head-gate helper identity
@@ -732,6 +742,8 @@ jobs:
           FINAL_CI_REPAIR_DELTA_REVIEW_ENABLED: ${{ vars.FINAL_CI_REPAIR_DELTA_REVIEW_ENABLED || 'true' }}
           # #10183: a now-green approved head goes to deterministic-skip-merge.
           FINAL_CI_NOW_GREEN_MERGE_ENABLED: ${{ vars.FINAL_CI_NOW_GREEN_MERGE_ENABLED || 'true' }}
+          # #10516: a clean security pass on a clean-reviewed head merges without a second panel.
+          REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED: ${{ vars.REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED || 'true' }}
           # Review a verified resolver commit on its remerge diff (merge-lease plan Phase 3).
           MERGE_RESOLVE_DELTA_REVIEW_ENABLED: ${{ vars.MERGE_RESOLVE_DELTA_REVIEW_ENABLED || 'true' }}
           POST_SYNC_TEST_REPAIR: ${{ inputs.post_sync_test_repair && 'true' || 'false' }}
@@ -803,6 +815,8 @@ jobs:
           REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL_REVIEWERS_FAILED: ${{ vars.REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL_REVIEWERS_FAILED || '2' }}
           # #6625: markers from other support versions are not counted.
           REVIEW_SUPPORT_SHA: ${{ steps.resolve_support.outputs.review_support_sha }}
+          # #10489: write the activation-log fast path input file.
+          REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED: ${{ vars.REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED || 'true' }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/review_autofix_step_evaluate_gate.sh"
           if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" != "true" ] || [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
@@ -810,6 +824,29 @@ jobs:
             exit 1
           fi
           source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
+
+      # #10754: a fingerprint_cap skip leaves codex-agent `success`; post a
+      # separate neutral check run with the job token (fail open).
+      - name: Report fingerprint-cap skip as neutral check
+        if: ${{ steps.evaluate.outputs.skip_reason == 'fingerprint_cap' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.inputs.pr_number || github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ steps.evaluate.outputs.head_sha }}
+          FINGERPRINT_CAP_REASON: ${{ steps.evaluate.outputs.fingerprint_cap_reason }}
+          FINGERPRINT_CAP_FP: ${{ steps.evaluate.outputs.fingerprint_cap_fp }}
+          FINGERPRINT_CAP_NON_RETRYABLE: ${{ steps.evaluate.outputs.fingerprint_cap_non_retryable }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED: ${{ vars.REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED || 'true' }}
+        run: |
+          fpcap_script="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/review_autofix_step_fingerprint_cap_check_run.sh"
+          if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" != "true" ] || [ ! -f "${fpcap_script}" ] || [ -L "${fpcap_script}" ]; then
+            echo "::warning::REVIEW_FINGERPRINT_CAP_CHECK outcome=skip reason=helper_unavailable"
+            exit 0
+          fi
+          source "${fpcap_script}"
 
       - name: Withdraw stale auto-merge and publish head-gate status
         id: head_gate
@@ -832,6 +869,10 @@ jobs:
           DETERMINISTIC_SKIP: ${{ steps.evaluate.outputs.det_skip_security_pass != 'true' && steps.evaluate.outputs.deterministic_skip || 'false' }}
           # #10151: the skip success names the reason ("deterministic skip: <reason>").
           GATE_DET_SKIP_REASON: ${{ steps.evaluate.outputs.det_skip_reason }}
+          # #10489: activation-log fast path (head-gate + ci/final + auto-merge).
+          GATE_ACTIVATION_LOG_INPUT_FILE: ${{ steps.evaluate.outputs.activation_log_input_file }}
+          REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED: ${{ vars.REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED || 'true' }}
+          REVIEW_ACTIVATION_LOG_JOB_TOKEN: ${{ github.token }}
           REVIEW_HEAD_GATE_STATUS_ENABLED: ${{ vars.REVIEW_HEAD_GATE_STATUS_ENABLED || 'true' }}
           REVIEW_STALE_AUTO_MERGE_WITHDRAW_ENABLED: ${{ vars.REVIEW_STALE_AUTO_MERGE_WITHDRAW_ENABLED || 'true' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -1088,7 +1129,7 @@ jobs:
   deterministic-skip-merge:
     needs: gate
     runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
-    if: ${{ needs.gate.outputs.deterministic_skip == 'true' }}
+    if: ${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
       GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
@@ -1127,6 +1168,8 @@ jobs:
       AUTO_MERGE_CHECKS_POLL_MAX_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_MAX_SECONDS || '180' }}
       AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}
       AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
+      # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+      CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
       MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
       MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
       MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -1136,6 +1179,7 @@ jobs:
       MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
       MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
       MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+      MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
       # Issue #10401: same cap as ci.yml tests-sync-quick; the script defaults to 60.
       MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
       # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
@@ -1168,6 +1212,7 @@ jobs:
             scripts/review_autofix_step_deterministic_skip_security_pass.sh
             scripts/review_autofix_step_det_skip_followup_guard.sh
             scripts/review_head_gate.sh
+            scripts/sync_claude_live_copies.py
             workflow-templates/.claude/hooks/prepush_affected_tests.py
           sparse-checkout-cone-mode: false
 
@@ -1263,6 +1308,8 @@ jobs:
           SECURITY_PASS_PENDING_CANCEL_CHECK_MINUTES: ${{ vars.SECURITY_PASS_PENDING_CANCEL_CHECK_MINUTES || '20' }}
           SECURITY_PASS_MAX_AUDIT_ATTEMPTS: ${{ vars.SECURITY_PASS_MAX_AUDIT_ATTEMPTS || '' }}
           SECURITY_PASS_MAX_CONCURRENT_AUDITS: ${{ vars.SECURITY_PASS_MAX_CONCURRENT_AUDITS || '3' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
           SECURITY_PASS_PENDING_MARKER_ATTEMPTS: ${{ vars.SECURITY_PASS_PENDING_MARKER_ATTEMPTS || '3' }}
@@ -1955,7 +2002,7 @@ jobs:
       # the group stable across commits to the same claude/** branch.
       group: pr-autofix-${{ github.event.pull_request.number || inputs.pr_number || inputs.head_ref_override || github.run_id }}
       cancel-in-progress: ${{ needs.gate.outputs.claude_branch_review == 'true' }}
-    if: ${{ needs.gate.outputs.should_run == 'true' }}
+    if: ${{ needs.gate.outputs.should_run == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}
 
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -1999,6 +2046,7 @@ jobs:
       REVIEW_CONVERGENCE_ENABLED: ${{ vars.REVIEW_CONVERGENCE_ENABLED || 'true' }}
       REVIEW_CONVERGENCE_FROM_ROUND: ${{ vars.REVIEW_CONVERGENCE_FROM_ROUND || '3' }}
       REVIEW_CONVERGENCE_MIN_REVIEWERS: ${{ vars.REVIEW_CONVERGENCE_MIN_REVIEWERS || '2' }}
+      REVIEW_CONVERGENCE_DOCS_ENABLED: ${{ vars.REVIEW_CONVERGENCE_DOCS_ENABLED || 'true' }}
       REVIEW_LEDGER_PATH: ${{ vars.REVIEW_LEDGER_PATH || format('.ai/review_issue_ledger/pr-{0}.txt', inputs.pr_number || github.event.inputs.pr_number || github.event.pull_request.number || '0') }}
       # Issue #10057: record findings on paths the editor cannot change, open one
       # follow-up issue per PR, and stop them from starting fix rounds.
@@ -2422,6 +2470,7 @@ jobs:
           AI_ENGINE_CONFLICT_RESOLVER: ${{ vars.AI_ENGINE_CONFLICT_RESOLVER || '' }}
           AI_ENGINE_RB_JUDGE: ${{ vars.AI_ENGINE_RB_JUDGE || '' }}
           AI_ENGINE_PANEL_REVIEWER: ${{ vars.AI_ENGINE_PANEL_REVIEWER || '' }}
+          AI_ENGINE_JUDGE_INTERIM: ${{ vars.AI_ENGINE_JUDGE_INTERIM || '' }}
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_resolve_ai_engine.sh"
@@ -3884,6 +3933,7 @@ jobs:
         env:
           ROUND_NUMBER: ${{ steps.retrigger_guard.outputs.autofix_iteration }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          AI_ENGINE_RESOLVED_JUDGE_INTERIM: ${{ env.AI_ENGINE_RESOLVED_JUDGE_INTERIM || 'codex' }}
         run: |
           set -euo pipefail
           bash "${SUPPORT_SCRIPTS_DIR}/review_run_judge_interim.sh"
@@ -4261,6 +4311,13 @@ jobs:
           RESOLVER_PROVENANCE_CHECK_ENABLED: ${{ vars.RESOLVER_PROVENANCE_CHECK_ENABLED || 'true' }}
           # Reject resolutions that leave two top-level definitions of one name (#10422).
           RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED: ${{ vars.RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED || 'true' }}
+          # Combined resolution inside a both-sides conflict, else park the PR (#10387).
+          RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED: ${{ vars.RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED || 'true' }}
+          # New non-blank lines allowed per conflict block (clamped to 0..20; 0 is strict).
+          RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET: ${{ vars.RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET || '5' }}
+          # Newest trusted same-head failure marker: a second unverified gate on a combined head parks (#10387).
+          GATE_FINGERPRINT_CAP_REASON: ${{ needs.gate.outputs.fingerprint_cap_reason }}
+          GATE_FINGERPRINT_CAP_COUNT: ${{ needs.gate.outputs.fingerprint_cap_count }}
           # Modify/delete stage context and the in-loop unmerged-path check (#9886).
           CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED: ${{ vars.CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED || 'true' }}
           # Decoupled from EDITOR_REASONING_EFFORT: the smoke-test override
@@ -4492,6 +4549,8 @@ jobs:
           SECURITY_PASS_PENDING_CANCEL_CHECK_MINUTES: ${{ vars.SECURITY_PASS_PENDING_CANCEL_CHECK_MINUTES || '20' }}
           SECURITY_PASS_MAX_AUDIT_ATTEMPTS: ${{ vars.SECURITY_PASS_MAX_AUDIT_ATTEMPTS || '' }}
           SECURITY_PASS_MAX_CONCURRENT_AUDITS: ${{ vars.SECURITY_PASS_MAX_CONCURRENT_AUDITS || '3' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
           SECURITY_PASS_PENDING_MARKER_ATTEMPTS: ${{ vars.SECURITY_PASS_PENDING_MARKER_ATTEMPTS || '3' }}
@@ -4552,6 +4611,8 @@ jobs:
           REVIEW_HEAD_GATE_UPDATER_EXEMPT_ENABLED: ${{ vars.REVIEW_HEAD_GATE_UPDATER_EXEMPT_ENABLED || 'true' }}
           # Merge-lease plan Phase 3: delta final CI for a verified resolution head.
           REVIEW_REMERGE_HEAD: ${{ needs.gate.outputs.review_remerge_head }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -4561,6 +4622,7 @@ jobs:
           MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.
@@ -4690,6 +4752,8 @@ jobs:
           AUTO_MERGE_CHECKS_POLL_MAX_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_MAX_SECONDS || '180' }}
           AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}
           AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -4699,6 +4763,7 @@ jobs:
           MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.

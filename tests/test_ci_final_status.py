@@ -283,7 +283,7 @@ def test_status_steps_are_the_last_steps_of_lint() -> None:
 		"CI_FINAL_STATUS_AGGREGATE_OUTCOME": "${{ steps.ci_require_all_jobs.outcome }}",
 		"CI_FINAL_STATUS_DOCS_ONLY_REQUESTED": "${{ inputs.docs_only == 'true' }}",
 		"CI_FINAL_STATUS_DOCS_ONLY_OUTCOME": "${{ steps.docs_only_verify.outcome }}",
-		"CI_FINAL_STATUS_RUN_KIND": "${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}",
+		"CI_FINAL_STATUS_RUN_KIND": "${{ ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true')) && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}",
 		"CI_FINAL_STATUS_NEEDS_JSON": "${{ toJSON(needs) }}",
 		"CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED": "${{ vars.CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED || 'true' }}",
 	}
@@ -529,3 +529,21 @@ def test_success_state_never_reads_jobs(tmp_path: Path) -> None:
 	_proc, calls = _run(tmp_path, aggregate="success", extra_env=_cancel_env([_job("static-checks", 1)]))
 	assert _posted_state(calls) == "success"
 	assert _jobs_calls(calls) == []
+
+
+# --- activation-log run kind (issue #10489) -----------------------------------
+
+
+def test_activation_log_run_kind_success_has_the_fixed_description(tmp_path: Path) -> None:
+	proc, calls = _run(tmp_path, extra_env={"CI_FINAL_STATUS_RUN_KIND": "activation_log"})
+	assert proc.returncode == 0, proc.stderr
+	assert _posted_state(calls) == "success"
+	assert "description=docs/deploy-activation only: CI not required" in calls[0]
+	assert "context=ci/final" in calls[0]
+	assert f"CI_FINAL_STATUS sha={SHA} state=success outcome=posted run=4242" in proc.stdout.splitlines()
+
+
+def test_activation_log_run_kind_failure_keeps_its_description(tmp_path: Path) -> None:
+	_proc, calls = _run(tmp_path, aggregate="failure", extra_env={"CI_FINAL_STATUS_RUN_KIND": "activation_log"})
+	assert _posted_state(calls) == "failure"
+	assert "description=Final CI failed" in calls[0]

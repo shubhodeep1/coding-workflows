@@ -34,6 +34,22 @@ Subcommands:
           reviewed head and the PR (base...reviewed head) changed the live
           twin. The review commit step restores them (issue #10386). Exit 2 on
           any error; the caller then pushes as before.
+  sync-finish --review-dir DIR: publish a sync that `sync` deferred for the
+          AI security review (issue #10627; see below).
+  premerge-hold --git-dir DIR --base SHA --head SHA --head-ref REF
+          --head-repo OWNER/NAME --repository OWNER/NAME [--author-login L
+          --author-type T --author-association A --title=T]: before an open PR
+          merges, print one JSON line {"outcome": "held|clear|exempt|error",
+          "reason", "paths", "inherited"} (issue #10612). A PR the provenance
+          gate would not authorize (`is_pipeline_head_ref`,
+          `is_foreign_head_repo`, `is_bot_author`, `is_untrusted_author`,
+          `pr_commit_subject_refusal` on merge_base..head, the provenance
+          commit cap on the drifted paths' template commits since their live
+          copies last changed, a pipeline marker in the PR title) is held when it changed a template and left
+          the live copy different (`pending_template_split`); drift inherited
+          from the base is only counted. Exit 0 for held, clear and exempt, 2
+          for error (the caller fails closed). Logs
+          `CLAUDE_LIVE_SYNC premerge_hold outcome= reason= paths= inherited=`.
 
 `sync` runs from `.github/workflows/sync-claude-live-copies.yml` on pushes to
 main that touch `workflow-templates/.claude/**`. It fails open: an unreachable `before` commit (first push,
@@ -54,19 +70,40 @@ followed by 1-3 pages per distinct merged PR and one open-PR lookup per
 nonempty group. Only PR creation uses REST, at most once for each of the
 authorized and held groups (two REST calls total).
 
-Log lines start with `CLAUDE_LIVE_SYNC`.
+Auto-approval of held paths (issue #10627): with
+`CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED` unset, empty or `true`, `sync` runs the
+deterministic tripwires of scripts/claude_live_sync_auto_approve.py on every
+held path. A tripwire hit (or a push that also changed the gate itself) keeps
+today's held draft PR, with an `Auto-approval:` line in its body. When every
+path passes, `sync` publishes nothing: it writes a review bundle and
+`state.json` (schema `claude_live_sync_review.v1`, hash-bound) under
+CLAUDE_LIVE_SYNC_REVIEW_DIR (default `$RUNNER_TEMP/claude-live-sync-review`) and
+the step output `review_pending=true`. The workflow's credential-free review
+step asks one model for a verdict; `sync-finish` re-checks the bundle, parses
+the verdict strictly and publishes: `approve` puts every path on the
+auto-merge-eligible branch and posts one PR comment; anything else publishes
+the held draft as before. All or nothing across held paths. `false` turns the
+whole step off; any other value also turns it off (`skip reason=invalid_switch`).
+The auto-approval adds at most one REST call (the PR comment) per approved run
+and no GraphQL read.
+
+Log lines start with `CLAUDE_LIVE_SYNC` (auto-approval lines with
+`CLAUDE_LIVE_SYNC_AUTO_APPROVE`).
 """
 
 from __future__ import annotations
 
 import argparse
 import filecmp
+import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -88,6 +125,11 @@ TRUSTED_AUTHOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 SYNC_COMMIT_IDENTITY = ("-c", "user.name=github-actions[bot]", "-c", "user.email=github-actions[bot]@users.noreply.github.com")
 PUSH_DETAIL_MAX = 300
 URL_CREDENTIALS_RE = re.compile(r"(://)[^/@\s]+@")
+AUTO_APPROVE_SWITCH = "CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED"
+AUTO_APPROVE_LOG_PREFIX = "CLAUDE_LIVE_SYNC_AUTO_APPROVE"
+AUTO_APPROVE_COMMENT_MARKER = "<!-- claude-live-sync-auto-approve:v1 -->"
+REVIEW_STATE_SCHEMA = "claude_live_sync_review.v1"
+REVIEW_REPLY_MAX_BYTES = 1024 * 1024
 
 
 def log(message: str) -> None:
@@ -208,6 +250,35 @@ def plan(root: Path, before: str, after: str, *, recover_both_changed: bool = Tr
 			else:
 				log(f"both_changed path={LIVE_PREFIX}{relative} action=left_for_parity")
 	return paths
+
+
+def is_pipeline_head_ref(ref: object) -> bool:
+	"""True when <ref> is a pipeline head branch the provenance gate never authorizes."""
+	return isinstance(ref, str) and bool(PIPELINE_HEAD_RE.match(ref))
+
+
+def is_foreign_head_repo(head_repo: object, repository: str) -> bool:
+	"""True when the PR head repository name is not <repository> (casefold); a missing name is foreign."""
+	return not isinstance(head_repo, str) or head_repo.casefold() != repository.casefold()
+
+
+def is_bot_author(user_type: object, login: object) -> bool:
+	"""True when the PR author is not a plain `User` or its login ends in `[bot]` (the gate's bot_author)."""
+	return user_type != "User" or not isinstance(login, str) or login.lower().endswith("[bot]")
+
+
+def is_untrusted_author(association: object) -> bool:
+	"""True when the PR author association is not OWNER/MEMBER/COLLABORATOR (the gate's untrusted_author)."""
+	return not isinstance(association, str) or association not in TRUSTED_AUTHOR_ASSOCIATIONS
+
+
+def pr_commit_subject_refusal(subject: str) -> str:
+	"""The gate's refusal for one PR commit subject: pr_commit_marker, squashed_pr_commit or ""."""
+	if PIPELINE_MARKER_RE.match(subject):
+		return "pr_commit_marker"
+	if SQUASHED_PR_RE.search(subject):
+		return "squashed_pr_commit"
+	return ""
 
 
 def _gh_json(*args: str) -> object:
@@ -389,7 +460,7 @@ def _commit_authorization(
 			head = pr.get("head")
 			if not isinstance(number, int) or isinstance(number, bool) or number <= 0 or not isinstance(head, dict) or not isinstance(head.get("ref"), str):
 				raise ValueError("invalid merged PR")
-			if PIPELINE_HEAD_RE.match(head["ref"]):
+			if is_pipeline_head_ref(head["ref"]):
 				return False, "pipeline_branch", str(number)
 			base = pr.get("base")
 			if not isinstance(base, dict) or not isinstance(base.get("ref"), str):
@@ -401,15 +472,15 @@ def _commit_authorization(
 				return False, "foreign_head_repo", str(number)
 			if not isinstance(head_repo.get("full_name"), str):
 				raise ValueError("invalid head repository")  # noqa: TRY004 - malformed API data holds the path
-			if head_repo["full_name"].casefold() != repository.casefold():
+			if is_foreign_head_repo(head_repo["full_name"], repository):
 				return False, "foreign_head_repo", str(number)
 			user = pr.get("user")
 			if not isinstance(user, dict) or not isinstance(user.get("login"), str):
 				raise ValueError("invalid PR author")  # noqa: TRY004 - malformed API data holds the path
-			if user.get("type") != "User" or user["login"].lower().endswith("[bot]"):
+			if is_bot_author(user.get("type"), user["login"]):
 				return False, "bot_author", str(number)
 			association = pr.get("author_association")
-			if not isinstance(association, str) or association not in TRUSTED_AUTHOR_ASSOCIATIONS:
+			if is_untrusted_author(association):
 				return False, "untrusted_author", str(number)
 		for pr in merged:
 			number = pr["number"]
@@ -437,10 +508,9 @@ def _commit_authorization(
 				if not isinstance(message, str) or not message:
 					raise ValueError("invalid PR commit subject")
 				pr_subject = message.splitlines()[0]
-				if PIPELINE_MARKER_RE.match(pr_subject):
-					return False, "pr_commit_marker", str(number)
-				if SQUASHED_PR_RE.search(pr_subject):
-					return False, "squashed_pr_commit", str(number)
+				subject_refusal = pr_commit_subject_refusal(pr_subject)
+				if subject_refusal:
+					return False, subject_refusal, str(number)
 	except (subprocess.CalledProcessError, OSError, ValueError):
 		return False, "api_failed", "none"
 	return True, "", str(merged[0]["number"])
@@ -656,18 +726,34 @@ def _open_or_refresh_pr(repository: str, owner: str, branch: str, base: str, tit
 	return number
 
 
-def _write_outputs(held_pr: int | None, held: dict[str, tuple[str, str, str]]) -> None:
+def _write_outputs(
+	held_pr: int | None, held: dict[str, tuple[str, str, str]], *, held_detail: str = "", auto_approved: bool = False,
+) -> None:
 	output = os.environ.get("GITHUB_OUTPUT")
 	if not output:
 		return
 	summary = "; ".join(f"{LIVE_PREFIX}{relative} ({reason}, commit {sha}, PR {pr})" for relative, (reason, sha, pr) in held.items())
 	summary = "".join(char for char in summary if 32 <= ord(char) <= 126)[:1500]
+	detail = " | ".join(held_detail.split(" | ")[:5]) if held_detail else ""
+	detail = "".join(char for char in detail if 32 <= ord(char) <= 126)[:700]
 	with open(output, "a", encoding="utf-8") as stream:
-		stream.write(f"held={'true' if held else 'false'}\nheld_pr={held_pr or ''}\nheld_summary={summary}\n")
+		stream.write(
+			f"held={'true' if held else 'false'}\nheld_pr={held_pr or ''}\nheld_summary={summary}\n"
+			f"held_detail={detail}\nauto_approved={'true' if auto_approved else 'false'}\n"
+		)
 
 
 def is_security_live_path(relative: str) -> bool:
 	return relative.startswith(SECURITY_LIVE_PREFIXES) or relative in SECURITY_LIVE_FILES
+
+
+def _unsafe_sync_branch(root: Path, branch: str, base: str) -> bool:
+	return (
+		branch == base
+		or branch.endswith(HELD_BRANCH_SUFFIX)
+		or (branch != DEFAULT_SYNC_BRANCH and not branch.startswith(DEFAULT_SYNC_BRANCH + "-"))
+		or _git(root, "check-ref-format", "--branch", branch, check=False).returncode != 0
+	)
 
 
 def sync(root: Path, before: str, after: str, *, dry_run: bool, keep_committed_security_paths: bool = False) -> int:
@@ -687,12 +773,7 @@ def sync(root: Path, before: str, after: str, *, dry_run: bool, keep_committed_s
 	repository = os.environ.get("GITHUB_REPOSITORY", "")
 	branch = os.environ.get("SYNC_BRANCH") or DEFAULT_SYNC_BRANCH
 	base = os.environ.get("BASE_BRANCH") or "main"
-	if not dry_run and (
-		branch == base
-		or branch.endswith(HELD_BRANCH_SUFFIX)
-		or (branch != DEFAULT_SYNC_BRANCH and not branch.startswith(DEFAULT_SYNC_BRANCH + "-"))
-		or _git(root, "check-ref-format", "--branch", branch, check=False).returncode != 0
-	):
+	if not dry_run and _unsafe_sync_branch(root, branch, base):
 		log("error reason=unsafe_sync_branch")
 		return 1
 	if dry_run:
@@ -714,14 +795,49 @@ def sync(root: Path, before: str, after: str, *, dry_run: bool, keep_committed_s
 		previous_shas[target_branch], additional = carried
 		paths.extend(path for path in additional if path not in paths)
 	authorized, held = _classify_paths(root, paths, after, repository, base_branch=base)
+	held_note = ""
+	held_detail = ""
+	if held:
+		# Issue #10627: tripwires first; when every held path passes, defer to
+		# the credential-free review step and publish nothing here.
+		deferred, held_note, held_detail = _auto_approve_gate(
+			root, before, after, branch=branch, base=base, authorized=authorized, held=held, previous_shas=previous_shas,
+		)
+		if deferred:
+			return 0
+	held_pr = _publish(
+		root, repository=repository, branch=branch, base=base, after=after,
+		authorized=authorized, held=held, previous_shas=previous_shas, held_note=held_note,
+	)
+	if held_pr is None:
+		return 1
+	_write_outputs(held_pr or None, held, held_detail=held_detail)
+	return 0
+
+
+def _publish(
+	root: Path, *, repository: str, branch: str, base: str, after: str,
+	authorized: list[str], held: dict[str, tuple[str, str, str]], previous_shas: dict[str, str],
+	approval: dict[str, object] | None = None, held_note: str = "",
+) -> int | None:
+	"""Push and open/refresh the authorized PR, then the held draft PR.
+
+	Returns the held PR number (0 when nothing is held) or None on error.
+	With `approval` unset and `held_note` empty this is the pre-#10627 flow.
+	"""
 	short_after = after[:12]
 	owner = repository.split("/", 1)[0]
 	if authorized:
+		approved_paths = approval.get("paths", {}) if approval else {}
+		approval_lines = "".join(
+			f"- .claude/{relative} (+{added}/-{removed})\n" for relative, (added, removed) in approved_paths.items()
+		) if approval else ""
 		message = (
 			f"chore(.claude): sync live copies with their templates after {short_after}\n\n"
 			"The pipeline's editors cannot edit .claude/**. Copy the templates for:\n\n"
 			+ "".join(f"- .claude/{relative}\n" for relative in authorized)
 			+ "\nCopied by scripts/sync_claude_live_copies.py (sync-claude-live-copies.yml).\n"
+			+ (f"\nAuto-approved (tripwires pass; AI security review approve):\n{approval_lines}" if approval else "")
 		)
 		body = (
 			"Syncs live `.claude/` copies with their `workflow-templates/.claude/` templates "
@@ -730,32 +846,378 @@ def sync(root: Path, before: str, after: str, *, dry_run: bool, keep_committed_s
 			+ "\nThe pipeline's editors cannot edit `.claude/**`, so a template-only change leaves this repo's own copy "
 			"behind and fails the parity tests on every PR. Opened by `scripts/sync_claude_live_copies.py` from the "
 			"`sync-claude-live-copies.yml` workflow.\n"
+			+ (f"\nAuto-approved (tripwires pass; AI security review approve):\n\n{approval_lines}" if approval else "")
 		)
-		if _open_or_refresh_pr(
+		number = _open_or_refresh_pr(
 			repository, owner, branch, base, f"chore(.claude): sync live copies with their templates ({short_after})", body,
 			draft=False, relatives=authorized,
 			push=lambda: _commit_and_push(root, branch, after, authorized, previous_shas[branch], message),
-		) is None:
-			return 1
-	held_pr: int | None = None
+		)
+		if number is None:
+			return None
+		if approval:
+			_post_auto_approve_comment(repository, number, short_after, approval)
+	held_pr = 0
 	if held:
 		held_branch = branch + HELD_BRANCH_SUFFIX
 		held_paths = list(held)
 		held_lines = "".join(f"- `.claude/{relative}`: {reason} (commit {sha}, PR {pr})\n" for relative, (reason, sha, pr) in held.items())
+		safe_note = _ascii(held_note, 300)
 		held_body = (
 			f"Template changes after `{short_after}` require human approval:\n\n{held_lines}\n"
 			"Held as a draft because the template change did not come from an authorized source "
 			"(sync-claude-live-copies.yml provenance gate). Verify the diff, then mark ready or merge by hand.\n"
+			+ (f"\n{safe_note}\n" if safe_note else "")
 		)
 		held_message = f"chore(.claude): HELD sync of live copies ({short_after})\n\n{held_lines}"
-		held_pr = _open_or_refresh_pr(
+		number = _open_or_refresh_pr(
 			repository, owner, held_branch, base, f"chore(.claude): HELD sync of live copies ({short_after})", held_body,
 			draft=True, relatives=held_paths,
 			push=lambda: _commit_and_push(root, held_branch, after, held_paths, previous_shas[held_branch], held_message),
 		)
+		if number is None:
+			return None
+		held_pr = number
+	return held_pr
+
+
+def _ascii(text: str, limit: int) -> str:
+	return "".join(char for char in text if 32 <= ord(char) <= 126)[:limit]
+
+
+def _auto_log(message: str) -> None:
+	print(f"{AUTO_APPROVE_LOG_PREFIX} {message}", file=sys.stderr)
+
+
+_AUTO_APPROVE_MODULE: object | None = None
+
+
+def _auto_approve_module() -> object | None:
+	"""Load scripts/claude_live_sync_auto_approve.py next to this script; None when it cannot load."""
+	global _AUTO_APPROVE_MODULE
+	if _AUTO_APPROVE_MODULE is None:
+		try:
+			spec = importlib.util.spec_from_file_location("claude_live_sync_auto_approve", Path(__file__).resolve().parent / "claude_live_sync_auto_approve.py")
+			if spec is None or spec.loader is None:
+				return None
+			module = importlib.util.module_from_spec(spec)
+			sys.modules.setdefault(spec.name, module)
+			spec.loader.exec_module(module)
+		except Exception:  # noqa: BLE001 - an unloadable gate keeps everything held
+			return None
+		_AUTO_APPROVE_MODULE = module
+	return _AUTO_APPROVE_MODULE
+
+
+def _auto_approve_switch() -> bool:
+	# Unset, empty or `true` (any case) is on; `false` is off; anything else
+	# is also off (holding is the safe direction) and says so.
+	value = (os.environ.get(AUTO_APPROVE_SWITCH) or "").strip().lower()
+	if value in ("", "true"):
+		return True
+	_auto_log(f"skip reason={'disabled' if value == 'false' else 'invalid_switch'}")
+	return False
+
+
+def _diff_summary(result: object, limit: int = 3) -> str:
+	"""Up to `limit` added lines of one path's diff, from the tripwire line when set, as one ASCII line."""
+	added: list[tuple[int, str]] = []
+	number = 0
+	in_hunk = False
+	for line in result.diff.split("\n"):
+		hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line)
+		if hunk:
+			number, in_hunk = int(hunk.group(1)), True
+		elif in_hunk and line.startswith("+"):
+			added.append((number, line[1:]))
+			number += 1
+		elif in_hunk and not line.startswith("-"):
+			number += 1
+	start = next((index for index, (line_number, _text) in enumerate(added) if result.line and line_number >= result.line), 0)
+	# Untrusted template text: one line, printable ASCII, no segment separator.
+	return " / ".join(_ascii(" ".join(text.split()), 60).replace("|", "/") for _number, text in added[start:start + limit])
+
+
+def _held_detail(results: dict[str, object], review_segment: str = "") -> str:
+	# Issue #10627: the alert names the tripwire or review reason plus a short
+	# diff summary (the first added lines of the tripped, else first, path).
+	segments: list[str] = []
+	for relative, result in list(results.items())[:2]:
+		segment = f"{LIVE_PREFIX}{relative} +{result.added}/-{result.removed} tripwire={result.rule or 'pass'}"
+		if result.line:
+			segment += f" line {result.line}"
+		segments.append(segment)
+	if review_segment:
+		segments.append(review_segment)
+	if results:
+		relative, result = next(((path, item) for path, item in results.items() if item.rule), next(iter(results.items())))
+		summary = _diff_summary(result)
+		if summary:
+			segments.append(f"diff {LIVE_PREFIX}{relative}: {summary}")
+	return " | ".join(segments[:5])
+
+
+def _review_dir_path() -> Path:
+	configured = os.environ.get("CLAUDE_LIVE_SYNC_REVIEW_DIR")
+	if configured:
+		return Path(configured)
+	return Path(os.environ.get("RUNNER_TEMP") or "/tmp") / "claude-live-sync-review"
+
+
+def _prepare_review_dir(root: Path) -> Path | None:
+	review_dir = _review_dir_path()
+	try:
+		if review_dir.is_symlink():
+			_auto_log("error reason=review_dir_symlink")
+			return None
+		resolved_root = root.resolve()
+		resolved_dir = review_dir.resolve()
+		if resolved_dir == resolved_root or resolved_dir in resolved_root.parents or resolved_root in resolved_dir.parents:
+			_auto_log("error reason=review_dir_overlaps_checkout")
+			return None
+		if review_dir.exists():
+			shutil.rmtree(review_dir)
+		review_dir.mkdir(mode=0o700, parents=True)
+		os.chmod(review_dir, 0o700)
+		(review_dir / "bundle").mkdir(mode=0o700)
+	except OSError:
+		_auto_log("error reason=review_dir_unavailable")
+		return None
+	return review_dir
+
+
+def _sha256_file(path: Path) -> str:
+	return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_review_bundle(
+	root: Path, review_dir: Path, results: dict[str, object], *, before: str, after: str, branch: str, base: str,
+	authorized: list[str], held: dict[str, tuple[str, str, str]], previous_shas: dict[str, str],
+) -> None:
+	manifest: list[dict[str, object]] = []
+	paths_state: dict[str, dict[str, str]] = {}
+	for index, (relative, result) in enumerate(results.items()):
+		diff_file = f"{index:03d}.diff"
+		(review_dir / "bundle" / diff_file).write_text(result.diff, encoding="utf-8")
+		manifest.append({"path": relative, "diff": diff_file, "added": result.added, "removed": result.removed})
+		paths_state[relative] = {
+			"template_sha256": _sha256_file(root / TEMPLATE_PREFIX / relative),
+			"live_sha256": _sha256_file(root / LIVE_PREFIX / relative),
+			"diff_sha256": hashlib.sha256(result.diff.encode("utf-8")).hexdigest(),
+			"diff": diff_file,
+		}
+	(review_dir / "bundle" / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+	state = {
+		"schema": REVIEW_STATE_SCHEMA, "before": before, "after": after, "branch": branch, "base": base,
+		"authorized": list(authorized), "held": {relative: list(entry) for relative, entry in held.items()},
+		"previous_shas": dict(previous_shas), "paths": paths_state,
+	}
+	(review_dir / "state.json").write_text(json.dumps(state, indent=1) + "\n", encoding="utf-8")
+
+
+def _auto_approve_gate(
+	root: Path, before: str, after: str, *, branch: str, base: str, authorized: list[str],
+	held: dict[str, tuple[str, str, str]], previous_shas: dict[str, str],
+) -> tuple[bool, str, str]:
+	"""Run the tripwires on held paths. Returns (deferred, held PR note, held detail)."""
+	if not _auto_approve_switch():
+		return False, "", ""
+	helper = _auto_approve_module()
+	if helper is None:
+		for relative in held:
+			_auto_log(f"path={LIVE_PREFIX}{relative} tripwire=helper_unavailable review=skipped outcome=held")
+		return False, "Auto-approval: tripwire=helper_unavailable", "tripwire=helper_unavailable"
+	changed = changed_files(root, before, after)
+	# Issue #10627 D5: a push that also changed the gate itself is held, and
+	# an unknown change set counts as changed (fail closed).
+	gate_changed = changed is None or any(path in changed for path in helper.GATE_PATHS)
+	results = helper.evaluate_paths(root, list(held), gate_changed=gate_changed)
+	tripped = [(relative, result) for relative, result in results.items() if result.rule]
+	if tripped:
+		for relative, result in results.items():
+			helper.log_decision(relative, result.rule, "skipped", "held")
+		relative, result = tripped[0]
+		note = f"Auto-approval: tripwire={result.rule} path={LIVE_PREFIX}{relative}" + (f" line={result.line}" if result.line else "")
+		return False, note, _held_detail(results)
+	review_dir = _prepare_review_dir(root)
+	if review_dir is not None:
+		try:
+			_write_review_bundle(
+				root, review_dir, results, before=before, after=after, branch=branch, base=base,
+				authorized=authorized, held=held, previous_shas=previous_shas,
+			)
+		except (OSError, ValueError, TypeError):
+			_auto_log("error reason=review_bundle_write_failed")
+			review_dir = None
+	if review_dir is None:
+		for relative in results:
+			helper.log_decision(relative, None, "error", "held")
+		segment = "review=error reason=review_dir_unavailable"
+		return False, f"Auto-approval: {segment}", _held_detail(results, segment)
+	output = os.environ.get("GITHUB_OUTPUT")
+	if output:
+		with open(output, "a", encoding="utf-8") as stream:
+			stream.write("review_pending=true\n")
+	_auto_log(f"review_pending paths={len(results)} authorized={len(authorized)}")
+	return True, "", ""
+
+
+def _post_auto_approve_comment(repository: str, number: int, short_after: str, approval: dict[str, object]) -> None:
+	"""Record the auto-approval on the PR; a failure is logged, never fatal (the commit message keeps the record)."""
+	lines = [
+		AUTO_APPROVE_COMMENT_MARKER,
+		f"Auto-approved `.claude/` live-copy sync after `{short_after}` (issue #10627).",
+		"",
+	]
+	for relative, (added, removed) in approval.get("paths", {}).items():
+		lines.append(f"- `{LIVE_PREFIX}{_ascii(relative, 200)}`: tripwire=pass (+{added}/-{removed})")
+	lines.extend(["", "AI security review verdict: approve", "", "```text"])
+	for reason in list(approval.get("reasons", []))[:5]:
+		lines.append(_ascii(str(reason), 1000).replace("@", "(at)").replace("`", "")[:200])
+	lines.append("```")
+	try:
+		_gh_json("-X", "POST", f"repos/{repository}/issues/{number}/comments", "-f", "body=" + "\n".join(lines) + "\n")
+	except (subprocess.CalledProcessError, OSError, ValueError):
+		_auto_log(f"comment pr={number} outcome=failed")
+		return
+	_auto_log(f"comment pr={number} outcome=posted")
+
+
+def _load_review_state(root: Path, review_dir: Path) -> dict | None:
+	try:
+		if review_dir.is_symlink() or (review_dir / "state.json").is_symlink():
+			return None
+		state = json.loads((review_dir / "state.json").read_text(encoding="utf-8"))
+		pairs = set(paired_paths(root))
+	except (OSError, ValueError):
+		return None
+	if not isinstance(state, dict) or state.get("schema") != REVIEW_STATE_SCHEMA:
+		return None
+	before, after, branch, base = (state.get(key) for key in ("before", "after", "branch", "base"))
+	if not isinstance(after, str) or not REVIEW_GUARD_SHA_RE.fullmatch(after):
+		return None
+	if not isinstance(before, str) or not re.fullmatch(r"[0-9a-f]{0,64}", before):
+		return None
+	if not isinstance(branch, str) or not isinstance(base, str) or not base or _unsafe_sync_branch(root, branch, base):
+		return None
+	authorized, held, previous, paths = (state.get(key) for key in ("authorized", "held", "previous_shas", "paths"))
+	if not isinstance(authorized, list) or not all(isinstance(path, str) and path in pairs for path in authorized):
+		return None
+	if (
+		not isinstance(held, dict) or not held
+		or not all(
+			path in pairs and isinstance(entry, list) and len(entry) == 3 and all(isinstance(item, str) for item in entry)
+			for path, entry in held.items()
+		)
+		or set(authorized) & set(held)
+	):
+		return None
+	if (
+		not isinstance(previous, dict)
+		or set(previous) != {branch, branch + HELD_BRANCH_SUFFIX}
+		or not all(isinstance(sha, str) and (sha == "" or REVIEW_GUARD_SHA_RE.fullmatch(sha)) for sha in previous.values())
+	):
+		return None
+	if not isinstance(paths, dict) or set(paths) != set(held):
+		return None
+	for entry in paths.values():
+		if (
+			not isinstance(entry, dict)
+			or not all(isinstance(entry.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", entry[key]) for key in ("template_sha256", "live_sha256", "diff_sha256"))
+			or not isinstance(entry.get("diff"), str)
+			or not re.fullmatch(r"\d{3}\.diff", entry["diff"])
+		):
+			return None
+	return state
+
+
+def _bundle_matches(root: Path, review_dir: Path, state: dict, results: dict[str, object]) -> bool:
+	try:
+		if _git(root, "rev-parse", "HEAD", check=False).stdout.strip() != state["after"]:
+			return False
+		for relative, entry in state["paths"].items():
+			result = results[relative]
+			bundle_diff = review_dir / "bundle" / entry["diff"]
+			if (
+				result.rule
+				or bundle_diff.is_symlink()
+				or _sha256_file(root / TEMPLATE_PREFIX / relative) != entry["template_sha256"]
+				or _sha256_file(root / LIVE_PREFIX / relative) != entry["live_sha256"]
+				or hashlib.sha256(result.diff.encode("utf-8")).hexdigest() != entry["diff_sha256"]
+				or _sha256_file(bundle_diff) != entry["diff_sha256"]
+			):
+				return False
+	except (OSError, KeyError, subprocess.SubprocessError):
+		return False
+	return True
+
+
+def _review_verdict(helper: object, review_dir: Path) -> tuple[str, str, list[str]]:
+	try:
+		if (review_dir / "review_result.json").is_symlink():
+			return "error", "result_missing", []
+		recorded = json.loads((review_dir / "review_result.json").read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return "error", "result_missing", []
+	engine_rc = recorded.get("engine_rc") if isinstance(recorded, dict) else None
+	if not isinstance(engine_rc, int) or isinstance(engine_rc, bool):
+		return "error", "result_missing", []
+	if engine_rc in (124, 137):
+		return "error", "timeout", []
+	if engine_rc != 0:
+		return "error", "engine_failed", []
+	reply = review_dir / "reply.txt"
+	try:
+		text = None if reply.is_symlink() else reply.read_bytes()[:REVIEW_REPLY_MAX_BYTES].decode("utf-8", errors="replace")
+	except OSError:
+		text = None
+	return helper.parse_review_reply(text)
+
+
+def sync_finish(root: Path, review_dir: Path) -> int:
+	"""Publish a deferred sync after the review step (issue #10627)."""
+	state = _load_review_state(root, review_dir)
+	if state is None:
+		log("error reason=bad_review_state")
+		return 1
+	repository = os.environ.get("GITHUB_REPOSITORY", "")
+	if not repository or "/" not in repository:
+		log("error reason=missing_repository")
+		return 1
+	held = {relative: (entry[0], entry[1], entry[2]) for relative, entry in state["held"].items()}
+	authorized = list(state["authorized"])
+	helper = _auto_approve_module()
+	verdict, reason, reasons = "error", "helper_unavailable", []
+	results: dict[str, object] = {}
+	if helper is not None:
+		results = helper.evaluate_paths(root, list(held))
+		if _bundle_matches(root, review_dir, state, results):
+			verdict, reason, reasons = _review_verdict(helper, review_dir)
+		else:
+			reason = "bundle_mismatch"
+	approved = verdict == "approve"
+	for relative in held:
+		result = results.get(relative)
+		rule = result.rule if result is not None else "helper_unavailable"
+		_auto_log(f"path={LIVE_PREFIX}{relative} tripwire={rule or 'pass'} review={verdict} outcome={'approved' if approved else 'held'}")
+	common = {"repository": repository, "branch": state["branch"], "base": state["base"], "after": state["after"], "previous_shas": state["previous_shas"]}
+	if approved:
+		approval = {"paths": {relative: (results[relative].added, results[relative].removed) for relative in held}, "reasons": reasons}
+		held_pr = _publish(root, authorized=authorized + [relative for relative in held if relative not in authorized], held={}, approval=approval, **common)
 		if held_pr is None:
 			return 1
-	_write_outputs(held_pr, held)
+		_write_outputs(None, {}, auto_approved=True)
+		return 0
+	segment = f"review={verdict} reason={reason}"
+	if reasons:
+		# The reviewer's own words (untrusted model text): one ASCII line, no
+		# mentions, code spans or segment separators, capped.
+		said = _ascii("; ".join(str(item) for item in reasons[:3]), 160)
+		segment += " reviewer: " + said.replace("@", "(at)").replace("`", "").replace("|", "/")
+	held_pr = _publish(root, authorized=authorized, held=held, held_note=f"Auto-approval: {segment}", **common)
+	if held_pr is None:
+		return 1
+	_write_outputs(held_pr or None, held, held_detail=_held_detail(results, segment) if results else segment)
 	return 0
 
 
@@ -856,6 +1318,321 @@ def review_twin_guard(root: Path, reviewed_head: str, base: str) -> list[str]:
 	return withheld
 
 
+PENDING_BASE_RE = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def _drift_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+	"""git with fsmonitor and hooks off (moved from tests/claude_template_drift.py `_git`)."""
+	return subprocess.run(
+		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+		cwd=root, capture_output=True, check=False,
+	)
+
+
+def _blob_at(root: Path, commit: str, path: str) -> tuple[str, bytes] | None:
+	"""(mode, content) of path at commit, or None when it does not exist."""
+	tree = _drift_git(root, "ls-tree", commit, "--", path)
+	if tree.returncode != 0:
+		raise RuntimeError("git ls-tree failed")
+	line = tree.stdout.decode("utf-8", "replace").strip()
+	if not line:
+		return None
+	mode = line.split(None, 1)[0]
+	show = _drift_git(root, "show", f"{commit}:{path}")
+	if show.returncode != 0:
+		raise RuntimeError("git show failed")
+	return mode, show.stdout
+
+
+def _drifted_at(root: Path, commit: str, relative: str) -> bool:
+	template = _blob_at(root, commit, TEMPLATE_PREFIX + relative)
+	if template is None:
+		return False
+	return template != _blob_at(root, commit, LIVE_PREFIX + relative)
+
+
+def pending_template_split(root: Path, base: str) -> tuple[set[str], set[str]]:
+	"""(pr_caused, inherited) drift of the checkout at <root> against <base> (issue #10612).
+
+	pr_caused: drifted paths (`mismatched`) whose template this checkout's
+	`base...HEAD` changed, minus paths whose live copy it changed too (the
+	#8405 both-changed state). inherited: the other drifted paths that were
+	already drifted at <base>. Their union is what
+	`tests/claude_template_drift.py::pending_template_paths` tolerates. Raises
+	on any error, so every caller fails closed.
+	"""
+	if not isinstance(base, str) or not PENDING_BASE_RE.match(base):
+		raise ValueError("invalid base commit")
+	drift = set(mismatched(root))
+	if not drift:
+		return set(), set()
+	diff = _drift_git(root, "diff", "--name-only", f"{base}...HEAD", "--", TEMPLATE_PREFIX, LIVE_PREFIX)
+	if diff.returncode != 0:
+		raise RuntimeError("git diff failed")
+	diff_lines = diff.stdout.decode("utf-8", "replace").splitlines()
+	changed = {line[len(TEMPLATE_PREFIX):] for line in diff_lines if line.startswith(TEMPLATE_PREFIX)}
+	# `.claude/` is not a prefix of `workflow-templates/.claude/`, so a line
+	# lands in at most one of the two sets.
+	live_changed = {line[len(LIVE_PREFIX):] for line in diff_lines if line.startswith(LIVE_PREFIX)}
+	pr_caused = {relative for relative in drift if relative in changed and relative not in live_changed}
+	inherited = {relative for relative in drift if relative not in changed and _drifted_at(root, base, relative)}
+	return pr_caused, inherited
+
+
+PREMERGE_PATH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+PREMERGE_MAX_PATHS = 50
+# The gate's pr_commits_truncated threshold (total_count >= 250).
+PREMERGE_MAX_COMMITS = 250
+PREMERGE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+PREMERGE_GIT_TIMEOUT = 120
+
+
+def _premerge_safe_path(path: str) -> bool:
+	return bool(PREMERGE_PATH_RE.match(path)) and ".." not in path.split("/") and ".." not in path
+
+
+def _premerge_git(git_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
+	return subprocess.run(
+		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", f"--git-dir={git_dir}", *args],
+		capture_output=True, text=True, check=False, timeout=PREMERGE_GIT_TIMEOUT,
+	)
+
+
+def _premerge_provenance_commits(git_dir: str, head: str, paths: list[str]) -> dict[str, set[str] | str] | None:
+	"""Per path, the template commits the post-merge sync would vouch for, as `_template_commits` counts them.
+
+	For each path: the template commits in `<last live-copy commit>..head`
+	(or all of head's history when the live copy never existed). The value is
+	that set, or "shallow" when the fetched history stops before what must be
+	counted: the last live-copy commit is a shallow boundary, or a boundary
+	commit is in the counted range (in shallow history a boundary commit
+	appears to add every file it carries, so a template older than the
+	boundary always lands on it; a template added after it counts fully).
+	Returns None on a git error.
+	"""
+	shallow_file = Path(git_dir) / "shallow"
+	try:
+		boundaries = set(shallow_file.read_text(encoding="ascii").split()) if shallow_file.is_file() else set()
+	except (OSError, ValueError):
+		return None
+	counts: dict[str, set[str] | str] = {}
+	for path in paths:
+		try:
+			live = _premerge_git(git_dir, "--literal-pathspecs", "log", "-1", "--format=%H", head, "--", LIVE_PREFIX + path)
+		except (OSError, subprocess.TimeoutExpired):
+			return None
+		live_sha = live.stdout.strip()
+		if live.returncode != 0 or (live_sha and not PENDING_BASE_RE.match(live_sha)):
+			return None
+		if live_sha and live_sha in boundaries:
+			counts[path] = "shallow"
+			continue
+		try:
+			template = _premerge_git(
+				git_dir, "--literal-pathspecs", "log", "--format=%H", f"{live_sha}..{head}" if live_sha else head, "--", TEMPLATE_PREFIX + path,
+			)
+		except (OSError, subprocess.TimeoutExpired):
+			return None
+		if template.returncode != 0:
+			return None
+		found = set(template.stdout.split())
+		counts[path] = "shallow" if found & boundaries else found
+	return counts
+
+
+def premerge_hold(
+	git_dir: str, base: str, head: str, head_ref: str, head_repo: str, repository: str,
+	author_login: str = "", author_type: str = "", author_association: str = "",
+	title: str = "",
+) -> dict:
+	"""Decide the pre-merge `.claude` live-copy hold for one open PR (issue #10612).
+
+	Returns {"outcome": held|clear|exempt|error, "reason", "paths", "inherited"}.
+	The provenance rule is the post-merge gate's own (`_commit_authorization`'s
+	helpers): a PR is exempt only when the gate would authorize its copy-back,
+	i.e. a same-repository, non-pipeline branch (`is_pipeline_head_ref`,
+	`is_foreign_head_repo`) by a plain trusted author (`is_bot_author`,
+	`is_untrusted_author`; a missing author field counts as refused) whose
+	commits in merge_base..head carry no pipeline marker or squashed-PR subject
+	and number fewer than PREMERGE_MAX_COMMITS (`pr_commit_subject_refusal`,
+	read from the fetched history, no API call), whose template commits
+	since each drifted path's live copy last changed (base-side commits
+	included, walked per path over the PR-caused and inherited drifted paths
+	as `_template_commits` / `_classify_paths` do after the merge, so an
+	inherited path over the cap holds only itself) stay
+	within the sync's provenance cap (`CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS`,
+	default DEFAULT_MAX_PROVENANCE_COMMITS; the PR's commits are counted as a
+	merge commit keeps them, so after a squash merge the check is stricter
+	than the gate; a fetched history too shallow to count is held as
+	`provenance_history_shallow`; the hold lifts once the live copies are
+	pushed), and whose
+	title (the squash-merge subject on main) carries no pipeline marker
+	(`pipeline_commit_marker`; an empty title is not checked). Other PRs'
+	merges that the post-merge run also counts are not seen here, so the
+	exemption is the gate's rule for this PR's own history. A held result
+	names at most PREMERGE_MAX_PATHS paths and then carries `omitted` (the
+	number of held paths left out). The drift is `pending_template_split` on a
+	temporary detached worktree of <head>, with the merge base of <base> and
+	<head> as the base, so only drift this PR causes holds it. The PR content
+	is data only: hooks and fsmonitor are off and no PR file is run.
+	"""
+	result: dict = {"outcome": "error", "reason": "invalid_input", "paths": [], "inherited": 0}
+	if (
+		not isinstance(repository, str) or not PREMERGE_REPO_RE.match(repository) or ".." in repository
+		or not isinstance(base, str) or not PENDING_BASE_RE.match(base)
+		or not isinstance(head, str) or not PENDING_BASE_RE.match(head)
+		or not isinstance(head_ref, str) or not head_ref or len(head_ref) > 255
+		or any(not 32 < ord(char) < 127 for char in head_ref)
+		or not isinstance(head_repo, str) or len(head_repo) > 200
+		or any(not isinstance(field, str) or len(field) > 100 for field in (author_login, author_type, author_association))
+		or not isinstance(title, str) or len(title) > 1024
+		or not isinstance(git_dir, str) or not git_dir or not Path(git_dir).is_dir()
+	):
+		return result
+	refusal = ""
+	if is_pipeline_head_ref(head_ref):
+		refusal = "pipeline_branch"
+	elif is_foreign_head_repo(head_repo or None, repository):
+		refusal = "foreign_head_repo"
+	elif is_bot_author(author_type or None, author_login or None):
+		refusal = "bot_author"
+	elif is_untrusted_author(author_association or None):
+		refusal = "untrusted_author"
+	elif title and PIPELINE_MARKER_RE.match(title):
+		refusal = "pipeline_commit_marker"
+	try:
+		merge_base = _premerge_git(git_dir, "merge-base", base, head)
+	except (OSError, subprocess.TimeoutExpired):
+		merge_base = None
+	merge_base_sha = merge_base.stdout.strip() if merge_base is not None and merge_base.returncode == 0 else ""
+	if not PENDING_BASE_RE.match(merge_base_sha):
+		result["reason"] = "merge_base_unavailable"
+		return result
+	try:
+		template_diff = _premerge_git(git_dir, "diff", "--name-only", f"{merge_base_sha}...{head}", "--", TEMPLATE_PREFIX)
+	except (OSError, subprocess.TimeoutExpired):
+		template_diff = None
+	if template_diff is None or template_diff.returncode != 0:
+		result["reason"] = "diff_failed"
+		return result
+	if not template_diff.stdout.strip():
+		result.update(outcome="clear", reason="no_template_change")
+		return result
+	if not refusal:
+		try:
+			commit_log = _premerge_git(git_dir, "log", "--format=%x1e%B", f"{merge_base_sha}..{head}")
+		except (OSError, subprocess.TimeoutExpired):
+			commit_log = None
+		if commit_log is None or commit_log.returncode != 0:
+			result["reason"] = "commits_unavailable"
+			return result
+		messages = commit_log.stdout.split("\x1e")[1:]
+		if len(messages) >= PREMERGE_MAX_COMMITS:
+			refusal = "pr_commits_truncated"
+		for message in messages:
+			if refusal:
+				break
+			refusal = pr_commit_subject_refusal(message.split("\n", 1)[0])
+	cap = DEFAULT_MAX_PROVENANCE_COMMITS
+	if not refusal:
+		# The post-merge `_classify_paths` holds a path once the unique
+		# template commits it must vouch for exceed this cap (same env var
+		# and fallback), so an exemption above it would turn main red. The
+		# count needs the drifted paths, so the drift check below always runs.
+		try:
+			cap = int(os.environ.get("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", str(DEFAULT_MAX_PROVENANCE_COMMITS)))
+		except ValueError:
+			cap = DEFAULT_MAX_PROVENANCE_COMMITS
+		if cap <= 0:
+			cap = DEFAULT_MAX_PROVENANCE_COMMITS
+	scratch = tempfile.mkdtemp(prefix="claude-live-copy-hold.", dir=os.environ.get("RUNNER_TEMP") or None)
+	worktree = os.path.join(scratch, "tree")
+	added = False
+	try:
+		try:
+			added_result = _premerge_git(git_dir, "worktree", "add", "--detach", "--quiet", worktree, head)
+		except (OSError, subprocess.TimeoutExpired):
+			added_result = None
+		if added_result is None or added_result.returncode != 0:
+			result["reason"] = "worktree_failed"
+			return result
+		added = True
+		try:
+			pr_caused, inherited = pending_template_split(Path(worktree), merge_base_sha)
+		except Exception as exc:  # noqa: BLE001 - any drift error fails closed
+			# The type only (no message): the cause shows in the job log
+			# without repository-derived text.
+			log(f"premerge_hold drift_error type={type(exc).__name__}")
+			result["reason"] = "drift_unavailable"
+			return result
+		ordered = sorted(pr_caused)
+		if any(not _premerge_safe_path(path) for path in ordered):
+			result["reason"] = "unsafe_path"
+			return result
+		result["inherited"] = len(inherited)
+		if not refusal and ordered:
+			# Walk the drifted paths as `_classify_paths` does after the merge:
+			# per path, the template commits since its live copy last changed
+			# (base-side commits included); a path whose commits would push the
+			# running set over the cap is held on its own and adds nothing to
+			# the set, so an inherited path over the cap never holds this PR.
+			walked = sorted(pr_caused | inherited)
+			counts = _premerge_provenance_commits(git_dir, head, walked)
+			if counts is None:
+				result["reason"] = "commits_unavailable"
+				return result
+			seen: set[str] = set()
+			budget_unknown = False
+			shallow = False
+			over_cap = False
+			for path in walked:
+				found = counts.get(path)
+				own = path in pr_caused
+				if found == "shallow" or (own and budget_unknown):
+					if own:
+						shallow = True
+						break
+					# An inherited path the history cannot count may or may not
+					# use budget after the merge, so a later PR-caused path
+					# cannot be vouched for.
+					budget_unknown = True
+					continue
+				if not isinstance(found, set) or not found or len(seen | found) > cap:
+					# Post-merge: no_template_commits or provenance_cap_exceeded.
+					over_cap = over_cap or own
+					continue
+				seen |= found
+			if shallow:
+				# The fetched history ends before what must be counted, so the
+				# count cannot be vouched for: hold (the caller fetches deeper
+				# once on this reason).
+				result.update(outcome="held", reason="provenance_history_shallow", paths=ordered[:PREMERGE_MAX_PATHS])
+				if len(ordered) > PREMERGE_MAX_PATHS:
+					result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
+				return result
+			if not over_cap:
+				result.update(outcome="exempt", reason="authorized_branch")
+				return result
+		if ordered:
+			result.update(outcome="held", reason="template_ahead_of_live_copy", paths=ordered[:PREMERGE_MAX_PATHS])
+			if len(ordered) > PREMERGE_MAX_PATHS:
+				result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
+		else:
+			result.update(outcome="clear", reason="no_pr_caused_drift")
+		return result
+	finally:
+		if added:
+			try:
+				_premerge_git(git_dir, "worktree", "remove", "--force", worktree)
+			except (OSError, subprocess.TimeoutExpired):
+				pass
+		shutil.rmtree(scratch, ignore_errors=True)
+		try:
+			_premerge_git(git_dir, "worktree", "prune")
+		except (OSError, subprocess.TimeoutExpired):
+			pass
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--root", default=str(REPO_ROOT))
@@ -868,11 +1645,35 @@ def main(argv: list[str] | None = None) -> int:
 		if name == "sync":
 			command.add_argument("--dry-run", action="store_true")
 			command.add_argument("--keep-committed-security-paths", action="store_true")
+	sync_finish_parser = sub.add_parser("sync-finish")
+	sync_finish_parser.add_argument("--review-dir", required=True)
 	review_guard = sub.add_parser("review-guard")
 	review_guard.add_argument("--reviewed-head", required=True)
 	review_guard.add_argument("--base", required=True)
+	premerge = sub.add_parser("premerge-hold")
+	premerge.add_argument("--git-dir", required=True)
+	premerge.add_argument("--base", required=True)
+	premerge.add_argument("--head", required=True)
+	premerge.add_argument("--head-ref", required=True)
+	premerge.add_argument("--head-repo", default="")
+	premerge.add_argument("--repository", required=True)
+	premerge.add_argument("--author-login", default="")
+	premerge.add_argument("--author-type", default="")
+	premerge.add_argument("--author-association", default="")
+	premerge.add_argument("--title", default="")
 	args = parser.parse_args(argv)
 	root = Path(args.root)
+	if args.command == "premerge-hold":
+		try:
+			hold = premerge_hold(
+				args.git_dir, args.base, args.head, args.head_ref, args.head_repo, args.repository,
+				args.author_login, args.author_type, args.author_association, args.title,
+			)
+		except Exception as exc:  # noqa: BLE001 - any failure is an error outcome (fail closed)
+			hold = {"outcome": "error", "reason": f"exception_{type(exc).__name__}", "paths": [], "inherited": 0}
+		log(f"premerge_hold outcome={hold['outcome']} reason={hold['reason']} paths={len(hold['paths'])} inherited={hold['inherited']}")
+		print(json.dumps(hold, sort_keys=True))
+		return 2 if hold["outcome"] == "error" else 0
 	if args.command == "review-guard":
 		try:
 			withheld = review_twin_guard(root, args.reviewed_head, args.base)
@@ -882,6 +1683,8 @@ def main(argv: list[str] | None = None) -> int:
 		for path in withheld:
 			print(path)
 		return 0
+	if args.command == "sync-finish":
+		return sync_finish(root, Path(args.review_dir))
 	if args.command == "check":
 		drift = mismatched(root)
 		for relative in drift:

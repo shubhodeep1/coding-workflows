@@ -104,6 +104,7 @@ def _bootstrap(tmp_dir: Path) -> Path:
 	{extractor}
 	: > helpers.sh
 	extract_fn '_direct_inflight_review_run_on_branch' >> helpers.sh
+	extract_fn '_direct_inflight_write_runs_stash' >> helpers.sh
 	""")
 	r = _run_bash(script, cwd=tmp_dir)
 	assert r.returncode == 0, f"extraction failed: {r.stderr}\n{r.stdout}"
@@ -111,6 +112,7 @@ def _bootstrap(tmp_dir: Path) -> Path:
 	assert helpers.exists() and helpers.stat().st_size > 0, "helpers.sh not produced"
 	body = helpers.read_text(encoding="utf-8")
 	assert "_direct_inflight_review_run_on_branch()" in body, "missing helper in helpers.sh"
+	assert "_direct_inflight_write_runs_stash()" in body, "missing stash helper in helpers.sh"
 	return helpers
 
 
@@ -285,6 +287,106 @@ def test_empty_or_non_array_payload_fails_open():
 def test_empty_branch_argument_returns_empty():
 	"""No branch -> no check, no call."""
 	assert _run_id(json.dumps([_run("AI Review", databaseId=5)]), branch="") == ""
+
+
+# ---------------------------------------------------------------------------
+# Opt-in listing stash (issue #10503)
+# ---------------------------------------------------------------------------
+
+_STASH_STUBS = r"""
+gh_retry() { "$@"; }
+
+gh() {
+	printf '%s\n' "$*" >> gh_calls.log
+	local is_run=0 is_list=0
+	for arg in "$@"; do
+		[ "${arg}" = "run" ] && is_run=1
+		[ "${arg}" = "list" ] && is_list=1
+	done
+	if [ "${is_run}" = 1 ] && [ "${is_list}" = 1 ]; then
+		printf '%s' "${GH_RUN_LIST_JSON:-[]}"
+		return 0
+	fi
+	printf ''
+	return 0
+}
+
+_pr_named_review_dispatch_runs() {
+	printf 'pr_named\n' >> gh_calls.log
+	printf '%s\n' "${PR_NAMED_JSON:-[]}"
+	return "${PR_NAMED_RC:-0}"
+}
+"""
+
+
+def _run_with_stash(run_list_json: str, use_stash: bool, pr: str = "10462", pr_named_json: str = "[]", pr_named_rc: str = "0"):
+	"""Return (stdout, stderr, stash contents or None, gh call lines)."""
+	with tempfile.TemporaryDirectory() as td:
+		tmp = Path(td)
+		_bootstrap(tmp)
+		(tmp / "gh_calls.log").write_text("", encoding="utf-8")
+		stash = tmp / "stash.json"
+		stash.write_text("", encoding="utf-8")
+		prefix = f"_STALL_DI_RUNS_STASH_FILE='{stash}' " if use_stash else ""
+		body = textwrap.dedent(f"""
+		set -uo pipefail
+		{_STASH_STUBS}
+		source helpers.sh
+		{prefix}_direct_inflight_review_run_on_branch 'ai/issue-10459' '{pr}'
+		""")
+		r = _run_bash(body, cwd=tmp, env={
+			"GH_RUN_LIST_JSON": run_list_json,
+			"PR_NAMED_JSON": pr_named_json,
+			"PR_NAMED_RC": pr_named_rc,
+			"STALL_THRESHOLD_MINUTES": "120",
+			"REVIEW_RUN_MAX_RUNTIME_MINUTES": "250",
+		})
+		assert r.returncode == 0, f"helper exited {r.returncode}: {r.stderr}"
+		content = stash.read_text(encoding="utf-8").strip()
+		calls = [line for line in (tmp / "gh_calls.log").read_text(encoding="utf-8").splitlines() if line.strip()]
+		return r.stdout.strip(), r.stderr, (json.loads(content) if content else None), calls
+
+
+def test_listing_requests_head_binding_fields_in_the_same_call():
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert "--json databaseId,status,name,workflowName,startedAt,createdAt,conclusion,headSha,headBranch,updatedAt,event" in source
+
+
+def test_stash_written_with_both_listings_when_set():
+	completed = _run("AI Review", databaseId=11, status="completed")
+	completed.update({"conclusion": "success", "headSha": "a" * 40})
+	pr_named = [{"databaseId": 12, "status": "completed", "conclusion": "success"}]
+	out, err, stash, calls = _run_with_stash(json.dumps([completed]), True, pr_named_json=json.dumps(pr_named))
+	assert out == ""
+	assert "outcome=no_fresh_review_run" in err
+	assert stash == {"branch": [completed], "pr_named": pr_named}
+	# Same requests as without the stash: one branch listing, one PR-named lookup.
+	assert len([c for c in calls if c.startswith("run list")]) == 1
+	assert calls.count("pr_named") == 1
+
+
+def test_stash_not_written_when_unset_and_contract_unchanged():
+	payload = json.dumps([_run("AI Review", databaseId=11, status="completed")])
+	out_without, err_without, stash, calls_without = _run_with_stash(payload, False)
+	out_with, err_with, _stash, calls_with = _run_with_stash(payload, True)
+	assert stash is None
+	assert out_without == out_with == ""
+	assert err_without == err_with
+	assert calls_without == calls_with
+
+
+def test_stash_branch_only_when_live_run_matched():
+	payload = json.dumps([_run("AI Review", databaseId=555)])
+	out, _err, stash, calls = _run_with_stash(payload, True)
+	assert out == "555"
+	assert stash is not None and stash["pr_named"] is None and stash["branch"][0]["databaseId"] == 555
+	assert "pr_named" not in calls
+
+
+def test_stash_null_branch_when_listing_unavailable():
+	out, _err, stash, _calls = _run_with_stash('{"unexpected": "object"}', True)
+	assert out == "listing-incomplete"
+	assert stash == {"branch": None, "pr_named": None}
 
 
 # ---------------------------------------------------------------------------

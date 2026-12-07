@@ -817,6 +817,16 @@ rewrite_review_issues_without_residuals()
 # The reviewer count comes from the reviewer bundle's per-file sections, never
 # from the consolidator's FLAGGED_BY claim alone. REVIEW_CONVERGENCE_ENABLED=false
 # skips every step below (no file, no log line).
+# Documentation findings (REVIEW_CONVERGENCE_DOCS_ENABLED, default true): the
+# same rule applies from round 1 to a finding whose FILE is a documentation
+# path (changelog.d/, agents.d/, docs/, or README.md). A wording fix there
+# that only one reviewer asked for moved the head, and with it a reviewer
+# panel, a security audit and a full CI run (PR #10462, rounds 1 and 2). Code,
+# workflow, prompt and instruction files keep REVIEW_CONVERGENCE_FROM_ROUND;
+# the security-lens, floor-tag and two-reviewer exemptions apply unchanged.
+# When it demotes a finding in a round below REVIEW_CONVERGENCE_FROM_ROUND, the
+# log line reports applied=0 reason=docs_only; otherwise that round still
+# reports reason=disabled_round.
 review_convergence_load_config()
 {
 	local enabled_raw from_raw min_raw count_raw
@@ -827,6 +837,16 @@ review_convergence_load_config()
 			;;
 		*)
 			REVIEW_CONVERGENCE_ON=1
+			;;
+	esac
+	local docs_raw
+	docs_raw="$(printf '%s' "${REVIEW_CONVERGENCE_DOCS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${docs_raw}" in
+		0|false|no|off)
+			REVIEW_CONVERGENCE_DOCS_ON=0
+			;;
+		*)
+			REVIEW_CONVERGENCE_DOCS_ON=1
 			;;
 	esac
 	from_raw="${REVIEW_CONVERGENCE_FROM_ROUND:-3}"
@@ -896,6 +916,7 @@ review_convergence_classify()
 	fi
 	if ! gawk -v apply_round="${REVIEW_CONVERGENCE_ROUND}" -v from_round="${REVIEW_CONVERGENCE_FROM}" \
 		-v min_reviewers="${REVIEW_CONVERGENCE_MIN}" -v tolerance=3 -v force_reason="${force_reason}" \
+		-v docs_on="${REVIEW_CONVERGENCE_DOCS_ON}" \
 		-v adv_out="${conv_tmp_dir}/advisory.tsv" -v stats_out="${conv_tmp_dir}/stats.txt" '
 		function trim(s) {
 			sub(/^[[:space:]]+/, "", s)
@@ -1096,16 +1117,27 @@ review_convergence_classify()
 				}
 			}
 			applied = 0
+			# Documentation paths only, in a round below from_round.
+			docs_applied = 0
 			if (force_reason != "") {
 				reason = force_reason
 			} else if (apply_round + 0 < from_round + 0) {
 				reason = "disabled_round"
+				if (docs_on + 0 == 1 && panel >= min_reviewers + 1) {
+					docs_applied = 1
+				}
 			} else if (panel < min_reviewers + 1) {
 				reason = "panel_too_small"
 			} else {
 				applied = 1
 				reason = "applied"
 			}
+		}
+		# Documentation paths the round-1 rule covers. Instruction and prompt
+		# files (CLAUDE.md, agents.md, codex.md, prompts/) change behaviour and
+		# are not in this list.
+		function is_doc_path(f) {
+			return (f ~ /^(changelog\.d|agents\.d|docs)\// || f == "README.md")
 		}
 		function emit_plain(    i) {
 			for (i = 1; i <= nb; i++) {
@@ -1207,7 +1239,8 @@ review_convergence_classify()
 			cnt = 0
 			reviewers = ""
 			exempt = 0
-			if (applied) {
+			rule_on = (applied || (docs_applied && is_doc_path(file)))
+			if (rule_on) {
 				for (s = 1; s <= nsec; s++) {
 					sup[s] = 0
 					if (!live_section(s)) {
@@ -1259,8 +1292,11 @@ review_convergence_classify()
 			if (reviewers == "") {
 				reviewers = "none"
 			}
-			if (applied && cnt < min_reviewers + 0 && !exempt) {
+			if (rule_on && cnt < min_reviewers + 0 && !exempt) {
 				advisory++
+				if (!applied) {
+					docs_demoted++
+				}
 				if (eff == "") {
 					eff = "unclassified"
 				}
@@ -1374,6 +1410,11 @@ review_convergence_classify()
 			prepare()
 			if (in_block) {
 				emit_plain()
+			}
+			# A round below from_round keeps reason=disabled_round unless the
+			# documentation rule demoted a finding.
+			if (docs_demoted > 0) {
+				reason = "docs_only"
 			}
 			printf "blocking=%d advisory=%d applied=%d reason=%s panel=%d\n", blocking, advisory, applied, reason, panel > stats_out
 		}
@@ -1637,6 +1678,87 @@ collect_ci_exempt_blocks()
 	' "${issues_file}" > "${out_file}"
 }
 
+# Issue #10438: a block carrying the exact line `CHANGE_SITE: none` says the
+# finding has no repository change site (for example it concerns only the PR
+# title or description). Writes `<block_id>\t<summary>` for each such block;
+# the summary is the first non-empty SUGGESTED_APPROACH line with tabs and
+# control characters removed, capped at 200 characters. The line is matched
+# anywhere in the block because review_reject_verify.sh may re-render unknown
+# headers after its own field order.
+collect_no_change_site_blocks()
+{
+	local issues_file="$1"
+	local out_file="$2"
+	# Issue #10680: optional; when given, `<block_id>\t<summary>` is written
+	# there for every block (marked or not). Two arguments keep the output
+	# exactly as before.
+	local all_summaries_out="${3:-}"
+	: > "${out_file}"
+	if [ -n "${all_summaries_out}" ]; then
+		: > "${all_summaries_out}"
+	fi
+	if [ ! -s "${issues_file}" ]; then
+		return 0
+	fi
+	gawk -v all_out="${all_summaries_out}" '
+		function trim(s) {
+			sub(/^[[:space:]]+/, "", s)
+			sub(/[[:space:]]+$/, "", s)
+			return s
+		}
+		function clean(s) {
+			gsub(/[[:cntrl:]]/, " ", s)
+			s = trim(s)
+			if (length(s) > 200) {
+				s = substr(s, 1, 200)
+			}
+			return s
+		}
+		BEGIN {
+			block = ""
+		}
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (match(line, /^=== ISSUE[[:space:]]+(.+)[[:space:]]+===$/, m)) {
+				block = trim(m[1])
+				marked = 0
+				in_suggested = 0
+				summary = ""
+				next
+			}
+			if (line ~ /^=== END ISSUE[[:space:]]+/) {
+				if (block != "" && marked) {
+					printf "%s\t%s\n", block, summary
+				}
+				if (block != "" && all_out != "") {
+					printf "%s\t%s\n", block, summary > all_out
+				}
+				block = ""
+				next
+			}
+			if (block == "") {
+				next
+			}
+			if (line == "CHANGE_SITE: none") {
+				marked = 1
+				in_suggested = 0
+				next
+			}
+			if (match(line, /^[A-Z][A-Z_]*:[[:space:]]*(.*)$/, h)) {
+				in_suggested = (line ~ /^SUGGESTED_APPROACH:/)
+				if (in_suggested && summary == "" && trim(h[1]) != "") {
+					summary = clean(h[1])
+				}
+				next
+			}
+			if (in_suggested && summary == "" && trim(line) != "") {
+				summary = clean(line)
+			}
+		}
+	' "${issues_file}" > "${out_file}"
+}
+
 # Issue #10057: the CI exemption above can only clear a finding when the
 # check-runs context was actually collected. When the caller names a context
 # file but it is missing, empty, or reports a collection failure, a finding
@@ -1702,10 +1824,77 @@ case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED}" | tr '[:upper:]' '[
 		REVIEW_UNREACHABLE_ACTIVE=1
 		;;
 esac
+# Issue #10680: a non-security finding the consolidator rated
+# `non-actionable` on a path the editor cannot change becomes an author-side
+# note (accepted-residual, no follow-up issue). Default on; "false" (or
+# 0/no/off) restores the behaviour before the feature.
+REVIEW_UNREACHABLE_SKIP_NONACTIONABLE="${REVIEW_UNREACHABLE_SKIP_NONACTIONABLE:-true}"
+case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_NONACTIONABLE}" | tr '[:upper:]' '[:lower:]')" in
+	false|0|no|off)
+		REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE=0
+		;;
+	*)
+		REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE=1
+		;;
+esac
+# Issue #10721 (AUD-002): in the workflow source repository a non-security
+# finding on a paired live copy (unreachable reason `live_safety_hook`) is an
+# author-side note: the template twin is reachable and the template/live
+# parity test plus the live-copy sync/pre-merge hold carry the change, so a
+# follow-up issue would never have work left. Default on; "false" (or
+# 0/no/off) restores the behaviour before the feature.
+REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED="${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED:-true}"
+case "$(printf '%s' "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED}" | tr '[:upper:]' '[:lower:]')" in
+	false|0|no|off)
+		REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE=0
+		;;
+	*)
+		REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE=1
+		;;
+esac
+# review_paired_live_copy_drifted <live path> (#10721 review): 0 only when the
+# live copy and its workflow-templates/ twin are both regular files in the
+# checkout and differ in content (drift the parity check and
+# scripts/sync_claude_live_copies.py carry). Identical content (a defect
+# shared by both; also when only the executable bit differs, since a mode
+# sync cannot fix a content defect), a missing twin, a symlink anywhere on
+# either path (the sync refuses symlinked parents), a path the divergence
+# allowlist (.github/ai/claude_template_divergence.json) keeps apart on
+# purpose, an allowlist that is missing, a symlink, not a regular file or
+# not valid for the sync reader (load_divergent: an object of non-empty
+# string reasons), or a cmp error return 1, so the finding keeps today's
+# follow-up.
+review_paired_live_copy_drifted()
+{
+	local rpl_root rpl_live rpl_twin rpl_allow rpl_rc=0
+	rpl_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+	rpl_root="$(cd "${rpl_root}" 2>/dev/null && pwd -P)" || return 1
+	rpl_live="${rpl_root}/$1"
+	rpl_twin="${rpl_root}/workflow-templates/$1"
+	[ -f "${rpl_live}" ] && [ ! -L "${rpl_live}" ] && [ -f "${rpl_twin}" ] && [ ! -L "${rpl_twin}" ] || return 1
+	[ "$(realpath -e -- "${rpl_live}" 2>/dev/null)" = "${rpl_live}" ] \
+		&& [ "$(realpath -e -- "${rpl_twin}" 2>/dev/null)" = "${rpl_twin}" ] || return 1
+	rpl_allow="${rpl_root}/.github/ai/claude_template_divergence.json"
+	# The sync cannot run without a valid allowlist, so then nothing carries
+	# the change; read only a regular, non-symlinked file inside the checkout.
+	[ -f "${rpl_allow}" ] && [ ! -L "${rpl_allow}" ] \
+		&& [ "$(realpath -e -- "${rpl_allow}" 2>/dev/null)" = "${rpl_allow}" ] || return 1
+	# load_divergent's json.loads rejects a leading UTF-8 byte-order mark that jq skips.
+	[ "$(head -c 3 -- "${rpl_allow}" 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "efbbbf" ] || return 1
+	# -s: exactly one JSON document, as load_divergent's json.loads requires.
+	jq -s -e --arg p "${1#.claude/}" 'length == 1 and (.[0] | (.divergent | type == "object")
+		and all(.divergent[]; type == "string" and test("\\S"))
+		and ((.divergent | has($p)) | not))' "${rpl_allow}" >/dev/null 2>&1 || return 1
+	cmp -s "${rpl_live}" "${rpl_twin}" || rpl_rc=$?
+	[ "${rpl_rc}" -eq 1 ]
+}
 UNREACHABLE_NEW_FILE="${UNREACHABLE_NEW_FILE:-${RUNTIME_DIR}/review_unreachable_new.tsv}"
 UNREACHABLE_ALL_FILE="${UNREACHABLE_ALL_FILE:-${RUNTIME_DIR}/review_unreachable_all.tsv}"
 UNREACHABLE_PRE_ISSUES_FILE="${UNREACHABLE_PRE_ISSUES_FILE:-${RUNTIME_DIR}/review_issues.pre_unreachable.txt}"
-rm -f "${UNREACHABLE_NEW_FILE}" "${UNREACHABLE_ALL_FILE}" "${UNREACHABLE_PRE_ISSUES_FILE}"
+# Issue #10438: author-side notes (findings with no repository change site)
+# for the editor-summary comment; never sent to the follow-up issue step.
+NO_CHANGE_SITE_NOTES_FILE="${NO_CHANGE_SITE_NOTES_FILE:-${RUNTIME_DIR}/review_no_change_site_notes.tsv}"
+rm -f "${UNREACHABLE_NEW_FILE}" "${UNREACHABLE_ALL_FILE}" "${UNREACHABLE_PRE_ISSUES_FILE}" "${NO_CHANGE_SITE_NOTES_FILE}"
 
 mkdir -p "$(dirname "${LEDGER_STATUS_FILE}")"
 
@@ -1744,6 +1933,8 @@ filtered_review_issues_file="${tmp_dir}/review_issues.filtered.txt"
 unreachable_paths_file="${tmp_dir}/unreachable_paths.txt"
 unreachable_result_file="${tmp_dir}/unreachable_result.tsv"
 ci_exempt_blocks_file="${tmp_dir}/ci_exempt_blocks.txt"
+no_change_site_blocks_file="${tmp_dir}/no_change_site_blocks.tsv"
+block_note_summaries_file="${tmp_dir}/block_summaries.tsv"
 unreachable_block_ids_file="${tmp_dir}/unreachable_block_ids.tsv"
 hold_block_ids_file="${tmp_dir}/hold_block_ids.txt"
 
@@ -1969,6 +2160,9 @@ fi
 
 declare -A UNREACHABLE_PATH_REASON=()
 declare -A CI_EXEMPT_BLOCK=()
+declare -A NO_CHANGE_SITE_BLOCK=()
+declare -A NO_CHANGE_SITE_SUMMARY=()
+declare -A BLOCK_NOTE_SUMMARY=()
 if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 ]; then
 	: > "${unreachable_paths_file}"
 	for issue_id in "${!CURRENT_PRESENT[@]}"; do
@@ -1994,6 +2188,23 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 
 		[ -n "${exempt_block}" ] || continue
 		CI_EXEMPT_BLOCK["${exempt_block}"]=1
 	done < "${ci_exempt_blocks_file}"
+	# Issue #10438: fail toward the old behaviour if the scan fails.
+	if ! collect_no_change_site_blocks "${REVIEW_ISSUES_FILE}" "${no_change_site_blocks_file}" "${block_note_summaries_file}"; then
+		: > "${no_change_site_blocks_file}"
+		: > "${block_note_summaries_file}"
+		# Issue #10680: fail-open, but say so; non-actionable notes then carry
+		# the fixed summary text instead of the block's SUGGESTED_APPROACH.
+		review_log "pr=${PR_NUMBER} iteration=${ITERATION} nonactionable_summary_scan=failed fallback=fixed_text"
+	fi
+	while IFS=$'\t' read -r bns_block bns_summary || [ -n "${bns_block}" ]; do
+		[ -n "${bns_block}" ] || continue
+		BLOCK_NOTE_SUMMARY["${bns_block}"]="${bns_summary}"
+	done < "${block_note_summaries_file}"
+	while IFS=$'\t' read -r ncs_block ncs_summary || [ -n "${ncs_block}" ]; do
+		[ -n "${ncs_block}" ] || continue
+		NO_CHANGE_SITE_BLOCK["${ncs_block}"]=1
+		NO_CHANGE_SITE_SUMMARY["${ncs_block}"]="${ncs_summary}"
+	done < "${no_change_site_blocks_file}"
 fi
 
 declare -A FINAL_FILE=()
@@ -2015,6 +2226,7 @@ declare -A COUNT_TRANSITIONS=([NEW]=0 [PERSISTING]=0 [FIXED]=0 [RESURGENT]=0 [ac
 : > "${hold_block_ids_file}"
 unreachable_new_rows=""
 unreachable_all_rows=""
+no_change_site_rows=""
 
 accepted_residual_added=0
 
@@ -2061,7 +2273,89 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 				;;
 		esac
 	fi
-	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
+	# Issue #10438: a non-security finding marked `CHANGE_SITE: none` whose
+	# anchor path the editor cannot change is an author-side note: it becomes
+	# accepted-residual (no UNREACHABLE_* keys, no follow-up issue) and is
+	# listed in the editor-summary comment. The marker is inert on reachable
+	# paths, CI-exempt blocks and security findings (they keep the hold).
+	no_change_site_note=0
+	nonactionable_note=0
+	paired_live_copy_note=0
+	# #10721 review: an author-side note on a paired live copy restored from an
+	# earlier round (persist count still under the limit, so not a persist-limit
+	# acceptance) is re-evaluated when its block names a failing check (kept for
+	# the editor, as the sticky unreachable path is) or the copies no longer
+	# drift (it then takes the normal unreachable follow-up path). The persist
+	# count is unchanged. Gated like the note branch below, so with the switch
+	# off or in a consumer repository restored notes stay accepted-residual.
+	# Known limitation: the ledger records no note kind, so a #10438/#10680
+	# note on such a path is reopened too; it is re-noted by its own branch
+	# below only while its block keeps the `CHANGE_SITE: none` marker or the
+	# `non-actionable` classification (and is not CI-exempt), otherwise it
+	# takes the unreachable follow-up path. A paired-live-copy note accepted
+	# at a persist count at or above the limit is not reopened.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE}" = "1" ] \
+		&& [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] \
+		&& [ "${prior_status}" = "accepted-residual" ] && [ "${status}" = "accepted-residual" ] \
+		&& [ "${persist_count}" -lt "${REVIEW_LEDGER_PERSIST_LIMIT}" ] \
+		&& [ -n "${current_block}" ] \
+		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ] \
+		&& { [ -n "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] || ! review_paired_live_copy_drifted "${CURRENT_FILE["${issue_id}"]}"; }; then
+		status="PERSISTING"
+	fi
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \
+		&& [ -n "${current_block}" ] && [ -n "${NO_CHANGE_SITE_BLOCK["${current_block}"]:-}" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+		no_change_site_note=1
+		status="accepted-residual"
+		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${NO_CHANGE_SITE_SUMMARY["${current_block}"]:--}"$'\n'
+	fi
+	# Issue #10680: a non-security finding the consolidator rated
+	# `non-actionable` on a path the editor cannot change is an author-side
+	# note on the same path as above (seventh row field `nonactionable`), so
+	# it opens no follow-up issue. Sticky unreachable entries, CI-exempt
+	# blocks, reachable paths and security findings are unaffected.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE}" = "1" ] \
+		&& [ "${no_change_site_note}" = "0" ] && [ "${status}" != "unreachable" ] \
+		&& [ -n "${current_block}" ] && [ "${CURRENT_CLASSIFICATION["${issue_id}"]:-}" = "non-actionable" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+		nonactionable_note=1
+		status="accepted-residual"
+		nonactionable_summary="${BLOCK_NOTE_SUMMARY["${current_block}"]:-}"
+		if [ -z "${nonactionable_summary}" ]; then
+			nonactionable_summary="Rated non-actionable by the review consolidator"
+		fi
+		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${nonactionable_summary}"$'\t'"nonactionable"$'\n'
+	fi
+	# Issue #10721 (AUD-002): a non-security finding on a paired live copy
+	# (reason exactly `live_safety_hook`) in the workflow source repository is
+	# an author-side note (seventh row field `paired_live_copy`): the template
+	# twin is reachable and the parity check plus the live-copy sync/pre-merge
+	# hold carry the change, so no follow-up issue is opened. Consumer repos
+	# (no template twin, no parity test), earlier note branches, sticky
+	# unreachable entries, CI-exempt blocks and security findings are
+	# unaffected. Known limitation (same as #10438/#10680): the notes TSV is
+	# not in the partial-resume snapshot and
+	# _review_unreachable_rebuild_from_ledger (scripts/review_apply_fixes.sh)
+	# rebuilds only STATUS: unreachable rows, so a same-head partial resume
+	# drops this note from the editor summary.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE}" = "1" ] \
+		&& [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] \
+		&& [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${status}" != "unreachable" ] \
+		&& [ -n "${current_block}" ] \
+		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}" \
+		&& review_paired_live_copy_drifted "${CURRENT_FILE["${issue_id}"]}"; then
+		paired_live_copy_note=1
+		status="accepted-residual"
+		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change"$'\t'"paired_live_copy"$'\n'
+	fi
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block:-_}"]:-}" ]; then
 		status="unreachable"
@@ -2244,6 +2538,11 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ]; then
 	fi
 	printf '%s' "${unreachable_new_rows}" | LC_ALL=C sort > "${UNREACHABLE_NEW_FILE}"
 	printf '%s' "${unreachable_all_rows}" | LC_ALL=C sort > "${UNREACHABLE_ALL_FILE}"
+	if [ -n "${no_change_site_rows}" ]; then
+		# Every row is written (one per marked finding this round); the
+		# editor-summary render lists 20 and states how many more there are.
+		printf '%s' "${no_change_site_rows}" | LC_ALL=C sort > "${NO_CHANGE_SITE_NOTES_FILE}"
+	fi
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}" "${unreachable_block_ids_file}" "${hold_block_ids_file}"
 else
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}"
