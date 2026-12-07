@@ -23,10 +23,13 @@ Kinds (`kind` in the output; 0 is never listed):
   3  PR with auto-merge on and not merged past its budget: BEHIND ->
      `update_branch` (same-repository PRs only); BLOCKED with a failed
      required check -> `unblock_route reason=required_check_failed`; BLOCKED
-     with a required check pending or none reported ->
-     `unblock_route reason=required_check_missing`; DIRTY / UNKNOWN skip
+     with a required check queued / pending (not running) past its budget ->
+     `unblock_route reason=required_check_missing`; a required check still
+     running (`checks_running`), no required context reported or only green
+     ones (`blocked_other`), DIRTY and UNKNOWN route nothing
   4  PR whose current head carries the trusted review fingerprint-cap marker
-     past its budget -> `unblock_route reason=capped_head`
+     past its budget, with no newer trusted `review-autofix-clean:v1` marker
+     for the same head -> `unblock_route reason=capped_head`
   5  newest completed clarify / plan / implement / review run failed, was
      cancelled or timed out, left no failure label, and no label changed
      since -> `add_failure_label`
@@ -46,7 +49,11 @@ A kind-7 report is not sent for an item an open trusted `ai:audit-fix` issue
 references (`Refs` URL of `--repo`); the entry holds with
 `reason_hold=audit_fix_covered` and names that issue in `audit_fix`. Absent
 markers, labels or `--repo` mean "not held / not covered" (fail open), so
-the order in which this and #10511 merge does not matter.
+the order in which this and #10511 merge does not matter. Only the last
+non-empty line of a trusted comment is read as a hold marker (a summary that
+quotes an older marker does not count). When an item's comment history is
+longer than the fetched window and the window shows no hold marker for it,
+the hold state is unknown and the item is not routed (`comments_truncated`).
 
 Exclusions before any kind: tracker labels, `ai:orchestrator-managed`
 (detect_stalls owns them), E2E fixture titles, draft PRs, `[skip ai]` titles,
@@ -171,9 +178,16 @@ RUN_LINK_EVENTS = ("issues", "issue_comment", "workflow_dispatch")
 UNBLOCK_CLOSED_LABEL = "ai:unblock-closed"
 ROUTE_MARKER_PREFIX = "<!-- ai:pipeline-watchdog-route:v1 "
 CAP_MARKER_RE = re.compile(r"<!-- review-autofix-failure-cap:v1 head=([0-9a-f]{40}) ")
+# scripts/review_autofix_step_evaluate_gate.sh CLEAN_RE: a trusted clean review
+# of the head, which clears an older cap on that head.
+CLEAN_MARKER_RE = re.compile(
+	r"^<!-- review-autofix-clean:v1 head=([0-9a-f]{40}) base=[0-9a-f]{40} support=(?:[0-9a-f]{40}|none) run=[0-9]+ -->$",
+	re.MULTILINE,
+)
 STATE_MARKER = "<!-- AI_STANDALONE_STALL_STATE_V1"
 # docs/plans/issue-pr-audit-act-and-operator-steps-plan.md "Markers".
 AUDIT_HOLD_RE = re.compile(r"<!-- ai:audit-hold:v1 item=([1-9][0-9]*) ([^<>]{0,300}?)\s*-->")
+# Comment lines a hold marker may sit on: only the last non-empty one.
 AUDIT_FIX_LABEL = "ai:audit-fix"
 # scripts/dependency_wait_resume.py WAIT_MARKER_RE (the parked dependency).
 DEPENDENCY_WAIT_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_V1\s+(\{[^<>]{1,1000}\})\s*-->")
@@ -283,7 +297,7 @@ def _trusted_comments(info: dict, trusted_login: str) -> list[tuple[dt.datetime,
 def _newest_labeled(info: dict, label: str) -> dt.datetime | None:
 	newest = None
 	for event in info.get("labeled") or []:
-		if isinstance(event, dict) and event.get("label") == label:
+		if isinstance(event, dict) and event.get("label") == label and event.get("removed") is not True:
 			created = _time(event.get("created_at"))
 			if created and (newest is None or created > newest):
 				newest = created
@@ -313,13 +327,30 @@ def _marker_phase_since(trusted: list[tuple[dt.datetime, str]], label: str) -> d
 	return None
 
 
+def _last_line(body: str) -> str:
+	lines = [line.strip() for line in str(body or "").splitlines() if line.strip()]
+	return lines[-1] if lines else ""
+
+
+def _audit_hold_marker(trusted: list[tuple[dt.datetime, str]], number: int) -> tuple[dt.datetime, str] | None:
+	"""(time, attributes) of the newest trusted audit-hold marker naming this item.
+
+	Only a comment's last non-empty line counts (the producer's contract), so
+	a summary quoting an older hold or release changes nothing.
+	"""
+	for created, body in reversed(trusted):
+		match = AUDIT_HOLD_RE.fullmatch(_last_line(body))
+		if match and int(match.group(1)) == number:
+			return created, match.group(2)
+	return None
+
+
 def _audit_held(trusted: list[tuple[dt.datetime, str]], number: int) -> dt.datetime | None:
 	"""When the newest trusted audit-hold marker for this item has no `state=`, its time."""
-	for created, body in reversed(trusted):
-		matches = [m for m in AUDIT_HOLD_RE.finditer(body) if int(m.group(1)) == number]
-		if matches:
-			return None if "state=" in matches[-1].group(2) else created
-	return None
+	marker = _audit_hold_marker(trusted, number)
+	if marker is None or "state=" in marker[1]:
+		return None
+	return marker[0]
 
 
 def _dependency_release_since(trusted: list[tuple[dt.datetime, str]]) -> dt.datetime | None:
@@ -358,8 +389,11 @@ def _audit_fix_coverage(open_items: object, trusted_login: str, repo: str) -> di
 
 
 def _labeled_after(info: dict, since: dt.datetime) -> bool:
+	# Additions and removals (`removed: true`) of pipeline labels both count as
+	# a phase change; engine labels are metadata, not a phase.
 	for event in info.get("labeled") or []:
-		if not isinstance(event, dict) or not str(event.get("label") or "").startswith("ai:"):
+		if not isinstance(event, dict) or not str(event.get("label") or "").startswith("ai:") \
+				or event.get("label") in ENGINE_LABELS:
 			continue
 		created = _time(event.get("created_at"))
 		if created and created > since:
@@ -490,6 +524,12 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 			return _entry(number, is_pr, 6, "release", "waiting_release", "ai:waiting-on-dependency", release_since, now), "", 0
 	if labels & set(BLOCK_LABELS):
 		return None, "unblock_scan_owns", 0
+	# Every kind below routes. A comment history longer than the fetched window
+	# that shows no hold marker for the item leaves the hold state unknown:
+	# missing evidence is not an absent hold, so nothing is routed.
+	if info is not None and isinstance(info.get("comments_total"), int) \
+			and info["comments_total"] > len(info.get("comments") or []) and _audit_hold_marker(trusted, number) is None:
+		return None, "comments_truncated", 0
 
 	# Kind 2: dedicated-handler phases.
 	for label, key in DEDICATED_PHASES.items():
@@ -539,6 +579,9 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 				pending = [check for check in checks if str(check.get("status") or "").upper() != "COMPLETED"]
 				if not checks:
 					pass
+				elif any(str(check.get("status") or "").upper() == "IN_PROGRESS" for check in pending):
+					# A required check that is running is a run in progress, never a stall.
+					fallback = "checks_running"
 				elif pending:
 					# Age a pending check from its own start (a fresh push restarts
 					# it), not from when auto-merge was turned on.
@@ -558,6 +601,9 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 		if SHA_RE.match(head):
 			cap_budget = int(config["capped_head_minutes"])
 			for created, body in reversed(trusted):
+				if any(clean.group(1) == head for clean in CLEAN_MARKER_RE.finditer(body)):
+					# A trusted clean review of this head, newer than any cap marker.
+					break
 				match = CAP_MARKER_RE.search(body)
 				if match and match.group(1) == head:
 					# A green review run is no proof the head was reviewed: the cap
@@ -702,6 +748,11 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 				# fresh entry from the routed row's flag.
 				recorded = {}
 				entry["new_episode"] = True
+			elif entry.get("is_pr") and entry.get("head") and SHA_RE.match(str(recorded.get("head") or "")) \
+					and recorded["head"] != entry["head"]:
+				# A new PR head gets its own recovery attempts and heal latch.
+				recorded = {}
+				entry["new_episode"] = True
 			attempts = recorded.get("attempts") if isinstance(recorded.get("attempts"), int) else 0
 			last = _time(recorded.get("last_ts"))
 			entry["attempts"] = attempts
@@ -774,9 +825,15 @@ def record(state: object, now: dt.datetime, routed: object = None, needs_action:
 		# A write that ran and failed counts like one that succeeded (cooldown
 		# and the attempt cap apply); a deliberate no-write skip is not recorded.
 		# `pending`: a ladder-end report deferred by the tick cap (retried later).
+		# `deferred`: an update-branch candidate skipped as ineligible after its
+		# PR read (held, merge-queued, ...): a cooldown without an attempt, so it
+		# does not take the read slots every tick. `abandoned`: a ladder-end
+		# report that can never be delivered (heal off, helper missing, refused
+		# destination): recorded, never retried.
 		outcome = row.get("outcome")
-		if route not in ROUTES or route == "none" or outcome not in ("ok", "failed", "pending") \
-				or (outcome == "pending" and route != "heal_report"):
+		if route not in ROUTES or route == "none" or outcome not in ("ok", "failed", "pending", "deferred", "abandoned") \
+				or (outcome in ("pending", "abandoned") and route != "heal_report") \
+				or (outcome == "deferred" and route != "update_branch"):
 			continue
 		key = f"{int(row['item'])}:{row['fp']}"
 		current = entries.get(key) or {"attempts": 0, "first_ts": stamp, "heal_sent": False, "history": []}
@@ -787,10 +844,17 @@ def record(state: object, now: dt.datetime, routed: object = None, needs_action:
 			# Only a delivered report latches; a failed one waits one budget.
 			if row.get("outcome") == "ok":
 				current["heal_sent"] = True
-		else:
+		elif outcome != "deferred":
 			current["attempts"] = int(current.get("attempts") or 0) + 1
 		history = current.get("history") if isinstance(current.get("history"), list) else []
-		current["history"] = (history + [{"route": route, "ts": stamp}])[-STATE_MAX_HISTORY:]
+		if outcome != "deferred":
+			current["history"] = (history + [{"route": route, "ts": stamp}])[-STATE_MAX_HISTORY:]
+		head = row.get("head")
+		if isinstance(head, str) and SHA_RE.match(head):
+			current["head"] = head
+		ladder_count = row.get("ladder_count")
+		if isinstance(ladder_count, int) and not isinstance(ladder_count, bool) and 0 <= ladder_count <= 1000:
+			current["ladder_count"] = ladder_count
 		current["last_ts"] = stamp
 		kind = row.get("kind")
 		current["kind"] = kind if isinstance(kind, int) and 1 <= kind <= 7 else 0

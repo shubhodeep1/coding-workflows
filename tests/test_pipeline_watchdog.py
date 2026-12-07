@@ -161,12 +161,15 @@ def test_kind3_fun_token_909_auto_merge_behind_gets_update_branch() -> None:
 
 def test_kind3_blocked_states() -> None:
 	failed = [{"name": "ci", "required": True, "status": "COMPLETED", "conclusion": "TIMED_OUT"}]
-	pending = [{"name": "ci", "required": True, "status": "IN_PROGRESS", "conclusion": None}]
+	pending = [{"name": "ci", "required": True, "status": "QUEUED", "conclusion": None}]
 	green = [{"name": "ci", "required": True, "status": "COMPLETED", "conclusion": "SUCCESS"},
 		{"name": "lint", "required": False, "status": "COMPLETED", "conclusion": "FAILURE"}]
 	pr = [_issue(7, pr=True)]
 	assert _only(_classify(pr, {"7": _pr_info("BLOCKED", 3, failed)}))["reason"] == "required_check_failed"
 	assert _only(_classify(pr, {"7": _pr_info("BLOCKED", 3, pending)}))["reason"] == "required_check_missing"
+	# A required check that is running is a run in progress, never a stall.
+	running = [{"name": "ci", "required": True, "status": "IN_PROGRESS", "conclusion": None}]
+	assert _classify(pr, {"7": _pr_info("BLOCKED", 3, running)})["skipped"] == {"checks_running": 1}
 	# No required context reported: possibly an approval wait, never a pipeline stall.
 	assert _classify(pr, {"7": _pr_info("BLOCKED", 3, [])})["skipped"] == {"blocked_other": 1}
 	# A pending check aged from its own start: a fresh push is not missing yet.
@@ -588,3 +591,96 @@ def test_idle_scan_step_passes_the_recovery_switch() -> None:
 	steps = [step for job in data["jobs"].values() for step in job.get("steps", []) if step.get("name") == "Run unblock scan without active projects"]
 	assert steps and all(step["env"].get("ENABLE_STANDALONE_STALL_RECOVERY") == "${{ vars.ENABLE_STANDALONE_STALL_RECOVERY || 'true' }}" for step in steps)
 	assert all("STALL_THRESHOLD_NO_LABELS_MINUTES" in step["env"] for step in steps)
+
+
+# --- review fixes, round 3 (#10796 autofix) ---------------------------------------
+
+def test_audit_hold_counts_only_on_the_last_line() -> None:
+	# A pipeline summary that quotes an older hold marker does not park the item.
+	quoted = _comment("Summary quoting <!-- ai:audit-hold:v1 item=909 fix=o/r#77 cycle=1 -->\nDone.", 2)
+	assert _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 10, comments=[quoted])}))["kind"] == 3
+	hold = _comment("Held.\n<!-- ai:audit-hold:v1 item=909 fix=o/r#77 cycle=1 -->", 2)
+	quoted_release = _comment("Quoting <!-- ai:audit-hold:v1 item=909 fix=o/r#77 cycle=1 state=done -->\nStill held.", 1)
+	assert _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 10, comments=[hold, quoted_release])}))["kind"] == 6
+
+
+def test_truncated_comment_history_without_a_hold_marker_is_not_routed() -> None:
+	info = _pr_info("BEHIND", 10)
+	info["comments_total"] = 45
+	assert _classify([_issue(909, pr=True)], {"909": info})["skipped"] == {"comments_truncated": 1}
+	# A complete history, or a visible hold marker, decides as before.
+	info["comments_total"] = 0
+	assert _only(_classify([_issue(909, pr=True)], {"909": info}))["kind"] == 3
+	released = _pr_info("BEHIND", 10, comments=[_comment("<!-- ai:audit-hold:v1 item=909 fix=o/r#77 cycle=1 state=done -->", 1)])
+	released["comments_total"] = 45
+	assert _only(_classify([_issue(909, pr=True)], {"909": released}))["kind"] == 3
+
+
+def test_kind4_cap_ends_after_a_trusted_clean_marker_on_the_same_head() -> None:
+	cap = f"<!-- review-autofix-failure-cap:v1 head={HEAD} fp=0123 reason=same_failure count=3 support={'b' * 40} -->"
+	clean = f"Clean.\n<!-- review-autofix-clean:v1 head={HEAD} base={'c' * 40} support={'d' * 40} run=12 -->"
+	assert _classify([_issue(8, pr=True)], {"8": _pr_info(comments=[_comment(cap, 4), _comment(clean, 3)])})["skipped"] == {"not_stalled": 1}
+	# A forged clean marker, or one for another head, does not clear the cap.
+	assert _only(_classify([_issue(8, pr=True)], {"8": _pr_info(comments=[_comment(cap, 4), _comment(clean, 3, login="mallory")])}))["kind"] == 4
+	other = clean.replace(f"head={HEAD}", f"head={'e' * 40}")
+	assert _only(_classify([_issue(8, pr=True)], {"8": _pr_info(comments=[_comment(cap, 4), _comment(other, 3)])}))["kind"] == 4
+
+
+def test_kind5_label_removal_after_the_run_counts_as_a_phase_change() -> None:
+	runs = [_run("Internal: AI Plan [issue:5]", "failure", 2)]
+	removed = {"5": {"labeled": [{"label": "ai:planning", "created_at": _iso(5)},
+		{"label": "ai:planning", "created_at": _iso(1), "removed": True}], "comments": []}}
+	assert all(e["kind"] != 5 for e in _classify([_issue(5, created_hours_ago=6)], removed, runs)["items"])
+	# An engine label added later is metadata, not a phase change.
+	engine = {"5": {"labeled": [{"label": "ai:planning", "created_at": _iso(5)}, {"label": "ai:codex", "created_at": _iso(1)}], "comments": []}}
+	assert _only(_classify([_issue(5, ["ai:planning", "ai:codex"], created_hours_ago=6)], engine, runs))["kind"] == 5
+
+
+def test_new_pr_head_gets_its_own_episode() -> None:
+	fp = wd.fingerprint(3, "automerge_behind", "none")
+	state = _state_for(909, fp, 2, 3, heal_sent=True)
+	state["items"][f"909:{fp}"]["head"] = "f" * 40
+	entry = _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 10)}, state=state))
+	assert (entry["route"], entry["attempts"], entry["new_episode"]) == ("update_branch", 0, True)
+	state["items"][f"909:{fp}"]["head"] = HEAD
+	assert _only(_classify([_issue(909, pr=True)], {"909": _pr_info("BEHIND", 10)}, state=state))["route"] == "none"
+
+
+def test_record_deferred_abandoned_and_ladder_count() -> None:
+	behind_fp = wd.fingerprint(3, "automerge_behind", "none")
+	state = wd.record({}, NOW, [
+		{"item": 5, "fp": behind_fp, "kind": 3, "route": "update_branch", "outcome": "deferred", "head": HEAD},
+		{"item": 6, "fp": "0123456789ab", "kind": 7, "route": "heal_report", "outcome": "abandoned", "reason": "ladder_exhausted",
+			"phase": "ai:planning", "ladder_count": 4},
+		{"item": 7, "fp": "0123456789ab", "kind": 2, "route": "unblock_route", "outcome": "deferred"}])
+	deferred = state["items"][f"5:{behind_fp}"]
+	assert (deferred["attempts"], deferred["outcome"], deferred["history"], deferred["head"]) == (0, "deferred", [], HEAD)
+	abandoned = state["items"]["6:0123456789ab"]
+	assert (abandoned["heal_sent"], abandoned["outcome"], abandoned["ladder_count"]) == (False, "abandoned", 4)
+	assert "7:0123456789ab" not in state["items"]
+	# The deferred PR waits one budget without an attempt.
+	entry = _only(wd.classify([_issue(5, pr=True)], {"5": _pr_info("BEHIND", 10)}, [], [], state, BOT, NOW, {}))
+	assert (entry["route"], entry["reason_hold"], entry["attempts"]) == ("none", "route_cooldown", 0)
+
+
+def test_poller_round3_guards() -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	body = _function(text, "run_pipeline_watchdog")
+	assert "comments(last: 30) { totalCount nodes" in body and "comments_total: (.value.comments.totalCount // 0)" in body
+	assert "UNLABELED_EVENT" in body and 'removed: ((.__typename // "") == "UnlabeledEvent")' in body
+	assert 'pw_record_outcome="deferred"' in body and 'skip reason=phase_moved' in body
+	assert body.index('"repos/${GITHUB_REPOSITORY}/issues/${item}/labels"') < body.index('--add-label "${label}"')
+	assert '((.value.outcome // "") != "abandoned")' in body and '"${retry_count:-0}"' in body
+	assert 'unblock_trusted_login >/dev/null 2>&1 || true' in body
+	ladder = _function(text, "pipeline_watchdog_ladder_heal")
+	assert "reason=audit_hold" in ladder and ladder.index("reason=audit_hold") < ladder.index('-ge "${cap}"')
+	assert 'ladder_outcome="abandoned"' in ladder and "ladder_count: $ladder_count" in ladder
+	heal = _function(text, "pipeline_watchdog_heal_report")
+	assert heal.count('PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT="true"') == 3
+
+
+def test_watchdog_steps_receive_the_heal_kill_switch() -> None:
+	data = yaml.safe_load(POLL_WORKFLOW.read_text(encoding="utf-8"))
+	steps = [step for job in data["jobs"].values() for step in job.get("steps", []) if "PIPELINE_WATCHDOG_ENABLED" in (step.get("env") or {})]
+	assert len(steps) == 3
+	assert all(step["env"].get("WORKFLOW_HEAL_ENABLED") == "${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}" for step in steps)

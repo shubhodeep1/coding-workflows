@@ -2694,7 +2694,8 @@ unblock_resolve_implementation_pr()
 	local owner name graphql_file result_file impl_pr impl_reason
 	[ "${ITEM_KIND:-}" = "issue" ] || return 0
 	case "${ITEM_STOP:-}" in
-		needs-human|blocked|scope-blocked|destructive-blocked|implement-diagnose-failed) ;;
+		# #10796: watchdog-stall matches EXISTING_PR_ROUTED_STOPS in unblock_actions.py.
+		needs-human|blocked|scope-blocked|destructive-blocked|implement-diagnose-failed|watchdog-stall) ;;
 		*) return 0 ;;
 	esac
 	unblock_existing_pr_routing_enabled || return 0
@@ -4054,20 +4055,31 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 					return 0
 				fi
 				# A kind-2 marker (dedicated phase past its budget) holds only while
-				# the item still carries one of those phase labels: a phase that
-				# moved on during the judge run is no longer that stall. Kinds 3
-				# and 4 stay bound to the current head above.
-				local recheck_marker_kind
+				# the item still carries the phase label the marker was issued for:
+				# its fp is sha1("2|phase_budget_exceeded|<label>")[:12]
+				# (scripts/pipeline_watchdog.py fingerprint), so a phase that moved on
+				# during the judge run (validating -> validation-fixing) is no longer
+				# that stall. Kinds 3 and 4 stay bound to the current head above.
+				local recheck_marker_kind recheck_marker_fp recheck_phase_ok="false" recheck_label
 				recheck_marker_kind="$(jq -r --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
 					[.[]? | select(type == "object" and (.user.login // "") == $login)
 						| {created: (.created_at // ""), m: ((.body // "") | split("\n") | map(rtrimstr("\r") | gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (last // "")
-							| capture("^<!-- ai:pipeline-watchdog-route:v1 item=(?<item>[1-9][0-9]*) kind=(?<kind>[1-7]) ")?)}
-						| select(.m.item == $item)] | sort_by(.created) | (last.m.kind // "")' "${RUNTIME_DIR}/item_comments_watchdog_recheck.json" 2>/dev/null || true)"
-				if [ "${recheck_marker_kind}" = "2" ] && ! jq -e '[.labels[]?.name] | any(. == "ai:validating" or . == "ai:validation-fixing"
-					or . == "ai:security-pass" or . == "ai:security-pass-fixing" or . == "ai:implementation-failed"
-					or . == "ai:waiting-on-dependency")' "${RUNTIME_DIR}/item_recheck.json" >/dev/null 2>&1; then
-					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=block_state_changed detail=watchdog_phase_moved"
-					return 0
+							| capture("^<!-- ai:pipeline-watchdog-route:v1 item=(?<item>[1-9][0-9]*) kind=(?<kind>[1-7]) reason=[a-z0-9_]{1,60} fp=(?<fp>[0-9a-f]{12})")?)}
+						| select(.m.item == $item)] | sort_by(.created) | "\(last.m.kind // "") \(last.m.fp // "")"' "${RUNTIME_DIR}/item_comments_watchdog_recheck.json" 2>/dev/null || true)"
+				recheck_marker_fp="${recheck_marker_kind#* }"
+				recheck_marker_kind="${recheck_marker_kind%% *}"
+				if [ "${recheck_marker_kind}" = "2" ]; then
+					while IFS= read -r recheck_label; do
+						case "${recheck_label}" in
+							"ai:validating"|"ai:validation-fixing"|"ai:security-pass"|"ai:security-pass-fixing"|"ai:implementation-failed"|"ai:waiting-on-dependency") ;;
+							*) continue ;;
+						esac
+						[ "$(printf '2|phase_budget_exceeded|%s' "${recheck_label}" | sha1sum | cut -c1-12)" != "${recheck_marker_fp}" ] || recheck_phase_ok="true"
+					done < <(jq -r '.labels[]?.name // empty' "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null || true)
+					if [ "${recheck_phase_ok}" != "true" ]; then
+						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=block_state_changed detail=watchdog_phase_moved"
+						return 0
+					fi
 				fi
 			fi
 		fi

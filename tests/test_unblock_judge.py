@@ -8598,3 +8598,22 @@ def test_watchdog_close_recheck_requires_the_kind2_phase_label() -> None:
 	phase_check = main.index("detail=watchdog_phase_moved")
 	assert marker_check < phase_check
 	assert 'if [ "${recheck_marker_kind}" = "2" ]' in main and '"ai:validating"' in main[marker_check:phase_check]
+
+
+def test_implementation_pr_lookup_covers_watchdog_stall() -> None:
+	# The shell lookup must match unblock_actions.EXISTING_PR_ROUTED_STOPS, or a
+	# watchdog-stall issue with an open PR never gets `implementation_pr`.
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	start = text.index("unblock_resolve_implementation_pr()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	case_line = next(line for line in body.splitlines() if "needs-human|blocked|" in line)
+	actions = _load_10796("unblock_actions_10796d", "scripts/unblock_actions.py")
+	for stop in actions.EXISTING_PR_ROUTED_STOPS:
+		assert stop in case_line.split(")")[0].strip().split("|")
+
+
+def test_watchdog_kind2_recheck_compares_the_marker_phase_fingerprint() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	assert "printf '2|phase_budget_exceeded|%s' \"${recheck_label}\" | sha1sum | cut -c1-12" in main
+	assert 'recheck_marker_fp="${recheck_marker_kind#* }"' in main

@@ -1790,6 +1790,8 @@ jobs:
           PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
           PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
           PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           MAX_SECURITY_PASS_JUDGE_ROUNDS: ${{ vars.MAX_SECURITY_PASS_JUDGE_ROUNDS || '0' }}
           MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS: ${{ vars.MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS || '2' }}
           SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED: ${{ vars.SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED || 'true' }}
@@ -2138,6 +2140,8 @@ jobs:
           PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
           PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
           PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           MAX_SECURITY_PASS_JUDGE_ROUNDS: ${{ vars.MAX_SECURITY_PASS_JUDGE_ROUNDS || '0' }}
           MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS: ${{ vars.MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS || '2' }}
           SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED: ${{ vars.SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED || 'true' }}
@@ -2419,6 +2423,8 @@ jobs:
           PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
           PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
           PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           UNBLOCK_SCAN_SWEEP_ONLY: "true"
           # The idle-tick check after merge (#8427 P5) primes the phase caps here.
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
