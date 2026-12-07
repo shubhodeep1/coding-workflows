@@ -303,14 +303,21 @@ E2E_PACKAGE = {"name": "e2e", "version": "1.0.0",
 	"scripts": {"preinstall": "mkdir -p node_modules && touch node_modules/PREINSTALL_RAN PREINSTALL_RAN"}}
 E2E_LOCK = {"name": "e2e", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
 	"packages": {"": {"name": "e2e", "version": "1.0.0"}}}
-# A scoped override of a transitive dependency (debug@4.3.4 pins ms@2.1.2):
-# npm rejects an override of a direct dependency whose spec differs
-# (EOVERRIDE), so the override targets ms under debug instead. The root
-# preinstall writes a marker if install scripts ever run (npm ci runs the
-# root project's own lifecycle scripts unless --ignore-scripts is set).
+# Two agent turns. The first adds debug@4.3.4, which locks its exact
+# transitive ms pin (not 2.1.3). The second only raises a scoped override of
+# that transitive dependency, so the regenerated lockfile must replace an
+# existing resolution. npm rejects an override of a direct dependency whose
+# spec differs (EOVERRIDE), hence the scoped form. The root preinstall writes
+# a marker if install scripts ever run (npm ci runs the root project's own
+# lifecycle scripts unless --ignore-scripts is set).
+ADD_DEBUG = (
+	"python3 -c 'import json; p=json.load(open(\"package.json\")); "
+	"p[\"dependencies\"]={\"debug\":\"4.3.4\"}; "
+	"json.dump(p, open(\"package.json\",\"w\"))'"
+)
 BUMP = (
 	"python3 -c 'import json; p=json.load(open(\"package.json\")); "
-	"p[\"dependencies\"]={\"debug\":\"4.3.4\"}; p[\"overrides\"]={\"debug\":{\"ms\":\"2.1.3\"}}; "
+	"p[\"overrides\"]={\"debug\":{\"ms\":\"2.1.3\"}}; "
 	"json.dump(p, open(\"package.json\",\"w\"))'"
 )
 
@@ -331,20 +338,30 @@ def test_real_lockfile_regen_writes_integrity_hashes_without_install_scripts(e2e
 		cwd=repo, capture_output=True, text=True, env=env, timeout=1800, check=False)
 	assert prep.returncode == 0, prep.stderr
 	root = Path(prep.stdout.strip())
-	FakeResponses.command = BUMP
-	try:
+
+	def agent_turn(command):
+		FakeResponses.requests = []
+		FakeResponses.command = command
+		(root / "lockfile-regen.log").unlink(missing_ok=True)
 		proc = subprocess.run(
 			["bash", str(support / "codex_isolated_exec.sh"), "run", "--mode", "workspace", "--root", str(root), "--reasoning", "low",
 			"--web-search", "disabled", "--", "--ask-for-approval", "never", "exec", "--skip-git-repo-check", "--model", "openai/gpt-5.4",
 			"--sandbox", "danger-full-access"],
-			cwd=repo, input="Raise ws", capture_output=True, text=True, env=env, timeout=1800, check=False,
+			cwd=repo, input="Raise ms", capture_output=True, text=True, env=env, timeout=1800, check=False,
 		)
 		assert proc.returncode == 0, proc.stderr
 		lines = (root / "lockfile-regen.log").read_text().splitlines()
 		assert lines == ["CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok"], lines
-		lock = json.loads((repo / "package-lock.json").read_text())
+		return json.loads((repo / "package-lock.json").read_text())
+
+	try:
+		locked = agent_turn(ADD_DEBUG)["packages"]["node_modules/ms"]
+		assert locked["version"] != "2.1.3", locked
+		assert locked["integrity"].startswith("sha512-")
+		lock = agent_turn(BUMP)
 		ms = lock["packages"]["node_modules/ms"]
 		assert ms["version"] == "2.1.3"
+		assert ms["integrity"] != locked["integrity"]
 		assert ms["resolved"].startswith("https://registry.npmjs.org/ms/-/")
 		assert ms["integrity"].startswith("sha512-")
 		assert lock["packages"]["node_modules/debug"]["integrity"].startswith("sha512-")

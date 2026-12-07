@@ -238,9 +238,11 @@ Output: repository changes only.
 EOF
 # Node lockfile handoff (issue #10862). Added only while the executor's
 # post-agent lockfile phase is on; with CODEX_LOCKFILE_REGEN_ENABLED=false
-# the agent gets no such promise and keeps the earlier behaviour.
-case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}" in
-  false|False|FALSE|0|no|off) ;;
+# the agent gets no such promise and keeps the earlier behaviour. The heal
+# route never runs the phase (its editor gets an ephemeral root and the
+# workflow skips syntax repair there), so heal agents get no promise either.
+case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}:${HEAL_ROUTE:-false}" in
+  false:*|False:*|FALSE:*|0:*|no:*|off:*|*:true) ;;
   *)
     cat >> "${PROMPT_TEMPLATE_FILE}" <<'EOF'
 
@@ -252,11 +254,13 @@ sandbox regenerates that lockfile itself, with registry integrity
 hashes and install scripts off, when the lockfile is in the issue's
 `files_touched` scope, and a following attempt sees the new lockfile
 and `node_modules`. Do not stop with `BLOCKED` only because the
-sandbox has no registry access. Emit a `BLOCKED` naming lockfile
-regeneration when the lockfile is outside `files_touched`, the
-project uses `file:`/`link:` dependencies or workspaces, or a later
-attempt finds the lockfile still out of date. If regeneration fails,
-the run stops with a `BLOCKED` reason naming the resolver error.
+sandbox has no registry access. When the lockfile is outside
+`files_touched`, or the project uses `file:`/`link:` dependencies,
+workspaces or a Yarn Berry lockfile, the sandbox cannot regenerate it:
+leave that project's dependency versions unchanged and stop with a
+`BLOCKED` line naming lockfile regeneration (a changed manifest is
+committed even when you report `BLOCKED`). If regeneration fails, the
+run stops with a `BLOCKED` reason naming the resolver error.
 EOF
     ;;
 esac
@@ -674,9 +678,9 @@ delta_is_substantive() {
   LOCKFILE_REGEN_GRANT_PATH="${RUNTIME_DIR}/lockfile_regen_grant.txt"
   : > "${LOCKFILE_REGEN_GRANT_PATH}"
   if [ "${HEAL_ROUTE:-false}" = true ]; then
-    if [ -n "${HEAL_SCOPE_FILE:-}" ] && [ -f "${HEAL_SCOPE_FILE}" ] && [ ! -L "${HEAL_SCOPE_FILE}" ]; then
-      cp -- "${HEAL_SCOPE_FILE}" "${LOCKFILE_REGEN_GRANT_PATH}" || : > "${LOCKFILE_REGEN_GRANT_PATH}"
-    fi
+    # Heal route: no grant. Neither heal turn runs the phase (the heal
+    # editor gets an ephemeral root; the workflow skips syntax repair).
+    :
   elif [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ]; then
     lockfile_regen_empty_staged="$(mktemp "${TMPDIR:-/tmp}/implement-lockfile-regen-staged.XXXXXX")"
     python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" \
@@ -705,19 +709,29 @@ delta_is_substantive() {
   # Print the executor's lockfile phase status lines (issue #10862) and
   # empty the file. The file is host-built; the filter keeps any workflow
   # command out of the log.
-  # The first `outcome=failed` line of the latest attempt is kept in
-  # lockfile_regen_failed_line: a manifest edit whose granted lockfile could
-  # not be regenerated ends the run as BLOCKED naming the resolver error
-  # instead of committing the manifest with a stale lockfile.
+  # The first `outcome=failed` line of any attempt is kept in
+  # lockfile_regen_failed_line and never cleared: a manifest edit whose
+  # granted lockfile could not be regenerated ends the run as BLOCKED naming
+  # the resolver error instead of committing the manifest with a stale
+  # lockfile. It stays set because a later attempt cannot retry (its
+  # snapshot already holds the edited manifest), and every path that
+  # accepts a delta (normal, empty-output and non-zero-exit salvage) checks it.
   lockfile_regen_failed_line=""
   print_lockfile_regen_log()
   {
     local lockfile_regen_log="${CODEX_ISOLATED_ROOT:-}/lockfile-regen.log"
-    lockfile_regen_failed_line=""
     [ -n "${CODEX_ISOLATED_ROOT:-}" ] && [ -f "${lockfile_regen_log}" ] && [ ! -L "${lockfile_regen_log}" ] || return 0
     grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${lockfile_regen_log}" || true
-    lockfile_regen_failed_line="$(grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${lockfile_regen_log}" | grep -E ' outcome=failed ' | head -n 1 || true)"
+    [ -n "${lockfile_regen_failed_line}" ] || lockfile_regen_failed_line="$(grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${lockfile_regen_log}" | grep -E ' outcome=failed ' | head -n 1 || true)"
     : > "${lockfile_regen_log}" || true
+  }
+  # Writes the BLOCKED verdict for a recorded lockfile failure (salvage paths).
+  write_lockfile_regen_blocked()
+  {
+    codex_blocked_reason="BLOCKED: lockfile regeneration failed after a package manifest change (${lockfile_regen_failed_line#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile."
+    echo "::error::${implement_engine_name} implement attempt ${attempt}: $(_gh_actions_escape "${codex_blocked_reason}")"
+    printf '%s\n' "${codex_blocked_reason}" > "${RUNTIME_DIR}/codex_blocked.flag"
+    emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
   }
 
   # Name the engine that actually runs, so a Claude run is not logged as
@@ -1083,6 +1097,10 @@ RETRY_EOF
       # discarded full sets of streamed apply_patch diffs.
       # Salvage any file changes already on disk here too.
       codex_delta="$(git status --porcelain -uall | filter_runtime_status_noise | grep -vxFf "${CODEX_PRE_BASELINE}" || true)"
+      if [ -n "${codex_delta}" ] && [ -n "${lockfile_regen_failed_line}" ]; then
+        write_lockfile_regen_blocked
+        break
+      fi
       if delta_is_substantive "${codex_delta}"; then
         echo "::warning::${implement_engine_name} returned empty output on attempt ${attempt} but produced file changes; salvaging partial work."
         implement_succeeded=true
@@ -1124,6 +1142,10 @@ RETRY_EOF
       echo "::warning::${implement_engine_name} exited with code $cmd_rc on attempt ${attempt} after a codex stall-guard kill."
     fi
     codex_delta="$(git status --porcelain -uall | filter_runtime_status_noise | grep -vxFf "${CODEX_PRE_BASELINE}" || true)"
+    if [ -n "${codex_delta}" ] && [ -n "${lockfile_regen_failed_line}" ]; then
+      write_lockfile_regen_blocked
+      break
+    fi
     if delta_is_substantive "${codex_delta}"; then
       echo "::warning::${implement_engine_name} exited with code $cmd_rc on attempt ${attempt} but produced file changes; salvaging partial work."
       implement_succeeded=true

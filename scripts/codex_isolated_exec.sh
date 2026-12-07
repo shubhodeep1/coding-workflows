@@ -109,6 +109,8 @@
 #       is skipped as no_grant; one files_touched allowlist entry per line,
 #       matched by files_touched_scope_guard.py --strict-allowlist) and
 #       CODEX_LOCKFILE_REGEN_TIMEOUT_SECS (default 600, clamped to 60-900).
+#       A granted project that could not be regenerated (resolver, frozen
+#       install, project_limit, timeout, interrupt) is reported failed.
 #       One `CODEX_ISOLATION lockfile_regen project=<dir> outcome=<ok|failed|
 #       skipped> reason=<token> refresh=<ok|failed|skipped|none>[ code=E...]`
 #       line per project is appended to ${root}/lockfile-regen.log, never to
@@ -1190,7 +1192,10 @@ lockfile_regen_phase()
 	local stage="${root}/lock-stage" candidates grant_file guard lock_path staged container_state="none"
 	local timeout_secs="${CODEX_LOCKFILE_REGEN_TIMEOUT_SECS:-600}" regen_pid regen_rc=0 regen_report regen_started=0
 	case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}" in false|False|FALSE|0|no|off) return 0 ;; esac
-	[ "${mode}" = workspace ] && [ "${ephemeral}" = false ] && [ -f "${root}/deps-prepared" ] && [ -z "${interrupted}" ] || return 0
+	# An interrupted agent turn still runs the (local) plan: its manifest edit
+	# is written back below, so every granted project it changed is reported
+	# outcome=failed reason=interrupted and the caller can stop with BLOCKED.
+	[ "${mode}" = workspace ] && [ "${ephemeral}" = false ] && [ -f "${root}/deps-prepared" ] || return 0
 	# From here a signal only marks the run interrupted (on_signal), so the
 	# agent's edits still reach the write-back.
 	lockfile_regen_active="true"
@@ -1304,10 +1309,14 @@ lockfile_regen_phase()
 					done
 				' < /dev/null >> "${detail_log}" 2>&1 &
 			regen_pid=$!
-			while :; do
-				wait "${regen_pid}" && regen_rc=0 || regen_rc=$?
-				kill -0 "${regen_pid}" 2>/dev/null || break
+			# Poll instead of a blocking wait: a signal that arrived before Docker
+			# registered the container made on_signal's single kill miss it, so the
+			# kill is re-issued while the run is interrupted.
+			while kill -0 "${regen_pid}" 2>/dev/null; do
+				[ -z "${interrupted}" ] || docker_env kill "${lockfile_regen_container}" >/dev/null 2>&1 || true
+				command -p sleep 0.5
 			done
+			wait "${regen_pid}" && regen_rc=0 || regen_rc=$?
 			docker_env rm -f "${lockfile_regen_container}" >/dev/null 2>&1 || true
 			if [ -n "${interrupted}" ]; then
 				container_state="interrupted"

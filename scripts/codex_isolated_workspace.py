@@ -91,12 +91,14 @@ Subcommands:
   lockfile-regen-stage WORK PLAN GRANTED STAGE
       Stage only package.json, the lockfile and a mode file of every project
       GRANTED marks `granted` (at most 7; the rest skip as project_limit)
-      under `STAGE/.codex-lock/<n>/`; never .npmrc,
+      under `STAGE/.codex-lock/<n>/` (a full-file Markdown fence around
+      package.json is stripped, as the syntax check does); never .npmrc,
       .yarnrc*, source or file: packages. PLAN is updated in place.
 
   lockfile-regen-handoff STAGE WORK PLAN MANIFEST CONTAINER
       Validate each regenerated lockfile (npm: every resolved entry has an
-      integrity hash), replace the existing WORK lockfile, move the refreshed
+      integrity hash; a failed frozen install is refresh_failed), replace the
+      existing WORK lockfile, move the refreshed
       node_modules in as a prep root (never copied back to the host), and
       print one `CODEX_ISOLATION lockfile_regen project=... outcome=...
       reason=... refresh=...[ code=E...]` line per project on stdout.
@@ -973,6 +975,10 @@ LOCKFILE_REGEN_CONTAINER_STATES = ("none", "ran", "timeout", "killed", "proxy_un
 # Container states after which a project that already wrote a terminal status
 # file is still handed back (the batch stopped while a later project ran).
 LOCKFILE_REGEN_PARTIAL_STATES = ("timeout", "killed", "interrupted")
+# Skip reasons of a granted project whose manifest changed but that was not
+# regenerated: reported as outcome=failed, so the implement step stops with
+# BLOCKED instead of committing the manifest with a stale lockfile.
+LOCKFILE_REGEN_GRANTED_FAILURES = ("project_limit", "handoff_rejected", "stage_failed")
 LOCKFILE_REGEN_CODE_RE = re.compile(r"E[A-Z0-9]{2,20}")
 LOCKFILE_REGEN_MAX_PROJECTS = 1 + MAX_NESTED_NODE_PROJECTS
 LOCKFILE_REGEN_MAX_NESTING = 64
@@ -1026,6 +1032,40 @@ def lockfile_regen_rel(path, name):
 	return name if path == "." else f"{path}/{name}"
 
 
+def lockfile_regen_present(work, rel):
+	"""True when REL exists in WORK (any file type), read without following symlinks."""
+	try:
+		walk_no_follow(work, rel).lstat()
+	except (OSError, Rejected):
+		return False
+	return True
+
+
+def lockfile_regen_unfence(data):
+	"""Strip a full-file Markdown code fence from a manifest.
+
+	Mirrors strip_full_file_fence in validate_changed_files_syntax.sh, which
+	normalizes the committed package.json after this phase; the resolver must
+	see the manifest that is committed. Anything else is returned unchanged.
+	"""
+	if data is None:
+		return None
+	try:
+		raw = data.decode("utf-8")
+	except UnicodeError:
+		return data
+	lines = raw.splitlines()
+	non_blank = [index for index, line in enumerate(lines) if line.strip()]
+	if len(non_blank) < 2:
+		return data
+	first, last = non_blank[0], non_blank[-1]
+	if not lines[first].strip().startswith("```") or lines[last].strip() != "```":
+		return data
+	stripped = lines[first + 1 : last]
+	text = "\n".join(stripped) + ("\n" if stripped and raw.endswith("\n") else "")
+	return text.encode("utf-8")
+
+
 def lockfile_regen_plan(work, manifest, out):
 	"""List the Node projects whose package.json the agent changed.
 
@@ -1071,7 +1111,7 @@ def lockfile_regen_plan(work, manifest, out):
 		if lock_data is None:
 			item["skip"] = "no_lockfile"
 			continue
-		package = deps_manifest(work, name)
+		package = lockfile_regen_unfence(deps_manifest(work, name))
 		try:
 			parsed = json.loads(package.decode("utf-8")) if package is not None else None
 		except (ValueError, UnicodeError):
@@ -1079,8 +1119,11 @@ def lockfile_regen_plan(work, manifest, out):
 		if not isinstance(parsed, dict):
 			item["skip"] = "manifest_invalid"
 			continue
-		# pnpm declares workspaces in pnpm-workspace.yaml, not package.json.
-		if "workspaces" in parsed or lockfile_regen_rel(path, "pnpm-workspace.yaml") in entries:
+		# pnpm declares workspaces in pnpm-workspace.yaml, not package.json;
+		# checked in the snapshot and in the edited work copy (the agent may
+		# have just added it).
+		pnpm_workspace = lockfile_regen_rel(path, "pnpm-workspace.yaml")
+		if "workspaces" in parsed or pnpm_workspace in entries or lockfile_regen_present(work, pnpm_workspace):
 			item["skip"] = "workspaces"
 			continue
 		if any(lockfile_regen_local_spec(parsed.get(field)) for field in LOCKFILE_REGEN_DEP_FIELDS):
@@ -1147,10 +1190,10 @@ def lockfile_regen_stage(work, plan, granted, stage):
 		if staged >= LOCKFILE_REGEN_MAX_PROJECTS:
 			item["skip"] = "project_limit"
 			continue
-		package = deps_manifest(work, lockfile_regen_rel(item["path"], "package.json"))
+		package = lockfile_regen_unfence(deps_manifest(work, lockfile_regen_rel(item["path"], "package.json")))
 		lock_data = deps_manifest(work, item["lock"])
 		if package is None or lock_data is None:
-			item["skip"] = "manifest_invalid"
+			item["skip"] = "stage_failed"
 			continue
 		pnpm_pin = None
 		if item["mode"] == "pnpm":
@@ -1297,7 +1340,8 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 		for item in entries:
 			path = item["path"]
 			if item["skip"]:
-				lockfile_regen_report(path, "skipped", item["skip"])
+				outcome = "failed" if item["skip"] in LOCKFILE_REGEN_GRANTED_FAILURES else "skipped"
+				lockfile_regen_report(path, outcome, item["skip"])
 				continue
 			index = item.get("index")
 			if type(index) is not int or not 0 <= index < LOCKFILE_REGEN_MAX_PROJECTS:
@@ -1315,6 +1359,11 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 				continue
 			if status not in ("resolved", "refresh_failed"):
 				lockfile_regen_report(path, "failed", "resolve_failed", code=code)
+				continue
+			if status == "refresh_failed":
+				# The package manager's own frozen install rejected the new
+				# lockfile (for example EINTEGRITY): never hand it back as ok.
+				lockfile_regen_report(path, "failed", "refresh_failed", code=code)
 				continue
 			lock_name = PurePosixPath(item["lock"]).name
 			if (not lockfile_regen_project_ok(path) or lock_name not in LOCKFILE_REGEN_MODES
@@ -1338,7 +1387,7 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container):
 			except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
 				lockfile_regen_report(path, "failed", "handoff_rejected")
 				continue
-			refresh = "failed" if status == "refresh_failed" else lockfile_regen_refresh(stage, work, index, path, prep_roots)
+			refresh = lockfile_regen_refresh(stage, work, index, path, prep_roots)
 			lockfile_regen_report(path, "ok", "resolved", refresh=refresh)
 	finally:
 		# Record a moved-in node_modules as a prep root even if a later

@@ -1348,3 +1348,58 @@ def test_lockfile_regen_pnpm_pin_and_lockfile_version(tmp_path):
 	assert _handoff(stage, work, plan_path, manifest) == [
 		"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=lockfile_version_changed refresh=none"]
 	assert (work / "pnpm-lock.yaml").read_text() == "lockfileVersion: '6.0'\n"
+
+
+def test_lockfile_regen_fenced_manifest_is_planned_and_staged_unfenced(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	_bump(work, ".", '```json\n{"name":"p","dependencies":{"ws":"^8.18.0"}}\n```\n')
+	plan, candidates = _plan(tmp_path, work, manifest)
+	assert [item["skip"] for item in plan] == [""]
+	assert candidates == ["package-lock.json"]
+	_plan_path, stage, staged = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
+	assert staged == 1
+	assert (stage / ".codex-lock" / "0" / "package.json").read_text() == '{"name":"p","dependencies":{"ws":"^8.18.0"}}\n'
+
+
+def test_lockfile_regen_plan_skips_a_pnpm_workspace_the_agent_added(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "pnpm-lock.yaml"})
+	(work / "pnpm-workspace.yaml").write_text("packages:\n  - pkgs/*\n")
+	_bump(work, ".")
+	plan, candidates = _plan(tmp_path, work, manifest)
+	assert [item["skip"] for item in plan] == ["workspaces"]
+	assert candidates == []
+
+
+def test_lockfile_regen_handoff_refresh_failure_is_a_failure(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	_bump(work, ".")
+	plan_path, stage, _ = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
+	_resolve(stage, 0, status="refresh_failed", code="EINTEGRITY")
+	assert _handoff(stage, work, plan_path, manifest) == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=refresh_failed refresh=none code=EINTEGRITY"]
+	assert (work / "package-lock.json").read_text() == "{}\n"
+	assert json.loads(manifest.read_text())["prep_roots"] == []
+
+
+def test_lockfile_regen_handoff_reports_granted_projects_over_the_cap_as_failed(tmp_path):
+	projects = {f"p{index}": "package-lock.json" for index in range(8)}
+	_host, work, manifest = _regen_tree(tmp_path, projects)
+	for rel in projects:
+		_bump(work, rel)
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, {f"p{index}/package-lock.json": "granted" for index in range(8)})
+	assert staged == 7
+	for index in range(7):
+		_resolve(stage, index)
+	lines = _handoff(stage, work, plan_path, manifest)
+	assert lines[-1] == "CODEX_ISOLATION lockfile_regen project=p7 outcome=failed reason=project_limit refresh=none"
+	assert sum(" outcome=ok " in line for line in lines) == 7
+
+
+def test_implement_and_repair_steps_block_on_every_lockfile_failure_path():
+	body = (REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+	# Sticky failure line, checked by the empty-output and non-zero-exit salvage branches too.
+	assert body.count("write_lockfile_regen_blocked\n") == 2
+	assert 'lockfile_regen_failed_line=""\n    [ -n "${CODEX_ISOLATED_ROOT' not in body
+	assert '*:true) ;;' in body
+	repair = (REPO_ROOT / "scripts" / "implement_step_post_codex_syntax_repair.sh").read_text(encoding="utf-8")
+	assert "allow_repair_regenerated_lockfiles" in repair and "repair_lockfile_regen_failed" in repair

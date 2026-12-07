@@ -51,13 +51,36 @@ export CODEX_ISOLATED_EXEC CODEX_ISOLATED_ROOT CODEX_ISOLATED_MODE
 # step maps it back. Without it every project is skipped as no_grant.
 CODEX_LOCKFILE_REGEN_GRANT_FILE="${CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE:-}"
 export CODEX_LOCKFILE_REGEN_GRANT_FILE
-# Its status lines are printed (filtered, host-built) after each repair run.
+# Its status lines are printed (filtered, host-built) after each repair run
+# and kept in repair_lockfile_regen_lines for the checks below.
+repair_lockfile_regen_lines=""
 print_repair_lockfile_regen_log() {
   local repair_lockfile_regen_log="${CODEX_ISOLATED_ROOT:-}/lockfile-regen.log"
+  repair_lockfile_regen_lines=""
   [ -n "${CODEX_ISOLATED_ROOT:-}" ] && [ -f "${repair_lockfile_regen_log}" ] && [ ! -L "${repair_lockfile_regen_log}" ] || return 0
-  grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${repair_lockfile_regen_log}" || true
+  repair_lockfile_regen_lines="$(grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${repair_lockfile_regen_log}" || true)"
+  [ -z "${repair_lockfile_regen_lines}" ] || printf '%s\n' "${repair_lockfile_regen_lines}"
   : > "${repair_lockfile_regen_log}" || true
 }
+# A lockfile the phase regenerated (outcome=ok) belongs to the repaired
+# manifest: add it to the repair allow-list so the stray rollback below does
+# not restore the stale copy. Changed lockfiles are matched to the
+# report's project directory (sanitized the same way as the report).
+allow_repair_regenerated_lockfiles() {
+  local regen_line regen_project regen_lock regen_dir
+  while IFS= read -r regen_line; do
+    case "${regen_line}" in *" outcome=ok "*) ;; *) continue ;; esac
+    regen_project="${regen_line#*project=}"
+    regen_project="${regen_project%% *}"
+    while IFS= read -r -d '' regen_lock; do
+      case "$(basename -- "${regen_lock}")" in package-lock.json|yarn.lock|pnpm-lock.yaml) ;; *) continue ;; esac
+      regen_dir="$(dirname -- "${regen_lock}")"
+      [ "${regen_dir//[^A-Za-z0-9._\/-]/_}" = "${regen_project}" ] || continue
+      grep -Fqx -- "${regen_lock}" "${ALLOW_LIST_FILE}" 2>/dev/null || printf '%s\n' "${regen_lock}" >> "${ALLOW_LIST_FILE}"
+    done < <(git diff --name-only -z HEAD -- '*package-lock.json' '*yarn.lock' '*pnpm-lock.yaml')
+  done <<< "${repair_lockfile_regen_lines}"
+}
+repair_lockfile_regen_failed=""
 emit_implement_substate() {
   local phase_name="$1"
   local mode_name="$2"
@@ -450,6 +473,16 @@ for attempt in $(seq 1 "${max_attempts}"); do
     env -u STAGED_SUPPORT_LEDGER -u STAGED_SUPPORT_BASE_DIR -u STAGED_SUPPORT_EDITOR_HEAD_LEDGER -u IMPLEMENT_STAGED_SUPPORT_RUN_DIR \
     bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_thread_reuse.sh" direct-run || repair_direct_rc=$?
   print_repair_lockfile_regen_log
+  repair_lockfile_regen_failed="$(printf '%s\n' "${repair_lockfile_regen_lines}" | grep -E ' outcome=failed ' | head -n 1 || true)"
+  if [ -n "${repair_lockfile_regen_failed}" ]; then
+    # Issue #10862: the repaired manifest's granted lockfile could not be
+    # regenerated; a later attempt would not retry (its snapshot holds the
+    # repaired manifest), so fail the repair instead of committing a stale lockfile.
+    echo "::error::Post-Codex syntax repair: lockfile regeneration failed after a package manifest change (${repair_lockfile_regen_failed#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile."
+    emit_implement_substate "implement_repair" "implement_repair" "Failed" "${attempt}" "${REPAIR_LOG_FILE}"
+    break
+  fi
+  allow_repair_regenerated_lockfiles
   if [ "${repair_direct_rc}" -eq 80 ]; then
     # Claude capacity wait (issue #7370): stop without codex.
     echo "AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT_REPAIR outcome=deferred stage=implement"
