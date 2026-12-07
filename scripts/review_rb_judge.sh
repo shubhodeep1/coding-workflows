@@ -1562,9 +1562,11 @@ fi
 #   * rb_judge_remaining_severity_class reads the judge's
 #     remaining_issues_summary: BLOCKER / CRITICAL / HIGH / MAJOR (whole
 #     words, any case; MAJOR is the judge prompt's own label) is `blocking`;
-#     empty text, a fixed "nothing remains" phrase, or every non-empty line
-#     starting with a MEDIUM / LOW / NIT label is `nonblocking`; anything else
-#     is `unclassified`, which blocks too (fail closed).
+#     a fixed "nothing remains" phrase (`None`, `N/A`, ...) or every
+#     non-empty line starting with a MEDIUM / LOW / NIT label is
+#     `nonblocking`; anything else, including an empty, missing or null
+#     summary on a `fix` verdict (AD-2), is `unclassified`, which blocks too
+#     (fail closed).
 #   * rb_judge_fix_no_change_decide picks `merge` (security branches, or
 #     nothing blocking remains: today's behaviour), `retry_in_run` (another
 #     fix pass in this run, RB_JUDGE_FIX_NO_CHANGE_RETRIES, default 1, 0..3)
@@ -1711,7 +1713,10 @@ rb_judge_remaining_severity_class()
   local label_re="${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}"
   normalized="$(printf '%s' "${text}" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//; s/[.!;:]*$//')"
   if [ -z "${normalized}" ]; then
-    echo "nonblocking 0"
+    # A `fix` verdict whose summary is empty, missing or null (jq's `// ""`
+    # folds them together) names nothing, so it is no evidence that nothing
+    # blocking remains: fail closed (AD-2). An explicit "None" still merges.
+    echo "unclassified 0"
     return 0
   fi
   items="$(rb_judge_fix_no_change_items "${text}")"
@@ -1775,13 +1780,17 @@ with open(os.environ["RB_FNC_COMMENTS_FILE"], encoding="utf-8") as handle:
 if not isinstance(comments, list):
     raise SystemExit(2)
 marker_re = re.compile(r"<!-- ai:rb-judge-fix-no-change:v1 pr=" + re.escape(pr) + r" head=([0-9a-f]{40}) -->\s*\Z")
+# Only a comment written by rb_judge_fix_no_change_fail counts: it starts with
+# this heading. A judge assessment that ends by quoting the marker in its
+# model-written remaining-issues summary is not a recorded round.
+HEADING = "**Review-blocked judge: fix produced no changes**"
 BOT_AUTHORS = ("github-actions[bot]", "github-actions", "app/github-actions")
 trusted = head_trusted = unverified = 0
 for comment in comments:
     if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
         continue
     match = marker_re.search(comment["body"])
-    if not match:
+    if not match or not comment["body"].lstrip().startswith(HEADING):
         continue
     author = comment.get("author")
     if isinstance(author, dict):
@@ -4901,7 +4910,16 @@ __EDIT_DISCIPLINE__
       rm -f "${RB_FIX_STDERR}" "${rb_fix_stall_status_file}"
 
       # Check for changes and commit
-      if [ "${rb_fix_rc}" -ne 0 ] || [ "${RB_SANDBOX_TRANSFER_FAILED:-false}" = "true" ]; then
+      if [ "${rb_fix_pass_no:-0}" -gt 0 ] && { [ "${rb_fix_rc}" -ne 0 ] || [ "${RB_SANDBOX_TRANSFER_FAILED:-false}" = "true" ] \
+        || codex_stall_guard_kill_detected "${rb_fix_rc}" "${rb_fix_stall_state}"; }; then
+        # Issue #10738: an earlier pass of this run already changed nothing
+        # while blocking items remain, so a failed, untransferred or stalled
+        # retry pass records that confirmed no-change round (marker, failing
+        # head gate, judge_action=fix_failed) instead of the plain skip, which
+        # would never spend MAX_REVIEW_BLOCKED_RETRIES.
+        echo "::warning::The judge fix retry pass failed (rc=${rb_fix_rc} transfer_failed=${RB_SANDBOX_TRANSFER_FAILED:-false} stall=${rb_fix_stall_state:-none}); recording the no-change round."
+        rb_judge_fix_no_change_fail fix_pass
+      elif [ "${rb_fix_rc}" -ne 0 ] || [ "${RB_SANDBOX_TRANSFER_FAILED:-false}" = "true" ]; then
         echo "::error::Refusing [judge-fix] commit/push after failed isolated fix (rc=${rb_fix_rc} transfer_failed=${RB_SANDBOX_TRANSFER_FAILED:-false})."
         echo "judge_action=skip" >> "$GITHUB_OUTPUT"
         if [ "${rb_fix_isolation_deferred}" = true ]; then

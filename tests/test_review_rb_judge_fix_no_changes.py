@@ -126,8 +126,9 @@ def _stdout_value(run: dict, key: str) -> str:
 	("SEVERITY: HiGh: the retry loop never ends", "blocking 1"),
 	("NIT: rename variable; LOW: docstring", "nonblocking 0"),
 	("MEDIUM: missing log line", "nonblocking 0"),
-	("", "nonblocking 0"),
-	("   \n\t", "nonblocking 0"),
+	# An empty, missing or null summary on a `fix` verdict names nothing: fail closed (AD-2).
+	("", "unclassified 0"),
+	("   \n\t", "unclassified 0"),
 	("None.", "nonblocking 0"),
 	("N/A", "nonblocking 0"),
 	("No remaining issues.", "nonblocking 0"),
@@ -198,6 +199,13 @@ def test_blocking_summary_retries_once_then_fails(tmp_path: Path) -> None:
 
 def test_unclassified_summary_fails_closed(tmp_path: Path) -> None:
 	run = _run(tmp_path, DECIDE, RB_REMAINING="The new helper is not wired into the caller")
+	assert _stdout_value(run, "D0") == "retry_in_run"
+	assert _stdout_value(run, "D1") == "fail"
+
+
+@pytest.mark.parametrize("summary", ["", "  \n"])
+def test_empty_summary_on_a_fix_does_not_merge(tmp_path: Path, summary: str) -> None:
+	run = _run(tmp_path, DECIDE, RB_REMAINING=summary)
 	assert _stdout_value(run, "D0") == "retry_in_run"
 	assert _stdout_value(run, "D1") == "fail"
 
@@ -401,6 +409,23 @@ def test_scan_counts_only_trusted_markers_for_this_pr(tmp_path: Path) -> None:
 	assert _stdout_value(run, "SCAN") == "trusted=3 head_trusted=2 unverified=1"
 	run = _run(tmp_path, SCAN, comments=comments, LOGIN_ARG="pr-author")
 	assert _stdout_value(run, "SCAN") == "trusted=4 head_trusted=3 unverified=0"
+
+
+def test_scan_ignores_an_assessment_that_quotes_the_marker(tmp_path: Path) -> None:
+	assessment = {"author": "github-actions[bot]", "created_at": "2026-11-30T11:37:30Z",
+		"body": "## Review-Blocked Judge Decision\n\n**Remaining issues:** " + MARKER.format(head=JUDGED)}
+	run = _run(tmp_path, SCAN, comments=[assessment, _marker_comment(head=OTHER)])
+	assert _stdout_value(run, "SCAN") == "trusted=1 head_trusted=0 unverified=0"
+
+
+def test_failed_retry_pass_records_the_no_change_round() -> None:
+	block = _text().split("  fix)\n", 1)[1].split("  merge_with_followup)", 1)[0]
+	guard = block.index('if [ "${rb_fix_pass_no:-0}" -gt 0 ] && { [ "${rb_fix_rc}" -ne 0 ]')
+	record = block.index("rb_judge_fix_no_change_fail fix_pass", guard)
+	skip = block.index('echo "judge_action=skip" >> "$GITHUB_OUTPUT"', guard)
+	stall = block.index('elif codex_stall_guard_kill_detected "${rb_fix_rc}" "${rb_fix_stall_state}"; then', guard)
+	assert guard < record < skip < stall
+	assert "codex_stall_guard_kill_detected" in block[guard:record]
 
 
 BUDGET = 'rb_judge_fix_no_change_budget_apply\necho "RC=${RETRY_COUNT} FINAL=${IS_FINAL} MARKERS=${RB_FIX_NO_CHANGE_MARKERS}"\n'
