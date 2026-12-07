@@ -237,6 +237,16 @@ def test_base_deleted_after_preflight_hands_off(tmp_path: Path) -> None:
 	assert _ref_reads(tmp_path) == 2
 	assert "outcome=handoff reason=base_missing stage=create_failed" in proc.stdout
 
+	env["BASE_MISSING_REF"] = "ai/issue-1017"
+	handoff = _run(tmp_path, HANDOFF_STEP, env)
+	assert handoff.returncode == 0, handoff.stdout + handoff.stderr
+	assert "--add-label ai:blocked" in (tmp_path / "issue_edit_log").read_text(encoding="utf-8")
+	comment = (tmp_path / "comment_log").read_text(encoding="utf-8")
+	assert "<!-- ai:implement-base-missing:v1 base=ai/issue-1017 run=47889182647 -->" in comment
+	assert "gate=pr_base_missing outcome=handed_off" in handoff.stdout
+	# The hand-off never retries the create.
+	assert _calls(tmp_path) == 1
+
 
 @pytest.mark.parametrize("mode", ["200", "500"])
 def test_base_present_or_unreadable_fails_closed(tmp_path: Path, mode: str) -> None:
