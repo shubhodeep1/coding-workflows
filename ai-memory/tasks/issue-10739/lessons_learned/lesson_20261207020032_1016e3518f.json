@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-07T02:00:32Z",
+  "issue_number": 10739,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 008 as out-of-scope; anchor=.github/workflows/orchestrate_poll.yml:1859-1859; cited_path=.github/workflows/orchestrate_poll.yml; files_touched=agents.d/10739-review-dead-pr-retry.md, changelog.d/10739-review-dead-pr-retry.md, scripts/ci_cancelled_rerun.py, scripts/orchestrate_poll_process.sh, tests/test_alert_levels_human_only.py, tests/test_review_dead_pr_retry.py.",
+  "phase": "review_autofix",
+  "pr_number": 10773,
+  "record_id": "lesson_20261207020032_1016e3518f",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/orchestrate_poll.yml",
+    "agents.d/10739-review-dead-pr-retry.md",
+    "changelog.d/10739-review-dead-pr-retry.md",
+    "scripts/ci_cancelled_rerun.py",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_alert_levels_human_only.py",
+    "tests/test_review_dead_pr_retry.py"
+  ]
+}
