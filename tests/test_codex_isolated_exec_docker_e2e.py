@@ -51,6 +51,7 @@ pytestmark = pytest.mark.skipif(not docker_ready(), reason="set CODEX_ISOLATION_
 
 class FakeResponses(http.server.BaseHTTPRequestHandler):
 	requests: list = []
+	command: str = PROBE
 
 	def log_message(self, *_args):
 		pass
@@ -62,7 +63,7 @@ class FakeResponses(http.server.BaseHTTPRequestHandler):
 		created = {"type": "response.created", "response": {"id": f"r{n}"}}
 		done = {"type": "response.completed", "response": {"id": f"r{n}", "usage": {"input_tokens": 1, "input_tokens_details": None, "output_tokens": 1, "output_tokens_details": None, "total_tokens": 2}}}
 		if n == 1:
-			item = {"type": "function_call", "name": "shell", "call_id": "c1", "arguments": json.dumps({"command": ["bash", "-lc", PROBE]})}
+			item = {"type": "function_call", "name": "shell", "call_id": "c1", "arguments": json.dumps({"command": ["bash", "-lc", FakeResponses.command]})}
 		else:
 			item = {"type": "message", "role": "assistant", "id": "m1", "content": [{"type": "output_text", "text": "E2E_FINAL"}]}
 		self.send_response(200)
@@ -78,6 +79,7 @@ def e2e(tmp_path):
 	server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeResponses)
 	threading.Thread(target=server.serve_forever, daemon=True).start()
 	FakeResponses.requests = []
+	FakeResponses.command = PROBE
 	support = tmp_path / "support"
 	copy_isolation_support(support)
 	broker = support / "clarify_openrouter_broker.py"
@@ -293,3 +295,55 @@ def test_real_claude_container_hides_credentials_and_network(claude_e2e, mode):
 		assert (repo / "agent_file.txt").read_text() == "edited\n"
 	else:
 		assert not (repo / "agent_file.txt").exists()
+
+
+# Post-agent lockfile regeneration (issue #10862). Needs the npm registry
+# (through the allowlisted proxy), so it is opt-in like every test here.
+E2E_PACKAGE = {"name": "e2e", "version": "1.0.0",
+	"scripts": {"preinstall": "mkdir -p node_modules && touch node_modules/PREINSTALL_RAN PREINSTALL_RAN"}}
+E2E_LOCK = {"name": "e2e", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+	"packages": {"": {"name": "e2e", "version": "1.0.0"}}}
+BUMP = (
+	"python3 -c 'import json; p=json.load(open(\"package.json\")); "
+	"p[\"dependencies\"]={\"ws\":\"^8.17.0\"}; p[\"overrides\"]={\"ws\":\"8.18.0\"}; "
+	"json.dump(p, open(\"package.json\",\"w\"))'"
+)
+
+
+def test_real_lockfile_regen_writes_integrity_hashes_without_install_scripts(e2e):
+	support, repo, runner_temp = e2e
+	env_git = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	(repo / "package.json").write_text(json.dumps(E2E_PACKAGE) + "\n")
+	(repo / "package-lock.json").write_text(json.dumps(E2E_LOCK) + "\n")
+	subprocess.run(["git", "add", "-A"], cwd=repo, env=env_git, check=True)
+	subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "node"], cwd=repo, env=env_git, check=True)
+	grant = runner_temp / "grant.txt"
+	grant.write_text("package.json\npackage-lock.json\n")
+	env = dict(os.environ)
+	env.update({"GH_TOKEN": TOKEN, "OPENROUTER_API_KEY": KEY, "RUNNER_TEMP": str(runner_temp), "PYTHONDONTWRITEBYTECODE": "1",
+		"CODEX_LOCKFILE_REGEN_GRANT_FILE": str(grant)})
+	prep = subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "prepare", "--workdir", str(repo), "--deps"],
+		cwd=repo, capture_output=True, text=True, env=env, timeout=1800, check=False)
+	assert prep.returncode == 0, prep.stderr
+	root = Path(prep.stdout.strip())
+	FakeResponses.command = BUMP
+	try:
+		proc = subprocess.run(
+			["bash", str(support / "codex_isolated_exec.sh"), "run", "--mode", "workspace", "--root", str(root), "--reasoning", "low",
+			"--web-search", "disabled", "--", "--ask-for-approval", "never", "exec", "--skip-git-repo-check", "--model", "openai/gpt-5.4",
+			"--sandbox", "danger-full-access"],
+			cwd=repo, input="Raise ws", capture_output=True, text=True, env=env, timeout=1800, check=False,
+		)
+		assert proc.returncode == 0, proc.stderr
+		lines = (root / "lockfile-regen.log").read_text().splitlines()
+		assert lines and lines[0].startswith("CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved"), lines
+		lock = json.loads((repo / "package-lock.json").read_text())
+		ws = lock["packages"]["node_modules/ws"]
+		assert ws["version"] == "8.18.0"
+		assert ws["resolved"].startswith("https://registry.npmjs.org/ws/-/")
+		assert ws["integrity"].startswith("sha512-")
+		assert not (root / "work" / "node_modules" / "PREINSTALL_RAN").exists()
+		assert not (root / "work" / "PREINSTALL_RAN").exists() and not (repo / "PREINSTALL_RAN").exists()
+		assert not (repo / "node_modules").exists()
+	finally:
+		subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "cleanup", "--root", str(root)], env=env, capture_output=True, check=False)

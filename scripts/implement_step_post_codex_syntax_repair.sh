@@ -44,6 +44,16 @@ if [ -z "${CODEX_ISOLATED_ROOT}" ] || [ ! -d "${CODEX_ISOLATED_ROOT}" ]; then
 fi
 CODEX_ISOLATED_MODE="workspace"
 export CODEX_ISOLATED_EXEC CODEX_ISOLATED_ROOT CODEX_ISOLATED_MODE
+# The executor's post-agent lockfile phase (issue #10862) reads
+# CODEX_LOCKFILE_REGEN_GRANT_FILE, which the implementation step exported
+# through GITHUB_ENV; without it every project is skipped as no_grant.
+# Its status lines are printed (filtered, host-built) after each repair run.
+print_repair_lockfile_regen_log() {
+  local repair_lockfile_regen_log="${CODEX_ISOLATED_ROOT:-}/lockfile-regen.log"
+  [ -n "${CODEX_ISOLATED_ROOT:-}" ] && [ -f "${repair_lockfile_regen_log}" ] && [ ! -L "${repair_lockfile_regen_log}" ] || return 0
+  grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${repair_lockfile_regen_log}" || true
+  : > "${repair_lockfile_regen_log}" || true
+}
 emit_implement_substate() {
   local phase_name="$1"
   local mode_name="$2"
@@ -435,6 +445,7 @@ for attempt in $(seq 1 "${max_attempts}"); do
     CODEX_THREAD_REUSE_MARKER_START="=== CAPTURED SYNTAX DIAGNOSTICS (FULL) ===" \
     env -u STAGED_SUPPORT_LEDGER -u STAGED_SUPPORT_BASE_DIR -u STAGED_SUPPORT_EDITOR_HEAD_LEDGER -u IMPLEMENT_STAGED_SUPPORT_RUN_DIR \
     bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_thread_reuse.sh" direct-run || repair_direct_rc=$?
+  print_repair_lockfile_regen_log
   if [ "${repair_direct_rc}" -eq 80 ]; then
     # Claude capacity wait (issue #7370): stop without codex.
     echo "AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT_REPAIR outcome=deferred stage=implement"

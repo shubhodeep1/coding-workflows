@@ -80,6 +80,26 @@ Subcommands:
       symlinks, no .git) to TARGET; the helper mounts it read-only at SRC's
       absolute path, or places it inside a read-only workdir snapshot.
 
+  lockfile-regen-plan WORK MANIFEST OUT
+      After an agent turn on a root prepared with --deps (issue #10862): list
+      every Node project whose package.json differs from MANIFEST, with its
+      existing lockfile (package-lock.json, yarn.lock or pnpm-lock.yaml) and
+      a skip reason (no_lockfile, manifest_invalid, workspaces,
+      file_dependency, yarn_berry_unsupported, project_limit) into OUT, and
+      print each regenerable lockfile path for the host's grant check.
+
+  lockfile-regen-stage WORK PLAN GRANTED STAGE
+      Stage only package.json, the lockfile and a mode file of every project
+      GRANTED marks `granted` under `STAGE/.codex-lock/<n>/`; never .npmrc,
+      .yarnrc*, source or file: packages. PLAN is updated in place.
+
+  lockfile-regen-handoff STAGE WORK PLAN MANIFEST CONTAINER
+      Validate each regenerated lockfile (npm: every resolved entry has an
+      integrity hash), replace the existing WORK lockfile, move the refreshed
+      node_modules in as a prep root (never copied back to the host), and
+      print one `CODEX_ISOLATION lockfile_regen project=... outcome=...
+      reason=... refresh=...[ code=E...]` line per project on stdout.
+
 Hidden paths: CODEX_ISOLATED_HIDE (comma-separated top-level file names,
 for example `CLAUDE.md` when the Claude engine's hide_claude_md is on) are
 treated like credential paths by every subcommand: never copied into the
@@ -936,6 +956,345 @@ def stage_deps(work, stage):
 	stage_nested_node(work, stage)
 
 
+# ---- Post-agent lockfile regeneration (issue #10862) ----
+# The isolated executor runs these after the agent's turn, on a root prepared
+# with --deps. Only a changed package.json and its existing lockfile are ever
+# staged for the networked (proxy-only) resolver container; .npmrc, .yarnrc*,
+# source and file:/link: packages never are. Every report line is built here
+# from fixed tokens; no container text is ever echoed.
+
+LOCKFILE_REGEN_MODES = {"package-lock.json": "npm", "yarn.lock": "yarn", "pnpm-lock.yaml": "pnpm"}
+LOCKFILE_REGEN_DEP_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions")
+LOCKFILE_REGEN_LOCAL_PREFIXES = ("file:", "link:", "portal:", ".", "/", "~")
+LOCKFILE_REGEN_STATUSES = ("resolved", "resolve_failed", "refresh_failed")
+LOCKFILE_REGEN_CONTAINER_STATES = ("none", "ran", "timeout", "proxy_unavailable", "interrupted", "stage_failed")
+LOCKFILE_REGEN_CODE_RE = re.compile(r"E[A-Z0-9]{2,20}")
+LOCKFILE_REGEN_MAX_PROJECTS = 1 + MAX_NESTED_NODE_PROJECTS
+LOCKFILE_REGEN_MAX_NESTING = 64
+
+
+def lockfile_regen_log_path(path):
+	"""A project path reduced to the report line's character set."""
+	return re.sub(r"[^A-Za-z0-9._/-]", "_", str(path))[:200] or "_"
+
+
+def lockfile_regen_report(path, outcome, reason, refresh="none", code=""):
+	line = f"CODEX_ISOLATION lockfile_regen project={lockfile_regen_log_path(path)} outcome={outcome} reason={reason} refresh={refresh}"
+	if code and LOCKFILE_REGEN_CODE_RE.fullmatch(code):
+		line += f" code={code}"
+	print(line)
+
+
+def lockfile_regen_local_spec(value, depth=0):
+	"""True when a dependency spec (or any nested override value) names a local path."""
+	if depth > LOCKFILE_REGEN_MAX_NESTING:
+		return True
+	if isinstance(value, str):
+		return value.strip().lower().startswith(LOCKFILE_REGEN_LOCAL_PREFIXES)
+	if isinstance(value, dict):
+		return any(lockfile_regen_local_spec(item, depth + 1) for item in value.values())
+	if isinstance(value, list):
+		return any(lockfile_regen_local_spec(item, depth + 1) for item in value)
+	return False
+
+
+def lockfile_regen_project_ok(path):
+	"""A project directory ("." for WORK) the phase may stage and write back to."""
+	if path == ".":
+		return True
+	parts = PurePosixPath(path).parts
+	return (readonly_allowed(path) and bool(parts) and len(parts) <= MAX_NESTED_NODE_DEPTH
+		and not PurePosixPath(path).is_absolute()
+		and not any(part.startswith(".") or part == "node_modules" for part in parts))
+
+
+def lockfile_regen_rel(path, name):
+	return name if path == "." else f"{path}/{name}"
+
+
+def lockfile_regen_plan(work, manifest, out):
+	"""List the Node projects whose package.json the agent changed.
+
+	Compares every pre-run package.json entry of MANIFEST with WORK. Writes
+	OUT as a JSON list of {"path", "lock", "mode", "skip"} and prints the
+	lockfile path of every regenerable project on stdout, one per line, for
+	the host-side grant check. Reads file names and manifests only.
+	"""
+	data = load_manifest(manifest)
+	entries = data["entries"]
+	prep_roots = data["prep_roots"]
+	planned = []
+	kept = 0
+	# The root project first, then subdirectory projects in path order.
+	for name in sorted(entries, key=lambda item: (item != "package.json", item)):
+		if PurePosixPath(name).name != "package.json" or entries[name][:1] != ["f"]:
+			continue
+		path = posixpath.dirname(name) or "."
+		if not readonly_allowed(name) or under_prep_root(name, prep_roots) or not lockfile_regen_project_ok(path):
+			continue
+		try:
+			node = walk_no_follow(work, name)
+			if current_state(node) == entries[name]:
+				continue
+		except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
+			continue
+		if not stat.S_ISREG(node.lstat().st_mode):
+			continue
+		item = {"path": path, "lock": "", "mode": "", "skip": ""}
+		planned.append(item)
+		lock_data = None
+		for lock_name, _ in NESTED_NODE_LOCKS:
+			rel = lockfile_regen_rel(path, lock_name)
+			if entries.get(rel, [""])[0] != "f":
+				continue
+			lock_data = deps_manifest(work, rel)
+			if lock_data is not None:
+				item["lock"], item["mode"] = rel, LOCKFILE_REGEN_MODES[lock_name]
+				break
+		if lock_data is None:
+			item["skip"] = "no_lockfile"
+			continue
+		package = deps_manifest(work, name)
+		try:
+			parsed = json.loads(package.decode("utf-8")) if package is not None else None
+		except (ValueError, UnicodeError):
+			parsed = None
+		if not isinstance(parsed, dict):
+			item["skip"] = "manifest_invalid"
+			continue
+		if "workspaces" in parsed:
+			item["skip"] = "workspaces"
+			continue
+		if any(lockfile_regen_local_spec(parsed.get(field)) for field in LOCKFILE_REGEN_DEP_FIELDS):
+			item["skip"] = "file_dependency"
+			continue
+		if item["mode"] == "yarn" and b"__metadata:" in lock_data:
+			item["skip"] = "yarn_berry_unsupported"
+			continue
+		if kept >= LOCKFILE_REGEN_MAX_PROJECTS:
+			item["skip"] = "project_limit"
+			continue
+		kept += 1
+	Path(out).write_text(json.dumps(planned), encoding="utf-8")
+	for item in planned:
+		if not item["skip"]:
+			print(item["lock"])
+	log(f"lockfile-regen-plan changed={len(planned)} candidates={kept}")
+
+
+def lockfile_regen_load_plan(plan):
+	entries = json.loads(Path(plan).read_text(encoding="utf-8"))
+	if not isinstance(entries, list):
+		raise Rejected("lockfile plan is not a list")
+	checked = []
+	for item in entries[:64]:
+		if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("path", "lock", "mode", "skip")):
+			raise Rejected("malformed lockfile plan entry")
+		checked.append(item)
+	return checked
+
+
+def lockfile_regen_stage(work, plan, granted, stage):
+	"""Stage package.json, the lockfile and a mode file for every granted project.
+
+	GRANTED holds one `<verdict> <lock path>` line per candidate (verdict
+	`granted`, `no_grant` or `not_in_grant`), written by the host-side grant
+	check. Ungranted candidates get that verdict as their skip reason. PLAN
+	(host-side, outside STAGE) is updated in place with each staged index and
+	is the only list the hand-off trusts. Prints the number staged.
+	"""
+	entries = lockfile_regen_load_plan(plan)
+	verdicts = {}
+	for line in Path(granted).read_text(encoding="utf-8").splitlines():
+		verdict, _, lock = line.partition(" ")
+		if verdict in ("granted", "no_grant", "not_in_grant") and lock:
+			verdicts[lock] = verdict
+	meta = stage / ".codex-lock"
+	meta.mkdir(parents=True, exist_ok=True)
+	staged = 0
+	for item in entries:
+		if item["skip"]:
+			continue
+		verdict = verdicts.get(item["lock"], "no_grant")
+		if verdict != "granted":
+			item["skip"] = verdict
+			continue
+		lock_name = PurePosixPath(item["lock"]).name
+		if (item["mode"] not in LOCKFILE_REGEN_MODES.values() or lock_name not in LOCKFILE_REGEN_MODES
+			or LOCKFILE_REGEN_MODES[lock_name] != item["mode"] or not lockfile_regen_project_ok(item["path"])
+			or item["lock"] != lockfile_regen_rel(item["path"], lock_name)):
+			item["skip"] = "handoff_rejected"
+			continue
+		package = deps_manifest(work, lockfile_regen_rel(item["path"], "package.json"))
+		lock_data = deps_manifest(work, item["lock"])
+		if package is None or lock_data is None:
+			item["skip"] = "manifest_invalid"
+			continue
+		target = meta / str(staged)
+		target.mkdir(parents=True)
+		(target / "package.json").write_bytes(package)
+		(target / lock_name).write_bytes(lock_data)
+		(target / "mode").write_text(item["mode"] + "\n", encoding="ascii")
+		item["index"] = staged
+		staged += 1
+	Path(plan).write_text(json.dumps(entries), encoding="utf-8")
+	log(f"lockfile-regen-stage staged={staged}")
+	print(staged)
+
+
+def lockfile_regen_read_token(stage, name, pattern):
+	data = deps_manifest(stage, name)
+	if data is None or len(data) > 256:
+		return ""
+	try:
+		value = data.decode("ascii").strip()
+	except UnicodeError:
+		return ""
+	return value if pattern.fullmatch(value) else ""
+
+
+def lockfile_regen_valid_lock(mode, data):
+	"""Return "" for a usable regenerated lockfile, else the failure reason."""
+	try:
+		text = data.decode("utf-8")
+	except UnicodeError:
+		return "lockfile_invalid"
+	if not text.strip():
+		return "lockfile_invalid"
+	if mode != "npm":
+		return ""
+	try:
+		parsed = json.loads(text)
+	except ValueError:
+		return "lockfile_invalid"
+	if not isinstance(parsed, dict) or type(parsed.get("lockfileVersion")) is not int:
+		return "lockfile_invalid"
+
+	def entries_ok(table, depth=0):
+		if depth > LOCKFILE_REGEN_MAX_NESTING:
+			return False
+		if not isinstance(table, dict):
+			return True
+		for value in table.values():
+			if not isinstance(value, dict):
+				continue
+			if "resolved" in value and not isinstance(value.get("integrity"), str):
+				return False
+			if not entries_ok(value.get("dependencies"), depth + 1):
+				return False
+		return True
+
+	packages = parsed.get("packages")
+	if packages is not None and not isinstance(packages, dict):
+		return "lockfile_invalid"
+	if not entries_ok(packages) or (parsed["lockfileVersion"] == 1 and not entries_ok(parsed.get("dependencies"))):
+		return "integrity_missing"
+	return ""
+
+
+def lockfile_regen_write(work, rel, data):
+	"""Atomically replace WORK/REL, an existing regular file, keeping its mode."""
+	target = walk_no_follow(work, rel)
+	info = target.lstat()
+	if not stat.S_ISREG(info.st_mode):
+		raise Rejected("lockfile target is not a regular file")
+	handle, temp = tempfile.mkstemp(dir=target.parent, prefix=".codex-lock-")
+	try:
+		with os.fdopen(handle, "wb") as sink:
+			sink.write(data)
+		os.chmod(temp, 0o755 if info.st_mode & 0o111 else 0o644)
+		os.replace(temp, target)
+	except BaseException:
+		if os.path.lexists(temp):
+			os.unlink(temp)
+		raise
+
+
+def lockfile_regen_refresh(stage, work, index, path, prep_roots):
+	"""Move the stage's node_modules into WORK as a prep root; returns the refresh token."""
+	try:
+		source = walk_no_follow(stage, f".codex-lock/{index}/node_modules")
+		source_info = source.lstat()
+	except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
+		return "failed"
+	if not stat.S_ISDIR(source_info.st_mode):
+		return "failed"
+	name = lockfile_regen_rel(path, "node_modules")
+	try:
+		target = walk_no_follow(work, name)
+		try:
+			target_info = target.lstat()
+		except FileNotFoundError:
+			target_info = None
+		if target_info is not None:
+			if not under_prep_root(name, prep_roots):
+				return "skipped"
+			if stat.S_ISDIR(target_info.st_mode):
+				shutil.rmtree(target)
+			else:
+				target.unlink()
+		os.rename(source, target)
+	except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
+		return "failed"
+	if not under_prep_root(name, prep_roots):
+		prep_roots.append(name)
+	return "ok"
+
+
+def lockfile_regen_handoff(stage, work, plan, manifest, container):
+	"""Hand regenerated lockfiles and node_modules back into WORK; print one report line per project.
+
+	PLAN is the host-side list lockfile-regen-stage updated; the resolver
+	container could write STAGE, so only bounded no-follow reads are taken
+	from it, and only the error code token is reported. CONTAINER is the
+	host's verdict on the container run (LOCKFILE_REGEN_CONTAINER_STATES).
+	"""
+	container = str(container)
+	if container not in LOCKFILE_REGEN_CONTAINER_STATES:
+		raise Rejected("unknown container state")
+	entries = lockfile_regen_load_plan(plan)
+	data = load_manifest(manifest)
+	prep_roots = data["prep_roots"]
+	roots_before = list(prep_roots)
+	for item in entries:
+		path = item["path"]
+		if item["skip"]:
+			lockfile_regen_report(path, "skipped", item["skip"])
+			continue
+		index = item.get("index")
+		if type(index) is not int or not 0 <= index < LOCKFILE_REGEN_MAX_PROJECTS:
+			lockfile_regen_report(path, "failed", "stage_failed" if container == "stage_failed" else "handoff_rejected")
+			continue
+		if container != "ran":
+			lockfile_regen_report(path, "failed", container)
+			continue
+		code = lockfile_regen_read_token(stage, f".codex-lock/{index}/error-code", LOCKFILE_REGEN_CODE_RE)
+		status = lockfile_regen_read_token(stage, f".codex-lock/{index}/status", re.compile("|".join(LOCKFILE_REGEN_STATUSES)))
+		if status not in ("resolved", "refresh_failed"):
+			lockfile_regen_report(path, "failed", "resolve_failed", code=code)
+			continue
+		lock_name = PurePosixPath(item["lock"]).name
+		if (not lockfile_regen_project_ok(path) or lock_name not in LOCKFILE_REGEN_MODES
+			or item["lock"] != lockfile_regen_rel(path, lock_name) or data["entries"].get(item["lock"], [""])[0] != "f"):
+			lockfile_regen_report(path, "failed", "handoff_rejected")
+			continue
+		lock_data = deps_manifest(stage, f".codex-lock/{index}/{lock_name}")
+		reason = "lockfile_invalid" if lock_data is None else lockfile_regen_valid_lock(item["mode"], lock_data)
+		if reason:
+			lockfile_regen_report(path, "failed", reason, code=code)
+			continue
+		try:
+			lockfile_regen_write(work, item["lock"], lock_data)
+		except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
+			lockfile_regen_report(path, "failed", "handoff_rejected")
+			continue
+		refresh = "failed" if status == "refresh_failed" else lockfile_regen_refresh(stage, work, index, path, prep_roots)
+		lockfile_regen_report(path, "ok", "resolved", refresh=refresh)
+	if prep_roots != roots_before:
+		manifest.write_text(json.dumps(data), encoding="utf-8")
+	log(f"lockfile-regen-handoff projects={len(entries)} container={container}")
+
+
 def host_matches(host_path, expected):
 	try:
 		info = host_path.lstat()
@@ -1273,11 +1632,12 @@ def copy_include(source, target):
 
 def main():
 	command = sys.argv[1] if len(sys.argv) > 1 else ""
-	arity = {"snapshot-readonly": 2, "export-oversized": 5, "snapshot-workspace": 3, "prep-finalize": 3, "stage-deps": 2, "handoff-nested-deps": 3, "transfer": 3, "seed-git": 2, "copy-include": 2}
+	arity = {"snapshot-readonly": 2, "export-oversized": 5, "snapshot-workspace": 3, "prep-finalize": 3, "stage-deps": 2, "handoff-nested-deps": 3, "transfer": 3, "seed-git": 2, "copy-include": 2,
+		"lockfile-regen-plan": 3, "lockfile-regen-stage": 4, "lockfile-regen-handoff": 5}
 	if command not in arity or (len(sys.argv) != arity[command] + 2
 		and not (command == "export-oversized" and len(sys.argv) == 8)
 		and not (command == "seed-git" and len(sys.argv) == 5)):
-		print("usage: codex_isolated_workspace.py <snapshot-readonly|export-oversized|snapshot-workspace|prep-finalize|stage-deps|handoff-nested-deps|transfer|seed-git|copy-include> ARGS", file=sys.stderr)
+		print("usage: codex_isolated_workspace.py <snapshot-readonly|export-oversized|snapshot-workspace|prep-finalize|stage-deps|handoff-nested-deps|transfer|seed-git|copy-include|lockfile-regen-plan|lockfile-regen-stage|lockfile-regen-handoff> ARGS", file=sys.stderr)
 		raise SystemExit(2)
 	args = [Path(value) for value in sys.argv[2:]]
 	if command == "export-oversized" and len(args) == 6:
@@ -1304,6 +1664,12 @@ def main():
 			transfer(*args)
 		elif command == "seed-git":
 			seed_git(*args)
+		elif command == "lockfile-regen-plan":
+			lockfile_regen_plan(*args)
+		elif command == "lockfile-regen-stage":
+			lockfile_regen_stage(*args)
+		elif command == "lockfile-regen-handoff":
+			lockfile_regen_handoff(*args[:4], sys.argv[6])
 		else:
 			copy_include(*args)
 	except (OSError, ValueError, UnicodeError, Rejected, subprocess.CalledProcessError) as exc:

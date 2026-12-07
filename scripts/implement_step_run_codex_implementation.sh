@@ -642,6 +642,28 @@ delta_is_substantive() {
     echo "::notice::CODEX_ISOLATION base_branch=unset_or_invalid outcome=skipped; the sandbox git has no isolated-base branch."
   fi
   export CODEX_ISOLATED_GIT_BASE_REF
+  # Lockfile regeneration grant (issue #10862): the executor regenerates a
+  # lockfile after an agent turn only when that path is in this list (one
+  # files_touched entry per line, the same inputs as the commit-time scope
+  # guard in implement_commit_changes.sh). An empty or missing list skips
+  # every project as no_grant (fail closed).
+  LOCKFILE_REGEN_GRANT_PATH="${RUNTIME_DIR}/lockfile_regen_grant.txt"
+  : > "${LOCKFILE_REGEN_GRANT_PATH}"
+  if [ "${HEAL_ROUTE:-false}" = true ]; then
+    if [ -n "${HEAL_SCOPE_FILE:-}" ] && [ -f "${HEAL_SCOPE_FILE}" ] && [ ! -L "${HEAL_SCOPE_FILE}" ]; then
+      cp -- "${HEAL_SCOPE_FILE}" "${LOCKFILE_REGEN_GRANT_PATH}" || : > "${LOCKFILE_REGEN_GRANT_PATH}"
+    fi
+  elif [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ]; then
+    lockfile_regen_empty_staged="$(mktemp "${TMPDIR:-/tmp}/implement-lockfile-regen-staged.XXXXXX")"
+    python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" \
+      --issue-body-file "${ISSUE_BODY_FILE:-}" --issue-number "${ISSUE_NUMBER:-}" \
+      --issue-meta-file "${ISSUE_META_FILE:-}" --pipeline-login "${IMPLEMENT_SCOPE_PIPELINE_LOGIN:-}" \
+      --staged-file "${lockfile_regen_empty_staged}" \
+      --allowlist-out "${LOCKFILE_REGEN_GRANT_PATH}" >/dev/null 2>&1 || true
+    rm -f -- "${lockfile_regen_empty_staged}"
+  fi
+  CODEX_LOCKFILE_REGEN_GRANT_FILE="${LOCKFILE_REGEN_GRANT_PATH}"
+  export CODEX_LOCKFILE_REGEN_GRANT_FILE
   # Only the sandbox image build is retried (bounded, #7196); every
   # other isolation failure still fails the step on its first try.
   if ! CODEX_ISOLATED_ROOT="$(CODEX_ISOLATED_IMAGE_BUILD_ATTEMPTS=3 bash "${CODEX_ISOLATED_EXEC}" prepare --workdir "$(pwd)" --deps)"; then
@@ -651,6 +673,18 @@ delta_is_substantive() {
   CODEX_ISOLATED_MODE="workspace"
   export CODEX_ISOLATED_EXEC CODEX_ISOLATED_ROOT CODEX_ISOLATED_MODE
   echo "CODEX_ISOLATED_IMPLEMENT_ROOT=${CODEX_ISOLATED_ROOT}" >> "$GITHUB_ENV"
+  echo "CODEX_LOCKFILE_REGEN_GRANT_FILE=${CODEX_LOCKFILE_REGEN_GRANT_FILE}" >> "$GITHUB_ENV"
+
+  # Print the executor's lockfile phase status lines (issue #10862) and
+  # empty the file. The file is host-built; the filter keeps any workflow
+  # command out of the log.
+  print_lockfile_regen_log()
+  {
+    local lockfile_regen_log="${CODEX_ISOLATED_ROOT:-}/lockfile-regen.log"
+    [ -n "${CODEX_ISOLATED_ROOT:-}" ] && [ -f "${lockfile_regen_log}" ] && [ ! -L "${lockfile_regen_log}" ] || return 0
+    grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${lockfile_regen_log}" || true
+    : > "${lockfile_regen_log}" || true
+  }
 
   # Name the engine that actually runs, so a Claude run is not logged as
   # Codex. codex_thread_reuse.sh writes the claude-implement.unavailable
@@ -844,6 +878,7 @@ RETRY_EOF
     env -u STAGED_SUPPORT_LEDGER -u STAGED_SUPPORT_BASE_DIR -u STAGED_SUPPORT_EDITOR_HEAD_LEDGER -u IMPLEMENT_STAGED_SUPPORT_RUN_DIR \
     bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_thread_reuse.sh" direct-run || cmd_rc=$?
   fi
+  print_lockfile_regen_log
   implement_engine_name="$(implement_engine_display_name)"
 
   emit_implement_substate "implement" "implement" "Finishing" "${attempt}" "${attempt_log_file}"
@@ -1160,6 +1195,7 @@ RETRY_EOF
     sleep "${sleep_secs}"
   fi
 done
+print_lockfile_regen_log
 
 # Put SCRIPT_REF's copies back for every support path the editor
 # left untouched; edited paths stay as the editor's plain edits.
