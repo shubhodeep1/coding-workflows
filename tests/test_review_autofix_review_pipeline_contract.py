@@ -11749,6 +11749,66 @@ def test_review_convergence_editor_prompt_mentions_nit_findings(tmp_path: Path) 
 	) in rendered
 
 
+def _conv_run_floor_stage(tmp_path: Path, *, reuse: bool, cached: str | None, extra_env: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], Path]:
+	source = APPLY_FIXES.read_text(encoding="utf-8")
+	start = source.index('floor_rules_script=""\n')
+	end = source.index('consolidate_script=""\n', start)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	bundle = runtime / "reviewer_bundle.txt"
+	bundle.write_text("FILE_PATH: /tmp/review_a.txt\nBYTES: 3\nSHA256: 0\nCONTENT_START\nok\n\nCONTENT_END\n", encoding="utf-8")
+	floor = runtime / "floor_tags.txt"
+	if cached is not None:
+		floor.write_text(cached, encoding="utf-8")
+	helper = REPO_ROOT / "scripts" / "review_floor_rules.sh"
+	script = (
+		"set -euo pipefail\n"
+		f'REVIEWER_BUNDLE_FILE="{bundle}"\nFLOOR_TAGS_FILE="{floor}"\n'
+		f"autofix_resume_can_reuse_stage() {{ {'return 0' if reuse else 'return 1'}; }}\n"
+		f'resolve_support_script() {{ printf "%s" "{helper}"; }}\n'
+		+ source[start:end]
+	)
+	env = {k: v for k, v in os.environ.items() if k != "REVIEW_FLOOR_RULES_ENABLED"}
+	env.update(extra_env)
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60, check=False)
+	return result, floor
+
+
+def test_review_convergence_floor_fail_open_writes_failed_marker(tmp_path: Path) -> None:
+	# The real helper fails open (mktemp -d fails), truncates its output and
+	# exits 0; the floor stage still writes the .failed marker.
+	result, floor = _conv_run_floor_stage(tmp_path, reuse=False, cached=None, extra_env={"TMPDIR": str(tmp_path / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "event=fail_open" in result.stderr
+	assert floor.read_text(encoding="utf-8") == ""
+	assert (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+	assert not (tmp_path / "runtime" / "floor_tags.txt.stderr").exists()
+
+
+def test_review_convergence_floor_clean_scan_has_no_marker(tmp_path: Path) -> None:
+	result, _floor = _conv_run_floor_stage(tmp_path, reuse=False, cached=None, extra_env={})
+	assert result.returncode == 0, result.stderr
+	assert "event=fail_open" not in result.stderr
+	assert not (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+
+
+def test_review_convergence_floor_resume_reruns_empty_cache(tmp_path: Path) -> None:
+	# Same-head resume: an empty cached floor_tags.txt is not reused, so a
+	# failed scan is marked again; a non-empty cache is reused.
+	result, _floor = _conv_run_floor_stage(tmp_path, reuse=True, cached="", extra_env={"TMPDIR": str(tmp_path / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "reusing cached floor_tags.txt" not in result.stdout
+	assert (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+	other = tmp_path / "other"
+	other.mkdir()
+	cached = "src/a.py:2\tFLOOR_HIGH_CONFIDENCE\treview_a\tx\n"
+	result, floor = _conv_run_floor_stage(other, reuse=True, cached=cached, extra_env={"TMPDIR": str(other / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "reusing cached floor_tags.txt" in result.stdout
+	assert floor.read_text(encoding="utf-8") == cached
+	assert not (other / "runtime" / "floor_tags.txt.failed").exists()
+
+
 # --- deterministic-skip final CI on the no-wait paths (issue #10151) ---------
 
 _DET_SKIP_MERGE_STEP = "Mark PR review-skipped, mark linked issues ready-to-merge, enable auto-merge"

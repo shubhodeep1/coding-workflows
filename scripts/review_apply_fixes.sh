@@ -1098,22 +1098,38 @@ export AUTOFIX_ITERATION
 prepare_judge_interim_priors
 
 floor_rules_script=""
-if autofix_resume_can_reuse_stage "consolidator" "${FLOOR_TAGS_FILE}"; then
+# Issue #10856: an empty cached floor_tags.txt is not reused, because the
+# partial-finalize snapshot does not carry the "${FLOOR_TAGS_FILE}.failed"
+# marker: the deterministic helper re-runs on the rebuilt bundle, so a failed
+# scan is marked again instead of being read as a clean one. A non-empty
+# cached file came from a completed scan (every failure path leaves it empty).
+if autofix_resume_can_reuse_stage "consolidator" "${FLOOR_TAGS_FILE}" && [ -s "${FLOOR_TAGS_FILE}" ]; then
 	echo "Resume: reusing cached floor_tags.txt from same-head partial state."
 elif floor_rules_script="$(resolve_support_script review_floor_rules.sh)"; then
   # Issue #10856: "${FLOOR_TAGS_FILE}.failed" marks an empty floor_tags.txt
   # left by a failed or missing helper, so the review convergence rule in
   # scripts/review_issue_ledger.sh keeps every finding blocking
   # (reason=input_unavailable) instead of reading it as a clean scan.
-  rm -f "${FLOOR_TAGS_FILE}.failed"
+  rm -f "${FLOOR_TAGS_FILE}.failed" "${FLOOR_TAGS_FILE}.stderr"
   if [ "${REVIEW_FLOOR_RULES_ENABLED:-1}" = "0" ]; then
     : > "${FLOOR_TAGS_FILE}"
     echo "stage=floor_rules disabled=1"
-  elif ! bash "${floor_rules_script}" "${REVIEWER_BUNDLE_FILE}" "${FLOOR_TAGS_FILE}"; then
+  elif ! bash "${floor_rules_script}" "${REVIEWER_BUNDLE_FILE}" "${FLOOR_TAGS_FILE}" 2> "${FLOOR_TAGS_FILE}.stderr"; then
+    cat "${FLOOR_TAGS_FILE}.stderr" >&2 2>/dev/null || true
     echo "::warning::review_floor_rules.sh failed; continuing with empty floor_tags.txt"
     : > "${FLOOR_TAGS_FILE}"
     : > "${FLOOR_TAGS_FILE}.failed"
+  else
+    cat "${FLOOR_TAGS_FILE}.stderr" >&2 2>/dev/null || true
+    # The helper's fail_open (ERR trap, mktemp failure) truncates the output
+    # and exits 0; its `event=fail_open` stderr line is the only signal.
+    if grep -qF 'event=fail_open' "${FLOOR_TAGS_FILE}.stderr" 2>/dev/null; then
+      echo "::warning::review_floor_rules.sh failed open; continuing with empty floor_tags.txt"
+      : > "${FLOOR_TAGS_FILE}"
+      : > "${FLOOR_TAGS_FILE}.failed"
+    fi
   fi
+  rm -f "${FLOOR_TAGS_FILE}.stderr"
 else
   : > "${FLOOR_TAGS_FILE}"
   : > "${FLOOR_TAGS_FILE}.failed"
