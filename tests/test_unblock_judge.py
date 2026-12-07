@@ -8664,6 +8664,77 @@ def test_unblock_ledger_validate_refuses_review_editor_excluded_path() -> None:
 	assert ledger.validate(descope, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)["verdict"] == "descope"
 
 
+def test_unblock_judge_capped_pr_head_reasks_and_refuses_retry_budget(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True)
+	(support / "prompts").mkdir()
+	for name in ("unblock_ledger.py", "unblock_actions.py"):
+		(support / "scripts" / name).symlink_to(ROOT / "scripts" / name)
+	(support / "prompts" / "mode-judge-unblock.txt").symlink_to(ROOT / "prompts" / "mode-judge-unblock.txt")
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "$FAKE_TG_ALERTS"; }\n', encoding="utf-8",
+	)
+	alerts = tmp_path / "alerts.txt"
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	result, state = _judge(tmp_path, pr, comments=[_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=retry, MOCK_UNBLOCK_JUDGE_JSON_REASK=json.dumps(retry),
+		SUPPORT_DIR=str(support), FAKE_TG_ALERTS=str(alerts))
+	assert result.returncode == 0, result.stderr
+	assert f"op=head_cap_check outcome=capped reason={CAP_REASON} non_retryable=true" in result.stdout
+	assert result.stdout.count(f"op=head_cap_check outcome=reasked reason=head_capped_non_retryable cap={CAP_REASON}") == 1
+	assert f"op=head_cap_check outcome=refused_after_reask reason=head_capped_non_retryable cap={CAP_REASON}" in result.stdout
+	assert "reason=invalid_verdict" in result.stdout
+	assert "op=dispatch_review" not in result.stdout and state["dispatched"] == []
+	assert not any("verdict=retry_budget" in comment["body"] for comment in state["comments"])
+	assert f"WARNING|Unblock judge: PR #7 head {CAPPED_HEAD[:12]} is capped ({CAP_REASON})" in alerts.read_text(encoding="utf-8")
+	prompt = (tmp_path / "rt" / "prompt.txt").read_text(encoding="utf-8")
+	assert "carries a non-retryable review failure cap" in prompt
+
+
+def test_unblock_judge_capped_pr_head_check_kill_switch(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	result, state = _judge(tmp_path, pr, comments=[_comment(_cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=retry, UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "op=head_cap_check" not in result.stdout
+	assert "verdict=retry_budget round=1 outcome=acted" in result.stdout
+
+
+def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
+	# Issue #10754: a hold on a non-retryable capped head is never silent.
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True)
+	(support / "prompts").mkdir()
+	for name in ("unblock_ledger.py", "unblock_actions.py"):
+		(support / "scripts" / name).symlink_to(ROOT / "scripts" / name)
+	(support / "prompts" / "mode-judge-unblock.txt").symlink_to(ROOT / "prompts" / "mode-judge-unblock.txt")
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "$FAKE_TG_ALERTS"; }\n', encoding="utf-8",
+	)
+	alerts = tmp_path / "alerts.txt"
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "item": 50}}
+	result, _ = _judge(tmp_path, pr, comments=[_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=verdict, SUPPORT_DIR=str(support), FAKE_TG_ALERTS=str(alerts))
+	assert result.returncode == 0, result.stderr
+	assert "verdict=wait op=hold hold=item_closed ref=50 outcome=held" in result.stdout, result.stdout + result.stderr
+	assert f"op=head_cap_check outcome=held_on_capped_head reason=head_capped_non_retryable cap={CAP_REASON}" in result.stdout
+	assert f"WARNING|Unblock judge: PR #7 head {CAPPED_HEAD[:12]} is capped ({CAP_REASON}) and the verdict was wait" in alerts.read_text(encoding="utf-8")
+
+
+def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow
+
+
 # --- Issue #10613: audit reset of the per-item rounds -------------------------
 
 
@@ -8772,3 +8843,33 @@ def test_decide_cli_applies_the_audit_reset(tmp_path: Path) -> None:
 	decision = json.loads(result.stdout)
 	assert decision["audit_reset_at"] == "2026-10-04T09:00:00+00:00"
 	assert decision["terminal"] is False and decision["item_rounds"] == 0 and decision["next_round"] == 4
+
+
+# Issue #10851 (descope fix-up on orchestrator/project-10453): the #10754 judge
+# tests above are kept verbatim from isolated-base, so the next main-to-branch
+# sync merges this file cleanly. Their judge wiring (the `head-cap` call and
+# `--pr-head-file` in scripts/unblock_judge.sh, plus the switch forwarding in
+# .github/workflows/unblock_judge.yml) is not on this branch yet and arrives
+# with that sync. Until then the tests that need it are skipped by name; each
+# skip lifts by itself once its wiring is present. Remove this block after the
+# sync.
+def _skip_10851_judge_tests_awaiting_sync() -> None:
+	def _read(path: Path) -> str:
+		try:
+			return path.read_text(encoding="utf-8")
+		except OSError:
+			return ""
+
+	pending = []
+	if "head-cap" not in _read(ROOT / "scripts" / "unblock_judge.sh"):
+		pending += [
+			"test_unblock_judge_capped_pr_head_reasks_and_refuses_retry_budget",
+			"test_unblock_judge_wait_on_capped_pr_head_warns",
+		]
+	if "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED" not in _read(ROOT / ".github" / "workflows" / "unblock_judge.yml"):
+		pending.append("test_unblock_judge_workflow_forwards_head_cap_switch")
+	for name in pending:
+		pytest.mark.skip(reason="#10754 judge wiring not synced from main yet (issue #10851)")(globals()[name])
+
+
+_skip_10851_judge_tests_awaiting_sync()

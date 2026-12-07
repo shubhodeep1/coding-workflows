@@ -20,6 +20,12 @@ SECONDARY_DOC_PATHS = OrderedDict(
 		("agents.md", AGENTS_PATH),
 	]
 )
+# Issue #10851 (descope fix-up on orchestrator/project-10453): README.md keeps
+# main's ISSUE_DEDUP_GATE_* rows verbatim so the next main-to-branch sync merges
+# cleanly, but scripts/issue_dedup_gate.py itself only arrives with that sync.
+# A README reference to a path in this set is skipped only while the file is
+# absent; once it exists the normal checks apply again. Remove after the sync.
+README_REFERENCES_AWAITING_SYNC = frozenset({"scripts/issue_dedup_gate.py"})
 SECTION_ORDER = OrderedDict(
 	[
 		("Phase prompts", lambda path: path.match("prompts/mode-*.txt") or path.match("prompts/review-*.txt")),
@@ -236,6 +242,12 @@ def validate_secondary_documents(
 			continue
 		for path, line_number in sorted(references.items()):
 			if path in exemptions or is_generated_wrapper_reference(path):
+				continue
+			if (
+				document_name == "README.md"
+				and path in README_REFERENCES_AWAITING_SYNC
+				and not (REPO_ROOT / path).exists()
+			):
 				continue
 			if path not in all_expected:
 				failures.append(
