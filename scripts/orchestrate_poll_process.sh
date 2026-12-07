@@ -33633,19 +33633,35 @@ run_standalone_stall_recovery() {
     # trust + exact-shape filter. API audit (§14): the candidate batch is the
     # only earlier comment read and cannot prove a marker absent beyond 100
     # comments. A failed read keeps the skip (fail closed). Flag off: unchanged.
-    # The re-check counts only the trusted exact-shape STATE marker: an old
-    # clarification marker beyond the window keeps its pre-#10343 outcome
-    # (skip). The full history replaces comments_json only when it enrolls the
-    # issue, so the skip log below still reads the cached window as before.
+    # For a fully unlabeled issue the re-check counts only the trusted
+    # exact-shape STATE marker: an old clarification marker beyond the window
+    # keeps its pre-#10343 outcome (skip). An issue carrying any label (e.g.
+    # `bug`) passed the gate before #10343 (the legacy label filter counted
+    # every label), so its re-check uses the same combined trusted filter as
+    # the window check and an old trusted clarification marker still enrolls
+    # it. The state-only filter needs the pipeline login, so an unlabeled issue
+    # skips the read when the login is empty (it could only count 0). The full
+    # history replaces comments_json only when it enrolls the issue, so the
+    # skip log below still reads the cached window as before.
+    local _std_marker_any_label=0
+    if [ "${_std_marker_exact}" = "true" ]; then
+      _std_marker_any_label="$(echo "${labels_json}" | jq -r '[.[]? | select(. != null)] | length' 2>/dev/null || echo 0)"
+      [[ "${_std_marker_any_label}" =~ ^[0-9]+$ ]] || _std_marker_any_label=0
+    fi
     if [ "${_std_marker_exact}" = "true" ] && [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ] \
       && [ "${_standalone_staged_support_cache_available}" != "complete" ] \
-      && [ "${_standalone_staged_support_comments_unavailable}" != "true" ]; then
+      && [ "${_standalone_staged_support_comments_unavailable}" != "true" ] \
+      && { [ "${_std_marker_any_label}" -gt 0 ] || [ -n "${_std_marker_trusted_login}" ]; }; then
       local _std_marker_full_comments=""
       local _std_marker_full_count=0
       local _std_state_marker_only_jq='[.[] | select(((.body // "") as $b | ($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $smarker) and (([$l[] | select(length > 0)] | last) == $sclose))
           and ($login != "") and ((.user.login // "") == $login))] | length'
+      local _std_marker_recheck_jq="${_std_state_marker_only_jq}"
+      if [ "${_std_marker_any_label}" -gt 0 ]; then
+        _std_marker_recheck_jq="${_std_marker_jq}"
+      fi
       if _std_marker_full_comments="$(_security_dependency_complete_comments "${issue_num}" "${comments_json}" "${_standalone_staged_support_cache_available}")"; then
-        _std_marker_full_count="$(echo "${_std_marker_full_comments}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" "${_std_state_marker_only_jq}" 2>/dev/null || echo 0)"
+        _std_marker_full_count="$(echo "${_std_marker_full_comments}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "true" "${_std_marker_recheck_jq}" 2>/dev/null || echo 0)"
         [[ "${_std_marker_full_count}" =~ ^[0-9]+$ ]] || _std_marker_full_count=0
         if [ "${_std_marker_full_count}" -gt 0 ]; then
           comments_json="${_std_marker_full_comments}"

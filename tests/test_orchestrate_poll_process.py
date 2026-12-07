@@ -17220,15 +17220,17 @@ def test_standalone_marker_enrollment_non_pipeline_label_requires_exact_shape_10
 	assert comments[0]["body"] == plan_body, log
 
 
-def _run_marker_beyond_window_tick_10343(old_comment: str | dict) -> dict:
-	# Issue 830 has no label; its only marker is older than the newest 100
-	# comments, so only the full-history re-check can see it.
+def _run_marker_beyond_window_tick_10343(
+	old_comment: str | dict, labels_830: list[str] | None = None,
+) -> dict:
+	# Issue 830 has no pipeline label; its only marker is older than the newest
+	# 100 comments, so only the full-history re-check can see it.
 	fillers = [f"filler comment {i}" for i in range(100)]
 	return _run_poller(
 		state=_base_state(status="complete"),
 		enable_validation="false",
 		max_validate_cycles="3",
-		issue_labels={10: ["ai:merged"], 830: []},
+		issue_labels={10: ["ai:merged"], 830: list(labels_830 or [])},
 		issue_comments={830: [old_comment, *fillers]},
 		mock_gh_issue_list_label_filter=True,
 		enable_stall_human_terminalization="false",
@@ -17253,6 +17255,18 @@ def test_standalone_full_history_recheck_counts_only_state_marker_10343():
 	assert "Issue #830 stuck in 'no_labels'" not in clar_log, clar_log
 	assert _reclarify_bodies_10337(clar, "830") == [], clar_log
 	assert len(clar["issues"]["830"]["comments"]) == 101, clar_log
+
+
+def test_standalone_full_history_recheck_labeled_issue_keeps_clarification_10343():
+	# #10343: an issue with only a non-pipeline label (`bug`) passed the
+	# enrollment gate before #10343, so an old trusted clarification marker
+	# beyond the window must still enroll it after the full-history re-check.
+	clar = _run_marker_beyond_window_tick_10343({
+		"body": "<!-- ai:clarification-questions -->\nQ1: ?",
+		"author_association": "OWNER",
+	}, ["bug"])
+	clar_log = clar["stdout"] + clar["stderr"]
+	assert "Issue #830 stuck in '" in clar_log, clar_log
 
 
 def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
