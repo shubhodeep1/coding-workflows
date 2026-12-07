@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .claude/hooks/prepush_affected_tests.py:1743-1752 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The detect_pushes fallback now strips heredoc bodies with the guard's heuristic (`guard._strip_data_heredoc_bodies`, line 1745) before searching for unparsed pushes. A quoted heredoc read by an unrecognized reader that executes its input, such as `$SHELL <<'EOF'`, `$BASH <<'EOF'` or `python3 - <<'EOF'`, has its body dropped. detect_pushes returns `([], \"\")` and _hook_findings (lines 1808-1810) returns with no stamp check or permission decision.\n  WHY: Before this PR the fallback scanned the raw command and caught the push, so this is a regression that lets an unstamped push through. The same change is in workflow-templates/.claude/hooks/prepush_affected_tests.py, and the root cause is at workflow-templates/.claude/hooks/pr_merge_status_guard.py:544-547. Severity disagreement: anthropic_claude-opus-5_5 rated it MAJOR (a test gate, not an authorization boundary), and the other two rated it BLOCKER. The highest is used, with BLOCKER mapped to critical. The changelog \"Known limits\" paragraph and follow-up #10832 record the gap.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1743-1751 | severity=MAJOR | confidence=4\n  PROBLEM: The detect_pushes fallback strips heredoc bodies with the guard's heuristic (line 1745). For `$SHELL <<'EOF'\\ngit push origin HEAD\\nEOF`, `$BASH <<'EOF'` and `python3 - <<'EOF'`, the prefix matches no reader word and the delimiter is quoted, so the body is dropped. detect_pushes returns ([], \"\") and _hook_findings returns at lines 1809-1810 with no decision. The `.claude/hooks/` copy gets the same hunk but is not in this checkout.\n  WHY: The old fallback ran _UNPARSED_PUSH_RE over the raw command and caught the push, so this is a regression. It was rated MAJOR rather than BLOCKER because this is a test gate that CI catches later, and triggering it needs a reader the guard does not name.\n- HARDENING_SUGGESTIONS: after stripping, if the raw text matches _UNPARSED_PUSH_RE and the stripped text does not, and a `<<` line has an unquoted `$` or an interpreter word (python, perl, node, ruby) before the operator, set unparsed_push_text = command (about 6-8 lines). HARDENING_RISK_SCORE: 3\n- Correctness check on the changelog `<<-` sentence: none. It is accurate against pr_merge_status_guard.py line 539.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- .claude/hooks/prepush_affected_tests.py:1743-1752 (also workflow-templates/.claude/hooks/prepush_affected_tests.py; _hook_findings lines 1808-1810) | severity=BLOCKER | confidence=5\n  PROBLEM: The fallback uses the same heredoc classifier as the primary parser. It strips bodies whenever it does not recognize the reader as a shell, even when the reader executes its input. The changelog records the regression under #10832, but neither hook copy preserves the prior check.\n  WHY: When a dynamically selected shell reads a quoted heredoc containing a Git push, the old fallback still matched the push in the original command. The new fallback scans the stripped text, so the hook returns without a stamp check or permission decision. The fix is to strip only bodies whose consumers are positively identified as data-only.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .claude/hooks/prepush_affected_tests.py:1743-1752 (twin workflow-templates/.claude/hooks/prepush_affected_tests.py:1745; root cause pr_merge_status_guard.py:544-546) | severity=BLOCKER | confidence=5\n  PROBLEM: The fallback strips heredoc bodies with the guard's data heuristic before searching for unparsed pushes. `runs_as_shell` is true only for a known reader word, a piped suffix, or `$(`/backticks in an unquoted delimiter body. A quoted heredoc read by `$SHELL`, `\"$BASH\"` or `python3 -` is treated as data and dropped.\n  WHY: For `$SHELL <<'EOF'\\ngit push origin main\\nEOF`, detect_pushes returns ([], \"\") and _hook_findings emits no permission decision, so the push executes without the pre-push gate. Earlier reviewer rounds found it, the changelog's \"Known limits\" paragraph documents it, and #10832 tracks the follow-up. The live hook edit is on a sandbox-excluded path, so the autofix editor cannot apply it.\n- Note: the changelog `<<-` sentence is accurate (pr_merge_status_guard.py:539, strip_tabs at line 684) and the edit is documentation-only.\n- Note: the PR delivers all described items, with no task gaps. CI on head 8a14db67 shows 78 check runs, 0 failed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0497e6bd97fc09de734b132843dec135ba4e21fc9746ee76a56de38ba1176ffc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10814,
+    "run_id": "47860192701",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47860192701",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207161356_f3e8631d8b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10814,
+    "run_id": "47860192701"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T16:13:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
