@@ -182,6 +182,11 @@ AUTO_ENTRY_RE = re.compile(r"^- \*\*AD-[1-9][0-9]*\*\* \(plan-autopilot, (Q[1-9]
 # stricter still).
 MEMBER_ANSWER_RE = re.compile(r"^[ \t]*\*?\*?(Q[1-9][0-9]*)\*?\*?[ \t]*:[ \t]*\*?\*?([A-Z](?:\+[A-Z])*)\*?\*?(?=[ \t]*$|[.)][ \t]*$|[ \t]+[-—–][ \t]|[ \t]*\()", re.M)
 QUESTION_ID_RE = re.compile(r"Q[1-9][0-9]*")
+# A question header behind a heading or list marker (`### Q2:`, `- Q2:`,
+# `1. Q2:`). auto_decisions.QUESTION_RE does not read it, so its options
+# would merge into the previous question and it would never be asked or
+# required; validation refuses it while auto-decide is on (#10848).
+UNREAD_QUESTION_HEADER_RE = re.compile(r"^\s*(?:#{1,6}[ \t]*|[-*+][ \t]+|[0-9]+[.)][ \t]+)(?:>\s*)*\*?\*?Q[0-9]+\*?\*?\s*[:.)]")
 # Deterministic safety net next to the model's `human_only` tag: a question
 # whose text or options mention funds, trading parameters, keys, wallets or
 # accounts is never auto-decided, whatever the model listed. Plan text can
@@ -405,6 +410,16 @@ def _question_raw_blocks(helper: Any, text: str) -> tuple[dict[str, str], dict[s
 		if current is not None:
 			raw.setdefault(current, []).append(line)
 	return {q: "\n".join(lines) for q, lines in raw.items()}, headers
+
+
+def _unchanged_question_ids(old_text: str, new_text: str, ids: list[str]) -> list[str]:
+	"""IDs from `ids` whose full question block reads the same in both question texts (#10848)."""
+	helper = _auto_decisions_module()
+	if helper is None or not old_text:
+		return []
+	old_blocks = _question_raw_blocks(helper, old_text)[0]
+	new_blocks = _question_raw_blocks(helper, new_text)[0]
+	return [q for q in ids if q in old_blocks and old_blocks[q].strip() == new_blocks.get(q, "").strip()]
 
 
 def _question_order(parsed: dict[str, Any]) -> list[str]:
@@ -694,7 +709,7 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 		# The auto fields describe one issue: a replaced issue for the same
 		# plan starts clean, and an issue with no comment has no auto comment.
 		if helper is not None and int(before.get("number") or 0) == number:
-			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "member_qids", "auto_refused", "auto_unclassified"):
+			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "human_only_ids", "member_qids", "auto_refused", "auto_unclassified"):
 				if field in before:
 					seen[path][field] = before[field]
 			if count == 0:
@@ -723,6 +738,11 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 					# collects too; decisions drops it when it classifies.
 					seen[path]["auto_unclassified"] = True
 					declared_open = _question_order(helper.parse_questions(asked_questions[path]))
+			if isinstance(declared_open, list) and isinstance(seen[path].get("human_only_ids"), list):
+				# The full human-only classification: unlike human_only_open it
+				# keeps a question a member answered, so a leftover AD pick for
+				# it is refused after the reply is edited or deleted.
+				declared_open = declared_open + [str(q) for q in seen[path]["human_only_ids"] if str(q) not in declared_open]
 			auto = _collect_auto_answers(helper, comments, asked_questions[path], found, declared_open, member_texts=member_texts)
 			seen[path]["auto_comment_id"] = auto["comment_id"]
 			if not auto["comment_id"]:
@@ -1069,6 +1089,11 @@ def _needs_decision_errors(items: list[dict[str, Any]]) -> list[str]:
 				# _question_blocks merges a repeated header into the first
 				# question, so one pick would answer two different questions.
 				errors.append(f"needs_decision: question {qid} appears more than once")
+		for line in questions_text.splitlines():
+			if UNREAD_QUESTION_HEADER_RE.match(line) and not helper.QUESTION_RE.match(line):
+				# The parser skips this header: its question would silently
+				# drop out of the decision issue's question set.
+				errors.append(f"needs_decision: question header {_one_line(line, 60)!r} must start the line with its Q-ID")
 		for qid in parsed["undecided"]:
 			errors.append(f"needs_decision: question {qid} has no (RECOMMENDED) option")
 		for decision in parsed["decisions"]:
@@ -1801,6 +1826,9 @@ def _auto_decide_write(repo: str, path: str, number: int, plan: dict[str, Any], 
 			"auto_hash": digest if comment_id else "",
 			"auto_decided": 0 if failed else len(plan["decided"]),
 			"human_only_open": list(plan["waiting"]),
+			# Never stripped when a member answers (human_only_open is): the
+			# hold outlives the reply while the question is unchanged.
+			"human_only_ids": sorted((str(q) for q in plan["human"] if QUESTION_ID_RE.fullmatch(str(q))), key=lambda q: int(q[1:])),
 			"member_qids": list(plan["member_qids"]),
 		})
 		if plan.get("refused"):
@@ -1835,11 +1863,15 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 		same_questions = bool(existing) and asked_questions.get(path) == decision_questions(body)
 		refused = same_questions and (path in forwarded or bool((existing or {}).get("auto_refused")))
 		declared_human = list(item.get("human_only") or [])
-		if same_questions:
-			# A human-only hold lasts until the questions change or a member
-			# answers: an audit that re-asks them without the optional tag
-			# never releases it (#10848).
-			declared_human += [str(q) for q in (existing or {}).get("human_only_open") or [] if QUESTION_ID_RE.fullmatch(str(q)) and str(q) not in declared_human]
+		if existing:
+			# A human-only hold lasts while its question is unchanged, also
+			# after a member answered it (human_only_ids keeps it) and when
+			# other questions changed: an audit that re-asks it without the
+			# optional tag never releases it (#10848).
+			stored_hold = [str(q) for q in [*(existing.get("human_only_open") or []), *(existing.get("human_only_ids") or [])] if QUESTION_ID_RE.fullmatch(str(q))]
+			if not same_questions:
+				stored_hold = _unchanged_question_ids(str(asked_questions.get(path) or ""), decision_questions(body), stored_hold)
+			declared_human += [q for q in dict.fromkeys(stored_hold) if q not in declared_human]
 		auto_plan = _auto_decide_plan(path, body, declared_human, existing or {}, same_questions, str(item["questions"]), refused, refused_now=same_questions and path in forwarded)
 		if _auto_status_shown(auto_plan):
 			body = decision_body(path, item["questions"], auto_plan["status"])
