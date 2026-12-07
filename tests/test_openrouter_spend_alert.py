@@ -422,6 +422,11 @@ def test_slow_drip_body_stops_at_the_deadline(monkeypatch):
 			return False
 
 		def read(self, size):
+			# A buffered read(n) waits for all n bytes; a trickling body would
+			# hold it far past the deadline, so the script must not call it.
+			raise AssertionError("buffered read() used instead of read1()")
+
+		def read1(self, size):
 			now[0] += 10
 			return b" "
 
@@ -429,6 +434,20 @@ def test_slow_drip_body_stops_at_the_deadline(monkeypatch):
 	monkeypatch.setattr(osa.urllib.request, "urlopen", lambda *a, **k: _Drip())
 	with pytest.raises(osa.FetchError) as caught:
 		osa._http_get_json(osa.ACTIVITY_URL, SECRET, 130.0)
+	assert caught.value.reason == "deadline"
+
+
+def test_socket_timeout_at_the_deadline_is_deadline_not_network(monkeypatch):
+	now = [100.0]
+
+	def timed_out(*args, **kwargs):
+		now[0] += 30
+		raise TimeoutError("timed out")
+
+	monkeypatch.setattr(osa, "time", type("_Clock", (), {"monotonic": staticmethod(lambda: now[0])}))
+	monkeypatch.setattr(osa.urllib.request, "urlopen", timed_out)
+	with pytest.raises(osa.FetchError) as caught:
+		osa._http_get_json(osa.ACTIVITY_URL, SECRET, 120.0)
 	assert caught.value.reason == "deadline"
 
 

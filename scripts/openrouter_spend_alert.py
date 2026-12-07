@@ -410,12 +410,15 @@ def _http_get_json(url: str, key: str, deadline: float):
 		with urllib.request.urlopen(request, timeout=min(HTTP_TIMEOUT_SECS, remaining), context=context) as response:
 			# Chunked so the deadline also bounds a slow-drip body: the socket
 			# timeout only bounds the gap between reads, not the whole download.
+			# read1 makes at most one socket read, so each call returns as soon
+			# as data arrives; a buffered read(n) would wait for all n bytes.
+			reader = getattr(response, "read1", response.read)
 			chunks: list[bytes] = []
 			size = 0
 			while size <= MAX_BODY_BYTES:
 				if time.monotonic() >= deadline:
 					raise FetchError("deadline")
-				chunk = response.read(min(65536, MAX_BODY_BYTES + 1 - size))
+				chunk = reader(min(65536, MAX_BODY_BYTES + 1 - size))
 				if not chunk:
 					break
 				chunks.append(chunk)
@@ -433,8 +436,9 @@ def _http_get_json(url: str, key: str, deadline: float):
 			raise FetchError("http_5xx") from None
 		raise FetchError(f"http_{code}") from None
 	except (urllib.error.URLError, OSError, ValueError, ssl.SSLError, http.client.HTTPException):
-		# HTTPException covers a body cut off mid-read (IncompleteRead).
-		raise FetchError("network") from None
+		# HTTPException covers a body cut off mid-read (IncompleteRead). A
+		# socket timeout that fires at the overall deadline is a deadline stop.
+		raise FetchError("deadline" if time.monotonic() >= deadline else "network") from None
 	if len(body) > MAX_BODY_BYTES:
 		raise FetchError("bad_json")
 	try:
