@@ -662,9 +662,10 @@ def validate_env_plain_default(value: Any) -> str:
 
 	The runner uses the plain default only when the matching *_JSON value is
 	empty. A value validate_env_literal cannot carry is written as an empty
-	literal (`''`), so the runner fails closed ("custom tests are configured")
-	rather than running an altered command; enforce_validate_env_override_values
-	refuses the render when that plain default would actually be used
+	literal (`''`) rather than an altered command. An empty CUSTOM_TESTS fails
+	closed ("custom tests are configured"); an empty SKIP_TESTS skips nothing, so
+	the real safeguard for both keys is enforce_validate_env_override_values,
+	which refuses the render when that plain default would actually be used
 	(issue #10871). The value is never echoed.
 	"""
 	try:
