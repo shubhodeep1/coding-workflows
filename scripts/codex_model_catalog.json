@@ -672,7 +672,7 @@
     {
       "slug": "openai/gpt-6.2-astra",
       "display_name": "GPT-6.2 Astra",
-      "description": "OpenAI GPT-6.2 Astra - 1.05M context, top gpt-6.2 tier ($8/$40 per M, $0.40/M cached input read on OpenRouter). The review-autofix panel's OpenAI reviewer slot since the 2026-12 panel trim (replaced openai/gpt-6-luna), and the sole-reviewer rescue model; fails back to openai/gpt-6.2-sol. Fields mirror gpt-6-luna (adjacent gpt-6 generation); verify before relying on editor behavior.",
+      "description": "OpenAI GPT-6.2 Astra - 1.05M context, top gpt-6.2 tier ($8/$40 per M, $0.40/M cached input read on OpenRouter). The review-autofix panel's OpenAI reviewer slot from the 2026-12 panel trim (replaced openai/gpt-6-luna) until the 2026-12-07 cost cut moved the slot to openai/gpt-6.2-sol; retained for operator overrides and fails back to openai/gpt-6.2-sol. Fields mirror gpt-6-luna (adjacent gpt-6 generation); verify before relying on editor behavior.",
       "supported_reasoning_levels": [
         {"effort": "low", "description": "Fast with minimal reasoning"},
         {"effort": "medium", "description": "Balanced reasoning"},
@@ -703,7 +703,7 @@
     {
       "slug": "openai/gpt-6.2-sol",
       "display_name": "GPT-6.2 Sol",
-      "description": "OpenAI GPT-6.2 Sol - 1.05M context, mid gpt-6.2 tier ($2/$10 per M, $0.10/M cached input read on OpenRouter). Failback target for the openai/gpt-6.2-astra reviewer slot (scripts/reviewer_failback_chains.json). Fields mirror gpt-6-luna (adjacent gpt-6 generation); verify before relying on editor behavior.",
+      "description": "OpenAI GPT-6.2 Sol - 1.05M context, mid gpt-6.2 tier ($2/$10 per M, $0.10/M cached input read on OpenRouter). The review-autofix panel's OpenAI reviewer slot and the sole-reviewer rescue model since the 2026-12-07 cost cut (replaced openai/gpt-6.2-astra, which now fails back to it); fails back to openai/gpt-6-sol (scripts/reviewer_failback_chains.json). Fields mirror gpt-6-luna (adjacent gpt-6 generation); verify before relying on editor behavior.",
       "supported_reasoning_levels": [
         {"effort": "low", "description": "Fast with minimal reasoning"},
         {"effort": "medium", "description": "Balanced reasoning"},

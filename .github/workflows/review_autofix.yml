@@ -162,7 +162,7 @@ env:
   REVIEWER_MODELS: |
     anthropic/claude-opus-5.5
     z-ai/glm-5.3-flash
-    openai/gpt-6.2-astra
+    openai/gpt-6.2-sol
   # The anthropic/claude-* slot above runs on the Claude account pool, not
   # OpenRouter (scripts/review_run_reviewers.sh run_pool_reviewer). When its
   # Opus run does not succeed it retries once on this pool model; a
@@ -185,7 +185,7 @@ env:
   # slug (or clear it) to disable the switch. Inherited by review_apply_fixes.sh
   # via the step environment.
   MODEL_EDITOR_FALLBACK: ${{ vars.WORKFLOW_EDITOR_FALLBACK_MODEL || 'openai/gpt-5.6-sol' }}
-  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6.2-astra
+  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6.2-sol
   # slot) sit outside the gpt-6-sol editor `high` default. Override per-repo via vars.THINKING_LEVEL_REVIEWER; the smoke
   # path forces `low` separately in the "Detect smoke test" step.
   REVIEWER_REASONING_EFFORT: ${{ vars.THINKING_LEVEL_REVIEWER || 'xhigh' }}

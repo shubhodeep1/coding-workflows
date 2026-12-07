@@ -349,32 +349,32 @@ def _run_sole_reviewer_pass(tmp_path: Path, sole_model: str, sole_status: str, r
 	}
 
 
-ROSTER = "anthropic/claude-opus-5.5,z-ai/glm-5.3-flash,openai/gpt-6.2-astra"
+ROSTER = "anthropic/claude-opus-5.5,z-ai/glm-5.3-flash,openai/gpt-6.2-sol"
 
 
 def test_sole_pool_slot_skipped_is_rescued_by_gpt(tmp_path: Path) -> None:
 	result = _run_sole_reviewer_pass(tmp_path, SLOT, "skipped_pool", ROSTER)
-	assert result["calls"] == [f"pool {SLOT}", "openrouter openai/gpt-6.2-astra"]
+	assert result["calls"] == [f"pool {SLOT}", "openrouter openai/gpt-6.2-sol"]
 	assert "RESULT=1" in result["stdout"]
-	assert "ACTIVE=openai/gpt-6.2-astra" in result["stdout"]
+	assert "ACTIVE=openai/gpt-6.2-sol" in result["stdout"]
 	assert f"Sole reviewer {SLOT} was skipped or exceeded its context window" in result["stderr"]
 
 
 @pytest.mark.parametrize("sole_model", ["z-ai/glm-5.3-flash", "mistralai/mistral-small-2603"])
 def test_any_skipped_sole_openrouter_slot_is_rescued(tmp_path: Path, sole_model: str) -> None:
 	result = _run_sole_reviewer_pass(tmp_path, sole_model, "skipped_unmapped", ROSTER)
-	assert result["calls"] == [f"openrouter {sole_model}", "openrouter openai/gpt-6.2-astra"]
+	assert result["calls"] == [f"openrouter {sole_model}", "openrouter openai/gpt-6.2-sol"]
 	assert "RESULT=1" in result["stdout"]
 
 
 def test_sole_gpt_slot_is_not_rescued_by_itself(tmp_path: Path) -> None:
-	result = _run_sole_reviewer_pass(tmp_path, "openai/gpt-6.2-astra", "skipped_unmapped", ROSTER)
-	assert result["calls"] == ["openrouter openai/gpt-6.2-astra"]
+	result = _run_sole_reviewer_pass(tmp_path, "openai/gpt-6.2-sol", "skipped_unmapped", ROSTER)
+	assert result["calls"] == ["openrouter openai/gpt-6.2-sol"]
 	assert "RESULT=0" in result["stdout"]
 
 
 def test_pool_skip_does_not_count_as_a_hard_failure(tmp_path: Path) -> None:
-	# Without gpt-6.2-astra on the roster there is no rescue; the skipped pool
+	# Without gpt-6.2-sol on the roster there is no rescue; the skipped pool
 	# slot is fail-open like skipped_unmapped (no "not counted as success" warning).
 	result = _run_sole_reviewer_pass(tmp_path, SLOT, "skipped_pool", "z-ai/glm-5.3-flash,anthropic/claude-opus-5.5")
 	assert result["calls"] == [f"pool {SLOT}"]

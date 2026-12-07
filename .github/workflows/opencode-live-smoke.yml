@@ -35,7 +35,7 @@ jobs:
       REVIEWER_MODELS: |
         anthropic/claude-opus-5.5
         z-ai/glm-5.3-flash
-        openai/gpt-6.2-astra
+        openai/gpt-6.2-sol
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
       TG_ADMIN_CHAT_ID: ${{ secrets.TG_ADMIN_CHAT_ID }}

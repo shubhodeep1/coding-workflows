@@ -6311,27 +6311,28 @@ run_reviewer_pass() {
   # overflowed its context window needs a successful larger-window reviewer
   # before the PR can continue. Originally Mistral-only (PR #6438); any sole
   # slot other than the rescue model itself qualifies. The rescue model is
-  # the panel's OpenAI seat, openai/gpt-6.2-astra (openai/gpt-6-luna until
-  # the 2026-12 panel trim).
+  # the panel's OpenAI seat, openai/gpt-6.2-sol (openai/gpt-6-luna until
+  # the 2026-12 panel trim, then openai/gpt-6.2-astra until the 2026-12-07
+  # cost cut).
   if [ "${#pass_models[@]}" -eq 1 ] \
-    && [ "${pass_models[0]}" != "openai/gpt-6.2-astra" ] && [ "${pass_successful}" -eq 0 ] \
+    && [ "${pass_models[0]}" != "openai/gpt-6.2-sol" ] && [ "${pass_successful}" -eq 0 ] \
     && [ -f "${pass_status_files[0]}" ] \
     && { [ "${sf_status}" = "skipped_unmapped" ] || [ "${sf_status}" = "skipped_open" ] || [ "${sf_status}" = "skipped_pool" ] || {
       [ "${sf_status}" = "failed" ] \
         && grep -Eiq 'context.{0,50}(exceed|overflow|too long|length is [0-9]+ tokens|window full)|exceed.{0,50}context|too many (input )?tokens|prompt (is )?too long' "${pass_log_files[0]}"
     }; } \
-    && normalize_reviewer_model_list "${REVIEWER_MODELS}" | grep -Fxq 'openai/gpt-6.2-astra' \
+    && normalize_reviewer_model_list "${REVIEWER_MODELS}" | grep -Fxq 'openai/gpt-6.2-sol' \
     && [ ! -f "/tmp/pr_closed_sentinel_${PR_NUMBER}" ]; then
     if ! reviewer_circuit_breaker_enabled || {
-      reviewer_health_dispatch_prepare "openai/gpt-6.2-astra"
+      reviewer_health_dispatch_prepare "openai/gpt-6.2-sol"
       [ "${REVIEWER_HEALTH_DISPATCH_DECISION}" != "skip_open" ]
     }; then
-      echo "::warning::Sole reviewer ${pass_models[0]} was skipped or exceeded its context window; retrying with live openai/gpt-6.2-astra." >&2
-      run_reviewer "openai/gpt-6.2-astra" "openai_gpt-6_2-astra" "${pass_prefix}" "${pass_prompt}" "${pass_reasoning}" >&2
-      sf_status="$(cat "${PREVIOUS_REVIEWS_DIR}/status_${pass_prefix}_openai_gpt-6_2-astra.txt" 2>/dev/null || true)"
+      echo "::warning::Sole reviewer ${pass_models[0]} was skipped or exceeded its context window; retrying with live openai/gpt-6.2-sol." >&2
+      run_reviewer "openai/gpt-6.2-sol" "openai_gpt-6_2-sol" "${pass_prefix}" "${pass_prompt}" "${pass_reasoning}" >&2
+      sf_status="$(cat "${PREVIOUS_REVIEWS_DIR}/status_${pass_prefix}_openai_gpt-6_2-sol.txt" 2>/dev/null || true)"
       if [ "${sf_status}" = "success" ]; then
         pass_successful=1
-        reviewer_write_model_list_file "${REVIEWER_ACTIVE_MODELS_FILE}" "openai/gpt-6.2-astra"
+        reviewer_write_model_list_file "${REVIEWER_ACTIVE_MODELS_FILE}" "openai/gpt-6.2-sol"
       elif [ "${sf_status}" = "skipped_budget" ]; then
         pass_budget_skipped=1
         # A sole-slot context overflow is deferrable when GPT cannot start.
@@ -6634,7 +6635,7 @@ if [ "${TWO_PASS_ENABLED}" = "true" ]; then
   # "primary review target" — most recent AI-generated changes).
   #
   # Both PASS2_REASONING_SMALL and PASS2_REASONING_LARGE fall back to
-  # xhigh here (reviewer slots, including openai/gpt-6.2-astra, sit outside the
+  # xhigh here (reviewer slots, including openai/gpt-6.2-sol, sit outside the
   # gpt-6-sol editor `high` default), so the size gate is a no-op at script-default settings. The gate structure is retained so
   # operators can override REVIEWER_PASS2_REASONING_SMALL and/or
   # REVIEWER_PASS2_REASONING_LARGE per-repo to differentiate small vs
