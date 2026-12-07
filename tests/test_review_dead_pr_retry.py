@@ -962,7 +962,11 @@ REVIEW_CHECKOUT_STEPS = [{"name": "Set up job", "conclusion": "success"},
 	{"name": "Free disk space", "conclusion": "success"},
 	{"name": "Show disk usage (post free-disk-space)", "conclusion": "success"},
 	{"name": "Checkout repo", "conclusion": "failure"},
+	{"name": "Capture runtime context", "conclusion": "success"},
 	{"name": "Run reviewer models", "conclusion": "skipped"},
+	{"name": "Remove slop-scan runtime artifact", "conclusion": "success"},
+	{"name": "Log token usage", "conclusion": "success"},
+	{"name": "Record GH_PAT budget at codex-agent end", "conclusion": "success"},
 	{"name": "Post Checkout repo", "conclusion": "success"},
 	{"name": "Complete job", "conclusion": "success"}]
 FETCH_NOTES = [note("RPC failed; HTTP 408 curl 22 The requested URL returned error: 408"),
@@ -982,8 +986,16 @@ def test_review_job_checkout_fetch_failure_is_infra() -> None:
 	assert HELPER.job_failed_at_review_checkout(job(121, steps=odd)) is False
 	# A failure after the checkout is not a checkout failure.
 	later = [dict(step, conclusion="success") if step["name"] == "Checkout repo" else step for step in REVIEW_CHECKOUT_STEPS]
-	later[6] = {"name": "Run reviewer models", "conclusion": "failure"}
+	later[7] = {"name": "Run reviewer models", "conclusion": "failure"}
 	assert HELPER.job_failed_at_review_checkout(job(122, steps=later)) is False
+	# A bookkeeping step that runs with failure() and fails after the checkout
+	# adds a generic exit-code annotation; the fetch evidence still decides.
+	alert = REVIEW_CHECKOUT_STEPS[:-2] + [{"name": "Telegram failure", "conclusion": "failure"}] + REVIEW_CHECKOUT_STEPS[-2:]
+	fake = FakeGh([review_run(12, 1)], jobs={12: [job(123, steps=alert)]},
+		annotations={123: FETCH_NOTES + [note("Process completed with exit code 1.")]})
+	assert _single(process(fake, [candidate(1)])) == ("dispatch", "checkout_fetch")
+	# Without fetch evidence the generic annotation alone proves nothing.
+	assert HELPER.review_checkout_fetch_annotations([note("Process completed with exit code 1.")]) is False
 
 
 def test_classify_keeps_proven_runner_loss_when_another_log_is_missing() -> None:
@@ -1014,13 +1026,49 @@ def test_runner_lost_rerun_is_recorded_in_the_cycle_tracker(tmp_path: Path) -> N
 
 
 def test_ladder_holds_unreadable_marker_hits_for_the_dead_review_pass() -> None:
+	_require_jq()
 	script = POLLER.read_text(encoding="utf-8")
 	start = script.index("run_standalone_stall_recovery() {")
 	body = script[start:script.index("\n}\n", start)]
-	block = body.index('if [ "${_standalone_staged_support_cache_available}" = "false" ]')
-	assert body.index("reason=untrusted_enrollment_marker") < block
-	assert block < body.index('if [ "${has_marker}" -gt 0 ] && [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]]; then')
-	assert '"${marker_issues}"' in body[block:block + 400]
+	block = body.index('    if [ "${_standalone_staged_support_cache_available}" = "false" ]')
+	# The hold is decided before (independently of) the label branch, so a
+	# labelled issue whose comments could not be read is held too.
+	assert block < body.index('if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then')
+	snippet = body[block:body.index("\n    fi\n", block) + 7]
+	assert "has_pipeline_label" not in snippet
+	for cache, issue, expected in (("false", "9", "[9]"), ("true", "9", "[]"), ("false", "10", "[]")):
+		harness = "\n".join(["set -euo pipefail", f"_standalone_staged_support_cache_available={cache}",
+			f"issue_num={issue}", "has_pipeline_label=1", "marker_issues='[{\"number\":9}]'",
+			"_STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'", snippet, 'printf "%s" "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}"'])
+		result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=60)
+		assert result.returncode == 0, result.stderr
+		assert json.loads(result.stdout) == json.loads(expected), (cache, issue, result.stdout)
+
+
+def test_ladder_linked_head_ref_and_implements_reference_are_skipped() -> None:
+	# The ladder also links a PR to issue N by head ref ai/issue-<n> or an
+	# explicit `Implements #N`; neither is a closing reference.
+	row, node = _row(1), _node(1)
+	row["headRefName"] = node["headRefName"] = "ai/issue-42"
+	run = _run_pass([row], [node], helper_out=[_out(1, "dispatch", "runner_lost")])
+	assert run["seen"] is None and run["events"] == []
+	assert run["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=linked_pipeline_issue"]
+	impl = _run_pass([_row(1)], [_node(1, body="Implements #42 for the blocked item.")], helper_out=[_out(1, "dispatch", "runner_lost")])
+	assert impl["seen"] is None
+	assert impl["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=linked_pipeline_issue"]
+	# A plain "Refs #42" or an "implementsX" word is no link.
+	for body in ("Refs #42", "reimplements #42"):
+		free = _run_pass([_row(1)], [_node(1, body=body)], helper_out=[])
+		assert free["seen"]["candidates"][0]["pr"] == 1, body
+
+
+def test_fallback_lookup_skips_prs_with_an_excluded_label() -> None:
+	fakes = """
+_fetch_standalone_marker_issues_graphql() { printf 'search\\n' >> "${EVENTS}"; printf '%s' '{"state":[{"number":9}],"clarify":[]}'; }
+_fetch_candidate_issue_details_graphql() { printf 'details\\n' >> "${EVENTS}"; printf '%s' '{}'; }
+"""
+	run = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),), labels=("ai:needs-human",))], pre_pass=fakes)
+	assert "search" not in run["events"] and "details" not in run["events"] and run["seen"] is None
 
 
 def test_fallback_lookup_skips_prs_already_ineligible() -> None:

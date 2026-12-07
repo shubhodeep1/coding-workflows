@@ -418,11 +418,16 @@ REVIEW_CHECKOUT_PREPARATION_STEPS = (
 def job_failed_at_review_checkout(job: dict) -> bool:
 	# Issue #10739: job_failed_at_checkout for the review job's layout. True
 	# only when the first failed step is the review checkout step (or the
-	# CI checkout name / `Run actions/checkout` prefix), every step before it
-	# is one of REVIEW_CHECKOUT_PREPARATION_STEPS and succeeded, and
-	# everything after it was skipped apart from cleanup steps. Fails closed
-	# on a missing or malformed `steps` list. Used only by classify_infra_crash
-	# with job_infra_classes=True; ci.yml callers keep job_failed_at_checkout.
+	# CI checkout name / `Run actions/checkout` prefix) and every step before it
+	# is one of REVIEW_CHECKOUT_PREPARATION_STEPS and succeeded. The steps
+	# after it are not checked: the codex-agent job runs `always()`,
+	# `!cancelled()` and `failure()` bookkeeping steps ("Capture runtime
+	# context", "Log token usage", failure alerts, ...) after a failed
+	# checkout, and no review step can run without the checkout, so only
+	# those can follow it. Their generic exit-code annotations are allowed by
+	# review_checkout_fetch_annotations. Fails closed on a missing or malformed
+	# `steps` list. Used only by classify_infra_crash with
+	# job_infra_classes=True; ci.yml callers keep job_failed_at_checkout.
 	steps = job.get("steps")
 	if not isinstance(steps, list) or not steps \
 			or any(not isinstance(step, dict) or not isinstance(step.get("name"), str) for step in steps):
@@ -433,11 +438,23 @@ def job_failed_at_review_checkout(job: dict) -> bool:
 	name = steps[failed_index]["name"]
 	if name not in (REVIEW_CHECKOUT_STEP_NAME, CHECKOUT_STEP_NAME) and not name.startswith(CHECKOUT_STEP_PREFIX):
 		return False
-	if any(step["name"] not in REVIEW_CHECKOUT_PREPARATION_STEPS or step.get("conclusion") != "success"
-			for step in steps[:failed_index]):
-		return False
-	return all(step.get("conclusion") == "skipped" or step["name"].startswith("Post ")
-		or step["name"] == "Complete job" for step in steps[failed_index + 1:])
+	return not any(step["name"] not in REVIEW_CHECKOUT_PREPARATION_STEPS or step.get("conclusion") != "success"
+		for step in steps[:failed_index])
+
+
+# Issue #10739: a bookkeeping step that fails after the review checkout
+# failed adds this generic annotation to the same job.
+REVIEW_CHECKOUT_TAIL_EXIT_PATTERN = re.compile(r"Process completed with exit code [0-9]{1,3}\.\Z")
+
+
+def review_checkout_fetch_annotations(annotations: list[dict]) -> bool:
+	# Issue #10739: checkout_fetch_annotations for the review layout. The
+	# generic exit-code annotations of later bookkeeping steps are set aside;
+	# the rest must still prove a checkout fetch failure (at least one strong
+	# message), so a job with no fetch evidence never matches.
+	kept = [item for item in annotations
+		if not REVIEW_CHECKOUT_TAIL_EXIT_PATTERN.fullmatch(item["message"].strip())]
+	return checkout_fetch_annotations(kept)
 
 
 def checkout_fetch_annotations(annotations: list[dict]) -> bool:
@@ -2394,8 +2411,9 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		stays "genuine".
 	- ``job_infra_classes``: a judged job also counts as infrastructure when
 		it failed at the checkout step with only checkout-fetch annotations
-		(job_failed_at_checkout, or job_failed_at_review_checkout for the
-		review job's layout, + checkout_fetch_annotations: verdict
+		(job_failed_at_checkout + checkout_fetch_annotations, or for the
+		review job's layout job_failed_at_review_checkout +
+		review_checkout_fetch_annotations: verdict
 		"checkout_fetch") or ran no step and every failure annotation is the
 		ACTION_RESOLUTION_MESSAGE text (verdict "action_resolution"). Both use
 		the job and annotation data already read (no extra API read).
@@ -2475,8 +2493,8 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 				runner_lost_proven = True
 				continue
 			if job_infra_classes:
-				if (job_failed_at_checkout(job) or job_failed_at_review_checkout(job)) \
-						and checkout_fetch_annotations(annotations):
+				if (job_failed_at_checkout(job) and checkout_fetch_annotations(annotations)) \
+						or (job_failed_at_review_checkout(job) and review_checkout_fetch_annotations(annotations)):
 					job_class = job_class or "checkout_fetch"
 					continue
 				if job_ran_no_steps(job) and messages \

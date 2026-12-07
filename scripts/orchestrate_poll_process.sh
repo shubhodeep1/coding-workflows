@@ -33592,18 +33592,20 @@ run_standalone_stall_recovery() {
       )] | length' 2>/dev/null || echo 0)"
     [[ "${has_marker}" =~ ^[0-9]+$ ]] || has_marker=0
 
+    # Issue #10739: a marker-search hit whose comments could not be read is
+    # unproven either way, so the dead-review pass holds the PRs closing it
+    # for this tick, as its own fallback lookup does for an unreadable hit
+    # (only a skip; nothing is dispatched). Decided here, independently of
+    # has_pipeline_label, so an issue with an ordinary label is held too.
+    if [ "${_standalone_staged_support_cache_available}" = "false" ] && [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]] \
+      && printf '%s' "${marker_issues}" | jq -e --arg n "${issue_num}" 'any(.[]?; ((.number? // "") | tostring) == $n)' >/dev/null 2>&1; then
+      _STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -c --argjson n "${issue_num}" '. + [$n] | unique' 2>/dev/null || printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}")"
+    fi
+
     if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then
       _std_marker_any="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length' 2>/dev/null || echo 0)"
       if [[ "${_std_marker_any}" =~ ^[0-9]+$ ]] && [ "${_std_marker_any}" -gt 0 ]; then
         echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
-      fi
-      # Issue #10739: a marker-search hit whose comments could not be read is
-      # unproven either way. The ladder skips it, but the dead-review pass
-      # holds the PRs closing it for this tick, as its own fallback lookup
-      # does for an unreadable hit (only a skip; nothing is dispatched).
-      if [ "${_standalone_staged_support_cache_available}" = "false" ] && [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]] \
-        && printf '%s' "${marker_issues}" | jq -e --arg n "${issue_num}" 'any(.[]?; ((.number? // "") | tostring) == $n)' >/dev/null 2>&1; then
-        _STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -c --argjson n "${issue_num}" '. + [$n] | unique' 2>/dev/null || printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}")"
       fi
       continue
     fi
@@ -45201,6 +45203,11 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							# Issue #10739: closing issue numbers, so the dead-review pass can
 							# also yield to issues the stall ladder enrolls by marker.
 							closing_numbers: [$closing[] | .number? | numbers],
+							# Issue #10739: an explicit `Implements #N` reference (the
+							# _pr_json_implements_issue form, for any repository: a wider match
+							# only makes the dead-review pass skip), which the ladder also
+							# treats as linking the PR to issue N.
+							implements_ref: ((($n.body // "") | if type == "string" then . else "" end) | test("(?i)(^|[^[:alnum:]_-])implements[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|https?://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+)([^[:alnum:]_]|$)")),
 							comments: [($n.comments.nodes // [])[]? | (.body // "" | if type == "string" then . else "" end) as $b | ({
 								a: ((.author.login // "") | if type == "string" then . else "" end),
 								fail: ($b | own_marker($fail_tag) | if . == null then null else {head: (.head // ""), reason: (.reason // ""), support: (.support // ""), fp: (.fp // "")} end),
@@ -46630,7 +46637,10 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # The gate counts only when the trusted login created it (as
 # review_head_gate.sh trusts this context); a `[skip ai]` title, or a
 # standalone `[skip ai]` line in the body, is an owner hold (owner_hold),
-# like a draft.
+# like a draft. A PR the ladder links to an issue without a closing
+# reference (head ref ai/issue-<n>, or an explicit `Implements #N` while
+# ORCH_IMPLEMENTS_MARKER_ENABLED is not false, the _pr_json_is_issue_implementation_pr
+# rules) is skipped as linked_pipeline_issue too.
 # Malformed input prints "none||0|||||" (fail closed).
 _review_dead_pr_retry_decide() {
 	local entry="${1:-}" login="${2:-}" now="${3:-0}" result dead_ladder_json
@@ -46641,7 +46651,8 @@ _review_dead_pr_retry_decide() {
 	printf '%s' "${dead_ladder_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || dead_ladder_json='[]'
 	result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --argjson now "${now}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
 		--argjson after "${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES}" --argjson max_retries "${REVIEW_DEAD_PR_MAX_RETRIES:-3}" \
-		--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" --argjson ladder "${dead_ladder_json}" '
+		--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" --argjson ladder "${dead_ladder_json}" \
+		--argjson implements_on "$([ "${ORCH_IMPLEMENTS_MARKER_ENABLED:-true}" != "false" ] && echo true || echo false)" '
 		def sha: (type == "string") and test("^[0-9a-f]{40}$");
 		. as $e
 		| if ($e | type) != "object" or $login == "" or ($e.oid | sha | not) or (($e.comments // []) | type) != "array" then "none||0|||||" else
@@ -46675,7 +46686,9 @@ _review_dead_pr_retry_decide() {
 		elif $e.skip_ai_title != false or $e.skip_ai_body != false then "skipped|owner_hold\($tail)"
 		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
 		elif $e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0))
-			or any(($e.closing_numbers // [])[]?; . as $num | ($ladder | index($num)) != null) then "skipped|linked_pipeline_issue\($tail)"
+			or any(($e.closing_numbers // [])[]?; . as $num | ($ladder | index($num)) != null)
+			or ((($e.ref // "") | type) == "string" and (($e.ref // "") | test("^ai/issue-[0-9]+$")))
+			or ($implements_on and $e.implements_ref == true) then "skipped|linked_pipeline_issue\($tail)"
 		elif any($live[]; (.capped // "") == "1") then "skipped|already_capped\($tail)"
 		elif ($now - $gc) < ($after * 60) or ($last_at != null and ($now - $last_at) < ($after * 60)) then "skipped|too_recent\($tail)"
 		else "candidate|\($tail)" end
@@ -46729,8 +46742,9 @@ run_review_dead_pr_retry_pass() {
 	# when it ran in this shell (full poller). Otherwise, and only when some
 	# open PR with a pending head gate has a closing issue, the same batched
 	# helper is called once here; PRs without a pending gate (or already
-	# linked by label, draft, or from a fork) can never be candidates, so
-	# their closing issues are neither searched nor read.
+	# linked by label, draft, from a fork, or carrying an excluded label such
+	# as ai:needs-human) can never be candidates, so their closing issues are
+	# neither searched nor read.
 	# A search hit counts only after the ladder's own trusted-author check
 	# (#10337): the hits that are closing issues of such a PR are read once
 	# through the batched _fetch_candidate_issue_details_graphql, and an issue
@@ -46746,14 +46760,14 @@ run_review_dead_pr_retry_pass() {
 	# ladder-owned for this tick: only the PRs that close it are skipped
 	# (linked_pipeline_issue), every other PR proceeds.
 	if [ -z "${_STANDALONE_LADDER_MARKER_ISSUES_JSON+x}" ] \
-		&& printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -e -s 'any(.[]; ((.gate_status.state? // "") == "PENDING") and (.linked_pipeline? == false) and (.draft? == false) and ((.cross? // "") == "false") and (((.closing_numbers? // []) | length) > 0))' >/dev/null 2>&1; then
+		&& printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -e -s --argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" 'any(.[]; ((.gate_status.state? // "") == "PENDING") and (.linked_pipeline? == false) and (.draft? == false) and ((.cross? // "") == "false") and (any((.labels? // [])[]?; . as $l | $exclude | index($l) != null) | not) and (((.closing_numbers? // []) | length) > 0))' >/dev/null 2>&1; then
 		_STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
 		if declare -F _fetch_standalone_marker_issues_graphql >/dev/null 2>&1 \
 			&& declare -F _fetch_candidate_issue_details_graphql >/dev/null 2>&1; then
 			dead_marker_hits="$(_fetch_standalone_marker_issues_graphql 2>/dev/null | jq -c '[((.state // []) + (.clarify // []))[]? | .number? | numbers] | unique' 2>/dev/null || true)"
 			printf '%s' "${dead_marker_hits}" | jq -e 'type == "array"' >/dev/null 2>&1 || dead_marker_hits='[]'
-			dead_marker_hits="$(printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -c -s --argjson hits "${dead_marker_hits}" \
-				'[.[] | select(((.gate_status.state? // "") == "PENDING") and (.linked_pipeline? == false) and (.draft? == false) and ((.cross? // "") == "false")) | (.closing_numbers? // [])[]? | numbers] | unique | map(select(. as $n | $hits | index($n) != null))' 2>/dev/null || echo '[]')"
+			dead_marker_hits="$(printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -c -s --argjson hits "${dead_marker_hits}" --argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" \
+				'[.[] | select(((.gate_status.state? // "") == "PENDING") and (.linked_pipeline? == false) and (.draft? == false) and ((.cross? // "") == "false") and (any((.labels? // [])[]?; . as $l | $exclude | index($l) != null) | not)) | (.closing_numbers? // [])[]? | numbers] | unique | map(select(. as $n | $hits | index($n) != null))' 2>/dev/null || echo '[]')"
 			if printf '%s' "${dead_marker_hits}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
 				dead_marker_details="$(_fetch_candidate_issue_details_graphql "${dead_marker_hits}" 2>/dev/null || true)"
 				# Slurped, so an empty (failed) read is [] and every hit stays unresolved.
