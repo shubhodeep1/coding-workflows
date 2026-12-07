@@ -44949,6 +44949,138 @@ ${STANDALONE_CONFLICT_ATTEMPTS_MARKER}head=${head} attempts=${attempts} alerted=
 }
 
 # ---------------------------------------------------------------
+# Idle PR head-desync pass in the poller (issue #10834)
+# ---------------------------------------------------------------
+# review_autofix_sweep.yml runs review_sweep_head_desync_idle_pass
+# (scripts/review_sweep_round_cap.sh, issue #10734) only in coding-workflows,
+# so a desynced consumer pipeline PR that never reaches the round cap sat idle
+# with no label or alert (consumer PRs #5831 and #5834, 11 days). This runs
+# the same helper once per tick on the standalone sweep's snapshot.
+# Input: _STANDALONE_ISSUELESS_RETRY_STATE (the batch below confirmed each PR
+# open at its snapshot head; fields oid, ref, updated_at, draft, cross,
+# labels, skip_ai), mapped to the helper's {number, head_ref, head_sha,
+# head_repo, labels, updated_at} rows. Pre-filter, as the sweep's: drafts,
+# `[skip ai]` (title, or own-line body marker outside a code fence),
+# ai:merge-queued, MERGE_LEASE_WAIT_LABEL, ai:claude-capacity-wait,
+# e2e-smoke-test, and an active review run on the head ref or `pr:<n>` (read
+# from this tick's memoised actions-runs blob; no new listing, §14). Fork and
+# unknown-origin PRs get head_repo "" and the helper drops them.
+# Output: every PR number the helper printed (resynced, parked, sticky or
+# snapshot_stale) goes into _POLL_HEAD_DESYNC_IDLE_SKIP; the conflict loop,
+# the noop-suspicious loop, the issue-less review retry pass and the gate
+# requeue pass skip them this tick.
+# State: ${RUNNER_TEMP}/pr-head-desync-idle-poll/state.json, carried across
+# ticks by orchestrate_poll.yml's pr-head-desync-idle-poll-v1-* cache steps.
+# Fail-open: a failed snapshot, an unknown active-run set or a missing helper
+# skips the pass for the tick; always returns 0. In coding-workflows the
+# sweep already runs the pass, so the poller skips it (reason=sweep_owned).
+# Logs: the helper's REVIEW_SWEEP_HEAD_DESYNC lines end with
+# `trigger=idle caller=poll`; this wrapper adds
+# `REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=<sweep_owned|
+# snapshot_incomplete|active_runs_unknown|helper_missing> trigger=idle caller=poll`.
+_poll_head_desync_idle_pass()
+{
+	local hdi_tag="trigger=idle caller=poll" hdi_lib_dir hdi_helper="" hdi_candidate hdi_key
+	local hdi_entries="" hdi_input="" hdi_active='[]' hdi_runs_file="" hdi_state_file hdi_pr hdi_filter
+	local -a hdi_handled=()
+	declare -gA _POLL_HEAD_DESYNC_IDLE_SKIP 2>/dev/null || true
+	if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=sweep_owned ${hdi_tag}" >&2
+		return 0
+	fi
+	if [ "${_conflict_sweep_list_failed:-false}" = "true" ] || [ "${_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED:-false}" = "true" ] \
+		|| ! [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+		|| ! declare -p _STANDALONE_ISSUELESS_RETRY_STATE >/dev/null 2>&1; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_incomplete ${hdi_tag}" >&2
+		return 0
+	fi
+	# Optional staged helper (orchestrate_poll.yml stages it when present).
+	hdi_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
+	for hdi_candidate in "${hdi_lib_dir}/review_sweep_round_cap.sh" "scripts/review_sweep_round_cap.sh"; do
+		if [ -f "${hdi_candidate}" ]; then
+			hdi_helper="${hdi_candidate}"
+			break
+		fi
+	done
+	if [ -z "${hdi_helper}" ]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=helper_missing ${hdi_tag}" >&2
+		return 0
+	fi
+	# One "<number>\t<compact entry json>" line per snapshot PR.
+	for hdi_key in "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}"; do
+		[[ "${hdi_key}" =~ ^[1-9][0-9]*$ ]] || continue
+		hdi_entries+="${hdi_key}"$'\t'"${_STANDALONE_ISSUELESS_RETRY_STATE["${hdi_key}"]}"$'\n'
+	done
+	hdi_filter='[ split("\n")[] | select(length > 0)
+		| (capture("^(?<n>[1-9][0-9]*)\t(?<e>.*)$") // null) | select(. != null)
+		| {n: (.n | tonumber), e: (.e | try fromjson catch null)}
+		| select((.e | type) == "object") | .n as $n | .e as $e
+		| select(($e.ref | type) == "string" and (($e.ref | test("^ai/issue-[1-9][0-9]*$")) or ($e.ref | startswith("orchestrator/"))))
+		| select(($e.oid | type) == "string" and ($e.oid | test("^[0-9a-f]{40}$")))
+		| select($e.draft == false)
+		| select($e.skip_ai != true)
+		| (($e.labels // []) | if type == "array" then . else [] end) as $l
+		| select([ "ai:merge-queued", $lease, "ai:claude-capacity-wait", "e2e-smoke-test" ] | all(. as $h | $l | index($h) == null))
+		| select(($active | index($e.ref)) == null and ($active | index("pr:" + ($n | tostring))) == null)
+		| {number: $n, head_ref: $e.ref, head_sha: $e.oid,
+			head_repo: (if $e.cross == "false" then $repo else "" end),
+			labels: $l, updated_at: (($e.updated_at // "") | if type == "string" then . else "" end)} ] | sort_by(.number)'
+	hdi_input="$(printf '%s' "${hdi_entries}" | jq -R -s -c --arg repo "${GITHUB_REPOSITORY}" \
+		--arg lease "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" --argjson active '[]' "${hdi_filter}" 2>/dev/null || true)"
+	if [ -z "${hdi_input}" ]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_incomplete ${hdi_tag}" >&2
+		return 0
+	fi
+	# Active review runs, only when a candidate is left: this tick's memoised
+	# actions-runs blob, loaded in this shell through a file so the memo stays.
+	if [ "${hdi_input}" != "[]" ]; then
+		hdi_runs_file="$(mktemp "${RUNTIME_DIR:-${RUNNER_TEMP:-/tmp}}/poll-head-desync-idle-runs.XXXXXX" 2>/dev/null || true)"
+		hdi_active=""
+		if [ -n "${hdi_runs_file}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1 \
+			&& _load_actions_runs_cached > "${hdi_runs_file}" 2>/dev/null \
+			&& [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" != "fallback" ]; then
+			hdi_active="$(jq -c 'if (.workflow_runs | type) != "array" then error("bad blob") else . end
+				| [ .workflow_runs[] | select(type == "object")
+					| select(((.status // "") | tostring) as $s | ["in_progress", "queued", "pending", "waiting", "requested"] | index($s) != null)
+					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))
+					| (((.head_branch // "") | tostring | select(. != "")),
+						((.display_title // "") | tostring | match("\\[pr:([1-9][0-9]*)\\]"; "g") | "pr:" + .captures[0].string)) ]
+				| unique' "${hdi_runs_file}" 2>/dev/null || true)"
+		fi
+		[ -z "${hdi_runs_file}" ] || rm -f -- "${hdi_runs_file}"
+		if [ -z "${hdi_active}" ]; then
+			echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=active_runs_unknown ${hdi_tag}" >&2
+			return 0
+		fi
+		hdi_input="$(printf '%s' "${hdi_entries}" | jq -R -s -c --arg repo "${GITHUB_REPOSITORY}" \
+			--arg lease "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" --argjson active "${hdi_active}" "${hdi_filter}" 2>/dev/null || true)"
+		if [ -z "${hdi_input}" ]; then
+			echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_incomplete ${hdi_tag}" >&2
+			return 0
+		fi
+	fi
+	# The helper is sourced in a subshell so its functions and globals stay
+	# out of the poller. GH_TOKEN is the poller's PAT, so an update-branch
+	# merge commit starts a synchronize review; READ_TOKEN is unset here and
+	# the helper falls back to GH_TOKEN. The poller has no dry-run switch.
+	hdi_state_file="${RUNNER_TEMP:-/tmp}/pr-head-desync-idle-poll/state.json"
+	mapfile -t hdi_handled < <(
+		# shellcheck disable=SC1090
+		if ! source "${hdi_helper}" >/dev/null 2>&1 || ! declare -F review_sweep_head_desync_idle_pass >/dev/null 2>&1; then
+			echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=helper_missing ${hdi_tag}" >&2
+			exit 0
+		fi
+		REVIEW_SWEEP_HEAD_DESYNC_CALLER=poll review_sweep_head_desync_idle_pass "${GITHUB_REPOSITORY}" "${hdi_input}" "${hdi_state_file}" "false" || true
+	)
+	for hdi_pr in "${hdi_handled[@]}"; do
+		if [[ "${hdi_pr}" =~ ^[1-9][0-9]*$ ]]; then
+			_POLL_HEAD_DESYNC_IDLE_SKIP["${hdi_pr}"]=1
+		fi
+	done
+	return 0
+}
+
+# ---------------------------------------------------------------
 # Standalone PR conflict sweep
 # ---------------------------------------------------------------
 # The tracking-issue loop above only handles PRs linked to
@@ -45030,6 +45162,11 @@ declare -A _STANDALONE_CONFLICT_STATE_LOADED=()
 # marker; run_review_gate_rate_limit_requeue_pass reads them.
 declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()
 _STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="false"
+# Issue #10834: each entry also carries skip_ai (true when the PR title holds
+# `[skip ai]` or its body an own-line `[skip ai]` outside a code fence), for
+# _poll_head_desync_idle_pass; titles and bodies never enter the map. Same
+# awk as review_autofix_sweep.yml's SKIP_AI_BODY_AWK (a test keeps them equal).
+POLL_HEAD_DESYNC_IDLE_SKIP_AI_BODY_AWK='{ sub(/\r$/, "") } fl > 0 { if ($0 ~ /^ ? ? ?(```+|~~~+)[ \t]*$/) { r = $0; sub(/^ */, "", r); sub(/[ \t]*$/, "", r); if (substr(r, 1, 1) == fc && length(r) >= fl) fl = 0 } next } match($0, /^[ \t]*(```+|~~~+)/) { r = substr($0, RSTART, RLENGTH); sub(/^[ \t]*/, "", r); fc = substr(r, 1, 1); fl = length(r); next } /^ ? ? ?\[skip ai\][ \t]*$/ { found = 1 } END { exit found ? 0 : 1 }'
 if [ "${_conflict_sweep_list_failed:-false}" = "true" ]; then
 	_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="true"
 fi
@@ -45048,7 +45185,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 			fi
 			_standalone_num="$(printf '%s' "${STANDALONE_PRS}" | jq -r ".[${_standalone_i}].number // empty")"
 			[[ "${_standalone_num}" =~ ^[1-9][0-9]*$ ]] || continue
-			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
+			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number title body state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
 		done
 		[ -n "${_standalone_aliases}" ] || continue
 		_standalone_query="query { repository(owner: \"${_standalone_owner}\", name: \"${_standalone_name}\") { ${_standalone_aliases} } }"
@@ -45120,6 +45257,17 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 						}
 					else empty end' 2>/dev/null || true)"
 				if [ -n "${_standalone_issueless_entry}" ]; then
+					# skip_ai (issue #10834): read only for the idle head-desync
+					# pass's pipeline refs; other PRs keep false (the pass drops them).
+					_standalone_skip_ai="false"
+					if [[ "${_standalone_head}" =~ ^ai/issue-[1-9][0-9]*$ || "${_standalone_head}" == orchestrator/* ]]; then
+						_standalone_title="$(printf '%s' "${_standalone_response}" | jq -r --arg key "p${_standalone_num}" '.data.repository[$key].title // "" | strings' 2>/dev/null || true)"
+						if [[ "${_standalone_title}" == *"[skip ai]"* ]] \
+							|| printf '%s' "${_standalone_response}" | jq -r --arg key "p${_standalone_num}" '.data.repository[$key].body // "" | strings' 2>/dev/null | awk "${POLL_HEAD_DESYNC_IDLE_SKIP_AI_BODY_AWK}"; then
+							_standalone_skip_ai="true"
+						fi
+					fi
+					_standalone_issueless_entry="$(printf '%s' "${_standalone_issueless_entry}" | jq -c --argjson s "${_standalone_skip_ai}" '. + {skip_ai: $s}' 2>/dev/null || printf '%s' "${_standalone_issueless_entry}")"
 					_STANDALONE_ISSUELESS_RETRY_STATE["${_standalone_num}"]="${_standalone_issueless_entry}"
 				fi
 			done < <(printf '%s' "${_standalone_response}" | jq -r '.data.repository | keys[] | select(test("^p[1-9][0-9]*$")) | ltrimstr("p")' 2>/dev/null)
@@ -45131,6 +45279,13 @@ else
 	_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="true"
 fi
 
+# Idle PR head-desync pass (issue #10834): once per tick on the snapshot above;
+# the loops below skip every PR it printed.
+declare -A _POLL_HEAD_DESYNC_IDLE_SKIP=()
+if declare -F _poll_head_desync_idle_pass >/dev/null 2>&1; then
+	_poll_head_desync_idle_pass || true
+fi
+
 for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do
 	S_PR="$(echo "${STANDALONE_PRS}" | jq -r ".[${sidx}].number")"
 	S_HEAD="$(echo "${STANDALONE_PRS}" | jq -r ".[${sidx}].headRefName")"
@@ -45138,6 +45293,12 @@ for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do
 	S_BASE="$(echo "${STANDALONE_PRS}" | jq -r ".[${sidx}].baseRefName")"
 	S_DRAFT="$(echo "${STANDALONE_PRS}" | jq -r ".[${sidx}].isDraft // false")"
 	if [ -z "${S_PR}" ] || [ "${S_PR}" = "null" ]; then
+		continue
+	fi
+	# Issue #10834: the idle head-desync pass resynced, parked or skipped
+	# this PR this tick; its snapshot head is stale.
+	if [ -n "${_POLL_HEAD_DESYNC_IDLE_SKIP["${S_PR}"]:-}" ]; then
+		echo "STANDALONE_CONFLICT_STUCK pr=${S_PR} outcome=skip reason=head_desync"
 		continue
 	fi
 
@@ -45548,6 +45709,11 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 		continue
 	fi
 	if [ -z "${N_HEAD}" ] || [ "${N_HEAD}" = "null" ]; then
+		continue
+	fi
+	# Issue #10834: handled by the idle head-desync pass this tick.
+	if [ -n "${_POLL_HEAD_DESYNC_IDLE_SKIP["${N_PR}"]:-}" ]; then
+		echo "  PR #${N_PR}: skipping noop recovery (head desync handled this tick)."
 		continue
 	fi
 	# Only same-repository heads are eligible (issue #7126): anyone can open
@@ -46190,6 +46356,8 @@ run_issueless_review_retry_pass() {
 	now="$(date -u +%s)"
 	while IFS= read -r pr; do
 		[[ "${pr}" =~ ^[1-9][0-9]*$ ]] || continue
+		# Issue #10834: handled by the idle head-desync pass this tick.
+		[ -z "${_POLL_HEAD_DESYNC_IDLE_SKIP["${pr}"]:-}" ] || continue
 		entry="${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}"
 		decision="" reason="" head="" failing=""
 		IFS='|' read -r decision reason head failing < <(_issueless_review_retry_decide "${entry}" "${login}" "${pinned}" "${state}" "${now}" "${ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS}") || true
@@ -46349,6 +46517,8 @@ run_review_gate_rate_limit_requeue_pass() {
 	now="$(date -u +%s)"
 	while IFS= read -r pr; do
 		[[ "${pr}" =~ ^[1-9][0-9]*$ ]] || continue
+		# Issue #10834: handled by the idle head-desync pass this tick.
+		[ -z "${_POLL_HEAD_DESYNC_IDLE_SKIP["${pr}"]:-}" ] || continue
 		entry="${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}"
 		decision="" reason="" run="" reset="" attempts=""
 		IFS='|' read -r decision reason run reset attempts < <(_review_gate_rate_limit_requeue_decide "${entry}" "${login}" "${now}") || true

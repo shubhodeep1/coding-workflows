@@ -33,6 +33,8 @@ ROUND_CAP = REPO_ROOT / "scripts" / "review_sweep_round_cap.sh"
 PUSH_STEP = REPO_ROOT / "scripts" / "review_autofix_step_push_pending_commits.sh"
 REVIEW_WF = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
 SWEEP_WF = REPO_ROOT / ".github" / "workflows" / "review_autofix_sweep.yml"
+POLLER = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
+POLL_WF = REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml"
 README = REPO_ROOT / "README.md"
 AGENTS_FRAGMENT = REPO_ROOT / "agents.d" / "10385-pr-head-desync.md"
 
@@ -55,7 +57,7 @@ endpoint = next((a for a in args[1:] if a.startswith("repos/")), "")
 if args[:1] != ["api"]:
 	sys.exit(1)
 if "/git/ref/heads/" in endpoint:
-	if flag("ref_fails"):
+	if flag("ref_fails") or flag("ref_fails_" + endpoint.rsplit("/", 1)[-1]):
 		sys.exit(1)
 	sys.stdout.write((root / "branch_tip").read_text().strip() + "\n")
 	sys.exit(0)
@@ -987,3 +989,225 @@ def test_idle_pass_trims_a_state_the_reader_would_reject(tmp_path: Path) -> None
 	# The next tick reads the trimmed file back without a warning.
 	result = _idle(tmp_path, prs, tip=OLD)
 	assert "outcome=state_unreadable" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Caller tag and the poller's idle pass (issue #10834)
+# ---------------------------------------------------------------------------
+
+
+def _desync_lines(result: subprocess.CompletedProcess) -> list[str]:
+	return [line for line in result.stderr.splitlines() if "REVIEW_SWEEP_HEAD_DESYNC" in line]
+
+
+def test_idle_pass_caller_tag_only_when_set(tmp_path: Path) -> None:
+	plain_dir = tmp_path / "a"
+	plain_dir.mkdir()
+	plain = _idle(plain_dir, [_pr(5)], tip=OLD)
+	lines = _desync_lines(plain)
+	assert lines and not any("caller=" in line for line in lines)
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync pr=#5 pr_head={OLD} trigger=idle" in lines
+	tagged_dir = tmp_path / "b"
+	tagged_dir.mkdir()
+	tagged = _idle(tagged_dir, [_pr(5)], tip=OLD, REVIEW_SWEEP_HEAD_DESYNC_CALLER="poll")
+	lines = _desync_lines(tagged)
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync pr=#5 pr_head={OLD} trigger=idle caller=poll" in lines
+	assert all(line.count("trigger=idle caller=poll") == 1 for line in lines)
+	assert _summary(tagged).startswith("REVIEW_SWEEP_HEAD_DESYNC outcome=idle_pass trigger=idle caller=poll candidates=1")
+	invalid_dir = tmp_path / "c"
+	invalid_dir.mkdir()
+	invalid = _idle(invalid_dir, [_pr(5)], tip=OLD, REVIEW_SWEEP_HEAD_DESYNC_CALLER="Poll!")
+	assert not any("caller=" in line for line in _desync_lines(invalid))
+	# The capped path sets no trigger, so it never carries the caller either.
+	capped_dir = tmp_path / "d"
+	capped_dir.mkdir()
+	assert "caller=" not in _check(capped_dir, REVIEW_SWEEP_HEAD_DESYNC_CALLER="poll").stderr
+
+
+def _entry(number: int, *, head_sha: str = OLD, updated_at: str = IDLE_AT, labels: list[str] | None = None,
+		draft: bool = False, cross: str = "false", skip_ai: bool = False) -> dict:
+	return {
+		"oid": head_sha,
+		"ref": f"ai/issue-{number + 100}",
+		"updated_at": updated_at,
+		"draft": draft,
+		"cross": cross,
+		"owner": "o",
+		"labels": labels or [],
+		"closing_total": 0,
+		"closing_seen": 0,
+		"linked_pipeline": False,
+		"comments": [],
+		"skip_ai": skip_ai,
+	}
+
+
+def _poller(tmp_path: Path, entries: dict[int, dict], *, runs: list | None = None, runs_source: str = "live",
+		repo: str = "o/r", tip: str = NEW, heads: tuple[str, ...] = (OLD,), flags: tuple[str, ...] = (),
+		stage_helper: bool = True, **env: str) -> subprocess.CompletedProcess:
+	"""Run the poller's real _poll_head_desync_idle_pass against the fake gh."""
+	(tmp_path / "branch_tip").write_text(tip + "\n", encoding="utf-8")
+	_heads(tmp_path, *heads)
+	_flags(tmp_path, *flags)
+	(tmp_path / "runs.json").write_text(json.dumps({"workflow_runs": runs or []}), encoding="utf-8")
+	(tmp_path / "entries.tsv").write_text(
+		"".join(f"{number}\t{json.dumps(entry, separators=(',', ':'))}\n" for number, entry in entries.items()),
+		encoding="utf-8")
+	if stage_helper:
+		(tmp_path / "scripts").mkdir(exist_ok=True)
+		shutil.copy(ROUND_CAP, tmp_path / "scripts" / "review_sweep_round_cap.sh")
+	script = POLLER.read_text(encoding="utf-8")
+	start = script.index("_poll_head_desync_idle_pass()\n{")
+	function = script[start:script.index("\n}\n", start) + 3]
+	harness = (
+		f'source "{GH_HELPERS}"; {TG_STUBS}\n'
+		'_load_actions_runs_cached() { _ACTIONS_RUNS_BLOB_SOURCE="${FAKE_RUNS_SOURCE}"; cat "${FAKE_GH_DIR}/runs.json"; }\n'
+		f"{function}\n"
+		"set -euo pipefail\n"
+		"declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()\n"
+		"while IFS=$'\\t' read -r n e; do _STANDALONE_ISSUELESS_RETRY_STATE[\"${n}\"]=\"${e}\"; done < \"${FAKE_GH_DIR}/entries.tsv\"\n"
+		"_conflict_sweep_list_failed=false\n"
+		"_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED=false\n"
+		"declare -A _POLL_HEAD_DESYNC_IDLE_SKIP=()\n"
+		"_poll_head_desync_idle_pass\n"
+		"echo \"rc=$?\"\n"
+		"for k in \"${!_POLL_HEAD_DESYNC_IDLE_SKIP[@]}\"; do echo \"SKIP ${k}\"; done\n"
+	)
+	return subprocess.run(["bash", "-c", harness, "poller"],
+		env=_env(tmp_path, GITHUB_REPOSITORY=repo, FAKE_RUNS_SOURCE=runs_source, **env),
+		capture_output=True, text=True, cwd=tmp_path, check=False)
+
+
+def _skips(result: subprocess.CompletedProcess) -> list[int]:
+	return sorted(int(line.split()[1]) for line in result.stdout.splitlines() if line.startswith("SKIP "))
+
+
+def _poll_state(tmp_path: Path) -> dict:
+	return json.loads((tmp_path / "pr-head-desync-idle-poll" / "state.json").read_text(encoding="utf-8"))
+
+
+def test_poller_idle_pass_resyncs_an_idle_desynced_consumer_pr(tmp_path: Path) -> None:
+	(tmp_path / "update_branch_expected").write_text(NEW, encoding="utf-8")
+	result = _poller(tmp_path, {5: _entry(5)}, heads=(OLD, OLD, OTHER))
+	assert "rc=0" in result.stdout, result.stderr
+	assert _skips(result) == [5]
+	puts = [json.loads(line) for line in _lines(tmp_path, "update_branch.log")]
+	assert len(puts) == 1 and f"expected_head_sha={NEW}" in puts[0]
+	assert (f"REVIEW_SWEEP_HEAD_DESYNC outcome=resynced pr=#5 pr_head={OLD} branch_tip={NEW} pr_head_new={OTHER} "
+		"trigger=idle caller=poll") in result.stderr
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=idle_pass trigger=idle caller=poll candidates=1" in result.stderr
+	assert not _lines(tmp_path, "comments.log") and not _lines(tmp_path, "labels.log")
+	assert _poll_state(tmp_path)["checked"]["5"]["head"] == OLD
+
+
+def test_poller_idle_pass_failed_read_does_not_stop_later_prs(tmp_path: Path) -> None:
+	# PR #5 is checked first (older updated_at) and its ref read fails; PR #6
+	# is still checked in the same tick and resynced.
+	(tmp_path / "update_branch_expected").write_text(NEW, encoding="utf-8")
+	entries = {5: _entry(5), 6: _entry(6, updated_at="2026-01-02T00:00:00Z")}
+	result = _poller(tmp_path, entries, heads=(OLD, OLD, OTHER), flags=("ref_fails_issue-105",))
+	assert "rc=0" in result.stdout, result.stderr
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed pr=#5 rc=1 trigger=idle caller=poll" in result.stderr
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=resynced pr=#6" in result.stderr
+	assert _ref_calls(tmp_path) == 2
+	assert _skips(result) == [6]
+	assert sorted(_poll_state(tmp_path)["checked"]) == ["5", "6"]
+
+
+ACTIVE_REVIEW_RUN = {
+	"status": "in_progress",
+	"path": ".github/workflows/internal-review.yml",
+	"head_branch": "main",
+	"display_title": "Internal: AI Review & Autofix [pr:5]",
+}
+
+
+@pytest.mark.parametrize("case, entry, kwargs, reason", [
+	("held_label", _entry(5, labels=["ai:merge-queued"]), {}, None),
+	("lease_label", _entry(5, labels=["ai:merge-lease-wait"]), {}, None),
+	("capacity_label", _entry(5, labels=["ai:claude-capacity-wait"]), {}, None),
+	("smoke_label", _entry(5, labels=["e2e-smoke-test"]), {}, None),
+	("draft", _entry(5, draft=True), {}, None),
+	("skip_ai", _entry(5, skip_ai=True), {}, None),
+	("active_review_run", _entry(5), {"runs": [ACTIVE_REVIEW_RUN]}, None),
+	("fork", _entry(5, cross="true"), {}, None),
+	("source_repo", _entry(5), {"repo": "shubhodeep1/coding-workflows"}, "sweep_owned"),
+	("fallback_runs", _entry(5), {"runs_source": "fallback"}, "active_runs_unknown"),
+	("helper_missing", _entry(5), {"stage_helper": False}, "helper_missing"),
+])
+def test_poller_idle_pass_prefilter_reads_nothing(tmp_path: Path, case: str, entry: dict, kwargs: dict,
+		reason: str | None) -> None:
+	result = _poller(tmp_path, {5: entry}, **kwargs)
+	assert "rc=0" in result.stdout, (case, result.stderr)
+	assert _ref_calls(tmp_path) == 0, case
+	assert _skips(result) == [], case
+	if reason:
+		assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason={reason} trigger=idle caller=poll" in result.stderr
+	else:
+		# A fork reaches the helper with head_repo "" and the helper drops it.
+		expected = "candidates=1 idle=0 recent=0 checked=0" if case == "fork" else "candidates=0 idle=0 recent=0 checked=0"
+		assert f"outcome=idle_pass trigger=idle caller=poll {expected}" in result.stderr, (case, result.stderr)
+
+
+def test_poller_wires_the_idle_pass() -> None:
+	poller = POLLER.read_text(encoding="utf-8")
+	function = poller[poller.index("_poll_head_desync_idle_pass()\n{"):]
+	function = function[:function.index("\n}\n")]
+	assert "REVIEW_SWEEP_HEAD_DESYNC_CALLER=poll review_sweep_head_desync_idle_pass" in function
+	assert '"${RUNNER_TEMP:-/tmp}/pr-head-desync-idle-poll/state.json"' in function
+	assert 'source "${hdi_helper}"' in function
+	assert '"shubhodeep1/coding-workflows"' in function and "reason=sweep_owned" in function
+	for label in ('"ai:merge-queued"', "$lease", '"ai:claude-capacity-wait"', '"e2e-smoke-test"'):
+		assert label in function
+	assert "$e.draft == false" in function and "$e.skip_ai != true" in function
+	assert "(ai-review|internal-review|review_autofix)\\\\.yml" in function
+	assert '"pr:" + ($n | tostring)' in function
+	assert "_load_actions_runs_cached" in function and '"fallback"' in function
+	# The call runs once, after the batch and before the conflict loop.
+	call = "\t_poll_head_desync_idle_pass || true\n"
+	assert poller.count(call) == 1
+	loop = "for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do"
+	assert poller.index("_STANDALONE_ISSUELESS_RETRY_STATE[\"${_standalone_num}\"]=") < poller.index(call) < poller.index(loop)
+	assert "number title body state headRefName headRefOid" in poller
+	# All four per-PR passes skip what the pass printed.
+	for key in ('"${S_PR}"', '"${N_PR}"', '"${pr}"'):
+		assert f"_POLL_HEAD_DESYNC_IDLE_SKIP[{key}]:-" in poller
+	assert poller.count('_POLL_HEAD_DESYNC_IDLE_SKIP["${pr}"]:-') == 2
+	# The poller's [skip ai] body check equals the sweep's.
+	import re
+	sweep = SWEEP_WF.read_text(encoding="utf-8")
+	ours = re.search(r"POLL_HEAD_DESYNC_IDLE_SKIP_AI_BODY_AWK='([^']*)'", poller)
+	theirs = re.search(r"SKIP_AI_BODY_AWK='([^']*)'", sweep)
+	assert ours and theirs and ours.group(1) == theirs.group(1)
+	# Workflow: optional staging, cache restore/save, env forwarding.
+	wf = POLL_WF.read_text(encoding="utf-8")
+	stage = wf[wf.index("- name: Stage workflow support files"):]
+	stage = stage[:stage.index("\n      - name: ")]
+	assert "for f in orchestrate_stall_retired_conflict.sh review_sweep_round_cap.sh; do" in stage
+	restore = wf.index("- name: Restore PR head desync idle poller state")
+	process = wf.index("- name: Process each tracking issue")
+	sweep_step = wf.index("- name: Run standalone PR sweeps without active projects")
+	save = wf.index("- name: Save PR head desync idle poller state")
+	assert restore < process < sweep_step < save
+	assert "uses: actions/cache/restore@" in wf[restore:process]
+	assert "restore-keys: pr-head-desync-idle-poll-v1-" in wf[restore:process]
+	save_block = wf[save:save + 400]
+	assert "uses: actions/cache/save@" in save_block
+	assert "key: pr-head-desync-idle-poll-v1-${{ github.run_id }}-${{ github.run_attempt }}" in save_block
+	assert "${{ runner.temp }}/pr-head-desync-idle-poll" in save_block
+	steps = (wf[process:wf.index("\n      - name: ", process + 10)], wf[sweep_step:save])
+	for step in steps:
+		assert "PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}" in step
+		assert "PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}" in step
+		assert "PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}" in step
+		assert "PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}" in step
+
+
+def test_poller_idle_docs() -> None:
+	text = README.read_text(encoding="utf-8")
+	for name in ("PR_HEAD_DESYNC_IDLE_HOURS", "PR_HEAD_DESYNC_IDLE_MAX_PER_TICK"):
+		row = next(line for line in text.splitlines() if line.startswith(f"| `{name}` |"))
+		assert "coding-workflows only" not in row and "orchestrate_poll.yml" in row
+	fragment = fragment_or_agents_text(REPO_ROOT / "agents.d" / "10834-poller-head-desync-idle.md")
+	assert documents_section(fragment, "Workflow architecture")
+	assert "_poll_head_desync_idle_pass" in fragment

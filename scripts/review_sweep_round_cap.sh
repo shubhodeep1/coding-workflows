@@ -276,6 +276,12 @@
 #   budget per confirmed desync. The PR list is the caller's; no listing.
 #   Fail-open: bad input, a bad state file or a failed read never blocks the
 #   sweep; always returns 0.
+#   Caller tag (issue #10834): REVIEW_SWEEP_HEAD_DESYNC_CALLER (default
+#   unset) appends ` caller=<v>` after `trigger=idle` on every line of the
+#   pass and of the check/escalate calls it makes, when <v> matches
+#   ^[a-z_]{1,16}$ (any other value is ignored). The orchestrator poller
+#   (scripts/orchestrate_poll_process.sh, _poll_head_desync_idle_pass) sets
+#   `poll`; the sweep sets nothing, so its lines are unchanged.
 #   Logs (stderr): `REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=<disabled|
 #   idle_disabled|idle_cap_zero|invalid_input|desync_confirmed> trigger=idle` and one summary
 #   `REVIEW_SWEEP_HEAD_DESYNC outcome=idle_pass trigger=idle candidates=<n>
@@ -556,6 +562,10 @@ review_sweep_head_desync_check()
 	local hdc_tf=""
 	if [[ "${REVIEW_SWEEP_HEAD_DESYNC_TRIGGER:-}" =~ ^[a-z_]{1,16}$ ]]; then
 		hdc_tf=" trigger=${REVIEW_SWEEP_HEAD_DESYNC_TRIGGER}"
+		# caller=<v> (issue #10834): only with a trigger, only when valid.
+		if [[ "${REVIEW_SWEEP_HEAD_DESYNC_CALLER:-}" =~ ^[a-z_]{1,16}$ ]]; then
+			hdc_tf+=" caller=${REVIEW_SWEEP_HEAD_DESYNC_CALLER}"
+		fi
 	fi
 	if ! _review_head_desync_switch_on "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=disabled pr=#${hdc_pr//[^0-9]/}${hdc_tf}" >&2
@@ -626,6 +636,10 @@ review_sweep_head_desync_escalate()
 	local hde_tf=""
 	if [[ "${REVIEW_SWEEP_HEAD_DESYNC_TRIGGER:-}" =~ ^[a-z_]{1,16}$ ]]; then
 		hde_tf=" trigger=${REVIEW_SWEEP_HEAD_DESYNC_TRIGGER}"
+		# caller=<v> (issue #10834): only with a trigger, only when valid.
+		if [[ "${REVIEW_SWEEP_HEAD_DESYNC_CALLER:-}" =~ ^[a-z_]{1,16}$ ]]; then
+			hde_tf+=" caller=${REVIEW_SWEEP_HEAD_DESYNC_CALLER}"
+		fi
 	fi
 	hde_fields="pr=#${hde_pr//[^0-9]/} pr_head=${hde_pr_head//[^0-9a-f]/} branch_tip=${hde_tip//[^0-9a-f]/}"
 	if ! [[ "${hde_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${hde_repo}" == *..* ]] || ! [[ "${hde_pr}" =~ ^[1-9][0-9]*$ ]] \
@@ -721,30 +735,37 @@ review_sweep_head_desync_idle_pass()
 	local hip_tip hip_resync hip_records="" hip_new_state hip_dir hip_tmp hip_sticky_row hip_sticky_labelled hip_was_desync hip_present
 	local hip_checked=0 hip_desync=0 hip_resynced=0 hip_escalated=0 hip_stale=0 hip_sticky=0 hip_comment_only=0
 	local -a hip_rows=() hip_sticky_rows=()
+	# Log tag (issue #10834): " trigger=idle", plus " caller=<v>" when the
+	# caller set a valid REVIEW_SWEEP_HEAD_DESYNC_CALLER (the poller passes
+	# `poll`); the sweep sets none, so its lines stay unchanged.
+	local hip_tf=" trigger=idle"
+	if [[ "${REVIEW_SWEEP_HEAD_DESYNC_CALLER:-}" =~ ^[a-z_]{1,16}$ ]]; then
+		hip_tf+=" caller=${REVIEW_SWEEP_HEAD_DESYNC_CALLER}"
+	fi
 	if ! _review_head_desync_switch_on "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"; then
-		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=disabled trigger=idle" >&2
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=disabled${hip_tf}" >&2
 		return 0
 	fi
 	if ! [[ "${hip_hours}" =~ ^[0-9]{1,4}$ ]]; then
-		echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=invalid_setting name=PR_HEAD_DESYNC_IDLE_HOURS default=6 trigger=idle" >&2
+		echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=invalid_setting name=PR_HEAD_DESYNC_IDLE_HOURS default=6${hip_tf}" >&2
 		hip_hours=6
 	fi
 	hip_hours=$((10#${hip_hours}))
 	if [ "${hip_hours}" -eq 0 ]; then
-		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=idle_disabled trigger=idle" >&2
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=idle_disabled${hip_tf}" >&2
 		return 0
 	fi
 	if ! [[ "${hip_max}" =~ ^[0-9]{1,3}$ ]] || [ "$((10#${hip_max}))" -gt 100 ]; then
-		echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=invalid_setting name=PR_HEAD_DESYNC_IDLE_MAX_PER_TICK default=10 trigger=idle" >&2
+		echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=invalid_setting name=PR_HEAD_DESYNC_IDLE_MAX_PER_TICK default=10${hip_tf}" >&2
 		hip_max=10
 	fi
 	hip_max=$((10#${hip_max}))
 	if [ "${hip_max}" -eq 0 ]; then
-		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=idle_cap_zero trigger=idle" >&2
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=idle_cap_zero${hip_tf}" >&2
 		return 0
 	fi
 	if ! [[ "${hip_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${hip_repo}" == *..* ]]; then
-		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=invalid_input trigger=idle" >&2
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=invalid_input${hip_tf}" >&2
 		return 0
 	fi
 	hip_now="$(date -u +%s)"
@@ -767,7 +788,7 @@ review_sweep_head_desync_idle_pass()
 		if [ -n "${hip_state_raw}" ]; then
 			hip_state="${hip_state_raw}"
 		else
-			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_unreadable trigger=idle" >&2
+			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_unreadable${hip_tf}" >&2
 		fi
 	fi
 	# Selection from the caller's snapshot only (no API call).
@@ -811,7 +832,7 @@ review_sweep_head_desync_idle_pass()
 				| {number, head_sha,
 					labelled: (((.labels // []) | if type == "array" then index($needs_human) else null end) != null)} ]}' 2>/dev/null || true)"
 	if [ -z "${hip_plan}" ]; then
-		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=invalid_input trigger=idle" >&2
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=invalid_input${hip_tf}" >&2
 		return 0
 	fi
 	# Confirmed desync still on the same snapshot head (issue #10734): parked
@@ -830,7 +851,7 @@ review_sweep_head_desync_idle_pass()
 		if [ "${hip_sticky_labelled}" = "true" ]; then
 			hip_records+="${hip_pr} ${hip_sha} desync"$'\n'
 		fi
-		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=desync_confirmed pr=#${hip_pr} pr_head=${hip_sha} trigger=idle" >&2
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=desync_confirmed pr=#${hip_pr} pr_head=${hip_sha}${hip_tf}" >&2
 		printf '%s\n' "${hip_pr}"
 	done
 	mapfile -t hip_rows < <(printf '%s' "${hip_plan}" | jq -c '.selected[]' 2>/dev/null || true)
@@ -913,7 +934,7 @@ review_sweep_head_desync_idle_pass()
 		# trim to 700 entries (at most ~90 bytes each), desync entries first, then
 		# the most recently checked. A trimmed PR only ranks as never checked.
 		if [ "${#hip_new_state}" -gt 65000 ]; then
-			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_oversize bytes=${#hip_new_state} trigger=idle" >&2
+			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_oversize bytes=${#hip_new_state}${hip_tf}" >&2
 			hip_new_state="$(printf '%s' "${hip_new_state}" | jq -c '.checked |= (to_entries | sort_by((.value.desync != true), -.value.at) | .[:700] | from_entries)' 2>/dev/null || true)"
 			# Still over the bound (a future entry shape): write nothing and keep the last valid file.
 			[ "${#hip_new_state}" -le 65000 ] || hip_new_state=""
@@ -927,9 +948,9 @@ review_sweep_head_desync_idle_pass()
 			:
 		else
 			[ -z "${hip_tmp}" ] || rm -f -- "${hip_tmp}"
-			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_write_failed trigger=idle" >&2
+			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_write_failed${hip_tf}" >&2
 		fi
 	fi
-	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=idle_pass trigger=idle $(printf '%s' "${hip_plan}" | jq -r '"candidates=\(.candidates) idle=\(.idle) recent=\(.recent)"') checked=${hip_checked} capped=$(printf '%s' "${hip_plan}" | jq -r '.capped') desync=${hip_desync} resynced=${hip_resynced} escalated=${hip_escalated} snapshot_stale=${hip_stale} idle_hours=${hip_hours} max_per_tick=${hip_max} sticky=${hip_sticky} comment_only=${hip_comment_only}" >&2
+	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=idle_pass${hip_tf} $(printf '%s' "${hip_plan}" | jq -r '"candidates=\(.candidates) idle=\(.idle) recent=\(.recent)"') checked=${hip_checked} capped=$(printf '%s' "${hip_plan}" | jq -r '.capped') desync=${hip_desync} resynced=${hip_resynced} escalated=${hip_escalated} snapshot_stale=${hip_stale} idle_hours=${hip_hours} max_per_tick=${hip_max} sticky=${hip_sticky} comment_only=${hip_comment_only}" >&2
 	return 0
 }
