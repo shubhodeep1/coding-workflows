@@ -274,6 +274,57 @@ def test_pre_review_gate_preserves_pre_assembled_static_artifact():
     )
 
 
+def test_pre_review_gate_preserves_restored_review_issue_ledger():
+    """Every git clean in the pre-review gate must keep the review-issue
+    ledger that the earlier stage-in step restored from the actions cache
+    (fun-token-multi-chain PR #999 lost it each round and opened a new
+    "autofix editor cannot reach" follow-up issue per round)."""
+    wf = _workflow()
+    stage_in = wf.find("- name: Stage restored review-issue ledger into workspace")
+    gate = wf.find("- name: Pre-review deterministic merge-topology gate")
+    assert stage_in != -1 and gate != -1 and stage_in < gate, (
+        "Expected the ledger stage-in step to run before the pre-review gate"
+    )
+    section = _section(
+        "- name: Pre-review deterministic merge-topology gate",
+        "\n      - name: Run reviewer models",
+    )
+    clean_lines = [ln for ln in section.splitlines() if "git clean -ffdx" in ln and not ln.lstrip().startswith(("#", "echo"))]
+    assert len(clean_lines) >= 3, clean_lines
+    for ln in clean_lines:
+        assert "-e .ai/review_issue_ledger" in ln and "-e .ai/review_runtime" in ln, (
+            f"Expected the pre-review gate's git clean to keep the restored ledger: {ln.strip()}"
+        )
+
+
+def test_pre_review_gate_clean_excludes_keep_ledger_files_on_disk():
+    """Behavioural check of the exclude patterns against a real git clean:
+    the gitignored ledger survives while other ignored files are removed."""
+    if shutil.which("git") is None:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        def git(*args):
+            subprocess.run(["git", *args], cwd=root, check=True, env=env, capture_output=True)
+        git("init", "-q")
+        (root / ".gitignore").write_text(".ai/review_issue_ledger/\n.ai/review_runtime/\n.ai/other/\n", encoding="utf-8")
+        git("add", ".gitignore")
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init")
+        ledger = root / ".ai" / "review_issue_ledger" / "pr-999.txt"
+        runtime = root / ".ai" / "review_runtime" / "state.json"
+        other = root / ".ai" / "other" / "junk.txt"
+        for f in (ledger, runtime, other):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x", encoding="utf-8")
+        (root / "pre_assembled_static.txt").write_text("x", encoding="utf-8")
+        git("clean", "-ffdx", "-e", ".codex-workflow-src", "-e", ".codex-workflow-src-main",
+            "-e", "pre_assembled_static.txt", "-e", ".ai/review_issue_ledger", "-e", ".ai/review_runtime")
+        assert ledger.exists() and runtime.exists()
+        assert (root / "pre_assembled_static.txt").exists()
+        assert not other.exists()
+
+
 # ---------------------------------------------------------------------------
 # Fix 1b: deterministic merge-topology gate runs before reviewers
 # ---------------------------------------------------------------------------

@@ -38,11 +38,18 @@ fi
 # Mirror the late merge-precheck cleanup so runtime-fetched helper
 # files cannot trip an exit-128 pre-merge abort before reviewers run.
 rm -f scripts/ai_memory.py scripts/ai_memory_lib.py scripts/memory_helpers.sh scripts/openrouter_prompt_cache.py scripts/cost_audit.py scripts/codex_heartbeat.sh scripts/review_run_reviewers.sh scripts/review_apply_fixes.sh scripts/review_rb_judge.sh scripts/pr_checks_lib.sh scripts/summarize_reviewer_consensus.sh scripts/check_external_branch_advance.sh 2>/dev/null || true
+# The review-issue ledger (.ai/review_issue_ledger, .ai/review_runtime) is
+# restored from the actions cache into the workspace by the earlier "Stage
+# restored review-issue ledger into workspace" step. Both are gitignored and
+# never tracked, so they cannot collide with the merge probe; every git clean
+# in this gate keeps them. Wiping them reset each review round to iteration 2
+# with no prior entries, and the review loop then opened a new "autofix editor
+# cannot reach" follow-up issue every round (fun-token-multi-chain PR #999).
 if ! git reset --hard HEAD; then
   echo "::warning::git reset --hard HEAD failed during pre-review merge-topology gate; fail-open to reviewer path."
   exit 0
 fi
-if ! git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt; then
+if ! git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime; then
   echo "::warning::git clean -ffdx failed during pre-review merge-topology gate; fail-open to reviewer path."
   exit 0
 fi
@@ -109,7 +116,7 @@ cleanup_pre_review_merge_probe() {
     git merge --abort >/dev/null 2>&1 || true
   fi
   git reset --hard HEAD >/dev/null 2>&1 || true
-  git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt >/dev/null 2>&1 || true
+  git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime >/dev/null 2>&1 || true
   for d in scripts prompts ai-memory .codex-workflow-src .codex-workflow-src-main; do
     if [ -d "${MERGE_STASH}/${d}" ]; then
       cp -a "${MERGE_STASH}/${d}/." "${d}/" 2>/dev/null || cp -a "${MERGE_STASH}/${d}" "${d}" 2>/dev/null || true
@@ -135,7 +142,7 @@ for d in scripts prompts ai-memory .codex-workflow-src .codex-workflow-src-main;
     fi
   fi
 done
-git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt 2>/dev/null || true
+git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main -e pre_assembled_static.txt -e .ai/review_issue_ledger -e .ai/review_runtime 2>/dev/null || true
 
 echo "=== pre-review merge working tree state ==="
 git status --porcelain 2>/dev/null || true
