@@ -8860,6 +8860,11 @@ def _skip_10851_judge_tests_awaiting_sync() -> None:
 		except OSError:
 			return ""
 
+	# scripts/issue_dedup_gate.py arrives with the same main sync (the
+	# tests/inventory_parity.py allowance keys on it too). Once it exists no
+	# test is skipped, so a later loss of the wiring fails instead of skipping.
+	if (ROOT / "scripts" / "issue_dedup_gate.py").exists():
+		return
 	pending = []
 	if "head-cap" not in _read(ROOT / "scripts" / "unblock_judge.sh"):
 		pending += [
