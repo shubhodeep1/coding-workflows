@@ -113,7 +113,10 @@ function stub(): Stub
 			calls.push(input);
 			if (input.startsWith(`${GITHUB_API}/compare/`)) {
 				headers[input] = { ...((init?.headers as Record<string, string>) ?? {}) };
-				const key = input.slice(`${GITHUB_API}/compare/`.length).replace(/\?per_page=1$/, "");
+				// Only an explicit `heads/<branch>` base is answered: a bare name could
+				// resolve to the `stable` tag, so a bare-name URL gets the 404 default.
+				const base = input.slice(`${GITHUB_API}/compare/`.length).replace(/\?per_page=1$/, "");
+				const key = base.startsWith("heads/") ? base.slice("heads/".length) : "";
 				const answer = compare[key] ?? { status: 404, body: { message: "Not Found" } };
 				if (answer === "throw") {
 					throw new Error("network down");
@@ -419,7 +422,7 @@ describe("workflow identity", () => {
 			const s = stub();
 			s.compare[`main...${SHA}`] = { status: 200, body: { status } };
 			expect((await call(s, request(await sign(pinned())))).status).toBe(200);
-			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
 			const sent = s.headers[compareCalls(s)[0]];
 			expect(sent["user-agent"]).toBe("claude-pool-broker");
 			expect(sent.authorization).toBeUndefined();
@@ -488,7 +491,7 @@ describe("workflow identity", () => {
 		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
 		const token = await sign(claims({ job_workflow_ref: `${WF}issue_dedup_gate.yml@${SHA}`, job_workflow_sha: SHA }));
 		expect((await call(s, request(token))).status).toBe(200);
-		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
 	});
 
 	it("refuses the issue dedup gate workflow at a feature branch", async () => {
@@ -636,7 +639,7 @@ describe("promote-candidate branch", () => {
 			const s = stub();
 			s.compare[`main...${SHA}`] = { status: 200, body: { status } };
 			expect((await call(s, request(await sign(candidate())))).status).toBe(200);
-			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
 		});
 	}
 
@@ -685,7 +688,7 @@ describe("stable tag", () => {
 			const s = stub();
 			s.compare[`main...${SHA}`] = { status: 200, body: { status } };
 			expect((await call(s, request(await sign(tagged())))).status).toBe(200);
-			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
 		});
 	}
 
@@ -694,7 +697,8 @@ describe("stable tag", () => {
 		s.compare[`main...${SHA}`] = { status: 200, body: { status: "diverged" } };
 		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "identical" } };
 		expect((await call(s, request(await sign(tagged())))).status).toBe(200);
-		expect(compareCalls(s).length).toBe(2);
+		// Explicit heads/ bases: the bare name `stable` could resolve to the tag itself.
+		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`, `${GITHUB_API}/compare/heads/stable...${SHA}?per_page=1`]);
 	});
 
 	it("is granted to the self repo too", async () => {
@@ -1078,6 +1082,35 @@ describe("chatgpt status", () => {
 	it("refuses a writer token", async () => {
 		const s = stub();
 		expect(await rawCall(s, chatgptRequest(await sign(writerClaims()), "/v1/chatgpt/status", "GET"), chatgptEnv(fakeStore()))).toEqual({ status: 403, text: '{"error":"bad_audience"}' });
+	});
+});
+
+// The ChatGPT read routes share authorize() with /v1/pool on purpose, so a
+// refs/tags/stable job gets them under the same signed-SHA ancestry check.
+describe("chatgpt read at the stable tag", () => {
+	const tagClaims = (): Record<string, unknown> => claims({ job_workflow_ref: `${WF}cs_investigate.yml@refs/tags/stable`, job_workflow_sha: SHA });
+
+	it("grants both read routes when the signed SHA verifies", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const store = fakeStore();
+		seedRecord(store, "ALPHA", record("ALPHA"));
+		const read = await call(s, chatgptRequest(await sign(tagClaims()), "/v1/chatgpt", "POST"), chatgptEnv(store));
+		expect([read.status, read.body.account]).toEqual([200, "ALPHA"]);
+		expect(JSON.stringify(read.body)).not.toContain("rt-secret");
+		const status = await call(s, chatgptRequest(await sign(tagClaims()), "/v1/chatgpt/status", "GET"), chatgptEnv(store));
+		expect(status.status).toBe(200);
+	});
+
+	it("refuses both read routes when the signed SHA does not verify", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		const store = fakeStore();
+		seedRecord(store, "ALPHA", record("ALPHA"));
+		for (const [path, method] of [["/v1/chatgpt", "POST"], ["/v1/chatgpt/status", "GET"]]) {
+			expect(await rawCall(s, chatgptRequest(await sign(tagClaims()), path, method), chatgptEnv(store))).toEqual({ status: 403, text: '{"error":"workflow_sha_unverified"}' });
+		}
 	});
 });
 

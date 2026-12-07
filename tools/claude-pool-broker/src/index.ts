@@ -809,7 +809,10 @@ export function createHandler(deps: Deps)
 		};
 		let response: Response;
 		try {
-			response = await deps.fetch(`${GITHUB_API}/compare/${branch}...${sha}?per_page=1`, {
+			// `heads/<branch>`, never the bare name: a `stable` tag exists next to
+			// the `stable` branch, and a bare name that resolved to the tag would
+			// compare a refs/tags/stable job's SHA with itself ("identical").
+			response = await deps.fetch(`${GITHUB_API}/compare/heads/${branch}...${sha}?per_page=1`, {
 				headers,
 				signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
 			});

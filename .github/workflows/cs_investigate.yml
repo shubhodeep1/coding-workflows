@@ -130,8 +130,9 @@ jobs:
       # token): the workflow's own repository, ref and SHA. The broker hands
       # out the Claude pool to refs/heads/main, and to refs/tags/stable or a
       # 40-hex SHA pin whose signed SHA it verifies as an ancestor of main or
-      # stable; other approved refs (branches in this repo) get no pool token
-      # and run on codex (AI_ENGINE_FALLBACK_POLICY above).
+      # stable (refs/heads/promote-candidate too, in this repo only, under the
+      # same SHA check); other approved refs (feature branches in this repo)
+      # get no pool token and run on codex (AI_ENGINE_FALLBACK_POLICY above).
       - name: Resolve trusted CS support commit
         id: resolve_support
         env:
