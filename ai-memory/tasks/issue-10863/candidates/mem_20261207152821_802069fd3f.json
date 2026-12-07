@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10863,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10863\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10867\",\"pr_number\":10867,\"branch\":\"ai/issue-10863\",\"run_id\":\"47845957616\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47845957616\",\"changed_files\":[\".github/workflows/implement.yml\",\"README.md\",\"agents.d/10863-npmrc-project-dotfile-write.md\",\"changelog.d/10863-npmrc-project-dotfile-write.md\",\"scripts/codex_isolated_exec.sh\",\"scripts/codex_isolated_workspace.py\",\"scripts/implement_step_run_codex_implementation.sh\",\"tests/test_codex_isolated_workspace.py\",\"tests/test_implement_step_scripts_contract.py\"]}",
+  "fingerprint": "f0f75f6f23d6b5392601816e02caf3bdfd00480ab8cf71168804444ac55d5fa3",
+  "lineage": {
+    "issue_number": 10863,
+    "parent_ids": [],
+    "pr_number": 10867,
+    "run_id": "47845957616",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47845957616",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10867"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261207152821_802069fd3f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10863,
+    "level": "run",
+    "pr_number": 10867,
+    "run_id": "47845957616"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10863: https://github.com/shubhodeep1/coding-workflows/pull/10867",
+  "timestamps": {
+    "created_at": "2026-12-07T15:28:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
