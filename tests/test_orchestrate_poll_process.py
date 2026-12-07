@@ -17100,6 +17100,16 @@ def test_standalone_state_exact_shape_selector_flag_off_keeps_substring_match_10
 			capture_output=True, text=True, check=False,
 		)
 		assert mid.returncode == 0 and mid.stdout.strip() == "16", (off_value, mid.stderr)
+		# The JSON reader honours the switch too: the legacy pick (newest
+		# quote) reads back the default, not the older exact-shape state (2).
+		mid_json = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718(
+				"pipeline-bot", midline, "_extract_standalone_state_json_from_comments", off_value,
+			)],
+			capture_output=True, text=True, check=False,
+		)
+		assert mid_json.returncode == 0, (off_value, mid_json.stderr)
+		assert json.loads(mid_json.stdout.strip())["stall_recovery_count"] == 0, off_value
 	# Any other value is off and warns on stderr only.
 	invalid = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", "maybe")
 	assert invalid.stdout.strip() == "15"
@@ -17115,7 +17125,7 @@ def test_standalone_state_exact_shape_selector_flag_off_keeps_substring_match_10
 	assert "::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED" in newline.stderr
 	invalid_json = _run_state_parser_10343("_extract_standalone_state_json_from_comments", "maybe")
 	assert "::warning::" not in invalid_json.stdout
-	json.loads(invalid_json.stdout.strip())
+	assert json.loads(invalid_json.stdout.strip())["stall_recovery_count"] == 0
 	# Unset, empty or `true` (any case) keep the exact-shape selector on.
 	for on_value in (None, "", "true", "TRUE"):
 		result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", on_value)

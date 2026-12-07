@@ -23031,6 +23031,9 @@ _standalone_state_exact_shape_selector_enabled() {
   fi
   return 1
 }
+# #10343: evaluate once in the parent shell at load so an invalid value warns
+# once per run; every later $(...) extractor call inherits the marker.
+_standalone_state_exact_shape_selector_enabled || true
 
 _extract_standalone_state_comment_id_from_comments() {
   local comments_json="$1"
@@ -33612,14 +33615,37 @@ run_standalone_stall_recovery() {
     # come from the pipeline login (the same filter the #9718 state parsers
     # use; an empty login trusts none), and the clarification marker from the
     # pipeline login or an OWNER/MEMBER/COLLABORATOR author.
-    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_marker_exact}" '[.[] | select(
+    local _std_marker_jq='[.[] | select(
         (((.body // "") as $b | if $exact == "true" then (($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $smarker) and (([$l[] | select(length > 0)] | last) == $sclose)) else ($b | contains($smarker)) end)
           and ($login != "") and ((.user.login // "") == $login))
         or (((.body // "") | contains("<!-- ai:clarification-questions -->"))
           and ((($login != "") and ((.user.login // "") == $login))
             or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-      )] | length' 2>/dev/null || echo 0)"
+      )] | length'
+    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_marker_exact}" "${_std_marker_jq}" 2>/dev/null || echo 0)"
     [[ "${has_marker}" =~ ^[0-9]+$ ]] || has_marker=0
+    # #10343: with only pipeline labels counting, a marker-search candidate
+    # with a non-pipeline label (e.g. `bug`) relies on its trusted marker,
+    # which can sit outside the batch's comments(last: 100) window. Before
+    # skipping, read the complete history once with the existing
+    # _security_dependency_complete_comments helper (no API call when the
+    # cached window is complete or under 100 comments) and re-apply the same
+    # trust + exact-shape filter. API audit (§14): the candidate batch is the
+    # only earlier comment read and cannot prove a marker absent beyond 100
+    # comments. A failed read keeps the skip (fail closed). Flag off: unchanged.
+    if [ "${_std_marker_exact}" = "true" ] && [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ] \
+      && [ "${_standalone_staged_support_cache_available}" != "complete" ] \
+      && [ "${_standalone_staged_support_comments_unavailable}" != "true" ]; then
+      local _std_marker_full_comments=""
+      if _std_marker_full_comments="$(_security_dependency_complete_comments "${issue_num}" "${comments_json}" "${_standalone_staged_support_cache_available}")"; then
+        comments_json="${_std_marker_full_comments}"
+        _standalone_staged_support_cache_available="complete"
+        has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_marker_exact}" "${_std_marker_jq}" 2>/dev/null || echo 0)"
+        [[ "${has_marker}" =~ ^[0-9]+$ ]] || has_marker=0
+      else
+        echo "::warning::[standalone-stall] complete comment history unavailable for issue #${issue_num}; enrollment check uses the cached window." >&2
+      fi
+    fi
 
     if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then
       _std_marker_any="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length' 2>/dev/null || echo 0)"
