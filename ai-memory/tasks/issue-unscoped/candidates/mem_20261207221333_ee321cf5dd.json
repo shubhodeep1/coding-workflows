@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_prepare.sh:125-138 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: The resolver escapes REVIEW_LEDGER_PATH for git clean but passes it to `git check-ignore` (line 132) as a glob pathspec, so a tracked sibling that matches a metacharacter override suppresses the ignore result. No exclude is added, and `git clean -ffdx` deletes the restored ledger.\n  WHY: The review-blocked judge treats a missing ledger as no recorded hold, and partial finalization cannot stage the deleted ledger for caching. Reported as MAJOR by openai_gpt-6_2-sol (mapped to high). anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash listed the same mechanism only as hardening, and glm-5_3-flash disputed that it can occur.\n- scripts/review_conflict_prepare.sh:132 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: `git check-ignore -q -- \"${_conflict_prepare_ledger_path}\"` reads an override containing `*`, `?` or `[` as a pathspec, not a literal path. This is a hardening suggestion; use `git --literal-pathspecs` or `:(literal)`.\n  WHY: It only matters when the override contains a metacharacter and a tracked file matches it. The default paths have no metacharacters. The reviewers disagree on whether the failure happens: opus says the mechanism is real, glm says it cannot be shown.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_conflict_prepare.sh:132 | severity=low\n  PROBLEM: Hardening suggestion. `git check-ignore -q -- \"${_conflict_prepare_ledger_path}\"` reads the path as a glob pathspec. With an override such as `.ai/review[1].txt` and a tracked `.ai/review1.txt`, no exclude is added and `git clean -ffdx` at line 138 deletes the restored ledger.\n  WHY: It needs a metacharacter override and a matching tracked file together, so the reviewer did not rate it MAJOR. Suggested fix: `git --literal-pathspecs check-ignore` (HARDENING_RISK_SCORE 1).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/review_conflict_prepare.sh:125-138 | severity=MAJOR | confidence=4\n  PROBLEM: The resolver escapes REVIEW_LEDGER_PATH for git clean but passes it to `git check-ignore` as a nonliteral pathspec.\n  WHY: A tracked sibling such as review1.txt matches `review[1].txt` and suppresses the ignore result. No exclude is added, and `git clean -ffdx` deletes the restored ledger. scripts/review_rb_judge.sh:90-103 treats a missing ledger as no recorded hold. Fix: `git --literal-pathspecs check-ignore`.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_prepare.sh:132 | severity=low | confidence=2\n  PROBLEM: Hardening suggestion. A value containing `*`, `?` or `[` passed to `git check-ignore` is read by git's pathspec parser, not as a literal pathname. The reviewer says the pass-1 claim that a tracked sibling suppresses the result does not hold for check-ignore, and did not emit it as a lens finding.\n  WHY: The failure path cannot be shown from the code, and the default paths have no metacharacters. Suggested fix: `git check-ignore -q -- \":(literal)${_conflict_prepare_ledger_path}\"` (HARDENING_RISK_SCORE 1).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "79f7f67905fb681a2852232388d8b81d5c09d35472340424e6dddf47ec8233f9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10870,
+    "run_id": "47926046044",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47926046044",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207221333_ee321cf5dd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10870,
+    "run_id": "47926046044"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T22:13:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
