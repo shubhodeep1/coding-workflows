@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog tells consumers they can set `replaces` in their own `.github/ai/chatgpt_pool.json`, but the resolver reads the pool file only from the trusted `.codex-workflow-src` checkout. Only the `REVIEWER_CHATGPT_REPLACES` repository variable has any effect.\n  WHY: A consumer who edits their own pool file still resolves `openai/gpt-6-luna`, gets `panel=replaces_not_in_panel`, and keeps the ChatGPT slot off while Sol keeps running on OpenRouter. Severity disagreement: anthropic_claude-opus-5_5 rated it NIT, while openai_gpt-6_2-astra and z-ai_glm-5_3-flash rated it MAJOR. The highest is used, mapped to high.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The guidance tells operators to set `REVIEW_TIER_STANDARD_REVIEWER_SLUGS` to `openai/gpt-6.2-sol`. That variable is a list, so the guidance should say to replace only the retired slug and keep the other entries.\n  WHY: The tier resolver pins exactly the configured slugs, so replacing a multi-entry list with Sol alone leaves the standard tier running only Sol. An unpinned lite tier that inherits a stale standard list draws one reviewer from the full panel. Both reviewers rated this NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: The parenthetical \"(or `replaces` in its own `.github/ai/chatgpt_pool.json`)\" is wrong. The resolver (scripts/review_autofix_step_resolve_ai_engine.sh lines 46-58) reads only the trusted `.codex-workflow-src` support copy, and only the `REVIEWER_CHATGPT_REPLACES` repository variable can be changed by a consumer. README.md line 3243 documents only that variable.\n  WHY: A consumer who edits their own pool file still resolves `openai/gpt-6-luna`, fails the panel-membership check (lines 70-72) with `panel=replaces_not_in_panel`, and keeps the slot off. Sol keeps running on OpenRouter. The failure is safe but silent.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=MAJOR | confidence=5\n  PROBLEM: Editing a consumer's pool file does not configure the reusable workflow. The instructions should direct consumers to set the repository variable `REVIEWER_CHATGPT_REPLACES` to `openai/gpt-6.2-sol`.\n  WHY: .github/workflows/review_autofix.yml:2271-2279 checks out shubhodeep1/coding-workflows into `.codex-workflow-src`, and scripts/review_autofix_step_resolve_ai_engine.sh:54-73 reads the pool file from that checkout. With only the consumer file changed, the resolver still selects Luna, logs `replaces_not_in_panel`, and leaves the ChatGPT slot off.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: The instructions tell operators to set both tier variables to Sol, but the standard-tier variable is a list. Only the retired slug should be replaced.\n  WHY: resolve_review_tier_active_models in scripts/review_run_reviewers.sh:1983-2025 uses the validated list exactly as configured, so replacing a two-reviewer list with Sol runs only Sol on standard reviews. An unpinned lite tier with a stale standard list draws one reviewer from the full panel (lines 1913-1920 and 1943-1966).\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=MAJOR | confidence=5\n  PROBLEM: The parenthetical tells a consumer repo it can set the replaced slug by editing its own `.github/ai/chatgpt_pool.json`. The resolver never reads that file. scripts/review_autofix_step_resolve_ai_engine.sh:55-58 reads the `.codex-workflow-src` support checkout and takes the override only from `--replaces \"${REVIEWER_CHATGPT_REPLACES:-}\"` (line 58).\n  WHY: An operator following the guidance sets nothing the resolver consumes. Lines 70-72 disable the slot with `panel=replaces_not_in_panel`, so the ChatGPT swap stays off and the OpenAI seat keeps running on OpenRouter.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=4\n  PROBLEM: The guidance reads as \"replace the variable's value with `openai/gpt-6.2-sol`\". For `REVIEW_TIER_STANDARD_REVIEWER_SLUGS` that collapses a multi-slug list into a single pinned reviewer. The sentence also omits that an unpinned `lite` tier inheriting a standard list with a retired slug draws one reviewer from the full panel.\n  WHY: Rewriting the standard list to the single Sol value shrinks standard-tier coverage to one model. The pin mechanism (scripts/review_run_reviewers.sh review-tier resolver, covered by tests/test_review_autofix_review_pipeline_contract.py:4714-4720) pins exactly the listed slugs.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9859b4f5671f5c5929e2fd69c5be2f1a512183f718d6ccab495e130d5f70046e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10815,
+    "run_id": "47751187251",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47751187251",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207063256_2f0ba571fe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10815,
+    "run_id": "47751187251"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T06:32:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
