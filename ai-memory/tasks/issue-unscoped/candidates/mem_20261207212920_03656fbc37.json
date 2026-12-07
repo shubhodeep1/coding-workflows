@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_merge_topology_gate.sh:57-70 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The cleanup now treats REVIEW_LEDGER_PATH as a literal filename. The cache steps in .github/workflows/review_autofix.yml (lines 2921, 4004, 5155; stage-out at 3983-3986 and 5134-5137) still pass the raw override to actions/cache as a glob. An override such as `.ai/review?ledger[1]*.txt` therefore never matches the literal file, so the ledger is not saved or restored across runners.\n  WHY: The next review on a fresh runner has no prior ledger, so previously recorded findings are classified as new again. Severity is MAJOR (mapped to high) in both reviews. Confidence is 5 in openai_gpt-6_2-sol and 3 in z-ai_glm-5_3-flash. z-ai_glm-5_3-flash notes the cache glob behaviour already existed and was not regressed by this PR. anthropic_claude-opus-5_5 examined the same finding in its verification note and did not adopt it. It argued that the PR changes no workflow cache step, that the override needs an operator to set a metacharacter value, and that the risk is theoretical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/review_autofix_step_merge_topology_gate.sh:57-70 (also .github/workflows/review_autofix.yml:3983-4004, 5134-5155; tests/test_review_autofix_merge_precheck.py:379-400) | severity=MAJOR | confidence=5\n  PROBLEM: The cleanup treats REVIEW_LEDGER_PATH as a literal filename, but both cache saves still pass the raw override to actions/cache as a glob. The new regression test only exercises git clean.\n  WHY: For the override `.ai/review?ledger[1]*.txt`, the cache glob does not match the literal file. The next review on a fresh runner has no prior ledger, and previously recorded findings are classified as new again.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:2921,4004,5155 (interacting with scripts/review_autofix_step_merge_topology_gate.sh:57-70 and scripts/review_autofix_step_detect_merge_conflicts.sh:57-72) | severity=MAJOR | confidence=3\n  PROBLEM: All three actions/cache path lists interpolate the raw `${{ env.REVIEW_LEDGER_PATH }}` as a glob. For an override such as `.ai/review?ledger[1]*.txt`, the cache save never archives the literal file and the restore never brings it back.\n  WHY: Every review round runs on a fresh runner. The ledger survives the clean but not the cache round-trip, so `ledger_prior_entries=0` returns and the duplicate-issue loop comes back. The reviewer notes the cache-glob behaviour is pre-existing and not regressed by the last run diff.\n- HARDENING: scripts/review_autofix_step_merge_topology_gate.sh (same block in scripts/review_autofix_step_detect_merge_conflicts.sh), the `case \"${_review_ledger_override}\" in \"\"|/*|*..*) ;;` skip branch (lines ~66-69) | HARDENING_RISK_SCORE=1\n  PROBLEM: When an override is rejected, the exclude array stays silently empty and the ledger is wiped with no diagnostic trace.\n  WHY: The suggested fix is to add one echo line before the skip branch's `;;`. The reviewer re-emitted it as advisory only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b1c1e4b78e3e785259ad8d980f7d1e782fdca12546a399c1c94316997bf3d032",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10870,
+    "run_id": "47920430442",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47920430442",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207212920_03656fbc37",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10870,
+    "run_id": "47920430442"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T21:29:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
