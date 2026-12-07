@@ -911,6 +911,8 @@ review_sweep_head_desync_idle_pass()
 		if [ "${#hip_new_state}" -gt 65000 ]; then
 			echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_oversize bytes=${#hip_new_state} trigger=idle" >&2
 			hip_new_state="$(printf '%s' "${hip_new_state}" | jq -c '.checked |= (to_entries | sort_by((.value.desync != true), -.value.at) | .[:700] | from_entries)' 2>/dev/null || true)"
+			# Still over the bound (a future entry shape): write nothing and keep the last valid file.
+			[ "${#hip_new_state}" -le 65000 ] || hip_new_state=""
 		fi
 		hip_dir="$(dirname -- "${hip_state_file}")"
 		hip_tmp=""
