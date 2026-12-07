@@ -144,8 +144,21 @@ ENV_OVERRIDE_KEY_PATTERN = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 ENV_OVERRIDES_COMPOSE_PATH = Path("docker-compose.test.yml")
 # Families that render a validate.env (the host-side driver's env file, read
 # line by line by validate_driver.sh load_env_file) must carry every override
-# there too, written with the node families' escaping (issue #10774).
+# there too (issue #10774). The node families write it with backslash escaping;
+# the families in VALIDATE_ENV_BYTE_EXACT_FAMILIES write it so load_env_file
+# reads it back byte-exact (issue #10793).
 ENV_OVERRIDES_VALIDATE_ENV_PATH = Path("validate.env")
+# load_env_file strips one pair of outer quotes and never unescapes, so these
+# families write override values through the validate_env_literal filter
+# (single quotes, or double quotes when the value holds a single quote) and the
+# renderer refuses values that form cannot carry (issue #10793).
+VALIDATE_ENV_BYTE_EXACT_FAMILIES = frozenset({"python-mongo-repo-checks"})
+# Overrides these families keep out of validate.env (the app container still
+# gets them through docker-compose.test.yml): the driver must keep targeting
+# the rendered `app` service, and keep the HOME the validation sandbox pinned
+# (the Docker CLI falls back to HOME for its config and plugins). Mirrors the
+# loop filter in python-mongo-repo-checks/validate.env.j2 (issue #10793).
+VALIDATE_ENV_CONTAINER_ONLY_KEYS = frozenset({"APP_SERVICE", "HOME"})
 ENV_FILE_ASSIGNMENT_PATTERN = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z")
 # validate_driver.sh load_env_file exports every validate.env key into the
 # host-side driver (`export "${key}=${value}"` under `set -euo pipefail`). Keys
@@ -569,9 +582,11 @@ def enforce_validate_env_list_entries(manifest: dict[str, Any]) -> None:
 		return
 	env_overrides = manifest.get("env_overrides")
 	for list_key in VALIDATE_ENV_LINE_BREAK_LIST_KEYS:
-		# Refused even when CUSTOM_TESTS / SKIP_TESTS is overridden: the repo-check
-		# runner still reads the *_JSON list and splits each entry on newlines into
-		# separate checks, so a multi-line entry would silently run as several.
+		# Refused even when CUSTOM_TESTS / SKIP_TESTS is overridden. validate.env then
+		# leaves out the generated *_JSON default (issue #10793), but the compose
+		# app environment still carries the manifest list, and a multi-line entry
+		# never produced one working check; the refusal stays independent of
+		# overrides.
 		entries = manifest.get(list_key)
 		if not isinstance(entries, list):
 			continue
@@ -591,6 +606,64 @@ def enforce_validate_env_list_entries(manifest: dict[str, Any]) -> None:
 				f"Manifest safety check failed: /slots/{slot_key} must not contain line breaks "
 				f"for type {manifest_type.strip()} (it is written to one validate.env line)"
 			)
+
+
+def validate_env_literal(value: Any) -> str:
+	"""Jinja filter: write a value so validate_driver.sh load_env_file reads it back byte-exact.
+
+	load_env_file strips one matching pair of outer quotes and does no
+	unescaping. Single quotes are used unless the value holds `'` or ends in
+	`\\` (Compose's env_file parser reads `\\'` as an escaped quote even inside
+	single quotes, so such a value would never close). The fallback is double
+	quotes, which Compose interpolates and unescapes, so it is used only when the
+	value holds no `"`, `\\` or `$`. CR / LF would split the line. Anything else
+	raises ManifestSafetyError; the message never echoes the value.
+	"""
+	text = str(value)
+	if "\n" in text or "\r" in text:
+		raise ManifestSafetyError(
+			"Manifest safety check failed: a validate.env value contains a line break"
+		)
+	if "'" not in text and not text.endswith("\\"):
+		return f"'{text}'"
+	if not any(char in text for char in ('"', "\\", "$")):
+		return f'"{text}"'
+	raise ManifestSafetyError(
+		"Manifest safety check failed: a validate.env value cannot be written byte-exact "
+		"(it holds a single quote together with a double quote, backslash or $, or ends in a backslash)"
+	)
+
+
+def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
+	"""Refuse env_overrides values validate.env cannot carry byte-exact (issue #10793).
+
+	Only for VALIDATE_ENV_BYTE_EXACT_FAMILIES; container-only keys are not
+	written to validate.env and are skipped. Runs after enforce_shell_safe_manifest,
+	so env_overrides is a mapping of strings. Names keys only, never values.
+	"""
+	manifest_type = manifest.get("type")
+	if not isinstance(manifest_type, str) or manifest_type.strip() not in VALIDATE_ENV_BYTE_EXACT_FAMILIES:
+		return
+	env_overrides = manifest.get("env_overrides")
+	if not isinstance(env_overrides, dict):
+		return
+	refused: list[str] = []
+	for key, value in env_overrides.items():
+		if str(key) in VALIDATE_ENV_CONTAINER_ONLY_KEYS:
+			continue
+		try:
+			validate_env_literal(value)
+		except ManifestSafetyError:
+			refused.append(str(key))
+	if refused:
+		refused.sort()
+		raise ManifestSafetyError(
+			"Manifest safety check failed: "
+			+ ", ".join(f"/env_overrides/{key}" for key in refused)
+			+ f" cannot be written to {ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} byte-exact for type "
+			f"{manifest_type.strip()} (no line breaks; a value holding a single quote must not also hold "
+			"a double quote, backslash or $; a value must not end in a backslash)"
+		)
 
 
 def _flask_entry_target_parses(entry: str) -> bool:
@@ -770,6 +843,7 @@ def render_templates(
 		undefined=StrictUndefined,
 	)
 	environment.filters["shell_quote"] = shell_quote
+	environment.filters["validate_env_literal"] = validate_env_literal
 
 	rendered_files: list[RenderedFile] = []
 	for template_spec in template_specs:
@@ -802,7 +876,9 @@ def verify_env_overrides_rendered(
 	escaping (`$$`) is the only transformation that survives a YAML parse.
 	When the family also renders validate.env (the host-side driver's env
 	file), the last assignment of every key there must hold the value escaped
-	the node families' way; families without a validate.env skip that check.
+	the node families' way, or the exact value for VALIDATE_ENV_BYTE_EXACT_FAMILIES
+	(whose VALIDATE_ENV_CONTAINER_ONLY_KEYS are not written there); families
+	without a validate.env skip that check.
 	Error messages name keys only, never values (they may hold test
 	credentials).
 	"""
@@ -996,10 +1072,12 @@ def _verify_env_overrides_in_validate_env(
 		if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
 			value = value[1:-1]
 		assignments[match.group(1)] = value
+	byte_exact = family.name in VALIDATE_ENV_BYTE_EXACT_FAMILIES
 	missing = sorted(
 		str(key)
 		for key, value in env_overrides.items()
-		if assignments.get(str(key)) != _validate_env_escaped(str(value))
+		if not (byte_exact and str(key) in VALIDATE_ENV_CONTAINER_ONLY_KEYS)
+		and assignments.get(str(key)) != (str(value) if byte_exact else _validate_env_escaped(str(value)))
 	)
 	if missing:
 		raise EnvOverridesNotRenderedError(
@@ -1068,6 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
 		enforce_shell_safe_manifest(manifest)
 		enforce_flask_port_overrides(manifest)
 		enforce_validate_env_list_entries(manifest)
+		enforce_validate_env_override_values(manifest)
 		family = resolve_family(manifest)
 		template_specs = collect_templates(templates_root, family)
 		context = build_render_context(manifest, family)

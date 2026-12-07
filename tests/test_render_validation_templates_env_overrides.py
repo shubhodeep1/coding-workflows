@@ -147,13 +147,20 @@ def test_every_registry_family_renders_env_overrides_into_app_environment() -> N
 			manifest_path = temp_root / "validate.yml"
 			output_root = temp_root / "out"
 			payload = _manifest_payload(family)
-			payload["env_overrides"] = dict(SAMPLE_OVERRIDES)
+			family_overrides = dict(SAMPLE_OVERRIDES)
+			if family == "python-mongo-repo-checks":
+				# This family writes overrides byte-exact into validate.env and refuses
+				# line breaks there (issue #10793).
+				family_overrides["VALIDATION_OVERRIDE_SPECIAL"] = family_overrides[
+					"VALIDATION_OVERRIDE_SPECIAL"
+				].replace("\n", " ")
+			payload["env_overrides"] = family_overrides
 			_write_yaml(manifest_path, payload)
 
 			result = _run_renderer(manifest_path, output_root)
 			assert result.returncode == 0, f"{family}: renderer failed: {result.stderr}"
 			environment = _app_environment(output_root)
-			for key, value in SAMPLE_OVERRIDES.items():
+			for key, value in family_overrides.items():
 				assert key in environment, f"{family}: {key} missing from app environment"
 				assert environment[key] == value.replace("$", "$$"), (
 					f"{family}: {key} rendered as {environment[key]!r}"
@@ -188,6 +195,13 @@ def test_builtin_key_override_replaces_default_without_duplicate() -> None:
 				assert len(lines) == 1, f"{family}: expected one {key} line, got {lines}"
 				assert "${" + key + ":-" not in compose_text, f"{family}: built-in {key} default still rendered"
 				assert _app_environment(output_root)[key] == value
+			if family == "python-mongo-repo-checks":
+				# The driver keeps targeting the rendered `app` service (issue #10793).
+				env_text = (output_root / "validate.env").read_text(encoding="utf-8")
+				assert _parse_validate_env(env_text)["APP_SERVICE"] == "app"
+				assert [line for line in env_text.splitlines() if line.startswith("APP_SERVICE=")] == [
+					'APP_SERVICE="app"'
+				]
 
 
 def test_renderer_refuses_env_overrides_family_does_not_render() -> None:
@@ -423,7 +437,7 @@ def test_repo_checks_validate_env_carries_env_overrides() -> None:
 		for key, value in overrides.items():
 			lines = [line for line in env_text.splitlines() if line.startswith(f"{key}=")]
 			assert len(lines) == 1, f"expected one {key} line, got {lines}"
-			assert parsed[key] == _validate_env_escaped(value), f"{key} rendered as {parsed[key]!r}"
+			assert parsed[key] == value, f"{key} rendered as {parsed[key]!r}"
 		assert 'HEALTH_TIMEOUT_SECONDS="120"' not in env_text
 		assert 'APP_URL=""' not in env_text
 		# Built-in keys that are not overridden keep their defaults.
@@ -737,6 +751,166 @@ def test_renderer_refuses_driver_reserved_keys_only_where_validate_env_is_render
 				assert secret_value not in result.stderr
 				assert secret_value not in result.stdout
 				assert not output_root.exists(), f"{family}: output written"
+
+
+def _render_repo_checks(temp_root: Path, overrides: dict, family: str = "python-mongo-repo-checks"):
+	manifest_path = temp_root / "validate.yml"
+	output_root = temp_root / "out"
+	payload = _manifest_payload(family)
+	payload["env_overrides"] = dict(overrides)
+	_write_yaml(manifest_path, payload)
+	return _run_renderer(manifest_path, output_root), output_root
+
+
+def test_repo_checks_alternate_name_overrides_suppress_generated_defaults() -> None:
+	_require_render_deps()
+	cases = [
+		("HEALTH_TIMEOUT", "600", "HEALTH_TIMEOUT_SECONDS"),
+		("HEALTH_POLL_INTERVAL", "5", "HEALTH_POLL_INTERVAL_SECONDS"),
+		("CUSTOM_TESTS", "pytest -q", "CUSTOM_TESTS_JSON"),
+		("SKIP_TESTS", "slow_check", "SKIP_TESTS_JSON"),
+	]
+	with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+		result, output_root = _render_repo_checks(Path(td), {"UNRELATED_KEY": "1"})
+		assert result.returncode == 0, result.stderr
+		baseline = _parse_validate_env((output_root / "validate.env").read_text(encoding="utf-8"))
+		for _alt, _value, generated in cases:
+			assert generated in baseline, f"{generated} default missing without an override"
+	for alt_key, value, generated in cases:
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			result, output_root = _render_repo_checks(Path(td), {alt_key: value})
+			assert result.returncode == 0, f"{alt_key}: {result.stderr}"
+			parsed = _parse_validate_env((output_root / "validate.env").read_text(encoding="utf-8"))
+			assert generated not in parsed, f"{alt_key} override still renders the {generated} default"
+			assert parsed[alt_key] == value, alt_key
+			# The other generated defaults are unaffected.
+			for _other_alt, _other_value, other_generated in cases:
+				if other_generated != generated:
+					assert other_generated in parsed, f"{alt_key}: {other_generated} wrongly dropped"
+
+
+def _driver_load_env_file_source() -> str:
+	driver_text = (REPO_ROOT / "scripts" / "validate_driver.sh").read_text(encoding="utf-8")
+	start = driver_text.index("load_env_file()\n{")
+	end = driver_text.index("\n}\n", start)
+	return driver_text[start : end + 3]
+
+
+def test_repo_checks_validate_env_values_round_trip_through_driver_parser() -> None:
+	_require_render_deps()
+	if shutil.which("bash") is None:
+		pytest.skip("bash is required to run validate_driver.sh load_env_file")
+	overrides = {
+		"RT_DQUOTE": 'say "hi"',
+		"RT_DOLLAR": "$HOME ${X} $(id)",
+		"RT_BACKTICK": "`id`",
+		"RT_BACKSLASH": "a\\b\\c",
+		"RT_SQUOTE": "it's fine",
+		"RT_TAB": "a\tb",
+		"RT_EMPTY": "",
+		"RT_JSON": '["pytest -q", "ruff check ."]',
+		"RT_QUOTED_EDGES": '"edge"',
+		"RT_SPACES": "  padded  ",
+	}
+	with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+		temp_root = Path(td)
+		result, output_root = _render_repo_checks(temp_root, overrides)
+		assert result.returncode == 0, result.stderr
+		keys = sorted(overrides)
+		script = (
+			"set -euo pipefail\n"
+			+ _driver_load_env_file_source()
+			+ 'load_env_file "$1"\nshift\nfor k in "$@"; do printf \'%s\\0\' "${!k}"; done\n'
+		)
+		proc = subprocess.run(
+			["bash", "-c", script, "bash", str(output_root / "validate.env"), *keys],
+			capture_output=True,
+			env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+		)
+		assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+		values = proc.stdout.decode("utf-8").split("\0")[:-1]
+		assert dict(zip(keys, values)) == overrides
+
+
+def test_repo_checks_app_service_and_home_stay_container_only() -> None:
+	_require_render_deps()
+	overrides = {"APP_SERVICE": "worker", "HOME": "/tmp/apphome", "PLAIN_OK": "1"}
+	with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+		result, output_root = _render_repo_checks(Path(td), overrides)
+		assert result.returncode == 0, result.stderr
+		env_text = (output_root / "validate.env").read_text(encoding="utf-8")
+		parsed = _parse_validate_env(env_text)
+		assert parsed["APP_SERVICE"] == "app"
+		assert len([line for line in env_text.splitlines() if line.startswith("APP_SERVICE=")]) == 1
+		assert "HOME" not in parsed
+		assert parsed["PLAIN_OK"] == "1"
+		environment = _app_environment(output_root)
+		assert environment["APP_SERVICE"] == "worker"
+		assert environment["HOME"] == "/tmp/apphome"
+
+
+def test_repo_checks_refuses_values_validate_env_cannot_carry() -> None:
+	_require_render_deps()
+	secret = "super-secret-uncarryable"
+	cases = [
+		f"{secret}\nPATH=/tmp/x",
+		f"{secret}\rmore",
+		f"it's {secret} $HOME",
+		f"{secret}\\",
+	]
+	for index, value in enumerate(cases):
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			result, output_root = _render_repo_checks(Path(td), {"BAD_VALUE": value, "PLAIN_OK": "1"})
+			assert result.returncode == 1, f"case {index}: {result.stdout}{result.stderr}"
+			assert "Manifest safety check failed" in result.stderr, result.stderr
+			assert "/env_overrides/BAD_VALUE" in result.stderr, result.stderr
+			assert "PLAIN_OK" not in result.stderr, result.stderr
+			assert secret not in result.stderr
+			assert secret not in result.stdout
+			assert not output_root.exists(), f"case {index}: output written"
+		# python-mongo-flask renders no validate.env; the same value still renders.
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			result, _output_root = _render_repo_checks(Path(td), {"BAD_VALUE": value}, family="python-mongo-flask")
+			assert result.returncode == 0, f"flask case {index}: {result.stderr}"
+
+
+def test_validate_env_literal_branches() -> None:
+	module = _load_renderer_module()
+	assert module.validate_env_literal('a"b $X `y` c\\d') == "'a\"b $X `y` c\\d'"
+	assert module.validate_env_literal("") == "''"
+	assert module.validate_env_literal("it's") == "\"it's\""
+	for bad in ("it's $X", 'it\'s "q"', "it's \\ x", "ends\\", "a\nb", "a\rb"):
+		with pytest.raises(module.ManifestSafetyError) as excinfo:
+			module.validate_env_literal(bad)
+		assert bad not in str(excinfo.value)
+	# Container-only keys are not written to validate.env, so they are not refused.
+	module.enforce_validate_env_override_values(
+		{"type": "python-mongo-repo-checks", "env_overrides": {"HOME": "a\nb", "APP_SERVICE": "x\\"}}
+	)
+	# Other families keep their own escaping and are unaffected.
+	module.enforce_validate_env_override_values({"type": "node-runtime", "env_overrides": {"K": "a\nb"}})
+
+
+def test_node_validate_env_verifier_keeps_escaped_form() -> None:
+	module = _load_renderer_module()
+	family = module.FAMILY_REGISTRY["node-runtime"]
+	value = 'a"b $X'
+	escaped = module.RenderedFile(
+		output_rel_path=Path("validate.env"), content=f'K="{_validate_env_escaped(value)}"\nAPP_SERVICE="w"\n'
+	)
+	module._verify_env_overrides_in_validate_env({"K": value, "APP_SERVICE": "w"}, family, [escaped])
+	raw = module.RenderedFile(output_rel_path=Path("validate.env"), content=f"K='{value}'\n")
+	with pytest.raises(module.EnvOverridesNotRenderedError):
+		module._verify_env_overrides_in_validate_env({"K": value}, family, [raw])
+	# The byte-exact family expects the exact value and skips container-only keys.
+	repo_checks = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+	module._verify_env_overrides_in_validate_env(
+		{"K": value, "APP_SERVICE": "w", "HOME": "/h"},
+		repo_checks,
+		[module.RenderedFile(output_rel_path=Path("validate.env"), content=f"APP_SERVICE=\"app\"\nK='{value}'\n")],
+	)
+	with pytest.raises(module.EnvOverridesNotRenderedError):
+		module._verify_env_overrides_in_validate_env({"K": value}, repo_checks, [escaped])
 
 
 def main() -> int:
