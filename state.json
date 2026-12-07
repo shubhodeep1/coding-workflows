@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-07T02:07:38Z",
+  "tick_at": "2026-12-07T02:23:55Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -15,14 +15,13 @@
   },
   "tracking_issues": [
     {
-      "current_wave": 8,
-      "integration_ahead_by": "19",
+      "current_wave": 0,
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 2,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -30,20 +29,19 @@
       },
       "number": 10453,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Daily issue/PR audit: act on blocked items, and make human steps operator steps by default (plan phases 1, 2, 3, 4, 5a, 5b, 5c, 6, 7)",
-      "total_waves": 9,
-      "wave_complete": true
+      "total_waves": 0,
+      "wave_complete": false
     },
     {
-      "current_wave": 4,
-      "integration_ahead_by": "12",
+      "current_wave": 0,
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -51,10 +49,10 @@
       },
       "number": 10719,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from issue-pr-audit-2026-12-05.md",
-      "total_waves": 4,
-      "wave_complete": true
+      "total_waves": 0,
+      "wave_complete": false
     }
   ]
 }
