@@ -318,7 +318,9 @@ def test_parse_rejects_pages_without_usable_rows():
 
 
 def test_enabled_switch_matches_stage_switch_watch(monkeypatch):
-	for value, enabled in (("", True), ("true", True), ("TRUE", True), ("false", False), ("yes", False), ("1", False), ("on", False)):
+	monkeypatch.delenv("OPENROUTER_SPEND_ALERT_ENABLED", raising=False)
+	assert osa._config()["enabled"] is True
+	for value, enabled in (("true", True), (" TRUE ", True), ("", False), ("   ", False), ("false", False), ("yes", False), ("1", False), ("on", False)):
 		monkeypatch.setenv("OPENROUTER_SPEND_ALERT_ENABLED", value)
 		assert osa._config()["enabled"] is enabled, value
 
@@ -361,7 +363,26 @@ def test_sends_get_the_remaining_budget(env, monkeypatch):
 	sender = FakeSender()
 	_run(monkeypatch, env, http=FakeHTTP(keys=_keys_payload({"a": "500"}), activity=_activity_payload(_activity_rows())), sender=sender, models_due=False)
 	(timeout,) = sender.timeouts
-	assert osa.SEND_MIN_TIMEOUT_SECS <= timeout <= osa.OVERALL_DEADLINE_SECS
+	assert osa.SEND_MIN_TIMEOUT_SECS <= timeout <= osa.SEND_TIMEOUT_SECS
+
+
+def test_send_timeout_outlives_helper_curl(env, monkeypatch):
+	# tg_send_report_msg runs `curl --max-time 30`; a shorter subprocess timeout
+	# would kill only bash and leave a curl that can still deliver (duplicate).
+	assert osa.SEND_MIN_TIMEOUT_SECS > 30
+	assert osa._Run(osa._config(), SECRET, TODAY, {})._send_budget() > 30
+	seen = {}
+
+	def fake_run(*args, **kwargs):
+		seen["timeout"] = kwargs["timeout"]
+		seen["stderr"] = kwargs.get("stderr")
+		return subprocess.CompletedProcess(args, 0, stdout="55")
+
+	script_dir = _stub_script_dir(env, "tg_send_report_msg() { :; }\n")
+	monkeypatch.setattr(osa, "__file__", str(script_dir / SCRIPT.name))
+	monkeypatch.setattr(osa.subprocess, "run", fake_run)
+	assert osa.send_report("x", timeout=1) == "55"
+	assert seen == {"timeout": osa.SEND_MIN_TIMEOUT_SECS, "stderr": None}
 
 
 def test_marker_write_failure_is_logged(env, monkeypatch, capsys):

@@ -54,9 +54,12 @@ OVERALL_DEADLINE_SECS = 30
 KEYS_PAGE_SIZE = 100
 MAX_BODY_BYTES = 8 * 1024 * 1024
 SEND_TIMEOUT_SECS = 35
-# A send started after the fetches used most of the overall budget still gets
-# this long, so one tick stays near OVERALL_DEADLINE_SECS.
-SEND_MIN_TIMEOUT_SECS = 5
+# Every send outlives the helper's `curl --max-time 30` (tg_helpers.sh
+# tg_send_report_msg): a subprocess timeout kills only bash, so a shorter one
+# would leave a curl that can still deliver a message logged as
+# telegram_failed, and the next tick would send it again. The 30 s overall
+# deadline bounds the OpenRouter calls only.
+SEND_MIN_TIMEOUT_SECS = 31
 MESSAGE_MAX_CHARS = 3900
 TOP_KEYS = 5
 KEY_NAME_MAX_CHARS = 64
@@ -122,8 +125,12 @@ def _env_decimal(name: str, default: Decimal) -> Decimal:
 def _env_bool_enabled(name: str) -> bool:
 	# Only `true` (or unset, the workflow default) is on, the same rule as
 	# `_value_class` in scripts/stage_switch_watch.py, so the daily stage-switch
-	# watch and this check never disagree about the switch's state.
-	return _env(name).lower() in ("", "true")
+	# watch and this check never disagree about the switch's state. A value
+	# that is set but empty or whitespace-only is off there too.
+	raw = os.environ.get(name)
+	if raw is None:
+		return True
+	return raw.strip().lower() == "true"
 
 
 def _alert_silent() -> bool:
@@ -439,9 +446,9 @@ def send_report(text: str, timeout: float = SEND_TIMEOUT_SECS) -> str:
 			env=child_env,
 			stdout=subprocess.PIPE,
 			stdin=subprocess.DEVNULL,
-			# The structured telegram_failed line is the failure signal.
-			stderr=subprocess.DEVNULL,
-			timeout=max(1.0, min(SEND_TIMEOUT_SECS, timeout)),
+			# stderr is inherited: the helper's `::warning::Telegram ...` lines
+			# name the failure cause and never carry the bot token or the key.
+			timeout=max(SEND_MIN_TIMEOUT_SECS, min(SEND_TIMEOUT_SECS, timeout)),
 			text=True,
 			check=False,
 		)
