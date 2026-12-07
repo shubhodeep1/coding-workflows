@@ -181,6 +181,9 @@ def _stdout_value(run: dict, key: str) -> str:
 	("NIT: wording, SEVERITY: **HIGH**", "blocking 1"),
 	("LOW: typo; NIT: *(major)* regression", "blocking 1"),
 	("NIT: rename `_high_level` helper", "nonblocking 0"),
+	("NIT: wording. _BLOCKER_: missing test stub", "blocking 1"),
+	# An `_` inside an identifier is not emphasis: "severity_high" never becomes "severityhigh".
+	("NIT: rename the severity_high flag", "nonblocking 0"),
 ])
 def test_severity_classifier(tmp_path: Path, summary: str, expected: str) -> None:
 	run = _run(tmp_path, 'echo "CLASS=$(rb_judge_remaining_severity_class)"', RB_REMAINING=summary)
@@ -308,7 +311,10 @@ def _site(message: str) -> str:
 
 
 # The retry drops untracked files, so the loop runs in a scratch repo, never the checkout.
-LOOP = 'cd "${{RUNTIME_DIR}}" && git init -q . && RB_FIX_UNTRACKED_BASELINE_FILE="${{RUNTIME_DIR}}/baseline" && : > "${{RB_FIX_UNTRACKED_BASELINE_FILE}}"\nrb_fix_pass_no=0\npasses=0\nwhile :; do\npasses=$((passes + 1))\n{site}\necho MERGE_PATH\nbreak\ndone\necho "PASSES=${{passes}}"\n'
+LOOP = ('cd "${{RUNTIME_DIR}}" && git init -q . && git -c user.email=t@t.invalid -c user.name=t commit -q --allow-empty -m init'
+	' && RB_FIX_UNTRACKED_BASELINE_FILE="${{RUNTIME_DIR}}/baseline" && : > "${{RB_FIX_UNTRACKED_BASELINE_FILE}}"'
+	' && RB_FIX_TRACKED_BASELINE_FILE="${{RUNTIME_DIR}}/tracked_baseline" && git diff --no-ext-diff --no-color --binary HEAD > "${{RB_FIX_TRACKED_BASELINE_FILE}}"\n'
+	'rb_fix_pass_no=0\npasses=0\nwhile :; do\npasses=$((passes + 1))\n{site}\necho MERGE_PATH\nbreak\ndone\necho "PASSES=${{passes}}"\n')
 
 
 @pytest.mark.parametrize("message", SITES)
@@ -407,8 +413,51 @@ def test_retry_drops_untracked_files_the_previous_pass_created(tmp_path: Path) -
 	assert (work / "tracked.py").exists()
 	text = _text()
 	drop = text.index('if ! rb_judge_fix_no_change_drop_new_untracked "${RB_FIX_UNTRACKED_BASELINE_FILE:-}"; then')
-	assert drop < text.index("if ! rb_judge_fix_no_change_restore_cleanup; then") < text.index('echo "Judge staged no effective changes. Treating as merge."')
+	# The cleanup copy is restored first, so files the pass created inside a restored artifact are dropped too.
+	restore = text.index("if ! rb_judge_fix_no_change_restore_cleanup; then")
+	tracked = text.index('if ! rb_judge_fix_no_change_tracked_unchanged "${RB_FIX_TRACKED_BASELINE_FILE:-}"; then')
+	assert restore < drop < tracked < text.index('echo "Judge staged no effective changes. Treating as merge."')
 	assert text.index('RB_FIX_UNTRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_untracked_baseline.txt"') < text.index("      while :; do\n")
+
+
+def test_retry_refuses_to_build_on_uncommittable_tracked_edits(tmp_path: Path) -> None:
+	"""A pass-1 edit to a tracked path the commit step excludes (consumer `scripts/`) stops the retry."""
+	work = tmp_path / "work"
+	work.mkdir()
+	runtime = work / "runtime"
+	runtime.mkdir()
+	tail = (
+		f'cd "{work}"\ngit init -q . && git config user.email t@t.invalid && git config user.name t\n'
+		'mkdir -p scripts && echo a > scripts/helper.py && echo b > caller.py && git add . && git commit -qm init\n'
+		'echo staged > caller.py\n'
+		'base="${RUNTIME_DIR}/tracked"; git diff --no-ext-diff --no-color --binary HEAD > "${base}"\n'
+		'if rb_judge_fix_no_change_tracked_unchanged "${base}"; then echo SAME=ok; else echo SAME=changed; fi\n'
+		'echo "def new_helper(): pass" >> scripts/helper.py\n'
+		'if rb_judge_fix_no_change_tracked_unchanged "${base}"; then echo EDITED=ok; else echo EDITED=changed; fi\n'
+		'if rb_judge_fix_no_change_tracked_unchanged ""; then echo EMPTY=ok; else echo EMPTY=changed; fi\n'
+	)
+	run = _run(tmp_path, tail, RUNTIME_DIR=str(runtime))
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert _stdout_value(run, "SAME") == "ok"
+	assert _stdout_value(run, "EDITED") == "changed"
+	assert _stdout_value(run, "EMPTY") == "changed"
+	assert "scripts/helper.py" in run["result"].stdout
+	text = _text()
+	assert text.index('RB_FIX_TRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_tracked_baseline.diff"') < text.index("      while :; do\n")
+
+
+def test_drop_keeps_files_under_a_relative_runtime_dir(tmp_path: Path) -> None:
+	work = tmp_path / "work"
+	work.mkdir()
+	tail = (
+		f'cd "{work}"\ngit init -q . && mkdir -p rt && : > rt/base\n'
+		'echo r > rt/state.txt && echo n > new.txt\n'
+		'if rb_judge_fix_no_change_drop_new_untracked rt/base; then echo DROP=ok; else echo DROP=failed; fi\n'
+	)
+	run = _run(tmp_path, tail, RUNTIME_DIR="./rt")
+	assert _stdout_value(run, "DROP") == "ok"
+	assert (work / "rt" / "state.txt").exists()
+	assert not (work / "new.txt").exists()
 
 
 def test_failed_cleanup_restore_records_fix_failed(tmp_path: Path) -> None:

@@ -1690,7 +1690,11 @@ rb_judge_fix_no_change_item_blocking()
   if grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" <<< "${item}"; then
     # Markdown emphasis (`**BLOCKER**:`, `_HIGH_`) is dropped first, so
     # "NIT: wording. **BLOCKER**: missing stub" still blocks (fail closed).
-    grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE}" <<< "${item//[*_]/}"
+    # Only `*` and `_` runs at a word edge are emphasis; an `_` inside an
+    # identifier (`severity_high`) stays, so it cannot form "severityhigh".
+    local unemphasized=""
+    unemphasized="$(sed -E 's/\*+//g; s/(^|[^[:alnum:]])_+/\1/g; s/_+([^[:alnum:]]|$)/\1/g' <<< "${item}")"
+    grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE}" <<< "${unemphasized}"
   else
     grep -qiwE 'blocker|critical|high|major' <<< "${item}"
   fi
@@ -1933,9 +1937,14 @@ rb_judge_fix_no_change_restore_cleanup()
 # fails; the caller then records the round instead of retrying.
 rb_judge_fix_no_change_drop_new_untracked()
 {
-  local baseline="${1:-}" now_file="" path="" dropped=0
+  local baseline="${1:-}" now_file="" path="" dropped=0 runtime_abs=""
   local -A rb_fnc_known_untracked=()
   [ -n "${baseline}" ] && [ -f "${baseline}" ] || return 1
+  # A relative RUNTIME_DIR is made absolute so its files are always kept.
+  if [ -n "${RUNTIME_DIR:-}" ]; then
+    runtime_abs="${RUNTIME_DIR%/}"
+    [[ "${runtime_abs}" = /* ]] || runtime_abs="${PWD%/}/${runtime_abs#./}"
+  fi
   now_file="${baseline}.now"
   git ls-files --others --exclude-standard -z > "${now_file}" 2>/dev/null || return 1
   while IFS= read -r -d '' path; do
@@ -1943,14 +1952,40 @@ rb_judge_fix_no_change_drop_new_untracked()
   done < "${baseline}"
   while IFS= read -r -d '' path; do
     [ -z "${rb_fnc_known_untracked["${path}"]+x}" ] || continue
-    if [ -n "${RUNTIME_DIR:-}" ]; then
-      case "${PWD%/}/${path}" in "${RUNTIME_DIR%/}"/*) continue ;; esac
+    if [ -n "${runtime_abs}" ]; then
+      case "${PWD%/}/${path}" in "${runtime_abs}"/*) continue ;; esac
     fi
-    rm -f -- "${path}" || return 1
+    if ! rm -f -- "${path}"; then
+      echo "::warning::Could not remove untracked path ${path} created by the previous fix pass."
+      return 1
+    fi
     dropped="$((dropped + 1))"
   done < "${now_file}"
   rm -f -- "${now_file}"
   [ "${dropped}" -eq 0 ] || echo "Removed ${dropped} untracked file(s) the previous fix pass created; new files are never committed by a judge fix."
+  return 0
+}
+
+# At the "staged no effective changes" site nothing is staged, so any tracked
+# edit still in the working tree sits under a path the commit step excludes
+# (`:!scripts`, `:!prompts`, ... in a consumer repo; the listed helpers in the
+# source repo) and is never committed. A retry pass would build on it and
+# could push a caller of code that was never committed. Succeeds only when
+# `git diff HEAD` matches the file $1 taken before the first pass; returns 1
+# otherwise (or when either diff cannot be read), and the caller then records
+# the round instead of retrying (fail closed).
+rb_judge_fix_no_change_tracked_unchanged()
+{
+  local baseline="${1:-}" now_file=""
+  [ -n "${baseline}" ] && [ -f "${baseline}" ] || return 1
+  now_file="${baseline}.now"
+  git diff --no-ext-diff --no-color --binary HEAD > "${now_file}" 2>/dev/null || return 1
+  if ! cmp -s -- "${baseline}" "${now_file}"; then
+    rm -f -- "${now_file}"
+    echo "::warning::The previous fix pass changed tracked files the judge fix never commits: $(git diff --name-only HEAD 2>/dev/null | head -n 20 | tr '\n' ' ')"
+    return 1
+  fi
+  rm -f -- "${now_file}"
   return 0
 }
 
@@ -4802,6 +4837,11 @@ case "${RB_ACTION}" in
       RB_FIX_UNTRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_untracked_baseline.txt"
       git ls-files --others --exclude-standard -z > "${RB_FIX_UNTRACKED_BASELINE_FILE}" 2>/dev/null \
         || RB_FIX_UNTRACKED_BASELINE_FILE=""
+      # Tracked edits before the first pass; a retry refuses to build on new ones.
+      RB_FIX_TRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_tracked_baseline.diff"
+      git diff --no-ext-diff --no-color --binary HEAD > "${RB_FIX_TRACKED_BASELINE_FILE}" 2>/dev/null \
+        || RB_FIX_TRACKED_BASELINE_FILE=""
+      rb_fix_untracked_dropped=false
       while :; do
       # Re-run the judge in editing mode on the PR branch
       RB_FIX_PROMPT="${RUNTIME_DIR}/rb_fix_prompt.txt"
@@ -4822,7 +4862,9 @@ case "${RB_ACTION}" in
         echo
         if [ "${rb_fix_pass_no}" -gt 0 ]; then
           echo "=== PREVIOUS FIX PASS MADE NO CHANGES ==="
-          echo "The previous fix pass in this run made no committable change (new files it created were removed: a judge fix never commits new files), so the blocking issues below are still present."
+          rb_fix_dropped_note=""
+          [ "${rb_fix_untracked_dropped}" != "true" ] || rb_fix_dropped_note=" (new files it created were removed: a judge fix never commits new files)"
+          echo "The previous fix pass in this run made no committable change${rb_fix_dropped_note}, so the blocking issues below are still present."
           echo "Edit existing tracked files."
           echo "Fix each of them now with a concrete file edit; do not finish without a successful write."
           rb_judge_fix_no_change_targets > "${RB_FIX_NO_CHANGE_TARGETS_FILE}" 2>/dev/null || : > "${RB_FIX_NO_CHANGE_TARGETS_FILE}"
@@ -5098,12 +5140,20 @@ ${RB_FIX_DESC}"
           rb_fix_no_change_decision="$(rb_judge_fix_no_change_decide "${rb_fix_pass_no}")"
           if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
             rb_fix_pass_no="$((rb_fix_pass_no + 1))"
+            # Restore the cleanup copy first, so a file the pass created inside
+            # a backed-up artifact (e.g. ai-memory/) is seen by the drop below.
+            if ! rb_judge_fix_no_change_restore_cleanup; then
+              rb_judge_fix_no_change_fail fix_pass
+              break
+            fi
             if ! rb_judge_fix_no_change_drop_new_untracked "${RB_FIX_UNTRACKED_BASELINE_FILE:-}"; then
               echo "::warning::Could not drop the untracked files of the previous fix pass; recording the no-change round instead of retrying."
               rb_judge_fix_no_change_fail fix_pass
               break
             fi
-            if ! rb_judge_fix_no_change_restore_cleanup; then
+            rb_fix_untracked_dropped=true
+            if ! rb_judge_fix_no_change_tracked_unchanged "${RB_FIX_TRACKED_BASELINE_FILE:-}"; then
+              echo "::warning::The previous fix pass left uncommittable tracked edits; recording the no-change round instead of retrying."
               rb_judge_fix_no_change_fail fix_pass
               break
             fi
@@ -5143,6 +5193,7 @@ ${RB_FIX_DESC}"
         rb_fix_no_change_decision="$(rb_judge_fix_no_change_decide "${rb_fix_pass_no}")"
         if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
           rb_fix_pass_no="$((rb_fix_pass_no + 1))"
+          rb_fix_untracked_dropped=false
           rb_judge_fix_no_change_retry_log "${rb_fix_pass_no}"
           continue
         elif [ "${rb_fix_no_change_decision}" = "fail" ]; then
