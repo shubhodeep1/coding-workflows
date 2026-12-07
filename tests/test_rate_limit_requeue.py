@@ -27,11 +27,15 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import changelog_fragment_or_text, documents_section, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLARIFY = REPO_ROOT / ".github" / "workflows" / "clarify.yml"
@@ -806,11 +810,17 @@ def test_review_requeue_pass_wiring() -> None:
 # ---------------------------------------------------------------------------
 
 def test_fragments() -> None:
-	agents = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Workflow architecture" -->' in agents
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in agents
+	agents = fragment_or_agents_text(AGENTS_FRAGMENT)
+	assert documents_section(agents, "Workflow architecture")
+	assert documents_section(agents, "Stable log prefixes (contractual)")
 	for prefix in ("CLARIFY_RATE_LIMIT_MARKER", "CLARIFY_RATE_LIMIT_REQUEUE", "REVIEW_GATE_RATE_LIMIT_MARKER", "REVIEW_GATE_RATE_LIMIT_REQUEUE"):
 		assert f"\nLOG_PREFIX.name={prefix}\n" in agents + "\n", prefix
-	changelog = CHANGELOG_FRAGMENT.read_text(encoding="utf-8")
-	assert changelog.startswith("<!-- changelog: fixed -->")
+	changelog = changelog_fragment_or_text(CHANGELOG_FRAGMENT)
 	assert "Refs #10031." in changelog
+	if CHANGELOG_FRAGMENT.is_file():
+		assert changelog.startswith("<!-- changelog: fixed -->")
+	else:
+		# Folded: the entry must still sit under a "### Fixed" heading.
+		entry = changelog.index("Refs #10031.")
+		fixed = changelog.rfind("\n### Fixed\n", 0, entry)
+		assert fixed != -1 and fixed == changelog.rfind("\n### ", 0, entry)
