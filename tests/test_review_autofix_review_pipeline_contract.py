@@ -1307,7 +1307,7 @@ def _run_review_tier_harness(
 			"REVIEW_TIER_LITE_MAX_LOC": "50",
 			"REVIEW_TIER_LITE_REVIEWER_SLUG": "z-ai/glm-5.3-flash",
 			"REVIEW_TIER_STANDARD_MAX_LOC": "200",
-			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,openai/gpt-6.2-astra",
+			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,openai/gpt-6.2-sol",
 			"REVIEWER_MODELS": "\n".join(_workflow_reviewer_models()) + "\n",
 			"PR_DIFF_FILE": str(files["pr_diff"]),
 			"ORIGINAL_PR_DIFF_FILE": str(files["pr_diff"]),
@@ -4473,7 +4473,7 @@ def test_review_tier_resolver_routes_lite_standard_and_full_and_handles_override
 	assert standard_result["review_tier_file"] == "standard"
 	assert standard_result["active_models"] == [
 		"z-ai/glm-5.3-flash",
-		"openai/gpt-6.2-astra",
+		"openai/gpt-6.2-sol",
 	]
 	assert "REVIEW_CONSOLIDATOR_ENABLED=0\n" not in standard_result["github_env"]
 	assert "protected=true protected_path=scripts/review_helper.sh" in standard_result["stdout"]
@@ -4714,7 +4714,7 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 	assert default_standard_picks == set(reviewer_models)
 
 	# A repo that pins the standard list: lite draws from that list only.
-	pinned_standard = ["z-ai/glm-5.3-flash", "openai/gpt-6.2-astra"]
+	pinned_standard = ["z-ai/glm-5.3-flash", "openai/gpt-6.2-sol"]
 	assert set(pinned_standard) < set(reviewer_models)
 	excluded = set(reviewer_models) - set(pinned_standard)
 	defaults = {"REVIEW_TIER_LITE_REVIEWER_SLUG": "", "REVIEW_TIER_STANDARD_REVIEWER_SLUGS": ",".join(pinned_standard)}
@@ -4785,7 +4785,7 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 		  REVIEWER_HEALTH_DISPATCH_DECISION=run
 		  if [ "$1" = 'mistralai/mistral-small-2603' ]; then
 		    REVIEWER_HEALTH_DISPATCH_DECISION="$TEST_MISTRAL_HEALTH_DECISION"
-		  elif [ "$1" = 'openai/gpt-6.2-astra' ]; then
+		  elif [ "$1" = 'openai/gpt-6.2-sol' ]; then
 		    REVIEWER_HEALTH_DISPATCH_DECISION="$TEST_HEALTH_DECISION"
 		  fi
 		}
@@ -4807,22 +4807,22 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 		printf 'RESULT=%s\\nACTIVE=%s\\n' "$result" "$(cat "$REVIEWER_ACTIVE_MODELS_FILE")"
 		""")
 	for error, roster, fallback_status, expected_count, health_decision, mistral_status, mistral_health_decision, expected_success in (
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "", "failed", "", 1),
-		("maximum context length is 262144 tokens, however you requested 300000 tokens", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "", "failed", "", 1),
-		("model context window full", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "", "failed", "", 1),
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "failed", 2, "", "failed", "", 0),
-		("HTTP 401 unauthorized", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 1, "", "failed", "", 0),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 2, "", "failed", "", 1),
+		("maximum context length is 262144 tokens, however you requested 300000 tokens", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 2, "", "failed", "", 1),
+		("model context window full", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 2, "", "failed", "", 1),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "failed", 2, "", "failed", "", 0),
+		("HTTP 401 unauthorized", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 1, "", "failed", "", 0),
 		("maximum context length exceeded", "mistralai/mistral-small-2603", "success", 1, "", "failed", "", 0),
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 1, "skip_open", "failed", "", 0),
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "run", "failed", "", 1),
-		("HTTP 429 rate limit", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "", "skipped_unmapped", "", 1),
-		("HTTP 429 rate limit", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "failed", 2, "", "skipped_unmapped", "", 0),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 1, "skip_open", "failed", "", 0),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 2, "run", "failed", "", 1),
+		("HTTP 429 rate limit", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 2, "", "skipped_unmapped", "", 1),
+		("HTTP 429 rate limit", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "failed", 2, "", "skipped_unmapped", "", 0),
 		("HTTP 429 rate limit", "mistralai/mistral-small-2603", "success", 1, "", "skipped_unmapped", "", 0),
-		("", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 1, "run", "failed", "skip_open", 1),
-		("", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 0, "skip_open", "failed", "skip_open", 0),
-		("", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "skipped_budget", 2, "", "skipped_unmapped", "", 0),
-		("", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "skipped_budget", 1, "run", "failed", "skip_open", 0),
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "skipped_budget", 2, "", "failed", "", 0),
+		("", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 1, "run", "failed", "skip_open", 1),
+		("", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "success", 0, "skip_open", "failed", "skip_open", 0),
+		("", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "skipped_budget", 2, "", "skipped_unmapped", "", 0),
+		("", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "skipped_budget", 1, "run", "failed", "skip_open", 0),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-sol", "skipped_budget", 2, "", "failed", "", 0),
 	):
 		with tempfile.TemporaryDirectory(prefix="lite-mistral-overflow-") as temp_dir:
 			root = Path(temp_dir)
@@ -4856,11 +4856,11 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 			called_reviewers = (root / "calls.txt").read_text(encoding="utf-8").splitlines() if (root / "calls.txt").exists() else []
 			assert len(called_reviewers) == expected_count, (mistral_status, mistral_health_decision, fallback_status, proc.stdout, proc.stderr)
 			assert f"RESULT={expected_success}" in proc.stdout
-			assert partial_request_file.exists() == (fallback_status == "skipped_budget" and "openai/gpt-6.2-astra" in called_reviewers), (mistral_status, mistral_health_decision, fallback_status, proc.stdout, proc.stderr)
+			assert partial_request_file.exists() == (fallback_status == "skipped_budget" and "openai/gpt-6.2-sol" in called_reviewers), (mistral_status, mistral_health_decision, fallback_status, proc.stdout, proc.stderr)
 			if partial_request_file.exists():
 				assert partial_request_file.read_text(encoding="utf-8") == "soft_deadline\n"
 			if expected_success:
-				assert "ACTIVE=openai/gpt-6.2-astra" in proc.stdout
+				assert "ACTIVE=openai/gpt-6.2-sol" in proc.stdout
 			else:
 				assert "ACTIVE=mistralai/mistral-small-2603" in proc.stdout
 
@@ -5221,7 +5221,7 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 			)
 
 	assert sorted(mapped) == [
-		"openai/gpt-6.2-astra",
+		"openai/gpt-6.2-sol",
 		"z-ai/glm-5.3-flash",
 	]
 	# The Claude review-panel slot never runs on OpenRouter: it retries on
@@ -5235,6 +5235,9 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 	assert "mistralai/mistral-small-2603" not in chains
 	assert chains["google/gemini-3.1-flash-lite"] == ["google/gemini-3-flash-preview"]
 	assert chains["google/gemini-3.8-flash"] == ["google/gemini-3.1-flash-lite"]
+	assert chains["openai/gpt-6.2-sol"] == ["openai/gpt-6-sol"]
+	# Panel OpenAI seat from the 2026-12 panel trim until the 2026-12-07 cost
+	# cut; kept for operator overrides.
 	assert chains["openai/gpt-6.2-astra"] == ["openai/gpt-6.2-sol"]
 	# Retired from the panel in the 2026-12 panel trim; kept for operator overrides.
 	assert chains["minimax/minimax-m3"] == ["minimax/minimax-m2.5"]
