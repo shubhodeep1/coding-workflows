@@ -1,0 +1,2 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL` skip failure class (#10294, `scripts/workflow_failure_heal_non_retryable_backfill.sh`): the `pr=<n> outcome=skip reason=<selector reason>` line gains a trailing ` failure=<class>|none`. The class is the selector decision's `failure_reason` (now carried on decision-based `skipped[]` rows by `non_retryable_backfill_candidates`), checked against `[a-z][a-z0-9_]{0,79}`; `cross_repository`, `invalid_head` and decisions without a class log `failure=none`. No new prefix.

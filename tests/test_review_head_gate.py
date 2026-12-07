@@ -723,3 +723,303 @@ def test_final_ci_repair_invalid_inputs_are_reviewed(tmp_path: Path) -> None:
 			["o/r", "42", "short", "workflow-bot", "/nonexistent"], ["o/r", "42", REPAIR_HEAD, "", "/nonexistent"]):
 		result = subprocess.run(["bash", str(HELPER), "final-ci-repair", *args], capture_output=True, text=True, check=False)
 		assert result.returncode == 1 and "reason=invalid_input" in result.stdout, args
+
+
+# --- activation-log fast path (issue #10489) ---
+
+ACTIVATION_FAKE_GH = '''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_LOG"], "a") as out:
+    out.write(json.dumps({"args": args, "token": os.environ.get("GH_TOKEN", "")}) + "\\n")
+joined = " ".join(args)
+fail = os.environ.get("FAKE_FAIL", "")
+if "/statuses/" in joined:
+    if fail == "head_gate" and "context=ai-review/head-gate" in args: sys.exit(1)
+    if fail == "ci_final" and "context=ci/final" in args: sys.exit(1)
+    print("{}"); sys.exit(0)
+if args[:2] == ["pr", "merge"]:
+    sys.exit(1 if fail == "merge" else 0)
+sys.exit(1)
+'''
+
+
+def _activation_input(**overrides: object) -> dict:
+	data: dict = {
+		"pr": 42, "state": "open", "draft": False, "base_ref": "main", "default_branch": "main",
+		"base_retargeted": "false", "head_repo": "o/r", "repo": "o/r", "head_sha": HEAD,
+		"changed_files": 2, "labels": [], "mergeable": "true", "mergeable_state": "clean",
+		"force_review_title": False,
+		"files": [
+			{"filename": "docs/deploy-activation/2026-12-01-a.md", "previous_filename": None, "status": "added"},
+			{"filename": "docs/deploy-activation/2026-12-01-b.md", "previous_filename": None, "status": "modified"},
+		],
+	}
+	data.update(overrides)
+	return data
+
+
+def _activation(tmp_path: Path, data: object = None, *, main: bool = False, input_file: str | None = None,
+	**env_overrides: str) -> tuple[subprocess.CompletedProcess[str], list[dict], str]:
+	if shutil.which("jq") is None:
+		pytest.skip("jq is required by the activation-log fast path")
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir()
+	gh_path = bin_dir / "gh"
+	gh_path.write_text(ACTIVATION_FAKE_GH, encoding="utf-8")
+	gh_path.chmod(0o755)
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	path = runner_temp / "review_gate_activation_log_1_1.json"
+	path.write_text(json.dumps(_activation_input() if data is None else data), encoding="utf-8")
+	output = tmp_path / "github_output"
+	output.write_text("", encoding="utf-8")
+	log_path = tmp_path / "gh.log"
+	env = {
+		**{k: v for k, v in os.environ.items() if not k.startswith(("REVIEW_", "FAKE_", "GATE_", "CI_FINAL_STATUS_", "GITHUB_"))},
+		"PATH": f"{bin_dir}:{os.environ['PATH']}",
+		"FAKE_GH_LOG": str(log_path),
+		"GH_RETRY_MAX_ATTEMPTS": "1",
+		"GH_TOKEN": "pat-token",
+		"RUNNER_TEMP": str(runner_temp),
+		"GITHUB_OUTPUT": str(output),
+		"GITHUB_RUN_ID": "77",
+		"REVIEW_FINAL_CI_WORKFLOW": "",
+		"REVIEW_ACTIVATION_LOG_JOB_TOKEN": "job-token",
+		"REPOSITORY": "o/r",
+		"PR_NUMBER": "42",
+		**env_overrides,
+	}
+	target = str(path) if input_file is None else input_file
+	if main:
+		env.update({"EVENT_NAME": "workflow_dispatch", "GATE_HEAD_SHA": HEAD, "GATE_ACTIVATION_LOG_INPUT_FILE": target})
+		env.setdefault("DETERMINISTIC_SKIP", "false")
+		result = subprocess.run(["bash", str(HELPER), "gate"], env=env, capture_output=True, text=True, check=False)
+	else:
+		script = f'source "{ROOT}/scripts/gh_helpers.sh"; source "{HELPER}"; review_head_gate_activation_log_fast_path o/r 42 "{HEAD}" "$1"'
+		result = subprocess.run(["bash", "-c", script, "fast", target], env=env, capture_output=True, text=True, check=False)
+	calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()] if log_path.exists() else []
+	return result, calls, output.read_text(encoding="utf-8")
+
+
+def _status_posts(calls: list[dict], context: str) -> list[dict]:
+	return [call for call in calls if any("/statuses/" in arg for arg in call["args"]) and f"context={context}" in call["args"]]
+
+
+def _merge_calls(calls: list[dict]) -> list[dict]:
+	return [call for call in calls if call["args"][:2] == ["pr", "merge"]]
+
+
+def test_activation_log_pr_gets_success_and_auto_merge(tmp_path: Path) -> None:
+	result, calls, output = _activation(tmp_path)
+	assert result.returncode == 0, result.stderr
+	gate = _status_posts(calls, "ai-review/head-gate")
+	assert len(gate) == 1
+	assert "state=success" in gate[0]["args"] and "description=activation-log fast path" in gate[0]["args"]
+	assert gate[0]["token"] == "pat-token"
+	assert _status_posts(calls, "ci/final") == []
+	merges = _merge_calls(calls)
+	assert len(merges) == 1
+	assert merges[0]["args"] == ["pr", "merge", "42", "--repo", "o/r", "--squash", "--auto", "--match-head-commit", HEAD]
+	assert merges[0]["token"] == "pat-token"
+	assert f"REVIEW_HEAD_GATE mode=activation_log_fast_path pr=42 head={HEAD} outcome=posted reason=auto_merge_enabled files=2" in result.stdout
+	assert output.splitlines() == ["activation_log_fast_path=true"]
+
+
+def test_activation_log_posts_ci_final_with_the_job_token(tmp_path: Path) -> None:
+	result, calls, output = _activation(tmp_path, REVIEW_FINAL_CI_WORKFLOW="ci.yml")
+	assert result.returncode == 0, result.stderr
+	final = _status_posts(calls, "ci/final")
+	assert len(final) == 1
+	assert final[0]["token"] == "job-token"
+	assert "state=success" in final[0]["args"]
+	assert "description=docs/deploy-activation only: CI not required" in final[0]["args"]
+	assert len(_status_posts(calls, "ai-review/head-gate")) == 1
+	# ci/final is posted before head-gate, so a reader (the final-CI sweep)
+	# never sees head-gate success without ci/final success.
+	assert calls.index(final[0]) < calls.index(_status_posts(calls, "ai-review/head-gate")[0])
+	assert "activation_log_fast_path=true" in output
+
+
+def test_activation_log_without_a_job_token_fails_closed(tmp_path: Path) -> None:
+	result, calls, output = _activation(tmp_path, REVIEW_FINAL_CI_WORKFLOW="ci.yml", REVIEW_ACTIVATION_LOG_JOB_TOKEN="")
+	assert result.returncode == 1
+	assert calls == [] and output == ""
+	assert "outcome=skipped reason=job_token_unavailable" in result.stdout
+
+
+def _rename(source: str) -> list[dict]:
+	return [{"filename": "docs/deploy-activation/a.md", "previous_filename": source, "status": "renamed"}]
+
+
+@pytest.mark.parametrize(("overrides", "reason"), [
+	({"draft": True}, "draft"),
+	({"state": "closed"}, "pr_not_open"),
+	({"head_repo": "fork/r"}, "fork_head"),
+	({"base_ref": "release"}, "non_default_base"),
+	({"default_branch": ""}, "non_default_base"),
+	({"base_retargeted": "true"}, "non_default_base"),
+	({"head_sha": NEW_HEAD}, "head_moved"),
+	({"labels": ["force-review"]}, "opt_out"),
+	({"labels": ["e2e-smoke-test"]}, "opt_out"),
+	({"labels": ["ai:security-pass-failed"]}, "opt_out"),
+	({"force_review_title": True}, "opt_out"),
+	({"mergeable": "false"}, "conflict"),
+	({"mergeable_state": "dirty"}, "conflict"),
+	({"files": None}, "files_unavailable"),
+	({"files": [], "changed_files": 0}, "files_incomplete"),
+	({"changed_files": 3}, "files_incomplete"),
+	({"changed_files": None}, "files_incomplete"),
+	({"files": [{"filename": "docs/deploy-activation/a.md"}] * 2}, "files_incomplete"),
+	({"files": [{"filename": "docs/deploy-activation/a.md"}, {"filename": "scripts/x.sh"}]}, "path_outside"),
+	({"files": _rename("scripts/x.sh"), "changed_files": 1}, "path_outside"),
+	({"files": [{"filename": "docs/deploy-activation/../../scripts/x.sh"}], "changed_files": 1}, "path_outside"),
+	({"files": [{"filename": "/docs/deploy-activation/a.md"}], "changed_files": 1}, "path_outside"),
+	({"files": [{"filename": "docs/deploy-activation/"}], "changed_files": 1}, "path_outside"),
+	({"files": [{"filename": "docs/deploy-activation//a.md"}], "changed_files": 1}, "path_outside"),
+	({"files": [{"filename": "docs/deploy-activation-x/a.md"}], "changed_files": 1}, "path_outside"),
+])
+def test_activation_log_fails_closed(tmp_path: Path, overrides: dict, reason: str) -> None:
+	result, calls, output = _activation(tmp_path, _activation_input(**overrides))
+	assert result.returncode == 1
+	assert calls == [] and output == ""
+	assert f"outcome=skipped reason={reason} " in result.stdout
+
+
+def test_activation_log_rename_inside_the_folder_qualifies(tmp_path: Path) -> None:
+	result, calls, _output = _activation(tmp_path, _activation_input(files=_rename("docs/deploy-activation/old.md"), changed_files=1))
+	assert result.returncode == 0, result.stderr
+	assert len(_status_posts(calls, "ai-review/head-gate")) == 1
+
+
+@pytest.mark.parametrize(("env", "reason"), [
+	({"REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED": "false"}, "disabled"),
+	({"REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED": "False"}, "disabled"),
+	({"REVIEW_HEAD_GATE_STATUS_ENABLED": "FALSE"}, "status_disabled"),
+])
+def test_activation_log_switches(tmp_path: Path, env: dict, reason: str) -> None:
+	result, calls, output = _activation(tmp_path, **env)
+	assert result.returncode == 1
+	assert calls == [] and output == ""
+	assert f"outcome=skipped reason={reason} " in result.stdout
+
+
+def test_activation_log_input_outside_runner_temp_fails_closed(tmp_path: Path) -> None:
+	outside = tmp_path / "outside.json"
+	outside.write_text(json.dumps(_activation_input()), encoding="utf-8")
+	result, calls, _output = _activation(tmp_path, input_file=str(outside))
+	assert result.returncode == 1 and calls == []
+	assert "outcome=skipped reason=input_unavailable" in result.stdout
+
+
+def test_activation_log_head_gate_post_failure_falls_back(tmp_path: Path) -> None:
+	result, calls, output = _activation(tmp_path, FAKE_FAIL="head_gate")
+	assert result.returncode == 1
+	assert _merge_calls(calls) == [] and output == ""
+	assert "outcome=skipped reason=post_failed" in result.stdout
+
+
+def test_activation_log_ci_final_failure_writes_no_output(tmp_path: Path) -> None:
+	result, calls, output = _activation(tmp_path, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final")
+	assert result.returncode == 1
+	# ci/final goes first, so its failure leaves no head-gate success behind.
+	assert len(_status_posts(calls, "ci/final")) == 1
+	assert _status_posts(calls, "ai-review/head-gate") == []
+	assert _merge_calls(calls) == [] and output == ""
+	assert "outcome=skipped reason=final_ci_post_failed" in result.stdout
+
+
+def test_activation_log_head_gate_failure_after_ci_final_falls_back(tmp_path: Path) -> None:
+	result, calls, output = _activation(tmp_path, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="head_gate")
+	assert result.returncode == 1
+	assert len(_status_posts(calls, "ci/final")) == 1
+	assert _merge_calls(calls) == [] and output == ""
+	assert "outcome=skipped reason=post_failed" in result.stdout
+
+
+def test_gate_main_takes_todays_path_after_a_ci_final_failure(tmp_path: Path) -> None:
+	# rc=1: the gate main falls through, so the deterministic skip posts its
+	# own success, exactly as without the fast path.
+	result, calls, output = _activation(tmp_path, main=True, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final",
+		DETERMINISTIC_SKIP="true", GATE_DET_SKIP_REASON="docs_only")
+	assert result.returncode == 0, result.stderr
+	gate = _status_posts(calls, "ai-review/head-gate")
+	assert [next(a for a in call["args"] if a.startswith("state=")) for call in gate] == ["state=success"]
+	assert "description=deterministic skip: docs_only" in gate[-1]["args"]
+	assert _merge_calls(calls) == [] and output == ""
+
+
+def test_gate_main_leaves_the_head_pending_after_a_ci_final_failure_without_a_skip(tmp_path: Path) -> None:
+	# Security-pass hold / codex-agent path: no head-gate success is posted,
+	# so the head keeps the gate's earlier pending.
+	result, calls, output = _activation(tmp_path, main=True, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final")
+	assert result.returncode == 0, result.stderr
+	assert _status_posts(calls, "ai-review/head-gate") == []
+	assert output == ""
+
+
+def test_activation_log_auto_merge_failure_posts_success_once(tmp_path: Path) -> None:
+	# The gate main must not post the deterministic-skip success after it.
+	result, calls, output = _activation(tmp_path, main=True, FAKE_FAIL="merge", DETERMINISTIC_SKIP="true")
+	assert result.returncode == 0, result.stderr
+	gate = _status_posts(calls, "ai-review/head-gate")
+	assert len(gate) == 1 and "description=activation-log fast path" in gate[0]["args"]
+	assert "outcome=posted reason=auto_merge_failed" in result.stdout
+	assert "::warning::" in result.stdout
+	assert output.splitlines() == ["activation_log_fast_path=true"]
+
+
+def test_gate_main_falls_back_to_the_deterministic_skip(tmp_path: Path) -> None:
+	result, calls, output = _activation(tmp_path, _activation_input(draft=True), main=True, DETERMINISTIC_SKIP="true",
+		GATE_DET_SKIP_REASON="docs_only")
+	assert result.returncode == 0, result.stderr
+	gate = _status_posts(calls, "ai-review/head-gate")
+	assert len(gate) == 1 and "description=deterministic skip: docs_only" in gate[0]["args"]
+	assert "outcome=skipped reason=draft" in result.stdout
+	assert output == ""
+
+
+def test_gate_main_without_an_input_file_never_takes_the_fast_path(tmp_path: Path) -> None:
+	# The early gate call in the evaluate step passes no input file.
+	result, _calls = _run(tmp_path, GATE_AUTO_MERGE_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "mode=activation_log_fast_path" not in result.stdout
+
+
+def test_review_autofix_wires_the_activation_log_fast_path() -> None:
+	text = (ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	assert "      activation_log_fast_path: ${{ steps.head_gate.outputs.activation_log_fast_path }}\n" in text
+	step = text[text.index("        id: head_gate\n"):]
+	step = step[:step.index("        run: |")]
+	assert "GATE_ACTIVATION_LOG_INPUT_FILE: ${{ steps.evaluate.outputs.activation_log_input_file }}" in step
+	assert "REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED: ${{ vars.REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED || 'true' }}" in step
+	assert "REVIEW_ACTIVATION_LOG_JOB_TOKEN: ${{ github.token }}" in step
+	evaluate = text[text.index("        id: evaluate\n"):]
+	evaluate = evaluate[:evaluate.index("        run: |")]
+	assert "REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED: ${{ vars.REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED || 'true' }}" in evaluate
+	checkout = text[text.index("        id: checkout_head_gate_helper\n"):]
+	checkout = checkout[:checkout.index("sparse-checkout-cone-mode")]
+	assert "            scripts/ci_final_status.sh\n" in checkout
+	assert "    if: ${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}\n" in text
+	assert "    if: ${{ needs.gate.outputs.should_run == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}\n" in text
+
+
+def test_evaluate_gate_writes_the_fast_path_input_without_an_api_call() -> None:
+	text = (ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh").read_text(encoding="utf-8")
+	# The PR-read filter and the pr_draft_gate expression, run on real PR
+	# payloads: a ready PR (draft false) must read as not a draft.
+	read_filter = next(line.strip()[len("--jq '"):line.strip().rindex("' 2>")]
+		for line in text.splitlines() if line.strip().startswith("--jq '{state: (.state // \"\"), merged:"))
+	assert "draft: (.draft // null)" not in read_filter
+	draft_line = next(line for line in text.splitlines() if line.strip().startswith('pr_draft_gate="$(printf'))
+	draft_expr = draft_line[draft_line.index("jq -r '") + len("jq -r '"):draft_line.index("' 2>")]
+	if shutil.which("jq") is None:
+		pytest.skip("jq is required to evaluate the PR-read filter")
+	for pr, expected in (({"draft": False}, "false"), ({"draft": True}, "true"), ({}, "true"), ({"draft": None}, "true"), ({"draft": "false"}, "true")):
+		read = subprocess.run(["jq", "-c", read_filter], input=json.dumps(pr), capture_output=True, text=True, check=True).stdout
+		gate = subprocess.run(["jq", "-r", draft_expr], input=read, capture_output=True, text=True, check=True).stdout.strip()
+		assert gate == expected, (pr, read, gate)
+	start = text.index("# ----- Activation-log fast path input (#10489) -----")
+	block = text[start:text.index('echo "post_merge_dispatch=', start)]
+	assert "gh " not in block and "gate_fetch_pr_files" not in block
+	assert 'echo "activation_log_input_file=${activation_log_input_path}" >> "${GITHUB_OUTPUT}"' in block

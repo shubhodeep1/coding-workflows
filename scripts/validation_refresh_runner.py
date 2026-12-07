@@ -732,6 +732,10 @@ class ValidationRefreshRunner:
 				attempts=ctx.codex_attempts,
 				executor=self.executor,
 				per_call_timeout_secs=DISCOVERY_CODEX_CALL_TIMEOUT_SECS,
+				# Family override (#10742): a repo shipping its own repo-checks
+				# script (not this placeholder) is seeded as python-mongo-repo-checks.
+				stub_entry_script_source=ctx.stub_entry_script_source,
+				repository=repository,
 			)
 			codex_attempts_used = discovery_result.attempts_used
 

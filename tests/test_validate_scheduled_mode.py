@@ -78,6 +78,9 @@ def test_sink_step_runs_trusted_copy_before_outcome() -> None:
 	step = _step_block(text, "Report scheduled validation result")
 	assert "if: \"!cancelled() && env.VALIDATE_SCHEDULED_MODE == 'true' && env.CLAUDE_CAPACITY_WAIT != 'true'\"" in step
 	assert "continue-on-error: true" in step
+	# Issue #10740: the fix issue switch and threshold reach the sink with defaults.
+	assert "          SCHEDULED_VALIDATION_FIX_ISSUE_ENABLED: ${{ vars.SCHEDULED_VALIDATION_FIX_ISSUE_ENABLED || 'true' }}\n" in step
+	assert "          SCHEDULED_VALIDATION_FIX_AFTER_FAILURES: ${{ vars.SCHEDULED_VALIDATION_FIX_AFTER_FAILURES || '2' }}\n" in step
 	run = step.split("        run: |\n", 1)[1]
 	assert "${{" not in run
 	assert 'sink_script="${sink_support_dir}/scripts/validate_scheduled_sink.sh"' in run

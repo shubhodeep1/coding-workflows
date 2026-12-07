@@ -320,7 +320,7 @@ def test_symlinked_base_copy_is_refused() -> None:
 
 def test_resolver_commit_tail_posts_ai_asset_comment() -> None:
 	text = RESOLVE.read_text(encoding="utf-8")
-	tail = text[text.index('git commit -m "[ai-merge-resolve] resolve merge conflicts"\n  # Host-only paths'):]
+	tail = text[text.index('git commit -m "[ai-merge-resolve] resolve merge conflicts"\n  fi\n  # Host-only paths'):]
 	assert '"${RUNTIME_DIR}/ai_asset_take_base_comment.md"' in tail.split("CONFLICT_RESOLVED=true", 1)[0]
 
 

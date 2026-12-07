@@ -113,6 +113,8 @@ class FreshnessOutcomes(unittest.TestCase):
 		rc, out, calls = _gate(compare_json=_compare(0, []), pr_files_json=_pr_files(["a.py"]))
 		self.assertEqual(rc, 0)
 		self.assertIn("outcome=fresh", out)
+		# Issue #10612: the `.claude` live-copy hold adds no read either: it is
+		# exempt outside CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY.
 		self.assertFalse(any("/files" in c for c in calls), "no PR-files read when the base did not move")
 		self.assertFalse(any("/update-branch" in c for c in calls))
 
@@ -152,6 +154,8 @@ class FreshnessOutcomes(unittest.TestCase):
 		rc, out, calls = _gate(compare_json=_compare(40, [f"f{i}.py" for i in range(300)]), pr_files_json=_pr_files(["zzz.py"]))
 		self.assertEqual(rc, 1)
 		self.assertIn("reason=base_diff_truncated", out)
+		# Issue #10612: the `.claude` live-copy hold adds no read either: it is
+		# exempt outside CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY.
 		self.assertFalse(any("/files" in c for c in calls), "no PR-files read when the base diff is already too large to prove anything")
 
 	# Security-pass finding merge-freshness-unknown-proceeds: an unverifiable

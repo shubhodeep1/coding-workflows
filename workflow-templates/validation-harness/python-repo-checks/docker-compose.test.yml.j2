@@ -3,6 +3,11 @@
 {%- set _repo_check_healthcheck -%}
 test -d /workspace && ( _repo_check_health_entry='{{ _repo_check_entry_shell }}'; _repo_check_health_command=; _repo_check_health_path_seen=0; for _repo_check_health_token in $$_repo_check_health_entry; do _repo_check_health_token=$${_repo_check_health_token#\"}; _repo_check_health_token=$${_repo_check_health_token%\"}; _repo_check_health_token=$${_repo_check_health_token#\'}; _repo_check_health_token=$${_repo_check_health_token%\'}; case "$$_repo_check_health_token" in *=*) _repo_check_health_assignment_name=$${_repo_check_health_token%%=*}; case "$$_repo_check_health_assignment_name" in ""|[!A-Za-z_]*|*[!A-Za-z0-9_]*) ;; *) continue ;; esac ;; esac; [ -n "$$_repo_check_health_command" ] || _repo_check_health_command=$$_repo_check_health_token; if [ -f "/workspace/$$_repo_check_health_token" ] || [ -d "/workspace/$$_repo_check_health_token" ]; then exit 0; fi; case "$$_repo_check_health_token" in */*|*\\*) _repo_check_health_path_seen=1 ;; esac; done; [ "$$_repo_check_health_path_seen" -eq 0 ] && [ -n "$$_repo_check_health_command" ] && command -v "$$_repo_check_health_command" >/dev/null 2>&1 )
 {%- endset -%}
+{%- set env_overrides = manifest.get('env_overrides', {}) or {} -%}
+{#- env_overrides from .ai/validate.yml reach the app container: a built-in key
+    named in env_overrides is left out and the override is emitted once by the
+    loop below (same escaping as the node families). The renderer refuses a
+    render whose overrides do not reach services.app.environment. -#}
 services:
   app:
     init: true
@@ -11,6 +16,12 @@ services:
       dockerfile: {{ output_root_name }}/Dockerfile.app
     working_dir: /workspace
     command: ["/bin/sh", "-c", "sleep infinity"]
+{%- if env_overrides %}
+    environment:
+{%- for key, value in env_overrides | dictsort %}
+      {{ key }}: "{{ value | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '$$') | replace('\r', '\\r') | replace('\n', '\\n') }}"
+{%- endfor %}
+{%- endif %}
     healthcheck:
       test:
         - "CMD-SHELL"

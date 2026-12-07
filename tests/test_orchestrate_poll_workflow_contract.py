@@ -217,6 +217,12 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 	assert "ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}" in step
 	assert 'PYTHONDONTWRITEBYTECODE: "1"' in step
 	assert "run: bash scripts/orchestrate_poll_process.sh" in step
+	# Issue #10567: the poller gates only run_unblock_scan in this mode, so the
+	# step itself (latch release, post-merge verify) is never skipped.
+	assert "gh_poll_optional_step_gate" not in step[:step.index("run: bash scripts/orchestrate_poll_process.sh")]
+	assert step.index("run: bash scripts/orchestrate_poll_process.sh") < step.index(
+		"- name: Run standalone PR sweeps without active projects"
+	)
 	for name, default in (
 		("UNBLOCK_JUDGE_ENABLED", "true"),
 		("UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK", "5"),
@@ -232,9 +238,14 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		'if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then\n'
 		'  # Before the scan, so a released PR is not judged as still blocked.\n'
 		'  release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"\n'
-		'  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
 	)
 	assert unblock_head in poller
+	# Issue #10567: only the scan is optional work in this block.
+	assert (
+		"    || gh_poll_optional_step_gate unblock_scan idle; then\n"
+		'    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
+		"  fi\n"
+	) in poller[poller.index(unblock_head):]
 	# The idle-tick check after merge (#8427 P5) follows the scan, then the block exits.
 	unblock_block = poller[poller.index(unblock_head):]
 	unblock_block = unblock_block[:unblock_block.index("\nfi\n")]
@@ -428,7 +439,12 @@ def test_standalone_pr_sweeps_run_without_tracking_issues() -> None:
 	assert "::warning::Standalone PR sweep-only support is not yet staged." in step
 	assert "bash scripts/orchestrate_poll_process.sh" in step
 	assert 'if _is_truthy "${STANDALONE_PR_SWEEP_ONLY:-false}"; then' in poller
-	assert 'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery' in poller
+	# Issue #10567: full-poller recovery is gated as optional work.
+	assert (
+		'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n'
+		"  if _poll_optional_step_allowed standalone_stall_recovery; then\n"
+		"    run_standalone_stall_recovery"
+	) in poller
 	assert poller.rstrip().endswith("_standalone_sweep_alert_level_restore")
 	yaml.safe_load(wf)
 
@@ -481,6 +497,9 @@ def test_standalone_recovery_sweep_runs_without_tracking_issues() -> None:
 		+ "\n  # Queue-pause interval for the persistence budget (stuck-backlog Phase 3c)."
 		+ "\n  queue_backpressure_record_pause_interval || true"
 		+ "\n  run_standalone_stall_recovery"
+		# Issue #10458: the review runner-lost re-run pass runs right after recovery.
+		+ "\n  # Issue #10458: after recovery, re-run review runs that lost their runner."
+		+ "\n  run_review_runner_lost_rerun || true"
 		# Issue #9481: the triage-only close sweep gates stuck ai:check-triage issues.
 		+ "\n  # Issue #9481: gate stuck ai:check-triage issues (any phase) on idle ticks"
 		+ "\n  # too; this step forwards the full poller's env, so the kill switches apply."
@@ -496,10 +515,13 @@ def test_engine_and_claude_steps_run_on_idle_ticks_when_needed() -> None:
 	steps = yaml.safe_load(_workflow(ORCHESTRATE_POLL_WF))["jobs"]["poll"]["steps"]
 	by_name = {step.get("name"): step for step in steps}
 	assert "if" not in by_name["Resolve AI engine"]
+	pool_if = "(steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')"
 	for name in ("Install Claude Code CLI", "Resolve Claude credential", "Alert on Claude pool accounts at the usage gate"):
 		# Issue #7370: with a capacity tracker open the pool is probed only in
-		# the hourly window.
-		assert by_name[name]["if"] == "(steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')", name
+		# the hourly window. Issue-dedup-gate Phase 3: a held check-failure
+		# triage candidate also installs Claude for the gate (not the alert).
+		expected_if = pool_if if name.startswith("Alert") else pool_if + " || steps.dedup_gate_pending.outputs.has_pending == 'true'"
+		assert by_name[name]["if"] == expected_if, name
 
 
 VALIDATION_HARNESS_ENV_LINES = (

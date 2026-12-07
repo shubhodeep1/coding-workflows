@@ -21,7 +21,10 @@ SHIM = SCRIPTS / "gh_call_counter" / "gh"
 SUMMARY = SCRIPTS / "gh_call_counter" / "gh-call-counter-summary"
 HELPERS = SCRIPTS / "gh_helpers.sh"
 UNKNOWN = "calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown"
-LOG_LINE = re.compile(r"^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)$")
+LOG_LINE = re.compile(r"^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]{1,64})?$")
+STEP_LINE = re.compile(
+	r"^GH_PAT_STEP_CALLS job=[A-Za-z0-9_-]+ top=(none|unknown|[A-Za-z0-9_-]+:[0-9]+(,[A-Za-z0-9_-]+:[0-9]+){0,4})$"
+)
 
 
 def _embedded(marker: str) -> str:
@@ -95,7 +98,10 @@ def test_canonical_files_are_executable() -> None:
 def test_counter_functions_are_defined_before_activate_only_return() -> None:
 	helpers = HELPERS.read_text()
 	early_return = helpers.index('if [ "${AI_COMMENT_SIG_ACTIVATE_ONLY:-}" = "1" ]; then')
-	for name in ("gh_call_counter_install()", "_gh_call_counter_refront()", "gh_call_counter_summary()"):
+	for name in (
+		"gh_call_counter_install()", "_gh_call_counter_refront()", "gh_call_counter_summary()",
+		"gh_call_counter_step_summary()",
+	):
 		assert helpers.index(f"\n{name}\n") < early_return, name
 
 
@@ -115,8 +121,8 @@ def test_shim_counts_and_passes_everything_through(tmp_path: Path) -> None:
 	second = _run(["gh", "pr", "list"], env)
 	assert second.returncode == 7
 	assert _log_lines(tmp_path) == [
-		"v1 cmd=api paginate=1 token=pat",
-		"v1 cmd=pr paginate=0 token=pat",
+		"v1 cmd=api paginate=1 token=pat step=unknown",
+		"v1 cmd=pr paginate=0 token=pat step=unknown",
 	]
 	assert (tmp_path / "real").read_text().splitlines() == ["real:api repos/o/r --paginate", "real:pr list"]
 
@@ -150,7 +156,31 @@ def test_shim_classifies_token_by_variable_name(tmp_path: Path, extra: dict[str,
 	env = _base_env(tmp_path, bin_dir, **extra)
 	env["PATH"] = f"{counter}:{env['PATH']}"
 	_run(["gh", "run", "list"], env)
-	assert _log_lines(tmp_path) == [f"v1 cmd=run paginate=0 token={expected}"]
+	assert _log_lines(tmp_path) == [f"v1 cmd=run paginate=0 token={expected} step=unknown"]
+
+
+@pytest.mark.parametrize(
+	("action", "expected"),
+	[
+		("process_tracking", "process_tracking"),
+		("__run_2", "__run_2"),
+		("", "unknown"),
+		("evil step\nv1 cmd=api", "evil_step_v1_cmd_api"),
+		("x" * 100, "x" * 64),
+		("::warning::hi", "__warning__hi"),
+	],
+)
+def test_shim_records_sanitized_step(tmp_path: Path, action: str, expected: str) -> None:
+	"""Issue #10567: the step id (GITHUB_ACTION) is a trailing, sanitized field."""
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir)
+	counter = _counter_dir(tmp_path)
+	env = _base_env(tmp_path, bin_dir, GH_TOKEN="x", GITHUB_ACTION=action)
+	env["PATH"] = f"{counter}:{env['PATH']}"
+	_run(["gh", "api", "x"], env)
+	lines = _log_lines(tmp_path)
+	assert lines == [f"v1 cmd=api paginate=0 token=pat step={expected}"]
+	assert all(LOG_LINE.match(line) for line in lines)
 
 
 def test_shim_never_logs_arguments_or_values(tmp_path: Path) -> None:
@@ -168,10 +198,10 @@ def test_shim_never_logs_arguments_or_values(tmp_path: Path) -> None:
 	assert "SECRET" not in text and "Authorization" not in text and "leak" not in text
 	lines = text.splitlines()
 	assert lines == [
-		"v1 cmd=api paginate=0 token=pat",
-		"v1 cmd=pr paginate=0 token=pat",
-		"v1 cmd=other paginate=0 token=pat",
-		"v1 cmd=other paginate=0 token=pat",
+		"v1 cmd=api paginate=0 token=pat step=unknown",
+		"v1 cmd=pr paginate=0 token=pat step=unknown",
+		"v1 cmd=other paginate=0 token=pat step=unknown",
+		"v1 cmd=other paginate=0 token=pat step=unknown",
 	]
 	assert all(LOG_LINE.match(line) for line in lines)
 
@@ -226,6 +256,80 @@ def test_summary_counts_and_skips_malformed_lines(tmp_path: Path) -> None:
 	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)})
 	assert result.returncode == 0
 	assert result.stdout == "calls_in_job=4 paginated_in_job=1 calls_by_token=pat:2,github_token:1,other:1\n"
+
+
+def test_summary_default_output_counts_old_and_new_lines(tmp_path: Path) -> None:
+	"""Issue #10567: lines with the step field count; the default output is unchanged."""
+	log = tmp_path / "counter.log"
+	log.write_text(
+		"v1 cmd=api paginate=1 token=pat\n"
+		"v1 cmd=api paginate=0 token=pat step=process_tracking\n"
+		"v1 cmd=pr paginate=1 token=github_token step=unblock_scan\n"
+		"v1 cmd=pr paginate=0 token=other step=bad!step\n"
+		"v1 cmd=pr paginate=0 token=other step=\n"
+	)
+	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)})
+	assert result.returncode == 0
+	assert result.stdout == "calls_in_job=3 paginated_in_job=2 calls_by_token=pat:2,github_token:1,other:0\n"
+
+
+def test_summary_steps_mode_top_five(tmp_path: Path) -> None:
+	log = tmp_path / "counter.log"
+	lines = (
+		["v1 cmd=api paginate=0 token=pat step=process_tracking"] * 4
+		+ ["v1 cmd=api paginate=0 token=pat step=unblock_scan"] * 3
+		+ ["v1 cmd=api paginate=0 token=pat"] * 2
+		+ ["v1 cmd=api paginate=0 token=pat step=b"]
+		+ ["v1 cmd=api paginate=0 token=pat step=a"]
+		+ ["v1 cmd=api paginate=0 token=pat step=c"]
+		+ ["garbage", "v1 cmd=api paginate=0 token=pat step=bad!x"]
+	)
+	log.write_text("\n".join(lines) + "\n")
+	env = {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)}
+	result = _run([str(SUMMARY), "--steps", "poll"], env)
+	assert result.returncode == 0
+	assert result.stdout == "GH_PAT_STEP_CALLS job=poll top=process_tracking:4,unblock_scan:3,unknown:2,a:1,b:1\n"
+	assert STEP_LINE.match(result.stdout.strip())
+	# The job is sanitized like the step; empty becomes unknown.
+	result = _run([str(SUMMARY), "--steps", "po ll\nx"], env)
+	assert result.stdout.startswith("GH_PAT_STEP_CALLS job=po_ll_x top=")
+	result = _run([str(SUMMARY), "--steps", ""], env)
+	assert result.stdout.startswith("GH_PAT_STEP_CALLS job=unknown top=")
+
+
+def test_summary_steps_mode_empty_and_missing_log(tmp_path: Path) -> None:
+	empty = tmp_path / "empty.log"
+	empty.write_text("garbage\n")
+	result = _run([str(SUMMARY), "--steps", "poll"], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(empty)})
+	assert result.returncode == 0 and result.stdout == "GH_PAT_STEP_CALLS job=poll top=none\n"
+	result = _run([str(SUMMARY), "--steps", "poll"], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(tmp_path / "none")})
+	assert result.returncode == 0 and result.stdout == "GH_PAT_STEP_CALLS job=poll top=unknown\n"
+
+
+def test_step_summary_helper_and_budget_end_line(tmp_path: Path) -> None:
+	"""gh_pat_budget end keeps its GH_PAT_BUDGET line and adds GH_PAT_STEP_CALLS after it."""
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir, body=(
+		'if [ "${1:-}" = "api" ]; then echo \'{"resources":{"core":{"remaining":900,"reset":1000}}}\'; fi\nexit 0\n'
+	))
+	env = _base_env(tmp_path, bin_dir, GH_TOKEN="x")
+	script = f'''source "{HELPERS}"
+gh_call_counter_step_summary poll
+gh_call_counter_install 2>/dev/null
+GITHUB_ACTION=process_tracking gh pr list
+GITHUB_ACTION=process_tracking gh pr view 1
+gh issue list
+gh_pat_budget end orchestrate_poll poll "{tmp_path / 'snap'}"
+'''
+	result = _run(script, env)
+	assert result.returncode == 0, result.stderr
+	out = result.stdout.splitlines()
+	assert out[0] == "GH_PAT_STEP_CALLS job=poll top=unknown"
+	assert out[-2] == (
+		"GH_PAT_BUDGET phase=end workflow=orchestrate_poll job=poll remaining=900 reset=1000 used_in_job=unknown "
+		"calls_in_job=3 paginated_in_job=0 calls_by_token=pat:3,github_token:0,other:0"
+	)
+	assert out[-1] == "GH_PAT_STEP_CALLS job=poll top=process_tracking:2,unknown:1"
 
 
 def test_summary_reports_unknown_without_log(tmp_path: Path) -> None:
@@ -342,9 +446,9 @@ def test_chain_with_comment_signing_shim_never_loops_or_bypasses(tmp_path: Path,
 	assert signed == ["signed:gh-shim -- issue comment 5 --body hi", "signed:gh-shim -- issue comment 6 --body there"]
 	assert (tmp_path / "real").read_text().splitlines() == ["real:pr list"]
 	assert _log_lines(tmp_path) == [
-		"v1 cmd=issue paginate=0 token=pat",
-		"v1 cmd=pr paginate=0 token=pat",
-		"v1 cmd=issue paginate=0 token=other",
+		"v1 cmd=issue paginate=0 token=pat step=unknown",
+		"v1 cmd=pr paginate=0 token=pat step=unknown",
+		"v1 cmd=issue paginate=0 token=other step=unknown",
 	]
 
 

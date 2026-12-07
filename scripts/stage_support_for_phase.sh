@@ -169,7 +169,7 @@ case "${stage_support_phase}" in
 			clarify_isolated_run.sh clarify_base_image_preseed.sh sandbox_image.sh
 			clarify_openrouter_broker.py ai_engine.sh claude_engine.py claude_anthropic_relay.py
 			claude_settings.json.tmpl auto_decisions.py clarify_github_facts.py
-			clarify_data_provision_guard.py
+			clarify_data_provision_guard.py files_touched_scope_guard.py
 		)
 		# gh_helpers.sh sources emit_event.sh from its own directory first.
 		stage_support_optional_scripts=(emit_event.sh)

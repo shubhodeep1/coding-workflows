@@ -34,6 +34,10 @@ unreadable file):
       (`AD-<n>`, continuing the existing numbering) and new setup items
       appended (`SETUP-<n>`, skipping ones already listed), and the id of the
       existing trusted comment to update in place, or null to create one.
+      Existing `ai:decision-scope-grant:v1` lines (#10735) are kept at the
+      end, and `new_entries` maps each new `AD-<n>` to its `Q<n>`. Each
+      decision from `parse` / `from-answers` also carries `picked`, the
+      chosen options' letters and text.
   pr-section --comments-file <path>
       Markdown for the PR body (plain text, not JSON), or nothing when the
       issue has no trusted auto-decisions comment. `#<digits>` is broken up so
@@ -85,6 +89,11 @@ RATIONALE_RE = re.compile(r"^\s*\*?\*?(Q[1-9][0-9]*)\*?\*?\s*:\s*(.+?)\s*$")
 SECTION_RE = re.compile(r"^\s*(?:#{1,6}\s*)?(?:\*\*)?([A-Z][A-Z -]*[A-Z])(?:\*\*)?\s*(?:\([^)]*\))?\s*:\s*(?:\*\*)?\s*$")
 BULLET_RE = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
 MAX_SETUP = 50
+# Decision scope grant lines (#10735) the clarify-respond workflow appends to
+# this comment (built by scripts/files_touched_scope_guard.py
+# --decision-scope-grant-markers). `render` keeps them on later cycles.
+DECISION_SCOPE_GRANT_MARKER_PREFIX = "<!-- ai:decision-scope-grant:v1 "
+MAX_GRANT_MARKERS = 50
 ISSUE_REF_RE = re.compile(r"#(\d)")
 
 
@@ -169,6 +178,9 @@ def parse_questions(text: str) -> dict:
 				"question": questions[qid]["question"],
 				"pick": "+".join(option["letter"] for option in picked),
 				"why": "; ".join(option["text"] for option in picked if option["text"]),
+				# The chosen options' own text (#10735): the only text a
+				# decision scope grant may read paths from.
+				"picked": [{"letter": option["letter"], "text": option["text"]} for option in picked],
 				"alternatives": [
 					{"letter": option["letter"], "text": option["text"]}
 					for option in options
@@ -236,6 +248,11 @@ def from_answers(questions_text: str, answers_text: str) -> dict:
 				"question": questions[qid]["question"],
 				"pick": pick,
 				"why": _clean(rationales.get(qid, "")) or picked_text,
+				"picked": [
+					{"letter": option["letter"], "text": option["text"]}
+					for option in options
+					if option["letter"] in letters
+				],
 				"alternatives": [
 					{"letter": option["letter"], "text": option["text"]}
 					for option in options
@@ -293,6 +310,16 @@ def _setup_lines(body: str) -> list[str]:
 	return [line for line in body.splitlines() if SETUP_RE.match(line)]
 
 
+def _grant_marker_lines(body: str) -> list[str]:
+	"""Existing decision scope grant lines, in order, without duplicates."""
+	lines = [
+		line.strip()
+		for line in body.splitlines()
+		if line.strip().startswith(DECISION_SCOPE_GRANT_MARKER_PREFIX) and line.strip().endswith(" -->")
+	]
+	return list(dict.fromkeys(lines))[-MAX_GRANT_MARKERS:]
+
+
 def render(comments: object, decisions: object, source: str) -> dict:
 	if not isinstance(decisions, dict) or not isinstance(decisions.get("decisions"), list):
 		raise UsageError("--decisions-file must hold a decisions list from `parse` or `from-answers`")
@@ -305,10 +332,12 @@ def render(comments: object, decisions: object, source: str) -> dict:
 	numbers = [int(ENTRY_RE.match(line).group(1)) for line in lines]
 	next_number = max(numbers, default=0) + 1
 	new_lines = []
+	new_entries = []
 	for decision in decisions["decisions"]:
 		if not isinstance(decision, dict) or not {"qid", "question", "pick"} <= set(decision):
 			raise UsageError("malformed decision")
 		new_lines.append(_format_entry(next_number, decision, source))
+		new_entries.append({"ad": f"AD-{next_number}", "qid": str(decision["qid"])})
 		next_number += 1
 	entries = (lines + new_lines)[-MAX_ENTRIES:]
 	setup_lines = _setup_lines(existing_body)
@@ -325,6 +354,9 @@ def render(comments: object, decisions: object, source: str) -> dict:
 	parts = [MARKER, HEADING, "", INTRO, "", *entries]
 	if setup_lines:
 		parts += ["", SETUP_HEADING, "", SETUP_INTRO, "", *setup_lines]
+	grant_lines = _grant_marker_lines(existing_body)
+	if grant_lines:
+		parts += ["", *grant_lines]
 	body = "\n".join(parts) + "\n"
 	return {
 		"comment_id": existing.get("id") if existing else None,
@@ -332,6 +364,7 @@ def render(comments: object, decisions: object, source: str) -> dict:
 		"added": len(new_lines),
 		"total": len(entries),
 		"setup_total": len(setup_lines),
+		"new_entries": new_entries,
 	}
 
 

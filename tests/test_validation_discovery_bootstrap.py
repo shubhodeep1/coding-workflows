@@ -1094,6 +1094,215 @@ def test_close_superseded_recheck_failure_closes_nothing() -> None:
 	executor.assert_consumed()
 
 
+# Issue #10742: a repo that ships its own scripts/run_validation_repo_checks.sh
+# (not the onboarding placeholder) is seeded as python-mongo-repo-checks even
+# when codex proposes python-mongo-flask.
+REPO_CHECKS_STUB_PATH = REPO_ROOT / "examples" / "validation-fixtures" / "run_validation_repo_checks.sh"
+
+FLASK_COMMAND_ENTRY_MANIFEST = """# codex: GET probe can never pass, every GET answers 404
+type: python-mongo-flask
+entry: "python app.py"
+port: 8000
+services:
+  - mongo:7
+slots:
+  project_name: mongo-explorer
+  canary_tools:
+    - python3
+    - curl
+  tap_plan: 2
+"""
+
+VALID_FLASK_MANIFEST = """type: python-mongo-flask
+entry: app.py
+port: 8000
+slots:
+  project_name: demo-flask
+  canary_tools:
+    - python3
+    - curl
+"""
+
+REAL_REPO_CHECKS_SCRIPT = """#!/usr/bin/env bash
+set -euo pipefail
+python3 -m pytest -q tests
+"""
+
+
+def _write_repo_checks_script(clone_dir: Path, content: bytes) -> Path:
+	script = clone_dir / "scripts" / "run_validation_repo_checks.sh"
+	script.parent.mkdir(parents=True, exist_ok=True)
+	script.write_bytes(content)
+	return script
+
+
+def _discover_with_stub(
+	clone_dir: Path,
+	codex_stdout: str,
+	*,
+	stub_path: Path | None = REPO_CHECKS_STUB_PATH,
+) -> tuple["discovery.DiscoveryResult", str]:
+	import contextlib
+	import io
+
+	executor = FakeExecutor([PlannedRun(ISOLATED_CODEX_PREFIX, stdout=codex_stdout)])
+	captured = io.StringIO()
+	kwargs = {}
+	if stub_path is not None:
+		kwargs["stub_entry_script_source"] = stub_path
+	with contextlib.redirect_stdout(captured):
+		result = discovery.discover_manifest_via_codex(
+			clone_dir=clone_dir,
+			prompt_path=PROMPT_PATH,
+			schema_path=SCHEMA_PATH,
+			model="openai/gpt-5.4",
+			reasoning_effort="xhigh",
+			attempts=1,
+			executor=executor,
+			sleep_fn=lambda _seconds: None,
+			engine_resolver=lambda: "codex",
+			repository="shubhodeep1/mongo-explorer",
+			**kwargs,
+		)
+	executor.assert_consumed()
+	return result, captured.getvalue()
+
+
+def test_discovery_overrides_flask_to_repo_checks_when_real_script_shipped() -> None:
+	import yaml
+
+	for codex_stdout in (FLASK_COMMAND_ENTRY_MANIFEST, VALID_FLASK_MANIFEST):
+		with tempfile.TemporaryDirectory(prefix="discovery-override-") as td:
+			clone_dir = Path(td)
+			_write_repo_checks_script(clone_dir, REAL_REPO_CHECKS_SCRIPT.encode("utf-8"))
+			result, stdout = _discover_with_stub(clone_dir, codex_stdout)
+			assert result.outcome == "success", result.failure_reason
+			assert result.parsed_manifest is not None
+			assert result.parsed_manifest["type"] == "python-mongo-repo-checks"
+			assert "entry" not in result.parsed_manifest
+			assert result.parsed_manifest["custom_tests"] == ["bash scripts/run_validation_repo_checks.sh"]
+			assert result.manifest_yaml is not None
+			assert result.manifest_yaml.startswith(
+				"# type set to python-mongo-repo-checks by discovery: the repository ships its own "
+				"scripts/run_validation_repo_checks.sh (codex proposed python-mongo-flask)\n"
+			)
+			reparsed = yaml.safe_load(result.manifest_yaml)
+			assert list(reparsed)[:2] == ["type", "custom_tests"]
+			assert reparsed["slots"] == yaml.safe_load(codex_stdout)["slots"]
+			assert reparsed["port"] == 8000
+			assert (
+				"VALIDATION_DISCOVERY_FAMILY_OVERRIDE repository=shubhodeep1/mongo-explorer "
+				"from=python-mongo-flask to=python-mongo-repo-checks reason=repo_checks_script_present"
+			) in stdout.splitlines()
+
+
+def test_apply_repo_checks_family_override_replaces_existing_custom_tests_in_place() -> None:
+	import yaml
+
+	text = VALID_FLASK_MANIFEST + "custom_tests:\n  - python app.py --selftest\nskip_tests: []\n"
+	rewritten = discovery.apply_repo_checks_family_override(text)
+	assert rewritten is not None
+	parsed = yaml.safe_load(rewritten)
+	assert list(parsed) == ["type", "port", "slots", "custom_tests", "skip_tests"]
+	assert parsed["custom_tests"] == ["bash scripts/run_validation_repo_checks.sh"]
+	assert discovery.apply_repo_checks_family_override(VALID_NODE_RUNTIME_MANIFEST) is None
+	assert discovery.apply_repo_checks_family_override("type: [unclosed\n") is None
+	assert discovery.apply_repo_checks_family_override("x" * 12001) is None
+
+
+def test_discovery_keeps_flask_when_script_is_placeholder() -> None:
+	stub_bytes = REPO_CHECKS_STUB_PATH.read_bytes()
+	crlf_copy = stub_bytes.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+	assert crlf_copy != stub_bytes
+	for content in (stub_bytes, crlf_copy):
+		with tempfile.TemporaryDirectory(prefix="discovery-placeholder-") as td:
+			clone_dir = Path(td)
+			_write_repo_checks_script(clone_dir, content)
+			assert discovery.consumer_ships_repo_checks_script(clone_dir, REPO_CHECKS_STUB_PATH) is False
+			result, stdout = _discover_with_stub(clone_dir, VALID_FLASK_MANIFEST)
+			assert result.outcome == "success", result.failure_reason
+			assert result.parsed_manifest is not None
+			assert result.parsed_manifest["type"] == "python-mongo-flask"
+			assert result.parsed_manifest["entry"] == "app.py"
+			assert "VALIDATION_DISCOVERY_FAMILY_OVERRIDE" not in stdout
+
+
+def test_discovery_keeps_flask_when_script_missing() -> None:
+	with tempfile.TemporaryDirectory(prefix="discovery-missing-") as td:
+		clone_dir = Path(td)
+		assert discovery.consumer_ships_repo_checks_script(clone_dir, REPO_CHECKS_STUB_PATH) is False
+		result, stdout = _discover_with_stub(clone_dir, VALID_FLASK_MANIFEST)
+		assert result.outcome == "success", result.failure_reason
+		assert result.parsed_manifest is not None
+		assert result.parsed_manifest["type"] == "python-mongo-flask"
+		assert "VALIDATION_DISCOVERY_FAMILY_OVERRIDE" not in stdout
+
+	# A symlink at the script path (here to a real script outside the clone)
+	# is refused and never read.
+	with tempfile.TemporaryDirectory(prefix="discovery-symlink-") as td:
+		root = Path(td)
+		clone_dir = root / "clone"
+		clone_dir.mkdir()
+		outside = root / "outside.sh"
+		outside.write_text(REAL_REPO_CHECKS_SCRIPT, encoding="utf-8")
+		link = clone_dir / "scripts" / "run_validation_repo_checks.sh"
+		link.parent.mkdir(parents=True)
+		link.symlink_to(outside)
+		assert discovery.consumer_ships_repo_checks_script(clone_dir, REPO_CHECKS_STUB_PATH) is False
+		result, stdout = _discover_with_stub(clone_dir, VALID_FLASK_MANIFEST)
+		assert result.parsed_manifest is not None
+		assert result.parsed_manifest["type"] == "python-mongo-flask"
+		assert "VALIDATION_DISCOVERY_FAMILY_OVERRIDE" not in stdout
+
+
+def test_oversized_repo_checks_script_keeps_discovered_family() -> None:
+	# A script past the read cap cannot be fully scanned for the placeholder
+	# marker, so it never triggers the family override.
+	with tempfile.TemporaryDirectory(prefix="discovery-oversized-") as td:
+		clone_dir = Path(td)
+		content = REAL_REPO_CHECKS_SCRIPT.encode("utf-8")
+		content += b"#" * (discovery.REPO_CHECKS_SCRIPT_READ_CAP_BYTES + 1 - len(content))
+		_write_repo_checks_script(clone_dir, content)
+		assert discovery.consumer_ships_repo_checks_script(clone_dir, REPO_CHECKS_STUB_PATH) is False
+
+
+def test_discover_prompt_describes_flask_entry_as_app_target() -> None:
+	for rel in ("prompts/mode-validate-discover.txt", "prompts/_templates/mode-validate-discover.txt"):
+		text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+		assert "MUST be a Flask app target, never a shell command" in text, rel
+
+
+def test_discovery_never_overrides_non_flask_type() -> None:
+	with tempfile.TemporaryDirectory(prefix="discovery-nonflask-") as td:
+		clone_dir = Path(td)
+		_write_repo_checks_script(clone_dir, REAL_REPO_CHECKS_SCRIPT.encode("utf-8"))
+		assert discovery.consumer_ships_repo_checks_script(clone_dir, REPO_CHECKS_STUB_PATH) is True
+		result, stdout = _discover_with_stub(clone_dir, VALID_NODE_RUNTIME_MANIFEST)
+		assert result.outcome == "success", result.failure_reason
+		assert result.parsed_manifest is not None
+		assert result.parsed_manifest["type"] == "node-runtime"
+		assert result.manifest_yaml == VALID_NODE_RUNTIME_MANIFEST
+		assert "VALIDATION_DISCOVERY_FAMILY_OVERRIDE" not in stdout
+
+
+def test_discovery_without_stub_path_keeps_legacy_behaviour() -> None:
+	with tempfile.TemporaryDirectory(prefix="discovery-nostub-") as td:
+		clone_dir = Path(td)
+		_write_repo_checks_script(clone_dir, REAL_REPO_CHECKS_SCRIPT.encode("utf-8"))
+		assert discovery.consumer_ships_repo_checks_script(clone_dir, None) is False
+		result, stdout = _discover_with_stub(clone_dir, VALID_FLASK_MANIFEST, stub_path=None)
+		assert result.outcome == "success", result.failure_reason
+		assert result.parsed_manifest is not None
+		assert result.parsed_manifest["type"] == "python-mongo-flask"
+		assert "VALIDATION_DISCOVERY_FAMILY_OVERRIDE" not in stdout
+
+
+def test_refresh_runner_passes_stub_to_discovery() -> None:
+	runner_text = (REPO_ROOT / "scripts" / "validation_refresh_runner.py").read_text(encoding="utf-8")
+	assert "stub_entry_script_source=ctx.stub_entry_script_source," in runner_text
+	assert "repository=repository," in runner_text
+
+
 def test_seed_title_prefix_matches_runner_title() -> None:
 	runner_text = (REPO_ROOT / "scripts" / "validation_refresh_runner.py").read_text(encoding="utf-8")
 	assert "{discovery_module.SEED_PR_TITLE_PREFIX} (type: " in runner_text

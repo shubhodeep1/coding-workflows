@@ -1160,7 +1160,10 @@ def test_resolver_gate_runs_after_every_guard_and_before_the_commit() -> None:
 	assert text.rindex('"${SUPPORT_SCRIPTS_DIR}/check_resolver_diff.sh" \\', 0, call) < call
 	assert text.rindex("verify_resolver_index_complete_or_fail", 0, call) < call
 	assert text.rindex("git diff --cached --quiet", 0, call) < call
-	assert text[call:commit].count("\n") <= 2
+	# Only the combined-resolution gate (issue #10387) sits between them; a
+	# head without combined regions commits whatever the pre-push gate says.
+	assert text[call:commit].count("\n") <= 6
+	assert "_resolver_combined_resolution_gate" in text[call:commit]
 
 
 def test_resolver_gate_repair_contract() -> None:

@@ -204,12 +204,22 @@ def test_extract_failure_point_labels_jobs_that_never_ran_a_step():
 	setup_only = collector.extract_failure_point(
 		[{"name": "build", "conclusion": "failure", "steps": [{"name": "Set up job", "conclusion": "success"}]}]
 	)
-	assert setup_only == {"job_name": "build", "step_name": None}
+	assert setup_only == {
+		"job_name": "build",
+		"step_name": None,
+		"terminal_step": "Set up job",
+		"terminal_step_conclusion": "success",
+	}
 
 	startup = collector.extract_failure_point(
 		[{"name": "build", "conclusion": "failure", "steps": [{"name": "a", "conclusion": "startup_failure"}]}]
 	)
-	assert startup == {"job_name": "build", "step_name": None}
+	assert startup == {
+		"job_name": "build",
+		"step_name": None,
+		"terminal_step": "a",
+		"terminal_step_conclusion": "startup_failure",
+	}
 
 	precedence = collector.extract_failure_point(
 		[
@@ -3841,6 +3851,889 @@ def test_main_reviewer_findings_on_trusted_run_only():
 	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
 	assert rc == 0
 	assert "reviewer_findings" not in report["runs"][0]
+
+
+def test_normalize_workflow_family_tier1_stem_not_ci():
+	# workflow-optimization-2026-11-28-2 R3: tier1-* consumer workflows keep their stem family.
+	assert collector.normalize_workflow_family("Tier1 CI Doctor", ".github/workflows/tier1-ci-doctor.yml") == "tier1_ci_doctor"
+	assert collector.normalize_workflow_family("Tier1 CI Coach", ".github/workflows/tier1-ci-coach.yml") == "tier1_ci_coach"
+	assert collector.normalize_workflow_family("CI", ".github/workflows/ci.yml") == "ci"
+	assert collector.normalize_workflow_family("CI", None) == "ci"
+	assert collector.normalize_workflow_family("Tier1 CI Doctor", ".github/workflows/internal-tier1-ci-doctor.yml") == "tier1_ci_doctor"
+	assert collector.normalize_workflow_family("Tier1 CI Coach", ".github/workflows/ai-tier1-ci-coach.yml") == "tier1_ci_coach"
+	assert collector.normalize_workflow_family("AI Review Autofix", ".github/workflows/ai-review-autofix.yml") == "review_autofix"
+
+
+# --- RESOLVER_TERMINAL lines (Refs #10290) ---
+
+_RT_FULL = (
+	"RESOLVER_TERMINAL run_id=123456 run_attempt=2 pr=42 attempts=3 attempt_ms=1200,3400,5600 "
+	"exit_class=fingerprint rc=1 fp_violations=7 markers=0 fp_tier=strict integration_sync=false"
+)
+_RT_EMPTY_MS = (
+	"RESOLVER_TERMINAL run_id=none run_attempt=none pr=none attempts=0 attempt_ms= "
+	"exit_class=scope rc=1 fp_violations=0 markers=unknown"
+)
+_RT_NONE_MS = (
+	"RESOLVER_TERMINAL run_id=99 run_attempt=1 pr=7 attempts=0 attempt_ms=none "
+	"exit_class=other rc=2 fp_violations=0 markers=unknown foo=bar fp_tier=ratio fp_tier=strict"
+)
+
+
+def test_resolver_terminal_parsed_from_full_logs():
+	full_logs = [
+		{"step_name": "job", "content": f"2026-04-10T12:00:00.1234567Z {_RT_FULL}\n{_RT_EMPTY_MS}\n{_RT_NONE_MS}\n"},
+		# Step-level copy of the same line (different timestamp) counts once.
+		{"step_name": "step", "content": f"2026-04-10T12:00:00.9999999Z {_RT_FULL}\n"},
+		{"step_name": "noise", "content": "\n".join([
+			f"echo '{_RT_FULL}'",
+			"::warning::RESOLVER_TERMINAL exit_class=timeout",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1234 attempt_ms=1 exit_class=timeout rc=1 fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=Bad rc=1 fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=timeout fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=timeout rc=1 fp_violations=0 markers=0 trailing junk!",
+			# exit_class outside the emitter's set is dropped.
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=bogus rc=1 fp_violations=0 markers=0",
+		])},
+		# Tail values outside their allowlist are not stored.
+		{"step_name": "tail", "content": "RESOLVER_TERMINAL run_id=5 run_attempt=1 pr=5 attempts=1 attempt_ms=1 exit_class=ok rc=0 fp_violations=0 markers=0 fp_tier=bogus integration_sync=yes\n"},
+	]
+	entries = collector._resolver_terminal_from_full_logs(full_logs)
+	assert entries == [
+		{"pr": 42, "attempts": 3, "exit_class": "fingerprint", "rc": 1, "fp_violations": 7, "markers": 0, "fp_tier": "strict", "integration_sync": "false"},
+		{"pr": None, "attempts": 0, "exit_class": "scope", "rc": 1, "fp_violations": 0, "markers": None},
+		{"pr": 7, "attempts": 0, "exit_class": "other", "rc": 2, "fp_violations": 0, "markers": None, "fp_tier": "ratio"},
+		{"pr": 5, "attempts": 1, "exit_class": "ok", "rc": 0, "fp_violations": 0, "markers": 0},
+	]
+	assert collector._resolver_terminal_from_full_logs(None) == []
+	many = [{"step_name": "s", "content": "\n".join(
+		f"RESOLVER_TERMINAL run_id={n} run_attempt=1 pr=1 attempts=1 attempt_ms=10 exit_class=timeout rc=1 fp_violations=0 markers=0"
+		for n in range(40)
+	)}]
+	assert len(collector._resolver_terminal_from_full_logs(many)) == collector.RESOLVER_TERMINAL_MAX_PER_RUN
+
+
+def test_apply_resolver_terminal_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_RT_FULL}\n"}]
+	entries = collector._resolver_terminal_from_full_logs(full_logs)
+	assert entries and entries[0]["exit_class"] == "fingerprint"
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_resolver_terminal_from_full_logs(trusted, full_logs)
+	assert trusted["resolver_terminal"] == entries
+	fork = {"origin_trust": "fork", "resolver_terminal": [{"stale": True}]}
+	collector._apply_resolver_terminal_from_full_logs(fork, full_logs)
+	assert "resolver_terminal" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_resolver_terminal_from_full_logs(excluded, full_logs)
+	assert "resolver_terminal" not in excluded
+	quiet = {"origin_trust": "trusted"}
+	collector._apply_resolver_terminal_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "resolver_terminal" not in quiet
+	row = {"origin_trust": "fork", "resolver_terminal": entries}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "resolver_terminal" not in row
+	assert collector._cached_resolver_terminal({"resolver_terminal": entries}) == entries
+	assert collector._cached_resolver_terminal({"resolver_terminal": "x"}) is None
+	# Cached entries are re-validated: bad tokens, types or bounds drop the entry
+	# (or just a bad tail value), and unknown keys are not carried.
+	poisoned = [
+		dict(entries[0], extra="x" * 500),
+		dict(entries[0], exit_class="bogus"),
+		dict(entries[0], rc="1"),
+		dict(entries[0], attempts=-1),
+		dict(entries[0], fp_violations=True),
+		dict(entries[0], fp_tier="bogus", integration_sync="yes"),
+		"not-a-dict",
+	]
+	base = {key: entries[0][key] for key in ("pr", "attempts", "exit_class", "rc", "fp_violations", "markers")}
+	assert collector._cached_resolver_terminal({"resolver_terminal": poisoned}) == [entries[0], base]
+	assert collector._cached_resolver_terminal(None) is None
+
+
+def test_main_resolver_terminal_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_RT_FULL}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["resolver_terminal"][0]["exit_class"] == "fingerprint"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "resolver_terminal" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "resolver_terminal" not in report["runs"][0]
+
+
+def test_reviewer_findings_flagged_by_missing_counts_parsed():
+	# Refs #10378: optional issues/empty/unmatched counts on the unavailable form.
+	new_line = (
+		"REVIEWER_FINDINGS pr=42 round=3 reviewer=x-ai/grok-5 outcome=unavailable "
+		"reason=flagged_by_missing issues=3 empty=1 unmatched=2"
+	)
+	expected = {
+		"pr": 42, "round": "3", "reviewer": "x-ai/grok-5", "outcome": "unavailable",
+		"reason": "flagged_by_missing", "issues": 3, "empty": 1, "unmatched": 2,
+	}
+	# Old-format line: no count keys.
+	old_entries = collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": f"{_RF_UNAVAILABLE}\n"}])
+	assert old_entries == [{"pr": None, "round": "unknown", "reviewer": "x-ai_grok-5", "outcome": "unavailable", "reason": "flagged_by_missing"}]
+	for key in ("issues", "empty", "unmatched"):
+		assert key not in old_entries[0]
+	# New-format line, with and without an Actions timestamp.
+	for content in (f"{new_line}\n", f"2026-04-10T12:00:00.1234567Z {new_line}\n"):
+		assert collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": content}]) == [expected]
+	# Bad counts make the whole line fail to match.
+	prefix = "REVIEWER_FINDINGS pr=42 round=3 reviewer=x-ai/grok-5 outcome=unavailable reason=flagged_by_missing"
+	for tail in (
+		" issues=abc empty=1 unmatched=2",
+		" issues=123456 empty=1 unmatched=2",
+		" issues=1 empty=2",
+		" empty=1 issues=3 unmatched=2",
+		" issues=-1 empty=1 unmatched=2",
+		" issues=3 empty=1 unmatched=2 extra=1",
+		" issues=3 empty=1 unmatched=",
+	):
+		assert collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": prefix + tail + "\n"}]) == [], tail
+	# Cached rows keep the new keys.
+	assert collector._cached_reviewer_findings({"reviewer_findings": [expected]}) == [expected]
+
+
+# AI_MEMORY_TELEMETRY per-run summary (issue #10396, Refs #10290).
+_AM_HIT = 'AI_MEMORY_TELEMETRY: {"estimated_tokens": 500, "keyword_method": "llm", "ok": true, "op": "retrieve", "records_selected": 3}'
+_AM_MISS = 'AI_MEMORY_TELEMETRY: {"estimated_tokens": 0, "keyword_method": "plain", "ok": true, "op": "retrieve", "records_selected": 0}'
+_AM_DISABLED = 'AI_MEMORY_TELEMETRY: {"enabled":false,"fail_open":false,"op":"retrieve","records_selected":0}'
+_AM_FAIL_OPEN = 'AI_MEMORY_TELEMETRY: {"fail_open":true,"ok":false,"op":"record-run-event"}'
+_AM_PUSH = 'AI_MEMORY_TELEMETRY: {"did_push": true, "ok": true, "op": "record-run-event", "push_attempts": 4}'
+_AM_NONE = 'AI_MEMORY_TELEMETRY: {"keyword_method": "none", "ok": true, "op": "retrieve", "records_selected": 0}'
+
+
+def test_ai_memory_telemetry_parsed_from_full_logs():
+	full_logs = [
+		# Job-level copies (different timestamps) of descendant step lines count once.
+		{"step_name": "job", "content": f"2026-04-10T12:00:00.1111111Z {_AM_HIT}\n2026-04-10T12:00:01.1111111Z {_AM_DISABLED}\n"},
+		{"step_name": "job/step", "content": f"2026-04-10T12:00:00.9999999Z {_AM_HIT}\n"},
+		# Two identical real events in sibling steps both count.
+		{"step_name": "job/a", "content": f"{_AM_DISABLED}\n"},
+		{"step_name": "job/b", "content": f"{_AM_DISABLED}\n"},
+		{"step_name": "other", "content": "\n".join(["noise", _AM_MISS, _AM_FAIL_OPEN, _AM_PUSH, _AM_NONE]) + "\n"},
+	]
+	assert collector._ai_memory_from_full_logs(full_logs) == {
+		"ops": 7,
+		"retrieve": 5,
+		"retrieve_hits": 1,
+		"retrieve_tokens_sum": 500,
+		"retrieve_unavailable": 0,
+		"unavailable": 0,
+		"fail_open": 1,
+		"disabled": 2,
+		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
+		"push_retries_max": 3,
+	}
+	assert collector._ai_memory_from_full_logs(None) is None
+	assert collector._ai_memory_from_full_logs([]) is None
+	assert collector._ai_memory_from_full_logs([{"step_name": "s", "content": "nothing here\n"}]) is None
+
+
+def test_ai_memory_telemetry_rejects_malformed_and_oversized():
+	oversized = 'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1, "pad": "' + ("x" * 5000) + '"}'
+	assert len(oversized.encode("utf-8")) > collector.AI_MEMORY_TELEMETRY_MAX_LINE_BYTES
+	bad_lines = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1',
+		'AI_MEMORY_TELEMETRY: {not json}',
+		'AI_MEMORY_TELEMETRY: ["op", "retrieve"]',
+		'AI_MEMORY_TELEMETRY: {"records_selected": 1}',
+		'AI_MEMORY_TELEMETRY: {"op": "Op!", "records_selected": 1}',
+		'AI_MEMORY_TELEMETRY: {"op": 7}',
+		f"::warning::{_AM_HIT}",
+		f"echo '{_AM_HIT}'",
+		f"+ echo {_AM_HIT}",
+		oversized,
+	]
+	for line in bad_lines:
+		assert collector._ai_memory_telemetry_payload(line) is None, line[:80]
+	bad_run = [{"step_name": "s", "content": "\n".join(bad_lines) + "\n"}]
+	assert collector._ai_memory_from_full_logs(bad_run) is None
+	# Bad field values are dropped, but a valid op still counts toward ops.
+	typed_lines = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": true, "estimated_tokens": 1.5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1.5, "estimated_tokens": -4}',
+		'AI_MEMORY_TELEMETRY: {"op": "promote", "keyword_method": "regex", "fail_open": "true", "enabled": 0, "push_attempts": 99999999999}',
+	]
+	summary = collector._ai_memory_from_full_logs(
+		[{"step_name": "s", "content": "\n".join(bad_lines + typed_lines) + "\n"}]
+	)
+	assert summary == {
+		"ops": 3,
+		"retrieve": 2,
+		"retrieve_hits": 0,
+		"retrieve_tokens_sum": 0,
+		"retrieve_unavailable": 0,
+		"unavailable": 0,
+		"fail_open": 0,
+		"disabled": 0,
+		"keyword_method": {"llm": 0, "plain": 0, "none": 0},
+		"push_retries_max": 0,
+	}
+	assert collector._ai_memory_telemetry_payload(typed_lines[2]) == {"op": "promote"}
+	assert collector._ai_memory_telemetry_payload(None) is None
+	# Trailing whitespace padding cannot evade the byte cap; a line terminator is not counted.
+	short_line = 'AI_MEMORY_TELEMETRY: {"op": "retrieve"}'
+	assert collector._ai_memory_telemetry_payload(short_line + " " * 5000) is None
+	assert collector._ai_memory_telemetry_payload(short_line + "\r\n") == {"op": "retrieve"}
+
+
+def test_ai_memory_telemetry_separates_read_outages_from_kill_switch():
+	# scripts/ai_memory.py emits enabled=false for the kill switch and for read outages.
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "disabled", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "branch_unavailable", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "git_error", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "bogus", "ok": true, "op": "retrieve"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "miss_reason": "no_eligible_records", "ok": true, "op": "retrieve", "records_selected": 0}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["retrieve"] == 5
+	# Kill switch plus the unknown reason (treated like a reason-less older emitter).
+	assert summary["disabled"] == 2
+	assert summary["retrieve_unavailable"] == 2
+	assert summary["unavailable"] == 2
+	assert collector._ai_memory_telemetry_payload(lines[3]) == {"ok": True, "enabled": False, "op": "retrieve"}
+
+
+def test_ai_memory_telemetry_warning_outages_are_not_disabled():
+	# scripts/ai_memory.py review/search/export report a read outage as enabled=false plus warning.
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "review", "stale_count": 0, "warning": "branch_unavailable"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "search", "result_count": 0, "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "export", "record_count": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "prune", "warning": "prune_write_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "search", "warning": "branch_unavailable"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["unavailable"] == 2
+	assert summary["retrieve_unavailable"] == 0
+	# Kill switch (no warning) and an unknown warning token still count as disabled.
+	assert summary["disabled"] == 2
+	assert collector._ai_memory_telemetry_payload(lines[3]) == {"ok": True, "enabled": False, "op": "prune"}
+	assert collector._ai_memory_telemetry_payload(lines[0])["warning"] == "branch_unavailable"
+
+
+def test_ai_memory_telemetry_enabled_git_error_outages_count_as_unavailable():
+	# processed-command-check/-list and clarify-loop-guard report a git read failure
+	# as enabled=true, ok=false, warning=git_error (scripts/ai_memory.py).
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "error": "git_error", "exists": false, "ok": false, "op": "processed-command-check", "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"count": 0, "enabled": true, "error": "git_error", "ok": false, "op": "processed-command-list", "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "error": "git_error", "ok": false, "op": "clarify-loop-guard", "warning": "git_error"}',
+		# ok=true with an outage token, and ok=false with an unknown token, do not count.
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "search", "warning": "branch_unavailable"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": false, "op": "search", "warning": "prune_write_failed"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["unavailable"] == 3
+	assert summary["retrieve_unavailable"] == 0
+	assert summary["disabled"] == 0
+
+
+def test_ai_memory_telemetry_read_failed_warnings_count_as_unavailable():
+	# review/search/export report a non-missing-branch read failure as
+	# enabled=true, ok=true, warning=<op>_read_failed (scripts/ai_memory.py).
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "review", "since": "7d", "stale_count": 0, "warning": "review_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "method": "keyword", "ok": true, "op": "search", "result_count": 0, "warning": "search_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "export", "record_count": 0, "warning": "export_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "history", "warning": "history_read_failed"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 4
+	assert summary["unavailable"] == 3
+	assert summary["retrieve_unavailable"] == 0
+	assert summary["disabled"] == 0
+	assert collector._ai_memory_telemetry_payload(lines[0])["warning"] == "review_read_failed"
+	assert "warning" not in collector._ai_memory_telemetry_payload(lines[3])
+
+
+def test_apply_ai_memory_telemetry_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_AM_HIT}\n"}]
+	summary = collector._ai_memory_from_full_logs(full_logs)
+	assert summary is not None and summary["retrieve_hits"] == 1
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_ai_memory_from_full_logs(trusted, full_logs)
+	assert trusted["ai_memory"] == summary
+	fork = {"origin_trust": "fork", "ai_memory": {"ops": 9}}
+	collector._apply_ai_memory_from_full_logs(fork, full_logs)
+	assert "ai_memory" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_ai_memory_from_full_logs(excluded, full_logs)
+	assert "ai_memory" not in excluded
+	quiet = {"origin_trust": "trusted", "ai_memory": {"ops": 1}}
+	collector._apply_ai_memory_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "ai_memory" not in quiet
+	row = {"origin_trust": "fork", "ai_memory": summary}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "ai_memory" not in row
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	poisoned = {
+		"ops": 2, "retrieve": -1, "fail_open": True, "disabled": "3", "extra": 5,
+		"keyword_method": {"llm": 1, "regex": 9, "plain": "3"},
+	}
+	assert collector._cached_ai_memory({"ai_memory": poisoned}) == {
+		"ops": 2,
+		"retrieve": 0,
+		"retrieve_hits": 0,
+		"retrieve_tokens_sum": 0,
+		"retrieve_unavailable": 0,
+		"unavailable": 0,
+		"fail_open": 0,
+		"disabled": 0,
+		"push_retries_max": 0,
+		"keyword_method": {"llm": 1, "plain": 0, "none": 0},
+	}
+	# Cached counters above the summed per-run bound are rejected, not clamped.
+	oversized_cache = {"ops": 3, "retrieve_tokens_sum": collector.AI_MEMORY_SUMMARY_MAX_INT + 1}
+	assert collector._cached_ai_memory({"ai_memory": oversized_cache})["retrieve_tokens_sum"] == 0
+	assert collector._cached_ai_memory({"ai_memory": {"ops": 10**100}}) is None
+	assert collector._cached_ai_memory({"ai_memory": {"ops": 0}}) is None
+	assert collector._cached_ai_memory({"ai_memory": "x"}) is None
+	assert collector._cached_ai_memory({}) is None
+	assert collector._cached_ai_memory(None) is None
+	copied = collector._copy_ai_memory(summary)
+	copied["keyword_method"]["llm"] = 99
+	assert summary["keyword_method"]["llm"] == 1
+
+
+def test_main_ai_memory_telemetry_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_AM_HIT}\n2026-04-10T12:00:01.0000000Z {_AM_MISS}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	ai_memory = report["runs"][0]["ai_memory"]
+	assert ai_memory["ops"] == 2
+	assert ai_memory["retrieve"] == 2
+	assert ai_memory["retrieve_hits"] == 1
+	assert ai_memory["keyword_method"] == {"llm": 1, "plain": 1, "none": 0}
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "ai_memory" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "ai_memory" not in report["runs"][0]
+
+
+def _runner_wait_run(family: str = "ci", conclusion: str = "failure") -> dict:
+	return {
+		"id": 4242,
+		"name": "CI",
+		"path": ".github/workflows/ci.yml",
+		"_workflow_family": family,
+		"status": "completed",
+		"conclusion": conclusion,
+		"event": "push",
+		"run_attempt": 1,
+		"head_repository": {"full_name": "owner/repo"},
+		"created_at": "2026-11-28T10:00:00Z",
+		"run_started_at": "2026-11-28T10:00:00Z",
+		"updated_at": "2026-11-28T10:10:00Z",
+	}
+
+
+def _runner_wait_job(created_at, started_at, name: str = "job") -> dict:
+	job = {"name": name, "conclusion": "success", "steps": []}
+	if created_at is not None:
+		job["created_at"] = created_at
+	if started_at is not None:
+		job["started_at"] = started_at
+	return job
+
+
+def test_runner_wait_two_jobs_max_and_sum() -> None:
+	jobs = [
+		_runner_wait_job("2026-11-28T10:00:00Z", "2026-11-28T10:00:30Z", "a"),
+		_runner_wait_job("2026-11-28T10:01:00Z", "2026-11-28T10:04:37Z", "b"),
+	]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 217
+	assert row["runner_wait_seconds_sum"] == 247
+	assert isinstance(row["runner_wait_seconds_max"], int)
+	assert isinstance(row["runner_wait_seconds_sum"], int)
+	assert row["duration_seconds"] == 600
+
+
+def test_runner_wait_ignores_missing_started_at() -> None:
+	jobs = [
+		_runner_wait_job("2026-11-28T10:00:00Z", None, "queued"),
+		_runner_wait_job("2026-11-28T10:00:00Z", "not-a-timestamp", "garbled"),
+		_runner_wait_job(None, "2026-11-28T10:00:05Z", "no-created"),
+		_runner_wait_job("2026-11-28T10:00:00Z", "2026-11-28T10:00:12Z", "valid"),
+	]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 12
+	assert row["runner_wait_seconds_sum"] == 12
+
+	assert collector._runner_wait_from_jobs(["not-a-dict", *jobs]) == {
+		"runner_wait_seconds_max": 12,
+		"runner_wait_seconds_sum": 12,
+	}
+
+	invalid_only = jobs[:3]
+	row_invalid = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=invalid_only)
+	assert "runner_wait_seconds_max" not in row_invalid
+	assert "runner_wait_seconds_sum" not in row_invalid
+
+
+def test_runner_wait_clamps_negative_to_zero() -> None:
+	jobs = [_runner_wait_job("2026-11-28T10:00:30Z", "2026-11-28T10:00:00Z")]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 0
+	assert row["runner_wait_seconds_sum"] == 0
+
+
+def test_runner_wait_omitted_without_jobs_payload() -> None:
+	run = _runner_wait_run(conclusion="success")
+	row = collector.compute_run_metrics("owner/repo", run, jobs=[])
+	assert "runner_wait_seconds_max" not in row
+	assert "runner_wait_seconds_sum" not in row
+	assert row["duration_seconds"] == 600
+
+
+def test_runner_wait_family_aggregate() -> None:
+	runs = [
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 10, "runner_wait_seconds_sum": 10},
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 20, "runner_wait_seconds_sum": 30},
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 217, "runner_wait_seconds_sum": 217},
+		{"workflow_family": "review", "conclusion": "cancelled", "duration_seconds": 10, "runner_wait_seconds_max": 5, "runner_wait_seconds_sum": 5},
+		{"workflow_family": "review", "conclusion": "success", "duration_seconds": 10},
+		{"workflow_family": "plan", "conclusion": "success", "duration_seconds": 10},
+		{"workflow_family": "plan", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": True},
+	]
+	report = collector.build_report(["owner/repo"], runs, [])
+	by_family = report["summary"]["runner_wait_by_family"]
+	assert set(by_family) == {"ci", "review"}
+	assert by_family["ci"] == {
+		"runs": 3,
+		"p50_runner_wait_seconds": 20.0,
+		"p95_runner_wait_seconds": 217.0,
+	}
+	assert by_family["review"] == {
+		"runs": 1,
+		"p50_runner_wait_seconds": 5.0,
+		"p95_runner_wait_seconds": 5.0,
+	}
+	assert report["summary"]["p50_duration_seconds"] == 10.0
+	empty = collector.build_report(["owner/repo"], [], [])
+	assert empty["summary"]["runner_wait_by_family"] == {}
+
+
+
+def test_extract_failure_point_attributes_terminal_step_when_no_step_failed():
+	cancelled = collector.extract_failure_point(
+		[
+			{
+				"name": "review / codex-agent",
+				"conclusion": "failure",
+				"steps": [
+					{"name": "Set up job", "conclusion": "success"},
+					{"name": "Run codex", "conclusion": "cancelled"},
+					{"name": "Post job cleanup", "conclusion": "skipped"},
+				],
+			}
+		]
+	)
+	assert cancelled == {
+		"job_name": "review / codex-agent",
+		"step_name": None,
+		"terminal_step": "Run codex",
+		"terminal_step_conclusion": "cancelled",
+	}
+
+	timed_out = collector.extract_failure_point(
+		[
+			{
+				"name": "build",
+				"conclusion": "failure",
+				"steps": [
+					{"name": "checkout", "conclusion": "success"},
+					{"name": "compile", "conclusion": "TIMED_OUT"},
+					{"name": "upload", "conclusion": "success"},
+					{"name": "never", "conclusion": None},
+				],
+			}
+		]
+	)
+	assert timed_out["step_name"] is None
+	assert timed_out["terminal_step"] == "compile"
+	assert timed_out["terminal_step_conclusion"] == "timed_out"
+
+
+def test_extract_failure_point_terminal_step_falls_back_to_last_ran_step():
+	point = collector.extract_failure_point(
+		[
+			{
+				"name": "build",
+				"conclusion": "failure",
+				"steps": [
+					{"name": "first", "conclusion": "success"},
+					{"name": "second", "conclusion": "Success"},
+					{"name": "third", "conclusion": "skipped"},
+					{"name": "fourth", "conclusion": None},
+				],
+			}
+		]
+	)
+	assert point == {
+		"job_name": "build",
+		"step_name": None,
+		"terminal_step": "second",
+		"terminal_step_conclusion": "success",
+	}
+	assert collector._terminal_step_of_job({"steps": [{"name": "a", "conclusion": "skipped"}]}) == (None, None)
+	assert collector._terminal_step_of_job({"steps": None}) == (None, None)
+	assert collector._terminal_step_of_job(
+		{"steps": [{"name": "x", "conclusion": "cancelled"}, "not-a-dict"]}
+	) == ("x", "cancelled")
+
+
+def test_extract_failure_point_real_failed_step_and_pre_runner_omit_terminal_step():
+	real = collector.extract_failure_point(
+		[
+			{
+				"name": "lint",
+				"conclusion": "failure",
+				"steps": [
+					{"name": "setup", "conclusion": "success"},
+					{"name": "run lint", "conclusion": "failure"},
+					{"name": "cleanup", "conclusion": "cancelled"},
+				],
+			}
+		]
+	)
+	assert real == {"job_name": "lint", "step_name": "run lint"}
+	pre_runner = collector.extract_failure_point([{"name": "build", "conclusion": "failure", "steps": []}])
+	assert pre_runner == {"job_name": "build", "step_name": "pre_runner_failure"}
+	assert collector.extract_failure_point([]) == {"job_name": None, "step_name": None}
+
+
+def _terminal_step_test_run(run_id: int, **overrides: object) -> dict:
+	run = {
+		"id": run_id,
+		"name": "AI Review Autofix",
+		"path": ".github/workflows/review_autofix.yml",
+		"status": "completed",
+		"conclusion": "failure",
+		"event": "push",
+		"run_attempt": 1,
+		"created_at": "2026-04-10T13:00:00Z",
+		"run_started_at": "2026-04-10T13:00:30Z",
+		"updated_at": "2026-04-10T13:05:30Z",
+		"_workflow_family": "review_autofix",
+	}
+	run.update(overrides)
+	return run
+
+
+_TERMINAL_STEP_TEST_JOBS = [
+	{
+		"name": "review / codex-agent",
+		"conclusion": "failure",
+		"steps": [
+			{"name": "Set up job", "conclusion": "success"},
+			{"name": "Run codex", "conclusion": "cancelled"},
+			{"name": "Post job cleanup", "conclusion": "skipped"},
+		],
+	}
+]
+
+
+def test_symptom_step_mirrors_terminal_step_only_when_step_name_none():
+	run = _terminal_step_test_run(701)
+	row = collector.compute_run_metrics("owner/repo", run, jobs=_TERMINAL_STEP_TEST_JOBS)
+	assert row["failure_point"]["step_name"] is None
+	assert row["failure_point"]["terminal_step"] == "Run codex"
+	assert row["symptom_step"] == "Run codex"
+
+	real = collector.compute_run_metrics(
+		"owner/repo",
+		run,
+		jobs=[{"name": "lint", "conclusion": "failure", "steps": [{"name": "run lint", "conclusion": "failure"}]}],
+	)
+	assert real["symptom_step"] == "run lint"
+	assert collector._symptom_step_from_row(
+		{"failure_point": {"job_name": "j", "step_name": "s", "terminal_step": "t"}}
+	) == "s"
+	assert collector._symptom_step_from_row(
+		{"failure_point": {"job_name": "j", "step_name": None, "terminal_step": "t"}}
+	) == "t"
+	# A tampered non-string cached terminal_step never reaches symptom_step.
+	assert collector._symptom_step_from_row(
+		{"failure_point": {"job_name": "j", "step_name": None, "terminal_step": ["x"]}}
+	) is None
+	assert collector._symptom_step_from_row({"failure_point": None}) is None
+
+	trusted = dict(row, origin_trust="trusted")
+	collector._apply_root_failure_class_from_full_logs(trusted, [])
+	assert trusted["symptom_step"] == "Run codex"
+
+	fork = dict(row, origin_trust="fork")
+	fork["failure_point"] = dict(row["failure_point"])
+	collector._apply_root_failure_class_from_full_logs(fork, [])
+	assert fork["symptom_step"] is None
+	assert collector._apply_untrusted_origin_exclusion(fork) is True
+	assert fork["failure_point"] == {"job_name": None, "step_name": None}
+	assert fork["symptom_step"] is None
+
+
+def test_cached_row_needs_terminal_step_backfill_gate():
+	gate = collector._cached_row_needs_terminal_step_backfill
+	failure_run = _terminal_step_test_run(702)
+	stale = {"failure_point": {"job_name": "review / codex-agent", "step_name": None}}
+	assert gate(failure_run, stale, 0) is True
+	assert gate(failure_run, stale, collector.WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION) is False
+	assert gate(_terminal_step_test_run(702, conclusion="success"), stale, 0) is False
+	assert gate(_terminal_step_test_run(702, conclusion="cancelled"), stale, 0) is False
+	assert gate(_terminal_step_test_run(0), stale, 0) is False
+	assert gate(failure_run, None, 0) is False
+	assert gate(failure_run, {"failure_point": None}, 0) is False
+	assert gate(failure_run, {"failure_point": {"job_name": "lint", "step_name": "run lint"}}, 0) is False
+	assert gate(failure_run, {"failure_point": {"job_name": "b", "step_name": "pre_runner_failure"}}, 0) is False
+	assert gate(failure_run, {"failure_point": {"job_name": None, "step_name": None}}, 0) is False
+	assert gate(
+		failure_run,
+		{"failure_point": {"job_name": "j", "step_name": None, "terminal_step": None}},
+		0,
+	) is False
+
+
+def _run_main_with_cached_terminal_step_row(
+	cached_row: dict,
+	cached_run: dict,
+	extra_repo_cache: dict,
+	jobs_result: object,
+) -> tuple[dict, dict, dict]:
+	with tempfile.TemporaryDirectory(prefix="collector-terminal-step-cache-test-") as td:
+		report_file = Path(td) / "report.json"
+		repo_cache = {
+			"runs_etag": 'W/"cached"',
+			"runs_window_start": "2026-04-01T00:00:00Z",
+			"jobs_seen_set": [cached_run["id"]],
+			"cancelled_jobs_seen_set": [],
+			"cancelled_failure_point_version": collector.WORKFLOW_LOG_CACHE_CANCELLED_FAILURE_POINT_VERSION,
+			"logs_seen_set": [],
+			"last_updated": "2026-04-11T00:00:00Z",
+			"runs_snapshot": [cached_run],
+			"rows_snapshot": [cached_row],
+		}
+		repo_cache.update(extra_repo_cache)
+		cache_payload = {"schema_version": "v1", "repositories": {"owner/repo": repo_cache}}
+
+		orig_cache_read = collector._cache_read_context
+		orig_cache_write = collector._cache_write_context
+		orig_list_runs = collector.list_runs_for_repo
+		orig_list_jobs = collector.list_jobs_for_run
+
+		calls = {"jobs": 0}
+		persisted: dict[str, dict] = {}
+
+		def fake_cache_read_context(**_: object):
+			return cache_payload, None, None
+
+		def fake_cache_write_context(**kwargs: object):
+			payload = kwargs.get("payload")
+			if isinstance(payload, dict):
+				persisted["payload"] = payload
+			return True
+
+		def fake_list_runs_for_repo(*args: object, **kwargs: object):
+			return [], False, {"not_modified": True, "etag": 'W/"cached"', "status_code": 304}
+
+		def fake_list_jobs_for_run(*args: object, **kwargs: object):
+			calls["jobs"] += 1
+			if isinstance(jobs_result, Exception):
+				raise jobs_result
+			return jobs_result
+
+		collector._cache_read_context = fake_cache_read_context
+		collector._cache_write_context = fake_cache_write_context
+		collector.list_runs_for_repo = fake_list_runs_for_repo
+		collector.list_jobs_for_run = fake_list_jobs_for_run
+		try:
+			rc = collector.main(
+				[
+					"--repo",
+					"owner/repo",
+					"--since",
+					"2026-04-01T00:00:00Z",
+					"--max-log-runs",
+					"0",
+					"--output",
+					str(report_file),
+				]
+			)
+		finally:
+			collector._cache_read_context = orig_cache_read
+			collector._cache_write_context = orig_cache_write
+			collector.list_runs_for_repo = orig_list_runs
+			collector.list_jobs_for_run = orig_list_jobs
+
+		assert rc == 0
+		report = json.loads(report_file.read_text(encoding="utf-8"))
+		return calls, report, persisted["payload"]["repositories"]["owner/repo"]
+
+
+def test_main_refetches_failure_row_for_terminal_step_backfill():
+	cached_run = _terminal_step_test_run(703)
+	stale_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	stale_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	stale_row["symptom_step"] = None
+
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		stale_row, cached_run, {}, _TERMINAL_STEP_TEST_JOBS
+	)
+	assert calls == {"jobs": 1}
+	expected_point = {
+		"job_name": "review / codex-agent",
+		"step_name": None,
+		"terminal_step": "Run codex",
+		"terminal_step_conclusion": "cancelled",
+	}
+	assert report["runs"][0]["failure_point"] == expected_point
+	assert report["runs"][0]["symptom_step"] == "Run codex"
+	assert persisted_repo["terminal_step_failure_point_version"] == 1
+	assert persisted_repo["rows_snapshot"][0]["failure_point"] == expected_point
+
+	# A failed backfill fetch keeps the cached failure_point instead of wiping it.
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		stale_row, cached_run, {}, RuntimeError("jobs api down")
+	)
+	assert calls == {"jobs": 1}
+	assert report["runs"][0]["failure_point"] == {"job_name": "review / codex-agent", "step_name": None}
+	assert report["runs"][0]["jobs_fetch_status"] == "failure"
+	# The marker is held back (omitted, as none was stored) so a later run retries.
+	assert "terminal_step_failure_point_version" not in persisted_repo
+	assert persisted_repo["rows_snapshot"][0]["failure_point"] == {
+		"job_name": "review / codex-agent",
+		"step_name": None,
+	}
+	assert collector._cached_row_needs_terminal_step_backfill(
+		cached_run,
+		persisted_repo["rows_snapshot"][0],
+		collector._to_int(persisted_repo.get("terminal_step_failure_point_version"), 0),
+	) is True
+
+	# An untrusted live run still ends with a cleared failure_point.
+	fork_run = _terminal_step_test_run(703, event="pull_request")
+	calls, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, fork_run, {}, _TERMINAL_STEP_TEST_JOBS
+	)
+	assert report["runs"][0]["failure_point"] == {"job_name": None, "step_name": None}
+	assert report["runs"][0]["symptom_step"] is None
+
+
+def test_main_terminal_step_backfill_keeps_cached_log_fields():
+	cached_run = _terminal_step_test_run(705)
+	stale_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	stale_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	stale_row["symptom_step"] = None
+	stale_row["log_excerpts"] = [{"step_name": "Run codex", "excerpt": "boom"}]
+	stale_row["cost_telemetry"] = {"total_cost_usd": 0.5}
+	stale_row["reviewer_findings"] = [{"lens": "CORRECTNESS"}]
+	stale_row["log_download_status"] = "cached"
+	stale_row["observed_job_conclusions"] = ["cancelled", "failure"]
+	stale_row["runner_wait_seconds_max"] = 7
+	stale_row["runner_wait_seconds_sum"] = 9
+
+	for jobs_result in (_TERMINAL_STEP_TEST_JOBS, RuntimeError("jobs api down")):
+		calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+			stale_row, cached_run, {}, jobs_result
+		)
+		assert calls == {"jobs": 1}
+		for row in (report["runs"][0], persisted_repo["rows_snapshot"][0]):
+			assert row["log_excerpts"] == [{"step_name": "Run codex", "excerpt": "boom"}]
+			assert row["cost_telemetry"] == {"total_cost_usd": 0.5}
+			assert row["reviewer_findings"] == [{"lens": "CORRECTNESS"}]
+			assert row["log_download_status"] == "cached"
+			if isinstance(jobs_result, Exception):
+				# A failed refetch keeps the cached job-derived fields.
+				assert row["observed_job_conclusions"] == ["cancelled", "failure"]
+				assert row["runner_wait_seconds_max"] == 7
+				assert row["runner_wait_seconds_sum"] == 9
+
+	# Untrusted live runs still have the carried log data stripped.
+	fork_run = _terminal_step_test_run(705, event="pull_request")
+	_, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, fork_run, {}, _TERMINAL_STEP_TEST_JOBS
+	)
+	assert "log_excerpts" not in report["runs"][0]
+	assert "cost_telemetry" not in report["runs"][0]
+	assert report["runs"][0]["log_download_status"] == "excluded_untrusted_origin"
+
+
+def test_main_terminal_step_backfill_breaker_stops_after_first_failed_refetch():
+	runs = [_terminal_step_test_run(706), _terminal_step_test_run(707)]
+	rows = []
+	for run in runs:
+		row = collector.compute_run_metrics("owner/repo", run, jobs=[])
+		row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+		row["symptom_step"] = None
+		rows.append(row)
+
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		rows[0],
+		runs[0],
+		{"jobs_seen_set": [706, 707], "runs_snapshot": runs, "rows_snapshot": rows},
+		RuntimeError("jobs api down"),
+	)
+	# Only the first stale row is refetched; the second is reused as cached.
+	assert calls == {"jobs": 1}
+	assert len(report["runs"]) == 2
+	for run_row in report["runs"]:
+		assert run_row["failure_point"] == {"job_name": "review / codex-agent", "step_name": None}
+	assert "terminal_step_failure_point_version" not in persisted_repo
+	for cached_row in persisted_repo["rows_snapshot"]:
+		assert "terminal_step" not in cached_row["failure_point"]
+
+	# With a healthy jobs endpoint every stale row is backfilled in one run.
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		rows[0],
+		runs[0],
+		{"jobs_seen_set": [706, 707], "runs_snapshot": runs, "rows_snapshot": rows},
+		_TERMINAL_STEP_TEST_JOBS,
+	)
+	assert calls == {"jobs": 2}
+	assert all(r["failure_point"].get("terminal_step") == "Run codex" for r in report["runs"])
+	assert persisted_repo["terminal_step_failure_point_version"] == 1
+
+
+def test_main_reuses_failure_row_at_current_terminal_step_version():
+	cached_run = _terminal_step_test_run(704)
+	cached_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	cached_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	cached_row["symptom_step"] = None
+
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		cached_row,
+		cached_run,
+		{"terminal_step_failure_point_version": collector.WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION},
+		_TERMINAL_STEP_TEST_JOBS,
+	)
+	assert calls == {"jobs": 0}
+	assert report["runs"][0]["failure_point"] == {"job_name": "review / codex-agent", "step_name": None}
+	assert report["runs"][0]["jobs_fetch_status"] == "cached"
+	assert persisted_repo["terminal_step_failure_point_version"] == 1
 
 
 def main() -> int:

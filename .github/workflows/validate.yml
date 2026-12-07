@@ -1810,6 +1810,8 @@ jobs:
       # Telegram WARNING, updated in place, closed when a later run passes).
       # Runs only the trusted support copy of the helper, never the checkout.
       # A cancelled run is not evidence of a red branch, so it reports nothing.
+      # Issue #10740: after SCHEDULED_VALIDATION_FIX_AFTER_FAILURES consecutive
+      # red runs it also opens one ai:engine-claude fix issue for the pipeline.
       - name: Report scheduled validation result
         id: scheduled_sink
         if: "!cancelled() && env.VALIDATE_SCHEDULED_MODE == 'true' && env.CLAUDE_CAPACITY_WAIT != 'true'"
@@ -1828,6 +1830,8 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ inputs.alert_msg_level || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          SCHEDULED_VALIDATION_FIX_ISSUE_ENABLED: ${{ vars.SCHEDULED_VALIDATION_FIX_ISSUE_ENABLED || 'true' }}
+          SCHEDULED_VALIDATION_FIX_AFTER_FAILURES: ${{ vars.SCHEDULED_VALIDATION_FIX_AFTER_FAILURES || '2' }}
           # Do not source the workspace-directed shell startup file here.
           BASH_ENV: ''
         run: |

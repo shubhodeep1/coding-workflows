@@ -38,6 +38,25 @@ jobs:
               echo "SUPPORT_REF source=promote_candidate_unprotected"
             fi
           fi
+          # Trusted workflow-source ref for .codex-workflow-src (scripts/ai_engine.sh
+          # and the Claude sandbox support files; Phase 2 of
+          # docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md).
+          # Local parsing only, no API call. This repository: the tree
+          # "Checkout repository" uses. Consumers: the pinned 40-hex SHA of
+          # this reusable workflow, else stable (clarify.yml's pattern).
+          if [ "${CALLER_REPOSITORY}" = "shubhodeep1/coding-workflows" ]; then
+            if [[ "${promote_candidate_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
+              workflow_src_ref="${promote_candidate_sha}"
+            else
+              workflow_src_ref="${GITHUB_SHA:-}"
+            fi
+          elif [[ "${promote_candidate_workflow_ref}" =~ ^shubhodeep1/coding-workflows/\.github/workflows/memory_maintenance\.yml@([0-9a-f]{40})$ ]]; then
+            workflow_src_ref="${BASH_REMATCH[1]}"
+          else
+            workflow_src_ref="stable"
+          fi
+          echo "workflow_src_ref=${workflow_src_ref}" >> "$GITHUB_OUTPUT"
+          echo "WORKFLOW_SRC_REF ref=${workflow_src_ref}"
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -58,9 +77,139 @@ jobs:
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@${SERVER_HOST}/${GITHUB_REPOSITORY}"
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+
+      # The trusted copy of scripts/ai_engine.sh, claude_engine.json and the
+      # sandbox support files. It runs after "Checkout repository", whose
+      # clean would otherwise delete it. A failed checkout keeps the
+      # MEMORY_LEARNINGS role on codex (the OpenRouter call).
+      - name: Checkout workflow support source
+        id: checkout_workflow_src
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          repository: shubhodeep1/coding-workflows
+          ref: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
+          token: ${{ secrets.GH_PAT }}
+          path: .codex-workflow-src
+          persist-credentials: false
+          fetch-depth: 1
+
+      # The MEMORY_LEARNINGS role runs on Claude unless AI_ENGINE_MEMORY_LEARNINGS
+      # or AI_ENGINE say codex (scripts/ai_engine.sh, from the trusted support
+      # checkout only). The pool is fetched only when extraction will run.
+      # This job adds no permissions: a caller that does not grant
+      # id-token: write gets oidc_unavailable and keeps the OpenRouter call.
+      - name: Resolve AI engine
+        id: ai_engine
+        env:
+          AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
+          AI_ENGINE_MEMORY_LEARNINGS: ${{ vars.AI_ENGINE_MEMORY_LEARNINGS || '' }}
+          MEMORY_LEARNINGS_EXTRACT_ENABLED: ${{ vars.MEMORY_LEARNINGS_EXTRACT_ENABLED || 'true' }}
+          WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
+        run: |
+          set -uo pipefail
+          engine="codex"
+          selected_line=""
+          extraction_enabled="false"
+          case "$(printf '%s' "${MEMORY_LEARNINGS_EXTRACT_ENABLED}" | tr '[:upper:]' '[:lower:]')" in
+            1|true|yes|on)
+              extraction_enabled="true"
+              ;;
+          esac
+          engine_helper="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_engine.sh"
+          if [ "${extraction_enabled}" = "true" ] \
+            && [ -f scripts/memory_helpers.sh ] \
+            && [ -f scripts/memory_maintenance_extract_learnings.py ] \
+            && [ -f "${engine_helper}" ] && [ ! -L "${engine_helper}" ]; then
+            support_head="$(git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null || true)"
+            if [[ "${WORKFLOW_SRC_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${support_head}" != "${WORKFLOW_SRC_REF}" ]; then
+              echo "::warning::Workflow support checkout is not at ${WORKFLOW_SRC_REF}; repository learnings stay on codex." >&2
+            else
+              # shellcheck source=/dev/null
+              if source "${engine_helper}"; then
+                # The helper's AI_ENGINE_SELECTED line is held back and the
+                # "Resolve MEMORY_LEARNINGS engine" step prints one final line,
+                # so a downgrade to codex does not also log engine=claude.
+                # Other helper stderr (warnings) still reaches the log.
+                engine_log="$(mktemp "${RUNNER_TEMP:-/tmp}/memory-learnings-engine-XXXXXX")"
+                engine="$(ai_engine_for_role MEMORY_LEARNINGS 2>"${engine_log}" || echo codex)"
+                selected_line="$(grep -m1 '^AI_ENGINE_SELECTED role=MEMORY_LEARNINGS ' "${engine_log}" || true)"
+                grep -v '^AI_ENGINE_SELECTED role=MEMORY_LEARNINGS ' "${engine_log}" >&2 || true
+                rm -f "${engine_log}"
+              else
+                echo "::warning::Failed to source the trusted ai_engine.sh; repository learnings stay on codex." >&2
+              fi
+            fi
+          fi
+          [ "${engine}" = "claude" ] || engine="codex"
+          echo "engine=${engine}" >> "$GITHUB_OUTPUT"
+          echo "selected_line=${selected_line}" >> "$GITHUB_OUTPUT"
+
+      # Step caps keep a slow install or pool probe from using the 20-minute
+      # job budget before "Run memory compaction" (run 40752760153). Both
+      # steps are continue-on-error, so a timeout fails open.
+      - name: Install Claude Code CLI
+        if: steps.ai_engine.outputs.engine == 'claude'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: ./.codex-workflow-src/.github/actions/install-claude
+        with:
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      - name: Resolve Claude credential
+        id: claude_pool
+        if: steps.ai_engine.outputs.engine == 'claude'
+        continue-on-error: true
+        timeout-minutes: 3
+        # One hung probe at the script's 120 s default (plus the OIDC and
+        # broker calls) could pass the 3-minute cap before the step writes
+        # available/reason; 45 s keeps a single-account worst case near 2 min.
+        env:
+          CLAUDE_POOL_PROBE_TIMEOUT_SECS: '45'
+        uses: ./.codex-workflow-src/.github/actions/claude-pool-token
+        with:
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      # A caller without id-token: write (oidc_unavailable) or without a
+      # broker (broker_not_configured) keeps the OpenRouter call and logs one
+      # line. Any other unavailable reason stays on claude, and claude_run
+      # applies the capacity policy (75 -> OpenRouter, 76 -> exit 12).
+      - name: Resolve MEMORY_LEARNINGS engine
+        id: memory_learnings_engine
+        env:
+          SELECTED_ENGINE: ${{ steps.ai_engine.outputs.engine }}
+          SELECTED_LINE: ${{ steps.ai_engine.outputs.selected_line }}
+          POOL_AVAILABLE: ${{ steps.claude_pool.outputs.available }}
+          POOL_REASON: ${{ steps.claude_pool.outputs.reason }}
+        run: |
+          set -uo pipefail
+          engine="codex"
+          if [ "${SELECTED_ENGINE:-}" = "claude" ]; then
+            engine="claude"
+            if [ "${POOL_AVAILABLE:-}" != "true" ]; then
+              case "${POOL_REASON:-}" in
+                oidc_unavailable|broker_not_configured)
+                  engine="codex"
+                  echo "AI_ENGINE_SELECTED role=MEMORY_LEARNINGS engine=codex reason=${POOL_REASON}"
+                  SELECTED_LINE=""
+                  ;;
+                "")
+                  # The credential step wrote no outputs (killed at its cap or failed
+                  # before writing them); the engine is unchanged.
+                  if [ -z "${POOL_AVAILABLE:-}" ]; then
+                    echo "::notice::Claude pool step wrote no outputs; claude_run will apply the capacity policy"
+                  fi
+                  ;;
+              esac
+            fi
+          fi
+          if [ -n "${SELECTED_LINE:-}" ]; then
+            echo "${SELECTED_LINE}"
+          fi
+          echo "engine=${engine}" >> "$GITHUB_OUTPUT"
 
       - name: Extract repository learnings (fail-open)
         # Without a step cap a slow extraction used the whole 20-minute job
@@ -74,8 +223,27 @@ jobs:
           MEMORY_LEARNINGS_EXTRACT_ENABLED: ${{ vars.MEMORY_LEARNINGS_EXTRACT_ENABLED || 'true' }}
           AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED: ${{ vars.AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED || '' }}
           PYTHONDONTWRITEBYTECODE: "1"
+          AI_ENGINE_RESOLVED_MEMORY_LEARNINGS: ${{ steps.memory_learnings_engine.outputs.engine || '' }}
+          MEMORY_LEARNINGS_SUPPORT_DIR: ${{ github.workspace }}/.codex-workflow-src/scripts
+          SUPPORT_INSTRUCTIONS_FILE: ${{ github.workspace }}/.codex-workflow-src/unattended_system_instructions.md
+          # No capacity-resume pass re-runs memory maintenance, so an exhausted
+          # utility tier returns 75 and the extractor calls OpenRouter.
+          CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
         run: |
           set -euo pipefail
+
+          # Registered before any exit (including a memory_bootstrap failure),
+          # so the pool's token files never outlive this step.
+          work_dir=""
+          cleanup() {
+            if [ -n "${work_dir}" ]; then
+              rm -rf "${work_dir}"
+            fi
+            # Claude is not needed after extraction; drop the pool's token
+            # files before compaction runs caller-checkout code.
+            rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"
+          }
+          trap cleanup EXIT
 
           case "$(printf '%s' "${MEMORY_LEARNINGS_EXTRACT_ENABLED}" | tr '[:upper:]' '[:lower:]')" in
             1|true|yes|on)
@@ -86,7 +254,7 @@ jobs:
               ;;
           esac
 
-          if [ -z "${OPENROUTER_API_KEY:-}" ]; then
+          if [ "${AI_ENGINE_RESOLVED_MEMORY_LEARNINGS:-}" != "claude" ] && [ -z "${OPENROUTER_API_KEY:-}" ]; then
             echo "::warning::OPENROUTER_API_KEY unavailable; skipping repository learnings extraction"
             exit 0
           fi
@@ -107,10 +275,6 @@ jobs:
           memory_bootstrap --ensure-branch --require memory_record_candidate
 
           work_dir="$(mktemp -d)"
-          cleanup() {
-            rm -rf "${work_dir}"
-          }
-          trap cleanup EXIT
 
           set +e
           python3 scripts/memory_maintenance_extract_learnings.py \
@@ -199,6 +363,14 @@ jobs:
           done < <(jq -c '.[]' "${work_dir}/repo_learnings.json")
 
           echo "::notice::Repository learnings extraction complete; promoted_count=${promoted_count}"
+
+      # A step-timeout kill of the extract step can skip its EXIT trap, so the
+      # pool's token files are dropped again before compaction runs
+      # caller-checkout code.
+      - name: Drop Claude pool tokens
+        if: always()
+        run: |
+          rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"
 
       - name: Run memory compaction
         env:

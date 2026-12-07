@@ -1538,6 +1538,17 @@ def test_build_pipeline_plan_grant_body_appends_a_canonical_block() -> None:
 	assert body.endswith(guard.PIPELINE_PLAN_GRANT_MARKER + "\nfiles_touched:\n  - a/b.py\n  - tests/**\n"
 		"  - changelog.d/*\n  - agents.d/*\n")
 	assert guard.extract_files_touched(body) == ["a/b.py", "tests/**", "changelog.d/*", "agents.d/*"]
+	assert "docs/INVENTORY.md" not in body
+	# #10064: the inventory entry sits after the plan's paths, before tests/**.
+	body = guard.build_pipeline_plan_grant_body("Fix.\n", ["scripts/a.sh"], inventory_companion=True)
+	assert guard.extract_files_touched(body) == ["scripts/a.sh", "docs/INVENTORY.md", "tests/**", "changelog.d/*",
+		"agents.d/*"]
+	assert "and docs/INVENTORY.md because the plan adds, renames or deletes a path that the inventory parity" in body
+	# A plan that lists the inventory already gets no duplicate.
+	body = guard.build_pipeline_plan_grant_body("Fix.\n", ["docs/INVENTORY.md"], inventory_companion=True)
+	assert guard.extract_files_touched(body).count("docs/INVENTORY.md") == 1
+	assert "because the plan adds" not in body
+	assert guard.PIPELINE_PLAN_GRANT_COMPANIONS == ("tests/**", "changelog.d/*", "agents.d/*")
 
 
 def _run_grant_cli(plan: str, meta: dict, flag: str = "true", allow_edits: str = "true",
@@ -1606,6 +1617,87 @@ def test_plan_gate_pipeline_plan_grant_holds_when_the_plan_cannot_be_granted() -
 	assert record["reason"] == "pipeline_plan_grant" and "plan_path_count" not in record and body
 
 
+# --- Inventory companion in the pipeline plan grant (#10064) ---------------
+
+def _inventory_checkout(root: Path, *, inventory: bool = True) -> Path:
+	(root / "scripts").mkdir()
+	(root / "scripts" / "existing.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+	if inventory:
+		(root / "docs").mkdir()
+		(root / "docs" / "INVENTORY.md").write_text("# Inventory\n", encoding="utf-8")
+	return root
+
+
+def test_pipeline_plan_grant_adds_inventory_for_inventoried_path_change() -> None:
+	header = "## Files likely to change\n"
+	cases = [
+		# (plan lines, inventory in checkout, inventory expected, trigger paths)
+		("- `scripts/new_helper.sh` (new)\n- `README.md`\n", True, True, "scripts/new_helper.sh"),
+		("- `scripts/existing.sh` (delete)\n", True, True, "scripts/existing.sh"),
+		("- `scripts/existing.sh` - rename to `scripts/renamed.sh`\n", True, True,
+			"scripts/existing.sh,scripts/renamed.sh"),
+		("- `scripts/existing.sh` - tighten the parser\n", True, False, None),
+		# Verb-first bullets keep their change wording.
+		("- Delete `scripts/existing.sh`\n", True, True, "scripts/existing.sh"),
+		("1. **Remove** `scripts/existing.sh`\n", True, True, "scripts/existing.sh"),
+		# A planner metadata line's wording is not a delete or rename (#5101).
+		("- `scripts/existing.sh` - tighten the parser\n- Scope-mode justification: no need to rename"
+			" `scripts/existing.sh`\n", True, False, None),
+		("- `scripts/existing.sh` - call it\n- `src/new_module.py` (new)\n", True, False, None),
+		("- `scripts/new_helper.sh` (new)\n", False, False, None),
+		("- `scripts/new_helper.sh` (new)\n- `docs/INVENTORY.md`\n", True, False, None),
+	]
+	for lines, has_inventory, expected, triggers in cases:
+		with tempfile.TemporaryDirectory() as checkout:
+			_inventory_checkout(Path(checkout), inventory=has_inventory)
+			code, record, body = _run_grant_cli(header + lines, _pipeline_meta(), cwd=checkout)
+		assert code == 0 and record["reason"] == "pipeline_plan_grant", (lines, record)
+		assert body is not None
+		entries = guard.extract_files_touched(body)
+		assert entries[-3:] == list(guard.PIPELINE_PLAN_GRANT_COMPANIONS), entries
+		assert entries.count("docs/INVENTORY.md") == (1 if expected or "docs/INVENTORY.md" in lines else 0), entries
+		if expected:
+			assert entries[-4] == "docs/INVENTORY.md", entries
+			assert record["inventory_companion"] is True
+			assert record["inventory_trigger_paths"] == triggers
+			assert "and docs/INVENTORY.md because the plan adds, renames or deletes" in body
+		else:
+			assert "inventory_companion" not in record and "inventory_trigger_paths" not in record
+			assert "because the plan adds" not in body
+	assert guard.PIPELINE_PLAN_GRANT_COMPANIONS == ("tests/**", "changelog.d/*", "agents.d/*")
+	# A path token that merely contains the wording does not trigger by itself.
+	with tempfile.TemporaryDirectory() as checkout:
+		root = _inventory_checkout(Path(checkout))
+		(root / "scripts" / "move-x.sh").write_text("", encoding="utf-8")
+		old = os.getcwd()
+		os.chdir(checkout)
+		try:
+			plan = header + "- `scripts/move-x.sh` - tighten it\n"
+			assert guard.plan_inventory_trigger_paths(plan, guard.extract_plan_file_paths(plan)) == []
+		finally:
+			os.chdir(old)
+
+
+def _load_inventory_parity():
+	import importlib.util
+	spec = importlib.util.spec_from_file_location("_inventory_parity_for_guard", REPO_ROOT / "tests" / "inventory_parity.py")
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_plan_inventory_classes_match_inventory_parity() -> None:
+	parity = _load_inventory_parity()
+	samples = [path.as_posix() for path in parity.iter_surface_files()]
+	samples += ["scripts/new_helper.sh", "scripts/sub/dir/x.py", "prompts/mode-new.txt", "prompts/review-new.txt",
+		"prompts/references/new.txt", "prompts/contracts/new.yml", ".github/workflows/new.yml",
+		"tests/prompt_size_budget.py", "tests/inventory_parity.py", "tests/inventory_exemptions.txt",
+		"tests/other.py", "docs/INVENTORY.md", "README.md", "prompts/other.txt", ".github/ai/x.yml",
+		"workflow-templates/ai-x.yml", "src/scripts/x.sh", "a/prompts/mode-x.txt", "a/.github/workflows/x.yml"]
+	for path in samples:
+		assert guard._plan_inventory_class(path) == (parity.classify_surface_path(path) is not None), path
+
+
 # --- Flush-left files_touched lists (#7296, Q111) ---------------------------
 
 _FLUSH_7296 = (
@@ -1644,7 +1736,106 @@ def test_review_reject_verify_parser_matches_the_guard() -> None:
 	import inspect
 	source = inspect.getsource(guard.extract_files_touched)
 	body = source[source.index("\tlines = text.splitlines()"):]
-	assert body in (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	shell_text = (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	assert body in shell_text
+	# The fence helper is copied verbatim too (#10689).
+	assert inspect.getsource(guard._files_touched_fence_mask) in shell_text
+	# The parser's literal marker is the guard's grant marker.
+	assert guard.PIPELINE_PLAN_GRANT_MARKER in source
+
+
+# --- Fenced examples and the plan-grant marker (#10689, AUD-004) ------------
+
+_GRANT_MARKER_LINE = "<!-- ai:pipeline-plan-grant:v1 -->"
+_FENCED_EXAMPLE = (
+	"## Context\n\nIssue #9669 carried this grant:\n\n```\n"
+	f"{_GRANT_MARKER_LINE}\nfiles_touched:\n  - docs/other.md\n  - scripts/**\n```\n\n"
+)
+_REAL_GRANT = f"**Pipeline plan grant.**\n{_GRANT_MARKER_LINE}\nfiles_touched:\n  - a.py\n  - tests/**\n"
+
+
+def test_extract_files_touched_skips_fenced_example_block() -> None:
+	body = _FENCED_EXAMPLE + _REAL_GRANT
+	assert guard.extract_files_touched(body) == ["a.py", "tests/**"]
+	assert guard.files_touched_block_state(body) == ("ok", ["a.py", "tests/**"])
+	# Tilde fences, with an info string.
+	tilde = "~~~yaml\nfiles_touched:\n  - docs/other.md\n~~~\n\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(tilde) == ["a.py"]
+	# A 4-backtick fence is not closed by a shorter 3-backtick line inside it.
+	nested = (
+		"````markdown\n```\nnot a closer\n```\nfiles_touched:\n  - docs/other.md\n````\n\n"
+		"- files_touched:\n  - a.py\n"
+	)
+	assert guard.extract_files_touched(nested) == ["a.py"]
+	# A tilde line does not close a backtick fence.
+	mixed = "```\n~~~\nfiles_touched:\n  - docs/other.md\n```\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(mixed) == ["a.py"]
+	# An indented fence inside a list item still counts.
+	indented = "- Example:\n  ```\n  files_touched:\n    - docs/other.md\n  ```\n\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(indented) == ["a.py"]
+
+
+def test_extract_files_touched_fenced_only_example_is_missing() -> None:
+	assert guard.extract_files_touched(_FENCED_EXAMPLE) is None
+	assert guard.files_touched_block_state(_FENCED_EXAMPLE) == ("missing", [])
+	tilde_only = "~~~\n- files_touched:\n  - docs/other.md\n~~~\n"
+	assert guard.extract_files_touched(tilde_only) is None
+	assert guard.files_touched_block_state(tilde_only)[0] == "missing"
+
+
+def test_extract_files_touched_prefers_block_after_plan_grant_marker() -> None:
+	earlier = "files_touched:\n  - old.py\n\n"
+	# An earlier unfenced block loses to the block after the marker.
+	assert guard.extract_files_touched(earlier + _REAL_GRANT) == ["a.py", "tests/**"]
+	# A marker with no block after it falls back to the first unfenced block.
+	assert guard.extract_files_touched(earlier + f"{_GRANT_MARKER_LINE}\nno block here\n") == ["old.py"]
+	# A marker only inside a fence does not count: the first unfenced block wins.
+	fenced_marker = earlier + f"```\n{_GRANT_MARKER_LINE}\n```\nfiles_touched:\n  - later.py\n"
+	assert guard.extract_files_touched(fenced_marker) == ["old.py"]
+	# A malformed block after the marker fails closed instead of falling back.
+	malformed = earlier + f"{_GRANT_MARKER_LINE}\nfiles_touched:\nsee below\n"
+	assert guard.extract_files_touched(malformed) is None
+	assert guard.files_touched_block_state(malformed)[0] == "malformed"
+	# An unclosed fence masks nothing, so today's result stands.
+	unclosed = "```\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(unclosed) == ["a.py"]
+	assert guard.extract_files_touched("text\n```\n" + _REAL_GRANT) == ["a.py", "tests/**"]
+
+
+_PARSER_PARITY_BODIES = (
+	"",
+	"no block at all\n",
+	_FLUSH_7296,
+	"files_touched:\n  - a.py\n- b.py\n",
+	"files_touched:\n- a.py\n  - b.py\n",
+	"  files_touched:\n  - a.py\n  - b.py\n",
+	"- files_touched:\n- a.py\n",
+	"- files_touched:\n  - a.py\n",
+	"files_touched:\nsee below\n- a.py\n",
+	_FENCED_EXAMPLE,
+	_FENCED_EXAMPLE + _REAL_GRANT,
+	"files_touched:\n  - old.py\n\n" + _REAL_GRANT,
+	"files_touched:\n  - old.py\n\n" + f"{_GRANT_MARKER_LINE}\nno block here\n",
+	"files_touched:\n  - old.py\n\n" + f"```\n{_GRANT_MARKER_LINE}\n```\nfiles_touched:\n  - later.py\n",
+	"````markdown\n```\n```\nfiles_touched:\n  - x.md\n````\n- files_touched:\n  - a.py\n",
+	"~~~\nfiles_touched:\n  - x.md\n~~~\nfiles_touched:\n  - a.py\n",
+	"```\nfiles_touched:\n  - a.py\n",
+)
+
+
+def test_review_reject_verify_parser_behaves_like_the_guard() -> None:
+	import re
+	shell_text = (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	start = shell_text.index("def _files_touched_fence_mask")
+	end = shell_text.index("def normalize_patch_path", start)
+	namespace: dict[str, object] = {"re": re}
+	exec("from __future__ import annotations\n" + shell_text[start:end], namespace)  # noqa: S102 — repo-owned source
+	shell_parser = namespace["extract_files_touched"]
+	shell_mask = namespace["_files_touched_fence_mask"]
+	for body in _PARSER_PARITY_BODIES:
+		assert shell_parser(body) == guard.extract_files_touched(body), body  # type: ignore[operator]
+		lines = body.splitlines()
+		assert shell_mask(lines) == guard._files_touched_fence_mask(lines), body  # type: ignore[operator]
 
 
 # Issue #8339: a path_not_granted hold caused only by directory or glob tokens
@@ -2827,6 +3018,223 @@ def test_plan_gate_missing_extensionless_hold_without_loaded_metadata_fails_clos
 				os.environ.pop("PLAN_FILES_TOUCHED_GATE_ENABLED", None)
 			else:
 				os.environ["PLAN_FILES_TOUCHED_GATE_ENABLED"] = previous_flag
+
+
+# --- Decision scope grant (#10735) -------------------------------------------
+
+_DSG_BODY = "Fix the slow path.\n\nfiles_touched:\n  - api/routes.py\n  - tests/test_routes.py\n"
+_DSG_META = {"number": 5937, "body": _DSG_BODY, "created_at": "2026-11-30T10:00:00Z", "labels": [],
+	"user": {"login": "maintainer"}, "author_association": "OWNER"}
+_DSG_PLAN = ("Implementation Plan\n\n## Files likely to change\n- `api/routes.py`\n"
+	"- `ft.games/streaks_quests.py` (move the query out of the loop)\n- `tests/test_routes.py`\n")
+
+
+def _dsg_comment(marker_lines: list[str], *, head: str = guard.DECISION_SCOPE_GRANT_AUTO_DECISIONS_HEAD,
+	login: str = "pipeline-bot", association: str = "NONE", created_at: str = "2026-11-30T14:37:00Z") -> dict:
+	return {"user": {"login": login}, "author_association": association, "created_at": created_at,
+		"body": "\n".join([head, "## Auto-decisions", ""] + marker_lines) + "\n"}
+
+
+def _dsg_run(comments: object, *, plan: str = _DSG_PLAN, meta: dict | None = None, login: str = "pipeline-bot",
+	env: dict | None = None, comments_raw: str | None = None, with_comments: bool = True) -> tuple[dict, int, str | None]:
+	names = ("PLAN_DECISION_SCOPE_GRANT_ENABLED", "PLAN_FILES_TOUCHED_GATE_ENABLED", "ENFORCE_FILES_TOUCHED",
+		"ALLOW_OUT_OF_SCOPE_FILES")
+	saved = {name: os.environ.pop(name, None) for name in names}
+	os.environ.update(env or {})
+	try:
+		with tempfile.TemporaryDirectory() as tmp:
+			plan_file = Path(tmp) / "plan.md"
+			meta_file = Path(tmp) / "meta.json"
+			comments_file = Path(tmp) / "comments.json"
+			body_out = Path(tmp) / "body.md"
+			plan_file.write_text(plan, encoding="utf-8")
+			meta_file.write_text(json.dumps(meta if meta is not None else _DSG_META), encoding="utf-8")
+			comments_file.write_text(comments_raw if comments_raw is not None else json.dumps(comments), encoding="utf-8")
+			record, code = guard.run_plan_auto_approval_gate(str(plan_file), "true", str(meta_file), login, "false",
+				"5937", grant_body_out=str(body_out),
+				decision_grant_comments_file=str(comments_file) if with_comments else "")
+			body = body_out.read_text(encoding="utf-8") if body_out.exists() and body_out.stat().st_size else None
+	finally:
+		for name in names:
+			os.environ.pop(name, None)
+			if saved[name] is not None:
+				os.environ[name] = saved[name]
+	return record, code, body
+
+
+def _dsg_marker(paths: list[str], *, issue: object = 5937, decision: str = "AD-1") -> str:
+	return guard.build_decision_scope_grant_marker(issue, decision, paths)
+
+
+def test_decision_scope_grant_ad_grant_approves_and_writes_body() -> None:
+	record, code, body = _dsg_run([_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"])])])
+	assert code == guard.EXIT_IN_SCOPE and record["decision"] == "approve", record
+	assert record["reason"] == guard.DECISION_SCOPE_GRANT_REASON
+	assert record["pipeline_grant_body"] is True
+	assert record["decision_scope_grant"] == {"decisions": "AD-1", "paths": 1}
+	assert body is not None and body.startswith(_DSG_BODY.rstrip("\n"))
+	assert "**Decision scope grant.**" in body and "decision(s) AD-1 allowed" in body
+	# The existing entries plus the granted path, and no companions.
+	assert guard.extract_files_touched(body) == ["api/routes.py", "tests/test_routes.py", "ft.games/streaks_quests.py"]
+	assert "tests/**" not in body and "changelog.d/*" not in body
+	assert guard.plan_files_outside_files_touched(_DSG_PLAN, body) == []
+	# Concatenated page arrays (a paginated listing) are read too.
+	pages = json.dumps([]) + json.dumps([_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"])])])
+	record, _, _ = _dsg_run(None, comments_raw=pages)
+	assert record["reason"] == guard.DECISION_SCOPE_GRANT_REASON, record
+	# The default grant body call is unchanged (companions kept).
+	assert "  - tests/**" in guard.build_pipeline_plan_grant_body("x", ["a/b.py"])
+
+
+def test_decision_scope_grant_qid_grant_approves() -> None:
+	comment = _dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"], decision="Q1")],
+		head=guard.DECISION_SCOPE_GRANT_ANSWER_HEAD, login="maintainer", association="OWNER")
+	record, code, body = _dsg_run([comment], login="")
+	assert code == guard.EXIT_IN_SCOPE and record["reason"] == guard.DECISION_SCOPE_GRANT_REASON, record
+	assert record["decision_scope_grant"] == {"decisions": "Q1", "paths": 1}
+	assert body is not None and "decision(s) Q1 allowed" in body
+	# Two grants covering two paths name both ids.
+	plan = _DSG_PLAN + "- `ft.games/streaks_profile.py`\n"
+	comments = [comment, _dsg_comment([_dsg_marker(["ft.games/streaks_profile.py"], decision="AD-2")])]
+	record, _, _ = _dsg_run(comments, plan=plan)
+	assert record["decision_scope_grant"] == {"decisions": "AD-2,Q1", "paths": 2}, record
+
+
+def test_decision_scope_grant_holds_uncovered_protected_untrusted_other_issue_malformed_or_disabled() -> None:
+	good = _dsg_marker(["ft.games/streaks_quests.py"])
+
+	def held(record: dict, code: int, body: str | None) -> dict:
+		assert code == guard.EXIT_AUTOMATION_UNGRANTED and record["decision"] == "hold", record
+		assert body is None and "decision_scope_grant" not in record
+		return record
+
+	# One uncovered path.
+	plan = _DSG_PLAN + "- `ft.games/other.py`\n"
+	rec = held(*_dsg_run([_dsg_comment([good])], plan=plan))
+	assert rec["reason"] == guard.PLAN_FILES_TOUCHED_GATE_REASON and rec["decision_scope_grant_hold"] == "not_covered"
+	# Protected paths: a DB contract and an automation path are never granted.
+	plan = _DSG_PLAN + "- `db/contracts/users.yml`\n"
+	rec = held(*_dsg_run([_dsg_comment([good, _dsg_marker(["db/contracts/users.yml"], decision="AD-2")])], plan=plan))
+	assert rec["decision_scope_grant_hold"] == "protected"
+	held(*_dsg_run([_dsg_comment([good])], plan=_DSG_PLAN + "- `scripts/x.sh`\n"))
+	# Untrusted author (no pipeline login match, NONE association), a [bot] login,
+	# another issue, a malformed decision id, a comment older than the issue, an
+	# unknown first line.
+	cases = [
+		[_dsg_comment([good], login="outsider")],
+		[_dsg_comment([good], login="helper[bot]")],
+		[_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"], issue=5938)])],
+		[_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"], decision="X-1")])],
+		[_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"], decision="AD-0")])],
+		[_dsg_comment([good], created_at="2026-11-29T00:00:00Z")],
+		[_dsg_comment([good], head="/answer [auto-answered-by-orchestrator]")],
+	]
+	for comments in cases:
+		rec = held(*_dsg_run(comments))
+		assert rec["decision_scope_grant_hold"] == "no_grants", (comments, rec)
+	# A directory, a glob, a parent path or more than 20 paths in the marker.
+	for paths in (["ft.games/"], ["ft.games/*.py"], ["../ft.games/streaks_quests.py"],
+		[f"pkg/m{i}.py" for i in range(21)] + ["ft.games/streaks_quests.py"]):
+		rec = held(*_dsg_run([_dsg_comment([_dsg_marker(paths)])]))
+		assert rec["decision_scope_grant_hold"] == "no_grants", paths
+	# Bad base64 or a non-list payload.
+	for bad in ("<!-- ai:decision-scope-grant:v1 issue=5937 decision=AD-1 paths=!!!! -->",
+		"<!-- ai:decision-scope-grant:v1 issue=5937 decision=AD-1 paths=e30= -->"):
+		rec = held(*_dsg_run([_dsg_comment([bad])]))
+		assert rec["decision_scope_grant_hold"] == "no_grants"
+	# A delete-worded Files line is the destructive-change stop.
+	plan = _DSG_PLAN.replace("(move the query out of the loop)", "- delete the legacy module")
+	rec = held(*_dsg_run([_dsg_comment([good])], plan=plan))
+	assert rec["decision_scope_grant_hold"] == "destructive"
+	for wording in ("(deleting the legacy helper)", "(removal of the old query)", "- Removing it", "(file deletion)"):
+		plan = _DSG_PLAN.replace("(move the query out of the loop)", wording)
+		rec = held(*_dsg_run([_dsg_comment([good])], plan=plan))
+		assert rec["decision_scope_grant_hold"] == "destructive", wording
+	# A directory or glob outside path is not exact (not "protected").
+	saved_switch = os.environ.pop("PLAN_DECISION_SCOPE_GRANT_ENABLED", None)
+	try:
+		for outside, token in ((["ft.games/"], "not_exact"), (["ft.games/*.py"], "not_exact"),
+			(["db/contracts/users.yml"], "protected"), (["scripts/x.sh"], "protected")):
+			assert guard._decision_scope_grant_check(_DSG_PLAN, dict(_DSG_META), outside, "5937", "pipeline-bot",
+				"unused.json") == (token, []), outside
+	finally:
+		if saved_switch is not None:
+			os.environ["PLAN_DECISION_SCOPE_GRANT_ENABLED"] = saved_switch
+	# The heal route is never checked against files_touched at all.
+	heal_meta = dict(_DSG_META, labels=[{"name": "ai:workflow-heal"}])
+	rec, _, body = _dsg_run([_dsg_comment([good])], meta=heal_meta)
+	assert body is None and "decision_scope_grant" not in rec
+	# A body that already carries a pipeline plan-grant block holds.
+	granted_meta = dict(_DSG_META, body=guard.build_pipeline_plan_grant_body("x", ["api/routes.py"]))
+	rec = held(*_dsg_run([_dsg_comment([good])], meta=granted_meta))
+	assert rec["decision_scope_grant_hold"] == "existing_plan_grant"
+	# An issue without created_at ignores every grant.
+	no_created = {k: v for k, v in _DSG_META.items() if k != "created_at"}
+	assert held(*_dsg_run([_dsg_comment([good])], meta=no_created))["decision_scope_grant_hold"] == "no_grants"
+	# The switch off, or no comments file, keeps today's hold.
+	for value in ("false", "OFF", "0", "no"):
+		rec = held(*_dsg_run([_dsg_comment([good])], env={"PLAN_DECISION_SCOPE_GRANT_ENABLED": value}))
+		assert rec["decision_scope_grant_hold"] == "disabled"
+	# Without a comments file the record is exactly the pre-#10735 hold.
+	assert "decision_scope_grant_hold" not in held(*_dsg_run([_dsg_comment([good])], with_comments=False))
+	# Unreadable comments hold instead of erroring.
+	rec = held(*_dsg_run(None, comments_raw="[not json"))
+	assert rec["reason"] == guard.PLAN_FILES_TOUCHED_GATE_REASON
+
+
+def test_decision_scope_grant_markers_use_only_chosen_option_paths() -> None:
+	decisions = {"decisions": [
+		{"qid": "Q1", "question": "May the fix change `ft.games/question_only.py`?", "pick": "A+C",
+			"why": "Rationale names `ft.games/rationale_only.py`.",
+			"picked": [{"letter": "A", "text": "Change `ft.games/streaks_quests.py` and `api/routes.py`"},
+				{"letter": "C", "text": "Also `scripts/x.sh`, `db/contracts/users.yml` and `ft.games/profile.py`"}],
+			"alternatives": [{"letter": "B", "text": "Change `ft.games/alternative.py`"}]},
+		{"qid": "Q2", "question": "Strategy?", "pick": "DERIVE_FROM_REPO", "why": "",
+			"picked": [{"letter": "A", "text": "`ft.games/strategy.py`"}], "alternatives": []},
+		{"qid": "Q3", "question": "In scope only", "pick": "B", "why": "",
+			"picked": [{"letter": "B", "text": "`tests/test_routes.py`"}], "alternatives": []},
+	]}
+	render = {"new_entries": [{"ad": "AD-4", "qid": "Q1"}, {"ad": "AD-5", "qid": "Q2"}, {"ad": "AD-6", "qid": "Q3"}]}
+	result = guard.build_decision_scope_grant_markers(decisions, render, _DSG_META, "5937")
+	# Only the chosen options' files outside files_touched; no question,
+	# rationale, alternative, in-scope, protected or strategy paths.
+	assert result["grants"] == [{"decision": "AD-4", "paths": ["ft.games/streaks_quests.py", "ft.games/profile.py"]}]
+	assert result["markers"] == [_dsg_marker(["ft.games/streaks_quests.py", "ft.games/profile.py"], decision="AD-4")]
+	# Without a render output (a human /answer) the id is the question id.
+	assert guard.build_decision_scope_grant_markers(decisions, None, _DSG_META, "5937")["grants"][0]["decision"] == "Q1"
+	# The marker the builder writes is the one the gate reads.
+	record, _, _ = _dsg_run([_dsg_comment(result["markers"])], plan=_DSG_PLAN + "- `ft.games/profile.py`\n")
+	assert record["reason"] == guard.DECISION_SCOPE_GRANT_REASON and record["decision_scope_grant"]["paths"] == 2
+	# An option that excludes a file never grants it (fail closed).
+	for text in ("Only the route handler; `ft.games/rejected.py` stays untouched",
+		"Do not change `ft.games/rejected.py`", "Leave `ft.games/rejected.py` unchanged",
+		"Change the handler but don't touch `ft.games/rejected.py`"):
+		negated = {"decisions": [dict(decisions["decisions"][0], pick="B", picked=[{"letter": "B", "text": text}])]}
+		assert guard.build_decision_scope_grant_markers(negated, render, _DSG_META, "5937")["markers"] == [], text
+	# A path token containing "not" in its name is not exclusion wording.
+	plain = {"decisions": [dict(decisions["decisions"][0], pick="B",
+		picked=[{"letter": "B", "text": "Change `ft.games/notifications.py`"}])]}
+	assert guard.build_decision_scope_grant_markers(plain, render, _DSG_META, "5937")["grants"][0]["paths"] \
+		== ["ft.games/notifications.py"]
+	# No files_touched list, or more than 20 qualifying paths: no marker.
+	assert guard.build_decision_scope_grant_markers(decisions, render, dict(_DSG_META, body="no list"), "5937")["markers"] == []
+	many = {"decisions": [dict(decisions["decisions"][0], picked=[{"letter": "A",
+		"text": " ".join(f"`pkg/m{i}.py`" for i in range(21))}])]}
+	assert guard.build_decision_scope_grant_markers(many, render, _DSG_META, "5937")["markers"] == []
+	# The CLI always exits 0 and reports an error as an empty result.
+	with tempfile.TemporaryDirectory() as tmp:
+		decisions_file = Path(tmp) / "d.json"
+		meta_file = Path(tmp) / "m.json"
+		decisions_file.write_text(json.dumps(decisions), encoding="utf-8")
+		meta_file.write_text(json.dumps(_DSG_META), encoding="utf-8")
+		run = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
+			"--decision-scope-grant-markers", "--decisions-file", str(decisions_file), "--issue-meta-file",
+			str(meta_file), "--issue-number", "5937"], capture_output=True, text=True, check=False)
+		assert run.returncode == 0 and json.loads(run.stdout)["grants"][0]["decision"] == "Q1", run
+		run = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
+			"--decision-scope-grant-markers", "--decisions-file", str(decisions_file), "--issue-meta-file",
+			str(meta_file), "--issue-number", "1"], capture_output=True, text=True, check=False)
+		assert run.returncode == 0 and json.loads(run.stdout) == {"markers": [], "grants": [], "error": True}
 
 
 def _run_all() -> int:

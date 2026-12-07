@@ -112,7 +112,7 @@ def _stub_ai_memory_cli_branch():
 			shutil.copytree(store_root / memory_root_relative, snapshot_root / memory_root_relative, dirs_exist_ok=True)
 			return snapshot_root
 
-		def _fake_persist_memory_operation(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation):
+		def _fake_persist_memory_operation(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation, sparse_paths=None):
 			assert memory_branch == "ai-memory"
 			assert memory_root_relative == "ai-memory"
 			assert push_retries >= 1
@@ -651,7 +651,7 @@ def _record_run_event_argv() -> list[str]:
 def test_record_run_event_telemetry_includes_phase_timings() -> None:
 	with _stub_ai_memory_cli_branch() as store_root, _temporary_env(AI_MEMORY_ENABLED="true"):
 
-		def _fake_persist(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation):
+		def _fake_persist(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation, sparse_paths=None):
 			result = operation(store_root) or {}
 			return {
 				"did_commit": True,
@@ -696,6 +696,94 @@ def test_record_run_event_telemetry_defaults_phase_timings_to_zero() -> None:
 	assert entries[0]["push_ms"] == 0
 	assert entries[0]["push_attempts"] == 1
 	assert entries[0]["push_retry_reasons"] == []
+
+
+def _sparse_reporting_persist(store_root: Path, forwarded: list):
+	def _fake_persist(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation, sparse_paths=None):
+		forwarded.append(None if sparse_paths is None else list(sparse_paths))
+		result = operation(store_root) or {}
+		return {
+			"did_commit": True,
+			"did_push": True,
+			"commit_sha": "deadbeefcafebabe",
+			"push_attempts": 1,
+			"push_retry_reasons": [],
+			"operation_result": result,
+			"clone_ms": 1,
+			"write_ms": 1,
+			"push_ms": 1,
+			"sparse": True,
+			"checkout_files": 17,
+		}
+
+	return _fake_persist
+
+
+def test_record_run_event_telemetry_reports_sparse_fields() -> None:
+	forwarded: list = []
+	with _stub_ai_memory_cli_branch() as store_root, _temporary_env(AI_MEMORY_ENABLED="true"):
+		with _patched_module_attrs(ai_memory, persist_memory_operation=_sparse_reporting_persist(store_root, forwarded)):
+			exit_code, stdout, stderr = _run_ai_memory_cli(_record_run_event_argv())
+
+	assert exit_code == 0
+	assert forwarded == [ai_memory_lib.run_event_sparse_paths("1")]
+	assert forwarded[0] == ["runs/1/ledger", "schemas", "config"]
+	payload = json.loads(stdout)
+	assert payload["sparse"] is True
+	assert payload["checkout_files"] == 17
+	entries = [entry for entry in _extract_ai_memory_telemetry(stderr) if entry.get("op") == "record-run-event"]
+	assert len(entries) == 1
+	assert entries[0]["sparse"] is True
+	assert entries[0]["checkout_files"] == 17
+
+
+def test_record_run_event_telemetry_defaults_sparse_fields() -> None:
+	with _stub_ai_memory_cli_branch(), _temporary_env(AI_MEMORY_ENABLED="true"):
+		exit_code, _stdout, stderr = _run_ai_memory_cli(_record_run_event_argv())
+
+	assert exit_code == 0
+	entries = [entry for entry in _extract_ai_memory_telemetry(stderr) if entry.get("op") == "record-run-event"]
+	assert entries[0]["sparse"] is False
+	assert entries[0]["checkout_files"] == -1
+
+
+def test_record_candidate_telemetry_reports_sparse_fields() -> None:
+	forwarded: list = []
+	argv = [
+		"record-candidate",
+		"--memory-branch",
+		"ai-memory",
+		"--memory-root",
+		"ai-memory",
+		"--category",
+		"decisions",
+		"--summary",
+		"Sparse candidate summary",
+		"--details",
+		"Sparse candidate details",
+		"--workflow",
+		"implement",
+		"--run-id",
+		"4242",
+		"--actor",
+		"octocat",
+		"--issue-number",
+		"10497",
+	]
+	with _stub_ai_memory_cli_branch() as store_root, _temporary_env(AI_MEMORY_ENABLED="true"):
+		with _patched_module_attrs(ai_memory, persist_memory_operation=_sparse_reporting_persist(store_root, forwarded)):
+			exit_code, stdout, stderr = _run_ai_memory_cli(argv)
+
+	assert exit_code == 0
+	assert forwarded == [["runs/4242/ledger", "schemas", "config", "tasks/issue-10497/candidates"]]
+	payload = json.loads(stdout)
+	record = payload["operation_result"]["record"]
+	# The candidate lands inside the forwarded path set.
+	assert ai_memory_lib._record_path_for_candidate(Path("ai-memory"), record).parent.as_posix() == "ai-memory/tasks/issue-10497/candidates"
+	entries = [entry for entry in _extract_ai_memory_telemetry(stderr) if entry.get("op") == "record-candidate"]
+	assert len(entries) == 1
+	assert entries[0]["sparse"] is True
+	assert entries[0]["checkout_files"] == 17
 
 
 def _retrieve_argv(issue_number: int, output_file: Path, *extra: str) -> list[str]:

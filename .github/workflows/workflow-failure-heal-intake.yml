@@ -111,8 +111,10 @@ jobs:
     # 45 minutes of intake work plus up to HEAL_INTAKE_QUEUE_MAX_WAIT_SECONDS
     # (80 minutes) waiting for its turn in the report queue, plus up to 26
     # minutes of reproduction (WORKFLOW_HEAL_REPRODUCE_TIMEOUT_MINUTES, capped
-    # at 20 by the intake, and its 5.5-minute outer guard).
-    timeout-minutes: 156
+    # at 20 by the intake, and its 5.5-minute outer guard), plus up to 12
+    # minutes for the duplicate-issue gate (ISSUE_DEDUP_GATE_TIMEOUT_SECONDS,
+    # 600, and its 120-second outer guard) before the create or hold.
+    timeout-minutes: 168
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -202,6 +204,13 @@ jobs:
       # Report queue (scripts/workflow_failure_heal_queue.sh): 'false' turns it
       # off and restores the shared concurrency group, which cancels pending runs.
       HEAL_INTAKE_QUEUE_ENABLED: ${{ vars.HEAL_INTAKE_QUEUE_ENABLED || 'true' }}
+      # Duplicate-issue gate (issue-dedup-gate Phase 2, Refs #10644): before a heal
+      # issue is opened, scripts/issue_dedup_gate.py checks for an open issue or PR
+      # or a merged fix. ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED=false rolls it back;
+      # a held report is replayed hourly for up to MAX_HOLD_HOURS, then opened unchecked.
+      ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+      ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED || 'true' }}
+      ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
       TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
@@ -361,16 +370,23 @@ jobs:
           fi
           [ "${engine}" = "claude" ] || engine="codex"
           echo "engine=${engine}" >> "$GITHUB_OUTPUT"
+          # The duplicate-issue gate runs on Claude whatever the heal engine is:
+          # unset, empty or "true" (any case) is on, as in scripts/issue_dedup_gate.py.
+          dedup_gate=true
+          for dedup_switch in "${ISSUE_DEDUP_GATE_ENABLED:-}" "${ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED:-}"; do
+            if [ -n "${dedup_switch}" ] && [ "${dedup_switch,,}" != "true" ]; then dedup_gate=false; fi
+          done
+          echo "dedup_gate=${dedup_gate}" >> "$GITHUB_OUTPUT"
 
       - name: Install Claude Code CLI
-        if: steps.ai_engine.outputs.engine == 'claude'
+        if: steps.ai_engine.outputs.engine == 'claude' || steps.ai_engine.outputs.dedup_gate == 'true'
         continue-on-error: true
         uses: ./.github/actions/install-claude
         with:
           config_path: .github/ai/claude_engine.json
 
       - name: Resolve Claude credential
-        if: steps.ai_engine.outputs.engine == 'claude'
+        if: steps.ai_engine.outputs.engine == 'claude' || steps.ai_engine.outputs.dedup_gate == 'true'
         continue-on-error: true
         uses: ./.github/actions/claude-pool-token
         with:
@@ -455,11 +471,13 @@ jobs:
 
   recovery-candidates:
     # Heal-scope recovery scan, step 1 (#7333): count the candidates without
-    # holding the shared intake lock.
+    # holding the shared intake lock. The count also includes the reports the
+    # duplicate-issue gate held on the heal queue issue (issue-dedup-gate
+    # Phase 2), so recovery-scan runs to replay them.
     if: >-
       github.event_name == 'schedule' &&
       vars.WORKFLOW_HEAL_ENABLED != 'false' &&
-      vars.HEAL_SCOPE_RECOVERY_ENABLED != 'false'
+      (vars.HEAL_SCOPE_RECOVERY_ENABLED != 'false' || vars.ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED != 'false')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -474,6 +492,7 @@ jobs:
       GITHUB_REPOSITORY: ${{ github.repository }}
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
+      HEAL_INTAKE_QUEUE_ENABLED: ${{ vars.HEAL_INTAKE_QUEUE_ENABLED || 'true' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -487,6 +506,17 @@ jobs:
           set -euo pipefail
           echo "count=0" >> "$GITHUB_OUTPUT"
           RUNTIME_DIR="${RUNNER_TEMP}/workflow-heal-recovery-list" bash scripts/workflow_failure_heal_recovery_scan.sh --list-only
+          # Held reports of the duplicate-issue gate; a failed list adds 0 (the
+          # next tick retries). The last `count=` line wins. With the report
+          # queue off (HEAL_INTAKE_QUEUE_ENABLED=false) recovery-scan shares the
+          # intake's concurrency group and would displace a pending intake run,
+          # so held reports then wait (they stay held) and add nothing.
+          scan_count="$(sed -n 's/^count=\([0-9][0-9]*\)$/\1/p' "$GITHUB_OUTPUT" | tail -1)"
+          held_count=0
+          if [ "${HEAL_INTAKE_QUEUE_ENABLED,,}" != "false" ]; then
+            held_count="$({ bash scripts/workflow_failure_heal_queue.sh held-list || true; } | tee /dev/stderr | sed -n 's/^WORKFLOW_HEAL_QUEUE held_list outcome=ok entries=\([0-9][0-9]*\) .*/\1/p' | tail -1)"
+          fi
+          echo "count=$(( 10#${scan_count:-0} + 10#${held_count:-0} ))" >> "$GITHUB_OUTPUT"
 
   recovery-scan:
     # Heal-scope recovery scan, step 2 (#7333): replace markerless heal issues
@@ -494,8 +524,12 @@ jobs:
     needs: recovery-candidates
     if: needs.recovery-candidates.outputs.count != '' && needs.recovery-candidates.outputs.count != '0'
     runs-on: ubuntu-26.04
-    # 95 minutes of scan work plus up to 80 minutes in the report queue.
-    timeout-minutes: 175
+    # 95 minutes of scan work plus up to 80 minutes in the report queue. The
+    # held-report replays (at most 2) start only while the queue ticket stays
+    # inside its 180-minute lease for one more worst-case replay (84 minutes:
+    # 45 work, 26 reproduction, 12 gate, 1 kill grace), so the job ends inside the lease;
+    # 15 minutes cover setup and release.
+    timeout-minutes: 190
     concurrency:
       group: ${{ vars.HEAL_INTAKE_QUEUE_ENABLED != 'false' && format('workflow-failure-heal-recovery-scan-{0}', github.run_id) || 'workflow-failure-heal-intake' }}
       cancel-in-progress: false
@@ -570,6 +604,13 @@ jobs:
       # Report queue (scripts/workflow_failure_heal_queue.sh): 'false' turns it
       # off and restores the shared concurrency group, which cancels pending runs.
       HEAL_INTAKE_QUEUE_ENABLED: ${{ vars.HEAL_INTAKE_QUEUE_ENABLED || 'true' }}
+      # Duplicate-issue gate (issue-dedup-gate Phase 2, Refs #10644): before a heal
+      # issue is opened, scripts/issue_dedup_gate.py checks for an open issue or PR
+      # or a merged fix. ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED=false rolls it back;
+      # a held report is replayed hourly for up to MAX_HOLD_HOURS, then opened unchecked.
+      ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+      ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED || 'true' }}
+      ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
       TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
@@ -651,16 +692,23 @@ jobs:
           fi
           [ "${engine}" = "claude" ] || engine="codex"
           echo "engine=${engine}" >> "$GITHUB_OUTPUT"
+          # The duplicate-issue gate runs on Claude whatever the heal engine is:
+          # unset, empty or "true" (any case) is on, as in scripts/issue_dedup_gate.py.
+          dedup_gate=true
+          for dedup_switch in "${ISSUE_DEDUP_GATE_ENABLED:-}" "${ISSUE_DEDUP_GATE_HEAL_INTAKE_ENABLED:-}"; do
+            if [ -n "${dedup_switch}" ] && [ "${dedup_switch,,}" != "true" ]; then dedup_gate=false; fi
+          done
+          echo "dedup_gate=${dedup_gate}" >> "$GITHUB_OUTPUT"
 
       - name: Install Claude Code CLI
-        if: steps.ai_engine.outputs.engine == 'claude'
+        if: steps.ai_engine.outputs.engine == 'claude' || steps.ai_engine.outputs.dedup_gate == 'true'
         continue-on-error: true
         uses: ./.github/actions/install-claude
         with:
           config_path: .github/ai/claude_engine.json
 
       - name: Resolve Claude credential
-        if: steps.ai_engine.outputs.engine == 'claude'
+        if: steps.ai_engine.outputs.engine == 'claude' || steps.ai_engine.outputs.dedup_gate == 'true'
         continue-on-error: true
         uses: ./.github/actions/claude-pool-token
         with:
@@ -676,6 +724,19 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/workflow_failure_heal_recovery_scan.sh
+
+      # Duplicate-issue gate (issue-dedup-gate Phase 2): run the intake again on
+      # the oldest held reports, inside this job's queue ticket, so the gate
+      # decides again; a final decision deletes the held comment.
+      - name: Replay held heal reports
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
+          AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
+          AI_ENGINE_WORKFLOW_HEAL: ${{ vars.AI_ENGINE_WORKFLOW_HEAL || '' }}
+          SUPPORT_INSTRUCTIONS_FILE: ${{ github.workspace }}/unattended_system_instructions.md
+        run: bash scripts/workflow_failure_heal_queue.sh held-replay
 
       - name: Leave the heal intake queue
         if: always()

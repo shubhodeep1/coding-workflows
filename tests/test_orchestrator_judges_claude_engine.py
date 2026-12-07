@@ -949,7 +949,9 @@ def test_poll_job_stages_the_engine_and_fetches_the_pool_only_when_needed() -> N
 		step = steps[names.index(name)]
 		assert step["uses"] == uses
 		assert step["continue-on-error"] is True
-		assert step["if"] == "(steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')"
+		# Issue-dedup-gate Phase 3: a held check-failure triage candidate also
+		# installs Claude for the duplicate-issue gate.
+		assert step["if"] == "(steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true') || steps.dedup_gate_pending.outputs.has_pending == 'true'"
 		assert names.index(name) < names.index("Process each tracking issue")
 		assert names.index(name) < names.index("Run standalone stall recovery without active projects")
 	process_env = steps[names.index("Process each tracking issue")]["env"]

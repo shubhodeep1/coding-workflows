@@ -963,7 +963,21 @@ esac
 		jobs = workflow["jobs"]
 		derive_job = jobs["derive_check_name_key"]
 		triage_job = jobs["triage"]
-		self.assertEqual(triage_job["permissions"], {"contents": "read", "id-token": "write"})
+		# Issue-dedup-gate Phase 3: issues: write lets the post step write the
+		# duplicate-gate pending marker with the job token (both callers grant it).
+		self.assertEqual(triage_job["permissions"], {"contents": "read", "id-token": "write", "issues": "write"})
+		# The job token reaches only the post step, and GH_PAT never does.
+		for job_token_step in triage_job["steps"]:
+			job_token_step_text = json.dumps({key: job_token_step.get(key) for key in ("env", "with", "run")})
+			if job_token_step.get("name") == "Post check-failure triage issue":
+				self.assertEqual(job_token_step["env"]["CHECK_TRIAGE_JOB_TOKEN"], "${{ github.token }}")
+				self.assertNotIn("GH_PAT", job_token_step_text)
+			else:
+				self.assertNotIn("CHECK_TRIAGE_JOB_TOKEN", json.dumps(job_token_step.get("env") or {}), job_token_step.get("name"))
+		dedup_gate_step = _step(triage_job, name="Check triage candidate for a duplicate issue")
+		self.assertEqual(dedup_gate_step["env"]["CHECK_TRIAGE_STAGE"], "dedup-gate")
+		self.assertIs(dedup_gate_step["continue-on-error"], True)
+		self.assertNotIn("CHECK_TRIAGE_ISSUES_TOKEN", json.dumps(dedup_gate_step))
 		self.assertEqual(_step(triage_job, name="Checkout PR head (failing branch)")["with"]["token"], "${{ github.token }}")
 		stage_script = _step(triage_job, name="Stage workflow support files")["run"]
 		for filename in ("clarify_isolated_run.sh", "clarify_openrouter_broker.py", "clarify_sandbox/Dockerfile"):
@@ -1021,7 +1035,19 @@ esac
 				"CHECK_TRIAGE_HISTORICAL_REPRO_DIR",
 				# Issue #9812: the final-CI run's display title (dispatch runs only).
 				"CHECK_TRIAGE_RUN_TITLE",
+				# Issue #10501: the failing run's attempt and id for the
+				# "Re-run evidence" block (workflow_run only, no secret).
+				"CHECK_TRIAGE_RUN_ATTEMPT",
+				"CHECK_TRIAGE_WORKFLOW_RUN_ID",
 			},
+		)
+		self.assertEqual(
+			run_env["CHECK_TRIAGE_RUN_ATTEMPT"],
+			"${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}",
+		)
+		self.assertEqual(
+			run_env["CHECK_TRIAGE_WORKFLOW_RUN_ID"],
+			"${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}",
 		)
 		self.assertEqual(
 			run_env["CHECK_TRIAGE_RUN_TITLE"],
@@ -4177,6 +4203,49 @@ def _collect_release_download_rerun_cases() -> None:
 
 
 _collect_release_download_rerun_cases()
+
+
+# Issue #10501: the workflow_run intake also admits a failed re-run
+# (attempt >= 2) of the push CI on an orchestrator/project-* integration
+# branch, so the final PR's red check gets one CI-failure issue. Text checks:
+# both wrappers keep the pull_request path and the pull_requests[0] guard.
+def _job_if_block(text: str, job: str) -> str:
+	start = text.index(f"\n  {job}:\n")
+	block = text[start:text.index("\n    uses: ", start)]
+	return block[block.index("    if: >-\n"):]
+
+
+class CheckFailureTriageIntegrationPushRerunIntakeTests(unittest.TestCase):
+	WRAPPERS = (
+		REPO_ROOT / ".github" / "workflows" / "internal-check-failure-triage.yml",
+		REPO_ROOT / "workflow-templates" / "ai-check-failure-triage.yml",
+	)
+
+	def test_wrappers_admit_integration_push_reruns_only(self) -> None:
+		for wrapper in self.WRAPPERS:
+			condition = _job_if_block(wrapper.read_text(encoding="utf-8"), "triage-workflow-run")
+			with self.subTest(wrapper=wrapper.name):
+				self.assertIn(
+					"      (github.event.workflow_run.event == 'pull_request' ||\n"
+					"       (github.event.workflow_run.event == 'push' &&\n"
+					"        startsWith(github.event.workflow_run.head_branch, 'orchestrator/project-') &&\n"
+					"        github.event.workflow_run.run_attempt > 1)) &&\n"
+					"      github.event.workflow_run.pull_requests[0] != null", condition)
+				self.assertIn("github.event.workflow_run.conclusion == 'failure'", condition)
+				self.assertEqual(condition.count("github.event.workflow_run.event == 'push'"), 1)
+
+	def test_template_keeps_its_path_denylist(self) -> None:
+		condition = _job_if_block(self.WRAPPERS[1].read_text(encoding="utf-8"), "triage-workflow-run")
+		self.assertIn("github.event.workflow.path != null", condition)
+		self.assertIn('".github/workflows/ai-orchestrate-poll.yml"', condition)
+
+	def test_reusable_workflow_passes_attempt_and_run_id_to_collect(self) -> None:
+		text = WORKFLOW_PATH.read_text(encoding="utf-8")
+		start = text.index("      - name: Collect check-failure context\n")
+		collect = text[start:text.index("\n      - name: ", start + 1)]
+		self.assertIn("CHECK_TRIAGE_RUN_ATTEMPT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}", collect)
+		self.assertIn("CHECK_TRIAGE_WORKFLOW_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}", collect)
+		self.assertNotIn("secrets.", collect.split("CHECK_TRIAGE_RUN_ATTEMPT", 1)[1].split("\n", 2)[0])
 
 
 if __name__ == "__main__":

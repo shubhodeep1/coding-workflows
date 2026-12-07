@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,36 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DISCOVERY_FAILURE_EXIT = 10
 PROMPT_RENDER_FAILURE_EXIT = 11
 MODEL_EXTRACTION_FAILURE_EXIT = 12
+
+# Claude engine path (Phase 2 of docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md).
+# AI_ENGINE_RESOLVED_MEMORY_LEARNINGS=claude runs the model through the
+# isolated claude_run of the trusted scripts/ai_engine.sh in
+# MEMORY_LEARNINGS_SUPPORT_DIR; any other value (default empty) keeps the
+# OpenRouter call unchanged.
+CLAUDE_ROLE = "MEMORY_LEARNINGS"
+# The budget also covers the isolated sandbox's first-use image pull or build
+# (codex_isolated_exec.sh build_image); memory_maintenance.yml has no warm-up
+# step, and the 10-minute extract step cap leaves room for it.
+CLAUDE_RUN_TIMEOUT_SECONDS = 300
+CLAUDE_EXIT_FALLBACK = 75
+CLAUDE_EXIT_REFUSED = 76
+CLAUDE_REFUSED_REASON = "claude_refused"
+CLAUDE_FAILED_REASON = "claude_failed"
+CLAUDE_SYSTEM_TEXT = (
+	"You extract repository learnings. Reply with only the JSON array the task asks for. Use no tools."
+)
+# claude_run needs none of these; they never reach its process.
+_CLAUDE_ENV_DROP = (
+	"CODEX_ISOLATED_ROOT",
+	"CODEX_ISOLATED_MODE",
+	"GH_TOKEN",
+	"GITHUB_TOKEN",
+	"OPENROUTER_API_KEY",
+	"TG_BOT_SECRET",
+	"TG_CHAT_ID",
+	"TG_ADMIN_CHAT_ID",
+)
+_CLAUDE_RUN_SCRIPT = 'source "$1/ai_engine.sh" && claude_run MEMORY_LEARNINGS "$2" "$3" "$4"'
 
 
 class DiscoveryFailure(RuntimeError):
@@ -298,6 +329,107 @@ def request_extracted_learnings(prompt: str) -> list[dict[str, object]]:
 	return normalize_model_output(content)
 
 
+def _print_claude_usage(outcome: str, exit_label: str) -> None:
+	"""One usage line for the Claude path; never prompt or output content."""
+	print(
+		"INFO: claude usage phase=memory-maintenance call_label=extract-repository-learnings "
+		f"engine=claude outcome={outcome} exit={exit_label}",
+		file=sys.stderr,
+	)
+
+
+def request_extracted_learnings_claude(prompt: str, support_dir: str) -> list[dict[str, object]]:
+	"""Run the extraction prompt through the isolated ``claude_run``.
+
+	Exit 0 parses the reply with ``normalize_model_output``; exit 75 (Claude
+	unavailable) runs the unchanged OpenRouter call; exit 76 raises
+	``claude_refused``; any other exit or a timeout raises ``claude_failed``.
+	A support dir that is not absolute or is a symlink, or whose
+	``ai_engine.sh`` is a symlink or not a regular file, fails closed as
+	``claude_failed``.
+	"""
+	support_path = Path(support_dir) if support_dir else None
+	engine_script = support_path / "ai_engine.sh" if support_path is not None else None
+	if (
+		support_path is None
+		or not support_path.is_absolute()
+		or support_path.is_symlink()
+		or engine_script is None
+		or engine_script.is_symlink()
+		or not engine_script.is_file()
+	):
+		_print_claude_usage(CLAUDE_FAILED_REASON, "support_missing")
+		raise ModelExtractionFailure(CLAUDE_FAILED_REASON)
+
+	with tempfile.TemporaryDirectory(prefix="memory-learnings-claude-") as tmp:
+		tmp_path = Path(tmp)
+		prompt_path = tmp_path / "prompt.md"
+		prompt_path.write_text(
+			"## System\n\n" + CLAUDE_SYSTEM_TEXT + "\n\n## Task\n\n" + prompt + "\n",
+			encoding="utf-8",
+		)
+		workdir = tmp_path / "workdir"
+		workdir.mkdir()
+		output_path = tmp_path / "output.txt"
+		child_env = {key: value for key, value in os.environ.items() if key not in _CLAUDE_ENV_DROP}
+		command = [
+			"timeout",
+			"--kill-after=30s",
+			str(CLAUDE_RUN_TIMEOUT_SECONDS),
+			"env",
+			"-u",
+			"CODEX_ISOLATED_ROOT",
+			"-u",
+			"CODEX_ISOLATED_MODE",
+			"bash",
+			"-c",
+			_CLAUDE_RUN_SCRIPT,
+			"memory-learnings-claude",
+			str(support_path),
+			str(prompt_path),
+			str(output_path),
+			str(workdir),
+		]
+		try:
+			result = subprocess.run(
+				command,
+				env=child_env,
+				stdin=subprocess.DEVNULL,
+				timeout=CLAUDE_RUN_TIMEOUT_SECONDS + 45,
+				check=False,
+			)
+		except subprocess.TimeoutExpired as exc:
+			_print_claude_usage(CLAUDE_FAILED_REASON, "timeout")
+			raise ModelExtractionFailure(CLAUDE_FAILED_REASON) from exc
+		except OSError as exc:
+			_print_claude_usage(CLAUDE_FAILED_REASON, "spawn_failed")
+			raise ModelExtractionFailure(CLAUDE_FAILED_REASON) from exc
+
+		exit_code = result.returncode
+		if exit_code == 0:
+			try:
+				learnings = normalize_model_output(output_path.read_text(encoding="utf-8"))
+			except (OSError, ValueError) as exc:
+				_print_claude_usage(CLAUDE_FAILED_REASON, "0")
+				raise ModelExtractionFailure(CLAUDE_FAILED_REASON) from exc
+			_print_claude_usage("ok", "0")
+			return learnings
+		if exit_code == CLAUDE_EXIT_FALLBACK:
+			_print_claude_usage("fallback", str(exit_code))
+			return request_extracted_learnings(prompt)
+		if exit_code == CLAUDE_EXIT_REFUSED:
+			_print_claude_usage(CLAUDE_REFUSED_REASON, str(exit_code))
+			raise ModelExtractionFailure(CLAUDE_REFUSED_REASON)
+		_print_claude_usage(CLAUDE_FAILED_REASON, str(exit_code))
+		raise ModelExtractionFailure(CLAUDE_FAILED_REASON)
+
+
+def _resolved_engine() -> str:
+	"""``claude`` only for AI_ENGINE_RESOLVED_MEMORY_LEARNINGS=claude; else ``codex``."""
+	value = os.environ.get("AI_ENGINE_RESOLVED_MEMORY_LEARNINGS", "").strip().lower()
+	return "claude" if value == "claude" else "codex"
+
+
 def _write_json(path: Path, payload: Any, *, sort_keys: bool = False) -> None:
 	path.write_text(
 		json.dumps(payload, ensure_ascii=True, sort_keys=sort_keys),
@@ -327,7 +459,13 @@ def run_extraction(repository_root: Path, source_output: Path, learning_output: 
 		raise PromptRenderFailure("prompt render failed") from exc
 
 	try:
-		normalized_learnings = request_extracted_learnings(prompt)
+		if _resolved_engine() == "claude":
+			normalized_learnings = request_extracted_learnings_claude(
+				prompt,
+				os.environ.get("MEMORY_LEARNINGS_SUPPORT_DIR", ""),
+			)
+		else:
+			normalized_learnings = request_extracted_learnings(prompt)
 		_write_json(learning_output, normalized_learnings)
 	except Exception as exc:
 		raise ModelExtractionFailure("model extraction failed") from exc
@@ -354,8 +492,14 @@ def main() -> int:
 		else:
 			print("memory_maintenance_extract_learnings: prompt_render_failed", file=sys.stderr)
 		return PROMPT_RENDER_FAILURE_EXIT
-	except ModelExtractionFailure:
+	except ModelExtractionFailure as exc:
 		print("memory_maintenance_extract_learnings: model_extraction_failed", file=sys.stderr)
+		claude_cause = exc.__cause__
+		if isinstance(claude_cause, ModelExtractionFailure) and str(claude_cause) in (
+			CLAUDE_REFUSED_REASON,
+			CLAUDE_FAILED_REASON,
+		):
+			print(f"memory_maintenance_extract_learnings: {claude_cause}", file=sys.stderr)
 		return MODEL_EXTRACTION_FAILURE_EXIT
 	return 0
 

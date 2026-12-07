@@ -14,7 +14,9 @@ keeps that split honest:
      skipped, and GitHub counts a skipped required check as passing;
   3. no test step runs in more than one job, and every job has a budget
      that keeps CI well under 20 minutes, except the pinned exceptions in
-     `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400).
+     `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400, #10459);
+  4. `tests-system-python` caps how many of its legs run at once through
+     `CI_SYSTEM_PYTHON_MAX_PARALLEL` (default 16, #10580).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
@@ -50,7 +52,11 @@ MAX_JOB_TIMEOUT_MINUTES = 20
 # #10400: the repository owner raised `tests-heal-plan-and-validation` to 30
 # minutes after it took 18m08s of 20 (run 46343350862); its heal step cannot
 # move whole (#7387).
-JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30, "tests-heal-plan-and-validation": 30}
+# #10459: the repository owner raised `tests-system-python` to 30 minutes
+# after leg 7 was cancelled at 20 with no test failure (final CI run
+# 46597811875: shard step 16m51s, then the ~7.5-minute validation self-test
+# step). 3-7 of 32 shards go past 12.5 minutes per run, a different one each time.
+JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30, "tests-heal-plan-and-validation": 30, "tests-system-python": 30}
 # The single `lint` job's budget before the #4707 split; no exception may
 # reach it.
 OLD_SINGLE_JOB_BUDGET_MINUTES = 45
@@ -70,8 +76,8 @@ ADVISORY_JOB_IF = "always() && (github.event_name == 'push' || github.event_name
 # job, which is skipped at once in every other run, and run only when it asks
 # for the full suite. This is the one `needs` a worker job may carry.
 MAIN_DELTA_JOB_ID = "tests-main-delta"
-MAIN_DELTA_JOB_IF = "inputs.mode != 'quick' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false'"
-MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+MAIN_DELTA_JOB_IF = "inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))"
+MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
 # Issue #10316: the shard legs of an over-cap delta selection wait for
 # tests-main-delta's selection, and run only when it sharded the list.
 MAIN_DELTA_SHARDS_JOB_ID = "tests-main-delta-shards"
@@ -269,6 +275,26 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertIn("pytest --collect-only -q -p no:cacheprovider tests", shard_step["run"])
 		self.assertIn("'NR % total == n'", shard_step["run"])
 		self.assertIn('-v n="${shard_index}" -v total="${shard_total}"', shard_step["run"])
+
+	def test_system_python_max_parallel_reads_repo_variable(self) -> None:
+		"""#10580: cap how many legs run at once so one run leaves runner slots.
+
+		The cap reads `CI_SYSTEM_PYTHON_MAX_PARALLEL` with a default of 16, so
+		the orchestrate poll and the merge jobs still find a runner while a
+		full CI run is going. Sharding is unchanged: the shard step still reads
+		`strategy.job-total`, which counts every leg, not only the running ones.
+		"""
+		job = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]
+		strategy = job["strategy"]
+		self.assertEqual(
+			strategy.get("max-parallel"),
+			"${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}",
+		)
+		self.assertIs(strategy["fail-fast"], False)
+		default_cap = 16
+		self.assertLess(default_cap, len(strategy["matrix"]["system-python-shard"]))
+		shard_step = self._steps()["System-Python test shard"]
+		self.assertEqual(shard_step["env"]["CI_SYSTEM_PYTHON_SHARD_TOTAL"], "${{ strategy.job-total }}")
 
 	def test_system_python_shard_count_covers_budget(self) -> None:
 		# 24 shards let shard 11 take 15m16s of 20 minutes (run 43412753795, #9469).

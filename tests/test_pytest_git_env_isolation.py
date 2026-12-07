@@ -42,6 +42,7 @@ from pathlib import Path
 
 from conftest import (
 	REPO_PINNING_GIT_ENV_VARS,
+	RUNNER_STEP_ENV_VARS,
 	STAGED_SUPPORT_RUNTIME_ENV_VARS,
 	WORKFLOW_RUNTIME_ENV_VARS,
 )
@@ -97,6 +98,16 @@ def test_staged_support_runtime_env_vars_are_stripped_in_session() -> None:
 		"IMPLEMENT_STAGED_SUPPORT_RUN_DIR",
 	)
 	for variable_name in STAGED_SUPPORT_RUNTIME_ENV_VARS:
+		assert variable_name in WORKFLOW_RUNTIME_ENV_VARS
+		assert variable_name not in os.environ, (
+			f"{variable_name} leaked into the pytest session; tests/conftest.py must strip it"
+		)
+
+
+def test_runner_step_env_vars_are_stripped_in_session() -> None:
+	"""PR #10572: the runner's step id must not reach tests that read it."""
+	assert RUNNER_STEP_ENV_VARS == ("GITHUB_ACTION",)
+	for variable_name in RUNNER_STEP_ENV_VARS:
 		assert variable_name in WORKFLOW_RUNTIME_ENV_VARS
 		assert variable_name not in os.environ, (
 			f"{variable_name} leaked into the pytest session; tests/conftest.py must strip it"

@@ -285,8 +285,11 @@ import hashlib
 import json
 import math
 import os
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -355,17 +358,76 @@ with lock_path.open("a+", encoding="utf-8") as handle:
 			elif emit_timeout_parsed > 0:
 				emit_timeout = emit_timeout_parsed
 
+	# The call runs in its own session so a timeout can stop the whole
+	# process group: killing only ai_memory.py left its git clone or push
+	# running past the limit (issue #10497).  Its write clone goes under a
+	# per-call parent directory (AI_MEMORY_WRITE_CLONE_PARENT_DIR), removed on
+	# every path, so a killed call's clone is cleaned up without touching
+	# concurrent calls' clones.  TMPDIR is left alone on purpose: the
+	# ai-memory write lock lives in tempfile.gettempdir() and must stay
+	# shared by every writer on the runner.
+	emit_clone_parent_dir = tempfile.mkdtemp(prefix="ledger-emit-clone-")
+	emit_child_env = dict(os.environ)
+	emit_child_env["AI_MEMORY_WRITE_CLONE_PARENT_DIR"] = emit_clone_parent_dir
+	emit_proc = None
+	emit_timed_out = False
+	emit_stdout = ""
+	emit_stderr = ""
+	emit_previous_handlers = {}
+
+	def kill_emit_group(sig):
+		if emit_proc is None:
+			return
+		try:
+			os.killpg(emit_proc.pid, sig)
+		except (ProcessLookupError, PermissionError):
+			pass
+
+	def forward_signal_and_exit(signum, _frame):
+		# A new session would otherwise stop a job cancellation from
+		# reaching the call: stop the group, clean up, then die by the same
+		# signal as before.
+		kill_emit_group(signal.SIGTERM)
+		kill_emit_group(signal.SIGKILL)
+		shutil.rmtree(emit_clone_parent_dir, ignore_errors=True)
+		signal.signal(signum, signal.SIG_DFL)
+		os.kill(os.getpid(), signum)
+
 	try:
-		completed = subprocess.run(
+		for forwarded_signal in (signal.SIGTERM, signal.SIGINT):
+			emit_previous_handlers[forwarded_signal] = signal.signal(forwarded_signal, forward_signal_and_exit)
+		emit_proc = subprocess.Popen(
 			cmd,
-			capture_output=True,
+			stdout=subprocess.PIPE,
+			stderr=subprocess.PIPE,
 			text=True,
-			check=False,
-			timeout=emit_timeout,
+			start_new_session=True,
+			env=emit_child_env,
 		)
-	except subprocess.TimeoutExpired:
+		try:
+			emit_stdout, emit_stderr = emit_proc.communicate(timeout=emit_timeout)
+		except subprocess.TimeoutExpired:
+			emit_timed_out = True
+			kill_emit_group(signal.SIGTERM)
+			try:
+				emit_proc.communicate(timeout=5)
+			except subprocess.TimeoutExpired:
+				pass
+			# Always, even when the leader has exited: git children that
+			# outlived it still hold the group.
+			kill_emit_group(signal.SIGKILL)
+			try:
+				emit_proc.communicate(timeout=5)
+			except subprocess.TimeoutExpired:
+				pass
+	finally:
+		for forwarded_signal, previous_handler in emit_previous_handlers.items():
+			signal.signal(forwarded_signal, previous_handler if previous_handler is not None else signal.SIG_DFL)
+		shutil.rmtree(emit_clone_parent_dir, ignore_errors=True)
+	if emit_timed_out:
 		print(f"emit_failed:timeout:record-run-event exceeded {emit_timeout}s")
 		raise SystemExit(0)
+	completed = subprocess.CompletedProcess(cmd, emit_proc.returncode, emit_stdout, emit_stderr)
 	if completed.returncode != 0:
 		detail = (completed.stderr or completed.stdout or "").strip().replace("\n", " | ")
 		if detail:

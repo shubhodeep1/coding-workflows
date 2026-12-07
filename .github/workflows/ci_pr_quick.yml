@@ -18,6 +18,10 @@ name: CI quick
   pull_request:
     branches: ["**"]
     types: [opened, synchronize, reopened, ready_for_review]
+    # #10489: a push that changes only activation logs creates no quick run.
+    # GitHub skips the run only when every changed file matches, so a PR
+    # that also touches code still runs it.
+    paths-ignore: ["docs/deploy-activation/**"]
 
 # A newer push to the PR cancels its older quick run.
 concurrency:

@@ -121,3 +121,17 @@ def test_review_and_sweep_name_the_same_final_ci_workflow() -> None:
 	sweep_steps = _load("review_autofix_sweep.yml")["jobs"]["sweep"]["steps"]
 	step = next(s for s in sweep_steps if s.get("name") == "Ensure the final CI run on reviewed PR heads")
 	assert step["env"]["REVIEW_FINAL_CI_WORKFLOW"] == "ci.yml"
+
+
+def test_quick_caller_ignores_activation_log_only_pushes() -> None:
+	# Issue #10489: a push changing only docs/deploy-activation/ creates no
+	# quick run; GitHub still runs it when any other file changes.
+	on = _on(_load("ci_pr_quick.yml"))
+	assert on["pull_request"]["paths-ignore"] == ["docs/deploy-activation/**"]
+	assert "paths" not in on["pull_request"]
+
+
+def test_internal_review_grants_statuses_write_for_the_fast_path() -> None:
+	# Issue #10489: the gate's activation-log fast path posts ci/final with
+	# the job token.
+	assert _load("internal-review.yml")["permissions"].get("statuses") == "write"

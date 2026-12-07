@@ -296,7 +296,118 @@ class TransientRerunWorkflowContractTests(unittest.TestCase):
 		script = SCRIPT.read_text(encoding="utf-8")
 		self.assertIn('"${CHECK_TRIAGE_TRANSIENT_RERUN_ENABLED:-}"', script)
 		self.assertIn("''|true) transient_rerun_enabled=true ;;", script)
-		self.assertIn("all|collect|diagnose|route|supersede|supersede-check|transient-rerun|base-tracked-note) ;;", script)
+		self.assertIn("all|collect|diagnose|route|supersede|supersede-check|transient-rerun|base-tracked-note|dedup-gate|dedup-gate-apply) ;;", script)
+
+
+# ---------------------------------------------------------------------------
+# Issue #10501: triage_rerun_attempt_evidence compares the failed jobs of
+# attempt 1 and the failing re-run. Driven by extracting the helper (and the
+# two helpers it calls) from the script and running it against a fake gh.
+# ---------------------------------------------------------------------------
+
+EVIDENCE_FAKE_GH = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_CALLS"], "a", encoding="utf-8") as handle:
+	handle.write(json.dumps(args) + "\n")
+with open(os.environ["FAKE_GH_STATE"], encoding="utf-8") as handle:
+	state = json.load(handle)
+path = next((arg for arg in args if arg.startswith("repos/")), "")
+key = "first" if "/attempts/1/jobs" in path else ("latest" if "/jobs?filter=latest" in path else "")
+value = state.get(key) if key else None
+if value is None:
+	sys.stderr.write("HTTP 404 not found\n")
+	sys.exit(1)
+print(json.dumps({"total_count": len(value), "jobs": [{"name": n, "conclusion": c} for n, c in value]}))
+'''
+
+
+def _extract_function(text: str, name: str) -> str:
+	start = text.index(f"\n{name}()\n") + 1
+	end = text.index("\n}\n", start) + 3
+	return text[start:end]
+
+
+def run_evidence(first, latest, attempt="2", run_id=str(RUN_ID)):
+	script = SCRIPT.read_text(encoding="utf-8")
+	functions = "".join(_extract_function(script, name) for name in (
+		"sanitize_check_name_display", "triage_run_failed_job_names", "triage_rerun_attempt_evidence"))
+	with tempfile.TemporaryDirectory(prefix="check-triage-evidence-") as temp:
+		temp_path = Path(temp)
+		bin_dir = temp_path / "bin"
+		bin_dir.mkdir()
+		(bin_dir / "gh").write_text(EVIDENCE_FAKE_GH, encoding="utf-8")
+		(bin_dir / "gh").chmod(0o755)
+		(temp_path / "state.json").write_text(json.dumps({"first": first, "latest": latest}), encoding="utf-8")
+		calls_path = temp_path / "calls.jsonl"
+		calls_path.write_text("", encoding="utf-8")
+		body = (f"source {str(ROOT / 'scripts' / 'gh_helpers.sh')!r} >/dev/null 2>&1\n"
+			"REPO=owner/repo\nRELEASE_DOWNLOAD_RERUN_JOBS_RUN_ID=\nRELEASE_DOWNLOAD_RERUN_JOBS_FILE=\n"
+			+ functions + "\ntriage_rerun_attempt_evidence\n")
+		env = {
+			"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+			"HOME": str(temp_path),
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"GITHUB_SERVER_URL": "https://github.com",
+			"GH_RETRY_MAX_ATTEMPTS": "1",
+			"CHECK_TRIAGE_RUN_ATTEMPT": attempt,
+			"CHECK_TRIAGE_WORKFLOW_RUN_ID": run_id,
+			"FAKE_GH_CALLS": str(calls_path),
+			"FAKE_GH_STATE": str(temp_path / "state.json"),
+		}
+		proc = subprocess.run(["bash", "-c", body], env=env, capture_output=True, text=True, timeout=120, check=False)
+		calls = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+	return proc, calls
+
+
+class RerunAttemptEvidenceTests(unittest.TestCase):
+	URL = f"https://github.com/owner/repo/actions/runs/{RUN_ID}"
+
+	def test_same_jobs_failed_in_both_attempts(self) -> None:
+		jobs = [("tests-system-python (5)", "failure"), ("lint", "failure"), ("build", "success")]
+		proc, calls = run_evidence(jobs, jobs)
+		self.assertEqual(proc.returncode, 0, proc.stderr)
+		self.assertIn("### Re-run evidence", proc.stdout)
+		self.assertIn(f"- **Attempt 1:** {self.URL}/attempts/1", proc.stdout)
+		self.assertIn(f"- **Attempt 2:** {self.URL}/attempts/2", proc.stdout)
+		self.assertIn("The same job(s) failed in attempt 1 and the re-run: `lint`, `tests-system-python (5)`.", proc.stdout)
+		self.assertNotIn("`build`", proc.stdout)
+		self.assertTrue(any(f"repos/owner/repo/actions/runs/{RUN_ID}/attempts/1/jobs?per_page=100" in call for call in calls))
+
+	def test_different_jobs_failed(self) -> None:
+		proc, _ = run_evidence([("tests (5)", "failure")], [("tests (2)", "timed_out")], attempt="3")
+		self.assertIn("- **Failed jobs in attempt 1:** `tests (5)`", proc.stdout)
+		self.assertIn("- **Failed jobs in attempt 3:** `tests (2)`", proc.stdout)
+		self.assertIn("Different jobs failed in attempt 1 and the re-run", proc.stdout)
+
+	def test_attempt_one_read_failure_prints_urls_only(self) -> None:
+		proc, _ = run_evidence(None, [("tests (5)", "failure")])
+		self.assertEqual(proc.returncode, 0, proc.stderr)
+		self.assertIn(f"- **Workflow run:** {self.URL}", proc.stdout)
+		self.assertIn("The job lists of the two attempts could not be read in full", proc.stdout)
+		self.assertNotIn("Failed jobs in attempt", proc.stdout)
+
+	def test_first_attempt_or_invalid_input_prints_nothing(self) -> None:
+		for attempt, run_id in (("1", str(RUN_ID)), ("", str(RUN_ID)), ("2", ""), ("2", "abc"), ("x", str(RUN_ID))):
+			proc, calls = run_evidence([("a", "failure")], [("a", "failure")], attempt=attempt, run_id=run_id)
+			self.assertEqual(proc.stdout, "", (attempt, run_id))
+			self.assertEqual(calls, [], (attempt, run_id))
+
+	def test_body_includes_the_collect_stage_evidence_file(self) -> None:
+		script = SCRIPT.read_text(encoding="utf-8")
+		self.assertIn('triage_rerun_attempt_evidence > "${TRIAGE_RERUN_EVIDENCE_FILE}"', script)
+		collect = script.index('TRIAGE_RERUN_EVIDENCE_FILE="${RUNTIME_DIR}/rerun_evidence.md"')
+		self.assertLess(collect, script.index('if [ "${TRIAGE_STAGE}" = "collect" ]; then\n\tjq -n'))
+		body = script.index('BODY_FILE="${RUNTIME_DIR}/issue_body.md"')
+		self.assertGreater(script.index('cat "${RUNTIME_DIR}/rerun_evidence.md"', body), body)
+
+	def test_collect_step_passes_attempt_and_run_id(self) -> None:
+		collect = _step_block(WORKFLOW.read_text(encoding="utf-8"), "Collect check-failure context")
+		self.assertIn("          CHECK_TRIAGE_RUN_ATTEMPT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}\n", collect)
+		self.assertIn("          CHECK_TRIAGE_WORKFLOW_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}\n", collect)
 
 
 if __name__ == "__main__":

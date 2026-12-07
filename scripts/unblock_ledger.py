@@ -99,6 +99,14 @@ verdict, 2 unreadable input):
       `consumer`, any other value refuses the verdict. With
       --linked-pr-file naming the issue's open pull request, `retry_budget`
       and `reissue` are refused with `linked_open_pr:<n>` (issue #10149).
+      With --pr-head-file (`head-cap` output for a PR item, issue #10754),
+      `retry_budget` is refused with `head_capped_non_retryable:<reason>`
+      when the PR head carries a non-retryable review failure cap, and, with
+      --sandbox-check, with `review_editor_path_excluded:<path>` when its
+      instructions name a path the review editor sandbox never admits.
+  head-cap --item <n> --head-sha <40 hex> --comments-file <path> --trusted-login <login>
+      The newest trusted `review-autofix-failure-cap:v1` marker for that PR
+      head: `{status: capped|none, head_sha, reason, fp, non_retryable}`.
   rejection --item <n> --stop <id> --comments-file <path> --trusted-login <login>
       Find the latest trusted, unused guard rejection on the blocked item.
   protected-rejection --item <n> --comments-file <path> --trusted-login <login>
@@ -130,6 +138,7 @@ import base64
 import binascii
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -368,6 +377,33 @@ TARGET_REPO_VERDICTS = SANDBOX_CHECKED_VERDICTS
 # (`validate --linked-pr-file`), these verdicts would implement it again from
 # the default branch; they are refused with `linked_open_pr:<n>`.
 LINKED_PR_REFUSED_VERDICTS = ("retry_budget", "reissue")
+# Issue #10754: the review gate skips every review on a PR head that carries a
+# non-retryable identical-failure cap (`AUTOFIX_GATE_SKIP reason=fingerprint_cap`),
+# so a `retry_budget` (dispatch_review) on that head changes nothing. The cap
+# marker (scripts/review_autofix_step_fingerprint_cap_block.sh) has no
+# non_retryable field: a cap is non-retryable when its reason is in this set,
+# a copy of workflow_failure_heal.NON_RETRYABLE_FAILURE_REASONS kept equal by
+# tests/test_unblock_judge.py (importing the heal module here would be too
+# heavy). The gate re-arms such a cap once per new review-support SHA (#6911);
+# the judge cannot see that SHA, so it refuses conservatively and leaves
+# descope / operator_step open.
+REVIEW_NON_RETRYABLE_CAP_REASONS = frozenset(
+	{
+		"conflict_resolver_provenance_rejected",
+		"conflict_resolver_provenance_foreign_hunks",
+		"conflict_resolver_sandbox_path_host_only",
+		"conflict_resolver_sandbox_path_unsupported",
+		"conflict_resolver_sandbox_support_missing",
+		"review_editor_sandbox_path_excluded",
+	}
+)
+HEAD_CAPPED_REFUSED_VERDICTS = ("retry_budget",)
+HEAD_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+FAILURE_CAP_MARKER_RE = re.compile(
+	r"^<!-- review-autofix-failure-cap:v1 head=(?P<head>[0-9a-f]{40})(?P<fields>(?: [^ >\n]+)*) -->\s*$"
+)
+FAILURE_CAP_REASON_RE = re.compile(r"^[a-z0-9_]{1,80}$")
+FAILURE_CAP_FP_RE = re.compile(r"^[0-9a-f]{6,64}$")
 
 
 # Issue #9484: an `_UNSET_OPERATOR_STEP` operator step is held for
@@ -816,6 +852,121 @@ def latest_automation_rejection(comments: object, trusted_login: str, item: int)
 	return {"status": "ok", "run": match.group("run"), "paths": cleaned}
 
 
+def head_failure_cap(comments: object, trusted_login: str, head_sha: str) -> dict:
+	"""The newest trusted review failure-cap marker for this PR head (issue #10754).
+
+	Only comments by `trusted_login` count (the author test parse_markers
+	uses), and the marker must sit on a line of its own. `reason` is kept only
+	when it is a plain token; anything else is never non-retryable. No API call.
+	"""
+	if not isinstance(comments, list):
+		raise InputError("comments must be a JSON array")
+	if not isinstance(head_sha, str) or not HEAD_SHA_RE.fullmatch(head_sha):
+		raise UsageError("--head-sha must be 40 lower-case hex characters")
+	newest = None
+	for index, comment in enumerate(comments):
+		if not isinstance(comment, dict):
+			continue
+		user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+		if (user.get("login") or comment.get("author_login") or "") != trusted_login:
+			continue
+		for line in str(comment.get("body") or "").splitlines():
+			match = FAILURE_CAP_MARKER_RE.match(line.strip())
+			if not match or match.group("head") != head_sha:
+				continue
+			fields = dict(
+				part.split("=", 1) for part in match.group("fields").split() if "=" in part
+			)
+			key = (str(comment.get("created_at") or ""), index)
+			if newest is None or key >= newest[0]:
+				newest = (key, fields)
+	if newest is None:
+		return {"status": "none", "head_sha": head_sha, "reason": "", "fp": "", "non_retryable": False}
+	fields = newest[1]
+	reason = fields.get("reason", "")
+	reason = reason if FAILURE_CAP_REASON_RE.match(reason) else ""
+	fp = fields.get("fp", "")
+	fp = fp if FAILURE_CAP_FP_RE.match(fp) else ""
+	return {
+		"status": "capped",
+		"head_sha": head_sha,
+		"reason": reason,
+		"fp": fp,
+		"non_retryable": reason in REVIEW_NON_RETRYABLE_CAP_REASONS,
+	}
+
+
+_REVIEW_EDITOR_HELPERS: dict = {}
+
+
+def _load_review_editor_helpers():
+	"""(_instruction_paths, allowed) from the scripts next to this file, or None (fail open).
+
+	Imported by explicit path under private module names, never through the
+	current directory, as unblock_actions._load_ownership does.
+	"""
+	if "helpers" in _REVIEW_EDITOR_HELPERS:
+		return _REVIEW_EDITOR_HELPERS["helpers"]
+	helpers = None
+	try:
+		here = Path(__file__).resolve()
+		loaded = []
+		for module_name, file_name, attr in (
+			("_unblock_ledger_actions", "unblock_actions.py", "_instruction_paths"),
+			("_unblock_ledger_review_ws", "review_untrusted_workspace.py", "allowed"),
+		):
+			spec = importlib.util.spec_from_file_location(module_name, here.with_name(file_name))
+			if spec is None or spec.loader is None:
+				raise ImportError(file_name)
+			module = importlib.util.module_from_spec(spec)
+			spec.loader.exec_module(module)
+			function = getattr(module, attr, None)
+			if not callable(function):
+				raise ImportError(attr)
+			loaded.append(function)
+		helpers = tuple(loaded)
+	except Exception:
+		helpers = None
+		print("warning: review editor path check unavailable (helper import failed); skipping it", file=sys.stderr)
+	_REVIEW_EDITOR_HELPERS["helpers"] = helpers
+	return helpers
+
+
+def _review_editor_path_inventory_dependent(path: str) -> bool:
+	"""Paths whose admission depends on the run's frozen inventory or plan grant."""
+	parts = path.split("/")
+	if len(parts) == 3 and parts[0] == ".claude" and parts[1] in ("commands", "docs") and parts[2].endswith(".md"):
+		return True
+	return len(parts) == 3 and parts[:2] == [".github", "ai"]
+
+
+def _check_review_editor_paths(text: str, repo: str = "") -> None:
+	"""Refuse instructions that need the review editor to write a path it never admits (#10754).
+
+	Uses the review editor's own admission rule (review_untrusted_workspace.
+	allowed); inventory- or grant-dependent paths are skipped, and a helper
+	that cannot load or raises leaves the check open.
+	"""
+	if not text:
+		return
+	helpers = _load_review_editor_helpers()
+	if helpers is None:
+		return
+	instruction_paths, allowed = helpers
+	try:
+		for path in instruction_paths(text, repo):
+			if _review_editor_path_inventory_dependent(path):
+				continue
+			if not allowed(path):
+				slug = re.sub(r"[^A-Za-z0-9._/-]", "", path)[:120]
+				raise UsageError(f"review_editor_path_excluded:{slug}")
+	except UsageError:
+		raise
+	except Exception:
+		print("warning: review editor path check raised; skipping it", file=sys.stderr)
+		return
+
+
 def operator_step_kind(placeholder: str, operator_instructions: str) -> str:
 	"""How an operator step ends: `variable_or_secret`, `other`, or '' for an _ENABLED off switch.
 
@@ -1125,6 +1276,103 @@ def _clean_text(value: object, field: str, required: bool) -> str:
 	return text[:MAX_TEXT]
 
 
+def _clean_text_word_cut(value: str) -> str:
+	"""`_clean_text` for a descope's follow-up text (#10772): cut at MAX_TEXT on a word boundary.
+
+	The cut falls on the last space within the cap when there is one, so an
+	issue reference such as `#10585` is never split into `#1058`; a single
+	token longer than the cap is still hard-cut.
+	"""
+	text = " ".join(_strip_comment_delimiters(value).split())
+	if len(text) <= MAX_TEXT:
+		return text
+	window = text[: MAX_TEXT + 1]
+	if " " not in window:
+		return text[:MAX_TEXT]
+	return window.rsplit(" ", 1)[0]
+
+
+# Issue references kept by `_clean_dropped_scope`, as whole tokens: an issue
+# URL, `owner/repo#N` or `#N`, so a cross-repository reference is never
+# re-emitted as a bare local `#N` (#10772 review). A `#N` that is the label of
+# a Markdown link (`[#42](https://github.com/acme/other/issues/42)`) is not a
+# reference of its own: the link destination names the issue.
+_DROPPED_SCOPE_REF_RE = re.compile(
+	r"https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+(?![0-9A-Za-z_])|(?:[\w.-]+/[\w.-]+)?#[0-9]+(?![0-9A-Za-z_]|\]\()"
+)
+
+
+def _trim_cut_reference(head: str, rest: str) -> str:
+	"""Drop the digits of a reference a plain slice cut in two (`#10585` -> `#105`), so it is not read as another issue."""
+	if rest[:1].isalnum() or rest[:1] == "_":
+		# \Z, not $: `$` also matches before a trailing newline, which would
+		# trim a complete reference such as "#105\n".
+		return re.sub(r"(#|/issues/)[0-9]+\Z", r"\1", head)
+	return head
+
+
+def _clean_dropped_scope(value: str) -> str:
+	"""`_clean_text_word_cut` for `dropped_scope` that keeps every issue reference (#10772 review).
+
+	The follow-up exists to name the dropped child issues, so when the word cut
+	at MAX_TEXT would lose a reference (`#N`, `owner/repo#N` or an issue URL),
+	the text is cut at half the cap instead and the lost references follow as
+	`(also: #a #b)`, whole references only, within MAX_TEXT.
+	"""
+	# Bound the model-supplied input before the reference scans (#10772
+	# review): the cut keeps at most MAX_TEXT characters anyway.
+	value = _trim_cut_reference(value[: MAX_TEXT * 8], value[MAX_TEXT * 8 :])
+	cut = _clean_text_word_cut(value)
+	text = " ".join(_strip_comment_delimiters(value).split())
+	kept = set(_DROPPED_SCOPE_REF_RE.findall(cut))
+	if cut == text or all(ref in kept for ref in _DROPPED_SCOPE_REF_RE.findall(text)):
+		return cut
+	# Here the text is longer than MAX_TEXT, so it is longer than half the cap.
+	window = text[: MAX_TEXT // 2 + 1]
+	head = window.rsplit(" ", 1)[0] if " " in window else _trim_cut_reference(text[: MAX_TEXT // 2], text[MAX_TEXT // 2 :])
+	head_refs = set(_DROPPED_SCOPE_REF_RE.findall(head))
+	refs: list[str] = []
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(text)):
+		if ref in head_refs:
+			continue
+		if len(head) + len(" (also: )") + len(" ".join(refs + [ref])) > MAX_TEXT:
+			break
+		refs.append(ref)
+	return f"{head} (also: {' '.join(refs)})" if refs else cut
+
+
+DROPPED_SCOPE_REFS_ONLY_PREFIX = "Dropped child issues (description withheld by the sandbox check):"
+
+
+def _dropped_scope_refs_only(value: str) -> str:
+	"""Fixed text naming only the issue references of `value`, within MAX_TEXT, else "" (#10772 review).
+
+	Used when the description matches a sandbox pattern: the references are
+	what the follow-up needs to trace the dropped work. The result is checked
+	again and is "" when it still matches or names no reference.
+	"""
+	refs: list[str] = []
+	bounded = _trim_cut_reference(value[: MAX_TEXT * 8], value[MAX_TEXT * 8 :])
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(bounded)):
+		# A reference whose own text matches a sandbox pattern (for example
+		# `yarnpkg/yarn#9`) is left out alone, so it cannot drop the others.
+		try:
+			_check_sandbox_instructions(f"{DROPPED_SCOPE_REFS_ONLY_PREFIX} {ref}")
+		except UsageError:
+			continue
+		if len(DROPPED_SCOPE_REFS_ONLY_PREFIX) + len(" ".join(refs + [ref])) + 1 > MAX_TEXT:
+			break
+		refs.append(ref)
+	if not refs:
+		return ""
+	text = f"{DROPPED_SCOPE_REFS_ONLY_PREFIX} {' '.join(refs)}"
+	try:
+		_check_sandbox_instructions(text)
+	except UsageError:
+		return ""
+	return text
+
+
 def _clean_path(value: object) -> str:
 	if not isinstance(value, str):
 		raise UsageError("override paths must be strings")
@@ -1219,12 +1467,19 @@ def validate(
 	*,
 	sandbox_check: bool = False,
 	linked_pr: dict | None = None,
+	pr_head: dict | None = None,
 ) -> dict:
 	"""Refuse anything outside the menu or the hard limits; return the normalised verdict.
 
 	``linked_pr`` is the issue's open pull request (``{"number": <n>, ...}``);
 	with a positive integer number, `retry_budget` and `reissue` are refused
 	with ``linked_open_pr:<n>``. ``None`` or ``{}`` changes nothing.
+
+	``pr_head`` is `head-cap` output for a PR item (issue #10754): with
+	``non_retryable`` true, `retry_budget` is refused with
+	``head_capped_non_retryable:<reason>``; with ``sandbox_check``, its
+	instructions are also checked against the review editor's paths.
+	``None`` or ``{}`` changes nothing for the cap.
 	"""
 	if not isinstance(verdict, dict) or not isinstance(decision, dict):
 		raise UsageError("verdict and decision must be JSON objects")
@@ -1239,6 +1494,11 @@ def validate(
 		linked_number = linked_pr.get("number")
 		if type(linked_number) is int and linked_number > 0:
 			raise UsageError(f"linked_open_pr:{linked_number}")
+	# Issue #10754: the review gate skips every review on a capped head.
+	if name in HEAD_CAPPED_REFUSED_VERDICTS and isinstance(pr_head, dict) and pr_head.get("non_retryable") is True:
+		cap_reason = pr_head.get("reason")
+		cap_reason = cap_reason if isinstance(cap_reason, str) and FAILURE_CAP_REASON_RE.match(cap_reason) else "unknown"
+		raise UsageError(f"head_capped_non_retryable:{cap_reason}")
 	# Independent of `allowed`: a hand-built or tampered decision that lists
 	# `close` without a deterministic terminal condition is refused (#6557).
 	if name == TERMINAL_VERDICT and (
@@ -1262,6 +1522,17 @@ def validate(
 		normalised["terminal_reason"] = str(decision["terminal_reason"])
 	if name in ("retry_budget", "descope", "reissue", "accept_with_followup"):
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+	# Issue #10772: a project descope names the scope it drops so the actions
+	# planner can file a follow-up. Optional and fail open: a missing, empty or
+	# non-string value is ignored and never refuses the verdict.
+	# Both feed the follow-up issue body, so they are cut on a word boundary
+	# rather than by `_clean_text`'s plain slice, which could split a reference.
+	if name == "descope":
+		normalised["reason"] = _clean_text_word_cut(verdict["reason"])
+	if name == "descope" and isinstance(verdict.get("dropped_scope"), str):
+		dropped_scope = _clean_dropped_scope(verdict["dropped_scope"])
+		if dropped_scope:
+			normalised["dropped_scope"] = dropped_scope
 	if name == "auto_answer":
 		normalised["answer"] = _clean_text(verdict.get("answer"), "answer", True)
 	if name == "override_guard":
@@ -1358,6 +1629,25 @@ def validate(
 	# written for a person and `answer` is a reply, neither runs in the sandbox.
 	if sandbox_check and name in SANDBOX_CHECKED_VERDICTS:
 		_check_sandbox_instructions(normalised.get("instructions", ""))
+		# #10772 review: a descope's dropped_scope becomes the follow-up issue's
+		# specification, so it gets the same check as accept_with_followup's
+		# instructions. The field is optional and fail open: a match never
+		# refuses an otherwise valid descope (also when
+		# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED is off). The description is
+		# replaced by a fixed text that keeps only its child issue references,
+		# so the follow-up is still filed; only without any reference is the
+		# field dropped (the planner then logs dropped_scope_missing).
+		if normalised.get("dropped_scope"):
+			try:
+				_check_sandbox_instructions(normalised["dropped_scope"])
+			except UsageError:
+				normalised["dropped_scope"] = _dropped_scope_refs_only(normalised["dropped_scope"])
+				if not normalised["dropped_scope"]:
+					normalised.pop("dropped_scope", None)
+	# Issue #10754: a PR item's retry_budget is a review dispatch, so its
+	# instructions must not need the review editor to write an excluded path.
+	if sandbox_check and name == "retry_budget" and isinstance(pr_head, dict):
+		_check_review_editor_paths(normalised.get("instructions", ""), repo)
 	return normalised
 
 
@@ -1410,6 +1700,7 @@ def build_parser() -> argparse.ArgumentParser:
 	validate_cmd.add_argument("--rejected-deletions-file")
 	validate_cmd.add_argument("--sandbox-check", action="store_true")
 	validate_cmd.add_argument("--linked-pr-file", help="the issue's open pull request (issue #10149)")
+	validate_cmd.add_argument("--pr-head-file", help="head-cap output for a PR item (issue #10754)")
 	rejection_cmd = sub.add_parser("rejection-snapshot")
 	rejection_cmd.add_argument("--run-file", required=True)
 	rejection_cmd.add_argument("--artifact-file", required=True)
@@ -1427,6 +1718,11 @@ def build_parser() -> argparse.ArgumentParser:
 	protected_cmd.add_argument("--item", required=True)
 	protected_cmd.add_argument("--comments-file", required=True)
 	protected_cmd.add_argument("--trusted-login", required=True)
+	head_cap_cmd = sub.add_parser("head-cap")
+	head_cap_cmd.add_argument("--item", required=True)
+	head_cap_cmd.add_argument("--head-sha", required=True)
+	head_cap_cmd.add_argument("--comments-file", required=True)
+	head_cap_cmd.add_argument("--trusted-login", required=True)
 	automation_cmd = sub.add_parser("automation-rejection")
 	automation_cmd.add_argument("--item", required=True)
 	automation_cmd.add_argument("--comments-file", required=True)
@@ -1469,6 +1765,13 @@ def run(argv: list[str] | None = None) -> dict:
 			raise UsageError("--trusted-login is not a GitHub login")
 		return latest_protected_rejection(_read_json(args.comments_file, "--comments-file"), args.trusted_login,
 			_check_item(args.item))
+	if args.command == "head-cap":
+		if not LOGIN_RE.fullmatch(args.trusted_login):
+			raise UsageError("--trusted-login is not a GitHub login")
+		_check_item(args.item)
+		if not HEAD_SHA_RE.fullmatch(args.head_sha or ""):
+			raise UsageError("--head-sha must be 40 lower-case hex characters")
+		return head_failure_cap(_read_json(args.comments_file, "--comments-file"), args.trusted_login, args.head_sha)
 	if args.command == "automation-rejection":
 		if not LOGIN_RE.fullmatch(args.trusted_login):
 			raise UsageError("--trusted-login is not a GitHub login")
@@ -1507,6 +1810,7 @@ def run(argv: list[str] | None = None) -> dict:
 			_read_json(args.rejected_deletions_file, "--rejected-deletions-file") if args.rejected_deletions_file else None,
 			sandbox_check=args.sandbox_check,
 			linked_pr=_read_json(args.linked_pr_file, "--linked-pr-file") if args.linked_pr_file else None,
+			pr_head=_read_json(args.pr_head_file, "--pr-head-file") if args.pr_head_file else None,
 		)
 	if args.command == "rejection-snapshot":
 		try:
