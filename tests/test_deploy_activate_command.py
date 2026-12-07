@@ -347,3 +347,49 @@ def test_verify_activation_reports_an_on_hold_log(command: Path) -> None:
 	assert "| project on hold>" in output_format
 	assert "- **A project on hold is not a gap.**" in rules
 	assert "A plain `Status: BLOCKED` log is not a hold." in rules
+
+
+ALL_ACTIVATION_COMMANDS = COMMANDS + VERIFY_COMMANDS
+
+
+@pytest.mark.parametrize("command", ALL_ACTIVATION_COMMANDS, ids=("deploy-live", "deploy-template", "verify-live", "verify-template"))
+def test_consumer_opt_in_gates_get_a_consumers_table(command: Path) -> None:
+	"""A consumer opt-in gate is listed per consumer; LIVE needs no PENDING row (#10806)."""
+	text = " ".join(command.read_text(encoding="utf-8").split())
+	output_format = text.split("## Output Format", 1)[1]
+	for required in (
+		"Consumer opt-in gates",
+		".github/ai/consumer_activation_gates.json",
+		"`consumer-gate-<variable in lower case, _ as ->`",
+		"**PENDING**",
+		"**LIVE** — the entry is done and the variable reads `true`",
+		"**OFF on purpose** — the entry is done and the variable holds any other value",
+		"**N/A** — the gate's `applies_if` does not hold",
+	):
+		assert required in text, (command, required)
+	assert "| Consumer | Gate variable | State |" in output_format, command
+	assert "PENDING / LIVE / OFF on purpose / N/A" in output_format, command
+	if "deploy-activate" in command.name:
+		assert "## Consumers" in text.split("## Activation Log", 1)[1], command
+		assert "- **No PENDING consumer before LIVE (#10806).**" in text.split("## Rules", 1)[1], command
+		assert "requires no PENDING row" in text or "not to be PENDING" in text, command
+	else:
+		assert "DORMANT, never LIVE" in text, command
+		assert "is LIVE only when" in text, command
+
+
+@pytest.mark.parametrize("command", (COMMANDS[0], VERIFY_COMMANDS[0]), ids=("deploy", "verify"))
+def test_live_copies_list_every_consumer_and_require_the_gate_entry(command: Path) -> None:
+	text = " ".join(command.read_text(encoding="utf-8").split())
+	assert "one row per repository in `.github/ai/consumer_repos.json`" in text
+	assert "`not_consumer_opt_in`" in text
+	assert "`introduced_sha`" in text
+
+
+@pytest.mark.parametrize("command", (COMMANDS[1], VERIFY_COMMANDS[1]), ids=("deploy", "verify"))
+def test_template_copies_read_this_repos_row(command: Path) -> None:
+	text = " ".join(command.read_text(encoding="utf-8").split())
+	assert "this repo's row" in text
+	assert "this repo's own `ai:operator-step` issue" in text
+	gate_bullet = text.split("Consumer opt-in gates", 1)[1].split(" - **", 1)[0]
+	assert "consumer_repos.json" not in gate_bullet

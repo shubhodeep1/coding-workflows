@@ -1,0 +1,200 @@
+{
+  "schema": "consumer_activation_gates.v1",
+  "gates": [
+    {
+      "variable": "PLAN_AUTOPILOT_ENABLED",
+      "introduced_in": 10133,
+      "introduced_sha": null,
+      "title": "Decide on plan autopilot (PLAN_AUTOPILOT_ENABLED)",
+      "instructions": "Plan autopilot (issue #10091, PR #10133) ships in coding-workflows@stable and stays off in this repository until you decide.\nSet the repository variable PLAN_AUTOPILOT_ENABLED to true to let the orchestrator poll audit docs/plans/ once a day while no orchestrator project is open, and start the recommended plan as an orchestrator project.\nSet it to false to keep it off on purpose.\nAny explicit value closes this step on the next workflow sync, for example: gh variable set PLAN_AUTOPILOT_ENABLED --body false",
+      "applies_if": {
+        "all_paths_exist": [
+          "docs/plans",
+          ".github/workflows/ai-orchestrate.yml"
+        ]
+      }
+    }
+  ],
+  "not_consumer_opt_in": [
+    {
+      "variable": "ALERT_TRIAGE_BREAK_GLASS_ENABLED",
+      "reason": "emergency: break-glass switch for the alert self-fix path; read only by alert-self-fix.yml, which runs in the source repository"
+    },
+    {
+      "variable": "ALERT_TRIAGE_ENABLED",
+      "reason": "source_repo_only: read only by alert-triage.yml, which is not a reusable workflow"
+    },
+    {
+      "variable": "BEHAVIOURAL_SMOKE_FROM_JUDGE_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "BRANCH_REBUILD_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by orchestrate_poll.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "CHECK_TRIAGE_BRANCH_GUARD_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by plan.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "CHECK_TRIAGE_PR_BRANCH_ROUTING_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by check_failure_triage.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by check_failure_triage.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "CODEX_STALL_GUARD_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "CODEX_THREAD_REUSE_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "CONSOLIDATOR_REJECT_SCHEMA_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "DOCS_DECISION_LINT_ENABLED",
+      "reason": "tuning: advisory plan-decisions lint in ci.yml; optional per repository"
+    },
+    {
+      "variable": "EVENTS_JSONL_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "JUDGE_INTERIM_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "ORCH_TASK_FILES_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by orchestrate_poll.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "ORCH_WORKTREE_REGISTRY_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by orchestrate_poll.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "PERSIST_ACCEPTANCE_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_BUDGET_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_EVIDENCE_BROKER_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_EVIDENCE_PACK_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_JOURNAL_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_ORCH_CONTEXT_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_ORCH_FAILURE_GROUPING_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_ORCH_REDECOMPOSE_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_ORCH_WAVE_CHECK_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_POSTMERGE_VERIFY_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PERSIST_REPAIR_LOOP_ENABLED",
+      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
+    },
+    {
+      "variable": "PROMPT_PRELUDE_REFACTOR_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by clarify.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "REVIEWER_FILTER_UNINTERESTING_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "REVIEW_APPROVAL_RUBRIC_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "REVIEW_BREAK_GLASS_ENABLED",
+      "reason": "emergency: review break-glass switch, set only during an incident"
+    },
+    {
+      "variable": "REVIEW_LEDGER_REREVIEW_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "REVIEW_REVIEWER_CHECKLIST_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "SCOPE_LOCK_LABEL_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "SERENA_ENABLED",
+      "reason": "tuning: optional Serena code-navigation tool for implement; needs extra setup and is optional per repository"
+    },
+    {
+      "variable": "SINGLE_ISSUE_SECURITY_PASS_ENABLED",
+      "reason": "tuning: cost-driven opt-in (off by default since 2026-10-06 because per-PR audits drove most of the OpenRouter spend); consumers are not expected to turn it on"
+    },
+    {
+      "variable": "TARGETED_FILE_CONTEXT_SEMBLE_OVERFLOW_ENABLED",
+      "reason": "tuning: optional implement prompt-context overflow mode"
+    },
+    {
+      "variable": "UNATTENDED_IDENTITY_REINJECT_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by check_failure_triage.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "UNATTENDED_NAG_REMINDER_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by orchestrate_poll.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "UNBLOCK_PROTECTED_HANDOFF_ENABLED",
+      "reason": "emergency: unblock-judge protected hand-off, an operator escape hatch rather than a feature"
+    },
+    {
+      "variable": "WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by issue_pr_status.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "WORKFLOW_HEAL_REPRODUCE_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "WORKFLOW_HEAL_TREND_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by plan.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "WORKFLOW_HEAL_VERIFY_ENABLED",
+      "reason": "rollout_flag: workflow-heal verification; read with == 'true' only by workflow-failure-heal-intake.yml (source repository) and forwarded by issue_pr_status.yml for heal PRs"
+    },
+    {
+      "variable": "WORKSPACE_REUSE_ENABLED",
+      "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    }
+  ]
+}
