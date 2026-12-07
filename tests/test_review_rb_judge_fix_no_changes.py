@@ -17,9 +17,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "review_rb_judge.sh"
@@ -581,7 +585,7 @@ def test_comment_step_keeps_a_retryable_no_change_fix_unlabelled(tmp_path: Path)
 def test_docs_register_the_switch_and_log_prefixes() -> None:
 	readme = README.read_text(encoding="utf-8")
 	assert "| `RB_JUDGE_FIX_NO_CHANGE_RETRIES` | No | `1` |" in readme
-	fragment = (REPO_ROOT / "agents.d" / "10738-rb-judge-fix-no-changes.md").read_text(encoding="utf-8")
+	fragment = fragment_or_agents_text(REPO_ROOT / "agents.d" / "10738-rb-judge-fix-no-changes.md")
 	for prefix in ("RB_JUDGE_FIX_NO_CHANGES", "RB_JUDGE_FIX_NO_CHANGE_RETRY", "RB_JUDGE_FIX_NO_CHANGE_BUDGET"):
 		assert f"LOG_PREFIX.name={prefix}\n" in fragment
 		assert f"{prefix} " in _text()
