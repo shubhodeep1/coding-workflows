@@ -52,8 +52,10 @@ env:
 jobs:
   update-wrappers:
     runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
-    # 5 min of work + up to 25 min manifest-fetch rate-limit wait (1500 s clamp) + headroom (#9937).
-    timeout-minutes: 35
+    # 5 min of work + up to 25 min manifest-fetch rate-limit wait (1500 s clamp) + headroom (#9937),
+    # + 5 min for the "Track consumer activation gates" step's own timeout (#10806),
+    # so a stalled gate read never eats the headroom the notification and summary steps need.
+    timeout-minutes: 40
     # allow_workflow_edits (vars.ALLOW_WORKFLOW_EDITS) no longer skips this
     # job: managed wrappers always follow the release (the consumer's
     # ai-workflow-integrity.yml locks them). With it false, only the
@@ -2020,9 +2022,11 @@ jobs:
         id: consumer_gates
         if: ${{ github.repository != 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
-        # 5 min fits the job's 35-min budget even after a full 25-min
-        # manifest-fetch rate-limit wait: continue-on-error does not cover a
-        # job-level timeout, so this step must never outlast the headroom.
+        # The job budget (40 min) reserves these 5 minutes on top of the
+        # work, the full 25-min manifest-fetch rate-limit wait and the
+        # headroom the later notification/summary steps need: continue-on-error
+        # does not cover a job-level timeout, so this step must stay within
+        # its reserved share.
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -2040,7 +2044,7 @@ jobs:
           if [ "${RELEASE_MANIFEST_VERIFIED:-}" != "true" ]; then
             gates_skip manifest_unverified
           fi
-          GATES_ENABLED_VALUE="$(printf '%s' "${CONSUMER_ACTIVATION_GATES_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          GATES_ENABLED_VALUE="$(printf '%s' "${CONSUMER_ACTIVATION_GATES_ENABLED:-true}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
           # Same gate as the script: anything but true is off (a value that is
           # neither true nor false also warns), so no worktree is created.
           if [ "${GATES_ENABLED_VALUE}" != "true" ]; then

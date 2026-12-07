@@ -591,7 +591,11 @@ def test_workflow_step_follows_delivery_and_fails_open() -> None:
 	assert run.index("gates_skip not_default_branch") < run.index("worktree add")
 	assert run.index("gates_skip disabled") < run.index("worktree add")
 	assert run.index("git worktree prune") < run.index("worktree add")
-	# Must fit the job's headroom after a full 25-min rate-limit wait (35-min job).
+	# The job budget reserves the step's timeout on top of 5 min of work, the
+	# full 25-min rate-limit wait and 5 min of headroom for the later steps.
 	assert step["timeout-minutes"] <= 5
+	job_timeout = yaml.safe_load(UPDATE_WORKFLOWS.read_text(encoding="utf-8"))["jobs"]["update-wrappers"]["timeout-minutes"]
+	assert job_timeout >= 5 + 25 + 5 + step["timeout-minutes"]
+	assert "tr -d '[:space:]'" not in run
 	assert '"${GATES_ENABLED_VALUE}" != "true"' in run
 	assert UPDATE_WORKFLOWS.stat().st_size < 480_000
