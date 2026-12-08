@@ -1029,8 +1029,9 @@ def cross_referenced_prs(raw: object, item: int, repo: str, pipeline_login: str)
 	or has an association in IMPL_PR_TRUSTED_ASSOCIATIONS. The item itself, a
 	bad number or state, and a base ref `_safe_branch_ref` refuses are dropped.
 	Each entry is `{number, state, merged, merged_at, base_ref, merge_commit}`;
-	de-duplicated by number, at most CROSS_REF_PRS_MAX. Any unreadable shape
-	is `{"status": "unreadable", "prs": []}`.
+	de-duplicated by number, at most CROSS_REF_PRS_MAX. `default_branch` is
+	the repository's `defaultBranchRef.name` from the same response, or None.
+	Any unreadable shape is `{"status": "unreadable", "prs": []}`.
 	"""
 	unreadable = {"status": "unreadable", "prs": []}
 	if isinstance(item, bool) or not isinstance(item, int) or item < 1 or not repo:
@@ -1086,7 +1087,10 @@ def cross_referenced_prs(raw: object, item: int, repo: str, pipeline_login: str)
 		})
 		if len(prs) >= CROSS_REF_PRS_MAX:
 			break
-	return {"status": "ok", "prs": prs}
+	default_ref = repository.get("defaultBranchRef") if isinstance(repository, dict) else None
+	default_name = default_ref.get("name") if isinstance(default_ref, dict) else None
+	default_branch = default_name if isinstance(default_name, str) and _safe_branch_ref(default_name) else None
+	return {"status": "ok", "prs": prs, "default_branch": default_branch}
 
 
 def _own_pr_status_state(context: object, pipeline_login: str) -> str:

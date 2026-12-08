@@ -8957,7 +8957,9 @@ def test_cross_referenced_prs_keeps_only_trusted_same_repository_prs(tmp_path: P
 
 
 def test_judge_context_lists_cross_referenced_prs(tmp_path: Path) -> None:
-	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66), _cross_ref_source(68, head="evil/r"), _cross_ref_source(70, assoc="NONE")]))
+	raw = _impl_pr_payload([], [_cross_ref_source(66), _cross_ref_source(68, head="evil/r"), _cross_ref_source(70, assoc="NONE")])
+	raw["data"]["repository"]["defaultBranchRef"] = {"name": "trunk"}
+	payload = json.dumps(raw)
 	verdict = {"verdict": "retry_budget", "reason": "r", "instructions": "i"}
 	result, state = _judge(_subdir(tmp_path, "on"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload)
 	assert result.returncode == 0, result.stderr
@@ -8966,11 +8968,13 @@ def test_judge_context_lists_cross_referenced_prs(tmp_path: Path) -> None:
 	context = json.loads((tmp_path / "on" / "rt" / "judge_context.json").read_text(encoding="utf-8"))
 	assert context["cross_referenced_prs"] == [{"number": 66, "state": "MERGED", "merged": True, "merged_at": "2026-10-04T09:00:00Z",
 		"base_ref": "main", "merge_commit": DELIVERED_SHA}]
+	assert context["repository_default_branch"] == "trunk"
 	# The switch off keeps today's context.
 	result, state = _judge(_subdir(tmp_path, "off"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED="false")
 	assert result.returncode == 0, result.stderr
 	context = json.loads((tmp_path / "off" / "rt" / "judge_context.json").read_text(encoding="utf-8"))
 	assert "cross_referenced_prs" not in context and "op=cross_ref_prs" not in result.stdout
+	assert "repository_default_branch" not in context
 
 
 def test_met_pr_on_branch_hold_that_delivers_closes_the_issue(tmp_path: Path) -> None:
@@ -8980,7 +8984,7 @@ def test_met_pr_on_branch_hold_that_delivers_closes_the_issue(tmp_path: Path) ->
 	assert "outcome=met" not in result.stdout
 
 
-@pytest.mark.parametrize("case", ["no_token", "disabled", "tracking", "pr_item", "base_not_default", "hold_branch_stable"])
+@pytest.mark.parametrize("case", ["no_token", "disabled", "tracking", "managed_no_tracking", "pr_item", "base_not_default", "hold_branch_stable"])
 def test_delivered_hold_keeps_the_resume_otherwise(tmp_path: Path, case: str) -> None:
 	item, env, ref = ISSUE, {}, "66@main"
 	hold = _delivers_hold()
@@ -8992,6 +8996,10 @@ def test_delivered_hold_keeps_the_resume_otherwise(tmp_path: Path, case: str) ->
 	elif case == "tracking":
 		item = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
 		env["FAKE_GH_PROJECT_COMMENTS"] = _project_comments_for_item(7)
+	elif case == "managed_no_tracking":
+		# #10881 review: a managed sub-issue without a parseable tracking line
+		# still closes only by its orchestrator path.
+		item = dict(ISSUE, labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
 	elif case == "pr_item":
 		item = dict(ISSUE, pull_request={"url": "u"})
 	elif case == "base_not_default":
@@ -9007,7 +9015,9 @@ def test_delivered_hold_keeps_the_resume_otherwise(tmp_path: Path, case: str) ->
 	assert any(c["body"].startswith("/") for c in state["comments"]) or state["dispatched"], state
 	assert not any("ai:unblock-hold-delivered:v1" in c["body"] for c in state["comments"])
 	assert not any(p[1].get("state") == "closed" for p in state["patched"])
-	token = "" if case == "no_token" else " delivers=true"
+	# With the switch off no delivered close was tried, so the done marker
+	# drops the token and does not use up the delivers attempt.
+	token = "" if case in ("no_token", "disabled") else " delivers=true"
 	assert state["patched"][-1][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref={ref}{token} done -->")
 
 
@@ -9086,3 +9096,39 @@ def test_delivers_drop_names_the_cause_when_there_is_no_list(tmp_path: Path) -> 
 		UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED="false")
 	assert "op=hold_delivered outcome=dropped reason=disabled pr=66" in result.stdout, result.stdout
 	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main -->"
+
+
+def test_dropped_delivers_on_an_already_met_condition_posts_no_hold(tmp_path: Path) -> None:
+	# #10881 review: validate() lets a delivers wait reuse a condition an
+	# ordinary hold met; when the shell drops the flag, an ordinary hold on that
+	# met condition would resume the item again, so no hold is posted.
+	ordinary_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done"), BOT, "2026-10-04T10:00:00Z")
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	untrusted = json.dumps(_impl_pr_payload([], [_cross_ref_source(66, assoc="NONE")]))
+	result, state = _judge(tmp_path, ISSUE, comments=[ordinary_done], verdict=verdict, FAKE_GH_GRAPHQL=untrusted,
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert result.returncode == 0, result.stderr
+	assert "op=hold_delivered outcome=dropped reason=pr_not_cross_referenced pr=66" in result.stdout, result.stdout
+	assert "op=hold_delivered ref=66@main outcome=skip reason=condition_already_met" in result.stdout, result.stdout
+	assert not any("ai:unblock-wait:v1" in c["body"] for c in state["comments"])
+	assert not any(c["body"].startswith("/") for c in state["comments"])
+
+
+def test_same_run_delivers_hold_expires_when_the_item_changed(tmp_path: Path) -> None:
+	# #10881 review: a fresh read that shows the block gone ends the new hold,
+	# so a later run cannot close the item on a verdict given for the old state.
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66)]))
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(),
+		FAKE_GH_COMPARE_STATUS="behind", FAKE_GH_ITEM_RECHECK=json.dumps(dict(ISSUE, labels=[])))
+	assert result.returncode == 0, result.stderr
+	assert "outcome=skip reason=block_state_changed_or_unavailable" in result.stdout, result.stdout
+	assert "reason=delivered" not in result.stdout
+	assert state["labels_added"] == [] and not any(p[1].get("state") == "closed" for p in state["patched"])
+	assert state["patched"][-1][0] == "repos/o/r/issues/comments/4321"
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true expired -->")
+	# A failed read keeps the hold open for the next run.
+	result, state = _judge(_subdir(tmp_path, "failed"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(),
+		FAKE_GH_COMPARE_STATUS="behind", FAKE_GH_FAIL_ITEM_RECHECK="1")
+	assert "outcome=skip reason=block_state_changed_or_unavailable" in result.stdout, result.stdout
+	assert state["patched"] == []

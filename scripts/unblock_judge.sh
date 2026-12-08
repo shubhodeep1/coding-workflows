@@ -218,6 +218,7 @@
 #      UNBLOCK_JUDGE item= kind= stop= op=hold_delivered ref= outcome=resume reason=disabled|not_applicable|facts_unavailable|not_merged|pr_not_on_default
 #      UNBLOCK_JUDGE item= op=hold_delivered outcome=dropped reason=pr_not_cross_referenced|cross_ref_unavailable|disabled pr=
 #      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=skip reason=block_state_changed_or_unavailable
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=hold_delivered ref= outcome=skip reason=condition_already_met
 #      UNBLOCK_JUDGE item= op=cross_ref_prs outcome=ok|unavailable count= reason=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=impossible reason=no_recurrence green_runs=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
@@ -1585,9 +1586,12 @@ unblock_hold_delivered_close()
 		return 1
 	fi
 	# An ai:check-triage issue closes only with check evidence (Q129), never
-	# on a merged pull request alone (plan.yml promises that evidence).
+	# on a merged pull request alone (plan.yml promises that evidence). An
+	# ai:orchestrator-managed issue closes by its orchestrator path even
+	# without a parseable tracking line; unreadable labels fail closed.
 	if [ "${ITEM_KIND}" != "issue" ] || [ -n "${tracking_issue}" ] \
-		|| jq -e 'index("ai:check-triage") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
+		|| ! jq -e 'type == "array" and index("ai:check-triage") == null and index("ai:orchestrator-managed") == null' \
+			"${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
 		unblock_log "${log_head} outcome=resume reason=not_applicable"
 		return 1
 	fi
@@ -2827,7 +2831,7 @@ UNBLOCK_OWN_PRS_GRAPHQL_FILE=""
 # One query for both lookups (#9809, #10241): open `ai/issue-<n>` head PRs
 # (with the facts the own-PR guard needs) and the issue's cross-referencing PRs.
 # shellcheck disable=SC2016
-UNBLOCK_OWN_PR_GRAPHQL_QUERY='query($owner:String!,$name:String!,$head:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequests(headRefName:$head,states:OPEN,first:20){pageInfo{hasNextPage} nodes{number state headRefName headRefOid mergeStateStatus headRepository{nameWithOwner} author{login} labels(first:50){nodes{name}} commits(last:1){nodes{commit{oid status{headGate:context(name:"ai-review/head-gate"){state creator{login}} ciFinal:context(name:"ci/final"){state creator{login}}}}}}}} issue(number:$number){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:50){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body merged mergedAt baseRefName mergeCommit{oid} repository{nameWithOwner} headRepository{nameWithOwner} author{login} authorAssociation}}}}}}}}'
+UNBLOCK_OWN_PR_GRAPHQL_QUERY='query($owner:String!,$name:String!,$head:String!,$number:Int!){repository(owner:$owner,name:$name){defaultBranchRef{name} pullRequests(headRefName:$head,states:OPEN,first:20){pageInfo{hasNextPage} nodes{number state headRefName headRefOid mergeStateStatus headRepository{nameWithOwner} author{login} labels(first:50){nodes{name}} commits(last:1){nodes{commit{oid status{headGate:context(name:"ai-review/head-gate"){state creator{login}} ciFinal:context(name:"ci/final"){state creator{login}}}}}}}} issue(number:$number){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:50){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body merged mergedAt baseRefName mergeCommit{oid} repository{nameWithOwner} headRepository{nameWithOwner} author{login} authorAssociation}}}}}}}}'
 
 # Existing-PR routing (#9809). Default on: unset, empty or `true`; `false`
 # turns it off; any other value turns it off and says so.
@@ -3007,9 +3011,11 @@ unblock_resolve_cross_ref_prs()
 	rm -f "${result_file}"
 	[ "${ITEM_KIND:-}" = "issue" ] || return 0
 	# Same scope as unblock_hold_delivered_close: standalone issues only (no
-	# tracking issue; `tracking` is unblock_main's local), never ai:check-triage.
+	# tracking issue; `tracking` is unblock_main's local), never ai:check-triage
+	# or ai:orchestrator-managed (even without a parseable tracking line).
 	[ -z "${tracking:-}" ] || return 0
-	jq -e 'index("ai:check-triage") == null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1 || return 0
+	jq -e 'type == "array" and index("ai:check-triage") == null and index("ai:orchestrator-managed") == null' \
+		"${RUNTIME_DIR}/labels.json" >/dev/null 2>&1 || return 0
 	unblock_hold_delivered_close_enabled || return 0
 	if [ -n "${UNBLOCK_IMPL_PR_GRAPHQL_FILE:-}" ] && [ -s "${UNBLOCK_IMPL_PR_GRAPHQL_FILE}" ]; then
 		graphql_file="${UNBLOCK_IMPL_PR_GRAPHQL_FILE}"
@@ -3679,6 +3685,11 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 					if unblock_hold_delivered_close "${hold_id}" "${hold_ref}" "${hold_delivers}" "${tracking}"; then
 						return 0
 					fi
+					# #10881: with the switch off no delivered close was tried, so the
+					# done marker drops ` delivers=true` and does not use up the one
+					# delivers attempt (holds_met_delivers) once the switch is back on.
+					local hold_done_token="${hold_delivers_token}"
+					unblock_hold_delivered_close_enabled || hold_done_token=""
 					ops_file="${RUNTIME_DIR}/hold_followup_ops.json"
 					if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" hold-followup --context-file "${RUNTIME_DIR}/context.json" \
 						--kind "${hold_kind}" --ref "${hold_ref}" > "${ops_file}" \
@@ -3689,7 +3700,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 					fi
 					unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge posted this item's resume command.
 
-<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} done -->" \
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_done_token} done -->" \
 						|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
 					hold_met_suffix=""
 					if [ -s "${RUNTIME_DIR}/hold_met_reason" ]; then
@@ -4152,6 +4163,14 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 					delivers_drop_reason="cross_ref_unavailable"
 				fi
 				unblock_log "item=${ITEM} op=hold_delivered outcome=dropped reason=${delivers_drop_reason} pr=$(printf '%s' "${delivers_pr}" | tr -cd '0-9' | cut -c1-20)"
+				# unblock_ledger.py validate lets a delivers wait reuse a condition
+				# an ordinary hold already met; without the flag that would be an
+				# ordinary hold on a met condition, whose next check resumes the
+				# item again (the #986 re-implement loop). Post no hold then.
+				if jq -e --arg c "pr_on_branch:${hold_ref}" '(.holds_met // []) | index($c) != null' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1; then
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=hold_delivered ref=${hold_ref} outcome=skip reason=condition_already_met"
+					return 0
+				fi
 			fi
 		fi
 		hold_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${hold_marker_args[@]}" | jq -r '.marker // empty')"
@@ -4188,16 +4207,32 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 					# only if a fresh read shows the item still open with the same stop
 					# (a resume or a person clearing the block changes it). Otherwise, or on a
 					# failed read, the hold stays open for the next run's guarded check.
-					local delivered_recheck_stop=""
+					# The fresh labels also gate the close scope (ai:check-triage or
+					# ai:orchestrator-managed added meanwhile keep the item open).
+					local delivered_recheck_stop="" delivered_recheck_read="false"
 					if gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null \
-						&& [ "$(jq -r '.state // ""' "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null)" = "open" ]; then
-						delivered_recheck_stop="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
-							--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" 2>/dev/null | jq -r '.stop // ""' 2>/dev/null || true)"
+						&& jq -e '(.state | type) == "string"' "${RUNTIME_DIR}/item_recheck.json" >/dev/null 2>&1; then
+						delivered_recheck_read="true"
+						if [ "$(jq -r '.state // ""' "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null)" = "open" ] \
+							&& jq -e '[.labels[]?.name] | index("ai:check-triage") == null and index("ai:orchestrator-managed") == null' \
+								"${RUNTIME_DIR}/item_recheck.json" >/dev/null 2>&1; then
+							delivered_recheck_stop="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
+								--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" 2>/dev/null | jq -r '.stop // ""' 2>/dev/null || true)"
+						fi
 					fi
 					if [ -n "${delivered_recheck_stop}" ] && [ "${delivered_recheck_stop}" = "${ITEM_STOP}" ]; then
 						unblock_hold_delivered_close "${hold_new_id}" "${hold_ref}" "true" "${tracking}" || true
 					else
 						unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=skip reason=block_state_changed_or_unavailable"
+						# A read that confirms the change ends the hold: the marker keeps no
+						# stop, so an open hold would close the item later on a verdict
+						# given for the old state. A failed read keeps it open for a retry.
+						if [ "${delivered_recheck_read}" = "true" ]; then
+							unblock_patch_comment "${hold_new_id}" "Stopped waiting for ${hold_desc} (the item changed while the unblock judge ran); the unblock judge decides again.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=pr_on_branch ref=${hold_ref} delivers=true expired -->" \
+								|| unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+						fi
 					fi
 				fi
 			fi
@@ -4512,8 +4547,11 @@ unblock_ask_model()
 	# Issue #10881: the issue's cross-referenced pull requests with their merge
 	# facts, only when cross_ref_prs.json was written (switch on, issue item,
 	# a readable shared GraphQL response); otherwise byte-identical.
+	# `repository_default_branch` (same response, `defaultBranchRef`) lets the
+	# judge tell which merged pull request the delivered close can act on.
 	if [ -s "${RUNTIME_DIR}/cross_ref_prs.json" ] && jq -e '.status == "ok"' "${RUNTIME_DIR}/cross_ref_prs.json" >/dev/null 2>&1; then
-		if jq --slurpfile cross "${RUNTIME_DIR}/cross_ref_prs.json" '. + {cross_referenced_prs: $cross[0].prs}' \
+		if jq --slurpfile cross "${RUNTIME_DIR}/cross_ref_prs.json" '. + {cross_referenced_prs: $cross[0].prs}
+			+ (if ($cross[0].default_branch | type) == "string" then {repository_default_branch: $cross[0].default_branch} else {} end)' \
 			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
 			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
 		else

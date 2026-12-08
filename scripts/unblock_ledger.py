@@ -66,7 +66,10 @@ Rules enforced here:
     of resuming it.
 
     It is offered at most MAX_HOLDS_PER_ITEM times per item, never for a
-    condition this item already saw met, and not at all when the caller
+    condition this item already saw met (one exception, #10881: a
+    `delivers: true` pr_on_branch wait may reuse, once, a condition an
+    ordinary hold met, never one listed in the decision's
+    `holds_met_delivers`), and not at all when the caller
     passes `decide --wait-disabled` (UNBLOCK_JUDGE_WAIT_ENABLED=false).
     A `placeholder_retired` wait is accepted only for a name in the decision's
     `variable_step_placeholders`: the item's newest trusted operator_step
