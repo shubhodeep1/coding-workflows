@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10912_7507129576_approved",
   "issue_number": 10912,
   "metadata": {
+    "branch": "ai/issue-10912",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      "README.md",
+      "agents.d/10912-judge-resume-integration-cap-reset.md",
+      "changelog.d/10912-judge-resume-integration-cap-reset.md",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_orchestrate_poll_process.py"
+    ],
+    "issue_number": 10912,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10912",
+    "pr_number": 10918,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10918",
+    "run_attempt": "1",
+    "run_id": "47995006870",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47995006870"
   },
   "run_attempt": 1,
   "run_id": "47995006870",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-08T06:00:11Z",
+  "status": "completed",
+  "timestamp": "2026-12-08T06:33:27Z",
   "workflow": "implement"
 }
