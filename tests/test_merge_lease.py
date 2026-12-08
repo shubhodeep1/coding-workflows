@@ -1054,7 +1054,7 @@ class LeaseRevocation(unittest.TestCase):
 
 	@staticmethod
 	def _final_run(run_id: int = 21, *, title: str = "CI [pr:4] [delta]", status: str = "in_progress",
-			conclusion: str | None = None, path: str = ".github/workflows/ci.yml", event: str = "workflow_dispatch") -> dict:
+			conclusion: str | None = None, path: str = ".github/workflows/ci.yml@refs/heads/ai/issue-4", event: str = "workflow_dispatch") -> dict:
 		return {"id": run_id, "name": "CI", "display_title": title, "status": status, "conclusion": conclusion,
 			"event": event, "path": path, "head_sha": _sha(4), "run_attempt": 1}
 
@@ -1128,7 +1128,7 @@ class LeaseRevocation(unittest.TestCase):
 
 	def test_other_runs_make_no_jobs_read(self) -> None:
 		for run in (self._final_run(title="CI [pr:4] [sync-quick]"), self._final_run(title="CI [pr:44]"),
-				self._final_run(path=".github/workflows/other.yml"), self._final_run(event="pull_request")):
+				self._final_run(path=".github/workflows/other.yml@refs/heads/ai/issue-4"), self._final_run(event="pull_request")):
 			h, out = self._early([self._job("tests-heal-plan-and-validation")], runs=[run])
 			self._assert_held(h, out)
 			self.assertEqual(self._jobs_calls(h), [], run)

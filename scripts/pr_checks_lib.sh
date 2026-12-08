@@ -6278,8 +6278,9 @@ _merge_lease_early_job_failure_release_enabled()
 }
 
 # Per-process verdict cache for _merge_lease_final_ci_job_failed, keyed by
-# `<run_id>:<run_attempt>`; values `failed <sanitized job>` or `none`. A failed
-# or unclear read is never cached.
+# `<run_id>:<run_attempt>`; value `failed <sanitized job>`. A `none` verdict
+# (the run is still running, so it can go stale) and a failed or unclear read
+# are never cached.
 declare -gA _MERGE_LEASE_EARLY_JOBS_CACHE=()
 
 # _merge_lease_final_ci_job_failed <pr> <head_sha> (issue #10963)
@@ -6298,8 +6299,9 @@ declare -gA _MERGE_LEASE_EARLY_JOBS_CACHE=()
 # _pr_head_ci_runs_pending already read (PR_CHECKS_RUNS_RAW_JSON with
 # PR_CHECKS_RUNS_READ=true); this helper never reads actions/runs itself. At
 # most one `GET actions/runs/<id>/jobs?filter=latest&per_page=100` per holder
-# whose run is still running, cached per process by run id and attempt.
-# Audit: the check-runs _pr_checks_completed reads mix every run and attempt
+# whose run is still running; a failed-job verdict is cached per process by
+# run id and attempt. The run's `path` may end in `@<ref>` (stripped before the
+# comparison, as in the sibling final-CI filters). Audit: the check-runs _pr_checks_completed reads mix every run and attempt
 # on the head and cannot be tied to the newest final-CI run without a
 # check_suite lookup, so they cannot stand in for the jobs listing.
 # Fail-open: every read or parse failure returns 2 and the caller keeps the
@@ -6320,7 +6322,7 @@ _merge_lease_final_ci_job_failed()
 		--arg path ".github/workflows/${efj_wf}" --arg title_re "^CI \\[pr:${efj_pr}\\]( \\[delta\\])?$" '
 		if type == "object" and (.workflow_runs | type) == "array" then
 			([ .workflow_runs[] | select(type == "object")
-				| select((.event // "") == "workflow_dispatch" and (.head_sha // "") == $head and (.path // "") == $path)
+				| select((.event // "") == "workflow_dispatch" and (.head_sha // "") == $head and (((.path // "") | split("@") | .[0]) == $path))
 				| select([.display_title, .name] | any(type == "string" and test($title_re))) ]
 				| max_by(.id // 0)) as $r
 			| if $r == null then "none"
@@ -6348,7 +6350,9 @@ _merge_lease_final_ci_job_failed()
 				| if $j == null then "none" else "failed " + (($j.name // "") | tostring) end
 			else "invalid" end' 2>/dev/null | head -n1)" || return 2
 		case "${efj_found}" in
-			none) _MERGE_LEASE_EARLY_JOBS_CACHE["${efj_key}"]="none" ;;
+			# A `none` verdict is not cached: the run is still running, so a
+			# later job can still fail within this process.
+			none) return 1 ;;
 			"failed "*)
 				efj_job="$(printf '%s' "${efj_found#failed }" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | head -c 80)"
 				[ -n "${efj_job}" ] || efj_job="_"
