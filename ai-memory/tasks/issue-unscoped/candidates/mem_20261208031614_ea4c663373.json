@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10875-validation-consumer-renderer.md:4-5 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The \"older pin\" / \"on older pins too\" wording (also in agents.d/10875-validation-consumer-renderer.md:2) overstates protection, because a consumer pinned before this change runs the old staging helper, which has no destination guard.\n  WHY: validate.yml runs the staging helper from the consumer's pinned commit (line 758), so the guard only takes effect once the pin includes this change. Reviewers rated it NIT, mapped here to low. The text should say \"including when the support tree has no renderer\", or that the guard applies after the pin is updated.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/10875-validation-consumer-renderer.md:4-5 (also agents.d/10875-validation-consumer-renderer.md:2) | severity=NIT | confidence=4\n  PROBLEM: The docs say the guard and the older-pin behaviour apply to consumers on an older pin. Those consumers run the older helper, which has no guard. The older-pin branch is reached only in tests, because the staging helper and SUPPORT_PRIMARY_ROOT come from the same commit (validate.yml:553, 758; stage_workflow_support.sh:586-591, 950-953).\n  WHY: This is an operator-facing contract inaccuracy, not a code break. Suggested fix: change the wording to \"including when the support tree has no renderer\", or state that the guard applies once the consumer's pin includes this change.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- changelog.d/10875-validation-consumer-renderer.md:4-5 (also agents.d/10875-validation-consumer-renderer.md:2) | severity=NIT | confidence=5\n  PROBLEM: The documentation conflates a support checkout that lacks the renderer with a consumer workflow pinned to a release before this change.\n  WHY: validate.yml:497-505 selects the pinned commit and line 758 runs the helper from it, so a consumer on a pre-fix pin does not get the new guard. The test at tests/test_validate_workflow_validate_bootstrap.py:1125-1143 checks the updated helper against a fixture with no renderer. Consumers must update their workflow pin.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10875-validation-consumer-renderer.md:5 | severity=NIT | confidence=4\n  PROBLEM: \"on older pins too\" is ambiguous and overstates protection. A consumer whose wrapper pins a pre-change support commit runs the old helper (validate.yml:542-544, 758) and gets no guard until its wrapper syncs.\n  WHY: This is a documentation-accuracy defect. An operator could skip removing a symlinked `scripts/` path and stay unprotected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f8c5025d7131a09ca8cee26115c8b24ec27f62a896bdefb4f81ec11986ee8519",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10879,
+    "run_id": "47968265901",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47968265901",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208031614_ea4c663373",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10879,
+    "run_id": "47968265901"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T03:16:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
