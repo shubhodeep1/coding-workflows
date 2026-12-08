@@ -123,6 +123,8 @@ ROLES: tuple[str, ...] = (
 	"SOFT_ERROR_ANALYZER",
 	# Interim review judge (Phase 4, Refs #10483, #10699); read profile, OpenCode fallback.
 	"JUDGE_INTERIM",
+	# Telegram group pool analysis (tg_group_pool.yml, #10889); read profile, codex fallback.
+	"TG_GROUP_POOL",
 )
 UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE")
 # Roles whose codex call runs `--sandbox read-only` today keep a read-only
@@ -133,6 +135,8 @@ READ_ROLES += ("ISSUE_DEDUP_GATE",)
 READ_ROLES += ("MEMORY_LEARNINGS",)
 READ_ROLES += ("SOFT_ERROR_ANALYZER",)
 READ_ROLES += ("JUDGE_INTERIM",)
+# Telegram group pool analysis (#10889): read-only checkout, bridge reads run on the runner.
+READ_ROLES += ("TG_GROUP_POOL",)
 
 # Capacity tiers (docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md,
 # Phase 1). Each role uses the pool accounts below its tier's gate; core keeps

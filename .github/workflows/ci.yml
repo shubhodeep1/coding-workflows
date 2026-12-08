@@ -1135,7 +1135,7 @@ jobs:
       - name: CS investigate workflow tests
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_cs_investigate.py tests/test_cs_bridge_query.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_cs_investigate.py tests/test_cs_bridge_query.py tests/test_tg_group_pool.py
 
       # "Issue dedup gate tests" moved to tests-system-python leg 8 by #10776
       # (this job took 16m24s of its 20 minutes, run 47639015007).

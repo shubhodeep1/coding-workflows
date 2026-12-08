@@ -73,6 +73,7 @@ CUTOVER_ROLES |= {"ISSUE_DEDUP_GATE"}  # duplicate-issue gate (docs/plans/issue-
 CUTOVER_ROLES |= {"MEMORY_LEARNINGS"}  # memory learnings extractor (Phase 2, Refs #10483), read profile, OpenRouter fallback
 CUTOVER_ROLES |= {"SOFT_ERROR_ANALYZER"}  # release-gate soft-error analyser (Phase 3, Refs #10483), read profile, OpenRouter fallback
 CUTOVER_ROLES |= {"JUDGE_INTERIM"}  # interim review judge (Phase 4, Refs #10483, #10699), read profile, OpenCode fallback
+CUTOVER_ROLES |= {"TG_GROUP_POOL"}  # Telegram group pool analysis (#10889), read profile, codex fallback
 
 
 def test_checked_in_config_is_valid_and_inert() -> None:

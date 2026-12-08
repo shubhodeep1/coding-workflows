@@ -36,6 +36,7 @@ ALLOWLIST_EXCEPTIONS = {
 	"integration-pr-readiness.yml": "Integration-PR readiness check runs on pull_request refs and posts commit status metadata, not orchestrator issue-phase checkout.",
 	"issue_pr_status.yml": "Issue/PR status utility workflow does not execute orchestrator issue phases.",
 	"issue_dedup_gate.yml": "Issue dedup gate checks out only the trusted coding-workflows support commit (workflow_call from a repo-owned caller) to judge automated issue candidates; it is not an orchestrator issue-phase path and reads no tracking-issue metadata.",
+	"tg_group_pool.yml": "Telegram group pool analysis checks out the caller's default branch read-only for one scheduled analysis run (workflow_call from a repo-owned wrapper); it is not an orchestrator issue-phase path and reads no tracking-issue metadata.",
 	"cs_investigate.yml": "CS ticket investigation checks out the caller's default branch read-only for one CS ticket (workflow_call from a repo-owned wrapper); it is not an orchestrator issue-phase path and reads no tracking-issue metadata.",
 	"unblock_judge.yml": "Unblock judge checks out the default branch read-only for the model; it acts through the API on one blocked item, not on an issue-phase integration ref.",
 	"mark-stable.yml": "Release promotion workflow operates on repo refs, not tracking-issue metadata.",

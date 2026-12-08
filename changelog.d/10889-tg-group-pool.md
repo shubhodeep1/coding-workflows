@@ -1,0 +1,8 @@
+<!-- changelog: added -->
+- **Telegram group pool analysis workflow.** New reusable `.github/workflows/tg_group_pool.yml` (`workflow_call`: `cadence` `hourly|daily|weekly`, `run_id`; output `proposals`) runs the Telegram group's hourly, daily or weekly analysis on the new `TG_GROUP_POOL` engine role (Claude pool, codex fallback, read-only, no network). Issue #10889, Refs shubhodeep1/tele-funtoken-msg-scoring#6092.
+
+  - The agent reads the database only through the agent DB bridge: it asks for queries as JSON data, and `scripts/tg_group_pool.sh` checks each one (target `fun-tele-msg-scoring-mongo`, integer `limit` clamped to `TG_GROUP_POOL_BRIDGE_ROW_LIMIT`, default 200) before `scripts/cs_bridge_query.sh` sends it with an `agent-db-bridge` OIDC token. At most 3 rounds of 5 requests. Results enter the prompt only as UNTRUSTED data.
+  - `proposals` is a compact JSON array of at most 50 `{"proposal_id","kind","data"}` items in the ft.games intake's wire format (`scripts/tg_group_pool.py`): kinds limited per cadence, per-kind caps, `data` at most 8 KB with no `$` keys, no floats, safe ints and at most 16 levels. Invalid items are dropped. Ids are derived from `run_id`, kind and index, so a re-run converges. Any failure after input validation emits `[]` and the job stays green.
+  - The Claude pool broker allows `tg_group_pool.yml` (the Worker must be redeployed for it to take effect; until then runs use codex).
+
+What this means for consumer repos: nothing. The workflow is not propagated (no workflow template, no install profile); its only caller is tele-funtoken-msg-scoring's own `ai-tg-group-pool.yml`, which is off until that repo sets `TG_POOL_ENABLED`.

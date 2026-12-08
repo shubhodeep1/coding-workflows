@@ -70,6 +70,7 @@ ROUTED_RUNS_ON_JOBS = (
 	("clarify.yml", "clarify", "ubuntu-latest"),
 	("clarify.yml", "heal-report", "ubuntu-latest"),
 	("cs_investigate.yml", "investigate", "ubuntu-latest"),
+	("tg_group_pool.yml", "analyze", "ubuntu-latest"),
 	("implement.yml", "implement", "ubuntu-latest"),
 	("issue_dedup_gate.yml", "gate", "ubuntu-latest"),
 	("implement.yml", "heal-report", "ubuntu-latest"),

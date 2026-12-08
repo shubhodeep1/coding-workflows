@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""Telegram group pool analysis helpers for ``scripts/tg_group_pool.sh`` (issue #10889).
+
+Stdlib only; run as ``python3 -I -B``. Refs shubhodeep1/tele-funtoken-msg-scoring#6092.
+Every input that came from the agent DB bridge or the model is untrusted data:
+it is parsed as JSON only, never executed, and enters the prompt only inside
+UNTRUSTED blocks with every line prefixed ``UNTRUSTED_DATA:`` (the
+``scripts/cs_verdict.py`` helpers, reused here).
+
+Subcommands:
+
+  * ``compose --cadence C --run-id R --round N --max-rounds M --results-dir D
+    --row-limit L --out F`` — one round's prompt: the common template, the
+    cadence template, a trusted run-context block and every bridge result so
+    far as an UNTRUSTED block (oldest dropped first to fit the cap).
+  * ``classify --reply F --requests-dir D`` — ``requests <n>`` when the reply
+    is exactly ``{"bridge_requests":[...]}`` (written to ``D/req-<i>.json``),
+    ``proposals`` when it is exactly ``{"proposals":[...]}``, else
+    ``invalid reason=<token>``.
+  * ``prepare-request --in F --out F --row-limit L`` — enforce the bridge
+    target (``fun-tele-msg-scoring-mongo``) and an integer ``limit`` of at most
+    ``L`` (set when missing). Prints ``ok``, or one reason token
+    (``not_json``, ``target_not_allowed``, ``bad_limit``) and exits 1.
+  * ``validate --cadence C --run-id R --reply F`` — the final proposals array:
+    every item checked (``validate_item``), per-kind and total caps applied,
+    ids assigned by the runner (``assign_ids``) and checked again
+    (``check_output``). Prints the compact ASCII array (possibly ``[]``) and
+    ``kept=<n> dropped=<n>`` on stderr; exits 1 (printing ``[]``) when the
+    reply is not a proposals object.
+
+The wire format matches the ft.games intake (``tg_proposals.py`` in
+tele-funtoken-msg-scoring): items are exactly ``{"proposal_id","kind","data"}``;
+``proposal_id`` matches ``^[A-Za-z0-9_-]{8,80}$`` and is unique; ``data`` is a
+JSON object of at most 8192 bytes, with no key starting with ``$``, no floats,
+ints within +-(2**53-1) and at most 16 levels of nesting.
+
+Exit codes: 0 success; 1 the input fails the check; 2 invalid arguments.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+# `python3 -I` implies -P (3.11+): the script's own directory is not on
+# sys.path, so add it before importing the shared CS helpers.
+if str(SCRIPT_DIR) not in sys.path:
+	sys.path.insert(0, str(SCRIPT_DIR))
+
+import cs_verdict  # noqa: E402
+from cs_verdict import MAX_REQUESTS, MAX_UNTRUSTED_PROMPT_BYTES, compact, untrusted_block  # noqa: E402
+
+CADENCES = ("hourly", "daily", "weekly")
+RUN_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+PROPOSAL_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,80}")
+BRIDGE_TARGET = "fun-tele-msg-scoring-mongo"
+MAX_ROW_LIMIT = 500
+KINDS: tuple[str, ...] = (
+	"promo_copy",
+	"trivia_fact",
+	"user_profile_update",
+	"ambassador_shortlist",
+	"prize_candidates",
+	"moderation_audit",
+	"activity_nudge",
+)
+CADENCE_KINDS: dict[str, tuple[str, ...]] = {
+	"hourly": ("moderation_audit", "promo_copy", "trivia_fact", "activity_nudge"),
+	"daily": ("user_profile_update", "prize_candidates"),
+	"weekly": ("ambassador_shortlist",),
+}
+# Keep the first N valid items of each kind, in the model's order.
+KIND_CAPS: dict[str, int] = {
+	"promo_copy": 3,
+	"trivia_fact": 5,
+	"activity_nudge": 1,
+	"prize_candidates": 10,
+	"ambassador_shortlist": 20,
+	"moderation_audit": 20,
+	"user_profile_update": 50,
+}
+MAX_PROPOSALS = 50
+MAX_DATA_BYTES = 8192
+MAX_DATA_DEPTH = 16
+MAX_SAFE_INT = 2**53 - 1
+MAX_REPLY_BYTES = 1048576
+
+
+class _Rejected:
+	"""Stands in for a float or NaN/Infinity so only the item holding it is dropped."""
+
+	__slots__ = ("text",)
+
+	def __init__(self, text: str) -> None:
+		self.text = text
+
+
+def _loads(text: str) -> Any:
+	return json.loads(text, parse_float=_Rejected, parse_constant=_Rejected)
+
+
+def extract_reply(text: str) -> dict[str, Any] | None:
+	"""The top-level JSON object of a model reply (bare or in one code fence), or ``None``.
+
+	Floats and NaN/Infinity parse to a ``_Rejected`` marker instead of failing
+	the whole reply, so ``validate_item`` drops only the item that holds one.
+	"""
+	stripped = (text or "").strip()
+	candidates = [stripped]
+	fence = re.fullmatch(r"```[A-Za-z0-9_-]*\s*\n(.*?)\n?```", stripped, re.S)
+	if fence:
+		candidates.append(fence.group(1).strip())
+	for candidate in candidates:
+		try:
+			value = _loads(candidate)
+		except (ValueError, RecursionError):
+			continue
+		if isinstance(value, dict):
+			return value
+	return None
+
+
+def _read_reply(path: str) -> str:
+	try:
+		data = Path(path).read_bytes()[:MAX_REPLY_BYTES]
+	except OSError:
+		return ""
+	return data.decode("utf-8", errors="replace")
+
+
+# --- proposal validation -------------------------------------------------------
+
+
+def _check_value(value: Any, depth: int) -> str:
+	"""Reason token for the first problem in ``value``, or ``""``. ``data`` itself is depth 1."""
+	if isinstance(value, dict) or isinstance(value, list):
+		if depth > MAX_DATA_DEPTH:
+			return "too_deep"
+		items = value.items() if isinstance(value, dict) else enumerate(value)
+		for key, item in items:
+			if isinstance(key, str) and key.startswith("$"):
+				return "dollar_key"
+			reason = _check_value(item, depth + 1)
+			if reason:
+				return reason
+		return ""
+	if isinstance(value, _Rejected) or isinstance(value, float):
+		return "float"
+	if isinstance(value, bool) or value is None or isinstance(value, str):
+		return ""
+	if isinstance(value, int):
+		return "" if -MAX_SAFE_INT <= value <= MAX_SAFE_INT else "int_range"
+	return "bad_value"
+
+
+def validate_item(item: Any, cadence: str) -> str:
+	"""``""`` when the model item ``{"kind","data"}`` is valid for ``cadence``, else a reason token."""
+	if not isinstance(item, dict) or set(item) != {"kind", "data"}:
+		return "bad_keys"
+	kind = item["kind"]
+	if not isinstance(kind, str) or kind not in KINDS:
+		return "bad_kind"
+	if kind not in CADENCE_KINDS.get(cadence, ()):
+		return "kind_not_for_cadence"
+	data = item["data"]
+	if not isinstance(data, dict):
+		return "data_not_object"
+	reason = _check_value(data, 1)
+	if reason:
+		return reason
+	# The ASCII-escaped form is never shorter than UTF-8, so this is conservative.
+	if len(compact(data).encode("ascii")) > MAX_DATA_BYTES:
+		return "too_large"
+	return ""
+
+
+def proposal_id(run_id: str, kind: str, index: int) -> str:
+	"""Deterministic id: a re-run with the same ``run_id`` converges on the same ids."""
+	digest = hashlib.sha256(f"{run_id}\x00{kind}\x00{index}".encode("utf-8")).hexdigest()[:24]
+	return f"{kind}-{index:02d}-{digest}"
+
+
+def assign_ids(items: list[dict[str, Any]], run_id: str) -> list[dict[str, Any]]:
+	"""Give each kept item its id; ``index`` is its 0-based position among items of its kind."""
+	counts: dict[str, int] = {}
+	out: list[dict[str, Any]] = []
+	for item in items:
+		kind = item["kind"]
+		index = counts.get(kind, 0)
+		counts[kind] = index + 1
+		out.append({"proposal_id": proposal_id(run_id, kind, index), "kind": kind, "data": item["data"]})
+	return out
+
+
+def check_output(items: list[Any]) -> tuple[list[dict[str, Any]], int]:
+	"""Defence in depth on the final array: exact keys, id pattern, unique ids, known kind."""
+	seen: set[str] = set()
+	kept: list[dict[str, Any]] = []
+	dropped = 0
+	for item in items:
+		ok = (
+			isinstance(item, dict)
+			and set(item) == {"proposal_id", "kind", "data"}
+			and isinstance(item["proposal_id"], str)
+			and PROPOSAL_ID_RE.fullmatch(item["proposal_id"]) is not None
+			and item["proposal_id"] not in seen
+			and item["kind"] in KINDS
+			and isinstance(item["data"], dict)
+			and len(kept) < MAX_PROPOSALS
+		)
+		if not ok:
+			dropped += 1
+			continue
+		seen.add(item["proposal_id"])
+		kept.append(item)
+	return kept, dropped
+
+
+def validate_proposals(items: Any, cadence: str, run_id: str) -> tuple[list[dict[str, Any]], int]:
+	"""(final items, dropped count). Invalid items are dropped and valid ones kept."""
+	if not isinstance(items, list):
+		return [], 0
+	counts: dict[str, int] = {}
+	valid: list[dict[str, Any]] = []
+	dropped = 0
+	for item in items:
+		if validate_item(item, cadence):
+			dropped += 1
+			continue
+		kind = item["kind"]
+		if counts.get(kind, 0) >= KIND_CAPS[kind] or len(valid) >= MAX_PROPOSALS:
+			dropped += 1
+			continue
+		counts[kind] = counts.get(kind, 0) + 1
+		valid.append(item)
+	kept, check_dropped = check_output(assign_ids(valid, run_id))
+	return kept, dropped + check_dropped
+
+
+def classify(reply: str) -> tuple[str, list[dict[str, Any]]]:
+	"""("requests", requests) | ("proposals", []) | ("invalid reason=<token>", [])."""
+	value = extract_reply(reply)
+	if value is None:
+		return "invalid reason=not_json", []
+	if "bridge_requests" in value:
+		kind, requests = cs_verdict.classify_reply(reply)
+		if kind == "verdict":
+			return "invalid reason=bad_requests", []
+		return kind, requests
+	if set(value) == {"proposals"} and isinstance(value["proposals"], list):
+		return "proposals", []
+	return "invalid reason=bad_reply", []
+
+
+def prepare_request(request: Any, row_limit: int) -> tuple[dict[str, Any] | None, str]:
+	"""(request to send, "") or (None, reason). Enforces the target and the row limit."""
+	if not isinstance(request, dict):
+		return None, "not_json"
+	if request.get("target") != BRIDGE_TARGET:
+		return None, "target_not_allowed"
+	limit = request.get("limit", row_limit)
+	if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+		return None, "bad_limit"
+	prepared = dict(request)
+	prepared["limit"] = min(limit, row_limit)
+	return prepared, ""
+
+
+# --- prompt composition --------------------------------------------------------
+
+
+def compose_prompt(
+	common: str,
+	cadence_template: str,
+	cadence: str,
+	run_id: str,
+	round_number: int,
+	max_rounds: int,
+	row_limit: int,
+	results_dir: Path | None,
+	now: datetime.datetime | None = None,
+) -> str:
+	now = now or datetime.datetime.now(datetime.timezone.utc)
+	accept = round_number < max_rounds
+	header = [
+		"## Run context (trusted, written by the workflow)",
+		"",
+		f"- cadence: {cadence}",
+		f"- run_id: {run_id}",
+		f"- now (UTC): {now.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+		f"- round: {round_number} of at most {max_rounds} bridge query rounds",
+		f"- bridge target: {BRIDGE_TARGET}; row limit per request: {row_limit}",
+	]
+	if accept:
+		header.append(
+			f"- bridge requests: accepted this round ({max_rounds - round_number} round(s) left, at most {MAX_REQUESTS} requests per round)"
+		)
+	else:
+		header.append('- bridge requests: NO LONGER ACCEPTED. Reply with the final {"proposals":[...]} object now.')
+	parts = [common.rstrip() + "\n", cadence_template.rstrip() + "\n", "\n".join(header) + "\n"]
+	blocks: list[str] = []
+	for result in cs_verdict._round_results(results_dir):
+		text = (
+			f"request: {result['request'].strip()}\n"
+			f"bridge exit code: {result['rc']} (0 = HTTP 2xx, 4 = HTTP error, 2 = refused, 3 = no OIDC token)\n"
+			f"response:\n{result['body']}"
+		)
+		blocks.append(untrusted_block(result["label"], text))
+	# Drop the oldest results first until the untrusted data fits.
+	dropped = 0
+	while blocks and len("".join(blocks).encode("utf-8")) > MAX_UNTRUSTED_PROMPT_BYTES:
+		blocks.pop(0)
+		dropped += 1
+	if dropped:
+		parts.append(f"(The workflow dropped the {dropped} oldest bridge result(s) to fit the prompt cap.)\n")
+	parts.extend(blocks)
+	return "\n".join(parts)
+
+
+# --- command line --------------------------------------------------------------
+
+
+def _check_inputs(cadence: str, run_id: str) -> None:
+	if cadence not in CADENCES or not RUN_ID_RE.fullmatch(run_id):
+		raise SystemExit(2)
+
+
+def _row_limit(value: int) -> int:
+	if not 1 <= value <= MAX_ROW_LIMIT:
+		raise SystemExit(2)
+	return value
+
+
+def cmd_compose(args: argparse.Namespace) -> int:
+	_check_inputs(args.cadence, args.run_id)
+	templates = Path(args.templates_dir) if args.templates_dir else SCRIPT_DIR / "templates"
+	common = (templates / "tg_group_pool_common.md").read_text(encoding="utf-8")
+	cadence_template = (templates / f"tg_group_pool_{args.cadence}.md").read_text(encoding="utf-8")
+	text = compose_prompt(
+		common,
+		cadence_template,
+		args.cadence,
+		args.run_id,
+		args.round,
+		args.max_rounds,
+		_row_limit(args.row_limit),
+		Path(args.results_dir) if args.results_dir else None,
+	)
+	Path(args.out).write_text(text, encoding="utf-8")
+	return 0
+
+
+def cmd_classify(args: argparse.Namespace) -> int:
+	kind, requests = classify(_read_reply(args.reply))
+	if kind != "requests":
+		print(kind)
+		return 0
+	out = Path(args.requests_dir)
+	out.mkdir(parents=True, exist_ok=True)
+	for index, request in enumerate(requests):
+		(out / f"req-{index}.json").write_text(compact(request) + "\n", encoding="ascii")
+	print(f"requests {len(requests)}")
+	return 0
+
+
+def cmd_prepare_request(args: argparse.Namespace) -> int:
+	limit = _row_limit(args.row_limit)
+	try:
+		request = json.loads(Path(args.input).read_text(encoding="utf-8"), parse_constant=cs_verdict._reject_constant)
+	except (OSError, ValueError, RecursionError):
+		print("not_json")
+		return 1
+	prepared, reason = prepare_request(request, limit)
+	if prepared is None:
+		print(reason)
+		return 1
+	Path(args.out).write_text(compact(prepared) + "\n", encoding="ascii")
+	print("ok")
+	return 0
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+	_check_inputs(args.cadence, args.run_id)
+	value = extract_reply(_read_reply(args.reply))
+	if value is None or set(value) != {"proposals"} or not isinstance(value["proposals"], list):
+		print("[]")
+		print("kept=0 dropped=0 reason=not_proposals", file=sys.stderr)
+		return 1
+	kept, dropped = validate_proposals(value["proposals"], args.cadence, args.run_id)
+	print(compact(kept))
+	print(f"kept={len(kept)} dropped={dropped}", file=sys.stderr)
+	return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+	sub = parser.add_subparsers(dest="command", required=True)
+
+	p = sub.add_parser("compose")
+	p.add_argument("--cadence", required=True)
+	p.add_argument("--run-id", required=True)
+	p.add_argument("--round", type=int, required=True)
+	p.add_argument("--max-rounds", type=int, default=3)
+	p.add_argument("--results-dir", default="")
+	p.add_argument("--row-limit", type=int, default=200)
+	p.add_argument("--templates-dir", default="")
+	p.add_argument("--out", required=True)
+	p.set_defaults(func=cmd_compose)
+
+	p = sub.add_parser("classify")
+	p.add_argument("--reply", required=True)
+	p.add_argument("--requests-dir", required=True)
+	p.set_defaults(func=cmd_classify)
+
+	p = sub.add_parser("prepare-request")
+	p.add_argument("--in", dest="input", required=True)
+	p.add_argument("--out", required=True)
+	p.add_argument("--row-limit", type=int, default=200)
+	p.set_defaults(func=cmd_prepare_request)
+
+	p = sub.add_parser("validate")
+	p.add_argument("--cadence", required=True)
+	p.add_argument("--run-id", required=True)
+	p.add_argument("--reply", required=True)
+	p.set_defaults(func=cmd_validate)
+	return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+	args = build_parser().parse_args(argv)
+	return args.func(args)
+
+
+if __name__ == "__main__":
+	sys.exit(main())

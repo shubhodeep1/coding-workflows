@@ -221,6 +221,16 @@ describe("granted", () => {
 		expect(ALLOWED_WORKFLOW_FILES).toContain("cs_investigate.yml");
 	});
 
+	it("returns the pool to a consumer job of the Telegram group pool workflow at main (#10889)", async () => {
+		const s = stub();
+		const token = await sign(claims({ job_workflow_ref: "shubhodeep1/coding-workflows/.github/workflows/tg_group_pool.yml@refs/heads/main" }));
+		expect((await call(s, request(token))).status).toBe(200);
+	});
+
+	it("lists the Telegram group pool workflow in the allowlist", () => {
+		expect(ALLOWED_WORKFLOW_FILES).toContain("tg_group_pool.yml");
+	});
+
 	it("returns the pool to a consumer job of the issue dedup gate workflow at main", async () => {
 		const s = stub();
 		const token = await sign(claims({ job_workflow_ref: "shubhodeep1/coding-workflows/.github/workflows/issue_dedup_gate.yml@refs/heads/main" }));
