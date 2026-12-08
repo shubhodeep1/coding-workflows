@@ -57,6 +57,12 @@ if endpoint.endswith("/labels"):
 		sys.exit(1)
 	sys.stdout.write(os.environ["MOCK_LABEL_POST_RESP"])
 	sys.exit(0)
+if "/labels/" in endpoint and "DELETE" in args:
+	if os.environ.get("MOCK_LABEL_DELETE_FAIL") == "1":
+		sys.stderr.write("gh: Server Error (HTTP 500)\n")
+		sys.exit(1)
+	sys.stdout.write("[]")
+	sys.exit(0)
 if "/comments" in endpoint:
 	if os.environ.get("MOCK_COMMENTS_FAIL") == "1":
 		sys.stderr.write("gh: Server Error (HTTP 502)\n")
@@ -182,7 +188,7 @@ def _run(
 			"MOCK_LABEL_POST_RESP": json.dumps(post_resp),
 		}
 	)
-	for key in ("GH_API_RETRY_HELPERS", "MOCK_COMMENTS_FAIL", "MOCK_LABEL_POST_FAIL"):
+	for key in ("GH_API_RETRY_HELPERS", "MOCK_COMMENTS_FAIL", "MOCK_LABEL_POST_FAIL", "MOCK_LABEL_DELETE_FAIL"):
 		env.pop(key, None)
 	env.update(env_over or {})
 	script = tmp / "precheck.sh"
@@ -317,6 +323,22 @@ def test_stop_label_in_post_response_skips_and_keeps_cache(tmp_path: Path) -> No
 	assert _RECOVERY_HINTS["stop_label"] in result.out
 	assert CONTINUE_LINE not in result.out
 	assert result.label_posted
+	# The label the POST just added is removed again, so the next /approved
+	# cannot pass the ai:awaiting-approval check with the stop label still on.
+	assert "-X DELETE repos/owner/repo/issues/10910/labels/ai%3Aawaiting-approval" in result.gh_log
+	assert "could not remove the ai:awaiting-approval label" not in result.out
+	assert result.meta_labels() == ["ai:engine-claude"]
+
+
+def test_stop_label_in_post_response_warns_when_label_removal_fails(tmp_path: Path) -> None:
+	resp = [{"name": n} for n in ("ai:engine-claude", "ai:needs-human", "ai:awaiting-approval")]
+	result = _run(
+		tmp_path,
+		env_over={"MOCK_LABEL_POST_RESP": json.dumps(resp), "MOCK_LABEL_DELETE_FAIL": "1"},
+	)
+	assert result.skipped, result.out
+	assert "-X DELETE repos/owner/repo/issues/10910/labels/ai%3Aawaiting-approval" in result.gh_log
+	assert "could not remove the ai:awaiting-approval label" in result.out
 	assert result.meta_labels() == ["ai:engine-claude"]
 
 
