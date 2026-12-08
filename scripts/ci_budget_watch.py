@@ -65,6 +65,26 @@ to HEADROOM_ROWS other jobs of the same run that have a `timeout-minutes`
 ones), measured like the check itself, taken from the jobs list already read (no
 extra API call). Names are escaped for markdown tables. Any error leaves the
 issue text as it was before.
+
+Runner load (#10927): once a day, in the scheduled run created in the 6 hours
+from CI_RUNNER_LOAD_REPORT_HOUR_UTC (default 4, so the 04:30 run), one line
+
+  CI_RUNNER_LOAD window_hours=24 queued=<n|unknown> in_progress=<n|unknown> holders=<n> holder_runs=<n> max_queue_wait_s=<n|none> max_queue_wait_pr=<n|none> outcome=ok|partial|read_failed
+
+gives the repository's queued and in-progress workflow runs at report time
+(the API keeps no queue history, so these two are a snapshot) and the longest
+runner wait (job `started_at` minus `created_at`, or now minus `created_at`
+while still queued) of the current merge-lease holders' final-CI runs
+(`CI [pr:N]...` dispatches of ci.yml) created in the last 24 hours. Above
+CI_RUNNER_LOAD_WARN_WAIT_MINUTES (default 60) the line is also a
+`::warning::`. CI_RUNNER_LOAD_ENABLED (default true; anything but `true`
+turns it off) and any other run log `CI_RUNNER_LOAD outcome=skipped
+reason=disabled|not_schedule|not_daily_slot`. API reads, once a day only: two
+runs listings (per_page=1, `total_count`), one merge-lease ref listing, at
+most RUNNER_LOAD_MAX_LEASE_REFS lease commit reads, one ci.yml dispatch-run
+listing and at most RUNNER_LOAD_MAX_HOLDER_RUNS jobs reads. Each read is
+fail-open (the outcome becomes `partial`, or `read_failed` when every read
+failed); nothing from a lease record but its digit-only PR numbers is used.
 """
 
 from __future__ import annotations
@@ -72,9 +92,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +120,18 @@ HEADROOM_ROWS = 12
 # Rows of HEADROOM_ROWS kept for jobs that did not finish green, so a leg
 # cancelled at its timeout is not cut by the cap in a run with many green jobs.
 NON_GREEN_HEADROOM_ROWS = 4
+# Daily runner-load line (#10927).
+DEFAULT_RUNNER_LOAD_REPORT_HOUR_UTC = 4
+DEFAULT_RUNNER_LOAD_WARN_WAIT_MINUTES = 60
+RUNNER_LOAD_WINDOW_HOURS = 24
+# Scheduled runs are 6 hours apart, so exactly one is created in this window.
+RUNNER_LOAD_SLOT_HOURS = 6
+RUNNER_LOAD_MAX_LEASE_REFS = 10
+RUNNER_LOAD_MAX_HOLDER_RUNS = 6
+# The default MERGE_LEASE_REF_PREFIX of scripts/pr_checks_lib.sh, without `refs/`.
+RUNNER_LOAD_LEASE_REF_PREFIX = "merge-lease/"
+_RUNNER_LOAD_FINAL_CI_TITLE = re.compile(r"^CI \[pr:(\d{1,9})\]")
+_RUNNER_LOAD_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 def marker(kind: str, subject: str) -> str:
@@ -552,6 +585,175 @@ def _gh(args: list[str], *, data: dict[str, Any] | None = None, token: str = "")
 	return json.loads(res.stdout or "null")
 
 
+def _parse_utc(value: Any) -> datetime | None:
+	if not isinstance(value, str) or not value:
+		return None
+	try:
+		when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _lease_holder_prs(message: Any) -> set[int]:
+	"""PR numbers holding a merge-lease record (`state=held`): its `pr=` line and any `holder=` lines."""
+	if not isinstance(message, str):
+		return set()
+	lines = [line.strip() for line in message.splitlines()]
+	if "state=held" not in lines:
+		return set()
+	holders: set[int] = set()
+	for line in lines:
+		match = re.match(r"^(?:pr|holder)=(\d{1,9})(?:\s|$)", line)
+		if match and int(match.group(1)) > 0:
+			holders.add(int(match.group(1)))
+	return holders
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+	try:
+		value = int(os.environ.get(name, default))
+	except ValueError:
+		return default
+	return value if low <= value <= high else default
+
+
+def runner_load_skip_reason(jobs: Any, now: datetime) -> str | None:
+	"""Why this run logs no CI_RUNNER_LOAD line, or None when it reports (#10927)."""
+	if os.environ.get("CI_RUNNER_LOAD_ENABLED", "true") != "true":
+		return "disabled"
+	if os.environ.get("GITHUB_EVENT_NAME", "") != "schedule":
+		return "not_schedule"
+	report_hour = _env_int("CI_RUNNER_LOAD_REPORT_HOUR_UTC", DEFAULT_RUNNER_LOAD_REPORT_HOUR_UTC, 0, 23)
+	# The run's creation time is the earliest job creation; without the jobs
+	# list the current hour stands in for it.
+	created = [when for when in (_parse_utc(job.get("created_at")) for job in (jobs or []) if isinstance(job, dict)) if when]
+	run_hour = (min(created) if created else now).astimezone(timezone.utc).hour
+	if (run_hour - report_hour) % 24 >= RUNNER_LOAD_SLOT_HOURS:
+		return "not_daily_slot"
+	return None
+
+
+def runner_load_report(repo: str, jobs: Any, now: datetime | None = None) -> dict[str, Any] | None:
+	"""Log the daily CI_RUNNER_LOAD line (#10927); returns its fields, or None when skipped. Never raises."""
+	try:
+		now = now or datetime.now(timezone.utc)
+		reason = runner_load_skip_reason(jobs, now)
+		if reason is not None:
+			print(f"CI_RUNNER_LOAD outcome=skipped reason={reason}")
+			return None
+		return _runner_load_collect(repo, now)
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::notice::ci_budget_watch: runner load not reported ({_escape_command_data(str(exc))}).")
+		print("CI_RUNNER_LOAD outcome=read_failed")
+		return None
+
+
+def _runner_load_collect(repo: str, now: datetime) -> dict[str, Any]:
+	# §14 audit: none of this script's other reads (this run's jobs, the
+	# release-gate run, the ai:ci-budget issues) returns the queue counts,
+	# the merge-lease records or the holders' final-CI runs, and the jobs
+	# read already in main() is this run's only. These reads run once a day.
+	reads_ok = 0
+	reads_failed = 0
+	counts: dict[str, int | None] = {}
+	for status in ("queued", "in_progress"):
+		try:
+			listing = _gh([f"repos/{repo}/actions/runs?status={status}&per_page=1"]) or {}
+			total = listing.get("total_count") if isinstance(listing, dict) else None
+			if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+				raise ValueError("no total_count")
+			counts[status] = total
+			reads_ok += 1
+		except Exception:  # noqa: BLE001 - fail-open
+			counts[status] = None
+			reads_failed += 1
+	holders: set[int] = set()
+	try:
+		refs = _gh([f"repos/{repo}/git/matching-refs/{RUNNER_LOAD_LEASE_REF_PREFIX}"]) or []
+		if not isinstance(refs, list):
+			raise ValueError("refs is not a list")
+		reads_ok += 1
+		lease_shas = []
+		for ref in refs:
+			sha = (ref.get("object") or {}).get("sha") if isinstance(ref, dict) else None
+			if isinstance(sha, str) and _RUNNER_LOAD_SHA.match(sha):
+				lease_shas.append(sha)
+		for sha in lease_shas[:RUNNER_LOAD_MAX_LEASE_REFS]:
+			try:
+				commit = _gh([f"repos/{repo}/git/commits/{sha}"]) or {}
+				holders |= _lease_holder_prs(commit.get("message") if isinstance(commit, dict) else None)
+				reads_ok += 1
+			except Exception:  # noqa: BLE001 - fail-open
+				reads_failed += 1
+	except Exception:  # noqa: BLE001 - fail-open
+		reads_failed += 1
+	holder_runs: list[tuple[int, int]] = []
+	if holders:
+		since = (now - timedelta(hours=RUNNER_LOAD_WINDOW_HOURS)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+		try:
+			listing = _gh([f"repos/{repo}/actions/workflows/ci.yml/runs?event=workflow_dispatch&created=%3E%3D{since}&per_page=100"]) or {}
+			runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+			if not isinstance(runs, list):
+				raise ValueError("workflow_runs is not a list")
+			reads_ok += 1
+			matched: list[tuple[datetime, int, int]] = []
+			for run in runs:
+				if not isinstance(run, dict):
+					continue
+				match = _RUNNER_LOAD_FINAL_CI_TITLE.match(str(run.get("display_title") or ""))
+				run_id = run.get("id")
+				if not match or int(match.group(1)) not in holders or not isinstance(run_id, int) or isinstance(run_id, bool):
+					continue
+				matched.append((_parse_utc(run.get("created_at")) or now, run_id, int(match.group(1))))
+			matched.sort(key=lambda item: item[0], reverse=True)
+			holder_runs = [(run_id, pr) for _created, run_id, pr in matched[:RUNNER_LOAD_MAX_HOLDER_RUNS]]
+		except Exception:  # noqa: BLE001 - fail-open
+			reads_failed += 1
+	max_wait: int | None = None
+	max_wait_pr: int | None = None
+	for run_id, pr in holder_runs:
+		try:
+			payload = _gh([f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"]) or {}
+			run_jobs = payload.get("jobs") if isinstance(payload, dict) else None
+			if not isinstance(run_jobs, list):
+				raise ValueError("jobs is not a list")
+			reads_ok += 1
+		except Exception:  # noqa: BLE001 - fail-open
+			reads_failed += 1
+			continue
+		for job in run_jobs:
+			if not isinstance(job, dict) or job.get("conclusion") == "skipped":
+				continue
+			created = _parse_utc(job.get("created_at"))
+			if created is None:
+				continue
+			started = _parse_utc(job.get("started_at"))
+			if job.get("status") in ("queued", "waiting", "pending", "requested") or started is None:
+				started = now
+			wait = max(0, int((started - created).total_seconds()))
+			if max_wait is None or wait > max_wait:
+				max_wait, max_wait_pr = wait, pr
+	outcome = "read_failed" if reads_ok == 0 else ("partial" if reads_failed else "ok")
+
+	def shown(value: int | None, missing: str) -> str:
+		return missing if value is None else str(value)
+
+	line = (
+		f"CI_RUNNER_LOAD window_hours={RUNNER_LOAD_WINDOW_HOURS} queued={shown(counts.get('queued'), 'unknown')} "
+		f"in_progress={shown(counts.get('in_progress'), 'unknown')} holders={len(holders)} holder_runs={len(holder_runs)} "
+		f"max_queue_wait_s={shown(max_wait, 'none')} max_queue_wait_pr={shown(max_wait_pr, 'none')} outcome={outcome}"
+	)
+	print(line)
+	warn_minutes = _env_int("CI_RUNNER_LOAD_WARN_WAIT_MINUTES", DEFAULT_RUNNER_LOAD_WARN_WAIT_MINUTES, 1, 10080)
+	if max_wait is not None and max_wait > warn_minutes * 60:
+		print(f"::warning::{line} (a merge-lease holder's final CI waited over {warn_minutes} minutes for a runner)")
+	return {
+		"queued": counts.get("queued"), "in_progress": counts.get("in_progress"), "holders": sorted(holders),
+		"holder_runs": len(holder_runs), "max_queue_wait_s": max_wait, "max_queue_wait_pr": max_wait_pr, "outcome": outcome,
+	}
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
@@ -594,8 +796,8 @@ def main(argv: list[str] | None = None) -> int:
 		urgent_ratio = DEFAULT_REFILE_URGENT_RATIO
 
 	findings = workflow_size_findings(root / ".github" / "workflows", warn_bytes)
+	jobs = None
 	if args.repo and args.run_id:
-		jobs = None
 		try:
 			jobs = _gh([f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?per_page=100"]).get("jobs", [])
 		except Exception as exc:  # noqa: BLE001 - fail-open by contract
@@ -614,6 +816,8 @@ def main(argv: list[str] | None = None) -> int:
 	if args.repo:
 		# Independent of --run-id: the latest completed release-gate run.
 		findings += gate_job_findings(args.repo, root, ratio)
+		# Daily runner-load line (#10927); never raises, never opens an issue.
+		runner_load_report(args.repo, jobs)
 
 	for f in findings:
 		print(f"::warning::CI_BUDGET kind={f['kind']} subject={_escape_command_data(str(f['subject']))} value={f['value']} limit={f['limit']}")
