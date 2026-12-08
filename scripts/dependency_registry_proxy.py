@@ -534,6 +534,11 @@ class WebEgressRecorder:
 				return False
 			return True
 
+	def is_failed(self) -> bool:
+		"""The failed flag, read under the recorder lock."""
+		with self.lock:
+			return self.failed
+
 	def close(self) -> None:
 		with self.lock:
 			if self.fd is not None:
@@ -618,6 +623,11 @@ class WebBrokerHandler(BrokerHandler):
 		progress = [0]
 		try:
 			with connect_global(addresses) as upstream:
+				# Last check before any client byte can flow: an append that
+				# failed on another worker during the connect admits no tunnel.
+				if server.web_egress_recorder.is_failed():
+					self.refuse(403, "records_full", host, port, tier)
+					return
 				self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
 				established = True
 				# Bounded sends: a peer that stops reading cannot hold a worker

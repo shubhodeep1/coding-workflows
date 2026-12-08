@@ -799,3 +799,37 @@ def test_web_config_loader_maps_deep_nesting_to_malformed(tmp_path):
 	path.write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
 	with pytest.raises(ValueError, match="config_malformed"):
 		proxy.load_web_egress_config(str(path))
+
+
+def test_web_broker_rechecks_failed_recorder_after_connect(tmp_path, monkeypatch, capfd):
+	config = proxy.load_web_egress_config(str(write_web_config(tmp_path, web_config_data())))
+	recorder = proxy.WebEgressRecorder(str(tmp_path / "rec.jsonl"))
+	peers = []
+
+	def connect_then_fail(addresses):
+		# Another worker's append fails while this worker connects.
+		upstream, peer = socket.socketpair()
+		peers.append(peer)
+		recorder.failed = True
+		return upstream
+
+	monkeypatch.setattr(proxy, "resolve_global", lambda _host: [WEB_VETTED])
+	monkeypatch.setattr(proxy, "connect_global", connect_then_fail)
+	path = str(tmp_path / "recheck2.sock")
+	with proxy.ThreadingUnixServer(path, proxy.WebBrokerHandler) as server:
+		proxy.web_egress_configure_server(server, config, recorder)
+		worker = threading.Thread(target=server.serve_forever, daemon=True)
+		worker.start()
+		try:
+			assert web_connect(path, "docs.python.org").startswith(b"HTTP/1.1 403")
+		finally:
+			server.shutdown()
+			worker.join(timeout=2)
+			recorder.close()
+	assert len(peers) == 1
+	peers[0].settimeout(2)
+	assert peers[0].recv(512) == b""
+	peers[0].close()
+	err = capfd.readouterr().err
+	assert "WEB_EGRESS outcome=refused host=docs.python.org tier=curated reason=records_full" in err
+	assert "outcome=allowed" not in err
