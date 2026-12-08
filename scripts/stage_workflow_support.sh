@@ -113,6 +113,10 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_freshness_ci_fa
 # sandbox cannot follow (#10386). Optional: without it the commit step logs
 # REVIEW_CLAUDE_TWIN_PARITY outcome=skipped reason=helper_absent and pushes as before.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} sync_claude_live_copies.py"
+# web_egress_config.py: agent web egress list validator and broker config
+# builder (Refs #10805, plan P1). Optional: no launcher uses it yet, so a
+# staging miss changes nothing.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_config.py"
 for f in ${REQUIRED_BOOTSTRAP_SCRIPTS}; do
   src=".codex-workflow-src/scripts/${f}"
   if [ ! -f "${src}" ]; then
@@ -240,6 +244,19 @@ if [ ! -f "${SUPPORT_SCRIPTS_DIR}/reviewer_failback_chains.json" ]; then
     rm -f "${SUPPORT_SCRIPTS_DIR}/reviewer_failback_chains.json"
   fi
 fi
+
+# Agent web egress list files (Refs #10805, plan P1): copied fail-open next to
+# the support scripts' .github/ai/ so web_egress_config.py --root
+# "${SUPPORT_ROOT_DIR}" finds them. Only a regular, non-symlink file is
+# copied; a miss logs a notice and skips (no launcher uses them yet).
+for web_egress_list_name in web_egress_allowlist.json web_egress_probation.json web_egress_denylist.json; do
+  web_egress_list_src=".codex-workflow-src/.github/ai/${web_egress_list_name}"
+  if [ -L "${web_egress_list_src}" ] || [ ! -f "${web_egress_list_src}" ]; then
+    echo "::notice::Optional web egress list ${web_egress_list_name} unavailable on ${SCRIPT_REF}; agent web egress stays off."
+    continue
+  fi
+  install -D -m 0644 "${web_egress_list_src}" "${SUPPORT_ROOT_DIR}/.github/ai/${web_egress_list_name}"
+done
 
 for f in unattended_system_instructions.md; do
   target_path="${SUPPORT_ROOT_DIR}/${f}"

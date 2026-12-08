@@ -807,6 +807,10 @@ readonly -a _AI_ENGINE_SUPPORT_REQUIRED=(
 readonly -a _AI_ENGINE_SUPPORT_OPTIONAL=(
 	scripts/dependency_registry_proxy.py
 	scripts/tg_helpers.sh
+	scripts/web_egress_config.py
+	.github/ai/web_egress_allowlist.json
+	.github/ai/web_egress_probation.json
+	.github/ai/web_egress_denylist.json
 )
 
 ai_engine_stage_support()
