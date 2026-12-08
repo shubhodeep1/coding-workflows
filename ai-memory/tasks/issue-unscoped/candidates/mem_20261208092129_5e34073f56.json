@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/alert-relay/src/buffer.ts:196-212,299-306 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: In rescheduleFailed(), the `put(FLUSH_BACKOFF_UNTIL_KEY, retryAt)` marker write has no try/catch. If it throws after a failed flush, the error reaches alarm()'s catch, which logs a second `ALERT_RELAY flush outcome=failed records=0 reason=error` line, sets the alarm and the marker again, and skips enforceCap() for that attempt.\n  WHY: One flush failure logs two \"failed\" lines under the contractual ALERT_RELAY prefix, and the second one reports the wrong outcome. The 2 MB cap is also not enforced on that attempt. No records or alarm are lost. The new test \"still sets the retry alarm when the backoff marker write fails\" (tools/alert-relay/test/buffer.test.ts:354\u2013369) does not check the log lines. All three reviewers rated it NIT, mapped here to low; there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Accept X-Alert-Source in owner/repo[/app] form and store app as a string of at most 64 characters or an empty string. The issue does not restrict app to slug characters.\n  expected_change_site: tools/alert-relay/src/index.ts, SOURCE_RE and parseSource()\n  confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  EVIDENCE: The only parser added at lines 77 and 164\u2013173 requires the optional app to match [A-Za-z0-9_.-]{1,64}. A source such as shubhodeep1/coding-workflows/payments api is rejected with source_invalid at lines 374\u2013377 even after a successful Telegram send. No hunk accepts that valid-length app string independently of repository validation. (Source severity: MAJOR.) anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash reported no task gaps.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/alert-relay/src/buffer.ts:rescheduleFailed(), lines 299-306; alarm() catch, lines 198-212 | severity=NIT | confidence=4\n  PROBLEM: The marker put in rescheduleFailed() has no guard, unlike the same put in alarm() (lines 208-211). If it throws after a failed flush, flushOnce() rejects, and alarm()'s catch logs a second \"ALERT_RELAY flush outcome=failed records=0 reason=error\" line, sets the alarm again and repeats the put. enforceCap() never runs for that attempt.\n  WHY: One failed flush logs two \"flush outcome=failed\" lines, and the second misreports the outcome under the contractual ALERT_RELAY prefix (agents.d/alert-relay-p1-worker.md). The 2 MB cap is skipped on this path. No records are lost. The test \"still sets the retry alarm when the backoff marker write fails\" (test/buffer.test.ts) never checks t.logs. Fix: wrap line 304 in try/catch, like lines 208-211.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Every deliverable in issue #10896 is in the diff. GET branch instead of GET ref is documented plan decision D3, so it is not a gap.\n- HARDENING: tools/alert-relay/src/buffer.ts rescheduleFailed(), line 304: wrap `await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);` in try { } catch { } (~4 lines).\n- HARDENING: tools/alert-relay/test/buffer.test.ts test \"still sets the retry alarm when the backoff marker write fails\": add `expect(t.logs).toEqual([\"ALERT_RELAY flush outcome=failed records=1 reason=http_500\"]);` (~1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- tools/alert-relay/src/buffer.ts:AlertBuffer.rescheduleFailed(), lines 299\u2013305; AlertBuffer.alarm(), lines 196\u2013212; AlertBuffer.flushOnce(), lines 345\u2013348 | severity=NIT | confidence=5\n  PROBLEM: A failed backoff-marker write is reported as a second failed flush, even though the retry alarm was already scheduled.\n  WHY: flushOnce() logs the GitHub failure with the actual record count. If setAlarm() succeeds and the later storage.put() rejects, alarm() logs another failure with records=0, schedules the alarm again and skips enforceCap(). The new test in tools/alert-relay/test/buffer.test.ts:354\u2013369 exercises this path but only checks that the alarm and record survive.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: Accept X-Alert-Source in owner/repo[/app] form and store app as a string of at most 64 characters or an empty string. The issue does not restrict app to slug characters.\n  Expected change site: tools/alert-relay/src/index.ts, SOURCE_RE and parseSource().\n  Evidence of absence: The only parser added at lines 77 and 164\u2013173 requires the optional app to match [A-Za-z0-9_.-]{1,64}. A source such as shubhodeep1/coding-workflows/payments api is rejected with source_invalid at lines 374\u2013377 even after a successful Telegram send.\n- HARDENING: tools/alert-relay/wrangler.toml, observability settings, lines 32\u201346: stored logs are explicitly disabled but tracing is left implicit, and the incoming and outgoing request URLs contain the Telegram bot token. Explicitly disable observability.traces (~3 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/alert-relay/src/buffer.ts:rescheduleFailed() (lines ~299-305); alarm() catch block (lines ~196-212) | severity=NIT | confidence=4\n  PROBLEM: The marker write `put(FLUSH_BACKOFF_UNTIL_KEY, retryAt)` in rescheduleFailed() is unguarded. If it throws after a failed flush, the error propagates into alarm()'s catch, which logs a second `ALERT_RELAY flush outcome=failed records=0 reason=error` line, re-runs setAlarm and the marker put, and skips enforceCap().\n  WHY: One flush failure produces two `failed` lines under the contractual ALERT_RELAY prefix, the second of them misreported, and the cap is not enforced on that attempt. The test \"still sets the retry alarm when the backoff marker write fails\" (tools/alert-relay/test/buffer.test.ts ~line 354) asserts no log lines. Fix: wrap the put in try/catch, mirroring alarm() lines 208-212. This is a log-contract defect, not data loss.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Every deliverable in issue #10896 is present. GET branch instead of GET ref is plan choice D3, and nothing is deployed by the PR.\n- HARDENING: tools/alert-relay/src/buffer.ts rescheduleFailed(): wrap `await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);` in try/catch with an empty catch body (~4 lines).\n- HARDENING: tools/alert-relay/test/buffer.test.ts test \"still sets the retry alarm when the backoff marker write fails\": add `expect(t.logs).toEqual([\"ALERT_RELAY flush outcome=failed records=1 reason=http_500\"]);` (~1 line).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aa876cd40753896c5dc7bf6fd640d17bad1180028f391f5326d2160602c1bcfa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10904,
+    "run_id": "48014393053",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48014393053",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208092129_5e34073f56",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10904,
+    "run_id": "48014393053"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T09:21:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
