@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-08T12:03:49Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=README.md:220; cited_path=external check copilot-pull-request-reviewer (run 48048661608, job 147416379807); files_touched=README.md, agents.md, changelog.d/10932-final-ci-resume-no-named-ci.md, scripts/review_merge_train.sh, tests/test_merge_lease.py.",
+  "phase": "review_autofix",
+  "pr_number": 10932,
+  "record_id": "lesson_20261208120349_c3aa11112f",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check copilot-pull-request-reviewer (run 48048661608, job 147416379807)",
+    "README.md",
+    "agents.md",
+    "changelog.d/10932-final-ci-resume-no-named-ci.md",
+    "scripts/review_merge_train.sh",
+    "tests/test_merge_lease.py"
+  ]
+}
