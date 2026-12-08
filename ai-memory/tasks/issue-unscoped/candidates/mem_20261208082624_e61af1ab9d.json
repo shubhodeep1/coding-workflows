@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10914-drift-audit-startup-failure-coverage.md:6 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says startup_failure runs without logs are reported \"only\" in the `unscannable=` count of `DRIFT_AUDIT_COVERAGE` and in the job summary row. scripts/drift_audit.sh:464-467 also writes a per-run step-log line, and lines 1015-1016 and 1062-1073 put the count in the Telegram summary.\n  WHY: Nothing breaks at runtime, but the operator notes list fewer reporting places than exist. All three reviewers rated it a NIT.\n- scripts/drift_audit.sh:817-829 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: (Hardening suggestion) If every review run ends in startup_failure, the audit reports fetched=0 with coverage `full` and no elevated notice or warning.\n  WHY: A total loss of scannable input passes without notice. The suggested fix is a single `_warn` or `_notice` call that leaves the coverage verdict unchanged. Both reviewers gave a hardening risk score of 1.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/10914-drift-audit-startup-failure-coverage.md:6 | severity=NIT | confidence=5\n  PROBLEM: The word \"only\" in the changelog sentence is wrong. scripts/drift_audit.sh `_fetch_run_log` (lines 464-467) writes a per-run step-log line, and lines 1015-1016 and 1062-1073 put the count in the Telegram message.\n  WHY: Nothing breaks at runtime. Operators are told about fewer places than actually report these runs.\n- Hardening suggestion: scripts/drift_audit.sh, main() after the fetch loop at lines 817-829. If every run is an unscannable startup_failure, the audit reports fetched=0 with coverage `full` and no warning. The suggested fix is one `_warn` or `_notice` call when `len(runs) > 0` and `logs_fetched == 0` (about 3-4 lines). Hardening risk score: 1.\n- The reviewer also noted that the PR description's Notes section still says startup failures are reported by the heal intake and check triage. The corrected changelog contradicts this.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- changelog.d/10914-drift-audit-startup-failure-coverage.md:6 | severity=NIT | confidence=5\n  PROBLEM: The changelog says startup failures without logs are reported only in the coverage count and job summary.\n  WHY: scripts/drift_audit.sh:467 also logs each affected run ID, and lines 1015-1016 and 1062-1073 include the aggregate count in the Telegram summary. Operators get an incomplete account of where to look.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10914-drift-audit-startup-failure-coverage.md:6 | severity=NIT | confidence=5\n  PROBLEM: The \"only in\" claim is incomplete. scripts/drift_audit.sh:467 also logs each affected run ID, and scripts/drift_audit.sh:1015-1016 appends the count to `da_detail`, which goes into the Telegram summary at lines 1062-1073.\n  WHY: Nothing fails at runtime. The operator gets an incomplete list of where these runs are reported, which is the same class of error the previous changelog correction fixed.\n- Hardening suggestion: scripts/drift_audit.sh, main() coverage loop at lines 818-829. If every recent review run ends in startup_failure, the audit reports fetched=0, coverage `full` and a DEBUG Telegram summary, with no elevated notice. The suggested fix is a `_notice` call with the count and run IDs when that count equals `len(runs)` and no log was fetched (about 6 lines). Hardening risk score: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4456a57a240995cd3662ea9111435f2b1cd8bde72d5b0d96e59d94a6dd52517a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10914,
+    "run_id": "48004704673",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48004704673",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208082624_e61af1ab9d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10914,
+    "run_id": "48004704673"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T08:26:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
