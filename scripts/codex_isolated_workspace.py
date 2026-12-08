@@ -201,6 +201,11 @@ NPMRC_NAMED_DENY_KEYS = frozenset({
 	"_auth", "_authtoken", "_password", "username", "email", "certfile", "keyfile", "cafile",
 	"cert", "key", "ca", "otp", "always-auth", "token",
 })
+# A commented-out credential line (`# //host/:_authToken=...`, `;_auth=...`)
+# is still credential material: such a comment fails the check
+# (reason `comment_credential`), so the agent never sees it.
+NPMRC_COMMENT_MARKERS = ("${", "_auth", "_password", "token")
+NPMRC_COMMENT_SCOPED_RE = re.compile(r"//\S*:[^=]*=")
 
 
 def hidden_names():
@@ -366,7 +371,13 @@ def npmrc_verdict(data):
 		return "undecodable"
 	for raw in text.splitlines():
 		line = raw.strip()
-		if not line or line.startswith(("#", ";")):
+		if not line:
+			continue
+		if line.startswith(("#", ";")):
+			body = line.lstrip("#;").strip().lower()
+			if (any(marker in body for marker in NPMRC_COMMENT_MARKERS) or NPMRC_COMMENT_SCOPED_RE.search(body)
+				or ("=" in body and body.split("=", 1)[0].strip() in NPMRC_NAMED_DENY_KEYS)):
+				return "comment_credential"
 			continue
 		if "${" in line:
 			return "env_reference"

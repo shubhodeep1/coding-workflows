@@ -309,16 +309,45 @@ if [ -s "${PLAN_FILE}" ]; then
   # prompt must not carry them either. When any such file was inlined, the
   # whole block is dropped (fail closed; the editor reads files itself).
   # BEGIN targeted-context credential guard
-  if [ -s "${TARGETED_FILES_CONTEXT_FILE}" ] && ! python3 - "${TARGETED_FILES_CONTEXT_FILE}" <<'TFC_GUARD_PY'
+  # Isolated mode (-I): the cwd is the branch workspace, so no module it
+  # holds may shadow the standard library in this credential-holding step.
+  if [ -s "${TARGETED_FILES_CONTEXT_FILE}" ] && ! python3 -I -B - "${TARGETED_FILES_CONTEXT_FILE}" <<'TFC_GUARD_PY'
 import re
 import sys
-CREDENTIAL_PARTS = {".npmrc", ".netrc", ".pypirc", ".ssh", ".aws", ".azure", ".kube", ".docker"}
-HEADER_RE = re.compile(r"^--- FILE: (\S+) \(\d+ bytes[;)]")
+CREDENTIAL_PARTS = {".npmrc", ".netrc", ".pypirc", ".ssh", ".aws", ".azure", ".kube", ".docker",
+	"secrets", "credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+CREDENTIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+# Every content header of targeted_file_context.py: `(N bytes)`, `(N bytes; ...)`
+# and the semble `(N bytes — chunk-retrieved via semble...)`; paths may hold spaces.
+HEADER_RE = re.compile(r"^--- FILE: (.+?) \(\d+ bytes[;) ]")
+# A semble chunk names its real source (build_semble_wrapper.sh), which can
+# differ from the header path: `[n] <path>:<start>-<end>`.
+SEMBLE_SOURCE_RE = re.compile(r"^\[\d+\] (.+):\d+-\d+$")
+def credential(path):
+	return any(part.lower() in CREDENTIAL_PARTS or part.lower().startswith(".env") or part.lower().endswith(CREDENTIAL_SUFFIXES)
+		for part in path.strip().split("/"))
+semble_sources = None  # sources seen in the open semble block, else None
 with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
 	for line in handle:
+		line = line.rstrip("\n")
 		match = HEADER_RE.match(line)
-		if match and any(part.lower() in CREDENTIAL_PARTS for part in match.group(1).split("/")):
-			sys.exit(1)
+		if match:
+			if credential(match.group(1)):
+				sys.exit(1)
+			semble_sources = 0 if "chunk-retrieved via semble" in line else None
+			continue
+		if semble_sources is None:
+			continue
+		if line.startswith("--- END FILE: "):
+			semble_sources = None
+			continue
+		source = SEMBLE_SOURCE_RE.match(line)
+		if source:
+			if credential(source.group(1)):
+				sys.exit(1)
+			semble_sources += 1
+		elif semble_sources == 0 and line.strip():
+			sys.exit(1)  # chunk text whose source cannot be checked: fail closed
 TFC_GUARD_PY
   then
     : > "${TARGETED_FILES_CONTEXT_FILE}"

@@ -340,6 +340,14 @@ def test_targeted_context_drops_inlined_credential_dotfiles() -> None:
 		("--- FILE: packages/web/.npmrc (10 bytes) ---\nx\n--- END FILE: packages/web/.npmrc ---\n", True),
 		("--- FILE: .npmrc (not inlined) ---\n--- FILE: src/app.py (6 bytes) ---\nx = 1\n", False),
 		("--- FILE: src/app.py (6 bytes) ---\nx = 1\n--- END FILE: src/app.py ---\n", False),
+		("--- FILE: .npmrc (40 bytes \u2014 chunk-retrieved via semble) ---\n[1] .npmrc:1-1\n//r/:_authToken=abc123secret\n", True),
+		("--- FILE: my dir/.npmrc (40 bytes) ---\n//r/:_authToken=abc123secret\n--- END FILE: my dir/.npmrc ---\n", True),
+		("--- FILE: .env.local (12 bytes) ---\nTOKEN=abc123secret\n--- END FILE: .env.local ---\n", True),
+		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\n[1] src/app.py:1-2\nx = 1\n\n"
+			"[2] packages/web/.npmrc:1-1\n//r/:_authToken=abc123secret\n--- END FILE: src/app.py ---\n", True),
+		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\nabc123secret\n--- END FILE: src/app.py ---\n", True),
+		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\n[1] src/app.py:1-2\nx = 1\n\n"
+			"[2] src/lib.py:3-4\ny = 2\n--- END FILE: src/app.py ---\n", False),
 	]
 	with tempfile.TemporaryDirectory() as tmp:
 		for text, dropped in cases:

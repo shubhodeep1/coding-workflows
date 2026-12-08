@@ -1114,6 +1114,30 @@ def test_in_scope_npmrc_rejects_credential_or_unknown_content(repo, tmp_path, li
 	assert (repo / "src" / "app.py").read_text() == "print('app')\n", "the whole transfer is rejected"
 
 
+@pytest.mark.parametrize("comment", [
+	"# //registry.npmjs.org/:_authToken=abc123secret",
+	";_auth=abc123secret",
+	"# email=abc123secret@example.com",
+])
+def test_commented_credential_lines_are_hidden_and_rejected(repo, tmp_path, comment):
+	_commit_npmrc(repo, f"legacy-peer-deps=true\n{comment}\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, _manifest, proc = _dotfile_snapshot(repo, tmp_path, scope)
+	assert not (dest / ".npmrc").exists()
+	assert "dotfile_hidden path=.npmrc reason=comment_credential" in proc.stderr
+	assert "abc123secret" not in proc.stderr
+	clean = tmp_path / "clean"
+	clean.mkdir()
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	dest, manifest, _proc = _dotfile_snapshot(repo, clean, scope)
+	(dest / ".npmrc").write_text(f"legacy-peer-deps=true\n{comment}\n")
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1
+	assert "dotfile_rejected path=.npmrc reason=comment_credential" in result.stderr
+	assert "abc123secret" not in result.stderr
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+
 def test_committed_npmrc_with_a_credential_stays_hidden(repo, tmp_path):
 	_commit_npmrc(repo, "legacy-peer-deps=true\n//registry.npmjs.org/:_authToken=abc123secret\n")
 	scope = _scope(tmp_path, ".npmrc")
