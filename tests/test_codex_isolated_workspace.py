@@ -1096,6 +1096,8 @@ def test_in_scope_npmrc_setting_change_is_written_back(repo, tmp_path):
 	("abc123secret=1", "unknown_key", "abc123secret"),
 	("registry=http://r.example", "registry", "r.example"),
 	("registry=https://u:abc123secret@r.example/", "registry", "abc123secret"),
+	("registry=https://r.example/npm/?token=abc123secret", "registry", "abc123secret"),
+	("@org:registry=https://r.example/#authToken=abc123secret", "@org:registry", "abc123secret"),
 	("legacy-peer-deps=abc123secret!", "legacy-peer-deps", "abc123secret"),
 ])
 def test_in_scope_npmrc_rejects_credential_or_unknown_content(repo, tmp_path, line, reason, secret):
@@ -1195,6 +1197,30 @@ def test_symlink_npmrc_result_is_rejected(repo, tmp_path):
 	assert proc.returncode == 1 and "symlink result is not transferred" in proc.stderr
 	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
 
+
+
+def test_directory_replacing_admitted_npmrc_is_rejected(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	(dest / ".npmrc").unlink()
+	(dest / ".npmrc").mkdir()
+	(dest / ".npmrc" / "x").write_text("y\n")
+	proc = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert proc.returncode == 1
+	assert "CODEX_ISOLATION dotfile_rejected path=.npmrc reason=not_regular" in proc.stderr
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+
+def test_oversized_npmrc_result_is_rejected_before_staging(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	(dest / ".npmrc").write_text("# x\n" * (20 * 1024))
+	proc = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert proc.returncode == 1
+	assert "CODEX_ISOLATION dotfile_rejected path=.npmrc reason=too_large" in proc.stderr
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
 
 def test_admitted_npmrc_never_reaches_synthetic_git_or_readonly_snapshots(repo, tmp_path):
 	_commit_npmrc(repo, "legacy-peer-deps=true\n")

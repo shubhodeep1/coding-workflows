@@ -320,10 +320,42 @@ def test_editor_step_passes_the_dotfile_scope_only_to_this_step() -> None:
 	assert '"${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py"' in script
 	assert '--allowlist-out "${dotfile_scope_out}"' in script
 	assert '[ "${HEAL_ROUTE:-false}" != true ]' in script
-	assert '[ "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" = "true" ]' in script
+	assert '"${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" | tr \'[:upper:]\' \'[:lower:]\')" = "true" ]' in script
 	for line in script.splitlines():
 		if "GITHUB_ENV" in line:
 			assert "DOTFILE" not in line
+
+
+
+def test_targeted_context_drops_inlined_credential_dotfiles() -> None:
+	"""#10863: a prompt block that inlined `.npmrc` (or another credential dotfile) is dropped."""
+	import tempfile
+	script = (SCRIPTS_DIR / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+	start = script.index("  # BEGIN targeted-context credential guard")
+	end = script.index("  # END targeted-context credential guard")
+	assert start < script.index("> \"${CODEX_PROMPT_FILE}\"")
+	guard = script[start:end]
+	cases = [
+		("--- FILE: .npmrc (40 bytes) ---\n//r/:_authToken=abc123secret\n--- END FILE: .npmrc ---\n", True),
+		("--- FILE: packages/web/.npmrc (10 bytes) ---\nx\n--- END FILE: packages/web/.npmrc ---\n", True),
+		("--- FILE: .npmrc (not inlined) ---\n--- FILE: src/app.py (6 bytes) ---\nx = 1\n", False),
+		("--- FILE: src/app.py (6 bytes) ---\nx = 1\n--- END FILE: src/app.py ---\n", False),
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		for text, dropped in cases:
+			context = Path(tmp) / "ctx.txt"
+			context.write_text(text, encoding="utf-8")
+			proc = subprocess.run(
+				["bash", "-c", guard],
+				env={**os.environ, "TARGETED_FILES_CONTEXT_FILE": str(context)},
+				capture_output=True, text=True, check=True,
+			)
+			if dropped:
+				assert context.read_text(encoding="utf-8") == "", text
+				assert "targeted_context_dropped reason=credential_dotfile" in proc.stdout
+				assert "abc123secret" not in proc.stdout + proc.stderr
+			else:
+				assert context.read_text(encoding="utf-8") == text, text
 
 
 def main() -> int:

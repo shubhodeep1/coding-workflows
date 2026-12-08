@@ -304,6 +304,27 @@ if [ -s "${PLAN_FILE}" ]; then
   fi
   SEMBLE_STATIC_CONTEXT_FILE="${PWD}/pre_assembled_static.txt" "${tfc_args[@]}" || \
     echo "::warning::targeted_file_context.py failed; continuing without targeted-context block"
+  # Credential dotfile guard (#10863): the sandbox hides `.npmrc` and the
+  # other credential dotfiles unless their content passes its check, so the
+  # prompt must not carry them either. When any such file was inlined, the
+  # whole block is dropped (fail closed; the editor reads files itself).
+  # BEGIN targeted-context credential guard
+  if [ -s "${TARGETED_FILES_CONTEXT_FILE}" ] && ! python3 - "${TARGETED_FILES_CONTEXT_FILE}" <<'TFC_GUARD_PY'
+import re
+import sys
+CREDENTIAL_PARTS = {".npmrc", ".netrc", ".pypirc", ".ssh", ".aws", ".azure", ".kube", ".docker"}
+HEADER_RE = re.compile(r"^--- FILE: (\S+) \(\d+ bytes[;)]")
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+	for line in handle:
+		match = HEADER_RE.match(line)
+		if match and any(part.lower() in CREDENTIAL_PARTS for part in match.group(1).split("/")):
+			sys.exit(1)
+TFC_GUARD_PY
+  then
+    : > "${TARGETED_FILES_CONTEXT_FILE}"
+    echo "CODEX_ISOLATION targeted_context_dropped reason=credential_dotfile"
+  fi
+  # END targeted-context credential guard
 fi
 
 # No Serena hints: the agent runs in the isolated container
@@ -678,7 +699,7 @@ delta_is_substantive() {
   # GITHUB_ENV), so syntax repair, implement-repair and the heal route keep
   # today's block. Any failure leaves the variable unset: fail closed.
   unset CODEX_ISOLATED_DOTFILE_SCOPE_FILE
-  if [ "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" = "true" ] && [ "${HEAL_ROUTE:-false}" != true ] \
+  if [ "$(printf '%s' "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] && [ "${HEAL_ROUTE:-false}" != true ] \
     && [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ] && [ -s "${ISSUE_BODY_FILE:-}" ]; then
     dotfile_scope_staged="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-staged.XXXXXX" 2>/dev/null || true)"
     dotfile_scope_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-scope.XXXXXX" 2>/dev/null || true)"
@@ -689,6 +710,8 @@ delta_is_substantive() {
       if [ -s "${dotfile_scope_out}" ]; then
         export CODEX_ISOLATED_DOTFILE_SCOPE_FILE="${dotfile_scope_out}"
         echo "CODEX_ISOLATION dotfile_scope_source entries=$(grep -c '\.npmrc$' "${dotfile_scope_out}" 2>/dev/null || true)"
+      else
+        rm -f "${dotfile_scope_out}"
       fi
     fi
     rm -f "${dotfile_scope_staged:-}"

@@ -382,7 +382,8 @@ def npmrc_verdict(data):
 				userinfo = parsed.username is not None or parsed.password is not None
 			except ValueError:
 				return key
-			if parsed.scheme != "https" or not hostname or "@" in parsed.netloc or userinfo:
+			# A query or fragment can carry a token (`?token=`, `#authToken=`).
+			if parsed.scheme != "https" or not hostname or "@" in parsed.netloc or userinfo or parsed.query or parsed.fragment:
 				return key
 			continue
 		if key in NPMRC_ALLOWED_KEYS:
@@ -809,7 +810,7 @@ def copy_tree_state(dest, prep_roots):
 				dirs.remove(child)
 				if dotfile_only(name) and not under_prep_root(name, prep_roots):
 					# A directory or directory symlink at a scoped dotfile
-					# path is recorded, so transfer rejects the symlink.
+					# path is recorded, so transfer rejects it.
 					state[name] = current_state(Path(directory) / child)
 				continue
 			path = Path(directory) / child
@@ -1825,6 +1826,15 @@ def transfer(host, dest, manifest):
 			raise Rejected(f"symlink result is not transferred: {name}")
 		if new is not None and new[0] == "x":
 			raise Rejected(f"special file result is not transferred: {name}")
+		if new is not None and new[0] == "d" and dotfile_only(name):
+			# #10863: a directory at a scoped dotfile path is a non-regular
+			# result, not a deletion of the host file.
+			log(f"dotfile_rejected path={log_field(name)} reason=not_regular")
+			raise Rejected(f"dotfile result is not a regular file: {name}")
+		if new is not None and new[0] == "f" and dotfile_only(name) and (dest / name).lstat().st_size > PROJECT_DOTFILE_MAX_BYTES:
+			# Bound the staging copy at the dotfile cap (#10863).
+			log(f"dotfile_rejected path={log_field(name)} reason=too_large")
+			raise Rejected(f"dotfile content not allowed: {name}")
 		if old is not None and old[0] == "d":
 			# A removed directory (or one replaced by a file): its children
 			# are handled as their own entries; the directory itself is
