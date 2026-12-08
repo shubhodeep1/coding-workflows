@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Orchestrator and poll behavior fixes belong in `scripts/orchestrate_poll_process.sh`. Each fix needs a matching `tests/test_orchestrate_*.py` regression test, and often a change to `.github/workflows/orchestrate_poll.yml` and README.",
   "timestamps": {
     "created_at": "2026-12-08T15:38:55Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-08T15:40:05Z",
     "superseded_at": null
   }
 }
