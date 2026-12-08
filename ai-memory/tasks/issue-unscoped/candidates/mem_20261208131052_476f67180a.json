@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_cancelled_rerun.py:1713-1721 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In classify_delta_own, the failed-step check (`_single_failed_step`, lines 1422-1430) runs only when the parsed test set is empty (`if not tests:`). A job whose log names a PR-owned failing test and that also has a separate failed non-test step is therefore classified as `own_tests`.\n  WHY: scripts/review_final_ci_failed.sh then takes the delta_own_tests_handback path: it posts the `ai:final-ci-failed:v1` marker and dispatches review instead of the full run. The issue's fail-open contract says a non-test failure must keep today's behaviour (full run, no marker). Both reviewers rated it MAJOR. anthropic_claude-opus-5_5 checked this finding and rejected it: GitHub Actions skips later steps after a failure unless they carry a status-check `if:`, ci.yml has no test job with such a step, and a continue-on-error step reports `success`.\n- scripts/ci_cancelled_rerun.py:1713-1718 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The non-test-step rule `if \"test\" not in _single_failed_step(job).lower()` treats the delta job's \"Select the delta tests\" step (.github/workflows/ci.yml line 5986, id main_delta_select) as a test step. A failed selection step therefore reports `reason=no_tests` instead of `non_test_failure`.\n  WHY: The contractual `REVIEW_FINAL_CI_DELTA_OWN ... outcome=full_run reason=no_tests` line carries the wrong reason token, against the block comment, agents.d fragment item 2 and the issue. The fail-open full-run dispatch is not affected. Source severity: NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_cancelled_rerun.py:classify_delta_own, the new branch `if \"test\" not in _single_failed_step(job).lower(): return \"not_own reason=non_test_failure\"` (about lines 1713-1718); .github/workflows/ci.yml job tests-main-delta, step at line 5986 \"Select the delta tests\" (id main_delta_select) | severity=NIT | confidence=3\n  PROBLEM: The step-name substring check on \"test\" classifies the failing \"Select the delta tests\" step (which runs `bash scripts/ci_main_delta.sh select`, not tests) as a test step. The result is `not_own reason=no_tests` instead of `non_test_failure`.\n  WHY: It logs `REVIEW_FINAL_CI_DELTA_OWN pr=<n> head=<sha> outcome=full_run reason=no_tests`, the wrong reason token on a contractual log line. The full run is still dispatched. Suggested fix: also accept step names that start with \"Select \", or match on the run/test step names.\n- Rejected the pass-1 consensus finding (openai_gpt-6-luna, scripts/ci_cancelled_rerun.py:1713-1721) because ci.yml has no test job with a step that runs after a failed step. The only `always()`/`failure()` conditions are on budget-watch (6081), lint (6141, 6296, 6311) and final-ci-failed (6338). tests-main-delta (5952-6007) and tests-main-delta-shards (6034-6072) end with their test step, and a continue-on-error step reports `success`.\n- Rejected the deferred concern about `PR_FINAL_CI_JQ_DECISION_DEF` (scripts/pr_checks_lib.sh:1528). scripts/review_final_ci_sweep.sh:524-532 drops heads with a completed `failure` run, so `_pr_ensure_final_ci` at line 615 never re-dispatches for a handed-back head.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Every issue #10916 deliverable is present, and the sweep check (step 4) needs no change.\n- HARDENING: README.md `FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED` row (line 257) and changelog.d/10916-delta-own-test-handback.md do not list the `INTERNALERROR>` and `Interrupted: ` matches. Fix: add \"or a pytest `INTERNALERROR>` or `Interrupted: ` line\" to both lists (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_cancelled_rerun.py:1713-1721 | severity=MAJOR | confidence=4\n  PROBLEM: Failed-step inspection runs only when the parsed test set is empty. When a job names a PR-owned test, the classifier checks `complete` and accepts the test IDs without checking for another failed step.\n  WHY: A job with a named PR-owned test failure and a separate failed step that does not match `DELTA_OWN_UNEXPLAINED` is classified `own_tests`. `scripts/review_final_ci_failed.sh` then hands the PR back to review instead of dispatching the full run.\n- TASK COMPLETENESS / INTENT GAPS: NONE. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_cancelled_rerun.py:classify_delta_own, lines 1713-1721 (with _single_failed_step at lines 1422-1430) | severity=MAJOR | confidence=4\n  PROBLEM: The failed-step check runs only under `if not tests:`. A job whose log names at least one failing test is accepted without checking its failed steps, for example when a post-test report-upload or teardown step fails, or when a continue-on-error test step runs beside a failed non-test step. If all named tests are the PR's own, the answer is `own_tests`.\n  WHY: scripts/review_final_ci_failed.sh takes the delta_own_tests_handback path: it posts the `ai:final-ci-failed:v1` marker, dispatches review and dispatches no full run. The issue says a non-test failure keeps the full-run, no-marker behaviour, and that hand-back happens only when the run \"failed only on tests the PR adds or changes\". This breaks the fail-open contract.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All deliverables were checked as present, and workflow-templates/ has no final-ci-failed job, so the conditional consumer-template step is satisfied. HARDENING_SUGGESTIONS: NONE\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b202622a39c20a46d752b4501a9f03c1f09e9500d553fb4441f47cfcb817fdef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10920,
+    "run_id": "48055278888",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48055278888",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208131052_476f67180a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10920,
+    "run_id": "48055278888"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T13:10:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
