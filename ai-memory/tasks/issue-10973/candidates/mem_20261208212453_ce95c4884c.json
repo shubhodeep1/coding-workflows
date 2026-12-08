@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a main-targeted fix-up for a tracking issue or its final PR be filed, given that today the poller files tracked fix-ups into the project wave?\nChoices:\nA) In `scripts/unblock_actions.py`, skip the tracking-issue request comment and file the fix-up as a standalone issue on `main`. It gets no `Integration branch` line and today's standalone `wait_on` on the stuck item. The project resumes through the existing `/judge_resume --reset-recovery` path after the fix merges. Stays inside the listed files. (RECOMMENDED)\nB) Keep the tracking-issue request comment but add a target marker that `adopt_unblock_fixup_requests` in `scripts/orchestrate_poll_process.sh` honours by filing the issue against `main`. This adds `scripts/orchestrate_poll_process.sh` and `tests/test_orchestrate_poll_process.py` to the files touched, and it collides with the open PRs on that file.\nC) Do both: A for the routing, plus a poller-side guard in B's location that refuses to adopt a request into the wave once its fix-up already targets main.\n**Note:** B and C widen \"Files touched\" beyond the issue's list.\nQ2: A fix-up verdict has no planned file list. Which signal should decide that a fix-up \"changes pipeline runtime code\" (`scripts/`, `.github/workflows/`, `prompts/`)?\nChoices:\nA) The path tokens in the verdict's `instructions`, from the existing `_instruction_paths`. Route to main only when there is at least one token and every token is under those three prefixes. Mixed or no paths keep today's routing. (RECOMMENDED)\nB) The verdict's existing `target_repo == \"harness\"` field alone. The judge prompt gets a note that in this repository `harness` means \"must reach main\".\nC) Either signal: A's all-runtime-paths test, or `target_repo == \"harness\"`.\nD) Any runtime path in the instructions, even if project files are also named. The whole fix-up goes to main.\nQ3: Which `stop` kinds on a tracking issue or its final PR should be eligible for main routing?\nChoices:\nA) Only the three the issue names: the integration self-heal cap, a failed integration sync, and a final-merge stall. Every other stop on the same items keeps the project branch. (RECOMMENDED)\nB) Any stop on a tracking issue or its final PR, provided Q2's path test passes.",
+  "fingerprint": "2ae95c04d0d5ad6d00fbbf273b736536e01b92added2842ca86e909a8eda738d",
+  "lineage": {
+    "issue_number": 10973,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48158538710",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48158538710",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208212453_ce95c4884c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10973,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48158538710"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10973 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T21:24:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
