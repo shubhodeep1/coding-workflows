@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Fixes for the judge's no-changes handling, head binding, and PR head desync were each backed by dedicated tests under tests/. Large workflow logic is kept in scripts/ to stay under the workflow size limit. Plans in this area should name the specific script and test file, and avoid growing the inline YAML.",
+  "fingerprint": "91eada27540a2e59cd03f06f97d9def3afd550419f5ed1a95f4537cb60239896",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47987146789",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47987146789",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10738",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10791",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10862",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10864",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10871",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10794",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10866",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10869",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10876"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208050701_83c083d44a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Behavior changes to the review-autofix pipeline (review_autofix.yml, review_autofix_sweep.yml, review_rb_judge.sh, and the review_autofix_step_*.sh scripts) must come with targeted tests. They also need keep-alive documentation in the README and agents.d.",
+  "timestamps": {
+    "created_at": "2026-12-08T05:07:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
