@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Merged implementation PRs consistently add a changelog.d fragment and, when docs change, an agents.d fragment. A plan that tells the implementer to edit agents.md directly collides with concurrent PRs and fails CI. Plans should list the fragment files in the files-touched scope.",
+  "fingerprint": "157e06bc1f1c94303f61318498db58fc1985557b403b720117800e24647c5c0f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47987146789",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47987146789",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10738",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10791",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10862",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10864",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10871",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10794",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10866",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10869",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10876"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208050326_0619d13677",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Every PR in this repo ships a changelog.d/<issue>-<slug>.md fragment. Doc changes go in agents.d/<issue>-<slug>.md fragments, not directly into agents.md.",
+  "timestamps": {
+    "created_at": "2026-12-08T05:03:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
