@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10930,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10930\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10934\",\"pr_number\":10934,\"branch\":\"ai/issue-10930\",\"run_id\":\"48026427498\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48026427498\",\"changed_files\":[\".github/workflows/implement.yml\",\"README.md\",\"agents.d/10930-approval-hold-preflight.md\",\"changelog.d/10930-approval-hold-preflight.md\",\"tests/test_implement_approval_hold_preflight.py\"]}",
+  "fingerprint": "db2452ffd62e21a6bcce473363a8e41b1a6018f6cce0276bdfff8df3d5aa5195",
+  "lineage": {
+    "issue_number": 10930,
+    "parent_ids": [],
+    "pr_number": 10934,
+    "run_id": "48026427498",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48026427498",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10934"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261208093925_a49c50a59e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10930,
+    "level": "run",
+    "pr_number": 10934,
+    "run_id": "48026427498"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10930: https://github.com/shubhodeep1/coding-workflows/pull/10934",
+  "timestamps": {
+    "created_at": "2026-12-08T09:39:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
