@@ -2,10 +2,19 @@
 # from registered sources into the private repository shubhodeep1/alert-inbox
 # (docs/plans/telegram-alert-relay-private-inbox-plan.md, Phase 1; issue #10896).
 # Account: FT_GAMES_CF (CLAUDE.md §24). Route: workers.dev only, no routes.
-# Secret INBOX_GITHUB_TOKEN is not in this file: set it with
-# `wrangler secret put INBOX_GITHUB_TOKEN` (fine-grained, contents read/write
-# on shubhodeep1/alert-inbox only). With no secret set the relay still
-# forwards to Telegram but captures and writes nothing.
+# Secrets (never in this file; set each with `wrangler secret put <NAME>`):
+# - INBOX_GITHUB_TOKEN: fine-grained, contents read/write on
+#   shubhodeep1/alert-inbox only.
+# - ALERT_CAPTURE_ALLOWLIST: the capture allow-list (#10943), JSON
+#   {"<bot_id>": {"sources": ["@registry" | "owner/repo", ...],
+#   "chat_ids": ["-100...", ...]}}. "@registry" means SELF_REPO plus
+#   consumer_repos.json. It is a secret so the public repo does not map bot ids
+#   to private apps and a merged PR cannot add a bot. Unset, empty or invalid
+#   (one bad entry is enough): nothing is captured.
+# With either secret unset the relay still forwards to Telegram but captures
+# and writes nothing.
+# CAPTURE_PER_BOT_PER_MIN and BOT_QUOTA_BYTES fall back to 30 and 524288 when
+# invalid (the quota also when below 32768).
 # Nothing is deployed by the PR that adds this file; activation (deploy and
 # secret) is an operator step. A later Durable Object migration needs a new,
 # unique tag.
@@ -20,6 +29,8 @@ INBOX_BRANCH = "main"
 REGISTRY_URL = "https://api.github.com/repos/shubhodeep1/coding-workflows/contents/.github/ai/consumer_repos.json?ref=main"
 SELF_REPO = "shubhodeep1/coding-workflows"
 FLUSH_SECONDS = "60"
+CAPTURE_PER_BOT_PER_MIN = "30"
+BOT_QUOTA_BYTES = "524288"
 
 [[durable_objects.bindings]]
 name = "ALERT_BUFFER"
