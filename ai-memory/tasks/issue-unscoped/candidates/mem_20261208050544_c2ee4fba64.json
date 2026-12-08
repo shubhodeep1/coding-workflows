@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Fixes such as the solc build fallback and the lockfile-regen phase changed the shell wrapper, the Python workspace helper, and the isolation tests together. Implementation steps that run the sandbox, such as implement_step_run_codex_implementation.sh and the post-codex syntax repair, may also need updates. Plans should cover all of these files and the matching prompts under prompts/ and prompts/_templates/.",
+  "fingerprint": "28507fc6e0653250c8bd7c52e39e847671ff5f3846c42a5547ac3f0b80d058ba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47987146789",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47987146789",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10738",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10791",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10862",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10864",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10871",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10794",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10866",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10869",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10876"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208050544_c2ee4fba64",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to the codex sandbox or isolated-exec path usually touch scripts/codex_isolated_exec.sh, scripts/codex_isolated_workspace.py, and the matching tests. The tests include fakes (tests/codex_isolation_fakes.py) and a Docker e2e test.",
+  "timestamps": {
+    "created_at": "2026-12-08T05:05:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
