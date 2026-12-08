@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-08T11:01:17Z",
+  "issue_number": 10894,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:1-1; cited_path=copilot-pull-request-reviewer check run 48035639266 (external check, no repository file); files_touched=.github/workflows/ci.yml, changelog.d/10894-promote-cycle-step-split.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10909,
+  "record_id": "lesson_20261208110117_7035f4b0d5",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer check run 48035639266 (external check, no repository file)",
+    ".github/workflows/ci.yml",
+    "changelog.d/10894-promote-cycle-step-split.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
