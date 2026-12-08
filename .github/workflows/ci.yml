@@ -3789,7 +3789,11 @@ jobs:
       # (#10884): tests-system-python (7) took 27m03s of its 30 minutes (run
       # 47921070076), with 19m09s in its shard and 7m42s in this step. Leg 14
       # took 9m50s in that run, so it reaches about 17.5 minutes with this
-      # step. Leg 14's two #10432 steps moved to leg 7 so the self-test leg
+      # step. That figure is an estimate from that one run: this change adds
+      # collected tests, so every leg's NR % total slice shifts. The slowest
+      # shard seen so far is 19m09s (leg 7 in that run), so a slow draw on
+      # leg 14 still finishes in about 27 minutes, under the 30-minute limit.
+      # Leg 14's two #10432 steps moved to leg 7 so the self-test leg
       # still takes no other moved step. If budget-watch flags
       # tests-system-python (14), read its step timings and this step's
       # CI_SUBTEST_END lines first.
