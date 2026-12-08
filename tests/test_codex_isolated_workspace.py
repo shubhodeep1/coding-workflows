@@ -1125,6 +1125,9 @@ def test_in_scope_npmrc_rejects_credential_or_unknown_content(repo, tmp_path, li
 	"# npm_token: abc123secret",
 	"# secret: abc123secret",
 	"# npm_abc123secretabc123secretabc123secret",
+	"# github-token: abc123secret",
+	"# mytoken: abc123secret",
+	"# deploy_password = abc123secret",
 ])
 def test_commented_credential_lines_are_hidden_and_rejected(repo, tmp_path, comment):
 	_commit_npmrc(repo, f"legacy-peer-deps=true\n{comment}\n")
@@ -1153,6 +1156,10 @@ def test_commented_credential_lines_are_hidden_and_rejected(repo, tmp_path, comm
 	"# Same as npm_config_legacy_peer_deps=true in CI",
 	"# npm_audit_settings_are_defaults",
 	"# F-06: peer ranges conflict",
+	"# FUNToken SDK: peer ranges conflict",
+	"# FUNToken: keep legacy resolution",
+	"# Auth tokens: injected by CI",
+	"# token docs https://docs.npmjs.com/cli/v10/configuring-npm/npmrc",
 ])
 def test_prose_comment_mentioning_tokens_is_written_back(repo, tmp_path, comment):
 	_commit_npmrc(repo, f"{comment}\nlegacy-peer-deps=true\n")

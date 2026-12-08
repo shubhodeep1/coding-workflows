@@ -210,6 +210,11 @@ NPMRC_NAMED_DENY_KEYS = frozenset({
 NPMRC_COMMENT_MARKERS = ("${", "_auth", "_password", "authtoken")
 NPMRC_COMMENT_SCOPED_RE = re.compile(r"//\S*:[^=]*=")
 NPMRC_COMMENT_KEY_MARKERS = ("token", "auth", "password", "secret")
+# A commented key is checked only when it is one config-key-shaped word;
+# multi-word prose before a `:` or `=` ("funtoken sdk", "auth tokens") is not
+# a key. Its parts are split on these separators (`npm_token` -> npm, token).
+NPMRC_COMMENT_KEY_SHAPE_RE = re.compile(r"[a-z0-9_.@/:~-]+")
+NPMRC_COMMENT_KEY_PART_RE = re.compile(r"[_.@/:~-]")
 # A URL with userinfo (`https://user:pass@host`); every quantifier stops at a
 # fixed delimiter, so the search stays linear.
 NPMRC_COMMENT_USERINFO_RE = re.compile(r"://[^/\s@]*@")
@@ -401,6 +406,25 @@ def npmrc_comment_scoped(body):
 	return False
 
 
+def npmrc_comment_key_denied(key, value):
+	"""True when a commented `key=value` / `key: value` looks like a credential.
+
+	A denied key name always counts. Otherwise only a single config-key-shaped
+	word is checked (multi-word prose is not a key): it counts when one of its
+	parts is a marker (`npm_token`, `secret`, `github-token`), or when a marker
+	sits inside one word (`mytoken`) and the value is one opaque word. So
+	`# FUNToken: keep legacy resolution` passes and `# mytoken: abc123` fails.
+	"""
+	if key in NPMRC_NAMED_DENY_KEYS:
+		return True
+	if not NPMRC_COMMENT_KEY_SHAPE_RE.fullmatch(key):
+		return False
+	if any(part in NPMRC_COMMENT_KEY_MARKERS for part in NPMRC_COMMENT_KEY_PART_RE.split(key)):
+		return True
+	opaque_value = bool(value) and not any(char.isspace() for char in value)
+	return opaque_value and any(marker in key for marker in NPMRC_COMMENT_KEY_MARKERS)
+
+
 def npmrc_comment_credential(body):
 	"""True when a lowercased `.npmrc` comment body holds credential material."""
 	if any(marker in body for marker in NPMRC_COMMENT_MARKERS) or npmrc_comment_scoped(body):
@@ -409,13 +433,11 @@ def npmrc_comment_credential(body):
 		return True
 	# The commented key also ends at a `:` (`# npm_token: ...`), not only at `=`.
 	colon_parts = re.split(r"[=:]", body, maxsplit=1)
-	if len(colon_parts) == 2:
-		colon_key = colon_parts[0].strip()
-		if colon_key in NPMRC_NAMED_DENY_KEYS or any(marker in colon_key for marker in NPMRC_COMMENT_KEY_MARKERS):
-			return True
+	if len(colon_parts) == 2 and npmrc_comment_key_denied(colon_parts[0].strip(), colon_parts[1].strip()):
+		return True
 	if "=" in body:
 		key, value = (part.strip() for part in body.split("=", 1))
-		if key in NPMRC_NAMED_DENY_KEYS or any(marker in key for marker in NPMRC_COMMENT_KEY_MARKERS):
+		if npmrc_comment_key_denied(key, value):
 			return True
 		# A commented registry line gets the same URL check as an active one.
 		if NPMRC_REGISTRY_KEY_RE.match(key) and value and not npmrc_registry_value_ok(value):
