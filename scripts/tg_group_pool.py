@@ -28,8 +28,10 @@ Subcommands:
     returned exit code 0) drops the ``BRIDGE_EVIDENCE_KINDS``;
     ``--results-dir D`` drops items whose ``data.user_id`` is in an
     ``excluded_user_ids`` list found in a successful bridge result (only the
-    ``EXCLUSION_KINDS``); ``--require-exclusion-list`` exits 3 (printing
-    ``[]``) when no successful bridge result carried such a list. Prints the
+    ``EXCLUSION_KINDS``, which also need a parsable ``data.user_id``);
+    ``--require-exclusion-list`` exits 3 (printing ``[]``) unless a successful
+    request to ``tg_group_settings`` returned such a list with every entry a
+    user id. Prints the
     compact ASCII array (possibly ``[]``) and ``kept=<n> dropped=<n>`` on
     stderr; exits 1 (printing ``[]``) when the reply is not a proposals object.
   * ``evidence --body F`` — exit 0 when one successful bridge response body
@@ -105,6 +107,8 @@ BRIDGE_EVIDENCE_KINDS = frozenset(
 	("moderation_audit", "trivia_fact", "user_profile_update", "prize_candidates", "ambassador_shortlist")
 )
 EXCLUDED_USER_IDS_KEY = "excluded_user_ids"
+# Only a list read from this collection satisfies --require-exclusion-list.
+SETTINGS_COLLECTION = "tg_group_settings"
 # Kinds that score or pick users (issue #10889: excluded users are skipped).
 # Hourly kinds such as moderation_audit keep items about excluded users.
 EXCLUSION_KINDS = frozenset(("user_profile_update", "prize_candidates", "ambassador_shortlist"))
@@ -270,8 +274,33 @@ def excluded_user_ids(results_dir: Path | None) -> frozenset[int]:
 	return exclusion_scan(results_dir)[0]
 
 
+def _is_settings_request(request_text: str) -> bool:
+	"""Whether a sent bridge request names ``SETTINGS_COLLECTION``.
+
+	The request format lives in the caller repository, so any top-level key
+	whose name contains ``collection`` (``collection``, ``collection_or_index``)
+	counts when its value is exactly ``tg_group_settings``.
+	"""
+	try:
+		request = _loads(request_text)
+	except (ValueError, RecursionError):
+		return False
+	return isinstance(request, dict) and any(
+		isinstance(key, str) and "collection" in key.lower() and value == SETTINGS_COLLECTION
+		for key, value in request.items()
+	)
+
+
 def exclusion_scan(results_dir: Path | None) -> tuple[frozenset[int], bool]:
-	"""(excluded user ids, whether any successful bridge result carried an ``excluded_user_ids`` list)."""
+	"""(excluded user ids, whether the settings list was read).
+
+	Ids are collected from every ``excluded_user_ids`` list in a successful
+	bridge result (more exclusions only drop more proposals). The second value
+	is True only when a successful request to ``SETTINGS_COLLECTION`` returned
+	such a list whose every entry parses as a user id: a list from another
+	collection, or one with an unparsable entry, does not satisfy the
+	fail-closed ``--require-exclusion-list`` gate.
+	"""
 	found: set[int] = set()
 	seen = False
 	for result in cs_verdict._round_results(results_dir):
@@ -281,14 +310,17 @@ def exclusion_scan(results_dir: Path | None) -> tuple[frozenset[int], bool]:
 			value = _loads(result["body"])
 		except (ValueError, RecursionError):
 			continue
+		from_settings = _is_settings_request(result["request"])
 		stack = [value]
 		while stack:
 			node = stack.pop()
 			if isinstance(node, dict):
 				for key, item in node.items():
 					if key == EXCLUDED_USER_IDS_KEY and isinstance(item, list):
-						seen = True
-						found.update(uid for uid in map(_user_id_key, item) if uid is not None)
+						ids = [_user_id_key(entry) for entry in item]
+						found.update(uid for uid in ids if uid is not None)
+						if from_settings and None not in ids:
+							seen = True
 					stack.append(item)
 			elif isinstance(node, list):
 				stack.extend(node)
@@ -323,7 +355,10 @@ def body_is_evidence(body: bytes) -> bool:
 		elif isinstance(node, str):
 			if node.strip():
 				return True
-		elif isinstance(node, (int, _Rejected)) and not isinstance(node, bool):
+		elif isinstance(node, _Rejected):
+			return True
+		elif isinstance(node, int) and not isinstance(node, bool) and node != 0:
+			# A zero (``{"count": 0}``) means nothing matched: not evidence.
 			return True
 	return False
 
@@ -338,7 +373,8 @@ def validate_proposals(
 	"""(final items, dropped count). Invalid items are dropped and valid ones kept.
 
 	Without ``bridge_evidence`` the ``BRIDGE_EVIDENCE_KINDS`` are dropped; an
-	``EXCLUSION_KINDS`` item whose ``data.user_id`` is in ``excluded`` is dropped.
+	``EXCLUSION_KINDS`` item is dropped when its ``data.user_id`` is missing or
+	not a user id (the exclusion check could not apply) or is in ``excluded``.
 	"""
 	if not isinstance(items, list):
 		return [], 0
@@ -353,9 +389,11 @@ def validate_proposals(
 		if not bridge_evidence and kind in BRIDGE_EVIDENCE_KINDS:
 			dropped += 1
 			continue
-		if excluded and kind in EXCLUSION_KINDS and _user_id_key(item["data"].get("user_id")) in excluded:
-			dropped += 1
-			continue
+		if kind in EXCLUSION_KINDS:
+			subject = _user_id_key(item["data"].get("user_id"))
+			if subject is None or subject in excluded:
+				dropped += 1
+				continue
 		if counts.get(kind, 0) >= KIND_CAPS[kind] or len(valid) >= MAX_PROPOSALS:
 			dropped += 1
 			continue

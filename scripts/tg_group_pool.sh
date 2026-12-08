@@ -173,6 +173,13 @@ tg_run_engine()
 	local selected_re='^AI_ENGINE_SELECTED role=TG_GROUP_POOL engine=(claude|codex) '
 	first_selected="$(grep -a -m1 '^AI_ENGINE_SELECTED ' "${err}" 2>/dev/null | head -c 300)"
 	[[ "${first_selected}" =~ ${selected_re} ]] && engine_used="${BASH_REMATCH[1]}"
+	# claude_run_selected runs the codex command after claude_run logs
+	# AI_ENGINE_FALLBACK and returns 75 (no new AI_ENGINE_SELECTED line);
+	# 76 (refused) and 80 (capacity wait) also log it but run no codex.
+	if [ "${engine_used}" = "claude" ] && [ "${run_rc}" -ne 76 ] && [ "${run_rc}" -ne 80 ] &&
+		grep -aq '^AI_ENGINE_FALLBACK role=TG_GROUP_POOL ' "${err}" 2>/dev/null; then
+		engine_used="codex"
+	fi
 	stderr_lines="$(wc -l < "${err}" 2>/dev/null | tr -d '[:space:]')"
 	[[ "${stderr_lines}" =~ ^[0-9]{1,9}$ ]] || stderr_lines=0
 	echo "TG_GROUP_POOL_ENGINE round=${round} rc=${run_rc} engine=${engine_used} stderr_lines=${stderr_lines}" >&2

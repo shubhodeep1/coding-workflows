@@ -127,13 +127,14 @@ def test_evidence_kinds_need_a_bridge_read() -> None:
 def test_excluded_user_ids_from_successful_bridge_results(tmp_path: Path) -> None:
 	round_dir = tmp_path / "results" / "round-0"
 	round_dir.mkdir(parents=True)
+	settings_request = '{"target":"fun-tele-msg-scoring-mongo","collection":"tg_group_settings"}\n'
 	bodies = {
-		"req-0": ("0", '{"rows":[{"settings":{"excluded_user_ids":[7,"8",true,"x"]}}]}'),
+		"req-0": ("0", '{"rows":[{"settings":{"excluded_user_ids":[7,"8"]}}]}'),
 		"req-1": ("4", '{"excluded_user_ids":[9]}'),
 		"req-2": ("0", 'not json {"excluded_user_ids":[10]}'),
 	}
 	for stem, (rc, body) in bodies.items():
-		(round_dir / f"{stem}.json").write_text('{"target":"fun-tele-msg-scoring-mongo"}\n', encoding="utf-8")
+		(round_dir / f"{stem}.json").write_text(settings_request, encoding="utf-8")
 		(round_dir / f"{stem}.rc").write_text(rc + "\n", encoding="utf-8")
 		(round_dir / f"{stem}.body").write_text(body, encoding="utf-8")
 	excluded = tg.excluded_user_ids(tmp_path / "results")
@@ -158,6 +159,33 @@ def test_excluded_user_ids_from_successful_bridge_results(tmp_path: Path) -> Non
 		result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "validate", "--cadence", "daily", "--run-id", "r1", "--reply", str(reply), "--results-dir", str(results_dir), "--require-exclusion-list"], capture_output=True, text=True, check=False)
 		assert result.returncode == rc, result.stderr
 	assert tg.exclusion_scan(empty) == (frozenset(), False)
+	# Only a tg_group_settings request whose every entry is a user id satisfies the gate.
+	for name, request, body in (
+		("other", '{"target":"fun-tele-msg-scoring-mongo","collection":"group_messages"}', '{"excluded_user_ids":[]}'),
+		("malformed", settings_request, '{"excluded_user_ids":[7,true,"x"]}'),
+		("index", '{"target":"fun-tele-msg-scoring-mongo","collection_or_index":"tg_group_settings"}', '{"excluded_user_ids":[]}'),
+	):
+		one = tmp_path / name / "round-0"
+		one.mkdir(parents=True)
+		(one / "req-0.json").write_text(request, encoding="utf-8")
+		(one / "req-0.rc").write_text("0\n", encoding="utf-8")
+		(one / "req-0.body").write_text(body, encoding="utf-8")
+	assert tg.exclusion_scan(tmp_path / "other") == (frozenset(), False)
+	assert tg.exclusion_scan(tmp_path / "malformed") == (frozenset({7}), False)
+	assert tg.exclusion_scan(tmp_path / "index") == (frozenset(), True)
+
+
+def test_exclusion_kinds_need_a_user_id() -> None:
+	items = [
+		_item("prize_candidates", userId=9, reason="r"),
+		_item("prize_candidates", reason="r"),
+		_item("user_profile_update", user_id="abc"),
+		_item("user_profile_update", user={"id": 9}),
+		_item("prize_candidates", user_id=5, reason="r"),
+	]
+	kept, dropped = tg.validate_proposals(items, "daily", "r1", excluded=frozenset({9}))
+	assert [item["data"]["user_id"] for item in kept] == [5] and dropped == 4
+	assert tg.validate_proposals(items, "daily", "r1")[1] == 4
 
 
 @pytest.mark.parametrize(
@@ -173,7 +201,8 @@ def test_excluded_user_ids_from_successful_bridge_results(tmp_path: Path) -> Non
 		(b'{"rows":[{"ok":true}]}', False),
 		(b"not json", False),
 		(b'{"rows":[{"user_id":7}]}', True),
-		(b'{"count":0}', True),
+		(b'{"count":0}', False),
+		(b'{"count":3}', True),
 		(b'[{"text":"gm"}]', True),
 		(b"x" * 16384, True),
 	],
@@ -331,6 +360,7 @@ claude_run_selected()
 	cp "${prompt}" "${TG_STUB_DIR}/prompt-${n}.md"
 	env > "${TG_STUB_DIR}/env-${n}.txt"
 	echo "AI_ENGINE_SELECTED role=${role} engine=claude model=m effort= source=default" >&2
+	[ -z "${TG_STUB_FALLBACK:-}" ] || echo "AI_ENGINE_FALLBACK role=${role} reason=no_credential" >&2
 	echo "CODEX_ISOLATION run stub=${n}" >&2
 	echo "user: UNTRUSTED_DATA: private-row-${n}" >&2
 	echo "CLAUDE_POOL echoed private-row-${n} as free text" >&2
@@ -415,6 +445,10 @@ REQUESTS = json.dumps({"bridge_requests": [
 	{"target": TARGET, "collection": "group_messages", "filter": {"chat_id": 1}},
 	{"target": TARGET, "collection": "tg_mod_actions", "limit": 10000},
 	{"target": "main", "collection": "users"},
+]})
+SETTINGS_REQUESTS = json.dumps({"bridge_requests": [
+	{"target": TARGET, "collection": "tg_group_settings", "projection": {"excluded_user_ids": 1}},
+	{"target": TARGET, "collection": "group_messages", "filter": {"chat_id": 1}},
 ]})
 PROPOSALS = json.dumps({"proposals": [_item(), _item("trivia_fact", text="FUN fact", source="group_messages"), _item("user_profile_update", user_id=7)]})
 
@@ -519,7 +553,7 @@ def test_daily_proposals_need_a_successful_bridge_read(tmp_path: Path) -> None:
 def test_daily_proposals_after_a_bridge_read(stub: _Stub, tmp_path: Path) -> None:
 	stub.body = b'{"rows":[{"_id":"settings","excluded_user_ids":[9]}]}'
 	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7), _item("prize_candidates", user_id=9, reason="r")]})
-	result, output, _ = _drive(tmp_path, stub, [REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
+	result, output, _ = _drive(tmp_path, stub, [SETTINGS_REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
 	assert result.returncode == 0, result.stderr
 	assert [(item["kind"], item["data"]["user_id"]) for item in _output(output)] == [("user_profile_update", 7)]
 	assert "outcome=proposals reason=valid kept=1 dropped=1" in result.stdout
@@ -532,6 +566,23 @@ def test_daily_proposals_need_the_exclusion_list(stub: _Stub, tmp_path: Path) ->
 	assert result.returncode == 0, result.stderr
 	assert _output(output) == []
 	assert "outcome=empty reason=no_exclusion_list" in result.stdout
+
+
+@needs_curl
+def test_exclusion_list_from_another_collection_does_not_count(stub: _Stub, tmp_path: Path) -> None:
+	stub.body = b'{"rows":[{"user_id":7,"excluded_user_ids":[]}]}'
+	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7)]})
+	result, output, _ = _drive(tmp_path, stub, [REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
+	assert result.returncode == 0, result.stderr
+	assert _output(output) == []
+	assert "outcome=empty reason=no_exclusion_list" in result.stdout
+
+
+def test_engine_fallback_is_logged_as_codex(tmp_path: Path) -> None:
+	result, output, _ = _drive(tmp_path, None, [json.dumps({"proposals": [_item()]})], {"TG_STUB_FALLBACK": "1"})
+	assert result.returncode == 0, result.stderr
+	assert len(_output(output)) == 1
+	assert "TG_GROUP_POOL_ENGINE round=0 rc=0 engine=codex stderr_lines=5" in result.stderr
 
 
 @needs_curl
