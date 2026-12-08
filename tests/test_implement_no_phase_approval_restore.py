@@ -213,6 +213,9 @@ _RECOVERY_HINTS = {
 	"no_plan": "get a plan posted first (for example with /reclarify) instead of adding ai:awaiting-approval.",
 	"untrusted_trigger": "The approval must come from an OWNER, MEMBER or COLLABORATOR",
 }
+_ORCHESTRATOR_OWNED_HINT = (
+	"means an orchestrator project owns this issue's plan: do not remove that label or approve this issue directly"
+)
 
 
 def _assert_no_phase_skip(result: _Run, reason: str) -> None:
@@ -253,9 +256,17 @@ def test_stop_label_still_skips(tmp_path: Path, stop_label: str) -> None:
 	if stop_label in ("ai:needs-human", "ai:blocked"):
 		# Both are also phase labels, so the issue is not phase-less.
 		assert "gate=no_phase_restore" not in result.out
+	elif stop_label in ("ai:split-to-project", "ai:orchestrator-tracking"):
+		# An orchestrator project owns the plan: the hint must not tell the
+		# maintainer to remove the label and approve directly.
+		assert "gate=no_phase_restore reason=stop_label outcome=skip" in result.out
+		assert f"{stop_label} {_ORCHESTRATOR_OWNED_HINT}" in result.out
+		assert _RECOVERY_HINTS["stop_label"] not in result.out
+		assert _RECOVERY_HINTS["default"] not in result.out
 	else:
 		assert "gate=no_phase_restore reason=stop_label outcome=skip" in result.out
 		assert _RECOVERY_HINTS["stop_label"] in result.out
+		assert _ORCHESTRATOR_OWNED_HINT not in result.out
 		assert _RECOVERY_HINTS["default"] not in result.out
 
 
@@ -342,6 +353,16 @@ def test_stop_label_in_post_response_warns_when_label_removal_fails(tmp_path: Pa
 	assert "-X DELETE repos/owner/repo/issues/10910/labels/ai%3Aawaiting-approval" in result.gh_log
 	assert "could not remove the ai:awaiting-approval label" in result.out
 	assert result.meta_labels() == ["ai:engine-claude"]
+
+
+def test_split_to_project_in_post_response_gets_orchestrator_hint(tmp_path: Path) -> None:
+	resp = [{"name": n} for n in ("ai:engine-claude", "ai:split-to-project", "ai:awaiting-approval")]
+	result = _run(tmp_path, env_over={"MOCK_LABEL_POST_RESP": json.dumps(resp)})
+	assert result.skipped, result.out
+	assert "gate=no_phase_restore reason=stop_label outcome=skip" in result.out
+	assert f"ai:split-to-project {_ORCHESTRATOR_OWNED_HINT}" in result.out
+	assert _RECOVERY_HINTS["stop_label"] not in result.out
+	assert "-X DELETE repos/owner/repo/issues/10910/labels/ai%3Aawaiting-approval" in result.gh_log
 
 
 def test_post_response_stop_label_undo_is_not_optional() -> None:

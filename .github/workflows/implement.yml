@@ -427,6 +427,15 @@ jobs:
                   untrusted_trigger) no_phase_restore_hint="The approval must come from an OWNER, MEMBER or COLLABORATOR: that person should add ai:awaiting-approval and post /approved again." ;;
                   *) no_phase_restore_hint="To recover, add ai:awaiting-approval and post /approved again." ;;
                 esac
+                # An orchestrator project owns a plan-split source or tracking
+                # issue: removing its label and approving would implement the
+                # project's plan twice, so those labels get their own hint.
+                if [ "${no_phase_restore_reason}" = stop_label ]; then
+                  no_phase_restore_owner_label="$( { printf '%s\n' "${ISSUE_LABELS_JSON}"; printf '%s\n' "${NO_PHASE_RESTORE_LABELS_RESP:-[]}"; } | jq -rs '[.[][]? | if type == "object" then (.name // "") else . end | select(. == "ai:split-to-project" or . == "ai:orchestrator-tracking")] | first // ""' 2>/dev/null || true)"
+                  if [ -n "${no_phase_restore_owner_label}" ]; then
+                    no_phase_restore_hint="${no_phase_restore_owner_label} means an orchestrator project owns this issue's plan: do not remove that label or approve this issue directly; follow the project's tracking issue instead."
+                  fi
+                fi
                 echo "::warning::Issue #${ISSUE_NUMBER} has no phase label, so /approved was skipped (reason=${no_phase_restore_reason}). ${no_phase_restore_hint}"
               fi
             fi
