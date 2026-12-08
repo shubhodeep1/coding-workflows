@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The code backs the question's description. The tick's holder revoke in `scripts/review_merge_train.sh` (line 2272 for the tick, line 2997 for the multi-holder path) builds its skip reason as `revoked_${MERGE_LEASE_INELIGIBLE_REASON}`. `_merge_lease_pr_eligible` in `scripts/pr_checks_lib.sh` (lines 6352 and 6356) sets that reason to `claude_live_copy_hold` or `claude_live_copy_unknown`, so the tick writes `revoked_claude_live_copy_hold` and `revoked_claude_live_copy_unknown`. In `_merge_lease_skip_reason_is_soft` (line 4632) and the awk filters in `_merge_lease_skips_hard` and `_merge_lease_skips_soft` (lines 4651 and 4658), only the `*_unknown` names are soft. The issue's statement that both are soft is wrong. Option A makes the gate-side release write exactly what the tick's own revoke already writes for the same condition. That keeps one meaning per reason across both release paths and needs no change to the soft list or the awk filters. Option C would change how the tick's existing hard revoke is classified, which this issue does not ask for, so it is out of scope. Option B would add a second, unprefixed token for an event that already has a name.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Q1 is a lettered decision.\n\nBinding notes for the planner, from option A:\n- When the gate releases a holder after `_claude_live_copy_premerge_hold check` returns rc=1, it records the skip reason `revoked_claude_live_copy_hold`. This is a hard skip, and the head stays parked until a new commit is pushed, as it is today after the tick's revoke.\n- When the check returns any other non-zero rc, it records `revoked_claude_live_copy_unknown`. This is a soft skip and does not park the head.\n- Record the skip through the same skip-write helper the tick's revoke and expiry use. Do not add these tokens to the soft list or change either awk filter.\n- `MERGE_LEASE_REASON` and the existing `MERGE_LEASE ... outcome=wait reason=claude_live_copy_hold|claude_live_copy_unknown` log line stay as they are.\n- The new release log line is `MERGE_LEASE ... outcome=released reason=claude_live_copy_hold|claude_live_copy_unknown`. The `revoked_` prefix appears only in the skip entry.\n- Tests in `tests/test_claude_live_copy_premerge_hold.py` check both cases:\n  - rc=1 leaves a hard skip entry `<pr>:<head>:revoked_claude_live_copy_hold`, which `_merge_lease_skips_hard` lists.\n  - rc=2 leaves a soft skip entry `<pr>:<head>:revoked_claude_live_copy_unknown`, which `_merge_lease_skips_soft` lists.\n- Step 3 of the issue (retry an unknown result once) relies on the soft classification of `revoked_claude_live_copy_unknown`. The hold case is parked on purpose until a new push, so no redispatch is added for it.\n- Reversibility: if a person later wants a held head to get the lease again once the hold clears, without a new push, that is a separate change. It would add `revoked_claude_live_copy_hold` to the soft list and both awk filters (option C). The new gate-side release would follow it without any further edits because it uses the same token.",
+  "fingerprint": "6803f5687ec82471a83dea95e8df59cbcc2378e4ec9cadd0a4cb46344f512542",
+  "lineage": {
+    "issue_number": 10888,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47961585781",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47961585781",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10888"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261208013807_85bbf88419",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10888,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47961585781"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10888",
+  "timestamps": {
+    "created_at": "2026-12-08T01:38:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
