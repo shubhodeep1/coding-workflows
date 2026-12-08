@@ -556,6 +556,14 @@ _pf()
 	jq -r "$1" "${PAYLOAD_FILE}"
 }
 SOURCE_REPO="$(_pf '.source_repo')"
+# The inbox opt-out above covers reports about consumer repositories. A report
+# whose source is this public repository carries only this repository's data,
+# so its alerts are captured as before (alert_inbox_mode reads the variable on
+# every call). The invalid-payload alert above, sent before the source is
+# known, stays opted out.
+if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then
+	unset ALERT_INBOX_CAPTURE_OPT_OUT
+fi
 SOURCE_KIND="$(_pf '.source_kind')"
 ISSUE_NUMBER="$(_pf '.issue_number // ""')"
 ISSUE_TITLE="$(_pf '.issue_title // ""')"

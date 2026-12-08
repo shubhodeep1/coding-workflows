@@ -173,7 +173,7 @@ def _env(tmp_path: Path, mode: str | None, **overrides: str) -> tuple[dict, Path
 	workspace = tmp_path / "ws"
 	workspace.mkdir(exist_ok=True)
 	env = {k: v for k, v in os.environ.items() if not k.startswith(
-		("TG_", "ALERT_MSG_LEVEL", "_TG_", "_ALERT_", "GH_", "GITHUB_", "SUPPORT_ROOT_DIR", "RUNNER_"))}
+		("TG_", "ALERT_MSG_LEVEL", "ALERT_INBOX_", "_TG_", "_ALERT_", "GH_", "GITHUB_", "SUPPORT_ROOT_DIR", "RUNNER_"))}
 	env.update({
 		"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
 		"FAKE_CURL_STATE": str(state),
@@ -440,6 +440,16 @@ def test_heal_intake_opts_out_before_sourcing_tg_helpers() -> None:
 	text = (REPO_ROOT / "scripts" / "workflow_failure_heal_intake.sh").read_text(encoding="utf-8")
 	opt_out = text.index('export ALERT_INBOX_CAPTURE_OPT_OUT="true"')
 	assert opt_out < text.index("source scripts/tg_helpers.sh")
+
+
+def test_heal_intake_clears_opt_out_for_self_sourced_reports() -> None:
+	# Reports about this repository carry no consumer data, so their alerts are
+	# captured as before; the clear runs only once the source is known.
+	text = (REPO_ROOT / "scripts" / "workflow_failure_heal_intake.sh").read_text(encoding="utf-8")
+	source_set = text.index("SOURCE_REPO=\"$(_pf '.source_repo')\"")
+	clear = text.index('if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then\n\tunset ALERT_INBOX_CAPTURE_OPT_OUT\nfi')
+	assert text.index("invalid_payload") < source_set < clear
+	assert text.count("unset ALERT_INBOX_CAPTURE_OPT_OUT") == 1
 
 
 @pytest.mark.parametrize("payload", [
