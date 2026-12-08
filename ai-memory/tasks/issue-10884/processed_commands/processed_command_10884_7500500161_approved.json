@@ -5,13 +5,25 @@
   "entry_id": "processed_command_10884_7500500161_approved",
   "issue_number": 10884,
   "metadata": {
+    "branch": "ai/issue-10884",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "agents.d/10884-validation-selftest-leg-14.md",
+      "changelog.d/10884-validation-selftest-leg-14.md",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 10884,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10884",
+    "pr_number": 10887,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10887",
+    "run_attempt": "1",
+    "run_id": "47952429422",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47952429422"
   },
   "run_attempt": 1,
   "run_id": "47952429422",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-08T00:23:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-08T00:48:00Z",
   "workflow": "implement"
 }
