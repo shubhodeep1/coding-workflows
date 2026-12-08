@@ -1496,7 +1496,7 @@ def test_blocked_handlers_park_a_wait_and_fall_back_to_blocked() -> None:
 		assert parked[1].startswith("park park --repo owner/repo --issue-number 5 --kind pr --target-repo owner/repo --number 7 ")
 		assert f"--phase {phase} --run-url https://github.com/owner/repo/actions/runs/1" in parked[1]
 		assert "--remove-label ai:blocked" in parked[2] and "--add-label" not in parked[2]
-		assert parked[3].startswith("tg CRITICAL ") and "waiting on dependency for issue #5: pr:owner/repo#7" in parked[3]
+		assert parked[3].startswith("tg DEBUG ") and "waiting on dependency for issue #5: pr:owner/repo#7" in parked[3]
 		assert len(parked) == 4 and not any("ai:blocked owner/repo" in line for line in parked)
 		with tempfile.TemporaryDirectory() as td:
 			fallback = _run_handler(Path(td), workflow, step, status="already_resolved")
