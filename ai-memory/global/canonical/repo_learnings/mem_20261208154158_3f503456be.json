@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Two successive fixes to the repo-checks plain-output default and fallback env touched the same template and test files. Changes to defaults or env fallbacks risk regressions in rendered output. Plans should require tests for rendered output and for env overrides.",
+  "fingerprint": "c862b68605e1cbba52b38c5c3db346c40b7b2ddfb47a17983f4899d8e9a1bf04",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48090598551",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48090598551",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10739",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10872",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10893",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10896",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10912",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10773",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10873",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10904",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10911",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10918"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208154158_3f503456be",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Validation-harness templates under `workflow-templates/validation-harness/**/*.j2` and `scripts/render_validation_templates.py` are covered by byte-exact and env-override tests. A template change needs matching updates to `tests/test_render_validation_templates_env_overrides.py` or `tests/test_validation_streaming_output.py`.",
+  "timestamps": {
+    "created_at": "2026-12-08T15:41:58Z",
+    "promoted_at": "2026-12-08T15:42:36Z",
+    "superseded_at": null
+  }
+}
