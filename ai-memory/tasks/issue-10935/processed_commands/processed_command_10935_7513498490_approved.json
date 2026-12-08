@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10935_7513498490_approved",
   "issue_number": 10935,
   "metadata": {
+    "branch": "ai/issue-10935",
+    "changed_files": [
+      ".github/workflows/implement.yml",
+      "agents.d/10935-no-phase-approval-restore.md",
+      "changelog.d/10935-no-phase-approval-restore.md",
+      "scripts/implement_handle_guard_block.sh",
+      "tests/test_files_touched_scope_guard.py",
+      "tests/test_implement_no_phase_approval_restore.py"
+    ],
+    "issue_number": 10935,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10935",
+    "pr_number": 10939,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10939",
+    "run_attempt": "1",
+    "run_id": "48036450606",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48036450606"
   },
   "run_attempt": 1,
   "run_id": "48036450606",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-08T10:14:41Z",
+  "status": "completed",
+  "timestamp": "2026-12-08T10:43:36Z",
   "workflow": "implement"
 }
