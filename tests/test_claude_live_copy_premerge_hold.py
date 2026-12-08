@@ -767,7 +767,7 @@ def _cas(tmp_path: Path) -> str:
 
 
 def test_lease_gate_releases_a_holder_parked_by_the_hold(tmp_path: Path) -> None:
-	for rc, reason, klass in (("1", "claude_live_copy_hold", "hard"), ("2", "claude_live_copy_unknown", "soft")):
+	for rc, reason in (("1", "claude_live_copy_hold"), ("2", "claude_live_copy_unknown")):
 		case = tmp_path / rc
 		case.mkdir()
 		body = (
@@ -786,11 +786,11 @@ def test_lease_gate_releases_a_holder_parked_by_the_hold(tmp_path: Path) -> None
 		assert out.index("labelled 7") < out.index("READ") < out.index("CAS")
 		message = _cas(case)
 		assert "state=released" in message and "pr=7" in message
-		entry = f"7:{_HEAD7}:revoked_{reason}"
-		assert f"skip={entry}" in message
-		assert f"{klass}={entry} " in out, out
-		other = "soft" if klass == "hard" else "hard"
-		assert f"{other}={entry}" not in out
+		# No skip entry: the tick reaches the still-labelled PR as a waiter and
+		# its apply-mode eligibility re-runs the hold (visible hold, or a
+		# re-grant once an unknown result clears, judge_decision included).
+		assert "skip=" not in message, message
+		assert "hard=" in out.splitlines() and "soft=" in out.splitlines(), out
 
 
 def test_lease_gate_releases_one_row_of_a_multi_holder_record(tmp_path: Path) -> None:
@@ -804,7 +804,7 @@ def test_lease_gate_releases_one_row_of_a_multi_holder_record(tmp_path: Path) ->
 	# PR 8 stays the (now only) holder; PR 7's row is gone and its head parked.
 	assert "state=held" in message and "\npr=8\n" in message and f"\nhead={_HEAD8}\n" in message
 	assert "pr=7\n" not in message and "holder=7 " not in message
-	assert f"skip=7:{_HEAD7}:revoked_claude_live_copy_hold" in message
+	assert "skip=" not in message
 
 
 def test_lease_gate_hold_leaves_a_record_it_does_not_hold_untouched(tmp_path: Path) -> None:
@@ -834,6 +834,35 @@ def test_lease_gate_release_retries_a_lost_compare_and_swap_once(tmp_path: Path)
 	assert out.count("READ") == 2 and out.count("CAS") == 2, out
 	assert out.count("outcome=released reason=claude_live_copy_unknown") == 1
 	assert "gate=1 outcome=wait reason=claude_live_copy_unknown" in out
+
+
+def test_lease_gate_release_leaves_a_row_reacquired_during_the_retry(tmp_path: Path) -> None:
+	# The compare-and-swap is lost, and the re-read shows PR 7 holding again
+	# on a newer head (another run re-acquired): that row stays.
+	body = (
+		f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS='{_row(7, _HEAD7)}'\n" + RELEASE_STUBS
+		+ "_merge_lease_cas_commit() { echo CAS; REC_ROWS='" + _row(7, _HEAD8) + "'; return 3; }\n"
+		+ "_gate 1\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert out.count("READ") == 2 and out.count("CAS") == 1, out
+	assert "outcome=released" not in out and "Could not release" not in out
+	assert "gate=1 outcome=wait reason=claude_live_copy_hold blocker=- pr=-" in out
+
+
+def test_lease_gate_head_moved_does_not_release(tmp_path: Path) -> None:
+	# A head_moved result means a newer push owns the PR: no record read.
+	body = (
+		f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS='{_row(7, _HEAD7)}'\n" + RELEASE_STUBS
+		+ "_claude_live_copy_premerge_hold() { CLAUDE_LIVE_COPY_HOLD_REASON=head_moved; return 2; }\n"
+		+ "_gate 2\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert "gate=1 outcome=wait reason=claude_live_copy_unknown blocker=- pr=-" in out, (out, result["stderr"])
+	assert "labelled 7" in out
+	assert "READ" not in out and "CAS" not in out and "outcome=released" not in out
 
 
 FAKE_GIT_REMOTE_ADD_FAILS = textwrap.dedent(

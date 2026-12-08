@@ -1209,19 +1209,26 @@ _pr_merge_open_guard_release_lease()
 # claude_live_copy_unknown) gives back the lease slot it already holds;
 # before, it kept the slot until the TTL (#10809 blocked four PRs for 8
 # hours). Same read / row removal / writers / one compare-and-swap retry as
-# _pr_merge_open_guard_release_lease, plus the tick's revoke skip entry
-# `<pr>:<head>:revoked_<hold_reason>`: revoked_claude_live_copy_hold is hard
-# (the head stays parked until a new push), revoked_claude_live_copy_unknown
-# is soft (the tick's eligibility check retries it). A PR that holds no row
-# is a no-op with no write. Only with MERGE_LEASE_REVOKE_ENABLED on (without
-# it no skip entry is written, so the head could not be parked). Logs
-# `MERGE_LEASE ... outcome=released reason=<hold_reason>` when it released.
-# Fails open: a read or write failure only warns (the tick or the TTL frees
-# the slot). Always returns 0. API: 1-2 reads plus at most 2 writes.
+# _pr_merge_open_guard_release_lease. No skip entry is written: the PR keeps
+# its ai:merge-lease-wait label, so the merge-train tick reaches it as a
+# queued waiter and its grant-time _merge_lease_pr_eligible (apply mode)
+# re-runs the hold check, exactly as for a waiter that never held a slot. A
+# confirmed hold then gets the visible hold (latch comment, ai:needs-human,
+# auto-merge withdrawn); an unknown result is unlabelled and re-dispatched by
+# the sweep, and a cleared one is granted again (judge_decision included). A
+# skip entry would pass the head over before that check (hard) or keep a
+# judge_decision waiter parked (soft: cleared only by a confirmed head-gate).
+# A PR that holds no row is a no-op with no write; on the compare-and-swap
+# retry a row whose head or acquired time changed (re-acquired meanwhile) is
+# left alone. The caller skips a head_moved result (a newer run owns the PR).
+# Only with MERGE_LEASE_REVOKE_ENABLED on. Logs `MERGE_LEASE ...
+# outcome=released reason=<hold_reason>` when it released. Fails open: a read
+# or write failure only warns (the tick or the TTL frees the slot). Always
+# returns 0. API: 1-2 reads plus at most 2 writes.
 _merge_lease_release_hold_holder()
 {
 	local rhh_pr="${1:-}" rhh_base="${2:-}" rhh_head="${3:-}" rhh_reason="${4:-}" rhh_mode="${5:-}"
-	local rhh_attempt rhh_rc rhh_rows rhh_row rhh_skip_head rhh_token rhh_acquired
+	local rhh_attempt rhh_rc rhh_rows rhh_row rhh_acquired rhh_first_key="" rhh_key
 	[[ "${rhh_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
 	case "${rhh_reason}" in
 		claude_live_copy_hold|claude_live_copy_unknown) ;;
@@ -1235,7 +1242,7 @@ _merge_lease_release_hold_holder()
 		if [ "${rhh_rc}" -eq 2 ]; then
 			return 0
 		elif [ "${rhh_rc}" -ne 0 ]; then
-			echo "::warning::Could not read the merge lease on ${rhh_base} to release it for PR #${rhh_pr} (${rhh_reason}); the merge-train tick or the TTL frees it."
+			echo "::warning::Could not read the merge lease on ${rhh_base} to release it for PR #${rhh_pr} at ${rhh_head:-?} (${rhh_reason}); the merge-train tick or the TTL frees it."
 			return 0
 		fi
 		[ "${MERGE_LEASE_STATE:-}" = "held" ] || return 0
@@ -1245,14 +1252,12 @@ _merge_lease_release_hold_holder()
 		rhh_rows="${MERGE_LEASE_HOLDER_ALL_ROWS:-}"
 		rhh_row="$(_merge_lease_holder_row "${rhh_pr}" "${rhh_rows}")"
 		[ -n "${rhh_row}" ] || return 0
+		# Row head and acquired time: after a lost compare-and-swap, a row
+		# that changed is a new acquisition (another run) and stays.
+		rhh_key="$(printf '%s\n' "${rhh_row}" | awk '{ print $2 " " $4 }')"
+		[ -n "${rhh_first_key}" ] || rhh_first_key="${rhh_key}"
+		[ "${rhh_key}" = "${rhh_first_key}" ] || return 0
 		rhh_acquired="$(printf '%s\n' "${rhh_row}" | awk '{ print $4 }')"
-		# Skip head as on the tick's revoke: the gate's head, else the row's.
-		rhh_skip_head="${rhh_head}"
-		[[ "${rhh_skip_head}" =~ ^[0-9a-f]{40}$ ]] || rhh_skip_head="$(printf '%s\n' "${rhh_row}" | awk '{ print $2 }')"
-		if [[ "${rhh_skip_head}" =~ ^[0-9a-f]{40}$ ]]; then
-			rhh_token="$(_merge_lease_skip_release_token "${rhh_pr}" "${rhh_skip_head}" "revoked_${rhh_reason}")" || rhh_token=""
-			MERGE_LEASE_SKIPS="$(printf '%s\n%s\n' "${MERGE_LEASE_SKIPS:-}" "${rhh_pr}:${rhh_skip_head}:${rhh_token:-revoked_${rhh_reason}}" | sed '/^$/d')"
-		fi
 		rhh_rows="$(_merge_lease_rows_without "${rhh_pr}" "${rhh_rows}")"
 		if [ -z "${rhh_rows}" ]; then
 			_merge_lease_write "${rhh_base}" released "${rhh_pr}" "${MERGE_LEASE_HEAD:-}" "" || rhh_rc=$?
@@ -1266,7 +1271,7 @@ _merge_lease_release_hold_holder()
 		fi
 		[ "${rhh_rc}" -eq 3 ] || break
 	done
-	echo "::warning::Could not release the merge lease on ${rhh_base} for PR #${rhh_pr} (${rhh_reason}); the merge-train tick or the TTL frees it."
+	echo "::warning::Could not release the merge lease on ${rhh_base} for PR #${rhh_pr} at ${rhh_head:-?} (${rhh_reason}); the merge-train tick or the TTL frees it."
 	return 0
 }
 
@@ -3295,6 +3300,11 @@ _pr_base_fresh_for_merge()
 				if [ "${MERGE_LEASE_REASON:-}" = "holder_shares_paths" ] && declare -F _merge_lease_holder_row >/dev/null 2>&1 \
 					&& [ -n "$(_merge_lease_holder_row "${pr_number}")" ]; then
 					echo "  [merge-lease] PR #${pr_number}: this PR holds the merge lease but now changes a file that earlier holder PR #${MERGE_LEASE_BLOCKER:-?} changes; merging now would make its CI run stale. No wait label is added; the review sweep retries this PR."
+				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
+					# Issue #10888: no other PR holds the lease in this case.
+					echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-this head}}; not merging, and a merge lease slot it held is given back. Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
+				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_unknown" ]; then
+					echo "  [merge-lease] PR #${pr_number}: the .claude live-copy check could not run (${CLAUDE_LIVE_COPY_HOLD_REASON:-unknown}); not merging this time, and a merge lease slot it held is given back. Waiting under ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}; the merge-train tick checks again."
 				else
 					echo "  [merge-lease] PR #${pr_number}: PR #${MERGE_LEASE_BLOCKER:-?} holds the merge lease and changes a file this PR changes; merging now would make its CI run stale. Waiting under ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}."
 				fi
@@ -7281,10 +7291,10 @@ _merge_lease_gate()
 	# Issue #10612: a PR whose template change left a `.claude/` live copy
 	# behind (or whose check failed) waits, labelled like the final_ci_pending
 	# wait, in update and merge mode, before any record read: it never takes
-	# a lease slot, and a PR that already holds a slot gives it back (issue
-	# #10888; after the label, so the tick sees a queued waiter). Check mode
-	# only; the tick (apply mode) posts the
-	# visible hold. Outside the sync repository no API call; inside it, the
+	# a lease slot, and a PR that already holds a slot gives it back with no
+	# skip entry (issue #10888; after the label, so the tick sees a queued
+	# waiter and re-checks it). Check mode only; the tick (apply mode) posts
+	# the visible hold. Outside the sync repository no API call; inside it, the
 	# PR's file list (reused from the freshness check or the train when they
 	# already read it, else one pulls/<n>/files read per PR per process).
 	if declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
@@ -7298,16 +7308,13 @@ _merge_lease_gate()
 			_merge_lease_log "${lease_pr}" "${lease_base}" "${lease_mode}" wait "${MERGE_LEASE_REASON}"
 			_merge_lease_metric wait "${lease_base}" "${lease_pr}" "${lease_mode}" "${MERGE_LEASE_REASON}" || true
 			_merge_lease_label_wait "${lease_pr}"
-			if declare -F _merge_lease_release_hold_holder >/dev/null 2>&1; then
-				# The release re-reads the record, which resets the record
-				# globals: callers keep seeing exactly the wait values.
-				local lease_hold_outcome="${MERGE_LEASE_OUTCOME}" lease_hold_reason="${MERGE_LEASE_REASON}"
-				local lease_hold_blocker="${MERGE_LEASE_BLOCKER}" lease_hold_holder="${MERGE_LEASE_PR:-}"
-				_merge_lease_release_hold_holder "${lease_pr}" "${lease_base}" "${lease_head}" "${MERGE_LEASE_REASON}" "${lease_mode}" || true
-				MERGE_LEASE_OUTCOME="${lease_hold_outcome}"
-				MERGE_LEASE_REASON="${lease_hold_reason}"
-				MERGE_LEASE_BLOCKER="${lease_hold_blocker}"
-				MERGE_LEASE_PR="${lease_hold_holder}"
+			# A head_moved result means a newer push (and run) owns the PR:
+			# that run's slot is not this run's to give back.
+			if declare -F _merge_lease_release_hold_holder >/dev/null 2>&1 \
+				&& [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" != "head_moved" ]; then
+				# Subshell: the release re-reads the record, and callers keep
+				# seeing exactly the globals of a wait that read no record.
+				( _merge_lease_release_hold_holder "${lease_pr}" "${lease_base}" "${lease_head}" "${MERGE_LEASE_REASON}" "${lease_mode}" ) || true
 			fi
 			return 1
 		fi
