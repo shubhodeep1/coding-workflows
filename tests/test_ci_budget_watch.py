@@ -798,6 +798,10 @@ def _rl_responses(*, fail: tuple[str, ...] = ()) -> dict[str, object]:
 			{"ref": "refs/merge-lease/main", "object": {"sha": RL_LEASE_SHA}},
 			{"ref": "refs/merge-lease/orchestrator/project-1", "object": {"sha": RL_OTHER_LEASE_SHA}},
 		],
+		# The integration branch of the project-1 lease still exists.
+		"repos/o/r/git/matching-refs/heads/orchestrator/project-": [
+			{"ref": "refs/heads/orchestrator/project-1", "object": {"sha": "f" * 40}},
+		],
 		f"repos/o/r/git/commits/{RL_LEASE_SHA}": {"message": _rl_held_record(10833)},
 		f"repos/o/r/git/commits/{RL_OTHER_LEASE_SHA}": {"message": _rl_held_record(10900).replace("state=held", "state=released")},
 		RL_RUNS_KEY: {"total_count": 4, "workflow_runs": [
@@ -856,8 +860,8 @@ def test_runner_load_reports_lease_holder_queue_wait(monkeypatch, capsys) -> Non
 	assert line in out.splitlines()
 	assert f"::warning::{line} (a merge-lease holder's final CI waited over 60 minutes for a runner)" in out.splitlines()
 	assert result is not None and result["holders"] == [10833] and result["max_queue_wait_s"] == 7620
-	# Read-only and bounded: no POST, one jobs read for the one holder run.
-	assert len(calls) == 7
+	# Read-only and bounded: no POST, one branch listing, one jobs read for the one holder run.
+	assert len(calls) == 8
 	assert all("-X" not in call for call in calls)
 
 
@@ -920,6 +924,8 @@ def test_lease_holder_prs_reads_only_held_records() -> None:
 	now_epoch = RL_LIVE_EXPIRES - 10
 	assert cbw._lease_holder_prs(_rl_held_record(7, expires=now_epoch - 1), now_epoch) == set()
 	assert cbw._lease_holder_prs(_rl_held_record(7), now_epoch) == {7}
+	# Expiring exactly now is lapsed, as in pr_checks_lib.sh (strict `>`).
+	assert cbw._lease_holder_prs(_rl_held_record(7, expires=now_epoch), now_epoch) == set()
 	two = _rl_held_record(7).replace("paths:", f"holder=7 head={'c' * 40} expires={now_epoch - 1} acquired=1 updated=1\n"
 		f"holder=8 head={'d' * 40} expires={RL_LIVE_EXPIRES} acquired=1 updated=1\npaths:")
 	assert cbw._lease_holders(two, now_epoch) == {8: "d" * 40}
@@ -972,6 +978,37 @@ def test_runner_load_cut_at_a_cap_is_partial(monkeypatch, capsys) -> None:
 	cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
 	assert "outcome=partial" in capsys.readouterr().out
 	assert calls.count(f"repos/o/r/git/commits/{RL_LEASE_SHA}") == cbw.RUNNER_LOAD_MAX_LEASE_REFS
+
+
+def test_runner_load_skips_lease_refs_of_deleted_integration_branches(monkeypatch, capsys) -> None:
+	"""Released lease refs are never deleted; only live integration bases count against the cap (review of #10927)."""
+	_rl_env(monkeypatch)
+	responses = _rl_responses()
+	refs = [{"ref": "refs/merge-lease/main", "object": {"sha": RL_LEASE_SHA}}]
+	for project in range(1, 16):
+		sha = f"{project:040x}"
+		refs.append({"ref": f"refs/merge-lease/orchestrator/project-{project}", "object": {"sha": sha}})
+		responses[f"repos/o/r/git/commits/{sha}"] = {"message": _rl_held_record(20000 + project).replace("state=held", "state=released")}
+	# project-9 sorts after the cut by name and still holds a lease.
+	responses[f"repos/o/r/git/commits/{9:040x}"] = {"message": _rl_held_record(10960)}
+	responses["repos/o/r/git/matching-refs/merge-lease/"] = refs
+	responses["repos/o/r/git/matching-refs/heads/orchestrator/project-"] = [
+		{"ref": "refs/heads/orchestrator/project-9", "object": {"sha": "f" * 40}},
+		{"ref": "refs/heads/orchestrator/project-15", "object": {"sha": "f" * 40}},
+	]
+	calls = _rl_fake_gh(monkeypatch, responses)
+	result = cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
+	assert result is not None and result["holders"] == [10833, 10960] and result["outcome"] == "ok"
+	commit_reads = [call for call in calls if "/git/commits/" in call]
+	assert commit_reads == [f"repos/o/r/git/commits/{sha}" for sha in (RL_LEASE_SHA, f"{15:040x}", f"{9:040x}")]
+	assert "outcome=ok" in capsys.readouterr().out
+	# Branch listing unreadable: nothing dropped, main then newest projects first, cut is partial.
+	responses.pop("repos/o/r/git/matching-refs/heads/orchestrator/project-")
+	calls = _rl_fake_gh(monkeypatch, responses)
+	cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
+	assert "outcome=partial" in capsys.readouterr().out
+	commit_reads = [call for call in calls if "/git/commits/" in call]
+	assert commit_reads == [f"repos/o/r/git/commits/{RL_LEASE_SHA}"] + [f"repos/o/r/git/commits/{p:040x}" for p in range(15, 6, -1)]
 
 
 def test_runner_load_reads_stop_at_the_deadline(monkeypatch, capsys) -> None:

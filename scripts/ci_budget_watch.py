@@ -85,15 +85,21 @@ CI_RUNNER_LOAD_WARN_WAIT_MINUTES (default 60) the line is also a
 `::warning::`. CI_RUNNER_LOAD_ENABLED (default true; anything but `true`
 turns it off) and any other run log `CI_RUNNER_LOAD outcome=skipped
 reason=disabled|not_schedule|not_daily_slot`. API reads, once a day only: two
-runs listings (per_page=1, `total_count`), one merge-lease ref listing, at
-most RUNNER_LOAD_MAX_LEASE_REFS lease commit reads, one ci.yml run listing
-and at most RUNNER_LOAD_MAX_HOLDER_RUNS jobs reads: at most 20. Each read is
-fail-open (the outcome becomes `partial`, or `read_failed` when every read
-failed); a cut at either cap, or a run listing with more runs than it
-returned, also makes it `partial`, and no read starts after
-RUNNER_LOAD_DEADLINE_SECONDS (each one then counts as failed), so the step
-stays inside the job's 5-minute limit. Nothing from a lease record but its
-digit-only PR numbers, `expires=` epochs and 40-hex `head=` shas is used.
+runs listings (per_page=1, `total_count`), one merge-lease ref listing, one
+orchestrator/project-* branch listing (only when a lease ref is on such a
+base), at most RUNNER_LOAD_MAX_LEASE_REFS lease commit reads, one ci.yml run
+listing and at most RUNNER_LOAD_MAX_HOLDER_RUNS jobs reads: at most 21.
+Lease refs are never deleted (a release rewrites the record), so a lease ref
+on an orchestrator/project-* base whose branch is gone (the orchestrator's
+final merge deletes it) is dropped before the cap, and the rest are read
+`main` and other bases first, then integration bases newest project first.
+Each read is fail-open (the outcome becomes `partial`, or `read_failed` when
+every read failed); a cut at either cap, or a run listing with more runs than
+it returned, also makes it `partial`, and no read starts after
+RUNNER_LOAD_DEADLINE_SECONDS (each one then counts as failed), so the step,
+an in-flight read included, stays well inside the job's 5-minute limit.
+Nothing from a lease record but its digit-only PR numbers, `expires=` epochs
+and 40-hex `head=` shas is used.
 """
 
 from __future__ import annotations
@@ -138,10 +144,13 @@ RUNNER_LOAD_WINDOW_HOURS = 24
 RUNNER_LOAD_SLOT_HOURS = 6
 RUNNER_LOAD_MAX_LEASE_REFS = 10
 RUNNER_LOAD_MAX_HOLDER_RUNS = 6
-# No runner-load read starts after this many seconds (the job has 5 minutes).
-RUNNER_LOAD_DEADLINE_SECONDS = 90
+# No runner-load read starts after this many seconds (the job has 5 minutes;
+# a read already started can still take _gh's 60-second timeout).
+RUNNER_LOAD_DEADLINE_SECONDS = 45
 # The default MERGE_LEASE_REF_PREFIX of scripts/pr_checks_lib.sh, without `refs/`.
 RUNNER_LOAD_LEASE_REF_PREFIX = "merge-lease/"
+# Integration bases; the orchestrator deletes the branch when its project merges.
+RUNNER_LOAD_INTEGRATION_BRANCH_PREFIX = "orchestrator/project-"
 _RUNNER_LOAD_FINAL_CI_TITLE = re.compile(r"^CI \[pr:(\d{1,9})\]")
 _RUNNER_LOAD_SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -626,7 +635,8 @@ def _lease_holders(message: Any, now_epoch: int | None = None) -> dict[int, str]
 		return match.group(1) if match else ""
 
 	def live(expires: str) -> bool:
-		return now_epoch is None or not expires or int(expires) >= now_epoch
+		# Strictly later than now, like pr_checks_lib.sh (`-gt`, awk `>`).
+		return now_epoch is None or not expires or int(expires) > now_epoch
 
 	holders: dict[int, str] = {}
 	listed: set[int] = set()
@@ -655,6 +665,15 @@ def _lease_holders(message: Any, now_epoch: int | None = None) -> dict[int, str]
 def _lease_holder_prs(message: Any, now_epoch: int | None = None) -> set[int]:
 	"""PR numbers holding a merge-lease record (`state=held`): its `pr=` line and any `holder=` lines."""
 	return set(_lease_holders(message, now_epoch))
+
+
+def _runner_load_lease_order(item: tuple[str, str]) -> tuple[int, int, str]:
+	"""Sort key of a (base, sha) lease ref: other bases (`main`) first, then integration bases newest project first."""
+	base = item[0]
+	match = re.fullmatch(rf"{re.escape(RUNNER_LOAD_INTEGRATION_BRANCH_PREFIX)}(\d{{1,12}})", base)
+	if match:
+		return (1, -int(match.group(1)), base)
+	return (2 if base.startswith(RUNNER_LOAD_INTEGRATION_BRANCH_PREFIX) else 0, 0, base)
 
 
 def _env_int(name: str, default: int, low: int, high: int) -> int:
@@ -732,13 +751,31 @@ def _runner_load_collect(repo: str, now: datetime) -> dict[str, Any]:
 		if not isinstance(refs, list):
 			raise ValueError("refs is not a list")
 		reads_ok += 1
-		lease_shas = []
+		lease_refs: list[tuple[str, str]] = []
 		for ref in refs:
-			sha = (ref.get("object") or {}).get("sha") if isinstance(ref, dict) else None
+			if not isinstance(ref, dict):
+				continue
+			sha = (ref.get("object") or {}).get("sha")
 			if isinstance(sha, str) and _RUNNER_LOAD_SHA.match(sha):
-				lease_shas.append(sha)
-		truncated = truncated or len(lease_shas) > RUNNER_LOAD_MAX_LEASE_REFS
-		for sha in lease_shas[:RUNNER_LOAD_MAX_LEASE_REFS]:
+				lease_refs.append((str(ref.get("ref") or "").removeprefix(f"refs/{RUNNER_LOAD_LEASE_REF_PREFIX}"), sha))
+		# Lease refs are never deleted, so the listing grows by one ref per
+		# integration branch that ever took a lease. A lease on an integration
+		# base whose branch is gone (merged with --delete-branch) cannot be
+		# held: one branch listing drops those before the cap. Fail-open: on a
+		# failed listing every ref stays, in the same order.
+		if any(base.startswith(RUNNER_LOAD_INTEGRATION_BRANCH_PREFIX) for base, _sha in lease_refs):
+			try:
+				branches = read(f"repos/{repo}/git/matching-refs/heads/{RUNNER_LOAD_INTEGRATION_BRANCH_PREFIX}") or []
+				if not isinstance(branches, list):
+					raise ValueError("branches is not a list")
+				live_bases = {str(branch.get("ref") or "").removeprefix("refs/heads/") for branch in branches if isinstance(branch, dict)}
+				reads_ok += 1
+				lease_refs = [(base, sha) for base, sha in lease_refs if not base.startswith(RUNNER_LOAD_INTEGRATION_BRANCH_PREFIX) or base in live_bases]
+			except Exception:  # noqa: BLE001 - fail-open
+				reads_failed += 1
+		lease_refs.sort(key=_runner_load_lease_order)
+		truncated = truncated or len(lease_refs) > RUNNER_LOAD_MAX_LEASE_REFS
+		for _base, sha in lease_refs[:RUNNER_LOAD_MAX_LEASE_REFS]:
 			try:
 				commit = read(f"repos/{repo}/git/commits/{sha}") or {}
 				holder_heads.update(_lease_holders(commit.get("message") if isinstance(commit, dict) else None, now_epoch))
