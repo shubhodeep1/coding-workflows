@@ -18,6 +18,6 @@ $ARGUMENTS
 ## Rules
 
 - **Hand off — do not implement.** Everything in `/implement-plan-ai`'s Rules applies. If you find yourself editing source files or starting other sessions, you are in the wrong command.
-- **Command-invoked dispatch (CLAUDE.md §23.C).** Invoking this command is the approval for the one orchestrator dispatch it performs; do not re-ask. Every other §23.C operation still needs the §2 Q/A ask.
+- **Command-invoked dispatch (CLAUDE.md §23.C).** Invoking this command is the approval for the one orchestrator dispatch it performs, and for the plan security-audit dispatch of `/implement-plan-ai` step 5a (which runs first and fails closed); do not re-ask. Every other §23.C operation still needs the §2 Q/A ask.
 - **`ai:codex` wins (plan decision D2).** If the tracking issue ends up carrying `ai:codex`, the project runs on codex; never remove `ai:codex` without asking.
 - **§19.** Never reference the tracking issue with `Fixes/Closes/Resolves`.

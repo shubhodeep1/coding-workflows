@@ -3528,6 +3528,27 @@ jobs:
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh"
           # Strip absolute CI runner paths from Codex output so comments show clean relative paths
           sed -i -E 's|/home/runner/work/[^/]+/[^/]+/||g' "${CODEX_OUTPUT_FILE}"
+          # Plan drift re-plan stamp (issue #10944): when the orchestrator
+          # poller marked this issue with a plan-drift marker, stamp the plan
+          # comment with that plan blob SHA so the poller can lift its hold.
+          # Reuses the comment snapshot from "Fetch issue comments" (no extra
+          # read). No trust check here: the poller accepts the stamp only in a
+          # pipeline-authored plan comment newer than its own trusted marker
+          # with the same SHA. Any error means no stamp, never a failed plan.
+          PLAN_SYNC_STAMP_SHA="$(jq -r --arg issue "${ISSUE_NUMBER}" '
+            [ (if type == "array" then .[] else empty end) | select(type == "object")
+              | (.created_at // "") as $t
+              | ((.body // "") | strings | split("\n")[] | gsub("^\\s+|\\s+$"; "")
+                 | capture("^<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=(?<issue>[0-9]+) plan_sha=(?<sha>[0-9a-f]{40}) hold=(true|false) -->$")?)
+              | select(.issue == $issue)
+              | {t: $t, sha: .sha} ]
+            | sort_by(.t) | last | .sha // ""' "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+          if [[ "${PLAN_SYNC_STAMP_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=stamped plan_sha=${PLAN_SYNC_STAMP_SHA}"
+          else
+            PLAN_SYNC_STAMP_SHA=""
+            echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=none"
+          fi
           {
             echo "Implementation Plan"
             echo
@@ -3546,6 +3567,7 @@ jobs:
             # comment's own /reclarify line never restarts clarification.
             # Done-check marker (issue #8427, P2) sits directly above it.
             if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat "${RUNTIME_DIR}/acceptance_marker.txt"; fi
+            if [ -n "${PLAN_SYNC_STAMP_SHA:-}" ]; then echo "<!-- ai:plan-sync:v1 plan_sha=${PLAN_SYNC_STAMP_SHA} -->"; fi
             echo "<!-- ai:plan-proposal:v1 -->"
           } > "${PLAN_COMMENT_FILE}"
 

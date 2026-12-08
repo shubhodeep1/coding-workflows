@@ -37,6 +37,15 @@ the helper exits non-zero (e.g. the 240 s timeout) and
 `ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable` when the
 helper was not staged.
 
+`--meta-out <file>` (optional, issue #10944) also writes a JSON list with one
+entry per plan that was read, `{path, branch, pr, source, blob_sha}`, which
+orchestrate.yml stores as `state.plan_refs` for the poller's plan drift watch.
+`source` is `default`, `branch` or `pr_head`; `blob_sha` is the contents API
+`sha` (no extra call) or, for the checkout copy, the git blob SHA-1 computed
+locally. A meta write error logs `ORCHESTRATE_PLAN_REFERENCE
+outcome=meta_write_failed` and still exits 0. Without the flag, behaviour is
+unchanged.
+
 Switch: ORCHESTRATE_PLAN_REFERENCE_FETCH_ENABLED (default `true`; `false`
 turns the fetch off; any other value keeps it on with a warning).
 """
@@ -46,6 +55,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -132,6 +142,11 @@ def parse_reference_groups(text: str) -> tuple[list[dict], int]:
 	return unique[:MAX_PLANS], max(0, len(unique) - MAX_PLANS)
 
 
+def git_blob_sha(data: bytes) -> str:
+	"""Git blob SHA-1 of `data` (what `git hash-object` prints), no subprocess."""
+	return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 def valid_plan_path(path: str) -> bool:
 	if not PLAN_PATH_RE.match(path) or "//" in path or path.startswith("/"):
 		return False
@@ -212,7 +227,7 @@ class GhClient:
 			return None, "read_failed"
 
 
-def fetch_branch_copy(client: GhClient, repo: str, path: str, ref: str) -> tuple[str | None, str]:
+def fetch_branch_copy(client: GhClient, repo: str, path: str, ref: str, meta: dict | None = None) -> tuple[str | None, str]:
 	endpoint = f"repos/{repo}/contents/{quote(path, safe='/')}?ref={quote(ref, safe='')}"
 	data, reason = client.get_json(endpoint)
 	if reason:
@@ -232,9 +247,13 @@ def fetch_branch_copy(client: GhClient, repo: str, path: str, ref: str) -> tuple
 	if len(raw) > MAX_PLAN_BYTES:
 		return None, "too_large"
 	try:
-		return raw.decode("utf-8"), "inlined"
+		text = raw.decode("utf-8")
 	except UnicodeDecodeError:
 		return None, "read_failed"
+	if meta is not None:
+		sha = data.get("sha")
+		meta["blob_sha"] = sha if isinstance(sha, str) and re.match(r"^[0-9a-f]{40}$", sha) else git_blob_sha(raw)
+	return text, "inlined"
 
 
 def resolve_pr_head(client: GhClient, repo: str, number: int) -> tuple[str | None, str]:
@@ -254,13 +273,18 @@ def resolve_pr_head(client: GhClient, repo: str, number: int) -> tuple[str | Non
 	return ref, ""
 
 
-def process_group(client: GhClient, group: dict, repo: str, checkout: str) -> tuple[str, str, str, str | None]:
-	"""Return (path_label, ref_label, outcome, text)."""
+def process_group(client: GhClient, group: dict, repo: str, checkout: str, meta: dict | None = None) -> tuple[str, str, str, str | None]:
+	"""Return (path_label, ref_label, outcome, text).
+
+	When `meta` is a dict, it receives `source`, `branch` and `blob_sha` for a
+	plan that was read (issue #10944)."""
 	path = group["path"]
 	if not valid_plan_path(path):
 		return "<invalid>", "-", "invalid_path", None
 	text, outcome = checkout_copy(checkout, path)
 	if outcome:
+		if meta is not None and text is not None:
+			meta.update({"source": "default", "branch": "", "blob_sha": git_blob_sha(text.encode("utf-8"))})
 		return path, "default", outcome, text
 	branch = group["branch"]
 	pr = group["pr"]
@@ -273,7 +297,9 @@ def process_group(client: GhClient, group: dict, repo: str, checkout: str) -> tu
 	if branch:
 		if not REPO_RE.match(repo):
 			return path, branch, "read_failed", None
-		text, outcome = fetch_branch_copy(client, repo, path, branch)
+		text, outcome = fetch_branch_copy(client, repo, path, branch, meta)
+		if meta is not None:
+			meta.update({"source": "branch", "branch": branch})
 		return path, branch, outcome, text
 	if pr:
 		parsed = parse_pr_url(pr)
@@ -287,7 +313,9 @@ def process_group(client: GhClient, group: dict, repo: str, checkout: str) -> tu
 		head_ref, reason = resolve_pr_head(client, repo, number)
 		if reason:
 			return path, "-", reason, None
-		text, outcome = fetch_branch_copy(client, repo, path, head_ref)
+		text, outcome = fetch_branch_copy(client, repo, path, head_ref, meta)
+		if meta is not None:
+			meta.update({"source": "pr_head", "branch": head_ref})
 		return path, head_ref, outcome, text
 	return path, "-", "not_found", None
 
@@ -299,13 +327,38 @@ def _unlink(path: str) -> None:
 		pass
 
 
+def _write_meta(meta_out: str, entries: list[dict]) -> None:
+	"""Write the --meta-out JSON list (temp file + rename); fail open."""
+	meta_tmp = f"{meta_out}.tmp"
+	try:
+		with open(meta_tmp, "w", encoding="utf-8") as handle:
+			json.dump(entries, handle)
+		os.replace(meta_tmp, meta_out)
+	except Exception:  # noqa: BLE001 - fail open by contract
+		_unlink(meta_tmp)
+		log("outcome=meta_write_failed")
+
+
+def _pr_number(value: str) -> int | None:
+	parsed = parse_pr_url(value) if value else None
+	return parsed[1] if parsed else None
+
+
 def run(args: argparse.Namespace) -> None:
 	out = args.out
 	tmp = f"{out}.tmp"
+	meta_out = getattr(args, "meta_out", None) or ""
+	meta_entries: list[dict] = []
 	written = False
 	try:
 		_unlink(out)
 		_unlink(tmp)
+		if meta_out:
+			try:
+				_unlink(meta_out)
+			except OSError:
+				log("outcome=meta_write_failed")
+				meta_out = ""
 		if not switch_state():
 			log("outcome=disabled")
 			return
@@ -318,10 +371,19 @@ def run(args: argparse.Namespace) -> None:
 		client = GhClient()
 		blocks: list[str] = []
 		for group in groups:
-			path_label, ref_label, outcome, text = process_group(client, group, args.repo, args.checkout)
+			meta: dict | None = {} if meta_out else None
+			path_label, ref_label, outcome, text = process_group(client, group, args.repo, args.checkout, meta)
 			log(f"path={path_label} ref={ref_label} outcome={outcome}")
 			if text is None or outcome not in ("inlined", "on_default"):
 				continue
+			if meta is not None and meta.get("blob_sha"):
+				meta_entries.append({
+					"path": path_label,
+					"branch": meta.get("branch", ""),
+					"pr": _pr_number(group.get("pr", "")),
+					"source": meta.get("source", "default"),
+					"blob_sha": meta["blob_sha"],
+				})
 			if not text.endswith("\n"):
 				text += "\n"
 			blocks.append(f"--- plan: {path_label} (ref {ref_label}) ---\n{text}")
@@ -332,6 +394,8 @@ def run(args: argparse.Namespace) -> None:
 			os.replace(tmp, out)
 			written = True
 		log(f"plans={len(groups)} inlined={len(blocks)} bytes={len(payload) if blocks else 0} ignored={ignored}")
+		if meta_out and meta_entries:
+			_write_meta(meta_out, meta_entries)
 	except Exception:  # noqa: BLE001 - fail open by contract
 		_unlink(tmp)
 		if not written:
@@ -345,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
 	parser.add_argument("--repo", required=True, help="owner/repo the run belongs to (GITHUB_REPOSITORY).")
 	parser.add_argument("--checkout", required=True, help="Default-branch checkout root.")
 	parser.add_argument("--out", required=True, help="Output file; written only when a plan was read.")
+	parser.add_argument("--meta-out", default="", help="Optional JSON file listing each plan read with its blob SHA (issue #10944).")
 	args = parser.parse_args(argv)
 	run(args)
 	return 0
