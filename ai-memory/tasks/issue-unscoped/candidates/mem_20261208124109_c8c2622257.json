@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:4252-4254 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment still says `pre_clarify_run_id_read_failed=1 tells the capture step to skip rather than match an older, unrelated clarify run`. Since the change at lines 4302-4308, the capture step skips only when `scripts/test_and_mark_stable_clarify_negative_wait.sh` is missing. When the helper loads, it sets `PRE=0` and uses the title and created-window lookup instead.\n  WHY: Nothing fails at runtime, but the stale comment misdescribes the fallback for a failed baseline read and can mislead a future editor; both reviewers rated it NIT (mapped to low), and anthropic_claude-opus-5_5 raised the same point as a hardening suggestion only.\n- external check `copilot-pull-request-reviewer` (run 48052420047, job 147429266258):n/a | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The only failed check on head 7064cf74 is the third-party Copilot reviewer. It failed while building its own prompt (log_tail \"Error creating PR review request: Error: Prompt too big after adding system message\", errorCode `custom_instructions_too_large`, statusCode 422).\n  WHY: The failure is outside every file in this PR, and no change to the clarify negative-wait code or the workflow would fix it; it is listed only so the editor can confirm it is out of scope (source severity NIT, mapped to low; z-ai_glm-5_3-flash made the same observation in a non-finding note).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- external check `copilot-pull-request-reviewer` (run 48052420047, job 147429266258):log_tail \"Error creating PR review request: Error: Prompt too big after adding system message\", errorCode `custom_instructions_too_large`, statusCode 422 | severity=NIT | confidence=2\n  PROBLEM: The only failed check on head 7064cf74 is the third-party Copilot reviewer. It failed while building its own prompt because the repository's custom instructions are too large.\n  WHY: The failure is in the Copilot action's prompt size check and touches no file in this PR, so no change here would fix it; it is listed only for the editor to confirm it is out of scope.\n- .github/workflows/test-and-mark-stable.yml:4252-4254 (\"Create unsolvable issue\" step comment) | hardening suggestion\n  PROBLEM: The comment says `pre_clarify_run_id_read_failed=1` makes the capture step skip. Since lines 4302-4308, the step skips only when `scripts/test_and_mark_stable_clarify_negative_wait.sh` is missing; otherwise it sets `PRE=0` and uses the title and created-window lookup.\n  WHY: The comment can mislead the next person who edits the baseline logic. Suggested fix: append \"(only without scripts/test_and_mark_stable_clarify_negative_wait.sh; with it, the capture step matches by title and created window, #10910)\". Estimated 1-2 lines changed.\n- .github/workflows/test-and-mark-stable.yml:4486 (`RUNNER_WAIT_SECS=\"unknown \"`) | hardening suggestion\n  PROBLEM: The fallback relies on a trailing space so the message reads \"within unknown s\".\n  WHY: This is cosmetic only, because the value is already checked as digits only. Suggested fix: leave as is, or use a separate message for the non-numeric case. Estimated 1 line changed.\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:Lines 4252\u20134254 | severity=NIT | confidence=5\n  PROBLEM: The comment says `pre_clarify_run_id_read_failed=1` tells the capture step to skip, but the updated capture logic continues when the helper is loaded and sets `PRE=0` for the title-and-window lookup.\n  WHY: When the baseline read fails, the comment misdescribes the actual fallback, which makes the workflow harder to diagnose and maintain.\n  HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:lines 4252-4254 (\"Create unsolvable issue\" step, comment above `pre_clarify_run_id_read_failed=1`) | severity=NIT | confidence=4\n  PROBLEM: The comment still says the capture step skips rather than matching an older, unrelated clarify run. Since the change at lines 4302-4308, it skips only when `scripts/test_and_mark_stable_clarify_negative_wait.sh` is missing; with the helper present, it sets `PRE=0` and polls via the title and created-window lookup.\n  WHY: Nothing fails at runtime, but the stale comment leads a future editor debugging the baseline-read failure path to expect a skip that no longer happens.\n- .github/workflows/test-and-mark-stable.yml:line 4486 (RUNNER_WAIT_ONLY step) | hardening suggestion\n  PROBLEM: `RUNNER_WAIT_SECS=\"unknown \"` relies on a trailing space, and \"unknown s\" reads awkwardly.\n  WHY: Suggested fix: drop the trailing space and reword the message to `never got a runner (${RUNNER_WAIT_SECS}s; runner wait, not a clarify failure)`. Estimated 1 line changed. HARDENING_RISK_SCORE: 0\n- .github/workflows/test-and-mark-stable.yml:lines 4252-4254 (comment in \"Create unsolvable issue\") | hardening suggestion\n  PROBLEM: The comment documents the skip behaviour from before #10910, which the capture step no longer has when the helper loads.\n  WHY: Suggested fix: append \"(only when scripts/test_and_mark_stable_clarify_negative_wait.sh is missing; #10910)\". Estimated 1 line changed. HARDENING_RISK_SCORE: 1\n- Note (not a finding): the failed `copilot-pull-request-reviewer` check (run 48052420047) is external to the diff (`custom_instructions_too_large`, HTTP 422). The earlier timeout of `tests/test_test_and_mark_stable_clarify_negative_wait.py` is treated as environmental.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e6bbcff6564573722ebceaac571541f2bc7fe396f1ea69d6f8ba2506afd00e11",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10938,
+    "run_id": "48052402807",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48052402807",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208124109_c8c2622257",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10938,
+    "run_id": "48052402807"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T12:41:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
