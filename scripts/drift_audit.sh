@@ -827,6 +827,12 @@ def main() -> int:
 		logs_fetched += 1
 		occurrences.extend(_parse_run_markers(run, log_text))
 	_emit_coverage_summary(len(runs), logs_fetched, missing_run_ids, unscannable_run_ids)
+	if logs_fetched == 0 and unscannable_run_ids:
+		# Not a coverage gap, but zero scannable input is worth surfacing.
+		_notice(
+			f"none of {len(runs)} recent run(s) had a log to scan; "
+			f"{len(unscannable_run_ids)} were cancelled/skipped/startup_failure ({','.join(_sorted_unique_run_ids(unscannable_run_ids))})."
+		)
 	_RESULT["marker_occurrences"] = len(occurrences)
 	if not occurrences:
 		_RESULT["status"] = "no_markers"
