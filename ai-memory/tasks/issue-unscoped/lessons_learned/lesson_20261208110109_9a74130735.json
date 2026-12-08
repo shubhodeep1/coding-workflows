@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-08T11:01:09Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=agents.md:2872; cited_path=external check run copilot-pull-request-reviewer (run 48034852677), no repository file; files_touched=.github/workflows/clarify.yml, .github/workflows/plan.yml, agents.md, changelog.d/10929-dependency-wait-park-alert-debug.md, tests/test_plan_clarify_blocked_output.py.",
+  "phase": "review_autofix",
+  "pr_number": 10929,
+  "record_id": "lesson_20261208110109_9a74130735",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check run copilot-pull-request-reviewer (run 48034852677), no repository file",
+    "agents.md",
+    ".github/workflows/clarify.yml",
+    ".github/workflows/plan.yml",
+    "changelog.d/10929-dependency-wait-park-alert-debug.md",
+    "tests/test_plan_clarify_blocked_output.py"
+  ]
+}
