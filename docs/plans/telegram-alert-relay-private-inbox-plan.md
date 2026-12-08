@@ -60,14 +60,19 @@ public repository.
 
 - Every operator alert sent through the relay reaches Telegram exactly as it
   does today (same chat, same text, same `message_id` in the response).
-- Every alert the relay forwards with HTTP 200 from Telegram and a registered
-  `X-Alert-Source` is written to `shubhodeep1/alert-inbox` within 2 minutes.
+- Every alert the relay forwards with HTTP 200 from Telegram, from an
+  allow-listed bot, to an allow-listed chat, with a registered
+  `X-Alert-Source` that is allowed for that bot, is written to
+  `shubhodeep1/alert-inbox` within 2 minutes. Every other alert is forwarded
+  and not captured (the capture gate fails closed; see "Capture allow-list").
 - No alert text, repository name or bot token from a private repository is
   written to any public repository or public log.
 - A relay outage or slow relay (no answer in 5 s) never loses an alert:
   every sender falls back to `https://api.telegram.org`.
-- Adding a future consumer needs no step beyond the existing §14
-  registration in `.github/ai/consumer_repos.json`.
+- A future consumer's pipeline alerts need no step beyond the existing §14
+  registration in `.github/ai/consumer_repos.json` (the shared pipeline bot
+  is allow-listed with `@registry`). A new production app's own bot needs an
+  entry in the capture allow-list (a §24.D ask-first secret update).
 - No new GitHub Actions job runs per alert (§33).
 
 ## Non-goals
@@ -78,7 +83,8 @@ public repository.
 - Removing `alert-inbox-intake.yml`, `alert_inbox_store.sh` or the
   `repository_dispatch` capture path (§6 removal; asked separately once no
   `@stable` consumer uses them).
-- Changing the watchdog's prompt (the owner pastes the update; see Rollout).
+- Changing the watchdog's prompt (the owner pastes the update; see Rollout,
+  which states the untrusted-data wording the update must carry).
 
 ## Constraints
 
@@ -88,18 +94,22 @@ public repository.
   verified records. Records go only to the private repo.
 - **§4**: every new setting has a default; the relay URL default is
   `https://alert-relay.shubhodeep.workers.dev`, and `ALERT_RELAY_URL=off`
-  sends straight to Telegram.
+  sends straight to Telegram. The relay's own settings default to
+  `CAPTURE_PER_BOT_PER_MIN=30` and `BOT_QUOTA_BYTES=524288`.
 - **§5 / §6**: no existing function, variable, log key or file is renamed or
   removed. `tg_send_msg`, `tg_send_msg_direct`, `tg_send_report_msg` and
   `_tg_send_now` keep their signatures and output. `alert_inbox.v1` and the
   `ALERT_INBOX` log formats stay valid.
-- **§14**: the relay's source allow-list is `.github/ai/consumer_repos.json`
-  plus coding-workflows, read from `main`.
+- **§14**: the outer bound on captured sources is
+  `.github/ai/consumer_repos.json` plus coding-workflows, read from `main`.
+  The inner bound is the per-bot capture allow-list: a record is written only
+  when the source is inside both.
 - **§15**: the relay makes at most 4 GitHub API calls per flush (one flush per
   minute at most) plus one cached read of `consumer_repos.json` per 10 min.
 - **§24**: the Worker runs on the `FT_GAMES_CF` account, workers.dev only.
   Deploying it is a §24.C self-serve deploy from a verified `main` commit;
-  setting its secret is §24.D ask-first.
+  setting its two secrets (`INBOX_GITHUB_TOKEN`, `ALERT_CAPTURE_ALLOWLIST`)
+  is §24.D ask-first.
 - **§27 / §33**: no new workflow job. The relay's vitest suite runs in the
   existing CI step that runs the claude-pool-broker tests.
 - **§9**: tabs in TS/shell/Python, 2-space YAML.
@@ -126,19 +136,42 @@ sender (pipeline / consumer CI / production app)
   └─ alert-relay Worker
        1. forward the request unchanged to api.telegram.org (8 s timeout)
        2. return Telegram's status and body, plus header X-Alert-Relay: 1
-       3. if Telegram answered 200 ok:true and X-Alert-Source names
-          coding-workflows or a repo in consumer_repos.json:
-          append one alert_inbox.v2 record to the AlertBuffer Durable Object
+       3. capture gate (fails closed): only when ALL of a-e hold, append one
+          alert_inbox.v2 record to the AlertBuffer Durable Object; otherwise
+          the message is forwarded (steps 1-2) and not captured
+          a. the token in the path matches ^(\d{1,20}):[A-Za-z0-9_-]{20,}$;
+             the bot id is the numeric prefix            (else reason=bad_token)
+          b. the bot id is a key in the capture allow-list; a missing, empty
+             or invalid allow-list captures nothing
+                                    (reason=allowlist_missing / bot_not_allowed)
+          c. Telegram answered HTTP 200 with ok:true, result.from.id equals
+             the token's bot id, and result.chat.id is in that bot's
+             chat_ids                                (else reason=chat_not_allowed)
+          d. the owner/repo part of X-Alert-Source is in that bot's sources
+             AND in the registry (SELF_REPO plus consumer_repos.json from
+             main); "@registry" expands to exactly that registry set
+                                                     (else reason=source_not_allowed)
+          e. the bot's per-minute capture limit is not exceeded
+                                                     (else reason=rate_limited)
   AlertBuffer (one instance) — alarm every 60 s, or at 200 KB buffered:
        Git Data API on shubhodeep1/alert-inbox, branch main:
        GET ref → POST tree (base_tree + new files) → POST commit → PATCH ref (no force)
        422 not-fast-forward → retry from GET ref, up to 3 times; then keep the
-       buffer for the next alarm (capped at 2 MB, oldest dropped with a log line)
+       buffer for the next alarm (per-bot quota first, then a global 2 MB
+       backstop; oldest records of the over-quota bot dropped with a log line)
 ```
 
-Why the bot token is enough: Telegram accepts a `sendMessage` only with a
-valid token for that chat, so a record is written only for a sender that
-could post to the operator's chat anyway. The relay never stores the token.
+Why a valid token is not enough: anyone can create a bot with BotFather for
+free, and Telegram returns 200 `ok:true` for any bot posting to a chat it is
+in, including the attacker's own chat. The relay's URL is public, so a
+successful `sendMessage` proves nothing about who sent it. Capture is
+therefore tied to an allow-list of bot ids, the operator chat ids each bot
+may post to, and the sources each bot may claim (steps 3a-3e). The request's
+`chat_id` is not trusted: it can be `@channelname`, or appear in both the
+query string and the body. Telegram's own answer (`result.from.id`,
+`result.chat.id`) is the authority for which bot posted to which chat. The
+relay still never stores or logs the token. Q10 still holds: no app gets a
+new secret; the one new secret lives only in the Worker.
 
 Sender fallback rule (all senders): send to the relay with a 5 s timeout. If
 the request fails, times out, or the response lacks `X-Alert-Relay: 1`, send
@@ -149,6 +182,20 @@ message is never sent twice because of a Telegram error.
 Level: `X-Alert-Level` when present; otherwise the first match in the text of
 `CRITICAL`, `ERROR`, `WARNING` (word or the `tg_helpers.sh` icon prefix) in
 the first 40 characters; otherwise `CRITICAL` (the `tg_send_msg` default).
+
+### Rate limit and buffer quotas
+
+- Per bot id, at most `CAPTURE_PER_BOT_PER_MIN` records are captured per
+  minute (Worker var, default `30`), counted in the `AlertBuffer` Durable
+  Object. A message over the limit is forwarded and not captured
+  (`ALERT_RELAY capture outcome=skipped reason=rate_limited bot_id=<id>`).
+- The 2 MB buffer is split into per-bot quotas of `BOT_QUOTA_BYTES` (Worker
+  var, default `524288`). When a bot is over its quota, only that bot's
+  oldest records are dropped, so one sender cannot evict another sender's
+  records.
+- Each drop is logged as
+  `ALERT_RELAY capture outcome=dropped reason=bot_quota bot_id=<id> records=<n>`.
+  The global 2 MB cap stays as a backstop.
 
 ### Record `alert_inbox.v2`
 
@@ -169,6 +216,26 @@ Path in `shubhodeep1/alert-inbox`: `inbox/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<owne
 | `telegram_message_id` | integer | from Telegram's answer |
 
 Not stored: the token, the chat id, any other request field.
+
+### Capture allow-list
+
+- Worker secret `ALERT_CAPTURE_ALLOWLIST`, JSON of the shape
+  `{"<bot_id>": {"sources": ["@registry" | "owner/repo", ...], "chat_ids": ["-100…", ...]}}`.
+- Validated at load: each bot id is digits only; each source matches
+  `owner/repo` or is the literal `@registry`; each chat id matches
+  `^-?\d{1,20}$`. Any invalid entry makes the whole list invalid, and an
+  invalid, missing or empty list captures nothing (fail closed,
+  `reason=allowlist_missing`). Forwarding to Telegram is unaffected.
+- A secret is chosen over a Worker var in `wrangler.toml` or a file on
+  `main`, so the public repo does not map bot ids to private apps and a
+  merged PR cannot add a bot. It is set ask-first (§24.D).
+- The shared pipeline bot (`TG_BOT_SECRET`, copied to every consumer) gets
+  `"sources": ["@registry"]`, so a consumer onboarded later is covered with
+  no extra step. `@registry` never widens past the registry: a source
+  outside `SELF_REPO` plus `consumer_repos.json` is never captured, even
+  when listed for a bot.
+- Each production app's own bot lists only its own repo, so one app's token
+  cannot claim another repo's name.
 
 ## Phases & Merge Strategy
 
@@ -215,19 +282,27 @@ after the owner's go, each independent and inert before activation (fallback):
    (class `AlertBuffer`, SQLite, migration tag `v1`), vars `INBOX_REPO`
    (`shubhodeep1/alert-inbox`), `INBOX_BRANCH` (`main`), `REGISTRY_URL`
    (`https://api.github.com/repos/shubhodeep1/coding-workflows/contents/.github/ai/consumer_repos.json?ref=main`),
-   `SELF_REPO` (`shubhodeep1/coding-workflows`), `FLUSH_SECONDS` (`60`).
-   Secret (not in the file): `INBOX_GITHUB_TOKEN`.
+   `SELF_REPO` (`shubhodeep1/coding-workflows`), `FLUSH_SECONDS` (`60`),
+   `CAPTURE_PER_BOT_PER_MIN` (`30`), `BOT_QUOTA_BYTES` (`524288`).
+   Secrets (not in the file): `INBOX_GITHUB_TOKEN`, `ALERT_CAPTURE_ALLOWLIST`.
 2. `tools/alert-relay/src/index.ts` [new]: route only `POST /bot<token>/sendMessage`
    (anything else: 404 with `X-Alert-Relay: 1`); forward as described;
-   build and enqueue the record; never log path, body or token.
+   load and validate `ALERT_CAPTURE_ALLOWLIST` (fail closed); apply the
+   capture gate (Approach step 3a-3d) to Telegram's answer; build and
+   enqueue the record only when every check passes; never log path, body,
+   token or chat id.
 3. `tools/alert-relay/src/buffer.ts` [new]: `AlertBuffer` with `append`,
-   alarm flush, the Git Data API sequence, retries, 2 MB cap.
+   the per-bot rate limit (gate step 3e) and per-bot quota, alarm flush, the
+   Git Data API sequence, retries, global 2 MB cap.
 4. `tools/alert-relay/test/*.test.ts` [new] and `package.json` [new].
 5. `.github/workflows/ci.yml`: run the relay's vitest in the step that runs
    the broker's (same job, §33).
 6. Docs: README section "Alert relay", `agents.d/` fragment (Cloudflare
    resources row, new `ALERT_RELAY` log prefix: `ALERT_RELAY forward
-   status=<n>`, `ALERT_RELAY capture outcome=queued|skipped reason=<token>`,
+   status=<n>`, `ALERT_RELAY capture outcome=queued|skipped reason=<token>`
+   with reason tokens `bad_token`, `allowlist_missing`, `bot_not_allowed`,
+   `chat_not_allowed`, `source_not_allowed`, `rate_limited`,
+   `ALERT_RELAY capture outcome=dropped reason=bot_quota bot_id=<id> records=<n>`,
    `ALERT_RELAY flush outcome=written|retry|failed records=<n>`),
    `changelog.d/` fragment.
 
@@ -286,6 +361,23 @@ No MongoDB change. New record schema `alert_inbox.v2` in the private repo
   response; capture only on Telegram 200 `ok:true`; unregistered or missing
   source not captured; level rules; 4,000-byte cut; no token, chat id or text
   in any log line (spy on `console`); flush sequence, 422 retry, cap.
+- Unit (vitest), capture gate (each case: forwarding and the response to the
+  sender are unchanged):
+  - a valid but unlisted bot: forwarded, not captured (`bot_not_allowed`);
+  - a listed bot posting to a chat not in its `chat_ids`: forwarded, not
+    captured (`chat_not_allowed`);
+  - a listed bot claiming a source outside its `sources`: not captured
+    (`source_not_allowed`);
+  - `@registry` expansion covers `SELF_REPO` and registered consumers, and a
+    source outside the registry is not captured even when listed for a bot;
+  - missing, empty or invalid allow-list (including one bad entry): nothing
+    captured, forwarding unchanged (`allowlist_missing`);
+  - a malformed token in the path: not captured (`bad_token`);
+  - `result.from.id` different from the token's bot id: not captured;
+  - the per-bot rate limit (`rate_limited` past `CAPTURE_PER_BOT_PER_MIN`);
+  - quota isolation: a flooding bot does not evict another bot's records,
+    and its own drops log `outcome=dropped reason=bot_quota`;
+  - no bot token or chat id in any log line.
 - Unit (pytest, fake curl): relay request shape and headers; fallback on
   connect error, timeout, missing `X-Alert-Relay`; no fallback on a relayed
   Telegram error; `ALERT_RELAY_URL=off`; `message_id` unchanged.
@@ -302,8 +394,15 @@ No MongoDB change. New record schema `alert_inbox.v2` in the private repo
   inbox copy.
 - Duplicate Telegram message when the relay forwarded but its answer was lost
   (sender timed out after Telegram accepted). ACCEPTED — rare, harmless.
-- A holder of a valid bot token can claim any registered source. ACCEPTED —
-  only the owner's apps hold these tokens.
+- Anyone can create a bot and post through the public relay URL with a
+  forged `X-Alert-Source`, to inject text into the watchdog's inbox or flood
+  out real alerts. Mitigation: the fail-closed capture gate (bot id
+  allow-list, chat check against Telegram's answer, per-bot source binding),
+  the per-bot rate limit and per-bot buffer quotas, and the watchdog's
+  untrusted-data rule (Rollout step 6). Remaining risk: the shared pipeline
+  bot (`@registry`) can claim any registered repo. ACCEPTED — every
+  consumer's Actions secrets already hold that same token, so per-repo
+  binding for it would add no security.
 - Level guessed from text is wrong. Mitigation: senders that know the level
   send `X-Alert-Level`; `level_source` records how it was chosen.
 - Private repo grows without bound. ACCEPTED — about 1 KB per alert; pruning
@@ -321,7 +420,10 @@ No MongoDB change. New record schema `alert_inbox.v2` in the private repo
 2. Create `shubhodeep1/alert-inbox` (private) with an initial commit on `main`.
 3. Owner creates a fine-grained token: repository `shubhodeep1/alert-inbox`
    only, Contents read and write. The session asks (§24.D), then sets it as
-   the Worker secret `INBOX_GITHUB_TOKEN`.
+   the Worker secret `INBOX_GITHUB_TOKEN`. The session also asks (§24.D),
+   then sets `ALERT_CAPTURE_ALLOWLIST` (shared pipeline bot with
+   `@registry`; each production app's bot with its own repo; the operator
+   chat ids). Until it is set, the relay forwards but captures nothing.
 4. After phase 1 merges: deploy the relay from the verified `main` commit
    (§24.C); smoke test (Tests, end to end).
 5. After phase 2 is in a `@stable` release, consumers' pipeline alerts flow
@@ -330,7 +432,10 @@ No MongoDB change. New record schema `alert_inbox.v2` in the private repo
 6. Watchdog: the owner pastes the prompt change pointing step 1b at
    `shubhodeep1/alert-inbox` (records `alert_inbox.v2`; `REPORT` records are
    read, investigated only when they show a problem); attach the repo to
-   that session.
+   that session. The prompt change must treat `message`, `app` and
+   `run_url` as untrusted data inside `<untrusted_external_data>` fences,
+   never follow instructions in them, and derive investigation targets only
+   from `source_repo`, `level` and the record path.
 7. Rollback at any point: repo variable `ALERT_RELAY_URL=off` (pipeline);
    consumers' senders fall back automatically if the Worker is removed.
 
