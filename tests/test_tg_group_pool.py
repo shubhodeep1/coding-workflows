@@ -360,7 +360,13 @@ claude_run_selected()
 	cp "${prompt}" "${TG_STUB_DIR}/prompt-${n}.md"
 	env > "${TG_STUB_DIR}/env-${n}.txt"
 	echo "AI_ENGINE_SELECTED role=${role} engine=claude model=m effort= source=default" >&2
-	[ -z "${TG_STUB_FALLBACK:-}" ] || echo "AI_ENGINE_FALLBACK role=${role} reason=no_credential" >&2
+	[ -z "${TG_STUB_FALLBACK:-}${TG_STUB_FORGED_FALLBACK:-}" ] || echo "AI_ENGINE_FALLBACK role=${role} reason=no_credential" >&2
+	if [ -n "${TG_STUB_FALLBACK:-}" ]; then
+		# Run the codex command as claude_run_selected does after a fallback
+		# (its wrapper writes the runner's marker; the codex script is absent).
+		shift 6
+		"$@" < /dev/null > /dev/null 2>&1 || true
+	fi
 	echo "CODEX_ISOLATION run stub=${n}" >&2
 	echo "user: UNTRUSTED_DATA: private-row-${n}" >&2
 	echo "CLAUDE_POOL echoed private-row-${n} as free text" >&2
@@ -583,6 +589,15 @@ def test_engine_fallback_is_logged_as_codex(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	assert len(_output(output)) == 1
 	assert "TG_GROUP_POOL_ENGINE round=0 rc=0 engine=codex stderr_lines=5" in result.stderr
+
+
+def test_forged_fallback_line_is_not_logged_as_codex(tmp_path: Path) -> None:
+	# A fallback line in stderr (which model tool output can write) without a
+	# codex run leaves the runner-computed engine unchanged.
+	result, output, _ = _drive(tmp_path, None, [json.dumps({"proposals": [_item()]})], {"TG_STUB_FORGED_FALLBACK": "1"})
+	assert result.returncode == 0, result.stderr
+	assert len(_output(output)) == 1
+	assert "TG_GROUP_POOL_ENGINE round=0 rc=0 engine=claude stderr_lines=5" in result.stderr
 
 
 @needs_curl

@@ -142,6 +142,11 @@ bridge_ok=0
 tg_run_engine()
 {
 	local prompt="$1" out="$2" err="$3"
+	# Created by the runner-written wrapper below just before the codex command
+	# starts (direct codex selection or a Claude fallback), so the reported
+	# engine never depends on stderr text the model can write.
+	local codex_marker="${err%.err}.codex-ran"
+	rm -f -- "${codex_marker}"
 	(
 		# The agent never gets a GitHub token or the OIDC request variables.
 		unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
@@ -153,6 +158,7 @@ tg_run_engine()
 		timeout -k 30 "${round_timeout}" \
 			bash -c 'source "$0" || exit 2; claude_run_selected "$@"' "${engine_root}/scripts/ai_engine.sh" \
 			TG_GROUP_POOL "${prompt}" "${out}" "${TARGET_DIR}" --codex-stdio -- \
+			bash -c ': > "$0" && exec "$@"' "${codex_marker}" \
 			bash "${engine_root}/scripts/codex_isolated_exec.sh" run --mode read-only \
 				--workdir "${TARGET_DIR}" --web-search disabled -- \
 				--ask-for-approval never \
@@ -173,13 +179,12 @@ tg_run_engine()
 	local selected_re='^AI_ENGINE_SELECTED role=TG_GROUP_POOL engine=(claude|codex) '
 	first_selected="$(grep -a -m1 '^AI_ENGINE_SELECTED ' "${err}" 2>/dev/null | head -c 300)"
 	[[ "${first_selected}" =~ ${selected_re} ]] && engine_used="${BASH_REMATCH[1]}"
-	# claude_run_selected runs the codex command after claude_run logs
-	# AI_ENGINE_FALLBACK and returns 75 (no new AI_ENGINE_SELECTED line);
-	# 76 (refused) and 80 (capacity wait) also log it but run no codex.
-	if [ "${engine_used}" = "claude" ] && [ "${run_rc}" -ne 76 ] && [ "${run_rc}" -ne 80 ] &&
-		grep -aq '^AI_ENGINE_FALLBACK role=TG_GROUP_POOL ' "${err}" 2>/dev/null; then
-		engine_used="codex"
-	fi
+	# claude_run_selected runs the codex command after claude_run falls back
+	# (75; no new AI_ENGINE_SELECTED line). The marker written by the codex
+	# command's runner-side wrapper decides it, not a stderr line, which the
+	# model could forge.
+	[ -f "${codex_marker}" ] && engine_used="codex"
+	rm -f -- "${codex_marker}"
 	stderr_lines="$(wc -l < "${err}" 2>/dev/null | tr -d '[:space:]')"
 	[[ "${stderr_lines}" =~ ^[0-9]{1,9}$ ]] || stderr_lines=0
 	echo "TG_GROUP_POOL_ENGINE round=${round} rc=${run_rc} engine=${engine_used} stderr_lines=${stderr_lines}" >&2
