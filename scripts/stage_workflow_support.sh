@@ -911,14 +911,16 @@ stage_self_repo_validation_renderer_entry()
 # SUPPORT_PRIMARY_ROOT, never the per-file main fallback, so a main renderer
 # is never paired with that ref's templates. This pairs the renderer with
 # every template the ref supplies; a template the ref lacks still falls back
-# per file, as before. When that ref has no renderer (an older pin), the
+# per file, as before. When the support tree has no renderer, the
 # earlier preserve rule applies unchanged: it keeps a regular consumer copy,
 # and when the consumer has none it keeps that rule's per-file main fallback
-# (templates the older ref lacks come from main the same way). The
+# (templates that support tree lacks come from main the same way). The
 # destination guard matches the self-repo function above
 # and runs before either branch, so a symlinked or non-file renderer path
-# fails closed on older pins too instead of being chmod'ed through and later
-# run on the host.
+# fails closed even when the support tree has no renderer, instead of being
+# chmod'ed through and later run on the host. This helper runs from the
+# commit the consumer's validate.yml wrapper pins, so a consumer on a pin
+# from before this change keeps the old helper, without this check.
 stage_consumer_validation_renderer_entry()
 {
 	local repo_path="$1"
@@ -928,8 +930,8 @@ stage_consumer_validation_renderer_entry()
 
 	# Refuse a symlink at any component (e.g. a checked-out `scripts`
 	# symlink), so mkdir/cp/chmod cannot write outside the validation
-	# workspace. Runs before both branches below (ref copy and older-pin
-	# preserve).
+	# workspace. Runs before both branches below (ref copy, and the
+	# preserve rule when the support tree has no renderer).
 	inspected_consumer_renderer_path="${repo_path}"
 	while :; do
 		if [ -L "${inspected_consumer_renderer_path}" ]; then
