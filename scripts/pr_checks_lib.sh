@@ -1203,6 +1203,73 @@ _pr_merge_open_guard_release_lease()
 	return 0
 }
 
+# Issue #10888: `_merge_lease_release_hold_holder <pr> <base> <head>
+# <hold_reason> <mode>`. A PR that _merge_lease_gate makes wait on the
+# `.claude` live-copy hold (hold_reason claude_live_copy_hold or
+# claude_live_copy_unknown) gives back the lease slot it already holds;
+# before, it kept the slot until the TTL (#10809 blocked four PRs for 8
+# hours). Same read / row removal / writers / one compare-and-swap retry as
+# _pr_merge_open_guard_release_lease, plus the tick's revoke skip entry
+# `<pr>:<head>:revoked_<hold_reason>`: revoked_claude_live_copy_hold is hard
+# (the head stays parked until a new push), revoked_claude_live_copy_unknown
+# is soft (the tick's eligibility check retries it). A PR that holds no row
+# is a no-op with no write. Only with MERGE_LEASE_REVOKE_ENABLED on (without
+# it no skip entry is written, so the head could not be parked). Logs
+# `MERGE_LEASE ... outcome=released reason=<hold_reason>` when it released.
+# Fails open: a read or write failure only warns (the tick or the TTL frees
+# the slot). Always returns 0. API: 1-2 reads plus at most 2 writes.
+_merge_lease_release_hold_holder()
+{
+	local rhh_pr="${1:-}" rhh_base="${2:-}" rhh_head="${3:-}" rhh_reason="${4:-}" rhh_mode="${5:-}"
+	local rhh_attempt rhh_rc rhh_rows rhh_row rhh_skip_head rhh_token rhh_acquired
+	[[ "${rhh_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	case "${rhh_reason}" in
+		claude_live_copy_hold|claude_live_copy_unknown) ;;
+		*) return 0 ;;
+	esac
+	_merge_lease_revoke_enabled || return 0
+	_merge_lease_valid_base "${rhh_base}" || return 0
+	for rhh_attempt in 1 2; do
+		rhh_rc=0
+		_merge_lease_read "${rhh_base}" || rhh_rc=$?
+		if [ "${rhh_rc}" -eq 2 ]; then
+			return 0
+		elif [ "${rhh_rc}" -ne 0 ]; then
+			echo "::warning::Could not read the merge lease on ${rhh_base} to release it for PR #${rhh_pr} (${rhh_reason}); the merge-train tick or the TTL frees it."
+			return 0
+		fi
+		[ "${MERGE_LEASE_STATE:-}" = "held" ] || return 0
+		rhh_rc=0
+		# Every holder row of the record (live or expired); a single-holder
+		# record is its one row, so this covers both record shapes.
+		rhh_rows="${MERGE_LEASE_HOLDER_ALL_ROWS:-}"
+		rhh_row="$(_merge_lease_holder_row "${rhh_pr}" "${rhh_rows}")"
+		[ -n "${rhh_row}" ] || return 0
+		rhh_acquired="$(printf '%s\n' "${rhh_row}" | awk '{ print $4 }')"
+		# Skip head as on the tick's revoke: the gate's head, else the row's.
+		rhh_skip_head="${rhh_head}"
+		[[ "${rhh_skip_head}" =~ ^[0-9a-f]{40}$ ]] || rhh_skip_head="$(printf '%s\n' "${rhh_row}" | awk '{ print $2 }')"
+		if [[ "${rhh_skip_head}" =~ ^[0-9a-f]{40}$ ]]; then
+			rhh_token="$(_merge_lease_skip_release_token "${rhh_pr}" "${rhh_skip_head}" "revoked_${rhh_reason}")" || rhh_token=""
+			MERGE_LEASE_SKIPS="$(printf '%s\n%s\n' "${MERGE_LEASE_SKIPS:-}" "${rhh_pr}:${rhh_skip_head}:${rhh_token:-revoked_${rhh_reason}}" | sed '/^$/d')"
+		fi
+		rhh_rows="$(_merge_lease_rows_without "${rhh_pr}" "${rhh_rows}")"
+		if [ -z "${rhh_rows}" ]; then
+			_merge_lease_write "${rhh_base}" released "${rhh_pr}" "${MERGE_LEASE_HEAD:-}" "" || rhh_rc=$?
+		else
+			_merge_lease_write_holders "${rhh_base}" "${rhh_rows}" || rhh_rc=$?
+		fi
+		if [ "${rhh_rc}" -eq 0 ]; then
+			_merge_lease_log "${rhh_pr}" "${rhh_base}" "${rhh_mode}" released "${rhh_reason}"
+			_merge_lease_metric released "${rhh_base}" "${rhh_pr}" "${rhh_mode}" "${rhh_reason}" "$(_merge_lease_metric_hold_seconds "${rhh_acquired:-0}" 2>/dev/null)" "" "${rhh_pr}" || true
+			return 0
+		fi
+		[ "${rhh_rc}" -eq 3 ] || break
+	done
+	echo "::warning::Could not release the merge lease on ${rhh_base} for PR #${rhh_pr} (${rhh_reason}); the merge-train tick or the TTL frees it."
+	return 0
+}
+
 # ---------------------------------------------------------------------------
 # Required-checks wait before enabling auto-merge (2026-10-09).
 #
@@ -5358,11 +5425,32 @@ _claude_live_copy_hold_eval()
 		CLAUDE_LIVE_COPY_HOLD_REASON="invalid_base"
 		return 2
 	fi
-	if ! ce_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-hold.XXXXXX" 2>/dev/null)" \
-		|| ! git init -q --bare "${ce_dir}" >/dev/null 2>&1 \
-		|| ! git --git-dir="${ce_dir}" remote add origin "${ce_server%/}/${ce_repo}.git" >/dev/null 2>&1; then
+	# Issue #10888: the three init steps run one at a time so a
+	# probe_init_failed names its failing stage, exit code and error text
+	# (CLAUDE_LIVE_COPY_HOLD_PROBE_*; _claude_live_copy_premerge_hold prints
+	# them). None of the three commands takes a token.
+	local ce_init_out="" ce_init_rc=0 ce_init_stage=""
+	ce_init_out="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-hold.XXXXXX" 2>&1)" || ce_init_rc=$?
+	if [ "${ce_init_rc}" -eq 0 ] && [ -n "${ce_init_out}" ] && [ -d "${ce_init_out}" ]; then
+		ce_dir="${ce_init_out}"
+		ce_init_out="$(git init -q --bare "${ce_dir}" 2>&1 >/dev/null)" || ce_init_rc=$?
+		if [ "${ce_init_rc}" -ne 0 ]; then
+			ce_init_stage="init"
+		else
+			ce_init_out="$(git --git-dir="${ce_dir}" remote add origin "${ce_server%/}/${ce_repo}.git" 2>&1 >/dev/null)" || ce_init_rc=$?
+			[ "${ce_init_rc}" -eq 0 ] || ce_init_stage="remote_add"
+		fi
+	else
+		ce_init_stage="mktemp"
+		[ "${ce_init_rc}" -ne 0 ] || ce_init_rc=1
+	fi
+	if [ -n "${ce_init_stage}" ]; then
 		[ -n "${ce_dir}" ] && rm -rf -- "${ce_dir}"
 		CLAUDE_LIVE_COPY_HOLD_REASON="probe_init_failed"
+		CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE="${ce_init_stage}"
+		CLAUDE_LIVE_COPY_HOLD_PROBE_RC="${ce_init_rc}"
+		# One line (CR/LF become spaces), URL userinfo redacted, at most 300 bytes.
+		CLAUDE_LIVE_COPY_HOLD_PROBE_ERR="$(printf '%s' "${ce_init_out}" | tr '\r\n' '  ' | sed -E 's#://[^/@ ]*@#://***@#g' | head -c 300)" || true
 		return 2
 	fi
 	# Call-scoped: _pr_mt_git_fetch fetches into this repository only.
@@ -5571,6 +5659,9 @@ _claude_live_copy_premerge_hold()
 	CLAUDE_LIVE_COPY_HOLD_PATHS=""
 	CLAUDE_LIVE_COPY_HOLD_INHERITED=0
 	CLAUDE_LIVE_COPY_HOLD_OMITTED=0
+	CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE=""
+	CLAUDE_LIVE_COPY_HOLD_PROBE_RC=""
+	CLAUDE_LIVE_COPY_HOLD_PROBE_ERR=""
 	[ "${ch_mode}" = "apply" ] || ch_mode="check"
 	if ! _claude_live_copy_hold_enabled; then
 		CLAUDE_LIVE_COPY_HOLD_OUTCOME="disabled"
@@ -5666,6 +5757,11 @@ _claude_live_copy_premerge_hold()
 	[[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" =~ ^[0-9]+$ ]] && ch_count=$((ch_count + CLAUDE_LIVE_COPY_HOLD_OMITTED))
 	_claude_live_copy_hold_log "${ch_pr}" "${ch_head}" "${ch_mode}" "${ch_count}" "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" \
 		"${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" "${CLAUDE_LIVE_COPY_HOLD_REASON}"
+	# Issue #10888: a probe_init_failed names its failing stage (err= last:
+	# it may hold spaces). Set only by a fresh eval, so once per pr:head.
+	if [ -n "${CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE}" ]; then
+		echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE pr=${ch_pr} stage=${CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE} rc=${CLAUDE_LIVE_COPY_HOLD_PROBE_RC:-?} err=${CLAUDE_LIVE_COPY_HOLD_PROBE_ERR}" >&2
+	fi
 	if [ "${ch_rc}" = "1" ] && [ "${ch_mode}" = "apply" ] && [ -z "${_CLAUDE_LIVE_COPY_HOLD_APPLIED[${ch_key}]+set}" ]; then
 		if _claude_live_copy_premerge_hold_apply "${ch_pr}" "${ch_head}" "${ch_auto_merge}" "${ch_labels}"; then
 			_CLAUDE_LIVE_COPY_HOLD_APPLIED[${ch_key}]=1
@@ -7185,7 +7281,9 @@ _merge_lease_gate()
 	# Issue #10612: a PR whose template change left a `.claude/` live copy
 	# behind (or whose check failed) waits, labelled like the final_ci_pending
 	# wait, in update and merge mode, before any record read: it never takes
-	# or uses a lease slot. Check mode only; the tick (apply mode) posts the
+	# a lease slot, and a PR that already holds a slot gives it back (issue
+	# #10888; after the label, so the tick sees a queued waiter). Check mode
+	# only; the tick (apply mode) posts the
 	# visible hold. Outside the sync repository no API call; inside it, the
 	# PR's file list (reused from the freshness check or the train when they
 	# already read it, else one pulls/<n>/files read per PR per process).
@@ -7200,6 +7298,17 @@ _merge_lease_gate()
 			_merge_lease_log "${lease_pr}" "${lease_base}" "${lease_mode}" wait "${MERGE_LEASE_REASON}"
 			_merge_lease_metric wait "${lease_base}" "${lease_pr}" "${lease_mode}" "${MERGE_LEASE_REASON}" || true
 			_merge_lease_label_wait "${lease_pr}"
+			if declare -F _merge_lease_release_hold_holder >/dev/null 2>&1; then
+				# The release re-reads the record, which resets the record
+				# globals: callers keep seeing exactly the wait values.
+				local lease_hold_outcome="${MERGE_LEASE_OUTCOME}" lease_hold_reason="${MERGE_LEASE_REASON}"
+				local lease_hold_blocker="${MERGE_LEASE_BLOCKER}" lease_hold_holder="${MERGE_LEASE_PR:-}"
+				_merge_lease_release_hold_holder "${lease_pr}" "${lease_base}" "${lease_head}" "${MERGE_LEASE_REASON}" "${lease_mode}" || true
+				MERGE_LEASE_OUTCOME="${lease_hold_outcome}"
+				MERGE_LEASE_REASON="${lease_hold_reason}"
+				MERGE_LEASE_BLOCKER="${lease_hold_blocker}"
+				MERGE_LEASE_PR="${lease_hold_holder}"
+			fi
 			return 1
 		fi
 	fi
