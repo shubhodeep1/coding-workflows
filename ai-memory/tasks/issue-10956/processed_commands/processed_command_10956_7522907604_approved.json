@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10956_7522907604_approved",
   "issue_number": 10956,
   "metadata": {
+    "branch": "ai/issue-10956",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "changelog.d/10956-orchestrate-poll-group-four-steps.md",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 10956,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10956",
+    "pr_number": 10961,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10961",
+    "run_attempt": "1",
+    "run_id": "48101970787",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48101970787"
   },
   "run_attempt": 1,
   "run_id": "48101970787",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-08T16:34:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-08T17:04:28Z",
   "workflow": "implement"
 }
