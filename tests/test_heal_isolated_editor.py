@@ -1184,7 +1184,9 @@ def test_implement_workflow_maps_exit_43_to_repro_not_fixed() -> None:
 	assert workflow.count(block_43) == 1
 	assert workflow.index(block_42) < workflow.index(block_43)
 	assert "          WORKFLOW_HEAL_REPRODUCE_ENABLED: ${{ vars.WORKFLOW_HEAL_REPRODUCE_ENABLED || 'false' }}\n" in workflow
-	assert len(workflow.encode()) < 480_000
+	# GitHub's size limit applies to the workflow file on disk; the expanded
+	# text inlines step bodies moved to scripts/ precisely to stay under it.
+	assert (ROOT / ".github/workflows/implement.yml").stat().st_size < 480_000
 	runner = (ROOT / "scripts/heal_isolated_implement.sh").read_text()
 	assert "exit 43" in runner and 'WORKFLOW_HEAL_REPRODUCE_ENABLED:-false' in runner
 
