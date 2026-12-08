@@ -5,13 +5,26 @@
   "entry_id": "processed_command_10928_7511311020_approved",
   "issue_number": 10928,
   "metadata": {
+    "branch": "ai/issue-10928",
+    "changed_files": [
+      "agents.d/10928-heal-dedup-run-id-search.md",
+      "changelog.d/10928-heal-dedup-run-id-search.md",
+      "scripts/workflow_failure_heal_intake.sh",
+      "tests/test_heal_intake_dedup_gate.py",
+      "tests/test_workflow_failure_heal.py"
+    ],
+    "issue_number": 10928,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10928",
+    "pr_number": 10936,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10936",
+    "run_attempt": "1",
+    "run_id": "48022482801",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48022482801"
   },
   "run_attempt": 1,
   "run_id": "48022482801",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-08T08:48:28Z",
+  "status": "completed",
+  "timestamp": "2026-12-08T09:48:20Z",
   "workflow": "implement"
 }
