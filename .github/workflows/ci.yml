@@ -1953,7 +1953,7 @@ jobs:
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
     # Since #10894 the step runs 3 of its 9 modules; the rest run on
-    # tests-system-python legs 24 and 14.
+    # tests-system-python legs 24 and 15.
     # Since #10884 the self-test step runs on leg 14 and leg 7 runs leg 14's
     # two moved steps, so the moved steps run on legs 0-13 and 15-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
@@ -2027,9 +2027,9 @@ jobs:
       # and test_promote_candidate_follow.py run in "Promote cycle unit tests
       # (moved part 1)" on tests-system-python leg 24, and
       # test_auto_release_stable.py and test_rollback_stable.py in "Promote
-      # cycle unit tests (moved part 2)" on leg 14. The split balances test
+      # cycle unit tests (moved part 2)" on leg 15. The split balances test
       # function counts (169/180/152), not measured times: that run's step
-      # timings were not read. If budget-watch flags leg 24 or leg 14, read
+      # timings were not read. If budget-watch flags leg 24 or leg 15, read
       # that run's step timings and move single modules between the three
       # groups. Name, sharding and failure handling unchanged.
       - name: Promote cycle and blocked-verdict unit tests
@@ -3323,7 +3323,7 @@ jobs:
     # Anthropic relay steps after their shard (moved from
     # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
     # one step per leg.
-    # Since #10894, legs 24 and 14 also run parts 1 and 2 of the promote-cycle
+    # Since #10894, legs 24 and 15 also run parts 1 and 2 of the promote-cycle
     # step after their shard (moved from tests-promote-stall-and-review,
     # 16m34s of 20 minutes, run 47935199474).
     # #10459: the repository owner raised this job's limit from 20 to 30
@@ -5641,12 +5641,16 @@ jobs:
       # modules were split into three groups by test function count (169, 180
       # and 152), not by measured time: that run's step timings were not read.
       # Part 1 (180 tests) runs once, after leg 24's shard (8m09s in that run,
-      # the most headroom); part 2 (152 tests) after leg 14's (9m29s). Each
-      # leg then carries three guarded steps, the #10662 cap. If budget-watch
-      # flags leg 24 or leg 14, read that run's step timings and move single
-      # modules between the three groups. Each body is the kept step's body
-      # with its own module list, a pcm_ variable prefix, its own /tmp stem
-      # and a "part N" label; sharding and failure handling are unchanged.
+      # the most headroom); part 2 (152 tests) after leg 15's (12m50s). Leg
+      # 14 (9m29s in that run) is not used: since #10884 it runs the ~7.5
+      # minute validation self-test step and takes no other guarded step.
+      # Leg 29 is not used either: it carries a #10628 step, whose cap is two
+      # guarded steps per leg. Each leg then carries three guarded steps, the
+      # #10662 cap. If budget-watch flags leg 24 or leg 15, read that run's
+      # step timings and move single modules between the three groups. Each
+      # body is the kept step's body with its own module list, a pcm_ variable
+      # prefix, its own /tmp stem and a "part N" label; sharding and failure
+      # handling are unchanged.
       # This job runs them on /usr/bin/python3 instead of the pinned 3.12.
       - name: Promote cycle unit tests (moved part 1)
         if: strategy.job-index == 24
@@ -5728,7 +5732,7 @@ jobs:
           fi
 
       - name: Promote cycle unit tests (moved part 2)
-        if: strategy.job-index == 14
+        if: strategy.job-index == 15
         run: |
           set -euo pipefail
           pcm_shards=4

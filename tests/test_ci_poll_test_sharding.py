@@ -1931,7 +1931,7 @@ class MovedReleaseStepsContractTest(unittest.TestCase):
 # step on to tests-system-python, guarded to one leg (MOVED_PROMOTE_10432_STEPS).
 MOVED_POLL_GROUP_TWO_STEPS = {
 	# #10894 split this step's modules: the three below stay; the others run
-	# on tests-system-python legs 24 and 14 (MOVED_PROMOTE_10894_STEPS).
+	# on tests-system-python legs 24 and 15 (MOVED_PROMOTE_10894_STEPS).
 	"Promote cycle and blocked-verdict unit tests": (
 		"tests-promote-stall-and-review",
 		(
@@ -6244,7 +6244,7 @@ class PromoteCycleStepContractTest(unittest.TestCase):
 	or records no exit code must fail the step. Budget-watch issue #8278 moved
 	it, unchanged, to `tests-promote-stall-and-review`. Budget-watch issue
 	#10894 split its modules: three stay here, the other six run on
-	tests-system-python legs 24 and 14 (MovedPromote10894StepsContractTest).
+	tests-system-python legs 24 and 15 (MovedPromote10894StepsContractTest).
 	"""
 
 	def setUp(self) -> None:
@@ -9136,14 +9136,16 @@ class MovedHooks10776StepsContractTest(unittest.TestCase):
 # the other two run as new steps, each guarded to one tests-system-python leg:
 # step name -> (leg, module paths its body names). Each moved body is the kept
 # body with its own module list, a pcm_ variable prefix, its own /tmp stem and
-# a "part N" label. If budget-watch flags leg 24 or 14, move single modules
+# a "part N" label. If budget-watch flags leg 24 or 15, move single modules
 # between the three groups from that run's step timings.
 PROMOTE_10894_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10894_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 PROMOTE_10894_SETUP_STEP = "Install Python CI dependencies"
 PROMOTE_10894_SHARD_STEP = "System-Python test shard"
 PROMOTE_10894_SOURCE_TIMEOUT_MINUTES = 20
-# Legs 24 and 14 each carried two guarded steps before; this adds one each.
+# Legs 24 and 15 each carried two guarded steps before; this adds one each.
+# Leg 14 runs only the validation self-test step since #10884, and leg 29
+# carries a #10628 step whose cap is two guarded steps, so neither is used.
 PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG = 3
 PROMOTE_10894_ORIGINAL_MODULES = (
 	"tests/test_promote_main_cycle.py",
@@ -9173,7 +9175,7 @@ MOVED_PROMOTE_10894_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 		),
 	),
 	"Promote cycle unit tests (moved part 2)": (
-		14,
+		15,
 		(
 			"tests/test_auto_release_stable.py",
 			"tests/test_rollback_stable.py",
