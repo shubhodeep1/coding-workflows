@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-12-08T01:54:01Z",
+  "issue_number": 10877,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/unblock_judge.sh:2655; cited_path=scripts/check_triage_resolution.py; files_touched=agents.d/10877-triage-fixup-project-route.md, changelog.d/10877-triage-fixup-project-route.md, scripts/orchestrate_poll_process.sh, scripts/unblock_actions.py, scripts/unblock_judge.sh, tests/test_unblock_judge.py, tests/test_unblock_scan.py.",
+  "phase": "review_autofix",
+  "pr_number": 10880,
+  "record_id": "lesson_20261208015401_dbfe18dd0e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/check_triage_resolution.py",
+    "scripts/unblock_judge.sh",
+    "agents.d/10877-triage-fixup-project-route.md",
+    "changelog.d/10877-triage-fixup-project-route.md",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/unblock_actions.py",
+    "tests/test_unblock_judge.py",
+    "tests/test_unblock_scan.py"
+  ]
+}
