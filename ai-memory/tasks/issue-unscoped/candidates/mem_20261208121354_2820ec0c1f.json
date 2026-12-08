@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Each invalid reply\" should log \"the first 200 characters of the reply, reduced to log-safe characters by `_log_value`.\"\n  expected_change_site: scripts/issue_dedup_gate.py, run_check invalid-reply diagnostic\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: scripts/issue_dedup_gate.py lines 1237-1238 log reply_bytes and reply_sha and store the reply in a private file, with no excerpt logged. The PR description still specifies the excerpt. Severity stated: NIT.\n- requirement: \"When a reply is invalid and a read round is still left,\" append the rejection details and ask again.\n  expected_change_site: scripts/issue_dedup_gate.py, run_check schema-retry condition\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: scripts/issue_dedup_gate.py lines 1243-1244 also require at least ENGINE_MIN_SECONDS to remain, so the retry is skipped when a read round remains but less time is available. Severity stated: NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"Each invalid reply\" should log \"the first 200 characters of the reply, reduced to log-safe characters by `_log_value`.\"\n  Expected change site: `scripts/issue_dedup_gate.py`, `run_check` invalid-reply diagnostic.\n  Evidence of absence: The implementation logs `reply_bytes` and `reply_sha` at lines 1237-1238 and stores the reply in a private file; it does not log an excerpt. The PR description still specifies the excerpt.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Requirement: \"When a reply is invalid and a read round is still left,\" append the rejection details and ask again.\n  Expected change site: `scripts/issue_dedup_gate.py`, `run_check` schema-retry condition.\n  Evidence of absence: The retry condition at lines 1243-1244 also requires at least `ENGINE_MIN_SECONDS` to remain. If a read round remains but less time is available, the retry is skipped, contrary to the stated condition.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "59628f10948290d1b9ac74ba149b20b26def6225d0a61895a021064d723a2ddb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10926,
+    "run_id": "48049962608",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48049962608",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208121354_2820ec0c1f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10926,
+    "run_id": "48049962608"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T12:13:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
