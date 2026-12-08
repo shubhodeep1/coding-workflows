@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIn the judge prompt context, list every PR the item's trusted comments or timeline cross-reference, with state, merged, merged_at and base branch.\u201d\n  expected_change_site: `scripts/unblock_judge.sh` (`UNBLOCK_OWN_PR_GRAPHQL_QUERY` and `unblock_resolve_cross_ref_prs`), with parsing in `scripts/unblock_actions.py`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The query at `scripts/unblock_judge.sh:2834` selects only `CROSS_REFERENCED_EVENT` timeline items, and the collector at `scripts/unblock_judge.sh:3008-3039` parses only that response. Item comments are fetched, but no code extracts PR references from trusted comments for the judge context or the delivered-PR trust check. So the `cross_ref_prs` membership check at `scripts/unblock_judge.sh:4154-4165` drops a PR referenced only in a trusted comment, and a `delivers: true` verdict for that PR cannot take the delivered-close path. (Reviewer severity: MAJOR. anthropic_claude-opus-5_5 did not flag this as a gap. Its notes describe the same item as a deferred residual that the issue allows, because listing those PRs would need one read per PR, which the issue forbids.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/unblock_judge.sh | the new `unblock_tg WARNING \"Unblock judge: #${ITEM} delivers wait on an already-met ${hold_ref} could not be recorded ...\"` line in the `condition_already_met` / `record_failed` arm (last run diff, about line 4184)\n  PROBLEM: The warning names the item as `#${ITEM}` but not the repository. Every other `unblock_tg \"WARNING\"` call ends with `(${REPOSITORY})` (lines 2329, 2336, 2338, 2343, 2348, 2351 and 2353), and so does the delivered-close DEBUG message.\n  WHY: The judge runs in many consumer repositories, so a person reading the alert cannot tell which repository's issue it means. Suggested fix: add ` (${REPOSITORY})` to the end of the warning text. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIn the judge prompt context, list every PR the item's trusted comments or timeline cross-reference, with state, merged, merged_at and base branch.\u201d\n  Expected change site: `scripts/unblock_judge.sh` (`UNBLOCK_OWN_PR_GRAPHQL_QUERY` and `unblock_resolve_cross_ref_prs`), with parsing in `scripts/unblock_actions.py`.\n  Evidence of absence: The query at `scripts/unblock_judge.sh:2834` selects only `CROSS_REFERENCED_EVENT` timeline items, and the collector at `scripts/unblock_judge.sh:3008-3039` parses only that response. No code extracts PR references from trusted comments, so the `cross_ref_prs` membership check at `scripts/unblock_judge.sh:4154-4165` drops a PR referenced only in a trusted comment, and a `delivers: true` verdict for that PR cannot take the delivered-close path.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING (not a finding): `scripts/unblock_judge.sh` | line 4184\n  PROBLEM: The Telegram warning identifies the issue number but omits the repository.\n  WHY: Alerts are ambiguous across consumer repositories. Suggested fix: append `(${REPOSITORY})` to the warning text. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/unblock_judge.sh | line 4184 (the new `unblock_tg WARNING` in the `condition_already_met` / `record_failed` arm)\n  PROBLEM: The warning names the issue as `#${ITEM}` but not the repository. The delivered-close DEBUG message in the same feature already ends with `(${REPOSITORY})`.\n  WHY: The judge runs across many consumer repositories, so an operator reading the alert cannot tell which repository's item may be judged again on every scan. Suggested fix: append ` (${REPOSITORY})` to the end of the warning message text. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ee591c4f32719a0c5dbae129e18c5432b808e750ebc7f18f63b61c43cd8aa703",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10885,
+    "run_id": "48063945293",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48063945293",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208135420_14f28fd635",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10885,
+    "run_id": "48063945293"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T13:54:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
