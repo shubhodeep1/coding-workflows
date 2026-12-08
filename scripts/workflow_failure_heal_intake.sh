@@ -5118,8 +5118,8 @@ _heal_dedup_gate_failing_sha()
 #   (ai:engine-claude, naming gate run 47966939488) that the heal issue list
 #   (ai:workflow-heal only) misses. Run ids searched, at most 2: the reported
 #   run (run_refs[0]) and, for a release or promotion workflow_run report of
-#   this repository (OUTAGE_RELEASE_RUN), the first already-fetched linked run
-#   whose workflow file is test-and-mark-stable.yml (no extra API call).
+#   this repository (OUTAGE_RELEASE_RUN), the last (newest) already-fetched
+#   linked run whose workflow file is test-and-mark-stable.yml (no extra API call).
 #   Entries keep the existing_issues keys plus `source: "run_id_search"`; a
 #   hit is kept only when open, not a pull request, naming the id as a whole
 #   number in its title or body (the search also matches comments), and not
@@ -5136,13 +5136,14 @@ _heal_dedup_gate_run_id_matches()
 	printf '[]\n' > "${rid_out}" 2>/dev/null || return 0
 	rid_reported="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || echo "")"
 	[[ "${rid_reported}" =~ ^[0-9]{1,20}$ ]] && rid_ids+=("${rid_reported}")
-	if [ "${SOURCE_KIND:-}" = "workflow_run" ] && [ "${SOURCE_REPO:-}" = "${SELF_REPO:-}" ] && [ "${OUTAGE_RELEASE_RUN:-false}" = "true" ] && [ -s "${rid_fetched_ids}" ]; then
+	if [ "${SOURCE_KIND:-}" = "workflow_run" ] && [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ] && [ "${OUTAGE_RELEASE_RUN:-false}" = "true" ] && [ -s "${rid_fetched_ids}" ]; then
 		while IFS= read -r rid_linked_id; do
 			[[ "${rid_linked_id}" =~ ^[0-9]{1,20}$ ]] || continue
 			if jq -e '(.path // "") | type == "string" and ((sub("@.*$"; "") | split("/") | last) == "test-and-mark-stable.yml")' \
 				"${RUNTIME_DIR}/linked_runs/run-${rid_linked_id}.json" >/dev/null 2>&1; then
+				# No break: fetched_ids.txt lists the newest mention last
+				# (select_linked_runs), so the last match is the newest gate run.
 				rid_gate="${rid_linked_id}"
-				break
 			fi
 		done < "${rid_fetched_ids}"
 		[ -z "${rid_gate}" ] || [ "${rid_gate}" = "${rid_reported}" ] || rid_ids+=("${rid_gate}")
@@ -5209,7 +5210,7 @@ for index in range(0, len(pairs) - 1, 2):
 with open(out_path, "w", encoding="utf-8") as handle:
 	json.dump(matches, handle, ensure_ascii=False)
 print(len(matches))
-' "${rid_repo}" "${SOURCE_REPO:-}" "${ISSUE_NUMBER:-}" "${rid_out}" "${rid_args[@]}" 2>/dev/null)" || { printf '[]\n' > "${rid_out}"; rid_count=0; rid_failed=$((rid_failed + 1)); }
+' "${rid_repo}" "${SOURCE_REPO:-}" "${ISSUE_NUMBER:-}" "${rid_out}" "${rid_args[@]}" 2>/dev/null)" || { printf '[]\n' > "${rid_out}"; rid_count=0; rid_failed=$((rid_failed + 1)); log "dedup_gate_run_id_search outcome=failed step=aggregate"; }
 	fi
 	for rid_id in "${rid_ids[@]}"; do rm -f "${rid_out}.run-${rid_id}.json"; done
 	[[ "${rid_count}" =~ ^[0-9]+$ ]] || rid_count=0

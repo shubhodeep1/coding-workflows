@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -637,7 +638,7 @@ RELEASE_WORKFLOW_TREE = {
 }
 
 
-def _release_origin(root: Path) -> tuple[Path, str]:
+def _release_origin(root: Path) -> tuple[Callable[[Path, Path], None], str]:
 	"""A source repository holding the release workflows, so the heal scope resolves at its SHA."""
 	origin = root / "origin"
 	origin.mkdir(parents=True)
