@@ -4181,7 +4181,7 @@ The judge asked to wait for $(unblock_hold_description pr_on_branch "${hold_ref}
 ${met_hold_line}" >/dev/null 2>&1; then
 						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=record_failed"
 						# No marker was written, so the scan throttle does not hold: say so.
-						unblock_tg WARNING "Unblock judge: #${ITEM} delivers wait on an already-met ${hold_ref} could not be recorded (${delivers_drop_reason}); nothing was resumed, but the item may be judged again on every scan until a post succeeds."
+						unblock_tg WARNING "Unblock judge: #${ITEM} delivers wait on an already-met ${hold_ref} could not be recorded (${delivers_drop_reason}); nothing was resumed, but the item may be judged again on every scan until a post succeeds (${REPOSITORY})."
 					fi
 					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=hold_delivered ref=${hold_ref} outcome=skip reason=condition_already_met"
 					return 0
