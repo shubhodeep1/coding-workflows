@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-08T11:29:27Z",
+  "issue_number": 10935,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 006 as out-of-scope; anchor=changelog.d/10935-no-phase-approval-restore.md:1-1; cited_path=README.md; files_touched=.github/workflows/implement.yml, agents.d/10935-no-phase-approval-restore.md, changelog.d/10935-no-phase-approval-restore.md, scripts/implement_handle_guard_block.sh, tests/test_files_touched_scope_guard.py, tests/test_implement_no_phase_approval_restore.py.",
+  "phase": "review_autofix",
+  "pr_number": 10939,
+  "record_id": "lesson_20261208112927_070a123a05",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "README.md",
+    "changelog.d/10935-no-phase-approval-restore.md",
+    ".github/workflows/implement.yml",
+    "agents.d/10935-no-phase-approval-restore.md",
+    "scripts/implement_handle_guard_block.sh",
+    "tests/test_files_touched_scope_guard.py",
+    "tests/test_implement_no_phase_approval_restore.py"
+  ]
+}
