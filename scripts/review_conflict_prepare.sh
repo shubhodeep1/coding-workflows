@@ -117,7 +117,28 @@ done
 # Safety net: remove any remaining untracked files (including
 # .gitignore'd ones) that the loop above may have missed, preventing
 # "Untracked working tree file … would be overwritten by merge."
-git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main 2>/dev/null || true
+# Keep the review-issue ledger restored from the actions cache
+# (.ai/review_issue_ledger, .ai/review_runtime and a REVIEW_LEDGER_PATH
+# override): the review-blocked judge and the partial-finalize cache save
+# read it after this step. Only paths git already ignores are kept, because
+# the resolver later stages every untracked, non-ignored file.
+_conflict_prepare_ledger_excludes=()
+for _conflict_prepare_ledger_path in .ai/review_issue_ledger .ai/review_runtime "${REVIEW_LEDGER_PATH:-}"; do
+  while [[ "${_conflict_prepare_ledger_path}" == *//* ]]; do _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path//\/\//\/}"; done
+  while [[ "${_conflict_prepare_ledger_path}" == */./* ]]; do _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path//\/.\//\/}"; done
+  while [[ "${_conflict_prepare_ledger_path}" == ./* ]]; do _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path#./}"; done
+  _conflict_prepare_ledger_path="${_conflict_prepare_ledger_path%/}"
+  case "${_conflict_prepare_ledger_path}" in ""|/*|*..*) continue ;; esac
+  # --no-index: check-ignore matches its argument against the index as a glob
+  # pathspec, so a tracked sibling (review1.txt for review[1].txt) would hide
+  # the ignore result. check-ignore rejects --literal-pathspecs / :(literal).
+  if [ -e "${_conflict_prepare_ledger_path}" ] && git check-ignore -q --no-index -- "${_conflict_prepare_ledger_path}" 2>/dev/null; then
+    # Escape gitignore metacharacters (\ * ? [) so only the literal path is kept.
+    _conflict_prepare_ledger_excludes+=(-e "/$(printf '%s' "${_conflict_prepare_ledger_path}" | sed 's/[\\*?[]/\\&/g')")
+  fi
+done
+unset _conflict_prepare_ledger_path
+git clean -ffdx -e .codex-workflow-src -e .codex-workflow-src-main ${_conflict_prepare_ledger_excludes[@]+"${_conflict_prepare_ledger_excludes[@]}"} 2>/dev/null || true
 
 # Capture the merge exit code explicitly rather than swallowing
 # it with `|| true`.  We must distinguish:
