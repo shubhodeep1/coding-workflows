@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\nQ3: A\nQ4: A\n\nRATIONALE:\nQ1: Goal 1 holds issues \"from moving past planning\" and says \"an issue already implemented gets a fix-up issue\". A wave with an open PR has already passed planning, so it should take the fix-up path. Re-implementing an open PR in place, as option A proposes, would be a new mechanism that competes with review and autofix on the same branch. B has lower risk and still meets the goal, because a security fix-up must merge before main (Q2 A). Binding details: every wave issue whose PR has not merged gets the plan-changed comment, with the diff link and changed sections. Issues not yet implemented are re-planned automatically with the new plan text and the diff in context. Their hold lifts once a new plan comment records the new plan blob SHA in the per-issue marker. Waves with an open PR keep going and get a fix-up issue after they merge, the same way as merged waves. Running the same SHA change twice does nothing more.\nQ2: Option B can never pass for a plan-branch fix such as #10913, because the plan branch never reaches `orchestrator/project-<N>`. Option C does not tie the release to any fix. Option A links the release to the work the plan change produced. Binding details: the project-to-main merge stays blocked until the linked finding issue is closed (any reason) **and** every re-plan or fix-up issue created by a plan change after the finding was filed has its PR merged into the integration branch. Also, a plan blob SHA change recorded while a linked high or critical finding is open counts as affecting implementation, whatever sections changed. That way a security fix cannot pass as a \"cosmetic\" comment-only edit.\nQ3: Option B only says the plan head is unaudited and leaves a person to start the audit. That is the manual step \u00a720 rules out. Goal 3 needs an audit run on the plan head to wait for. `.github/workflows/security-audit.yml` already accepts `workflow_dispatch` inputs `ref` and `pr_number`, and its comment at lines 13-15 says `/implement-plan-claude` sets `ref` when it audits a branch. So the command should dispatch the audit itself (`ref=<plan branch>`, `pr_number=<plan PR>`), wait a bounded time for that run, then check for open findings marked `ai:security-finding:` with `Pull request: #<plan PR>`, severity high or critical. The guard fails closed: if the audit run fails, is cancelled, or times out, the command stops and reports instead of dispatching the orchestrator. The command's Rules (\u00a723.C \"one orchestrator dispatch\") must also state that invoking the command approves this one audit dispatch.\nQ4: `.claude/commands/implement-plan-claude.md` step 1 runs `/implement-plan-ai`'s steps 1\u20138 \"exactly\". A guard placed as a new step before step 6 (Dispatch) in `.claude/commands/implement-plan-ai.md` therefore covers both commands, and the issue says the gap affects \"any project dispatched while its plan PR is still being audited\". The Claude command file only needs its Rules wording updated, if needed, for the extra audit dispatch. The guard is skipped with a one-line note when the plan is already on the default branch or has no plan PR.",
+  "fingerprint": "316c49ede734a45327b05d7df37b17ff73784c8d6f8bc208e02861991007b7c6",
+  "lineage": {
+    "issue_number": 10944,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48074343351",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48074343351",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10944"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261208142445_707a3b99c0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10944,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48074343351"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10944",
+  "timestamps": {
+    "created_at": "2026-12-08T14:24:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
