@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10894_7504221802_approved",
   "issue_number": 10894,
   "metadata": {
+    "branch": "ai/issue-10894",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "changelog.d/10894-promote-cycle-step-split.md",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 10894,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10894",
+    "pr_number": 10909,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10909",
+    "run_attempt": "1",
+    "run_id": "47975455756",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47975455756"
   },
   "run_attempt": 1,
   "run_id": "47975455756",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-08T03:29:35Z",
+  "status": "completed",
+  "timestamp": "2026-12-08T03:57:17Z",
   "workflow": "implement"
 }
