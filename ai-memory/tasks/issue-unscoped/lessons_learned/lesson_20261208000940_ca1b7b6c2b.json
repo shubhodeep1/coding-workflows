@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-08T00:09:40Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/codex_model_catalog.json:644; cited_path=scripts/codex_model_catalog.json; files_touched=changelog.d/review-panel-luna-return.md, scripts/codex_model_catalog.json (Astra and Sol entries only), scripts/review_run_reviewers.sh.",
+  "phase": "review_autofix",
+  "pr_number": 10882,
+  "record_id": "lesson_20261208000940_ca1b7b6c2b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/codex_model_catalog.json",
+    "changelog.d/review-panel-luna-return.md",
+    "scripts/codex_model_catalog.json (Astra and Sol entries only)",
+    "scripts/review_run_reviewers.sh"
+  ]
+}
