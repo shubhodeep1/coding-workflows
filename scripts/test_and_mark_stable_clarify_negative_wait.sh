@@ -16,7 +16,8 @@
 #   - the clarify job still waits for a runner: the deadline moves 60 s on
 #     (at most one run and one jobs read per 60 s), up to
 #     CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS (default 2700, at most 2700 so
-#     the step fits the job's timeout-minutes) measured from the run's
+#     the step fits the job's timeout-minutes, at least 1500 because the
+#     first check runs at the 1500 s deadline) measured from the run's
 #     created_at; past the cap it returns 3 (runner wait, not a clarify
 #     failure);
 #   - the clarify job has started: the deadline becomes started_at + 1500 s;
@@ -45,7 +46,7 @@ CNW_QUEUED_SECS=""
 CNW_INITIALISED=0
 
 # Reads CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS (default 2700; non-numeric gives
-# 2700, above 2700 is clamped to 2700) and seeds CNW_RUN_ID from
+# 2700, above 2700 is clamped to 2700, below 1500 is raised to 1500) and seeds CNW_RUN_ID from
 # CLARIFY_RUN_ID (digits only). Runs once.
 clarify_negative_wait_init()
 {
@@ -58,6 +59,13 @@ clarify_negative_wait_init()
 	elif [ "$((10#${cnw_cap}))" -gt 2700 ]; then
 		echo "::warning::CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS is above 2700; using 2700 so the step fits the job's timeout-minutes"
 		cnw_cap=2700
+	elif [ "$((10#${cnw_cap}))" -lt "${CNW_BUDGET_SECS}" ]; then
+		# The wait step first calls clarify_negative_wait_extend at its fixed
+		# 1500 s deadline, so a lower cap could not be checked while the job is
+		# still queued: a job that got a runner between the cap and that check
+		# would take the started branch instead. Floor it so the cap is honest.
+		echo "::warning::CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS is below ${CNW_BUDGET_SECS}; using ${CNW_BUDGET_SECS}, the first point the runner wait is checked"
+		cnw_cap="${CNW_BUDGET_SECS}"
 	fi
 	CNW_MAX_RUNNER_WAIT=$((10#${cnw_cap}))
 	CNW_RUN_ID=""

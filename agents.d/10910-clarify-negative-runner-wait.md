@@ -2,7 +2,7 @@
 - **Clarify negative-test runner wait (issue #10910).** In `test-and-mark-stable.yml`, job `clarify-rejects-unsolvable-test`, the steps "Capture clarify run id (negative test)" and "Wait for clarify to flag for clarification" source `scripts/test_and_mark_stable_clarify_negative_wait.sh` from the job's checkout. A missing file is fail open: no run id, and the fixed 1,500 s deadline.
   - `clarify_negative_find_run_id` matches the issue's run with `actions/runs?event=issues`, a `created=` window from issue creation −5 s to +600 s, the workflow name `^(Internal: )?AI Clarify$`, an exact `display_title` and a conclusion other than `skipped`. The reusable `clarify.yml` has no runs of its own.
   - `clarify_negative_wait_extend` runs only once the deadline has passed without a verdict:
-    - queued clarify job: deadline +60 s, until `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` (default 2700, clamped to 2700) measured from the run's `created_at`;
+    - queued clarify job: deadline +60 s, until `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` (default 2700, clamped to 1500..2700) measured from the run's `created_at`;
     - started job: `started_at` + 1,500 s;
     - read failure, no run, or the budget spent: the old timeout.
   - At the cap the wait step writes `runner_wait=true` and `runner_wait_secs=<n>` and exits 0. The step `RUNNER_WAIT_ONLY: clarify run got no runner` then fails the job with `Clarify run never got a runner within <n>s (runner wait, not a clarify failure)`.

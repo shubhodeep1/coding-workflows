@@ -365,7 +365,7 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 	# --- helper ------------------------------------------------------------
 
 	def test_cap_env_is_validated_and_clamped(self) -> None:
-		for value, expect, warned in (("", 2700, False), ("1800", 1800, False), ("0900", 900, False), ("99999", 2700, True), ("abc", 2700, True), ("1e3", 2700, True)):
+		for value, expect, warned in (("", 2700, False), ("1800", 1800, False), ("1500", 1500, False), ("01600", 1600, False), ("0900", 1500, True), ("0", 1500, True), ("99999", 2700, True), ("abc", 2700, True), ("1e3", 2700, True)):
 			with self.subTest(value=value):
 				script = f'source "{HELPER}"\nclarify_negative_wait_init\nclarify_negative_wait_init\necho "cap=${{CNW_MAX_RUNNER_WAIT}} run=${{CNW_RUN_ID}}"\n'
 				env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS": value, "CLARIFY_RUN_ID": "12a"}
