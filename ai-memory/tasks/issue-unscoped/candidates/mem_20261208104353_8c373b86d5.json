@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_intake.sh:5161-5271 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The run-id search fetches only 10 results without excluding `ai:workflow-heal` issues and its projection drops labels, yet the candidate puts every search hit, heal issues included, ahead of the existing issue list.\n  WHY: If the first 10 search results are heal issues and a matching non-heal issue ranks after them, the search never returns that non-heal issue, so the candidate still omits it and the gate can file a duplicate (source severity MAJOR, mapped to high; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash each checked this pass-1 finding and dropped it: the pop-order constraint is met, it needs 10+ open heal issues for one run, a heal hit is itself a valid duplicate target, it is no regression from pre-PR behavior, and per_page=10 is the budget the issue sets).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: the PR body's pre-push test gate reports `tests/test_workflow_failure_heal.py: timeout` under \"Unverified: 1\", while the acceptance table marks all seven test rows met; the linked issue's Tests section (search-failure, cap and replay tests) exercises the mock-gh stub whose `inferred_method` search/issues branch this PR modifies\n  expected_change_site: tests/test_workflow_failure_heal.py (the modified stub, tests/test_workflow_failure_heal.py:2115-2120) \u2014 a re-run/verification, not a code change\n  confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: no failing assertion exists and the PR diff shows no fix for a hang; the gate marked the modified file unverified (timeout), so the pre-push gate never confirmed green the stub change that powers the replay tests (anthropic_claude-opus-5_5 disagreed: this is a verification status, not a missing deliverable)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- scripts/workflow_failure_heal_intake.sh:_heal_dedup_gate_run_id_matches (SOURCE_REPO / SELF_REPO equality check in the release-gate branch) | hardening suggestion\n  PROBLEM: The check is case-sensitive (`[ \"${SOURCE_REPO:-}\" = \"${SELF_REPO:-}\" ]`), but _heal_scope_linked_paths (line 3649) reads the same linked_runs cache with a case-insensitive check (`${SOURCE_REPO,,}` = `${scope_linked_self_repo,,}`).\n  WHY: If the payload and GITHUB_REPOSITORY differ in case, the gate run id is not searched while the scope logic still uses it; suggested fix: compare \"${SOURCE_REPO,,}\" and \"${SELF_REPO,,}\" and require a non-empty SELF_REPO (1 line).\n- tests/test_heal_intake_dedup_gate.py:def _release_origin(root: Path) -> tuple[Path, str] | hardening suggestion\n  PROBLEM: The return annotation is wrong because the first element is the setup callable, not a Path.\n  WHY: No runtime effect; suggested fix: annotate tuple[Callable[[Path, Path], None], str] and import Callable from collections.abc (2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal_intake.sh:5161-5162, 5206-5208, 5271 | severity=MAJOR | confidence=4\n  PROBLEM: The run-id search fetches only 10 results without excluding `ai:workflow-heal` issues, and its projection drops labels; the candidate then puts every search hit, heal issues included, ahead of the existing issue list.\n  WHY: If the first 10 search results are heal issues and a matching non-heal issue ranks after them, the search never returns that non-heal issue, so the candidate still omits it and the gate can file a duplicate.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: the PR body's pre-push test gate reports `tests/test_workflow_failure_heal.py: timeout` under \"Unverified: 1\", while the acceptance table marks all seven test rows met; the stub modified at tests/test_workflow_failure_heal.py:2115-2120 powers the issue's search-failure, cap and replay tests.\n  Expected change site: tests/test_workflow_failure_heal.py (the modified stub) \u2014 a re-run/verification, not a code change.\n  Evidence of absence: no failing assertion and no hang fix in the diff; the file was marked unverified (timeout), so the pre-push gate never confirmed the stub change green.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- scripts/workflow_failure_heal_intake.sh:5140-5147 (_heal_dedup_gate_run_id_matches, `while IFS= read -r rid_linked_id ... break` loop) | hardening suggestion\n  PROBLEM: fetched_ids.txt lists the newest mention last (scripts/workflow_failure_heal.py:1307), so `break` selects the OLDEST linked test-and-mark-stable.yml run, while _heal_code_ref_route picks the LAST eligible run.\n  WHY: When more than one gate run is linked (a retry), the search targets the stale gate run, which is inconsistent with code-ref routing; suggested fix: drop `break`, keep overwriting `rid_gate`, and change \"first\" to \"last\" in the comment (:5121) and the agents.d fragment (3 lines).\n- tests/test_heal_intake_dedup_gate.py:640 `def _release_origin(root: Path) -> tuple[Path, str]:` | hardening suggestion\n  PROBLEM: The function returns `(setup, sha)`, where `setup` is a nested callable, not a Path.\n  WHY: The annotation is wrong and misleads anyone who reuses the function; suggested fix: `-> tuple[Callable[[Path, Path], None], str]` and import Callable from collections.abc (2 lines).\n- scripts/workflow_failure_heal_intake.sh:5212 (aggregation python invocation's `2>/dev/null`) | hardening suggestion\n  PROBLEM: A traceback from the aggregation heredoc is discarded.\n  WHY: A latent python bug surfaces only as the aggregate `outcome=failed` line with no detail; suggested fix: send stderr to a temp file, emit `dedup_gate_run_id_search outcome=failed step=aggregate detail=<last line>`, and delete the file in the :5214 cleanup loop (4 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "678ffceab23200dcb742f89e0777ba2467a35b3f4e2b3a97f2f6849573349bfb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10936,
+    "run_id": "48032932562",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48032932562",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208104353_8c373b86d5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10936,
+    "run_id": "48032932562"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T10:43:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
