@@ -779,10 +779,15 @@ RL_NOW = datetime(2026, 12, 8, 4, 40, tzinfo=timezone.utc)
 RL_LEASE_SHA = "a" * 40
 RL_OTHER_LEASE_SHA = "b" * 40
 RL_HOLDER_RUN_ID = 47970165166
+RL_RUNS_KEY = "repos/o/r/actions/workflows/ci.yml/runs?created=%3E%3D2026-12-07T04:40:00Z&per_page=100"
 
 
-def _rl_held_record(pr: int) -> str:
-	return f"merge-lease v1\nstate=held\nbase=main\npr={pr}\nhead={'c' * 40}\nexpires=1\nupdated=1\npaths:\n*\n"
+# Lease expiry after RL_NOW (2026-12-08T04:40Z is epoch 1796704800).
+RL_LIVE_EXPIRES = 1796705800
+
+
+def _rl_held_record(pr: int, head: str = "c" * 40, expires: int = RL_LIVE_EXPIRES) -> str:
+	return f"merge-lease v1\nstate=held\nbase=main\npr={pr}\nhead={head}\nexpires={expires}\nupdated=1\npaths:\n*\n"
 
 
 def _rl_responses(*, fail: tuple[str, ...] = ()) -> dict[str, object]:
@@ -795,11 +800,12 @@ def _rl_responses(*, fail: tuple[str, ...] = ()) -> dict[str, object]:
 		],
 		f"repos/o/r/git/commits/{RL_LEASE_SHA}": {"message": _rl_held_record(10833)},
 		f"repos/o/r/git/commits/{RL_OTHER_LEASE_SHA}": {"message": _rl_held_record(10900).replace("state=held", "state=released")},
-		"repos/o/r/actions/workflows/ci.yml/runs?event=workflow_dispatch&created=%3E%3D2026-12-07T04:40:00Z&per_page=100": {"workflow_runs": [
-			{"id": RL_HOLDER_RUN_ID, "display_title": "CI [pr:10833] [delta]", "created_at": "2026-12-08T02:21:00Z"},
-			# Not a holder (released lease) and not a final-CI title: ignored.
-			{"id": 2, "display_title": "CI [pr:10900]", "created_at": "2026-12-08T02:00:00Z"},
-			{"id": 3, "display_title": "CI", "created_at": "2026-12-08T02:00:00Z"},
+		RL_RUNS_KEY: {"total_count": 4, "workflow_runs": [
+			{"id": RL_HOLDER_RUN_ID, "event": "workflow_dispatch", "display_title": "CI [pr:10833] [delta]", "created_at": "2026-12-08T02:21:00Z"},
+			# Not a holder (released lease), not a final-CI title, a push on main: ignored.
+			{"id": 2, "event": "workflow_dispatch", "display_title": "CI [pr:10900]", "created_at": "2026-12-08T02:00:00Z"},
+			{"id": 3, "event": "workflow_dispatch", "display_title": "CI", "created_at": "2026-12-08T02:00:00Z"},
+			{"id": 4, "event": "push", "display_title": "x", "head_branch": "main", "head_sha": "c" * 40, "created_at": "2026-12-08T02:00:00Z"},
 		]},
 		f"repos/o/r/actions/runs/{RL_HOLDER_RUN_ID}/jobs?per_page=100": {"jobs": [
 			{"name": "static-checks", "status": "completed", "conclusion": "success", "created_at": "2026-12-08T02:21:05Z", "started_at": "2026-12-08T02:41:05Z"},
@@ -910,6 +916,71 @@ def test_lease_holder_prs_reads_only_held_records() -> None:
 	assert cbw._lease_holder_prs(_rl_held_record(5).replace("state=held", "state=released")) == set()
 	assert cbw._lease_holder_prs("state=held\npr=1; rm -rf /\npr=abc") == set()
 	assert cbw._lease_holder_prs(None) == set()
+	# Expiry (review of #10927): a lapsed record or holder line is not a current holder.
+	now_epoch = RL_LIVE_EXPIRES - 10
+	assert cbw._lease_holder_prs(_rl_held_record(7, expires=now_epoch - 1), now_epoch) == set()
+	assert cbw._lease_holder_prs(_rl_held_record(7), now_epoch) == {7}
+	two = _rl_held_record(7).replace("paths:", f"holder=7 head={'c' * 40} expires={now_epoch - 1} acquired=1 updated=1\n"
+		f"holder=8 head={'d' * 40} expires={RL_LIVE_EXPIRES} acquired=1 updated=1\npaths:")
+	assert cbw._lease_holders(two, now_epoch) == {8: "d" * 40}
+	assert cbw._lease_holders(two) == {7: "c" * 40, 8: "d" * 40}
+
+
+def test_runner_load_measures_an_integration_pr_push_run(monkeypatch, capsys) -> None:
+	"""An integration PR's final CI is the push run on its lease head (review of #10927)."""
+	_rl_env(monkeypatch)
+	responses = _rl_responses()
+	integration_head = "e" * 40
+	responses[f"repos/o/r/git/commits/{RL_OTHER_LEASE_SHA}"] = {"message": _rl_held_record(10950, head=integration_head)}
+	responses[RL_RUNS_KEY]["workflow_runs"].append(
+		{"id": 77, "event": "push", "display_title": "chore", "head_branch": "orchestrator/project-9",
+			"head_sha": integration_head, "created_at": "2026-12-08T01:00:00Z"})
+	responses["repos/o/r/actions/runs/77/jobs?per_page=100"] = {"jobs": [
+		{"name": "lint", "status": "completed", "conclusion": "success", "created_at": "2026-12-08T01:00:00Z", "started_at": "2026-12-08T04:00:00Z"},
+	]}
+	_rl_fake_gh(monkeypatch, responses)
+	result = cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
+	assert result is not None and result["holders"] == [10833, 10950] and result["holder_runs"] == 2
+	assert "max_queue_wait_s=10800 max_queue_wait_pr=10950 outcome=ok" in capsys.readouterr().out
+
+
+def test_runner_load_job_cancelled_while_queued_waits_until_completed(monkeypatch, capsys) -> None:
+	_rl_env(monkeypatch)
+	responses = _rl_responses()
+	responses[f"repos/o/r/actions/runs/{RL_HOLDER_RUN_ID}/jobs?per_page=100"] = {"jobs": [
+		{"name": "lint", "status": "completed", "conclusion": "cancelled", "created_at": "2026-12-08T02:00:00Z",
+			"started_at": None, "completed_at": "2026-12-08T02:05:00Z"},
+	]}
+	_rl_fake_gh(monkeypatch, responses)
+	cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
+	out = capsys.readouterr().out
+	assert "max_queue_wait_s=300 max_queue_wait_pr=10833 outcome=ok" in out
+	assert "::warning::" not in out
+
+
+def test_runner_load_cut_at_a_cap_is_partial(monkeypatch, capsys) -> None:
+	_rl_env(monkeypatch)
+	responses = _rl_responses()
+	responses[RL_RUNS_KEY]["total_count"] = 250
+	_rl_fake_gh(monkeypatch, responses)
+	cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
+	assert "max_queue_wait_s=7620 max_queue_wait_pr=10833 outcome=partial" in capsys.readouterr().out
+	responses = _rl_responses()
+	responses["repos/o/r/git/matching-refs/merge-lease/"] = [
+		{"ref": f"refs/merge-lease/b{i}", "object": {"sha": RL_LEASE_SHA}} for i in range(cbw.RUNNER_LOAD_MAX_LEASE_REFS + 1)]
+	calls = _rl_fake_gh(monkeypatch, responses)
+	cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
+	assert "outcome=partial" in capsys.readouterr().out
+	assert calls.count(f"repos/o/r/git/commits/{RL_LEASE_SHA}") == cbw.RUNNER_LOAD_MAX_LEASE_REFS
+
+
+def test_runner_load_reads_stop_at_the_deadline(monkeypatch, capsys) -> None:
+	_rl_env(monkeypatch)
+	calls = _rl_fake_gh(monkeypatch, _rl_responses())
+	monkeypatch.setattr(cbw, "RUNNER_LOAD_DEADLINE_SECONDS", -1)
+	cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
+	assert "outcome=read_failed" in capsys.readouterr().out
+	assert calls == []
 
 
 def test_runner_load_runs_from_main_without_changing_issue_handling(tmp_path: Path) -> None:
