@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-08T10:26:28Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/issue_dedup_gate.py:1-40; cited_path=Copilot custom instructions for the repository (check-run `copilot-pull-request-reviewer`); files_touched=agents.d/10926-dedup-gate-schema-retry.md, changelog.d/10926-dedup-gate-schema-retry.md, scripts/issue_dedup_gate.py, tests/test_issue_dedup_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 10926,
+  "record_id": "lesson_20261208102628_c3affeb556",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "Copilot custom instructions for the repository (check-run `copilot-pull-request-reviewer`)",
+    "scripts/issue_dedup_gate.py",
+    "agents.d/10926-dedup-gate-schema-retry.md",
+    "changelog.d/10926-dedup-gate-schema-retry.md",
+    "tests/test_issue_dedup_gate.py"
+  ]
+}
