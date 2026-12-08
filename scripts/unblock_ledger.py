@@ -1197,6 +1197,11 @@ def decide(
 	# A hold is not a round, so it is bounded by its own count instead.
 	holds = [hold for hold in (holds or []) if isinstance(hold, dict)]
 	holds_met = sorted({f"{hold.get('kind')}:{hold.get('ref')}" for hold in holds if hold.get("state") == "done"})
+	# Issue #10881: the met holds that carried ` delivers=true`; a delivers wait
+	# may reuse a condition an ordinary hold met, never one a delivers hold met.
+	holds_met_delivers = sorted({
+		f"{hold.get('kind')}:{hold.get('ref')}" for hold in holds if hold.get("state") == "done" and hold.get("delivers") is True
+	})
 	if not wait_enabled or len(holds) >= MAX_HOLDS_PER_ITEM:
 		allowed = [verdict for verdict in allowed if verdict != "wait"]
 	# The terminal close is never on the model's menu (issue #6557): the judge
@@ -1235,7 +1240,7 @@ def decide(
 		terminal_reason = "menu_exhausted"
 	elif invalid_verdicts_in_row >= INVALID_VERDICT_PARK_AFTER:
 		terminal_reason = "invalid_verdicts"
-	return {
+	result = {
 		"item": item,
 		"kind": kind,
 		"stop": stop,
@@ -1259,6 +1264,11 @@ def decide(
 			{name for name in (variable_step_placeholders or []) if isinstance(name, str)}
 		),
 	}
+	# Issue #10881: only present once a delivers hold was met, so every other
+	# decision (and the judge context built from it) stays byte-identical.
+	if holds_met_delivers:
+		result["holds_met_delivers"] = holds_met_delivers
+	return result
 
 
 def _strip_comment_delimiters(text: str) -> str:
@@ -1609,19 +1619,25 @@ def validate(
 				f"wait placeholder_retired needs an operator step that sets a repository variable or secret named {ref}; "
 				"pick another verdict"
 			)
-		if f"{hold_kind}:{ref}" in (decision.get("holds_met") or []):
+		# Issue #10881: optional; a verdict without it gives today's output.
+		# Read before the met-condition check: a delivers hold closes the item
+		# instead of resuming it, so a condition an ordinary hold already met
+		# (the item resumed and blocked again) may still carry it once.
+		hold_delivers = verdict["wait_for"].get("delivers")
+		if hold_delivers is not None and not isinstance(hold_delivers, bool):
+			raise UsageError("wait_for delivers must be true or false")
+		if hold_delivers is True and hold_kind not in DELIVERS_HOLD_KINDS:
+			raise UsageError("delivers is only for pr_on_branch")
+		condition = f"{hold_kind}:{ref}"
+		if condition in (decision.get("holds_met") or []) and (
+			hold_delivers is not True or condition in (decision.get("holds_met_delivers") or [])
+		):
 			raise UsageError(f"wait condition {hold_kind}:{ref} was already met on this item; pick another verdict")
 		if type(decision.get("item")) is int:
 			hold_marker(decision["item"], hold_kind, ref)
 		normalised["hold_kind"] = hold_kind
 		normalised["hold_ref"] = ref
-		# Issue #10881: optional; a verdict without it gives today's output.
-		hold_delivers = verdict["wait_for"].get("delivers")
-		if hold_delivers is not None and not isinstance(hold_delivers, bool):
-			raise UsageError("wait_for delivers must be true or false")
 		if hold_delivers is True:
-			if hold_kind not in DELIVERS_HOLD_KINDS:
-				raise UsageError("delivers is only for pr_on_branch")
 			normalised["hold_delivers"] = True
 	if name == "operator_step":
 		flag = verdict.get("placeholder")

@@ -216,7 +216,8 @@
 #      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=closed reason=delivered
 #      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=skip|warn reason=comment_failed|label_failed|close_failed|hold_refresh_failed
 #      UNBLOCK_JUDGE item= kind= stop= op=hold_delivered ref= outcome=resume reason=disabled|not_applicable|facts_unavailable|not_merged|pr_not_on_default
-#      UNBLOCK_JUDGE item= op=hold_delivered outcome=dropped reason=pr_not_cross_referenced pr=
+#      UNBLOCK_JUDGE item= op=hold_delivered outcome=dropped reason=pr_not_cross_referenced|cross_ref_unavailable|disabled pr=
+#      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=skip reason=block_state_changed_or_unavailable
 #      UNBLOCK_JUDGE item= op=cross_ref_prs outcome=ok|unavailable count= reason=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=impossible reason=no_recurrence green_runs=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
@@ -1583,7 +1584,10 @@ unblock_hold_delivered_close()
 		unblock_log "${log_head} outcome=resume reason=disabled"
 		return 1
 	fi
-	if [ "${ITEM_KIND}" != "issue" ] || [ -n "${tracking_issue}" ]; then
+	# An ai:check-triage issue closes only with check evidence (Q129), never
+	# on a merged pull request alone (plan.yml promises that evidence).
+	if [ "${ITEM_KIND}" != "issue" ] || [ -n "${tracking_issue}" ] \
+		|| jq -e 'index("ai:check-triage") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
 		unblock_log "${log_head} outcome=resume reason=not_applicable"
 		return 1
 	fi
@@ -3002,6 +3006,10 @@ unblock_resolve_cross_ref_prs()
 	local graphql_file="" result_file="${RUNTIME_DIR}/cross_ref_prs.json" count reason
 	rm -f "${result_file}"
 	[ "${ITEM_KIND:-}" = "issue" ] || return 0
+	# Same scope as unblock_hold_delivered_close: standalone issues only (no
+	# tracking issue; `tracking` is unblock_main's local), never ai:check-triage.
+	[ -z "${tracking:-}" ] || return 0
+	jq -e 'index("ai:check-triage") == null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1 || return 0
 	unblock_hold_delivered_close_enabled || return 0
 	if [ -n "${UNBLOCK_IMPL_PR_GRAPHQL_FILE:-}" ] && [ -s "${UNBLOCK_IMPL_PR_GRAPHQL_FILE}" ]; then
 		graphql_file="${UNBLOCK_IMPL_PR_GRAPHQL_FILE}"
@@ -4131,13 +4139,19 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		local -a hold_marker_args=(hold-marker --item "${ITEM}" --kind "${hold_kind}" --ref "${hold_ref}")
 		if [ "$(jq -r 'if .hold_delivers == true then "true" else "false" end' "${RUNTIME_DIR}/verdict.json" 2>/dev/null)" = "true" ] \
 			&& [ "${hold_kind}" = "pr_on_branch" ]; then
-			local delivers_pr="${hold_ref%%@*}"
+			local delivers_pr="${hold_ref%%@*}" delivers_drop_reason="pr_not_cross_referenced"
 			if [[ "${delivers_pr}" =~ ^[1-9][0-9]{0,8}$ ]] \
 				&& jq -e --argjson n "${delivers_pr}" '.status == "ok" and any(.prs[]?; .number == $n)' "${RUNTIME_DIR}/cross_ref_prs.json" >/dev/null 2>&1; then
 				hold_delivers="true"
 				hold_marker_args+=(--delivers)
 			else
-				unblock_log "item=${ITEM} op=hold_delivered outcome=dropped reason=pr_not_cross_referenced pr=$(printf '%s' "${delivers_pr}" | tr -cd '0-9' | cut -c1-20)"
+				# Name the real cause: no list at all is not an untrusted PR.
+				if ! unblock_hold_delivered_close_enabled; then
+					delivers_drop_reason="disabled"
+				elif ! jq -e '.status == "ok"' "${RUNTIME_DIR}/cross_ref_prs.json" >/dev/null 2>&1; then
+					delivers_drop_reason="cross_ref_unavailable"
+				fi
+				unblock_log "item=${ITEM} op=hold_delivered outcome=dropped reason=${delivers_drop_reason} pr=$(printf '%s' "${delivers_pr}" | tr -cd '0-9' | cut -c1-20)"
 			fi
 		fi
 		hold_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${hold_marker_args[@]}" | jq -r '.marker // empty')"
@@ -4170,7 +4184,21 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 			if [[ "${hold_new_id}" =~ ^[1-9][0-9]{0,19}$ ]]; then
 				rm -f "${RUNTIME_DIR}/hold_met_reason" "${RUNTIME_DIR}/hold_recurrence.json" "${RUNTIME_DIR}/hold_pr_facts.json"
 				if [ "$(unblock_hold_condition pr_on_branch "${hold_ref}")" = "met" ]; then
-					unblock_hold_delivered_close "${hold_new_id}" "${hold_ref}" "true" "${tracking}" || true
+					# The model can take minutes: like a `close` verdict (#6557), close
+					# only if a fresh read shows the item still open with the same stop
+					# (a resume or a person clearing the block changes it). Otherwise, or on a
+					# failed read, the hold stays open for the next run's guarded check.
+					local delivered_recheck_stop=""
+					if gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null \
+						&& [ "$(jq -r '.state // ""' "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null)" = "open" ]; then
+						delivered_recheck_stop="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
+							--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" 2>/dev/null | jq -r '.stop // ""' 2>/dev/null || true)"
+					fi
+					if [ -n "${delivered_recheck_stop}" ] && [ "${delivered_recheck_stop}" = "${ITEM_STOP}" ]; then
+						unblock_hold_delivered_close "${hold_new_id}" "${hold_ref}" "true" "${tracking}" || true
+					else
+						unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=skip reason=block_state_changed_or_unavailable"
+					fi
 				fi
 			fi
 		fi

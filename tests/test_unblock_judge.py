@@ -9057,3 +9057,32 @@ def test_wait_on_an_already_merged_delivering_pr_closes_on_the_same_run(tmp_path
 		FAKE_GH_HOLD_PR=_delivered_pr(merged=False))
 	assert "outcome=held" in result.stdout and "reason=delivered" not in result.stdout, result.stdout
 	assert state["patched"] == [] and state["labels_added"] == []
+
+
+def test_delivers_wait_reuses_a_condition_an_ordinary_hold_met() -> None:
+	# #10881 review: an ordinary hold on #66 met and resumed the item, which
+	# blocked again; a delivers wait on the same condition is still valid once.
+	ordinary_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done"), BOT, "2026-10-04T10:00:00Z")
+	holds = ledger.parse_holds([ordinary_done], BOT, 7)
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, holds=holds)
+	assert decision["holds_met"] == ["pr_on_branch:66@main"] and "holds_met_delivers" not in decision
+	wait = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main"}}
+	with pytest.raises(ledger.UsageError, match="already met"):
+		ledger.validate(wait, decision, "o/r")
+	delivers = dict(wait, wait_for=dict(wait["wait_for"], delivers=True))
+	assert ledger.validate(delivers, decision, "o/r")["hold_delivers"] is True
+	# A delivers hold that already met the condition is not offered again.
+	delivered_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done", True), BOT, "2026-10-04T11:00:00Z")
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, holds=ledger.parse_holds([ordinary_done, delivered_done], BOT, 7))
+	assert decision["holds_met_delivers"] == ["pr_on_branch:66@main"]
+	with pytest.raises(ledger.UsageError, match="already met"):
+		ledger.validate(delivers, decision, "o/r")
+
+
+def test_delivers_drop_names_the_cause_when_there_is_no_list(tmp_path: Path) -> None:
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66)]))
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(merged=False),
+		UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED="false")
+	assert "op=hold_delivered outcome=dropped reason=disabled pr=66" in result.stdout, result.stdout
+	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main -->"
