@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: When the merge gate frees the slot of a holder that the live-copy hold check stopped, which skip reason should it record?\nContext: Today the tick's own holder revoke writes `revoked_claude_live_copy_hold`, which is a hard skip and parks the head until a new commit is pushed, or `revoked_claude_live_copy_unknown`, which is a soft skip. The issue says to write `claude_live_copy_hold` / `claude_live_copy_unknown` and says both are soft, but only the unknown one is. A hard skip on a held PR means the lease is not granted to that head again, even after the hold clears, until someone pushes a new commit.\nChoices:\nA) Use the tick's revoke names: `revoked_claude_live_copy_hold` (hard, parks the head) and `revoked_claude_live_copy_unknown` (soft). This matches the existing revoke path and the existing skip filters. (RECOMMENDED)\nB) Use the issue's plain names: `claude_live_copy_hold` (hard, parks the head, because it is not in the soft list) and `claude_live_copy_unknown` (soft).\nC) Make both cases soft: keep `revoked_claude_live_copy_unknown`, and add a new soft reason `revoked_claude_live_copy_hold` to `_merge_lease_skip_reason_is_soft` and both awk filters, so a held head can get the lease again once the hold clears without a new push. This changes how the tick's existing revoke is classified.",
+  "fingerprint": "1d81393b9de238be3939503431c8a88770e608d4a550f6dd33bd4a115135f7c5",
+  "lineage": {
+    "issue_number": 10888,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47957125937",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47957125937",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208011935_9ec41bf842",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10888,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47957125937"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10888 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T01:19:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
