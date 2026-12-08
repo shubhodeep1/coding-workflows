@@ -375,6 +375,14 @@ describe("capture", () => {
 		expect(namespace.appended[0].body.record.message).toBe("multipart text");
 	});
 
+	it("captures text sent as a query parameter when the body has none", async () => {
+		const h = harness();
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({ "X-Alert-Source": SELF }, `chat_id=${CHAT_ID}`, `${SEND_PATH}?text=${encodeURIComponent("query text")}`), env(namespace));
+		expect(namespace.appended).toHaveLength(1);
+		expect(namespace.appended[0].body.record.message).toBe("query text");
+	});
+
 	it("returns Telegram's answer before capture when an execution context is given", async () => {
 		const h = harness();
 		const namespace = fakeNamespace();

@@ -3046,7 +3046,8 @@ This phase adds only the Worker, its tests and docs: nothing is deployed, and
 `tg_helpers.sh` does not use the relay yet.
 
 - Sender contract: `POST {ALERT_RELAY_URL}/bot<token>/sendMessage` with the
-  same body as a Telegram call (form-encoded, multipart or JSON), plus the headers
+  same body as a Telegram call (form-encoded, multipart or JSON; a `text`
+  query parameter is read when the body has none), plus the headers
   `X-Alert-Source: <owner/repo>[/<app>]`, optional
   `X-Alert-Level: DEBUG|WARNING|ERROR|CRITICAL|REPORT` and optional
   `X-Alert-Run-Url: https://github.com/<owner/repo>/actions/runs/<id>`.
@@ -3106,9 +3107,12 @@ This phase adds only the Worker, its tests and docs: nothing is deployed, and
   `ALERT_RELAY capture outcome=queued|skipped reason=<token>`,
   `ALERT_RELAY flush outcome=written|retry|failed records=<n>` and
   `ALERT_RELAY buffer outcome=dropped records=<n> reason=over_cap`. They never
-  carry the token, URL path, chat id, text or body. Workers Logs invocation
-  logs are off (`[observability.logs] invocation_logs = false`), because they
-  record the request URL, which holds the bot token.
+  carry the token, URL path, chat id, text or body. Stored Workers Logs are
+  off (`[observability.logs] enabled = false`), because Workers Logs attaches
+  the request URL, which holds the bot token, to invocation logs and to every
+  console event of the invocation. Live output (`wrangler tail`, the
+  dashboard's real-time logs) still shows that URL: treat it as secret and
+  never paste it into issues or chats.
 - Activation is an operator step: deploy the Worker with `wrangler deploy`,
   set `INBOX_GITHUB_TOKEN`, and make sure the inbox repository has a commit on
   its branch. Until then there is no runtime effect. Rollback: revert the PR,

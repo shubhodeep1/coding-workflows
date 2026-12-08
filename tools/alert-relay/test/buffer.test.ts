@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	AlertBuffer,
 	BUFFERED_BYTES_KEY,
+	FLUSH_BACKOFF_UNTIL_KEY,
 	FLUSH_BYTES,
 	GITHUB_API,
 	MAX_BUFFER_BYTES,
@@ -348,6 +349,37 @@ describe("flush", () => {
 		await expect(t.buffer.alarm()).resolves.toBeUndefined();
 		expect(t.logs).toEqual(["ALERT_RELAY flush outcome=failed records=1 reason=error"]);
 		expect(t.storage.recordKeys()).toHaveLength(1);
+	});
+
+	it("still sets the retry alarm when the backoff marker write fails", async () => {
+		const t = setup();
+		await append(t.buffer);
+		t.storage.alarm = null;
+		const put = t.storage.put.bind(t.storage);
+		t.storage.put = async (key: string, value: unknown) => {
+			if (key === FLUSH_BACKOFF_UNTIL_KEY) {
+				throw new Error("storage unavailable");
+			}
+			return put(key, value);
+		};
+		t.setResponder((call) => (call.method === "GET" ? Response.json({}, { status: 500 }) : githubOk(call)));
+		await expect(t.buffer.alarm()).resolves.toBeUndefined();
+		expect(t.storage.alarm).toBe(NOW_MS + 60_000);
+		expect(t.storage.recordKeys()).toHaveLength(1);
+	});
+
+	it("rejects with a fixed error when no retry alarm can be set", async () => {
+		const t = setup();
+		await append(t.buffer);
+		t.storage.setAlarm = async () => {
+			throw new Error(`storage ${TOKEN}`);
+		};
+		t.setResponder((call) => (call.method === "GET" ? Response.json({}, { status: 500 }) : githubOk(call)));
+		await expect(t.buffer.alarm()).rejects.toThrow(/^alert_relay_reschedule_failed$/);
+		expect(t.storage.recordKeys()).toHaveLength(1);
+		for (const line of t.logs) {
+			expect(line).not.toContain(TOKEN);
+		}
 	});
 
 	it("makes no GitHub call without the secret", async () => {

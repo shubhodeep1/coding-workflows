@@ -190,18 +190,25 @@ export class AlertBuffer
 
 	async alarm(): Promise<void>
 	{
-		// Never throws: the runtime retries a throwing alarm with no backoff
-		// of ours, so failures are logged and the alarm is set again instead.
+		// Throws only when no replacement alarm could be set: the runtime
+		// retries a throwing alarm with no backoff of ours, so other failures
+		// are logged and the alarm is set again instead.
 		try {
 			await this.flush();
 		} catch {
 			this.deps.log("ALERT_RELAY flush outcome=failed records=0 reason=error");
+			const retryAt = this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000;
 			try {
-				const retryAt = this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000;
-				await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);
+				// The alarm first: a failed marker write must not leave the buffer unscheduled.
 				await this.state.storage.setAlarm(retryAt);
 			} catch {
-				// Storage unavailable; the next append sets the alarm again.
+				// No alarm is armed, so hand the retry to the runtime. Fixed text only.
+				throw new Error("alert_relay_reschedule_failed");
+			}
+			try {
+				await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);
+			} catch {
+				// The marker only spaces out the 200 KB trigger; the alarm is set.
 			}
 		}
 	}
@@ -291,10 +298,11 @@ export class AlertBuffer
 
 	private async rescheduleFailed(): Promise<void>
 	{
-		await this.enforceCap();
+		// The alarm first, so a later storage failure cannot leave the records unscheduled.
 		const retryAt = this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000;
-		await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);
 		await this.state.storage.setAlarm(retryAt);
+		await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);
+		await this.enforceCap();
 	}
 
 	private async flushOnce(): Promise<void>

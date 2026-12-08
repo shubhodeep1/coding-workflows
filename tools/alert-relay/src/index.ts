@@ -396,7 +396,12 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			}
 		}
 		const requestContentType = request.headers.get("content-type");
-		const text = extractText(requestContentType, requestBytes) ?? (await extractMultipartText(requestContentType, requestBytes));
+		// Telegram also accepts sendMessage parameters in the query string, which
+		// handle() forwards unchanged, so fall back to it when the body has no text.
+		const text =
+			extractText(requestContentType, requestBytes) ??
+			(await extractMultipartText(requestContentType, requestBytes)) ??
+			new URL(request.url).searchParams.get("text");
 		if (typeof text !== "string" || text === "") {
 			skip("text_missing");
 			return;

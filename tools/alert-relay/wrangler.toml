@@ -32,9 +32,15 @@ new_sqlite_classes = ["AlertBuffer"]
 [observability]
 enabled = true
 
-# Invocation logs are off: Workers Logs records the request method and URL of
-# every fetch invocation, and the URL path holds the bot token
-# (/bot<token>/sendMessage). Query-string redaction does not cover the path.
-# The Worker's own sanitized ALERT_RELAY console lines are still collected.
+# Stored logs are off. Workers Logs records the request method and URL of
+# every fetch invocation, and it attaches that request URL
+# ($workers.event.request.url) to every console event of the invocation too,
+# even with invocation logs off. The URL path holds the bot token
+# (/bot<token>/sendMessage) and query-string redaction does not cover the
+# path, so neither invocation logs nor the Worker's own ALERT_RELAY console
+# lines are stored. Live `wrangler tail` output still shows the URL: treat it
+# as secret. Turn stored logs back on only after checking with a throwaway
+# token that a stored event carries no request URL.
 [observability.logs]
+enabled = false
 invocation_logs = false
