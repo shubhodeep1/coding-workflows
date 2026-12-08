@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the pipeline should this issue improve?\nChoices:\nA. One specific workflow or phase, such as clarify, plan, implement, review/autofix, orchestrate, validate or the workflow updater. Name it in your `/answer`. (RECOMMENDED)\nB. One specific helper script or prompt under `scripts/` or `prompts/`. Name the file in your `/answer`.\nC. Documentation only (README.md, `docs/`, or an agents.d fragment).\nD. Close this issue as too vague, and open a new issue with a concrete description.\nQ2: What does \"better\" mean here? Which problem should go away, or which result should change?\nChoices:\nA. Fix a bug or failure you have seen. Give the run ID, PR or issue number, or a log excerpt in your `/answer`. (RECOMMENDED)\nB. Lower cost or use fewer runners or API calls (time, tokens, GitHub rate limit, Actions queue).\nC. Make the pipeline more reliable: fewer stalls, retries or manual interventions.\nD. Add a new feature or behaviour. Describe it in your `/answer`.\nQ3: How will we know the change is done?\nChoices:\nA. A specific symptom or log line no longer appears. Name it in your `/answer`. (RECOMMENDED)\nB. A metric improves by a target amount, such as run time, failures or cost. State the metric and the target.\nC. A named test, workflow run or manual check passes.",
+  "fingerprint": "34d0b80face6cd44f1af803246c38f83952b5d9382e3e179fdb07f2262d81306",
+  "lineage": {
+    "issue_number": 10947,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48086127225",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48086127225",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208151229_1800babc1e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10947,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48086127225"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10947 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T15:12:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
