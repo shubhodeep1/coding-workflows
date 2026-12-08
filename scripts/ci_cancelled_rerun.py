@@ -1601,7 +1601,8 @@ def classify_inherited_cli(argv: list[str]) -> int:
 #      the parser's cap (`no_tests`, `tests_incomplete`, `log_unreadable`); no
 #      log read starts after DELTA_OWN_READ_START_LIMIT_SECONDS (`time_budget`).
 #      A job that names no test and whose only failed step is not a test step
-#      (no `test` in its name) answers `non_test_failure`.
+#      (no `test` in its name, or ci.yml's "Select the delta tests" step)
+#      answers `non_test_failure`.
 #      A log that shows a failure the parser cannot name answers
 #      `tests_incomplete` (DELTA_OWN_UNEXPLAINED): a pytest `ERROR` summary or
 #      collection line, a pytest summary counting errors, a delta shard that
@@ -1713,7 +1714,9 @@ def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, atte
 			if not tests:
 				# A job whose only failed step is not a test step is a non-test
 				# failure (lint, build, setup); a test step naming no test is `no_tests`.
-				if "test" not in _single_failed_step(job).lower():
+				# ci.yml's "Select the delta tests" step selects but runs no tests.
+				delta_own_failed_step = _single_failed_step(job).lower()
+				if "test" not in delta_own_failed_step or delta_own_failed_step.startswith("select "):
 					return "not_own reason=non_test_failure"
 				return "not_own reason=no_tests"
 			if not complete:

@@ -2949,6 +2949,10 @@ DELTA_OWN_NAME = DELTA_OWN_TEST.split("::")[1]
 	({"pr_jobs": [_test_job("static-checks", 11, "failure", ("Run ruff",)), _job("final-ci-failed", 14, None, "in_progress")]},
 		{DELTA_LOGS_KEY: {"raw": "2026-12-02T00:00:01.0000000Z ruff: 3 errors found\n##[error]Process completed with exit code 1.\n"}},
 		"not_own reason=non_test_failure"),
+	# The delta job's selection step runs no tests: a failed selection is a non-test failure.
+	({"pr_jobs": [_test_job("tests-main-delta", 11, "failure", ("Select the delta tests",)), _job("final-ci-failed", 14, None, "in_progress")]},
+		{DELTA_LOGS_KEY: {"raw": "2026-12-02T00:00:01.0000000Z ##[error]Process completed with exit code 1.\n"}},
+		"not_own reason=non_test_failure"),
 	# pytest crashed or was interrupted after naming an owned test.
 	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST)
 		+ "2026-12-02T00:00:04.0000000Z INTERNALERROR> Traceback (most recent call last):\n"}},
