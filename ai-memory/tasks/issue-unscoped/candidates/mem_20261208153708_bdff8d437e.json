@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Every PR in this repo ships companion fragments: `changelog.d/<issue>-<slug>.md` and, for behavior or contract changes, `agents.d/<issue>-<slug>.md`. Never edit agents.md directly.",
   "timestamps": {
     "created_at": "2026-12-08T15:37:08Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-08T15:37:51Z",
     "superseded_at": null
   }
 }
