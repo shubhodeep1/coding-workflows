@@ -945,6 +945,17 @@ class LeaseRevocation(unittest.TestCase):
 		h, out = _p2_tick(st, env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "tests"})
 		self._assert_revoked(h, out, "revoked_final_ci_failed")
 
+	def test_red_delta_run_handed_back_without_a_full_run_revokes(self) -> None:
+		# Issue #10916: a delta run that failed only on the PR's own tests is
+		# handed back to review and no full run is dispatched, so the head's
+		# red `lint` with no run in flight releases the lease at once.
+		runs = {_sha(4): [{"id": 13, "name": "CI", "display_title": "CI [pr:7] [delta]", "status": "completed",
+			"conclusion": "failure", "event": "workflow_dispatch"}]}
+		checks = {_sha(4): [{"id": 1, "name": "lint", "status": "completed", "conclusion": "failure"}]}
+		h, out = _p2_tick(self._holder(extra={"runs": runs, "check_runs": checks}),
+			env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint"})
+		self._assert_revoked(h, out, "revoked_final_ci_failed")
+
 	def test_missing_or_foreign_head_gate_is_held_within_the_idle_window(self) -> None:
 		for gate, login in ((None, ""), ("success", "someone-else"), ("pending", "pipeline-bot")):
 			h, out = _p2_tick(self._holder(gate=gate, gate_login=login or "pipeline-bot"))

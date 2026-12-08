@@ -6344,6 +6344,9 @@ jobs:
           # A failed sync-quick run gets the full suite instead of a hand-back.
           # A failed delta run (Q12 A) gets the full suite the same way.
           FINAL_CI_FAILED_SYNC_QUICK: ${{ inputs.sync_quick == 'true' || inputs.pr_delta == 'true' }}
+          # A failed delta run whose failing tests are all the PR's own goes back to review, not to a full run (issue #10916).
+          FINAL_CI_FAILED_PR_DELTA: ${{ inputs.pr_delta == 'true' && inputs.sync_quick != 'true' }}
+          FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED: ${{ vars.FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED || 'true' }}
           # Infra failures are left to the sweep's failed-jobs re-run
           # (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1); the
           # classifier switches match the sweep's step.
