@@ -973,6 +973,24 @@ def test_drift_audit_keeps_full_coverage_when_startup_failure_run_has_no_log() -
 	assert "Cancelled/skipped/startup_failure runs without logs:** 1" in summary
 
 
+def test_drift_audit_notices_when_only_unscannable_runs_exist() -> None:
+	state = {
+		"run_list_responses": {
+			"review_autofix.yml": [
+				{"databaseId": 841, "createdAt": _iso(1), "status": "completed", "conclusion": "startup_failure", "url": "https://example.test/runs/841"},
+			],
+			"internal-review.yml": [],
+		},
+		"run_logs": {"841": {"stderr": "log not found: 98754055051", "exit_code": 1}},
+		"issue_list_response": [],
+	}
+	proc, final_state = _run_drift_audit(state)
+	assert proc.returncode == 0, proc.stderr
+	assert "DRIFT_AUDIT_COVERAGE scanned=1 fetched=0 missing=0" in proc.stdout
+	assert "::notice::drift-audit: none of 1 recent run(s) had a log to scan" in proc.stdout
+	assert "Log coverage:** full" in final_state.get("_drift_audit_step_summary", "")
+
+
 def test_drift_audit_still_scans_cancelled_run_logs_when_available() -> None:
 	state = {
 		"run_list_responses": {
@@ -1035,6 +1053,7 @@ def main() -> int:
 	test_drift_audit_reports_partial_coverage_when_logs_are_missing()
 	test_drift_audit_keeps_full_coverage_when_cancelled_run_has_no_log()
 	test_drift_audit_keeps_full_coverage_when_startup_failure_run_has_no_log()
+	test_drift_audit_notices_when_only_unscannable_runs_exist()
 	test_drift_audit_still_scans_cancelled_run_logs_when_available()
 	test_drift_audit_error_run_omits_uncomputed_coverage_summary()
 	return 0
