@@ -2726,8 +2726,10 @@ unblock_resolve_ci_owner()
 				if jq -e --arg ref "refs/heads/${owner_head_ref}" '.ref == $ref' <<< "${ref_json}" >/dev/null 2>&1; then
 					owner_state="open"
 				fi
-			elif [ "${owner_mode}" = "fixup" ]; then
-				# #10877: an unreadable (not 404) open head defers the fix-up.
+			elif [ "${owner_mode}" = "fixup" ] && [[ "${owner_head_ref}" =~ ^ai/issue-[0-9]+$ ]]; then
+				# #10877: an unreadable (not 404) open head defers the fix-up. Only
+				# an `ai/issue-<n>` head can take the head route
+				# (fixup_triage_route), so any other head's read cannot change it.
 				owner_ref_err="$(head -c 2000 "${RUNTIME_DIR}/owner_head.err" 2>/dev/null || true)"
 				[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_head_read_failed="true"
 			fi
@@ -4182,7 +4184,10 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 				--context-file "${RUNTIME_DIR}/context.json" 2>/dev/null)" \
 			&& jq -e --argjson item "${ITEM}" 'any(.ops[]?; (.op == "create_issue" and .wait_on == $item)
 				or (.op == "comment" and ((.body // "") | startswith("<!-- ai:unblock-fixup-request:v1 "))))' <<< "${unblock_fixup_dry_ops}" >/dev/null 2>&1; then
-			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=fixup_route_read_failed pr=${UNBLOCK_CI_OWNER_PR}"
+			# The first failed read, so a repeated deferral names its cause.
+			local unblock_fixup_failed_read
+			unblock_fixup_failed_read="$(jq -r '[.ci_owner | to_entries[] | select((.key | IN("pr_read_failed", "head_read_failed", "base_read_failed", "tracking_read_failed")) and .value == true) | .key][0] // "unknown"' "${RUNTIME_DIR}/context.json" 2>/dev/null || echo unknown)"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=fixup_route_read_failed pr=${UNBLOCK_CI_OWNER_PR} failed_read=${unblock_fixup_failed_read}"
 			return 0
 		fi
 	fi

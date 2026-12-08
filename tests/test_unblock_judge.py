@@ -4187,7 +4187,7 @@ def test_judge_resolves_ci_owner_for_triage_operator_step(tmp_path: Path) -> Non
 	tracker_failed_dir.mkdir()
 	result, state = _judge(tracker_failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1",
 		FAKE_GH_TRACKER_ERROR="gh: Server Error (HTTP 502)")
-	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786" in result.stdout, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=tracking_read_failed" in result.stdout, result.stdout + result.stderr
 	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
 	assert len(_tracker_reads(state)) == 1
 	assert state["created"] == []
@@ -4198,7 +4198,7 @@ def test_judge_resolves_ci_owner_for_triage_operator_step(tmp_path: Path) -> Non
 	failed_dir.mkdir()
 	result, state = _judge(failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
 		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
-	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786" in result.stdout, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=base_read_failed" in result.stdout, result.stdout + result.stderr
 	assert _tracker_reads(state) == []
 	assert state["created"] == []
 	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"]
@@ -4255,7 +4255,7 @@ def test_judge_triage_fixup_defers_on_failed_owner_pr_or_head_read(tmp_path: Pat
 	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
 	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
 		FAKE_GH_FAIL_OWNER_PR="1", FAKE_GH_OWNER_PR_ERROR="gh: Server Error (HTTP 502)")
-	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786" in result.stdout, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=pr_read_failed" in result.stdout, result.stdout + result.stderr
 	assert state["created"] == []
 	assert not [c for c in state["comments"] if c["endpoint"] in ("repos/o/r/issues/7/comments", "repos/o/r/issues/40/comments")]
 
@@ -4273,7 +4273,7 @@ def test_judge_triage_fixup_defers_on_failed_owner_pr_or_head_read(tmp_path: Pat
 	open_pr = _owner_pr(state="open", merged=False)
 	result, state = _judge(head_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr),
 		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
-	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786" in result.stdout, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=head_read_failed" in result.stdout, result.stdout + result.stderr
 	assert state["created"] == []
 
 	# A missing open head (404) keeps today's fix-up, without a branch line.
@@ -4281,6 +4281,18 @@ def test_judge_triage_fixup_defers_on_failed_owner_pr_or_head_read(tmp_path: Pat
 	head_gone_dir.mkdir()
 	result, state = _judge(head_gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr))
 	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+	# A failed (not 404) read of an open head the route can never use (not
+	# `ai/issue-<n>`) does not defer: today's fix-up is filed at once.
+	feature_dir = tmp_path / "feature_head_failed"
+	feature_dir.mkdir()
+	feature_pr = dict(open_pr, head={"sha": "c" * 40, "ref": "feature/x", "repo": {"full_name": "o/r"}})
+	result, state = _judge(feature_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(feature_pr),
+		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
+	assert "reason=fixup_route_read_failed" not in result.stdout, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert "route=none reason=triage_pr_head_unroutable" in result.stderr, result.stdout + result.stderr
 	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
 
 
