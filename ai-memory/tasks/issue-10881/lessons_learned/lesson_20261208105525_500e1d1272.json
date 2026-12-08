@@ -1,0 +1,23 @@
+{
+  "discovered_at": "2026-12-08T10:55:25Z",
+  "issue_number": 10881,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/unblock_judge.yml:1; cited_path=copilot-pull-request-reviewer check-run configuration (external service; no repository file); files_touched=.github/workflows/unblock_judge.yml, README.md, agents.d/10881-unblock-hold-delivered-close.md, changelog.d/10881-unblock-hold-delivered-close.md, prompts/_templates/mode-judge-unblock.txt, prompts/mode-judge-unblock.txt, scripts/unblock_actions.py, scripts/unblock_judge.sh, scripts/unblock_ledger.py, tests/test_unblock_judge.py.",
+  "phase": "review_autofix",
+  "pr_number": 10885,
+  "record_id": "lesson_20261208105525_500e1d1272",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer check-run configuration (external service; no repository file)",
+    ".github/workflows/unblock_judge.yml",
+    "README.md",
+    "agents.d/10881-unblock-hold-delivered-close.md",
+    "changelog.d/10881-unblock-hold-delivered-close.md",
+    "prompts/_templates/mode-judge-unblock.txt",
+    "prompts/mode-judge-unblock.txt",
+    "scripts/unblock_actions.py",
+    "scripts/unblock_judge.sh",
+    "scripts/unblock_ledger.py",
+    "tests/test_unblock_judge.py"
+  ]
+}
