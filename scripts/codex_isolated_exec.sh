@@ -1088,7 +1088,9 @@ done
 
 # Agent web fetch (Refs #10805, P2; --engine claude only). Any failure keeps
 # the run as before this phase: WebFetch leaves --tools and the settings
-# deny it (plan D3; no CLAUDE_DISALLOWED_TOOLS mechanism exists here).
+# deny it (no CLAUDE_DISALLOWED_TOOLS mechanism exists here), and the copied
+# instructions say web fetch is unavailable, since claude_run rendered the
+# WebFetch note before this start was tried.
 web_egress_drop_fetch()
 {
 	local web_egress_index web_egress_tools
@@ -1115,6 +1117,8 @@ with open(path, "w", encoding="utf-8") as handle:
 	json.dump(settings, handle, indent=2)
 	handle.write("\n")
 ' "${root}/support/settings.json" || fail "web fetch removal failed"
+	printf '\n\nWeb fetch is not available in this run after all: the `WebFetch` tool was removed because the web-broker did not start. Do not try to fetch pages.\n' \
+		>> "${root}/support/instructions.md" || fail "web fetch removal failed"
 }
 web_egress_run_role="${WEB_EGRESS_ROLE:-unknown}"
 [[ "${web_egress_run_role}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || web_egress_run_role="unknown"
@@ -1179,13 +1183,29 @@ if [ "${engine}" = claude ]; then
 		python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",8765)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)" \
 			|| { echo "::error::CODEX_ISOLATION model bridge unavailable" >&2; exit 98; }
 		# Agent web fetch (Refs #10805, P2): the web bridge is the HTTPS_PROXY
-		# of the CLI; a bridge that does not come up only fails the fetches.
+		# of the CLI.
 		if [ -n "${WEB_EGRESS_BRIDGE_SOCKET:-}" ]; then
 			python3 /web-egress/proxy.py bridge "${WEB_EGRESS_BRIDGE_SOCKET}" 3129 &
 			web_egress_bridge_pid=$!
 			trap "kill ${bridge_pid} ${web_egress_bridge_pid} 2>/dev/null || true" EXIT
-			python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)" \
-				|| echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+			# A bridge that does not come up takes WebFetch out of --tools.
+			if ! python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)"; then
+				echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+				web_egress_next=""
+				web_egress_args=()
+				for web_egress_arg in "$@"; do
+					if [ "${web_egress_next}" = tools ]; then
+						web_egress_arg=",${web_egress_arg},"
+						web_egress_arg="${web_egress_arg//,WebFetch,/,}"
+						web_egress_arg="${web_egress_arg#,}"
+						web_egress_arg="${web_egress_arg%,}"
+					fi
+					web_egress_next=""
+					if [ "${web_egress_arg}" = "--tools" ]; then web_egress_next=tools; fi
+					web_egress_args+=("${web_egress_arg}")
+				done
+				set -- "${web_egress_args[@]}"
+			fi
 		fi
 		# Opt-in solc (SANDBOX_SOLC_VERSIONS): HOME is a fresh tmpfs, so link
 		# the Hardhat compilers-v2 cache of the image into it (no-op without solc).

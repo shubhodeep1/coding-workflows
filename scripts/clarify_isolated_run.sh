@@ -482,8 +482,13 @@ if [ "${engine}" = claude ]; then
 					python3 /web-egress/proxy.py bridge "${WEB_EGRESS_BRIDGE_SOCKET}" 3129 &
 					web_egress_bridge_pid=$!
 					trap '\''kill "${bridge_pid}" "${web_egress_bridge_pid}" 2>/dev/null || true'\'' EXIT
-					python3 -c '\''import socket,time; [(time.sleep(.1) if s.connect_ex(("127.0.0.1",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)'\'' \
-						|| echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+					if ! python3 -c '\''import socket,time; [(time.sleep(.1) if s.connect_ex(("127.0.0.1",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)'\''; then
+						echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+						web_egress_tools=",${CLAUDE_TOOLS},"
+						web_egress_tools="${web_egress_tools//,WebFetch,/,}"
+						web_egress_tools="${web_egress_tools#,}"
+						CLAUDE_TOOLS="${web_egress_tools%,}"
+					fi
 				fi
 				if [ -n "${CLARIFY_ISOLATION_TIMEOUT_SECS}" ]; then
 					timeout "${CLARIFY_ISOLATION_TIMEOUT_SECS}" claude -p --model "${CLAUDE_MODEL}" --effort "${CLAUDE_EFFORT}" \

@@ -487,8 +487,10 @@ This run uses the Claude engine. The `WebFetch` tool is available, but only for 
 # WEB_EGRESS_FETCH_ENABLED (default true) is not `true` (reason=disabled), for
 # the security roles (claude_engine.py web-fetch-allowed; reason=security_role,
 # or role_check_failed when the check errors) and when the staged
-# web_egress_config.py is missing (reason=config_missing). The launchers'
-# web_egress_launch.sh then checks the proxy, the lists and the broker.
+# web_egress_config.py is missing (reason=config_missing), as are the staged
+# web_egress_launch.sh (reason=launcher_missing) or dependency_registry_proxy.py
+# (reason=proxy_unsupported). The launchers' web_egress_launch.sh then checks
+# that the proxy has web-broker, the lists and the broker.
 web_egress_fetch_decide()
 {
 	local web_egress_role="${1:-}" web_egress_allowed
@@ -510,6 +512,18 @@ web_egress_fetch_decide()
 	fi
 	if [ ! -f "${_AI_ENGINE_DIR}/web_egress_config.py" ] || [ -L "${_AI_ENGINE_DIR}/web_egress_config.py" ]; then
 		echo "WEB_EGRESS outcome=skipped reason=config_missing role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	# The launcher and the proxy are staged beside this file too; without them
+	# the start is certain to be skipped, so the run keeps today's note.
+	if [ ! -f "${_AI_ENGINE_DIR}/web_egress_launch.sh" ] || [ -L "${_AI_ENGINE_DIR}/web_egress_launch.sh" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=launcher_missing role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if [ ! -f "${_AI_ENGINE_DIR}/dependency_registry_proxy.py" ] || [ -L "${_AI_ENGINE_DIR}/dependency_registry_proxy.py" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=proxy_unsupported role=${web_egress_role}" >&2
 		echo false
 		return 0
 	fi
@@ -764,6 +778,9 @@ claude_run()
 			else
 				"${cmd[@]}" < "${prompt_file}" > "${transcript}" 2> "${stderr_file}" || attempt_rc=$?
 			fi
+			# The isolation helper's web egress lines (started, skipped,
+			# collected; Refs #10805) reach the job log; the rest stays private.
+			grep -E '^WEB_EGRESS ' "${stderr_file}" >&2 2>/dev/null || true
 			case "${attempt_rc}" in
 				75)
 					# No Docker or no image: no account can run (answer Q20 A).

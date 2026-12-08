@@ -22,7 +22,8 @@
 #       --network argument: every caller keeps its own --network none, and the
 #       container reaches the web only through the bridge it starts on
 #       127.0.0.1:3129. NO_PROXY keeps loopback (the model bridge on 8765)
-#       off the web proxy (plan decision D2).
+#       off the web proxy: ANTHROPIC_BASE_URL is that loopback bridge, so an
+#       empty NO_PROXY would tunnel model calls to the web-broker.
 #   web_egress_collect <container_name>
 #       Idempotent, always 0: stops the broker, removes the socket and copies
 #       the decision records, tagged with role, engine, repo, run id,
@@ -163,8 +164,8 @@ def env(name):
 subject = ""
 for name in ("WEB_EGRESS_SUBJECT", "ISSUE_NUMBER", "PR_NUMBER"):
 	value = os.environ.get(name, "").strip()
-	if value:
-		subject = value if re.fullmatch(r"[0-9]{1,10}", value) else ""
+	if re.fullmatch(r"[0-9]{1,10}", value):
+		subject = value
 		break
 tags = {"role": role, "engine": "claude", "repo": env("GITHUB_REPOSITORY"), "run_id": env("GITHUB_RUN_ID"),
 	"workflow": env("GITHUB_WORKFLOW"), "job": env("GITHUB_JOB"), "subject": subject}
@@ -191,13 +192,15 @@ if os.path.islink(out_dir) or not os.path.isdir(out_dir):
 	raise SystemExit("records directory unusable")
 out = os.open(os.path.join(out_dir, f"records-{name}.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
 written = 0
+written_lines = 0
 with os.fdopen(out, "w", encoding="utf-8") as handle:
 	for line in lines:
 		if written + len(line.encode("utf-8")) > limit:
 			break
 		handle.write(line)
 		written += len(line.encode("utf-8"))
-print(len(lines))
+		written_lines += 1
+print(written_lines)
 ' "${records}" "${RUNNER_TEMP:-/tmp}/web-egress" "${container}" "${role}")" || {
 		echo "::warning::WEB_EGRESS records could not be collected role=${role}" >&2
 		return 0
