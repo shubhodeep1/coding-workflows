@@ -339,7 +339,7 @@ jobs:
             # Inline copy of _AI_PHASE_LABELS in scripts/label_helpers.sh: no
             # checkout or staged support exists yet. A test pins the two equal.
             IMPLEMENT_PRECHECK_PHASE_LABELS_JSON='["ai:done","ai:implementing","ai:awaiting-approval","ai:planning","ai:clarification","ai:validating","ai:validated","ai:validation-failed","ai:validation-fixing","ai:validation-recovery","ai:security-pass","ai:security-pass-fixing","ai:security-pass-failed","ai:ready-to-merge","ai:needs-human","ai:blocked","ai:waiting-on-dependency","ai:review-blocked","ai:implementation-failed","ai:merged","ai:closed"]'
-            IMPLEMENT_PRECHECK_STOP_LABELS_JSON='["ai:scope-blocked","ai:destructive-blocked","ai:needs-human","ai:blocked","ai:orchestrator-tracking","ai:claude-capacity-wait","ai:merge-lease-wait"]'
+            IMPLEMENT_PRECHECK_STOP_LABELS_JSON='["ai:scope-blocked","ai:destructive-blocked","ai:needs-human","ai:blocked","ai:orchestrator-tracking","ai:claude-capacity-wait","ai:merge-lease-wait","ai:split-to-project"]'
             no_phase_restore_reason=""
             no_phase_restore_no_phase=false
             if ! printf '%s' "${ISSUE_LABELS_JSON}" | jq -e --argjson phases "${IMPLEMENT_PRECHECK_PHASE_LABELS_JSON}" 'any(.[]; . as $l | ($phases | index($l)) != null)' >/dev/null; then
@@ -395,7 +395,10 @@ jobs:
                     # Undo the POST above so the issue is back in the no-phase
                     # state: a leftover ai:awaiting-approval would let the next
                     # /approved pass the check above and skip every stop label.
-                    if ! gh_api_retry --idempotent --optional -X DELETE "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels/ai%3Aawaiting-approval" >/dev/null; then
+                    # Not --optional: the rate-limit breaker must not skip this
+                    # state-correcting undo. A 404 means the label is already gone.
+                    if ! gh_api_retry --idempotent -X DELETE "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels/ai%3Aawaiting-approval" >/dev/null \
+                      && [ "${GH_API_RETRY_LAST_STATUS:-}" != "404" ]; then
                       echo "::warning::Issue #${ISSUE_NUMBER}: could not remove the ai:awaiting-approval label this run just added next to a stop label; remove ai:awaiting-approval by hand before the next /approved."
                     fi
                   elif jq --argjson l "${NO_PHASE_RESTORE_LABELS_RESP}" '.labels = $l' "${ISSUE_META_FILE}" > "${no_phase_restore_meta_tmp}" 2>/dev/null \

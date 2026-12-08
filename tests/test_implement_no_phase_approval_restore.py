@@ -38,6 +38,8 @@ STOP_LABELS = (
 	"ai:orchestrator-tracking",
 	"ai:claude-capacity-wait",
 	"ai:merge-lease-wait",
+	# Plan-split source issue: an orchestrator project already owns the plan.
+	"ai:split-to-project",
 )
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required")
@@ -340,6 +342,14 @@ def test_stop_label_in_post_response_warns_when_label_removal_fails(tmp_path: Pa
 	assert "-X DELETE repos/owner/repo/issues/10910/labels/ai%3Aawaiting-approval" in result.gh_log
 	assert "could not remove the ai:awaiting-approval label" in result.out
 	assert result.meta_labels() == ["ai:engine-claude"]
+
+
+def test_post_response_stop_label_undo_is_not_optional() -> None:
+	# The rate-limit breaker skips --optional calls without any request, which
+	# would leave ai:awaiting-approval next to the stop label.
+	run = _step()["run"]
+	assert '-X DELETE "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels/ai%3Aawaiting-approval"' in run
+	assert "--optional -X DELETE" not in run
 
 
 def test_other_phase_label_keeps_wrong_phase_skip(tmp_path: Path) -> None:
