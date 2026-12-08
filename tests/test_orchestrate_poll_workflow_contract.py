@@ -578,7 +578,11 @@ REVIEW_DEAD_PR_RETRY_ENV_LINES = (
 def test_review_dead_pr_retry_env_is_wired_into_both_poller_steps() -> None:
 	"""Refs #10739 / issue #10931: the dead-review retry switches reach every full-poller step."""
 	wf = _workflow(ORCHESTRATE_POLL_WF)
-	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP):
+	# The idle-tick PR-sweep step is the process that runs run_review_dead_pr_retry_pass;
+	# the recovery-only step exits before it but still parses the settings.
+	pr_sweep_step = "Run standalone PR sweeps without active projects"
+	assert 'STANDALONE_PR_SWEEP_ONLY: "true"' in _step_block(wf, pr_sweep_step)
+	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP, pr_sweep_step):
 		block = _step_block(wf, step_name)
 		for line in REVIEW_DEAD_PR_RETRY_ENV_LINES:
 			assert block.count(line) == 1, (step_name, line)
