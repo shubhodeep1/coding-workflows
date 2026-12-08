@@ -2611,7 +2611,9 @@ unblock_state_lists_issue()
 # `base_read_failed`. When the base exists, one
 # issues/<n> read sets `tracking_open` (open and ai:orchestrator-tracking),
 # or `tracking_read_failed` when it fails with anything but a 404 (either
-# failure flag makes the caller defer the item before recording the verdict):
+# failure flag makes the caller defer the item before recording the verdict,
+# as do `pr_read_failed` and `head_read_failed`, set in fix-up mode when the
+# owning-PR read or an open PR's head-ref read fails with anything but a 404):
 # the poller reads requests only from open tracking issues, and an abandoned
 # project keeps its branch. §14: no earlier call on this path reads the
 # project ref or its tracking issue. Fix-up mode takes the owning PR only
@@ -2652,7 +2654,16 @@ unblock_resolve_ci_owner()
 		return 0
 	fi
 	declared="$(jq -r '.declared_branch // ""' <<< "${owner_json}" 2>/dev/null || true)"
-	if ! pr_json="$(gh api "repos/${REPOSITORY}/pulls/${owner_pr}" 2>/dev/null)" \
+	# #10877: fix-up mode tells a failed pulls/<N> read (not a 404) apart from a
+	# PR that was read but failed validation; the caller defers on the former.
+	local owner_pr_read_rc=0 owner_pr_read_failed="false" owner_head_read_failed="false"
+	pr_json="$(gh api "repos/${REPOSITORY}/pulls/${owner_pr}" 2>"${RUNTIME_DIR}/owner_pr.err")" || owner_pr_read_rc=$?
+	if [ "${owner_mode}" = "fixup" ] && [ "${owner_pr_read_rc}" -ne 0 ]; then
+		owner_ref_err="$(head -c 2000 "${RUNTIME_DIR}/owner_pr.err" 2>/dev/null || true)"
+		[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_pr_read_failed="true"
+	fi
+	rm -f -- "${RUNTIME_DIR}/owner_pr.err"
+	if [ "${owner_pr_read_rc}" -ne 0 ] \
 		|| ! jq -e --argjson n "${owner_pr}" --arg repo "${REPOSITORY}" '
 			type == "object" and .number == $n
 			and (((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))
@@ -2711,10 +2722,16 @@ unblock_resolve_ci_owner()
 		elif [ "$(jq -r '.state // ""' <<< "${pr_json}")" = "open" ] \
 			&& [[ "${owner_head_ref}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] \
 			&& [[ "${owner_head_ref}" != *..* && "${owner_head_ref}" != *//* && "${owner_head_ref}" != */ && "${owner_head_ref}" != *. && "${owner_head_ref}" != *.lock ]]; then
-			if ref_json="$(gh api "repos/${REPOSITORY}/git/ref/heads/${owner_head_ref}" 2>/dev/null)" \
-				&& jq -e --arg ref "refs/heads/${owner_head_ref}" '.ref == $ref' <<< "${ref_json}" >/dev/null 2>&1; then
-				owner_state="open"
+			if ref_json="$(gh api "repos/${REPOSITORY}/git/ref/heads/${owner_head_ref}" 2>"${RUNTIME_DIR}/owner_head.err")"; then
+				if jq -e --arg ref "refs/heads/${owner_head_ref}" '.ref == $ref' <<< "${ref_json}" >/dev/null 2>&1; then
+					owner_state="open"
+				fi
+			elif [ "${owner_mode}" = "fixup" ]; then
+				# #10877: an unreadable (not 404) open head defers the fix-up.
+				owner_ref_err="$(head -c 2000 "${RUNTIME_DIR}/owner_head.err" 2>/dev/null || true)"
+				[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_head_read_failed="true"
 			fi
+			rm -f -- "${RUNTIME_DIR}/owner_head.err"
 		fi
 		if [ "${owner_mode}" = "fixup" ] && [ "${owner_lifecycle}" != "open" ] && [[ "${owner_head_ref}" =~ ^ai/issue-[0-9]+$ ]]; then
 			owner_closed_head_ref="${owner_head_ref}"
@@ -2753,10 +2770,12 @@ unblock_resolve_ci_owner()
 	if jq --argjson n "${owner_pr}" --arg state "${owner_state}" --arg sha "${owner_head_sha}" --arg ref "${owner_head_ref}" --arg base "${owner_base_ref}" \
 		--arg lifecycle "${owner_lifecycle}" --argjson base_exists "${owner_base_exists}" --arg closed_head "${owner_closed_head_ref}" \
 		--argjson base_read_failed "${owner_base_read_failed}" --argjson tracking_open "${owner_tracking_open}" --argjson tracking_read_failed "${owner_tracking_read_failed}" \
+		--argjson pr_read_failed "${owner_pr_read_failed}" --argjson head_read_failed "${owner_head_read_failed}" \
 		'. + {ci_owner: {number: $n, state: $state, head_sha: (if $sha == "" then null else $sha end), head_ref: (if $ref == "" then null else $ref end), base_ref: (if $base == "" then null else $base end),
 			lifecycle: (if $lifecycle == "" then null else $lifecycle end), base_exists: (if $base_exists then true else null end),
 			closed_head_ref: (if $closed_head == "" then null else $closed_head end), base_read_failed: (if $base_read_failed then true else null end),
-			tracking_open: (if $tracking_open then true else null end), tracking_read_failed: (if $tracking_read_failed then true else null end)}}' \
+			tracking_open: (if $tracking_open then true else null end), tracking_read_failed: (if $tracking_read_failed then true else null end),
+			pr_read_failed: (if $pr_read_failed then true else null end), head_read_failed: (if $head_read_failed then true else null end)}}' \
 		"${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_owner.json" 2>/dev/null \
 		&& mv "${RUNTIME_DIR}/context_owner.json" "${RUNTIME_DIR}/context.json"; then
 		UNBLOCK_CI_OWNER_STATE="${owner_state}"
@@ -4150,9 +4169,19 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		# With UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED=false the owner reads are skipped.
 		# The reads run before the verdict is recorded: an inconclusive (not 404)
 		# project-ref or tracker read defers the item to a later pass, with no
-		# round used, instead of filing the fix-up on the default branch.
+		# round used, instead of filing the fix-up on the default branch. A failed
+		# (not 404) owning-PR or open-head read defers the same way. Only a plan
+		# that files a fix-up is deferred: a harness heal report or a
+		# protected-path handoff never uses the route, so it goes ahead (a dry
+		# `plan` run, made only when a read failed; a failed dry run defers nothing).
 		unblock_resolve_ci_owner fixup
-		if jq -e '(.ci_owner.base_read_failed == true) or (.ci_owner.tracking_read_failed == true)' "${RUNTIME_DIR}/context.json" >/dev/null 2>&1; then
+		local unblock_fixup_dry_ops=""
+		if jq -e '(.ci_owner.base_read_failed == true) or (.ci_owner.tracking_read_failed == true)
+			or (.ci_owner.pr_read_failed == true) or (.ci_owner.head_read_failed == true)' "${RUNTIME_DIR}/context.json" >/dev/null 2>&1 \
+			&& unblock_fixup_dry_ops="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" plan --verdict-file "${RUNTIME_DIR}/verdict.json" \
+				--context-file "${RUNTIME_DIR}/context.json" 2>/dev/null)" \
+			&& jq -e --argjson item "${ITEM}" 'any(.ops[]?; (.op == "create_issue" and .wait_on == $item)
+				or (.op == "comment" and ((.body // "") | startswith("<!-- ai:unblock-fixup-request:v1 "))))' <<< "${unblock_fixup_dry_ops}" >/dev/null 2>&1; then
 			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=fixup_route_read_failed pr=${UNBLOCK_CI_OWNER_PR}"
 			return 0
 		fi

@@ -1979,6 +1979,8 @@ owner_pr = json.loads(os.environ.get("FAKE_GH_OWNER_PR", "null"))
 if owner_pr is not None and endpoint == "repos/o/r/pulls/" + str(owner_pr.get("number")):
 	if os.environ.get("FAKE_GH_FAIL_OWNER_PR"):
 		json.dump(state, open(state_path, "w"))
+		# #10877: FAKE_GH_OWNER_PR_ERROR sets the failed read's stderr (e.g. a 404).
+		print(os.environ.get("FAKE_GH_OWNER_PR_ERROR", ""), file=sys.stderr)
 		sys.exit(1)
 	done(json.dumps(owner_pr))
 if endpoint.startswith("repos/o/r/commits/") and "/check-runs" in endpoint and "--slurp" in args:
@@ -4245,6 +4247,55 @@ def test_judge_triage_operator_step_with_open_owner_names_its_head(tmp_path: Pat
 	assert "UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=head reason=triage_pr_open_head" in result.stderr, result.stdout + result.stderr
 	assert len(state["created"]) == 1
 	assert [m.group(1) for m in actions.INTEGRATION_BRANCH_LINE_RE.finditer(state["created"][0]["body"])] == ["ai/issue-6789"]
+
+
+def test_judge_triage_fixup_defers_on_failed_owner_pr_or_head_read(tmp_path: Path) -> None:
+	# #10877: a failed (not 404) owning-PR read defers the fix-up before the
+	# verdict is recorded, like the project-ref and tracker reads.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
+		FAKE_GH_FAIL_OWNER_PR="1", FAKE_GH_OWNER_PR_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786" in result.stdout, result.stdout + result.stderr
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] in ("repos/o/r/issues/7/comments", "repos/o/r/issues/40/comments")]
+
+	# A 404 on the owning PR is definitive: today's standalone fix-up.
+	gone_dir = tmp_path / "pr_gone"
+	gone_dir.mkdir()
+	result, state = _judge(gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
+		FAKE_GH_FAIL_OWNER_PR="1", FAKE_GH_OWNER_PR_ERROR="gh: Not Found (HTTP 404)")
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+
+	# A failed (not 404) head-ref read on an open owner defers too.
+	head_dir = tmp_path / "head_failed"
+	head_dir.mkdir()
+	open_pr = _owner_pr(state="open", merged=False)
+	result, state = _judge(head_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr),
+		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786" in result.stdout, result.stdout + result.stderr
+	assert state["created"] == []
+
+	# A missing open head (404) keeps today's fix-up, without a branch line.
+	head_gone_dir = tmp_path / "head_gone"
+	head_gone_dir.mkdir()
+	result, state = _judge(head_gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr))
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+
+def test_judge_triage_protected_handoff_is_not_deferred_by_a_failed_route_read(tmp_path: Path) -> None:
+	# #10877: a protected-path operator handoff files no fix-up, so a failed
+	# route read does not hold it back.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	item = _scope_blocked_issue(body=CI_ISSUE["body"])
+	result, state = _judge(tmp_path, item, [_handoff_rejection()], verdict=HANDOFF_VERDICT, issues=OPEN_TRACKER,
+		FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)",
+		UNBLOCK_PROTECTED_HANDOFF_ENABLED="true", UNBLOCK_JUDGE_REGRANT_ENABLED="false")
+	assert "reason=fixup_route_read_failed" not in result.stdout, result.stdout + result.stderr
+	# The verdict is recorded (not deferred) and no fix-up is filed.
+	assert [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments" and c["body"].startswith("## Unblock judge: `operator_step`")]
+	assert _fixups(state) == []
 
 
 def test_base_keyed_ci_issue_reissue_stays_on_the_default_branch(tmp_path: Path) -> None:
