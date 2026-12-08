@@ -73,7 +73,8 @@ RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/r
 # Alert relay (Phase 2): send one CRITICAL Telegram message through
 # ALERT_RELAY_URL (default https://alert-relay.shubhodeep.workers.dev; only an
 # https:// value is used, "off" sends direct) with a 5 s timeout. A reply
-# carrying X-Alert-Relay: 1 is final, even a Telegram error; otherwise the
+# carrying X-Alert-Relay: 1 is final, even a Telegram error (the header dump is
+# checked whatever curl's exit status); otherwise the
 # direct api.telegram.org call runs. Written inline because tg_helpers.sh may
 # be missing here. Returns the direct curl's status (0 when the relay answered)
 # so each site keeps its own warning. Never logs the URL or the token.
@@ -88,12 +89,12 @@ _ihgb_tg_send()
     if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
       tg_relay_hdrs+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
     fi
-    if curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+    curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
       "${tg_relay_hdrs[@]}" \
       -d "chat_id=${TG_ADMIN_CHAT_ID}" \
       -d "disable_web_page_preview=true" \
-      --data-urlencode "text=${tg_relay_text}" >/dev/null 2>&1 \
-      && grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+      --data-urlencode "text=${tg_relay_text}" >/dev/null 2>&1 || true
+    if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
       tg_relay_done=true
     fi
     rm -f "${tg_relay_hdr}"

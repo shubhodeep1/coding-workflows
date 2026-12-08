@@ -182,7 +182,7 @@ if "relay.test" in url:
 			fh.write("\r\n")
 	if "-w" in args:
 		sys.stdout.write(str(status))
-	sys.exit(0)
+	sys.exit(18 if mode == "cutoff" else 0)
 sys.exit(0)
 '''
 
@@ -202,6 +202,7 @@ def _merge_blocked_run() -> str:
 	('noheader', ['relay', 'direct'], False),
 	('exit', ['relay', 'direct'], False),
 	('relayed500', ['relay'], True),
+	('cutoff', ['relay'], False),
 ])
 def test_merge_blocked_step_relay_and_fallback(tmp_path: Path, mode: str, kinds: list[str], warned: bool) -> None:
 	bindir = tmp_path / 'bin'

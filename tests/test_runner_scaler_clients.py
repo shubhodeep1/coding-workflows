@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -237,6 +238,7 @@ def test_relay_post_outcomes() -> None:
 	assert relay_post("https://r", {}, {}, opener=_raise(_http_error(404, b"{}"))) is None
 	assert relay_post("https://r", {}, {}, opener=_raise(urllib.error.URLError("dns"))) is None
 	assert relay_post("https://r", {}, {}, opener=_raise(socket.timeout("t"))) is None
+	assert relay_post("https://r", {}, {}, opener=_raise(http.client.IncompleteRead(b""))) is None
 
 
 def test_relay_post_refuses_redirects() -> None:

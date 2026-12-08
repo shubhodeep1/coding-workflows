@@ -15,6 +15,7 @@ never logged.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -72,7 +73,8 @@ def relay_post(url: str, body: Any, headers: dict[str, str], *, timeout: float =
 		if _relayed(exc.headers):
 			return int(exc.code)
 		return None
-	except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+	except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError):
+		# HTTPException covers IncompleteRead / BadStatusLine, which are not OSError.
 		return None
 
 

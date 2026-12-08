@@ -1184,12 +1184,12 @@ jobs:
               if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
                 tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
               fi
-              if tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+              tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
                 "${tg_relay_run[@]}" \
                 -d "chat_id=${TG_ADMIN_CHAT_ID}" \
                 -d "disable_web_page_preview=true" \
-                --data-urlencode "text=${MSG}" 2>/dev/null)" \
-                && grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+                --data-urlencode "text=${MSG}" 2>/dev/null)" || true
+              if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
                 tg_relay_done=true
               fi
               rm -f "${tg_relay_hdr}"

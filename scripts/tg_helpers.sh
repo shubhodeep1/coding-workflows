@@ -215,8 +215,10 @@ tg_send_msg_direct()
 # fields plus X-Alert-Source, X-Alert-Level and (when GITHUB_SERVER_URL,
 # GITHUB_REPOSITORY and GITHUB_RUN_ID are all set) X-Alert-Run-Url, with a
 # 5 s timeout and no redirects. A reply carrying X-Alert-Relay: 1 is final,
-# even a Telegram error, so a message is never sent twice; a curl failure,
-# timeout, mktemp failure or missing header falls back to the direct call.
+# even a Telegram error, so a message is never sent twice; the header dump is
+# checked whatever curl's exit status (a transfer cut off after the headers
+# arrived is still final). A curl failure or timeout before the headers,
+# mktemp failure or missing header falls back to the direct call.
 # Returns non-zero only when the direct call fails. Never logs the URL or
 # the token.
 # ---------------------------------------------------------------
@@ -235,12 +237,12 @@ _tg_relay_post()
 		if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
 			tg_relay_hdrs+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
 		fi
-		if tg_relay_body=$(curl -s --max-time 5 -D "${tg_relay_hdr}" -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+		tg_relay_body=$(curl -s --max-time 5 -D "${tg_relay_hdr}" -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
 			"${tg_relay_hdrs[@]}" \
 			-d "chat_id=${chat_id}" \
 			-d "disable_web_page_preview=true" \
-			--data-urlencode "text=${text}" 2>/dev/null) \
-			&& grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+			--data-urlencode "text=${text}" 2>/dev/null) || true
+		if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
 			rm -f "${tg_relay_hdr}"
 			printf '%s' "${tg_relay_body}"
 			return 0

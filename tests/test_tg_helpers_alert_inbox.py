@@ -152,7 +152,9 @@ else:
 	sys.stdout.write(resp)
 if write_out is not None:
 	sys.stdout.write(write_out.replace("%{http_code}", str(status)))
-sys.exit(0)
+# Optional 4th element: curl exit code after the headers were dumped
+# (a transfer cut off after the headers, e.g. exit 18 / 56).
+sys.exit(int(entry[3]) if len(entry) > 3 else 0)
 '''
 
 
@@ -824,3 +826,12 @@ def test_direct_sender_uses_relay_and_falls_back(tmp_path: Path) -> None:
 	calls = _calls(state)
 	assert [c["kind"] for c in calls] == ["relay", "telegram"]
 	assert _header_values(calls[0])["X-Alert-Level"] == "CRITICAL"
+
+
+@pytest.mark.parametrize("exit_code", [18, 28, 56])
+def test_relay_marker_is_final_even_when_curl_fails_after_headers(tmp_path: Path, exit_code: int) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY)
+	_queue(state, relay=[[200, "", {"X-Alert-Relay": "1"}, exit_code]])
+	result = _send(env, "ERROR")
+	assert _out(result) == ""
+	assert [c["kind"] for c in _calls(state)] == ["relay"]
