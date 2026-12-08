@@ -1129,6 +1129,68 @@ def test_consumer_validation_renderer_unsafe_path_without_renderer_writes_nothin
 		outside_scripts = Path(tmpdir) / "outside_scripts"
 		assert not (outside_scripts / "render_validation_templates.py").exists()
 		assert not (outside_scripts / "render_validation_templates.py.tmp").exists()
+		assert "Template renderer not on" not in result.stdout
+		assert f"Template renderer not staged: {_RENDERER_REL}" in result.stdout
+
+
+def test_consumer_validation_renderer_disabled_switch_still_rejects_unsafe_path() -> None:
+	# The opt-out switch must not reopen the write-through the unsafe_path
+	# branch closes: the unsafe-path check runs before the switch.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, _workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+			workspace_scripts_symlink=True,
+			extra_env={"VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED": "false"},
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert f"VALIDATE_CONSUMER_RENDERER source=local reason=unsafe_path path={_RENDERER_REL}" in result.stdout
+		assert "reason=disabled" not in result.stdout
+		outside_scripts = Path(tmpdir) / "outside_scripts"
+		assert not (outside_scripts / "render_validation_templates.py").exists()
+		assert not (outside_scripts / "render_validation_templates.py.tmp").exists()
+
+
+def test_consumer_validation_renderer_logs_fallback_main_when_support_ref_unavailable() -> None:
+	# An unreachable support ref makes bootstrap_support_roots check out main
+	# as the primary root; the contract log line must say the renderer came
+	# from main rather than attribute it to the requested ref.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+			support_ref="0" * 40,
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _TRUSTED_RENDERER
+		line = next(
+			(ln for ln in result.stdout.splitlines() if ln.startswith("VALIDATE_CONSUMER_RENDERER source=support_ref")),
+			"",
+		)
+		assert line.endswith(" fallback=main"), result.stdout
+
+
+def test_consumer_validation_renderer_support_ref_line_has_no_fallback_note() -> None:
+	# The renderer present on the requested support ref is not marked fallback=main.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, _workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			workspace_files={_RENDERER_REL: _STALE_RENDERER},
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert "VALIDATE_CONSUMER_RENDERER source=support_ref" in result.stdout
+		assert "fallback=main" not in result.stdout
 
 
 def test_explicit_target_validation_renderer_keeps_the_preserve_rule() -> None:
@@ -1727,6 +1789,9 @@ def main() -> int:
 	test_consumer_validation_renderer_kept_when_support_ref_has_none()
 	test_consumer_validation_renderer_unsafe_path_keeps_the_preserve_rule()
 	test_consumer_validation_renderer_unsafe_path_without_renderer_writes_nothing()
+	test_consumer_validation_renderer_disabled_switch_still_rejects_unsafe_path()
+	test_consumer_validation_renderer_logs_fallback_main_when_support_ref_unavailable()
+	test_consumer_validation_renderer_support_ref_line_has_no_fallback_note()
 	test_explicit_target_validation_renderer_keeps_the_preserve_rule()
 	test_stage_workflow_support_helper_routes_self_repo_renderer_to_trusted_commit()
 	test_self_repo_validation_safety_assets_come_from_verified_support_commit()

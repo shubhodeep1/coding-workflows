@@ -916,8 +916,8 @@ stage_self_repo_validation_renderer_entry()
 # when VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED is not "true", or
 # when the destination path is unsafe (symlinked component or non-file). Those
 # do not fail the run, because the consumer checkout is the consumer's own
-# content; an unsafe path is never written through (an existing regular file is
-# kept as-is).
+# content; an unsafe path is never written through, whatever the switch says
+# (an existing regular file is kept as-is).
 stage_consumer_validation_renderer_entry()
 {
 	local repo_path="$1"
@@ -926,12 +926,8 @@ stage_consumer_validation_renderer_entry()
 	local tmp_path inspected_consumer_renderer_path consumer_renderer_unsafe_path
 	local consumer_renderer_fallback_note=""
 
-	if [ "${VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED:-true}" != "true" ]; then
-		echo "VALIDATE_CONSUMER_RENDERER source=local reason=disabled path=${repo_path}"
-		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
-		return 0
-	fi
-
+	# The unsafe-path check runs before the switch, so the disabled path cannot
+	# chmod through, or copy into, a symlinked destination either.
 	consumer_renderer_unsafe_path="false"
 	inspected_consumer_renderer_path="${repo_path}"
 	while :; do
@@ -954,8 +950,16 @@ stage_consumer_validation_renderer_entry()
 		if [ -f "${repo_path}" ]; then
 			record_fetched_script "${track_path}"
 		else
-			emit_optional_missing_notice "${repo_path}" || true
+			# The support ref was not consulted; point at the checkout path instead
+			# of emit_optional_missing_notice's "not on <ref>" text.
+			echo "Template renderer not staged: ${repo_path} is a symlinked or non-file path in the checkout; template mode may not be available."
 		fi
+		return 0
+	fi
+
+	if [ "${VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED:-true}" != "true" ]; then
+		echo "VALIDATE_CONSUMER_RENDERER source=local reason=disabled path=${repo_path}"
+		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
 		return 0
 	fi
 
@@ -963,8 +967,11 @@ stage_consumer_validation_renderer_entry()
 	rm -f "${tmp_path}"
 	if copy_from_ref_or_local "${repo_path}" "${tmp_path}" "false" "true" && [ -f "${tmp_path}" ]; then
 		# copy_from_ref_or_local falls back to main when the support ref lacks the
-		# renderer; say so in the contract log line instead of implying the ref.
-		if [ -z "${SUPPORT_PRIMARY_ROOT}" ] || [ ! -f "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ]; then
+		# renderer, and bootstrap_support_roots checks out main as the primary
+		# root when the ref itself is unavailable; say so in the contract log
+		# line instead of implying the ref.
+		if [ -z "${SUPPORT_PRIMARY_ROOT}" ] || [ ! -f "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ] ||
+		   { [ "${RESOLVED_SCRIPT_REF}" = "main" ] && [ "${ORIGINAL_SCRIPT_REF}" != "main" ]; }; then
 			consumer_renderer_fallback_note=" fallback=main"
 		fi
 		if [ -e "${repo_path}" ] && ! cmp -s "${repo_path}" "${tmp_path}"; then
