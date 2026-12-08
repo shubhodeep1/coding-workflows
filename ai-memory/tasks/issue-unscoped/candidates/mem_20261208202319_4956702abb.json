@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\" The listed \"Orchestrate poll process unit tests\" step took 22m16s.\n  expected_change_site: .github/workflows/ci.yml, the `Orchestrate poll process unit tests` step in `orchestrate-poll`\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR moves the unblock, Claude engine judges, and validation harness steps, but does not move or rebalance the 22m16s poll test step. The updated comment at `.github/workflows/ci.yml:2688-2691` confirms group 4 still runs its poll slice, estimated at about 22m28s. (Reviewer severity: NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\" The listed \"Orchestrate poll process unit tests\" step took 22m16s.\n  Expected change site: `.github/workflows/ci.yml`, the `Orchestrate poll process unit tests` step in `orchestrate-poll`.\n  Evidence of absence: The PR moves the unblock, Claude engine judges, and validation harness steps, but does not move or rebalance the 22m16s poll test step. The updated comment at `.github/workflows/ci.yml:2688-2691` confirms group 4 still runs its poll slice, estimated at about 22m28s.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "208b9cedceedf5a2b64f74bcd35a43f02fb847dbc12e2d7d4386a7ba46045998",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10961,
+    "run_id": "48136597524",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48136597524",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208202319_4956702abb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10961,
+    "run_id": "48136597524"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T20:23:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
