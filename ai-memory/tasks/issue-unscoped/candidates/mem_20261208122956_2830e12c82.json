@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:4177-4184 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: If posting the expired-hold comment fails, the code logs `record_failed` and returns without creating a marker or notifying an operator.\n  WHY: The item stays eligible for another judge run once the scan's marker window passes, so repeated post failures can trigger repeated model runs for the same already-met condition. The source severity was NIT, mapped here to low. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash raised the same point only as a hardening suggestion, not as a finding.\n- tests/test_unblock_judge.py:8850-9139 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The newly added branch at scripts/unblock_judge.sh:4236-4239 has no test. That branch sets `delivered_recheck_read=\"false\"` when the ledger `stop` call fails with any error other than \"no block label on this item\".\n  WHY: The shipped code has no runtime failure, but a regression in this branch would wrongly mark a fresh delivers hold expired on a transient ledger failure and silently lose the delivered close for a merged PR. The source severity was NIT, mapped here to low. anthropic_claude-opus-5_5 raised the same gap only as a hardening suggestion.\n- tests/test_unblock_judge.py:9101 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The test `test_dropped_delivers_on_an_already_met_condition_posts_no_hold` says \"posts_no_hold\", but it now asserts exactly one hold comment ending in the expired marker (tests/test_unblock_judge.py:9114-9117).\n  WHY: The misleading name hides the regression contract this test alone carries for the expired-hold throttle behaviour. There is no runtime failure. The source severity was NIT, mapped here to low. anthropic_claude-opus-5_5 noted this but did not raise it, saying it was an accepted round-4 advisory.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/unblock_judge.sh, the `condition_already_met` case, `record_failed` log (around lines 4178-4183) | HARDENING_RISK_SCORE: 1\n  PROBLEM: When the expired-hold comment cannot be posted, no marker is written, so the scan can call the model again after `--marker-hours` until a post succeeds. Only a log line records this.\n  WHY: Suggested fix is to add `unblock_tg WARNING \"Unblock judge: #${ITEM} delivers wait on an already-met ${hold_ref} could not be recorded (${delivers_drop_reason}).\"` (about 1 line).\n- HARDENING (not a finding): tests/test_unblock_judge.py, the delivered-hold section (around lines 9101-9139)\n  PROBLEM: No test covers the re-read branch where the ledger `stop` call fails with an error other than \"no block label on this item\" (`scripts/unblock_judge.sh` lines 4236-4239). That branch must keep the hold open.\n  WHY: Suggested fix is to run the `_judge` case from `test_same_run_delivers_hold_expires_when_the_item_changed` with a labels JSON that makes `stop` fail another way, then assert `state[\"patched\"] == []` (about 6 lines).\n- NOTE: The name of the test at `tests/test_unblock_judge.py` line 9101 (`..._posts_no_hold`) is not raised again, because it was recorded in round 4 as a single-reviewer advisory.\n- NOTE: The only failing check is the external `copilot-pull-request-reviewer` (run 48034638902), failing with `custom_instructions_too_large` (HTTP 422). It is outside the PR's scope.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:4177-4184 | severity=NIT | confidence=4\n  PROBLEM: If posting the expired-hold comment fails, the code logs `record_failed` and returns without creating a marker or notifying an operator.\n  WHY: The item remains eligible for another judge run after the scan's marker window, so repeated comment-post failures can trigger repeated model runs for the same already-met condition.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_unblock_judge.py:scripts/unblock_judge.sh:4236-4239 / tests/test_unblock_judge.py (delivered-hold section, 8850-9139) | severity=NIT | confidence=4\n  PROBLEM: The branch the last run added has no test. It sets `delivered_recheck_read=\"false\"` when the ledger `stop` call fails with any error other than \"no block label on this item\". The branch can be reached through a monkeypatched `unblock_py` or a malformed `--labels-json`.\n  WHY: The shipped code has no runtime failure. This is missing coverage on a newly added failure path that guards against a wrong hold expiry.\n- tests/test_unblock_judge.py:9101 (`test_dropped_delivers_on_an_already_met_condition_posts_no_hold`) | severity=NIT | confidence=4\n  PROBLEM: The test name says \"posts_no_hold\", but the assertions now require exactly one hold comment ending in the expired marker (tests/test_unblock_judge.py:9114-9117). The evidence changed in the last run, so the reviewer treats this as a new finding, not a re-flag of an accepted residual.\n  WHY: There is no runtime failure, but a reader grepping for the expired-hold contract finds a test whose name asserts the opposite of what it checks.\n- HARDENING (not a finding): scripts/unblock_judge.sh, the `condition_already_met` branch, `record_failed` arm (lines 4177-4183) | HARDENING_RISK_SCORE: 1\n  PROBLEM: If posting the expired-hold comment fails, no marker is written. The item loses the scan throttle and the model re-runs on every tick after `--marker-hours`, with no operator-visible signal.\n  WHY: Suggested fix is to add one `unblock_tg WARNING` naming the item and the `condition_already_met` cause beside the `record_failed` log (1-2 lines).\n- NOTE: The failed check on head 5cded3de is the external `copilot-pull-request-reviewer` (run 48034638902, job 147368172154), failing with `custom_instructions_too_large` (HTTP 422). The reviewer confirmed it is unrelated to the diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6501625e5f80448f7cca9394a7de4f8c17cbc03a2cc6865458200e72f1a83ef8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10885,
+    "run_id": "48050863975",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48050863975",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208122956_2830e12c82",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10885,
+    "run_id": "48050863975"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T12:29:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
