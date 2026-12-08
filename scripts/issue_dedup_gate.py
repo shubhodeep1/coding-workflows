@@ -30,11 +30,16 @@ as data (``{"github_requests": [...]}``); the runner performs them with
 ``_gh_get``, which only sends GET requests to an allowlist of paths. A
 ``high`` verdict changes the decision only after code re-reads the cited
 object. The gate never runs codex and never writes a fallback report (G6): any
-engine failure is ``unavailable`` and the decision is ``hold``.
+engine failure is ``unavailable`` and the decision is ``hold``. One exception:
+when the engine call of the one schema retry (re-asking after an invalid
+reply) itself fails, the batch keeps the fail-open ``create`` of that invalid
+reply (``outcome=invalid``), the result before the retry existed.
 
 Log lines (stdout): one ``ISSUE_DEDUP_GATE creator= repo= key= verdict=
 confidence= target= decision= outcome=`` per candidate and one
-``ISSUE_DEDUP_GATE op=batch candidates= api_calls= outcome=`` per batch.
+``ISSUE_DEDUP_GATE op=batch candidates= api_calls= outcome=`` per batch; one
+``ISSUE_DEDUP_GATE op=invalid_reply`` per rejected reply and one
+``ISSUE_DEDUP_GATE op=schema_retry_engine_failed`` when the retry call fails.
 """
 
 from __future__ import annotations
@@ -1163,8 +1168,10 @@ def run_check(
 		)
 		max_rounds = max_read_rounds(env)
 		schema_retried = False
-		# The rejection reason that triggered the schema retry; restored when a
-		# later engine call fails, so the batch still fails open to create.
+		# The rejection reason that triggered the schema retry, set only while the
+		# retry call is pending: when that call fails, the reason is restored so
+		# the batch still fails open to create. Cleared once the retry reply is
+		# accepted, so a later engine failure holds as usual (G6).
 		schema_retry_reason = ""
 		prompt_file = private_dir / "prompt.txt"
 		out_file = private_dir / "reply.txt"
@@ -1174,15 +1181,21 @@ def run_check(
 			ok, reason = run_engine(prompt_file, out_file, model_dir, private_dir, int(deadline - time.monotonic()))
 			if not ok:
 				if schema_retry_reason:
-					# Once the schema retry has been taken, an engine failure keeps
-					# the fail-open create of the first invalid reply (the outcome
-					# before the retry existed) instead of holding the batch.
+					# The schema retry call itself failed: keep the fail-open create
+					# of the first invalid reply (the outcome before the retry
+					# existed) instead of holding, and log the engine's own reason
+					# so an outage is not read as a second malformed reply.
+					log_line(op="schema_retry_engine_failed", creator=creator, round=round_no + 1, reason=reason)
 					invalid_reason = schema_retry_reason
 					break
 				unavailable, stats["reason"] = True, reason
 				break
 			reply = out_file.read_text(encoding="utf-8", errors="replace")
 			kind, payload = parse_reply(reply, mode, keys)
+			if kind != "invalid":
+				# The retry reply was accepted: later engine failures are not the
+				# retry's and take the documented unavailable/hold path.
+				schema_retry_reason = ""
 			if kind == "verdicts":
 				verdicts = payload
 				(context_dir / "final-reply.json").write_text(json.dumps({"verdicts": payload}) + "\n", encoding="utf-8")

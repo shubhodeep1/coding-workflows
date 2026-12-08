@@ -662,7 +662,22 @@ def test_schema_retry_engine_failure_still_creates(tmp_path: Path, engine, capsy
 	assert stats["outcome"] == "invalid" and stats["reason"] == "verdict_keys"
 	out = capsys.readouterr().out
 	assert "op=invalid_reply" in out and "reply_sha=" in out
+	assert "op=schema_retry_engine_failed" in out and "round=2 reason=exit_" in out
 	assert "secret-quoted-text" not in out
+
+
+def test_engine_failure_after_an_accepted_retry_reply_holds(tmp_path: Path, engine) -> None:
+	# The retry reply is a valid read request; the next engine call fails. That
+	# failure is not the retry's, so the batch holds (G6) instead of creating.
+	candidates = [_candidate("k")]
+	api = _base_api(candidates, **{f"repos/{REPO}/issues/9861": {"number": 9861, "state": "open", "title": "same cause"}})
+	bad = _verdict("k")
+	bad["extra"] = "x"
+	request = {"github_requests": [f"repos/{REPO}/issues/9861"]}
+	result, stats = _run(candidates, [_reply([bad]), request], api, tmp_path, engine)
+	assert engine.calls() == 3
+	assert (result[0]["decision"], result[0]["_outcome"]) == ("hold", "unavailable")
+	assert stats["outcome"] == "unavailable" and stats["reason"].startswith("exit_")
 
 
 def test_schema_retry_without_time_left_is_not_taken(tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch) -> None:
