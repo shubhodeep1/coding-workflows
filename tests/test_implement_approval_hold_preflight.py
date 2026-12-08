@@ -333,6 +333,31 @@ def test_workflow_edits_disabled_refuses_with_generic_wording(tmp_path: Path) ->
 	assert "Add these exact lines" not in bodies[0]
 
 
+def test_workflow_only_hold_with_workflow_edits_disabled_skips(tmp_path: Path) -> None:
+	# The commit path discards .github/workflows edits when ALLOW_WORKFLOW_EDITS
+	# is off, so the commit guard never refuses them; the preflight must not.
+	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, _grant([]), {"ALLOW_WORKFLOW_EDITS": "false"})
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=no_exact_paths paths=0")
+	_assert_unchanged(github_env, calls)
+
+
+def test_mixed_hold_with_workflow_edits_disabled_checks_only_non_workflow_paths(tmp_path: Path) -> None:
+	comments = [_plan(), _hold(["scripts/x.sh", ".github/workflows/y.yml"]), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, _grant(["scripts/x.sh"]), {"ALLOW_WORKFLOW_EDITS": "false"})
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=refused issue={ISSUE} reason=workflow_edits_disabled paths=1")
+	body = _comment_bodies(calls)[0]
+	assert "- scripts/x.sh" in body
+	assert ".github/workflows/y.yml" not in body
+
+
+def test_missing_grant_file_fails_open(tmp_path: Path) -> None:
+	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, None)
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=helper_failed paths=1")
+	_assert_unchanged(github_env, calls)
+
+
 def test_failed_comment_post_still_skips(tmp_path: Path) -> None:
 	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
 	result, github_env, calls = _run(tmp_path, comments, _grant([]), gh_rc=1)

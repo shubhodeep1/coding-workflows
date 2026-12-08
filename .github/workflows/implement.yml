@@ -2699,7 +2699,14 @@ jobs:
             hold_log skipped marker_unreadable 0
             exit 0
           fi
-          hold_exact_count="$(printf '%s' "${hold_json}" | jq -r '.exact | length')"
+          hold_exact_filter='.exact[]'
+          if [ "${ALLOW_WORKFLOW_EDITS:-false}" != "true" ]; then
+            # "Protect workflow files from implementation edits" discards
+            # .github/workflows edits before the commit guard runs, so that
+            # guard never refuses them; leave them out here as well.
+            hold_exact_filter='.exact[] | select(startswith(".github/workflows/") | not)'
+          fi
+          hold_exact_count="$(printf '%s' "${hold_json}" | jq -r "[${hold_exact_filter}] | length")"
           if [ "${hold_exact_count}" -eq 0 ]; then
             # Directory and glob entries can never be granted through
             # files_touched; the hold comment says to reply /approved for them.
@@ -2714,7 +2721,7 @@ jobs:
           hold_staged_file="$(mktemp "${TMPDIR:-/tmp}/implement-hold-staged.XXXXXX")"
           hold_error_file="$(mktemp "${TMPDIR:-/tmp}/implement-hold-error.XXXXXX")"
           trap 'rm -f "${hold_staged_file}" "${hold_error_file}"' EXIT
-          printf '%s' "${hold_json}" | jq -r '.exact[]' > "${hold_staged_file}"
+          printf '%s' "${hold_json}" | jq -r "${hold_exact_filter}" > "${hold_staged_file}"
           hold_rc=0
           # Same arguments as the commit-time guard in
           # scripts/implement_commit_changes.sh; secrets are not passed in.
@@ -2734,6 +2741,13 @@ jobs:
           fi
           hold_reason="$(grep -m1 '^reason=' "${hold_error_file}" | cut -d= -f2 | tr -cd 'a-z_' || true)"
           [ -n "${hold_reason}" ] || hold_reason="guard_refused"
+          case "${hold_reason}" in
+            grant_unavailable|grant_error)
+              # A missing or unreadable grant is an error, not a decision: fail
+              # open and let the commit-time guard decide.
+              hold_log skipped helper_failed "${hold_exact_count}"
+              exit 0 ;;
+          esac
           hold_denied_json="$(printf '%s\n' "${hold_denied}" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
           hold_count="$(printf '%s' "${hold_denied_json}" | jq -r 'length')"
           hold_body="$(jq -rn --argjson paths "${hold_denied_json}" --arg issue "${hold_issue}" \
