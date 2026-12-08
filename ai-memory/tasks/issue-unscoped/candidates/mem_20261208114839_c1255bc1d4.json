@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/codex_isolated_workspace.py:410-415 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In npmrc_comment_credential(), the new colon-key check treats all text before the first \":\" or \"=\" in a comment as a key, including multi-word prose. It then substring-matches \"token\", \"auth\", \"password\" or \"secret\" with no check on key shape or word boundaries, so prose comments are refused as comment_credential. Examples: \"# FUNToken SDK: peer ranges conflict\", \"# FUNToken: keep legacy resolution\", \"# Auth tokens: injected by CI\" and \"# token docs https://...\".\n  WHY: snapshot_workspace \u2192 npmrc_bytes_verdict \u2192 npmrc_verdict (lines 443-445) returns \"comment_credential\", so the committed .npmrc is hidden (dotfile_hidden). At write-back, transfer() rejects the whole transfer with dotfile_rejected reason=comment_credential. The run ends BLOCKED, the outcome issue #10863 exists to remove. This breaks the documented promise that \"prose that mentions tokens passes\", and test_prose_comment_mentioning_tokens_is_written_back does not cover the case. Severity disagreement: anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash said MAJOR, openai_gpt-6-luna said NIT; the highest is used.\n- (CI check-run copilot-pull-request-reviewer, run 48046664474, head SHA 22b29d72c94e988579fc152b579a5351dcf817d4):n/a | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The only failed check on the PR head fails with custom_instructions_too_large (HTTP 422, \"Prompt too big after adding system message\") inside the Copilot reviewer action, not in any line of this PR's diff.\n  WHY: The Copilot reviewer action cannot build its prompt with the repo's custom instructions, so the fix is external (shrink the Copilot custom instructions) and nothing in this diff needs to change. anthropic_claude-opus-5_5 noted the same thing as a non-finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/codex_isolated_workspace.py:411-415 | severity=MAJOR | confidence=4\n  PROBLEM: In npmrc_comment_credential(), `colon_parts = re.split(r\"[=:]\", body, maxsplit=1); colon_key = colon_parts[0].strip(); if colon_key in NPMRC_NAMED_DENY_KEYS or any(marker in colon_key for marker in NPMRC_COMMENT_KEY_MARKERS): return True` treats multi-word prose before a colon as a key. \"# FUNToken SDK: peer ranges conflict\", \"# Auth tokens: injected by CI\" and \"# token docs https://docs.npmjs.com/...\" are therefore classed as credentials. This contradicts the constant comment at lines 204-206 and the README, agents.d and changelog text.\n  WHY: In the issue #10863 scenario (shubhodeep1/fun-token-multi-chain, F-06), the snapshot path hides the .npmrc (dotfile_hidden) and the write-back path makes transfer() reject the transfer (dotfile_rejected reason=comment_credential), so the run ends BLOCKED. The check fails closed, so nothing leaks. Suggested fix: gate the check on re.fullmatch(r\"[a-z0-9_.@/-]+\", colon_key), and add the FUNToken SDK case to test_prose_comment_mentioning_tokens_is_written_back.\n- HARDENING: scripts/codex_isolated_workspace.py npmrc_comment_credential(), lines 411-415: gate the colon-key marker check on re.fullmatch(r\"[a-z0-9_.@/-]+\", colon_key). Estimated 1-2 lines changed. HARDENING_RISK_SCORE: 2\n- NOTE: Two items are not counted as task gaps. `.yarnrc.yml` was ruled out of scope by clarify decision AD-1 (option A). The root-`.npmrc` drop in scripts/files_touched_scope_guard.py was deferred to a follow-up because that file is outside the files_touched grant. The copilot-pull-request-reviewer failure (run 48046664474, custom_instructions_too_large, HTTP 422) is external and not a finding.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/codex_isolated_workspace.py:411-415 (npmrc_comment_credential()); 443-445 (npmrc_verdict()) | severity=NIT | confidence=4\n  PROBLEM: The colon-key check treats any text before the first colon as a key and rejects it when it contains a credential marker. For example, `# FUNToken: keep legacy resolution` is rejected because `funtoken` contains `token`.\n  WHY: An `.npmrc` with no credentials but with that explanatory comment is hidden during snapshot or rejected during write-back as `comment_credential`, which prevents the scoped comment-only edit.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/codex_isolated_workspace.py:410-415 (NPMRC_COMMENT_KEY_MARKERS at line 212) | severity=MAJOR | confidence=4\n  PROBLEM: npmrc_comment_credential() treats the whole text before the first \":\" or \"=\" as a config key and substring-matches \"token\"/\"auth\"/\"password\"/\"secret\" with no key-shape or word-boundary constraint. \"# FUNToken: keep legacy resolution\" (colon_key=\"funtoken\") and \"# Auth tokens: injected by CI\" (colon_key=\"auth tokens\") are refused as comment_credential. The pre-existing \"=\" branch at lines 417-418 has the same substring flaw.\n  WHY: snapshot_workspace \u2192 npmrc_bytes_verdict \u2192 npmrc_verdict returns \"comment_credential\" (dotfile_hidden). At write-back, transfer() raises Rejected(\"dotfile content not allowed\") with dotfile_rejected reason=comment_credential and the run ends BLOCKED. test_prose_comment_mentioning_tokens_is_written_back in tests/test_codex_isolated_workspace.py covers only \"# F-06: peer ranges conflict\" and colon-less prose. Suggested fix: a word-boundary match (re.search(r\"\\b(?:token|auth|password|secret)\\b\", colon_key)), or an exact deny-key match plus a single-token key shape, and add a FUNToken test case.\n- (CI check-run, head SHA 22b29d72c94e988579fc152b579a5351dcf817d4) copilot-pull-request-reviewer, run 48046664474 | severity=NIT | confidence=3\n  PROBLEM: The only failed check fails with `custom_instructions_too_large` (HTTP 422, \"Prompt too big after adding system message\") inside the Copilot reviewer action, along with 404s on the Copilot content-exclusion fetch. It does not fail in any diff line.\n  WHY: No code path in this PR is involved, and the prior editor summary (PR comment 7514960632) reached the same conclusion. The fix is external (shrink the Copilot custom instructions).\n- HARDENING: scripts/codex_isolated_workspace.py line 219, NPMRC_COMMENT_TOKEN_RE `npm_[a-z0-9]{36}\\b`: the pattern matches an exact 36-character tail, so a longer npm-style token escapes the comment-token check. Suggested fix: `npm_[a-z0-9]{36,}\\b`. Estimated 1 line changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e02e6dbf2375fab95d8f91445988c197f598ec66726cdd8b8c7d351a63224ef7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10867,
+    "run_id": "48046641920",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48046641920",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208114839_c1255bc1d4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10867,
+    "run_id": "48046641920"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T11:48:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
