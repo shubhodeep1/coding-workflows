@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Moving the whole step unchanged, as options B and C do, would put the target job past its margin. Leg 24 would reach about 8m09s + 16m23s \u2248 24m32s of 30, and `tests-heal-plan-and-validation` would reach about 28m25s of 30. Both cross the 22m30s line (within 25% of the timeout) that \u00a726 and the issue's \"with a margin\" rule forbid. Option D cannot help much because the in-step shards already use all 4 runner cores. Option A follows the precedent from #10432 (`changelog.d/10432-promote-job-budget-move.md`: steps appended to `tests-system-python` legs behind a `strategy.job-index` guard, with `MovedPromote10432StepsContractTest` pinning where they run). It keeps every job name, the original step name and `timeout-minutes`, and runs each of the nine modules exactly once. Legs 24 and 14 already carry guarded steps (`ci.yml` lines 4047/4120/4268/5114), and their measured times (8m09s and 9m29s) already include them.\n\nEXECUTION PLAN:\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/ci.yml: job `tests-promote-stall-and-review` (L1947-1960, `timeout-minutes: 20`), step `Promote cycle and blocked-verdict unit tests` (L2016-), with `pc_modules` at L2020-2030 and `pc_shards=4`\n    - Test-function counts per module (stand-in for runtime, since the run's step timings were not readable): test_promote_main_cycle.py 145, test_auto_release_stable.py 129, test_orchestrate_poll_promote_cycle.py 55, test_apply_analysis_on_main.py 48, test_promote_cycle_infra_crash_escape.py 44, test_promote_candidate_follow.py 33, test_rollback_stable.py 23, test_stable_hold.py 13, test_implement_blocked_verdict_terminalizes.py 11 (501 total)\n    - changelog.d/10432-promote-job-budget-move.md (the precedent and its guard pattern)\n    - tests/test_ci_poll_test_sharding.py `MovedPromote10432StepsContractTest` (L7695)\n  steps:\n    - Split the nine modules into three groups of about one third each by test count:\n      - Group K stays in `tests-promote-stall-and-review` under the unchanged step name `Promote cycle and blocked-verdict unit tests`: test_promote_main_cycle.py, test_stable_hold.py, test_implement_blocked_verdict_terminalizes.py (169 tests).\n      - Group L24 goes to `tests-system-python` leg 24, which has the most room (21m51s): test_orchestrate_poll_promote_cycle.py, test_apply_analysis_on_main.py, test_promote_cycle_infra_crash_escape.py, test_promote_candidate_follow.py (180 tests).\n      - Group L14 goes to leg 14 (20m31s of room): test_auto_release_stable.py, test_rollback_stable.py (152 tests).\n    - In the kept step, shrink only the `pc_modules` array to group K. Leave the rest of the body as it is (collection guard, per-module \"No tests collected\" check, 4 local shards, prefixed log output, exit-code handling).\n    - For each moved group, append one new step to `tests-system-python` after that leg's existing steps, guarded by `if: strategy.job-index == 24` or `== 14`. Copy the same body with the group's module list.\n      - Give each step a new unique name that does not collide with any existing step name, for example `Promote cycle unit tests (moved part 1)` and `Promote cycle unit tests (moved part 2)`.\n      - Use `/tmp` file stems and shell variable names that differ from the kept step's, so the steps never clash.\n    - Add a comment above each changed or added step that cites this budget-watch issue, run 47935199474 (16m34s of 20), notes that the split uses test counts rather than measured step timings, and says to rebalance from step timings if budget-watch later flags leg 24 or 14. Keep the existing history comments.\n    - Add a contract test next to `MovedPromote10432StepsContractTest` in tests/test_ci_poll_test_sharding.py. It asserts:\n      - the union of the three module lists equals the original nine, with no duplicates;\n      - the kept step's name is unchanged in `tests-promote-stall-and-review`;\n      - each moved step is guarded to exactly leg 24 or leg 14;\n      - no job ids or names, and no `timeout-minutes`, were added or changed.\n    - Add a changelog.d fragment (category: fixed) that describes the move.\n  replaces_acceptance_criterion: \"Move its slowest steps ... unchanged\": the single 16m23s step is split by module list instead of moved whole.\n  equivalence_argument: The issue's goal is to keep every job well under its timeout without raising limits or adding required job names. A whole-step move cannot do that with a margin. The split runs exactly the same tests with the same sharding and failure handling, adds no jobs, and leaves an estimated 5-6 minutes per part: about 14m on leg 24, about 14.5m on leg 14 and about 6m on the kept job, all under the 75% line.\n  reversibility: To undo, put the moved modules back into the kept step's `pc_modules` array and delete the two guarded steps and their contract test. If timings later show the split is unbalanced, move single modules between the groups without changing the structure.",
+  "fingerprint": "499da83a4dae2a1938790c734af5e60b49303d95d0f150fa0f33d07da96d0e90",
+  "lineage": {
+    "issue_number": 10894,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47968540277",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47968540277",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10894"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261208023344_fa92d872d9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10894,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47968540277"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10894",
+  "timestamps": {
+    "created_at": "2026-12-08T02:33:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
