@@ -223,10 +223,13 @@ def test_decide_cli_reads_the_item_cap_variable(tmp_path: Path) -> None:
 
 def test_workflows_forward_the_item_cap_variable() -> None:
 	line = "UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}"
-	for name, expected in (("orchestrate_poll.yml", 3), ("unblock_judge.yml", 1)):
+	# orchestrate_poll.yml forwards the digest switch to one more step than the
+	# item cap: the idle standalone_pr_sweeps step, whose stuck auto-merge pass
+	# parks PRs in the needs-human digest (#10791).
+	for name, expected, digest_expected in (("orchestrate_poll.yml", 3, 4), ("unblock_judge.yml", 1, 1)):
 		text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 		assert text.count(line) == expected, name
-		assert text.count("NEEDS_HUMAN_DIGEST_ENABLED: ${{") == expected, name
+		assert text.count("NEEDS_HUMAN_DIGEST_ENABLED: ${{") == digest_expected, name
 
 
 def test_project_cap_leaves_only_close() -> None:

@@ -6074,6 +6074,12 @@ Since #9999, `tests/test_stage_switch_registry.py` requires every default-on `*_
 
 What this means for operators: a final CI failure that names `test_every_readme_true_switch_is_in_registry` or `test_every_workflow_true_switch_is_in_registry` on a pull request opened before 2026-11-25 should stop after its next update from `main`. A pull request opened later still has to list its own switch until #10127 removes the hand-kept list.
 
+- **Sandbox images with `SANDBOX_SOLC_VERSIONS` build again.** The solc installer now sends its own User-Agent. Refs #10795.
+
+  Since 2026-12-06, `binaries.soliditylang.org` (behind Cloudflare) has answered Python's default `Python-urllib/x.y` User-Agent with HTTP 403, error 1010. The generated `solc_install.py` in `scripts/codex_isolated_exec.sh` used that default. Every sandbox image that opts in to solc therefore failed to build with `CODEX_ISOLATION sandbox image build failed`, and every implement run in that repository failed before the agent started (for example fun-token-multi-chain#984 and #986). The installer now sends `coding-workflows-solc-install/1`. The host check, redirect check, sha256 check and ELF check are unchanged.
+
+What this means for consumer repos: repositories that set `SANDBOX_SOLC_VERSIONS` (fun-token-multi-chain sets `0.8.34`) can run implement again once this fix reaches their `@stable` pin. Repositories without that variable are unaffected.
+
 ### For contributors
 
 The 32 entries sit in one block at the end of the `switches` list, not at their sorted places, so they do not conflict with a pull request that adds its own entry in order (#10125 does). Each names the pull request it comes from in its `stage` text. An entry whose pull request is closed without merging is harmless and can be removed; #10127 replaces the list with discovery at run time.

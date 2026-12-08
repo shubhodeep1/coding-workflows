@@ -64,6 +64,10 @@ env:
   # `run --engine claude` and the pre-push gate's `image` call rebuild the
   # image too and must see the same inputs.
   SANDBOX_SOLC_VERSIONS: ${{ vars.SANDBOX_SOLC_VERSIONS || '' }}
+  # Post-agent lockfile regeneration in the isolated implement sandbox
+  # (scripts/codex_isolated_exec.sh, issue #10862); `false` turns it off.
+  # Workflow level because every `run` (codex, claude, repair, pre-push) reads it.
+  CODEX_LOCKFILE_REGEN_ENABLED: ${{ vars.CODEX_LOCKFILE_REGEN_ENABLED || 'true' }}
   REISSUE_PRESERVE_BASELINE_ENABLED: ${{ vars.REISSUE_PRESERVE_BASELINE_ENABLED || 'true' }}
   SEMBLE_ENABLED: ${{ vars.SEMBLE_ENABLED || 'true' }}
   SEMBLE_BOOTSTRAP_MODE: ${{ vars.SEMBLE_BOOTSTRAP_MODE || 'lazy' }}

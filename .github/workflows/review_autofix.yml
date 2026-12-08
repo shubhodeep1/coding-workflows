@@ -4775,6 +4775,9 @@ jobs:
           # A red required check on a judge merge goes to the final-CI repair or a
           # hand-over (issue #10063); false keeps the checks_failed page.
           RB_JUDGE_RED_CHECK_REPAIR_ENABLED: ${{ vars.RB_JUDGE_RED_CHECK_REPAIR_ENABLED || 'true' }}
+          # Extra fix passes in the same run when a judge fix changes no file while
+          # blocking items remain (issue #10738; 0..3).
+          RB_JUDGE_FIX_NO_CHANGE_RETRIES: ${{ vars.RB_JUDGE_FIX_NO_CHANGE_RETRIES || '1' }}
           # A merge_with_followup refused on settled failed required checks names
           # them and reruns a cancelled/timed-out run once (issue #10137/#10368).
           RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED: ${{ vars.RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED || 'true' }}
