@@ -1375,8 +1375,14 @@ def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] 
 	return failed
 
 
-def job_failing_tests(repo: str, job_id: int, heal: object) -> tuple[set[str], bool]:
-	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable."""
+def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Pattern | None = None) \
+		-> tuple[set[str], bool]:
+	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable.
+
+	`unexplained` (classify-delta-own, issue #10916): when it matches the raw
+	log, a failure the parser cannot name is present and the list is reported
+	incomplete.
+	"""
 	result = subprocess.run(
 		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
 		capture_output=True, timeout=60, check=False,
@@ -1388,6 +1394,8 @@ def job_failing_tests(repo: str, job_id: int, heal: object) -> tuple[set[str], b
 	found = heal.extract_failing_tests(kept)
 	names, pairs = list(found.get("names") or []), list(found.get("pairs") or [])
 	complete = len(names) < heal.FAILING_TEST_LIMIT and len(pairs) < heal.FAILING_TEST_LIMIT
+	if unexplained is not None and unexplained.search(text):
+		complete = False
 	return set(names) | set(pairs), complete
 
 
@@ -1507,14 +1515,21 @@ def classify_inherited_cli(argv: list[str]) -> int:
 #   2. Each failed job's log names at least one failing test and fewer than
 #      the parser's cap (`no_tests`, `tests_incomplete`, `log_unreadable`); no
 #      log read starts after DELTA_OWN_READ_START_LIMIT_SECONDS (`time_budget`).
+#      A log that shows a failure the parser cannot name answers
+#      `tests_incomplete` (DELTA_OWN_UNEXPLAINED): a pytest `ERROR` summary or
+#      collection line, a pytest summary counting errors, a delta shard that
+#      ran out of time, or a delta runner that also ran standalone script or
+#      shell tests (scripts/ci_main_delta.sh folds their exit codes into the
+#      job's without naming the failing test).
 #   3. The pull request's files (`pulls/<n>/files`, exactly ceil(changed/100)
 #      pages, at most DELTA_OWN_MAX_FILE_PAGES) read completely
 #      (`too_many_files`, `files_unreadable`), and every added or modified
 #      `tests/**.py` file has a patch (`patch_unavailable`).
 #   4. Every failing test is the PR's own: its bare name (after the last
 #      `::`, any `[param]` removed) is defined as `def <name>(` on a `+` line
-#      of one of those patches, or its `file::name` id names an added test
-#      file. Otherwise `foreign_test name=<first foreign id, sanitised>`.
+#      of that id's own file's patch (of any of those patches for an id
+#      without a file), or its `file::name` id names an added test file.
+#      Otherwise `foreign_test name=<first foreign id, sanitised>`.
 # API reads: one jobs GET, one log GET per failed job (at most
 # DELTA_OWN_MAX_FAILED_JOBS) and up to DELTA_OWN_MAX_FILE_PAGES
 # `pulls/<n>/files` pages (one page when the PR has 100 files or fewer).
@@ -1525,6 +1540,13 @@ DELTA_OWN_DEF_PATTERN = re.compile(r"^\+[ \t]*(?:async[ \t]+)?def[ \t]+([A-Za-z_
 DELTA_OWN_PARAM_SUFFIX = re.compile(r"\[.*\]\Z")
 DELTA_OWN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 DELTA_OWN_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_:./\[\]-]")
+DELTA_OWN_UNEXPLAINED = re.compile(
+	r"^(?:\S+Z[ \t])?ERROR[ \t]+(?:collecting[ \t]+)?tests/"
+	r"|\b[1-9][0-9]* errors?\b[^\n]*\bin [0-9.]+s\b"
+	r"|Delta test shard \S+ ran out of time"
+	r"|CI_MAIN_DELTA mode=run_tests outcome=start [^\n]*\b(?:script=[1-9][0-9]*|shell=[1-9][0-9]*)\b",
+	re.MULTILINE,
+)
 
 
 def _delta_own_bare_name(test_id: str) -> str:
@@ -1533,14 +1555,14 @@ def _delta_own_bare_name(test_id: str) -> str:
 	return bare if DELTA_OWN_IDENTIFIER.match(bare) else ""
 
 
-def pr_test_file_changes(repo: str, pr: int, changed_files: int) -> tuple[set[str], set[str]]:
-	"""(function names defined on `+` lines of the PR's test patches, test files the PR adds).
+def pr_test_file_changes(repo: str, pr: int, changed_files: int) -> tuple[dict[str, set[str]], set[str]]:
+	"""({test file: function names defined on `+` lines of its patch}, test files the PR adds).
 
 	Raises ValueError("too_many_files" | "files_unreadable" | "patch_unavailable").
 	"""
 	if changed_files > DELTA_OWN_MAX_FILE_PAGES * 100:
 		raise ValueError("too_many_files")
-	defined: set[str] = set()
+	defined: dict[str, set[str]] = {}
 	added: set[str] = set()
 	seen = 0
 	for page in range(1, (changed_files + 99) // 100 + 1):
@@ -1567,7 +1589,7 @@ def pr_test_file_changes(repo: str, pr: int, changed_files: int) -> tuple[set[st
 			patch = entry.get("patch")
 			if not isinstance(patch, str):
 				raise ValueError("patch_unavailable")
-			defined.update(DELTA_OWN_DEF_PATTERN.findall(patch))
+			defined.setdefault(filename, set()).update(DELTA_OWN_DEF_PATTERN.findall(patch))
 			if status == "added":
 				added.add(filename)
 	if seen != changed_files:
@@ -1595,7 +1617,7 @@ def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, atte
 			if time.monotonic() - started_at > DELTA_OWN_READ_START_LIMIT_SECONDS:
 				return "not_own reason=time_budget"
 			try:
-				tests, complete = job_failing_tests(repo, int(job["id"]), heal)
+				tests, complete = job_failing_tests(repo, int(job["id"]), heal, unexplained=DELTA_OWN_UNEXPLAINED)
 			except ValueError:
 				return "not_own reason=log_unreadable"
 			if not tests:
@@ -1610,6 +1632,7 @@ def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, atte
 			if reason not in ("too_many_files", "files_unreadable", "patch_unavailable"):
 				reason = "files_unreadable"
 			return f"not_own reason={reason}"
+		defined_anywhere = set().union(*defined.values()) if defined else set()
 		total = 0
 		for tests in tests_by_job:
 			# A pytest line yields `file::name` and the bare `name`; the bare id
@@ -1618,8 +1641,12 @@ def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, atte
 				if "::" in test and test.split("::", 1)[0] in added}
 			for test in sorted(tests):
 				bare = _delta_own_bare_name(test)
-				if (bare and (bare in defined or ("::" not in test and bare in own_pair_names))) \
-						or ("::" in test and test.split("::", 1)[0] in added):
+				if "::" in test:
+					# A file-qualified id is matched against its own file only.
+					test_file = test.split("::", 1)[0]
+					if test_file in added or (bare and bare in defined.get(test_file, ())):
+						continue
+				elif bare and (bare in defined_anywhere or bare in own_pair_names):
 					continue
 				name = DELTA_OWN_NAME_UNSAFE.sub("", test)[:120]
 				return f"not_own reason=foreign_test name={name}"

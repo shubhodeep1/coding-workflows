@@ -138,9 +138,12 @@
 # would fail the same way, so this logs `outcome=delta_own_tests_handback
 # tests=<n>` and takes the normal hand-back path instead (trusted-marker
 # check, infra verdict, failed marker, review dispatch, terminal
-# `redispatched` / `already_reported` line). The inherited-from-base check is
-# skipped there (the job's 5-minute budget; a test the PR adds cannot be red
-# on the base). Any other answer logs
+# `redispatched` / `already_reported` line). The inherited-from-base and
+# infra checks are skipped there (the job's 5-minute budget; a test the PR
+# adds cannot be red on the base; the verdict already needs plain test
+# failures, and the sweep never re-runs a `[delta]` run). When that hand-back
+# cannot record its marker (comments unreadable or unparseable, every marker
+# POST failed) the full run is dispatched after all. Any other answer logs
 #   REVIEW_FINAL_CI_DELTA_OWN pr=<n> head=<sha> outcome=full_run reason=<token>
 # and dispatches the full run as before (any doubt keeps the full run). The
 # reasons are the classifier's tokens plus disabled, fork_head, invalid_input,
@@ -429,6 +432,26 @@ review_final_ci_failed_delta_own_verdict()
 	return 0
 }
 
+# `review_final_ci_failed_dispatch_full_run <head ref> <head repo>`: the
+# full-suite dispatch a failed sync-quick or delta run gets. Issue #10916: a
+# delta-own hand-back that cannot record its marker falls back to it too, so
+# the head is never left with neither a hand-back nor a full run.
+review_final_ci_failed_dispatch_full_run()
+{
+	local final_ci_failed_head_ref="$1" final_ci_failed_head_repo="$2" final_ci_failed_wf
+	final_ci_failed_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
+	if [[ "${final_ci_failed_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
+		&& [ "${final_ci_failed_head_repo}" = "${REPOSITORY}" ] \
+		&& [[ "${final_ci_failed_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_failed_head_ref}" != *..* ]] && [[ "${final_ci_failed_head_ref}" != -* ]] \
+		&& gh workflow run "${final_ci_failed_wf}" --repo "${REPOSITORY}" --ref "${final_ci_failed_head_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" >/dev/null 2>&1; then
+		review_final_ci_failed_log full_suite_dispatched "workflow=${final_ci_failed_wf}"
+		return 0
+	fi
+	echo "::warning::Could not dispatch the full final CI run for PR #${PR_NUMBER} after its sync-quick run failed; the next _pr_ensure_final_ci call dispatches it (a failed sync-quick run does not count as the head's final result)."
+	review_final_ci_failed_log full_suite_dispatch_failed "workflow=${final_ci_failed_wf}"
+	return 0
+}
+
 review_final_ci_failed_main()
 {
 	local switch body comments_json marker_seen candidate
@@ -455,7 +478,7 @@ review_final_ci_failed_main()
 
 	# The PR must still be open at the head this run tested; a newer head gets
 	# its own final run, so an old head is never sent back to review.
-	local current_head="" current_pull final_ci_failed_head_ref="" final_ci_failed_head_repo="" final_ci_failed_wf
+	local current_head="" current_pull final_ci_failed_head_ref="" final_ci_failed_head_repo=""
 	local final_ci_failed_base_ref="" final_ci_failed_changed_files="" final_ci_delta_own_handback=false final_ci_delta_own_verdict=""
 	current_pull="$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq 'if .state == "open" then "\(.head.sha // "") \(.head.ref // "-") \(.head.repo.full_name // "-") \(.base.ref // "-") \(.changed_files // "-")" else "closed - - - -" end' 2>/dev/null || echo "")"
 	read -r current_head final_ci_failed_head_ref final_ci_failed_head_repo final_ci_failed_base_ref final_ci_failed_changed_files <<<"${current_pull}"
@@ -482,16 +505,7 @@ review_final_ci_failed_main()
 		fi
 	fi
 	if [ "${FINAL_CI_FAILED_SYNC_QUICK:-false}" = "true" ] && [ "${final_ci_delta_own_handback}" != "true" ]; then
-		final_ci_failed_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
-		if [[ "${final_ci_failed_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
-			&& [ "${final_ci_failed_head_repo}" = "${REPOSITORY}" ] \
-			&& [[ "${final_ci_failed_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_failed_head_ref}" != *..* ]] && [[ "${final_ci_failed_head_ref}" != -* ]] \
-			&& gh workflow run "${final_ci_failed_wf}" --repo "${REPOSITORY}" --ref "${final_ci_failed_head_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" >/dev/null 2>&1; then
-			review_final_ci_failed_log full_suite_dispatched "workflow=${final_ci_failed_wf}"
-			return 0
-		fi
-		echo "::warning::Could not dispatch the full final CI run for PR #${PR_NUMBER} after its sync-quick run failed; the next _pr_ensure_final_ci call dispatches it (a failed sync-quick run does not count as the head's final result)."
-		review_final_ci_failed_log full_suite_dispatch_failed "workflow=${final_ci_failed_wf}"
+		review_final_ci_failed_dispatch_full_run "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}"
 		return 0
 	fi
 
@@ -500,6 +514,8 @@ review_final_ci_failed_main()
 	if ! comments_json="$(gh api --paginate "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null)"; then
 		echo "::warning::Could not read the comments of PR #${PR_NUMBER}; not sending it back to review this run."
 		review_final_ci_failed_log read_failed
+		# Issue #10916: a delta-own hand-back that cannot go ahead keeps the full run.
+		[ "${final_ci_delta_own_handback}" = "true" ] && review_final_ci_failed_dispatch_full_run "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}"
 		return 0
 	fi
 	marker_seen="$(printf '%s' "${comments_json}" | jq -rs --arg marker "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX} pr=${PR_NUMBER} head=${PR_HEAD_SHA} -->" '
@@ -514,11 +530,17 @@ review_final_ci_failed_main()
 	if [ "${marker_seen}" != "false" ]; then
 		echo "::warning::Could not parse the comments of PR #${PR_NUMBER}; not sending it back to review this run."
 		review_final_ci_failed_log read_failed
+		[ "${final_ci_delta_own_handback}" = "true" ] && review_final_ci_failed_dispatch_full_run "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}"
 		return 0
 	fi
 
-	local final_ci_infra_reason
-	final_ci_infra_reason="$(review_final_ci_failed_infra_verdict "${final_ci_failed_base_ref}" "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}")"
+	local final_ci_infra_reason=""
+	# Issue #10916: skipped on a delta-own hand-back. Its verdict already needs
+	# plain test failures only, the sweep never re-runs a `[delta]` run, and a
+	# second 120 s classifier would not fit the job's 5-minute limit.
+	if [ "${final_ci_delta_own_handback}" != "true" ]; then
+		final_ci_infra_reason="$(review_final_ci_failed_infra_verdict "${final_ci_failed_base_ref}" "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}")"
+	fi
 	if [ "${final_ci_infra_reason}" = "stale_workflow_timeout" ]; then
 		# Issue #10093: the branch's old ci.yml cut a job off; the sweep's base
 		# sync gives the head the base's workflow file instead of a review round.
@@ -575,6 +597,11 @@ review_final_ci_failed_main()
 	# shellcheck disable=SC2016
 	body="$(printf '**The final CI run failed on head `%s`.** CI runs the full suite once, after review finished with this head. The PR goes back to review and autofix, which see the failing checks; the next head gets its own final run.\n\n%s pr=%s head=%s -->' \
 		"${PR_HEAD_SHA:0:12}" "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
+	if [ "${final_ci_delta_own_handback}" = "true" ]; then
+		# shellcheck disable=SC2016
+		body="$(printf '**The delta final CI run failed on head `%s`, only on tests this PR adds or changes.** No full run is started, because it would fail the same way. The PR goes back to review and autofix, which see the failing checks; the next head gets its own final run.\n\n%s pr=%s head=%s -->' \
+			"${PR_HEAD_SHA:0:12}" "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
+	fi
 	local marker_attempt=1 marker_posted=false
 	local retry_sleep="${FINAL_CI_FAILED_RETRY_SLEEP_SECS:-5}"
 	{ [[ "${retry_sleep}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${retry_sleep}))" -le 60 ]; } || retry_sleep=5
@@ -589,6 +616,7 @@ review_final_ci_failed_main()
 	if [ "${marker_posted}" != "true" ]; then
 		echo "::warning::Could not post the final CI failure marker on PR #${PR_NUMBER}; not sending it back to review."
 		review_final_ci_failed_log marker_failed
+		[ "${final_ci_delta_own_handback}" = "true" ] && review_final_ci_failed_dispatch_full_run "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}"
 		return 0
 	fi
 

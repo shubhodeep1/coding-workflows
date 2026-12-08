@@ -2938,3 +2938,66 @@ def test_ci_workflow_passes_the_delta_own_switches() -> None:
 		"FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED: ${{ vars.FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED || 'true' }}",
 	):
 		assert line in job, line
+
+
+DELTA_LOGS_KEY = f"repos/{INFRA_REPO}/actions/jobs/11/logs"
+DELTA_OWN_NAME = DELTA_OWN_TEST.split("::")[1]
+
+
+@pytest.mark.parametrize("overrides, extra, expected", [
+	# A job that failed in a non-test step names no test: the full run stays.
+	({"pr_jobs": [_test_job("static-checks", 11, "failure", ("Run ruff",)), _job("final-ci-failed", 14, None, "in_progress")]},
+		{DELTA_LOGS_KEY: {"raw": "2026-12-02T00:00:01.0000000Z ruff: 3 errors found\n##[error]Process completed with exit code 1.\n"}},
+		"not_own reason=no_tests"),
+	# A foreign pytest fixture ERROR next to an owned FAILED test.
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST)
+		+ "2026-12-02T00:00:04.0000000Z ERROR tests/test_other.py::test_fixture_case - RuntimeError: boom\n"}},
+		"not_own reason=tests_incomplete"),
+	# A foreign collection error.
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST) + "2026-12-02T00:00:04.0000000Z ERROR collecting tests/test_other.py\n"}},
+		"not_own reason=tests_incomplete"),
+	# A pytest summary that counts errors.
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST) + "2026-12-02T00:00:05.0000000Z 1 failed, 40 passed, 1 error in 9.12s\n"}},
+		"not_own reason=tests_incomplete"),
+	# The delta runner also ran shell tests, whose failures name no test.
+	({}, {DELTA_LOGS_KEY: {"raw": "2026-12-02T00:00:00.0000000Z CI_MAIN_DELTA mode=run_tests outcome=start reason=selected"
+		" script=0 pytest=3 shell=1 job_elapsed=10 window=600\n" + _pytest_log(DELTA_OWN_TEST)}},
+		"not_own reason=tests_incomplete"),
+	# A same-named test in a file the PR does not touch is not the PR's own.
+	({"pr_tests": (f"tests/test_untouched.py::{DELTA_OWN_NAME}",)}, {}, "not_own reason=foreign_test name="),
+])
+def test_classify_delta_own_unexplained_failures_keep_the_full_run(fake_gh, overrides: dict, extra: dict, expected: str) -> None:
+	result, _ = _classify_delta_own(fake_gh, {**_delta_fixtures(**overrides), **extra})
+	assert result.stdout.strip().splitlines()[-1].startswith(expected), result.stdout + result.stderr
+	assert result.returncode == 0
+
+
+def test_classify_delta_own_accepts_a_pure_pytest_delta_log(fake_gh) -> None:
+	raw = ("2026-12-02T00:00:00.0000000Z CI_MAIN_DELTA mode=run_tests outcome=start reason=selected"
+		" script=0 pytest=3 shell=0 job_elapsed=10 window=600\n" + _pytest_log(DELTA_OWN_TEST)
+		+ "2026-12-02T00:00:05.0000000Z 1 failed, 40 passed in 9.12s\n")
+	result, _ = _classify_delta_own(fake_gh, {**_delta_fixtures(), DELTA_LOGS_KEY: {"raw": raw}})
+	assert result.stdout.strip().splitlines()[-1] == "own_tests tests=1", result.stdout + result.stderr
+
+
+def test_delta_own_handback_marker_names_the_delta_run_and_skips_the_infra_check(fake_gh) -> None:
+	result, calls = _delta_failed(fake_gh, _delta_fixtures())
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and "only on tests this PR adds or changes" in bodies[0], result.stdout + result.stderr
+	assert "CI runs the full suite once" not in bodies[0]
+	# One jobs read (the delta classifier); the infra classifier does not run.
+	assert sum(1 for call in calls for arg in call if JOBS_KEY in arg) == 1
+
+
+@pytest.mark.parametrize("extra, outcome", [
+	({f"repos/{INFRA_REPO}/issues/7/comments?per_page=100": {"rc": 1}}, "read_failed"),
+	({f"repos/{INFRA_REPO}/issues/7/comments": {"rc": 1}, f"repos/{INFRA_REPO}/issues/7/comments?per_page=100": {"body": []}},
+		"marker_failed"),
+])
+def test_delta_own_handback_that_cannot_post_its_marker_dispatches_the_full_run(fake_gh, extra: dict, outcome: str) -> None:
+	result, calls = _delta_failed(fake_gh, {**_delta_fixtures(), **extra})
+	out = result.stdout + result.stderr
+	assert "outcome=delta_own_tests_handback tests=1" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome={outcome}" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=full_suite_dispatched workflow=ci.yml" in result.stdout, out
+	assert [call[2] for call in _dispatches(calls)] == ["ci.yml"]

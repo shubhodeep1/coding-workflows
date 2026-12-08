@@ -949,9 +949,10 @@ class LeaseRevocation(unittest.TestCase):
 		# Issue #10916: a delta run that failed only on the PR's own tests is
 		# handed back to review and no full run is dispatched, so the head's
 		# red `lint` with no run in flight releases the lease at once.
-		runs = {_sha(4): [{"id": 13, "name": "CI", "display_title": "CI [pr:7] [delta]", "status": "completed",
+		runs = {_sha(4): [{"id": 13, "name": "CI", "display_title": "CI [pr:4] [delta]", "status": "completed",
 			"conclusion": "failure", "event": "workflow_dispatch"}]}
-		checks = {_sha(4): [{"id": 1, "name": "lint", "status": "completed", "conclusion": "failure"}]}
+		checks = {_sha(4): [{"id": 1, "name": "lint", "status": "completed", "conclusion": "failure",
+			"details_url": "https://github.com/owner/repo/actions/runs/13/job/1"}]}
 		h, out = _p2_tick(self._holder(extra={"runs": runs, "check_runs": checks}),
 			env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint"})
 		self._assert_revoked(h, out, "revoked_final_ci_failed")
