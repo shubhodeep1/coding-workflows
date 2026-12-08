@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Fix 1 needs an edit to `scripts/promote_main_cycle.sh`, which is outside this heal issue's edit scope. Implement enforces that scope, so how should this be delivered?\nChoices:\nA) Close this heal issue as environmental (the hosted runner queue was saturated). Open a separate, regular issue for the early stop on an already-failed gate, scoped to `scripts/promote_main_cycle.sh`, `tests/test_promote_main_cycle.py` and `changelog.d/`. (RECOMMENDED)\nB) Keep this heal issue and limit the plan to files already in scope: a fix to a gate job in `.github/workflows/test-and-mark-stable.yml` plus tests. Only possible if the gate logs show a real defect. **Note:** this requires Q3:B; Q1:B with Q3:A leaves nothing to implement.\nC) A maintainer re-issues the heal with `scripts/promote_main_cycle.sh` added to the scope, then posts `/reclarify`. This pipeline delivers fix 1 after that.\nQ2: Open PR #10897 (issue #10886) already changes `promote_main_cycle.sh`, `promote-main-to-stable.yml` and `tests/test_promote_main_cycle.py`. How does it relate to this issue?\nChoices:\nA) It covers the same or overlapping behaviour (gate polling, timeout or runner-wait handling). Wait for #10897 to merge, then re-check whether this failure still needs a fix. (RECOMMENDED)\nB) It is unrelated. Go ahead independently and rebase on #10897 if it merges first.\nQ3: The evidence does not include the logs that explain why the gate was red. These are the logs of `clarify-rejects-unsolvable-test` (step \"Wait for clarify to flag for clarification\") and `e2e-alt-model-test` (the `ALT_MODEL_RUNNER_WAIT` and `RELEASE_GATE_RUNNER_WAIT outcome=...` lines) in run 47966939488. How should root-cause candidate 2 (a real defect in those gate jobs) be handled?\nChoices:\nA) Treat the red gate as caused by runner saturation, a temporary environmental condition. Do not fix the gate jobs, and record in the plan that candidate 2 is unverified. (RECOMMENDED)\nB) I will paste the failing step's final error and the runner-wait lines for both jobs in `/answer`. The planner fixes any real defect they show in `.github/workflows/test-and-mark-stable.yml` and adds a regression test.",
+  "fingerprint": "25f306a667008a5f0982515e79ee737e0d9d0f67d53b9e7a880392fdfbf6da94",
+  "lineage": {
+    "issue_number": 10922,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48008747121",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48008747121",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208072826_7af496fa97",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10922,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48008747121"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10922 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T07:28:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
