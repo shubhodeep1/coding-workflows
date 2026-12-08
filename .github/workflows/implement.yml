@@ -1672,6 +1672,8 @@ jobs:
             fi
             install -m 0755 "${src}" "scripts/${f}"
             _fetched_scripts+=("${f}")
+            # Staged-support ledger: the commit step restores the branch copy (self-repo).
+            _staged_support_installed_paths+=("scripts/${f}")
           done
 
           for f in setup_serena.sh serena_stats_emit.py mcp_handshake_probe.py; do

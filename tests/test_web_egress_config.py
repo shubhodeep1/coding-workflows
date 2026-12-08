@@ -263,3 +263,25 @@ def test_no_launcher_starts_web_broker():
 			if "web-broker" in path.read_text(encoding="utf-8", errors="replace"):
 				offenders.append(rel)
 	assert offenders == []
+
+
+def test_validate_rejects_duplicate_json_keys(tmp_path, capfd):
+	# A second, empty "suffixes" key would otherwise silently drop the denylist.
+	root = _copy_root(tmp_path)
+	path = root / DENY
+	text = path.read_text(encoding="utf-8")
+	path.write_text(text.replace('"hosts": []', '"hosts": [], "suffixes": []'), encoding="utf-8")
+	assert '"suffixes": []' in path.read_text(encoding="utf-8")
+	assert config.main(["validate", "--root", str(root)]) == 1
+	assert "WEB_EGRESS outcome=invalid file=web_egress_denylist.json reason=malformed" in capfd.readouterr().err
+
+
+def test_build_keeps_pinned_host_out_of_curated(tmp_path):
+	root = _copy_root(tmp_path)
+	_set(ALLOW, lambda d: d["hosts"].append("api.anthropic.com"))(root)
+	out = tmp_path / "broker.json"
+	assert config.main(["build", "--root", str(root), "--out", str(out)]) == 0
+	built = json.loads(out.read_text(encoding="utf-8"))
+	assert built["tiers"]["pinned"] == ["api.anthropic.com"]
+	assert "api.anthropic.com" not in built["tiers"]["curated"]
+	assert proxy.load_web_egress_config(str(out))["host_tiers"]["api.anthropic.com"] == "pinned"

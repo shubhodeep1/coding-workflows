@@ -382,18 +382,20 @@ def test_web_broker_per_host_cap(web_broker, fake_upstream, capfd):
 	assert "outcome=refused host=docs.python.org tier=curated reason=host_cap" in capfd.readouterr().err
 
 
-def test_web_broker_run_cap_excludes_pinned(web_broker, fake_upstream, capfd):
+def test_web_broker_run_cap_counts_every_tier(web_broker, fake_upstream, capfd):
+	# Plan G3: "Every run also has a 100-connection cap across all hosts",
+	# so pinned connections count toward run_connections and are refused too.
 	limits = copy.deepcopy(proxy.WEB_EGRESS_LIMIT_CEILINGS)
 	limits["run_connections"] = 2
 	path, records = web_broker(curated=("docs.python.org", "pypi.org"), limits=limits)
-	assert b"200" in web_connect(path, "docs.python.org")
+	assert b"200" in web_connect(path, "api.anthropic.com")
 	assert b"200" in web_connect(path, "example.org")
 	assert web_connect(path, "pypi.org").startswith(b"HTTP/1.1 429")
-	assert b"200" in web_connect(path, "api.anthropic.com")
+	assert web_connect(path, "api.anthropic.com").startswith(b"HTTP/1.1 429")
 	rows = wait_records(records, 4)
 	refused = [row for row in rows if row["outcome"] == "refused"]
-	assert len(refused) == 1 and refused[0]["reason"] == "run_cap" and refused[0]["host"] == "pypi.org"
-	assert "reason=run_cap" in capfd.readouterr().err
+	assert [(row["host"], row["reason"]) for row in refused] == [("pypi.org", "run_cap"), ("api.anthropic.com", "run_cap")]
+	assert "tier=pinned reason=run_cap" in capfd.readouterr().err
 
 
 def test_web_broker_refuses_port_and_non_global(web_broker, monkeypatch, capfd):
@@ -545,3 +547,154 @@ def test_splice_capped_counts_only_client_upload():
 	assert result["value"] == (4, False)
 	for sock in (left_client, left, right, right_peer):
 		sock.close()
+
+
+def test_main_dispatches_valid_broker_and_bridge_argv_unchanged(monkeypatch, tmp_path):
+	calls = []
+
+	class FakeServer:
+		def __init__(self, address, handler):
+			calls.append((address, handler))
+
+		def __enter__(self):
+			return self
+
+		def __exit__(self, *_exc):
+			return False
+
+		def serve_forever(self):
+			calls.append(("serve", self))
+
+	monkeypatch.setattr(proxy, "ThreadingUnixServer", FakeServer)
+	monkeypatch.setattr(proxy, "ThreadingTCPServer", FakeServer)
+	monkeypatch.setattr(proxy.os, "chmod", lambda *_args: None)
+	sock = str(tmp_path / "b.sock")
+	monkeypatch.setattr(proxy.sys, "argv", ["proxy", "broker", sock, "pypi.org,registry.npmjs.org"])
+	assert proxy.main() == 0
+	assert calls[0] == (sock, proxy.BrokerHandler)
+	server = calls[1][1]
+	assert server.allowed == {"pypi.org", "registry.npmjs.org"}
+	calls.clear()
+	monkeypatch.setattr(proxy.sys, "argv", ["proxy", "bridge", sock, "8443"])
+	assert proxy.main() == 0
+	assert calls[0] == (("127.0.0.1", 8443), proxy.BridgeHandler)
+	assert calls[1][1].broker_path == sock
+
+
+def test_web_broker_busy_refusal_is_a_web_egress_decision(tmp_path, monkeypatch, capfd):
+	started = threading.Event()
+	release = threading.Event()
+
+	def hold_handler(self):
+		started.set()
+		release.wait(timeout=10)
+
+	monkeypatch.setattr(proxy.WebBrokerHandler, "handle_tunnel", hold_handler)
+	config = proxy.load_web_egress_config(str(write_web_config(tmp_path, web_config_data())))
+	records = tmp_path / "rec.jsonl"
+	recorder = proxy.WebEgressRecorder(str(records))
+	path = str(tmp_path / "busy.sock")
+	with proxy.ThreadingUnixServer(path, proxy.WebBrokerHandler) as server:
+		proxy.web_egress_configure_server(server, config, recorder)
+		server.slots = threading.BoundedSemaphore(1)
+		worker = threading.Thread(target=server.serve_forever, daemon=True)
+		worker.start()
+		try:
+			with socket.socket(socket.AF_UNIX) as first:
+				first.connect(path)
+				assert started.wait(timeout=2)
+				with socket.socket(socket.AF_UNIX) as second:
+					second.settimeout(2)
+					second.connect(path)
+					assert second.recv(512).startswith(b"HTTP/1.1 503")
+		finally:
+			release.set()
+			server.shutdown()
+			worker.join(timeout=2)
+			recorder.close()
+	row = wait_records(records, 1)[0]
+	assert (row["host"], row["tier"], row["outcome"], row["reason"]) == ("invalid", "none", "refused", "busy")
+	err = capfd.readouterr().err
+	assert "WEB_EGRESS outcome=refused host=invalid tier=none reason=busy bytes_up=0" in err
+	assert "DEPENDENCY_PROXY" not in err
+
+
+def test_web_broker_stream_error_keeps_forwarded_upload_count(web_broker, fake_upstream, monkeypatch):
+	def failing_splice(left, right, cap, progress=None):
+		progress[0] = 7
+		raise ConnectionResetError("reset")
+
+	monkeypatch.setattr(proxy, "splice_capped", failing_splice)
+	path, records = web_broker()
+	assert b"200 Connection established" in web_connect(path, "docs.python.org")
+	row = wait_records(records, 1)[0]
+	assert (row["outcome"], row["reason"], row["bytes_up"]) == ("allowed", "stream_error", 7)
+
+
+def test_web_recorder_reservation_keeps_room_for_admitted_connection(tmp_path):
+	records = tmp_path / "rec.jsonl"
+	records.write_bytes(b"\n" * (proxy.WEB_EGRESS_RECORDS_MAX_BYTES - proxy.WEB_EGRESS_RECORD_LINE_MAX - 10))
+	recorder = proxy.WebEgressRecorder(str(records))
+	try:
+		assert recorder.reserve()
+		assert not recorder.has_room() and not recorder.reserve()
+		# A refusal record may not use the reserved room.
+		assert not recorder.write("other.example", "none", "refused", "host_not_allowed", 0)
+		assert recorder.write("pypi.org", "curated", "allowed", "ok", 5, reserved=True)
+		assert recorder.reserved == 0
+	finally:
+		recorder.close()
+	assert json.loads(records.read_text(encoding="utf-8").splitlines()[-1])["bytes_up"] == 5
+
+
+def test_web_recorder_append_error_fails_closed(tmp_path, monkeypatch):
+	recorder = proxy.WebEgressRecorder(str(tmp_path / "rec.jsonl"))
+
+	def no_space(_fd, _data):
+		raise OSError(28, "No space left on device")
+
+	monkeypatch.setattr(proxy.os, "write", no_space)
+	assert not recorder.write("pypi.org", "curated", "allowed", "ok", 1)
+	assert recorder.failed and recorder.fd is None
+	assert not recorder.has_room() and not recorder.reserve()
+	recorder.close()
+
+
+def test_web_broker_records_full_refuses_unlisted_hosts_too(web_broker, capfd):
+	path, records = web_broker(records_prefill=b"\n" * (proxy.WEB_EGRESS_RECORDS_MAX_BYTES - 64))
+	assert b"403" in web_connect(path, "other.example")
+	time.sleep(0.2)
+	err = capfd.readouterr().err
+	assert "WEB_EGRESS outcome=refused host=other.example tier=none reason=records_full" in err
+	assert "WEB_EGRESS outcome=unrecorded host=other.example tier=none reason=records_full" in err
+	assert "host_not_allowed" not in err
+
+
+@pytest.mark.parametrize("text,token", [
+	('{"version": 1, "version": 1, "tiers": {}, "limits": {}, "denylist": {}}', "config_malformed"),
+])
+def test_web_config_loader_rejects_duplicate_keys(tmp_path, text, token):
+	path = tmp_path / "dup.json"
+	data = json.dumps(web_config_data())
+	path.write_text(data.replace('"suffixes": ["pages.dev"]', '"suffixes": ["pages.dev"], "suffixes": []'), encoding="utf-8")
+	assert '"suffixes": []' in path.read_text(encoding="utf-8")
+	with pytest.raises(ValueError, match=token):
+		proxy.load_web_egress_config(str(path))
+	path.write_text(text, encoding="utf-8")
+	with pytest.raises(ValueError, match=token):
+		proxy.load_web_egress_config(str(path))
+
+
+@pytest.mark.parametrize("tier", ["curated", "probation"])
+def test_web_config_loader_rejects_pinned_host_in_looser_tier(tmp_path, tier):
+	data = web_config_data(pinned=())
+	data["tiers"][tier].append("api.anthropic.com")
+	with pytest.raises(ValueError, match="pinned_invalid"):
+		proxy.load_web_egress_config(str(write_web_config(tmp_path, data)))
+
+
+def test_web_egress_log_keeps_long_hosts_whole(capfd):
+	host = ".".join(["a" * 60] * 4) + ".org"
+	assert proxy._web_egress_valid_host(host) and len(host) > 120
+	proxy._web_egress_log("refused", host, "none", "host_not_allowed", 0)
+	assert f"host={host} " in capfd.readouterr().err

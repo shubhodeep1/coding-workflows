@@ -41,8 +41,10 @@ CONNECT_RE = re.compile(rb"^CONNECT ([A-Za-z0-9.-]+):([0-9]+) HTTP/1\.[01]$")
 WEB_EGRESS_PINNED_HOSTS = ("api.anthropic.com",)
 WEB_EGRESS_TIERS = ("pinned", "curated", "probation")
 # G3 ceilings. A config may lower these limits, never raise them. The
-# run_connections cap counts curated and probation connections; pinned is
-# bounded by its own per-host cap (plan decision D1).
+# run_connections cap counts every connection, pinned included (plan G3:
+# "Every run also has a 100-connection cap across all hosts"); the pinned
+# per-host cap therefore never binds above run_connections. The plan states
+# both numbers, and the stricter reading is taken (fail closed).
 WEB_EGRESS_LIMIT_CEILINGS = {
 	"curated": {"upload_bytes": 65536, "connections": 40},
 	"probation": {"upload_bytes": 16384, "connections": 10},
@@ -125,16 +127,21 @@ def splice(left: socket.socket, right: socket.socket) -> None:
 			peers[source].sendall(data)
 
 
-def splice_capped(left: socket.socket, right: socket.socket, cap: int) -> "tuple[int, bool]":
+def splice_capped(left: socket.socket, right: socket.socket, cap: int, progress: "list[int] | None" = None) -> "tuple[int, bool]":
 	"""splice() that counts left-to-right (client upload) bytes.
 
 	Forwards at most `cap` upload bytes. A chunk that would pass the cap is
 	cut to the remaining bytes and the tunnel stops: returns (cap, True) and
-	the caller closes both sockets. Reaching exactly the cap does not stop it.
+	the caller closes both sockets. Reaching exactly the cap does not stop it
+	(no byte past the cap is ever forwarded, so the cap holds either way).
 	Otherwise returns (bytes_up, False) when both sides finish or go idle.
+	`progress[0]`, when given, holds the upload bytes forwarded so far, so a
+	caller still knows the count when a socket error ends the splice.
 	"""
 	peers = {left: right, right: left}
 	bytes_up = 0
+	if progress is None:
+		progress = [0]
 	while peers:
 		ready, _, _ = select.select(list(peers), [], [], 120)
 		if not ready:
@@ -155,8 +162,12 @@ def splice_capped(left: socket.socket, right: socket.socket, cap: int) -> "tuple
 				if len(data) > remaining:
 					if remaining > 0:
 						right.sendall(data[:remaining])
+					progress[0] = cap
 					return cap, True
+				peers[source].sendall(data)
 				bytes_up += len(data)
+				progress[0] = bytes_up
+				continue
 			peers[source].sendall(data)
 	return bytes_up, False
 
@@ -267,7 +278,12 @@ class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamSe
 
 	def process_request(self, request: socket.socket, client_address: str) -> None:
 		if not self.slots.acquire(blocking=False):
-			print("DEPENDENCY_PROXY outcome=refused host= port= reason=busy", file=sys.stderr, flush=True)
+			web_egress_recorder = getattr(self, "web_egress_recorder", None)
+			if web_egress_recorder is None:
+				print("DEPENDENCY_PROXY outcome=refused host= port= reason=busy", file=sys.stderr, flush=True)
+			else:
+				# web-broker: a busy refusal is a decision too (WEB_EGRESS line + record).
+				_web_egress_emit(web_egress_recorder, "refused", "", "none", "busy", 0)
 			try:
 				request.settimeout(1)
 				request.sendall(b"HTTP/1.1 503 Rejected\r\nConnection: close\r\n\r\n")
@@ -312,11 +328,26 @@ def _web_egress_host_denied(host: str, suffixes, hosts) -> bool:
 
 
 def _web_egress_log(outcome: str, host: str, tier: str, reason: str, bytes_up: int) -> None:
+	# Hosts are logged in full (HOST_RE allows 253 characters) so the log line
+	# names the same host as the JSONL record; sanitize_for_log stays 120 for
+	# the DEPENDENCY_PROXY lines.
+	host_shown = re.sub(r"[^A-Za-z0-9._:-]", "_", str(host)[:253])
 	print(
-		f"WEB_EGRESS outcome={outcome} host={sanitize_for_log(host)} tier={sanitize_for_log(tier)} "
+		f"WEB_EGRESS outcome={outcome} host={host_shown} tier={sanitize_for_log(tier)} "
 		f"reason={sanitize_for_log(reason)} bytes_up={int(bytes_up)}",
 		file=sys.stderr, flush=True,
 	)
+
+
+def _web_egress_emit(recorder: "WebEgressRecorder", outcome: str, host: str, tier: str, reason: str, bytes_up: int, reserved: bool = False) -> None:
+	"""Log one decision and append its record. A host that fails the host
+	check is shown and recorded as `invalid`. A record that cannot be written
+	logs `outcome=unrecorded` (records_full, or records_error once the
+	recorder has failed and refuses all later connections)."""
+	shown = host if _web_egress_valid_host(host) else "invalid"
+	_web_egress_log(outcome, shown, tier, reason, bytes_up)
+	if not recorder.write(shown, tier, outcome, reason, bytes_up, reserved):
+		_web_egress_log("unrecorded", shown, tier, "records_error" if recorder.failed else "records_full", bytes_up)
 
 
 def _web_egress_host_list(value: object, token: str) -> list:
@@ -335,6 +366,15 @@ def _web_egress_limit(value: object, ceiling: int) -> int:
 	return value
 
 
+def _web_egress_unique_keys(pairs: list) -> dict:
+	# json.loads keeps the last of repeated keys; a repeated key could hide
+	# earlier denylist rules, so reject it (maps to config_malformed).
+	keys = [key for key, _ in pairs]
+	if len(set(keys)) != len(keys):
+		raise ValueError("duplicate_key")
+	return dict(pairs)
+
+
 def load_web_egress_config(path: str) -> dict:
 	"""Read and strictly check a web-broker config. Raises ValueError(token).
 
@@ -342,7 +382,8 @@ def load_web_egress_config(path: str) -> dict:
 	applied again to every tier here (defence in depth over the build step).
 	"""
 	try:
-		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+		# O_NONBLOCK: a FIFO fails the regular-file check instead of blocking.
+		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
 	except OSError:
 		raise ValueError("config_unreadable") from None
 	try:
@@ -364,7 +405,7 @@ def load_web_egress_config(path: str) -> dict:
 	if len(raw) > WEB_EGRESS_CONFIG_MAX_BYTES:
 		raise ValueError("config_too_large")
 	try:
-		data = json.loads(bytes(raw).decode("utf-8"))
+		data = json.loads(bytes(raw).decode("utf-8"), object_pairs_hook=_web_egress_unique_keys)
 	except (UnicodeDecodeError, ValueError):
 		raise ValueError("config_malformed") from None
 	if not isinstance(data, dict) or set(data) != {"version", "tiers", "limits", "denylist"}:
@@ -377,6 +418,9 @@ def load_web_egress_config(path: str) -> dict:
 	for tier in WEB_EGRESS_TIERS:
 		_web_egress_host_list(tiers[tier], "host_invalid")
 	if not set(tiers["pinned"]) <= set(WEB_EGRESS_PINNED_HOSTS):
+		raise ValueError("pinned_invalid")
+	# A pinned host always gets pinned policy: never load it under a looser tier.
+	if set(WEB_EGRESS_PINNED_HOSTS) & (set(tiers["curated"]) | set(tiers["probation"])):
 		raise ValueError("pinned_invalid")
 	denylist = data["denylist"]
 	if not isinstance(denylist, dict) or set(denylist) != {"suffixes", "hosts"}:
@@ -407,7 +451,8 @@ class WebEgressRecorder:
 	"""Append-only JSONL decision records, capped per run (one per broker)."""
 
 	def __init__(self, path: str) -> None:
-		fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+		# O_NONBLOCK: a FIFO fails (ENXIO) or fails the regular-file check instead of blocking.
+		fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
 		try:
 			info = os.fstat(fd)
 			if not stat.S_ISREG(info.st_mode):
@@ -418,13 +463,26 @@ class WebEgressRecorder:
 			raise
 		self.fd = fd
 		self.size = info.st_size
+		# Bytes held for the final record of admitted connections; other
+		# writes may not use them, so an admitted tunnel always gets its record.
+		self.reserved = 0
+		# Set after an append error: the recorder is closed and admits nothing more.
+		self.failed = False
 		self.lock = threading.Lock()
 
 	def has_room(self) -> bool:
 		with self.lock:
-			return self.fd is not None and self.size + WEB_EGRESS_RECORD_LINE_MAX <= WEB_EGRESS_RECORDS_MAX_BYTES
+			return self.fd is not None and self.size + self.reserved + WEB_EGRESS_RECORD_LINE_MAX <= WEB_EGRESS_RECORDS_MAX_BYTES
 
-	def write(self, host: str, tier: str, outcome: str, reason: str, bytes_up: int) -> bool:
+	def reserve(self) -> bool:
+		"""Hold room for one record (released by write(..., reserved=True))."""
+		with self.lock:
+			if self.fd is None or self.size + self.reserved + WEB_EGRESS_RECORD_LINE_MAX > WEB_EGRESS_RECORDS_MAX_BYTES:
+				return False
+			self.reserved += WEB_EGRESS_RECORD_LINE_MAX
+			return True
+
+	def write(self, host: str, tier: str, outcome: str, reason: str, bytes_up: int, reserved: bool = False) -> bool:
 		record = {
 			"v": WEB_EGRESS_RECORD_VERSION,
 			"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -436,7 +494,9 @@ class WebEgressRecorder:
 		}
 		data = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
 		with self.lock:
-			if self.fd is None or self.size + len(data) > WEB_EGRESS_RECORDS_MAX_BYTES:
+			if reserved:
+				self.reserved = max(0, self.reserved - WEB_EGRESS_RECORD_LINE_MAX)
+			if self.fd is None or self.size + self.reserved + len(data) > WEB_EGRESS_RECORDS_MAX_BYTES:
 				return False
 			view = memoryview(data)
 			try:
@@ -445,6 +505,14 @@ class WebEgressRecorder:
 					self.size += written
 					view = view[written:]
 			except OSError:
+				# Fail closed: an append error (ENOSPC, quota, I/O) closes the
+				# recorder, so has_room()/reserve() refuse every later connection.
+				self.failed = True
+				try:
+					os.close(self.fd)
+				except OSError:
+					pass
+				self.fd = None
 				return False
 			return True
 
@@ -460,9 +528,10 @@ class WebBrokerHandler(BrokerHandler):
 	connect_global of BrokerHandler; never relaxes them."""
 
 	def _web_egress_record(self, outcome: str, host: str, tier: str, reason: str, bytes_up: int) -> None:
-		shown = host if _web_egress_valid_host(host) else "invalid"
-		_web_egress_log(outcome, shown, tier, reason, bytes_up)
-		self.server.web_egress_recorder.write(shown, tier, outcome, reason, bytes_up)
+		# The first record after reserve() uses the reserved room and releases it.
+		reserved = getattr(self, "web_egress_reserved", False)
+		self.web_egress_reserved = False
+		_web_egress_emit(self.server.web_egress_recorder, outcome, host, tier, reason, bytes_up, reserved)
 
 	def refuse(self, status: int, reason: str, host: str = "", port: str = "", tier: str = "none") -> None:
 		self._web_egress_record("refused", host, tier, reason, 0)
@@ -477,6 +546,11 @@ class WebBrokerHandler(BrokerHandler):
 			return
 		host, port = target
 		server = self.server
+		# Fail closed: a full (or failed) records file refuses every request,
+		# before any host check, with reason=records_full.
+		if not server.web_egress_recorder.has_room():
+			self.refuse(403, "records_full", host, port)
+			return
 		if not _web_egress_valid_host(host):
 			self.refuse(403, "host_invalid", host, port)
 			return
@@ -484,23 +558,25 @@ class WebBrokerHandler(BrokerHandler):
 		if tier is None:
 			self.refuse(403, "host_not_allowed", host, port)
 			return
-		# Fail closed: a connection whose record cannot be written is refused.
-		if not server.web_egress_recorder.has_room():
+		# Hold room for this connection's final record before any egress, so
+		# concurrent refusals or tunnels cannot leave it unrecorded.
+		if not server.web_egress_recorder.reserve():
 			self.refuse(403, "records_full", host, port, tier)
 			return
+		self.web_egress_reserved = True
 		limits = server.web_egress_limits
 		# Check and reserve the slot under one lock (no TOCTOU between threads).
+		# The run cap counts every tier, pinned included (plan G3).
 		with server.web_egress_lock:
 			count = server.web_egress_host_counts.get(host, 0)
 			if count >= limits[tier]["connections"]:
 				cap_reason = "host_cap"
-			elif tier != "pinned" and server.web_egress_run_count >= limits["run_connections"]:
+			elif server.web_egress_run_count >= limits["run_connections"]:
 				cap_reason = "run_cap"
 			else:
 				cap_reason = ""
 				server.web_egress_host_counts[host] = count + 1
-				if tier != "pinned":
-					server.web_egress_run_count += 1
+				server.web_egress_run_count += 1
 		if cap_reason:
 			self.refuse(429, cap_reason, host, port, tier)
 			return
@@ -516,18 +592,21 @@ class WebBrokerHandler(BrokerHandler):
 		established = False
 		bytes_up = 0
 		capped = False
+		progress = [0]
 		try:
 			with connect_global(addresses) as upstream:
 				self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
 				established = True
-				self.request.settimeout(None)
-				upstream.settimeout(None)
-				bytes_up, capped = splice_capped(self.request, upstream, limits[tier]["upload_bytes"])
+				# Bounded sends: a peer that stops reading cannot hold a worker
+				# slot forever; the timeout ends the tunnel as stream_error.
+				self.request.settimeout(120)
+				upstream.settimeout(120)
+				bytes_up, capped = splice_capped(self.request, upstream, limits[tier]["upload_bytes"], progress)
 		except OSError:
 			if not established:
 				self.refuse(502, "upstream", host, port, tier)
 				return
-			self._web_egress_record("allowed", host, tier, "stream_error", bytes_up)
+			self._web_egress_record("allowed", host, tier, "stream_error", progress[0])
 			return
 		if capped:
 			self._web_egress_record("capped", host, tier, "upload_cap", bytes_up)
@@ -563,7 +642,14 @@ def web_egress_broker_main(path: str, config_path: str, records_path: str) -> in
 		print("WEB_EGRESS outcome=invalid reason=records_unusable", file=sys.stderr, flush=True)
 		return 2
 	try:
-		with ThreadingUnixServer(path, WebBrokerHandler) as server:
+		# Restrictive umask while binding: the socket never exists with a wider
+		# mode before the chmod below.
+		previous_umask = os.umask(0o077)
+		try:
+			web_egress_server = ThreadingUnixServer(path, WebBrokerHandler)
+		finally:
+			os.umask(previous_umask)
+		with web_egress_server as server:
 			os.chmod(path, 0o600)
 			web_egress_configure_server(server, config, recorder)
 			server.serve_forever()

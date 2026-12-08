@@ -83,7 +83,8 @@ def web_egress_host_denied(host: str, denylist: dict) -> bool:
 
 def _read_bounded(path: str, name: str) -> bytes:
 	try:
-		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+		# O_NONBLOCK: a FIFO fails the regular-file check instead of blocking.
+		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
 	except OSError:
 		raise WebEgressConfigError("unreadable", name) from None
 	try:
@@ -105,6 +106,15 @@ def _read_bounded(path: str, name: str) -> bytes:
 	if len(raw) > WEB_EGRESS_LIST_MAX_BYTES:
 		raise WebEgressConfigError("too_large", name)
 	return bytes(raw)
+
+
+def _web_egress_unique_keys(pairs: list) -> dict:
+	# json.loads keeps the last of repeated keys; a repeated key could hide
+	# earlier denylist rules, so reject it (maps to reason=malformed).
+	keys = [key for key, _ in pairs]
+	if len(set(keys)) != len(keys):
+		raise ValueError("duplicate_key")
+	return dict(pairs)
 
 
 def _check_hosts(value: object, name: str) -> list:
@@ -147,7 +157,7 @@ def load_web_egress_list(path: str, kind: str) -> dict:
 	name = os.path.basename(path)
 	raw = _read_bounded(path, name)
 	try:
-		data = json.loads(raw.decode("utf-8"))
+		data = json.loads(raw.decode("utf-8"), object_pairs_hook=_web_egress_unique_keys)
 	except (UnicodeDecodeError, ValueError):
 		raise WebEgressConfigError("malformed", name) from None
 	if not isinstance(data, dict) or set(data) != WEB_EGRESS_LIST_KEYS[kind]:
@@ -170,7 +180,9 @@ def _load_all(root: str) -> tuple:
 
 
 def _log_dropped(host: str, tier: str) -> None:
-	print(f"WEB_EGRESS outcome=dropped host={_sanitize(host)} tier={tier} reason=denylist bytes_up=0", file=sys.stderr, flush=True)
+	# Full host (up to 253 characters), matching the broker's WEB_EGRESS lines.
+	host_shown = re.sub(r"[^A-Za-z0-9._:-]", "_", str(host)[:253])
+	print(f"WEB_EGRESS outcome=dropped host={host_shown} tier={tier} reason=denylist bytes_up=0", file=sys.stderr, flush=True)
 
 
 def build_web_egress_config(root: str) -> dict:
@@ -184,6 +196,10 @@ def build_web_egress_config(root: str) -> dict:
 			continue
 		tiers["pinned"].append(host)
 	for host in sorted(allowlist["hosts"]):
+		# A pinned host keeps pinned policy only; the broker rejects a config
+		# that lists it under a looser tier.
+		if host in WEB_EGRESS_PINNED_HOSTS:
+			continue
 		if web_egress_host_denied(host, deny):
 			_log_dropped(host, "curated")
 			continue

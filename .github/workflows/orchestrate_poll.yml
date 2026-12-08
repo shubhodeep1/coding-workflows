@@ -980,15 +980,16 @@ jobs:
           # (issue #7095) when an ai:check-triage fix PR merged into the
           # triaged PR's branch instead of the default branch. Optional: when
           # absent, the issue stays open and unlabelled (STALL_CHECK_TRIAGE_GATE
-          # outcome=skip reason=support_missing). web_egress_config.py
-          # (Refs #10805, P1) is optional too; nothing runs it yet.
+          # outcome=skip reason=support_missing). Also web_egress_config.py (#10805).
           for f in check_triage_resolution.py web_egress_config.py; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
             fi
             if [ ! -f "${src}" ]; then
-              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the stall-recovery check-triage close gate stays off."
+              _opt_off="the stall-recovery check-triage close gate"
+              [ "${f}" != web_egress_config.py ] || _opt_off="agent web egress"
+              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; ${_opt_off} stays off."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
