@@ -90,7 +90,13 @@ if args and args[0] == "api":
 		if mode == "500":
 			sys.stderr.write("gh: Server Error (HTTP 500)\n")
 			sys.exit(1)
-		sys.stdout.write("x\n")
+		# 200 echoes the requested name; "renamed" mimics the followed
+		# rename redirect, which answers with the new branch name.
+		if mode == "renamed":
+			sys.stdout.write("renamed/branch\n")
+		else:
+			from urllib.parse import unquote
+			sys.stdout.write(unquote(endpoint.split("/branches/", 1)[1]) + "\n")
 		sys.exit(0)
 	if "/pulls" in endpoint:
 		canned = os.environ.get("MOCK_PULLS_JSON", "[]")
@@ -324,6 +330,18 @@ def test_plus_base_is_read_and_handed_off(tmp_path: Path) -> None:
 	assert handoff.returncode == 0, handoff.stdout + handoff.stderr
 	comment = (tmp_path / "comment_log").read_text(encoding="utf-8")
 	assert "<!-- ai:implement-base-missing:v1 base=release/v1+hotfix run=47889182647 -->" in comment
+
+
+def test_renamed_base_is_handed_off(tmp_path: Path) -> None:
+	env = _setup(tmp_path, MOCK_REF_MODE="200,renamed")
+	proc = _run(tmp_path, CREATE_STEP, env)
+	out = (tmp_path / "github_output").read_text(encoding="utf-8")
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "base_missing=true" in out
+	assert "base_missing_ref=ai/issue-1017" in out
+	assert "outcome=handoff reason=base_renamed stage=create_failed" in proc.stdout
+	assert _calls(tmp_path) == 1
+	assert _ref_reads(tmp_path) == 2
 
 
 def test_handoff_label_failure_fails_without_comment(tmp_path: Path) -> None:

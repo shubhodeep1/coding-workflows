@@ -4331,7 +4331,7 @@ jobs:
           # runs only for a non-default base (routed runs), once before the
           # create and once more only after a `Base ref must be a branch` error.
           pr_base_handoff_if_missing() {
-            local pr_base_stage="$1" pr_base_encoded
+            local pr_base_stage="$1" pr_base_encoded pr_base_seen_name pr_base_reason=base_missing
             [ -n "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH:-}" ] || return 0
             [ -n "${PR_BASE_BRANCH:-}" ] || return 0
             [ "${PR_BASE_BRANCH}" != "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH}" ] || return 0
@@ -4340,13 +4340,20 @@ jobs:
             [[ "${PR_BASE_BRANCH}" =~ ^[A-Za-z0-9._/+-]+$ ]] || return 0
             [[ "${PR_BASE_BRANCH}" != *..* ]] || return 0
             pr_base_encoded="$(jq -rn --arg r "${PR_BASE_BRANCH}" '$r|@uri')" || return 0
-            if gh api "repos/${GITHUB_REPOSITORY}/branches/${pr_base_encoded}" --jq '.name' \
-                >/dev/null 2> "${RUNTIME_DIR}/pr_base_ref_check.err"; then
-              [ "${pr_base_stage}" = preflight ] || echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_present stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
-              return 0
+            if pr_base_seen_name="$(gh api "repos/${GITHUB_REPOSITORY}/branches/${pr_base_encoded}" --jq '.name' \
+                2> "${RUNTIME_DIR}/pr_base_ref_check.err")"; then
+              # branches/<ref> follows GitHub's rename redirect: a 200 naming
+              # another branch means the old ref is gone (renamed mid-run).
+              if [ -z "${pr_base_seen_name}" ] || [ "${pr_base_seen_name}" = "${PR_BASE_BRANCH}" ]; then
+                [ "${pr_base_stage}" = preflight ] || echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_present stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
+                return 0
+              fi
+              pr_base_reason=base_renamed
+            elif ! grep -qF '(HTTP 404)' "${RUNTIME_DIR}/pr_base_ref_check.err" 2>/dev/null; then
+              pr_base_reason=""
             fi
-            if grep -qF '(HTTP 404)' "${RUNTIME_DIR}/pr_base_ref_check.err" 2>/dev/null; then
-              echo "IMPLEMENT_PR_CREATE issue=${ISSUE_NUMBER} head=${TARGET_BRANCH} attempt=${pr_create_attempt}/${pr_create_max_attempts} outcome=handoff reason=base_missing stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
+            if [ -n "${pr_base_reason}" ]; then
+              echo "IMPLEMENT_PR_CREATE issue=${ISSUE_NUMBER} head=${TARGET_BRANCH} attempt=${pr_create_attempt}/${pr_create_max_attempts} outcome=handoff reason=${pr_base_reason} stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
               echo "::warning::PR base branch ${PR_BASE_BRANCH} no longer exists; ${TARGET_BRANCH} is kept and the issue is handed to the unblock judge."
               echo "base_missing=true" >> "$GITHUB_OUTPUT"
               echo "base_missing_ref=${PR_BASE_BRANCH}" >> "$GITHUB_OUTPUT"
