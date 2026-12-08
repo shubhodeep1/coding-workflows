@@ -2608,13 +2608,15 @@ unblock_state_lists_issue()
 # when a closed or merged PR's base is an orchestrator/project-<n> branch and
 # its head is an `ai/issue-<n>` branch (`closed_head_ref`, the head the
 # poller's binding requires). A read failure other than a 404 sets
-# `base_read_failed` so the route log names it. When the base exists, one
+# `base_read_failed`. When the base exists, one
 # issues/<n> read sets `tracking_open` (open and ai:orchestrator-tracking),
-# or `tracking_read_failed` when it fails with anything but a 404:
+# or `tracking_read_failed` when it fails with anything but a 404 (either
+# failure flag makes the caller defer the item before recording the verdict):
 # the poller reads requests only from open tracking issues, and an abandoned
 # project keeps its branch. §14: no earlier call on this path reads the
 # project ref or its tracking issue. Fix-up mode takes the owning PR only
-# from the check-failure-triage marker, never a `Pull request:` line.
+# from a check-failure-triage marker outside fenced code blocks, never a
+# `Pull request:` line.
 unblock_resolve_ci_owner()
 {
 	local owner_mode="${1:-}"
@@ -2624,7 +2626,10 @@ unblock_resolve_ci_owner()
 	UNBLOCK_CI_OWNER_STATE=""
 	UNBLOCK_CI_OWNER_PR=""
 	UNBLOCK_CI_OWNER_HEAD=""
-	owner_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" ci-owner --item-file "${RUNTIME_DIR}/item.json" --repo "${REPOSITORY}" 2>/dev/null)" || return 0
+	# #10877: fix-up mode ignores a marker quoted inside a fenced code block.
+	local -a owner_fence_args=()
+	[ "${owner_mode}" = "fixup" ] && owner_fence_args=(--outside-fences)
+	owner_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" ci-owner --item-file "${RUNTIME_DIR}/item.json" --repo "${REPOSITORY}" ${owner_fence_args[@]+"${owner_fence_args[@]}"} 2>/dev/null)" || return 0
 	owner_pr="$(jq -r '.pr // empty' <<< "${owner_json}" 2>/dev/null || true)"
 	if ! [[ "${owner_pr}" =~ ^[1-9][0-9]*$ ]]; then
 		owner_reason="$(jq -r '.reason // "unknown"' <<< "${owner_json}" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40)"
@@ -4136,6 +4141,22 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 			else "Ships on by default; `" + .placeholder + "=false` turns it off.\n\n" end)
 		+ $marker
 	' "${RUNTIME_DIR}/verdict.json")"
+	UNBLOCK_CI_OWNER_STATE=""
+	if { [ "${verdict_name}" = "descope" ] || [ "${verdict_name}" = "operator_step" ]; } && [ "${ITEM_KIND}" = "issue" ] && [ -z "${tracking}" ] \
+		&& ! jq -e 'index("ai:security") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1 \
+		&& unblock_fixup_head_routing_enabled; then
+		# #10877: a check-triage fix-up follows its owning PR (unblock_actions.py
+		# fixup_triage_route); same trust and scope rules as the reissue read.
+		# With UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED=false the owner reads are skipped.
+		# The reads run before the verdict is recorded: an inconclusive (not 404)
+		# project-ref or tracker read defers the item to a later pass, with no
+		# round used, instead of filing the fix-up on the default branch.
+		unblock_resolve_ci_owner fixup
+		if jq -e '(.ci_owner.base_read_failed == true) or (.ci_owner.tracking_read_failed == true)' "${RUNTIME_DIR}/context.json" >/dev/null 2>&1; then
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=fixup_route_read_failed pr=${UNBLOCK_CI_OWNER_PR}"
+			return 0
+		fi
+	fi
 	# The ledger record goes first, so a failed operation below can never
 	# make the same verdict available again.
 	if ! UNBLOCK_VERDICT_URL="$(gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="${comment_body}" --jq '.html_url // ""' 2>/dev/null)"; then
@@ -4143,17 +4164,9 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		return 0
 	fi
 	ops_file="${RUNTIME_DIR}/ops.json"
-	UNBLOCK_CI_OWNER_STATE=""
 	if [ "${verdict_name}" = "reissue" ] && [ "${ITEM_KIND}" = "issue" ] && [ -z "${tracking}" ] \
 		&& ! jq -e 'index("ai:security") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
 		unblock_resolve_ci_owner
-	elif { [ "${verdict_name}" = "descope" ] || [ "${verdict_name}" = "operator_step" ]; } && [ "${ITEM_KIND}" = "issue" ] && [ -z "${tracking}" ] \
-		&& ! jq -e 'index("ai:security") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1 \
-		&& unblock_fixup_head_routing_enabled; then
-		# #10877: a check-triage fix-up follows its owning PR (unblock_actions.py
-		# fixup_triage_route); same trust and scope rules as the reissue read.
-		# With UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED=false the owner reads are skipped.
-		unblock_resolve_ci_owner fixup
 	fi
 	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" plan --verdict-file "${RUNTIME_DIR}/verdict.json" \
 		--context-file "${RUNTIME_DIR}/context.json" > "${ops_file}"; then

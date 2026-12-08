@@ -113,7 +113,7 @@ the network; the shell only executes.
       parked) with `parked_verdict`, `instructions` and `target_repo` kept, so
       `plan` parks the PR and still files the heal report for the
       harness-owned half once. A rewritten answer carries `"action": "park"`.
-  ci-owner --item-file PATH --repo R
+  ci-owner --item-file PATH --repo R [--outside-fences]
       Reads the already-fetched item JSON and prints
       `{"pr": n|null, "reason": s, "declared_branch": s|null}`: the pull
       request that owns a CI-failure issue (label `ai:check-triage` /
@@ -124,7 +124,9 @@ the network; the shell only executes.
       `<!-- check-failure-triage:base=<ref> -->` on line 5, after the
       fp/gen/root/pr header lines, #9674) also gives `pr: null`, with
       `reason: "base_keyed"`: its PR is only an example, so a re-issue keeps
-      the default branch (#10040).
+      the default branch (#10040). `--outside-fences` (#10877, fix-up
+      routing) reads the body with fenced code blocks removed, so a marker
+      quoted inside a fence names no owner.
   impl-pr --graphql-file PATH --item N --repo R --pipeline-login L
       Reads the already-fetched GraphQL response (open `ai/issue-<N>` head PRs
       and the issue's cross-referencing PRs) and prints `{"pr": n|null,
@@ -401,6 +403,24 @@ def _check_triage_base_keyed_ref(body: str) -> str | None:
 	if match is None or ".." in match.group(1):
 		return None
 	return match.group(1)
+
+
+def _ci_owner_body_outside_fences(body: str) -> str:
+	"""The body without fenced code blocks (#10877), same rule as
+	check_triage_resolution._lines_outside_fences: a quoted marker is not
+	routing metadata."""
+	fence: str | None = None
+	kept: list[str] = []
+	for line in body.replace("\r\n", "\n").split("\n"):
+		match = re.match(r" {0,3}(`{3,}|~{3,})", line)
+		if fence is None:
+			if match:
+				fence = match.group(1)
+				continue
+			kept.append(line)
+		elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not line[match.end():].strip():
+			fence = None
+	return "\n".join(kept)
 
 
 def ci_owner_candidate(body: str, labels: list[str], repo: str) -> dict:
@@ -2264,6 +2284,8 @@ def build_parser() -> argparse.ArgumentParser:
 	owner_cmd = sub.add_parser("ci-owner")
 	owner_cmd.add_argument("--item-file", required=True)
 	owner_cmd.add_argument("--repo", required=True)
+	# #10877: fix-up routing ignores markers quoted inside fenced code blocks.
+	owner_cmd.add_argument("--outside-fences", action="store_true")
 	# #9809: the issue's open implementation PR, from one fetched GraphQL response.
 	impl_pr_cmd = sub.add_parser("impl-pr")
 	impl_pr_cmd.add_argument("--graphql-file", required=True)
@@ -2301,6 +2323,8 @@ def run(argv: list[str] | None = None) -> dict:
 			raise UsageError("--item-file must hold a JSON object")
 		labels = [label.get("name") for label in item.get("labels") or [] if isinstance(label, dict) and isinstance(label.get("name"), str)]
 		body = item.get("body") if isinstance(item.get("body"), str) else ""
+		if args.outside_fences:
+			body = _ci_owner_body_outside_fences(body)
 		result = ci_owner_candidate(body, labels, args.repo)
 		result["declared_branch"] = declared_integration_branch(body)
 		return result

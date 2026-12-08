@@ -1669,6 +1669,22 @@ def test_ci_owner_cli_reports_the_pr_and_declared_branch(tmp_path: Path) -> None
 	assert json.loads(result.stdout) == {"pr": 6786, "reason": "marker", "declared_branch": "orchestrator/project-9"}
 
 
+def test_ci_owner_cli_outside_fences_ignores_quoted_markers(tmp_path: Path) -> None:
+	# #10877: fix-up routing reads markers outside fenced code blocks only.
+	item = tmp_path / "item.json"
+	body = "Example:\n```\n<!-- check-failure-triage:pr=6786 -->\n```\n"
+	item.write_text(json.dumps({"body": body, "labels": [{"name": "ai:blocked"}]}), encoding="utf-8")
+	cmd = [sys.executable, str(ACTIONS), "ci-owner", "--item-file", str(item), "--repo", "o/r"]
+	plain = subprocess.run(cmd, capture_output=True, text=True, check=False)
+	assert json.loads(plain.stdout)["pr"] == 6786
+	fenced = subprocess.run([*cmd, "--outside-fences"], capture_output=True, text=True, check=False)
+	assert fenced.returncode == 0, fenced.stderr
+	assert json.loads(fenced.stdout) == {"pr": None, "reason": "not_ci_failure", "declared_branch": None}
+	item.write_text(json.dumps({"body": body + "<!-- check-failure-triage:pr=6787 -->", "labels": []}), encoding="utf-8")
+	both = subprocess.run([*cmd, "--outside-fences"], capture_output=True, text=True, check=False)
+	assert json.loads(both.stdout)["pr"] == 6787 and json.loads(both.stdout)["reason"] == "marker"
+
+
 def test_ci_owner_cli_reports_base_keyed(tmp_path: Path) -> None:
 	item = tmp_path / "item.json"
 	item.write_text(json.dumps({"body": BASE_KEYED_BODY, "labels": [{"name": "ai:check-triage"}, {"name": "ai:blocked"}]}), encoding="utf-8")
@@ -4162,22 +4178,36 @@ def test_judge_resolves_ci_owner_for_triage_operator_step(tmp_path: Path) -> Non
 	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
 	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
 
-	# A server error on the tracker read is named, not reported as a closed tracker.
+	# A server error on the tracker read defers the item: no verdict is
+	# recorded and no fix-up is filed on the default branch, so a later pass
+	# routes it once the read succeeds.
 	tracker_failed_dir = tmp_path / "tracker_failed"
 	tracker_failed_dir.mkdir()
 	result, state = _judge(tracker_failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1",
 		FAKE_GH_TRACKER_ERROR="gh: Server Error (HTTP 502)")
-	assert "route=none reason=triage_pr_tracking_read_failed" in result.stderr, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786" in result.stdout, result.stdout + result.stderr
+	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
 	assert len(_tracker_reads(state)) == 1
-	assert len(state["created"]) == 1
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] in ("repos/o/r/issues/7/comments", "repos/o/r/issues/40/comments")]
 
-	# A server error on the base read is named, not reported as a gone branch.
+	# A server error on the base read defers the item the same way.
 	failed_dir = tmp_path / "failed"
 	failed_dir.mkdir()
 	result, state = _judge(failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
 		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
-	assert "route=none reason=triage_pr_base_read_failed" in result.stderr, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786" in result.stdout, result.stdout + result.stderr
 	assert _tracker_reads(state) == []
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"]
+
+	# A marker quoted only inside a fenced block names no owner in fix-up mode.
+	fenced_dir = tmp_path / "fenced"
+	fenced_dir.mkdir()
+	fenced = dict(CI_ISSUE, body="Example:\n```\n<!-- check-failure-triage:pr=6786 -->\n```\nRe-issued by the unblock judge from #6801.")
+	result, state = _judge(fenced_dir, fenced, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1")
+	assert _owner_pr_reads(state) == [] and _ref_reads(state, "orchestrator/project-40") == []
+	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
 	assert len(state["created"]) == 1
 
 	# A merged PR from a head the poller cannot bind keeps today's fix-up and
