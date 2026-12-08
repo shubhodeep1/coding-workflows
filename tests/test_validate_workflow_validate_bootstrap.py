@@ -1108,6 +1108,27 @@ def test_consumer_validation_renderer_unsafe_path_keeps_the_preserve_rule() -> N
 		assert f"VALIDATE_CONSUMER_RENDERER source=local reason=unsafe_path path={_RENDERER_REL}" in result.stdout
 		outside = Path(tmpdir) / "outside_scripts" / "render_validation_templates.py"
 		assert outside.read_text(encoding="utf-8") == _STALE_RENDERER
+		assert not (Path(tmpdir) / "outside_scripts" / "render_validation_templates.py.tmp").exists()
+
+
+def test_consumer_validation_renderer_unsafe_path_without_renderer_writes_nothing() -> None:
+	# With a symlinked `scripts` directory and no renderer behind it, the
+	# unsafe_path branch must not copy the support-ref renderer through the
+	# symlink (the generic preserve rule would have).
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, _workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+			workspace_scripts_symlink=True,
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert f"VALIDATE_CONSUMER_RENDERER source=local reason=unsafe_path path={_RENDERER_REL}" in result.stdout
+		outside_scripts = Path(tmpdir) / "outside_scripts"
+		assert not (outside_scripts / "render_validation_templates.py").exists()
+		assert not (outside_scripts / "render_validation_templates.py.tmp").exists()
 
 
 def test_explicit_target_validation_renderer_keeps_the_preserve_rule() -> None:
@@ -1702,6 +1723,10 @@ def main() -> int:
 	test_self_repo_validation_renderer_rejects_symlinked_parent_directory()
 	test_self_repo_validation_renderer_rejects_directory_destination()
 	test_consumer_validation_renderer_keeps_the_preserve_rule()
+	test_consumer_validation_renderer_follows_the_support_ref_templates()
+	test_consumer_validation_renderer_kept_when_support_ref_has_none()
+	test_consumer_validation_renderer_unsafe_path_keeps_the_preserve_rule()
+	test_consumer_validation_renderer_unsafe_path_without_renderer_writes_nothing()
 	test_explicit_target_validation_renderer_keeps_the_preserve_rule()
 	test_stage_workflow_support_helper_routes_self_repo_renderer_to_trusted_commit()
 	test_self_repo_validation_safety_assets_come_from_verified_support_commit()

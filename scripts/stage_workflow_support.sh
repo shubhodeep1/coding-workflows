@@ -443,7 +443,8 @@ fi
 WORKFLOW_SUPPORT_SOURCE_REPO_DEFAULT="shubhodeep1/coding-workflows"
 # Issue #10878: consumer validate runs stage the template renderer from the
 # same support ref as the templates (stage_consumer_validation_renderer_entry).
-# Set to false in the job environment to keep a consumer's committed renderer.
+# Set to false in the helper's environment to keep a consumer's committed
+# renderer. validate.yml does not forward it, so it is a helper-level switch.
 VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED="${VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED:-true}"
 # Directory of this helper. Callers run it from a trusted support checkout
 # (validate.yml clones the default branch; review_autofix.yml verifies
@@ -913,15 +914,17 @@ stage_self_repo_validation_renderer_entry()
 # now take the renderer from the same source chain as the templates (support
 # ref, then main). The consumer copy is kept only when the ref has no renderer,
 # when VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED is not "true", or
-# when the destination path is unsafe (symlinked component or non-file); those
-# fall back to today's preserve rule instead of failing, because the consumer
-# checkout is the consumer's own content.
+# when the destination path is unsafe (symlinked component or non-file). Those
+# do not fail the run, because the consumer checkout is the consumer's own
+# content; an unsafe path is never written through (an existing regular file is
+# kept as-is).
 stage_consumer_validation_renderer_entry()
 {
 	local repo_path="$1"
 	local executable="$2"
 	local track_path="$3"
-	local tmp_path inspected_consumer_renderer_path
+	local tmp_path inspected_consumer_renderer_path consumer_renderer_unsafe_path
+	local consumer_renderer_fallback_note=""
 
 	if [ "${VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED:-true}" != "true" ]; then
 		echo "VALIDATE_CONSUMER_RENDERER source=local reason=disabled path=${repo_path}"
@@ -929,25 +932,41 @@ stage_consumer_validation_renderer_entry()
 		return 0
 	fi
 
+	consumer_renderer_unsafe_path="false"
 	inspected_consumer_renderer_path="${repo_path}"
 	while :; do
 		if [ -L "${inspected_consumer_renderer_path}" ]; then
-			echo "VALIDATE_CONSUMER_RENDERER source=local reason=unsafe_path path=${repo_path}"
-			stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
-			return 0
+			consumer_renderer_unsafe_path="true"
+			break
 		fi
 		[[ "${inspected_consumer_renderer_path}" == */* ]] || break
 		inspected_consumer_renderer_path="${inspected_consumer_renderer_path%/*}"
 	done
 	if [ -e "${repo_path}" ] && [ ! -f "${repo_path}" ]; then
+		consumer_renderer_unsafe_path="true"
+	fi
+	if [ "${consumer_renderer_unsafe_path}" = "true" ]; then
+		# Never write, move or chmod through a rejected path (stage_optional_preserve_entry
+		# would copy the support renderer through a symlinked component when no
+		# regular file sits behind it). Keep an existing regular file as-is; the
+		# renderer is run through Python, so the executable bit is not required.
 		echo "VALIDATE_CONSUMER_RENDERER source=local reason=unsafe_path path=${repo_path}"
-		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+		if [ -f "${repo_path}" ]; then
+			record_fetched_script "${track_path}"
+		else
+			emit_optional_missing_notice "${repo_path}" || true
+		fi
 		return 0
 	fi
 
 	tmp_path="${repo_path}.tmp"
 	rm -f "${tmp_path}"
 	if copy_from_ref_or_local "${repo_path}" "${tmp_path}" "false" "true" && [ -f "${tmp_path}" ]; then
+		# copy_from_ref_or_local falls back to main when the support ref lacks the
+		# renderer; say so in the contract log line instead of implying the ref.
+		if [ -z "${SUPPORT_PRIMARY_ROOT}" ] || [ ! -f "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ]; then
+			consumer_renderer_fallback_note=" fallback=main"
+		fi
 		if [ -e "${repo_path}" ] && ! cmp -s "${repo_path}" "${tmp_path}"; then
 			echo "VALIDATE_CONSUMER_RENDERER_OVERRIDE path=${repo_path} ref=${ORIGINAL_SCRIPT_REF}"
 		fi
@@ -956,7 +975,7 @@ stage_consumer_validation_renderer_entry()
 			chmod +x "${repo_path}"
 		fi
 		record_fetched_script "${track_path}"
-		echo "VALIDATE_CONSUMER_RENDERER source=support_ref path=${repo_path} ref=${ORIGINAL_SCRIPT_REF} source_repo=${WORKFLOW_SOURCE_REPO}"
+		echo "VALIDATE_CONSUMER_RENDERER source=support_ref path=${repo_path} ref=${ORIGINAL_SCRIPT_REF} source_repo=${WORKFLOW_SOURCE_REPO}${consumer_renderer_fallback_note}"
 		return 0
 	fi
 	rm -f "${tmp_path}"
