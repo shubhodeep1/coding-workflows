@@ -21,12 +21,18 @@
 #     more PUT. The branch only moves forward: no force-push, no ref PATCH,
 #     no deletion.
 #   - The path already exists (re-run of the same dispatch): outcome=duplicate.
+#   - A valid record from any repository other than this one is not written:
+#     outcome=skipped reason=source_not_self, exit 0, no API call. This
+#     repository is public and every registered consumer is private, so a
+#     consumer's alert text must never reach the public `ai/alert-inbox`
+#     branch. The log line names neither the repository nor the message.
+#     Consumers' alerts still reach Telegram while route mode is off.
 # API calls per record: 1 normally, up to 4 on 409s, up to 7 on bootstrap; each
 # bounded by curl --max-time 20.
 #
 # Log line (stderr, stable prefix ALERT_INBOX):
-#   ALERT_INBOX store outcome=stored|duplicate|rejected|failed reason=<token>
-# Exit 0 for stored / duplicate, 1 otherwise.
+#   ALERT_INBOX store outcome=stored|duplicate|skipped|rejected|failed reason=<token>
+# Exit 0 for stored / duplicate / skipped, 1 otherwise.
 
 set -euo pipefail
 
@@ -116,6 +122,12 @@ rec_id="$(jq -r '.client_payload.record.id' "${STORE_EVENT}")"
 captured_at="$(jq -r '.client_payload.record.captured_at' "${STORE_EVENT}")"
 source_repo="$(jq -r '.client_payload.record.source_repo' "${STORE_EVENT}")"
 run_id="$(jq -r '.client_payload.record.run_id' "${STORE_EVENT}")"
+
+# Public branch: keep every other repository's alert text off it (see header).
+if [ "${source_repo}" != "${STORE_REPO}" ]; then
+	_alert_inbox_store_log skipped source_not_self
+	exit 0
+fi
 
 # captured_at must be a real UTC instant that round-trips, within 24 h ago .. 5 min ahead.
 # `date` only ever sees whole seconds: the fractional part is parsed differently

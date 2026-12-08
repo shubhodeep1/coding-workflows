@@ -3031,6 +3031,13 @@ to the inbox, and DEBUG alerts go to Telegram only) through
   `inbox/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<owner-repo>-<run_id>-<id8>.json` on
   the branch `ai/alert-inbox` (created from an empty root commit on first use;
   never force-pushed or deleted).
+- The inbox branch is in this public repository and every registered consumer
+  is private, so only records from coding-workflows itself are written. A valid
+  record from a consumer is dropped (`ALERT_INBOX store outcome=skipped
+  reason=source_not_self`, exit 0, no API call, no Telegram notice; the log
+  names neither the repository nor the message). Consumer alerts still reach
+  Telegram as long as `route_warning_error_to_inbox` stays `false`; do not turn
+  routing on until consumer alerts have a private inbox.
 - `tg_send_msg_direct` sends without capture, for messages the triage system
   sends about itself; `tg_send_report_msg` is never captured.
 - Logs use the `ALERT_INBOX` prefix. Rollback: set both switches to `false`.
