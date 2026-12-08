@@ -335,7 +335,9 @@ export class AlertBuffer
 			return;
 		}
 		const quota = botQuotaBytes(this.env.BOT_QUOTA_BYTES);
-		// A bot cannot be over its quota unless the whole buffer is.
+		// A bot cannot be over its quota unless the whole buffer is. Above that
+		// point every append lists the buffer; the cost is bounded by the 2 MB
+		// MAX_BUFFER_BYTES cap and by CAPTURE_PER_BOT_PER_MIN per allow-listed bot.
 		if ((await this.bufferedBytes()) <= quota) {
 			return;
 		}

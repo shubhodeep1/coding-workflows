@@ -551,6 +551,8 @@ describe("capture gate", () => {
 		["one bad source", JSON.stringify({ [BOT_ID]: { sources: ["@registry"], chat_ids: [CHAT_ID] }, "42": { sources: ["a/b/c"], chat_ids: ["1"] } })],
 		["a bad chat id", allowlist({ sources: ["@registry"], chat_ids: ["chat"] })],
 		["a numeric chat id", allowlist({ sources: ["@registry"], chat_ids: [Number(CHAT_ID)] })],
+		["a zero-padded chat id", allowlist({ sources: ["@registry"], chat_ids: ["-0100123"] })],
+		["a minus-zero chat id", allowlist({ sources: ["@registry"], chat_ids: ["-0"] })],
 		["empty sources", allowlist({ sources: [], chat_ids: [CHAT_ID] })],
 		["empty chat_ids", allowlist({ sources: ["@registry"], chat_ids: [] })],
 		["an extra key", allowlist({ sources: ["@registry"], chat_ids: [CHAT_ID], note: "x" })],

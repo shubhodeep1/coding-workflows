@@ -95,7 +95,12 @@ export const LEVELS = ["DEBUG", "WARNING", "ERROR", "CRITICAL", "REPORT"] as con
 export const REGISTRY_SOURCE = "@registry";
 export const TOKEN_RE = /^(\d{1,20}):[A-Za-z0-9_-]{20,}$/;
 export const BOT_ID_RE = /^\d{1,20}$/;
-export const CHAT_ID_RE = /^-?\d{1,20}$/;
+/**
+ * Canonical decimal chat id (no leading zeros, no "-0"): telegramId() yields
+ * String(Number), so a padded id could never match and would silently narrow
+ * the list; rejecting it invalidates the whole list instead.
+ */
+export const CHAT_ID_RE = /^(0|-?[1-9]\d{0,19})$/;
 /** The Durable Object answers 429 when the bot is over its per-minute capture limit. */
 export const BUFFER_RATE_LIMITED_STATUS = 429;
 
