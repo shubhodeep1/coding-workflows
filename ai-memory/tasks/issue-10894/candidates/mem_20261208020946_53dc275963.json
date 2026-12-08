@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The step cannot move unchanged without breaking the margin rule. How should the load come off `tests-promote-stall-and-review`?\nChoices:\nA) Split the step by module. A subset of the nine modules stays in `tests-promote-stall-and-review` under the existing step name `Promote cycle and blocked-verdict unit tests`. The other modules move as one or two new named steps, one step per leg, to the `tests-system-python` legs with the most room (24, then 14). Each leg runs its step after its shard, the same pattern #10432 used (`changelog.d/10432-promote-job-budget-move.md`). Every module still runs exactly once and no new job names are added. (RECOMMENDED)\nB) Move the whole step unchanged to `tests-system-python` leg 24, as the issue asks, accepting about 24.5 of 30 minutes, which is past the 22m30s warning line, plus the risk of a timeout when leg 24 draws a slow shard. `tests-promote-stall-and-review` stays as a job with only setup steps.\nC) Move the whole step unchanged to `tests-heal-plan-and-validation` (about 28.5 of 30 minutes). `tests-promote-stall-and-review` stays as a job with only setup steps.\nD) Keep the step where it is and only raise its in-step shard count (`pc_shards=4`). Repository comments note the runner has 4 cores, so the gain is probably small.",
+  "fingerprint": "d0fb584cc987528df4c122a4f0510b5c1e6c3a59ab36c30b0d43cb834ac82f6a",
+  "lineage": {
+    "issue_number": 10894,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47966050591",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47966050591",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208020946_53dc275963",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10894,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47966050591"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10894 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T02:09:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
