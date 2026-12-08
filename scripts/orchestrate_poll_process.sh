@@ -4471,7 +4471,9 @@ JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET
 _judge_resume_integration_cap_reset_enabled() {
   local raw normalized
   raw="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-}"
-  normalized="$(printf '%s' "${raw}" | tr '[:upper:]' '[:lower:]')"
+  # Parameter expansion, not $(...): a command substitution would strip
+  # trailing newlines, so "true\n" or a newline-only value would pass.
+  normalized="${raw,,}"
   case "${normalized}" in
     ""|true) return 0 ;;
     false) return 1 ;;
@@ -39613,8 +39615,9 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
           echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=reset"
         fi
       elif [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
-        # The reset is in the local state only; the next tick reads the last
-        # persisted (still capped) state.
+        # Only the resume's own state write failed. The reset stays in the
+        # local state, so a later state write in this tick can still save it;
+        # otherwise the next tick re-runs this /judge_resume and re-applies it.
         echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
       fi
       post_tracking_comment "## ▶️ Project resumed via /judge_resume
