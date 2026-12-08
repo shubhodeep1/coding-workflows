@@ -4297,10 +4297,14 @@ jobs:
           # #9797: digits only, so an error body never reaches the jq
           # filter or GITHUB_OUTPUT; a failed poll read keeps polling.
           # Without a readable baseline, `id > 0` would match an older,
-          # unrelated run, so skip (fail-open) instead of polling.
+          # unrelated run, so skip (fail-open) instead of polling. The helper's
+          # title + created-window match needs no baseline (#10910): use 0.
           if [ "${PRE_READ_FAILED:-}" = "1" ] || ! [[ "${PRE:-}" =~ ^[0-9]+$ ]]; then
-            echo "::warning::Could not capture clarify run id for negative-test issue: baseline run id unavailable (analyser will be skipped)"
-            exit 0
+            if [ "${CNW_HELPER}" != "1" ]; then
+              echo "::warning::Could not capture clarify run id for negative-test issue: baseline run id unavailable (analyser will be skipped)"
+              exit 0
+            fi
+            PRE=0
           fi
           DEADLINE=$(( $(date +%s) + 90 ))
           NEW_ID=""
@@ -4323,6 +4327,7 @@ jobs:
           ISSUE_NUMBER: ${{ steps.create.outputs.issue_number }}
           CLARIFY_RUN_ID: ${{ steps.capture_clarify_run.outputs.run_id }}
           CREATED_AFTER_EPOCH: ${{ steps.create.outputs.created_after_epoch }}
+          CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS: ${{ vars.CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS || '2700' }}
         run: |
           declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail

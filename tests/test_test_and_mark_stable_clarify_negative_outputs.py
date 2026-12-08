@@ -189,12 +189,12 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 	def tearDown(self) -> None:
 		self._tmp.cleanup()
 
-	def _run(self, step_id: str, job: str = JOB, **extra: str) -> subprocess.CompletedProcess:
+	def _run(self, step_id: str, job: str = JOB, cwd: Path = REPO_ROOT, **extra: str) -> subprocess.CompletedProcess:
 		env = dict(self.env)
 		env.update(extra)
 		return subprocess.run(
 			["bash", "-c", STUB_FAKES + _step_script(step_id, job)],
-			cwd=REPO_ROOT,
+			cwd=cwd,
 			env=env,
 			text=True,
 			capture_output=True,
@@ -304,19 +304,32 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 		self.assertIn("::warning::Could not capture clarify run id", result.stdout)
 
 	def test_capture_step_unreadable_baseline_skips_poll(self) -> None:
-		# A failed baseline read must not anchor the poll at 0, which would
-		# capture an older, unrelated clarify run for the analyser.
+		# Without the helper, a failed baseline read must not anchor the poll
+		# at 0, which would capture an older, unrelated clarify run for the
+		# analyser. With it (#10910), the title + created-window match needs
+		# no baseline, so the step still captures the issue's run.
 		payload = json.dumps({"workflow_runs": [_neg_run(42)]})
 		for extra in ({"PRE": "0", "PRE_READ_FAILED": "1"}, {"PRE": "garbage"}, {"PRE": ""}):
-			with self.subTest(**extra):
-				self.output.write_text("", encoding="utf-8")
-				if self.gh_log.exists():
-					self.gh_log.unlink()
-				result = self._run("capture_clarify_run", CREATED_AFTER_EPOCH=CREATED_AFTER_EPOCH, STUB_RUNS_PAYLOAD=payload, **extra)
-				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-				self.assertEqual(self._outputs(), [])
-				self.assertIn("baseline run id unavailable", result.stdout)
-				self.assertEqual(self._runs_reads(), 0)
+			for helper in (False, True):
+				with self.subTest(helper=helper, **extra):
+					self.output.write_text("", encoding="utf-8")
+					if self.gh_log.exists():
+						self.gh_log.unlink()
+					result = self._run(
+						"capture_clarify_run",
+						cwd=REPO_ROOT if helper else self.tmp,
+						CREATED_AFTER_EPOCH=CREATED_AFTER_EPOCH,
+						STUB_RUNS_PAYLOAD=payload,
+						**extra,
+					)
+					self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+					if helper:
+						self.assertEqual(self._outputs(), ["run_id=42"])
+						self.assertNotIn("baseline run id unavailable", result.stdout)
+					else:
+						self.assertEqual(self._outputs(), [])
+						self.assertIn("baseline run id unavailable", result.stdout)
+						self.assertEqual(self._runs_reads(), 0)
 
 	def test_capture_step_real_zero_baseline_still_polls(self) -> None:
 		result = self._run(

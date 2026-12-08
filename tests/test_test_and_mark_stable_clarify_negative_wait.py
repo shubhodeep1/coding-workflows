@@ -386,6 +386,7 @@ class ClarifyNegativeWaitContractTest(unittest.TestCase):
 		wait = "\n".join(_step_text("id: wait"))
 		self.assertIn("CLARIFY_RUN_ID: ${{ steps.capture_clarify_run.outputs.run_id }}", wait)
 		self.assertIn("CREATED_AFTER_EPOCH: ${{ steps.create.outputs.created_after_epoch }}", wait)
+		self.assertIn("CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS: ${{ vars.CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS || '2700' }}", wait)
 		self.assertIn("clarify_negative_wait_extend", wait)
 		marker = "\n".join(_step_text('- name: "RUNNER_WAIT_ONLY: clarify run got no runner"'))
 		self.assertIn("if: steps.wait.outputs.runner_wait == 'true'", marker)
