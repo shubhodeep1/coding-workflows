@@ -366,6 +366,7 @@ describe("flush", () => {
 		await expect(t.buffer.alarm()).resolves.toBeUndefined();
 		expect(t.storage.alarm).toBe(NOW_MS + 60_000);
 		expect(t.storage.recordKeys()).toHaveLength(1);
+		expect(t.logs).toEqual(["ALERT_RELAY flush outcome=failed records=1 reason=http_500"]);
 	});
 
 	it("rejects with a fixed error when no retry alarm can be set", async () => {

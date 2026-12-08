@@ -301,7 +301,12 @@ export class AlertBuffer
 		// The alarm first, so a later storage failure cannot leave the records unscheduled.
 		const retryAt = this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000;
 		await this.state.storage.setAlarm(retryAt);
-		await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);
+		try {
+			await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);
+		} catch {
+			// The marker only spaces out the 200 KB trigger; the alarm is set.
+			// Swallowed so alarm() does not log a second, misleading failure.
+		}
 		await this.enforceCap();
 	}
 
