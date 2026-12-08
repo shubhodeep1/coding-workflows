@@ -950,6 +950,25 @@ def test_runner_load_measures_an_integration_pr_push_run(monkeypatch, capsys) ->
 	assert "max_queue_wait_s=10800 max_queue_wait_pr=10950 outcome=ok" in capsys.readouterr().out
 
 
+def test_runner_load_shared_head_names_the_lowest_holder_pr(monkeypatch, capsys) -> None:
+	"""Two holders on one head sha: the push run is named for the lowest PR, whatever the read order (review of #10927)."""
+	_rl_env(monkeypatch)
+	responses = _rl_responses()
+	shared_head = "e" * 40
+	# The main lease (10833) is read before the project-1 lease (10950), so insertion order would name 10950.
+	responses[f"repos/o/r/git/commits/{RL_LEASE_SHA}"] = {"message": _rl_held_record(10833, head=shared_head)}
+	responses[f"repos/o/r/git/commits/{RL_OTHER_LEASE_SHA}"] = {"message": _rl_held_record(10950, head=shared_head)}
+	responses[RL_RUNS_KEY]["workflow_runs"].append(
+		{"id": 77, "event": "push", "display_title": "chore", "head_branch": "orchestrator/project-1",
+			"head_sha": shared_head, "created_at": "2026-12-08T01:00:00Z"})
+	responses["repos/o/r/actions/runs/77/jobs?per_page=100"] = {"jobs": [
+		{"name": "lint", "status": "completed", "conclusion": "success", "created_at": "2026-12-08T01:00:00Z", "started_at": "2026-12-08T04:00:00Z"},
+	]}
+	_rl_fake_gh(monkeypatch, responses)
+	cbw.runner_load_report("o/r", _rl_this_run_jobs(), RL_NOW)
+	assert "max_queue_wait_s=10800 max_queue_wait_pr=10833 outcome=ok" in capsys.readouterr().out
+
+
 def test_runner_load_job_cancelled_while_queued_waits_until_completed(monkeypatch, capsys) -> None:
 	_rl_env(monkeypatch)
 	responses = _rl_responses()
