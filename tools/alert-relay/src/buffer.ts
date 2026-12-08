@@ -42,6 +42,8 @@ export const MAX_FLUSH_RETRIES = 3;
 export const GITHUB_TIMEOUT_MS = 15000;
 export const RECORD_PREFIX = "rec:";
 export const BUFFERED_BYTES_KEY = "buffered_bytes";
+/** Epoch ms until which a failed flush backs off; the 200 KB trigger waits for it. */
+export const FLUSH_BACKOFF_UNTIL_KEY = "flush_backoff_until";
 export const APPEND_PATH = "/append";
 /** Durable Object storage deletes at most 128 keys per call. */
 const DELETE_CHUNK = 128;
@@ -195,7 +197,9 @@ export class AlertBuffer
 		} catch {
 			this.deps.log("ALERT_RELAY flush outcome=failed records=0 reason=error");
 			try {
-				await this.state.storage.setAlarm(this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000);
+				const retryAt = this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000;
+				await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);
+				await this.state.storage.setAlarm(retryAt);
 			} catch {
 				// Storage unavailable; the next append sets the alarm again.
 			}
@@ -220,8 +224,17 @@ export class AlertBuffer
 		if (total >= FLUSH_BYTES) {
 			// Flush at once through an immediate alarm, so this append (and the
 			// sender's Telegram reply waiting on it) never waits on GitHub. An
-			// alarm set while a flush runs fires after that flush ends.
-			await storage.setAlarm(now);
+			// alarm set while a flush runs fires after that flush ends. While the
+			// backoff after a failed flush runs, the retry alarm it set is kept,
+			// so a failing flush is not retried once per incoming alert.
+			const backoffUntil = await storage.get(FLUSH_BACKOFF_UNTIL_KEY);
+			if (typeof backoffUntil !== "number" || now >= backoffUntil) {
+				await storage.setAlarm(now);
+				return;
+			}
+			if ((await storage.getAlarm()) === null) {
+				await storage.setAlarm(backoffUntil);
+			}
 			return;
 		}
 		if ((await storage.getAlarm()) === null) {
@@ -279,7 +292,9 @@ export class AlertBuffer
 	private async rescheduleFailed(): Promise<void>
 	{
 		await this.enforceCap();
-		await this.state.storage.setAlarm(this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000);
+		const retryAt = this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000;
+		await this.state.storage.put(FLUSH_BACKOFF_UNTIL_KEY, retryAt);
+		await this.state.storage.setAlarm(retryAt);
 	}
 
 	private async flushOnce(): Promise<void>
@@ -324,7 +339,7 @@ export class AlertBuffer
 			await this.rescheduleFailed();
 			return;
 		}
-		await this.deleteKeys(snapshot.map(([key]) => key));
+		await this.deleteKeys([...snapshot.map(([key]) => key), FLUSH_BACKOFF_UNTIL_KEY]);
 		const remaining = await storage.list({ prefix: RECORD_PREFIX });
 		let total = 0;
 		for (const value of remaining.values()) {
@@ -345,7 +360,9 @@ export class AlertBuffer
 			"user-agent": "alert-relay",
 			"x-github-api-version": "2022-11-28",
 		};
-		const init: RequestInit = { method, headers, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) };
+		// redirect "manual": a 3xx fails as http_<status>, so the token is never
+		// sent on to a redirect target.
+		const init: RequestInit = { method, headers, redirect: "manual", signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) };
 		if (body !== undefined) {
 			headers["content-type"] = "application/json";
 			init.body = JSON.stringify(body);
@@ -397,6 +414,17 @@ export class AlertBuffer
 			}
 			if (update.status !== 422) {
 				return { ok: false, reason: `http_${update.status}` };
+			}
+			// Only a branch-head conflict is retried; any other 422 (validation,
+			// abuse limit) fails at once. The message is matched, never logged.
+			let updateMessage: unknown = null;
+			try {
+				updateMessage = ((await update.json()) as { message?: unknown })?.message;
+			} catch {
+				updateMessage = null;
+			}
+			if (typeof updateMessage !== "string" || !/fast[ -]forward/i.test(updateMessage)) {
+				return { ok: false, reason: "http_422" };
 			}
 			if (attempt < MAX_FLUSH_RETRIES) {
 				this.deps.log(`ALERT_RELAY flush outcome=retry records=${count}`);

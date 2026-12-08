@@ -3046,7 +3046,7 @@ This phase adds only the Worker, its tests and docs: nothing is deployed, and
 `tg_helpers.sh` does not use the relay yet.
 
 - Sender contract: `POST {ALERT_RELAY_URL}/bot<token>/sendMessage` with the
-  same body as a Telegram call (form-encoded or JSON), plus the headers
+  same body as a Telegram call (form-encoded, multipart or JSON), plus the headers
   `X-Alert-Source: <owner/repo>[/<app>]`, optional
   `X-Alert-Level: DEBUG|WARNING|ERROR|CRITICAL|REPORT` and optional
   `X-Alert-Run-Url: https://github.com/<owner/repo>/actions/runs/<id>`.
@@ -3059,7 +3059,9 @@ This phase adds only the Worker, its tests and docs: nothing is deployed, and
   `SELF_REPO` or listed in `.github/ai/consumer_repos.json` (read from
   `REGISTRY_URL`, cached 10 minutes, last good copy kept on failure; matching is
   case-insensitive) and `INBOX_GITHUB_TOKEN` is set. A missing, malformed or
-  unregistered source is not captured. Capture never changes the response.
+  unregistered source is not captured. `SELF_REPO` is captured without reading
+  the registry. Capture never changes the response; on Cloudflare it runs
+  after the response is returned (`ctx.waitUntil`).
 - Level: `X-Alert-Level` when valid (`level_source=header`); otherwise the
   first of `CRITICAL`/🚨, `ERROR`/❌ or `WARNING`/⚠️ (upper-case whole words or
   the `tg_helpers.sh` icon) in the first 40 characters of the text
@@ -3088,8 +3090,9 @@ This phase adds only the Worker, its tests and docs: nothing is deployed, and
   (default 60) after the first buffered record, or at once when 200 KB is
   buffered, as one commit on `INBOX_REPO`/`INBOX_BRANCH`: GET branch, POST tree,
   POST commit, PATCH ref without force (4 GitHub calls). A 422 not-fast-forward
-  retries from the GET up to 3 times; after that the records stay buffered for
-  the next alarm. The buffer is capped at 2 MB and drops the oldest records
+  retries from the GET up to 3 times (any other 422 fails at once as
+  `http_422`); after that the records stay buffered for the next alarm, which
+  is `FLUSH_SECONDS` away, and the 200 KB trigger waits for it. The buffer is capped at 2 MB and drops the oldest records
   when over. Retried flushes rewrite the same paths, so they are idempotent.
   With no secret set, nothing is written.
 - Settings (`tools/alert-relay/wrangler.toml` `[vars]`): `INBOX_REPO`
@@ -3103,7 +3106,9 @@ This phase adds only the Worker, its tests and docs: nothing is deployed, and
   `ALERT_RELAY capture outcome=queued|skipped reason=<token>`,
   `ALERT_RELAY flush outcome=written|retry|failed records=<n>` and
   `ALERT_RELAY buffer outcome=dropped records=<n> reason=over_cap`. They never
-  carry the token, URL path, chat id, text or body.
+  carry the token, URL path, chat id, text or body. Workers Logs invocation
+  logs are off (`[observability.logs] invocation_logs = false`), because they
+  record the request URL, which holds the bot token.
 - Activation is an operator step: deploy the Worker with `wrangler deploy`,
   set `INBOX_GITHUB_TOKEN`, and make sure the inbox repository has a commit on
   its branch. Until then there is no runtime effect. Rollback: revert the PR,

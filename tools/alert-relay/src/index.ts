@@ -132,9 +132,13 @@ export function parseLevel(header: string | null | undefined, text: string | nul
 		}
 	}
 	if (typeof text === "string" && text !== "") {
-		const head = Array.from(text).slice(0, 40).join("");
+		const chars = Array.from(text);
+		const head = chars.slice(0, 40).join("");
 		const match = LEVEL_TEXT_RE.exec(head);
-		if (match) {
+		// The 40-code-point cut is not a word boundary: a word that ends at the
+		// cut but continues in the text (ERROR|S) is not a whole-word match.
+		const cutWord = match !== null && match.index + match[0].length === head.length && /[A-Z]$/.test(match[0]) && /^[A-Za-z0-9_]/.test(chars[40] ?? "");
+		if (match && !cutWord) {
 			const level: Level = match[1] !== undefined ? "CRITICAL" : match[2] !== undefined ? "ERROR" : "WARNING";
 			return { level, level_source: "text" };
 		}
@@ -208,6 +212,24 @@ export function extractText(contentType: string | null | undefined, bytes: Uint8
 	return null;
 }
 
+/** The `text` field of a multipart/form-data sendMessage body, else null. */
+export async function extractMultipartText(contentType: string | null | undefined, bytes: Uint8Array): Promise<string | null>
+{
+	if (bytes.length > MAX_PARSE_BYTES || typeof contentType !== "string") {
+		return null;
+	}
+	if (contentType.split(";")[0].trim().toLowerCase() !== "multipart/form-data") {
+		return null;
+	}
+	try {
+		const form = await new Response(bytes, { headers: { "content-type": contentType } }).formData();
+		const value = form.get("text");
+		return typeof value === "string" ? value : null;
+	} catch {
+		return null;
+	}
+}
+
 export function randomId(): string
 {
 	const bytes = new Uint8Array(16);
@@ -268,7 +290,12 @@ function decodeRegistry(body: unknown): string[] | null
 	return value as string[];
 }
 
-export function createHandler(deps: Deps): (request: Request, env: Env) => Promise<Response>
+/** The part of the Worker ExecutionContext the relay uses. */
+export interface RelayContext {
+	waitUntil: (promise: Promise<unknown>) => void;
+}
+
+export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: RelayContext) => Promise<Response>
 {
 	let registry: { repos: Set<string>; fetchedAt: number } | null = null;
 
@@ -294,7 +321,9 @@ export function createHandler(deps: Deps): (request: Request, env: Env) => Promi
 			if (url.origin === "https://api.github.com" && typeof token === "string" && token.trim() !== "") {
 				headers.authorization = `Bearer ${token.trim()}`;
 			}
-			const response = await deps.fetch(url.toString(), { headers, signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) });
+			// redirect "manual": a 3xx fails as a non-ok status, so the token is
+			// never sent on to a redirect target.
+			const response = await deps.fetch(url.toString(), { headers, redirect: "manual", signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) });
 			if (!response.ok) {
 				throw new Error("registry status");
 			}
@@ -352,18 +381,22 @@ export function createHandler(deps: Deps): (request: Request, env: Env) => Promi
 			skip("inbox_unconfigured");
 			return;
 		}
-		const repos = await loadRegistry(env);
-		if (!repos) {
-			skip("registry_unavailable");
-			return;
-		}
 		const repoKey = source.repo.toLowerCase();
 		const selfRepo = (env.SELF_REPO ?? DEFAULT_SELF_REPO).toLowerCase();
-		if (repoKey !== selfRepo && !repos.has(repoKey)) {
-			skip("source_unregistered");
-			return;
+		// SELF_REPO is allowed on its own, so it never waits on or depends on the registry.
+		if (repoKey !== selfRepo) {
+			const repos = await loadRegistry(env);
+			if (!repos) {
+				skip("registry_unavailable");
+				return;
+			}
+			if (!repos.has(repoKey)) {
+				skip("source_unregistered");
+				return;
+			}
 		}
-		const text = extractText(request.headers.get("content-type"), requestBytes);
+		const requestContentType = request.headers.get("content-type");
+		const text = extractText(requestContentType, requestBytes) ?? (await extractMultipartText(requestContentType, requestBytes));
 		if (typeof text !== "string" || text === "") {
 			skip("text_missing");
 			return;
@@ -408,7 +441,7 @@ export function createHandler(deps: Deps): (request: Request, env: Env) => Promi
 		deps.log(`ALERT_RELAY capture outcome=queued reason=none source=${repoKey} bot_id=${botId}`);
 	}
 
-	return async function handle(request: Request, env: Env): Promise<Response>
+	return async function handle(request: Request, env: Env, ctx?: RelayContext): Promise<Response>
 	{
 		let url: URL;
 		try {
@@ -459,10 +492,15 @@ export function createHandler(deps: Deps): (request: Request, env: Env) => Promi
 			return relayError(502, "Bad Gateway");
 		}
 		deps.log(`ALERT_RELAY forward status=${status}`);
-		try {
-			await capture(env, request, botId, status, telegramBytes, requestBytes);
-		} catch {
+		const captured = capture(env, request, botId, status, telegramBytes, requestBytes).catch(() => {
 			deps.log("ALERT_RELAY capture outcome=skipped reason=error");
+		});
+		if (ctx) {
+			// Return Telegram's answer at once; waitUntil keeps the capture (and
+			// its Durable Object append) alive after the response is sent.
+			ctx.waitUntil(captured);
+		} else {
+			await captured;
 		}
 		return response;
 	};
@@ -475,8 +513,8 @@ const handler = createHandler({
 });
 
 export default {
-	fetch(request: Request, env: Env): Promise<Response>
+	fetch(request: Request, env: Env, ctx?: RelayContext): Promise<Response>
 	{
-		return handler(request, env);
+		return handler(request, env, ctx);
 	},
 };

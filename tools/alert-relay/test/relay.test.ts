@@ -15,6 +15,7 @@ import {
 	type AlertBufferNamespace,
 	type Deps,
 	type Env,
+	type RelayContext,
 } from "../src/index";
 
 const NOW_MS = Date.UTC(2026, 11, 8, 3, 4, 5, 678);
@@ -55,7 +56,7 @@ function fakeNamespace(status = 202): AlertBufferNamespace & { appended: Appende
 }
 
 interface Harness {
-	handler: (request: Request, env: Env) => Promise<Response>;
+	handler: (request: Request, env: Env, ctx?: RelayContext) => Promise<Response>;
 	calls: Array<{ url: string; init?: RequestInit }>;
 	logs: string[];
 	clock: { now: number };
@@ -343,10 +344,46 @@ describe("capture", () => {
 			throw new TypeError("network");
 		});
 		const namespace = fakeNamespace();
-		const response = await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace));
+		const response = await h.handler(sendRequest({ "X-Alert-Source": CONSUMER }), env(namespace));
 		expect(response.status).toBe(200);
 		expect(namespace.appended).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=registry_unavailable");
+	});
+
+	it("captures SELF_REPO without reading the registry", async () => {
+		const h = harness();
+		h.setRegistry(() => {
+			throw new TypeError("network");
+		});
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace));
+		expect(namespace.appended).toHaveLength(1);
+		expect(h.calls.filter((call) => !call.url.startsWith(TELEGRAM_API))).toHaveLength(0);
+	});
+
+	it("captures a multipart/form-data body", async () => {
+		const h = harness();
+		const namespace = fakeNamespace();
+		const form = new FormData();
+		form.set("chat_id", CHAT_ID);
+		form.set("text", "multipart text");
+		const encoded = new Response(form);
+		const contentType = encoded.headers.get("content-type") ?? "";
+		expect(contentType.startsWith("multipart/form-data")).toBe(true);
+		await h.handler(sendRequest({ "X-Alert-Source": SELF, "content-type": contentType }, await encoded.text()), env(namespace));
+		expect(namespace.appended).toHaveLength(1);
+		expect(namespace.appended[0].body.record.message).toBe("multipart text");
+	});
+
+	it("returns Telegram's answer before capture when an execution context is given", async () => {
+		const h = harness();
+		const namespace = fakeNamespace();
+		const pending: Array<Promise<unknown>> = [];
+		const response = await h.handler(sendRequest({ "X-Alert-Source": CONSUMER }), env(namespace), { waitUntil: (promise) => pending.push(promise) });
+		expect(response.status).toBe(200);
+		expect(pending).toHaveLength(1);
+		await Promise.all(pending);
+		expect(namespace.appended).toHaveLength(1);
 	});
 
 	it("skips when the registry is not a list of strings", async () => {
@@ -479,6 +516,7 @@ describe("parseLevel", () => {
 		expect(parseLevel(null, `${prefix}ERROR`)).toEqual({ level: "CRITICAL", level_source: "default" });
 		expect(parseLevel(null, `${"x".repeat(34)} ERROR`)).toEqual({ level: "ERROR", level_source: "text" });
 		expect(parseLevel(null, `${"x".repeat(36)} ERROR`)).toEqual({ level: "CRITICAL", level_source: "default" });
+		expect(parseLevel(null, `${"x".repeat(34)} ERRORS`)).toEqual({ level: "CRITICAL", level_source: "default" });
 	});
 
 	it("defaults to CRITICAL", () => {

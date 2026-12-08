@@ -198,6 +198,32 @@ describe("append", () => {
 		expect(t.storage.recordKeys()).toHaveLength(0);
 	});
 
+	it("keeps the failed-flush backoff when appends pass 200 KB", async () => {
+		const t = setup();
+		const message = "m".repeat(3900);
+		let appended = 0;
+		while (appended * 4000 < FLUSH_BYTES + 8000) {
+			await append(t.buffer, makeRecord(message));
+			appended += 1;
+		}
+		t.setResponder((call) => (call.method === "GET" ? Response.json({}, { status: 500 }) : githubOk(call)));
+		await t.buffer.alarm();
+		expect(t.storage.alarm).toBe(NOW_MS + 60_000);
+		t.clock.now += 1_000;
+		await append(t.buffer, makeRecord(message));
+		expect(t.storage.alarm).toBe(NOW_MS + 60_000);
+		t.clock.now = NOW_MS + 60_001;
+		t.setResponder(githubOk);
+		await append(t.buffer, makeRecord(message));
+		expect(t.storage.alarm).toBe(NOW_MS + 60_001);
+		await t.buffer.alarm();
+		expect(t.storage.recordKeys()).toHaveLength(0);
+		t.storage.alarm = null;
+		t.clock.now += 1;
+		await append(t.buffer, makeRecord(message));
+		expect(t.storage.alarm).toBe(t.clock.now + 60_000);
+	});
+
 	it.each([
 		["wrong schema", { ...makeRecord(), record: { ...makeRecord().record, schema: "alert_inbox.v1" } }],
 		["path outside inbox", { ...makeRecord(), path: "../etc/passwd" }],
@@ -275,7 +301,7 @@ describe("flush", () => {
 		const t = setup();
 		await append(t.buffer);
 		t.storage.alarm = null;
-		t.setResponder((call) => (call.method === "PATCH" ? Response.json({}, { status: 422 }) : githubOk(call)));
+		t.setResponder((call) => (call.method === "PATCH" ? Response.json({ message: "Update is not a fast forward" }, { status: 422 }) : githubOk(call)));
 		t.clock.now += 60_000;
 		await t.buffer.alarm();
 		expect(t.calls).toHaveLength(16);
@@ -287,6 +313,16 @@ describe("flush", () => {
 		]);
 		expect(t.storage.recordKeys()).toHaveLength(1);
 		expect(t.storage.alarm).toBe(t.clock.now + 60_000);
+	});
+
+	it("fails at once with http_422 on a 422 that is not a fast-forward conflict", async () => {
+		const t = setup();
+		await append(t.buffer);
+		t.setResponder((call) => (call.method === "PATCH" ? Response.json({ message: "Validation Failed" }, { status: 422 }) : githubOk(call)));
+		await t.buffer.alarm();
+		expect(t.calls).toHaveLength(4);
+		expect(t.logs).toEqual(["ALERT_RELAY flush outcome=failed records=1 reason=http_422"]);
+		expect(t.storage.recordKeys()).toHaveLength(1);
 	});
 
 	it.each([
