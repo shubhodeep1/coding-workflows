@@ -2435,7 +2435,7 @@ def test_retry_check_forward_merge_holds_without_dispatching() -> None:
 	assert not _compare_calls(final)
 	# An unexpected status is matched exactly, so it never counts as behind.
 	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": {"status": "behind2", "total_commits": 0, "files": []}}})
-	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880" in proc.stdout, proc.stdout
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=unexpected\n" in proc.stdout, proc.stdout
 	assert not final.get("dispatches")
 	# A failed compare read fails closed.
 	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": "api_error"}})

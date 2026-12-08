@@ -190,9 +190,12 @@
 #                                       skipped with base_not_ancestor on
 #                                       heads/<stable> (its "Record
 #                                       forward-merge-pending skip for the poller
-#                                       retry" marker step ran) once
-#                                       compare/<main>...<stable> is behind or
-#                                       identical (reason=forward_merge_landed);
+#                                       retry" marker step ran) once the
+#                                       heads/<stable> tip (resolved first, never
+#                                       the release tag of the same name) is
+#                                       behind or identical in
+#                                       compare/<main>...<branch sha> (+2 reads;
+#                                       reason=forward_merge_landed);
 #                                       false logs outcome=not_runner_wait as before
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
@@ -2063,9 +2066,15 @@ promote_cycle_retry_check()
 			rc_compare_raw=""
 			if rc_compare_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${PROMOTE_CYCLE_DEFAULT_BRANCH}...${rc_stable_sha}" 2>/dev/null)"; then
 				rc_compare_raw="$(printf '%s' "${rc_compare_json}" | jq -r '.status // empty' 2>/dev/null || true)"
-				# Sanitised copy for the log line only; the gate below matches
-				# the raw value exactly, so an unexpected status fails closed.
-				rc_compare_status="$(printf '%s' "${rc_compare_raw}" | tr -cd 'a-z_' || true)"
+				# Log copy only; the gate below matches the raw value exactly,
+				# so an unexpected status fails closed. A status outside the
+				# four GitHub documents is logged as the fixed word
+				# `unexpected`, never as a trimmed look-alike (e.g. behind2).
+				case "${rc_compare_raw}" in
+					identical|ahead|behind|diverged) rc_compare_status="${rc_compare_raw}" ;;
+					"") rc_compare_status="" ;;
+					*) rc_compare_status="unexpected" ;;
+				esac
 			fi
 			if [ -z "${rc_compare_status}" ]; then
 				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=${rc_id} reason=${rc_reason}"
