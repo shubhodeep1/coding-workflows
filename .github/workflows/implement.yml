@@ -361,7 +361,7 @@ jobs:
               # this one paginated read cannot be folded into either. It runs
               # only for a trusted human /approved on an issue with no phase.
               PRECHECK_COMMENTS_FILE="${RUNTIME_DIR}/precheck_comments.json"
-              if ! gh_api_retry --optional --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${PRECHECK_COMMENTS_FILE}.raw" 2>/dev/null \
+              if ! gh_api_retry --optional --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${PRECHECK_COMMENTS_FILE}.raw" \
                 || ! jq -se 'add // [] | if type == "array" then . else error("not an array") end' "${PRECHECK_COMMENTS_FILE}.raw" > "${PRECHECK_COMMENTS_FILE}" 2>/dev/null; then
                 no_phase_restore_reason=comments_read_failed
               # Same trusted-plan predicate as the "Extract plan" step.
@@ -385,11 +385,17 @@ jobs:
                 # which serves as the read-back; no separate GET is needed.
                 no_phase_restore_reason=label_restore_failed
                 no_phase_restore_meta_tmp="${ISSUE_META_FILE}.restore.tmp"
-                if NO_PHASE_RESTORE_LABELS_RESP="$(gh_api_retry --idempotent -X POST "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels" -f 'labels[]=ai:awaiting-approval' 2>/dev/null)" \
-                  && printf '%s' "${NO_PHASE_RESTORE_LABELS_RESP}" | jq -e 'type == "array" and any(.[]; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1 \
-                  && jq --argjson l "${NO_PHASE_RESTORE_LABELS_RESP}" '.labels = $l' "${ISSUE_META_FILE}" > "${no_phase_restore_meta_tmp}" 2>/dev/null \
-                  && mv -f "${no_phase_restore_meta_tmp}" "${ISSUE_META_FILE}"; then
-                  no_phase_restore_reason=""
+                if NO_PHASE_RESTORE_LABELS_RESP="$(gh_api_retry --idempotent -X POST "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels" -f 'labels[]=ai:awaiting-approval')" \
+                  && printf '%s' "${NO_PHASE_RESTORE_LABELS_RESP}" | jq -e 'type == "array" and any(.[]; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1; then
+                  # A stop label added after the issue read above is caught
+                  # here from the POST response (later steps re-check only
+                  # ai:scope-blocked and ai:destructive-blocked).
+                  if printf '%s' "${NO_PHASE_RESTORE_LABELS_RESP}" | jq -e --argjson stops "${IMPLEMENT_PRECHECK_STOP_LABELS_JSON}" 'any(.[]; (.name // "") as $l | ($stops | index($l)) != null)' >/dev/null 2>&1; then
+                    no_phase_restore_reason=stop_label
+                  elif jq --argjson l "${NO_PHASE_RESTORE_LABELS_RESP}" '.labels = $l' "${ISSUE_META_FILE}" > "${no_phase_restore_meta_tmp}" 2>/dev/null \
+                    && mv -f "${no_phase_restore_meta_tmp}" "${ISSUE_META_FILE}"; then
+                    no_phase_restore_reason=""
+                  fi
                 fi
                 rm -f "${no_phase_restore_meta_tmp}"
               fi
@@ -404,7 +410,15 @@ jobs:
               echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
               if [ "${no_phase_restore_no_phase}" = true ]; then
                 echo "AI_PHASE_GATE_V1 phase=implement gate=no_phase_restore reason=${no_phase_restore_reason} outcome=skip issue=${ISSUE_NUMBER} comment_id=${APPROVAL_COMMENT_ID}"
-                echo "::warning::Issue #${ISSUE_NUMBER} has no phase label, so /approved was skipped (reason=${no_phase_restore_reason}). To recover, add ai:awaiting-approval and post /approved again."
+                # The recovery step depends on the reason: adding the label
+                # alone bypasses the stop-label and plan checks above.
+                case "${no_phase_restore_reason}" in
+                  stop_label) no_phase_restore_hint="Remove the stop label first, then add ai:awaiting-approval and post /approved again." ;;
+                  no_plan) no_phase_restore_hint="No trusted implementation plan exists at or before this /approved; get a plan posted first (for example with /reclarify) instead of adding ai:awaiting-approval." ;;
+                  untrusted_trigger) no_phase_restore_hint="The approval must come from an OWNER, MEMBER or COLLABORATOR: that person should add ai:awaiting-approval and post /approved again." ;;
+                  *) no_phase_restore_hint="To recover, add ai:awaiting-approval and post /approved again." ;;
+                esac
+                echo "::warning::Issue #${ISSUE_NUMBER} has no phase label, so /approved was skipped (reason=${no_phase_restore_reason}). ${no_phase_restore_hint}"
               fi
             fi
           fi

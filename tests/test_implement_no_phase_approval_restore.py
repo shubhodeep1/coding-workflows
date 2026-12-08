@@ -197,6 +197,16 @@ def _run(
 		shutil.rmtree(runtime, ignore_errors=True)
 
 
+# The skip warning names a recovery step that fits the reason: adding the
+# label alone would bypass the stop-label and plan checks.
+_RECOVERY_HINTS = {
+	"default": "To recover, add ai:awaiting-approval and post /approved again.",
+	"stop_label": "Remove the stop label first, then add ai:awaiting-approval and post /approved again.",
+	"no_plan": "get a plan posted first (for example with /reclarify) instead of adding ai:awaiting-approval.",
+	"untrusted_trigger": "The approval must come from an OWNER, MEMBER or COLLABORATOR",
+}
+
+
 def _assert_no_phase_skip(result: _Run, reason: str) -> None:
 	assert result.skipped, result.out
 	assert WRONG_PHASE_LINE in result.out
@@ -204,7 +214,7 @@ def _assert_no_phase_skip(result: _Run, reason: str) -> None:
 		f"AI_PHASE_GATE_V1 phase=implement gate=no_phase_restore reason={reason} "
 		"outcome=skip issue=10910 comment_id=777"
 	) in result.out
-	assert "add ai:awaiting-approval and post /approved again" in result.out
+	assert _RECOVERY_HINTS.get(reason, _RECOVERY_HINTS["default"]) in result.out
 	assert not result.label_posted, result.gh_log
 
 
@@ -237,6 +247,8 @@ def test_stop_label_still_skips(tmp_path: Path, stop_label: str) -> None:
 		assert "gate=no_phase_restore" not in result.out
 	else:
 		assert "gate=no_phase_restore reason=stop_label outcome=skip" in result.out
+		assert _RECOVERY_HINTS["stop_label"] in result.out
+		assert _RECOVERY_HINTS["default"] not in result.out
 
 
 @pytest.mark.parametrize(
@@ -293,6 +305,18 @@ def test_label_missing_from_post_response_skips(tmp_path: Path) -> None:
 	result = _run(tmp_path, env_over={"MOCK_LABEL_POST_RESP": json.dumps([{"name": "ai:engine-claude"}])})
 	assert result.skipped
 	assert "gate=no_phase_restore reason=label_restore_failed outcome=skip" in result.out
+	assert result.meta_labels() == ["ai:engine-claude"]
+
+
+def test_stop_label_in_post_response_skips_and_keeps_cache(tmp_path: Path) -> None:
+	# A stop label added after the issue read shows up only in the POST answer.
+	resp = [{"name": n} for n in ("ai:engine-claude", "ai:claude-capacity-wait", "ai:awaiting-approval")]
+	result = _run(tmp_path, env_over={"MOCK_LABEL_POST_RESP": json.dumps(resp)})
+	assert result.skipped, result.out
+	assert "gate=no_phase_restore reason=stop_label outcome=skip" in result.out
+	assert _RECOVERY_HINTS["stop_label"] in result.out
+	assert CONTINUE_LINE not in result.out
+	assert result.label_posted
 	assert result.meta_labels() == ["ai:engine-claude"]
 
 
