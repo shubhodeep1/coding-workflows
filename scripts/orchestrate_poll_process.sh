@@ -31049,6 +31049,9 @@ PLAN_DRIFT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && 
 # Cycle-local cache of the ai:security issue listing, shared across projects.
 PLAN_SECURITY_FINDINGS_CACHE=""
 PLAN_SECURITY_FINDINGS_CACHE_SINCE=""
+# "true" when the cached OPEN listing filled all 3 pages (more open findings
+# than were read): the final-merge gate then holds (fail closed).
+PLAN_SECURITY_FINDINGS_CACHE_TRUNCATED="false"
 PLAN_DRIFT_FIXUPS_CREATED_THIS_TICK=0
 
 _plan_drift_flag_on() {
@@ -31204,7 +31207,11 @@ plan_drift_check_refs() {
     if [ "${oid}" = "${last_seen}" ]; then
       # last_checked_ts: when this ref was last seen unchanged, so a change
       # can tell whether a linked finding was still open at the previous check.
-      _plan_drift_state_update '.plan_refs[$i].last_checked_ts = $now | (if ($h | test("^[0-9a-f]{40}$")) then .plan_refs[$i].last_seen_head_oid = $h else . end)' \
+      # Rounded down to the hour so an unchanged tick leaves state.json
+      # byte-identical within the hour and post_state_comment keeps its
+      # unchanged-state skip. Rounding down only widens the window of closed
+      # findings that still count (fail safe).
+      _plan_drift_state_update '.plan_refs[$i].last_checked_ts = ($now - ($now % 3600)) | (if ($h | test("^[0-9a-f]{40}$")) then .plan_refs[$i].last_seen_head_oid = $h else . end)' \
         --argjson i "${idx}" --arg h "${head_oid}" --argjson now "$(date -u +%s)" || true
       echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=unchanged"
       continue
@@ -31360,7 +31367,13 @@ plan_drift_handle_change() {
         ;;
     esac
     if [ "${entry_ok}" = "true" ] && [[ ",${kinds}," == *,replan,* ]]; then
-      plan_drift_replan_issue "${issue}" "${wave}" "${local_id}" || entry_ok="false"
+      # Idempotent per entry: a retry after a partial failure (a later state
+      # write) does not post a second /answer for the same plan SHA.
+      if [ "$(jq -r --argjson w "${wave}" --arg id "${local_id}" '[.waves[$w].issues[]? | select(type == "object" and .id == $id) | .plan_drift_replan_key // ""] | first // ""' "${STATE_FILE}" 2>/dev/null || true)" = "${new_sha}" ]; then
+        echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=replan_exists"
+      else
+        plan_drift_replan_issue "${issue}" "${wave}" "${local_id}" "${new_sha}" || entry_ok="false"
+      fi
     fi
     if [ "${entry_ok}" = "true" ] && [[ ",${kinds}," == *,fixup_now,* || ",${kinds}," == *,fixup_after_merge,* ]]; then
       _plan_drift_state_update '.plan_drift_events[$e].fixup_after_merge = (((.plan_drift_events[$e].fixup_after_merge // []) | map(select(.orig_issue != $n))) + [{orig_issue: $n, local_id: $id, wave: $w}])' \
@@ -31410,8 +31423,13 @@ _plan_drift_trim_events() {
 # label-swap-before-command pattern), then post the /answer trigger with the
 # pipeline token. Planning then runs with the drift comment in context.
 plan_drift_replan_issue() {
-  local issue="$1" wave="$2" local_id="$3" body_file
+  local issue="$1" wave="$2" local_id="$3" replan_sha="${4:-}" body_file
   [[ "${issue}" =~ ^[1-9][0-9]*$ ]] || return 1
+  # Every attempt counts, failed ones too, so PLAN_DRIFT_MAX_REPLAN_ATTEMPTS
+  # bounds a persistent label or /answer failure (plan_drift_release_held then
+  # releases the hold to the fix-up path instead of retrying every tick).
+  _plan_drift_state_update '(.waves[$w].issues[] | select(.id == $id)) |= (.plan_drift_replan_attempts = ((.plan_drift_replan_attempts // 0) + 1))' \
+    --argjson w "${wave}" --arg id "${local_id}" || true
   ensure_label_exists "ai:clarification" >/dev/null 2>&1 || true
   if ! gh_retry gh issue edit "${issue}" --repo "${GITHUB_REPOSITORY}" --remove-label "ai:awaiting-approval" --add-label "ai:clarification" >/dev/null 2>&1; then
     echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=replan_label_failed"
@@ -31430,8 +31448,10 @@ plan_drift_replan_issue() {
   fi
   rm -f "${body_file}"
   declare -F phase_cap_note_dispatch >/dev/null 2>&1 && phase_cap_note_dispatch "ai:planning"
-  _plan_drift_state_update '(.waves[$w].issues[] | select(.id == $id)) |= (.plan_drift_replan_attempts = ((.plan_drift_replan_attempts // 0) + 1))' \
-    --argjson w "${wave}" --arg id "${local_id}" || true
+  if [[ "${replan_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    _plan_drift_state_update '(.waves[$w].issues[] | select(.id == $id)) |= (.plan_drift_replan_key = $k)' \
+      --argjson w "${wave}" --arg id "${local_id}" --arg k "${replan_sha}" || true
+  fi
   echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=replan"
   return 0
 }
@@ -31667,7 +31687,7 @@ _plan_drift_hold_gate() {
 # projects (PLAN_SECURITY_FINDINGS_CACHE, at most 3 pages); a failed read
 # keeps the stored statuses, which can only delay a release.
 plan_security_findings_refresh() {
-  local since_ts since_iso page resp all linked_file findings_file now marker count finding state_hash_before plan_security_query
+  local since_ts since_iso page resp all linked_file findings_file now marker count finding state_hash_before plan_security_query open_truncated
   _plan_drift_flag_on "${PLAN_SECURITY_GATE_ENABLED}" || return 0
   jq -e '[.plan_refs[]? | select((.pr | type) == "number" or ((.branch // "") != "" and (.source // "") != "default"))] | length > 0' "${STATE_FILE}" >/dev/null 2>&1 || return 0
   unblock_trusted_login >/dev/null 2>&1 || true
@@ -31678,6 +31698,7 @@ plan_security_findings_refresh() {
   if [ -z "${PLAN_SECURITY_FINDINGS_CACHE}" ] || [ -z "${PLAN_SECURITY_FINDINGS_CACHE_SINCE}" ] || [ "${since_ts}" -lt "${PLAN_SECURITY_FINDINGS_CACHE_SINCE}" ]; then
     since_iso="$(date -u -d "@${since_ts}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo 1970-01-01T00:00:00Z)"
     all='[]'
+    open_truncated="false"
     # Two listings, newest update first, at most 3 pages each: every OPEN
     # finding (no `since`, so a finding filed against the plan PR long before
     # dispatch is still linked), and findings CLOSED since the project's
@@ -31695,11 +31716,20 @@ plan_security_findings_refresh() {
         [ "$(printf '%s' "${resp}" | jq 'length')" -ge 100 ] || break
         if [ "${page}" -eq 3 ]; then
           echo "::warning::PLAN_SECURITY_GATE tracking=${TRACKING_NUM} outcome=read_failed reason=findings_truncated query=${plan_security_query%%&*}"
+          # A truncated OPEN listing may miss a linked open finding, so the
+          # final-merge gate holds (fail closed). A truncated CLOSED listing
+          # can only miss closures, which keeps a hold in place anyway.
+          [ "${plan_security_query}" = "state=open" ] && open_truncated="true"
         fi
       done
     done
     PLAN_SECURITY_FINDINGS_CACHE="${all}"
     PLAN_SECURITY_FINDINGS_CACHE_SINCE="${since_ts}"
+    PLAN_SECURITY_FINDINGS_CACHE_TRUNCATED="${open_truncated}"
+  fi
+  # Written only when it changes, so an unchanged tick leaves the state as is.
+  if ! jq -e --argjson t "${PLAN_SECURITY_FINDINGS_CACHE_TRUNCATED}" '(.plan_security_findings_truncated // false) == $t' "${STATE_FILE}" >/dev/null 2>&1; then
+    _plan_drift_state_update '.plan_security_findings_truncated = $t' --argjson t "${PLAN_SECURITY_FINDINGS_CACHE_TRUNCATED}" || true
   fi
   findings_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_security_findings.XXXXXX")" || return 0
   printf '%s' "${PLAN_SECURITY_FINDINGS_CACHE}" > "${findings_file}"
@@ -31743,7 +31773,7 @@ plan_security_gate_before_final_merge() {
   local final_pr="$1" pr_draft="$2" gate_json hold reason blocking sig prev_sig prev_undraft
   _plan_drift_flag_on "${PLAN_SECURITY_GATE_ENABLED:-true}" || return 0
   [ -f "${STATE_FILE:-}" ] || return 0
-  jq -e '((.plan_security_findings // []) | length) > 0' "${STATE_FILE}" >/dev/null 2>&1 || return 0
+  jq -e '(((.plan_security_findings // []) | length) > 0) or (.plan_security_findings_truncated == true)' "${STATE_FILE}" >/dev/null 2>&1 || return 0
   if ! gate_json="$(_plan_drift_lib plan-security-gate --state "${STATE_FILE}" 2>/dev/null)"; then
     gate_json='{"hold": true, "reason": "gate_error", "blocking": []}'
   fi
@@ -31789,7 +31819,7 @@ plan_security_gate_before_final_merge() {
 plan_security_gate_note_external_merge() {
   local final_pr="$1" gate_json
   _plan_drift_flag_on "${PLAN_SECURITY_GATE_ENABLED:-true}" || return 0
-  jq -e '((.plan_security_findings // []) | length) > 0' "${STATE_FILE}" >/dev/null 2>&1 || return 0
+  jq -e '(((.plan_security_findings // []) | length) > 0) or (.plan_security_findings_truncated == true)' "${STATE_FILE}" >/dev/null 2>&1 || return 0
   gate_json="$(_plan_drift_lib plan-security-gate --state "${STATE_FILE}" 2>/dev/null || echo '{"hold": true}')"
   if [ "$(printf '%s' "${gate_json}" | jq -r '.hold')" = "true" ]; then
     echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} pr=${final_pr} outcome=bypassed reason=external_merge"

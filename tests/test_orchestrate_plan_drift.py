@@ -680,3 +680,98 @@ def test_orchestrate_state_build_records_plan_refs(tmp_path: Path) -> None:
 	proc = subprocess.run(["bash", "-c", snippet], env=env, cwd=REPO_ROOT, check=True, capture_output=True, text=True, timeout=60)
 	assert "PLAN_DRIFT outcome=baseline_failed" in proc.stdout
 	assert "plan_refs" not in json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+
+
+# --- review fixes: bounded re-plans, coarse last_checked_ts, fail-closed truncation, auto-approve re-check ---
+
+
+def test_security_gate_holds_on_truncated_findings_listing() -> None:
+	held = lib.plan_security_gate({"plan_security_findings_truncated": True})
+	assert held == {"hold": True, "reason": "findings_truncated", "blocking": ["findings_truncated"]}
+	assert lib.plan_security_gate({"plan_security_findings_truncated": False})["hold"] is False
+
+
+def test_poller_unchanged_tick_keeps_state_stable(tmp_path: Path) -> None:
+	env, _log = _poller_env(tmp_path, {"old_text": OLD_PLAN, "new_text": OLD_PLAN, "new_oid": OLD_SHA})
+	state = _watched_state()
+	state["plan_refs"][0]["last_seen_head_oid"] = "c" * 40
+	(tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+	script = STUBS + "PLAN_SECURITY_GATE_ENABLED=false\nplan_drift_project_hook\n"
+	proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	first = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+	assert first["plan_refs"][0]["last_checked_ts"] % 3600 == 0
+	proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	second = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+	# Within the hour, an unchanged tick leaves the state content unchanged.
+	assert second == first or second["plan_refs"][0]["last_checked_ts"] - first["plan_refs"][0]["last_checked_ts"] == 3600
+
+
+def test_poller_replan_failure_counts_attempt_and_success_records_key(tmp_path: Path) -> None:
+	env, _log = _poller_env(tmp_path, {"old_text": "", "new_text": "", "new_oid": OLD_SHA})
+	state = _watched_state()
+	state["waves"] = [{"issues": [{"id": "awaiting", "github_issue": 12, "status": "pending", "plan_drift_sha": NEW_SHA}]}]
+	(tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+	failing = STUBS + 'gh() { if [ "$1 $2" = "issue comment" ]; then return 1; fi; command gh "$@"; }\n'
+	proc = subprocess.run(["bash", "-c", failing + f"plan_drift_replan_issue 12 0 awaiting {NEW_SHA} || echo FAILED\n"], env=env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	assert "outcome=replan_comment_failed" in proc.stdout and "FAILED" in proc.stdout
+	entry = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["waves"][0]["issues"][0]
+	assert entry["plan_drift_replan_attempts"] == 1 and "plan_drift_replan_key" not in entry
+	proc = subprocess.run(["bash", "-c", STUBS + f"plan_drift_replan_issue 12 0 awaiting {NEW_SHA}\n"], env=env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	entry = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["waves"][0]["issues"][0]
+	assert entry["plan_drift_replan_attempts"] == 2 and entry["plan_drift_replan_key"] == NEW_SHA
+
+
+def test_poller_truncated_open_findings_listing_holds_final_merge(tmp_path: Path) -> None:
+	filler = [_finding(1000 + n, ["unrelated"], login="someone") for n in range(100)]
+	env, _log = _poller_env(tmp_path, {"old_text": "", "new_text": "", "new_oid": OLD_SHA, "findings": filler})
+	(tmp_path / "state.json").write_text(json.dumps(_watched_state()), encoding="utf-8")
+	script = STUBS + 'COMMENTS="[]"\nTRACKING_LABELS="[]"\nPLAN_DRIFT_WATCH_ENABLED=false\nplan_drift_project_hook\nplan_security_gate_before_final_merge 500 true && echo GATE_PASS || echo GATE_HOLD\n'
+	proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=120)
+	assert proc.returncode == 0, proc.stderr
+	assert "reason=findings_truncated query=state=open" in proc.stdout
+	assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["plan_security_findings_truncated"] is True
+	assert "GATE_HOLD" in proc.stdout and "outcome=hold reason=findings_truncated" in proc.stdout
+
+
+def _auto_approve_recheck_snippet() -> str:
+	plan = PLAN_YML.read_text(encoding="utf-8")
+	start = plan.index("              # Plan drift hold re-check (issue #10944).")
+	end = plan.index('              heal_cf_approval_tag=""\n', start)
+	return "\n".join(line[14:] for line in plan[start:end].splitlines())
+
+
+def test_plan_yml_auto_approve_recheck_holds_on_unsynced_marker(tmp_path: Path) -> None:
+	snippet = _auto_approve_recheck_snippet()
+	resp_file = tmp_path / "resp.json"
+	stubs = (
+		"set -euo pipefail\ngh_retry() { \"$@\"; }\n"
+		"gh() { if [ \"$1 $2\" = \"api graphql\" ]; then cat \"${RESP_FILE}\"; else printf '%s\\n' \"" + LOGIN + "\"; fi; }\n"
+	)
+	script = stubs + snippet + "\necho FALLTHROUGH\n"
+	managed = json.dumps({"labels": [{"name": "ai:orchestrator-managed"}]})
+
+	def run(comments: list[dict], issue_json: str = managed) -> str:
+		resp_file.write_text(json.dumps({"data": {"repository": {"issue": {"comments": {"nodes": comments}}}}}), encoding="utf-8")
+		env = dict(os.environ, ISSUE_NUMBER="12", CURRENT_ISSUE_JSON=issue_json, RESP_FILE=str(resp_file),
+			GITHUB_OUTPUT=str(tmp_path / "out.txt"), GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"), PLAN_STEP_REPO=REPO)
+		proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+		assert proc.returncode == 0, proc.stderr
+		return proc.stdout
+
+	def node(login: str, created: str, body: str) -> dict:
+		return {"author": {"login": login}, "createdAt": created, "body": body}
+
+	marker = node(LOGIN, "2026-12-08T02:00:00Z", _marker())
+	held = run([node(LOGIN, "2026-12-08T01:00:00Z", _plan_comment(OLD_SHA)), marker, node(LOGIN, "2026-12-08T03:00:00Z", _plan_comment(None))])
+	assert "outcome=recheck_held" in held and "reason=plan_drift_hold outcome=defer" in held and "FALLTHROUGH" not in held
+	assert "auto_approve_hold_reason=plan_drift_hold" in (tmp_path / "out.txt").read_text(encoding="utf-8")
+	synced = run([marker, node(LOGIN, "2026-12-08T03:00:00Z", _plan_comment(NEW_SHA))])
+	assert "outcome=recheck_clear" in synced and "FALLTHROUGH" in synced
+	forged = run([node("someone", "2026-12-08T02:00:00Z", _marker())])
+	assert "outcome=recheck_clear" in forged and "FALLTHROUGH" in forged
+	unmanaged = run([marker], json.dumps({"labels": []}))
+	assert "PLAN_SYNC_STAMP" not in unmanaged and "FALLTHROUGH" in unmanaged

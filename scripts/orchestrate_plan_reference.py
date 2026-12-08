@@ -256,10 +256,14 @@ def fetch_branch_copy(client: GhClient, repo: str, path: str, ref: str, meta: di
 	return text, "inlined"
 
 
-def resolve_pr_head(client: GhClient, repo: str, number: int) -> tuple[str | None, str]:
+def resolve_pr_head(client: GhClient, repo: str, number: int, require_open: bool = False) -> tuple[str | None, str]:
+	"""Return (head ref, reason). With `require_open`, a PR that is not open
+	(closed or merged) yields (None, "not_open") from the same read."""
 	data, reason = client.get_json(f"repos/{repo}/pulls/{number}")
 	if reason:
 		return None, reason
+	if require_open and (not isinstance(data, dict) or data.get("state") != "open" or data.get("merged_at")):
+		return None, "not_open"
 	head = data.get("head") if isinstance(data, dict) else None
 	if not isinstance(head, dict):
 		return None, "read_failed"
@@ -276,7 +280,9 @@ def resolve_pr_head(client: GhClient, repo: str, number: int) -> tuple[str | Non
 def _watched_branch(client: GhClient, group: dict, repo: str) -> tuple[str, str]:
 	"""(source, branch) the drift watch follows for a group read from the
 	checkout copy; ("default", "") when the group names no usable branch/PR.
-	A PR costs one pulls read, made only when --meta-out is set. Fail open."""
+	A PR costs one pulls read, made only when --meta-out is set, and is
+	followed only while it is open: a merged or closed PR's leftover head
+	branch is stale, so the watch stays on the default-branch copy. Fail open."""
 	try:
 		branch = group.get("branch") or ""
 		if branch and valid_ref(branch):
@@ -285,7 +291,7 @@ def _watched_branch(client: GhClient, group: dict, repo: str) -> tuple[str, str]
 		parsed = parse_pr_url(pr) if pr else None
 		if parsed is None or parsed[0].lower() != repo.lower() or not REPO_RE.match(repo):
 			return "default", ""
-		head_ref, reason = resolve_pr_head(client, repo, parsed[1])
+		head_ref, reason = resolve_pr_head(client, repo, parsed[1], require_open=True)
 		if reason or not head_ref:
 			return "default", ""
 		return "pr_head", head_ref

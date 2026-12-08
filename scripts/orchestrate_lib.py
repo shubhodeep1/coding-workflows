@@ -5340,6 +5340,10 @@ def plan_security_gate(state: dict[str, Any]) -> dict[str, Any]:
 	filed (re-plan, fix-up, or fix-up still waiting on its wave PR) has not
 	merged (`fix_not_merged`, issue #10944 Q2).
 	"""
+	# The poller's OPEN findings listing filled every page it reads, so a linked
+	# open finding may be missing from plan_security_findings: hold (fail closed).
+	if state.get("plan_security_findings_truncated") is True:
+		return {"hold": True, "reason": "findings_truncated", "blocking": ["findings_truncated"]}
 	findings = [f for f in (state.get("plan_security_findings") or []) if isinstance(f, dict) and isinstance(f.get("issue"), int)]
 	if not findings:
 		return {"hold": False, "reason": "no_findings", "blocking": []}

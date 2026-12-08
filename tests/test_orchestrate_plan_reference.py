@@ -460,11 +460,21 @@ def test_meta_out_checkout_copy_still_watches_the_named_branch_or_pr(tmp_path: P
 	assert json.loads(meta.read_text(encoding="utf-8")) == [
 		{"path": "docs/plans/a-plan.md", "branch": "plan/fix", "pr": None, "source": "branch", "blob_sha": expected}
 	]
-	fixtures = {f"repos/{REPO}/pulls/42": _pr("feature/plan", REPO)}
+	open_pr = json.loads(_pr("feature/plan", REPO)["stdout"])
+	open_pr.update({"state": "open", "merged_at": None})
+	fixtures = {f"repos/{REPO}/pulls/42": {"stdout": json.dumps(open_pr)}}
 	proc, out, calls, meta = _run_meta(tmp_path, f"- Path: docs/plans/a-plan.md\n- PR: https://github.com/{REPO}/pull/42\n", fixtures, checkout=checkout)
 	assert proc.returncode == 0 and len(calls) == 1
 	assert json.loads(meta.read_text(encoding="utf-8")) == [
 		{"path": "docs/plans/a-plan.md", "branch": "feature/plan", "pr": 42, "source": "pr_head", "blob_sha": expected}
+	]
+	# A merged (or closed) plan PR's leftover head branch is stale: keep watching the default copy.
+	merged_pr = dict(open_pr, state="closed", merged_at="2026-12-08T06:35:00Z")
+	fixtures = {f"repos/{REPO}/pulls/42": {"stdout": json.dumps(merged_pr)}}
+	proc, out, calls, meta = _run_meta(tmp_path, f"- Path: docs/plans/a-plan.md\n- PR: https://github.com/{REPO}/pull/42\n", fixtures, checkout=checkout)
+	assert proc.returncode == 0 and len(calls) == 1
+	assert json.loads(meta.read_text(encoding="utf-8")) == [
+		{"path": "docs/plans/a-plan.md", "branch": "", "pr": 42, "source": "default", "blob_sha": expected}
 	]
 
 
