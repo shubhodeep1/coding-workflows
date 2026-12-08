@@ -464,7 +464,7 @@ def _fetch_run_log(repo: str, run_id: str, *, log_expected: bool = True) -> str 
 		if log_expected:
 			_warn(f"run #{run_id} log fetch failed: {message}")
 		else:
-			_log(f"run #{run_id} has no fetchable log ({message}); cancelled/skipped runs upload none.")
+			_log(f"run #{run_id} has no fetchable log ({message}); cancelled/skipped/startup_failure runs upload none.")
 		return None
 	return stdout
 
@@ -1013,7 +1013,7 @@ case "${da_status}" in
 		;;
 esac
 if [ "${da_logs_unscannable}" -gt 0 ] 2>/dev/null; then
-	da_detail="${da_detail} ${da_logs_unscannable} cancelled/skipped run(s) had no logs to scan (expected; not counted as missing coverage)."
+	da_detail="${da_detail} ${da_logs_unscannable} cancelled/skipped/startup_failure run(s) had no logs to scan (expected; not counted as missing coverage)."
 fi
 if [ "${da_skipped_absent_path}" -gt 0 ] 2>/dev/null; then
 	da_detail="${da_detail} Skipped ${da_skipped_absent_path} cluster(s) for paths absent from the repo."
@@ -1038,7 +1038,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 			echo "- **Log coverage:** ${da_coverage_status}"
 			echo "- **Log fetches:** fetched ${da_logs_fetched} / missing ${da_logs_missing}"
 			echo "- **Missing log run IDs:** ${da_missing_run_ids}"
-			echo "- **Cancelled/skipped runs without logs:** ${da_logs_unscannable}"
+			echo "- **Cancelled/skipped/startup_failure runs without logs:** ${da_logs_unscannable}"
 		fi
 		echo "- **Tracker issues:** created ${da_created} / updated ${da_edited} / closed ${da_closed} / suppressed ${da_suppressed}"
 		if [ -n "${da_report_url}" ]; then

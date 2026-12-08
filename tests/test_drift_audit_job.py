@@ -940,7 +940,7 @@ def test_drift_audit_keeps_full_coverage_when_cancelled_run_has_no_log() -> None
 	assert "(partial coverage)" not in summary
 	assert "Log coverage:** full" in summary
 	assert "Log fetches:** fetched 1 / missing 0" in summary
-	assert "Cancelled/skipped runs without logs:** 2" in summary
+	assert "Cancelled/skipped/startup_failure runs without logs:** 2" in summary
 
 
 def test_drift_audit_keeps_full_coverage_when_startup_failure_run_has_no_log() -> None:
@@ -970,6 +970,7 @@ def test_drift_audit_keeps_full_coverage_when_startup_failure_run_has_no_log() -
 	summary = final_state.get("_drift_audit_step_summary", "")
 	assert "(partial coverage)" not in summary
 	assert "Log coverage:** full" in summary
+	assert "Cancelled/skipped/startup_failure runs without logs:** 1" in summary
 
 
 def test_drift_audit_still_scans_cancelled_run_logs_when_available() -> None:
@@ -1033,6 +1034,7 @@ def main() -> int:
 	test_drift_audit_writes_run_summary_to_step_summary()
 	test_drift_audit_reports_partial_coverage_when_logs_are_missing()
 	test_drift_audit_keeps_full_coverage_when_cancelled_run_has_no_log()
+	test_drift_audit_keeps_full_coverage_when_startup_failure_run_has_no_log()
 	test_drift_audit_still_scans_cancelled_run_logs_when_available()
 	test_drift_audit_error_run_omits_uncomputed_coverage_summary()
 	return 0
