@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Fixes for stalls, automerge, judge-resume caps and dead-PR retries all landed in this script with focused tests. Plans touching poll logic should name the script, the poll workflow and the test file. Reuse the existing prefetched caches rather than adding new gh calls (\u00a714).",
+  "fingerprint": "e2934f9aba95f69aa19c7fbbe32f030d51150cd4bddbd740ab9102ff948650ec",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48090598551",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48090598551",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10739",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10872",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10893",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10896",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10912",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10773",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10873",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10904",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10911",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10918"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208153855_e39db30768",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator and poll behavior fixes belong in `scripts/orchestrate_poll_process.sh`. Each fix needs a matching `tests/test_orchestrate_*.py` regression test, and often a change to `.github/workflows/orchestrate_poll.yml` and README.",
+  "timestamps": {
+    "created_at": "2026-12-08T15:38:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
