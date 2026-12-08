@@ -1177,6 +1177,25 @@ def test_consumer_validation_renderer_logs_fallback_main_when_support_ref_unavai
 		assert line.endswith(" fallback=main"), result.stdout
 
 
+def test_consumer_validation_renderer_disabled_without_committed_copy_logs_support_ref() -> None:
+	# With the switch off and no committed renderer, the preserve rule copies the
+	# support-ref renderer; the contract line must not claim source=local.
+	with tempfile.TemporaryDirectory() as tmpdir:
+		result, workspace = _run_validate_staging(
+			Path(tmpdir),
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE, _RENDERER_REL: _TRUSTED_RENDERER},
+			manifest_paths=[_TEMPLATE_REL],
+			manifest_extra=_RENDERER_MANIFEST,
+			repository="other/repo",
+			extra_env={"VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED": "false"},
+		)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert (workspace / _RENDERER_REL).read_text(encoding="utf-8") == _TRUSTED_RENDERER
+		assert "reason=disabled" not in result.stdout
+		assert f"VALIDATE_CONSUMER_RENDERER source=support_ref path={_RENDERER_REL}" in result.stdout
+		assert "fallback=main" not in result.stdout
+
+
 def test_consumer_validation_renderer_support_ref_line_has_no_fallback_note() -> None:
 	# The renderer present on the requested support ref is not marked fallback=main.
 	with tempfile.TemporaryDirectory() as tmpdir:
@@ -1791,6 +1810,7 @@ def main() -> int:
 	test_consumer_validation_renderer_unsafe_path_without_renderer_writes_nothing()
 	test_consumer_validation_renderer_disabled_switch_still_rejects_unsafe_path()
 	test_consumer_validation_renderer_logs_fallback_main_when_support_ref_unavailable()
+	test_consumer_validation_renderer_disabled_without_committed_copy_logs_support_ref()
 	test_consumer_validation_renderer_support_ref_line_has_no_fallback_note()
 	test_explicit_target_validation_renderer_keeps_the_preserve_rule()
 	test_stage_workflow_support_helper_routes_self_repo_renderer_to_trusted_commit()

@@ -912,9 +912,10 @@ stage_self_repo_validation_renderer_entry()
 # older renderer: validate_env_plain_default (#10876), validate_env_literal
 # (#10793) and shell_quote (#6569). Consumer runs without an explicit target
 # now take the renderer from the same source chain as the templates (support
-# ref, then main). The consumer copy is kept only when the ref has no renderer,
-# when VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED is not "true", or
-# when the destination path is unsafe (symlinked component or non-file). Those
+# ref, then main). The consumer copy is kept only when neither the ref nor main
+# has a renderer, when VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED is
+# not "true", or when the destination path is unsafe (symlinked component or
+# non-file). Those
 # do not fail the run, because the consumer checkout is the consumer's own
 # content; an unsafe path is never written through, whatever the switch says
 # (an existing regular file is kept as-is).
@@ -958,8 +959,21 @@ stage_consumer_validation_renderer_entry()
 	fi
 
 	if [ "${VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED:-true}" != "true" ]; then
-		echo "VALIDATE_CONSUMER_RENDERER source=local reason=disabled path=${repo_path}"
+		if [ -f "${repo_path}" ]; then
+			echo "VALIDATE_CONSUMER_RENDERER source=local reason=disabled path=${repo_path}"
+			stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+			return 0
+		fi
+		# No committed renderer: the preserve rule copies one from the support
+		# roots, so log that source rather than source=local.
 		stage_optional_preserve_entry "${repo_path}" "${executable}" "${track_path}" "true"
+		if [ -f "${repo_path}" ]; then
+			if [ -z "${SUPPORT_PRIMARY_ROOT}" ] || [ ! -f "${SUPPORT_PRIMARY_ROOT}/${repo_path}" ] ||
+			   { [ "${RESOLVED_SCRIPT_REF}" = "main" ] && [ "${ORIGINAL_SCRIPT_REF}" != "main" ]; }; then
+				consumer_renderer_fallback_note=" fallback=main"
+			fi
+			echo "VALIDATE_CONSUMER_RENDERER source=support_ref path=${repo_path} ref=${ORIGINAL_SCRIPT_REF} source_repo=${WORKFLOW_SOURCE_REPO}${consumer_renderer_fallback_note}"
+		fi
 		return 0
 	fi
 
