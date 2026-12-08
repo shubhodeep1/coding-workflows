@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-08T22:03:47Z",
+  "issue_number": 10916,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_heal_isolated_editor.py:1187-1187; cited_path=.github/workflows/implement.yml; files_touched=.github/workflows/ci.yml, README.md, agents.d/10916-delta-own-test-handback.md, changelog.d/10916-delta-own-test-handback.md, scripts/ci_cancelled_rerun.py, scripts/review_final_ci_failed.sh, tests/test_merge_lease.py, tests/test_review_final_ci.py.",
+  "phase": "review_autofix",
+  "pr_number": 10920,
+  "record_id": "lesson_20261208220347_720a3d78d6",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/implement.yml",
+    "tests/test_heal_isolated_editor.py",
+    ".github/workflows/ci.yml",
+    "README.md",
+    "agents.d/10916-delta-own-test-handback.md",
+    "changelog.d/10916-delta-own-test-handback.md",
+    "scripts/ci_cancelled_rerun.py",
+    "scripts/review_final_ci_failed.sh",
+    "tests/test_merge_lease.py",
+    "tests/test_review_final_ci.py"
+  ]
+}
