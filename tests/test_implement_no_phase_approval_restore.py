@@ -216,6 +216,14 @@ _RECOVERY_HINTS = {
 _ORCHESTRATOR_OWNED_HINT = (
 	"means an orchestrator project owns this issue's plan: do not remove that label or approve this issue directly"
 )
+# The ending depends on the label: a tracking issue is the project itself, so
+# it must not be told to follow "the project's tracking issue".
+_ORCHESTRATOR_OWNED_TAILS = {
+	"ai:split-to-project": "; follow the project's tracking issue instead.",
+	"ai:orchestrator-tracking": (
+		"; this is the project's tracking issue: it is never implemented directly, and its sub-issues carry the work."
+	),
+}
 
 
 def _assert_no_phase_skip(result: _Run, reason: str) -> None:
@@ -260,7 +268,10 @@ def test_stop_label_still_skips(tmp_path: Path, stop_label: str) -> None:
 		# An orchestrator project owns the plan: the hint must not tell the
 		# maintainer to remove the label and approve directly.
 		assert "gate=no_phase_restore reason=stop_label outcome=skip" in result.out
-		assert f"{stop_label} {_ORCHESTRATOR_OWNED_HINT}" in result.out
+		assert f"{stop_label} {_ORCHESTRATOR_OWNED_HINT}{_ORCHESTRATOR_OWNED_TAILS[stop_label]}" in result.out
+		for other_label, other_tail in _ORCHESTRATOR_OWNED_TAILS.items():
+			if other_label != stop_label:
+				assert other_tail not in result.out
 		assert _RECOVERY_HINTS["stop_label"] not in result.out
 		assert _RECOVERY_HINTS["default"] not in result.out
 	else:
@@ -360,7 +371,7 @@ def test_split_to_project_in_post_response_gets_orchestrator_hint(tmp_path: Path
 	result = _run(tmp_path, env_over={"MOCK_LABEL_POST_RESP": json.dumps(resp)})
 	assert result.skipped, result.out
 	assert "gate=no_phase_restore reason=stop_label outcome=skip" in result.out
-	assert f"ai:split-to-project {_ORCHESTRATOR_OWNED_HINT}" in result.out
+	assert f"ai:split-to-project {_ORCHESTRATOR_OWNED_HINT}{_ORCHESTRATOR_OWNED_TAILS['ai:split-to-project']}" in result.out
 	assert _RECOVERY_HINTS["stop_label"] not in result.out
 	assert "-X DELETE repos/owner/repo/issues/10910/labels/ai%3Aawaiting-approval" in result.gh_log
 

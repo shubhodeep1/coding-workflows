@@ -433,7 +433,13 @@ jobs:
                 if [ "${no_phase_restore_reason}" = stop_label ]; then
                   no_phase_restore_owner_label="$( { printf '%s\n' "${ISSUE_LABELS_JSON}"; printf '%s\n' "${NO_PHASE_RESTORE_LABELS_RESP:-[]}"; } | jq -rs '[.[][]? | if type == "object" then (.name // "") else . end | select(. == "ai:split-to-project" or . == "ai:orchestrator-tracking")] | first // ""' 2>/dev/null || true)"
                   if [ -n "${no_phase_restore_owner_label}" ]; then
-                    no_phase_restore_hint="${no_phase_restore_owner_label} means an orchestrator project owns this issue's plan: do not remove that label or approve this issue directly; follow the project's tracking issue instead."
+                    # A tracking issue is the project itself, so pointing it at
+                    # "the project's tracking issue" would be circular.
+                    no_phase_restore_owner_tail="follow the project's tracking issue instead."
+                    if [ "${no_phase_restore_owner_label}" = "ai:orchestrator-tracking" ]; then
+                      no_phase_restore_owner_tail="this is the project's tracking issue: it is never implemented directly, and its sub-issues carry the work."
+                    fi
+                    no_phase_restore_hint="${no_phase_restore_owner_label} means an orchestrator project owns this issue's plan: do not remove that label or approve this issue directly; ${no_phase_restore_owner_tail}"
                   fi
                 fi
                 echo "::warning::Issue #${ISSUE_NUMBER} has no phase label, so /approved was skipped (reason=${no_phase_restore_reason}). ${no_phase_restore_hint}"
