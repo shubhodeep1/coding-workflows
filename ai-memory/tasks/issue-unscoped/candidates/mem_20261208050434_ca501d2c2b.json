@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Many recent fixes touched this set: env overrides, a plain-output fallback, whitespace skipping, and byte-exact defaults. Changes to the harness's env defaults or output handling need matching renderer changes and tests. Plans should check byte-exact output and the env-override paths.",
+  "fingerprint": "e5816b6039976bb5debb9a308cbea2763656cae5fa52a44b58a4820ec45e0854",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47987146789",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47987146789",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10738",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10791",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10862",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10864",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10871",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10794",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10866",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10869",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10876"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208050434_ca501d2c2b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "The python-mongo-repo-checks validation harness has several parts that must change together. These are the Jinja templates (tests/40_repo_checks.sh.j2, validate.env.j2), scripts/render_validation_templates.py, and tests/test_render_validation_templates_env_overrides.py or tests/test_validation_streaming_output.py.",
+  "timestamps": {
+    "created_at": "2026-12-08T05:04:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
