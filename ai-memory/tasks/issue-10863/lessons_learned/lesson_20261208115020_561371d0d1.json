@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-08T11:50:20Z",
+  "issue_number": 10863,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/codex_isolated_workspace.py:404-423; cited_path=CI check copilot-pull-request-reviewer (run 48046664474), external Copilot custom-instructions configuration; files_touched=.github/workflows/implement.yml, README.md, agents.d/10863-npmrc-project-dotfile-write.md, changelog.d/10863-npmrc-project-dotfile-write.md, scripts/codex_isolated_exec.sh, scripts/codex_isolated_workspace.py, scripts/implement_step_run_codex_implementation.sh, tests/test_codex_isolated_workspace.py, tests/test_implement_step_scripts_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 10867,
+  "record_id": "lesson_20261208115020_561371d0d1",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "CI check copilot-pull-request-reviewer (run 48046664474), external Copilot custom-instructions configuration",
+    "scripts/codex_isolated_workspace.py",
+    ".github/workflows/implement.yml",
+    "README.md",
+    "agents.d/10863-npmrc-project-dotfile-write.md",
+    "changelog.d/10863-npmrc-project-dotfile-write.md",
+    "scripts/codex_isolated_exec.sh",
+    "scripts/implement_step_run_codex_implementation.sh",
+    "tests/test_codex_isolated_workspace.py",
+    "tests/test_implement_step_scripts_contract.py"
+  ]
+}
