@@ -2685,7 +2685,10 @@ jobs:
     # harness sandbox steps run in tests-system-python legs 11, 6 and 4.
     # Group 4 took 27m06s of its 30 minutes (run 48049661388: slice 22m16s,
     # unblock 4m17s, judges 0m11s, harness 0m10s). Group 4 now runs only its
-    # poll slice.
+    # poll slice: about 22m28s in that run (27m06s minus the 4m38s moved),
+    # seconds under budget-watch's 22m30s warning line (0.75 x 30 minutes,
+    # scripts/ci_budget_watch.py). No pinned step is left to move, so the
+    # next job_duration warning for group 4 needs the poll slice rebalanced.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
