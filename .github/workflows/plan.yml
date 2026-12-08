@@ -3531,18 +3531,27 @@ jobs:
           # Plan drift re-plan stamp (issue #10944): when the orchestrator
           # poller marked this issue with a plan-drift marker, stamp the plan
           # comment with that plan blob SHA so the poller can lift its hold.
-          # Reuses the comment snapshot from "Fetch issue comments" (no extra
-          # read). No trust check here: the poller accepts the stamp only in a
-          # pipeline-authored plan comment newer than its own trusted marker
-          # with the same SHA. Any error means no stamp, never a failed plan.
-          PLAN_SYNC_STAMP_SHA="$(jq -r --arg issue "${ISSUE_NUMBER}" '
-            [ (if type == "array" then .[] else empty end) | select(type == "object")
-              | (.created_at // "") as $t
-              | ((.body // "") | strings | split("\n")[] | gsub("^\\s+|\\s+$"; "")
-                 | capture("^<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=(?<issue>[0-9]+) plan_sha=(?<sha>[0-9a-f]{40}) hold=(true|false) -->$")?)
-              | select(.issue == $issue)
-              | {t: $t, sha: .sha} ]
-            | sort_by(.t) | last | .sha // ""' "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+          # Reuses the comment snapshot from "Fetch issue comments". Only
+          # hold=true markers written by the pipeline's own login count (the
+          # same newest-hold rule the poller's hold check applies), so a
+          # forged marker cannot choose the stamped SHA. The login is read
+          # (one call) only when the snapshot holds a drift marker at all.
+          # Any error means no stamp, never a failed plan.
+          PLAN_SYNC_STAMP_SHA=""
+          if grep -q 'ai:plan-drift:v1' "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null; then
+            PLAN_SYNC_STAMP_LOGIN="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+            if [ -n "${PLAN_SYNC_STAMP_LOGIN}" ]; then
+              PLAN_SYNC_STAMP_SHA="$(jq -r --arg issue "${ISSUE_NUMBER}" --arg login "${PLAN_SYNC_STAMP_LOGIN}" '
+                [ (if type == "array" then .[] else empty end) | select(type == "object")
+                  | select(((.user.login? // .author.login? // "") | tostring) == $login)
+                  | (.created_at // "") as $t
+                  | ((.body // "") | strings | split("\n")[] | gsub("^\\s+|\\s+$"; "")
+                     | capture("^<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=(?<issue>[0-9]+) plan_sha=(?<sha>[0-9a-f]{40}) hold=true -->$")?)
+                  | select(.issue == $issue)
+                  | {t: $t, sha: .sha} ]
+                | sort_by(.t) | last | .sha // ""' "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+            fi
+          fi
           if [[ "${PLAN_SYNC_STAMP_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=stamped plan_sha=${PLAN_SYNC_STAMP_SHA}"
           else

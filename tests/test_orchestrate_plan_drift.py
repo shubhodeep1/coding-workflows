@@ -146,6 +146,22 @@ def test_drift_actions_same_sha_twice_does_nothing() -> None:
 	assert lib.plan_drift_actions(state, 0, NEW_SHA, diff, PHASES)["actions"] == []
 
 
+def test_drift_actions_cosmetic_change_keeps_an_unsynced_hold() -> None:
+	state = _state()
+	for wave in state["waves"]:
+		for entry in wave["issues"]:
+			if entry["id"] in ("awaiting", "clarifying"):
+				entry["plan_drift_sha"] = OLD_SHA
+			if entry["id"] == "clarifying":
+				entry["plan_synced_sha"] = OLD_SHA
+	diff = lib.plan_section_diff(OLD_PLAN, NEW_PLAN_COSMETIC)
+	actions = _by_id(lib.plan_drift_actions(state, 0, NEW_SHA, diff, PHASES))
+	# Still held for OLD_SHA: the hold moves to the new SHA (and re-plans).
+	assert actions["awaiting"]["kinds"] == ["comment_hold", "replan"] and actions["awaiting"]["hold"] is True
+	# Already synced: a cosmetic change only comments.
+	assert actions["clarifying"]["kinds"] == ["comment_only"] and actions["clarifying"]["hold"] is False
+
+
 def test_drift_actions_reject_bad_sha() -> None:
 	try:
 		lib.plan_drift_actions(_state(), 0, "not-a-sha", {}, {})
@@ -257,6 +273,8 @@ def test_security_gate_states() -> None:
 	assert pending["hold"] is True and pending["reason"] == "fix_not_merged" and pending["blocking"] == ["issue#20"]
 	queued = dict(event, fixup_after_merge=[{"orig_issue": 14, "local_id": "x"}])
 	assert lib.plan_security_gate(_gate_state("closed", [queued], {12: "merged", 20: "merged"}))["blocking"] == ["pending-fixup#14"]
+	# An issue closed unmerged or skipped is terminal and does not hold forever.
+	assert lib.plan_security_gate(_gate_state("closed", [event], {12: "closed", 20: "skipped"}))["hold"] is False
 	assert lib.plan_security_gate(_gate_state("closed", [event], {12: "merged", 20: "merged"}))["hold"] is False
 	# A drift event older than the finding does not count; no later drift releases.
 	old = dict(event, detected_ts=500)
@@ -504,7 +522,11 @@ def test_poller_security_findings_link_and_final_merge_gate(tmp_path: Path) -> N
 	assert "GATE_HOLD 0" in proc.stdout
 	assert "PLAN_SECURITY_GATE tracking=1 pr=500 outcome=hold reason=finding_open findings=finding#77" in proc.stdout
 	calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-	assert sum(1 for c in calls if c[:1] == ["api"] and "issues?labels=ai%3Asecurity" in c[1]) == 1
+	listings = [c[1] for c in calls if c[:1] == ["api"] and "issues?labels=ai%3Asecurity" in c[1]]
+	# One open listing (no `since`) and one closed listing, both newest update first.
+	assert len(listings) == 2
+	assert "state=open&sort=updated&direction=desc" in listings[0] and "since=" not in listings[0]
+	assert "state=closed&since=" in listings[1] and "sort=updated" in listings[1]
 	# Re-drafted once per hold signature; one gate comment per signature.
 	assert sum(1 for c in calls if c[:3] == ["pr", "ready", "500"] and "--undo" in c) == 1
 	tracking = (tmp_path / "tracking_comments.txt").read_text(encoding="utf-8")
@@ -522,6 +544,19 @@ def test_poller_security_findings_link_and_final_merge_gate(tmp_path: Path) -> N
 	assert "GATE_PASS" in proc.stdout and "outcome=bypassed reason=force_merge" in proc.stdout
 
 
+def test_poller_gate_retries_a_failed_redraft(tmp_path: Path) -> None:
+	env, log = _poller_env(tmp_path, {"old_text": "", "new_text": "", "new_oid": OLD_SHA})
+	state = _watched_state()
+	state["plan_security_findings"] = [{"issue": 77, "severity": "high", "created_ts": 1000, "state": "open", "closed_ts": 0}]
+	(tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+	failing = STUBS + 'gh() { if [ "$1 $2" = "pr ready" ]; then return 1; fi; command gh "$@"; }\nTRACKING_LABELS="[]"\n'
+	script = failing + "plan_security_gate_before_final_merge 500 false || true\nplan_security_gate_before_final_merge 500 false || true\n"
+	proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout.count("outcome=redraft_failed") == 2
+	assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["plan_security_gate"]["undrafted_sig"] == ""
+
+
 def test_poller_unwatched_project_makes_no_call(tmp_path: Path) -> None:
 	env, log = _poller_env(tmp_path, {"old_text": "", "new_text": "", "new_oid": OLD_SHA})
 	(tmp_path / "state.json").write_text(json.dumps(_state()), encoding="utf-8")
@@ -529,8 +564,13 @@ def test_poller_unwatched_project_makes_no_call(tmp_path: Path) -> None:
 	assert proc.returncode == 0 and log.read_text(encoding="utf-8") == ""
 	assert "PLAN_DRIFT tracking=1 outcome=no_plan_ref" in proc.stdout
 	(tmp_path / "state.json").write_text(json.dumps(_watched_state()), encoding="utf-8")
-	proc = subprocess.run(["bash", "-c", STUBS + "PLAN_DRIFT_WATCH_ENABLED=false\nplan_drift_project_hook\n"], env=env, capture_output=True, text=True, timeout=60)
+	proc = subprocess.run(["bash", "-c", STUBS + "PLAN_DRIFT_WATCH_ENABLED=false\nPLAN_SECURITY_GATE_ENABLED=false\nplan_drift_project_hook\n"], env=env, capture_output=True, text=True, timeout=60)
 	assert proc.returncode == 0 and log.read_text(encoding="utf-8") == ""
+	# Drift watch off, gate on: findings are still linked (no blob read).
+	proc = subprocess.run(["bash", "-c", STUBS + "COMMENTS='[]'\nPLAN_DRIFT_WATCH_ENABLED=false\nplan_drift_project_hook\n"], env=env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+	assert calls and all(c[:1] == ["api"] and "issues?labels=ai%3Asecurity" in c[1] for c in calls)
 
 
 # --- wiring contracts -------------------------------------------------------
@@ -580,14 +620,20 @@ def test_workflow_wiring() -> None:
 
 def test_plan_yml_stamp_snippet(tmp_path: Path) -> None:
 	plan = PLAN_YML.read_text(encoding="utf-8")
-	start = plan.index('          PLAN_SYNC_STAMP_SHA="$(jq')
+	start = plan.index('          PLAN_SYNC_STAMP_SHA=""\n')
 	end = plan.index('          {\n            echo "Implementation Plan"', start)
-	snippet = "set -euo pipefail\n" + "\n".join(line[10:] for line in plan[start:end].splitlines())
+	# gh stub: the step resolves the pipeline login with `gh api user`.
+	stubs = "gh_retry() { \"$@\"; }\ngh() { printf '%s\\n' \"" + LOGIN + "\"; }\n"
+	snippet = "set -euo pipefail\n" + stubs + "\n".join(line[10:] for line in plan[start:end].splitlines())
 	comments = tmp_path / "comments.json"
+	user = {"login": LOGIN}
 	comments.write_text(json.dumps([
-		{"created_at": "2026-12-08T01:00:00Z", "body": _marker(OLD_SHA)},
-		{"created_at": "2026-12-08T02:00:00Z", "body": _marker(NEW_SHA)},
-		{"created_at": "2026-12-08T03:00:00Z", "body": "<!-- ai:plan-drift:v1 tracking=1 issue=99 plan_sha=" + "f" * 40 + " hold=true -->"},
+		{"created_at": "2026-12-08T01:00:00Z", "user": user, "body": _marker(OLD_SHA)},
+		{"created_at": "2026-12-08T02:00:00Z", "user": user, "body": _marker(NEW_SHA)},
+		{"created_at": "2026-12-08T03:00:00Z", "user": user, "body": "<!-- ai:plan-drift:v1 tracking=1 issue=99 plan_sha=" + "f" * 40 + " hold=true -->"},
+		# A newer hold=false marker and a forged marker by another login never win.
+		{"created_at": "2026-12-08T04:00:00Z", "user": user, "body": _marker("c" * 40, hold="false")},
+		{"created_at": "2026-12-08T05:00:00Z", "user": {"login": "someone"}, "body": _marker("e" * 40)},
 	]), encoding="utf-8")
 	env = dict(os.environ, ISSUE_NUMBER="12", ISSUE_COMMENTS_FILE=str(comments))
 	proc = subprocess.run(["bash", "-c", snippet], env=env, capture_output=True, text=True, timeout=30)

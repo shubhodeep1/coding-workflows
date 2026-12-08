@@ -449,6 +449,25 @@ def test_meta_out_checkout_copy_blob_sha_matches_git(tmp_path: Path) -> None:
 	]
 
 
+def test_meta_out_checkout_copy_still_watches_the_named_branch_or_pr(tmp_path: Path) -> None:
+	checkout = tmp_path / "checkout"
+	(checkout / "docs" / "plans").mkdir(parents=True)
+	plan = checkout / "docs" / "plans" / "a-plan.md"
+	plan.write_text("# Plan A\n", encoding="utf-8")
+	expected = subprocess.run(["git", "hash-object", "--no-filters", str(plan)], capture_output=True, text=True, check=True).stdout.strip()
+	proc, out, calls, meta = _run_meta(tmp_path, "- Path: docs/plans/a-plan.md\n- Branch: plan/fix\n", checkout=checkout)
+	assert proc.returncode == 0 and calls == [] and out.exists()
+	assert json.loads(meta.read_text(encoding="utf-8")) == [
+		{"path": "docs/plans/a-plan.md", "branch": "plan/fix", "pr": None, "source": "branch", "blob_sha": expected}
+	]
+	fixtures = {f"repos/{REPO}/pulls/42": _pr("feature/plan", REPO)}
+	proc, out, calls, meta = _run_meta(tmp_path, f"- Path: docs/plans/a-plan.md\n- PR: https://github.com/{REPO}/pull/42\n", fixtures, checkout=checkout)
+	assert proc.returncode == 0 and len(calls) == 1
+	assert json.loads(meta.read_text(encoding="utf-8")) == [
+		{"path": "docs/plans/a-plan.md", "branch": "feature/plan", "pr": 42, "source": "pr_head", "blob_sha": expected}
+	]
+
+
 def test_meta_out_uses_contents_api_sha_and_pr_head(tmp_path: Path) -> None:
 	sha = "1" * 40
 	contents = _contents("C\n")

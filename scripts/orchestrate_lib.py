@@ -5188,7 +5188,13 @@ def plan_drift_actions(
 				kinds = ["comment_only"] + (["fixup_after_merge"] if affects else [])
 				actions.append({**base, "kinds": kinds, "hold": False, "post_impl": True})
 				continue
-			if affects:
+			# An entry still held for an earlier change (plan_drift_sha set and
+			# not yet synced) stays held even when this change is cosmetic, so
+			# the hold moves to the new SHA instead of being dropped while the
+			# older hold marker still blocks auto-approval.
+			prior_drift = entry.get("plan_drift_sha")
+			still_held = bool(prior_drift) and prior_drift != entry.get("plan_synced_sha")
+			if affects or still_held:
 				kinds = ["comment_hold"]
 				if "ai:awaiting-approval" in labels:
 					kinds.append("replan")
@@ -5348,7 +5354,10 @@ def plan_security_gate(state: dict[str, Any]) -> dict[str, Any]:
 			continue
 		for key in ("replanned_issues", "fixup_issues"):
 			for number in event.get(key) or []:
-				if isinstance(number, int) and statuses.get(number) != "merged":
+				# closed/skipped are terminal (as in PLAN_DRIFT_SKIP_STATUSES and
+				# the deferred fix-up sweep): an issue closed unmerged was a
+				# deliberate decision and must not hold the merge forever.
+				if isinstance(number, int) and statuses.get(number) not in ("merged", *PLAN_DRIFT_SKIP_STATUSES):
 					blocking.append(f"issue#{number}")
 		for pending in event.get("fixup_after_merge") or []:
 			if isinstance(pending, dict) and isinstance(pending.get("orig_issue"), int):

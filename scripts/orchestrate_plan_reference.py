@@ -273,6 +273,26 @@ def resolve_pr_head(client: GhClient, repo: str, number: int) -> tuple[str | Non
 	return ref, ""
 
 
+def _watched_branch(client: GhClient, group: dict, repo: str) -> tuple[str, str]:
+	"""(source, branch) the drift watch follows for a group read from the
+	checkout copy; ("default", "") when the group names no usable branch/PR.
+	A PR costs one pulls read, made only when --meta-out is set. Fail open."""
+	try:
+		branch = group.get("branch") or ""
+		if branch and valid_ref(branch):
+			return "branch", branch
+		pr = group.get("pr") or ""
+		parsed = parse_pr_url(pr) if pr else None
+		if parsed is None or parsed[0].lower() != repo.lower() or not REPO_RE.match(repo):
+			return "default", ""
+		head_ref, reason = resolve_pr_head(client, repo, parsed[1])
+		if reason or not head_ref:
+			return "default", ""
+		return "pr_head", head_ref
+	except Exception:  # noqa: BLE001 - fail open: keep watching the default copy
+		return "default", ""
+
+
 def process_group(client: GhClient, group: dict, repo: str, checkout: str, meta: dict | None = None) -> tuple[str, str, str, str | None]:
 	"""Return (path_label, ref_label, outcome, text).
 
@@ -285,6 +305,14 @@ def process_group(client: GhClient, group: dict, repo: str, checkout: str, meta:
 	if outcome:
 		if meta is not None and text is not None:
 			meta.update({"source": "default", "branch": "", "blob_sha": git_blob_sha(text.encode("utf-8"))})
+			# The text still comes from the checkout copy (unchanged precedence),
+			# but when the group names a plan branch or PR, the drift watch
+			# must follow that branch: a later fix lands there, not on the
+			# default branch. The blob SHA stays the inlined copy's, so a
+			# branch copy that already differs is seen as a change.
+			watch_source, watch_branch = _watched_branch(client, group, repo)
+			if watch_branch:
+				meta.update({"source": watch_source, "branch": watch_branch})
 		return path, "default", outcome, text
 	branch = group["branch"]
 	pr = group["pr"]
