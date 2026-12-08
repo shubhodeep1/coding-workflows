@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-08T11:43:05Z",
+  "issue_number": 10878,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/stage_workflow_support.sh:1; cited_path=CI check-run copilot-pull-request-reviewer; files_touched=agents.d/10878-consumer-renderer-follows-templates.md, changelog.d/10878-consumer-renderer-follows-templates.md, scripts/stage_workflow_support.sh, tests/test_validate_workflow_validate_bootstrap.py.",
+  "phase": "review_autofix",
+  "pr_number": 10883,
+  "record_id": "lesson_20261208114305_e024797310",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "CI check-run copilot-pull-request-reviewer",
+    "scripts/stage_workflow_support.sh",
+    "agents.d/10878-consumer-renderer-follows-templates.md",
+    "changelog.d/10878-consumer-renderer-follows-templates.md",
+    "tests/test_validate_workflow_validate_bootstrap.py"
+  ]
+}
