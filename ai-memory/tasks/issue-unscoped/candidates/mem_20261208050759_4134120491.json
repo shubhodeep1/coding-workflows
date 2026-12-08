@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Orchestrator poll and auto-merge stall fixes live in scripts/orchestrate_poll_process.sh. They are covered by tests/test_orchestrate_*.py and tests/test_workflow_integrity.py, and they may touch ci.yml, orchestrate_poll.yml, and workflow_integrity.yml.",
   "timestamps": {
     "created_at": "2026-12-08T05:07:59Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-08T05:08:36Z",
     "superseded_at": null
   }
 }

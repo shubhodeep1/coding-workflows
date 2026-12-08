@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Integrity or merge-base issues that stall auto-merge need changes in both the poll script and the workflow-integrity checks. Changes here need regression tests for the stall and recovery paths. Plans should also keep GitHub API call hygiene in mind.",
+  "fingerprint": "d1b38c70b9702a5caeae92c15707c3d094ecc394df634a7b53c2846b2a4f3dd2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47987146789",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47987146789",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10738",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10791",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10862",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10864",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10871",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10794",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10866",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10869",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10876"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208050759_4134120491",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Orchestrator poll and auto-merge stall fixes live in scripts/orchestrate_poll_process.sh. They are covered by tests/test_orchestrate_*.py and tests/test_workflow_integrity.py, and they may touch ci.yml, orchestrate_poll.yml, and workflow_integrity.yml.",
+  "timestamps": {
+    "created_at": "2026-12-08T05:07:59Z",
+    "promoted_at": "2026-12-08T05:08:36Z",
+    "superseded_at": null
+  }
+}
