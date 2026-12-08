@@ -26,7 +26,7 @@
 #   TG_POOL_CADENCE, TG_POOL_RUN_ID     workflow inputs
 #   TG_GROUP_POOL_ENGINE_TIMEOUT_SECS   wall-clock cap per engine round (default 420, at least 60)
 #   TG_GROUP_POOL_RUN_DEADLINE_SECS     cap on the whole run from script start (default 1320,
-#                                       at least 60), inside the job's 30-minute timeout
+#                                       at least 60, at most 1560), inside the job's 30-minute timeout
 #   TG_GROUP_POOL_BRIDGE_ROW_LIMIT      row limit per bridge request (default 200, clamped to 1..500)
 #   TG_GROUP_POOL_MODEL                 codex model (default openai/gpt-6-sol)
 #   CS_BRIDGE_URL                       passed to cs_bridge_query.sh (its default when empty)
@@ -131,33 +131,47 @@ engine_timeout=$((10#${engine_timeout}))
 run_deadline="${TG_GROUP_POOL_RUN_DEADLINE_SECS:-1320}"
 [[ "${run_deadline}" =~ ^[0-9]{1,5}$ ]] && [ "$((10#${run_deadline}))" -ge 60 ] || run_deadline=1320
 run_deadline=$((10#${run_deadline}))
+# Upper bound: the setup steps run inside the same 30-minute job timeout.
+[ "${run_deadline}" -le 1560 ] || run_deadline=1560
 round_timeout="${engine_timeout}"
+# Set to 1 once any bridge request in this run returned exit code 0.
+bridge_ok=0
 
 tg_run_engine()
 {
-	local prompt="$1" out="$2"
+	local prompt="$1" out="$2" err="$3"
 	(
 		# The agent never gets a GitHub token or the OIDC request variables.
 		unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 		export AI_ENGINE_READ_ONLY=true
+		# No provider web search on either engine: the prompt carries private
+		# bridge rows, and a search query could carry them out (claude_engine.py
+		# `config --key web_search` honours this opt-out; codex gets the flag).
+		export AI_ENGINE_WEB_SEARCH_DISABLED=true
 		timeout -k 30 "${round_timeout}" \
 			bash -c 'source "$0" || exit 2; claude_run_selected "$@"' "${engine_root}/scripts/ai_engine.sh" \
 			TG_GROUP_POOL "${prompt}" "${out}" "${TARGET_DIR}" --codex-stdio -- \
 			bash "${engine_root}/scripts/codex_isolated_exec.sh" run --mode read-only \
-				--workdir "${TARGET_DIR}" -- \
+				--workdir "${TARGET_DIR}" --web-search disabled -- \
 				--ask-for-approval never \
 				exec \
 				--skip-git-repo-check \
 				--model "${model}" \
 				--sandbox read-only
-	)
+	) 2> "${err}"
+	local run_rc=$?
+	# Engine stderr can echo the prompt (bridge rows: user IDs, message text),
+	# so it stays in the 0700 runtime dir; only the structured status lines of
+	# ai_engine.sh / codex_isolated_exec.sh reach the job log.
+	grep -aE '^(::(warning|error|notice)::)?(CODEX_ISOLATION|CLAUDE_POOL|AI_ENGINE_[A-Z_]+)( |$)' "${err}" 2>/dev/null | cut -c1-500 >&2
+	return "${run_rc}"
 }
 
 while :; do
 	prompt_file="${runtime}/prompt-${round}.md"
 	reply_file="${runtime}/reply-${round}.txt"
 	if ! tg_py compose \
-		--cadence "${cadence}" --run-id "${run_id}" \
+		--cadence="${cadence}" --run-id="${run_id}" \
 		--round "${round}" --max-rounds "${TG_MAX_ROUNDS}" \
 		--results-dir "${runtime}/results" --row-limit "${row_limit}" \
 		--out "${prompt_file}"; then
@@ -170,7 +184,7 @@ while :; do
 	round_timeout="${engine_timeout}"
 	[ "${round_budget}" -ge "${round_timeout}" ] || round_timeout="${round_budget}"
 	engine_rc=0
-	tg_run_engine "${prompt_file}" "${reply_file}" || engine_rc=$?
+	tg_run_engine "${prompt_file}" "${reply_file}" "${runtime}/engine-${round}.err" || engine_rc=$?
 	case "${engine_rc}" in
 		0) ;;
 		76) tg_empty engine_refused ;;
@@ -201,7 +215,10 @@ while :; do
 				fi
 				mv -f -- "${runtime}/prepared.json" "${request}"
 				query_rc=0
-				bash "${TG_SCRIPT_DIR}/cs_bridge_query.sh" < "${request}" > "${stem}.raw" || query_rc=$?
+				# Bounded by the remaining run budget (at least 1 s, checked above).
+				timeout -k 5 "$((run_deadline - SECONDS))" \
+					bash "${TG_SCRIPT_DIR}/cs_bridge_query.sh" < "${request}" > "${stem}.raw" || query_rc=$?
+				[ "${query_rc}" -ne 0 ] || bridge_ok=1
 				head -c "${TG_BRIDGE_RESULT_MAX_BYTES}" "${stem}.raw" > "${stem}.body"
 				rm -f -- "${stem}.raw"
 				printf '%s\n' "${query_rc}" > "${stem}.rc"
@@ -210,8 +227,13 @@ while :; do
 			round=$((round + 1))
 			;;
 		proposals)
+			# Daily and weekly kinds score or pick users: without one successful
+			# bridge read they could only be invented, so fail closed.
+			if [ "${cadence}" != "hourly" ] && [ "${bridge_ok}" -ne 1 ]; then
+				tg_empty no_bridge_evidence
+			fi
 			validate_rc=0
-			proposals="$(tg_py validate --cadence "${cadence}" --run-id "${run_id}" --reply "${reply_file}" 2> "${runtime}/validate.err")" || validate_rc=$?
+			proposals="$(tg_py validate --cadence="${cadence}" --run-id="${run_id}" --reply "${reply_file}" 2> "${runtime}/validate.err")" || validate_rc=$?
 			counts="$(head -c 200 "${runtime}/validate.err" 2>/dev/null)"
 			kept=0
 			dropped=0

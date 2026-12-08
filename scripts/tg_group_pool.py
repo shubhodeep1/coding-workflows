@@ -102,8 +102,14 @@ class _Rejected:
 		self.text = text
 
 
+def _parse_int(text: str) -> Any:
+	# More than 16 digits is outside +-(2**53-1); mark it instead of letting
+	# Python's int-digit limit (4300) reject the whole reply.
+	return _Rejected(text) if len(text.lstrip("-")) > 16 else int(text)
+
+
 def _loads(text: str) -> Any:
-	return json.loads(text, parse_float=_Rejected, parse_constant=_Rejected)
+	return json.loads(text, parse_float=_Rejected, parse_constant=_Rejected, parse_int=_parse_int)
 
 
 def extract_reply(text: str) -> dict[str, Any] | None:
@@ -151,7 +157,9 @@ def _check_value(value: Any, depth: int) -> str:
 			if reason:
 				return reason
 		return ""
-	if isinstance(value, _Rejected) or isinstance(value, float):
+	if isinstance(value, _Rejected):
+		return "int_range" if value.text.lstrip("-").isdigit() else "float"
+	if isinstance(value, float):
 		return "float"
 	if isinstance(value, bool) or value is None or isinstance(value, str):
 		return ""

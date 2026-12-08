@@ -99,6 +99,15 @@ def test_floats_and_nan_in_the_reply_drop_only_their_item() -> None:
 	assert [item["data"] for item in kept] == [{"text": "a"}] and dropped == 3
 
 
+def test_oversized_int_drops_only_its_item() -> None:
+	reply = '{"proposals":[{"kind":"promo_copy","data":{"text":"a"}},{"kind":"promo_copy","data":{"n":' + "9" * 5000 + '}}]}'
+	value = tg.extract_reply(reply)
+	assert value is not None
+	assert tg.validate_item(value["proposals"][1], "hourly") == "int_range"
+	kept, dropped = tg.validate_proposals(value["proposals"], "hourly", "r1")
+	assert [item["data"] for item in kept] == [{"text": "a"}] and dropped == 1
+
+
 def test_caps_keep_the_first_items() -> None:
 	kept, dropped = tg.validate_proposals([_item(text=str(i)) for i in range(4)], "hourly", "r1")
 	assert [item["data"]["text"] for item in kept] == ["0", "1", "2"] and dropped == 1
@@ -249,6 +258,8 @@ claude_run_selected()
 	n="$(cat "${TG_STUB_DIR}/count" 2>/dev/null || echo 0)"
 	cp "${prompt}" "${TG_STUB_DIR}/prompt-${n}.md"
 	env > "${TG_STUB_DIR}/env-${n}.txt"
+	echo "CODEX_ISOLATION run stub=${n}" >&2
+	echo "user: UNTRUSTED_DATA: private-row-${n}" >&2
 	printf '%s\n' "${role}" "${workdir}" "${AI_ENGINE_READ_ONLY:-}" > "${TG_STUB_DIR}/args-${n}.txt"
 	if [ -f "${TG_STUB_DIR}/reply-${n}.txt" ]; then
 		cp "${TG_STUB_DIR}/reply-${n}.txt" "${out}"
@@ -359,6 +370,9 @@ def test_valid_proposals_after_one_bridge_round(stub: _Stub, tmp_path: Path) -> 
 	assert "gm" not in result.stdout + result.stderr
 	assert "kept: 2" in (tmp_path / "summary.md").read_text(encoding="utf-8")
 	assert not (tmp_path / "runtime").exists()
+	# Engine stderr stays private except the structured status lines.
+	assert "CODEX_ISOLATION run stub=0" in result.stderr and "private-row" not in result.stdout + result.stderr
+	assert "\nAI_ENGINE_WEB_SEARCH_DISABLED=true\n" in "\n" + engine_env
 
 
 @needs_curl
@@ -398,6 +412,32 @@ def test_engine_failure_emits_an_empty_array(stub: _Stub, tmp_path: Path, rc: st
 	assert result.returncode == 0
 	assert _output(output) == []
 	assert f"reason={reason}" in result.stdout
+
+
+def test_leading_hyphen_run_id_is_passed_as_a_value(tmp_path: Path) -> None:
+	result, output, stub_dir = _drive(tmp_path, None, [json.dumps({"proposals": [_item()]})], {"TG_POOL_RUN_ID": "-daily"})
+	assert result.returncode == 0, result.stderr
+	assert _output(output) == tg.validate_proposals([_item()], "hourly", "-daily")[0]
+	assert "outcome=proposals reason=valid kept=1" in result.stdout
+	# Engine stderr stays private except the structured status lines; web search is off.
+	assert "CODEX_ISOLATION run stub=0" in result.stderr and "private-row" not in result.stdout + result.stderr
+	assert "\nAI_ENGINE_WEB_SEARCH_DISABLED=true\n" in "\n" + (stub_dir / "env-0.txt").read_text(encoding="utf-8")
+
+
+def test_daily_proposals_need_a_successful_bridge_read(tmp_path: Path) -> None:
+	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7)]})
+	result, output, _ = _drive(tmp_path, None, [reply], {"TG_POOL_CADENCE": "daily"})
+	assert result.returncode == 0, result.stderr
+	assert _output(output) == []
+	assert "outcome=empty reason=no_bridge_evidence" in result.stdout
+
+
+@needs_curl
+def test_daily_proposals_after_a_bridge_read(stub: _Stub, tmp_path: Path) -> None:
+	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7)]})
+	result, output, _ = _drive(tmp_path, stub, [REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
+	assert result.returncode == 0, result.stderr
+	assert [item["kind"] for item in _output(output)] == ["user_profile_update"]
 
 
 def test_missing_engine_support_emits_an_empty_array(tmp_path: Path) -> None:
