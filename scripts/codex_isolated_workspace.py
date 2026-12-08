@@ -213,8 +213,10 @@ NPMRC_COMMENT_KEY_MARKERS = ("token", "auth", "password", "secret")
 # A URL with userinfo (`https://user:pass@host`); every quantifier stops at a
 # fixed delimiter, so the search stays linear.
 NPMRC_COMMENT_USERINFO_RE = re.compile(r"://[^/\s@]*@")
-# A pasted raw token (GitHub or npm access token shapes).
-NPMRC_COMMENT_TOKEN_RE = re.compile(r"\b(?:ghp|gho|ghs|ghu|ghr|github_pat|npm)_[a-z0-9_]{16}")
+# A pasted raw token (GitHub or npm access token shapes). An npm token is
+# `npm_` plus 36 alphanumerics, so npm config names such as
+# `npm_config_legacy_peer_deps` in prose do not match.
+NPMRC_COMMENT_TOKEN_RE = re.compile(r"\b(?:(?:ghp|gho|ghs|ghu|ghr|github_pat)_[a-z0-9_]{16}|npm_[a-z0-9]{36}\b)")
 
 
 def hidden_names():
@@ -405,6 +407,12 @@ def npmrc_comment_credential(body):
 		return True
 	if NPMRC_COMMENT_USERINFO_RE.search(body) or NPMRC_COMMENT_TOKEN_RE.search(body):
 		return True
+	# The commented key also ends at a `:` (`# npm_token: ...`), not only at `=`.
+	colon_parts = re.split(r"[=:]", body, maxsplit=1)
+	if len(colon_parts) == 2:
+		colon_key = colon_parts[0].strip()
+		if colon_key in NPMRC_NAMED_DENY_KEYS or any(marker in colon_key for marker in NPMRC_COMMENT_KEY_MARKERS):
+			return True
 	if "=" in body:
 		key, value = (part.strip() for part in body.split("=", 1))
 		if key in NPMRC_NAMED_DENY_KEYS or any(marker in key for marker in NPMRC_COMMENT_KEY_MARKERS):

@@ -317,7 +317,8 @@ import sys
 # Mirrors readonly_allowed() in codex_isolated_workspace.py (READONLY_BAD_PARTS,
 # SECRET_SUFFIXES and its secret/credential name rules); keep the two in step.
 CREDENTIAL_PARTS = {".npmrc", ".netrc", ".pypirc", ".ssh", ".aws", ".azure", ".kube", ".docker", ".config",
-	"secrets", "credentials", "secret", "credential", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+	"secrets", "credentials", "secret", "credential", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+	".git", ".codex", ".codex-workflow-src", ".codex-workflow-src-main", "__pycache__"}
 CREDENTIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
 NAME_SUFFIXES = ("_secret", "_secrets", "_credential", "_credentials", "-secret", "-secrets", "-credential", "-credentials")
 STORE_STEMS = ("secret", "secrets", "credential", "credentials")

@@ -357,6 +357,7 @@ def test_targeted_context_drops_inlined_credential_dotfiles() -> None:
 		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\n[1] src/app.py:1-2\n"
 			"--- FILE: x.py (3 bytes) ---\n\n[2] .env.local:1-1\nTOKEN=abc123secret\n--- END FILE: src/app.py ---\n", True),
 		("--- FILE: src/secret_sauce.py (6 bytes) ---\nx = 1\n--- END FILE: src/secret_sauce.py ---\n", False),
+		("--- FILE: .codex-workflow-src/scripts/x.py (6 bytes) ---\nx = 1\n", True),
 	]
 	with tempfile.TemporaryDirectory() as tmp:
 		for text, dropped in cases:
