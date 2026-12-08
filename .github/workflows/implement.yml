@@ -244,6 +244,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          # Issue #10935: inputs for the no-phase approval restore below.
+          APPROVAL_COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}
+          APPROVAL_COMMENT_USER_TYPE: ${{ github.event.comment.user.type }}
+          APPROVAL_COMMENT_AUTHOR_ASSOCIATION: ${{ github.event.comment.author_association }}
+          APPROVAL_COMMENT_AUTO_APPROVED: ${{ contains(github.event.comment.body, '[auto-approved-by-plan]') }}
+          IMPLEMENT_NO_PHASE_APPROVAL_RESTORE_ENABLED: ${{ vars.IMPLEMENT_NO_PHASE_APPROVAL_RESTORE_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true
@@ -324,9 +330,83 @@ jobs:
             echo "AI_PHASE_GATE_V1 phase=implement gate=phase_precheck reason=already_implementing outcome=skip issue=${ISSUE_NUMBER}"
             echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
           elif ! printf '%s' "${ISSUE_LABELS_JSON}" | jq -e 'index("ai:awaiting-approval") != null' >/dev/null; then
-            echo "Issue #${ISSUE_NUMBER} is not in ai:awaiting-approval phase. Skipping implementation steps."
-            echo "AI_PHASE_GATE_V1 phase=implement gate=phase_precheck reason=wrong_phase outcome=skip issue=${ISSUE_NUMBER}"
-            echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
+            # Issue #10935 (incident #10910): a trusted human /approved on an
+            # issue with no phase label at all (for example after a maintainer
+            # removed ai:scope-blocked) used to skip without any trace. When
+            # every check below passes, restore ai:awaiting-approval and
+            # continue; the first failing check names the skip reason, and any
+            # failure keeps today's skip (fail closed).
+            # Inline copy of _AI_PHASE_LABELS in scripts/label_helpers.sh: no
+            # checkout or staged support exists yet. A test pins the two equal.
+            IMPLEMENT_PRECHECK_PHASE_LABELS_JSON='["ai:done","ai:implementing","ai:awaiting-approval","ai:planning","ai:clarification","ai:validating","ai:validated","ai:validation-failed","ai:validation-fixing","ai:validation-recovery","ai:security-pass","ai:security-pass-fixing","ai:security-pass-failed","ai:ready-to-merge","ai:needs-human","ai:blocked","ai:waiting-on-dependency","ai:review-blocked","ai:implementation-failed","ai:merged","ai:closed"]'
+            IMPLEMENT_PRECHECK_STOP_LABELS_JSON='["ai:scope-blocked","ai:destructive-blocked","ai:needs-human","ai:blocked","ai:orchestrator-tracking","ai:claude-capacity-wait","ai:merge-lease-wait"]'
+            no_phase_restore_reason=""
+            no_phase_restore_no_phase=false
+            if ! printf '%s' "${ISSUE_LABELS_JSON}" | jq -e --argjson phases "${IMPLEMENT_PRECHECK_PHASE_LABELS_JSON}" 'any(.[]; . as $l | ($phases | index($l)) != null)' >/dev/null; then
+              no_phase_restore_no_phase=true
+            fi
+            if [ "${IMPLEMENT_NO_PHASE_APPROVAL_RESTORE_ENABLED:-true}" != "true" ]; then
+              no_phase_restore_reason=disabled
+            elif [ "${APPROVAL_COMMENT_USER_TYPE:-}" != "User" ] || ! [[ "${APPROVAL_COMMENT_AUTHOR_ASSOCIATION:-}" =~ ^(OWNER|MEMBER|COLLABORATOR)$ ]]; then
+              no_phase_restore_reason=untrusted_trigger
+            elif [ "${APPROVAL_COMMENT_AUTO_APPROVED:-}" != "false" ]; then
+              no_phase_restore_reason=auto_approved
+            elif [ "${no_phase_restore_no_phase}" != true ]; then
+              no_phase_restore_reason=phase_label_present
+            elif printf '%s' "${ISSUE_LABELS_JSON}" | jq -e --argjson stops "${IMPLEMENT_PRECHECK_STOP_LABELS_JSON}" 'any(.[]; . as $l | ($stops | index($l)) != null)' >/dev/null; then
+              no_phase_restore_reason=stop_label
+            else
+              # §14: the GET issues/N call above returns no comments, and
+              # "Fetch issue comments" runs only after this skip decision, so
+              # this one paginated read cannot be folded into either. It runs
+              # only for a trusted human /approved on an issue with no phase.
+              PRECHECK_COMMENTS_FILE="${RUNTIME_DIR}/precheck_comments.json"
+              if ! gh_api_retry --optional --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${PRECHECK_COMMENTS_FILE}.raw" 2>/dev/null \
+                || ! jq -se 'add // [] | if type == "array" then . else error("not an array") end' "${PRECHECK_COMMENTS_FILE}.raw" > "${PRECHECK_COMMENTS_FILE}" 2>/dev/null; then
+                no_phase_restore_reason=comments_read_failed
+              # Same trusted-plan predicate as the "Extract plan" step.
+              elif ! jq -e --arg approval_at "${APPROVAL_COMMENT_CREATED_AT:-}" '
+                  any(.[];
+                    ((.body // "") | test("(?im)^\\s*implementation\\s+plan\\b")) and
+                    ((.created_at | type) == "string") and
+                    ($approval_at != "") and
+                    (.created_at <= $approval_at) and
+                    (
+                      (
+                        (.user.type == "Bot") and
+                        ((.user.login // "") as $bot_login | ["github-actions[bot]", "codex-bot[bot]"] | index($bot_login))
+                      ) or
+                      ((.author_association // "") as $assoc | ["OWNER", "MEMBER", "COLLABORATOR"] | index($assoc))
+                    )
+                  )' "${PRECHECK_COMMENTS_FILE}" >/dev/null 2>&1; then
+                no_phase_restore_reason=no_plan
+              else
+                # §14: the label POST answers with the issue's new label list,
+                # which serves as the read-back; no separate GET is needed.
+                no_phase_restore_reason=label_restore_failed
+                no_phase_restore_meta_tmp="${ISSUE_META_FILE}.restore.tmp"
+                if NO_PHASE_RESTORE_LABELS_RESP="$(gh_api_retry --idempotent -X POST "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels" -f 'labels[]=ai:awaiting-approval' 2>/dev/null)" \
+                  && printf '%s' "${NO_PHASE_RESTORE_LABELS_RESP}" | jq -e 'type == "array" and any(.[]; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1 \
+                  && jq --argjson l "${NO_PHASE_RESTORE_LABELS_RESP}" '.labels = $l' "${ISSUE_META_FILE}" > "${no_phase_restore_meta_tmp}" 2>/dev/null \
+                  && mv -f "${no_phase_restore_meta_tmp}" "${ISSUE_META_FILE}"; then
+                  no_phase_restore_reason=""
+                fi
+                rm -f "${no_phase_restore_meta_tmp}"
+              fi
+              rm -f "${PRECHECK_COMMENTS_FILE}.raw"
+            fi
+            if [ -z "${no_phase_restore_reason}" ]; then
+              echo "::notice::Issue #${ISSUE_NUMBER} had no phase label; a trusted /approved with a trusted implementation plan restored ai:awaiting-approval."
+              echo "AI_PHASE_GATE_V1 phase=implement gate=no_phase_restore reason=trusted_plan outcome=continue issue=${ISSUE_NUMBER} comment_id=${APPROVAL_COMMENT_ID}"
+            else
+              echo "Issue #${ISSUE_NUMBER} is not in ai:awaiting-approval phase. Skipping implementation steps."
+              echo "AI_PHASE_GATE_V1 phase=implement gate=phase_precheck reason=wrong_phase outcome=skip issue=${ISSUE_NUMBER}"
+              echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
+              if [ "${no_phase_restore_no_phase}" = true ]; then
+                echo "AI_PHASE_GATE_V1 phase=implement gate=no_phase_restore reason=${no_phase_restore_reason} outcome=skip issue=${ISSUE_NUMBER} comment_id=${APPROVAL_COMMENT_ID}"
+                echo "::warning::Issue #${ISSUE_NUMBER} has no phase label, so /approved was skipped (reason=${no_phase_restore_reason}). To recover, add ai:awaiting-approval and post /approved again."
+              fi
+            fi
           fi
 
       - name: Install dependencies
