@@ -1,2 +1,2 @@
 <!-- agents: section="Stable log prefixes (contractual)" -->
-- `ISSUE_DEDUP_GATE op=invalid_reply` (`scripts/issue_dedup_gate.py`: `creator=`, `round=`, `reason=`, `excerpt=`; one line per final reply that failed the schema check, before the one retry or the fail-open create)
+- `ISSUE_DEDUP_GATE op=invalid_reply` (`scripts/issue_dedup_gate.py`: `creator=`, `round=`, `reason=`, `reply_bytes=`, `reply_sha=` (12-hex sha256 prefix; the reply text itself stays in the private context directory as `invalid-reply-<round>.txt` and never reaches the job log); one line per final reply that failed the schema check, before the one retry or the fail-open create)

@@ -649,6 +649,47 @@ def test_schema_retry_is_not_taken_on_the_last_round(tmp_path: Path, engine, mon
 	assert stats["reason"] == "not_json_object"
 
 
+def test_schema_retry_engine_failure_still_creates(tmp_path: Path, engine, capsys: pytest.CaptureFixture[str]) -> None:
+	# Only one reply is staged, so the retry's engine call fails: the batch keeps
+	# the first reply's fail-open create instead of holding.
+	candidates = [_candidate("k")]
+	bad = _verdict("k")
+	bad["extra"] = "secret-quoted-text"
+	result, stats = _run(candidates, [_reply([bad])], _base_api(candidates), tmp_path, engine)
+	assert engine.calls() == 2
+	assert (result[0]["decision"], result[0]["_outcome"]) == ("create", "invalid")
+	assert result[0]["reason"] == "invalid_reply:verdict_keys"
+	assert stats["outcome"] == "invalid" and stats["reason"] == "verdict_keys"
+	out = capsys.readouterr().out
+	assert "op=invalid_reply" in out and "reply_sha=" in out
+	assert "secret-quoted-text" not in out
+
+
+def test_schema_retry_without_time_left_is_not_taken(tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setattr(gate, "ENGINE_MIN_SECONDS", 10**6)
+	monkeypatch.setattr(gate, "run_engine", lambda prompt_file, out_file, *rest: (out_file.write_text("not json"), (True, "ok"))[1])
+	candidates = [_candidate("k")]
+	result, stats = _run(candidates, [], _base_api(candidates), tmp_path, engine)
+	assert (result[0]["decision"], result[0]["_outcome"]) == ("create", "invalid")
+	assert stats["rounds"] == 1 and stats["reason"] == "not_json_object"
+
+
+def test_schema_retry_on_the_last_call_asks_for_verdicts_only(tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setenv("ISSUE_DEDUP_GATE_MAX_READ_ROUNDS", "3")
+	candidates = [_candidate("k")]
+	api = _base_api(candidates, **{f"repos/{REPO}/issues/9861": {"number": 9861, "state": "open", "title": "same cause"}})
+	request = {"github_requests": [f"repos/{REPO}/issues/9861"]}
+	bad = _verdict("k", "duplicate", target=_target("issue", 9861))
+	bad["extra"] = "x"
+	good = _verdict("k", "duplicate", target=_target("issue", 9861))
+	result, stats = _run(candidates, [request, request, _reply([bad]), _reply([good])], api, tmp_path, engine)
+	assert result[0]["decision"] == "comment_existing"
+	assert engine.calls() == 4
+	retry = (engine.dir / "prompt-4.txt").read_text().split("YOUR LAST REPLY WAS REJECTED", 1)[1]
+	assert "No GitHub read rounds remain" in retry
+	assert "github_requests" not in retry
+
+
 @pytest.mark.parametrize("code", ["75", "76", "80", "124"])
 def test_engine_failure_holds_without_fallback_report(tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch, code: str) -> None:
 	monkeypatch.setenv("STUB_EXIT", code)
