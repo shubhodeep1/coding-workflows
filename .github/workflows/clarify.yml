@@ -2594,7 +2594,9 @@ jobs:
           # Issue #10957: post /answer first, so a failed post never leaves a
           # false "auto-posted /answer" claim on the issue. Once /answer exists
           # the phase has moved on, so a failed note only warns (failing the
-          # step would requeue /reclarify and post a second /answer).
+          # step would post a false "AI clarification workflow failed" comment
+          # and file a clarify_failed heal report although planning already
+          # started from /answer).
           gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
             -f body=$'/answer [auto-answered-by-clarify]\n\nAuto answer was posted because no human clarification was required.'
 
