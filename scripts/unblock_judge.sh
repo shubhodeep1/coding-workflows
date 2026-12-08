@@ -4166,8 +4166,21 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 				# unblock_ledger.py validate lets a delivers wait reuse a condition
 				# an ordinary hold already met; without the flag that would be an
 				# ordinary hold on a met condition, whose next check resumes the
-				# item again (the #986 re-implement loop). Post no hold then.
+				# item again (the #986 re-implement loop). Post the hold already
+				# expired instead: it cannot resume the item, but its marker keeps
+				# the scan's recent-marker throttle and MAX_HOLDS_PER_ITEM working,
+				# so the item is not re-judged on every tick.
 				if jq -e --arg c "pr_on_branch:${hold_ref}" '(.holds_met // []) | index($c) != null' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1; then
+					local met_hold_line
+					met_hold_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" hold-marker --item "${ITEM}" --kind pr_on_branch \
+						--ref "${hold_ref}" --state expired 2>/dev/null | jq -r '.marker // empty' 2>/dev/null || true)"
+					if [ -z "${met_hold_line}" ] || ! gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="## Unblock judge: \`wait\` not recorded
+
+The judge asked to wait for $(unblock_hold_description pr_on_branch "${hold_ref}"), which this item already saw met, and that pull request could not be recorded as delivering this item (${delivers_drop_reason}). Nothing is resumed; the unblock judge decides again later.
+
+${met_hold_line}" >/dev/null 2>&1; then
+						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=record_failed"
+					fi
 					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=hold_delivered ref=${hold_ref} outcome=skip reason=condition_already_met"
 					return 0
 				fi
@@ -4216,8 +4229,15 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 						if [ "$(jq -r '.state // ""' "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null)" = "open" ] \
 							&& jq -e '[.labels[]?.name] | index("ai:check-triage") == null and index("ai:orchestrator-managed") == null' \
 								"${RUNTIME_DIR}/item_recheck.json" >/dev/null 2>&1; then
-							delivered_recheck_stop="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
-								--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" 2>/dev/null | jq -r '.stop // ""' 2>/dev/null || true)"
+							local delivered_stop_json=""
+							if delivered_stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
+								--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" 2>/dev/null)"; then
+								delivered_recheck_stop="$(jq -r '.stop // ""' <<< "${delivered_stop_json}" 2>/dev/null || true)"
+							elif [ "$(jq -r '.error // ""' <<< "${delivered_stop_json}" 2>/dev/null || true)" != "no block label on this item" ]; then
+								# Like the `close` recheck: only the ledger's own "no block label"
+								# error confirms a change; any other failure keeps the hold open.
+								delivered_recheck_read="false"
+							fi
 						fi
 					fi
 					if [ -n "${delivered_recheck_stop}" ] && [ "${delivered_recheck_stop}" = "${ITEM_STOP}" ]; then

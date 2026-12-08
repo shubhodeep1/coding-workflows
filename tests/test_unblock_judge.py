@@ -9101,7 +9101,8 @@ def test_delivers_drop_names_the_cause_when_there_is_no_list(tmp_path: Path) -> 
 def test_dropped_delivers_on_an_already_met_condition_posts_no_hold(tmp_path: Path) -> None:
 	# #10881 review: validate() lets a delivers wait reuse a condition an
 	# ordinary hold met; when the shell drops the flag, an ordinary hold on that
-	# met condition would resume the item again, so no hold is posted.
+	# met condition would resume the item again, so the hold is posted already
+	# expired: its marker throttles the scan and counts toward the hold cap.
 	ordinary_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done"), BOT, "2026-10-04T10:00:00Z")
 	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
 	untrusted = json.dumps(_impl_pr_payload([], [_cross_ref_source(66, assoc="NONE")]))
@@ -9110,8 +9111,12 @@ def test_dropped_delivers_on_an_already_met_condition_posts_no_hold(tmp_path: Pa
 	assert result.returncode == 0, result.stderr
 	assert "op=hold_delivered outcome=dropped reason=pr_not_cross_referenced pr=66" in result.stdout, result.stdout
 	assert "op=hold_delivered ref=66@main outcome=skip reason=condition_already_met" in result.stdout, result.stdout
-	assert not any("ai:unblock-wait:v1" in c["body"] for c in state["comments"])
+	holds = [c["body"] for c in state["comments"] if "ai:unblock-wait:v1" in c["body"]]
+	assert len(holds) == 1, state["comments"]
+	assert holds[0].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main expired -->"
+	assert ledger.parse_holds([_comment(holds[0])], BOT, 7)[0]["state"] == "expired"
 	assert not any(c["body"].startswith("/") for c in state["comments"])
+	assert "reason=record_failed" not in result.stdout
 
 
 def test_same_run_delivers_hold_expires_when_the_item_changed(tmp_path: Path) -> None:
