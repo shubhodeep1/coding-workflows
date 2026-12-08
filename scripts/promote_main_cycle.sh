@@ -1924,17 +1924,18 @@ release_blocker_on_skip()
 # marker step ran) is retried with reason=forward_merge_landed once `stable`
 # is an ancestor of `main` again, so a forward-merge PR that lands after the
 # daily tick does not cost a day. It shares the gate-cancel cap above (no API
-# call), then reads compare/<main>...<stable> (+1 call, only for a due,
-# uncapped candidate with this marker): behind or identical continues to the
-# runner-wait check and the dispatch; any other status logs
+# call), then reads git/ref/heads/<stable> and compare/<main>...<branch sha>
+# (+2 calls, only for a due, uncapped candidate with this marker; the bare
+# name `stable` would resolve to the release tag): behind or identical
+# continues to the runner-wait check and the dispatch; any other status logs
 # outcome=forward_merge_pending; a failed read logs outcome=read_failed
-# lookup=compare (fail closed). PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED=false
+# lookup=branch or lookup=compare (fail closed). PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED=false
 # skips the marker read, so the run logs outcome=not_runner_wait as before.
 promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
 	local rc_head="" rc_cancel_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
-	local rc_fm_marker="0" rc_compare_json="" rc_compare_status=""
+	local rc_fm_marker="0" rc_compare_json="" rc_compare_status="" rc_compare_raw="" rc_stable_sha=""
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
 		echo "PROMOTE_CYCLE_RETRY outcome=disabled reason=cycle_disabled"
@@ -2047,19 +2048,30 @@ promote_cycle_retry_check()
 		if [ "${rc_reason}" = "forward_merge_landed" ]; then
 			# Issue #10886 (§14 audit): the runs listing, the jobs read and the
 			# runner-wait read this function already makes carry no branch
-			# ancestry, so this one compare read is needed. It runs after the
-			# cap so a capped candidate spends no call. behind or identical:
+			# ancestry, so these reads are needed. They run after the cap so a
+			# capped candidate spends no call. The bare name `stable` is also
+			# the release tag (an ancestor of main), so the branch tip is
+			# resolved through heads/ first (1 ref read), the same way guard 4
+			# does, and compared by SHA (1 compare read). behind or identical:
 			# the stable branch is an ancestor of main again. A failed read
 			# fails closed; the next tick or the daily schedule tries again.
+			if ! rc_stable_sha="$(resolve_stable_branch_commit)"; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=branch run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
 			rc_compare_status=""
-			if rc_compare_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${PROMOTE_CYCLE_DEFAULT_BRANCH}...${PROMOTE_CYCLE_STABLE_BRANCH}" 2>/dev/null)"; then
-				rc_compare_status="$(printf '%s' "${rc_compare_json}" | jq -r '.status // empty' 2>/dev/null | tr -cd 'a-z_' || true)"
+			rc_compare_raw=""
+			if rc_compare_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${PROMOTE_CYCLE_DEFAULT_BRANCH}...${rc_stable_sha}" 2>/dev/null)"; then
+				rc_compare_raw="$(printf '%s' "${rc_compare_json}" | jq -r '.status // empty' 2>/dev/null || true)"
+				# Sanitised copy for the log line only; the gate below matches
+				# the raw value exactly, so an unexpected status fails closed.
+				rc_compare_status="$(printf '%s' "${rc_compare_raw}" | tr -cd 'a-z_' || true)"
 			fi
 			if [ -z "${rc_compare_status}" ]; then
 				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=${rc_id} reason=${rc_reason}"
 				return 0
 			fi
-			if [ "${rc_compare_status}" != "behind" ] && [ "${rc_compare_status}" != "identical" ]; then
+			if [ "${rc_compare_raw}" != "behind" ] && [ "${rc_compare_raw}" != "identical" ]; then
 				echo "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=${rc_id} status=${rc_compare_status}"
 				return 0
 			fi

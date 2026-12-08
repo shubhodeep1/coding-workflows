@@ -144,7 +144,10 @@ if args[:1] == ["api"]:
         respond({"object": {"type": "commit", "sha": state["tag_commit"]}, "message": state.get("tag_message", "")})
     if "/compare/" in path:
         base = path.split("/compare/")[1].split("...")[0]
-        entry = state.get("compares", {}).get(base)
+        # Issue #10886: a "<base>...<head>" key wins over the base-only key,
+        # so a test can tell the stable branch SHA from the bare name.
+        full = path.split("/compare/")[1].split("?")[0]
+        entry = state.get("compares", {}).get(full, state.get("compares", {}).get(base))
         if entry == "api_error":
             save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
         if entry is None:
@@ -2395,15 +2398,19 @@ def test_retry_check_dispatches_after_the_forward_merge_lands() -> None:
 	# heads/stable; the forward-merge PR merged since, so stable is behind main.
 	for status in ("behind", "identical"):
 		proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _forward_merge_marker_jobs()},
-			"compares": {"main": {"status": status, "total_commits": 0, "files": []}}})
+			"stable_branch_sha": STABLE_BRANCH_OTHER,
+			"compares": {f"main...{STABLE_BRANCH_OTHER}": {"status": status, "total_commits": 0, "files": []}}})
 		assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=forward_merge_landed\n" in proc.stdout, proc.stdout
 		assert final["dispatches"] == [["promote-main-to-stable.yml", "--repo", "owner/repo", "--ref", "main", "-f", "cycle_retry=true"]]
 		assert "PROMOTE_CYCLE_SKIPPED" not in proc.stdout
+		# The compare head is the heads/stable tip SHA, never the bare name
+		# (which is also the release tag).
 		compares = _compare_calls(final)
-		assert len(compares) == 1 and compares[0][1] == "repos/owner/repo/compare/main...stable", compares
-		# Runs listing, jobs read, compare, runner-wait read.
+		assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/main...{STABLE_BRANCH_OTHER}", compares
+		# Runs listing, jobs read, branch ref read, compare, runner-wait read.
 		api_paths = [c for c in final["calls"] if c[:1] == ["api"]]
-		assert len(api_paths) == 4, api_paths
+		assert len(api_paths) == 5, api_paths
+		assert any(c[1] == "repos/owner/repo/git/ref/heads/stable" for c in api_paths), api_paths
 
 
 def test_retry_check_forward_merge_holds_without_dispatching() -> None:
@@ -2414,6 +2421,22 @@ def test_retry_check_forward_merge_holds_without_dispatching() -> None:
 	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=diverged\n" in proc.stdout
 	assert not final.get("dispatches")
 	assert not final.get("window_reads")
+	# The incident's state: the stable TAG is behind main while the heads/stable
+	# branch still holds the commit main lacks. Only the branch counts.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "stable_branch_sha": STABLE_BRANCH_OTHER,
+		"compares": {"main...stable": {"status": "behind", "total_commits": 0, "files": []},
+			f"main...{STABLE_BRANCH_OTHER}": {"status": "diverged", "total_commits": 1, "files": []}}})
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=diverged\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A failed branch ref read fails closed and spends no compare read.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "stable_branch_error": True, "compares": behind})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=branch run=880 reason=forward_merge_landed\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+	# An unexpected status is matched exactly, so it never counts as behind.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": {"status": "behind2", "total_commits": 0, "files": []}}})
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
 	# A failed compare read fails closed.
 	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": "api_error"}})
 	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=880 reason=forward_merge_landed\n" in proc.stdout
