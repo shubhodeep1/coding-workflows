@@ -695,7 +695,7 @@ def test_hand_overs_add_a_scanned_label_or_failed_state() -> None:
 	assert text.count('unblock_handover_judge_output "unparseable"') == 1
 	assert text.count("unblock_handover_merge_deferral ") == 2
 	review = expanded_review_autofix_text()
-	assert "llm_failed*|json_parse_failed*|missing_followup_details|merged_pr_unsafe_action|auto_merge_disabled)" in review
+	assert "llm_failed*|json_parse_failed*|missing_followup_details|merged_pr_unsafe_action|auto_merge_disabled|fix_no_changes_exhausted)" in review
 	heal = (ROOT / "scripts/workflow_failure_heal_intake.sh").read_text(encoding="utf-8")
 	assert 'gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${SOURCE_REPO}" --add-label "${ESCALATED_LABEL}"' in heal
 

@@ -1289,6 +1289,103 @@ def _clean_text(value: object, field: str, required: bool) -> str:
 	return text[:MAX_TEXT]
 
 
+def _clean_text_word_cut(value: str) -> str:
+	"""`_clean_text` for a descope's follow-up text (#10772): cut at MAX_TEXT on a word boundary.
+
+	The cut falls on the last space within the cap when there is one, so an
+	issue reference such as `#10585` is never split into `#1058`; a single
+	token longer than the cap is still hard-cut.
+	"""
+	text = " ".join(_strip_comment_delimiters(value).split())
+	if len(text) <= MAX_TEXT:
+		return text
+	window = text[: MAX_TEXT + 1]
+	if " " not in window:
+		return text[:MAX_TEXT]
+	return window.rsplit(" ", 1)[0]
+
+
+# Issue references kept by `_clean_dropped_scope`, as whole tokens: an issue
+# URL, `owner/repo#N` or `#N`, so a cross-repository reference is never
+# re-emitted as a bare local `#N` (#10772 review). A `#N` that is the label of
+# a Markdown link (`[#42](https://github.com/acme/other/issues/42)`) is not a
+# reference of its own: the link destination names the issue.
+_DROPPED_SCOPE_REF_RE = re.compile(
+	r"https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+(?![0-9A-Za-z_])|(?:[\w.-]+/[\w.-]+)?#[0-9]+(?![0-9A-Za-z_]|\]\()"
+)
+
+
+def _trim_cut_reference(head: str, rest: str) -> str:
+	"""Drop the digits of a reference a plain slice cut in two (`#10585` -> `#105`), so it is not read as another issue."""
+	if rest[:1].isalnum() or rest[:1] == "_":
+		# \Z, not $: `$` also matches before a trailing newline, which would
+		# trim a complete reference such as "#105\n".
+		return re.sub(r"(#|/issues/)[0-9]+\Z", r"\1", head)
+	return head
+
+
+def _clean_dropped_scope(value: str) -> str:
+	"""`_clean_text_word_cut` for `dropped_scope` that keeps every issue reference (#10772 review).
+
+	The follow-up exists to name the dropped child issues, so when the word cut
+	at MAX_TEXT would lose a reference (`#N`, `owner/repo#N` or an issue URL),
+	the text is cut at half the cap instead and the lost references follow as
+	`(also: #a #b)`, whole references only, within MAX_TEXT.
+	"""
+	# Bound the model-supplied input before the reference scans (#10772
+	# review): the cut keeps at most MAX_TEXT characters anyway.
+	value = _trim_cut_reference(value[: MAX_TEXT * 8], value[MAX_TEXT * 8 :])
+	cut = _clean_text_word_cut(value)
+	text = " ".join(_strip_comment_delimiters(value).split())
+	kept = set(_DROPPED_SCOPE_REF_RE.findall(cut))
+	if cut == text or all(ref in kept for ref in _DROPPED_SCOPE_REF_RE.findall(text)):
+		return cut
+	# Here the text is longer than MAX_TEXT, so it is longer than half the cap.
+	window = text[: MAX_TEXT // 2 + 1]
+	head = window.rsplit(" ", 1)[0] if " " in window else _trim_cut_reference(text[: MAX_TEXT // 2], text[MAX_TEXT // 2 :])
+	head_refs = set(_DROPPED_SCOPE_REF_RE.findall(head))
+	refs: list[str] = []
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(text)):
+		if ref in head_refs:
+			continue
+		if len(head) + len(" (also: )") + len(" ".join(refs + [ref])) > MAX_TEXT:
+			break
+		refs.append(ref)
+	return f"{head} (also: {' '.join(refs)})" if refs else cut
+
+
+DROPPED_SCOPE_REFS_ONLY_PREFIX = "Dropped child issues (description withheld by the sandbox check):"
+
+
+def _dropped_scope_refs_only(value: str) -> str:
+	"""Fixed text naming only the issue references of `value`, within MAX_TEXT, else "" (#10772 review).
+
+	Used when the description matches a sandbox pattern: the references are
+	what the follow-up needs to trace the dropped work. The result is checked
+	again and is "" when it still matches or names no reference.
+	"""
+	refs: list[str] = []
+	bounded = _trim_cut_reference(value[: MAX_TEXT * 8], value[MAX_TEXT * 8 :])
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(bounded)):
+		# A reference whose own text matches a sandbox pattern (for example
+		# `yarnpkg/yarn#9`) is left out alone, so it cannot drop the others.
+		try:
+			_check_sandbox_instructions(f"{DROPPED_SCOPE_REFS_ONLY_PREFIX} {ref}")
+		except UsageError:
+			continue
+		if len(DROPPED_SCOPE_REFS_ONLY_PREFIX) + len(" ".join(refs + [ref])) + 1 > MAX_TEXT:
+			break
+		refs.append(ref)
+	if not refs:
+		return ""
+	text = f"{DROPPED_SCOPE_REFS_ONLY_PREFIX} {' '.join(refs)}"
+	try:
+		_check_sandbox_instructions(text)
+	except UsageError:
+		return ""
+	return text
+
+
 def _clean_path(value: object) -> str:
 	if not isinstance(value, str):
 		raise UsageError("override paths must be strings")
@@ -1438,6 +1535,17 @@ def validate(
 		normalised["terminal_reason"] = str(decision["terminal_reason"])
 	if name in ("retry_budget", "descope", "reissue", "accept_with_followup"):
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+	# Issue #10772: a project descope names the scope it drops so the actions
+	# planner can file a follow-up. Optional and fail open: a missing, empty or
+	# non-string value is ignored and never refuses the verdict.
+	# Both feed the follow-up issue body, so they are cut on a word boundary
+	# rather than by `_clean_text`'s plain slice, which could split a reference.
+	if name == "descope":
+		normalised["reason"] = _clean_text_word_cut(verdict["reason"])
+	if name == "descope" and isinstance(verdict.get("dropped_scope"), str):
+		dropped_scope = _clean_dropped_scope(verdict["dropped_scope"])
+		if dropped_scope:
+			normalised["dropped_scope"] = dropped_scope
 	if name == "auto_answer":
 		normalised["answer"] = _clean_text(verdict.get("answer"), "answer", True)
 	if name == "override_guard":
@@ -1534,6 +1642,21 @@ def validate(
 	# written for a person and `answer` is a reply, neither runs in the sandbox.
 	if sandbox_check and name in SANDBOX_CHECKED_VERDICTS:
 		_check_sandbox_instructions(normalised.get("instructions", ""))
+		# #10772 review: a descope's dropped_scope becomes the follow-up issue's
+		# specification, so it gets the same check as accept_with_followup's
+		# instructions. The field is optional and fail open: a match never
+		# refuses an otherwise valid descope (also when
+		# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED is off). The description is
+		# replaced by a fixed text that keeps only its child issue references,
+		# so the follow-up is still filed; only without any reference is the
+		# field dropped (the planner then logs dropped_scope_missing).
+		if normalised.get("dropped_scope"):
+			try:
+				_check_sandbox_instructions(normalised["dropped_scope"])
+			except UsageError:
+				normalised["dropped_scope"] = _dropped_scope_refs_only(normalised["dropped_scope"])
+				if not normalised["dropped_scope"]:
+					normalised.pop("dropped_scope", None)
 	# Issue #10754: a PR item's retry_budget is a review dispatch, so its
 	# instructions must not need the review editor to write an excluded path.
 	if sandbox_check and name == "retry_budget" and isinstance(pr_head, dict):

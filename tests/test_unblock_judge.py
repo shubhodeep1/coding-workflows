@@ -223,10 +223,13 @@ def test_decide_cli_reads_the_item_cap_variable(tmp_path: Path) -> None:
 
 def test_workflows_forward_the_item_cap_variable() -> None:
 	line = "UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}"
-	for name, expected in (("orchestrate_poll.yml", 3), ("unblock_judge.yml", 1)):
+	# orchestrate_poll.yml forwards the digest switch to one more step than the
+	# item cap: the idle standalone_pr_sweeps step, whose stuck auto-merge pass
+	# parks PRs in the needs-human digest (#10791).
+	for name, expected, digest_expected in (("orchestrate_poll.yml", 3, 4), ("unblock_judge.yml", 1, 1)):
 		text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 		assert text.count(line) == expected, name
-		assert text.count("NEEDS_HUMAN_DIGEST_ENABLED: ${{") == expected, name
+		assert text.count("NEEDS_HUMAN_DIGEST_ENABLED: ${{") == digest_expected, name
 
 
 def test_project_cap_leaves_only_close() -> None:
@@ -1089,6 +1092,218 @@ def test_descope_files_a_standalone_fixup_or_asks_the_poller_for_a_project() -> 
 	assert project_child[0]["op"] == "comment" and project_child[0]["issue"] == 40
 	assert project_child[0]["body"].startswith("<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 -->")
 
+
+
+# --- #10772: a project descope files a follow-up for the scope it drops ------
+
+_DESCOPE_AUTO_CLOSE_CHECK_RE = re.compile(
+	r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*(?:(?:[\w.-]+/[\w.-]+)?#\d+|https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+)",
+	re.I,
+)
+
+
+def _descope_followups(ops: list[dict]) -> list[dict]:
+	return [op for op in ops if op["op"] == "create_issue" and op["title"].startswith("Follow-up to #")]
+
+
+def test_project_descope_with_dropped_scope_files_one_followup(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	scope = "Phase 4 (#12) JUDGE_INTERIM on the Claude pool"
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx(tracking=40))
+	assert ops[0]["op"] == "comment" and ops[0]["issue"] == 40
+	assert ops[0]["body"].startswith("<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 -->")
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1 and len(ops) == 2
+	followup = created[0]
+	assert followup["title"] == "Follow-up to #7: T"
+	assert followup["wait_on"] is None and followup["labels"] == []
+	assert "Refs #40" in followup["body"] and scope in followup["body"]
+	# #10772 review: the source item is named in a line the scope guard's origin walk reads.
+	assert "\n- Source issue: #7\n" in followup["body"]
+	ftsg_spec = importlib.util.spec_from_file_location("ftsg_10772_origin", ROOT / "scripts" / "files_touched_scope_guard.py")
+	ftsg = importlib.util.module_from_spec(ftsg_spec)
+	ftsg_spec.loader.exec_module(ftsg)
+	assert ftsg.origin_references(followup["body"])[0] == [7]
+	assert "Descope reason: because" in followup["body"]
+	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(followup["body"])
+	assert "UNBLOCK_DESCOPE_FOLLOWUP item=7 tracking=40 outcome=filed reason=none" in capsys.readouterr().err
+	project = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx("project", "project-failed"))
+	project_followups = _descope_followups(project)
+	assert len(project_followups) == 1 and project_followups[0]["body"].splitlines()[-1] == "Refs #7"
+	pr = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx("pr", tracking=40))
+	pr_followups = _descope_followups(pr)
+	assert len(pr_followups) == 1
+	assert "Refs #40" in pr_followups[0]["body"] and "<!-- ai:unblock-provenance:v1 source_pr=7 " in pr_followups[0]["body"]
+
+
+def test_project_descope_followup_neutralises_auto_close_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	verdict = _verdict("descope", instructions="drop it", dropped_scope="fixes #40 and closed #12, Resolves: acme/app#9", reason="fix #40 now")
+	body = _descope_followups(actions.plan(verdict, _ctx(tracking=40)))[0]["body"]
+	assert "#40 and #12, acme/app#9" in body and "Descope reason: #40 now" in body
+	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(body)
+	assert actions._strip_descope_auto_close("Fixes fix #1#2") == "#1#2"
+	assert actions._descope_followup_text("a <!<!---- b --> c") == "a b c"
+	assert "<!--" not in actions._descope_followup_text("<!fix --/r#1 rest")
+	# #10772 review: a keyword that ends a repository name stays part of the reference.
+	assert actions._strip_descope_auto_close("acme/build-fix#42, acme/fix#7, x.fix#3 and fixes #5") == (
+		"acme/build-fix#42, acme/fix#7, x.fix#3 and #5")
+	# A keyword that starts an owner or repository name stays part of the reference.
+	assert actions._strip_descope_auto_close("fix-tools/widget#42, fix.io/x#1 and Fixes: #6") == (
+		"fix-tools/widget#42, fix.io/x#1 and #6")
+
+
+def test_standalone_descope_ops_unchanged_by_dropped_scope(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	baseline = actions.plan(_verdict("descope", instructions="drop it"), _ctx())
+	with_scope = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), _ctx())
+	assert with_scope == baseline and len(baseline) == 1 and baseline[0]["wait_on"] == 7
+	assert "UNBLOCK_DESCOPE_FOLLOWUP" not in capsys.readouterr().err
+
+
+def test_project_descope_without_dropped_scope_keeps_ops_and_warns(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	expected = actions._fixup_ops(_ctx(tracking=40), _verdict("descope", instructions="drop it"), "descope")
+	for extra in ({}, {"dropped_scope": ""}, {"dropped_scope": "   "}, {"dropped_scope": ["#12"]}, {"dropped_scope": 12}):
+		ops = actions.plan(_verdict("descope", instructions="drop it", **extra), _ctx(tracking=40))
+		assert ops == expected and [op["op"] for op in ops] == ["comment"]
+		assert "UNBLOCK_DESCOPE_FOLLOWUP item=7 tracking=40 outcome=skipped reason=dropped_scope_missing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", " False "])
+def test_descope_followup_switch_off_keeps_ops(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, value: str) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	baseline = actions.plan(_verdict("descope", instructions="drop it"), _ctx(tracking=40))
+	capsys.readouterr()
+	monkeypatch.setenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", value)
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), _ctx(tracking=40))
+	assert ops == baseline
+	assert "outcome=disabled reason=switch_off" in capsys.readouterr().err
+	assert actions._descope_followup_enabled({}) and actions._descope_followup_enabled({"UNBLOCK_DESCOPE_FOLLOWUP_ENABLED": "yes"})
+
+
+def test_security_issue_project_descope_files_no_followup(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	ctx = _ctx(tracking=40, labels=["ai:blocked", "ai:security"])
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), ctx)
+	assert not _descope_followups(ops)
+	assert "reason=security_issue" in capsys.readouterr().err
+
+
+def test_project_descope_followup_keeps_long_scope_and_never_splits_a_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Review of #10772: the follow-up kept only 300 characters, so `#10585` could become `#10`.
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	scope = ("x" * 295) + " #10585 phase 4 and #10586 phase 5"
+	body = _descope_followups(actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx(tracking=40)))[0]["body"]
+	assert f"Dropped scope: {scope}" in body
+	long_scope = ("word " * 239) + "#10585"
+	cut = actions._descope_followup_text(long_scope)
+	assert len(cut) <= actions.DESCOPE_FOLLOWUP_TEXT_MAX and not cut.endswith("#10") and "#10585" not in cut
+	assert actions._descope_followup_text("a" * 5000) == "a" * actions.DESCOPE_FOLLOWUP_TEXT_MAX
+
+
+def test_validated_project_descope_followup_never_splits_a_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Review of #10772: the ledger's plain 1200-character slice ran before the
+	# planner's word-boundary cut, so `#10585` reached the follow-up as `#1058`.
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	long_text = ("word " * 239) + "#10585"
+	assert len(long_text) == ledger.MAX_TEXT + 1
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	validated = ledger.validate({"verdict": "descope", "reason": long_text, "instructions": "i", "dropped_scope": long_text}, decision, "o/r")
+	assert len(validated["reason"]) <= ledger.MAX_TEXT and validated["reason"].endswith("word") and "#1058" not in validated["reason"]
+	# #10772 review: the cut keeps every child reference of dropped_scope, whole.
+	assert len(validated["dropped_scope"]) <= ledger.MAX_TEXT and validated["dropped_scope"].endswith("word (also: #10585)")
+	body = _descope_followups(actions.plan(validated, _ctx(tracking=40)))[0]["body"]
+	assert "(also: #10585)" in body and "Refs #40" in body
+	# References that survive the full cut keep the plain word cut.
+	early = "#12 " + ("word " * 300)
+	assert ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": early}, decision, "o/r")["dropped_scope"] == (
+		ledger._clean_text_word_cut(early))
+	many = " ".join(["word"] * 300 + [f"#{n}" for n in range(10000, 10400)])
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": many}, decision, "o/r")["dropped_scope"]
+	assert len(kept) <= ledger.MAX_TEXT and kept.endswith(")") and "#10000" in kept
+	assert all(len(ref) == 6 for ref in re.findall(r"#[0-9]+", kept))
+	other = ledger.validate({"verdict": "reissue", "reason": long_text, "instructions": "i"}, decision, "o/r")
+	assert other["reason"] == long_text[: ledger.MAX_TEXT]
+
+
+def test_mixed_project_descope_files_followup_after_heal_report(harness_env) -> None:
+	# Review of #10772: a failed follow-up create must not skip the heal report.
+	harness_env.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	ctx = _ctx(stop="validation-failed", labels=["ai:validation-failed", "ai:harness-broken"], tracking=40)
+	verdict = _verdict("descope", stop="validation-failed", target_repo="consumer", instructions="Drop the check in src/app.py and fix validation/x.sh", dropped_scope="#12 phase 4")
+	ops = actions.plan(verdict, ctx)
+	heal_index = next(index for index, op in enumerate(ops) if op["op"] == "heal_report")
+	assert ops[-1]["op"] == "create_issue" and ops[-1]["title"].startswith("Follow-up to #7")
+	assert heal_index < len(ops) - 1
+
+
+def test_sandbox_check_covers_descope_dropped_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	# #10772 review: dropped_scope is the follow-up's specification, but it is
+	# optional and fail open: a sandbox match keeps the descope (also with
+	# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED off) and keeps only the child issue
+	# references in a fixed text, so the follow-up is still filed.
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "Remove the check.", "dropped_scope": "#12 added Yarn lockfile validation, acme/app#9 too"}
+	kept = ledger.validate(verdict, SANDBOX_DECISION, "o/r", sandbox_check=True)
+	assert kept["instructions"] == "Remove the check."
+	assert kept["dropped_scope"] == ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12 acme/app#9"
+	body = _descope_followups(actions.plan(kept, _ctx(tracking=40)))[0]["body"]
+	assert "#12 acme/app#9" in body and "Refs #40" in body
+	# Without any reference the field is dropped (the planner logs dropped_scope_missing).
+	no_refs = ledger.validate(dict(verdict, dropped_scope="phase 4: run pip install requests"), SANDBOX_DECISION, "o/r", sandbox_check=True)
+	assert "dropped_scope" not in no_refs
+	ok = dict(verdict, dropped_scope="#12 phase 4 (JUDGE_INTERIM on the Claude pool)")
+	assert ledger.validate(ok, SANDBOX_DECISION, "o/r", sandbox_check=True)["dropped_scope"] == ok["dropped_scope"]
+	# The instructions check still refuses the verdict.
+	with pytest.raises(ledger.UsageError, match="^sandbox_incompatible:package_install$"):
+		ledger.validate(dict(ok, instructions="run pip install requests"), SANDBOX_DECISION, "o/r", sandbox_check=True)
+
+
+def test_dropped_scope_references_end_at_a_token_boundary() -> None:
+	# A hex colour such as `#2563eb` is not an issue reference.
+	assert ledger._DROPPED_SCOPE_REF_RE.findall("#12 theme color #2563eb, https://github.com/o/r/issues/7x") == ["#12"]
+	# One reference whose repository name matches a sandbox pattern is left out alone.
+	assert ledger._dropped_scope_refs_only("#12 phase 4; see yarnpkg/yarn#9 and acme/app#3") == (
+		ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12 acme/app#3")
+	# A plain slice that cuts a reference's digits never yields another issue number.
+	assert ledger._trim_cut_reference("see #105", "85 more") == "see #"
+	assert ledger._trim_cut_reference("see #105", " more") == "see #105"
+	# `$` would also match before a trailing newline; a complete reference stays.
+	assert ledger._trim_cut_reference("see #105\n", "85 more") == "see #105\n"
+	# The MAX_TEXT * 8 input bound cuts inside the digits of `#10585` (head ends `#105`).
+	straddling = "#12 " + ("x" * 9591) + " #10585"
+	assert straddling[: ledger.MAX_TEXT * 8].endswith(" #105")
+	assert ledger._dropped_scope_refs_only(straddling) == ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12"
+	assert ledger._clean_dropped_scope(straddling) == "#12"
+	# #10772 review: a Markdown link's `#N` label is not a second, local reference.
+	assert ledger._DROPPED_SCOPE_REF_RE.findall("[#42](https://github.com/acme/other/issues/42) and #12") == [
+		"https://github.com/acme/other/issues/42", "#12"]
+
+
+def test_dropped_scope_cut_keeps_cross_repo_references_whole() -> None:
+	# #10772 review: a lost `owner/repo#N` or issue URL is kept whole, never as a bare local `#N`.
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	text = ("word " * 240) + "acme/app#42 https://github.com/o/r/issues/7"
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": text}, decision, "o/r")["dropped_scope"]
+	assert len(kept) <= ledger.MAX_TEXT and kept.endswith("(also: acme/app#42 https://github.com/o/r/issues/7)")
+	local = "acme/app#42 " + ("word " * 240) + "#42"
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": local}, decision, "o/r")["dropped_scope"]
+	assert kept.startswith("acme/app#42 ") and kept.endswith("(also: #42)")
+
+
+def test_validate_keeps_dropped_scope_for_descope_only() -> None:
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": " <!-- x -->  Phase\n4 (#12) "}, decision, "o/r")
+	assert kept["dropped_scope"] == "x Phase 4 (#12)"
+	capped = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": "a" * 5000}, decision, "o/r")
+	assert len(capped["dropped_scope"]) == ledger.MAX_TEXT
+	for bad in ("", "   ", None, 12, ["#12"], {"a": 1}):
+		result = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": bad}, decision, "o/r")
+		assert "dropped_scope" not in result
+	for name in ("reissue", "accept_with_followup", "retry_budget"):
+		result = ledger.validate({"verdict": name, "reason": "r", "instructions": "i", "dropped_scope": "#12"}, decision, "o/r")
+		assert "dropped_scope" not in result
 
 @pytest.mark.parametrize("name", ["descope", "operator_step"])
 def test_trusted_pr_fixup_targets_an_ai_issue_head_branch(name: str) -> None:
@@ -6387,7 +6602,8 @@ def _assert_no_wait_nothing_to_implement_closed(result, state) -> None:
 
 
 @pytest.mark.parametrize("case", ["verify_false_padded", "verify_off", "close_disabled", "untrusted_marker", "other_issue",
-	"marker_not_last", "stale_marker", "single_block_failed_verify", "single_block_no_note", "note_in_reason_only", "newer_plan", "project_item", "no_marker"])
+	"marker_not_last", "stale_marker", "single_block_failed_verify", "single_block_no_note", "note_in_reason_only", "newer_plan", "project_item", "no_marker",
+	"single_block_env_red_verify", "single_block_failed_detail_verify"])
 def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) -> None:
 	item, env, comments = ISSUE, {}, _verified_noop_comments()
 	if case == "verify_false_padded":
@@ -6422,6 +6638,20 @@ def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) ->
 	elif case == "project_item":
 		item = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
 		env["FAKE_GH_PROJECT_COMMENTS"] = _project_comments_for_item(7)
+	elif case in ("single_block_env_red_verify", "single_block_failed_detail_verify"):
+		# #10720 (AUD-001): the env_red note and the failed note with a detail never carry the
+		# pass phrase, so an older trusted marker does not vouch for that block either.
+		if case == "single_block_env_red_verify":
+			note = (
+				"\n\nVerify: 1 listed test(s) also fail in the gate container on the planning ref (pre_existing);"
+				" this does not show missing work; the block stays."
+			)
+		else:
+			note = "\n\nVerify: 1 listed test(s) did not all pass on the planning ref (failed: regression); the block stays."
+		comments = [
+			_comment("Already implemented.\n\n" + VERIFIED_NOOP_MARKER, BOT, "2026-09-01T08:00:00Z"),
+			_comment(NOTHING_TO_IMPLEMENT_BLOCK + note, BOT, "2026-10-04T09:00:00Z"),
+		]
 	else:
 		comments = [_comment(NOTHING_TO_IMPLEMENT_BLOCK, BOT, "2026-10-04T09:00:00Z")]
 	result, state = _verified_judge(tmp_path, item, comments, **env)
@@ -6437,6 +6667,14 @@ def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) ->
 		assert "op=nothing_to_implement" not in result.stdout, result.stdout
 		assert not _closed_completed(state)
 		# Today's flow: the model verdict is recorded as usual.
+		assert any("verdict=retry_budget" in comment["body"] for comment in state["comments"]), result.stdout + result.stderr
+	elif case in ("single_block_failed_verify", "single_block_failed_detail_verify"):
+		# #10728 (AUD-001 part 2): the no-wait close holds a block whose verify
+		# failed, so the item gets a normal judge round instead of a blind close.
+		assert "fixup=none op=nothing_to_implement outcome=skip reason=verify_failed" in result.stdout, result.stdout + result.stderr
+		assert "op=nothing_to_implement outcome=closed" not in result.stdout, result.stdout
+		assert not any(comment["body"].endswith(NO_WAIT_NOTHING_TO_IMPLEMENT_MARKER) for comment in state["comments"])
+		assert not _closed_completed(state)
 		assert any("verdict=retry_budget" in comment["body"] for comment in state["comments"]), result.stdout + result.stderr
 	else:
 		# No fix-up wait exists, so the #9946 no-wait close (which does not read
@@ -6505,6 +6743,122 @@ def test_done_wait_before_nothing_to_implement_block_still_closes(tmp_path: Path
 	result, state = _judge(tmp_path, ISSUE, comments=comments, verdict=RETRY_VERDICT)
 	_assert_no_wait_nothing_to_implement_closed(result, state)
 	assert "fixup=50 op=nothing_to_implement" not in result.stdout
+
+
+# #10728 (AUD-001 part 2): the #9946 no-wait close reads the `Verify: ` note of
+# the newest trusted block (scripts/plan_nothing_to_implement_verify.sh writes
+# it). A failed or timeout note is judged, not closed; env_red, no_tests, the
+# pass note and no note keep today's close.
+NTI_VERIFY_NOTE_FAILED_REGRESSION = "Verify: 2 listed test(s) did not all pass on the planning ref (failed: regression); the block stays."
+NTI_VERIFY_NOTE_FAILED_BARE = "Verify: 2 listed test(s) did not all pass on the planning ref (failed); the block stays."
+NTI_VERIFY_NOTE_TIMEOUT = "Verify: 2 listed test(s) did not all pass on the planning ref (timeout); the block stays."
+NTI_VERIFY_NOTE_TIMEOUT_DETAIL = "Verify: 2 listed test(s) did not all pass on the planning ref (timeout: gate_timeout); the block stays."
+NTI_VERIFY_NOTE_ENV_RED = (
+	"Verify: 2 listed test(s) also fail in the gate container on the planning ref (pre_existing);"
+	" this does not show missing work; the block stays."
+)
+NTI_VERIFY_NOTE_NO_TESTS = "Verify: no tests found in the plan's ACCEPTANCE lines or the issue body; the block stays."
+NTI_VERIFY_HOLD_LOG = "UNBLOCK_JUDGE item=7 kind=issue stop=blocked fixup=none op=nothing_to_implement outcome=skip reason=verify_failed"
+
+
+def _nti_block_with_note(note: str, login: str = BOT, created_at: str = "2026-10-04T09:00:00Z") -> dict:
+	return _comment(NOTHING_TO_IMPLEMENT_BLOCK + ("\n\n" + note if note else ""), login, created_at)
+
+
+def _assert_failed_verify_judged(result, state) -> None:
+	assert NTI_VERIFY_HOLD_LOG in result.stdout, result.stdout + result.stderr
+	assert "verdict=retry_budget" in result.stdout, result.stdout + result.stderr
+	assert "op=nothing_to_implement outcome=closed" not in result.stdout, result.stdout
+	assert not any(comment["body"].endswith(NO_WAIT_NOTHING_TO_IMPLEMENT_MARKER) for comment in state["comments"])
+	assert not _closed_completed(state)
+
+
+@pytest.mark.parametrize("note", [NTI_VERIFY_NOTE_FAILED_REGRESSION, NTI_VERIFY_NOTE_FAILED_BARE, NTI_VERIFY_NOTE_TIMEOUT, NTI_VERIFY_NOTE_TIMEOUT_DETAIL],
+	ids=["failed_regression", "failed_bare", "timeout", "timeout_detail"])
+def test_no_wait_nothing_to_implement_failed_verify_is_judged_not_closed(tmp_path: Path, note: str) -> None:
+	result, state = _judge(tmp_path, ISSUE, comments=[_nti_block_with_note(note)], verdict=RETRY_VERDICT)
+	_assert_failed_verify_judged(result, state)
+
+
+@pytest.mark.parametrize("case", ["env_red", "no_tests", "no_verify_line", "pass_note_without_marker", "older_failed_newer_env_red", "untrusted_failed_note", "failed_phrase_off_verify_line"])
+def test_no_wait_nothing_to_implement_close_keeps_closing_without_a_failed_verify(tmp_path: Path, case: str) -> None:
+	if case == "env_red":
+		comments = [_nti_block_with_note(NTI_VERIFY_NOTE_ENV_RED)]
+	elif case == "no_tests":
+		comments = [_nti_block_with_note(NTI_VERIFY_NOTE_NO_TESTS)]
+	elif case == "no_verify_line":
+		comments = [_nti_block_with_note("")]
+	elif case == "pass_note_without_marker":
+		comments = [_nti_block_with_note(VERIFIED_PASS_NOTE)]
+	elif case == "older_failed_newer_env_red":
+		# Only the newest trusted block counts.
+		comments = [
+			_nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION, created_at="2026-10-04T08:00:00Z"),
+			_nti_block_with_note(NTI_VERIFY_NOTE_ENV_RED, created_at="2026-10-04T09:00:00Z"),
+		]
+	elif case == "untrusted_failed_note":
+		# A block with a failed note from another login is ignored.
+		comments = [
+			_nti_block_with_note(NTI_VERIFY_NOTE_NO_TESTS, created_at="2026-10-04T09:00:00Z"),
+			_nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION, login="someone-else", created_at="2026-10-04T10:00:00Z"),
+		]
+	else:
+		# The failed phrase not on its own `Verify: ` line (model-derived text) does not hold.
+		comments = [_nti_block_with_note("Note: 2 listed test(s) did not all pass on the planning ref (failed: regression).")]
+	result, state = _judge(tmp_path, ISSUE, comments=comments, verdict=RETRY_VERDICT)
+	assert "reason=verify_failed" not in result.stdout, result.stdout
+	_assert_no_wait_nothing_to_implement_closed(result, state)
+
+
+@pytest.mark.parametrize("value", [" False ", "false", "FALSE", "nope", ""])
+def test_no_wait_nothing_to_implement_failed_verify_hold_switch_off_closes(tmp_path: Path, value: str) -> None:
+	comments = [_nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION)]
+	result, state = _judge(tmp_path, ISSUE, comments=comments, verdict=RETRY_VERDICT,
+		UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED=value)
+	if value.strip().lower() == "false":
+		# Off keeps today's blind close exactly.
+		assert "reason=verify_failed" not in result.stdout, result.stdout
+		_assert_no_wait_nothing_to_implement_closed(result, state)
+	else:
+		# Anything else (including an invalid or empty value) keeps the hold on.
+		_assert_failed_verify_judged(result, state)
+
+
+def test_done_wait_before_failed_verify_nothing_to_implement_block_is_judged(tmp_path: Path) -> None:
+	wait = _comment("Fix-up #50 merged; the unblock judge posted a resume command.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->", BOT, "2026-10-04T03:49:00Z")
+	wait["id"] = 123
+	comments = [wait, _nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION, created_at="2026-10-04T07:46:00Z")]
+	result, state = _judge(tmp_path, ISSUE, comments=comments, verdict=RETRY_VERDICT)
+	_assert_failed_verify_judged(result, state)
+	assert "fixup=50 op=nothing_to_implement" not in result.stdout
+
+
+def test_failed_verify_hold_leaves_fixup_verified_and_orchestrator_closes_unchanged(tmp_path: Path) -> None:
+	for sub in ("fixup", "verified", "orchestrator"):
+		(tmp_path / sub).mkdir()
+	# Fix-up wait call: a merged fix-up still closes, whatever the block's Verify note says.
+	block = NOTHING_TO_IMPLEMENT_BLOCK + "\n\n" + NTI_VERIFY_NOTE_FAILED_REGRESSION
+	result, state = _judge(tmp_path / "fixup", ISSUE, comments=_nothing_to_implement_comments(block), issues=MERGED_FIXUP)
+	assert "fixup=50 op=nothing_to_implement outcome=closed" in result.stdout, result.stdout + result.stderr
+	assert "reason=verify_failed" not in result.stdout
+	assert _closed_completed(state)
+	# Verified mode: the pass note plus the trusted marker still closes as verified_noop.
+	result, state = _verified_judge(tmp_path / "verified")
+	assert "fixup=none op=nothing_to_implement outcome=closed reason=verified_noop" in result.stdout, result.stdout + result.stderr
+	assert "reason=verify_failed" not in result.stdout
+	assert _closed_completed(state)
+	# Orchestrator close: a tracked item with a failed note still closes through its own helper.
+	result, state = _judge(tmp_path / "orchestrator", ORCHESTRATOR_NOTHING_TO_IMPLEMENT_ITEM, comments=[_nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION)],
+		verdict=RETRY_VERDICT, **_orchestrator_nothing_to_implement_env())
+	assert "fixup=none tracking=40 op=nothing_to_implement_orchestrator outcome=closed" in result.stdout, result.stdout + result.stderr
+	assert "reason=verify_failed" not in result.stdout
+	assert _closed_completed(state)
+
+
+def test_failed_verify_hold_switch_and_log_contract_are_in_the_script() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	assert '"${UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED:-true}"' in text
+	assert "#      UNBLOCK_JUDGE item= kind= stop= fixup=none op=nothing_to_implement outcome=skip reason=verify_failed\n" in text
 
 
 @pytest.mark.parametrize("case", ["other_reason", "untrusted_block", "newer_other_block", "newer_plan", "disabled", "project_item", "managed_no_tracking_line", "open_wait", "done_wait_after_block"])
