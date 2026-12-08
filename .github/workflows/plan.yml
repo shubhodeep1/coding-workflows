@@ -3703,6 +3703,9 @@ jobs:
           # Read as ${PLAN_STEP_REPO} so the run: body carries no expression
           # (tests/test_workflow_file_size_limit.py expression guard).
           PLAN_STEP_REPO: ${{ github.repository }}
+          # Plan drift watch switch (issue #10944): false also turns this step's
+          # plan drift hold re-check off, as on the poller side.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -4360,8 +4363,11 @@ jobs:
               # drift marker, the pipeline login (`gh api user`). Hold when the
               # newest trusted hold=true marker has no trusted plan-sync stamp or
               # release for its SHA at or after it; the poller then re-plans the
-              # issue. Read errors fail open (logged).
-              if printf '%s' "${CURRENT_ISSUE_JSON:-}" | jq -e 'any(.labels[]?; (.name // "") == "ai:orchestrator-managed")' >/dev/null 2>&1; then
+              # issue. Read errors fail open (logged). PLAN_DRIFT_WATCH_ENABLED
+              # false|0|no|off (the poller's _plan_drift_flag_on values) skips it.
+              plan_drift_recheck_switch="$(printf '%s' "${PLAN_DRIFT_WATCH_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+              case "${plan_drift_recheck_switch}" in false|0|no|off) plan_drift_recheck_switch="off" ;; *) plan_drift_recheck_switch="on" ;; esac
+              if [ "${plan_drift_recheck_switch}" = "on" ] && printf '%s' "${CURRENT_ISSUE_JSON:-}" | jq -e 'any(.labels[]?; (.name // "") == "ai:orchestrator-managed")' >/dev/null 2>&1; then
                 plan_drift_recheck_state="read_failed"
                 plan_drift_recheck_resp="$(gh_retry gh api graphql -f query='query($owner: String!, $name: String!, $num: Int!) { repository(owner: $owner, name: $name) { issue(number: $num) { comments(last: 50) { nodes { author { login } createdAt body } } } } }' \
                   -f owner="${PLAN_STEP_REPO%%/*}" -f name="${PLAN_STEP_REPO##*/}" -F num="${ISSUE_NUMBER}" 2>/dev/null || true)"

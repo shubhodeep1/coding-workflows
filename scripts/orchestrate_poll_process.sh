@@ -31714,7 +31714,9 @@ plan_security_findings_refresh() {
         fi
         all="$(jq -cn --argjson a "${all}" --argjson b "$(printf '%s' "${resp}" | jq -c '[.[] | {number, state, created_at, closed_at, body, user: {login: (.user.login // "")}} + (if has("pull_request") then {pull_request: true} else {} end)]')" '$a + $b')"
         [ "$(printf '%s' "${resp}" | jq 'length')" -ge 100 ] || break
-        if [ "${page}" -eq 3 ]; then
+        # A full third page is truncated only when item 301 exists: one
+        # per_page=1 probe. A failed probe counts as truncated (fail closed).
+        if [ "${page}" -eq 3 ] && [ "$( (gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues?labels=ai%3Asecurity&${plan_security_query}&sort=updated&direction=desc&per_page=1&page=301" 2>/dev/null || echo null) | jq -r 'if type == "array" then length else -1 end' 2>/dev/null || echo -1)" != "0" ]; then
           echo "::warning::PLAN_SECURITY_GATE tracking=${TRACKING_NUM} outcome=read_failed reason=findings_truncated query=${plan_security_query%%&*}"
           # A truncated OPEN listing may miss a linked open finding, so the
           # final-merge gate holds (fail closed). A truncated CLOSED listing

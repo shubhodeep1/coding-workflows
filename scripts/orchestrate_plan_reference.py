@@ -285,13 +285,17 @@ def _watched_branch(client: GhClient, group: dict, repo: str) -> tuple[str, str]
 	branch is stale, so the watch stays on the default-branch copy. Fail open."""
 	try:
 		branch = group.get("branch") or ""
-		if branch and valid_ref(branch):
-			return "branch", branch
+		branch_ok = bool(branch) and valid_ref(branch)
 		pr = group.get("pr") or ""
 		parsed = parse_pr_url(pr) if pr else None
 		if parsed is None or parsed[0].lower() != repo.lower() or not REPO_RE.match(repo):
-			return "default", ""
+			return ("branch", branch) if branch_ok else ("default", "")
+		# A same-repo PR is checked first, also when a Branch: line is present:
+		# once the PR is merged or closed, its branch is stale (same one read).
+		# A failed PR read keeps an explicit branch (fail open).
 		head_ref, reason = resolve_pr_head(client, repo, parsed[1], require_open=True)
+		if branch_ok and reason != "not_open":
+			return "branch", branch
 		if reason or not head_ref:
 			return "default", ""
 		return "pr_head", head_ref

@@ -775,3 +775,31 @@ def test_plan_yml_auto_approve_recheck_holds_on_unsynced_marker(tmp_path: Path) 
 	assert "outcome=recheck_clear" in forged and "FALLTHROUGH" in forged
 	unmanaged = run([marker], json.dumps({"labels": []}))
 	assert "PLAN_SYNC_STAMP" not in unmanaged and "FALLTHROUGH" in unmanaged
+
+
+def test_plan_yml_auto_approve_recheck_honours_watch_switch(tmp_path: Path) -> None:
+	# PLAN_DRIFT_WATCH_ENABLED=false turns the poller's hold release off, so the
+	# plan.yml re-check must not hold either (it makes no read at all).
+	snippet = _auto_approve_recheck_snippet()
+	stubs = "set -euo pipefail\ngh_retry() { \"$@\"; }\ngh() { echo CALLED_GH; return 1; }\n"
+	managed = json.dumps({"labels": [{"name": "ai:orchestrator-managed"}]})
+	env = dict(os.environ, ISSUE_NUMBER="12", CURRENT_ISSUE_JSON=managed, GITHUB_OUTPUT=str(tmp_path / "out.txt"),
+		GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"), PLAN_STEP_REPO=REPO)
+	for value in ("false", "OFF", "0"):
+		proc = subprocess.run(["bash", "-c", stubs + snippet + "\necho FALLTHROUGH\n"], env=dict(env, PLAN_DRIFT_WATCH_ENABLED=value), capture_output=True, text=True, timeout=30)
+		assert proc.returncode == 0, proc.stderr
+		assert "FALLTHROUGH" in proc.stdout and "CALLED_GH" not in proc.stdout and "PLAN_SYNC_STAMP" not in proc.stdout
+	assert "PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}" in PLAN_YML.read_text(encoding="utf-8")
+
+
+def test_poller_exactly_300_open_findings_is_not_truncated(tmp_path: Path) -> None:
+	filler = [_finding(1000 + n, ["unrelated"], login="someone") for n in range(100)]
+	env, log = _poller_env(tmp_path, {"old_text": "", "new_text": "", "new_oid": OLD_SHA, "findings": filler})
+	(tmp_path / "state.json").write_text(json.dumps(_watched_state()), encoding="utf-8")
+	# The page-301 probe (per_page=1) returns no row: the listing is complete.
+	probe = 'gh() { case "$*" in *"per_page=1&page=301"*) echo "[]"; return 0 ;; esac; command gh "$@"; }\n'
+	script = STUBS + probe + 'COMMENTS="[]"\nTRACKING_LABELS="[]"\nPLAN_DRIFT_WATCH_ENABLED=false\nplan_drift_project_hook\nplan_security_gate_before_final_merge 500 true && echo GATE_PASS || echo GATE_HOLD\n'
+	proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=120)
+	assert proc.returncode == 0, proc.stderr
+	assert "findings_truncated" not in proc.stdout and "GATE_PASS" in proc.stdout
+	assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8")).get("plan_security_findings_truncated", False) is False
