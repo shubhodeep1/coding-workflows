@@ -304,6 +304,10 @@ type gh_api_json_to_file >/dev/null 2>&1 || gh_api_json_to_file()
 	shift
 	"$@" > "${_gh_api_json_outfile}"
 }
+# This job runs in the public coding-workflows repository, but its alerts carry
+# consumer data (repository names, issue URLs, diagnosis excerpts). Keep them
+# off the public alert inbox branch: Telegram only (scripts/alert_inbox_capture.sh).
+export ALERT_INBOX_CAPTURE_OPT_OUT="true"
 source scripts/tg_helpers.sh 2>/dev/null || true
 type tg_send_msg >/dev/null 2>&1 || tg_send_msg() { :; }
 source scripts/label_helpers.sh 2>/dev/null || true

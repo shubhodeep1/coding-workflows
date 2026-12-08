@@ -78,10 +78,20 @@ _alert_inbox_config_path()
 #   capture: capture_enabled is JSON true;
 #   route:   capture_enabled and route_warning_error_to_inbox are JSON true.
 # Both switches must be JSON booleans; anything else is "off".
+# ALERT_INBOX_CAPTURE_OPT_OUT=true (default unset) forces "off" for the
+# caller: a job that runs in this public repository but puts private consumer
+# data (repository names, issue URLs, diagnosis excerpts) in its alerts sets
+# it, so those alerts go to Telegram only and never to the public inbox
+# branch, whose intake can only see the running repository
+# (scripts/workflow_failure_heal_intake.sh). It can only turn capture off.
 # ---------------------------------------------------------------
 alert_inbox_mode()
 {
 	local cfg="" mode="off"
+	if [ "${ALERT_INBOX_CAPTURE_OPT_OUT:-}" = "true" ]; then
+		printf 'off'
+		return 0
+	fi
 	if ! command -v jq >/dev/null 2>&1; then
 		printf 'off'
 		return 0

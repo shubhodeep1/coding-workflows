@@ -3044,6 +3044,13 @@ to the inbox, and DEBUG alerts go to Telegram only) through
   not a deliberate mislabel by a holder of the dispatch credential. With no
   consumer records in the inbox, the Phase 6 fleet routes
   (`release_regression`, `fleet_environmental`) stay inert.
+- A job that runs in coding-workflows but puts consumer data in its alerts
+  sets `ALERT_INBOX_CAPTURE_OPT_OUT=true` (default unset) before sourcing
+  `scripts/tg_helpers.sh`: `alert_inbox_mode` then reports `off`, so its alerts
+  go to Telegram exactly as with capture off and never reach the public inbox.
+  `scripts/workflow_failure_heal_intake.sh` sets it, because its alerts name
+  consumer repositories and issues and carry diagnosis excerpts. The variable
+  can only turn capture off.
 - `tg_send_msg_direct` sends without capture, for messages the triage system
   sends about itself; `tg_send_report_msg` is never captured.
 - Logs use the `ALERT_INBOX` prefix. Rollback: set both switches to `false`.
