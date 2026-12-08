@@ -6262,10 +6262,115 @@ _merge_lease_has_hold_label()
 	printf '%s\n' "${hold_have}" | grep -Fxiq -f <(printf '%s\n' "${hold_list}") 2>/dev/null
 }
 
+# Issue #10963: release the merge lease as soon as a holder's final-CI run for
+# its current head already holds a failed job, instead of when the whole run
+# concludes (with a full runner queue the last shards can wait hours while the
+# holder blocks every waiter). Switch MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE,
+# default true (the default lives here; not wired as a repository variable);
+# only a case-insensitive `false` turns it off and keeps the old behaviour
+# (revoke only once the run concluded). No API call.
+_merge_lease_early_job_failure_release_enabled()
+{
+	case "$(printf '%s' "${MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+		false) return 1 ;;
+	esac
+	return 0
+}
+
+# Per-process verdict cache for _merge_lease_final_ci_job_failed, keyed by
+# `<run_id>:<run_attempt>`; values `failed <sanitized job>` or `none`. A failed
+# or unclear read is never cached.
+declare -gA _MERGE_LEASE_EARLY_JOBS_CACHE=()
+
+# _merge_lease_final_ci_job_failed <pr> <head_sha> (issue #10963)
+# Returns 0 when the newest final-CI run for <head_sha> is still running and
+# already holds a completed job with conclusion `failure` (the `lint`
+# aggregate and `final-ci-failed` jobs are not counted), 1 when it holds none
+# (or there is no such running run, or final CI is off), 2 when it cannot tell
+# (invalid input, no runs listing, unreadable or malformed jobs listing).
+# Sets MERGE_LEASE_EARLY_FAIL_RUN (run id) and MERGE_LEASE_EARLY_FAIL_JOB (job
+# name reduced to [A-Za-z0-9._-], at most 80 characters: job names come from
+# the PR head's workflow file), both cleared on entry.
+# The final-CI run is the `workflow_dispatch` run of the
+# _pr_final_ci_wiring_workflow file (default ci.yml) on <head_sha> whose title
+# is exactly `CI [pr:<pr>]` or `CI [pr:<pr>] [delta]`; the highest id wins.
+# Batching contract (section 14): input is the actions/runs?head_sha listing
+# _pr_head_ci_runs_pending already read (PR_CHECKS_RUNS_RAW_JSON with
+# PR_CHECKS_RUNS_READ=true); this helper never reads actions/runs itself. At
+# most one `GET actions/runs/<id>/jobs?filter=latest&per_page=100` per holder
+# whose run is still running, cached per process by run id and attempt.
+# Audit: the check-runs _pr_checks_completed reads mix every run and attempt
+# on the head and cannot be tied to the newest final-CI run without a
+# check_suite lookup, so they cannot stand in for the jobs listing.
+# Fail-open: every read or parse failure returns 2 and the caller keeps the
+# holder (today's behaviour). Only the first page of jobs is checked.
+_merge_lease_final_ci_job_failed()
+{
+	local efj_pr="$1" efj_head="$2" efj_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local efj_wf efj_run efj_id efj_attempt efj_status efj_key efj_jobs efj_found efj_job
+	MERGE_LEASE_EARLY_FAIL_RUN=""
+	MERGE_LEASE_EARLY_FAIL_JOB=""
+	[[ "${efj_pr}" =~ ^[1-9][0-9]*$ ]] || return 2
+	[[ "${efj_head}" =~ ^[0-9a-f]{40}$ ]] || return 2
+	[[ "${efj_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 2
+	efj_wf="$(_pr_final_ci_wiring_workflow 2>/dev/null)" || return 1
+	[ -n "${efj_wf}" ] || return 1
+	[ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] || return 2
+	efj_run="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON}" | jq -r --arg head "${efj_head}" \
+		--arg path ".github/workflows/${efj_wf}" --arg title_re "^CI \\[pr:${efj_pr}\\]( \\[delta\\])?$" '
+		if type == "object" and (.workflow_runs | type) == "array" then
+			([ .workflow_runs[] | select(type == "object")
+				| select((.event // "") == "workflow_dispatch" and (.head_sha // "") == $head and (.path // "") == $path)
+				| select([.display_title, .name] | any(type == "string" and test($title_re))) ]
+				| max_by(.id // 0)) as $r
+			| if $r == null then "none"
+			else "\($r.id // 0) \($r.run_attempt // 1) \($r.status // "unknown")" end
+		else "invalid" end' 2>/dev/null | tail -n1)" || return 2
+	case "${efj_run}" in
+		none) return 1 ;;
+		""|invalid) return 2 ;;
+	esac
+	read -r efj_id efj_attempt efj_status _ <<< "${efj_run}" || return 2
+	[[ "${efj_id}" =~ ^[1-9][0-9]*$ ]] || return 2
+	[[ "${efj_attempt}" =~ ^[1-9][0-9]*$ ]] || efj_attempt=1
+	# A concluded run stays with the existing final_ci_failed path (plan D3 of
+	# #10097: cancelled and startup_failure runs are not a failure).
+	[ "${efj_status}" != "completed" ] || return 1
+	efj_key="${efj_id}:${efj_attempt}"
+	if [ -z "${_MERGE_LEASE_EARLY_JOBS_CACHE[${efj_key}]+set}" ]; then
+		efj_jobs="$(gh_retry _safe_gh_jq "repos/${efj_repo}/actions/runs/${efj_id}/jobs?filter=latest&per_page=100" 2>/dev/null)" || return 2
+		efj_found="$(printf '%s' "${efj_jobs}" | jq -r --arg head "${efj_head}" '
+			if type == "object" and (.jobs | type) == "array" then
+				([ .jobs[] | select(type == "object")
+					| select((.status // "") == "completed" and (.conclusion // "") == "failure")
+					| select((.name // "") as $n | $n != "lint" and $n != "final-ci-failed")
+					| select((.head_sha // $head) == $head) ][0]) as $j
+				| if $j == null then "none" else "failed " + (($j.name // "") | tostring) end
+			else "invalid" end' 2>/dev/null | head -n1)" || return 2
+		case "${efj_found}" in
+			none) _MERGE_LEASE_EARLY_JOBS_CACHE["${efj_key}"]="none" ;;
+			"failed "*)
+				efj_job="$(printf '%s' "${efj_found#failed }" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | head -c 80)"
+				[ -n "${efj_job}" ] || efj_job="_"
+				_MERGE_LEASE_EARLY_JOBS_CACHE["${efj_key}"]="failed ${efj_job}"
+				;;
+			*) return 2 ;;
+		esac
+	fi
+	case "${_MERGE_LEASE_EARLY_JOBS_CACHE[${efj_key}]}" in
+		"failed "*)
+			MERGE_LEASE_EARLY_FAIL_RUN="${efj_id}"
+			MERGE_LEASE_EARLY_FAIL_JOB="${_MERGE_LEASE_EARLY_JOBS_CACHE[${efj_key}]#failed }"
+			return 0
+			;;
+	esac
+	return 1
+}
+
 # _merge_lease_pr_eligible <pr> <head_sha> <title> <draft> [<base>] [<trusted_login>] [<hold_since_epoch>] [<labels_nl>]
 # Phase 2 (Refs #9781): 0 when the PR can still merge or eligibility cannot
 # be read (fail-open), 1 when it cannot (MERGE_LEASE_INELIGIBLE_REASON =
-# draft|skip_ai|hold_label|no_head_gate|final_ci_failed). Also sets MERGE_LEASE_CI_ACTIVE
+# draft|skip_ai|hold_label|no_head_gate|final_ci_failed|final_ci_job_failed). Also sets MERGE_LEASE_CI_ACTIVE
 # (true|false|unknown): whether a CI run or required check is still running.
 # Checks, cheapest first: draft, a `[skip ai]` title (fixed-string,
 # case-insensitive; the title is never logged or evaluated), a hold label in
@@ -6305,7 +6410,10 @@ _merge_lease_has_hold_label()
 # for draft, `[skip ai]` or a hold label, or without a valid login or head; +1
 # actions/runs?head_sha read for a holder past the grace with a pending
 # head-gate (that path makes no required-checks read). The judge status is
-# read from the same statuses response (no extra call).
+# read from the same statuses response (no extra call). Issue #10963: +1
+# actions/runs/<id>/jobs read (cached per run attempt) for a holder whose
+# required checks are still pending with its newest final-CI run running
+# (_merge_lease_final_ci_job_failed; MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE).
 # Issue #10098 (merge-lease short critical section, Phase 1): the statuses
 # response is kept in MERGE_LEASE_ELIGIBLE_STATUSES_JSON, with the head it
 # belongs to in MERGE_LEASE_ELIGIBLE_STATUSES_HEAD (both empty when it was not
@@ -6450,6 +6558,21 @@ _merge_lease_pr_eligible()
 	fi
 	if [ "${elig_rc}" -ne 0 ] && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
 		MERGE_LEASE_INELIGIBLE_REASON="final_ci_failed"
+		return 1
+	fi
+	# Issue #10963: a holder whose final-CI run on this head is still running
+	# but already holds a failed job (not `lint` or `final-ci-failed`) cannot
+	# merge on this head, so free the lease now instead of when the run
+	# concludes. The run itself keeps going, so review still gets the full
+	# list of failing tests through the existing final-ci-failed job. Holders
+	# only (<hold_since_epoch> given); every unclear read keeps the holder.
+	if [ -n "${elig_since}" ] && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "timeout" ] \
+		&& [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -gt 0 ] \
+		&& _merge_lease_early_job_failure_release_enabled \
+		&& PR_CHECKS_REPOSITORY="${elig_repo}" _merge_lease_final_ci_job_failed "${elig_pr}" "${elig_head}"; then
+		MERGE_LEASE_INELIGIBLE_REASON="final_ci_job_failed"
+		MERGE_LEASE_CI_ACTIVE="true"
+		echo "MERGE_LEASE pr=${elig_pr} base=${elig_base:--} mode=tick outcome=revoked reason=final_ci_job_failed run=${MERGE_LEASE_EARLY_FAIL_RUN} job=${MERGE_LEASE_EARLY_FAIL_JOB}" >&2
 		return 1
 	fi
 	case "${PR_CHECKS_WAIT_OUTCOME:-}" in

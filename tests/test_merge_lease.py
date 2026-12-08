@@ -1048,6 +1048,104 @@ class LeaseRevocation(unittest.TestCase):
 		self.assertIn("outcome=released reason=holder_closed", out)
 		self.assertEqual(_skips(h.record()), [])
 
+	# Issue #10963: a holder whose final-CI run is still running but already
+	# holds a failed job is revoked now, not when the run concludes.
+	EARLY_ENV = {"AUTO_MERGE_REQUIRED_CI_CHECK": "lint"}
+
+	@staticmethod
+	def _final_run(run_id: int = 21, *, title: str = "CI [pr:4] [delta]", status: str = "in_progress",
+			conclusion: str | None = None, path: str = ".github/workflows/ci.yml", event: str = "workflow_dispatch") -> dict:
+		return {"id": run_id, "name": "CI", "display_title": title, "status": status, "conclusion": conclusion,
+			"event": event, "path": path, "head_sha": _sha(4), "run_attempt": 1}
+
+	@staticmethod
+	def _job(name: str, status: str = "completed", conclusion: str | None = "failure") -> dict:
+		return {"name": name, "status": status, "conclusion": conclusion, "head_sha": _sha(4)}
+
+	def _early(self, jobs: list[dict] | None, runs: list[dict] | None = None, *, waiter: bool = False,
+			env: dict[str, str] | None = None, extra: dict | None = None) -> tuple[_Harness, str]:
+		st = self._holder(extra={"runs": {_sha(4): runs if runs is not None else [self._final_run()]}, **(extra or {})})
+		if jobs is not None:
+			st["jobs"] = {"21": jobs}
+		if waiter:
+			st["pulls"].append(_pull(5))
+			st["labels"] = {"5": [WAIT]}
+			st["files"] = {"5": ["a"]}
+			_gates_ok(st, 5)
+		return _p2_tick(st, env={**self.EARLY_ENV, **(env or {})})
+
+	@staticmethod
+	def _jobs_calls(h: _Harness) -> list[str]:
+		return [c for c in h.calls if "/jobs" in c]
+
+	def _assert_held(self, h: _Harness, out: str) -> None:
+		self.assertNotIn("final_ci_job_failed", out)
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_running_final_ci_with_failed_job_revokes_holder(self) -> None:
+		jobs = [self._job("tests-heal-plan-and-validation"), self._job("tests-system-python (3, 8)", "queued", None),
+			self._job("tests-hooks-and-orchestrator", conclusion="success")]
+		h, out = self._early(jobs, waiter=True)
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=revoked reason=final_ci_job_failed run=21 "
+			"job=tests-heal-plan-and-validation\n", out)
+		self._assert_revoked_then_granted(h, out)
+		self.assertEqual(len(self._jobs_calls(h)), 1, h.calls)
+		self.assertIn("actions/runs/21/jobs?filter=latest&per_page=100", self._jobs_calls(h)[0])
+
+	def _assert_revoked_then_granted(self, h: _Harness, out: str) -> None:
+		reason = "revoked_final_ci_job_failed"
+		self.assertRegex(out, rf"MERGE_LEASE pr=4 base=main mode=tick outcome=released reason={reason} held_s=(\d+|-) merged=false\n")
+		self.assertIn(f"skip=4:{_sha(4)}:{reason}", h.record())
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out)
+		self.assertIn("pr=5", h.record())
+
+	def test_running_final_ci_failed_job_without_waiter_records_hard_skip(self) -> None:
+		h, out = self._early([self._job("tests-heal-plan-and-validation")])
+		self._assert_revoked(h, out, "revoked_final_ci_job_failed")
+
+	def test_running_final_ci_lint_or_final_ci_failed_only_keeps_holder(self) -> None:
+		jobs = [self._job("lint"), self._job("final-ci-failed"), self._job("tests-x", "in_progress", None)]
+		h, out = self._early(jobs)
+		self._assert_held(h, out)
+		self.assertEqual(len(self._jobs_calls(h)), 1, h.calls)
+
+	def test_unreadable_final_ci_jobs_keep_holder(self) -> None:
+		h, out = self._early([self._job("tests-heal-plan-and-validation")], extra={"fail": ["/jobs"]})
+		self._assert_held(h, out)
+
+	def test_early_job_failure_switch_off_keeps_holder(self) -> None:
+		h, out = self._early([self._job("tests-heal-plan-and-validation")], env={"MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE": "FALSE"})
+		self._assert_held(h, out)
+		self.assertEqual(self._jobs_calls(h), [])
+
+	def test_completed_final_ci_run_makes_no_jobs_read(self) -> None:
+		for conclusion in ("failure", "cancelled", "startup_failure"):
+			run = self._final_run(status="completed", conclusion=conclusion)
+			h, out = self._early([self._job("tests-heal-plan-and-validation")], runs=[run])
+			self.assertNotIn("final_ci_job_failed", out, conclusion)
+			self.assertEqual(self._jobs_calls(h), [], conclusion)
+
+	def test_other_runs_make_no_jobs_read(self) -> None:
+		for run in (self._final_run(title="CI [pr:4] [sync-quick]"), self._final_run(title="CI [pr:44]"),
+				self._final_run(path=".github/workflows/other.yml"), self._final_run(event="pull_request")):
+			h, out = self._early([self._job("tests-heal-plan-and-validation")], runs=[run])
+			self._assert_held(h, out)
+			self.assertEqual(self._jobs_calls(h), [], run)
+
+	def test_full_final_ci_run_title_also_counts(self) -> None:
+		h, out = self._early([self._job("tests-heal-plan-and-validation")], runs=[self._final_run(title="CI [pr:4]")])
+		self._assert_revoked(h, out, "revoked_final_ci_job_failed")
+
+	def test_hostile_job_name_is_logged_sanitized(self) -> None:
+		h, out = self._early([self._job("x ::error::y\n::warning::z" + "a" * 120)])
+		line = [ln for ln in out.splitlines() if "outcome=revoked reason=final_ci_job_failed" in ln]
+		self.assertEqual(len(line), 1, out)
+		job = line[0].split(" job=", 1)[1]
+		self.assertRegex(job, r"^[A-Za-z0-9._-]{1,80}$")
+		self.assertTrue(job.startswith("x___error__y"), job)
+		self.assertNotIn("::error::", out)
+
 
 class LeaseGrantEligibility(unittest.TestCase):
 	"""Phase 2: the tick grants a free lease only to an eligible waiter."""

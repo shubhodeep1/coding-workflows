@@ -24,6 +24,8 @@ Issue #10098: pull_fail [PR numbers] (an exact `GET pulls/<n>` fails, while
 `pulls/<n>/files` still works; a pull object's `mergeable` and
 `mergeable_state` are returned as seeded), wf_runs {sha: [workflow runs]}
 (actions/workflows/<file>/runs?head_sha=).
+Issue #10963: jobs {run_id: [job objects]} (actions/runs/<id>/jobs; a run
+without an entry lists no jobs).
 """
 
 from __future__ import annotations
@@ -265,6 +267,10 @@ def main() -> None:
 				emit(p, jq_filter)
 				return
 		fail("no pr")
+	if parts[3:5] == ["actions", "runs"] and len(parts) == 7 and parts[6] == "jobs":
+		run_jobs = state.get("jobs", {}).get(parts[5], [])
+		emit({"total_count": len(run_jobs), "jobs": run_jobs}, jq_filter)
+		return
 	if parts[3:5] == ["actions", "workflows"] and len(parts) == 7 and parts[6] == "runs":
 		wf_runs = state.get("wf_runs", {}).get((query.get("head_sha") or [""])[0], [])
 		emit({"total_count": len(wf_runs), "workflow_runs": wf_runs}, jq_filter)

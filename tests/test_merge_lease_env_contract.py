@@ -69,10 +69,13 @@ REQUIRED_KEYS = (
 	"MERGE_LEASE_MAX_HOLDERS",
 )
 
+# MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE (issue #10963): script default `true`
+# in scripts/pr_checks_lib.sh; not a repository variable yet.
 UNWIRED_KEYS = (
 	"MERGE_LEASE_MAX_HOLD_MINUTES",
 	"MERGE_LEASE_REF_PREFIX",
 	"MERGE_LEASE_METRICS_ENABLED",
+	"MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE",
 )
 
 # Per-step settings outside the full set (rule 5). MERGE_LEASE_HOLD_LABELS is
