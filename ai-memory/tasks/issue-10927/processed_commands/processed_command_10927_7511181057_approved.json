@@ -5,13 +5,34 @@
   "entry_id": "processed_command_10927_7511181057_approved",
   "issue_number": 10927,
   "metadata": {
+    "branch": "ai/issue-10927",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "README.md",
+      "agents.d/10580-ci-shard-max-parallel.md",
+      "agents.d/10927-integration-push-delta-ci.md",
+      "changelog.d/10927-integration-push-delta-ci.md",
+      "scripts/ci_budget_watch.py",
+      "scripts/ci_final_status.sh",
+      "scripts/ci_main_delta.sh",
+      "tests/test_ci_budget_watch.py",
+      "tests/test_ci_docs_only_final_ci.py",
+      "tests/test_ci_final_status.py",
+      "tests/test_ci_job_split_contract.py",
+      "tests/test_ci_main_delta.py"
+    ],
+    "issue_number": 10927,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10927",
+    "pr_number": 10933,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10933",
+    "run_attempt": "1",
+    "run_id": "48021598547",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48021598547"
   },
   "run_attempt": 1,
   "run_id": "48021598547",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-08T08:41:48Z",
+  "status": "completed",
+  "timestamp": "2026-12-08T09:15:01Z",
   "workflow": "implement"
 }
