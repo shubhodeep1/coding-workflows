@@ -1837,6 +1837,57 @@ case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_NONACTIONABLE}" | tr '[:upper:]' 
 		REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE=1
 		;;
 esac
+# Issue #10721 (AUD-002): in the workflow source repository a non-security
+# finding on a paired live copy (unreachable reason `live_safety_hook`) is an
+# author-side note: the template twin is reachable and the template/live
+# parity test plus the live-copy sync/pre-merge hold carry the change, so a
+# follow-up issue would never have work left. Default on; "false" (or
+# 0/no/off) restores the behaviour before the feature.
+REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED="${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED:-true}"
+case "$(printf '%s' "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED}" | tr '[:upper:]' '[:lower:]')" in
+	false|0|no|off)
+		REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE=0
+		;;
+	*)
+		REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE=1
+		;;
+esac
+# review_paired_live_copy_drifted <live path> (#10721 review): 0 only when the
+# live copy and its workflow-templates/ twin are both regular files in the
+# checkout and differ in content (drift the parity check and
+# scripts/sync_claude_live_copies.py carry). Identical content (a defect
+# shared by both; also when only the executable bit differs, since a mode
+# sync cannot fix a content defect), a missing twin, a symlink anywhere on
+# either path (the sync refuses symlinked parents), a path the divergence
+# allowlist (.github/ai/claude_template_divergence.json) keeps apart on
+# purpose, an allowlist that is missing, a symlink, not a regular file or
+# not valid for the sync reader (load_divergent: an object of non-empty
+# string reasons), or a cmp error return 1, so the finding keeps today's
+# follow-up.
+review_paired_live_copy_drifted()
+{
+	local rpl_root rpl_live rpl_twin rpl_allow rpl_rc=0
+	rpl_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+	rpl_root="$(cd "${rpl_root}" 2>/dev/null && pwd -P)" || return 1
+	rpl_live="${rpl_root}/$1"
+	rpl_twin="${rpl_root}/workflow-templates/$1"
+	[ -f "${rpl_live}" ] && [ ! -L "${rpl_live}" ] && [ -f "${rpl_twin}" ] && [ ! -L "${rpl_twin}" ] || return 1
+	[ "$(realpath -e -- "${rpl_live}" 2>/dev/null)" = "${rpl_live}" ] \
+		&& [ "$(realpath -e -- "${rpl_twin}" 2>/dev/null)" = "${rpl_twin}" ] || return 1
+	rpl_allow="${rpl_root}/.github/ai/claude_template_divergence.json"
+	# The sync cannot run without a valid allowlist, so then nothing carries
+	# the change; read only a regular, non-symlinked file inside the checkout.
+	[ -f "${rpl_allow}" ] && [ ! -L "${rpl_allow}" ] \
+		&& [ "$(realpath -e -- "${rpl_allow}" 2>/dev/null)" = "${rpl_allow}" ] || return 1
+	# load_divergent's json.loads rejects a leading UTF-8 byte-order mark that jq skips.
+	[ "$(head -c 3 -- "${rpl_allow}" 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "efbbbf" ] || return 1
+	# -s: exactly one JSON document, as load_divergent's json.loads requires.
+	jq -s -e --arg p "${1#.claude/}" 'length == 1 and (.[0] | (.divergent | type == "object")
+		and all(.divergent[]; type == "string" and test("\\S"))
+		and ((.divergent | has($p)) | not))' "${rpl_allow}" >/dev/null 2>&1 || return 1
+	cmp -s "${rpl_live}" "${rpl_twin}" || rpl_rc=$?
+	[ "${rpl_rc}" -eq 1 ]
+}
 UNREACHABLE_NEW_FILE="${UNREACHABLE_NEW_FILE:-${RUNTIME_DIR}/review_unreachable_new.tsv}"
 UNREACHABLE_ALL_FILE="${UNREACHABLE_ALL_FILE:-${RUNTIME_DIR}/review_unreachable_all.tsv}"
 UNREACHABLE_PRE_ISSUES_FILE="${UNREACHABLE_PRE_ISSUES_FILE:-${RUNTIME_DIR}/review_issues.pre_unreachable.txt}"
@@ -2229,6 +2280,29 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	# paths, CI-exempt blocks and security findings (they keep the hold).
 	no_change_site_note=0
 	nonactionable_note=0
+	paired_live_copy_note=0
+	# #10721 review: an author-side note on a paired live copy restored from an
+	# earlier round (persist count still under the limit, so not a persist-limit
+	# acceptance) is re-evaluated when its block names a failing check (kept for
+	# the editor, as the sticky unreachable path is) or the copies no longer
+	# drift (it then takes the normal unreachable follow-up path). The persist
+	# count is unchanged. Gated like the note branch below, so with the switch
+	# off or in a consumer repository restored notes stay accepted-residual.
+	# Known limitation: the ledger records no note kind, so a #10438/#10680
+	# note on such a path is reopened too; it is re-noted by its own branch
+	# below only while its block keeps the `CHANGE_SITE: none` marker or the
+	# `non-actionable` classification (and is not CI-exempt), otherwise it
+	# takes the unreachable follow-up path. A paired-live-copy note accepted
+	# at a persist count at or above the limit is not reopened.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE}" = "1" ] \
+		&& [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] \
+		&& [ "${prior_status}" = "accepted-residual" ] && [ "${status}" = "accepted-residual" ] \
+		&& [ "${persist_count}" -lt "${REVIEW_LEDGER_PERSIST_LIMIT}" ] \
+		&& [ -n "${current_block}" ] \
+		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ] \
+		&& { [ -n "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] || ! review_paired_live_copy_drifted "${CURRENT_FILE["${issue_id}"]}"; }; then
+		status="PERSISTING"
+	fi
 	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \
 		&& [ -n "${current_block}" ] && [ -n "${NO_CHANGE_SITE_BLOCK["${current_block}"]:-}" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
@@ -2257,7 +2331,31 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 		fi
 		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${nonactionable_summary}"$'\t'"nonactionable"$'\n'
 	fi
-	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
+	# Issue #10721 (AUD-002): a non-security finding on a paired live copy
+	# (reason exactly `live_safety_hook`) in the workflow source repository is
+	# an author-side note (seventh row field `paired_live_copy`): the template
+	# twin is reachable and the parity check plus the live-copy sync/pre-merge
+	# hold carry the change, so no follow-up issue is opened. Consumer repos
+	# (no template twin, no parity test), earlier note branches, sticky
+	# unreachable entries, CI-exempt blocks and security findings are
+	# unaffected. Known limitation (same as #10438/#10680): the notes TSV is
+	# not in the partial-resume snapshot and
+	# _review_unreachable_rebuild_from_ledger (scripts/review_apply_fixes.sh)
+	# rebuilds only STATUS: unreachable rows, so a same-head partial resume
+	# drops this note from the editor summary.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE}" = "1" ] \
+		&& [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] \
+		&& [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${status}" != "unreachable" ] \
+		&& [ -n "${current_block}" ] \
+		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}" \
+		&& review_paired_live_copy_drifted "${CURRENT_FILE["${issue_id}"]}"; then
+		paired_live_copy_note=1
+		status="accepted-residual"
+		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change"$'\t'"paired_live_copy"$'\n'
+	fi
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block:-_}"]:-}" ]; then
 		status="unreachable"

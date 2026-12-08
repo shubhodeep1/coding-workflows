@@ -6641,6 +6641,16 @@ VALIDATION_SELFTEST_10413_TARGET_LEG = 7
 VALIDATION_SELFTEST_10413_REJECTED_POLL_GROUPS = (1, 2, 3, 4)
 SYSTEM_PYTHON_10413_SOURCE_JOB_ID = "tests-system-python"
 SYSTEM_PYTHON_10413_SOURCE_LEG = 0
+# Since #10884 the step runs in tests-system-python leg 14: leg 7 took 27m03s
+# of its 30 minutes (run 47921070076), 19m09s in its shard and 7m42s in this
+# step. Leg 14's two #10432 steps moved to leg 7 so the self-test leg still
+# takes no other moved step. The #10413 names above stay as history.
+VALIDATION_SELFTEST_10884_TARGET_LEG = 14
+SYSTEM_PYTHON_10884_SOURCE_LEG = 7
+PROMOTE_10432_10884_SWAPPED_STEPS = (
+	"Actions-runs fetch-unconfirmed diagnostic unit tests",
+	"Consumer secrets propagation contract tests",
+)
 
 
 def validation_selftest_step() -> dict:
@@ -6721,8 +6731,8 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 	command or a missing or non-numeric rc fails the step, and
 	CI_SUBTEST_START/END/HEARTBEAT lines time the commands. From #10301 the
 	step ran in orchestrate-poll (0), not static-checks; from #10375 it ran
-	in tests-system-python leg 0, and since #10413 it runs in
-	tests-system-python leg 7.
+	in tests-system-python leg 0, from #10413 in tests-system-python leg 7,
+	and since #10884 it runs in tests-system-python leg 14.
 	"""
 
 	def setUp(self) -> None:
@@ -6736,10 +6746,12 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 		}
 
 	def test_step_keeps_name_no_guard_and_runs_after_setup(self) -> None:
-		# Name kept for history: since #10413 the step runs in
-		# tests-system-python leg 7, so its only guard is the leg-7 job-index
-		# guard, and it follows the install and shard steps there.
-		self.assertEqual(self.step["if"], f"strategy.job-index == {VALIDATION_SELFTEST_10413_TARGET_LEG}")
+		# Name kept for history: since #10884 the step runs in
+		# tests-system-python leg 14 (leg 7 from #10413), so its only guard is
+		# the leg-14 job-index guard, and it follows the install and shard
+		# steps there.
+		self.assertEqual(self.step["if"], f"strategy.job-index == {VALIDATION_SELFTEST_10884_TARGET_LEG}")
+		self.assertNotEqual(self.step["if"], f"strategy.job-index == {SYSTEM_PYTHON_10884_SOURCE_LEG}")
 		names = [step.get("name") for step in ci_workflow_job_steps(SYSTEM_PYTHON_10375_TARGET_JOB_ID)]
 		self.assertIn("Install Python CI dependencies", names)
 		self.assertLess(names.index("Install Python CI dependencies"), names.index(VALIDATION_SELFTEST_STEP))
@@ -7112,9 +7124,9 @@ SYSTEM_PYTHON_10375_MIN_SHARDS = 32
 class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 	"""The validation self-test step left orchestrate-poll (0) for tests-system-python (#10375).
 
-	It ran on leg 0 until #10413 moved it on to leg 7;
-	MovedSystemPythonLegZero10413StepsContractTest pins its live leg, so the
-	guard check here is a history check.
+	It ran on leg 0 until #10413 moved it on to leg 7, and #10884 moved it
+	on to leg 14; MovedSystemPythonLegSeven10884StepsContractTest pins its
+	live leg, so the guard check here is a history check.
 	"""
 
 	def jobs(self) -> dict:
@@ -7133,13 +7145,15 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 		self.assertEqual(owners, [SYSTEM_PYTHON_10375_TARGET_JOB_ID])
 
 	def test_step_is_guarded_to_one_leg_the_matrix_runs(self) -> None:
-		# Name kept for history: since #10413 the guard names leg 7, not leg 0
-		# (tests-system-python (0) took 18m15s of its 20 minutes with it).
+		# Name kept for history: from #10413 the guard named leg 7, not leg 0
+		# (tests-system-python (0) took 18m15s of its 20 minutes with it);
+		# since #10884 it names leg 14 (leg 7 took 27m03s of its 30 minutes).
 		shards = self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["strategy"]["matrix"]["system-python-shard"]
-		self.assertLess(VALIDATION_SELFTEST_10413_TARGET_LEG, len(shards), "guard names a leg the matrix does not run")
+		self.assertLess(VALIDATION_SELFTEST_10884_TARGET_LEG, len(shards), "guard names a leg the matrix does not run")
 		for _owner, step in self.owning_steps(VALIDATION_SELFTEST_STEP):
-			self.assertEqual(step.get("if"), f"strategy.job-index == {VALIDATION_SELFTEST_10413_TARGET_LEG}")
+			self.assertEqual(step.get("if"), f"strategy.job-index == {VALIDATION_SELFTEST_10884_TARGET_LEG}")
 			self.assertNotEqual(step.get("if"), f"strategy.job-index == {SYSTEM_PYTHON_10413_SOURCE_LEG}")
+			self.assertNotEqual(step.get("if"), f"strategy.job-index == {SYSTEM_PYTHON_10884_SOURCE_LEG}")
 
 	def test_step_left_the_poll_job(self) -> None:
 		poll_steps = self.jobs()[POLL_JOB_ID]["steps"]
@@ -7192,7 +7206,11 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 # (8.7, 7.9 and 7.2 minutes of 20) reaches about 16.2. Name and body
 # unchanged; only the job-index guard changed.
 class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
-	"""The validation self-test step runs once, in tests-system-python leg 7 (#10413)."""
+	"""The validation self-test step runs once, in tests-system-python (#10413).
+
+	#10413 put it on leg 7; since #10884 it runs on leg 14 (see
+	MovedSystemPythonLegSeven10884StepsContractTest).
+	"""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -7208,9 +7226,11 @@ class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
 	def test_step_is_owned_only_by_the_system_python_job_on_its_leg(self) -> None:
 		steps = self.owning_steps(VALIDATION_SELFTEST_STEP)
 		self.assertEqual([owner for owner, _step in steps], [SYSTEM_PYTHON_10375_TARGET_JOB_ID])
-		self.assertEqual(steps[0][1].get("if"), f"strategy.job-index == {VALIDATION_SELFTEST_10413_TARGET_LEG}")
+		# Leg 14 since #10884 (leg 7 from #10413).
+		self.assertEqual(steps[0][1].get("if"), f"strategy.job-index == {VALIDATION_SELFTEST_10884_TARGET_LEG}")
+		self.assertNotEqual(steps[0][1].get("if"), f"strategy.job-index == {SYSTEM_PYTHON_10884_SOURCE_LEG}")
 		self.assertLess(
-			VALIDATION_SELFTEST_10413_TARGET_LEG,
+			VALIDATION_SELFTEST_10884_TARGET_LEG,
 			len(self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["strategy"]["matrix"]["system-python-shard"]),
 			"guard names a leg the matrix does not run",
 		)
@@ -7378,6 +7398,8 @@ class MovedPollGroupTwo10320StepsContractTest(unittest.TestCase):
 # leg 1 + (k % 31), except the two steps that formula puts on leg 7 (k=6 and
 # k=37) run on leg 0: leg 7 runs the validation self-test step (#10413) and
 # takes none. Names and bodies unchanged; only the job-index guard is new.
+# Since #10884 the validation self-test step runs on leg 14, so leg 14's two
+# steps (k=13 and k=44) run on leg 7 and leg 14 takes none.
 PROMOTE_10432_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10432_TARGET_JOB_ID = "tests-system-python"
 PROMOTE_10432_SHARD_STEP = "System-Python test shard"
@@ -7466,7 +7488,7 @@ MOVED_PROMOTE_10432_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 		),
 	),
 	"Actions-runs fetch-unconfirmed diagnostic unit tests": (
-		14,
+		7,  # leg 7 since #10884 (was 14)
 		(
 			"tests/test_actions_runs_fetch_unconfirmed_warning.py",
 		),
@@ -7665,7 +7687,7 @@ MOVED_PROMOTE_10432_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 		),
 	),
 	"Consumer secrets propagation contract tests": (
-		14,
+		7,  # leg 7 since #10884 (was 14)
 		(
 			"tests/test_propagate_consumer_secrets.py",
 		),
@@ -7793,6 +7815,68 @@ class MovedPromote10432StepsContractTest(unittest.TestCase):
 		self.assertEqual(jobs[PROMOTE_10432_SOURCE_JOB_ID].get("timeout-minutes"), 20)
 		# #10459 raised tests-system-python from 20 to 30 minutes.
 		self.assertEqual(jobs[PROMOTE_10432_TARGET_JOB_ID].get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+
+
+# The validation self-test step moved, within tests-system-python, from leg 7
+# to leg 14: tests-system-python (7) took 27m03s of its 30 minutes (run
+# 47921070076, budget-watch issue #10884), 19m09s in its shard and 7m42s in
+# this step. Leg 14 took 9m50s in that run and ran only two #10432 steps,
+# which moved to leg 7 so the self-test leg still takes no other moved step.
+# Names, bodies, timeout and matrix unchanged; only job-index guards changed.
+class MovedSystemPythonLegSeven10884StepsContractTest(unittest.TestCase):
+	"""The validation self-test step runs on leg 14, and leg 7 runs leg 14's #10432 steps (#10884)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def system_python_steps(self) -> list[dict]:
+		return self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["steps"]
+
+	def names_guarded_to(self, leg: int) -> list[str]:
+		guard = f"strategy.job-index == {leg}"
+		return [step.get("name") for step in self.system_python_steps() if str(step.get("if", "")) == guard]
+
+	def test_selftest_step_is_owned_only_by_the_system_python_job_on_leg_14(self) -> None:
+		owners = [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == VALIDATION_SELFTEST_STEP
+		]
+		self.assertEqual([job_id for job_id, _step in owners], [SYSTEM_PYTHON_10375_TARGET_JOB_ID])
+		self.assertEqual(VALIDATION_SELFTEST_10884_TARGET_LEG, 14)
+		self.assertEqual(owners[0][1].get("if"), "strategy.job-index == 14")
+
+	def test_leg_14_runs_only_the_selftest_step(self) -> None:
+		self.assertEqual(self.names_guarded_to(VALIDATION_SELFTEST_10884_TARGET_LEG), [VALIDATION_SELFTEST_STEP])
+
+	def test_leg_7_runs_exactly_the_two_swapped_steps(self) -> None:
+		self.assertEqual(SYSTEM_PYTHON_10884_SOURCE_LEG, 7)
+		self.assertEqual(
+			sorted(self.names_guarded_to(SYSTEM_PYTHON_10884_SOURCE_LEG)),
+			sorted(PROMOTE_10432_10884_SWAPPED_STEPS),
+		)
+		for name in PROMOTE_10432_10884_SWAPPED_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(MOVED_PROMOTE_10432_STEPS[name][0], SYSTEM_PYTHON_10884_SOURCE_LEG)
+
+	def test_selftest_step_still_follows_the_shard_step(self) -> None:
+		names = [step.get("name") for step in self.system_python_steps()]
+		self.assertEqual(names.index(VALIDATION_SELFTEST_STEP), names.index(SYSTEM_PYTHON_10375_SHARD_STEP) + 1)
+
+	def test_job_keeps_its_timeout_and_matrix(self) -> None:
+		job = self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]
+		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(job["strategy"]["matrix"]["system-python-shard"], list(range(32)))
+
+	def test_swapped_steps_still_name_their_modules(self) -> None:
+		for name in PROMOTE_10432_10884_SWAPPED_STEPS:
+			steps = [step for step in self.system_python_steps() if step.get("name") == name]
+			self.assertEqual(len(steps), 1, name)
+			for module in MOVED_PROMOTE_10432_STEPS[name][1]:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0]["run"])
 
 
 # Steps moved out of orchestrate-poll group 1, which took 27m00s of its 30
