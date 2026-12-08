@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-12-08T21:38:02Z",
+  "issue_number": 10963,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/pr_checks_lib.sh:6272-6278; cited_path=.github/workflows/review_autofix.yml; files_touched=README.md, agents.d/10963-merge-lease-early-job-failure-release.md, changelog.d/10963-merge-lease-early-job-failure-release.md, scripts/pr_checks_lib.sh, tests/merge_lease_fake_gh.py, tests/test_merge_lease.py, tests/test_merge_lease_env_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 10967,
+  "record_id": "lesson_20261208213802_0460fc9d23",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    "scripts/pr_checks_lib.sh",
+    "README.md",
+    "agents.d/10963-merge-lease-early-job-failure-release.md",
+    "changelog.d/10963-merge-lease-early-job-failure-release.md",
+    "tests/merge_lease_fake_gh.py",
+    "tests/test_merge_lease.py",
+    "tests/test_merge_lease_env_contract.py"
+  ]
+}
