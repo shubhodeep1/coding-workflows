@@ -37,6 +37,7 @@ STEP_NAME = "Approval automation-path hold preflight"
 ISSUE = 10930
 APPROVAL_ID = 9000
 LOG_PREFIX = "IMPLEMENT_APPROVAL_HOLD_PREFLIGHT "
+SELF_REPO = "shubhodeep1/coding-workflows"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
 
@@ -176,7 +177,7 @@ def _run(tmp_path: Path, comments: list[dict], grant: dict | None, extra_env: di
 		"GH_STUB_LOG": str(gh_log),
 		"GH_STUB_RC": str(gh_rc),
 		"GITHUB_ENV": str(github_env),
-		"GITHUB_REPOSITORY": "owner/repo",
+		"GITHUB_REPOSITORY": SELF_REPO,
 		"ISSUE_NUMBER": str(ISSUE),
 		"APPROVAL_COMMENT_ID": str(APPROVAL_ID),
 		"ISSUE_COMMENTS_FILE": str(comments_file),
@@ -204,10 +205,10 @@ def _assert_outcome(result: subprocess.CompletedProcess, line: str) -> None:
 	assert _log_lines(result) == [line], result.stdout + result.stderr
 
 
-def _comment_bodies(calls: list[list[str]]) -> list[str]:
+def _comment_bodies(calls: list[list[str]], repo: str = SELF_REPO) -> list[str]:
 	bodies = []
 	for call in calls:
-		if call[:2] == ["api", f"repos/owner/repo/issues/{ISSUE}/comments"]:
+		if call[:2] == ["api", f"repos/{repo}/issues/{ISSUE}/comments"]:
 			idx = call.index("-f")
 			assert call[idx + 1].startswith("body=")
 			bodies.append(call[idx + 1][len("body="):])
@@ -356,6 +357,48 @@ def test_missing_grant_file_fails_open(tmp_path: Path) -> None:
 	result, github_env, calls = _run(tmp_path, comments, None)
 	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=helper_failed paths=1")
 	_assert_unchanged(github_env, calls)
+
+
+def test_grant_error_fallback_record_fails_open(tmp_path: Path) -> None:
+	# The --emit-automation-grant fallback record (issue_number null) reads as
+	# grant_issue_mismatch in the guard; it is an error, not a decision.
+	fallback = {"schema_version": AUTOMATION_GRANT_SCHEMA, "issue_number": None, "trusted": False, "open": False,
+		"reason": "grant_error", "author_login": "", "author_association": "", "paths": []}
+	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, fallback)
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=helper_failed paths=1")
+	_assert_unchanged(github_env, calls)
+
+
+def test_identity_unavailable_grant_fails_open(tmp_path: Path) -> None:
+	grant = dict(_grant([]), trusted=False, reason="identity_unavailable")
+	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, grant)
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=helper_failed paths=1")
+	_assert_unchanged(github_env, calls)
+
+
+def test_consumer_template_paths_are_left_out(tmp_path: Path) -> None:
+	# Consumer commits never stage prompts/, .github/prompts/, .github/scripts/
+	# or (without scripts/.gitignore) scripts/, so the commit guard never refuses them.
+	comments = [_plan(), _hold(["prompts/mode-x.txt", ".github/prompts/a.txt", ".github/scripts/b.sh", "scripts/c.sh"]),
+		_approval()]
+	result, github_env, calls = _run(tmp_path, comments, _grant([]), {"GITHUB_REPOSITORY": "owner/repo"})
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=no_exact_paths paths=0")
+	_assert_unchanged(github_env, calls)
+
+
+def test_consumer_fetched_helpers_left_out_own_scripts_checked(tmp_path: Path) -> None:
+	(tmp_path / "scripts").mkdir()
+	(tmp_path / "scripts" / ".gitignore").write_text("# Auto-generated\nx.sh\n__pycache__/\n.gitignore\n", encoding="utf-8")
+	comments = [_plan(), _hold(["scripts/x.sh", "scripts/__pycache__/m.pyc", "scripts/own.sh", ".github/workflows/y.yml"]),
+		_approval()]
+	result, github_env, calls = _run(tmp_path, comments, _grant([".github/workflows/y.yml"]), {"GITHUB_REPOSITORY": "owner/repo"})
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=refused issue={ISSUE} reason=path_not_granted paths=1")
+	body = _comment_bodies(calls, "owner/repo")[0]
+	assert "- scripts/own.sh" in body
+	assert "scripts/x.sh" not in body
+	assert "__pycache__" not in body
 
 
 def test_failed_comment_post_still_skips(tmp_path: Path) -> None:

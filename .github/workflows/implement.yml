@@ -2706,6 +2706,20 @@ jobs:
             # guard never refuses them; leave them out here as well.
             hold_exact_filter='.exact[] | select(startswith(".github/workflows/") | not)'
           fi
+          if [ "${GITHUB_REPOSITORY:-}" != "shubhodeep1/coding-workflows" ]; then
+            # Consumer repos: scripts/implement_commit_changes.sh never stages
+            # prompts/, .github/prompts/, .github/scripts/ or the fetched helpers
+            # listed in scripts/.gitignore (all of scripts/ without that file),
+            # so the commit guard never refuses them; leave them out here too.
+            hold_skip_json='["prompts",".github/prompts",".github/scripts","scripts"]'
+            if [ -f scripts/.gitignore ] && [ ! -L scripts/.gitignore ]; then
+              hold_skip_json="$(jq -R -s -c '["prompts", ".github/prompts", ".github/scripts"]
+                + [split("\n")[] | select(length > 0 and (startswith("#") | not)) | "scripts/" + rtrimstr("/")]' \
+                scripts/.gitignore 2>/dev/null)" || hold_skip_json=""
+              [ -n "${hold_skip_json}" ] || hold_skip_json='["prompts",".github/prompts",".github/scripts","scripts"]'
+            fi
+            hold_exact_filter="${hold_exact_filter} | select(. as \$p | ${hold_skip_json} | any(. as \$e | \$p == \$e or (\$p | startswith(\$e + \"/\"))) | not)"
+          fi
           hold_exact_count="$(printf '%s' "${hold_json}" | jq -r "[${hold_exact_filter}] | length")"
           if [ "${hold_exact_count}" -eq 0 ]; then
             # Directory and glob entries can never be granted through
@@ -2742,9 +2756,11 @@ jobs:
           hold_reason="$(grep -m1 '^reason=' "${hold_error_file}" | cut -d= -f2 | tr -cd 'a-z_' || true)"
           [ -n "${hold_reason}" ] || hold_reason="guard_refused"
           case "${hold_reason}" in
-            grant_unavailable|grant_error)
-              # A missing or unreadable grant is an error, not a decision: fail
-              # open and let the commit-time guard decide.
+            grant_unavailable|grant_error|grant_issue_mismatch|identity_unavailable)
+              # A missing or unreadable grant (the --emit-automation-grant
+              # fallback record has issue_number null, so it reads as
+              # grant_issue_mismatch) or a failed pipeline-login read is an
+              # error, not a decision: fail open and let the commit guard decide.
               hold_log skipped helper_failed "${hold_exact_count}"
               exit 0 ;;
           esac
