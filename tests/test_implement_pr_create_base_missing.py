@@ -72,7 +72,7 @@ if args[:2] == ["label", "create"]:
 
 if args and args[0] == "api":
 	endpoint = next((a for a in args[1:] if not a.startswith("-")), "")
-	if "/git/ref/heads/" in endpoint:
+	if "/branches/" in endpoint:
 		# MOCK_REF_MODE is a comma list consumed one entry per branch read
 		# (the last entry repeats), e.g. "200,404" = present at preflight,
 		# gone after the create failed.
@@ -197,7 +197,7 @@ def _calls(tmp: Path) -> int:
 
 
 def _ref_reads(tmp: Path) -> int:
-	return sum("/git/ref/heads/" in line for line in (tmp / "gh_log").read_text(encoding="utf-8").splitlines())
+	return sum("/branches/" in line for line in (tmp / "gh_log").read_text(encoding="utf-8").splitlines())
 
 
 def test_base_missing_at_preflight_hands_off_without_create(tmp_path: Path) -> None:
@@ -316,7 +316,7 @@ def test_plus_base_is_read_and_handed_off(tmp_path: Path) -> None:
 	out = (tmp_path / "github_output").read_text(encoding="utf-8")
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert "base_missing_ref=release/v1+hotfix" in out
-	assert "git/ref/heads/release%2Fv1%2Bhotfix" in (tmp_path / "gh_log").read_text(encoding="utf-8")
+	assert "branches/release%2Fv1%2Bhotfix" in (tmp_path / "gh_log").read_text(encoding="utf-8")
 	assert _calls(tmp_path) == 0
 
 	env["BASE_MISSING_REF"] = "release/v1+hotfix"

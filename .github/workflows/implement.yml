@@ -4321,11 +4321,11 @@ jobs:
           pr_create_max_attempts=3
           pr_create_transient_re='Something went wrong while executing your query|HTTP 50[0-4]|50[0-4] (Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)|i/o timeout|timed out|timeout awaiting|TLS handshake timeout|connection reset|connection refused|unexpected EOF|(^|[^[:alnum:]_])EOF([^[:alnum:]_]|$)'
           # Base branch gone (#10872): a routed base (the head of a CI-triage
-          # PR) can be deleted while this run works. Confirm with one exact
-          # ref read (git/ref/heads, 404 only; unlike branches/<ref> it does not
-          # follow a rename redirect, so a renamed base also counts as gone)
-          # and hand the issue off instead of failing; never
-          # retarget, because the pushed branch carries that PR's commits.
+          # PR) can be deleted while this run works. Confirm with one branch
+          # read (branches/<ref>, 404 only) and hand the issue off instead of
+          # failing; never retarget, because the pushed branch carries that
+          # PR's commits. The exact-ref endpoint is not used inline: the
+          # integration-ref audit bans that lookup in this workflow.
           # Any other result returns and keeps the fail-closed path below.
           # §14: no earlier call in this step reads the base branch; the read
           # runs only for a non-default base (routed runs), once before the
@@ -4340,7 +4340,7 @@ jobs:
             [[ "${PR_BASE_BRANCH}" =~ ^[A-Za-z0-9._/+-]+$ ]] || return 0
             [[ "${PR_BASE_BRANCH}" != *..* ]] || return 0
             pr_base_encoded="$(jq -rn --arg r "${PR_BASE_BRANCH}" '$r|@uri')" || return 0
-            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${pr_base_encoded}" --jq '.ref' \
+            if gh api "repos/${GITHUB_REPOSITORY}/branches/${pr_base_encoded}" --jq '.name' \
                 >/dev/null 2> "${RUNTIME_DIR}/pr_base_ref_check.err"; then
               [ "${pr_base_stage}" = preflight ] || echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_present stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
               return 0
