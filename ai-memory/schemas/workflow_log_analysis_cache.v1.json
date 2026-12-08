@@ -55,6 +55,10 @@
             "type": "integer",
             "minimum": 1
           },
+          "terminal_step_failure_point_version": {
+            "type": "integer",
+            "minimum": 1
+          },
           "logs_seen_set": {
             "type": "array",
             "maxItems": 500,
