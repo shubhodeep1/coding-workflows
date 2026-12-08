@@ -786,7 +786,8 @@ def _runner_load_collect(repo: str, now: datetime) -> dict[str, Any]:
 		reads_failed += 1
 	holders = set(holder_heads)
 	# An integration PR's final CI is the push run on its head (#10927).
-	head_holder = {head: pr for pr, head in holder_heads.items() if head}
+	# Highest PR first, so on a shared head sha the lowest PR number wins.
+	head_holder = {head: pr for pr, head in sorted(holder_heads.items(), reverse=True) if head}
 	holder_runs: list[tuple[int, int]] = []
 	if holders:
 		since = (now - timedelta(hours=RUNNER_LOAD_WINDOW_HOURS)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
