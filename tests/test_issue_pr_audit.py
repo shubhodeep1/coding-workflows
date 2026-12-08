@@ -245,6 +245,118 @@ def test_automation_issue_noop_and_fast_close() -> None:
 	assert not {"noop", "fast_close"} & set(ipa.waste_signals(human, {}, [], settings))
 
 
+def test_noop_skips_sweep_merged_children_and_validated_trackers() -> None:
+	# AUD-004 (#10722): delivered orchestrator issues closed without a PR closer.
+	settings = _settings()
+	no_closer = {"events": [{"type": "ClosedEvent", "closer": None}]}
+	child = _item(state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1), labels=["ai:orchestrator-managed", "ai:merged"])
+	assert "noop" not in ipa.waste_signals(child, no_closer, [], settings)
+	tracker = _item(state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1), labels=["ai:orchestrator-tracking", "ai:validated"])
+	assert "noop" not in ipa.waste_signals(tracker, no_closer, [], settings)
+	unvalidated = _item(state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1), labels=["ai:orchestrator-tracking"])
+	assert "noop" in ipa.waste_signals(unvalidated, no_closer, [], settings)
+
+
+def test_noop_still_flags_ai_closed_issues_and_zero_file_prs() -> None:
+	settings = _settings()
+	no_closer = {"events": [{"type": "ClosedEvent", "closer": None}]}
+	closed = _item(state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1), labels=["ai:orchestrator-managed", "ai:closed"])
+	assert "noop" in ipa.waste_signals(closed, no_closer, [], settings)
+	pr = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1))
+	assert "noop" in ipa.waste_signals(pr, {"changed_files": 0}, [], settings)
+	merged_pr = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), labels=["ai:merged"])
+	assert "noop" in ipa.waste_signals(merged_pr, {"changed_files": 0}, [], settings)
+
+
+# --- release-gate E2E fixtures (AUD-005, #10729) ------------------------------------
+
+FIXTURE_TITLE = "[E2E Smoke Test] Update smoke-test canary (run 47373255811)"
+CLEANUP_SIGNALS = {"closed_unmerged_pr", "issue_not_planned", "fast_close"}
+
+
+def _classify_window(window: list[dict], login: str = "pipeline-bot") -> dict:
+	raw = {"run_id": 1, "listing_start": ipa.fmt_time(NOW), "pipeline_login": login, "details": {}, "repos": [
+		{"name": HOST, "display": HOST, "status": "ok", "cursor": _iso(24), "window": window, "open": []},
+	]}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	return {entry["number"]: entry for entry in digest["items"]}
+
+
+def test_release_gate_fixture_issue_skips_cleanup_signals_and_counts_clean() -> None:
+	settings = _settings(pipeline_login="pipeline-bot")
+	fixture = _item(title=FIXTURE_TITLE, author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(2), closed_at=_iso(1.9), labels=["ai:clarification"])
+	assert ipa.release_gate_fixture(fixture, None, settings)
+	assert not CLEANUP_SIGNALS & set(ipa.waste_signals(fixture, None, [], settings))
+	assert ipa.clean_category(fixture, None, settings) == "release_gate_fixture_clean"
+	# Two-argument callers keep the old automation-based category.
+	assert ipa.clean_category(fixture, None) == "human_issue_clean"
+	# Label-only variant through classify.
+	labelled = _item(number=7, title="Smoke canary", author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(2), closed_at=_iso(1.9), labels=["e2e-smoke-test"])
+	entry = _classify_window([labelled])[7]
+	assert entry["signals"] == []
+	assert entry["category"] == "release_gate_fixture_clean"
+
+
+def test_orchestrator_e2e_child_fast_close_is_not_flagged() -> None:
+	tracker = _item(number=20, title="Orchestrator project", author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(3), closed_at=_iso(1), labels=["e2e-smoke-test", "ai:orchestrator-tracking"])
+	child = _item(number=21, title="Update E2E smoke canary A for run 47373255811", author="pipeline-bot", association="NONE",
+		state="closed", state_reason="not_planned", created_at=_iso(2), closed_at=_iso(1.97),
+		labels=["ai:orchestrator-managed", "ai:clarification"], body="Task.\n\n---\n- Tracking issue: #20\n- Managed by: AI Orchestrator\n")
+	entries = _classify_window([tracker, child])
+	assert not {"fast_close", "issue_not_planned"} & set(entries[21]["signals"])
+	assert not CLEANUP_SIGNALS & set(entries[20]["signals"])
+	# Without the tracker in this run's data the child is still flagged.
+	alone = _classify_window([child])
+	assert "fast_close" in alone[21]["signals"]
+	assert "issue_not_planned" in alone[21]["signals"]
+
+
+def test_release_gate_fixture_pr_on_fixture_branch_is_not_flagged() -> None:
+	fixture = _item(number=30, title=FIXTURE_TITLE, author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(2), closed_at=_iso(1.5))
+	pr = _item(number=31, pr=True, title="AI implementation for issue #30", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "ai/issue-30"})
+	other = _item(number=32, pr=True, title="AI implementation for issue #99", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "ai/issue-99"})
+	integration = _item(number=33, pr=True, title="feat: E2E orchestrate smoke", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "orchestrator/project-30"})
+	other_integration = _item(number=34, pr=True, title="feat: project 99", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "orchestrator/project-99"})
+	entries = _classify_window([fixture, pr, other, integration, other_integration])
+	assert "closed_unmerged_pr" not in entries[31]["signals"]
+	assert entries[31]["category"] == "release_gate_fixture_clean"
+	assert "closed_unmerged_pr" in entries[32]["signals"]
+	# #10729 review: the orchestrate fixture's integration PR is a fixture too.
+	assert "closed_unmerged_pr" not in entries[33]["signals"]
+	assert "closed_unmerged_pr" in entries[34]["signals"]
+
+
+def test_fixture_title_from_another_author_is_still_flagged() -> None:
+	fields = {"title": FIXTURE_TITLE, "state": "closed", "state_reason": "not_planned", "created_at": _iso(2), "closed_at": _iso(1.9),
+		"labels": ["ai:orchestrator-managed", "e2e-smoke-test"]}
+	settings = _settings(pipeline_login="pipeline-bot")
+	alice = _item(author="alice", association="OWNER", **fields)
+	assert {"issue_not_planned", "fast_close"} <= set(ipa.waste_signals(alice, None, [], settings))
+	assert ipa.clean_category(alice, None, settings) != "release_gate_fixture_clean"
+	bot = _item(author="pipeline-bot", association="NONE", **fields)
+	assert {"issue_not_planned", "fast_close"} <= set(ipa.waste_signals(bot, None, [], _settings(pipeline_login="")))
+	no_run = _item(author="pipeline-bot", association="NONE", **{**fields, "title": "[E2E Smoke Test] something", "labels": ["ai:orchestrator-managed"]})
+	assert {"issue_not_planned", "fast_close"} <= set(ipa.waste_signals(no_run, None, [], settings))
+
+
+def test_release_gate_fixture_still_gets_long_cycle() -> None:
+	settings = _settings(pipeline_login="pipeline-bot")
+	fixture = _item(title=FIXTURE_TITLE, author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(100), closed_at=_iso(1), labels=["ai:implement"])
+	assert ipa.release_gate_fixture(fixture, None, settings)
+	signals = ipa.waste_signals(fixture, None, [], settings)
+	assert "long_cycle" in signals
+	assert "issue_not_planned" not in signals
+
+
 def _followup_body(*classifications: str, marker: bool = True) -> str:
 	blocks = [f"```text\nISSUE: finding {index}\n  CLASSIFICATION: {value}\n  REJECTION_KIND: reviewer-wrong\n```" for index, value in enumerate(classifications)]
 	lines = ["Generated by the review loop of PR #10574.", *blocks]

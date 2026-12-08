@@ -143,7 +143,9 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True, with_mar
 		# test on the runner, and a core entry another test left there made
 		# gh_api_retry skip the `gh api user` lookup (final CI run 46787103059,
 		# tests-system-python (18): acceptance state none, not valid).
-		"GH_RATE_LIMIT_BREAKER_FILE": str(tmp_path / "breaker"),
+		# Per-test gh circuit breaker for every test in the module, not only the
+		# ones that go through _with_fake_gh (the /tmp default is runner-shared).
+		"GH_RATE_LIMIT_BREAKER_FILE": str(work / "gh_rate_limit_circuit_breaker"),
 	})
 	return repo, env
 
@@ -1423,10 +1425,10 @@ def _with_fake_gh(tmp_path: Path, env: dict[str, str], comments: list | None = N
 		shutil.copy2(REPO_ROOT / "scripts" / name, support / name)
 	env.update({"GITHUB_REPOSITORY": "o/r", "PR_NUMBER": "12", "HEAD_REF": "ai/issue-7", "GH_TOKEN": "x"})
 	# A per-test breaker file: the default /tmp/.gh_rate_limit_circuit_breaker is
-	# shared by the whole pytest process, and a core-bucket trip left there by an
-	# earlier test made the optional `gh api user` lookup skip, so acceptance_fetch
-	# wrote state none (final CI run 46788698933, tests-system-python (8)).
-	env["GH_RATE_LIMIT_BREAKER_FILE"] = str(work / "gh_rate_limit_breaker")
+	# shared by every test on the runner, and a live `core` entry another test
+	# left there makes the optional `gh api user` lookup skip, so acceptance_fetch
+	# fails open to state=none (tests-system-python shard 23, run 47302939503).
+	env["GH_RATE_LIMIT_BREAKER_FILE"] = str(work / "gh_rate_limit_circuit_breaker")
 	return work / "gh.log"
 
 

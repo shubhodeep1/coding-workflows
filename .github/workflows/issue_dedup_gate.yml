@@ -106,8 +106,9 @@ jobs:
 
       # The support commit comes from the job context (no API call and no
       # token): the workflow's own repository, ref and SHA. The broker hands
-      # out the Claude pool only to refs/heads/main or a 40-hex SHA pin it can
-      # verify; other approved refs get no pool token and the gate holds.
+      # out the Claude pool to refs/heads/main, and to refs/tags/stable or a
+      # 40-hex SHA pin whose signed SHA it verifies as an ancestor of main or
+      # stable; other approved refs get no pool token and the gate holds.
       - name: Resolve trusted gate support commit
         id: resolve_support
         env:
@@ -138,12 +139,14 @@ jobs:
             echo "::error::Issue dedup gate support workflow identity is unapproved."
             exit 1
           fi
-          # The broker grants the pool only to main, its candidate branch or a
-          # verified SHA pin; any other approved ref (@stable, a feature branch)
-          # holds every candidate until the hold expires. Say so in the run.
+          # The broker grants the pool only to main, its candidate branch, a
+          # verified @stable tag or a verified SHA pin; any other approved ref
+          # (a feature branch) holds every candidate until the hold expires.
+          # Say so in the run.
           if [[ ! "${support_workflow_ref}" =~ ${main_ref} ]] && [[ ! "${support_workflow_ref}" =~ ${sha_pin} ]] &&
+             [[ ! "${support_workflow_ref}" =~ ${stable_ref} ]] &&
              [[ "${support_workflow_ref}" != *"@refs/heads/promote-candidate" ]]; then
-            echo "::warning::Issue dedup gate: the claude-pool-broker refuses this workflow ref (only @main or a verified SHA pin get the pool); every candidate holds and is created unchecked after ISSUE_DEDUP_GATE_MAX_HOLD_HOURS. Pin the workflow to a 40-hex SHA or @main."
+            echo "::warning::Issue dedup gate: the claude-pool-broker refuses this workflow ref (only @main, a verified @stable or a verified SHA pin get the pool); every candidate holds and is created unchecked after ISSUE_DEDUP_GATE_MAX_HOLD_HOURS. Pin the workflow to a 40-hex SHA or @main."
           fi
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 

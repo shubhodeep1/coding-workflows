@@ -182,7 +182,8 @@ jobs:
     # to orchestrate-poll (0), unchanged apart from its job-index guard. CI
     # quick no longer runs it; full and final CI still do.
     # Since #10375 it runs in tests-system-python leg 0 instead, and since
-    # #10413 in tests-system-python leg 7 (see that step).
+    # #10413 in tests-system-python leg 7 (see that step); since #10884 in
+    # tests-system-python leg 14.
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 15
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
@@ -1951,6 +1952,8 @@ jobs:
     # Since #10432 only the sharded promote-cycle step runs here; the other
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
+    # Since #10884 the self-test step runs on leg 14 and leg 7 runs leg 14's
+    # two moved steps, so the moved steps run on legs 0-13 and 15-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2652,7 +2655,8 @@ jobs:
     # 46301720001).
     # #10413 tried the validation self-test step in group 1 (cancelled at
     # its 30-minute timeout in final CI run 46495389189) and group 3; it
-    # runs in tests-system-python leg 7 instead (see that step).
+    # runs in tests-system-python leg 7 instead (see that step), and since
+    # #10884 in tests-system-python leg 14.
     # Since #10443, group 0 pins the review-pipeline plumbing step (moved from
     # group 1), and the CI wiring guard part 1 step runs in
     # tests-heal-plan-and-validation (moved from group 1, which took 27m00s
@@ -3283,6 +3287,9 @@ jobs:
     # Since #10432, every leg but 7 (which runs the validation self-test
     # step) also runs one or two of the 47 single-purpose test steps moved
     # from tests-promote-stall-and-review.
+    # Since #10884 the validation self-test step runs on leg 14, and leg 7
+    # runs leg 14's two #10432 steps (leg 7 took 27m03s of its 30 minutes,
+    # run 47921070076).
     # Since #10587, legs 21, 31, 30 and 18 also run the validation bootstrap,
     # merge-train, workflow log analysis and post-Codex recovery steps after
     # their shard (moved from orchestrate-poll (2), which took 27m35s of its
@@ -3778,8 +3785,20 @@ jobs:
       # line is 22m30s: the slow shard changes from run to run (final CI run
       # 46597811875 cancelled leg 7 at 20 minutes with no test failure), so
       # the step stays on leg 7 and the job limit was raised instead.
+      # Moved again, within tests-system-python, from leg 7 to leg 14
+      # (#10884): tests-system-python (7) took 27m03s of its 30 minutes (run
+      # 47921070076), with 19m09s in its shard and 7m42s in this step. Leg 14
+      # took 9m50s in that run, so it reaches about 17.5 minutes with this
+      # step. That figure is an estimate from that one run: this change adds
+      # collected tests, so every leg's NR % total slice shifts. The slowest
+      # shard seen so far is 19m09s (leg 7 in that run), so a slow draw on
+      # leg 14 still finishes in about 27 minutes, under the 30-minute limit.
+      # Leg 14's two #10432 steps moved to leg 7 so the self-test leg
+      # still takes no other moved step. If budget-watch flags
+      # tests-system-python (14), read its step timings and this step's
+      # CI_SUBTEST_END lines first.
       - name: Validation self-test unit tests
-        if: strategy.job-index == 7
+        if: strategy.job-index == 14
         run: |
           set -euo pipefail
           # One entry per original command, in the original order. py:<path>
@@ -3952,6 +3971,8 @@ jobs:
       # steps that formula puts on leg 7 (k=6 and k=37) run on leg 0, which
       # has pinned no step since #10413: legs 0-6 and 8-16 take two steps,
       # legs 17-31 one, and leg 7 none.
+      # Since #10884 the validation self-test step runs on leg 14, and leg 7
+      # runs leg 14's two steps (k=13 and k=44), so leg 14 takes none.
       # Like that step, the moved modules now run on the venv built from the
       # runner's /usr/bin/python3, no longer on setup-python 3.12; the
       # catch-all shard step already runs the Python modules under tests/ on
@@ -4043,8 +4064,9 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_stages_readiness_script.py
 
+      # On leg 7 since #10884 (swapped with the validation self-test step).
       - name: Actions-runs fetch-unconfirmed diagnostic unit tests
-        if: strategy.job-index == 14
+        if: strategy.job-index == 7
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_actions_runs_fetch_unconfirmed_warning.py
@@ -4264,8 +4286,9 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_release_smoke_run_lookup.py
 
+      # On leg 7 since #10884 (swapped with the validation self-test step).
       - name: Consumer secrets propagation contract tests
-        if: strategy.job-index == 14
+        if: strategy.job-index == 7
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_propagate_consumer_secrets.py

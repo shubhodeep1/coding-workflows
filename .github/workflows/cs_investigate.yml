@@ -62,8 +62,8 @@ env:
   # exhausted capacity (issue #9440 "keep the existing codex fallback"): no
   # credential, a broker-refused token, isolation unavailable, or every account
   # usage-limited or failed. Under the shared default `capacity`, a missing or
-  # broker-refused credential (for example an @stable caller: the broker
-  # refuses tag refs) returns 76 and no codex runs. A Claude timeout (124/137)
+  # broker-refused credential (for example a caller pinned to a SHA the
+  # broker cannot verify) returns 76 and no codex runs. A Claude timeout (124/137)
   # or crash (other non-zero) is not retried on codex: scripts/cs_investigate.sh
   # emits invalid_verdict (engine_timeout / engine_failed), since a second
   # round could overrun the run deadline.
@@ -128,8 +128,10 @@ jobs:
 
       # The support commit comes from the job context (no API call and no
       # token): the workflow's own repository, ref and SHA. The broker hands
-      # out the Claude pool only to refs/heads/main or a 40-hex SHA pin it can
-      # verify; other approved refs (refs/tags/stable, branches in this repo)
+      # out the Claude pool to refs/heads/main, and to refs/tags/stable or a
+      # 40-hex SHA pin whose signed SHA it verifies as an ancestor of main or
+      # stable (refs/heads/promote-candidate too, in this repo only, under the
+      # same SHA check); other approved refs (feature branches in this repo)
       # get no pool token and run on codex (AI_ENGINE_FALLBACK_POLICY above).
       - name: Resolve trusted CS support commit
         id: resolve_support

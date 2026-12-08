@@ -105,6 +105,17 @@ case "${JUDGE_SKIP_REASON:-}" in
     BODY_HEADING="AI review/autofix — merge deferred: base freshness could not be verified"
     BODY_DETAIL="The review-blocked judge approved \`merge_with_followup\`, but the merge-base freshness gate could not verify this PR's base (the merge lease is held by another PR, or the freshness check failed), so the merge was deferred and no branch update was requested. This is not autofix exhaustion.${RB_LEASE_HOLDER_TEXT} Linked issues remain labelled \`ai:review-blocked\`."
     ;;
+  fix_no_changes|fix_no_changes_exhausted)
+    # Issue #10738: the judge decided `fix`, but its fix pass (and the in-run
+    # retry) changed no file while blocking items remain, so the judge set the
+    # head gate to failure instead of approving the head.
+    BODY_HEADING="AI review/autofix — judge fix produced no changes"
+    if [ "${JUDGE_SKIP_REASON}" = "fix_no_changes_exhausted" ]; then
+      BODY_DETAIL="The review-blocked judge decided \`fix\` because blocking issues remain, but its fix pass changed no file, and the review-blocked retry budget is used up. The \`ai-review/head-gate\` status is failing (\"judge fix produced no changes\"). The PR is labelled \`ai:needs-human\`, so the unblock judge takes over (fix-up issue route). Linked issues remain labelled \`ai:review-blocked\`."
+    else
+      BODY_DETAIL="The review-blocked judge decided \`fix\` because blocking issues remain, but its fix pass changed no file, even on a retry with the blocking issues as the explicit target. The \`ai-review/head-gate\` status is failing (\"judge fix produced no changes\") instead of approving this head. Stall recovery re-runs the judge for another round, which counts against the review-blocked retry budget. Linked issues remain labelled \`ai:review-blocked\`."
+    fi
+    ;;
   followup_issue_create_failed)
     BODY_HEADING="AI review/autofix — merge landed but follow-up issue creation failed"
     BODY_DETAIL="The review-blocked judge approved \`merge_with_followup\` and the PR merge succeeded, but GitHub failed while creating the follow-up issue. The deferred gap is not yet tracked; please create the follow-up manually if needed, or let stall recovery / a subsequent judge run retry issue creation."
@@ -236,7 +247,7 @@ fi
 # ai:needs-human so the unblock scan picks it up. Transient gates
 # keep retrying through stall recovery without a label.
 case "${JUDGE_SKIP_REASON:-}" in
-  llm_failed*|json_parse_failed*|missing_followup_details|merged_pr_unsafe_action|auto_merge_disabled)
+  llm_failed*|json_parse_failed*|missing_followup_details|merged_pr_unsafe_action|auto_merge_disabled|fix_no_changes_exhausted)
     if ! gh api -X POST "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/labels" -f "labels[]=ai:needs-human" >/dev/null; then
       echo "::warning::Failed to add ai:needs-human to PR #${PR_NUMBER} for the unblock judge."
     fi
