@@ -3035,6 +3035,82 @@ to the inbox, and DEBUG alerts go to Telegram only) through
   sends about itself; `tg_send_report_msg` is never captured.
 - Logs use the `ALERT_INBOX` prefix. Rollback: set both switches to `false`.
 
+### Alert relay (Phase 1)
+
+`tools/alert-relay/` is a Cloudflare Worker (`alert-relay`, workers.dev only,
+account FT_GAMES_CF) that forwards every Telegram `sendMessage` unchanged and
+copies alerts from registered sources into the private repository
+`shubhodeep1/alert-inbox`, so consumer alerts never reach the public inbox
+branch (issue #10896; plan `docs/plans/telegram-alert-relay-private-inbox-plan.md`).
+This phase adds only the Worker, its tests and docs: nothing is deployed, and
+`tg_helpers.sh` does not use the relay yet.
+
+- Sender contract: `POST {ALERT_RELAY_URL}/bot<token>/sendMessage` with the
+  same body as a Telegram call (form-encoded or JSON), plus the headers
+  `X-Alert-Source: <owner/repo>[/<app>]`, optional
+  `X-Alert-Level: DEBUG|WARNING|ERROR|CRITICAL|REPORT` and optional
+  `X-Alert-Run-Url: https://github.com/<owner/repo>/actions/runs/<id>`.
+- Forward: only `POST /bot<token>/sendMessage` is routed; anything else is a
+  404. The body and content type go to api.telegram.org unchanged (8 s
+  timeout; the `X-Alert-*` headers are not forwarded) and Telegram's status and
+  body come back unchanged. A timeout returns 504 and a network error 502.
+  Every response carries `X-Alert-Relay: 1`.
+- Capture: only when Telegram answered 200 with `ok:true`, the source repo is
+  `SELF_REPO` or listed in `.github/ai/consumer_repos.json` (read from
+  `REGISTRY_URL`, cached 10 minutes, last good copy kept on failure; matching is
+  case-insensitive) and `INBOX_GITHUB_TOKEN` is set. A missing, malformed or
+  unregistered source is not captured. Capture never changes the response.
+- Level: `X-Alert-Level` when valid (`level_source=header`); otherwise the
+  first of `CRITICAL`/🚨, `ERROR`/❌ or `WARNING`/⚠️ (upper-case whole words or
+  the `tg_helpers.sh` icon) in the first 40 characters of the text
+  (`level_source=text`); otherwise `CRITICAL` (`level_source=default`).
+- Record `alert_inbox.v2`, written to
+  `inbox/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<owner-repo>-<id8>.json` (UTC):
+
+| Field | Value |
+|---|---|
+| `schema` | `"alert_inbox.v2"` |
+| `id` | 32 random hex characters |
+| `captured_at` | ISO-8601 UTC with milliseconds |
+| `level`, `level_source` | per the level rule |
+| `source_repo` | `owner/repo` from `X-Alert-Source`, allow-listed |
+| `app` | the optional app part (at most 64 characters) or `""` |
+| `run_url` | an Actions run URL of `source_repo`, else `""` |
+| `message` | the `text` field, cut to at most 4,000 UTF-8 bytes on a character boundary |
+| `telegram_bot_id` | the numeric token prefix, as a string |
+| `telegram_message_id` | `result.message_id` from Telegram's answer, or `null` |
+
+  The bot token, the chat id and every other request field are never stored.
+  Anyone with a valid bot token can create a record under a registered source
+  name, so treat `message` as untrusted text and filter on `telegram_bot_id`.
+- Buffer and flush: records go to the `AlertBuffer` Durable Object (binding
+  `ALERT_BUFFER`, SQLite storage, one instance). It flushes `FLUSH_SECONDS`
+  (default 60) after the first buffered record, or at once when 200 KB is
+  buffered, as one commit on `INBOX_REPO`/`INBOX_BRANCH`: GET branch, POST tree,
+  POST commit, PATCH ref without force (4 GitHub calls). A 422 not-fast-forward
+  retries from the GET up to 3 times; after that the records stay buffered for
+  the next alarm. The buffer is capped at 2 MB and drops the oldest records
+  when over. Retried flushes rewrite the same paths, so they are idempotent.
+  With no secret set, nothing is written.
+- Settings (`tools/alert-relay/wrangler.toml` `[vars]`): `INBOX_REPO`
+  (`shubhodeep1/alert-inbox`), `INBOX_BRANCH` (`main`), `REGISTRY_URL` (the
+  contents API for `.github/ai/consumer_repos.json` on `main`), `SELF_REPO`
+  (`shubhodeep1/coding-workflows`), `FLUSH_SECONDS` (`60`). Secret
+  `INBOX_GITHUB_TOKEN` (fine-grained, contents read/write on the inbox repo
+  only; also authenticates the registry read, sent only to api.github.com) is
+  set with `wrangler secret put` and is not in the file.
+- Logs use the `ALERT_RELAY` prefix: `ALERT_RELAY forward status=<n>`,
+  `ALERT_RELAY capture outcome=queued|skipped reason=<token>`,
+  `ALERT_RELAY flush outcome=written|retry|failed records=<n>` and
+  `ALERT_RELAY buffer outcome=dropped records=<n> reason=over_cap`. They never
+  carry the token, URL path, chat id, text or body.
+- Activation is an operator step: deploy the Worker with `wrangler deploy`,
+  set `INBOX_GITHUB_TOKEN`, and make sure the inbox repository has a commit on
+  its branch. Until then there is no runtime effect. Rollback: revert the PR,
+  or delete the Worker or its secret.
+- Tests: `cd tools/alert-relay && npm ci && npx vitest run`; CI runs them in
+  the `tests-release-and-log-analysis` job.
+
 ## Required Secrets
 
 | Secret | Used By | Description |

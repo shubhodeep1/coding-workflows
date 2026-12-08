@@ -1,0 +1,407 @@
+/**
+ * AlertBuffer: the single Durable Object instance (name "inbox") that buffers
+ * alert_inbox.v2 records and writes them to the private inbox repository
+ * (docs/plans/telegram-alert-relay-private-inbox-plan.md, Phase 1; #10896).
+ *
+ * A plain class with fetch() and alarm(), like ChatgptAccount in
+ * tools/claude-pool-broker, so the vitest suite runs in Node without
+ * cloudflare:workers. It is reached only through the Worker's ALERT_BUFFER
+ * binding stub; its path is not a public route.
+ *
+ * Storage layout (SQLite-backed):
+ * - `rec:<epoch_ms zero-padded to 15>:<id>` -> {path, content, bytes}, one key
+ *   per record, so every value stays far below the per-value limit and a record
+ *   appended while a flush awaits GitHub is never overwritten.
+ * - `buffered_bytes` -> running total of buffered content bytes.
+ *
+ * Flush (at most 4 GitHub calls per attempt): GET branch (commit SHA and its
+ * tree SHA in one call; the ref endpoint does not return the tree, see plan
+ * D3), POST git/trees with base_tree, POST git/commits, PATCH git/refs without
+ * force. A 422 on the PATCH (not fast-forward) restarts from the GET, up to 3
+ * retries. Paths are fixed per record, so a retried flush rewrites the same
+ * files (idempotent). After a failure the records stay buffered, the alarm is
+ * set again and the buffer is capped at MAX_BUFFER_BYTES (oldest dropped).
+ *
+ * Log lines carry fixed tokens and counts only: never a path, record content,
+ * token or GitHub response body.
+ */
+
+export const GITHUB_API = "https://api.github.com";
+export const DEFAULT_INBOX_REPO = "shubhodeep1/alert-inbox";
+export const DEFAULT_INBOX_BRANCH = "main";
+export const DEFAULT_FLUSH_SECONDS = 60;
+export const FLUSH_BYTES = 200 * 1024;
+export const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
+/**
+ * Largest accepted record (JSON plus newline). The message is cut to 4,000
+ * UTF-8 bytes, but JSON escaping can grow control characters to six bytes
+ * each, so the cap leaves room for that worst case instead of 8 KiB.
+ */
+export const MAX_RECORD_BYTES = 32 * 1024;
+export const MAX_FLUSH_RETRIES = 3;
+export const GITHUB_TIMEOUT_MS = 15000;
+export const RECORD_PREFIX = "rec:";
+export const BUFFERED_BYTES_KEY = "buffered_bytes";
+export const APPEND_PATH = "/append";
+/** Durable Object storage deletes at most 128 keys per call. */
+const DELETE_CHUNK = 128;
+
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const BRANCH_RE = /^[A-Za-z0-9._\/-]{1,200}$/;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const ID_RE = /^[0-9a-f]{32}$/;
+const PATH_RE = /^inbox\/[0-9]{4}\/[0-9]{2}\/[0-9]{2}\/[0-9]{2}\/[0-9]{1,15}-[a-z0-9_.-]{1,100}-[a-z0-9_.-]{1,100}-[0-9a-f]{8}\.json$/;
+
+/** The part of DurableObjectStorage that AlertBuffer uses. */
+export interface AlertBufferStorageLike {
+	get: (key: string) => Promise<unknown>;
+	put: (key: string, value: unknown) => Promise<void>;
+	delete: (keys: string[]) => Promise<unknown>;
+	list: (options: { prefix: string; limit?: number }) => Promise<Map<string, unknown>>;
+	setAlarm: (scheduledTime: number) => Promise<void>;
+	getAlarm: () => Promise<number | null>;
+}
+
+/** The part of DurableObjectState that AlertBuffer uses. */
+export interface AlertBufferStateLike {
+	storage: AlertBufferStorageLike;
+}
+
+export interface AlertBufferEnv {
+	/** Fine-grained token, contents read/write on INBOX_REPO only. Unset: nothing is written. Never logged. */
+	INBOX_GITHUB_TOKEN?: string;
+	INBOX_REPO?: string;
+	INBOX_BRANCH?: string;
+	FLUSH_SECONDS?: string;
+}
+
+export interface AlertBufferDeps {
+	fetch: (input: string, init?: RequestInit) => Promise<Response>;
+	now: () => number;
+	log: (line: string) => void;
+}
+
+interface BufferedRecord {
+	path: string;
+	content: string;
+	bytes: number;
+}
+
+type FlushResult = { ok: true } | { ok: false; reason: string };
+
+const encoder = new TextEncoder();
+
+function isPlainObject(value: unknown): value is Record<string, unknown>
+{
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asBufferedRecord(value: unknown): BufferedRecord | null
+{
+	if (!isPlainObject(value)) {
+		return null;
+	}
+	const { path, content, bytes } = value;
+	if (typeof path !== "string" || typeof content !== "string" || typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+		return null;
+	}
+	return { path, content, bytes };
+}
+
+function recordBytes(value: unknown): number
+{
+	const record = asBufferedRecord(value);
+	return record ? record.bytes : 0;
+}
+
+/** FLUSH_SECONDS as a positive integer; DEFAULT_FLUSH_SECONDS when unset or invalid. */
+export function flushSeconds(raw: unknown): number
+{
+	if (typeof raw === "string" && /^[0-9]{1,6}$/.test(raw.trim())) {
+		const value = Number.parseInt(raw.trim(), 10);
+		if (value > 0) {
+			return value;
+		}
+	}
+	return DEFAULT_FLUSH_SECONDS;
+}
+
+/** Encode each path segment, keeping the separators (branch names may hold `/`). */
+function encodeSegments(value: string): string
+{
+	return value.split("/").map((part) => encodeURIComponent(part)).join("/");
+}
+
+function json(status: number, body: unknown): Response
+{
+	return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+export class AlertBuffer
+{
+	private flushing = false;
+	private readonly deps: AlertBufferDeps;
+
+	constructor(
+		private readonly state: AlertBufferStateLike,
+		private readonly env: AlertBufferEnv = {},
+		deps?: Partial<AlertBufferDeps>,
+	)
+	{
+		this.deps = {
+			fetch: deps?.fetch ?? ((input, init) => fetch(input, init)),
+			now: deps?.now ?? (() => Date.now()),
+			log: deps?.log ?? ((line) => console.log(line)),
+		};
+	}
+
+	async fetch(request: Request): Promise<Response>
+	{
+		const url = new URL(request.url);
+		if (request.method !== "POST" || url.pathname !== APPEND_PATH) {
+			return json(404, { error: "not_found" });
+		}
+		let body: unknown;
+		try {
+			body = await request.json();
+		} catch {
+			return json(400, { error: "invalid_body" });
+		}
+		if (!isPlainObject(body) || !isPlainObject(body.record)) {
+			return json(400, { error: "invalid_body" });
+		}
+		const { path, record } = body as { path: unknown; record: Record<string, unknown> };
+		if (record.schema !== "alert_inbox.v2" || typeof record.id !== "string" || !ID_RE.test(record.id)) {
+			return json(400, { error: "invalid_body" });
+		}
+		if (typeof path !== "string" || !PATH_RE.test(path)) {
+			return json(400, { error: "invalid_body" });
+		}
+		const content = `${JSON.stringify(record)}\n`;
+		const bytes = encoder.encode(content).length;
+		if (bytes > MAX_RECORD_BYTES) {
+			return json(400, { error: "invalid_body" });
+		}
+		await this.append({ path, content, bytes }, record.id);
+		return json(202, { ok: true });
+	}
+
+	async alarm(): Promise<void>
+	{
+		// Never throws: the runtime retries a throwing alarm with no backoff
+		// of ours, so failures are logged and the alarm is set again instead.
+		try {
+			await this.flush();
+		} catch {
+			this.deps.log("ALERT_RELAY flush outcome=failed records=0 reason=error");
+			try {
+				await this.state.storage.setAlarm(this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000);
+			} catch {
+				// Storage unavailable; the next append sets the alarm again.
+			}
+		}
+	}
+
+	private async bufferedBytes(): Promise<number>
+	{
+		const value = await this.state.storage.get(BUFFERED_BYTES_KEY);
+		return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+	}
+
+	private async append(entry: BufferedRecord, id: string): Promise<void>
+	{
+		const storage = this.state.storage;
+		const now = this.deps.now();
+		const key = `${RECORD_PREFIX}${String(Math.max(0, Math.floor(now))).padStart(15, "0")}:${id}`;
+		await storage.put(key, entry);
+		const total = (await this.bufferedBytes()) + entry.bytes;
+		await storage.put(BUFFERED_BYTES_KEY, total);
+		await this.enforceCap();
+		if (total >= FLUSH_BYTES) {
+			// Flush at once through an immediate alarm, so this append (and the
+			// sender's Telegram reply waiting on it) never waits on GitHub. An
+			// alarm set while a flush runs fires after that flush ends.
+			await storage.setAlarm(now);
+			return;
+		}
+		if ((await storage.getAlarm()) === null) {
+			await storage.setAlarm(now + flushSeconds(this.env.FLUSH_SECONDS) * 1000);
+		}
+	}
+
+	/** Drop the oldest records while the buffer is over MAX_BUFFER_BYTES; recomputes the total from storage. */
+	private async enforceCap(): Promise<void>
+	{
+		const storage = this.state.storage;
+		if ((await this.bufferedBytes()) <= MAX_BUFFER_BYTES) {
+			return;
+		}
+		const all = await storage.list({ prefix: RECORD_PREFIX });
+		let total = 0;
+		for (const value of all.values()) {
+			total += recordBytes(value);
+		}
+		const drop: string[] = [];
+		for (const [key, value] of all) {
+			if (total <= MAX_BUFFER_BYTES) {
+				break;
+			}
+			drop.push(key);
+			total -= recordBytes(value);
+		}
+		await this.deleteKeys(drop);
+		await storage.put(BUFFERED_BYTES_KEY, Math.max(0, total));
+		if (drop.length > 0) {
+			this.deps.log(`ALERT_RELAY buffer outcome=dropped records=${drop.length} reason=over_cap`);
+		}
+	}
+
+	private async deleteKeys(keys: string[]): Promise<void>
+	{
+		for (let start = 0; start < keys.length; start += DELETE_CHUNK) {
+			await this.state.storage.delete(keys.slice(start, start + DELETE_CHUNK));
+		}
+	}
+
+	async flush(): Promise<void>
+	{
+		if (this.flushing) {
+			return;
+		}
+		this.flushing = true;
+		try {
+			await this.flushOnce();
+		} finally {
+			this.flushing = false;
+		}
+	}
+
+	private async rescheduleFailed(): Promise<void>
+	{
+		await this.enforceCap();
+		await this.state.storage.setAlarm(this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000);
+	}
+
+	private async flushOnce(): Promise<void>
+	{
+		const token = this.env.INBOX_GITHUB_TOKEN;
+		if (typeof token !== "string" || token.trim() === "") {
+			// No secret: write nothing and make no GitHub call.
+			return;
+		}
+		const storage = this.state.storage;
+		const snapshot: Array<[string, BufferedRecord]> = [];
+		const invalid: string[] = [];
+		for (const [key, value] of await storage.list({ prefix: RECORD_PREFIX })) {
+			const record = asBufferedRecord(value);
+			if (record && PATH_RE.test(record.path)) {
+				snapshot.push([key, record]);
+			} else {
+				invalid.push(key);
+			}
+		}
+		await this.deleteKeys(invalid);
+		if (snapshot.length === 0) {
+			return;
+		}
+		const count = snapshot.length;
+		const repo = this.env.INBOX_REPO ?? DEFAULT_INBOX_REPO;
+		const branch = this.env.INBOX_BRANCH ?? DEFAULT_INBOX_BRANCH;
+		if (!REPO_RE.test(repo) || !BRANCH_RE.test(branch) || branch.split("/").some((part) => part === "" || part === "." || part === "..")) {
+			this.deps.log(`ALERT_RELAY flush outcome=failed records=${count} reason=config_invalid`);
+			await this.rescheduleFailed();
+			return;
+		}
+		let result: FlushResult;
+		try {
+			result = await this.writeCommit(token.trim(), repo, branch, snapshot.map(([, record]) => record), count);
+		} catch {
+			// Never log the error message: it can carry URLs or response text.
+			result = { ok: false, reason: "error" };
+		}
+		if (!result.ok) {
+			this.deps.log(`ALERT_RELAY flush outcome=failed records=${count} reason=${result.reason}`);
+			await this.rescheduleFailed();
+			return;
+		}
+		await this.deleteKeys(snapshot.map(([key]) => key));
+		const remaining = await storage.list({ prefix: RECORD_PREFIX });
+		let total = 0;
+		for (const value of remaining.values()) {
+			total += recordBytes(value);
+		}
+		await storage.put(BUFFERED_BYTES_KEY, total);
+		this.deps.log(`ALERT_RELAY flush outcome=written records=${count}`);
+		if (remaining.size > 0 && (await storage.getAlarm()) === null) {
+			await storage.setAlarm(this.deps.now() + flushSeconds(this.env.FLUSH_SECONDS) * 1000);
+		}
+	}
+
+	private async github(token: string, method: string, path: string, body?: unknown): Promise<Response>
+	{
+		const headers: Record<string, string> = {
+			authorization: `Bearer ${token}`,
+			accept: "application/vnd.github+json",
+			"user-agent": "alert-relay",
+			"x-github-api-version": "2022-11-28",
+		};
+		const init: RequestInit = { method, headers, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) };
+		if (body !== undefined) {
+			headers["content-type"] = "application/json";
+			init.body = JSON.stringify(body);
+		}
+		return this.deps.fetch(`${GITHUB_API}${path}`, init);
+	}
+
+	private async writeCommit(token: string, repo: string, branch: string, records: BufferedRecord[], count: number): Promise<FlushResult>
+	{
+		const repoPath = `/repos/${encodeSegments(repo)}`;
+		const branchPath = encodeSegments(branch);
+		for (let attempt = 0; attempt <= MAX_FLUSH_RETRIES; attempt++) {
+			const head = await this.github(token, "GET", `${repoPath}/branches/${branchPath}`);
+			if (!head.ok) {
+				return { ok: false, reason: `http_${head.status}` };
+			}
+			const headBody = (await head.json()) as { commit?: { sha?: unknown; commit?: { tree?: { sha?: unknown } } } };
+			const parentSha = headBody?.commit?.sha;
+			const baseTree = headBody?.commit?.commit?.tree?.sha;
+			if (typeof parentSha !== "string" || !SHA_RE.test(parentSha) || typeof baseTree !== "string" || !SHA_RE.test(baseTree)) {
+				return { ok: false, reason: "invalid_response" };
+			}
+			const tree = await this.github(token, "POST", `${repoPath}/git/trees`, {
+				base_tree: baseTree,
+				tree: records.map((record) => ({ path: record.path, mode: "100644", type: "blob", content: record.content })),
+			});
+			if (!tree.ok) {
+				return { ok: false, reason: `http_${tree.status}` };
+			}
+			const treeSha = ((await tree.json()) as { sha?: unknown })?.sha;
+			if (typeof treeSha !== "string" || !SHA_RE.test(treeSha)) {
+				return { ok: false, reason: "invalid_response" };
+			}
+			const commit = await this.github(token, "POST", `${repoPath}/git/commits`, {
+				message: `alert-inbox: ${count} records`,
+				tree: treeSha,
+				parents: [parentSha],
+			});
+			if (!commit.ok) {
+				return { ok: false, reason: `http_${commit.status}` };
+			}
+			const commitSha = ((await commit.json()) as { sha?: unknown })?.sha;
+			if (typeof commitSha !== "string" || !SHA_RE.test(commitSha)) {
+				return { ok: false, reason: "invalid_response" };
+			}
+			const update = await this.github(token, "PATCH", `${repoPath}/git/refs/heads/${branchPath}`, { sha: commitSha, force: false });
+			if (update.ok) {
+				return { ok: true };
+			}
+			if (update.status !== 422) {
+				return { ok: false, reason: `http_${update.status}` };
+			}
+			if (attempt < MAX_FLUSH_RETRIES) {
+				this.deps.log(`ALERT_RELAY flush outcome=retry records=${count}`);
+			}
+		}
+		return { ok: false, reason: "not_fast_forward" };
+	}
+}
