@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've written the plan below. It covers a single-file content change, and I found no conflicts with the code. Today the file has two lines, `status: ok` and `decompose-run: 41445772297`.\n\nPlanning ref: `3709d34457f87df2dc4ba010e933ee4c77b70196` (branch `main`).\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: data-only canary file change; no workflow depends on it after merge\n\n## Functions or modules to implement\n- None. Overwrite the file so its exact bytes are `status: ok\\nrun_id: 47966939488\\nupdated-by: ai-pipeline\\n`.\n\n## Data structures affected\n- `tests/e2e_smoke_canary.txt` only. It ends up with three lines and a newline after the last line.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Replace the whole file\n- Chosen: Write the three lines given in the issue in one overwrite, for example with the issue's `printf` command.\n- Alternatives considered: Change only the second line and add the third.\n- Why: The issue asks for an exact full replacement, and one overwrite guarantees the exact bytes.\n\n## Security considerations\n- No trust boundaries, endpoints, secrets or money state are touched. The file is a static test fixture.\n\n## Risks and edge cases\n- Other tests use their own copies of the canary content inside the test files, not this file, so none of them should break.\n- A missing trailing newline or stray whitespace would fail the \"exactly three lines\" rule.\n\n## Testing considerations\n- Check the bytes with `cat -A tests/e2e_smoke_canary.txt` and confirm `git diff --stat` shows only this one file.\n- Run `tests/test_e2e_editor_smoke_canary.py` as the related check.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one file's exact content and forbids touching any other file, so the plan changes only that file, with no wider scope and no new helpers.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary file change; no workflow depends on it after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "8b2fdaf045969d703c8e4bce32a3b0bcf1f79edcf354d95efdeacb02261a9c2e",
+  "lineage": {
+    "issue_number": 10903,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47980797237",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47980797237",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10903"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261208043154_808ee1e257",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10903,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47980797237"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10903",
+  "timestamps": {
+    "created_at": "2026-12-08T04:31:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
