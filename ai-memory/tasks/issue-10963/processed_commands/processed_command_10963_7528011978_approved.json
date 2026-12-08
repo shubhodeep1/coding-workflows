@@ -5,13 +5,28 @@
   "entry_id": "processed_command_10963_7528011978_approved",
   "issue_number": 10963,
   "metadata": {
+    "branch": "ai/issue-10963",
+    "changed_files": [
+      "README.md",
+      "agents.d/10963-merge-lease-early-job-failure-release.md",
+      "changelog.d/10963-merge-lease-early-job-failure-release.md",
+      "scripts/pr_checks_lib.sh",
+      "tests/merge_lease_fake_gh.py",
+      "tests/test_merge_lease.py",
+      "tests/test_merge_lease_env_contract.py"
+    ],
+    "issue_number": 10963,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10963",
+    "pr_number": 10967,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10967",
+    "run_attempt": "1",
+    "run_id": "48138421655",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48138421655"
   },
   "run_attempt": 1,
   "run_id": "48138421655",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-08T19:35:27Z",
+  "status": "completed",
+  "timestamp": "2026-12-08T20:17:14Z",
   "workflow": "implement"
 }
