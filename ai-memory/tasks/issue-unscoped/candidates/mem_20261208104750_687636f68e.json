@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/tg_group_pool.sh:176-181 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `tg_run_engine`, the `engine_used=\"codex\"` upgrade runs `grep -aq '^AI_ENGINE_FALLBACK role=TG_GROUP_POOL ' \"${err}\"` over the whole engine stderr file, and that stream carries tool output the model controls, so a Claude run that never fell back can print a forged line and be logged as `engine=codex`.\n  WHY: Only the `TG_GROUP_POOL_ENGINE` telemetry is affected, because no control flow reads `engine_used`, but the line breaks the agents.d/10889-tg-group-pool.md registry contract \"Built from runner-computed values only\" and lets log analysis credit the wrong engine; all three reviewers rated it NIT (mapped to low), with confidence 4/4/3.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A `workflow_call` with `cadence=hourly` returns a valid array, or `[]` without failing.\" / \"Output: `proposals` ... or `[]` on any failure\" (Issue #10889)\n  expected_change_site: `.github/workflows/tg_group_pool.yml`, `analyze` job setup steps before \"Analyze the Telegram group\" (\"Install Codex CLI\" and \"Create Codex config\")\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: \"Install Codex CLI\" and \"Create Codex config\" (lines 172-189 / lines ~163-180) have no `continue-on-error` and no fallback path, unlike \"Install Claude Code CLI\" and \"Resolve Claude credential\"; if either step fails, the analyze step is skipped, `tg_emit` never writes `proposals=[]`, and the `analyze` job and the workflow call fail; the job output default `${{ steps.analyze.outputs.proposals || '[]' }}` (lines 74-76) only covers the analyze step failing; the engine_failure tests in tests/test_tg_group_pool.py cannot reach this path. Both reviewers rated it MAJOR. anthropic_claude-opus-5_5 chose not to repeat this gap because earlier rounds recorded it as consolidator-overridden.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/tg_group_pool.sh:tg_run_engine, the block added in the last run: `if [ \"${engine_used}\" = \"claude\" ] && [ \"${run_rc}\" -ne 76 ] && [ \"${run_rc}\" -ne 80 ] && grep -aq '^AI_ENGINE_FALLBACK role=TG_GROUP_POOL ' \"${err}\"; then engine_used=\"codex\"; fi`. Also agents.d/10889-tg-group-pool.md, the TG_GROUP_POOL_ENGINE registry bullet | severity=NIT | confidence=4\n  PROBLEM: The `AI_ENGINE_SELECTED` check reads only the first matching line, which `ai_engine.sh` (lines 194/202) writes before any engine runs. The new check matches an `AI_ENGINE_FALLBACK role=TG_GROUP_POOL` line anywhere in `${err}`, a stream that carries tool output the model controls, so it can be forged and the round logged as `engine=codex`.\n  WHY: Only telemetry is affected, since `ai_engine_fallback` (scripts/ai_engine.sh:309-329) makes the non-forged path correct. But the stable log prefix is documented as runner-computed only. Suggested fix: accept the fallback line only when it comes directly after the first `AI_ENGINE_SELECTED` line (compare `grep -n` line numbers), or document `engine=` as best effort after a fallback (3-5 lines; HARDENING_RISK_SCORE: 1).\n- TASK COMPLETENESS / INTENT GAPS: NONE. The pass-1 gap that the codex install and config steps in `.github/workflows/tg_group_pool.yml` do not fail open was deliberately not repeated, because earlier rounds recorded it as consolidator-overridden.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/tg_group_pool.sh:179-181 | severity=NIT | confidence=4\n  PROBLEM: The fallback engine is inferred by searching the engine stderr file for `AI_ENGINE_FALLBACK`, and that stream also contains model-controlled Codex tool output, as noted at lines 165-167.\n  WHY: If tool output contains a matching line, `engine_used` is reported as `codex` even without a fallback, which makes the `TG_GROUP_POOL_ENGINE` telemetry inaccurate.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"Output: `proposals` ... or `[]` on any failure\" and \"a `workflow_call` with `cadence=hourly` returns a valid array, or `[]` without failing.\"\n  Expected change site: `.github/workflows/tg_group_pool.yml`, setup steps before \"Analyze the Telegram group.\"\n  Evidence of absence: \"Install Codex CLI\" and \"Create Codex config\" (lines 172-189) have no fail-open handling. If either fails, the analysis step is skipped and the `analyze` job fails. The job output defaulting to `[]` (lines 74-76) does not make the reusable workflow call succeed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/tg_group_pool.sh:lines 176-181 (the `engine_used=\"codex\"` upgrade inside `tg_run_engine`, added by the last run) | severity=NIT | confidence=3\n  PROBLEM: The `TG_GROUP_POOL_ENGINE` engine name is decided by `grep -aq '^AI_ENGINE_FALLBACK role=TG_GROUP_POOL ' \"${err}\"` over stderr, which carries model-controlled Codex tool output (comment at lines 167-171). A model can therefore forge the line, which contradicts agents.d/10889-tg-group-pool.md: \"Built from runner-computed values only; never carries engine stderr text\". The check also reintroduces origin inference that the previous run had dropped.\n  WHY: A codex round that echoes a crafted `AI_ENGINE_FALLBACK` line emits `TG_GROUP_POOL_ENGINE ... engine=codex`, so log analysis records the wrong engine. Only telemetry is affected.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"Done when: ... A `workflow_call` with `cadence=hourly` returns a valid array, or `[]` without failing.\" (Issue #10889; repeated in .github/workflows/tg_group_pool.yml lines 15-16: \"every later failure emits [] and the job stays green\")\n  Expected change site: `.github/workflows/tg_group_pool.yml`, `analyze` job setup steps before \"Analyze the Telegram group\" (\"Install Codex CLI\" and \"Create Codex config\", lines ~163-180).\n  Evidence of absence: Neither step carries `continue-on-error` or a fallback path, unlike \"Install Claude Code CLI\" and \"Resolve Claude credential\". A failure (a CLI download network failure, or an unsupported `THINKING_LEVEL_TG_GROUP_POOL` value rejected by `write_codex_config.sh`) stops the job before `tg_emit` writes `proposals=[]`. The `${{ steps.analyze.outputs.proposals || '[]' }}` default covers only the analyze step, and the engine_failure tests in tests/test_tg_group_pool.py (rc 76/80/124/137/1) cannot reach this path.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "157e537ea4af7ca4f5a3cc2ea6ee2cd8e5b5315c0f867c34aa7b9bd5592cbe4a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10899,
+    "run_id": "48034550224",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48034550224",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208104750_687636f68e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10899,
+    "run_id": "48034550224"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T10:47:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
