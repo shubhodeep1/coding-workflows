@@ -757,7 +757,29 @@ if [ "${engine}" = claude ]; then
 	claude_effort="$(ai_engine_effort "${claude_role}" "${variant}")"
 	probe_model="$(_ai_engine_py config --key probe_model)"
 	guard_hook="$(_ai_engine_py support-file --name guard-hook)" || { ai_engine_fallback "${claude_role}" policy_unavailable; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
-	instructions="$(_ai_engine_instructions_file)" || { ai_engine_fallback "${claude_role}" instructions_missing; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
+	# Agent web fetch (Refs #10805, P2): web_egress_fetch_decide checks the
+	# switch, the role (SECURITY_JUDGE never gets it) and web_egress_config.py;
+	# web_egress_launch.sh starts the host web-broker once, before the account
+	# loop. Any failure logs `WEB_EGRESS outcome=skipped` and the run goes on
+	# without WebFetch. The OpenCode and ChatGPT paths are unchanged.
+	review_web_fetch="$(web_egress_fetch_decide "${claude_role}")"
+	if [ "${review_web_fetch}" = true ]; then
+		if [ ! -f "${support}/web_egress_launch.sh" ] || [ -L "${support}/web_egress_launch.sh" ]; then
+			echo "WEB_EGRESS outcome=skipped reason=launcher_missing role=${claude_role}" >&2
+			review_web_fetch=false
+		else
+			# shellcheck source=web_egress_launch.sh
+			source "${support}/web_egress_launch.sh"
+			if web_egress_start "${claude_role}" "${support}" "${root}/web-egress" "${root}/socket/web.sock"; then
+				# Until claude_finish takes over below, an early exit still stops the broker.
+				trap 'web_egress_collect "review-editor-$$" || true' EXIT
+				web_egress_docker_args
+			else
+				review_web_fetch=false
+			fi
+		fi
+	fi
+	instructions="$(_ai_engine_instructions_file "${review_web_fetch}")" || { ai_engine_fallback "${claude_role}" instructions_missing; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
 	settings_args=(settings --checkout /source --out "${root}/claude-settings.json" --profile "${claude_access}" --guard-hook /guard.py)
 	[ "${ALLOW_WORKFLOW_EDITS:-false}" = "true" ] && settings_args+=(--allow-workflow-edits)
 	# Provider-side web search (claude_engine.json `web_search`, default on);
@@ -768,6 +790,7 @@ if [ "${engine}" = claude ]; then
 		settings_args+=(--web-search)
 		review_relay_args+=(--allow-web-search)
 	fi
+	[ "${review_web_fetch}" = true ] && settings_args+=(--web-fetch)
 	_ai_engine_py "${settings_args[@]}" || { ai_engine_fallback "${claude_role}" policy_unavailable; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
 	# The role's capacity tier (claude_engine.py ROLE_TIERS) picks its accounts.
 	claude_tier="$(ai_engine_role_tier "${claude_role}")"
@@ -784,6 +807,7 @@ if [ "${engine}" = claude ]; then
 		claude_source_mount+=',readonly'
 	fi
 	[ "${review_web_search}" = true ] && claude_tools+=',WebSearch'
+	[ "${review_web_fetch}" = true ] && claude_tools+=',WebFetch'
 	install -m 0600 "${prompt}" "${root}/prompt"
 	review_append_hidden_build_note
 	review_static_agents_inline_fallback
@@ -799,6 +823,7 @@ if [ "${engine}" = claude ]; then
 		[ -z "${broker_pid}" ] || { kill "${broker_pid}" 2>/dev/null || true; wait "${broker_pid}" 2>/dev/null || true; }
 		env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker rm -f "${container}" >/dev/null 2>&1 || true
 		rm -f -- "${root}/active-container" "${root}/socket/provider.sock"
+		if declare -F web_egress_collect >/dev/null; then web_egress_collect "${container}" || true; fi
 		if [ "${claude_access}" = read ]; then rm -rf -- "${claude_home}"; fi
 	}
 	trap claude_finish EXIT
@@ -858,6 +883,7 @@ if [ "${engine}" = claude ]; then
 			--mount "type=bind,src=$(realpath "${instructions}"),dst=/instructions.md,readonly" \
 			--mount "type=bind,src=${root}/claude-settings.json,dst=/settings.json,readonly" \
 			--mount "type=bind,src=$(realpath "${guard_hook}"),dst=/guard.py,readonly" \
+			${WEB_EGRESS_DOCKER_ARGS[@]+"${WEB_EGRESS_DOCKER_ARGS[@]}"} \
 			--env HOME=/home/agent --env ANTHROPIC_BASE_URL=http://127.0.0.1:8765 \
 			--env CLAUDE_CODE_OAUTH_TOKEN=isolated-placeholder \
 			--env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 --env DISABLE_AUTOUPDATER=1 \
@@ -869,6 +895,13 @@ if [ "${engine}" = claude ]; then
 				bridge_pid=$!
 				trap '\''kill "${bridge_pid}" 2>/dev/null || true'\'' EXIT
 				python3 -c '\''import socket,time; [(time.sleep(.1) if s.connect_ex(("127.0.0.1",8765)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)'\''
+				if [ -n "${WEB_EGRESS_BRIDGE_SOCKET:-}" ]; then
+					python3 /web-egress/proxy.py bridge "${WEB_EGRESS_BRIDGE_SOCKET}" 3129 &
+					web_egress_bridge_pid=$!
+					trap '\''kill "${bridge_pid}" "${web_egress_bridge_pid}" 2>/dev/null || true'\'' EXIT
+					python3 -c '\''import socket,time; [(time.sleep(.1) if s.connect_ex(("127.0.0.1",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)'\'' \
+						|| echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+				fi
 				if [ "${REVIEW_STATIC_AGENTS_MOUNTED:-}" = 1 ] && [ ! -r /support/static-context/agents.rendered.md ]; then
 					echo "REVIEW_SANDBOX_STATIC_CONTEXT agents=unreadable" >&2
 				fi
