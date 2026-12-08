@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -272,6 +273,131 @@ def test_pre_review_gate_preserves_pre_assembled_static_artifact():
         "Expected every pre-review git clean invocation to preserve "
         "pre_assembled_static.txt for the later reviewer step"
     )
+
+
+def test_pre_review_gate_preserves_restored_review_issue_ledger():
+    """Every git clean in the pre-review gate and the late "Detect merge
+    conflicts" step must keep the review-issue ledger that the earlier
+    stage-in step restored from the actions cache (fun-token-multi-chain
+    PR #999 lost it each round and opened a new "autofix editor cannot
+    reach" follow-up issue per round). The late step runs before the
+    partial-finalize stage-out and the review-blocked judge."""
+    wf = _workflow()
+    stage_in = wf.find("- name: Stage restored review-issue ledger into workspace")
+    gate = wf.find("- name: Pre-review deterministic merge-topology gate")
+    detect = wf.find("- name: Detect merge conflicts")
+    assert stage_in != -1 and gate != -1 and stage_in < gate < detect, (
+        "Expected the ledger stage-in step to run before the pre-review gate"
+    )
+    sections = (
+        (_section("- name: Pre-review deterministic merge-topology gate", "\n      - name: Run reviewer models"), 3),
+        (_section("- name: Detect merge conflicts", "\n      - name: Prepare merge-conflict resolver prompt and pre-snapshot"), 3),
+    )
+    for section, expected in sections:
+        # Covers both -ffdx and the clean-merge path's plain `git clean -fd`.
+        clean_lines = [ln for ln in section.splitlines() if "git clean -f" in ln and not ln.lstrip().startswith(("#", "echo"))]
+        assert len(clean_lines) >= expected, clean_lines
+        for ln in clean_lines:
+            assert "-e .ai/review_issue_ledger " in ln and "-e .ai/review_runtime " in ln, (
+                f"Expected git clean to keep the restored ledger: {ln.strip()}"
+            )
+            assert '${_review_ledger_clean_excludes[@]+"${_review_ledger_clean_excludes[@]}"}' in ln, (
+                f"Expected git clean to keep a REVIEW_LEDGER_PATH override: {ln.strip()}"
+            )
+    prepare = (REPO_ROOT / "scripts" / "review_conflict_prepare.sh").read_text(encoding="utf-8")
+    prepare_clean = [ln for ln in prepare.splitlines() if ln.startswith("git clean -ffdx")]
+    assert prepare_clean and all("_conflict_prepare_ledger_excludes[@]" in ln for ln in prepare_clean), prepare_clean
+
+
+def _script_clean_commands(script: str) -> list[str]:
+    """Return the exclude setup block plus every git clean command of a step
+    script, cut before its redirections / `; then`, ready to run in bash."""
+    text = (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
+    setup_start = text.index("_review_ledger_clean_excludes=()")
+    setup = text[setup_start:text.index("\nesac\n", setup_start) + len("\nesac\n")]
+    cmds = []
+    for ln in text.splitlines():
+        if "git clean -f" not in ln or ln.lstrip().startswith(("#", "echo")):
+            continue
+        cmd = ln[ln.index("git clean -f"):]
+        for stop in ("; then", " >/dev/null", " 2>/dev/null", " ||"):
+            cmd = cmd.split(stop, 1)[0]
+        cmds.append(setup + cmd + "\n")
+    return cmds
+
+
+@pytest.mark.parametrize(
+    "script,expected",
+    [("review_autofix_step_merge_topology_gate.sh", 3), ("review_autofix_step_detect_merge_conflicts.sh", 3)],
+)
+def test_step_clean_commands_keep_ledger_files_on_disk(script, expected):
+    """Behavioural check: run each step script's own git clean (with a
+    non-canonical, non-ignored legacy REVIEW_LEDGER_PATH override) against a
+    real repo; the ledger survives while other untracked files, ignored
+    files (for -x cleans) and same-named files below the root are removed."""
+    if shutil.which("git") is None or shutil.which("bash") is None:
+        pytest.skip("git and bash are required")
+    cmds = _script_clean_commands(script)
+    assert len(cmds) >= expected, cmds
+    base_env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        base_env.pop(key, None)
+    for cmd in cmds:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = dict(base_env, REVIEW_LEDGER_PATH="././.ai/.//review_issue_ledger.txt")
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, env=env, capture_output=True)
+
+            git("init", "-q")
+            (root / ".gitignore").write_text(
+                ".ai/review_issue_ledger/\n.ai/review_runtime/\n.ai/other/\n",
+                encoding="utf-8",
+            )
+            git("add", ".gitignore")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init")
+            ledger = root / ".ai" / "review_issue_ledger" / "pr-999.txt"
+            runtime = root / ".ai" / "review_runtime" / "state.json"
+            legacy = root / ".ai" / "review_issue_ledger.txt"
+            other = root / ".ai" / "other" / "junk.txt"
+            untracked = root / "junk.txt"
+            nested_same_name = root / "sub" / ".ai" / "review_issue_ledger.txt"
+            for f in (ledger, runtime, legacy, other, untracked, nested_same_name):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("x", encoding="utf-8")
+            subprocess.run(["bash", "-c", "set -euo pipefail\n" + cmd], cwd=root, check=True, env=env, capture_output=True)
+            assert ledger.exists() and runtime.exists() and legacy.exists(), cmd
+            assert not untracked.exists() and not nested_same_name.exists(), cmd
+            assert other.exists() != ("-ffdx" in cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["review_autofix_step_merge_topology_gate.sh", "review_autofix_step_detect_merge_conflicts.sh"],
+)
+def test_step_clean_commands_keep_literal_metacharacter_override(script):
+    """A REVIEW_LEDGER_PATH override with gitignore metacharacters is kept
+    literally (escaped), while a neighbour the unescaped pattern would match
+    is still cleaned."""
+    if shutil.which("git") is None or shutil.which("bash") is None:
+        pytest.skip("git and bash are required")
+    base_env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        base_env.pop(key, None)
+    env = dict(base_env, REVIEW_LEDGER_PATH=".ai/review?ledger[1]*.txt")
+    for cmd in _script_clean_commands(script):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, env=env, capture_output=True)
+            literal = root / ".ai" / "review?ledger[1]*.txt"
+            neighbour = root / ".ai" / "reviewXledger1abc.txt"
+            literal.parent.mkdir(parents=True, exist_ok=True)
+            for f in (literal, neighbour):
+                f.write_text("x", encoding="utf-8")
+            subprocess.run(["bash", "-c", "set -euo pipefail\n" + cmd], cwd=root, check=True, env=env, capture_output=True)
+            assert literal.exists(), cmd
+            assert not neighbour.exists(), cmd
 
 
 # ---------------------------------------------------------------------------
