@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10963,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10963\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10967\",\"pr_number\":10967,\"branch\":\"ai/issue-10963\",\"run_id\":\"48138421655\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48138421655\",\"changed_files\":[\"README.md\",\"agents.d/10963-merge-lease-early-job-failure-release.md\",\"changelog.d/10963-merge-lease-early-job-failure-release.md\",\"scripts/pr_checks_lib.sh\",\"tests/merge_lease_fake_gh.py\",\"tests/test_merge_lease.py\",\"tests/test_merge_lease_env_contract.py\"]}",
+  "fingerprint": "6cc0b17e6abe1a2abdb7e8bc7d69a29679ad05a9fb005cddfe9149fcf436b517",
+  "lineage": {
+    "issue_number": 10963,
+    "parent_ids": [],
+    "pr_number": 10967,
+    "run_id": "48138421655",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48138421655",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10967"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261208201629_42def0fc3b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10963,
+    "level": "run",
+    "pr_number": 10967,
+    "run_id": "48138421655"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10963: https://github.com/shubhodeep1/coding-workflows/pull/10967",
+  "timestamps": {
+    "created_at": "2026-12-08T20:16:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
