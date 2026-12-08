@@ -133,12 +133,13 @@
 # final CI run (FINAL_CI_FAILED_PR_DELTA=true, the run's `pr_delta` input on a
 # run that is not sync-quick) normally dispatches the full suite like a
 # sync-quick run. When `scripts/ci_cancelled_rerun.py classify-delta-own`
-# answers `own_tests` (every failing test is defined on a `+` line of one of
-# the PR's test patches, or lives in a test file the PR adds), the full run
-# would fail the same way, so this logs `outcome=delta_own_tests_handback
-# tests=<n>` and takes the normal hand-back path instead (trusted-marker
-# check, infra verdict, failed marker, review dispatch, terminal
-# `redispatched` / `already_reported` line). The inherited-from-base and
+# answers `own_tests` (every failing test is defined on a `+` line of its own
+# file's patch in the PR, of any of the PR's test patches for an id without a
+# file, or lives in a test file the PR adds), the full run would fail the
+# same way, so this logs `outcome=delta_own_tests_handback tests=<n>` and
+# takes the normal hand-back path instead (trusted-marker check, failed
+# marker, review dispatch, terminal `redispatched` / `already_reported`
+# line). The inherited-from-base and
 # infra checks are skipped there (the job's 5-minute budget; a test the PR
 # adds cannot be red on the base; the verdict already needs plain test
 # failures, and the sweep never re-runs a `[delta]` run). When that hand-back
@@ -447,7 +448,7 @@ review_final_ci_failed_dispatch_full_run()
 		review_final_ci_failed_log full_suite_dispatched "workflow=${final_ci_failed_wf}"
 		return 0
 	fi
-	echo "::warning::Could not dispatch the full final CI run for PR #${PR_NUMBER} after its sync-quick run failed; the next _pr_ensure_final_ci call dispatches it (a failed sync-quick run does not count as the head's final result)."
+	echo "::warning::Could not dispatch the full final CI run for PR #${PR_NUMBER} after its quick (sync-quick or delta) run failed; the next _pr_ensure_final_ci call dispatches it (a failed quick run does not count as the head's final result)."
 	review_final_ci_failed_log full_suite_dispatch_failed "workflow=${final_ci_failed_wf}"
 	return 0
 }

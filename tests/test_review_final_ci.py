@@ -2850,7 +2850,7 @@ TOO_MANY_TESTS = tuple(f"tests/test_orchestrate_poll_process.py::test_case_{n}" 
 	({"pr_jobs": [_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]},
 		{}, None, "not_own reason=failed_job_count"),
 	({}, {}, f"--repo {INFRA_REPO} --run-id 555 --pr 7", "not_own reason=invalid_input"),
-	({}, {}, f"--repo ../x --run-id 555 --pr 7 --changed-files 1", "not_own reason=invalid_input"),
+	({}, {}, "--repo ../x --run-id 555 --pr 7 --changed-files 1", "not_own reason=invalid_input"),
 	({}, {}, f"--repo {INFRA_REPO} --run-id 555 --pr 7 --changed-files 1x", "not_own reason=invalid_input"),
 ])
 def test_classify_delta_own_fails_open(fake_gh, overrides: dict, extra: dict, args: str | None, expected: str) -> None:
@@ -2945,10 +2945,17 @@ DELTA_OWN_NAME = DELTA_OWN_TEST.split("::")[1]
 
 
 @pytest.mark.parametrize("overrides, extra, expected", [
-	# A job that failed in a non-test step names no test: the full run stays.
+	# A job that failed in a non-test step names no test: a non-test failure, the full run stays.
 	({"pr_jobs": [_test_job("static-checks", 11, "failure", ("Run ruff",)), _job("final-ci-failed", 14, None, "in_progress")]},
 		{DELTA_LOGS_KEY: {"raw": "2026-12-02T00:00:01.0000000Z ruff: 3 errors found\n##[error]Process completed with exit code 1.\n"}},
-		"not_own reason=no_tests"),
+		"not_own reason=non_test_failure"),
+	# pytest crashed or was interrupted after naming an owned test.
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST)
+		+ "2026-12-02T00:00:04.0000000Z INTERNALERROR> Traceback (most recent call last):\n"}},
+		"not_own reason=tests_incomplete"),
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST)
+		+ "2026-12-02T00:00:04.0000000Z !!!!!!!!!! Interrupted: KeyboardInterrupt !!!!!!!!!!\n"}},
+		"not_own reason=tests_incomplete"),
 	# A foreign pytest fixture ERROR next to an owned FAILED test.
 	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST)
 		+ "2026-12-02T00:00:04.0000000Z ERROR tests/test_other.py::test_fixture_case - RuntimeError: boom\n"}},

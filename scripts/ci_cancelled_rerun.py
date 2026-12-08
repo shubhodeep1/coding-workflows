@@ -1600,12 +1600,15 @@ def classify_inherited_cli(argv: list[str]) -> int:
 #   2. Each failed job's log names at least one failing test and fewer than
 #      the parser's cap (`no_tests`, `tests_incomplete`, `log_unreadable`); no
 #      log read starts after DELTA_OWN_READ_START_LIMIT_SECONDS (`time_budget`).
+#      A job that names no test and whose only failed step is not a test step
+#      (no `test` in its name) answers `non_test_failure`.
 #      A log that shows a failure the parser cannot name answers
 #      `tests_incomplete` (DELTA_OWN_UNEXPLAINED): a pytest `ERROR` summary or
 #      collection line, a pytest summary counting errors, a delta shard that
-#      ran out of time, or a delta runner that also ran standalone script or
+#      ran out of time, a delta runner that also ran standalone script or
 #      shell tests (scripts/ci_main_delta.sh folds their exit codes into the
-#      job's without naming the failing test).
+#      job's without naming the failing test), or a pytest `INTERNALERROR>`
+#      or `Interrupted: ` line.
 #   3. The pull request's files (`pulls/<n>/files`, exactly ceil(changed/100)
 #      pages, at most DELTA_OWN_MAX_FILE_PAGES) read completely
 #      (`too_many_files`, `files_unreadable`), and every added or modified
@@ -1629,7 +1632,9 @@ DELTA_OWN_UNEXPLAINED = re.compile(
 	r"^(?:\S+Z[ \t])?ERROR[ \t]+(?:collecting[ \t]+)?tests/"
 	r"|\b[1-9][0-9]* errors?\b[^\n]*\bin [0-9.]+s\b"
 	r"|Delta test shard \S+ ran out of time"
-	r"|CI_MAIN_DELTA mode=run_tests outcome=start [^\n]*\b(?:script=[1-9][0-9]*|shell=[1-9][0-9]*)\b",
+	r"|CI_MAIN_DELTA mode=run_tests outcome=start [^\n]*\b(?:script=[1-9][0-9]*|shell=[1-9][0-9]*)\b"
+	r"|INTERNALERROR>"
+	r"|Interrupted: ",
 	re.MULTILINE,
 )
 
@@ -1706,6 +1711,10 @@ def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, atte
 			except ValueError:
 				return "not_own reason=log_unreadable"
 			if not tests:
+				# A job whose only failed step is not a test step is a non-test
+				# failure (lint, build, setup); a test step naming no test is `no_tests`.
+				if "test" not in _single_failed_step(job).lower():
+					return "not_own reason=non_test_failure"
 				return "not_own reason=no_tests"
 			if not complete:
 				return "not_own reason=tests_incomplete"
