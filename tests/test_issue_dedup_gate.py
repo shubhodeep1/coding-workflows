@@ -615,9 +615,38 @@ def test_one_round_over_the_cap_is_invalid(tmp_path: Path, engine, monkeypatch: 
 
 
 def test_invalid_reply_creates(tmp_path: Path, engine) -> None:
+	# Two invalid replies: the one schema retry is spent, then the gate fails open.
 	candidates = [_candidate("k")]
-	result, _ = _run(candidates, ["I think it is a duplicate."], _base_api(candidates), tmp_path, engine)
+	result, _ = _run(candidates, ["I think it is a duplicate.", "Still a duplicate."], _base_api(candidates), tmp_path, engine)
 	assert (result[0]["decision"], result[0]["_outcome"]) == ("create", "invalid")
+	assert engine.calls() == 2
+
+
+def test_schema_invalid_reply_is_retried_once_then_verdict_counts(tmp_path: Path, engine, capsys: pytest.CaptureFixture[str]) -> None:
+	# Heal intake filed #10922/#10923 because the gate's final reply failed the
+	# schema (verdict_keys / target_keys) and the gate created at once.
+	candidates = [_candidate("k")]
+	api = _base_api(candidates, **{f"repos/{REPO}/issues/9861": {"number": 9861, "state": "open", "title": "same cause"}})
+	bad = _verdict("k", "duplicate", target=_target("issue", 9861))
+	bad["extra"] = "x"
+	good = _verdict("k", "duplicate", target=_target("issue", 9861))
+	result, stats = _run(candidates, [_reply([bad]), _reply([good])], api, tmp_path, engine)
+	assert result[0]["decision"] == "comment_existing"
+	assert engine.calls() == 2
+	assert stats["rounds"] == 2
+	prompt = (engine.dir / "prompt-2.txt").read_text()
+	assert "YOUR LAST REPLY WAS REJECTED (reason: verdict_keys)" in prompt
+	out = capsys.readouterr().out
+	assert "op=invalid_reply" in out and "reason=verdict_keys" in out
+
+
+def test_schema_retry_is_not_taken_on_the_last_round(tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setenv("ISSUE_DEDUP_GATE_MAX_READ_ROUNDS", "0")
+	candidates = [_candidate("k")]
+	result, stats = _run(candidates, ["not json"], _base_api(candidates), tmp_path, engine)
+	assert (result[0]["decision"], result[0]["_outcome"]) == ("create", "invalid")
+	assert engine.calls() == 1
+	assert stats["reason"] == "not_json_object"
 
 
 @pytest.mark.parametrize("code", ["75", "76", "80", "124"])

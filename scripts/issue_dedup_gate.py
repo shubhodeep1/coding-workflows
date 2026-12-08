@@ -1162,6 +1162,7 @@ def run_check(
 			+ "\n"
 		)
 		max_rounds = max_read_rounds(env)
+		schema_retried = False
 		prompt_file = private_dir / "prompt.txt"
 		out_file = private_dir / "reply.txt"
 		for round_no in range(max_rounds + 1):
@@ -1201,6 +1202,26 @@ def run_check(
 				)
 				continue
 			invalid_reason = str(payload)
+			# Diagnostics (issue: heal intake filed #10922/#10923 although
+			# #10910 covered the cause; both replies failed the schema check).
+			# The excerpt is model output: _log_value keeps only safe characters.
+			log_line(op="invalid_reply", creator=creator, round=round_no + 1, reason=invalid_reason,
+				excerpt=" ".join(reply.split())[:200])
+			# One schema retry per batch: a reply that only broke the format is
+			# re-asked with the validation error, using a round the read budget
+			# still has. A second invalid reply keeps the fail-open create.
+			if not schema_retried and round_no < max_rounds:
+				schema_retried = True
+				prompt += (
+					f"\n=== YOUR LAST REPLY WAS REJECTED (reason: {invalid_reason}) ===\n"
+					+ "Reply again with exactly one JSON object and nothing else. Either "
+					+ '{"github_requests": [...]} or {"verdicts": [...]}, where each verdict object has exactly the keys '
+					+ '"key", "verdict", "confidence", "target", "reason", "enrichment", and each non-null target has exactly '
+					+ '"kind", "repo", "number", "sha". Give one verdict for each candidate key: '
+					+ json.dumps(keys) + ".\n"
+				)
+				invalid_reason = ""
+				continue
 			break
 
 	by_key = {item["key"]: item for item in verdicts} if verdicts else {}
