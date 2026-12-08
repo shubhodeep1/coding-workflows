@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:220 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `FINAL_CI_MERGE_RESUME_ENABLED` row does not say that a base with no named CI check now has `ai:final-ci-merge-pending` dropped (`outcome=dropped reason=no_named_ci_configured`) and goes back to the review path.\n  WHY: No runtime failure, so this is documentation drift (reported as NIT). An operator who sees the label removed has no README text explaining why. anthropic_claude-opus-5_5 raised the same point only as a hardening suggestion, not a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:220 | severity=low | confidence=3\n  PROBLEM: The `FINAL_CI_MERGE_RESUME_ENABLED` row does not mention that, with `ci_state=disabled`, the tick now drops `ai:final-ci-merge-pending` (`outcome=dropped reason=no_named_ci_configured`) and returns the PR to the review path.\n  WHY: No runtime failure. agents.md:3845 and the changelog fragment document the behaviour, but the operator-facing README row does not. The source marked this NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "88ddc363d45d49a2e6b70fa5dcdd25db798a10648ca286c522552a970eed360b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10932,
+    "run_id": "48033800976",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48033800976",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208110206_6916bca213",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10932,
+    "run_id": "48033800976"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T11:02:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
