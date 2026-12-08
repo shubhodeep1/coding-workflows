@@ -1857,6 +1857,10 @@ jobs:
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           # Issue #10458: re-run a review run that lost its runner once; 'false' turns it off.
           REVIEW_RUNNER_LOST_RERUN_ENABLED: ${{ vars.REVIEW_RUNNER_LOST_RERUN_ENABLED || 'true' }}
+          # Issue #10739/#10931: dead-review retry pass for PRs no pipeline issue links to; anything but 'true' (any case) turns it off.
+          REVIEW_DEAD_PR_RETRY_ENABLED: ${{ vars.REVIEW_DEAD_PR_RETRY_ENABLED || 'true' }}
+          REVIEW_DEAD_PR_RETRY_AFTER_MINUTES: ${{ vars.REVIEW_DEAD_PR_RETRY_AFTER_MINUTES || '60' }}
+          REVIEW_DEAD_PR_MAX_RETRIES: ${{ vars.REVIEW_DEAD_PR_MAX_RETRIES || '3' }}
           # Queue backpressure with hysteresis (scripts/orchestrate_poll_process.sh
           # queue_backpressure_holds_dispatch): on at depth >= HIGH, off below
           # LOW, held in between from the cached marker. HIGH=-1 turns it off.
@@ -2183,6 +2187,10 @@ jobs:
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           # Issue #10458: re-run a review run that lost its runner once; 'false' turns it off.
           REVIEW_RUNNER_LOST_RERUN_ENABLED: ${{ vars.REVIEW_RUNNER_LOST_RERUN_ENABLED || 'true' }}
+          # Issue #10739/#10931: dead-review retry pass for PRs no pipeline issue links to; anything but 'true' (any case) turns it off.
+          REVIEW_DEAD_PR_RETRY_ENABLED: ${{ vars.REVIEW_DEAD_PR_RETRY_ENABLED || 'true' }}
+          REVIEW_DEAD_PR_RETRY_AFTER_MINUTES: ${{ vars.REVIEW_DEAD_PR_RETRY_AFTER_MINUTES || '60' }}
+          REVIEW_DEAD_PR_MAX_RETRIES: ${{ vars.REVIEW_DEAD_PR_MAX_RETRIES || '3' }}
           # Queue backpressure with hysteresis (scripts/orchestrate_poll_process.sh
           # queue_backpressure_holds_dispatch): on at depth >= HIGH, off below
           # LOW, held in between from the cached marker. HIGH=-1 turns it off.

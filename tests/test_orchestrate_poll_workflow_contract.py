@@ -568,6 +568,27 @@ def test_dependency_wait_env_is_wired_into_both_poller_steps() -> None:
 	yaml.safe_load(wf)
 
 
+REVIEW_DEAD_PR_RETRY_ENV_LINES = (
+	"REVIEW_DEAD_PR_RETRY_ENABLED: ${{ vars.REVIEW_DEAD_PR_RETRY_ENABLED || 'true' }}",
+	"REVIEW_DEAD_PR_RETRY_AFTER_MINUTES: ${{ vars.REVIEW_DEAD_PR_RETRY_AFTER_MINUTES || '60' }}",
+	"REVIEW_DEAD_PR_MAX_RETRIES: ${{ vars.REVIEW_DEAD_PR_MAX_RETRIES || '3' }}",
+)
+
+
+def test_review_dead_pr_retry_env_is_wired_into_both_poller_steps() -> None:
+	"""Refs #10739 / issue #10931: the dead-review retry switches reach every full-poller step."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP):
+		block = _step_block(wf, step_name)
+		for line in REVIEW_DEAD_PR_RETRY_ENV_LINES:
+			assert block.count(line) == 1, (step_name, line)
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'REVIEW_DEAD_PR_RETRY_AFTER_MINUTES="${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}"' in poller
+	assert 'REVIEW_DEAD_PR_MAX_RETRIES="${REVIEW_DEAD_PR_MAX_RETRIES:-3}"' in poller
+	assert '"${REVIEW_DEAD_PR_RETRY_ENABLED:-true}"' in poller
+	yaml.safe_load(wf)
+
+
 DEPENDENCY_WAIT_RESUME_STEP = "Resume dependency waits"
 
 
@@ -891,6 +912,7 @@ def main() -> int:
 	test_engine_and_claude_steps_run_on_idle_ticks_when_needed()
 	test_validation_harness_hold_env_is_wired_into_both_poller_steps()
 	test_dependency_wait_env_is_wired_into_both_poller_steps()
+	test_review_dead_pr_retry_env_is_wired_into_both_poller_steps()
 	test_dependency_wait_resume_step_runs_before_tracking_gate()
 	test_dependency_wait_resume_log_prefix_is_registered()
 	test_harness_heal_auto_revalidate_env_is_wired_into_both_poller_steps()
