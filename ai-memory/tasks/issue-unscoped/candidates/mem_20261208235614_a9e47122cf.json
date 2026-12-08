@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:208 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE` row says the jobs-listing result is \"cached per process by run id and attempt\". The last run changed `_merge_lease_final_ci_job_failed` so that a `none` verdict returns 1 without being cached (scripts/pr_checks_lib.sh:6353-6355), and only a `failed <job>` verdict is cached (scripts/pr_checks_lib.sh:6359).\n  WHY: Nothing fails at runtime, but the documented API-cost contract is now wrong: a holder whose run is still running with no failed job costs one jobs read on every eligibility check, so operators budgeting from this row under-count API reads. All reviewers rated this NIT (mapped to low). z-ai_glm-5_3-flash also flags the same stale \"cached per run attempt\" wording in the caller-facing note in the `_merge_lease_pr_eligible` header (scripts/pr_checks_lib.sh:6418).\n- changelog.d/10963-merge-lease-early-job-failure-release.md:6 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog bullet says \"one `actions/runs/<id>/jobs` read per holder whose run is still running, cached per run attempt\". The code no longer caches a `none` verdict (scripts/pr_checks_lib.sh:6353-6359).\n  WHY: Nothing fails at runtime, but the shipped changelog misdescribes the API-cost behaviour that operators and consumer repos rely on. All reviewers rated this NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md (the `MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE` row) and changelog.d/10963-merge-lease-early-job-failure-release.md (third bullet); code: scripts/pr_checks_lib.sh around lines 6353-6355 | severity=NIT | confidence=3\n  PROBLEM: Both docs still say every verdict is cached per run attempt. The last autofix run stopped caching the `none` verdict, so only `failed <job>` goes into `_MERGE_LEASE_EARLY_JOBS_CACHE`. The comments in scripts/pr_checks_lib.sh were updated (lines 6280-6283 and 6302-6303).\n  WHY: Nothing breaks, but the API-cost contract is wrong: every `_merge_lease_pr_eligible` call in the same process for a running holder with no failed job reads the jobs listing again. The reviewer suggests changing both docs to say \"a failed-job verdict is cached per process by run id and attempt; a no-failure verdict is read again on each check\".\n- Verified with no defects: the path filter at scripts/pr_checks_lib.sh:6325 matches the existing filters at lines 1522 and 1589; the empty override at line 6547 is a prefix assignment; not caching `none` is correct; the test fixtures use the `@<ref>` path form; all linked-issue deliverables are present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:208; changelog fragment:6; scripts/pr_checks_lib.sh:6353-6355 | severity=NIT | confidence=4\n  PROBLEM: The documentation says the jobs-listing result is cached per run attempt, but the updated code returns without caching a `none` verdict.\n  WHY: A later check of the same running run in the same process issues another jobs-listing GET, despite the documented cache and API-cost contract.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:208 (`MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE` row) | severity=NIT | confidence=4\n  PROBLEM: A `none` verdict returns 1 without being cached (scripts/pr_checks_lib.sh:6353-6355), and only `failed <job>` is cached (scripts/pr_checks_lib.sh:6359). The helper's own comment was updated (scripts/pr_checks_lib.sh:6300-6303), but three places still state the unconditional cache: the README row, the changelog fragment (`changelog.d/10963-merge-lease-early-job-failure-release.md:6`), and the `_merge_lease_pr_eligible` header note (scripts/pr_checks_lib.sh:6418, \"cached per run attempt\").\n  WHY: No runtime failure, but a holder with no failed job costs one jobs read per eligibility evaluation, so operators budgeting from the README under-count reads.\n- changelog.d/10963-merge-lease-early-job-failure-release.md:6 | severity=NIT | confidence=4\n  PROBLEM: This is the same staleness as the README row. Only `failed <job>` is cached; a `none` verdict is read again on every call (scripts/pr_checks_lib.sh:6353-6359).\n  WHY: No runtime failure, but the shipped changelog misdescribes the API-cost behaviour.\n- TASK COMPLETENESS: NONE. All linked-issue deliverables were verified present (scripts/pr_checks_lib.sh:6309-6372, 6569-6584; README.md:208; tests/test_merge_lease_env_contract.py; tests/test_merge_lease.py).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2cbb68e81422d009166b887218bdd3764db06eea81063464e7acafdc3dff3330",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10967,
+    "run_id": "48172421971",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48172421971",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208235614_a9e47122cf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10967,
+    "run_id": "48172421971"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T23:56:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
