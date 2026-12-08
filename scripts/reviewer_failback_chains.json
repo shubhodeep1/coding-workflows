@@ -20,6 +20,9 @@
   "openai/gpt-6.2-astra": [
     "openai/gpt-6.2-sol"
   ],
+  "openai/gpt-6.2-sol": [
+    "openai/gpt-6-sol"
+  ],
   "qwen/qwen3.6-plus": [
     "qwen/qwen3-coder-plus"
   ],
