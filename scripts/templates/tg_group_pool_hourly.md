@@ -2,7 +2,8 @@
 
 Look at the last hour of the group. `moderation_audit` and `trivia_fact`
 items are dropped by the workflow unless at least one bridge request in this
-run succeeded (exit code 0). Allowed kinds, caps (extra items are
+run succeeded (exit code 0) and returned data (not an empty result or an
+error). Allowed kinds, caps (extra items are
 dropped, first ones kept) and the suggested `data` shape:
 
 - `moderation_audit` (at most 20): a likely missed or wrong moderation

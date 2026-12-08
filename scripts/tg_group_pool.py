@@ -27,9 +27,13 @@ Subcommands:
     (``check_output``). ``--no-bridge-evidence`` (no bridge read in the run
     returned exit code 0) drops the ``BRIDGE_EVIDENCE_KINDS``;
     ``--results-dir D`` drops items whose ``data.user_id`` is in an
-    ``excluded_user_ids`` list found in a successful bridge result. Prints the compact ASCII array (possibly ``[]``) and
-    ``kept=<n> dropped=<n>`` on stderr; exits 1 (printing ``[]``) when the
-    reply is not a proposals object.
+    ``excluded_user_ids`` list found in a successful bridge result (only the
+    ``EXCLUSION_KINDS``); ``--require-exclusion-list`` exits 3 (printing
+    ``[]``) when no successful bridge result carried such a list. Prints the
+    compact ASCII array (possibly ``[]``) and ``kept=<n> dropped=<n>`` on
+    stderr; exits 1 (printing ``[]``) when the reply is not a proposals object.
+  * ``evidence --body F`` — exit 0 when one successful bridge response body
+    counts as read data (see ``body_is_evidence``), else exit 1.
 
 The wire format matches the ft.games intake (``tg_proposals.py`` in
 tele-funtoken-msg-scoring): items are exactly ``{"proposal_id","kind","data"}``;
@@ -37,7 +41,8 @@ tele-funtoken-msg-scoring): items are exactly ``{"proposal_id","kind","data"}``;
 JSON object of at most 8192 bytes, with no key starting with ``$``, no floats,
 ints within +-(2**53-1) and at most 16 levels of nesting.
 
-Exit codes: 0 success; 1 the input fails the check; 2 invalid arguments.
+Exit codes: 0 success; 1 the input fails the check; 2 invalid arguments;
+3 (``validate --require-exclusion-list``) no exclusion list was read.
 """
 
 from __future__ import annotations
@@ -100,6 +105,11 @@ BRIDGE_EVIDENCE_KINDS = frozenset(
 	("moderation_audit", "trivia_fact", "user_profile_update", "prize_candidates", "ambassador_shortlist")
 )
 EXCLUDED_USER_IDS_KEY = "excluded_user_ids"
+# Kinds that score or pick users (issue #10889: excluded users are skipped).
+# Hourly kinds such as moderation_audit keep items about excluded users.
+EXCLUSION_KINDS = frozenset(("user_profile_update", "prize_candidates", "ambassador_shortlist"))
+# Same cap as TG_BRIDGE_RESULT_MAX_BYTES in scripts/tg_group_pool.sh.
+BRIDGE_BODY_MAX_BYTES = 16384
 USER_ID_TEXT_RE = re.compile(r"-?[0-9]{1,20}")
 
 
@@ -253,11 +263,17 @@ def _user_id_key(value: Any) -> int | None:
 def excluded_user_ids(results_dir: Path | None) -> frozenset[int]:
 	"""Every user id under an ``excluded_user_ids`` list in a successful (exit 0) bridge result.
 
-	Best effort, format-agnostic: each body is parsed as JSON (an unparsable or
-	truncated body is skipped) and walked iteratively for the key, wherever the
-	bridge response nests it.
+	Format-agnostic: each body is parsed as JSON (an unparsable or truncated
+	body is skipped) and walked iteratively for the key, wherever the bridge
+	response nests it.
 	"""
+	return exclusion_scan(results_dir)[0]
+
+
+def exclusion_scan(results_dir: Path | None) -> tuple[frozenset[int], bool]:
+	"""(excluded user ids, whether any successful bridge result carried an ``excluded_user_ids`` list)."""
 	found: set[int] = set()
+	seen = False
 	for result in cs_verdict._round_results(results_dir):
 		if result["rc"] != "0":
 			continue
@@ -271,11 +287,45 @@ def excluded_user_ids(results_dir: Path | None) -> frozenset[int]:
 			if isinstance(node, dict):
 				for key, item in node.items():
 					if key == EXCLUDED_USER_IDS_KEY and isinstance(item, list):
+						seen = True
 						found.update(uid for uid in map(_user_id_key, item) if uid is not None)
 					stack.append(item)
 			elif isinstance(node, list):
 				stack.extend(node)
-	return frozenset(found)
+	return frozenset(found), seen
+
+
+def body_is_evidence(body: bytes) -> bool:
+	"""Whether one successful (exit 0) bridge response body counts as data the run read.
+
+	Transport success alone is not evidence: an empty body, an empty result
+	(``{}``, ``[]``, ``{"rows": []}``) or a top-level ``error`` object is not.
+	A body cut at the workflow's 16 KB cap that no longer parses is evidence
+	(it held at least that much data). Best effort: the bridge response format
+	lives in the caller repository.
+	"""
+	text = body.decode("utf-8", errors="replace").strip()
+	if not text:
+		return False
+	try:
+		value = _loads(text)
+	except (ValueError, RecursionError):
+		return len(body) >= BRIDGE_BODY_MAX_BYTES
+	if isinstance(value, dict) and "error" in value:
+		return False
+	stack = [value]
+	while stack:
+		node = stack.pop()
+		if isinstance(node, dict):
+			stack.extend(node.values())
+		elif isinstance(node, list):
+			stack.extend(node)
+		elif isinstance(node, str):
+			if node.strip():
+				return True
+		elif isinstance(node, (int, _Rejected)) and not isinstance(node, bool):
+			return True
+	return False
 
 
 def validate_proposals(
@@ -288,7 +338,7 @@ def validate_proposals(
 	"""(final items, dropped count). Invalid items are dropped and valid ones kept.
 
 	Without ``bridge_evidence`` the ``BRIDGE_EVIDENCE_KINDS`` are dropped; an
-	item whose ``data.user_id`` is in ``excluded`` is dropped.
+	``EXCLUSION_KINDS`` item whose ``data.user_id`` is in ``excluded`` is dropped.
 	"""
 	if not isinstance(items, list):
 		return [], 0
@@ -303,7 +353,7 @@ def validate_proposals(
 		if not bridge_evidence and kind in BRIDGE_EVIDENCE_KINDS:
 			dropped += 1
 			continue
-		if excluded and _user_id_key(item["data"].get("user_id")) in excluded:
+		if excluded and kind in EXCLUSION_KINDS and _user_id_key(item["data"].get("user_id")) in excluded:
 			dropped += 1
 			continue
 		if counts.get(kind, 0) >= KIND_CAPS[kind] or len(valid) >= MAX_PROPOSALS:
@@ -466,13 +516,27 @@ def cmd_validate(args: argparse.Namespace) -> int:
 		print("[]")
 		print("kept=0 dropped=0 reason=not_proposals", file=sys.stderr)
 		return 1
-	excluded = excluded_user_ids(Path(args.results_dir)) if args.results_dir else frozenset()
+	excluded, exclusion_seen = exclusion_scan(Path(args.results_dir)) if args.results_dir else (frozenset(), False)
+	if args.require_exclusion_list and not exclusion_seen:
+		# Daily and weekly kinds score or pick users: without the exclusion
+		# list read this run, excluded users cannot be skipped, so fail closed.
+		print("[]")
+		print("kept=0 dropped=0 reason=no_exclusion_list", file=sys.stderr)
+		return 3
 	kept, dropped = validate_proposals(
 		value["proposals"], args.cadence, args.run_id, not args.no_bridge_evidence, excluded
 	)
 	print(compact(kept))
 	print(f"kept={len(kept)} dropped={dropped}", file=sys.stderr)
 	return 0
+
+
+def cmd_evidence(args: argparse.Namespace) -> int:
+	try:
+		body = Path(args.body).read_bytes()[: BRIDGE_BODY_MAX_BYTES + 1]
+	except OSError:
+		return 1
+	return 0 if body_is_evidence(body) else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -507,7 +571,12 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--reply", required=True)
 	p.add_argument("--results-dir", default="")
 	p.add_argument("--no-bridge-evidence", action="store_true")
+	p.add_argument("--require-exclusion-list", action="store_true")
 	p.set_defaults(func=cmd_validate)
+
+	p = sub.add_parser("evidence")
+	p.add_argument("--body", required=True)
+	p.set_defaults(func=cmd_evidence)
 	return parser
 
 

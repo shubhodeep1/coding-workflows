@@ -35,6 +35,7 @@
 #   RUNTIME_DIR                         scratch directory (default ${RUNNER_TEMP:-/tmp}/tg-group-pool)
 #
 # Log lines: `TG_GROUP_POOL run_id= cadence= round= outcome= reason= kept= dropped=`.
+# Per engine round (stderr): `TG_GROUP_POOL_ENGINE round= rc= engine= stderr_lines=`.
 # Proposal content and bridge data are never logged (user IDs, message text).
 
 set -uo pipefail
@@ -134,7 +135,8 @@ run_deadline=$((10#${run_deadline}))
 # Upper bound: the setup steps run inside the same 30-minute job timeout.
 [ "${run_deadline}" -le 1560 ] || run_deadline=1560
 round_timeout="${engine_timeout}"
-# Set to 1 once any bridge request in this run returned exit code 0.
+# Set to 1 once any bridge request in this run returned exit code 0 and a
+# body that counts as data (`tg_group_pool.py evidence`).
 bridge_ok=0
 
 tg_run_engine()
@@ -160,15 +162,20 @@ tg_run_engine()
 				--sandbox read-only
 	) 2> "${err}"
 	local run_rc=$?
-	# Engine stderr can echo the prompt (bridge rows: user IDs, message text),
-	# so it stays in the 0700 runtime dir; only the structured status lines of
-	# ai_engine.sh / codex_isolated_exec.sh reach the job log. The same stream
-	# carries Codex tool output the model controls, so a prefix alone is not
-	# trusted: a line passes only as prefix, at most one lowercase word, then
-	# key=value tokens with no spaces in values (no free text), at most 300
-	# characters and 40 lines. Prose warnings stay in the runtime dir.
-	grep -aE '^(::(warning|error|notice)::)?(CODEX_ISOLATION|CLAUDE_POOL|AI_ENGINE_[A-Z_]+)( [a-z_]+)?( [a-z_]+=[A-Za-z0-9_.:/@+,-]*)*$' "${err}" 2>/dev/null \
-		| awk 'length($0) <= 300' | head -n 40 >&2
+	# Engine stderr can echo the prompt (bridge rows: user IDs, message text)
+	# and carries Codex tool output the model controls, so no line of it is
+	# forwarded: a status line's shape does not prove its origin. It is written
+	# to the 0700 runtime dir, which the EXIT trap deletes. The job log gets one
+	# line built from runner-computed values only: the exit code, the stderr
+	# line count and the engine named by the first AI_ENGINE_SELECTED line,
+	# which ai_engine.sh writes before any engine (and so any model) runs.
+	local engine_used="unknown" first_selected="" stderr_lines=0
+	local selected_re='^AI_ENGINE_SELECTED role=TG_GROUP_POOL engine=(claude|codex) '
+	first_selected="$(grep -a -m1 '^AI_ENGINE_SELECTED ' "${err}" 2>/dev/null | head -c 300)"
+	[[ "${first_selected}" =~ ${selected_re} ]] && engine_used="${BASH_REMATCH[1]}"
+	stderr_lines="$(wc -l < "${err}" 2>/dev/null | tr -d '[:space:]')"
+	[[ "${stderr_lines}" =~ ^[0-9]{1,9}$ ]] || stderr_lines=0
+	echo "TG_GROUP_POOL_ENGINE round=${round} rc=${run_rc} engine=${engine_used} stderr_lines=${stderr_lines}" >&2
 	return "${run_rc}"
 }
 
@@ -229,9 +236,13 @@ while :; do
 				# the EXIT trap removes even when `timeout` kills the helper.
 				TMPDIR="${runtime}" timeout -k 5 "${bridge_budget}" \
 					bash "${TG_SCRIPT_DIR}/cs_bridge_query.sh" < "${request}" > "${stem}.raw" || query_rc=$?
-				[ "${query_rc}" -ne 0 ] || bridge_ok=1
 				head -c "${TG_BRIDGE_RESULT_MAX_BYTES}" "${stem}.raw" > "${stem}.body"
 				rm -f -- "${stem}.raw"
+				# Evidence is a successful read that returned data, not transport
+				# success alone (an empty result or an error object does not count).
+				if [ "${query_rc}" -eq 0 ] && tg_py evidence --body "${stem}.body" >/dev/null 2>&1; then
+					bridge_ok=1
+				fi
 				printf '%s\n' "${query_rc}" > "${stem}.rc"
 			done
 			tg_log bridge "${kind// /_}"
@@ -247,8 +258,12 @@ while :; do
 			# Hourly runs without a successful bridge read keep only the kinds
 			# that need no read data (promo_copy, activity_nudge); excluded
 			# users found in successful bridge results are dropped.
+			# Daily and weekly runs also fail closed (exit 3, no_exclusion_list)
+			# unless a successful bridge result carried tg_group_settings'
+			# excluded_user_ids list (an empty list counts).
 			evidence_flag=()
 			[ "${bridge_ok}" -eq 1 ] || evidence_flag=(--no-bridge-evidence)
+			[ "${cadence}" = "hourly" ] || evidence_flag+=(--require-exclusion-list)
 			proposals="$(tg_py validate --cadence="${cadence}" --run-id="${run_id}" --reply "${reply_file}" \
 				--results-dir "${runtime}/results" "${evidence_flag[@]}" 2> "${runtime}/validate.err")" || validate_rc=$?
 			counts="$(head -c 200 "${runtime}/validate.err" 2>/dev/null)"
@@ -256,6 +271,9 @@ while :; do
 			dropped=0
 			[[ "${counts}" =~ kept=([0-9]{1,3}) ]] && kept="${BASH_REMATCH[1]}"
 			[[ "${counts}" =~ dropped=([0-9]{1,6}) ]] && dropped="${BASH_REMATCH[1]}"
+			if [ "${validate_rc}" -eq 3 ]; then
+				tg_empty no_exclusion_list
+			fi
 			if [ "${validate_rc}" -ne 0 ]; then
 				tg_empty validate_failed
 			fi

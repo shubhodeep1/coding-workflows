@@ -147,6 +147,43 @@ def test_excluded_user_ids_from_successful_bridge_results(tmp_path: Path) -> Non
 	assert result.returncode == 0, result.stderr
 	assert [item["data"]["user_id"] for item in json.loads(result.stdout)] == [9]
 	assert tg.excluded_user_ids(None) == frozenset()
+	assert tg.exclusion_scan(tmp_path / "results") == (frozenset({7, 8}), True)
+	# Hourly moderation audits about excluded users are kept.
+	audit = _item("moderation_audit", message_id=1, user_id=7)
+	assert tg.validate_proposals([audit], "hourly", "r1", excluded=excluded)[0][0]["data"] == audit["data"]
+	# Without an exclusion list read, --require-exclusion-list fails closed with exit 3.
+	empty = tmp_path / "empty"
+	empty.mkdir()
+	for results_dir, rc in ((empty, 3), (tmp_path / "results", 0)):
+		result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "validate", "--cadence", "daily", "--run-id", "r1", "--reply", str(reply), "--results-dir", str(results_dir), "--require-exclusion-list"], capture_output=True, text=True, check=False)
+		assert result.returncode == rc, result.stderr
+	assert tg.exclusion_scan(empty) == (frozenset(), False)
+
+
+@pytest.mark.parametrize(
+	("body", "evidence"),
+	[
+		(b"", False),
+		(b"  \n", False),
+		(b"{}", False),
+		(b"[]", False),
+		(b'{"rows":[]}', False),
+		(b'{"error":"forbidden","rows":[1]}', False),
+		(b'{"rows":[{"text":""}]}', False),
+		(b'{"rows":[{"ok":true}]}', False),
+		(b"not json", False),
+		(b'{"rows":[{"user_id":7}]}', True),
+		(b'{"count":0}', True),
+		(b'[{"text":"gm"}]', True),
+		(b"x" * 16384, True),
+	],
+)
+def test_bridge_evidence_needs_data(tmp_path: Path, body: bytes, evidence: bool) -> None:
+	assert tg.body_is_evidence(body) is evidence
+	path = tmp_path / "req-0.body"
+	path.write_bytes(body)
+	result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "evidence", "--body", str(path)], capture_output=True, check=False)
+	assert result.returncode == (0 if evidence else 1)
 
 
 def test_cadence_kinds() -> None:
@@ -248,6 +285,7 @@ def test_templates_cover_the_issue_kinds() -> None:
 class _Stub:
 	def __init__(self) -> None:
 		self.seen: list[dict[str, str]] = []
+		self.body = b'{"rows":[{"user_id":7,"text":"gm"}]}'
 		stub = self
 
 		class Handler(http.server.BaseHTTPRequestHandler):
@@ -274,7 +312,7 @@ class _Stub:
 				body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
 				ok = self.path == "/claude-db/query" and self.headers.get("Authorization") == f"Bearer {BRIDGE_TOKEN}"
 				stub.seen.append({"kind": "bridge", "body": body.decode()})
-				self._send(200 if ok else 403, b'{"rows":[{"user_id":7,"text":"gm"}]}' if ok else b"{}")
+				self._send(200 if ok else 403, stub.body if ok else b"{}")
 
 		self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 		self.port = self.server.server_address[1]
@@ -292,6 +330,7 @@ claude_run_selected()
 	n="$(cat "${TG_STUB_DIR}/count" 2>/dev/null || echo 0)"
 	cp "${prompt}" "${TG_STUB_DIR}/prompt-${n}.md"
 	env > "${TG_STUB_DIR}/env-${n}.txt"
+	echo "AI_ENGINE_SELECTED role=${role} engine=claude model=m effort= source=default" >&2
 	echo "CODEX_ISOLATION run stub=${n}" >&2
 	echo "user: UNTRUSTED_DATA: private-row-${n}" >&2
 	echo "CLAUDE_POOL echoed private-row-${n} as free text" >&2
@@ -405,8 +444,9 @@ def test_valid_proposals_after_one_bridge_round(stub: _Stub, tmp_path: Path) -> 
 	assert "gm" not in result.stdout + result.stderr
 	assert "kept: 2" in (tmp_path / "summary.md").read_text(encoding="utf-8")
 	assert not (tmp_path / "runtime").exists()
-	# Engine stderr stays private except the structured status lines.
-	assert "CODEX_ISOLATION run stub=0" in result.stderr and "private-row" not in result.stdout + result.stderr
+	# No engine stderr line is forwarded; only the runner-computed status line.
+	assert "TG_GROUP_POOL_ENGINE round=0 rc=0 engine=claude stderr_lines=4" in result.stderr
+	assert "CODEX_ISOLATION" not in result.stderr and "private-row" not in result.stdout + result.stderr
 	assert "\nAI_ENGINE_WEB_SEARCH_DISABLED=true\n" in "\n" + engine_env
 
 
@@ -454,8 +494,9 @@ def test_leading_hyphen_run_id_is_passed_as_a_value(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	assert _output(output) == tg.validate_proposals([_item()], "hourly", "-daily")[0]
 	assert "outcome=proposals reason=valid kept=1" in result.stdout
-	# Engine stderr stays private except the structured status lines; web search is off.
-	assert "CODEX_ISOLATION run stub=0" in result.stderr and "private-row" not in result.stdout + result.stderr
+	# No engine stderr line is forwarded, only the runner-computed status; web search is off.
+	assert "TG_GROUP_POOL_ENGINE round=0 rc=0 engine=claude stderr_lines=4" in result.stderr
+	assert "CODEX_ISOLATION" not in result.stderr and "private-row" not in result.stdout + result.stderr
 	assert "\nAI_ENGINE_WEB_SEARCH_DISABLED=true\n" in "\n" + (stub_dir / "env-0.txt").read_text(encoding="utf-8")
 
 
@@ -476,10 +517,30 @@ def test_daily_proposals_need_a_successful_bridge_read(tmp_path: Path) -> None:
 
 @needs_curl
 def test_daily_proposals_after_a_bridge_read(stub: _Stub, tmp_path: Path) -> None:
+	stub.body = b'{"rows":[{"_id":"settings","excluded_user_ids":[9]}]}'
+	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7), _item("prize_candidates", user_id=9, reason="r")]})
+	result, output, _ = _drive(tmp_path, stub, [REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
+	assert result.returncode == 0, result.stderr
+	assert [(item["kind"], item["data"]["user_id"]) for item in _output(output)] == [("user_profile_update", 7)]
+	assert "outcome=proposals reason=valid kept=1 dropped=1" in result.stdout
+
+
+@needs_curl
+def test_daily_proposals_need_the_exclusion_list(stub: _Stub, tmp_path: Path) -> None:
 	reply = json.dumps({"proposals": [_item("user_profile_update", user_id=7)]})
 	result, output, _ = _drive(tmp_path, stub, [REQUESTS, reply], {"TG_POOL_CADENCE": "daily"})
 	assert result.returncode == 0, result.stderr
-	assert [item["kind"] for item in _output(output)] == ["user_profile_update"]
+	assert _output(output) == []
+	assert "outcome=empty reason=no_exclusion_list" in result.stdout
+
+
+@needs_curl
+def test_empty_bridge_results_are_not_evidence(stub: _Stub, tmp_path: Path) -> None:
+	stub.body = b'{"rows":[]}'
+	result, output, _ = _drive(tmp_path, stub, [REQUESTS, PROPOSALS])
+	assert result.returncode == 0, result.stderr
+	assert [item["kind"] for item in _output(output)] == ["promo_copy"]
+	assert "outcome=proposals reason=valid kept=1 dropped=2" in result.stdout
 
 
 def test_missing_engine_support_emits_an_empty_array(tmp_path: Path) -> None:
