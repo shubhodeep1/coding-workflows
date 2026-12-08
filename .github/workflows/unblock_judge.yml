@@ -190,6 +190,10 @@ jobs:
           # failure did not come back closes it; `false` restores today's holds. The
           # thresholds match the poller's heal stale close.
           UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED: ${{ vars.UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED || 'true' }}
+          # #10881: a met pr_on_branch hold marked delivers=true closes a standalone
+          # issue whose pull request merged into the default branch, instead of
+          # resuming it; `false` restores the resume and today's judge context.
+          UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED: ${{ vars.UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED || 'true' }}
           UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED: ${{ vars.UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED || 'true' }}
           HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
           HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
