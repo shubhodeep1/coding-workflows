@@ -24546,6 +24546,8 @@ def _judge_resume_cap_state(last_error: str = "lifetime dispatch cap (10) reache
 		integration_sync_last_error=last_error,
 		integration_conflict_total_dispatches=10,
 		integration_conflict_unresolved_ticks=3,
+		integration_conflict_dispatch_count=4,
+		integration_conflict_dispatch_ts=1796700000,
 	)
 	return state
 
@@ -24581,6 +24583,10 @@ def _assert_judge_resume_cap_reset(result: dict, case_id: str) -> None:
 	assert resumed["integration_conflict_total_dispatches"] == 0, case_id
 	assert resumed["integration_conflict_unresolved_ticks"] == 0, case_id
 	assert resumed["integration_sync_status"] == "conflict", case_id
+	# The capped episode's resolver cooldown is cleared; the backoff
+	# multiplier (dispatch_count) is kept.
+	assert resumed["integration_conflict_dispatch_ts"] == 0, case_id
+	assert resumed["integration_conflict_dispatch_count"] == 4, case_id
 	assert resumed["recovery_count"] == 0, case_id
 	# The cap and its record are left alone; the cap still applies.
 	assert resumed["integration_sync_last_error"] == "lifetime dispatch cap (10) reached", case_id
@@ -24597,6 +24603,7 @@ def _assert_judge_resume_cap_kept(result: dict, case_id: str) -> dict:
 	assert resumed["integration_conflict_total_dispatches"] == 10, case_id
 	assert resumed["integration_conflict_unresolved_ticks"] == 3, case_id
 	assert resumed["integration_sync_status"] == "failed", case_id
+	assert resumed["integration_conflict_dispatch_ts"] == 1796700000, case_id
 	assert "integration_conflict_total_dispatches: reset" not in result["stdout"], case_id
 	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
 	assert not any("integration_conflict_total_dispatches: reset" in body for body in tracking_bodies), case_id
@@ -24622,7 +24629,8 @@ def test_judge_resume_force_clears_integration_lifetime_cap():
 
 
 def test_judge_resume_integration_cap_reset_disabled_keeps_counters():
-	for value in ("false", "FALSE", "bogus"):
+	invalid_values = ("bogus", "tr ue", "   ")
+	for value in ("false", "FALSE") + invalid_values:
 		result = _run_judge_resume_cap(
 			"/judge_resume --reset-recovery",
 			{"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": value},
@@ -24632,9 +24640,9 @@ def test_judge_resume_integration_cap_reset_disabled_keeps_counters():
 		assert resumed["recovery_count"] == 0, value
 		assert "recovery_count: reset (2 -> 0)" in result["stdout"], value
 		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=disabled" in result["stdout"], value
-		warning = "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='bogus' is not true or false; treating it as off."
+		warning = f"::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='{value}' is not true or false; treating it as off."
 		combined_log = result["stdout"] + result["stderr"]
-		if value == "bogus":
+		if value in invalid_values:
 			assert warning in combined_log, value
 		else:
 			assert "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED" not in combined_log, value
