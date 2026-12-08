@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/test_and_mark_stable_clarify_negative_wait.sh:62-68 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: Any configured runner-wait cap (`CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS`) below 1,500 seconds is raised to 1,500.\n  WHY: With a 900-second cap and a queued clarify run, the wait loop first calls the helper at its fixed 1,500-second deadline, so the run waits about 600 seconds past the configured cap before the runner-wait failure; the source gave severity MAJOR (mapped here to high), and anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both judged this floor to be intended, documented behaviour that keeps the fail-open guarantee in issue #10910, so neither reported it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/test_and_mark_stable_clarify_negative_wait.sh:62-68 | severity=MAJOR | confidence=4\n  PROBLEM: Configured runner-wait caps below 1,500 seconds are raised to 1,500.\n  WHY: With a 900-second cap and a queued clarify run, the wait loop does not call the helper until its fixed 1,500-second deadline. The run therefore continues waiting about 600 seconds beyond the configured cap before the runner-wait failure. A failed read at an earlier cap check can preserve the original 1,500-second deadline without imposing this floor.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "35052101040073a703d4f967966a67a2cd0e2b515cab4575c48736d7d3d86079",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10938,
+    "run_id": "48082629458",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48082629458",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208181248_4d5299149f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10938,
+    "run_id": "48082629458"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T18:12:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
