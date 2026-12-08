@@ -1118,6 +1118,10 @@ def test_in_scope_npmrc_rejects_credential_or_unknown_content(repo, tmp_path, li
 	"# //registry.npmjs.org/:_authToken=abc123secret",
 	";_auth=abc123secret",
 	"# email=abc123secret@example.com",
+	"# registry=https://deploy:abc123secret@npm.example.com/",
+	"# @org:registry=https://r.example/npm/?token=abc123secret",
+	"# npm_token=abc123secret",
+	"# ghp_abc123secretabc123secretabc123",
 ])
 def test_commented_credential_lines_are_hidden_and_rejected(repo, tmp_path, comment):
 	_commit_npmrc(repo, f"legacy-peer-deps=true\n{comment}\n")
@@ -1136,6 +1140,37 @@ def test_commented_credential_lines_are_hidden_and_rejected(repo, tmp_path, comm
 	assert "dotfile_rejected path=.npmrc reason=comment_credential" in result.stderr
 	assert "abc123secret" not in result.stderr
 	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+
+@pytest.mark.parametrize("comment", [
+	"# FUNToken wallet SDK peer ranges conflict; keep legacy resolution.",
+	"# Auth tokens are injected by CI, never commit them here.",
+	"# registry=https://registry.npmjs.org/",
+	"# see https://docs.npmjs.com/cli/v10/configuring-npm/npmrc",
+])
+def test_prose_comment_mentioning_tokens_is_written_back(repo, tmp_path, comment):
+	_commit_npmrc(repo, f"{comment}\nlegacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, proc = _dotfile_snapshot(repo, tmp_path, scope)
+	assert "dotfile_admitted path=.npmrc" in proc.stderr
+	updated = f"{comment}\n# F-06: keep legacy resolution.\nlegacy-peer-deps=true\n"
+	(dest / ".npmrc").write_text(updated)
+	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	assert (repo / ".npmrc").read_text() == updated
+
+
+def test_npmrc_comment_check_is_linear_on_hostile_lines():
+	import importlib.util
+	import time
+	spec = importlib.util.spec_from_file_location("codex_isolated_workspace_linear", MODULE)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	started = time.monotonic()
+	assert module.npmrc_verdict(("# " + "//:" * 20000 + "\n").encode()) is None
+	assert module.npmrc_verdict(("# " + "//: " * 15000 + "\n").encode()) is None
+	assert time.monotonic() - started < 5
+	assert module.npmrc_verdict(b"# //registry.npmjs.org/:username=bob\n") == "comment_credential"
+	assert module.npmrc_verdict(b"# //r.example/: always-auth = true\n") == "comment_credential"
 
 
 def test_committed_npmrc_with_a_credential_stays_hidden(repo, tmp_path):

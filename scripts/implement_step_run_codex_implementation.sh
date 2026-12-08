@@ -314,22 +314,39 @@ if [ -s "${PLAN_FILE}" ]; then
   if [ -s "${TARGETED_FILES_CONTEXT_FILE}" ] && ! python3 -I -B - "${TARGETED_FILES_CONTEXT_FILE}" <<'TFC_GUARD_PY'
 import re
 import sys
-CREDENTIAL_PARTS = {".npmrc", ".netrc", ".pypirc", ".ssh", ".aws", ".azure", ".kube", ".docker",
-	"secrets", "credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+# Mirrors readonly_allowed() in codex_isolated_workspace.py (READONLY_BAD_PARTS,
+# SECRET_SUFFIXES and its secret/credential name rules); keep the two in step.
+CREDENTIAL_PARTS = {".npmrc", ".netrc", ".pypirc", ".ssh", ".aws", ".azure", ".kube", ".docker", ".config",
+	"secrets", "credentials", "secret", "credential", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
 CREDENTIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+NAME_SUFFIXES = ("_secret", "_secrets", "_credential", "_credentials", "-secret", "-secrets", "-credential", "-credentials")
+STORE_STEMS = ("secret", "secrets", "credential", "credentials")
+STORE_EXTENSIONS = ("json", "yaml", "yml", "toml", "ini", "env", "txt", "conf", "cfg", "properties", "xml")
 # Every content header of targeted_file_context.py: `(N bytes)`, `(N bytes; ...)`
 # and the semble `(N bytes — chunk-retrieved via semble...)`; paths may hold spaces.
 HEADER_RE = re.compile(r"^--- FILE: (.+?) \(\d+ bytes[;) ]")
 # A semble chunk names its real source (build_semble_wrapper.sh), which can
 # differ from the header path: `[n] <path>:<start>-<end>`.
 SEMBLE_SOURCE_RE = re.compile(r"^\[\d+\] (.+):\d+-\d+$")
+def credential_part(lower):
+	if lower in CREDENTIAL_PARTS or lower.startswith(".env") or lower.endswith(CREDENTIAL_SUFFIXES + NAME_SUFFIXES):
+		return True
+	stem, _, extension = lower.rpartition(".")
+	return extension in STORE_EXTENSIONS and (stem in STORE_STEMS
+		or stem.endswith(NAME_SUFFIXES + tuple("." + name for name in STORE_STEMS)))
 def credential(path):
-	return any(part.lower() in CREDENTIAL_PARTS or part.lower().startswith(".env") or part.lower().endswith(CREDENTIAL_SUFFIXES)
-		for part in path.strip().split("/"))
+	return any(credential_part(part.lower()) for part in path.strip().split("/"))
 semble_sources = None  # sources seen in the open semble block, else None
 with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
 	for line in handle:
 		line = line.rstrip("\n")
+		# Chunk text is unescaped repository text, so a line in it can look
+		# like a header or footer and close the semble block early. Every
+		# `[n] <path>:<a>-<b>` line is therefore checked whatever the block
+		# state (a false match only drops the block: fail closed).
+		source = SEMBLE_SOURCE_RE.match(line)
+		if source and credential(source.group(1)):
+			sys.exit(1)
 		match = HEADER_RE.match(line)
 		if match:
 			if credential(match.group(1)):
@@ -341,10 +358,7 @@ with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
 		if line.startswith("--- END FILE: "):
 			semble_sources = None
 			continue
-		source = SEMBLE_SOURCE_RE.match(line)
 		if source:
-			if credential(source.group(1)):
-				sys.exit(1)
 			semble_sources += 1
 		elif semble_sources == 0 and line.strip():
 			sys.exit(1)  # chunk text whose source cannot be checked: fail closed

@@ -204,8 +204,17 @@ NPMRC_NAMED_DENY_KEYS = frozenset({
 # A commented-out credential line (`# //host/:_authToken=...`, `;_auth=...`)
 # is still credential material: such a comment fails the check
 # (reason `comment_credential`), so the agent never sees it.
-NPMRC_COMMENT_MARKERS = ("${", "_auth", "_password", "token")
+# "token" is matched only inside an assignment key (`# npm_token=...`), never
+# as free prose, so a comment that names a product such as "FUNToken" or says
+# "auth tokens come from CI" still passes.
+NPMRC_COMMENT_MARKERS = ("${", "_auth", "_password", "authtoken")
 NPMRC_COMMENT_SCOPED_RE = re.compile(r"//\S*:[^=]*=")
+NPMRC_COMMENT_KEY_MARKERS = ("token", "auth", "password", "secret")
+# A URL with userinfo (`https://user:pass@host`); every quantifier stops at a
+# fixed delimiter, so the search stays linear.
+NPMRC_COMMENT_USERINFO_RE = re.compile(r"://[^/\s@]*@")
+# A pasted raw token (GitHub or npm access token shapes).
+NPMRC_COMMENT_TOKEN_RE = re.compile(r"\b(?:ghp|gho|ghs|ghu|ghr|github_pat|npm)_[a-z0-9_]{16}")
 
 
 def hidden_names():
@@ -356,6 +365,56 @@ def dotfile_only(name):
 	return name in PROJECT_DOTFILE_PATHS and not readonly_allowed(name)
 
 
+def npmrc_registry_value_ok(value):
+	"""True for an `https` registry URL with a host and no userinfo, query or fragment."""
+	try:
+		parsed = urlsplit(value)
+		hostname = parsed.hostname
+		userinfo = parsed.username is not None or parsed.password is not None
+	except ValueError:
+		return False
+	# A query or fragment can carry a token (`?token=`, `#authToken=`).
+	return not (parsed.scheme != "https" or not hostname or "@" in parsed.netloc or userinfo or parsed.query or parsed.fragment)
+
+
+def npmrc_comment_scoped(body):
+	"""Linear equivalent of NPMRC_COMMENT_SCOPED_RE.search(body).
+
+	True when a whitespace-free run holds `//`, then a `:`, and an `=` follows
+	that `:` anywhere later in the line (`//host/:_authToken=...`). The regex
+	itself backtracks superlinearly on a long agent-written line, so it is
+	only kept as the documented shape.
+	"""
+	last_eq = body.rfind("=")
+	if last_eq < 0:
+		return False
+	for run in re.finditer(r"\S+", body):
+		token = run.group(0)
+		start = token.find("//")
+		if start < 0:
+			continue
+		colon = token.find(":", start + 2)
+		if colon >= 0 and run.start() + colon < last_eq:
+			return True
+	return False
+
+
+def npmrc_comment_credential(body):
+	"""True when a lowercased `.npmrc` comment body holds credential material."""
+	if any(marker in body for marker in NPMRC_COMMENT_MARKERS) or npmrc_comment_scoped(body):
+		return True
+	if NPMRC_COMMENT_USERINFO_RE.search(body) or NPMRC_COMMENT_TOKEN_RE.search(body):
+		return True
+	if "=" in body:
+		key, value = (part.strip() for part in body.split("=", 1))
+		if key in NPMRC_NAMED_DENY_KEYS or any(marker in key for marker in NPMRC_COMMENT_KEY_MARKERS):
+			return True
+		# A commented registry line gets the same URL check as an active one.
+		if NPMRC_REGISTRY_KEY_RE.match(key) and value and not npmrc_registry_value_ok(value):
+			return True
+	return False
+
+
 def npmrc_verdict(data):
 	"""None when every `.npmrc` line is allowed, else a loggable reason (deny by default).
 
@@ -374,9 +433,7 @@ def npmrc_verdict(data):
 		if not line:
 			continue
 		if line.startswith(("#", ";")):
-			body = line.lstrip("#;").strip().lower()
-			if (any(marker in body for marker in NPMRC_COMMENT_MARKERS) or NPMRC_COMMENT_SCOPED_RE.search(body)
-				or ("=" in body and body.split("=", 1)[0].strip() in NPMRC_NAMED_DENY_KEYS)):
+			if npmrc_comment_credential(line.lstrip("#;").strip().lower()):
 				return "comment_credential"
 			continue
 		if "${" in line:
@@ -387,14 +444,7 @@ def npmrc_verdict(data):
 			return "malformed"
 		key, value = (part.strip() for part in line.split("=", 1))
 		if NPMRC_REGISTRY_KEY_RE.match(key):
-			try:
-				parsed = urlsplit(value)
-				hostname = parsed.hostname
-				userinfo = parsed.username is not None or parsed.password is not None
-			except ValueError:
-				return key
-			# A query or fragment can carry a token (`?token=`, `#authToken=`).
-			if parsed.scheme != "https" or not hostname or "@" in parsed.netloc or userinfo or parsed.query or parsed.fragment:
+			if not npmrc_registry_value_ok(value):
 				return key
 			continue
 		if key in NPMRC_ALLOWED_KEYS:
