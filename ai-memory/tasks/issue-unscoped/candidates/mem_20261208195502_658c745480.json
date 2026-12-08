@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1176-1187 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `tests-heal-plan-and-validation` check fails on `assert len(workflow.encode()) < 480_000` in `test_implement_workflow_maps_exit_43_to_repro_not_fixed`, because the expanded `.github/workflows/implement.yml` measures 482,042 bytes, which is over the 480,000-byte guard.\n  WHY: All three reviewers say the overrun comes from the base branch (`orchestrator/project-10895`) and that no file in this PR touches `implement.yml`, so the fix belongs in a separate \u00a724 step-split PR. Severity disagreement: openai_gpt-6-luna rated it MAJOR (shown here as high), while anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash rated it NIT.\n- tools/alert-relay/src/buffer.ts:130, 346-351 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: Existing Durable Object records have no `bot_id`. `asBufferedRecord()` maps them to an empty string, and quota accounting counts only records whose `bot_id` matches the current bot.\n  WHY: A record kept across a deployment, for example after a failed flush, is left out of its bot's quota, so that bot can hold more than `BOT_QUOTA_BYTES`. Rated NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash rejected this because the Worker has never been deployed, so there are no legacy records.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Otherwise the message is forwarded unchanged and not captured\"; the issue also requires malformed-token cases to be forwarded, with capture skipped as `bad_token`.\n  expected_change_site: tools/alert-relay/src/index.ts, route validation and `capture()`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `ROUTE_RE` rejects malformed tokens before `capture()` runs, and the handler returns 404 at lines 623-626, so the `bad_token` branch at lines 498-501 cannot run for malformed tokens. The added test at `tools/alert-relay/test/relay.test.ts` lines 580-586 asserts 404 with no forwarding instead of the required forwarding behaviour. Rated MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash rejected this gap: the issue's non-goals say forwarding must stay unchanged, and the existing behaviour for a malformed token is a 404.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:line 1187, `assert len(workflow.encode()) < 480_000` in `test_implement_workflow_maps_exit_43_to_repro_not_fixed` | severity=NIT | confidence=4\n  PROBLEM: The check fails on this PR's head because the expanded `.github/workflows/implement.yml` measures 482,042 bytes, which is over the 480,000-byte guard. The failing check is `tests-heal-plan-and-validation` (run 48105523291, job 147650070764, shard 1).\n  WHY: The overrun comes from the base branch `orchestrator/project-10895`, not from this diff. The fix belongs in a separate PR that moves `run:` bodies into `scripts/` (\u00a724), not in this PR.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/alert-relay/src/buffer.ts:130, 346-351 | severity=NIT | confidence=4\n  PROBLEM: Existing Durable Object records have no `bot_id`. `asBufferedRecord()` maps them to an empty string, and quota accounting counts only records whose `bot_id` matches the current bot.\n  WHY: A record kept across a deployment is left out of its bot's quota, so that bot can hold more than `BOT_QUOTA_BYTES` while the backlog remains.\n- tests/test_heal_isolated_editor.py:1176-1187 | severity=MAJOR | confidence=5\n  PROBLEM: The `tests-heal-plan-and-validation` check fails its workflow-size assertion because the expanded `implement.yml` is 482,042 bytes, above the 480,000-byte limit.\n  WHY: The check exits nonzero on this ref. The assertion and the workflow are outside this PR's changed files, so this is an inherited check failure, not a regression.\n- TASK_GAP\n  Requirement: \"Otherwise the message is forwarded unchanged and not captured\"; the issue also requires malformed-token cases to be forwarded, with capture skipped as `bad_token`.\n  Expected change site: tools/alert-relay/src/index.ts, route validation and `capture()`.\n  Evidence of absence: `ROUTE_RE` rejects malformed tokens before `capture()` runs, and the handler returns 404 at lines 623-626, so the `bad_token` branch at lines 498-501 cannot run. The test at `tools/alert-relay/test/relay.test.ts` lines 580-586 asserts 404 with no forwarding.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml (via tests/test_heal_isolated_editor.py:1187) | severity=NIT | confidence=4\n  PROBLEM: The PR head's only red check asserts that the expanded implement.yml stays under the 480,000-byte guard. It measures 482,042 bytes (`FAILED test_implement_workflow_maps_exit_43_to_repro_not_fixed - assert 482042 < 480000`).\n  WHY: The breach is inherited from the base branch and no file in this diff touches implement.yml. It is surfaced for editor visibility only, and the fix belongs in a separate \u00a724 step-split PR (anchor tests/test_heal_isolated_editor.py:1176-1187, PR #10909).\n- HARDENING (advisory, HARDENING_RISK_SCORE: 1): tools/alert-relay/src/buffer.ts asBufferedRecord (~line 127-133)\n  PROBLEM: A stored wrapper entry with no bot_id becomes \"\" and then counts toward no bot's quota.\n  WHY: This is harmless today because the Worker has never been deployed. Suggested fix: when bot_id is absent, parse the record content's telegram_bot_id (digit-validated) before falling back to \"\" (about 5 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ff5405643cf101756f0c04beee23e0a6445f866504c3fde2c7b8afbf360f7aae",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48131903845",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48131903845",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208195502_658c745480",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48131903845"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T19:55:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
