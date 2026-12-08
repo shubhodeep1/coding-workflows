@@ -17266,7 +17266,18 @@ def test_standalone_full_history_recheck_labeled_issue_keeps_clarification_10343
 		"author_association": "OWNER",
 	}, ["bug"])
 	clar_log = clar["stdout"] + clar["stderr"]
-	assert "Issue #830 stuck in '" in clar_log, clar_log
+	# Enrolled, not skipped at the gate.
+	assert "STALL_SKIP issue=830" not in clar_log, clar_log
+	# With no earlier state comment the first tick starts the stall clock
+	# (status_since_ts = now), so it writes a fresh `no_labels` state comment
+	# and stops before the threshold; no "stuck in" line is logged yet. The
+	# posted state comment is the proof of enrollment (the unlabeled case in
+	# the test above stays at 101 comments).
+	comments = clar["issues"]["830"]["comments"]
+	assert len(comments) == 102, clar_log
+	state = _extract_latest_standalone_state(comments)
+	assert state is not None, clar_log
+	assert state["last_seen_phase"] == "no_labels", clar_log
 
 
 def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
