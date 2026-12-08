@@ -5244,6 +5244,12 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 	assert chains["minimax/minimax-m3"] == ["minimax/minimax-m2.5"]
 	# The panel's OpenAI seat (back from gpt-6.2-sol on 2026-12-07).
 	assert chains["openai/gpt-6-luna"] == ["openai/gpt-5.6-luna"]
+	# The sole-reviewer rescue slug hardcoded in run_reviewer_pass must stay on
+	# the live roster, or a seat swap that misses the script disables the rescue.
+	rescue_script = (REPO_ROOT / "scripts" / "review_run_reviewers.sh").read_text(encoding="utf-8")
+	rescue_match = re.search(r"normalize_reviewer_model_list \"\$\{REVIEWER_MODELS\}\" \| grep -Fxq '([^']+)'", rescue_script)
+	assert rescue_match, "sole-reviewer rescue roster check not found in review_run_reviewers.sh"
+	assert rescue_match.group(1) in reviewer_models
 	# Retired from the panel in the 2026-10-26 cost cut (lowest unique-finding
 	# yield per dollar); kept for operator overrides.
 	assert chains["qwen/qwen3.7-plus"] == ["qwen/qwen3.6-plus"]
