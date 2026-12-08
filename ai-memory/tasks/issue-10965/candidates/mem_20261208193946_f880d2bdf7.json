@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The suggested fixes need edits to `scripts/stable_e2e_step_wait_review.sh` and `scripts/dispatch_and_watch_workflow_run.sh`, but this heal issue's fixed scope does not include them. How should this go ahead?\nChoices:\n- A: Close this heal issue and file a regular, non-heal issue for the same fix. Its `files_touched:` would list the two scripts, `tests/test_test_and_mark_stable_review_blocked_budget.py` (or a new test next to it), `tests/test_dispatch_and_watch_cancel_on_timeout.py` and a `changelog.d/` fragment. Fixes 1 and 3 are in scope there, and fix 2 is optional. (RECOMMENDED)\n- B: Keep this issue and fix only the Phase 4 completed-run grace (fix 1) in a new issue scoped to `scripts/stable_e2e_step_wait_review.sh` and its test. Leave the alt-model wait (fix 3) for later, because open PR #10938 already edits `dispatch_and_watch_workflow_run.sh`.\n- C: Treat the failure as environmental (a deep hosted-runner queue) and close this issue with no code change. The release gate is simply re-run. **Note:** the next time the queue backs up, the gate will fail again instead of ending `cancelled`.",
+  "fingerprint": "747cb39b376a6cb79fe2d9fb2fcd1eca2b1b382de5e207cffecc2be56498cd52",
+  "lineage": {
+    "issue_number": 10965,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48139702776",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48139702776",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208193946_f880d2bdf7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10965,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48139702776"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10965 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T19:39:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
