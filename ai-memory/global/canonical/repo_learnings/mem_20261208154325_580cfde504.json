@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Changes to ci.yml legs and to implement.yml PR-create logic were accompanied by edits to these contract tests. Run or update them when a workflow's jobs, legs or alert behavior change.",
+  "fingerprint": "9c56702c729d5bc0a879d08236174bb79fdc68490392d085d990860d499afbbf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48090598551",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48090598551",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10739",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10872",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10893",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10896",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10912",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10773",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10873",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10904",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10911",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10918"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208154325_580cfde504",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "CI test sharding and workflow-contract tests, such as `tests/test_ci_poll_test_sharding.py` and `tests/test_smoke_alert_silencing_contract.py`, assert on workflow contents. Edits to `ci.yml` or `implement.yml` can break them or require updating them.",
+  "timestamps": {
+    "created_at": "2026-12-08T15:43:25Z",
+    "promoted_at": "2026-12-08T15:44:03Z",
+    "superseded_at": null
+  }
+}
