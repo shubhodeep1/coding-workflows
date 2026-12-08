@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10930-approval-hold-preflight.md:4 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The reworded docs (agents.d/10930-approval-hold-preflight.md line 4 and README.md line 622) say the all-of-`scripts/` exclusion applies only when the ignore file is missing. The code at .github/workflows/implement.yml:2715-2719 also uses this fallback when the file is a symlink and when the jq parse fails.\n  WHY: This is a documentation-accuracy mismatch only, with no runtime failure, because both undocumented fallbacks widen the exclusion so the preflight can only refuse less. The source rated it NIT, which is mapped to low here. anthropic_claude-opus-5_5 saw the same note and chose not to report it as a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR acceptance table lists `tests/test_workflow_file_size_limit.py` as a required test target and says its status remains \"not run\" until a gate runs it.\n  expected_change_site: Validation result for `.github/workflows/implement.yml` (the \u00a724/\u00a727 480,000-byte size guard); the test is wired in `.github/workflows/ci.yml`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR acceptance table still marks the test \"not run\" and the check-run context shows final review in progress, so the test has not yet been verified for this PR. The latest pre-push gate summary lists it as unverified (timeout). Mitigating evidence from z-ai_glm-5_3-flash: check-runs on head SHA 449e966d show 0 failed checks, prior editor summaries record the test passing (31 passed), and implement.yml is 5,616 lines (~333 KB), so only the gate status is stale. Both sources rated it SEVERITY NIT. anthropic_claude-opus-5_5 considered it a gate-run status rather than missing code (file at 333,295 bytes) and did not report it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: The PR acceptance table lists `tests/test_workflow_file_size_limit.py` as a required test target and says its status remains \"not run\" until a gate runs it.\n  Expected change site: Validation result for `.github/workflows/implement.yml`; the test is wired in `.github/workflows/ci.yml`.\n  Evidence of absence: The PR acceptance table still marks the test \"not run,\" and the check-run context shows final review in progress. The test has not yet been verified for this PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/10930-approval-hold-preflight.md:line 4 (\"all of `scripts/` when that file is missing\") and README.md line 622 (\"all of `scripts/` without that file\"); code at .github/workflows/implement.yml:2715-2719 | severity=NIT | confidence=4\n  PROBLEM: The reworded docs say the blanket all-of-`scripts/` consumer exclusion applies only when the ignore file is missing. The code also uses that fallback in two more cases: when the file exists but is a symlink (`[ ! -L scripts/.gitignore ]` fails the guard, implement.yml:2715), and when the jq parse fails (`|| hold_skip_json=\"\"` followed by the non-empty default at implement.yml:2718-2719).\n  WHY: There is no runtime failure, because both undocumented fallbacks only widen the exclusion and preserve the refuse-only-earlier contract. This is a documentation-accuracy mismatch introduced or kept by the last run's reword of exactly this sentence.\n- TASK_GAP | severity=NIT | confidence=4\n  Requirement: The PR acceptance table lists `tests/test_workflow_file_size_limit.py` as a required test target with status \"not run\".\n  Expected change site: Validation result for `.github/workflows/implement.yml` (the \u00a724/\u00a727 480,000-byte size guard).\n  Evidence of absence: The PR description's acceptance table marks this target \"not run\", and the latest pre-push gate summary lists it as unverified (timeout). Mitigating evidence: check-runs on head SHA 449e966d show 0 failed checks, and prior editor summaries record `tests/test_workflow_file_size_limit.py` passing (31 passed). implement.yml at 5,616 lines (~333 KB) is consistent with those passes, so the guard itself holds and only the latest run's gate status is stale or unverified.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c0e7071971c4b4fe8344e2f588e3765e43088d858abd1e9a4561536a198531b5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10934,
+    "run_id": "48063917843",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48063917843",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208140143_75ae2421ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10934,
+    "run_id": "48063917843"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T14:01:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
