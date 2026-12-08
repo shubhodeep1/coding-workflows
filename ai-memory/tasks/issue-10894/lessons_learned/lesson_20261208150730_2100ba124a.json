@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-08T15:07:30Z",
+  "issue_number": 10894,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_heal_isolated_editor.py:1176-1187; cited_path=.github/workflows/implement.yml; files_touched=.github/workflows/ci.yml, changelog.d/10894-promote-cycle-step-split.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10909,
+  "record_id": "lesson_20261208150730_2100ba124a",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/implement.yml",
+    "tests/test_heal_isolated_editor.py",
+    ".github/workflows/ci.yml",
+    "changelog.d/10894-promote-cycle-step-split.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
