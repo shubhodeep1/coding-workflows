@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Several PRs changed behavior by editing these step scripts and their tests, not by growing inline `run:` blocks. This keeps the workflow files under the 480,000-byte guard. Plans should target the step script first.",
+  "fingerprint": "891094844447a539eccd4eabbdadbf03683792a3da3edc044a7d02623207e491",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48090598551",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48090598551",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10739",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10872",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10893",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10896",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10912",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10773",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10873",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10904",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10911",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10918"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261208154047_6100227b0e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Large workflow YAMLs (review_autofix.yml, implement.yml) keep step bodies in `scripts/*.sh`, such as `review_autofix_step_*.sh` and `implement_step_*.sh`. Workflow edits should change the script and keep step name, id and if in the YAML.",
+  "timestamps": {
+    "created_at": "2026-12-08T15:40:47Z",
+    "promoted_at": "2026-12-08T15:41:27Z",
+    "superseded_at": null
+  }
+}

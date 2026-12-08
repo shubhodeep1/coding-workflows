@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Large workflow YAMLs (review_autofix.yml, implement.yml) keep step bodies in `scripts/*.sh`, such as `review_autofix_step_*.sh` and `implement_step_*.sh`. Workflow edits should change the script and keep step name, id and if in the YAML.",
   "timestamps": {
     "created_at": "2026-12-08T15:40:47Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-08T15:41:27Z",
     "superseded_at": null
   }
 }
