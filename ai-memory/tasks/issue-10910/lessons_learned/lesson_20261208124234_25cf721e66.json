@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-08T12:42:34Z",
+  "issue_number": 10910,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=.github/workflows/test-and-mark-stable.yml:4481-4488; cited_path=external check copilot-pull-request-reviewer (run 48052420047, job 147429266258); files_touched=.github/workflows/test-and-mark-stable.yml, README.md, agents.d/10910-clarify-negative-runner-wait.md, changelog.d/10910-clarify-negative-runner-wait.md, docs/INVENTORY.md, scripts/dispatch_and_watch_workflow_run.sh, scripts/test_and_mark_stable_clarify_negative_wait.sh, tests/test_dispatch_and_watch_cancel_on_timeout.py, tests/test_test_and_mark_stable_clarify_negative_outputs.py, tests/test_test_and_mark_stable_clarify_negative_wait.py, tests/test_test_and_mark_stable_gh_rate_limit_routing.py.",
+  "phase": "review_autofix",
+  "pr_number": 10938,
+  "record_id": "lesson_20261208124234_25cf721e66",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check copilot-pull-request-reviewer (run 48052420047, job 147429266258)",
+    ".github/workflows/test-and-mark-stable.yml",
+    "README.md",
+    "agents.d/10910-clarify-negative-runner-wait.md",
+    "changelog.d/10910-clarify-negative-runner-wait.md",
+    "docs/INVENTORY.md",
+    "scripts/dispatch_and_watch_workflow_run.sh",
+    "scripts/test_and_mark_stable_clarify_negative_wait.sh",
+    "tests/test_dispatch_and_watch_cancel_on_timeout.py",
+    "tests/test_test_and_mark_stable_clarify_negative_outputs.py",
+    "tests/test_test_and_mark_stable_clarify_negative_wait.py",
+    "tests/test_test_and_mark_stable_gh_rate_limit_routing.py"
+  ]
+}
