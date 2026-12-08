@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_dedup_gate.py:1183-1190 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: A failed engine call during the schema retry is treated as an invalid reply, not as an unavailable engine.\n  WHY: The invalid-reply reason is restored with no verdict, so the decision mapping (lines 840-851) returns `create` instead of `hold`, and a duplicate can be filed during an engine outage. The source labels this MAJOR, which is mapped here to high. anthropic_claude-opus-5_5 traced the same path and judged the fail-open create intended.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR description requires logging the first 200 characters of each invalid reply, reduced to log-safe characters by `_log_value`.\n  expected_change_site: scripts/issue_dedup_gate.py::run_check\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The invalid-reply log at lines 1237-1238 records `reply_bytes` and `reply_sha`, not the requested excerpt. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash saw the same deviation and chose not to raise it, because an earlier autofix round replaced the excerpt on purpose to keep untrusted reply text out of the job log.\n- requirement: When a reply is invalid and a read round remains, append the rejection details to the prompt and ask again.\n  expected_change_site: scripts/issue_dedup_gate.py::run_check\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The retry condition at lines 1243-1244 also requires at least `ENGINE_MIN_SECONDS` to remain, so the retry is skipped and the gate fails open when a round remains but time does not.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_dedup_gate.py:1183-1190 (decision mapping at lines 840-851) | severity=MAJOR | confidence=4\n  PROBLEM: A failed engine call during the schema retry is treated as an invalid reply, not as an unavailable engine.\n  WHY: The invalid-reply reason is restored with no verdict, so the decision mapping returns `create` instead of `hold`, and a duplicate can be filed during an engine outage. The documented outage behavior is `unavailable`/`hold`.\n- TASK_GAP: The PR description requires logging the first 200 characters of each invalid reply, reduced to log-safe characters by `_log_value`.\n  Expected change site: scripts/issue_dedup_gate.py::run_check\n  Evidence of absence: The invalid-reply log at lines 1237-1238 records `reply_bytes` and `reply_sha`; neither the PR diff nor the current implementation logs the requested excerpt.\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 5\n- TASK_GAP: When a reply is invalid and a read round remains, append the rejection details to the prompt and ask again.\n  Expected change site: scripts/issue_dedup_gate.py::run_check\n  Evidence of absence: The retry condition at lines 1243-1244 also requires at least `ENGINE_MIN_SECONDS` to remain. If a round remains but time does not, the retry is skipped and the gate fails open.\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2494291edc6f205222784c710ac1d31e972bf6e16d6340d9f45c8eb4e2dd3c64",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10926,
+    "run_id": "48040960164",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48040960164",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208111741_c7f8bbf185",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10926,
+    "run_id": "48040960164"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T11:17:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
