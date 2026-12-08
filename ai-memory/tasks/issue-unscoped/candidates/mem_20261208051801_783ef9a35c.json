@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_workflow_support.sh:903-931 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The header comment of stage_consumer_validation_renderer_entry (lines 914, 920) and the in-function comment (line 931) still say the path check applies to \"an older pin\" and \"on older pins too\". The corrected agents.d and changelog.d fragments say otherwise.\n  WHY: The helper runs from the consumer's pinned commit, so a pre-change pin keeps the old helper with no path check, and the comment misleads maintainers. Both reviewers rated it NIT, with no severity disagreement.\n- changelog.d/10875-validation-consumer-renderer.md:5-7 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: The changelog says the renderer path check takes effect once a consumer updates its wrapper pin. It omits that runs with an explicit target_ref bypass the check (stage_validate_support, scripts/stage_workflow_support.sh:1242\u20131248).\n  WHY: An authorized explicit target sets VALIDATE_AUTHORIZED_TARGET_SHA, so staging uses stage_optional_preserve_entry instead of stage_consumer_validation_renderer_entry. The changelog should say the check applies only to runs without an explicit target_ref, as the agents fragment already does. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/stage_workflow_support.sh:914,920,931 | severity=low (NIT) | confidence=4\n  PROBLEM: The header comment above stage_consumer_validation_renderer_entry still says \"an older pin\" and \"fails closed on older pins too\". The in-function comment says \"older-pin\". The agents.d and changelog.d fragments were corrected to \"when the support tree has no renderer\".\n  WHY: Runtime behaviour is unchanged, but the comment wrongly implies that older-pin consumers are protected from a symlinked `scripts/` path. validate.yml (lines 505, 540-556, 758) runs the helper from the consumer's pinned SHA, so an older pin runs the old helper with no path check. The suggested fix is a comment-only rewording of 3-4 lines.\n- HARDENING_SUGGESTIONS: reword the three phrases to \"when the support tree has no renderer\". Add one line saying the helper runs from the consumer's pinned validate.yml commit. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- changelog.d/10875-validation-consumer-renderer.md:5-7 (see also stage_validate_support in scripts/stage_workflow_support.sh:1242\u20131248) | severity=low (NIT) | confidence=5\n  PROBLEM: The changelog says the renderer path check takes effect once a consumer updates its wrapper pin, but omits that runs with an explicit target_ref bypass the check.\n  WHY: An authorized explicit target sets VALIDATE_AUTHORIZED_TARGET_SHA, so staging uses stage_optional_preserve_entry instead of stage_consumer_validation_renderer_entry. Updating the pin does not give those runs the fail-closed behavior. The changelog should be qualified, as the agents fragment already is.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stage_workflow_support.sh:903-921 (also line 931) | severity=low (NIT) | confidence=4\n  PROBLEM: Commit 154c963 corrected the \"older pin\" wording in the agents.d and changelog.d fragments. The header comment at line 914 (\"When that ref has no renderer (an older pin)\") and line 920 (\"fails closed on older pins too\"), and the comment at line 931 (\"ref copy and older-pin preserve\"), were not updated.\n  WHY: This is not a runtime failure. The only caller (.github/workflows/validate.yml line 758) runs the helper from the consumer's pinned commit, so a pre-change pin runs an older helper that has neither the function nor the path check. The comment contradicts the fragments. The reviewer verified that the fragments describe the code accurately: the guard at lines 933-945 runs before both branches, and the no-renderer fallback at lines 947-953 routes to stage_optional_preserve_entry.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d17cd69310d4d8656e9c29557463546afcf80bfb1debcdf37bf17e5a61c9768e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10879,
+    "run_id": "47978073741",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47978073741",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208051801_783ef9a35c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10879,
+    "run_id": "47978073741"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T05:18:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
