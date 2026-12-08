@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_budget_watch.py:731-747 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_runner_load_collect` reads only the first 10 refs from `git/matching-refs/merge-lease/`, but merge-lease refs are never deleted. `_merge_lease_write` in scripts/pr_checks_lib.sh:4944-4985 rewrites a released lease as state=released with expires=0, so released refs still use up the cap.\n  WHY: Once more than 10 bases have ever held a lease, every daily CI_RUNNER_LOAD line is marked outcome=partial, and live holders on later-sorting integration bases are dropped from holders= and max_queue_wait_s. This defeats issue goal 3 (\"catches the next overload without a person looking\"). All three reviewers rated it MAJOR.\n- scripts/ci_budget_watch.py:629 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `live()` helper in `_lease_holders` uses `int(expires) >= now_epoch`. The lease reader it claims to mirror uses strict greater-than (scripts/pr_checks_lib.sh:4830 `-gt \"${hold_now}\"`, :4849 `($3 + 0) > (now + 0)`), so the report counts a holder at expires == now that the pipeline already treats as expired.\n  WHY: The drift affects observability only and lasts one second per record; the fix is to change `>=` to `>`. All three reviewers rated it NIT; confidence ranged from 3 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_budget_watch.py:740-741 (_runner_load_collect) | severity=MAJOR | confidence=4\n  PROBLEM: Lease refs are permanent, one per base. `_merge_lease_write` in scripts/pr_checks_lib.sh (lines 4944-4985) rewrites the record as state=released with expires=0 and never removes the ref. No scripts/ DELETE call targets refs/merge-lease/*; the only DELETEs are for orchestrate_poll_process.sh:15546 and tags. The run is marked truncated when the listing has more than 10 refs, and only the first 10 are read, in lexical name order.\n  WHY: Once 11 bases have ever been leased, every daily CI_RUNNER_LOAD line reports outcome=partial, even on a day with no holders. Live holders on later-sorting integration bases are missing from holders= and max_queue_wait_s, which defeats goal 3. Suggested fix: count only the refs that were parsed and set truncated only when an unread ref might still be held, or order main first and then reverse name order and treat the cut as advisory.\n- scripts/ci_budget_watch.py:629 (`live()` in `_lease_holders`) | severity=NIT | confidence=4\n  PROBLEM: `>=` does not match the strict `>` in pr_checks_lib.sh:4830 and :4849, so a holder is counted at expires == now.\n  WHY: The effect is limited to a one-second window and observability only; fix by changing `>=` to `>`.\n- HARDENING: scripts/ci_budget_watch.py main(), line 899 `runner_load_report(args.repo, jobs)` runs before issue filing (lines 901+). The 90 s deadline does not bound an in-flight `_gh` call (60 s timeout, line 594), so the report can take about 150 s and push the 5-minute budget-watch job (`timeout-minutes: 5`, ci.yml:6111) into timing out before an `ai:ci-budget` issue is filed. Suggested fix: move the call after findings handling or into a finally block, or lower RUNNER_LOAD_DEADLINE_SECONDS to 45. About 4 lines; HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE. Goals 1\u20133 and the supporting items were verified as present.\n- Note: the copilot-pull-request-reviewer check-run failure (custom_instructions_too_large, 422) is a reviewer-service configuration problem and is not caused by this diff.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_budget_watch.py:740-741 (_runner_load_collect) | severity=MAJOR | confidence=4\n  PROBLEM: Only the first 10 lease refs are read, but released lease refs remain as state=released records. _merge_lease_write rewrites them rather than deleting them (scripts/pr_checks_lib.sh, lines 4951-4985), so they use up the cap before _lease_holders filters them out.\n  WHY: Once more than 10 bases have held leases, the report is permanently partial and skips live leases beyond the first 10 refs, so the reported maximum can miss the overloaded holder.\n- scripts/ci_budget_watch.py:629 (_lease_holders.live) | severity=NIT | confidence=5\n  PROBLEM: A lease is treated as live when expires equals now_epoch, but the merge-lease reader uses strict greater-than (scripts/pr_checks_lib.sh, lines 4830 and 4849).\n  WHY: At the expiry second, CI_RUNNER_LOAD counts a holder that the lease reader considers expired.\n- HARDENING: scripts/ci_budget_watch.py _runner_load_collect.read, lines 710-714; _gh, line 594. The 90 s deadline does not bound an in-flight read, which can wait up to 60 s, and this delays budget-watch issue handling. Suggested fix: add an optional timeout to _gh and cap runner-load reads to the remaining deadline, keeping the 60 s default for other callers. About 4 lines; HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_budget_watch.py:731-747 (_runner_load_collect) | severity=MAJOR | confidence=4\n  PROBLEM: The cap slices the first 10 refs from `git/matching-refs/merge-lease/`, but merge-lease refs are never deleted. `_merge_lease_write` in scripts/pr_checks_lib.sh:4944-4985 releases a lease by rewriting it with `state=released`, `expires=0`; the release call sites are scripts/pr_checks_lib.sh:1192 and scripts/review_merge_train.sh:2370 and 3092, and no script issues a ref DELETE. Refs are sorted by name (main, project-1, project-10, project-2, ...).\n  WHY: After the 11th leased base, the daily `CI_RUNNER_LOAD` line is permanently `partial` and silently drops current holders, which defeats goal 3 of issue #10927.\n- scripts/ci_budget_watch.py:629 (`_lease_holders`) | severity=NIT | confidence=3\n  PROBLEM: `live()` uses `expires >= now`, while scripts/pr_checks_lib.sh:4830 (`-gt \"${hold_now}\"`) and :4849 (`($3 + 0) > (now + 0)`) use strict greater-than.\n  WHY: For one second the holder is counted in `holders=`/`holder_runs=` and can set `max_queue_wait_s`, while the lease reader considers it lapsed. The drift affects observability only.\n- HARDENING: scripts/ci_budget_watch.py main(), line 899 (`runner_load_report(args.repo, jobs)`) runs before issue filing. An in-flight `_gh` call is not bounded by the 90 s deadline, so the report can add about 90-150 s inside the 5-minute `budget-watch` job. Suggested fix: move the call after the issue-filing block or into `finally:`. About 4 lines; HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ebb28ec3b26ba310272fda65d71dd1f0c7e5f50e20df4e1f70abab9cd8644987",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10933,
+    "run_id": "48037801867",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48037801867",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208110900_6672316e2e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10933,
+    "run_id": "48037801867"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T11:09:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
