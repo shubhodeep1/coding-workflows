@@ -741,7 +741,7 @@ RELEASE_STUBS = (
 	"\tMERGE_LEASE_SHA=" + "e" * 40 + "; MERGE_LEASE_TREE=" + "f" * 40 + "; MERGE_LEASE_STATE=held\n"
 	"\tMERGE_LEASE_PR=\"${REC_PR}\"; MERGE_LEASE_HEAD=\"${REC_HEAD}\"; MERGE_LEASE_EXPIRES=" + str(_FAR) + "\n"
 	"\tMERGE_LEASE_ACQUIRED=1796664250; MERGE_LEASE_UPDATED=1796664250; MERGE_LEASE_PATHS='*'\n"
-	"\tMERGE_LEASE_SKIPS=\"\"; MERGE_LEASE_REDISPATCHED=\"\"; MERGE_LEASE_HOLDER_PATHS=\"\"\n"
+	"\tMERGE_LEASE_SKIPS=\"${REC_SKIPS:-}\"; MERGE_LEASE_REDISPATCHED=\"\"; MERGE_LEASE_HOLDER_PATHS=\"\"\n"
 	"\tMERGE_LEASE_HOLDER_ALL_ROWS=\"${REC_ROWS}\"; MERGE_LEASE_HOLDER_ROWS=\"${REC_ROWS}\"\n"
 	"\tMERGE_LEASE_HOLDER_COUNT=$(printf '%s\\n' \"${REC_ROWS}\" | grep -c .)\n"
 	"\treturn 0\n"
@@ -865,6 +865,56 @@ def test_lease_gate_head_moved_does_not_release(tmp_path: Path) -> None:
 	assert "READ" not in out and "CAS" not in out and "outcome=released" not in out
 
 
+
+def test_lease_gate_release_drops_the_holders_own_unpark_marker(tmp_path: Path) -> None:
+	# A holder re-granted on the same head carries its hard `_unparked` marker
+	# (issue #10044). Kept, the tick would pass the still-labelled head over as
+	# skip_head_unchanged before its apply-mode re-check; other PRs' entries stay.
+	for name, rows in (("single", f"'{_row(7, _HEAD7)}'"), ("multi", f"$'{_row(7, _HEAD7)}\\n{_row(8, _HEAD8)}'")):
+		case = tmp_path / name
+		case.mkdir()
+		body = (
+			f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS={rows}\n"
+			f"REC_SKIPS=$'7:{_HEAD7}:revoked_idle_unparked\\n9:{_HEAD9}:revoked_draft'\n" + RELEASE_STUBS + "_gate 2\n"
+			+ "echo \"hard=$(_merge_lease_skips_hard \"$(_cas_skips)\" | tr '\\n' ' ')\"\n"
+		)
+		result = _run_lib(case, body, server=None, head=_HEAD7, env_extra=_release_env())
+		out = result["stdout"]
+		assert "outcome=released reason=claude_live_copy_unknown" in out, (name, out, result["stderr"])
+		message = _cas(case)
+		assert "skip=7:" not in message, (name, message)
+		assert f"skip=9:{_HEAD9}:revoked_draft" in message, (name, message)
+		assert f"hard=9:{_HEAD9}:revoked_draft " in out.splitlines(), (name, out)
+
+
+def test_lease_gate_keeps_the_slot_when_the_wait_label_fails(tmp_path: Path) -> None:
+	# Without the label the tick would see neither a holder nor a waiter: the
+	# PR keeps its row, and the tick's holder path still recovers it.
+	body = (
+		f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS='{_row(7, _HEAD7)}'\n" + RELEASE_STUBS
+		+ "_merge_lease_label_wait() { echo \"label_failed $1\"; return 1; }\n"
+		+ "_gate 1\n_gate 2\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert "gate=1 outcome=wait reason=claude_live_copy_hold blocker=- pr=-" in out, (out, result["stderr"])
+	assert "gate=1 outcome=wait reason=claude_live_copy_unknown blocker=- pr=-" in out
+	assert out.count("label_failed 7") == 2
+	assert "READ" not in out and "CAS" not in out and "outcome=released" not in out
+
+
+def test_label_wait_reports_a_failed_post(tmp_path: Path) -> None:
+	body = (
+		"gh_retry() { return 1; }\n"
+		"_merge_lease_label_wait 7; echo \"label_rc=$?\"\n"
+		"gh_retry() { return 0; }\n"
+		"_merge_lease_label_wait 7; echo \"label_rc=$?\"\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7)
+	out = result["stdout"]
+	assert "outcome=label_failed" in out and "label_rc=1" in out and "label_rc=0" in out, (out, result["stderr"])
+
+
 FAKE_GIT_REMOTE_ADD_FAILS = textwrap.dedent(
 	r"""
 	#!/usr/bin/env bash
@@ -905,5 +955,5 @@ def test_probe_init_failure_names_its_stage(tmp_path: Path) -> None:
 		env_extra={"RUNNER_TEMP": str(case / "missing" / "dir")})
 	assert "rc=2 outcome=unknown reason=probe_init_failed" in result["stdout"], result["stderr"]
 	assert "CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE pr=7 stage=mktemp rc=1 err=" in result["stderr"]
-	probe = [line for line in result["stderr"].splitlines() if line.startswith("CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE ")][0]
+	probe = next(line for line in result["stderr"].splitlines() if line.startswith("CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE "))
 	assert len(probe.split(" err=", 1)[1].encode()) <= 300

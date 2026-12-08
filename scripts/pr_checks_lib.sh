@@ -1218,9 +1218,11 @@ _pr_merge_open_guard_release_lease()
 # the sweep, and a cleared one is granted again (judge_decision included). A
 # skip entry would pass the head over before that check (hard) or keep a
 # judge_decision waiter parked (soft: cleared only by a confirmed head-gate).
-# A PR that holds no row is a no-op with no write; on the compare-and-swap
-# retry a row whose head or acquired time changed (re-acquired meanwhile) is
-# left alone. The caller skips a head_moved result (a newer run owns the PR).
+# The PR's own skip entries (its `_unparked` marker) are dropped, so the tick
+# does not pass the head over. A PR that holds no row is a no-op with no
+# write; on the compare-and-swap retry a row whose head or acquired time
+# changed (re-acquired meanwhile) is left alone. The caller skips a
+# head_moved result (a newer run owns the PR) and a failed wait label.
 # Only with MERGE_LEASE_REVOKE_ENABLED on. Logs `MERGE_LEASE ...
 # outcome=released reason=<hold_reason>` when it released. Fails open: a read
 # or write failure only warns (the tick or the TTL frees the slot). Always
@@ -1258,6 +1260,12 @@ _merge_lease_release_hold_holder()
 		[ -n "${rhh_first_key}" ] || rhh_first_key="${rhh_key}"
 		[ "${rhh_key}" = "${rhh_first_key}" ] || return 0
 		rhh_acquired="$(printf '%s\n' "${rhh_row}" | awk '{ print $4 }')"
+		# Drop this PR's own skip entries: a holder carries at most its
+		# hard `_unparked` marker (issue #10044), and a kept marker makes the
+		# tick pass the still-labelled head over as skip_head_unchanged before
+		# its apply-mode re-check. This resets that head's one un-park; the
+		# re-check still gates every re-grant. Subshell-local (see the gate).
+		MERGE_LEASE_SKIPS="$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}" "${rhh_pr}")"
 		rhh_rows="$(_merge_lease_rows_without "${rhh_pr}" "${rhh_rows}")"
 		if [ -z "${rhh_rows}" ]; then
 			_merge_lease_write "${rhh_base}" released "${rhh_pr}" "${MERGE_LEASE_HEAD:-}" "" || rhh_rc=$?
@@ -3302,9 +3310,9 @@ _pr_base_fresh_for_merge()
 					echo "  [merge-lease] PR #${pr_number}: this PR holds the merge lease but now changes a file that earlier holder PR #${MERGE_LEASE_BLOCKER:-?} changes; merging now would make its CI run stale. No wait label is added; the review sweep retries this PR."
 				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
 					# Issue #10888: no other PR holds the lease in this case.
-					echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-this head}}; not merging, and a merge lease slot it held is given back. Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
+					echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-this head}}; not merging; a merge lease slot it held is given back unless the release is skipped (a MERGE_LEASE outcome=released line confirms it). Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
 				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_unknown" ]; then
-					echo "  [merge-lease] PR #${pr_number}: the .claude live-copy check could not run (${CLAUDE_LIVE_COPY_HOLD_REASON:-unknown}); not merging this time, and a merge lease slot it held is given back. Waiting under ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}; the merge-train tick checks again."
+					echo "  [merge-lease] PR #${pr_number}: the .claude live-copy check could not run (${CLAUDE_LIVE_COPY_HOLD_REASON:-unknown}); not merging this time; a merge lease slot it held is given back unless the release is skipped (a MERGE_LEASE outcome=released line confirms it). Waiting under ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}; the merge-train tick checks again."
 				else
 					echo "  [merge-lease] PR #${pr_number}: PR #${MERGE_LEASE_BLOCKER:-?} holds the merge lease and changes a file this PR changes; merging now would make its CI run stale. Waiting under ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}."
 				fi
@@ -6967,7 +6975,10 @@ _merge_lease_label_wait()
 	local lease_pr="$1" lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 	GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${lease_repo}/issues/${lease_pr}/labels" \
 		-f "labels[]=${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" >/dev/null 2>&1 \
-		|| echo "::warning::MERGE_LEASE pr=${lease_pr} outcome=label_failed (the merge-train release cannot find this waiter; the review sweep still re-dispatches it)"
+		|| { echo "::warning::MERGE_LEASE pr=${lease_pr} outcome=label_failed (the merge-train release cannot find this waiter; the review sweep still re-dispatches it)"; return 1; }
+	# Issue #10888: 1 on a failed label POST (callers that ignore it are
+	# unchanged; each is followed by its own return).
+	return 0
 }
 
 _merge_lease_unlabel_wait()
@@ -7307,10 +7318,14 @@ _merge_lease_gate()
 			[ "${lease_hold_rc}" -eq 1 ] || MERGE_LEASE_REASON="claude_live_copy_unknown"
 			_merge_lease_log "${lease_pr}" "${lease_base}" "${lease_mode}" wait "${MERGE_LEASE_REASON}"
 			_merge_lease_metric wait "${lease_base}" "${lease_pr}" "${lease_mode}" "${MERGE_LEASE_REASON}" || true
-			_merge_lease_label_wait "${lease_pr}"
+			# A failed label keeps the slot: without the label the tick would
+			# see neither a holder nor a waiter, and its holder path (idle
+			# revoke, TTL) still recovers a PR that keeps its row.
+			local lease_hold_labelled=0
+			_merge_lease_label_wait "${lease_pr}" && lease_hold_labelled=1
 			# A head_moved result means a newer push (and run) owns the PR:
 			# that run's slot is not this run's to give back.
-			if declare -F _merge_lease_release_hold_holder >/dev/null 2>&1 \
+			if [ "${lease_hold_labelled}" = 1 ] && declare -F _merge_lease_release_hold_holder >/dev/null 2>&1 \
 				&& [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" != "head_moved" ]; then
 				# Subshell: the release re-reads the record, and callers keep
 				# seeing exactly the globals of a wait that read no record.
