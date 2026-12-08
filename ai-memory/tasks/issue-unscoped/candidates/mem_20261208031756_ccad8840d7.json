@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:4343-4344 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The last autofix run put the literal /git/ref/heads/ endpoint inline in pr_base_handoff_if_missing, and the integration-ref audit bans that literal in implement.yml (tests/test_workflow_checkout_integration_ref_audit.py:106-118, 171-172).\n  WHY: tests-system-python (7) fails with \"implement.yml still contains inline resolver marker: /git/ref/heads/\", so the PR cannot merge. All three reviewers rated it BLOCKER, which is mapped to critical.\n- .github/workflows/implement.yml:(tests-system-python (2) failure, no line given) | severity=medium | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: A second CI failure on tests-system-python (2) (\"1 failed, 709 passed\") cannot be mapped to a test from the truncated log tail.\n  WHY: CI stays red after the audit marker is reverted unless this failure is also resolved. Two other reviewers think it is probably the same audit test (anthropic_claude-opus-5_5 says \"almost certainly\"). openai_gpt-6_2-sol says the log does not establish a separate defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/implement.yml:4343 | severity=BLOCKER | confidence=5\n  PROBLEM: The last autofix run changed the base-branch read from branches/<ref> to git/ref/heads/<ref>. tests/test_workflow_checkout_integration_ref_audit.py bans that literal (line 111, asserted at lines 171-172).\n  WHY: CI fails on head 581f9d27 with \"AssertionError: implement.yml still contains inline resolver marker: /git/ref/heads/\" in shard (7). Shard (2) is almost certainly the same test. The fix is to restore the branches/<ref> read, the comment, the test stubs and the changelog sentence, without weakening the audit.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- .github/workflows/implement.yml:4343-4344 | severity=BLOCKER | confidence=5\n  PROBLEM: The latest change puts the literal /git/ref/heads/ endpoint inline in implement.yml, and the integration-ref audit rejects it (tests/test_workflow_checkout_integration_ref_audit.py:106-118, 171-172).\n  WHY: tests-system-python (7) fails on this assertion. The reviewer suggests keeping the exact-ref lookup in trusted staged support code. tests-system-python (2) also failed, but its truncated log does not establish a separate defect.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:4343 | severity=BLOCKER | confidence=5\n  PROBLEM: The last autofix run switched the base-branch read from branches/<ref> to git/ref/heads/<ref>. The audit bans the literal /git/ref/heads/ in implement.yml (tests/test_workflow_checkout_integration_ref_audit.py:111, asserted at lines 171-172; implement.yml is in REQUIRED_RESOLVER_WORKFLOWS at line 22).\n  WHY: CI on head 581f9d27852b1a435c990606c9c7af13d7b389e8 is red: tests-system-python (7) fails with \"AssertionError: implement.yml still contains inline resolver marker: /git/ref/heads/\". The fix is to restore the branches/<ref> read, the comment at 4323-4327, the stubs at tests/test_implement_pr_create_base_missing.py:75, 200 and 319, and the changelog sentence, and not to exempt implement.yml from the audit.\n- .github/workflows/implement.yml:(tests-system-python (2) failure, no line given) | severity=MAJOR | confidence=4\n  PROBLEM: A second CI failure on the same head SHA (\"1 failed, 709 passed, 74 subtests passed in 548.65s\") cannot be mapped from the truncated log tail. The tail prints rendered implement.yml text, which suggests a workflow-text contract test.\n  WHY: CI stays red on this shard, so the PR remains unmergeable even after the audit marker is reverted unless this failure is also resolved.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "53b81cd9ba468792aa09c795552df99e64eb9ade0450766fb7030471db9946e8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10873,
+    "run_id": "47968238375",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47968238375",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208031756_ccad8840d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10873,
+    "run_id": "47968238375"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T03:17:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
