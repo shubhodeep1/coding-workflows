@@ -560,9 +560,16 @@ SOURCE_REPO="$(_pf '.source_repo')"
 # whose source is this public repository carries only this repository's data,
 # so its alerts are captured as before (alert_inbox_mode reads the variable on
 # every call). The invalid-payload alert above, sent before the source is
-# known, stays opted out.
+# known, stays opted out. An alert_triage report always names this repository
+# as its source and carries the alerting repository in alert_source_repo
+# (scripts/alert_triage.py build_heal_payload); it is cleared only when that is
+# this repository too, so the clear never depends on the store-side guard alone.
 if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then
-	unset ALERT_INBOX_CAPTURE_OPT_OUT
+	_heal_alert_source_repo="$(_pf '.alert_source_repo // ""')"
+	if [ "$(_pf '.source_kind')" != "alert_triage" ] || [ "${_heal_alert_source_repo,,}" = "${SELF_REPO,,}" ]; then
+		unset ALERT_INBOX_CAPTURE_OPT_OUT
+	fi
+	unset _heal_alert_source_repo
 fi
 SOURCE_KIND="$(_pf '.source_kind')"
 ISSUE_NUMBER="$(_pf '.issue_number // ""')"

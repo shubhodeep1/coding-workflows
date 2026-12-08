@@ -447,9 +447,14 @@ def test_heal_intake_clears_opt_out_for_self_sourced_reports() -> None:
 	# captured as before; the clear runs only once the source is known.
 	text = (REPO_ROOT / "scripts" / "workflow_failure_heal_intake.sh").read_text(encoding="utf-8")
 	source_set = text.index("SOURCE_REPO=\"$(_pf '.source_repo')\"")
-	clear = text.index('if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then\n\tunset ALERT_INBOX_CAPTURE_OPT_OUT\nfi')
+	clear = text.index('if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then\n')
 	assert text.index("invalid_payload") < source_set < clear
 	assert text.count("unset ALERT_INBOX_CAPTURE_OPT_OUT") == 1
+	# An alert_triage report names this repository as its source but carries
+	# the alerting repository separately: the clear also requires that to be
+	# this repository, so a consumer-origin triage report stays opted out.
+	gate = text.index('[ "$(_pf \'.source_kind\')" != "alert_triage" ] || [ "${_heal_alert_source_repo,,}" = "${SELF_REPO,,}" ]')
+	assert clear < gate < text.index("unset ALERT_INBOX_CAPTURE_OPT_OUT")
 
 
 @pytest.mark.parametrize("payload", [
