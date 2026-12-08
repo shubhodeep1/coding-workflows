@@ -4458,6 +4458,28 @@ if ! [[ "${INTEGRATION_CONFLICT_PARK_GATE_CAP}" =~ ^[0-9]+$ ]] || [ "${INTEGRATI
   INTEGRATION_CONFLICT_PARK_GATE_CAP="3"
 fi
 
+# JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED (default true) — off switch for
+# the /judge_resume --reset-recovery / --force reset of the integration
+# resolver's lifetime dispatch cap (issue #10912, project #10453). Unset,
+# empty or `true` (any case) keeps the reset on; `false` turns it off; any
+# other value also turns it off and prints a warning. The value is only
+# evaluated when a /judge_resume would reset the cap, so a bad value adds no
+# noise on ticks without a resume.
+JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"
+_judge_resume_integration_cap_reset_enabled() {
+  local raw normalized
+  raw="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-}"
+  normalized="$(printf '%s' "${raw}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "${normalized}" in
+    ""|true) return 0 ;;
+    false) return 1 ;;
+  esac
+  # Newlines would split the workflow command; flatten them for the warning.
+  raw="${raw//[$'\r\n']/ }"
+  echo "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='${raw}' is not true or false; treating it as off." >&2
+  return 1
+}
+
 BRANCH_REBUILD_ENABLED="${BRANCH_REBUILD_ENABLED:-false}"
 if is_truthy "${BRANCH_REBUILD_ENABLED}"; then
   BRANCH_REBUILD_ENABLED="true"
@@ -39542,17 +39564,44 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       if [ "${RESET_RECOVERY}" = "true" ]; then
         RESUME_SUMMARY+="; judge_failed_fingerprints: cleared"
       fi
+
+      # Issue #10912 (project #10453): --reset-recovery / --force also clear
+      # the integration resolver's lifetime dispatch cap when the project
+      # failed on it. Fix-ups are squash-merged and never move the merge
+      # base, so before this only INTEGRATION_FAILED_RECOVERY (which needs a
+      # mergeable final PR) cleared integration_conflict_total_dispatches,
+      # and a resumed project went straight back to failed on the next
+      # conflicted sync without the resolver ever running. The status is set
+      # to "conflict" (the value heal_integration_branch_conflict writes
+      # before it picks the retry budget) so the sync interval gate does not
+      # skip the next sync. integration_conflict_dispatch_count,
+      # integration_sync_last_error and the cap itself are left alone: the
+      # cap still applies after a reset.
+      JUDGE_RESUME_CAP_RESET="false"
+      if [ "${RESET_RECOVERY}" = "true" ] \
+        && jq -e '(.integration_sync_last_error // "") | type == "string" and startswith("lifetime dispatch cap (")' "${STATE_FILE}" >/dev/null 2>&1; then
+        PREV_INTEGRATION_TOTAL="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null || echo 0)"
+        if _judge_resume_integration_cap_reset_enabled; then
+          JUDGE_RESUME_CAP_RESET="true"
+          RESUME_SUMMARY+="; integration_conflict_total_dispatches: reset (${PREV_INTEGRATION_TOTAL} -> 0)"
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=reset"
+        else
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=disabled"
+        fi
+      fi
       echo "  /judge_resume requested for project #${TRACKING_NUM}. ${RESUME_SUMMARY}. Status failed -> in_progress."
 
       jq \
         --argjson new_judge_stall "${NEW_JUDGE_STALL}" \
         --argjson new_recovery "${NEW_RECOVERY}" \
         --arg reset_recovery "${RESET_RECOVERY}" \
+        --arg cap_reset "${JUDGE_RESUME_CAP_RESET}" \
         '.status = "in_progress" |
          .judge_stall_cycles = $new_judge_stall |
          .recovery_count = $new_recovery |
          .final_merge_failure_kind = null |
-         (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end)' \
+         (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end) |
+         (if $cap_reset == "true" then .integration_conflict_total_dispatches = 0 | .integration_conflict_unresolved_ticks = 0 | .integration_sync_status = "conflict" else . end)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       post_state_comment || true
       post_tracking_comment "## ▶️ Project resumed via /judge_resume
