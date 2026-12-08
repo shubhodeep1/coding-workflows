@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- N/A (external check run `copilot-pull-request-reviewer`, run 48034638902):N/A | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The external Copilot reviewer check fails before it produces a review, because its assembled prompt or the repository's custom-instruction payload is over the provider limit (`custom_instructions_too_large`, HTTP 422).\n  WHY: The PR gets no Copilot review and the check exits with failure, but no file changed by this PR causes it, so the fix belongs in repository configuration. Both reviewers rated it NIT, mapped here to low. anthropic_claude-opus-5_5 noted the same failure but deliberately did not list it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_unblock_judge.py | location: test_dropped_delivers_on_an_already_met_condition_posts_no_hold, and the same-run recheck tests\n  PROBLEM: No test covers a failing `unblock_ledger.py stop` call in the same-run delivers recheck, which is the path the last run added. The test name also still says \"posts_no_hold\", but the test now asserts an expired hold.\n  WHY: Suggested minimal fix: add one case where the recheck fails with an error other than \"no block label on this item\", for example FAKE_GH_ITEM_RECHECK returning a bad `labels` shape. Assert that `state[\"patched\"]` holds no expired rewrite for comment 4321. Estimated lines changed: 8. HARDENING_RISK_SCORE: 1.\n- INFORMATIONAL: The CI `copilot-pull-request-reviewer` check (run 48034638902) fails with \"Prompt too big after adding system message\" (custom_instructions_too_large, HTTP 422). This is an external check, no file in the PR causes it, and the reviewer did not list it under a code lens.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- N/A (external check run; no repository file is implicated):`copilot-pull-request-reviewer`, run 48034638902, job 147368172154 | severity=NIT | confidence=5\n  PROBLEM: The check fails before producing a review because its assembled prompt exceeds the provider limit (`custom_instructions_too_large`, HTTP 422).\n  WHY: The PR receives no Copilot review result, and the check exits with failure. This is not attributable to a changed file in this PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- N/A (GitHub service check `copilot-pull-request-reviewer`, run 48034638902):check-run log, \"Error creating PR review request: ... custom_instructions_too_large, statusCode 422\" | severity=NIT | confidence=5\n  PROBLEM: The Copilot reviewer check fails on this head SHA because the repository's custom-instruction payload exceeds the provider prompt budget; no review is produced.\n  WHY: No repository file changed by this PR contributes to the failure; the fix belongs in repository configuration (shrinking the custom-instruction payload), outside this PR.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3d402d4f167357ebf39b6693e73a7b4b32c862e17d914b1390a4a1f3f9f28460",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10885,
+    "run_id": "48034622942",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48034622942",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208105358_82c7372d94",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10885,
+    "run_id": "48034622942"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T10:53:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
