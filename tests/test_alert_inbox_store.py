@@ -138,6 +138,29 @@ def test_consumer_repo_record_is_skipped_not_stored(tmp_path: Path) -> None:
 	assert "private consumer detail" not in result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("delta,reason", [
+	(timedelta(hours=-25), "captured_at_stale"),
+	(timedelta(minutes=10), "captured_at_future"),
+])
+def test_consumer_record_with_bad_timestamp_is_rejected_not_skipped(tmp_path: Path, delta: timedelta,
+		reason: str) -> None:
+	# The skip applies only to a fully valid record: a consumer record that
+	# fails the captured_at window is still rejected (exit 1), so the intake's
+	# failure notice still fires.
+	consumer = "some-owner/private-consumer"
+	sandbox = tmp_path / "sandbox"
+	(sandbox / "scripts").mkdir(parents=True)
+	(sandbox / ".github" / "ai").mkdir(parents=True)
+	(sandbox / ".github" / "ai" / "consumer_repos.json").write_text(json.dumps([consumer]), encoding="utf-8")
+	script = sandbox / "scripts" / "alert_inbox_store.sh"
+	script.write_text((REPO_ROOT / "scripts" / "alert_inbox_store.sh").read_text(encoding="utf-8"), encoding="utf-8")
+	result, calls = _store(tmp_path, _payload(_record(source_repo=consumer, captured_at=_iso(delta))), script=script)
+	assert result.returncode == 1
+	assert f"ALERT_INBOX store outcome=rejected reason={reason}\n" in result.stderr
+	assert "outcome=skipped" not in result.stderr
+	assert calls == []
+
+
 def test_unregistered_repo_is_still_rejected_before_the_skip(tmp_path: Path) -> None:
 	# The skip applies only to records that pass validation; an unknown source
 	# stays a rejection (and so still raises the intake failure notice).

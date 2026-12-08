@@ -392,6 +392,28 @@ def test_repo_not_matching_the_runner_event_is_not_dispatched(tmp_path: Path, mo
 	assert "ALERT_INBOX capture outcome=failed reason=repo_mismatch" in result.stderr
 
 
+@pytest.mark.parametrize("mode,level", [
+	("capture", "WARNING"),
+	("capture", "CRITICAL"),
+	("route", "ERROR"),
+	("route", "CRITICAL"),
+])
+def test_consumer_repo_is_not_dispatched_and_reaches_telegram(tmp_path: Path, mode: str, level: str) -> None:
+	# The intake drops every record from a repository other than the public
+	# dispatch repository (store outcome=skipped reason=source_not_self), so a
+	# consumer never dispatches: no wasted intake runner, and in route mode the
+	# alert falls back to Telegram instead of reaching neither destination.
+	consumer = "some-owner/private-consumer"
+	event = _event_file(tmp_path, {"repository": {"full_name": consumer}})
+	env, state = _env(tmp_path, mode, GITHUB_REPOSITORY=consumer, GITHUB_EVENT_PATH=event)
+	result = _send(env, level)
+	calls = _calls(state)
+	assert _kinds(calls, "dispatch") == []
+	assert len(_kinds(calls, "telegram")) == 1
+	assert _out(result) == "77"
+	assert "ALERT_INBOX capture outcome=failed reason=not_self" in result.stderr
+
+
 @pytest.mark.parametrize("payload", [
 	{"repository": {"full_name": SELF_REPO}},
 	{"repository": {"full_name": SELF_REPO.upper()}},

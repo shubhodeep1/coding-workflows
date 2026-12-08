@@ -198,6 +198,16 @@ alert_inbox_capture()
 			return 1
 		fi
 	fi
+	# The inbox branch lives in the public dispatch repository and the intake
+	# drops every record from another repository (store outcome=skipped
+	# reason=source_not_self). Do not dispatch one: it would only start an
+	# intake runner to discard it, and in route mode an accepted dispatch would
+	# suppress the Telegram fallback, so the alert would reach neither place.
+	repo_lc="$(printf '%s' "${repo}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${repo_lc}" != "$(printf '%s' "${_ALERT_INBOX_DISPATCH_REPO}" | tr '[:upper:]' '[:lower:]')" ]; then
+		_alert_inbox_log failed not_self
+		return 1
+	fi
 
 	local tmp_dir=""
 	tmp_dir="$(mktemp -d 2>/dev/null)" || tmp_dir=""

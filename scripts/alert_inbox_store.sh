@@ -27,6 +27,9 @@
 #     consumer's alert text must never reach the public `ai/alert-inbox`
 #     branch. The log line names neither the repository nor the message.
 #     Consumers' alerts still reach Telegram while route mode is off.
+#     The check reads the record's own `source_repo`, which capture sets from
+#     the sending run's GITHUB_REPOSITORY; it covers honestly captured records,
+#     not a deliberate mislabel by a holder of the dispatch credential.
 # API calls per record: 1 normally, up to 4 on 409s, up to 7 on bootstrap; each
 # bounded by curl --max-time 20.
 #
@@ -123,12 +126,6 @@ captured_at="$(jq -r '.client_payload.record.captured_at' "${STORE_EVENT}")"
 source_repo="$(jq -r '.client_payload.record.source_repo' "${STORE_EVENT}")"
 run_id="$(jq -r '.client_payload.record.run_id' "${STORE_EVENT}")"
 
-# Public branch: keep every other repository's alert text off it (see header).
-if [ "${source_repo}" != "${STORE_REPO}" ]; then
-	_alert_inbox_store_log skipped source_not_self
-	exit 0
-fi
-
 # captured_at must be a real UTC instant that round-trips, within 24 h ago .. 5 min ahead.
 # `date` only ever sees whole seconds: the fractional part is parsed differently
 # across date implementations (CI run 43255940833 rejected fresh timestamps on
@@ -147,6 +144,14 @@ if [ "${epoch_ms}" -lt $((now_ms - 86400000)) ]; then
 fi
 if [ "${epoch_ms}" -gt $((now_ms + 300000)) ]; then
 	_alert_inbox_reject captured_at_future
+fi
+
+# Public branch: keep every other repository's alert text off it (see header).
+# Placed after the captured_at checks so only a fully valid record is skipped;
+# a malformed or out-of-window consumer record is still rejected (exit 1).
+if [ "${source_repo}" != "${STORE_REPO}" ]; then
+	_alert_inbox_store_log skipped source_not_self
+	exit 0
 fi
 
 slug="${source_repo//\//-}"
