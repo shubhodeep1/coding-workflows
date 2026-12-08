@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:388-398 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The label POST at line 388 adds `ai:awaiting-approval` before lines 393-394 check the response for a stop label; when one is found, the run skips but never removes the label it just added, so the issue keeps both `ai:awaiting-approval` and the stop label.\n  WHY: On the next `/approved`, the line 332 check (`index(\"ai:awaiting-approval\") != null`) bypasses the whole no-phase stop-label gate, and downstream validation (lines 2634-2660) re-checks only `ai:destructive-blocked` and `ai:scope-blocked`, so an issue carrying `ai:needs-human`, `ai:blocked`, `ai:orchestrator-tracking`, `ai:claude-capacity-wait` or `ai:merge-lease-wait` is implemented anyway. The issue can also be left with two phase labels, and the line 416 hint is wrong. All reviewers rated it MAJOR, mapped here to high. z-ai_glm-5_3-flash filed it twice, under correctness and under concurrency, with the same root cause.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/implement.yml:Lines 388-398 of the \"Precheck approval phase label\" step | severity=MAJOR | confidence=4\n  PROBLEM: The stop-label check on the POST response (lines 393-394) runs after the POST at line 388 has already added `ai:awaiting-approval`. On a stop label it skips and leaves `issue_meta.json` unchanged, but nothing removes the label, so the result does not fail closed.\n  WHY: On the next `/approved`, line 332 passes and skips both stop-label checks. Phase validation at lines 2634 and 2646 re-checks only `ai:destructive-blocked`/`ai:scope-blocked`, so issues with `ai:claude-capacity-wait`, `ai:merge-lease-wait`, `ai:orchestrator-tracking`, `ai:needs-human` or `ai:blocked` get implemented. `ai:needs-human`/`ai:blocked` also leave two phase labels, and the line 416 warning is wrong. Suggested fix: a fail-open `gh_api_retry --idempotent --optional -X DELETE \".../labels/ai:awaiting-approval\"` in the line 393 branch, plus a test assertion.\n- HARDENING: tests/test_implement_no_phase_approval_restore.py:test_stop_label_in_post_response_skips_and_keeps_cache\n  PROBLEM: The test checks only that the cached issue_meta.json is unchanged. It does not check that the POST-added `ai:awaiting-approval` is removed.\n  WHY: Suggested fix: assert that \"-X DELETE repos/owner/repo/issues/10910/labels/ai:awaiting-approval\" is in result.gh_log (estimated 2 lines; HARDENING_RISK_SCORE: 3).\n- TASK COMPLETENESS / INTENT GAPS: NONE. Design B, the restore hint (scripts/implement_handle_guard_block.sh, SCOPE_PHASE_RESTORE_HINT) and the tests are present. The README row is out of the files_touched scope. The copilot-pull-request-reviewer HTTP 422 custom_instructions_too_large failure is external.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml:Lines 388-398; the existing approval check at line 332 and downstream validation at lines 2634-2656. | severity=MAJOR | confidence=4\n  PROBLEM: If a stop label appears after the initial issue read, the label POST adds `ai:awaiting-approval` before lines 393-394 detect the stop label. That branch skips implementation but leaves `ai:awaiting-approval` on the issue.\n  WHY: On a later `/approved`, line 332 bypasses the no-phase stop-label checks, and downstream validation checks only `ai:destructive-blocked`/`ai:scope-blocked`. `ai:needs-human`, `ai:blocked` or `ai:claude-capacity-wait` therefore do not prevent implementation.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:lines 388-398 (label POST at 388, stop-label check on the POST response at 393-396); interaction with the precheck branch at line 332 and the downstream scope checks at lines 2642-2660 | severity=MAJOR | confidence=4\n  PROBLEM: The POST adds `ai:awaiting-approval` before its response is checked for stop labels. The stop-label branch sets `no_phase_restore_reason=stop_label` and skips but never removes the label; only `issue_meta.json` stays unchanged.\n  WHY: The next trusted `/approved` bypasses the no-phase gate at line 332. Downstream checks re-verify only `ai:scope-blocked` (line 2646) and `ai:destructive-blocked`, not `ai:needs-human`, `ai:blocked`, `ai:orchestrator-tracking`, `ai:claude-capacity-wait` or `ai:merge-lease-wait`. That leaves two phase labels for needs-human/blocked and a wrong line 416 hint. Suggested fix: a fail-open DELETE in the 393-396 branch, plus an extended test_stop_label_in_post_response_skips_and_keeps_cache.\n- .github/workflows/implement.yml:lines 393-396 | severity=MAJOR | confidence=4\n  PROBLEM: This is the correctness finding's root cause from the concurrency side: the race is detected and the run skips, but the fail-closed state is not restored and `ai:awaiting-approval` persists.\n  WHY: The next `/approved` implements a stop-labelled issue through line 332 and lines 2642-2660. Because the POST is idempotent, a compensating DELETE cannot double-apply.\n- Note: the failed `copilot-pull-request-reviewer` check-run is an external HTTP 422 `custom_instructions_too_large` error with no fixable site in this repository's diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1927c568e8a6eeda52c5f8f0e303419309344728bf89e661297a1f2f6f2318f9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10939,
+    "run_id": "48053732365",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48053732365",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208124914_ef5f8f6f5a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10939,
+    "run_id": "48053732365"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T12:49:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
