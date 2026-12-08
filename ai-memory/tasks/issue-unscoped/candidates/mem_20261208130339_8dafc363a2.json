@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:299-301 (also agents.d/10739-review-dead-pr-retry.md:2, changelog.d/10931-review-dead-pr-retry-vars.md:2) | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The documentation says the variables are forwarded in \"both poller steps\", but the workflow now forwards them in three steps (.github/workflows/orchestrate_poll.yml:1861-1863, 2191-2193, 2458-2460).\n  WHY: No runtime failure; the docs undercount the forwarding sites and mislead maintainers. Both reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:299-301; agents.d/10739-review-dead-pr-retry.md:2; changelog.d/10931-review-dead-pr-retry-vars.md:2; .github/workflows/orchestrate_poll.yml:1861-1863, 2191-2193, 2458-2460 | severity=NIT | confidence=5\n  PROBLEM: The documentation says the variables are forwarded in \"both poller steps,\" but the workflow now forwards them in three steps.\n  WHY: No runtime failure. The documentation undercounts the forwarding sites, which misleads maintainers checking which poller invocations receive these settings.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:299-301 (same inaccuracy in agents.d/10739-review-dead-pr-retry.md:2 and changelog.d/10931-review-dead-pr-retry-vars.md:2) | severity=NIT | confidence=5\n  PROBLEM: The documentation says the settings are forwarded in \"both poller steps\", but a third forwarding site was added: the idle-tick step \"Run standalone PR sweeps without active projects\" (.github/workflows/orchestrate_poll.yml:2458-2460, step name at :2418, `STANDALONE_PR_SWEEP_ONLY: \"true\"` at :2436), which runs `run_review_dead_pr_retry_pass` (scripts/orchestrate_poll_process.sh:47156). The contract test `test_review_dead_pr_retry_env_is_wired_into_both_poller_steps` (tests/test_orchestrate_poll_workflow_contract.py:578-593) locks all three steps, so only the doc wording is wrong.\n  WHY: No runtime failure; an operator reading \"both poller steps\" would wrongly conclude the recovery-only step and the idle sweep do not read the switch.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "90f1d3b5eae24ac8c81a5bf87d21cca669310313e0344ca3f0ef969416dc2195",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10937,
+    "run_id": "48055089013",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48055089013",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208130339_8dafc363a2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10937,
+    "run_id": "48055089013"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T13:03:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
