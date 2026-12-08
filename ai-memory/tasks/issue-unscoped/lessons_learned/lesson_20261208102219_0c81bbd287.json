@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-08T10:22:19Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/drift_audit.sh:1; cited_path=external check run copilot-pull-request-reviewer (run 48032256120, job 147359990108), not a repository file; files_touched=README.md, agents.md, changelog.d/10914-drift-audit-startup-failure-coverage.md, scripts/drift_audit.sh, tests/test_drift_audit_job.py.",
+  "phase": "review_autofix",
+  "pr_number": 10914,
+  "record_id": "lesson_20261208102219_0c81bbd287",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check run copilot-pull-request-reviewer (run 48032256120, job 147359990108), not a repository file",
+    "scripts/drift_audit.sh",
+    "README.md",
+    "agents.md",
+    "changelog.d/10914-drift-audit-startup-failure-coverage.md",
+    "tests/test_drift_audit_job.py"
+  ]
+}
