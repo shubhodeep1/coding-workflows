@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: Two checks fail on head 4dfad4c9bf63f1ee6c76ac1f43a336c8ac4045fb, \"tests-heal-plan-and-validation\" (heal modules shard 1) and \"tests-system-python (28)\", both on `assert len(workflow.encode()) < 480_000`, because the expanded .github/workflows/implement.yml is 482042 bytes and that oversized file comes from base branch orchestrator/project-10895, not from this PR.\n  WHY: CI stays red and the merge stays blocked until the base branch moves inline run: bodies out of implement.yml into scripts/ (\u00a724) in a separate PR against the integration branch; this PR should not edit implement.yml and the guard must not be raised. The source severity was MAJOR, mapped here to high. z-ai_glm-5_3-flash mentioned the same failure only as context and said it was not re-flagging it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=MAJOR | confidence=5\n  PROBLEM: line 1187, `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails at 482042 bytes for the expanded .github/workflows/implement.yml, which turns \"tests-heal-plan-and-validation\" and \"tests-system-python (28)\" red. The PR touches only tools/alert-relay/**, README.md, agents.d/alert-relay-capture-gate.md and changelog.d/alert-relay-capture-gate.md. The oversize comes from base branch orchestrator/project-10895.\n  WHY: CI stays red and the merge stays blocked until the base branch moves inline run: bodies into scripts/ (\u00a724) in a separate PR. This PR should not edit implement.yml, and the 480,000-byte guard must not be raised. Two earlier editor runs reached the same conclusion.\n- tools/alert-relay/src/index.ts:~98 (hardening suggestion, not a finding)\n  PROBLEM: CHAT_ID_RE `^-?\\d{1,20}$` accepts chat ids with leading zeros and \"-0\" (for example \"-0100123\"). telegramId() always produces String(Number), so such an entry can never match and quietly narrows the allow-list.\n  WHY: Suggested fix: tighten to `^(0|-?[1-9]\\d{0,19})$`, or reject when `String(Number(chatId)) !== chatId`, so the whole list is invalid and logs allowlist_missing. Estimated 1-2 lines changed.\n- tools/alert-relay/src/buffer.ts:339-343 (hardening suggestion, not a finding)\n  PROBLEM: Once the buffer is over BOT_QUOTA_BYTES, AlertBuffer.enforceBotQuota lists all buffered records on every append, even when the appending bot is far under its own quota.\n  WHY: Suggested fix: add a comment noting that CAPTURE_PER_BOT_PER_MIN bounds the cost, or keep a running per-bot byte total under a `botbytes:<id>` key and skip the listing when that total is at or under the quota. Estimated 2-10 lines changed. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/alert-relay/src/buffer.ts:~339-343 (hardening suggestion, not a finding)\n  PROBLEM: In enforceBotQuota (`if ((await this.bufferedBytes()) <= quota) return;`), once the whole buffer exceeds the quota (512 KiB default), every append runs a full `storage.list({ prefix: RECORD_PREFIX })` scan, even when the appending bot is far under its own quota. A failing flush can leave up to 2 MB buffered, so the scan repeats on every accepted capture.\n  WHY: Suggested fix: keep a per-bot running byte total (e.g. a `botbytes:<bot_id>` key) so the early exit uses that bot's own total, or add a comment noting that the per-minute rate limit bounds the scan frequency. Estimated 8-10 lines changed. HARDENING_RISK_SCORE: 1.\n- tests/test_heal_isolated_editor.py:1187 (context only, explicitly not re-flagged)\n  PROBLEM: `tests-system-python (28)` and `tests-heal-plan-and-validation` fail on `assert len(workflow.encode()) < 480_000` (482042 bytes for `.github/workflows/implement.yml`) because of base branch `orchestrator/project-10895`.\n  WHY: Already ruled out of scope by two prior editor runs. The fix belongs in a base-branch \u00a724 extraction PR, and no edit in this PR's files can resolve it.\n- (non-findings, 2 related items) Pass-1 items checked against the code and not adopted, as the editor declined them before: \"count the rate slot before the record is stored\" and \"records without bot_id escape the per-bot quota\". Also, `chat_not_allowed` covering `result.from.id` mismatches matches the issue's gate-c wording and the tests, so it is not a defect.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "63e215613796284c4a69d6587d19c5a87529ff40165961fdb4d993fcd0647d58",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48165564367",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48165564367",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208232300_148eaf9917",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48165564367"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T23:23:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
