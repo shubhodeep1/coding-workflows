@@ -285,3 +285,10 @@ def test_build_keeps_pinned_host_out_of_curated(tmp_path):
 	assert built["tiers"]["pinned"] == ["api.anthropic.com"]
 	assert "api.anthropic.com" not in built["tiers"]["curated"]
 	assert proxy.load_web_egress_config(str(out))["host_tiers"]["api.anthropic.com"] == "pinned"
+
+
+def test_validate_maps_deep_nesting_to_malformed(tmp_path, capfd):
+	root = _copy_root(tmp_path)
+	_raw(PROB, "[" * 200000 + "]" * 200000)(root)
+	assert config.main(["validate", "--root", str(root)]) == 1
+	assert "WEB_EGRESS outcome=invalid file=web_egress_probation.json reason=malformed" in capfd.readouterr().err

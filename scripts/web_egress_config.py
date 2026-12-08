@@ -158,7 +158,7 @@ def load_web_egress_list(path: str, kind: str) -> dict:
 	raw = _read_bounded(path, name)
 	try:
 		data = json.loads(raw.decode("utf-8"), object_pairs_hook=_web_egress_unique_keys)
-	except (UnicodeDecodeError, ValueError):
+	except (UnicodeDecodeError, ValueError, RecursionError):
 		raise WebEgressConfigError("malformed", name) from None
 	if not isinstance(data, dict) or set(data) != WEB_EGRESS_LIST_KEYS[kind]:
 		raise WebEgressConfigError("keys_invalid", name)

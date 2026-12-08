@@ -649,8 +649,13 @@ def test_web_recorder_reservation_keeps_room_for_admitted_connection(tmp_path):
 
 def test_web_recorder_append_error_fails_closed(tmp_path, monkeypatch):
 	recorder = proxy.WebEgressRecorder(str(tmp_path / "rec.jsonl"))
+	real_write = os.write
+	recorder_fd = recorder.fd
 
-	def no_space(_fd, _data):
+	def no_space(fd, data):
+		# Fail only the recorder's own fd; other threads keep the real os.write.
+		if fd != recorder_fd:
+			return real_write(fd, data)
 		raise OSError(28, "No space left on device")
 
 	monkeypatch.setattr(proxy.os, "write", no_space)
@@ -698,3 +703,99 @@ def test_web_egress_log_keeps_long_hosts_whole(capfd):
 	assert proxy._web_egress_valid_host(host) and len(host) > 120
 	proxy._web_egress_log("refused", host, "none", "host_not_allowed", 0)
 	assert f"host={host} " in capfd.readouterr().err
+
+
+def test_web_recorder_partial_write_then_error_keeps_valid_jsonl(tmp_path, monkeypatch):
+	records = tmp_path / "rec.jsonl"
+	recorder = proxy.WebEgressRecorder(str(records))
+	assert recorder.write("pypi.org", "curated", "allowed", "ok", 1)
+	real_write = os.write
+	recorder_fd = recorder.fd
+	calls = []
+
+	def short_then_no_space(fd, data):
+		if fd != recorder_fd:
+			return real_write(fd, data)
+		calls.append(len(data))
+		if len(calls) == 1:
+			return real_write(fd, bytes(data[:10]))
+		raise OSError(28, "No space left on device")
+
+	monkeypatch.setattr(proxy.os, "write", short_then_no_space)
+	assert not recorder.write("docs.python.org", "curated", "allowed", "ok", 2)
+	monkeypatch.undo()
+	assert recorder.failed and recorder.fd is None
+	lines = records.read_text(encoding="utf-8").splitlines()
+	assert [json.loads(line)["host"] for line in lines] == ["pypi.org"]
+	assert records.read_bytes().endswith(b"\n")
+
+
+def test_splice_capped_counts_bytes_of_a_partial_send_that_raises():
+	left_client, left = socket.socketpair()
+	right_real, right_peer = socket.socketpair()
+
+	class StallingUpstream:
+		# Accepts 3 bytes of the chunk, then times out (as sendall() can).
+		def __init__(self):
+			self.calls = 0
+
+		def fileno(self):
+			return right_real.fileno()
+
+		def send(self, view):
+			self.calls += 1
+			if self.calls == 1:
+				return 3
+			raise TimeoutError("stalled")
+
+	progress = [0]
+	try:
+		left_client.sendall(b"abcdefgh")
+		with pytest.raises(TimeoutError):
+			proxy.splice_capped(left, StallingUpstream(), 100, progress)
+		assert progress[0] == 3
+	finally:
+		for sock in (left_client, left, right_real, right_peer):
+			sock.close()
+
+
+def test_web_broker_rechecks_failed_recorder_before_connect(tmp_path, monkeypatch, capfd):
+	config = proxy.load_web_egress_config(str(write_web_config(tmp_path, web_config_data())))
+	recorder = proxy.WebEgressRecorder(str(tmp_path / "rec.jsonl"))
+	connects = []
+
+	def resolve_then_fail(_host):
+		# Another worker's append fails while this worker resolves.
+		recorder.failed = True
+		return [WEB_VETTED]
+
+	monkeypatch.setattr(proxy, "resolve_global", resolve_then_fail)
+	monkeypatch.setattr(proxy, "connect_global", lambda addresses: connects.append(addresses))
+	path = str(tmp_path / "recheck.sock")
+	with proxy.ThreadingUnixServer(path, proxy.WebBrokerHandler) as server:
+		proxy.web_egress_configure_server(server, config, recorder)
+		worker = threading.Thread(target=server.serve_forever, daemon=True)
+		worker.start()
+		try:
+			assert web_connect(path, "docs.python.org").startswith(b"HTTP/1.1 403")
+		finally:
+			server.shutdown()
+			worker.join(timeout=2)
+			recorder.close()
+	assert connects == []
+	assert "WEB_EGRESS outcome=refused host=docs.python.org tier=curated reason=records_full" in capfd.readouterr().err
+
+
+def test_web_broker_main_logs_unusable_socket_path(tmp_path, capfd):
+	config = write_web_config(tmp_path, web_config_data())
+	missing = tmp_path / "missing" / "w.sock"
+	assert proxy.web_egress_broker_main(str(missing), str(config), str(tmp_path / "rec.jsonl")) == 2
+	assert "WEB_EGRESS outcome=invalid reason=socket_path" in capfd.readouterr().err
+	assert not (tmp_path / "rec.jsonl").exists()
+
+
+def test_web_config_loader_maps_deep_nesting_to_malformed(tmp_path):
+	path = tmp_path / "deep.json"
+	path.write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
+	with pytest.raises(ValueError, match="config_malformed"):
+		proxy.load_web_egress_config(str(path))

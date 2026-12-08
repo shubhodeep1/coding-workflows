@@ -127,6 +127,17 @@ def splice(left: socket.socket, right: socket.socket) -> None:
 			peers[source].sendall(data)
 
 
+def _web_egress_send_counted(sock: socket.socket, data: bytes, progress: "list[int]", base: int) -> None:
+	# sendall() can forward part of a chunk and then raise (timeout, reset);
+	# send() in a loop keeps progress[0] equal to the bytes actually forwarded.
+	view = memoryview(data)
+	while view:
+		sent = sock.send(view)
+		base += sent
+		progress[0] = base
+		view = view[sent:]
+
+
 def splice_capped(left: socket.socket, right: socket.socket, cap: int, progress: "list[int] | None" = None) -> "tuple[int, bool]":
 	"""splice() that counts left-to-right (client upload) bytes.
 
@@ -161,10 +172,10 @@ def splice_capped(left: socket.socket, right: socket.socket, cap: int, progress:
 				remaining = cap - bytes_up
 				if len(data) > remaining:
 					if remaining > 0:
-						right.sendall(data[:remaining])
+						_web_egress_send_counted(right, data[:remaining], progress, bytes_up)
 					progress[0] = cap
 					return cap, True
-				peers[source].sendall(data)
+				_web_egress_send_counted(right, data, progress, bytes_up)
 				bytes_up += len(data)
 				progress[0] = bytes_up
 				continue
@@ -406,7 +417,7 @@ def load_web_egress_config(path: str) -> dict:
 		raise ValueError("config_too_large")
 	try:
 		data = json.loads(bytes(raw).decode("utf-8"), object_pairs_hook=_web_egress_unique_keys)
-	except (UnicodeDecodeError, ValueError):
+	except (UnicodeDecodeError, ValueError, RecursionError):
 		raise ValueError("config_malformed") from None
 	if not isinstance(data, dict) or set(data) != {"version", "tiers", "limits", "denylist"}:
 		raise ValueError("config_keys")
@@ -499,6 +510,7 @@ class WebEgressRecorder:
 			if self.fd is None or self.size + self.reserved + len(data) > WEB_EGRESS_RECORDS_MAX_BYTES:
 				return False
 			view = memoryview(data)
+			record_start = self.size
 			try:
 				while view:
 					written = os.write(self.fd, view)
@@ -508,6 +520,12 @@ class WebEgressRecorder:
 				# Fail closed: an append error (ENOSPC, quota, I/O) closes the
 				# recorder, so has_room()/reserve() refuse every later connection.
 				self.failed = True
+				# Drop a partly written line so the file stays valid JSONL (best effort).
+				try:
+					os.ftruncate(self.fd, record_start)
+					self.size = record_start
+				except OSError:
+					pass
 				try:
 					os.close(self.fd)
 				except OSError:
@@ -589,6 +607,11 @@ class WebBrokerHandler(BrokerHandler):
 		except OSError:
 			self.refuse(502, "upstream", host, port, tier)
 			return
+		# Recheck: another worker's append may have failed while this one
+		# resolved; a failed recorder admits no new egress.
+		if server.web_egress_recorder.failed:
+			self.refuse(403, "records_full", host, port, tier)
+			return
 		established = False
 		bytes_up = 0
 		capped = False
@@ -630,6 +653,7 @@ def web_egress_configure_server(server: socketserver.BaseServer, config: dict, r
 
 def web_egress_broker_main(path: str, config_path: str, records_path: str) -> int:
 	if not os.path.isdir(os.path.dirname(path)) or os.path.lexists(path):
+		print("WEB_EGRESS outcome=invalid reason=socket_path", file=sys.stderr, flush=True)
 		return 2
 	try:
 		config = load_web_egress_config(config_path)
