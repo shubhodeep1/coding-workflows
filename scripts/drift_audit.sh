@@ -67,7 +67,9 @@ JSON_DECODER = json.JSONDecoder()
 # so a failed log fetch for them is expected and must not degrade the run's
 # coverage verdict to "partial" (which escalates the Telegram alert to
 # WARNING). Their logs are still scanned whenever the fetch succeeds.
-UNSCANNABLE_CONCLUSIONS = frozenset({"cancelled", "skipped"})
+# A startup_failure run never started a job (for example a workflow file
+# GitHub rejected), so it has no log to fetch either.
+UNSCANNABLE_CONCLUSIONS = frozenset({"cancelled", "skipped", "startup_failure"})
 
 # Repository checkout root. The audit only files a tracker when a
 # fingerprint names a file that actually exists here, which keeps markers

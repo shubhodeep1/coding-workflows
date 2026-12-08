@@ -943,6 +943,35 @@ def test_drift_audit_keeps_full_coverage_when_cancelled_run_has_no_log() -> None
 	assert "Cancelled/skipped runs without logs:** 2" in summary
 
 
+def test_drift_audit_keeps_full_coverage_when_startup_failure_run_has_no_log() -> None:
+	# A startup_failure run has no jobs, so its log fetch always fails; it must
+	# not turn the coverage partial (which raises the alert to WARNING).
+	state = {
+		"run_list_responses": {
+			"review_autofix.yml": [
+				{"databaseId": 831, "createdAt": _iso(1), "status": "completed", "conclusion": "success", "url": "https://example.test/runs/831"},
+				{"databaseId": 832, "createdAt": _iso(1), "status": "completed", "conclusion": "startup_failure", "url": "https://example.test/runs/832"},
+			],
+			"internal-review.yml": [],
+		},
+		"run_logs": {
+			"831": "no fingerprint drift markers here\n",
+			"832": {"stderr": "log not found: 98754055041", "exit_code": 1},
+		},
+		"issue_list_response": [],
+	}
+	proc, final_state = _run_drift_audit(state)
+	assert proc.returncode == 0, proc.stderr
+	assert (
+		"DRIFT_AUDIT_COVERAGE scanned=2 fetched=1 missing=0 missing_run_ids=none "
+		"unscannable=1 unscannable_run_ids=832"
+	) in proc.stdout
+	assert "::warning::drift-audit: run #832 log fetch failed" not in proc.stdout
+	summary = final_state.get("_drift_audit_step_summary", "")
+	assert "(partial coverage)" not in summary
+	assert "Log coverage:** full" in summary
+
+
 def test_drift_audit_still_scans_cancelled_run_logs_when_available() -> None:
 	state = {
 		"run_list_responses": {
