@@ -117,6 +117,38 @@ def test_caps_keep_the_first_items() -> None:
 	assert tg.validate_proposals("not a list", "daily", "r1") == ([], 0)
 
 
+def test_evidence_kinds_need_a_bridge_read() -> None:
+	items = [_item(), _item("trivia_fact", text="FUN fact", source="docs"), _item("moderation_audit", message_id=1), _item("activity_nudge", text="gm")]
+	kept, dropped = tg.validate_proposals(items, "hourly", "r1", bridge_evidence=False)
+	assert [item["kind"] for item in kept] == ["promo_copy", "activity_nudge"] and dropped == 2
+	assert len(tg.validate_proposals(items, "hourly", "r1")[0]) == 4
+
+
+def test_excluded_user_ids_from_successful_bridge_results(tmp_path: Path) -> None:
+	round_dir = tmp_path / "results" / "round-0"
+	round_dir.mkdir(parents=True)
+	bodies = {
+		"req-0": ("0", '{"rows":[{"settings":{"excluded_user_ids":[7,"8",true,"x"]}}]}'),
+		"req-1": ("4", '{"excluded_user_ids":[9]}'),
+		"req-2": ("0", 'not json {"excluded_user_ids":[10]}'),
+	}
+	for stem, (rc, body) in bodies.items():
+		(round_dir / f"{stem}.json").write_text('{"target":"fun-tele-msg-scoring-mongo"}\n', encoding="utf-8")
+		(round_dir / f"{stem}.rc").write_text(rc + "\n", encoding="utf-8")
+		(round_dir / f"{stem}.body").write_text(body, encoding="utf-8")
+	excluded = tg.excluded_user_ids(tmp_path / "results")
+	assert excluded == frozenset({7, 8})
+	items = [_item("user_profile_update", user_id=7), _item("prize_candidates", user_id="8", reason="r"), _item("user_profile_update", user_id=9)]
+	kept, dropped = tg.validate_proposals(items, "daily", "r1", excluded=excluded)
+	assert [item["data"]["user_id"] for item in kept] == [9] and dropped == 2
+	reply = tmp_path / "reply.txt"
+	reply.write_text(json.dumps({"proposals": items}), encoding="utf-8")
+	result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "validate", "--cadence", "daily", "--run-id", "r1", "--reply", str(reply), "--results-dir", str(tmp_path / "results")], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	assert [item["data"]["user_id"] for item in json.loads(result.stdout)] == [9]
+	assert tg.excluded_user_ids(None) == frozenset()
+
+
 def test_cadence_kinds() -> None:
 	assert set(tg.KINDS) == {"promo_copy", "trivia_fact", "user_profile_update", "ambassador_shortlist", "prize_candidates", "moderation_audit", "activity_nudge"}
 	assert set().union(*tg.CADENCE_KINDS.values()) == set(tg.KINDS)
@@ -155,6 +187,8 @@ def test_classify_and_prepare_request() -> None:
 	assert tg.classify("no json")[0] == "invalid reason=not_json"
 	assert tg.classify('{"bridge_requests":[]}')[0] == "invalid reason=request_count"
 	assert tg.classify('{"bridge_requests":[{"q":1}],"proposals":[]}')[0] == "invalid reason=bad_requests"
+	# An integer beyond Python's digit limit refuses the requests, not the JSON.
+	assert tg.classify('{"bridge_requests":[{"target":"fun-tele-msg-scoring-mongo","limit":' + "9" * 5000 + "}]}")[0] == "invalid reason=bad_requests"
 	target = tg.BRIDGE_TARGET
 	assert tg.prepare_request({"target": target}, 200) == ({"target": target, "limit": 200}, "")
 	assert tg.prepare_request({"target": target, "limit": 10000}, 200) == ({"target": target, "limit": 200}, "")
@@ -260,6 +294,7 @@ claude_run_selected()
 	env > "${TG_STUB_DIR}/env-${n}.txt"
 	echo "CODEX_ISOLATION run stub=${n}" >&2
 	echo "user: UNTRUSTED_DATA: private-row-${n}" >&2
+	echo "CLAUDE_POOL echoed private-row-${n} as free text" >&2
 	printf '%s\n' "${role}" "${workdir}" "${AI_ENGINE_READ_ONLY:-}" > "${TG_STUB_DIR}/args-${n}.txt"
 	if [ -f "${TG_STUB_DIR}/reply-${n}.txt" ]; then
 		cp "${TG_STUB_DIR}/reply-${n}.txt" "${out}"
@@ -422,6 +457,13 @@ def test_leading_hyphen_run_id_is_passed_as_a_value(tmp_path: Path) -> None:
 	# Engine stderr stays private except the structured status lines; web search is off.
 	assert "CODEX_ISOLATION run stub=0" in result.stderr and "private-row" not in result.stdout + result.stderr
 	assert "\nAI_ENGINE_WEB_SEARCH_DISABLED=true\n" in "\n" + (stub_dir / "env-0.txt").read_text(encoding="utf-8")
+
+
+def test_hourly_evidence_kinds_dropped_without_a_bridge_read(tmp_path: Path) -> None:
+	result, output, _ = _drive(tmp_path, None, [PROPOSALS])
+	assert result.returncode == 0, result.stderr
+	assert [item["kind"] for item in _output(output)] == ["promo_copy"]
+	assert "outcome=proposals reason=valid kept=1 dropped=2" in result.stdout
 
 
 def test_daily_proposals_need_a_successful_bridge_read(tmp_path: Path) -> None:

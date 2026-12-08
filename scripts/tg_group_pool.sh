@@ -162,8 +162,13 @@ tg_run_engine()
 	local run_rc=$?
 	# Engine stderr can echo the prompt (bridge rows: user IDs, message text),
 	# so it stays in the 0700 runtime dir; only the structured status lines of
-	# ai_engine.sh / codex_isolated_exec.sh reach the job log.
-	grep -aE '^(::(warning|error|notice)::)?(CODEX_ISOLATION|CLAUDE_POOL|AI_ENGINE_[A-Z_]+)( |$)' "${err}" 2>/dev/null | cut -c1-500 >&2
+	# ai_engine.sh / codex_isolated_exec.sh reach the job log. The same stream
+	# carries Codex tool output the model controls, so a prefix alone is not
+	# trusted: a line passes only as prefix, at most one lowercase word, then
+	# key=value tokens with no spaces in values (no free text), at most 300
+	# characters and 40 lines. Prose warnings stay in the runtime dir.
+	grep -aE '^(::(warning|error|notice)::)?(CODEX_ISOLATION|CLAUDE_POOL|AI_ENGINE_[A-Z_]+)( [a-z_]+)?( [a-z_]+=[A-Za-z0-9_.:/@+,-]*)*$' "${err}" 2>/dev/null \
+		| awk 'length($0) <= 300' | head -n 40 >&2
 	return "${run_rc}"
 }
 
@@ -214,9 +219,15 @@ while :; do
 					continue
 				fi
 				mv -f -- "${runtime}/prepared.json" "${request}"
+				# Budget taken after prepare-request: `timeout 0` would disable the
+				# cap and a negative value would fail with 125.
+				bridge_budget=$((run_deadline - SECONDS))
+				[ "${bridge_budget}" -ge 1 ] || break
 				query_rc=0
-				# Bounded by the remaining run budget (at least 1 s, checked above).
-				timeout -k 5 "$((run_deadline - SECONDS))" \
+				# Bounded by the remaining run budget. TMPDIR keeps the helper's
+				# scratch (the OIDC request header) in the 0700 runtime dir, which
+				# the EXIT trap removes even when `timeout` kills the helper.
+				TMPDIR="${runtime}" timeout -k 5 "${bridge_budget}" \
 					bash "${TG_SCRIPT_DIR}/cs_bridge_query.sh" < "${request}" > "${stem}.raw" || query_rc=$?
 				[ "${query_rc}" -ne 0 ] || bridge_ok=1
 				head -c "${TG_BRIDGE_RESULT_MAX_BYTES}" "${stem}.raw" > "${stem}.body"
@@ -233,7 +244,13 @@ while :; do
 				tg_empty no_bridge_evidence
 			fi
 			validate_rc=0
-			proposals="$(tg_py validate --cadence="${cadence}" --run-id="${run_id}" --reply "${reply_file}" 2> "${runtime}/validate.err")" || validate_rc=$?
+			# Hourly runs without a successful bridge read keep only the kinds
+			# that need no read data (promo_copy, activity_nudge); excluded
+			# users found in successful bridge results are dropped.
+			evidence_flag=()
+			[ "${bridge_ok}" -eq 1 ] || evidence_flag=(--no-bridge-evidence)
+			proposals="$(tg_py validate --cadence="${cadence}" --run-id="${run_id}" --reply "${reply_file}" \
+				--results-dir "${runtime}/results" "${evidence_flag[@]}" 2> "${runtime}/validate.err")" || validate_rc=$?
 			counts="$(head -c 200 "${runtime}/validate.err" 2>/dev/null)"
 			kept=0
 			dropped=0

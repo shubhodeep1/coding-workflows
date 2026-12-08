@@ -24,7 +24,10 @@ Subcommands:
   * ``validate --cadence C --run-id R --reply F`` — the final proposals array:
     every item checked (``validate_item``), per-kind and total caps applied,
     ids assigned by the runner (``assign_ids``) and checked again
-    (``check_output``). Prints the compact ASCII array (possibly ``[]``) and
+    (``check_output``). ``--no-bridge-evidence`` (no bridge read in the run
+    returned exit code 0) drops the ``BRIDGE_EVIDENCE_KINDS``;
+    ``--results-dir D`` drops items whose ``data.user_id`` is in an
+    ``excluded_user_ids`` list found in a successful bridge result. Prints the compact ASCII array (possibly ``[]``) and
     ``kept=<n> dropped=<n>`` on stderr; exits 1 (printing ``[]``) when the
     reply is not a proposals object.
 
@@ -91,6 +94,13 @@ MAX_DATA_BYTES = 8192
 MAX_DATA_DEPTH = 16
 MAX_SAFE_INT = 2**53 - 1
 MAX_REPLY_BYTES = 1048576
+# Kinds that must be drawn from data the run read (issue #10889): without a
+# successful bridge read they could only be invented, so they are dropped.
+BRIDGE_EVIDENCE_KINDS = frozenset(
+	("moderation_audit", "trivia_fact", "user_profile_update", "prize_candidates", "ambassador_shortlist")
+)
+EXCLUDED_USER_IDS_KEY = "excluded_user_ids"
+USER_ID_TEXT_RE = re.compile(r"-?[0-9]{1,20}")
 
 
 class _Rejected:
@@ -231,8 +241,55 @@ def check_output(items: list[Any]) -> tuple[list[dict[str, Any]], int]:
 	return kept, dropped
 
 
-def validate_proposals(items: Any, cadence: str, run_id: str) -> tuple[list[dict[str, Any]], int]:
-	"""(final items, dropped count). Invalid items are dropped and valid ones kept."""
+def _user_id_key(value: Any) -> int | None:
+	"""``value`` as an int user id (int, or a decimal string), else ``None``."""
+	if isinstance(value, int) and not isinstance(value, bool):
+		return value
+	if isinstance(value, str) and USER_ID_TEXT_RE.fullmatch(value.strip()):
+		return int(value.strip())
+	return None
+
+
+def excluded_user_ids(results_dir: Path | None) -> frozenset[int]:
+	"""Every user id under an ``excluded_user_ids`` list in a successful (exit 0) bridge result.
+
+	Best effort, format-agnostic: each body is parsed as JSON (an unparsable or
+	truncated body is skipped) and walked iteratively for the key, wherever the
+	bridge response nests it.
+	"""
+	found: set[int] = set()
+	for result in cs_verdict._round_results(results_dir):
+		if result["rc"] != "0":
+			continue
+		try:
+			value = _loads(result["body"])
+		except (ValueError, RecursionError):
+			continue
+		stack = [value]
+		while stack:
+			node = stack.pop()
+			if isinstance(node, dict):
+				for key, item in node.items():
+					if key == EXCLUDED_USER_IDS_KEY and isinstance(item, list):
+						found.update(uid for uid in map(_user_id_key, item) if uid is not None)
+					stack.append(item)
+			elif isinstance(node, list):
+				stack.extend(node)
+	return frozenset(found)
+
+
+def validate_proposals(
+	items: Any,
+	cadence: str,
+	run_id: str,
+	bridge_evidence: bool = True,
+	excluded: frozenset[int] = frozenset(),
+) -> tuple[list[dict[str, Any]], int]:
+	"""(final items, dropped count). Invalid items are dropped and valid ones kept.
+
+	Without ``bridge_evidence`` the ``BRIDGE_EVIDENCE_KINDS`` are dropped; an
+	item whose ``data.user_id`` is in ``excluded`` is dropped.
+	"""
 	if not isinstance(items, list):
 		return [], 0
 	counts: dict[str, int] = {}
@@ -243,6 +300,12 @@ def validate_proposals(items: Any, cadence: str, run_id: str) -> tuple[list[dict
 			dropped += 1
 			continue
 		kind = item["kind"]
+		if not bridge_evidence and kind in BRIDGE_EVIDENCE_KINDS:
+			dropped += 1
+			continue
+		if excluded and _user_id_key(item["data"].get("user_id")) in excluded:
+			dropped += 1
+			continue
 		if counts.get(kind, 0) >= KIND_CAPS[kind] or len(valid) >= MAX_PROPOSALS:
 			dropped += 1
 			continue
@@ -259,7 +322,9 @@ def classify(reply: str) -> tuple[str, list[dict[str, Any]]]:
 		return "invalid reason=not_json", []
 	if "bridge_requests" in value:
 		kind, requests = cs_verdict.classify_reply(reply)
-		if kind == "verdict":
+		# "not_json" here means cs_verdict's stricter parser refused text this
+		# module already parsed (an integer beyond Python's digit limit).
+		if kind in ("verdict", "invalid reason=not_json"):
 			return "invalid reason=bad_requests", []
 		return kind, requests
 	if set(value) == {"proposals"} and isinstance(value["proposals"], list):
@@ -401,7 +466,10 @@ def cmd_validate(args: argparse.Namespace) -> int:
 		print("[]")
 		print("kept=0 dropped=0 reason=not_proposals", file=sys.stderr)
 		return 1
-	kept, dropped = validate_proposals(value["proposals"], args.cadence, args.run_id)
+	excluded = excluded_user_ids(Path(args.results_dir)) if args.results_dir else frozenset()
+	kept, dropped = validate_proposals(
+		value["proposals"], args.cadence, args.run_id, not args.no_bridge_evidence, excluded
+	)
 	print(compact(kept))
 	print(f"kept={len(kept)} dropped={dropped}", file=sys.stderr)
 	return 0
@@ -437,6 +505,8 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--cadence", required=True)
 	p.add_argument("--run-id", required=True)
 	p.add_argument("--reply", required=True)
+	p.add_argument("--results-dir", default="")
+	p.add_argument("--no-bridge-evidence", action="store_true")
 	p.set_defaults(func=cmd_validate)
 	return parser
 
