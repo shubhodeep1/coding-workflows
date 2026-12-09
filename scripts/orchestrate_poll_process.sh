@@ -39647,17 +39647,25 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
          (if $cap_reset == "true" then .integration_conflict_total_dispatches = 0 | .integration_conflict_unresolved_ticks = 0 | .integration_conflict_dispatch_ts = 0 | .integration_sync_status = "conflict" else . end)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
         || { JUDGE_RESUME_STATE_WRITE_OK="false"; rm -f "${STATE_FILE}.tmp"; }
-      # A failed jq/mv leaves STATE_FILE unchanged, and post_state_comment can
-      # then return 0 through its skip-unchanged path; do not log outcome=reset
-      # for a reset that never reached the local state.
-      if post_state_comment && [ "${JUDGE_RESUME_STATE_WRITE_OK:-true}" = "true" ]; then
+      # A failed jq/mv leaves STATE_FILE unchanged (still failed, still
+      # capped). Do not report or process a resume that never reached the
+      # local state: post nothing, keep PROJECT_STATUS=failed, and leave the
+      # /judge_resume comment as the newest one so the next tick re-runs it.
+      if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then
+        echo "::warning::/judge_resume local state write failed for #${TRACKING_NUM}; the project stays failed and the next tick retries the resume." >&2
+        if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+        fi
+      else
+      if post_state_comment; then
         if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
           echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=reset"
         fi
       elif [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
-        # Only the resume's own state write failed. The reset stays in the
-        # local state, so a later state write in this tick can still save it;
-        # otherwise the next tick re-runs this /judge_resume and re-applies it.
+        # The local state write succeeded but the state comment failed to
+        # post. The reset stays in the local state, so a later state write in
+        # this tick can still save it; otherwise the next tick re-runs this
+        # /judge_resume and re-applies it.
         echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
       fi
       post_tracking_comment "## ▶️ Project resumed via /judge_resume
@@ -39669,6 +39677,7 @@ The poller will resume processing on the next cycle."
       tg_notify "/judge_resume: project #${TRACKING_NUM} resumed from failed state. ${RESUME_SUMMARY}." "DEBUG"
       # Fall through to normal processing below instead of continuing
       PROJECT_STATUS="in_progress"
+      fi
     fi
   fi
 
