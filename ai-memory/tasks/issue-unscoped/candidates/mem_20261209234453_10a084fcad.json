@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion `assert len(workflow.encode()) < 480_000` fails because `expanded_implement_text()` measures 482,042 bytes, which keeps the `lint` aggregate red in `tests-heal-plan-and-validation` and `tests-system-python`.\n  WHY: The required check stays red and blocks the merge gate. Severity disagreement: the reviewers rated it NIT (anthropic_claude-opus-5_5, z-ai_glm-5_3-flash) and MAJOR (openai_gpt-6-luna), so the highest is used. All three say the overage is inherited from the base branch and that `implement.yml` is outside this PR's files_touched.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: Final CI on head 93bd29d2 is red because `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails at 482042 bytes. The failure shows in tests-heal-plan-and-validation and tests-system-python (28).\n  WHY: The required lint check stays red and blocks the merge gate. The PR did not cause it, because none of its seven changed files is implement.yml or a script that expanded_implement_text inlines. The extra bytes come from base f40b89e4. The fix is to move inline run: bodies out of implement.yml into scripts/ (\u00a724), which is outside this PR's files_touched grant. No edit in this PR is warranted.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_heal_isolated_editor.py:1187 | severity=MAJOR | confidence=5\n  PROBLEM: A required CI check fails because `expanded_implement_text()` is 482,042 bytes, over the 480,000-byte limit.\n  WHY: The assertion fails in both `tests-system-python` and `tests-heal-plan-and-validation`, leaving the `lint` aggregate red. The reviewer says the failure is inherited from the merge base and this file is outside the PR's changed files.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: Final CI on head 93bd29d2 is red because `expanded_implement_text()` measures 482,042 bytes, failing the 480,000-byte guard in `tests-system-python (28)` and `tests-heal-plan-and-validation` (heal shard 1). The failure is inherited from base f40b89e4, because the PR touches neither implement.yml nor this test.\n  WHY: The required-check gate stays red until the base branch brings implement.yml back under the guard. Prior review rounds accepted this as out of scope, so it is recorded for visibility only. No edit within this PR's grant changes the measurement.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "98bf6341486477a251013a58bd8e44ce9d3f45b1754b5e861ea83b04fa1adb74",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10937,
+    "run_id": "48427690994",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48427690994",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209234453_10a084fcad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10937,
+    "run_id": "48427690994"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T23:44:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
