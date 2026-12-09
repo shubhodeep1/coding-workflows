@@ -804,6 +804,15 @@ def test_alt_model_predecessor_queue_switch_off_or_unreadable_keeps_the_old_outc
 	out, calls, _ = _run_alt_check(later)
 	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41" in out, out
 	assert not [c for c in calls if "/runs/47/jobs" in c], calls
+	# A run created before the candidate but started after it is credited
+	# only up to the candidate's creation (800 s, not 1300 s), so the
+	# candidate's own wait is not counted twice and the result stays late.
+	straddle = _pred_state(completed=[_pred_run(41, "AI Clarify", -1400)])
+	straddle["jobs"]["41"] = _pred_jobs(-1400, 1300)
+	out, _, github_output = _run_alt_check(straddle)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=800 runs=41" in out, out
+	assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=queued_late runs=51" in out, out
+	assert "runner_wait=true" not in github_output
 	# A truncated completed listing still credits the visible runs (a lower
 	# bound); with none visible it reports unreadable, not none.
 	out, _, _ = _run_alt_check(_pred_state(completed_total=150))

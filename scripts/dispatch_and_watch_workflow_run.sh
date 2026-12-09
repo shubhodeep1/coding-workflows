@@ -468,7 +468,8 @@ alt_rw_predecessor_queue_enabled()
 # completed listing (same created/per_page scope as alt_rw_list) and one jobs
 # list per kept run (at most ALT_RW_MAX_RUNS, oldest first). A run whose
 # jobs cannot be read, or that has no started step, adds 0 (fail closed).
-# Queue intervals that overlap an earlier counted one add only the part after
+# Each interval ends no later than the earliest candidate's creation, and
+# queue intervals that overlap an earlier counted one add only the part after
 # it, so the same wall-clock queue time is never counted twice. A listing
 # whose total_count is unreadable or above the 100-run page may have dropped
 # the issue's oldest runs: the visible runs still give a lower-bound credit,
@@ -493,9 +494,10 @@ alt_rw_predecessor_queue()
 		ALT_RW_PRED_OUTCOME="disabled"
 		return 0
 	fi
-	# Only runs created at or before the earliest candidate: a later run's
-	# queue time lies inside the candidate's own wait (no double count). An
-	# unparsed candidate time keeps no run (fail closed).
+	# Only runs created at or before the earliest candidate, and each credited
+	# interval ends no later than that candidate's creation: queue time after
+	# it lies inside the candidate's own wait (no double count). An unparsed
+	# candidate time keeps no run (fail closed).
 	[[ "${alt_rw_min_created:-}" =~ ^[1-9][0-9]*$ ]] && alt_rw_pred_before="${alt_rw_min_created}"
 	if ! alt_rw_pred_json="$(alt_rw_list completed)" \
 		|| ! alt_rw_pred_rows="$(printf '%s' "${alt_rw_pred_json}" | jq -er --arg title "${ALT_ISSUE_TITLE}" --argjson max "${ALT_RW_MAX_RUNS}" --argjson before "${alt_rw_pred_before}" '
@@ -523,6 +525,9 @@ alt_rw_predecessor_queue()
 			if (.jobs | type) != "array" then "" else
 			([.jobs[] | select(type == "object") | .steps[]? | (.started_at // empty) | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch empty)] | min) // "" end' 2>/dev/null || true)"
 		[[ "${alt_rw_pred_start:-}" =~ ^[1-9][0-9]*$ ]] || continue
+		# Cap the interval at the earliest candidate's creation: queue time
+		# after it lies inside the candidate's own wait (no double count).
+		[ "${alt_rw_pred_start}" -le "${alt_rw_pred_before}" ] || alt_rw_pred_start="${alt_rw_pred_before}"
 		alt_rw_pred_from="${alt_rw_pred_created}"
 		[ "${alt_rw_pred_last_end}" -le "${alt_rw_pred_from}" ] || alt_rw_pred_from="${alt_rw_pred_last_end}"
 		[ "${alt_rw_pred_last_end}" -ge "${alt_rw_pred_start}" ] || alt_rw_pred_last_end="${alt_rw_pred_start}"
