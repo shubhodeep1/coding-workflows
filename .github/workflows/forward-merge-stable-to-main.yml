@@ -122,9 +122,41 @@ jobs:
             echo "stable is ${AHEAD} commit(s) ahead of main"
           fi
 
+      # Issue #11027: the direct push ignored the merge lease. On 2026-12-09
+      # it pushed 8a1bfb94 (which changes .github/workflows/implement.yml) to
+      # main while lease holder PR #10867, which changes the same file, had a
+      # green final CI; #10867 was updated from main again and its final CI
+      # restarted while ~10 PRs waited on the lease. This step reads the main
+      # lease and, when a live holder changes a file the forward-merge would
+      # change, tells the direct step to defer to the fallback PR (which gets
+      # lease priority, #9814). It is a separate step so GH_TOKEN and the lease
+      # library stay out of the step that pushes. continue-on-error: a crash
+      # leaves `decision` empty and the direct step pushes as before. No
+      # MERGE_LEASE_* env on purpose: it only reads the record with the
+      # library defaults (see tests/test_merge_lease_env_contract.py).
+      - name: Check merge lease before direct push
+        id: lease_check
+        if: steps.check.outputs.ahead != '0'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          FORWARD_MERGE_LEASE_AWARE: ${{ vars.FORWARD_MERGE_LEASE_AWARE || 'true' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/forward_merge_lease_check.sh ]; then
+            echo "::warning::scripts/forward_merge_lease_check.sh not found; pushing directly (fail-open)"
+            echo "decision=push_direct" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # shellcheck disable=SC1091
+          source scripts/forward_merge_lease_check.sh
+          forward_merge_lease_check_step || true
+
       - name: Attempt direct merge into main
         id: direct
         if: steps.check.outputs.ahead != '0'
+        env:
+          FORWARD_MERGE_LEASE_DECISION: ${{ steps.lease_check.outputs.decision }}
         run: |
           set -euo pipefail
           # Reset local main to origin/main right before merging.
@@ -178,6 +210,16 @@ jobs:
             CONFLICT_FILES=$(git diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
             echo "conflict_files=${CONFLICT_FILES}" >> "$GITHUB_OUTPUT"
             git merge --abort || true
+            exit 0
+          fi
+
+          # Issue #11027: a live merge-lease holder changes files this merge
+          # changes. Keep the merge commit on HEAD and take the push_rejected
+          # fallback, which pushes it to an auto/forward-merge-stable-* PR.
+          if [ "${FORWARD_MERGE_LEASE_DECISION:-}" = "deferred_to_pr" ]; then
+            echo "Direct push deferred: a merge-lease holder changes overlapping files; opening the fallback PR instead"
+            echo "merge_status=push_rejected" >> "$GITHUB_OUTPUT"
+            echo "lease_deferred=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -277,6 +319,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
           MERGE_STATUS: ${{ steps.direct.outputs.merge_status }}
           CONFLICT_FILES: ${{ steps.direct.outputs.conflict_files }}
+          LEASE_DEFERRED: ${{ steps.direct.outputs.lease_deferred }}
+          LEASE_OVERLAP_PRS: ${{ steps.lease_check.outputs.overlap_prs }}
         run: |
           set -euo pipefail
           # Include GITHUB_RUN_ATTEMPT so a workflow re-run uses a fresh
@@ -377,9 +421,19 @@ jobs:
             # so the PR contains the merge that branch protection
             # rejected on `main`.
             git push origin "HEAD:refs/heads/${BRANCH}"
+            PUSH_REASON="branch protection"
+            if [ "${LEASE_DEFERRED:-}" = "true" ]; then
+              # Issue #11027: the direct push was deferred to the lease.
+              # Only digits and commas reach the body.
+              LEASE_PRS_TEXT=""
+              if [[ "${LEASE_OVERLAP_PRS:-}" =~ ^[0-9,]*$ ]]; then
+                LEASE_PRS_TEXT="$(printf '%s' "${LEASE_OVERLAP_PRS:-}" | tr ',' '\n' | sed '/^$/d; s/^/#/' | paste -sd, - | sed 's/,/, /g')"
+              fi
+              PUSH_REASON="deferred: merge-lease holder PR(s) ${LEASE_PRS_TEXT:-(unknown)} change overlapping files; this PR merges after them"
+            fi
             BODY="${MERGE_STRATEGY_WARNING}
 
-          Automated forward-merge of \`stable\` into \`main\` could not push directly (branch protection). Merge this PR so the bug fix on \`stable\` is also present on \`main\`.
+          Automated forward-merge of \`stable\` into \`main\` could not push directly (${PUSH_REASON}). Merge this PR so the bug fix on \`stable\` is also present on \`main\`.
 
           Source SHA: \`${STABLE_TIP}\`
           Triggered by: forward-merge-stable-to-main.yml"
