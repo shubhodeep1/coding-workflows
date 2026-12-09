@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:1250-1264 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_merge_lease_release_hold_holder`, if the seed write that creates the lease record fails (non-zero, non-3) on a base with no `refs/merge-lease/<base>` ref, the helper only warns and returns, with no retry.\n  WHY: The PR already has the `ai:merge-lease-wait` label, so the sweep skips it while the merge train is enabled (`review_autofix_sweep.yml`, lines 940-949). The tick only processes existing lease refs (`scripts/review_merge_train.sh`, lines 2171-2179). One transient write failure therefore leaves the waiter parked until another operation creates the ref, and with no record there is no TTL or idle revoke either. Reviewers disagreed on severity: openai_gpt-6-luna=MAJOR, z-ai_glm-5_3-flash=NIT. The highest was used. anthropic_claude-opus-5_5 explicitly declined to report this as a regression, because the seed write is a fail-open improvement and the next gate run retries.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10888 step 2: \"record a skip with reason `claude_live_copy_hold`, or `claude_live_copy_unknown` for the unknown case\" (AD-1 in the PR description chose the `revoked_${reason}` naming)\n  expected_change_site: scripts/pr_checks_lib.sh `_merge_lease_release_hold_holder`\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: The helper writes no skip entry and drops the PR's own skip entries. Its header comment (lines 1212-1220) says so, and `test_lease_gate_releases_a_holder_parked_by_the_hold` asserts that `skip=` is absent. The reviewer marked this as a deliberate, documented deviation and an accepted residual, listed for traceability only (SEVERITY: NIT). z-ai_glm-5_3-flash also called it an accepted, documented deviation (`scripts/pr_checks_lib.sh:1206-1231`) and did not re-flag it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #10888 step 2 says to \"record a skip with reason `claude_live_copy_hold`, or `claude_live_copy_unknown` for the unknown case\". AD-1 in the PR description chose the `revoked_${reason}` naming.\n  Expected change site: scripts/pr_checks_lib.sh `_merge_lease_release_hold_holder`\n  Evidence of absence: The helper writes no skip entry and drops the PR's own skip entries (header comment, lines 1212-1220). `test_lease_gate_releases_a_holder_parked_by_the_hold` asserts that `skip=` is absent. The deviation is deliberate and documented as an accepted residual. A hard skip entry would make the tick pass the head over before its apply-mode re-check, and a soft one would keep a judge-decision PR parked. It is listed for traceability only.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Last-run change verified correct, no defect: `_merge_lease_metric seeded \"${rhh_base}\" \"${rhh_pr}\" \"${rhh_mode}\" \"${rhh_reason}\" \"\" \"\" - || true` (scripts/pr_checks_lib.sh around line 1260, checked against scripts/pr_checks_lib.sh:6966-6990). The 8th argument `-` prints `holder=-`, no parser limits `event=` to a fixed set, and the call cannot change control flow.\n- Pass-1 seed-write-failure finding (scripts/pr_checks_lib.sh:1255-1264) deliberately not reported: it is not a regression, the write fails open with a `::warning::`, the next gate run retries, and a retry scheduler would need `scripts/review_merge_train.sh`, which is outside the grant.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:`_merge_lease_release_hold_holder`, lines 1261-1264 | severity=MAJOR | confidence=4\n  PROBLEM: If creating the lease record for a base with no existing record fails, the helper warns and returns without arranging a retry.\n  WHY: The PR is already labelled as waiting. With the merge train enabled, the sweep skips labelled waiters (`review_autofix_sweep.yml`, lines 940-949), while the tick only processes existing lease refs (`scripts/review_merge_train.sh`, lines 2171-2179). With no ref, the waiter stays parked until another operation creates the record.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:`_merge_lease_release_hold_holder`, seed branch (lines 1250-1264: `_merge_lease_write \"${rhh_base}\" released \"\" \"\" \"\"` with the `elif [ \"${rhh_rc}\" -ne 3 ]` warning) | severity=NIT | confidence=4\n  PROBLEM: When the hold parks a PR on a base with no `refs/merge-lease/<base>` ref and the single seed write fails (non-zero, non-3), the helper only warns and returns. The tick lists only existing lease refs (`scripts/review_merge_train.sh:2171`), and the sweep skips `ai:merge-lease-wait` PRs while the merge train is enabled (`.github/workflows/review_autofix_sweep.yml:942-943`, where `merge_train_skip_active` is true by default via `MERGE_TRAIN_ENABLED || 'true'`).\n  WHY: One transient gh API failure during the seed leaves the labelled waiter unreachable by both the tick and the sweep. With no record, no TTL or idle revoke applies, which goes against issue step 3 (\"must come back without a person\").\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh `_merge_lease_release_hold_holder`, seed branch (lines 1253-1264): on a non-3 write failure, retry `_merge_lease_write` once before warning, reusing the `rhh_attempt` loop shape or a one-shot retry (estimated 4 lines). HARDENING_RISK_SCORE: 2\n- TASK COMPLETENESS / INTENT GAPS: NONE. The skip-reason `claude_live_copy_hold|claude_live_copy_unknown` gap is an accepted, documented deviation (`scripts/pr_checks_lib.sh:1206-1231`) and is not re-flagged. All other issue #10888 deliverables are present.\n- Last-run change verified: the `_merge_lease_metric seeded ... -` call matches the signature (`scripts/pr_checks_lib.sh:6959-6990`). The 8th argument `-` is required, and the `holder=-` assertion in `test_lease_gate_hold_seeds_a_missing_lease_record_so_the_tick_reaches_the_waiter` is correct. No defect in the last-run diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "187749ec872ca5c916c51820fcb298dd8880cd36e73220f114ff1efe45d1d01a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10901,
+    "run_id": "48419238653",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48419238653",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209231024_8494b76883",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10901,
+    "run_id": "48419238653"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T23:10:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
