@@ -161,7 +161,8 @@ def test_post_step_renders_marker() -> None:
 		out.write_text("plan body\n  <!-- ai:plan-context-at:v1 at=2099-01-01T00:00:00Z newest=none -->\n" + mention + "\n",
 			encoding="utf-8")
 		script = snippet + '\nprintf "%s" "${plan_context_marker}"\n'
-		env = dict(os.environ, CODEX_OUTPUT_FILE=str(out), PLAN_CONTEXT_AT="2026-12-09T22:55:00Z",
+		env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")}
+		env.update(CODEX_OUTPUT_FILE=str(out), PLAN_CONTEXT_AT="2026-12-09T22:55:00Z",
 			PLAN_CONTEXT_NEWEST_AT="2026-12-09T22:51:00Z")
 		result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
 		assert result.stdout == "<!-- ai:plan-context-at:v1 at=2026-12-09T22:55:00Z newest=2026-12-09T22:51:00Z -->"
