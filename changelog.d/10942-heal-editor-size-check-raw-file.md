@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The 480,000-byte size check in `test_implement_workflow_maps_exit_43_to_repro_not_fixed` now measures the real `implement.yml`.** It used to measure the workflow with every moved step script pasted back in (482,042 bytes), which GitHub never loads, so CI on `main` failed although the real file was well under the limit. The content checks still read the expanded text, and the 480,000 and 430,000 thresholds are unchanged. Refs #10942.
