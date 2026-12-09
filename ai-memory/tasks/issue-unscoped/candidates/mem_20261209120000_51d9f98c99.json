@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/11000-rb-judge-base-sync.md:7 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The documented \u00a714 API budget still says \"at most 1 PUT and 1 comment POST\", but the last run added a retry of the marker post (scripts/review_rb_judge.sh lines 2972-2973), so the base-sync path can now make up to 2 comment POST attempts; anthropic_claude-opus-5_5 also flags the same stale text in the function header comment at scripts/review_rb_judge.sh line 2833, \"# at most 3 job-log reads, at most 1 PUT update-branch and 1 comment POST.\"\n  WHY: Nothing fails at runtime, but anyone who checks this path's API usage against the documented budget will find it one POST short on the failure path; all three reviewers rated it NIT (confidence 5/5/4); z-ai_glm-5_3-flash says the in-code comment at review_rb_judge.sh:2969 is accurate and only the agents fragment is stale.\n- scripts/review_rb_judge.sh:2972-2978 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: If both marker POST attempts fail, the function still records `base_synced` and returns success, but the accepted sync is missing from the comment-based per-PR count (cap check at lines 2858-2862).\n  WHY: A later head can pass the cap check without this sync being counted, so further accepted syncs can go over the two-per-PR limit; rated MAJOR by openai_gpt-6-luna, while anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash chose not to re-flag it because the previous round accepted it as a documented residual.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11000-rb-judge-base-sync.md:7 (also scripts/review_rb_judge.sh line 2833) | severity=NIT | confidence=5\n  PROBLEM: The last run added one retry of the marker post (scripts/review_rb_judge.sh lines 2972-2973), so the path can make up to 2 comment POST attempts, but the agents fragment (\"API budget (\u00a714), only on the hand-over path: ... at most 1 PUT and 1 comment POST.\") and the function header comment (\"# at most 3 job-log reads, at most 1 PUT update-branch and 1 comment POST.\") both still say 1.\n  WHY: Nothing breaks at runtime, but the documented budget is understated by one POST on the failure path; suggested fix: change both lines to \"at most 2 comment POST attempts (one retry when the first fails)\".\n- HARDENING: scripts/review_rb_judge.sh rb_judge_red_check_base_sync, lines 2972-2974 | HARDENING_RISK_SCORE=1\n  PROBLEM: Both `rb_judge_post_issue_comment ... >/dev/null 2>&1` calls throw away stderr, where the helper writes the cause of a non-auth failure (line 1105).\n  WHY: When both attempts fail, the `::warning::` does not say whether the cause was a 5xx, a timeout or a permissions refusal; suggested fix: keep stderr on the second attempt or append its first line to the warning (1-2 lines).\n- NOTE: The retry logic is reported correct; Pass 1's MAJOR (a double post failure leaves the sync out of the per-PR cap) is deliberately not re-flagged as an accepted residual; a duplicate marker is called cosmetic because `rb_judge_red_check_scan` dedupes heads; task completeness: NONE (all issue #11000 deliverables present).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/11000-rb-judge-base-sync.md:7 | severity=NIT | confidence=5\n  PROBLEM: The documented API budget (\"at most 1 comment POST\") no longer matches the implementation, which retries the marker POST once.\n  WHY: A failed first POST leads to up to two POST attempts, so the documented maximum undercounts the real request budget.\n- scripts/review_rb_judge.sh:2972-2978 (cap check at lines 2858-2862) | severity=MAJOR | confidence=4\n  PROBLEM: If both marker POST attempts fail, the function still records `base_synced` and returns success, but the accepted sync is absent from the comment-based per-PR count.\n  WHY: A later head can pass the cap check without this sync being counted, so further accepted syncs can go over the two-per-PR limit.\n- HARDENING: scripts/review_rb_judge.sh:2972-2973 | HARDENING_RISK_SCORE=1\n  PROBLEM: Both POST attempts suppress stderr, including the diagnostics `rb_judge_post_issue_comment` emits, which makes marker-post failures harder to diagnose.\n  WHY: Suggested fix: keep the helper's stderr on failed attempts instead of redirecting it to `/dev/null` (1-2 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/11000-rb-judge-base-sync.md:7 | severity=NIT | confidence=4\n  PROBLEM: The last-run change (scripts/review_rb_judge.sh:2969-2976) added a second `rb_judge_post_issue_comment` attempt after a 2-second sleep, so up to 2 comment POSTs are possible, but the fragment's \"API budget (\u00a714)\" bullet still says \"at most 1 PUT and 1 comment POST\".\n  WHY: No runtime failure; anyone auditing API usage against the documented budget will find it one POST short on the retry path; the in-code comment at review_rb_judge.sh:2969 is accurate.\n- HARDENING: scripts/review_rb_judge.sh lines 2972-2974 | HARDENING_RISK_SCORE=1\n  PROBLEM: Both `rb_judge_post_issue_comment` calls discard stderr (`>/dev/null 2>&1`), so when both fail the `::warning::` gives no cause (5xx vs timeout vs permissions), which is exactly the case that leaves the per-PR cap undercounted.\n  WHY: Suggested fix: drop `2>&1` on the second attempt, or capture its stderr and append the first line to the warning (1-2 lines).\n- NOTE: The consensus MAJOR (an accepted sync without a marker undercounts the per-PR cap) is explicitly not re-flagged as an accepted won't-fix residual (`rb_judge_red_check_scan` counts heads once, scripts/review_rb_judge.sh:2661-2668); task completeness: NONE (all linked-issue deliverables present).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f9cff179095a02c68885b0e71d8a3a833c3803ccfdeca07bff1b9b770fa04e51",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11005,
+    "run_id": "48291673688",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48291673688",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209120000_51d9f98c99",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11005,
+    "run_id": "48291673688"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T12:00:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
