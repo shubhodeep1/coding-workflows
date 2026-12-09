@@ -9491,6 +9491,7 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 				self.assertIsNone(release_10703_guard(name))
 				self.assertIsNone(poll_group_zero_10695_guard(name))
 				self.assertIsNone(hooks_10776_guard(name))
+				self.assertIsNone(poll_group_four_10956_guard(name))
 				owners = self.owning_steps(name)
 				self.assertEqual([owner for owner, _step in owners], [PROMOTE_10894_TARGET_JOB_ID])
 				step = owners[0][1]
