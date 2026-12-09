@@ -227,6 +227,19 @@ def test_granted_file_matching_the_temp_pattern_is_not_deleted(env: dict) -> Non
 	assert f"`{STAGING}/{named}` -> `{named}`" in Path(_prompt(result)).read_text(encoding="utf-8")
 
 
+def test_tracked_file_matching_the_temp_pattern_is_not_deleted(env: dict) -> None:
+	tracked = env["work"] / ".claude" / "skills" / "demo" / ".claude-skill-staging.Trck1234"
+	tracked.write_text("committed\n", encoding="utf-8")
+	stale = env["work"] / ".claude" / "skills" / "demo" / ".claude-skill-staging.AbCd1234"
+	stale.write_text("half-copied\n", encoding="utf-8")
+	git_env = dict(env["env"], GIT_CONFIG_NOSYSTEM="1", HOME=str(env["tmp"]))
+	subprocess.run(["git", "init", "-q", str(env["work"])], check=True, env=git_env, capture_output=True)
+	subprocess.run(["git", "-C", str(env["work"]), "add", "--", str(tracked.relative_to(env["work"]))], check=True, env=git_env, capture_output=True)
+	_stage(env, HOME=str(env["tmp"]))
+	assert tracked.read_text(encoding="utf-8") == "committed\n"
+	assert not stale.exists()
+
+
 def test_ai_root_swapped_for_symlink_is_refused_at_finish(env: dict, tmp_path: Path) -> None:
 	elsewhere = tmp_path / "elsewhere"
 	planted = elsewhere / "claude-skill-staging" / ".claude" / "skills" / "demo"
