@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-09T21:50:27Z",
+  "issue_number": 10928,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_heal_isolated_editor.py:1187-1187; cited_path=tests/test_heal_isolated_editor.py; files_touched=agents.d/10928-heal-dedup-run-id-search.md, changelog.d/10928-heal-dedup-run-id-search.md, scripts/workflow_failure_heal_intake.sh, tests/test_heal_intake_dedup_gate.py, tests/test_workflow_failure_heal.py.",
+  "phase": "review_autofix",
+  "pr_number": 10936,
+  "record_id": "lesson_20261209215027_8dd349feec",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_heal_isolated_editor.py",
+    "agents.d/10928-heal-dedup-run-id-search.md",
+    "changelog.d/10928-heal-dedup-run-id-search.md",
+    "scripts/workflow_failure_heal_intake.sh",
+    "tests/test_heal_intake_dedup_gate.py",
+    "tests/test_workflow_failure_heal.py"
+  ]
+}
