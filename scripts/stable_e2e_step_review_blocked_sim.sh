@@ -429,8 +429,11 @@ while true; do
   # release (Verify reads status=timeout as a non-blocking WARN), so on the
   # runner-wait cap it takes the same non-blocking timeout path as a stall:
   # no runner_wait output (its RUNNER_WAIT_ONLY: marker step stays skipped),
-  # no gate stop, and the tracking issue is closed.
-  if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
+  # no gate stop, and the tracking issue is closed. The probe runs only while
+  # the run read above is queued or in_progress (any other status is never a
+  # runner wait), so it adds no GH_PAT read for a started-and-done run.
+  if [ "$IDLE" -ge 120 ] && { [ "${POLLER_STATUS}" = "queued" ] || [ "${POLLER_STATUS}" = "in_progress" ]; } \
+      && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
     E2E_RW_PROBE_RC=0
     e2e_runner_wait_probe "$NOW" "${POLLER_RUN_ID}" || E2E_RW_PROBE_RC=$?
     if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then

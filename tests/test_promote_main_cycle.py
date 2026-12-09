@@ -2537,3 +2537,40 @@ def test_gate_wait_horizon_clamps_the_deadline() -> None:
 		proc, _, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}}, env={"PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS": "0"})
 	assert proc.returncode == 1
 	assert "PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS must be a positive integer" in proc.stdout
+
+
+WAITING_GATE_JOB = {"id": 77, "name": "e2e-smoke-test", "status": "in_progress", "conclusion": None, "runner_name": "GitHub Actions 5",
+	"steps": [{"name": "Phase 3b: Wait for PR creation (implement phase)", "status": "completed", "conclusion": "success"},
+		{"name": "Phase 4: Wait for review & autofix to complete", "status": "in_progress", "conclusion": None}]}
+
+
+def test_gate_wait_expiry_counts_a_watched_run_wait_while_runs_are_queued() -> None:
+	# Issue #10924 review: a gate stretched by its watched runs' runner wait
+	# shows e2e-smoke-test in_progress (runner assigned) in a "Wait for" step.
+	# With runs queued in the repository that is runner-wait evidence.
+	queued = [{"id": 900, "status": "queued", "created_at": "2026-09-19T00:00:00Z"}]
+	proc, final = _gate_expiry_run(gate_jobs={"jobs": [WAITING_GATE_JOB]}, gate_cancel_ok=True, window_runs=queued)
+	assert proc.returncode == 0, proc.stderr + proc.stdout
+	assert "has 1 job(s) in a watched-run wait step and the repository has 1 queued run(s)" in proc.stdout
+	assert re.search(r"^PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=cancel_requested waited_secs=\d+$", proc.stdout, re.M), proc.stdout
+	assert "PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=502 cause=runner_wait\n" in proc.stdout
+	assert final["gate_cancels"] == ["repos/owner/repo/actions/runs/502/cancel"]
+
+
+def test_gate_wait_expiry_watched_run_wait_without_queued_runs_still_fails() -> None:
+	# No queued run in the repository (or an unreadable queue) is no evidence:
+	# the gate is slow, not runner-starved (fail closed).
+	for extra in ({"window_runs": []}, {"window_error": True}):
+		proc, final = _gate_expiry_run(gate_jobs={"jobs": [WAITING_GATE_JOB]}, gate_cancel_ok=True, **extra)
+		assert proc.returncode == 1, proc.stdout
+		assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=no_runner_wait_evidence" in proc.stdout
+		assert "gate_cancels" not in final
+
+
+def test_gate_wait_expiry_refused_cancel_ignores_a_reread_without_head_sha() -> None:
+	completed = {"id": 502, "status": "completed", "conclusion": "success"}
+	proc, final = _gate_expiry_run(gate_jobs={"jobs": [QUEUED_GATE_JOB]}, gate_run_get=completed)
+	assert proc.returncode == 1, proc.stdout
+	assert "outcome=completed_meanwhile" not in proc.stdout
+	assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=cancel_failed" in proc.stdout
+	assert "detail=cancel_failed" in proc.stdout

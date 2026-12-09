@@ -82,14 +82,22 @@
 #   PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout [detail=jobs_unreadable|real_failure_present|no_runner_wait_evidence|cancel_failed]
 #   PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=<id> outcome=<cancel_requested|completed_meanwhile|cancel_failed|real_failure_present|no_runner_wait_evidence|jobs_unreadable> waited_secs=<n>
 #                                                           issue #10924: the gate wait ran out with
-#                                                           the gate still running. With no real
-#                                                           failure in its jobs (failed steps that
-#                                                           all start with RUNNER_WAIT_ONLY: do not
-#                                                           count) the cycle cancels the gate and
-#                                                           skips with smoke_gate_cancelled
-#                                                           cause=runner_wait, so the #10266
-#                                                           same-day retry runs; otherwise it fails
-#                                                           with smoke_gate_timeout as before
+#                                                           the gate still running. The cycle cancels
+#                                                           the gate and skips with smoke_gate_cancelled
+#                                                           cause=runner_wait (the #10266 same-day
+#                                                           retry) only when its jobs show no real
+#                                                           failure (failed steps that all start with
+#                                                           RUNNER_WAIT_ONLY:, and jobs named in
+#                                                           DISPATCH_WATCH_STOP_IGNORE_JOBS, do not
+#                                                           count) and there is runner-wait evidence:
+#                                                           a gate job queued without a runner, a job
+#                                                           failed only by RUNNER_WAIT_ONLY: steps, or
+#                                                           a gate job still in a "Wait for" step
+#                                                           while the repository has queued runs.
+#                                                           Otherwise (no evidence: a slow gate; a
+#                                                           real failure; unreadable jobs; a failed
+#                                                           cancel) it fails with smoke_gate_timeout
+#                                                           and detail=<outcome>
 #   PROMOTE_CYCLE_FAILED reason=smoke_head_checkout_failed  main advanced during the gate and
 #                                                           the smoke-tested commit could not
 #                                                           be checked out for the dispatch
@@ -559,10 +567,15 @@ PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX="RUNNER_WAIT_ONLY:"
 # copied), or its exact name is in DISPATCH_WATCH_STOP_IGNORE_JOBS (default
 # `workflow-log-analysis-test`, the same non-blocking list the gate's own
 # runner-wait stop leaves out). runner_wait_evidence: jobs queued without a
-# runner plus rw_only jobs; with none, the gate is slow, not runner-starved.
-# Returns 1 when the jobs cannot be read. API calls: 1 jobs read (at most 2
-# attempts), only when the gate wait ran out with the gate still running; no
-# listing this script already reads carries job data.
+# runner plus rw_only jobs. A third number, watch_waits, counts in_progress
+# jobs whose in_progress step is a watched-run wait ("Wait for ..." in its
+# name): the gate's waits no longer count their watched run's runner wait, so
+# a gate stretched by queued child runs shows its own job in_progress with a
+# runner (issue #10924 review); the caller pairs it with
+# gate_wait_expired_repo_queued. Prints "<real> <runner_wait_evidence>
+# <watch_waits>". Returns 1 when the jobs cannot be read. API calls: 1 jobs
+# read (at most 2 attempts), only when the gate wait ran out with the gate
+# still running; no listing this script already reads carries job data.
 gate_wait_expired_real_failures()
 {
 	local run_id="$1" jobs_json="" real_count=""
@@ -579,10 +592,30 @@ gate_wait_expired_real_failures()
 		([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig
 		| .jobs | if type == "array" then
 			[.[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not)] as $counted
-			| "\([$counted[] | select(failed) | select(rw_only | not)] | length) \(([$counted[] | select((.status // "") == "queued" and ((.runner_name // "") == ""))] | length) + ([$counted[] | select(failed) | select(rw_only)] | length))"
+			| "\([$counted[] | select(failed) | select(rw_only | not)] | length) \(([$counted[] | select((.status // "") == "queued" and ((.runner_name // "") == ""))] | length) + ([$counted[] | select(failed) | select(rw_only)] | length)) \([$counted[] | select((.status // "") == "in_progress" and any(.steps[]?; (.status // "") == "in_progress" and ((.name // "") | tostring | test("wait for"; "i"))))] | length)"
 		else error("no jobs") end' 2>/dev/null)" || return 1
-	[[ "${real_count}" =~ ^[0-9]+\ [0-9]+$ ]] || return 1
+	[[ "${real_count}" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] || return 1
 	printf '%s\n' "${real_count}"
+}
+
+# gate_wait_expired_repo_queued <watch_waits> (issue #10924 review): returns 0
+# when a gate job is still in a watched-run wait step (watch_waits > 0) and
+# this repository, where the gate's watched runs live (the cycle dispatches
+# the gate without test_repo), has at least one queued run: the hosted-runner
+# queue, not the gate, is what is still pending. Prints the queued count on
+# success. Fail closed: a failed or malformed read returns 1 (no evidence).
+# API calls: 1 queued-runs read (per_page=1, total_count only), only at gate
+# wait expiry with no real failure and no other evidence. Audited: the
+# runner-wait check before the gate (release_gate_oldest_queued_wait) reads
+# queued runs hours earlier, and the jobs read above carries no repo queue.
+gate_wait_expired_repo_queued()
+{
+	local watch_waits="${1:-0}" queued_json="" queued_count=""
+	[[ "${watch_waits}" =~ ^[0-9]+$ ]] && [ "${watch_waits}" -gt 0 ] || return 1
+	queued_json="$(timeout 20 gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" -f status=queued -f per_page=1 2>/dev/null)" || return 1
+	queued_count="$(printf '%s' "${queued_json}" | jq -r 'if type == "object" and (.total_count | type) == "number" then .total_count else empty end' 2>/dev/null || true)"
+	[[ "${queued_count}" =~ ^[0-9]+$ ]] && [ "${queued_count}" -gt 0 ] || return 1
+	printf '%s\n' "${queued_count}"
 }
 
 # gate_cancel_cause <run_id> (issue #10266): prints why a cancelled gate run
@@ -2407,8 +2440,9 @@ if [ -z "${gate_conclusion}" ]; then
 	# both outlast this job's own 360-minute limit, GitHub's maximum, so the
 	# job would be killed mid-wait with no result. Instead, at expiry: with no
 	# real failure in the gate's jobs and positive runner-wait evidence (a job
-	# queued without a runner, or a job failed only by RUNNER_WAIT_ONLY:
-	# steps), cancel the gate and skip as smoke_gate_cancelled
+	# queued without a runner, a job failed only by RUNNER_WAIT_ONLY: steps, or
+	# a job still in a watched-run wait step while the repository has queued
+	# runs), cancel the gate and skip as smoke_gate_cancelled
 	# cause=runner_wait (the #10266 same-day retry). A real failure, no
 	# runner-wait evidence (a slow gate), an unreadable jobs list or a failed
 	# cancel keeps the old smoke_gate_timeout failure (fail closed). A cancel
@@ -2417,10 +2451,21 @@ if [ -z "${gate_conclusion}" ]; then
 	gate_waited_secs=$(( $(date +%s) - gate_dispatched_at ))
 	gate_expired_detail=""
 	gate_expired_rw_evidence=""
+	gate_expired_watch_waits=""
+	gate_expired_repo_queued=""
 	if ! gate_expired_real="$(gate_wait_expired_real_failures "${gate_run_id}")"; then
 		gate_expired_detail="jobs_unreadable"
 	else
-		read -r gate_expired_real gate_expired_rw_evidence <<< "${gate_expired_real}"
+		read -r gate_expired_real gate_expired_rw_evidence gate_expired_watch_waits <<< "${gate_expired_real}"
+	fi
+	# Issue #10924 review: a gate stretched by its watched runs' runner wait
+	# shows its own job in_progress in a "Wait for" step; with runs queued in
+	# the repository, that is runner-wait evidence too (the incident shape of
+	# promote run 47965141027).
+	if [ -z "${gate_expired_detail}" ] && [ "${gate_expired_real}" = "0" ] && [ "${gate_expired_rw_evidence:-0}" = "0" ] \
+		&& gate_expired_repo_queued="$(gate_wait_expired_repo_queued "${gate_expired_watch_waits:-0}")"; then
+		echo "Gate run ${gate_run_id} has ${gate_expired_watch_waits} job(s) in a watched-run wait step and the repository has ${gate_expired_repo_queued} queued run(s): runner-wait evidence."
+		gate_expired_rw_evidence="${gate_expired_watch_waits}"
 	fi
 	if [ -n "${gate_expired_detail}" ]; then
 		:
@@ -2447,7 +2492,7 @@ if [ -z "${gate_conclusion}" ]; then
 		# The cancel is refused for a run that completed meanwhile (HTTP 409):
 		# one run read, only on this path.
 		gate_reread_state="$(timeout 20 gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${gate_run_id}" 2>/dev/null \
-			| jq -r --argjson id "${gate_run_id}" 'if type == "object" and .id == $id and .status == "completed" and ((.conclusion // "") | test("^[a-z_]+$")) then .conclusion + " " + (.head_sha // "") else empty end' 2>/dev/null || true)"
+			| jq -r --argjson id "${gate_run_id}" 'if type == "object" and .id == $id and .status == "completed" and ((.conclusion // "") | test("^[a-z_]+$")) and ((.head_sha // "") | test("^[0-9a-f]{40}$")) then .conclusion + " " + .head_sha else empty end' 2>/dev/null || true)"
 		if [ -n "${gate_reread_state}" ]; then
 			gate_conclusion="$(printf '%s' "${gate_reread_state}" | cut -d' ' -f1)"
 			gate_head_sha="$(printf '%s' "${gate_reread_state}" | cut -d' ' -f2)"
