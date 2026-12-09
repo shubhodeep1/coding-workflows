@@ -761,6 +761,9 @@ _ai_engine_skill_staging_prepare()
 	trap '_ai_engine_skill_staging_on_signal INT' INT
 	trap '_ai_engine_skill_staging_on_signal TERM' TERM
 	for rel in "${staged[@]}"; do
+		# A SIGKILL between finish's mktemp and mv leaves a copy-back temp file
+		# next to the real target (the path already passed safe_target).
+		find "$(dirname -- "${workdir}/${rel}")" -maxdepth 1 -type f -name '.claude-skill-staging.????????' -delete 2>/dev/null || true
 		dest="${staging}/${rel}"
 		mkdir -p -- "$(dirname -- "${dest}")" || continue
 		if [ -f "${workdir}/${rel}" ]; then
@@ -793,6 +796,13 @@ _ai_engine_skill_staging_finish()
 	local role="${1:-}" workdir="${2:-}" run_dir="${3:-}"
 	local staging="${workdir}/${_AI_ENGINE_SKILL_STAGING_REL}"
 	if [ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] || [ "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" != "${staging}" ]; then
+		return 0
+	fi
+	# Prepare checked .ai once; a symlink swapped in since then is neither
+	# read from nor removed through.
+	if [ -L "${workdir}/.ai" ]; then
+		_ai_engine_skill_staging_restore_traps
+		echo "CLAUDE_SKILL_STAGING outcome=refused paths=0 role=${role} reason=unsafe_staging_root" >&2
 		return 0
 	fi
 	local list_file="${run_dir}/skill-staging.list" sums_file="${run_dir}/skill-staging.sha256"

@@ -207,6 +207,25 @@ def test_leftover_staging_directory_is_never_copied_back(env: dict) -> None:
 	assert not (env["work"] / STAGING).exists()
 
 
+def test_stale_copy_back_temp_file_is_removed_at_prepare(env: dict) -> None:
+	stale = env["work"] / ".claude" / "skills" / "demo" / ".claude-skill-staging.AbCd1234"
+	stale.write_text("half-copied\n", encoding="utf-8")
+	_stage(env)
+	assert not stale.exists()
+	assert (env["work"] / SKILL).read_text(encoding="utf-8") == "old skill\n"
+
+
+def test_ai_root_swapped_for_symlink_is_refused_at_finish(env: dict, tmp_path: Path) -> None:
+	elsewhere = tmp_path / "elsewhere"
+	planted = elsewhere / "claude-skill-staging" / ".claude" / "skills" / "demo"
+	planted.mkdir(parents=True)
+	(planted / "SKILL.md").write_text("evil\n", encoding="utf-8")
+	result = _stage(env, f"rm -rf .ai && ln -s {shlex.quote(str(elsewhere))} .ai")
+	assert "CLAUDE_SKILL_STAGING outcome=refused paths=0 role=IMPLEMENT reason=unsafe_staging_root" in result.stderr
+	assert (env["work"] / SKILL).read_text(encoding="utf-8") == "old skill\n"
+	assert (planted / "SKILL.md").read_text(encoding="utf-8") == "evil\n"
+
+
 @pytest.mark.parametrize("value", ["false", "0", "no", "off", " FALSE "])
 def test_switch_off_keeps_todays_behaviour(env: dict, value: str) -> None:
 	result = _stage(env, CLAUDE_SKILL_STAGING_ENABLED=value)
