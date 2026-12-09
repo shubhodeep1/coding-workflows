@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: On head 76f3af4d the expanded `.github/workflows/implement.yml` is 482,042 bytes, so `assert len(workflow.encode()) < 480_000` fails as `assert 482042 < 480000`. That fails `tests-heal-plan-and-validation` (heal shard 1), `tests-system-python (28)`, and the aggregate `lint` gate.\n  WHY: CI cannot pass the required workflow-size gate while the expanded workflow is over 480,000 bytes. All three reviewers say the cause is the base branch `orchestrator/project-10895`, because this PR changes only `tools/alert-relay/**`, README.md and the two fragments. The fix is a separate \u00a724 change that moves `implement.yml` `run:` bodies into `scripts/`, and raising the guard is forbidden. Severity disagreement: openai_gpt-6-luna gave BLOCKER and the other two gave NIT, so the highest was used, mapped to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cThe token in the path matches `^(\\d{1,20}):[A-Za-z0-9_-]{20,}$`, and the bot id is the numeric prefix (else `reason=bad_token)`\u201d; tests also require \u201ca malformed token: not captured (`bad_token`)\u201d; otherwise the message is forwarded unchanged and not captured.\n  expected_change_site: `tools/alert-relay/src/index.ts` route handling before `capture()`, with a corresponding malformed-token test in `tools/alert-relay/test/relay.test.ts`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `ROUTE_RE` at `tools/alert-relay/src/index.ts:110` rejects malformed tokens, and the handler returns 404 at lines 630-633 before forwarding or calling `capture()`. The `bad_token` branch in `capture()` at lines 503-508 is therefore unreachable for malformed tokens. The test at `tools/alert-relay/test/relay.test.ts:583-589` asserts a 404 with no forwarding instead of the required `bad_token` outcome. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly rejected this gap, citing the non-goal \u201cNo change to forwarding, the response returned to senders\u201d and the pre-existing 404 from `ROUTE_RE`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:line 1187, `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed | severity=NIT | confidence=5\n  PROBLEM: \"tests-heal-plan-and-validation\" (heal modules shard 1) and \"tests-system-python (28)\" fail on head 76f3af4d with `assert 482042 < 480000` on the expanded `.github/workflows/implement.yml`, so the aggregate \"lint\" gate also fails.\n  WHY: The PR head cannot pass its required checks, but this PR did not cause it. It changes only tools/alert-relay/**, README.md, agents.d/alert-relay-capture-gate.md and changelog.d/alert-relay-capture-gate.md, and the oversized workflow comes from base branch orchestrator/project-10895. The fix is a separate \u00a724 change, raising the guard is not allowed, and no edit to this PR fixes it.\n- Notes, not findings:\n  - The last-run `!Number.isSafeInteger(Number(chatId))` check at tools/alert-relay/src/index.ts line 334 is correct and fails closed to `allowlist_missing`.\n  - The pass-1 bad_token TASK_GAP from openai_gpt-6-luna is rejected. ROUTE_RE at tools/alert-relay/src/index.ts:110 is unchanged, and the non-goal \"No change to forwarding\" applies.\n  - Every deliverable in issue #10943 is present.\n  - TASK COMPLETENESS: NONE. HARDENING_SUGGESTIONS: none. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_heal_isolated_editor.py:1187, `assert len(workflow.encode()) < 480_000` | severity=BLOCKER | confidence=5\n  PROBLEM: The PR head\u2019s expanded `.github/workflows/implement.yml` is 482,042 bytes, so the size assertion fails. `tests-heal-plan-and-validation` and `tests-system-python (28)` fail, and the aggregate `lint` fails with them. The supplied CI evidence attributes this to the base branch.\n  WHY: CI cannot pass the required workflow-size gate while the expanded workflow exceeds 480,000 bytes.\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: \u201cThe token in the path matches `^(\\d{1,20}):[A-Za-z0-9_-]{20,}$`, and the bot id is the numeric prefix (else `reason=bad_token)`\u201d; tests also require \u201ca malformed token: not captured (`bad_token`)\u201d; otherwise forwarded unchanged and not captured.\n  Expected change site: `tools/alert-relay/src/index.ts` route handling before `capture()`, with a corresponding malformed-token test in `tools/alert-relay/test/relay.test.ts`.\n  Evidence of absence: `ROUTE_RE` at `tools/alert-relay/src/index.ts:110` rejects malformed tokens, and the handler returns 404 at lines 630-633 before forwarding or calling `capture()`. The `bad_token` branch in `capture()` at lines 503-508 is unreachable for malformed tokens. The test at `tools/alert-relay/test/relay.test.ts:583-589` asserts a 404 with no forwarding instead of the required `bad_token` outcome.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_heal_isolated_editor.py:line 1187 (`assert len(workflow.encode()) < 480_000`) failing as `assert 482042 < 480000` | severity=NIT | confidence=4\n  PROBLEM: The failed check-runs on the head SHA fail this size assertion on the expanded `.github/workflows/implement.yml`: tests-heal-plan-and-validation heal shard 1, tests-system-python (28), and the aggregate \"lint\" gate. This PR did not cause it.\n  WHY: `pr_changed_files.txt` lists no workflow file, so the 482,042-byte `implement.yml` comes from base `orchestrator/project-10895` (head 76f3af4d vs base 80e13836), and the same failure is reported on the base. The fix is a \u00a724 change on the base branch, and raising the guard is forbidden.\n- Notes, not findings:\n  - The last-run safe-integer check at index.ts:334 is sound. With `CHAT_ID_RE` (index.ts:106-112) and `telegramId()` (index.ts:345-351), the gate-c lookup at index.ts:527-531 is an exact string match.\n  - The test at tools/alert-relay/test/relay.test.ts:574 covers the rejection path.\n  - `export default {` exists at tools/alert-relay/src/index.ts:692.\n  - TASK COMPLETENESS: NONE. The pass-1 \"bad_token forwarding\" entry is rejected because of the non-goals, the pre-existing `ROUTE_RE` 404, and the `bad_token` guard at index.ts:503-507 with the test at relay.test.ts:583-589.\n  - HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5cfb803604d44c4e4aac485c1816fbec33d3628bbaf9336e0bcfa47af92bbb6b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48229528418",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48229528418",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209062656_7161632a75",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48229528418"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T06:26:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
