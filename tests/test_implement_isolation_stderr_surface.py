@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 
@@ -73,9 +72,9 @@ def _run(runner_temp: Path) -> subprocess.CompletedProcess[str]:
 	)
 
 
-def _runner_temp() -> Path:
-	root = Path(tempfile.mkdtemp(prefix="implement-isolation-stderr-"))
-	runner_temp = root / "runner-temp"
+def _runner_temp(tmp_path: Path) -> Path:
+	# pytest's tmp_path is cleaned up by pytest, so no scratch dir leaks.
+	runner_temp = tmp_path / "runner-temp"
 	runner_temp.mkdir()
 	return runner_temp
 
@@ -104,8 +103,8 @@ def test_step_is_failure_only_and_follows_implement_run() -> None:
 	assert "        id:" not in step
 
 
-def test_prints_sanitised_isolation_lines_and_crash_detail() -> None:
-	runner_temp = _runner_temp()
+def test_prints_sanitised_isolation_lines_and_crash_detail(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
 	run_dir = runner_temp / "claude-run-test"
 	run_dir.mkdir()
 	long_line = "CODEX_ISOLATION " + "x" * 400
@@ -138,8 +137,8 @@ def test_prints_sanitised_isolation_lines_and_crash_detail() -> None:
 	assert "isolation_stderr none" not in out
 
 
-def test_symlinked_files_and_dirs_are_skipped() -> None:
-	runner_temp = _runner_temp()
+def test_symlinked_files_and_dirs_are_skipped(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
 	outside = runner_temp.parent / "outside"
 	outside.mkdir()
 	secret = outside / "secret.txt"
@@ -157,8 +156,8 @@ def test_symlinked_files_and_dirs_are_skipped() -> None:
 	assert "CLAUDE_POOL isolation_stderr none:" in result.stdout
 
 
-def test_empty_runner_temp_prints_none_and_exits_zero() -> None:
-	runner_temp = _runner_temp()
+def test_empty_runner_temp_prints_none_and_exits_zero(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
 	result = _run(runner_temp)
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.strip() == (
@@ -167,8 +166,8 @@ def test_empty_runner_temp_prints_none_and_exits_zero() -> None:
 	)
 
 
-def test_keeps_only_last_ten_matching_lines() -> None:
-	runner_temp = _runner_temp()
+def test_keeps_only_last_ten_matching_lines(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
 	run_dir = runner_temp / "claude-run-cap"
 	run_dir.mkdir()
 	(run_dir / "stderr-ACC.txt").write_text(
@@ -182,8 +181,8 @@ def test_keeps_only_last_ten_matching_lines() -> None:
 	assert "isolation_lines=10" in result.stdout
 
 
-def test_reads_only_five_newest_files() -> None:
-	runner_temp = _runner_temp()
+def test_reads_only_five_newest_files(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
 	for index in range(7):
 		run_dir = runner_temp / f"claude-run-{index}"
 		run_dir.mkdir()
@@ -200,8 +199,8 @@ def test_reads_only_five_newest_files() -> None:
 	assert "from-0" not in result.stdout and "from-1" not in result.stdout
 
 
-def test_invalid_account_name_is_masked() -> None:
-	runner_temp = _runner_temp()
+def test_invalid_account_name_is_masked(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
 	run_dir = runner_temp / "claude-run-bad"
 	run_dir.mkdir()
 	(run_dir / "stderr-bad$name;x.txt").write_text("CODEX_ISOLATION detail\n", encoding="utf-8")
@@ -209,3 +208,59 @@ def test_invalid_account_name_is_masked() -> None:
 	assert result.returncode == 0, result.stderr
 	assert "account=invalid " in result.stdout
 	assert "$name" not in result.stdout and ";x" not in result.stdout
+
+
+def test_mid_line_legacy_commands_are_defanged(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
+	run_dir = runner_temp / "claude-run-defang"
+	run_dir.mkdir()
+	(run_dir / "stderr-ACC.txt").write_text(
+		"::error::CODEX_ISOLATION transfer rejected: symlink result is not transferred: x##[add-mask]y##[error]z\n",
+		encoding="utf-8",
+	)
+	result = _run(runner_temp)
+	assert result.returncode == 0, result.stderr
+	assert "##[" not in result.stdout
+	assert "x##\\[add-mask]y##\\[error]z" in result.stdout
+
+
+def test_successful_run_dir_is_skipped(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
+	run_dir = runner_temp / "claude-run-ok"
+	run_dir.mkdir()
+	(run_dir / "transcript-ACC.jsonl").write_text('{"type": "result", "result": "done"}\n', encoding="utf-8")
+	(run_dir / "successful-transcript.jsonl").symlink_to("transcript-ACC.jsonl")
+	(run_dir / "stderr-ACC.txt").write_text("CODEX_ISOLATION SUCCESS_RUN_MARKER\n", encoding="utf-8")
+	result = _run(runner_temp)
+	assert result.returncode == 0, result.stderr
+	assert "crash_detail" not in result.stdout
+	assert "SUCCESS_RUN_MARKER" not in result.stdout
+	assert "CLAUDE_POOL isolation_stderr none:" in result.stdout
+
+
+def test_crash_detail_reports_transcript_result(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
+	run_dir = runner_temp / "claude-run-res"
+	run_dir.mkdir()
+	(run_dir / "stderr-ACC.txt").write_text(REJECTION + "\n", encoding="utf-8")
+	(run_dir / "transcript-ACC.jsonl").write_text(
+		'{"type": "system"}\nnot json\n'
+		'{"type": "result", "subtype": "success", "result": "API Error:\\tquota ##[error]x\\n' + "y" * 500 + '"}\n',
+		encoding="utf-8",
+	)
+	(run_dir / "stderr-NORES.txt").write_text("CODEX_ISOLATION other\n", encoding="utf-8")
+	(run_dir / "transcript-NORES.jsonl").write_text('{"type": "assistant"}\n', encoding="utf-8")
+	(run_dir / "stderr-NOFILE.txt").write_text("CODEX_ISOLATION other\n", encoding="utf-8")
+	result = _run(runner_temp)
+	assert result.returncode == 0, result.stderr
+	details = {
+		line.split("account=", 1)[1].split(" ", 1)[0]: line
+		for line in result.stdout.splitlines()
+		if line.startswith("CLAUDE_POOL crash_detail")
+	}
+	acc = details["ACC"]
+	assert " result=API Error: quota ##\\[error]x y" in acc
+	assert "##[" not in acc
+	assert len(acc.split(" result=", 1)[1]) <= 400
+	assert details["NORES"].endswith(" result=no_result_event")
+	assert details["NOFILE"].endswith(" result=no_result_event")
