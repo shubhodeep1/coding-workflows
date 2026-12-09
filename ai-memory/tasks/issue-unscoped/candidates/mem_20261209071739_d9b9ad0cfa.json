@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_plan_commands_integration_branch_model.py:44-68 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The drift tolerance added by the last run applies only to the parity test (lines 44-52). The two phrase tests (test_no_production_direct_claim_without_integration_branch and test_no_per_phase_production_safe_requirement, lines 54-68) are parametrized over ALL_FILES, which includes the live `.claude/commands/` copies, and neither has a skip.\n  WHY: Take a future PR that edits only `workflow-templates/.claude/commands/{write-plan,implement-plan-ai,apply-analysis}.md`. `pending_template_paths` returns those commands, so the parity test skips. The phrase assertions still run against the stale live text (\"Every merge lands directly in production ... ships each phase as its own PR\", \"Independently mergeable\", \"Production-safe at merge\") and fail, so CI still fails for the template-only PR the fix was meant to unblock. The source severity was MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue goal: \"All six files (three commands, two copies each) describe the real model: phase PRs merge into the project's integration branch after review and CI; after every wave passes validation and the security pass, one final PR carries the project to the default branch.\"\n  expected_change_site: Introductory paragraphs of `.claude/commands/implement-plan-ai.md` line 1 and `.claude/commands/apply-analysis.md` line 1, plus their `workflow-templates/.claude/commands/` twins\n  confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The four handoff-command paragraphs say \"ships each phase as its own PR into the project's integration branch, then one final PR to the default branch\". They leave out the \"after review and CI\" condition on phase merges and the \"after every wave passes validation and the security pass\" condition on the final PR. Only the two `.claude/commands/write-plan.md` copies carry both qualifiers. z-ai_glm-5_3-flash notes that the issue's Approach section specifies the implemented wording verbatim for these files, so this is a goal-vs-approach shortfall, not a missed hunk. anthropic_claude-opus-5_5 rejected this gap: the issue's Approach section gives the exact wording, the PR uses it word for word in all four copies, and the gate detail is required only in the write-plan.md copies. Both flagging reviewers rated it severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAll six files\u201d describe phase PRs merging into the integration branch after review and CI, followed by one final PR after every wave passes validation and the security pass.\n  Expected change site: The introductory descriptions in `.claude/commands/implement-plan-ai.md` and `.claude/commands/apply-analysis.md`, plus their `workflow-templates/.claude/commands/` copies.\n  Evidence of absence: Those four descriptions say phase PRs go to the integration branch and then one final PR goes to the default branch, but omit the review/CI condition and the validation/security gates. The corresponding `.claude/commands/write-plan.md` copies include those details; the four handoff-command descriptions do not.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_plan_commands_integration_branch_model.py:lines 44-52 (test_six_files_are_template_parity_pairs skip) vs lines 54-68 (test_no_production_direct_claim_without_integration_branch, test_no_per_phase_production_safe_requirement) | severity=MAJOR | confidence=4\n  PROBLEM: The last run's drift tolerance applies only to the parity test. The phrase tests are parametrized over ALL_FILES, which includes the live `.claude/commands/` copies, and have no skip. A stale live copy therefore still fails on the old wording (\"Every merge lands directly in production ... ships each phase as its own PR\", \"Independently mergeable\" / \"Production-safe at merge\").\n  WHY: On any future PR that edits only `workflow-templates/.claude/commands/{write-plan,implement-plan-ai,apply-analysis}.md`, `pending_template_paths` returns those three commands and the parity test skips. The phrase assertions still run against the unchanged pre-PR live text and raise, which defeats the purpose of the fix.\n- TASK_GAP\n  Requirement: Issue goal: \"All six files (three commands, two copies each) describe the real model: phase PRs merge into the project's integration branch after review and CI; after every wave passes validation and the security pass, one final PR carries the project to the default branch.\"\n  Expected change site: Introductory paragraphs of `.claude/commands/implement-plan-ai.md` line 1 and `.claude/commands/apply-analysis.md` line 1, plus their `workflow-templates/.claude/commands/` twins.\n  Evidence of absence: The four handoff-command paragraphs say \"ships each phase as its own PR into the project's integration branch, then one final PR to the default branch\". They leave out the \"after review and CI\" and \"after every wave passes validation and the security pass\" qualifiers; only the two write-plan.md copies carry both. The issue's own Approach section specifies the implemented wording verbatim, so this is a goal-vs-approach shortfall, not a missed hunk.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "11d1869688949881b8baf95d02986b73f021ff92d7e598c73da8115d8d4ff606",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10994,
+    "run_id": "48238628559",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48238628559",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209071739_d9b9ad0cfa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10994,
+    "run_id": "48238628559"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T07:17:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
