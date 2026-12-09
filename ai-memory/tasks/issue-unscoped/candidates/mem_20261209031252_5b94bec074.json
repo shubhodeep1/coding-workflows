@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:39648-39671 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When the local jq/mv state write fails (JUDGE_RESUME_STATE_WRITE_OK=false), the /judge_resume handler still runs post_state_comment on the unchanged state, posts the \"Project resumed\" comment claiming the counter was reset, sends tg_notify, and sets PROJECT_STATUS=\"in_progress\", while STATE_FILE keeps status=failed and the capped total.\n  WHY: The poller processes a resume that was never durably recorded, and operators are told the cap was reset when it was not. Severity disagreement: opus-5_5 rated NIT (the fall-through predates this PR and the trigger is rare), luna and glm-5_3-flash rated MAJOR; the highest is used.\n- scripts/orchestrate_poll_process.sh:39653-39661 | severity=medium | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The outcome=write_failed elif and its comment (\"a later state write in this tick can still save it\"; also in README.md and agents.d/10912-judge-resume-integration-cap-reset.md) cover only the case where post_state_comment fails after a good local write. The branch is also reached when the jq/mv write fails, so the reset was never applied locally and no later write can save it. The two failure modes cannot be told apart in the log.\n  WHY: Operators and log parsers get a write_failed outcome whose stated cause and recovery did not occur. Severity disagreement: opus-5_5 and glm-5_3-flash rated NIT, and luna rated NIT for the elif firing on a post_state_comment failure. The ledger records medium as the highest. Opus's NIT on this comment is folded into the first entry's disagreement note.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:39649-39671 | severity=NIT | confidence=3\n  PROBLEM: The last run routed a failed local jq/mv write into the existing outcome=write_failed elif, whose comment (39658-39660) describes only the post_state_comment failure. On this path STATE_FILE is unchanged, so no later write can save the reset. The handler also still runs post_state_comment, still posts the unconditional \"Project resumed\" comment saying the counter was reset, and still sets PROJECT_STATUS=in_progress.\n  WHY: Operators are told the cap was reset when it was not, and the resume can be dropped without a retry. The trigger is rare (a jq/mv failure) and the fall-through predates this PR, hence NIT.\n- HARDENING_SUGGESTIONS: scripts/orchestrate_poll_process.sh 39650-39671. When JUDGE_RESUME_STATE_WRITE_OK=false, warn, print outcome=write_failed, and skip post_state_comment, post_tracking_comment, tg_notify and the PROJECT_STATUS change. Fix the elif comment. About 8-10 lines. HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS: NONE. All four PR deliverables are present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:39648-39671 | severity=MAJOR | confidence=4\n  PROBLEM: When the local jq/mv state write fails, the handler records JUDGE_RESUME_STATE_WRITE_OK but continues the resume path unconditionally.\n  WHY: STATE_FILE remains failed with the capped count, yet the handler calls post_state_comment, posts a \"Project resumed\" comment, and sets PROJECT_STATUS=\"in_progress\", so the poller processes a resume that was not durably recorded.\n- scripts/orchestrate_poll_process.sh:39653-39661 | severity=NIT | confidence=4\n  PROBLEM: The outcome=write_failed branch also runs when post_state_comment fails even though the local jq/mv state write succeeded.\n  WHY: A state-comment posting failure is logged as a local state-write failure, contrary to the documented meaning of write_failed, and operators cannot tell the two paths apart.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:39648-39671 | severity=MAJOR | confidence=4\n  PROBLEM: The new flag gates only the outcome=reset log line. When the jq/mv write fails, STATE_FILE is unchanged, yet the handler still posts the \"Project resumed\" comment with \"reset (10 -> 0)\" (RESUME_SUMMARY built at 39629), sends the success tg_notify at 39669, and sets PROJECT_STATUS=\"in_progress\" at 39671. The elif comment at 39657-39661 is also wrong for this path.\n  WHY: The tracking issue reports a reset that never happened. The tick can re-enter heal_integration_branch_conflict against the still-capped state and re-terminalize the project in the same tick.\n- scripts/orchestrate_poll_process.sh:39653-39661 (also README.md:579, agents.d/10912-judge-resume-integration-cap-reset.md) | severity=NIT | confidence=4\n  PROBLEM: The elif fires for two failure modes: (a) the jq/mv write succeeded but post_state_comment failed, and (b) the jq/mv write failed. The comment and the documented write_failed contract match neither exactly.\n  WHY: Log parsers and operators keyed on the contractual outcome vocabulary get a write_failed whose stated cause did not occur, and the two modes cannot be distinguished.\n- HARDENING_SUGGESTIONS: (1) scripts/orchestrate_poll_process.sh 39653-39671. On JUDGE_RESUME_STATE_WRITE_OK=false, skip post_tracking_comment and tg_notify, or reword them, and leave PROJECT_STATUS=\"failed\". About 6 lines. (2) scripts/orchestrate_poll_process.sh 39657-39661. Rewrite the elif comment to name both modes and align the README and agents.d wording. About 6 lines. HARDENING_RISK_SCORE: 3\n- TASK COMPLETENESS: NONE. All PR deliverables are present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f6cbdc9501904d15c9d33a5cb8cd15a15b05bab9e59f4c36ab5767afa95b9f49",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10981,
+    "run_id": "48206098531",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48206098531",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209031252_5b94bec074",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10981,
+    "run_id": "48206098531"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T03:12:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
