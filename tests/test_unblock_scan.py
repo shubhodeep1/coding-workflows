@@ -1079,3 +1079,51 @@ def test_security_audit_tracker_skip_honours_kill_switch(monkeypatch: pytest.Mon
 	monkeypatch.setenv("SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED", "")
 	on = _select([_item(3576, ["ai:blocked", "ai:security-audit"])], {"3576": _details("ai:blocked", 10)})
 	assert on["skipped"]["security_audit_tracker"] == 1
+
+
+# --- issue #11007: a pending heal release wait is held, not re-dispatched ------
+
+def _heal_wait_comment(since_hours_ago: float, login: str = BOT, phase: str = "implement") -> dict:
+	payload = {"kind": "release", "repo": "shubhodeep1/coding-workflows", "fix_sha": "f" * 40, "phase": phase,
+		"pin": "a" * 40, "since": _iso(since_hours_ago), "source": "heal_already_fixed"}
+	body = f"Waiting on release: fix `{'f' * 12}` is on `stable`.\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+	return {"login": login, "body": body, "created_at": _iso(since_hours_ago)}
+
+
+def test_pending_heal_release_wait_is_skipped() -> None:
+	search = [_item(994, ["ai:needs-human", "ai:waiting-on-dependency"])]
+	details = {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])}
+	result = _select(search, details)
+	assert result["dispatch"] == [] and result["skipped"] == {"heal_release_wait": 1}
+
+
+def test_heal_release_wait_skip_ends_on_handoff_age_label_or_other_phase() -> None:
+	issue = [{"item": 994, "kind": "issue"}]
+	labels = ["ai:needs-human", "ai:waiting-on-dependency"]
+	# A later /approved from any other login counts (the window has no association).
+	handoff = {"login": "someone", "body": "/approved", "created_at": _iso(2)}
+	assert _select([_item(994, labels)], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24), handoff])})["dispatch"] == issue
+	# A wait past DEPENDENCY_WAIT_ESCALATE_DAYS (default 7) keeps today's behaviour.
+	assert _select([_item(994, labels)], {"994": _details("ai:needs-human", 200, [_heal_wait_comment(24 * 8)])})["dispatch"] == issue
+	# Without the wait label the scan dispatches; the judge reads the events.
+	assert _select([_item(994, ["ai:needs-human"])], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])})["dispatch"] == issue
+	# A forged marker from another login never holds the item.
+	assert _select([_item(994, labels)], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24, login="mallory")])})["dispatch"] == issue
+	# The item moved to another phase (an implement wait, now in clarification).
+	moved = labels + ["ai:clarification"]
+	assert _select([_item(994, moved)], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])})["dispatch"] == issue
+	# Pull requests are never checked.
+	assert _select([_item(994, labels, pr=True)], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])})["dispatch"] == [{"item": 994, "kind": "pr"}]
+
+
+def test_heal_release_wait_skip_is_off_without_orchestrate_lib(tmp_path: Path) -> None:
+	scripts = Path(SCRIPT).parent
+	for name in ("unblock_scan.py", "unblock_ledger.py"):
+		(tmp_path / name).write_text((scripts / name).read_text(encoding="utf-8"), encoding="utf-8")
+	spec = importlib.util.spec_from_file_location("unblock_scan_no_heal_lib", tmp_path / "unblock_scan.py")
+	isolated = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(isolated)
+	result = isolated.select([_item(994, ["ai:needs-human", "ai:waiting-on-dependency"])],
+		{"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])}, [], [], BOT, NOW,
+		dt.timedelta(minutes=30), dt.timedelta(hours=6), dt.timedelta(minutes=60), 5)
+	assert result["dispatch"] == [{"item": 994, "kind": "issue"}]
