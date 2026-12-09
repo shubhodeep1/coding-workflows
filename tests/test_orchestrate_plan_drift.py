@@ -651,6 +651,10 @@ def test_command_files_guard() -> None:
 	assert "-f ref=<plan branch> -f pr_number=<plan PR>" in block
 	assert "**Fail closed.**" in block and "do **not** dispatch the orchestrator" in block
 	assert "`high` or `critical`" in block and "45 minutes" in block
+	# A capacity-deferred or switched-off audit also concludes success: the guard
+	# needs positive evidence in the run log that the audit ran.
+	assert "**Check that it audited.**" in block and "AI_ENGINE_CAPACITY_WAIT role=SECURITY_AUDIT outcome=deferred" in block
+	assert "security-audit: SECURITY_AUDIT_ENABLED=" in block and "security-audit: tracker=#<n> findings=<n>" in block
 	assert "Security audit: <audit run url>" in text
 	assert "also approves the plan security-audit dispatch of step 5a" in text
 	assert "plan security-audit dispatch of `/implement-plan-ai` step 5a" in CMD_CLAUDE.read_text(encoding="utf-8")
