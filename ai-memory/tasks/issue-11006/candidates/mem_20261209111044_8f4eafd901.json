@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11006,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11006\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11009\",\"pr_number\":11009,\"branch\":\"ai/issue-11006\",\"run_id\":\"48269378068\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48269378068\",\"changed_files\":[\".github/workflows/plan.yml\",\"agents.d/11006-plan-wip-cap-helper-resolution.md\",\"agents.d/pipeline-wip-cap.md\",\"changelog.d/11006-plan-wip-cap-helper-resolution.md\",\"scripts/orchestrate_poll_process.sh\",\"scripts/plan_base_ci_gate.sh\",\"scripts/stage_support_for_phase.sh\",\"tests/test_plan_base_ci_gate.py\"]}",
+  "fingerprint": "a7989edd4184499ec49b95940d413c8b62a9e92d89c9498f324f2992aacdb0fc",
+  "lineage": {
+    "issue_number": 11006,
+    "parent_ids": [],
+    "pr_number": 11009,
+    "run_id": "48269378068",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48269378068",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11009"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261209111044_8f4eafd901",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11006,
+    "level": "run",
+    "pr_number": 11009,
+    "run_id": "48269378068"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11006: https://github.com/shubhodeep1/coding-workflows/pull/11009",
+  "timestamps": {
+    "created_at": "2026-12-09T11:10:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
