@@ -105,6 +105,14 @@ Inputs:
                           Workflow-heal plans (#7444): approve only when every
                           path the plan lists is inside the verified heal
                           scope (one path per line). Never writes a grant.
+  --lint-grant --issue-body-file PATH
+                          #10996: print one `SCOPE_GRANT_GLOB path=<entry>
+                          prefix=<prefix>` line per files_touched entry that is
+                          a glob over an automation prefix, so clarify can warn
+                          the author before the plan gate holds with
+                          path_not_granted. Advisory only: it never widens what
+                          a glob grants (automation paths still need exact
+                          grants), makes no API calls and always exits 0.
 
 Output:
   stdout — the out-of-scope staged paths, one per line (empty when none).
@@ -226,6 +234,13 @@ LOCKFILE_BASENAMES = frozenset(
 )
 
 _GLOB_CHARS = ("*", "?", "[")
+
+# #10996 files_touched glob-grant lint (--lint-grant). Entries are reduced to
+# the same character set the plan hold comment's jq gsub keeps, and capped,
+# because they come from the untrusted issue body and end up in a comment.
+FILES_TOUCHED_GLOB_LINT_MAX_ENTRIES = 50
+FILES_TOUCHED_GLOB_LINT_ENTRY_MAX_CHARS = 200
+_GLOB_LINT_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._/*?\[\]-]")
 
 # Data paths auto-allowed alongside lockfiles (stuck-states P7a, Refs #8291):
 # a changelog fragment or a test fixture the files_touched list forgot should
@@ -361,6 +376,43 @@ def normalize_allowlist(entries: list[str]) -> list[str]:
 
 def is_automation_path(path: str) -> bool:
 	return normalize_path(path).split("/", 1)[0].lower() in AUTOMATION_PATH_PREFIXES
+
+
+def files_touched_glob_grant_findings(issue_body: str) -> list[tuple[str, str]]:
+	"""Return (entry, prefix) for each files_touched glob over an automation prefix.
+
+	#10996: a glob never counts as a trusted exact grant for an automation
+	path, so a plan touching files under it is held with path_not_granted.
+	This lint only reports such entries; it never widens what a glob grants.
+	An entry is flagged when it contains a glob character and either its first
+	segment is an automation prefix (`scripts/**`), or its first segment is
+	itself a wildcard matching one or more prefixes (`**`, `.git*/**`); the
+	prefix is then those matches, comma-joined in AUTOMATION_PATH_PREFIXES
+	order. No API calls, no file writes.
+	"""
+	entries = normalize_allowlist(extract_files_touched(issue_body or "") or [])
+	findings: list[tuple[str, str]] = []
+	for entry in entries:
+		if len(findings) >= FILES_TOUCHED_GLOB_LINT_MAX_ENTRIES:
+			break
+		if not any(ch in entry for ch in _GLOB_CHARS):
+			continue
+		first_segment = entry.split("/", 1)[0].lower()
+		if is_automation_path(entry):
+			prefix = first_segment
+		elif any(ch in first_segment for ch in _GLOB_CHARS):
+			matched = [name for name in AUTOMATION_PATH_PREFIXES if fnmatch.fnmatchcase(name, first_segment)]
+			if not matched:
+				continue
+			prefix = ",".join(matched)
+		else:
+			continue
+		# The prefix comes from AUTOMATION_PATH_PREFIXES, never from the body.
+		safe_entry = _GLOB_LINT_UNSAFE_RE.sub("", entry)[:FILES_TOUCHED_GLOB_LINT_ENTRY_MAX_CHARS]
+		if not safe_entry:
+			continue
+		findings.append((safe_entry, prefix))
+	return findings
 
 
 def files_touched_block_state(text: str) -> tuple[str, list[str]]:
@@ -2683,7 +2735,15 @@ def main(argv: list[str] | None = None) -> int:
 		help="#10735: print decision scope grant markers for --decisions-file (and --render-file); always exit 0")
 	parser.add_argument("--decisions-file", default="")
 	parser.add_argument("--render-file", default="")
+	parser.add_argument("--lint-grant", action="store_true",
+		help="#10996: print SCOPE_GRANT_GLOB lines for files_touched globs over automation prefixes; always exit 0")
 	args = parser.parse_args(argv)
+	if args.lint_grant:
+		# Advisory and fail open: a missing or unreadable body prints nothing.
+		body = _read_text_file(args.issue_body_file) if args.issue_body_file else ""
+		for entry, prefix in files_touched_glob_grant_findings(body):
+			sys.stdout.write(f"SCOPE_GRANT_GLOB path={entry} prefix={prefix}\n")
+		return EXIT_IN_SCOPE
 	if args.decision_scope_grant_markers:
 		try:
 			decisions = json.loads(_read_text_file(args.decisions_file))
