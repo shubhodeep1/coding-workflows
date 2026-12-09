@@ -3909,6 +3909,27 @@ class LeaseSecurityFragmentPriority(unittest.TestCase):
 		self.assertEqual(sum("/pulls/9/files" in c for c in h.calls), 0, h.calls)
 		self.assertNotIn("MERGE_LEASE_PRIORITY", res.stdout)
 
+	def test_failed_prefetch_does_not_repeat_the_files_read(self) -> None:
+		# A failed prefetch read fails the paths read too (pr_files_failed,
+		# fail open) without a second retried read: the same number of
+		# /pulls/9/files calls as with the prefetch off.
+		def run(labels: str) -> tuple[str, int]:
+			st = {"pulls": [_pull(8), _pull(9)], "labels": {}, "files": {"9": [_fragment(SEC_PATCH)]},
+				"compare": {"ahead_by": 0, "files": [], "commits": []}, "fail": ["pulls/9/files"]}
+			_seed_lease(st, _record(8, paths="shared.py"))
+			h = _Harness(st)
+			res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n"
+				f"_merge_lease_gate 9 main {HEAD} merge; echo \"rc=$? outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON\"",
+				{"MERGE_TRAIN_PRIORITY_LABELS": labels})
+			return res.stdout + res.stderr, sum("/pulls/9/files" in c for c in h.calls)
+		out_on, reads_on = run("ai:workflow-heal,ai:security,ai:priority")
+		out_off, reads_off = run("ai:priority")
+		self.assertIn("rc=0 outcome=unavailable reason=pr_files_failed", out_on)
+		self.assertIn("rc=0 outcome=unavailable reason=pr_files_failed", out_off)
+		self.assertGreater(reads_off, 0)
+		self.assertEqual(reads_on, reads_off, (out_on, out_off))
+		self.assertNotIn("MERGE_LEASE_PRIORITY", out_on)
+
 	def _scan(self, payload: str) -> str:
 		# Unparseable input may make jq exit non-zero; the caller treats any
 		# output but `0` / `1` as unknown, so only stdout is the contract.
