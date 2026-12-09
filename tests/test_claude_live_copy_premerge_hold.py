@@ -948,6 +948,30 @@ def test_lease_gate_hold_seeds_a_missing_lease_record_so_the_tick_reaches_the_wa
 		assert (seeded in out) == (name == "seeded"), (name, out)
 		assert ("METRIC seeded claude_live_copy_unknown" in out) == (name == "seeded"), (name, out)
 		assert ("Could not create the merge lease record on main" in out) == (name == "failed"), (name, out)
+		# A failed write (not a lost race) is tried once more after a re-read.
+		assert out.count("READ") == out.count("CAS") == (2 if name == "failed" else 1), (name, out)
+		assert out.count("Could not create the merge lease record") <= 1, (name, out)
+
+
+def test_lease_gate_hold_seed_retries_a_failed_write_once(tmp_path: Path) -> None:
+	# A transient write error on the only seed attempt would leave the labelled
+	# waiter unreachable (no lease ref for the tick, the sweep skips the label).
+	body = (
+		"REC_PR=; REC_HEAD=; REC_ROWS=''\n" + RELEASE_STUBS
+		+ "_merge_lease_read() { echo READ; MERGE_LEASE_SHA=''; MERGE_LEASE_TREE=''; MERGE_LEASE_STATE=''; MERGE_LEASE_PR='';"
+		" MERGE_LEASE_HEAD=''; MERGE_LEASE_SKIPS=''; MERGE_LEASE_REDISPATCHED=''; MERGE_LEASE_HOLDER_ALL_ROWS='';"
+		" MERGE_LEASE_HOLDER_ROWS=''; MERGE_LEASE_HOLDER_COUNT=0; return 2; }\n"
+		+ "CAS_RC_FILE=\"${FAKE_GH_DIR}/cas_rc\"; echo 1 > \"${CAS_RC_FILE}\"\n"
+		+ "_merge_lease_cas_commit() { local rc; rc=\"$(cat \"${CAS_RC_FILE}\")\"; echo 0 > \"${CAS_RC_FILE}\"; echo CAS;"
+		" printf '%s\\n' \"$2\" > \"${FAKE_GH_DIR}/cas.txt\"; return \"${rc}\"; }\n"
+		+ "_gate 1\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert "gate=1 outcome=wait reason=claude_live_copy_hold blocker=- pr=-" in out, (out, result["stderr"])
+	assert out.count("READ") == 2 and out.count("CAS") == 2, out
+	assert out.count("outcome=seeded reason=claude_live_copy_hold") == 1, out
+	assert "Could not create the merge lease record" not in out, out
 
 
 FAKE_GIT_REMOTE_ADD_FAILS = textwrap.dedent(

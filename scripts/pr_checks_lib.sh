@@ -1249,8 +1249,12 @@ _merge_lease_release_hold_holder()
 			# entry; `pr=` empty parses as released) through the create path a
 			# first acquire uses: the tick then reaches the waiter like any other
 			# and its apply-mode eligibility re-runs the hold. A lost create race
-			# (3) means the ref exists now. Fail-open: a failed write only warns.
-			# API: at most 3 calls, once per base (the ref then exists).
+			# (3) means the ref exists now. A failed write (1) is tried once more
+			# after a re-read (the loop's second attempt): one transient API error
+			# would otherwise leave the labelled waiter where neither the tick nor
+			# the sweep reaches it. Fail-open: a second failure only warns.
+			# API: at most 3 calls per write attempt (two attempts at most), once
+			# per base (the ref then exists).
 			rhh_rc=0
 			_merge_lease_write "${rhh_base}" released "" "" "" || rhh_rc=$?
 			if [ "${rhh_rc}" -eq 0 ]; then
@@ -1259,6 +1263,7 @@ _merge_lease_release_hold_holder()
 				# would fall back to MERGE_LEASE_PR).
 				_merge_lease_metric seeded "${rhh_base}" "${rhh_pr}" "${rhh_mode}" "${rhh_reason}" "" "" - || true
 			elif [ "${rhh_rc}" -ne 3 ]; then
+				[ "${rhh_attempt}" -eq 2 ] || continue
 				echo "::warning::Could not create the merge lease record on ${rhh_base} for waiting PR #${rhh_pr} (${rhh_reason}); the merge-train tick reaches this base only once a lease record exists there."
 			fi
 			return 0
