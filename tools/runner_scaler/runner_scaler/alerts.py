@@ -76,9 +76,13 @@ def relay_post(url: str, body: Any, headers: dict[str, str], *, timeout: float =
 				pass
 			return int(status)
 	except urllib.error.HTTPError as exc:
-		if _relayed(exc.headers):
-			return int(exc.code)
-		return None
+		try:
+			if _relayed(exc.headers):
+				return int(exc.code)
+			return None
+		finally:
+			# Release the error response's socket on both paths.
+			exc.close()
 	except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError):
 		# HTTPException covers IncompleteRead / BadStatusLine, which are not OSError.
 		return None
@@ -110,10 +114,16 @@ class Alerter:
 			return True
 		body = {"chat_id": self.chat_id, "text": f"Runner scaler: {text}", "disable_web_page_preview": True}
 		if self.relay_url.startswith("https://"):
+			relay_headers = {"X-Alert-Source": RELAY_SOURCE, "X-Alert-Level": RELAY_LEVEL}
+			# Shared sender rule: X-Alert-Run-Url only when all three are set
+			# (normally unset where the scaler runs as a DigitalOcean app).
+			run_parts = [os.environ.get(name, "").strip() for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID")]
+			if all(run_parts):
+				relay_headers["X-Alert-Run-Url"] = f"{run_parts[0]}/{run_parts[1]}/actions/runs/{run_parts[2]}"
 			status = self.relay(
 				f"{self.relay_url}/bot{self.bot_token}/sendMessage",
 				body,
-				{"X-Alert-Source": RELAY_SOURCE, "X-Alert-Level": RELAY_LEVEL},
+				relay_headers,
 			)
 			if status is not None:
 				if status >= 300:

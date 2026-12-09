@@ -159,7 +159,9 @@ def _relay_alerter(clock: Clock, relay_result, *, relay_url: str | None = "https
 	return alerter, lines, sent, relayed
 
 
-def test_alert_relay_final_success_skips_the_direct_send() -> None:
+def test_alert_relay_final_success_skips_the_direct_send(monkeypatch: pytest.MonkeyPatch) -> None:
+	for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"):
+		monkeypatch.delenv(name, raising=False)
 	alerter, lines, sent, relayed = _relay_alerter(Clock(), 200)
 	assert alerter.alert("k", "x")
 	assert sent == []
@@ -168,6 +170,30 @@ def test_alert_relay_final_success_skips_the_direct_send() -> None:
 	assert body == {"chat_id": "42", "text": "Runner scaler: x", "disable_web_page_preview": True}
 	assert headers == {"X-Alert-Source": "shubhodeep1/coding-workflows/runner-scaler", "X-Alert-Level": "CRITICAL"}
 	assert "SECRET-BOT" not in json.dumps(lines)
+
+
+@pytest.mark.parametrize("missing", [None, "GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"])
+def test_alert_relay_run_url_header_only_when_all_three_are_set(monkeypatch: pytest.MonkeyPatch, missing: str | None) -> None:
+	monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+	monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+	monkeypatch.setenv("GITHUB_RUN_ID", "9")
+	if missing:
+		monkeypatch.setenv(missing, "")
+	alerter, lines, sent, relayed = _relay_alerter(Clock(), 200)
+	assert alerter.alert("k", "x")
+	headers = relayed[0][2]
+	if missing:
+		assert "X-Alert-Run-Url" not in headers
+	else:
+		assert headers["X-Alert-Run-Url"] == "https://github.com/o/r/actions/runs/9"
+	assert headers["X-Alert-Source"] == "shubhodeep1/coding-workflows/runner-scaler"
+
+
+def test_relay_post_closes_http_error_response() -> None:
+	for headers, want in (({"X-Alert-Relay": "1"}, 400), ({}, None)):
+		err = _http_error(400, b"{}", headers)
+		assert relay_post("https://r", {}, {}, opener=_raise(err)) == want
+		assert err.fp is None or err.fp.closed
 
 
 def test_alert_relay_final_telegram_error_is_not_resent() -> None:
