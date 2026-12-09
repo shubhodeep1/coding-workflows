@@ -173,7 +173,7 @@ def _env(tmp_path: Path, mode: str | None, **overrides: str) -> tuple[dict, Path
 	workspace = tmp_path / "ws"
 	workspace.mkdir(exist_ok=True)
 	env = {k: v for k, v in os.environ.items() if not k.startswith(
-		("TG_", "ALERT_MSG_LEVEL", "_TG_", "_ALERT_", "GH_", "GITHUB_", "SUPPORT_ROOT_DIR", "RUNNER_"))}
+		("TG_", "ALERT_MSG_LEVEL", "ALERT_INBOX_", "_TG_", "_ALERT_", "GH_", "GITHUB_", "SUPPORT_ROOT_DIR", "RUNNER_"))}
 	env.update({
 		"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
 		"FAKE_CURL_STATE": str(state),
@@ -390,6 +390,71 @@ def test_repo_not_matching_the_runner_event_is_not_dispatched(tmp_path: Path, mo
 	assert len(_kinds(calls, "telegram")) == telegram_calls
 	assert _out(result) == "77"
 	assert "ALERT_INBOX capture outcome=failed reason=repo_mismatch" in result.stderr
+
+
+@pytest.mark.parametrize("mode,level", [
+	("capture", "WARNING"),
+	("capture", "CRITICAL"),
+	("route", "ERROR"),
+	("route", "CRITICAL"),
+])
+def test_consumer_repo_is_not_dispatched_and_reaches_telegram(tmp_path: Path, mode: str, level: str) -> None:
+	# The intake drops every record from a repository other than the public
+	# dispatch repository (store outcome=skipped reason=source_not_self), so a
+	# consumer never dispatches: no wasted intake runner, and in route mode the
+	# alert falls back to Telegram instead of reaching neither destination.
+	consumer = "some-owner/private-consumer"
+	event = _event_file(tmp_path, {"repository": {"full_name": consumer}})
+	env, state = _env(tmp_path, mode, GITHUB_REPOSITORY=consumer, GITHUB_EVENT_PATH=event)
+	result = _send(env, level)
+	calls = _calls(state)
+	assert _kinds(calls, "dispatch") == []
+	assert len(_kinds(calls, "telegram")) == 1
+	assert _out(result) == "77"
+	assert "ALERT_INBOX capture outcome=failed reason=not_self" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["capture", "route"])
+@pytest.mark.parametrize("level", ["WARNING", "ERROR", "CRITICAL"])
+def test_capture_opt_out_keeps_alerts_on_telegram_only(tmp_path: Path, mode: str, level: str) -> None:
+	# A job in the public repository whose alerts carry consumer data (the heal
+	# intake) opts out: the alert reaches Telegram as with capture off and is
+	# never dispatched to the public inbox.
+	env, state = _env(tmp_path, mode, ALERT_INBOX_CAPTURE_OPT_OUT="true")
+	assert _mode(env) == "off"
+	result = _send(env, level)
+	calls = _calls(state)
+	assert _kinds(calls, "dispatch") == []
+	assert len(_kinds(calls, "telegram")) == 1
+	assert _out(result) == "77"
+	assert "ALERT_INBOX" not in result.stderr
+
+
+@pytest.mark.parametrize("value", ["", "false", "1", "TRUE"])
+def test_capture_opt_out_other_values_do_not_change_the_mode(tmp_path: Path, value: str) -> None:
+	env, _ = _env(tmp_path, "route", ALERT_INBOX_CAPTURE_OPT_OUT=value)
+	assert _mode(env) == "route"
+
+
+def test_heal_intake_opts_out_before_sourcing_tg_helpers() -> None:
+	text = (REPO_ROOT / "scripts" / "workflow_failure_heal_intake.sh").read_text(encoding="utf-8")
+	opt_out = text.index('export ALERT_INBOX_CAPTURE_OPT_OUT="true"')
+	assert opt_out < text.index("source scripts/tg_helpers.sh")
+
+
+def test_heal_intake_clears_opt_out_for_self_sourced_reports() -> None:
+	# Reports about this repository carry no consumer data, so their alerts are
+	# captured as before; the clear runs only once the source is known.
+	text = (REPO_ROOT / "scripts" / "workflow_failure_heal_intake.sh").read_text(encoding="utf-8")
+	source_set = text.index("SOURCE_REPO=\"$(_pf '.source_repo')\"")
+	clear = text.index('if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then\n')
+	assert text.index("invalid_payload") < source_set < clear
+	assert text.count("unset ALERT_INBOX_CAPTURE_OPT_OUT") == 1
+	# An alert_triage report names this repository as its source but carries
+	# the alerting repository separately: the clear also requires that to be
+	# this repository, so a consumer-origin triage report stays opted out.
+	gate = text.index('[ "$(_pf \'.source_kind\')" != "alert_triage" ] || [ "${_heal_alert_source_repo,,}" = "${SELF_REPO,,}" ]')
+	assert clear < gate < text.index("unset ALERT_INBOX_CAPTURE_OPT_OUT")
 
 
 @pytest.mark.parametrize("payload", [

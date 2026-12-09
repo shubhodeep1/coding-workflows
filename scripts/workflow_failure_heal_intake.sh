@@ -304,6 +304,10 @@ type gh_api_json_to_file >/dev/null 2>&1 || gh_api_json_to_file()
 	shift
 	"$@" > "${_gh_api_json_outfile}"
 }
+# This job runs in the public coding-workflows repository, but its alerts carry
+# consumer data (repository names, issue URLs, diagnosis excerpts). Keep them
+# off the public alert inbox branch: Telegram only (scripts/alert_inbox_capture.sh).
+export ALERT_INBOX_CAPTURE_OPT_OUT="true"
 source scripts/tg_helpers.sh 2>/dev/null || true
 type tg_send_msg >/dev/null 2>&1 || tg_send_msg() { :; }
 source scripts/label_helpers.sh 2>/dev/null || true
@@ -552,6 +556,21 @@ _pf()
 	jq -r "$1" "${PAYLOAD_FILE}"
 }
 SOURCE_REPO="$(_pf '.source_repo')"
+# The inbox opt-out above covers reports about consumer repositories. A report
+# whose source is this public repository carries only this repository's data,
+# so its alerts are captured as before (alert_inbox_mode reads the variable on
+# every call). The invalid-payload alert above, sent before the source is
+# known, stays opted out. An alert_triage report always names this repository
+# as its source and carries the alerting repository in alert_source_repo
+# (scripts/alert_triage.py build_heal_payload); it is cleared only when that is
+# this repository too, so the clear never depends on the store-side guard alone.
+if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then
+	_heal_alert_source_repo="$(_pf '.alert_source_repo // ""')"
+	if [ "$(_pf '.source_kind')" != "alert_triage" ] || [ "${_heal_alert_source_repo,,}" = "${SELF_REPO,,}" ]; then
+		unset ALERT_INBOX_CAPTURE_OPT_OUT
+	fi
+	unset _heal_alert_source_repo
+fi
 SOURCE_KIND="$(_pf '.source_kind')"
 ISSUE_NUMBER="$(_pf '.issue_number // ""')"
 ISSUE_TITLE="$(_pf '.issue_title // ""')"
