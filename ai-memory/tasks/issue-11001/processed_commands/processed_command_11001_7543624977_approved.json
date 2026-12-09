@@ -5,13 +5,29 @@
   "entry_id": "processed_command_11001_7543624977_approved",
   "issue_number": 11001,
   "metadata": {
+    "branch": "ai/issue-11001",
+    "changed_files": [
+      ".github/workflows/plan.yml",
+      "agents.d/11001-plan-ci-evidence.md",
+      "changelog.d/11001-plan-ci-evidence.md",
+      "docs/INVENTORY.md",
+      "scripts/plan_ci_evidence.sh",
+      "scripts/run_plan_codex.sh",
+      "scripts/stage_support_for_phase.sh",
+      "tests/test_plan_ci_evidence.py"
+    ],
+    "issue_number": 11001,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11001",
+    "pr_number": 11004,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11004",
+    "run_attempt": "1",
+    "run_id": "48251623837",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48251623837"
   },
   "run_attempt": 1,
   "run_id": "48251623837",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-09T07:26:07Z",
+  "status": "completed",
+  "timestamp": "2026-12-09T07:55:14Z",
   "workflow": "implement"
 }
