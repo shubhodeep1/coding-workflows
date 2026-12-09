@@ -13,8 +13,13 @@
 # and dispatches the PR's review workflow, which collects the failing
 # check-runs as usual so the autofix can fix them; its new head then gets its
 # own final run. A head that already carries the marker is left alone, and
-# `_pr_ensure_final_ci` never re-dispatches CI for a head whose run failed,
-# so a head review cannot fix stays red instead of looping.
+# `_pr_ensure_final_ci` never re-dispatches CI for a head whose full run
+# failed, so a head review cannot fix stays red instead of looping. A head
+# whose only failed run is a delta run (issue #10916's delta-own hand-back
+# below) is the exception: if the hand-back's review round leaves the head
+# unchanged, `_pr_ensure_final_ci` still answers `dispatch delta_failed` and
+# the head gets one full run (fail-open: a flaky own test is not left red);
+# that run's failure finds this marker and ends `already_reported`.
 #
 # Env: REPOSITORY, PR_NUMBER, PR_HEAD_SHA (the head the run tested),
 # FINAL_CI_FAILED_REDISPATCH_ENABLED (unset, empty or `true` = on; `false` =
