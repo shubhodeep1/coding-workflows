@@ -405,12 +405,21 @@ if [ "${pnti_count}" -eq 0 ]; then
 			"<!-- ai:implement-success-noop:v1 issue=${pnti_issue} -->")"
 		# The fail note leaves out the unblock judge's pass phrase ("passed on
 		# the planning ref, but ..."): no tests passed here, so the judge's
-		# reset path re-plans instead of closing.
+		# verified close (unblock_nothing_to_implement_verified) is skipped.
+		# The note also does not match the failed/timeout pattern of
+		# unblock_nothing_to_implement_verify_failed, so the judge's plain
+		# nothing-to-implement close still applies.
 		pnti_close_completed "${pnti_followup_body}" findings_touched 0 \
 			"Verify: the files cited by PR #${pnti_followup_pr}'s review findings changed on the planning ref, but the issue could not be closed automatically; the block stays." \
 			"Verify: the files cited by PR #${pnti_followup_pr}'s review findings changed on the planning ref after this issue was created; issue closed as completed."
 	fi
-	pnti_finish blocked no_tests 0 "${pnti_followup_detail}" "${PNTI_NOTE_NO_TESTS}"
+	if [ -n "${pnti_followup_detail}" ]; then
+		# Show the failed follow-up check to whoever triages the block. Keeps
+		# out the judge's pass phrase and its failed/timeout pattern.
+		pnti_finish blocked no_tests 0 "${pnti_followup_detail}" \
+			"Verify: no tests found; the review-loop follow-up check did not pass (${pnti_followup_detail}); the block stays."
+	fi
+	pnti_finish blocked no_tests 0 "" "${PNTI_NOTE_NO_TESTS}"
 fi
 
 # 4. Run the tests: planning HEAD as tested commit and baseline.

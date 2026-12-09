@@ -660,14 +660,16 @@ class FollowupCloseTests(unittest.TestCase):
 		r = self._run()
 		self.assertEqual(self._log_line(r["stdout"]), NO_TESTS_LINE + " detail=followup_path_untouched")
 		self.assertEqual(r["outputs"]["outcome"], "blocked")
-		self.assertEqual(r["outputs"]["note"], PNTI_NOTE_NO_TESTS)
+		self.assertEqual(r["outputs"]["note"], _followup_note("followup_path_untouched"))
+		self.assertNotIn(PASS_PHRASE, r["outputs"]["note"])
+		self.assertNotIn("did not all pass on the planning ref", r["outputs"]["note"])
 		self.assertEqual(r["gh"], "")
 
 	def test_open_or_unreadable_pr_keeps_the_block(self) -> None:
 		self._touch_both()
 		r = self._run(pr_state="open")
 		self.assertEqual(self._log_line(r["stdout"]), NO_TESTS_LINE + " detail=followup_pr_open")
-		self.assertEqual(r["outputs"]["note"], PNTI_NOTE_NO_TESTS)
+		self.assertEqual(r["outputs"]["note"], _followup_note("followup_pr_open"))
 		self.assertEqual(len(r["gh"].splitlines()), 1, r["gh"])
 		self.assertIn("pulls/7", r["gh"])
 		for kwargs in ({"pr_state_fail": True}, {"pr_state": ""}, {"pr_state": "weird"}):
@@ -823,6 +825,10 @@ class FollowupCloseTests(unittest.TestCase):
 
 
 PNTI_NOTE_NO_TESTS = "Verify: no tests found in the plan's ACCEPTANCE lines or the issue body; the block stays."
+
+
+def _followup_note(detail: str) -> str:
+	return f"Verify: no tests found; the review-loop follow-up check did not pass ({detail}); the block stays."
 
 
 class ExtractIssueTestPathsTests(unittest.TestCase):
