@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from review_autofix_step_scripts import expanded_implement_text  # noqa: E402
+from review_autofix_step_scripts import IMPLEMENT_WORKFLOW_PATH, expanded_implement_text  # noqa: E402
 import review_untrusted_workspace as workspace  # noqa: E402
 
 
@@ -1190,6 +1190,8 @@ def test_implement_workflow_maps_exit_43_to_repro_not_fixed() -> None:
 	# its length (483,122 bytes at the head of the PR for issue #10960, while
 	# the file itself is 331,091 bytes) is not what GitHub sees.
 	assert len((ROOT / ".github/workflows/implement.yml").read_bytes()) < 480_000
+	# The size guard measures the file GitHub loads, not the expanded text (#10942).
+	assert len(IMPLEMENT_WORKFLOW_PATH.read_bytes()) < 480_000
 	runner = (ROOT / "scripts/heal_isolated_implement.sh").read_text()
 	assert "exit 43" in runner and 'WORKFLOW_HEAL_REPRODUCE_ENABLED:-false' in runner
 
