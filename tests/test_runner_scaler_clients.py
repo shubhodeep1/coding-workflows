@@ -241,6 +241,27 @@ def test_relay_post_outcomes() -> None:
 	assert relay_post("https://r", {}, {}, opener=_raise(http.client.IncompleteRead(b""))) is None
 
 
+class _CutOffRelayResponse(_RelayResponse):
+	def __init__(self, status: int, headers: dict, exc: BaseException):
+		super().__init__(status, headers)
+		self.exc = exc
+
+	def read(self, *args):
+		raise self.exc
+
+
+@pytest.mark.parametrize("exc", [http.client.IncompleteRead(b""), socket.timeout("t"), ConnectionResetError()])
+def test_relay_post_marked_reply_stays_final_when_body_read_fails(exc: BaseException) -> None:
+	opener = lambda request, timeout: _CutOffRelayResponse(200, {"X-Alert-Relay": "1"}, exc)
+	assert relay_post("https://r", {}, {}, opener=opener) == 200
+	unmarked = lambda request, timeout: _CutOffRelayResponse(200, {}, exc)
+	assert relay_post("https://r", {}, {}, opener=unmarked) is None
+	sent: list = []
+	alerter = Alerter(bot_token="SECRET-BOT", chat_id="42", cooldown_seconds=1, clock=Clock(), request=lambda method, url, *, headers, body: sent.append(url), log=lambda outcome, **fields: None, relay_url="https://relay.test", relay=lambda url, body, headers: relay_post(url, body, headers, opener=opener))
+	assert alerter.alert("k", "x")
+	assert sent == []
+
+
 def test_relay_post_refuses_redirects() -> None:
 	handler = scaler_alerts._RefuseRedirect()
 	assert handler.redirect_request(None, None, 302, "Found", {}, "https://elsewhere") is None

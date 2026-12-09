@@ -62,12 +62,18 @@ def relay_post(url: str, body: Any, headers: dict[str, str], *, timeout: float =
 	open_fn = opener or _default_relay_opener
 	try:
 		with open_fn(request, timeout=timeout) as response:
-			response.read(64 * 1024)
+			# Check the marker before the body: once X-Alert-Relay: 1 arrived the
+			# relay has forwarded the message, so a body read error must not
+			# turn the reply into a fallback (that would send it twice).
 			if not _relayed(getattr(response, "headers", None)):
 				return None
 			status = getattr(response, "status", None)
 			if status is None:
 				status = response.getcode()
+			try:
+				response.read(64 * 1024)
+			except (http.client.HTTPException, OSError):
+				pass
 			return int(status)
 	except urllib.error.HTTPError as exc:
 		if _relayed(exc.headers):
