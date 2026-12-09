@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "implement.yml"
 SCRIPTS = ROOT / "scripts"
 STEP_NAME = "Approval automation-path hold preflight"
+PREFLIGHT_SCRIPT = "implement_approval_hold_preflight.sh"
 ISSUE = 10930
 APPROVAL_ID = 9000
 LOG_PREFIX = "IMPLEMENT_APPROVAL_HOLD_PREFLIGHT "
@@ -309,9 +310,31 @@ def test_unreadable_marker_skips(tmp_path: Path) -> None:
 
 
 def test_missing_helper_does_not_refuse(tmp_path: Path) -> None:
+	# No trusted copy of the preflight script: the step itself fails open.
 	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
 	result, github_env, calls = _run(tmp_path, comments, _grant([]),
 		{"IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(tmp_path / "missing")})
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=helper_unavailable paths=0")
+	_assert_unchanged(github_env, calls)
+
+
+def test_symlinked_preflight_script_is_not_run(tmp_path: Path) -> None:
+	staged = tmp_path / "staged"
+	staged.mkdir()
+	(staged / PREFLIGHT_SCRIPT).symlink_to(SCRIPTS / PREFLIGHT_SCRIPT)
+	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, _grant([]), {"IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(staged)})
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=helper_unavailable paths=0")
+	_assert_unchanged(github_env, calls)
+
+
+def test_missing_scope_guard_does_not_refuse(tmp_path: Path) -> None:
+	# The preflight script is staged but the scope guard beside it is not.
+	staged = tmp_path / "staged"
+	staged.mkdir()
+	shutil.copy2(SCRIPTS / PREFLIGHT_SCRIPT, staged / PREFLIGHT_SCRIPT)
+	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, _grant([]), {"IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(staged)})
 	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue={ISSUE} reason=helper_unavailable paths=1")
 	_assert_unchanged(github_env, calls)
 
@@ -438,5 +461,24 @@ def test_step_sits_between_claim_and_override() -> None:
 	assert names[idx + 1] == "Unblock judge bulk-delete override"
 	assert _step_value("if") == "env.SKIP_IMPLEMENT != 'true'"
 	run = _step_run()
-	assert "--check-automation-paths" in run
-	assert "ai:scope-blocked" not in run
+	# The body lives in scripts/ (size guard) and runs only from the trusted
+	# staged copy, never through the re-inlined IMPLEMENT_STEP_SCRIPT wrapper.
+	assert f'"${{IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}}/{PREFLIGHT_SCRIPT}"' in run
+	assert '[ -L "${hold_preflight_script}" ]' in run
+	assert "IMPLEMENT_STEP_SCRIPT=" not in run
+	body = (SCRIPTS / PREFLIGHT_SCRIPT).read_text(encoding="utf-8")
+	assert "--check-automation-paths" in body
+	assert "ai:scope-blocked" not in run + body
+	assert os.access(SCRIPTS / PREFLIGHT_SCRIPT, os.X_OK)
+
+
+def test_preflight_script_is_staged_as_optional_support() -> None:
+	stager = (SCRIPTS / "stage_support_for_phase.sh").read_text(encoding="utf-8")
+	listing = subprocess.run(["bash", str(SCRIPTS / "stage_support_for_phase.sh"), "implement", "--list"],
+		capture_output=True, text=True, timeout=60, check=True).stdout.split()
+	assert PREFLIGHT_SCRIPT in listing
+	implement_case = stager.split("\timplement)\n", 1)[1]
+	assert PREFLIGHT_SCRIPT in implement_case.split("stage_support_optional_scripts=(", 1)[1].split(")", 1)[0]
+	assert PREFLIGHT_SCRIPT not in implement_case.split("stage_support_required_scripts=(", 1)[1].split(")", 1)[0]
+	workflow = WORKFLOW.read_text(encoding="utf-8")
+	assert f"for f in {PREFLIGHT_SCRIPT}; do" in workflow
