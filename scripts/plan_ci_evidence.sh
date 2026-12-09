@@ -132,10 +132,16 @@ def parse(body_file, repo):
 	if run:
 		return {"kind": "run_url", "run_id": run.group(1)}
 	workflow = None
-	for match in re.finditer(r"\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)(?![A-Za-z0-9_.-])|`([A-Za-z0-9_.-]+\.ya?ml)`", body):
-		name = match.group(1) or match.group(2)
-		if ".." not in name and not name.startswith("."):
-			workflow = name
+	# An explicit `.github/workflows/<file>` path wins over a bare backticked
+	# `<file>.yml`, so a non-workflow YAML (e.g. `docker-compose.yml`) named
+	# earlier in the body cannot take the single runs listing.
+	for workflow_pattern in (r"\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)(?![A-Za-z0-9_.-])", r"`([A-Za-z0-9_.-]+\.ya?ml)`"):
+		for match in re.finditer(workflow_pattern, body):
+			name = match.group(1)
+			if ".." not in name and not name.startswith("."):
+				workflow = name
+				break
+		if workflow:
 			break
 	branch = None
 	branch_patterns = (
@@ -205,7 +211,10 @@ def pick_jobs(jobs_file, selected_file, kind, job_id, names_json, out_dir, repo,
 		if not chosen and any(isinstance(j, dict) and matches(j) for j in jobs):
 			status = "named_job_not_failed"
 		elif not chosen:
-			chosen = failed
+			# Conservative (issue #11001: no evidence found means outcome=none):
+			# without a backticked check name matching a job of this run, attach
+			# nothing rather than unrelated failed jobs.
+			status = "no_check_name"
 	else:
 		chosen = failed
 	chosen = chosen[:max_jobs] if status == "ok" else []
@@ -253,6 +262,9 @@ def artifacts(artifacts_file, listing_out, max_size, max_downloads):
 
 def inline_zips(budget, pairs):
 	remaining = budget
+	# Uncompressed bytes read, charged whether or not a member is inlined, so
+	# whitespace-heavy members cannot push the total read past the cap.
+	read_remaining = budget
 	out = []
 	for pair in pairs:
 		name, _, path = pair.partition("=")
@@ -263,8 +275,9 @@ def inline_zips(budget, pairs):
 			continue
 		with archive:
 			for info in archive.infolist():
-				if info.is_dir() or not info.filename.lower().endswith(".json") or info.file_size > remaining:
+				if info.is_dir() or not info.filename.lower().endswith(".json") or info.file_size > remaining or info.file_size > read_remaining:
 					continue
+				read_remaining -= info.file_size
 				try:
 					with archive.open(info) as member:
 						raw = member.read(info.file_size + 1)
@@ -274,7 +287,7 @@ def inline_zips(budget, pairs):
 					continue
 				try:
 					text = json.dumps(json.loads(raw.decode("utf-8", errors="replace")), separators=(",", ":"), ensure_ascii=False)
-				except ValueError:
+				except (ValueError, RecursionError):
 					continue
 				header = "--- artifact %s member %s ---" % (clean(name), clean(info.filename))
 				size = len(text.encode("utf-8")) + len(header.encode("utf-8")) + 2
@@ -340,7 +353,12 @@ if [[ ! "${plan_ci_run_id}" =~ ^[1-9][0-9]*$ ]] || { [ -n "${plan_ci_job_id}" ] 
 	plan_ci_finish unavailable parse_failed
 fi
 
-if ! gh api --method GET "repos/${plan_ci_repo}/actions/runs/${plan_ci_run_id}/jobs" -F per_page=100 > "${plan_ci_scratch}/jobs.json" 2>/dev/null; then
+# A job URL may point at an earlier attempt of a re-run run; the default
+# `filter=latest` lists only the newest attempt's jobs, so that path asks for
+# the jobs of every attempt (still one listing).
+plan_ci_jobs_filter=latest
+[ "${plan_ci_kind}" != "job_url" ] || plan_ci_jobs_filter=all
+if ! gh api --method GET "repos/${plan_ci_repo}/actions/runs/${plan_ci_run_id}/jobs" -F per_page=100 -f filter="${plan_ci_jobs_filter}" > "${plan_ci_scratch}/jobs.json" 2>/dev/null; then
 	plan_ci_finish unavailable jobs_unavailable
 fi
 PYTHONDONTWRITEBYTECODE=1 python3 -B "${plan_ci_heal_py}" select-evidence-jobs --jobs-json "${plan_ci_scratch}/jobs.json" \
@@ -352,7 +370,7 @@ plan_ci_choice="$(plan_ci_python pick-jobs "${plan_ci_scratch}/jobs.json" "${pla
 plan_ci_status="$(printf '%s' "${plan_ci_choice}" | jq -r '.status')"
 case "${plan_ci_status}" in
 	ok) ;;
-	named_job_not_failed|no_failed_jobs) plan_ci_finish none "${plan_ci_status}" ;;
+	named_job_not_failed|no_failed_jobs|no_check_name) plan_ci_finish none "${plan_ci_status}" ;;
 	*) plan_ci_finish unavailable jobs_unavailable ;;
 esac
 plan_ci_head_sha="$(printf '%s' "${plan_ci_choice}" | jq -r '.head_sha')"
@@ -362,6 +380,7 @@ plan_ci_jobs="${#plan_ci_job_ids[@]}"
 plan_ci_log_budget=$((PLAN_CI_EVIDENCE_LOG_MAX_BYTES / plan_ci_jobs))
 
 plan_ci_content="${plan_ci_scratch}/content"
+plan_ci_logs_fetched=0
 {
 	echo "Run id: ${plan_ci_run_id}"
 	echo "Run URL: https://github.com/${plan_ci_repo}/actions/runs/${plan_ci_run_id}"
@@ -379,11 +398,15 @@ for plan_ci_job in "${plan_ci_job_ids[@]}"; do
 		tail -n "${PLAN_CI_EVIDENCE_LOG_MAX_LINES}" "${plan_ci_scratch}/redacted_${plan_ci_job}" \
 			| tail -c "${plan_ci_log_budget}" >> "${plan_ci_content}"
 		echo >> "${plan_ci_content}"
+		plan_ci_logs_fetched=$((plan_ci_logs_fetched + 1))
 	else
 		echo "(log unavailable)" >> "${plan_ci_content}"
 	fi
 	rm -f -- "${plan_ci_scratch}/redacted_${plan_ci_job}"
 done
+# Every log GET failed: the file would hold no log lines while the planner is
+# told not to ask for them. Report the API failure instead (fail open).
+[ "${plan_ci_logs_fetched}" -gt 0 ] || plan_ci_finish unavailable logs_unavailable
 
 printf '\nRun artifacts (name and size):\n' >> "${plan_ci_content}"
 if gh api --method GET "repos/${plan_ci_repo}/actions/runs/${plan_ci_run_id}/artifacts" -F per_page=100 > "${plan_ci_scratch}/artifacts.json" 2>/dev/null \

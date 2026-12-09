@@ -804,6 +804,8 @@ jobs:
             fi
             if [ ! -f "${src}" ]; then
               echo "::notice::Optional plan CI evidence helper ${f} unavailable on ${SCRIPT_REF}; the planner gets no CI evidence."
+              # The GH_PAT-bearing fetch step must never run a caller's checkout copy.
+              rm -f "scripts/${f}"
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -2364,6 +2366,7 @@ jobs:
       - name: Fetch planning CI evidence
         if: env.SKIP_PLAN != 'true' && env.CHECK_TRIAGE_BRANCH_GUARD_BLOCKED != 'true'
         continue-on-error: true
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           PLAN_CI_EVIDENCE_ENABLED: ${{ vars.PLAN_CI_EVIDENCE_ENABLED || 'true' }}

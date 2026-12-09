@@ -49,7 +49,9 @@ for marker in state.get("fail", []):
 if path.endswith("/runs") and "/workflows/" in path:
 	print(json.dumps({"workflow_runs": state["runs"]}))
 elif path.endswith("/jobs"):
-	print(json.dumps({"jobs": state["jobs"]}))
+	# Without filter=all the API lists only the newest attempt's jobs.
+	latest = state.get("latest_jobs", state["jobs"])
+	print(json.dumps({"jobs": state["jobs"] if "filter=all" in args else latest}))
 elif path.endswith("/logs"):
 	sys.stdout.write(state["logs"][path.split("/")[-2]])
 elif path.endswith("/artifacts"):
@@ -333,3 +335,73 @@ def test_plan_workflow_step_contract() -> None:
 	assert '"${SUPPORT_SCRIPTS_DIR:-scripts}/plan_ci_evidence.sh"' in run_body
 	assert "reason=helper_absent" in run_body and "reason=helper_failed" in run_body
 	assert "for f in plan_ci_evidence.sh; do" in text
+
+
+def test_job_url_from_an_earlier_attempt_lists_every_attempt(tmp_path: Path) -> None:
+	state = _ftmc_state()
+	state["latest_jobs"] = [_job(200000000001, "Unit tests", conclusion="success")]
+	body = f"Log: https://github.com/{REPO}/actions/runs/555/attempts/1/job/148085935696\n"
+	result, out, calls, _ = _run(tmp_path, body, state)
+	assert _log_line(result) == "PLAN_CI_EVIDENCE issue=7 outcome=attached reason=job_url run_id=555 jobs=1"
+	assert "filter=all" in next(c for c in calls if re.search(r"/runs/555/jobs(\s|$)", c))
+	assert "Failed job: Unit tests" in out.read_text()
+
+
+def test_run_url_lists_only_the_latest_attempt(tmp_path: Path) -> None:
+	body = f"See https://github.com/{REPO}/actions/runs/555\n"
+	result, _, calls, _ = _run(tmp_path, body, _ftmc_state())
+	assert "outcome=attached" in _log_line(result)
+	assert "filter=latest" in next(c for c in calls if re.search(r"/runs/555/jobs(\s|$)", c))
+
+
+def test_workflow_branch_without_a_matching_check_name_attaches_nothing(tmp_path: Path) -> None:
+	body = "The audit in `.github/workflows/security-dependency-audit.yml` fails on branch `orchestrator/project-982`.\n"
+	result, out, calls, github_env = _run(tmp_path, body, _ftmc_state())
+	assert "outcome=none reason=no_check_name" in _log_line(result)
+	assert _count(calls, "/logs") == 0
+	assert not out.exists() and github_env.read_text() == ""
+
+
+def test_explicit_workflow_path_wins_over_a_backticked_yaml(tmp_path: Path) -> None:
+	body = "Run `docker-compose.yml` locally first.\n" + FTMC_BODY
+	result, _, calls, _ = _run(tmp_path, body, _ftmc_state())
+	assert "outcome=attached reason=workflow_branch" in _log_line(result)
+	assert _count(calls, "/actions/workflows/security-dependency-audit.yml/runs") == 1
+	assert not any("docker-compose" in c for c in calls)
+
+
+def test_every_log_fetch_failing_is_unavailable(tmp_path: Path) -> None:
+	state = _ftmc_state()
+	state["fail"] = ["/logs"]
+	result, out, _, github_env = _run(tmp_path, FTMC_BODY, state)
+	assert result.returncode == 0
+	assert _log_line(result) == "PLAN_CI_EVIDENCE issue=7 outcome=unavailable reason=logs_unavailable run_id=48239566192 jobs=1"
+	assert not out.exists() and github_env.read_text() == ""
+
+
+def test_deeply_nested_artifact_member_is_skipped_not_fatal(tmp_path: Path) -> None:
+	state = _ftmc_state()
+	report = json.dumps({"findings": [{"key": "GHSA-0001"}]}).encode()
+	state["artifacts"] = [
+		{"id": 11, "name": "npm-audit-report", "size_in_bytes": 900, "expired": False},
+		{"id": 12, "name": "nested-report", "size_in_bytes": 900, "expired": False},
+	]
+	state["zips"] = {
+		"11": _zip({"audit.json": report}),
+		"12": _zip({"deep.json": b"[" * 100000 + b"]" * 100000}),
+	}
+	result, out, _, _ = _run(tmp_path, FTMC_BODY, state)
+	assert "outcome=attached" in _log_line(result)
+	text = out.read_text()
+	assert '"key":"GHSA-0001"' in text and "(artifacts unavailable)" not in text
+
+
+def test_inline_read_budget_counts_uncompressed_bytes_read(tmp_path: Path) -> None:
+	state = _ftmc_state()
+	padded = b"[" + b" " * 100000 + b"1]"
+	state["artifacts"] = [{"id": 11, "name": "padded-report", "size_in_bytes": 900, "expired": False}]
+	state["zips"] = {"11": _zip({f"m{n}.json": padded for n in range(5)})}
+	result, out, _, _ = _run(tmp_path, FTMC_BODY, state)
+	assert "outcome=attached" in _log_line(result)
+	# 262,144 bytes of reads admit two 100,003-byte members, not five.
+	assert out.read_text().count("--- artifact padded-report member ") == 2
