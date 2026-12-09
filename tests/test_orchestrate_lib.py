@@ -4908,3 +4908,15 @@ def test_heal_release_wait_relabel_plan_and_strip_label_parity():
 if __name__ == "__main__":
 	raise SystemExit(main())
 
+
+
+def test_unrouted_footer_default_unchanged_and_late_comment_override():
+	# Issue #11016: footer_is_status defaults to True, so the unrouted-reply
+	# rule (#8287) still treats a Claude Code footer note as a status note.
+	body = "Fixed in #8309, close once it merges.\n\n_Generated with [Claude Code](https://claude.com/claude-code)_"
+	assert orchestrate_lib._is_unrouted_non_human_body(body) is True
+	assert orchestrate_lib._is_unrouted_non_human_body(body, footer_is_status=True) is True
+	assert orchestrate_lib._is_unrouted_non_human_body(body, footer_is_status=False) is False
+	# Markers and pipeline openings stay non-human either way.
+	assert orchestrate_lib._is_unrouted_non_human_body("<!-- ai:plan-proposal:v1 -->", footer_is_status=False) is True
+	assert orchestrate_lib._is_unrouted_non_human_body("Implementation Plan\n\nx", footer_is_status=False) is True
