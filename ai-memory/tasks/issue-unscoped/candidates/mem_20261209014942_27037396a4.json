@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Cost: one `GET actions/runs/<id>/jobs?per_page=100` call, made only for a holder whose run is in progress.\" (issue #10963, Plan step 1); \"If that run is in progress\"\n  expected_change_site: `scripts/pr_checks_lib.sh`, `_merge_lease_final_ci_job_failed` (the concluded-run gate)\n  confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: At lines 6338-6343, the helper excludes only runs with status `completed` before requesting jobs, so a queued final-CI run reaches the jobs API call, The gate at `scripts/pr_checks_lib.sh:6340` (`[ \"${efj_status}\" != \"completed\" ] || return 1`) lets a `queued` run fall through to the jobs read at line 6343, The caller's guard (lines 6574-6577) allows it because `PR_CHECKS_RUNS_PENDING_LIVE` counts queued runs, The `none` verdict is never cached (line 6355), so every check of a holder whose final-CI run is still queued costs another jobs read; both reviewers rate it SEVERITY: NIT; z-ai_glm-5_3-flash notes it predates the last run, is transient, and causes no wrong revocations\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh:_merge_lease_final_ci_job_failed, line 6340\n  PROBLEM: A run with status \"queued\" (including a freshly re-run attempt) still triggers the uncached jobs read on every check, even though it cannot yet hold a completed failed job in its latest attempt.\n  WHY: The reviewer calls this a cost nit, not a correctness defect or missing deliverable. The jq filter at lines 6346-6350 returns \"none\" and the holder is kept. The caller already limits the read to holders (elig_since set) with PR_CHECKS_WAIT_OUTCOME=timeout and PR_CHECKS_RUNS_PENDING_LIVE > 0. Suggested fix: change the guard to `[ \"${efj_status}\" = \"in_progress\" ] || return 1`, or add `[ \"${efj_status}\" != \"queued\" ] || return 1` (estimated 1 line). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"If that run is in progress\" and the jobs API read is \"made only for a holder whose run is in progress.\"\n  Expected change site: `scripts/pr_checks_lib.sh`, `_merge_lease_final_ci_job_failed`.\n  Evidence of absence: At lines 6338-6343, the helper excludes only runs with status `completed` before requesting jobs. A queued final-CI run therefore reaches the jobs API call, and the caller's live-pending check also counts queued runs. The jobs listing is read on each tick while that run remains queued.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Cost: one `GET actions/runs/<id>/jobs?per_page=100` call, made only for a holder whose run is in progress.\" (issue #10963, Plan step 1)\n  Expected change site: `scripts/pr_checks_lib.sh`, `_merge_lease_final_ci_job_failed` (the concluded-run gate).\n  Evidence of absence: The gate at `scripts/pr_checks_lib.sh:6340` excludes only `completed` runs (`[ \"${efj_status}\" != \"completed\" ] || return 1`), so a `queued` run falls through to the jobs read at line 6343. The caller's guard (lines 6574-6577) allows it because `PR_CHECKS_RUNS_PENDING_LIVE` counts queued runs. The `none` verdict is never cached (line 6355), so each check of a holder whose final-CI run is still queued costs another jobs read. The docs now match the code; the code departs only from the issue's stated cost model. The gap predates the last run and is transient, and it causes no wrong revocations.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "272e48471c74f73826e60cdcc9ad8a3ee1910c6c66f16697be92c256d3ba7612",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10967,
+    "run_id": "48194127982",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48194127982",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209014942_27037396a4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10967,
+    "run_id": "48194127982"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T01:49:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
