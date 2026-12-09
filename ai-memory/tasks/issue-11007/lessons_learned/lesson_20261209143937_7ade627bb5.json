@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-09T14:39:37Z",
+  "issue_number": 11007,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/unblock_judge.sh:3210-3212; cited_path=scripts/unblock_actions.py; files_touched=agents.d/11007-heal-release-wait-unblock-skip.md, changelog.d/11007-heal-release-wait-unblock-skip.md, scripts/dependency_wait_resume.py, scripts/unblock_judge.sh, scripts/unblock_scan.py, tests/test_dependency_wait_resume.py, tests/test_unblock_judge.py, tests/test_unblock_scan.py.",
+  "phase": "review_autofix",
+  "pr_number": 11011,
+  "record_id": "lesson_20261209143937_7ade627bb5",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/unblock_actions.py",
+    "scripts/unblock_judge.sh",
+    "agents.d/11007-heal-release-wait-unblock-skip.md",
+    "changelog.d/11007-heal-release-wait-unblock-skip.md",
+    "scripts/dependency_wait_resume.py",
+    "scripts/unblock_scan.py",
+    "tests/test_dependency_wait_resume.py",
+    "tests/test_unblock_judge.py",
+    "tests/test_unblock_scan.py"
+  ]
+}
