@@ -655,6 +655,9 @@ def test_command_files_guard() -> None:
 	# needs positive evidence in the run log that the audit ran.
 	assert "**Check that it audited.**" in block and "AI_ENGINE_CAPACITY_WAIT role=SECURITY_AUDIT outcome=deferred" in block
 	assert "security-audit: SECURITY_AUDIT_ENABLED=" in block and "security-audit: tracker=#<n> findings=<n>" in block
+	# The step log echoes the run: script (security-audit.yml holds the deferred
+	# echo), so only printed output lines count, never an echoed script line.
+	assert "counts only on a printed output line" in block and "an echoed script line (one containing `echo \"`) never counts" in block
 	assert "Security audit: <audit run url>" in text
 	assert "also approves the plan security-audit dispatch of step 5a" in text
 	assert "plan security-audit dispatch of `/implement-plan-ai` step 5a" in CMD_CLAUDE.read_text(encoding="utf-8")
