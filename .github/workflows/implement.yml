@@ -3134,6 +3134,53 @@ jobs:
           # shellcheck source=/dev/null
           source "${IMPLEMENT_STEP_SCRIPT}"
 
+      # Heal #11014: claude_run keeps the isolation helper's stderr in
+      # ${RUNNER_TEMP}/claude-run-*/stderr-<account>.txt and logs none of it
+      # when a run crashes, so a rejected workspace transfer never reached the
+      # job log. Print the CODEX_ISOLATION lines (sanitised, capped, every line
+      # prefixed so none can act as a workflow command). Read-only and
+      # failure-only; it never changes the job result.
+      - name: Surface Claude isolation stderr on implement failure
+        if: failure() && steps.implement_run.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          base="${RUNNER_TEMP:-/tmp}"
+          shopt -s nullglob
+          candidates=()
+          for f in "${base}"/claude-run-*/stderr-*.txt; do
+            case "${f}" in *$'\n'*) continue ;; esac
+            [ -L "${f%/*}" ] && continue
+            [ -L "${f}" ] && continue
+            [ -f "${f}" ] || continue
+            candidates+=("$(stat -c '%Y' "${f}" 2>/dev/null || echo 0) ${f}")
+          done
+          shown=0
+          if [ "${#candidates[@]}" -gt 0 ]; then
+            while IFS= read -r entry; do
+              f="${entry#* }"
+              fname="$(printf '%s' "${f##*/}" | tr -cd 'A-Za-z0-9._-')"
+              dname="${f%/*}"
+              dname="$(printf '%s' "${dname##*/}" | tr -cd 'A-Za-z0-9._-')"
+              account="${f##*/stderr-}"
+              account="${account%.txt}"
+              [[ "${account}" =~ ^[A-Za-z0-9_-]+$ ]] || account=invalid
+              count=0
+              while IFS= read -r line; do
+                line="$(printf '%s' "${line}" | tr '\t' ' ' | tr -cd '\040-\176')"
+                line="${line#"${line%%[! ]*}"}"
+                case "${line}" in '::'*) line=": :${line#::}" ;; esac
+                echo "CLAUDE_POOL isolation_stderr run_dir=${dname} file=${fname} line=${line:0:300}"
+                count=$((count + 1))
+              done < <(tail -c 1048576 "${f}" 2>/dev/null | grep -a -F 'CODEX_ISOLATION' | tail -n 10 || true)
+              echo "CLAUDE_POOL crash_detail role=IMPLEMENT account=${account} exit_code=unknown source=implement_workflow_step run_dir=${dname} isolation_lines=${count}"
+              shown=$((shown + count))
+            done < <(printf '%s\n' "${candidates[@]}" | sort -rn -k1,1 | head -n 5)
+          fi
+          if [ "${shown}" -eq 0 ]; then
+            echo "CLAUDE_POOL isolation_stderr none: no CODEX_ISOLATION lines in claude-run stderr files under RUNNER_TEMP"
+          fi
+          exit 0
+
       - name: Run workspace after_run hook
         if: always() && env.SKIP_IMPLEMENT != 'true' && env.HEAL_ROUTE != 'true' && steps.implement_run.outcome != 'skipped' && env.IMPLEMENT_STAGED_SUPPORT_RUN_DIR != ''
         run: |
