@@ -24667,6 +24667,13 @@ def test_judge_resume_integration_cap_reset_switch_wired():
 	assert 'JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"' in poller
 	assert "_judge_resume_integration_cap_reset_enabled() {" in poller
 	assert 'startswith("lifetime dispatch cap (")' in poller
+	# A failed local state write ends the tick with the project still failed:
+	# no state comment, no in_progress fall-through (only the success branch).
+	handler = poller.split('if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then', 1)[1]
+	failed_branch, success_branch = handler.split("\n      else\n", 1)
+	assert "continue" in failed_branch and "post_state_comment" not in failed_branch
+	assert "PROJECT_STATUS=" not in failed_branch
+	assert 'PROJECT_STATUS="in_progress"\n      fi\n    fi\n  fi\n' in success_branch
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	line = "JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}"
 	park_line = "INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}"

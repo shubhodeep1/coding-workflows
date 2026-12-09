@@ -39651,11 +39651,16 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       # capped). Do not report or process a resume that never reached the
       # local state: post nothing, keep PROJECT_STATUS=failed, and leave the
       # /judge_resume comment as the newest one so the next tick re-runs it.
+      # End this project's tick here: the terminal-failed block below can post
+      # a newer state comment (set_failed_completion_status_comment when the
+      # failed completion-status marker is missing), and a /judge_resume
+      # older than the latest state comment is never picked up again.
       if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then
         echo "::warning::/judge_resume local state write failed for #${TRACKING_NUM}; the project stays failed and the next tick retries the resume." >&2
         if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
           echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
         fi
+        continue
       else
       if post_state_comment; then
         if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
