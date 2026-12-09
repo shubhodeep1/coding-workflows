@@ -516,39 +516,50 @@ _pipeline_wip_cap_load_in_flight()
 #           open ai:awaiting-approval with comments(last:40), open
 #           ai:waiting-on-dependency with body, labels and comments(last:30));
 #           the result, success or failure, is cached for the process.
-#   failure a failed call, a GraphQL error, malformed JSON or a truncated page
-#           (hasNextPage on either alias) returns 1; callers then fail open
-#           (no queue hold, no exemption).
+#   failure a failed call, a GraphQL error or malformed JSON returns 1;
+#           callers then fail open (no queue hold, no exemption). Each alias
+#           is judged on its own: a truncated page (hasNextPage) or a malformed
+#           listing on one alias sets only its own field to null ("queue":
+#           null keeps the legacy cap decision, "rb_deps": null grants no
+#           exemption), so one listing's size never switches off the other.
+#           Every unavailable part logs one ::notice:: (stderr) per process.
 _pipeline_wip_cap_load_queue()
 {
-	local wq_repo="${1-}" wq_owner="" wq_name="" wq_raw="" wq_parsed=""
+	local wq_repo="${1-}" wq_owner="" wq_name="" wq_raw="" wq_parsed="" wq_parts=""
 	case "${PIPELINE_WIP_QUEUE_STATE:-}" in
 		loaded) return 0 ;;
 		failed) return 1 ;;
 	esac
 	if ! [[ "${wq_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 		PIPELINE_WIP_QUEUE_STATE="failed"
+		_pipeline_wip_cap_queue_notice input_invalid "held,waiting"
 		return 1
 	fi
 	wq_owner="${wq_repo%%/*}"
 	wq_name="${wq_repo#*/}"
 	if ! wq_raw="$(_red_base_hold_gh api graphql -f query="${_PIPELINE_WIP_QUEUE_QUERY}" -f owner="${wq_owner}" -f name="${wq_name}" 2>/dev/null)"; then
 		PIPELINE_WIP_QUEUE_STATE="failed"
+		_pipeline_wip_cap_queue_notice read_failed "held,waiting"
 		return 1
 	fi
 	# Same marker regex as WAIT_MARKER_RE in scripts/dependency_wait_resume.py;
 	# an invalid newest trusted wait marker yields nothing (newest_trusted_wait).
+	# The payload's `since` must be a UTC ISO-8601 time (Z or +00:00, optional
+	# fractional seconds) that is not in the future, as _validate_wait requires;
+	# other offsets are not parsed here and grant no exemption (legacy hold).
 	wq_parsed="$(printf '%s' "${wq_raw}" | jq -c --arg repo "${wq_repo}" --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
 		def rest_shape: {id: (.databaseId // 0), created_at: (.createdAt // "" | tostring), body: (.body // "" | tostring),
 			author_association: (.authorAssociation // ""), user: {login: (.author.login // "")}};
 		def is_approved: ((.body // "") | test("\\A\\s*/approved(\\s|\\z)"));
 		def comments_of: [(.comments.nodes // [])[]? | select(type == "object") | rest_shape | select(trusted)];
+		def listing_ok: if type != "object" then false elif (.pageInfo | type) != "object" then false
+			elif .pageInfo.hasNextPage != false then false else ((.nodes | type) == "array") end;
 		if type != "object" or (.errors // null) != null then error("graphql_error") else . end
 		| .data.repository as $r
 		| if ($r | type) != "object" then error("bad_listing") else . end
-		| if ($r.held.pageInfo.hasNextPage != false) or ($r.waiting.pageInfo.hasNextPage != false) then error("truncated") else . end
-		| if (($r.held.nodes | type) != "array") or (($r.waiting.nodes | type) != "array") then error("bad_listing") else . end
-		| ([ $r.held.nodes[] | select(type == "object") | select((.number | type) == "number")
+		| ($r.held | listing_ok) as $held_ok
+		| ($r.waiting | listing_ok) as $waiting_ok
+		| (if ($held_ok | not) then null else ([ $r.held.nodes[] | select(type == "object") | select((.number | type) == "number")
 			| .number as $n
 			| comments_of as $c
 			| ($c | map(select(is_plan)) | max_by(event_key)) as $plan
@@ -557,8 +568,8 @@ _pipeline_wip_cap_load_queue()
 			| select($mark != null)
 			| select((any($c[]; is_approved and (event_key > ($mark | event_key)))) | not)
 			| {number: $n, held_at: $mark.created_at} ]
-			| sort_by([.held_at, .number])) as $queue
-		| ([ $r.waiting.nodes[] | select(type == "object") | select((.number | type) == "number")
+			| sort_by([.held_at, .number])) end) as $queue
+		| (if ($waiting_ok | not) then null else ([ $r.waiting.nodes[] | select(type == "object") | select((.number | type) == "number")
 			| select([(.labels.nodes // [])[]? | .name? | strings] as $l
 				| ($l | index("ai:workflow-heal")) != null and ($l | index("ai:waiting-on-dependency")) != null)
 			| select({author_association: (.authorAssociation // ""), user: {login: (.author.login // "")}} | trusted)
@@ -571,16 +582,32 @@ _pipeline_wip_cap_load_queue()
 			| (($m[0] | fromjson?) // null)
 			| select(type == "object" and .kind == "issue"
 				and ((.repo | type) == "string") and ((.repo | ascii_downcase) == ($repo | ascii_downcase))
-				and ((.number | type) == "number") and .number > 0 and .number == (.number | floor) and .number != $w)
-			| .number ] | unique) as $deps
+				and ((.number | type) == "number") and .number > 0 and .number == (.number | floor) and .number != $w
+				and ((.since | type) == "string") and ((.since | length) <= 64)
+				and ((((.since | sub("\\.[0-9]+"; "") | sub("[+-]00:00$"; "Z") | fromdateiso8601?) // null) as $since
+					| ($since != null and $since <= now))))
+			| .number ] | unique) end) as $deps
 		| {queue: $queue, rb_deps: $deps}' 2>/dev/null | tail -n1)" || wq_parsed=""
 	if [ -z "${wq_parsed}" ]; then
 		PIPELINE_WIP_QUEUE_STATE="failed"
+		_pipeline_wip_cap_queue_notice parse_failed "held,waiting"
 		return 1
 	fi
 	PIPELINE_WIP_QUEUE_CACHE="${wq_parsed}"
 	PIPELINE_WIP_QUEUE_STATE="loaded"
+	wq_parts="$(printf '%s' "${wq_parsed}" | jq -r '[(if .queue == null then "held" else empty end),
+		(if .rb_deps == null then "waiting" else empty end)] | join(",")' 2>/dev/null)" || wq_parts=""
+	[ -z "${wq_parts}" ] || _pipeline_wip_cap_queue_notice truncated_or_malformed "${wq_parts}"
 	return 0
+}
+
+# _pipeline_wip_cap_queue_notice <reason> <parts>: one ::notice:: on stderr
+# when the held queue (held) and/or the release-blocker listing (waiting) is
+# unavailable, so a fallback to the legacy decision shows in the log. Called
+# at most once per process (the load result is cached).
+_pipeline_wip_cap_queue_notice()
+{
+	echo "::notice::Work-in-progress cap queue read incomplete: reason=${1-unknown} unavailable=${2-held,waiting}. A missing held queue keeps the legacy cap decision; a missing waiting listing grants no release-blocker exemption." >&2
 }
 
 # pipeline_wip_cap_held_queue <repo>: prints the held queue, oldest first, one
@@ -589,7 +616,7 @@ _pipeline_wip_cap_load_queue()
 pipeline_wip_cap_held_queue()
 {
 	_pipeline_wip_cap_load_queue "${1-}" || return 1
-	printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r '.queue[] | "\(.number) \(.held_at)"' 2>/dev/null || return 1
+	printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r '.queue | if type == "array" then (.[] | "\(.number) \(.held_at)") else error("unavailable") end' 2>/dev/null || return 1
 }
 
 # _pipeline_wip_cap_rb_dependency <repo> <issue_number>: returns 0 when an
