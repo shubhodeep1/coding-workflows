@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_mark_review_blocked_workflow_failure.sh:54-60 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: If adding the `ai:review-autofix-failed` label fails, the step logs only a warning and runs `exit 0`, so the hand-off is treated as complete.\n  WHY: The unblock scan skips items that have no block label (`scripts/unblock_scan.py:489-491`), so the judge never selects the PR, even though the failure comment says it was handed off (`scripts/review_autofix_step_failure_comment.sh:86`). The source severity was MAJOR, mapped here to high.\n- scripts/review_autofix_step_failure_comment.sh:76 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The final `| head -c 4000` cuts untrusted model text at a fixed byte count, so it can split a multi-byte UTF-8 character and leave an invalid UTF-8 sequence in the posted body. The same truncation is at scripts/review_conflict_resolve.sh:3001, which writes the runtime file this step re-reads.\n  WHY: The GitHub API rejects request bodies that are not valid UTF-8 (HTTP 400), so the resolver-summary comment fails to post on the blocked path. The source severity was NIT, mapped here to low. anthropic_claude-opus-5_5 noted that the cap can cut a multibyte character but did not report it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_mark_review_blocked_workflow_failure.sh:Lines 54-60; the label-add failure is reduced to a warning before `exit 0`. | severity=MAJOR | confidence=4\n  PROBLEM: A failed attempt to add `ai:review-autofix-failed` is treated as a completed handoff.\n  WHY: The unblock scan skips items without a block label (`scripts/unblock_scan.py:489-491`). If GitHub rejects the label request, the PR is not selected by the judge, even though the failure comment says it was handed off (`scripts/review_autofix_step_failure_comment.sh:86`). Hardening suggestion (Lines 57-60): record an explicit failed-handoff outcome instead of swallowing the error as a warning. HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_failure_comment.sh:line 76 \u2014 final `| head -c 4000` in the excerpt pipeline (and the same truncation at scripts/review_conflict_resolve.sh:3001 that produces the runtime file this step re-reads) | severity=NIT | confidence=2\n  PROBLEM: The excerpt is cut at a fixed byte count on untrusted model text. If byte 4000 falls inside a multi-byte UTF-8 character, the posted body contains an invalid UTF-8 sequence.\n  WHY: The GitHub API rejects request bodies that are not valid UTF-8 (HTTP 400), so the resolver-summary comment fails to post and the blocked PR loses its summary comment on that path. Hardening suggestion: append `| iconv -c -f UTF-8 -t UTF-8` after the final `head -c 4000`, with the same fix at scripts/review_conflict_resolve.sh:3001. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "67e536627210046f722c022bd810cd3edaefbd21d927fc1b656b1f557d781ce9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11008,
+    "run_id": "48308381332",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48308381332",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209134938_17d1bb3e58",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11008,
+    "run_id": "48308381332"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T13:49:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
