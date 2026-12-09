@@ -336,6 +336,8 @@ while true; do
     fi
     LAST_ACTIVITY=$NOW
     IDLE=0
+    # Issue #10924 review: real activity closes any open runner-wait stretch.
+    E2E_RW_LAST_WAITING_AT=0
     PREV_LABELS="$LABELS"
   fi
 

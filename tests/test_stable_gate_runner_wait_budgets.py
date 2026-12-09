@@ -153,6 +153,28 @@ def test_failed_read_closes_the_stretch_so_unconfirmed_time_is_not_counted() -> 
 	assert _probe_results(result.stdout) == [(0, 0), (0, 60), (1, 60), (0, 60)], result.stdout
 
 
+def test_caller_activity_closes_the_stretch_so_execution_time_is_not_counted() -> None:
+	# Issue #10924 review: waiting (+0) -> waiting (+60, total 60) -> the caller
+	# sees real activity at +300 (LAST_ACTIVITY moves past the last waiting
+	# probe) -> waiting again at +900: the 840 s across the activity never add.
+	queued = [["/runs/55/jobs", _jobs(QUEUED_JOB)], ["/runs/55", _run("queued")]]
+	probe = 'rc=0; e2e_runner_wait_probe "{when}" 55 || rc=$?; echo "probe={when} rc=$rc total=$E2E_RW_TOTAL_SECS"\n'
+	script = _probe_script([NOW, NOW + 60]) + f"LAST_ACTIVITY={NOW + 300}\n" + probe.format(when=NOW + 900)
+	result, _, _ = _bash(script, queued, JOB_ENV)
+	assert result.returncode == 0, result.stderr
+	assert _probe_results(result.stdout) == [(0, 0), (0, 60), (0, 60)], result.stdout
+	# A confirmed probe sets LAST_ACTIVITY to its own time: the stretch stays open.
+	script = _probe_script([NOW, NOW + 60]) + f"LAST_ACTIVITY={NOW + 60}\n" + probe.format(when=NOW + 180)
+	result, _, _ = _bash(script, queued, JOB_ENV)
+	assert _probe_results(result.stdout) == [(0, 0), (0, 60), (0, 180)], result.stdout
+
+
+def test_caller_reset_branches_close_the_stretch() -> None:
+	for name in ("stable_e2e_step_wait_plan.sh", "stable_e2e_step_wait_implement.sh", "stable_e2e_step_review_blocked_sim.sh"):
+		text = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
+		assert "    LAST_ACTIVITY=$NOW\n    IDLE=0\n    # Issue #10924 review: real activity closes any open runner-wait stretch.\n    E2E_RW_LAST_WAITING_AT=0\n" in text, name
+
+
 def test_cap_ends_with_return_code_3_and_job_ceiling_only_stops_the_extension() -> None:
 	result, _, _ = _bash(_probe_script([NOW, NOW + 60], cap="1"), [["/runs/55", _run("queued")]], JOB_ENV)
 	assert _probe_results(result.stdout) == [(0, 0), (3, 60)]

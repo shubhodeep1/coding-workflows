@@ -521,6 +521,15 @@ e2e_runner_wait_probe()
 	fi
 	# A probe without a run ID still counts, so the caller's lookup is throttled too.
 	E2E_RW_LAST_PROBE_AT="${rw_now}"
+	# Issue #10924 review: a caller that saw real activity after the last
+	# confirmed waiting probe moved its LAST_ACTIVITY past it (a confirmed
+	# probe sets LAST_ACTIVITY to that probe's time), so the run did not wait
+	# the whole span: close the stretch. This also covers callers that do not
+	# clear E2E_RW_LAST_WAITING_AT themselves (the inline clarify wait loop).
+	if [[ "${LAST_ACTIVITY:-}" =~ ^[0-9]+$ ]] && [ "${E2E_RW_LAST_WAITING_AT:-0}" -gt 0 ] \
+		&& [ "${LAST_ACTIVITY}" -gt "${E2E_RW_LAST_WAITING_AT}" ]; then
+		E2E_RW_LAST_WAITING_AT=0
+	fi
 	# Issue #10924 review: a probe that confirms nothing (no run ID, a failed
 	# read, an empty status) closes the stretch too, so only time between two
 	# confirmed waiting probes adds to E2E_RW_TOTAL_SECS.
