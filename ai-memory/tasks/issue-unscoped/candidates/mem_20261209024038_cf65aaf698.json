@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}, only when all three are set\" (shared sender rule, \"every site\")\n  expected_change_site: `tools/runner_scaler/runner_scaler/alerts.py`, `Alerter.alert`, the relay headers dict at lines 112-117\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The relay call sends only `{\"X-Alert-Source\": RELAY_SOURCE, \"X-Alert-Level\": RELAY_LEVEL}` (`alerts.py:116`); nothing reads `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY` or `GITHUB_RUN_ID`; the conditional `X-Alert-Run-Url` header is never added, unlike the shell senders; no test in `tests/test_runner_scaler_clients.py` asserts a run-URL header for the scaler. All reviewers rated it SEVERITY: NIT because it has no effect today: the scaler runs as a DigitalOcean app, those variables are not set there, and step 4 for `alerts.py` names only `X-Alert-Source`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: The shared sender rule applies to every site: \"X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}, only when all three are set\".\n  Expected change site: `tools/runner_scaler/runner_scaler/alerts.py`, `Alerter.alert`, the relay headers dict at lines 113-117.\n  Evidence of absence: The relay call sends only `{\"X-Alert-Source\": RELAY_SOURCE, \"X-Alert-Level\": RELAY_LEVEL}`. Nothing reads `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY` or `GITHUB_RUN_ID`, and the conditional header is missing. It has no effect today because the scaler runs as a DigitalOcean app where those variables are not set. It is a gap against the written rule, not a runtime defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- tools/runner_scaler/runner_scaler/alerts.py:78-81 (HARDENING_SUGGESTION, HARDENING_RISK_SCORE: 1)\n  PROBLEM: In the `except urllib.error.HTTPError as exc` branch of relay_post, the `HTTPError` keeps the response socket open and the code never closes it.\n  WHY: The Alerter's cooldown keeps calls rare, so this is minor. Suggested fix: wrap the branch body in try/finally and call `exc.close()` (about 4 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The shared sender rule requires `X-Alert-Run-Url` when `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY`, and `GITHUB_RUN_ID` are all set.\n  Expected change site: `tools/runner_scaler/runner_scaler/alerts.py`, `Alerter.alert`\n  Evidence of absence: The relay call at lines 113-117 passes only `X-Alert-Source` and `X-Alert-Level`. It does not read the three GitHub environment variables or add the conditional run-URL header.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Send the same request ... with these headers: ... `X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`, only when all three are set\" (shared sender rule, \"every site\"; step 4 for `alerts.py` explicitly names only `X-Alert-Source`).\n  Expected change site: `tools/runner_scaler/runner_scaler/alerts.py`, `Alerter.alert` relay call (lines 112-117).\n  Evidence of absence: The relay call passes only `{\"X-Alert-Source\": RELAY_SOURCE, \"X-Alert-Level\": RELAY_LEVEL}` (`alerts.py:116`). The module never reads `GITHUB_SERVER_URL` / `GITHUB_REPOSITORY` / `GITHUB_RUN_ID` and adds no `X-Alert-Run-Url` header under any condition, unlike every shell sender. No test in `tests/test_runner_scaler_clients.py` asserts a run-URL header for the scaler. It has no effect today because the scaler runtime does not set those variables, and step 4 names only `X-Alert-Source`, hence NIT.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7e69478333c0c54813c13b0a5f750aa8577c51d6c05756fc7ec2887220822036",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10974,
+    "run_id": "48203012079",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48203012079",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209024038_cf65aaf698",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10974,
+    "run_id": "48203012079"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T02:40:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
