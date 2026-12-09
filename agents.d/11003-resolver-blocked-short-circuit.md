@@ -1,7 +1,7 @@
 <!-- agents: section="Workflow architecture" -->
 - **Resolver BLOCKED short-circuit (issue #11003, refs #10883 / #10878 / #10875).**
   - **Trigger.** After an attempt fails soft validation, `_resolver_summary_blocked` in `scripts/review_conflict_resolve.sh` returns 0 only when all of these hold:
-    - `CONFLICT_RESOLVER_SUMMARY_FILE` is a regular file, not a symlink, and its first 64 KiB contain a `BLOCKED: <reason>` line (0-3 leading spaces) outside ```` ``` ```` / `~~~` fences (a fence closes only on a line with its own opening delimiter);
+    - `CONFLICT_RESOLVER_SUMMARY_FILE` is a regular file, not a symlink, and its first 64 KiB contain a `BLOCKED: <reason>` line (0-3 leading spaces) outside ```` ``` ```` / `~~~` fences (a fence closes only on a bare run of its opening character at least as long as the opening run, so ```` ```text ```` or a shorter run inside a fence is content);
     - `_marker_count` is greater than 0 and equals the number of regular allowlisted files;
     - every allowlisted path is byte-identical to its `RESOLVER_ATTEMPT_BASE_DIR` snapshot. A missing snapshot means no match.
   - **What the resolver does.** It logs `CONFLICT_RESOLVER_BLOCKED` and `RESOLVER_OUTCOME=blocked reason=semantic_conflict`. It writes `RESOLVER_OUTCOME=blocked` to `GITHUB_OUTPUT`, and `CONFLICT_RESOLVED=false`, `RESOLVER_OUTCOME=blocked` and `AUTOFIX_FAILURE_REASON=semantic_conflict` to `GITHUB_ENV`. It then exits 1 with `RESOLVER_TERMINAL exit_class=blocked` and runs no further attempt. The two "exhausted" `::error::` strings are unchanged and are not reached on this path.

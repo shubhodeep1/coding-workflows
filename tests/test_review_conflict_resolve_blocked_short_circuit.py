@@ -733,3 +733,59 @@ def test_loop_switch_off_keeps_three_attempts(tmp_path):
 	assert "LOOP_END attempts=3 class=markers" in proc.stdout
 	assert "CONFLICT_RESOLVER_BLOCKED" not in proc.stdout
 	assert "semantic_conflict" not in github_env.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups: CommonMark closing-fence rules, posted excerpt cap
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+	"summary",
+	[
+		# An info-string line inside an open fence is content, not a close.
+		"```\nlog\n```text\nBLOCKED: example\n```\n",
+		"~~~\nlog\n~~~bash\nBLOCKED: example\n~~~\n",
+		# A shorter run does not close a fence opened with four backticks.
+		"````\nlog\n```\nBLOCKED: example\n````\n",
+	],
+)
+def test_fence_info_or_shorter_run_does_not_close_fence(tmp_path, summary):
+	assert _run_helper(_blocked_fixture(tmp_path, summary=summary))[0] == 1
+
+
+@pytest.mark.parametrize(
+	"summary",
+	[
+		"````\nlog\n`````\nBLOCKED: real answer\n",
+		"```\nlog\n```   \nBLOCKED: real answer\n",
+	],
+)
+def test_bare_equal_or_longer_run_closes_fence(tmp_path, summary):
+	rc, excerpt = _run_helper(_blocked_fixture(tmp_path, summary=summary))
+	assert rc == 0
+	assert excerpt.startswith("BLOCKED: real answer")
+
+
+def test_failure_comment_caps_excerpt_after_sanitising(tmp_path):
+	bindir, log = _stub_gh(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	(runtime / "conflict_resolver_blocked_excerpt.txt").write_text("BLOCKED: " + "@" * 3990 + "\n", encoding="utf-8")
+	env = _step_env(
+		tmp_path,
+		bindir,
+		{
+			"RUNTIME_DIR": str(runtime),
+			"REVIEW_FAILURE_RUN_URL": "https://github.com/owner/repo/actions/runs/1",
+			"AUTOFIX_FAILURE_REASON": "semantic_conflict",
+			"AUTOFIX_FAILURE_HEAD_SHA": HEAD_SHA,
+		},
+	)
+	proc = subprocess.run([_bash(), str(COMMENT_STEP)], capture_output=True, text=True, env=env)
+	assert proc.returncode == 0, proc.stderr
+	body = next(arg for arg in _gh_calls(log)[0] if arg.startswith("body="))
+	start = body.index("```text\n") + len("```text\n")
+	end = body.index("\n```\n--- END UNTRUSTED RESOLVER SUMMARY ---")
+	assert len(body[start:end].encode("utf-8")) <= 4000
+	assert "@" not in body[start:end]

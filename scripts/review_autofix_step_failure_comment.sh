@@ -72,7 +72,8 @@ if [ "${AUTOFIX_FAILURE_REASON:-}" = "semantic_conflict" ]; then
   if [ -f "${resolver_blocked_excerpt_file}" ] && [ ! -L "${resolver_blocked_excerpt_file}" ]; then
     resolver_blocked_excerpt="$(head -c 4000 -- "${resolver_blocked_excerpt_file}" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' | tr '`' "'" \
       | LC_ALL=C sed -e 's/@/(at)/g' -e ':a' -e 's/<!--//g' -e 's/-->//g' -e 'ta' \
-        -e '/^[[:space:]]*---[[:space:]]*BEGIN UNTRUSTED/d' -e '/^[[:space:]]*---[[:space:]]*END UNTRUSTED/d' || true)"
+        -e '/^[[:space:]]*---[[:space:]]*BEGIN UNTRUSTED/d' -e '/^[[:space:]]*---[[:space:]]*END UNTRUSTED/d' \
+      | head -c 4000 || true)"
   fi
   [ -n "${resolver_blocked_excerpt//[[:space:]]/}" ] || resolver_blocked_excerpt="(summary unavailable)"
   resolver_blocked_pr="${PR_NUMBER:-}"

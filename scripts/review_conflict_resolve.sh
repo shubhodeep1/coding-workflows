@@ -2970,12 +2970,18 @@ _resolver_summary_blocked() {
   head -c 65536 -- "${_rsb_summary}" > "${_rsb_capped}" 2>/dev/null || true
   _rsb_rc=0
   awk '
-    BEGIN { fence = ""; found = 0; kept = 0 }
+    BEGIN { fence = ""; fence_len = 0; found = 0; kept = 0 }
     { sub(/\r$/, "") }
     /^ ? ? ?(```|~~~)/ {
-      # Only a fence line of the opening delimiter (``` or ~~~) closes it.
-      d = $0; sub(/^ */, "", d); d = substr(d, 1, 3)
-      if (fence == "") { fence = d } else if (d == fence) { fence = "" }
+      # CommonMark: a fence opens on a run of 3+ ` or ~ and closes only on a
+      # bare run of the same character at least as long as the opening run
+      # (trailing whitespace allowed, no info string). Any other fence-like
+      # line inside an open fence (```text, ~~~, a shorter run) is content.
+      d = $0; sub(/^ */, "", d); c = substr(d, 1, 1)
+      n = 0; while (substr(d, n + 1, 1) == c) n++
+      rest = substr(d, n + 1)
+      if (fence == "") { fence = c; fence_len = n }
+      else if (c == fence && n >= fence_len && rest ~ /^[[:space:]]*$/) { fence = ""; fence_len = 0 }
       next
     }
     fence != "" { next }
