@@ -447,6 +447,19 @@ def test_hostile_path_characters_are_removed_from_comment(tmp_path: Path) -> Non
 	assert body.count("<!--") == 1
 
 
+def test_plus_and_at_path_characters_are_kept_in_comment(tmp_path: Path) -> None:
+	# The guard grants paths with @ and + (_PLAN_GRANT_SEGMENT_RE), so the listed
+	# files_touched line must equal the denied path.
+	denied = "scripts/a+b@c.py"
+	comments = [_plan(), _hold([denied]), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, _grant([]))
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=refused issue={ISSUE} reason=path_not_granted paths=1")
+	body = _comment_bodies(calls)[0]
+	assert f"- {denied}\n" in body
+	assert "unsafe character(s) removed for display" not in body
+	assert body.count("<!--") == 1
+
+
 def test_step_sits_between_claim_and_override() -> None:
 	if yaml is None:
 		names = _step_names_from_text(WORKFLOW.read_text(encoding="utf-8"))

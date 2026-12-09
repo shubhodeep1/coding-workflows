@@ -134,7 +134,9 @@ hold_denied_json="$(printf '%s\n' "${hold_denied}" | jq -R -s -c 'split("\n") | 
 hold_count="$(printf '%s' "${hold_denied_json}" | jq -r 'length')"
 hold_body="$(jq -rn --argjson paths "${hold_denied_json}" --arg issue "${hold_issue}" \
   --arg reason "${hold_reason}" --arg approval "$(printf '%s' "${APPROVAL_COMMENT_ID:-}" | tr -cd '0-9')" '
-    ($paths | map(gsub("[^A-Za-z0-9._/-]"; ""))) as $safe
+    # Keep @ and + (the guard _PLAN_GRANT_SEGMENT_RE accepts them) so the
+    # listed lines match the denied paths exactly; both are inert here.
+    ($paths | map(gsub("[^A-Za-z0-9._/@+-]"; ""))) as $safe
     | ([range(0; $paths | length) | ($paths[.] | length) - ($safe[.] | length)] | add // 0) as $dropped
     | [
         "**Implementation not started: the automation-path hold on this plan is still open.**",
