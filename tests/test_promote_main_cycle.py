@@ -2419,11 +2419,11 @@ def test_promote_workflow_routes_the_cycle_retry() -> None:
 GATE_STILL_RUNNING = [[], [{"id": 502, "status": "in_progress", "conclusion": None, "head_branch": "main", "display_title": "Test & Mark Stable Release [cycle:777]", "created_at": "2026-09-19T00:00:01Z"}]]
 
 
-def _gate_expiry_run(**state):
+def _gate_expiry_run(_env: dict[str, str] | None = None, **state):
 	base = {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_STILL_RUNNING}
 	base.update(state)
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, final, env_out = _run(Path(tmp), base, env={"PROMOTE_CYCLE_GATE_WAIT_SECS": "3", "GH_RETRY_MAX_ATTEMPTS": "1"})
+		proc, final, env_out = _run(Path(tmp), base, env={"PROMOTE_CYCLE_GATE_WAIT_SECS": "3", "GH_RETRY_MAX_ATTEMPTS": "1", **(_env or {})})
 		assert not env_out.exists()
 	return proc, final
 
@@ -2549,9 +2549,13 @@ def test_gate_wait_expiry_counts_a_watched_run_wait_while_runs_are_queued() -> N
 	# shows e2e-smoke-test in_progress (runner assigned) in a "Wait for" step.
 	# With runs queued in the repository since the gate dispatch that is
 	# runner-wait evidence; a run queued before the dispatch is not counted.
+	# The gate wait here lasts seconds, so no run can be both newer than the
+	# dispatch and older than the default minimum queue age: the age check
+	# is turned off (0) for this case and covered by the test below.
 	queued = [{"id": 900, "status": "queued", "created_at": _rw_minutes_ago(-30)},
 		{"id": 899, "status": "queued", "created_at": _rw_minutes_ago(120)}]
-	proc, final = _gate_expiry_run(gate_jobs={"jobs": [WAITING_GATE_JOB]}, gate_cancel_ok=True, window_runs=queued)
+	proc, final = _gate_expiry_run(_env={"PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS": "0"},
+		gate_jobs={"jobs": [WAITING_GATE_JOB]}, gate_cancel_ok=True, window_runs=queued)
 	assert proc.returncode == 0, proc.stderr + proc.stdout
 	assert "has 1 job(s) in a watched-run wait step and the repository has 1 queued run(s)" in proc.stdout
 	assert any(a.startswith("created=>=") for read in final["window_reads"] for a in read), final["window_reads"]
@@ -2570,6 +2574,19 @@ def test_gate_wait_expiry_watched_run_wait_without_queued_runs_still_fails() -> 
 		proc, final = _gate_expiry_run(gate_jobs={"jobs": [WAITING_GATE_JOB]}, gate_cancel_ok=True, **extra)
 		assert proc.returncode == 1, proc.stdout
 		assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=no_runner_wait_evidence" in proc.stdout
+		assert "gate_cancels" not in final
+
+
+def test_gate_wait_expiry_ignores_a_run_queued_only_for_a_moment() -> None:
+	# Issue #10924 review: a run queued since the dispatch but for less than
+	# PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS (default 300) is no evidence,
+	# so a slow gate in a busy repository still fails as smoke_gate_timeout.
+	just_queued = [{"id": 903, "status": "queued", "created_at": _rw_minutes_ago(-1)}]
+	for env in (None, {"PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS": "not-a-number"}):
+		proc, final = _gate_expiry_run(_env=env, gate_jobs={"jobs": [WAITING_GATE_JOB]}, gate_cancel_ok=True, window_runs=just_queued)
+		assert proc.returncode == 1, proc.stdout
+		assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=no_runner_wait_evidence" in proc.stdout
+		assert "detail=no_runner_wait_evidence" in proc.stdout
 		assert "gate_cancels" not in final
 
 

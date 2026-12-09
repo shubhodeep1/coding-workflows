@@ -139,6 +139,20 @@ def test_held_probe_closes_the_stretch_so_hold_time_is_not_counted() -> None:
 	assert result.stdout.count("E2E_RUNNER_WAIT phase=plan run=55 outcome=waiting") == 2
 
 
+def test_failed_read_closes_the_stretch_so_unconfirmed_time_is_not_counted() -> None:
+	# waiting (+0) -> waiting (+60, total 60) -> failed read (+120) -> waiting (+600):
+	# a probe that confirms nothing closes the stretch, so the 480 s across it
+	# never add to the total.
+	def swap(responses: list) -> str:
+		return f'cat > "$FAKE_GH_DIR/responses.json" <<\'EOF\'\n{json.dumps(responses)}\nEOF\n'
+	queued = [["/runs/55/jobs", _jobs(QUEUED_JOB)], ["/runs/55", _run("queued")]]
+	probe = 'rc=0; e2e_runner_wait_probe "{when}" 55 || rc=$?; echo "probe={when} rc=$rc total=$E2E_RW_TOTAL_SECS"\n'
+	script = _probe_script([NOW, NOW + 60]) + swap([["/runs/55", None]]) + probe.format(when=NOW + 120) + swap(queued) + probe.format(when=NOW + 600)
+	result, _, _ = _bash(script, queued, JOB_ENV)
+	assert result.returncode == 0, result.stderr
+	assert _probe_results(result.stdout) == [(0, 0), (0, 60), (1, 60), (0, 60)], result.stdout
+
+
 def test_cap_ends_with_return_code_3_and_job_ceiling_only_stops_the_extension() -> None:
 	result, _, _ = _bash(_probe_script([NOW, NOW + 60], cap="1"), [["/runs/55", _run("queued")]], JOB_ENV)
 	assert _probe_results(result.stdout) == [(0, 0), (3, 60)]

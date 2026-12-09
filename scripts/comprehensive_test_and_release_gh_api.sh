@@ -521,23 +521,26 @@ e2e_runner_wait_probe()
 	fi
 	# A probe without a run ID still counts, so the caller's lookup is throttled too.
 	E2E_RW_LAST_PROBE_AT="${rw_now}"
-	[[ "${rw_run}" =~ ^[0-9]+$ ]] || return 1
+	# Issue #10924 review: a probe that confirms nothing (no run ID, a failed
+	# read, an empty status) closes the stretch too, so only time between two
+	# confirmed waiting probes adds to E2E_RW_TOTAL_SECS.
+	[[ "${rw_run}" =~ ^[0-9]+$ ]] || { E2E_RW_LAST_WAITING_AT=0; return 1; }
 	if [ "${rw_run}" != "${E2E_RW_RUN_ID}" ]; then
 		E2E_RW_RUN_ID="${rw_run}"
 		E2E_RW_LAST_WAITING_AT=0
 	fi
-	rw_run_json="$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/runs/${rw_run}")" || return 1
+	rw_run_json="$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/runs/${rw_run}")" || { E2E_RW_LAST_WAITING_AT=0; return 1; }
 	rw_status="$(printf '%s' "${rw_run_json}" | jq -r --argjson id "${rw_run}" 'if type == "object" and .id == $id and (.status | type) == "string" then .status else empty end' 2>/dev/null || true)"
 	case "${rw_status}" in
 		queued) rw_kind="waiting" ;;
 		in_progress)
-			rw_jobs_json="$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/runs/${rw_run}/jobs?per_page=100")" || return 1
+			rw_jobs_json="$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/runs/${rw_run}/jobs?per_page=100")" || { E2E_RW_LAST_WAITING_AT=0; return 1; }
 			rw_kind="$(printf '%s' "${rw_jobs_json}" | jq -r 'if (.jobs | type) != "array" then "unknown"
 				elif any(.jobs[]; ((.status // "") == "waiting" or (.status // "") == "pending") and ((.runner_name // "") == "")) then "held"
 				elif ([.jobs[] | select(.status == "in_progress")] | length) == 0 and any(.jobs[]; (.status // "") == "queued" and ((.runner_name // "") == "")) then "waiting"
 				else "started" end' 2>/dev/null || echo unknown)"
 			;;
-		"") return 1 ;;
+		"") E2E_RW_LAST_WAITING_AT=0; return 1 ;;
 		*) rw_kind="started" ;;
 	esac
 	if [ "${rw_kind}" != "waiting" ]; then

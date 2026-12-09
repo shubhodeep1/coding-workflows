@@ -154,6 +154,11 @@
 #                                       variable: it is tied to the job's
 #                                       timeout-minutes, and a larger value would let
 #                                       GitHub kill the job mid-wait with no result
+#   PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS default 300 (issue #10924): at
+#                                       gate wait expiry, a repository run queued
+#                                       since the gate dispatch counts as
+#                                       runner-wait evidence only once queued this
+#                                       long; 0 turns the age check off
 #   PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS   default 1800
 #   PROMOTE_CYCLE_GATE_POLL_SECS        default 60
 #   PROMOTE_CYCLE_MIN_DOCS              default 2 (proving + verifying)
@@ -605,7 +610,10 @@ gate_wait_expired_real_failures()
 # run created at or after since_epoch (the gate dispatch): the hosted-runner
 # queue, not the gate, is what is still pending. Runs queued before the gate
 # started never count, wedged (zombie) runs included: the gate wait is far
-# shorter than ZOMBIE_RUN_MAX_QUEUED_HOURS. Prints the count on success.
+# shorter than ZOMBIE_RUN_MAX_QUEUED_HOURS. A run must also have been queued
+# for at least PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS (default 300; 0
+# turns the age check off), so a run queued only for a moment in a busy
+# repository is not evidence (issue #10924 review). Prints the count on success.
 # Fail closed: a missing since_epoch, or a failed or malformed read, returns
 # 1 (no evidence). API calls: 1 queued-runs read (created>= filter,
 # per_page=100, counted again client-side on created_at), only at gate wait
@@ -615,11 +623,17 @@ gate_wait_expired_real_failures()
 gate_wait_expired_repo_queued()
 {
 	local watch_waits="${1:-0}" since_epoch="${2:-}" since_iso="" queued_json="" queued_count=""
+	local queued_min_age="${PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS:-300}" queued_upto=0
 	[[ "${watch_waits}" =~ ^[0-9]+$ ]] && [ "${watch_waits}" -gt 0 ] || return 1
 	[[ "${since_epoch}" =~ ^[0-9]{1,12}$ ]] || return 1
+	[[ "${queued_min_age}" =~ ^[0-9]{1,6}$ ]] || queued_min_age=300
+	queued_min_age=$(( 10#${queued_min_age} ))
+	# -1 disables the upper bound (min age 0); else the newest created_at that counts.
+	queued_upto=-1
+	[ "${queued_min_age}" -eq 0 ] || queued_upto=$(( $(date +%s) - queued_min_age ))
 	since_iso="$(date -u -d "@${since_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || return 1
 	queued_json="$(timeout 20 gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" -f status=queued -f "created=>=${since_iso}" -f per_page=100 2>/dev/null)" || return 1
-	queued_count="$(printf '%s' "${queued_json}" | jq -r --argjson since "${since_epoch}" 'if type == "object" and (.workflow_runs | type) == "array" then [.workflow_runs[] | select(type == "object") | select((((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z")) | (try fromdateiso8601 catch 0)) >= $since)] | length else empty end' 2>/dev/null || true)"
+	queued_count="$(printf '%s' "${queued_json}" | jq -r --argjson since "${since_epoch}" --argjson upto "${queued_upto}" 'if type == "object" and (.workflow_runs | type) == "array" then [.workflow_runs[] | select(type == "object") | (((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z")) | (try fromdateiso8601 catch 0)) | select(. >= $since and ($upto < 0 or . <= $upto))] | length else empty end' 2>/dev/null || true)"
 	[[ "${queued_count}" =~ ^[0-9]+$ ]] && [ "${queued_count}" -gt 0 ] || return 1
 	printf '%s\n' "${queued_count}"
 }
