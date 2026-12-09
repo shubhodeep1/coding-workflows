@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: In the alt-model runner_wait check, also count the queue time of this issue's completed clarify/plan runs ... so the deep queue ends with runner_wait and the gate is cancelled, not held or failed.\n  expected_change_site: scripts/dispatch_and_watch_workflow_run.sh, in-progress job-start classification inside dispatch_watch_alt_model_runner_wait\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The in-progress job check at lines 655-668 classifies a first-step start before ALT_RW_TWO_THIRDS as ran_early and returns immediately, before the predecessor-queue calculation at lines 678-684, so completed clarify/plan queue time cannot affect this in-progress path (severity stated by reviewer: MAJOR)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"In the alt-model runner_wait check, also count the queue time of this issue's completed clarify/plan runs ... so the deep queue ends with runner_wait and the gate is cancelled, not held or failed.\"\n  Expected change site: scripts/dispatch_and_watch_workflow_run.sh, in-progress job-start classification inside dispatch_watch_alt_model_runner_wait\n  Evidence of absence: The in-progress job check at lines 655-668 classifies a first-step start before ALT_RW_TWO_THIRDS as ran_early and returns immediately. That happens before the predecessor-queue calculation at lines 678-684, so completed clarify/plan queue time cannot affect this in-progress path. A deep-queue case with an in-progress candidate whose first step started just before the unadjusted two-thirds point still ends as a timeout rather than runner_wait.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "378d216e416fce4f6d4d8fa1b40e8c20a41fac019a70e86eb16d0d1df00b87b6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10983,
+    "run_id": "48280672208",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48280672208",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209112627_12f5e890e3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10983,
+    "run_id": "48280672208"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T11:26:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
