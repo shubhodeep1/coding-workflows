@@ -485,6 +485,7 @@ alt_rw_predecessor_queue()
 	local alt_rw_pred_json="" alt_rw_pred_rows="" alt_rw_pred_id="" alt_rw_pred_created=""
 	local alt_rw_pred_jobs="" alt_rw_pred_start="" alt_rw_pred_wait=0
 	local alt_rw_pred_total="" alt_rw_pred_truncated=0 alt_rw_pred_last_end=0 alt_rw_pred_from=0
+	local alt_rw_pred_before=0
 	ALT_RW_PRED_SECS=0
 	ALT_RW_PRED_RUNS=""
 	ALT_RW_PRED_OUTCOME="none"
@@ -492,8 +493,12 @@ alt_rw_predecessor_queue()
 		ALT_RW_PRED_OUTCOME="disabled"
 		return 0
 	fi
+	# Only runs created at or before the earliest candidate: a later run's
+	# queue time lies inside the candidate's own wait (no double count). An
+	# unparsed candidate time keeps no run (fail closed).
+	[[ "${alt_rw_min_created:-}" =~ ^[1-9][0-9]*$ ]] && alt_rw_pred_before="${alt_rw_min_created}"
 	if ! alt_rw_pred_json="$(alt_rw_list completed)" \
-		|| ! alt_rw_pred_rows="$(printf '%s' "${alt_rw_pred_json}" | jq -er --arg title "${ALT_ISSUE_TITLE}" --argjson max "${ALT_RW_MAX_RUNS}" '
+		|| ! alt_rw_pred_rows="$(printf '%s' "${alt_rw_pred_json}" | jq -er --arg title "${ALT_ISSUE_TITLE}" --argjson max "${ALT_RW_MAX_RUNS}" --argjson before "${alt_rw_pred_before}" '
 			if (.workflow_runs | type) != "array" then error("no runs") else
 			[.workflow_runs[] | select(type == "object")
 				| select(((.display_title // "") | tostring) == $title)
@@ -501,7 +506,7 @@ alt_rw_predecessor_queue()
 				| select(((.conclusion // "") | tostring) != "skipped")
 				| select((.id | type) == "number" and .id > 0 and .id == (.id | floor))
 				| {id: .id, created: ((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch 0))}
-				| select(.created > 0)]
+				| select(.created > 0 and .created <= $before)]
 			| sort_by(.created) | .[:$max] | map("\(.id) \(.created)") | join("\n") end' 2>/dev/null)"; then
 		ALT_RW_PRED_OUTCOME="unreadable"
 		return 0

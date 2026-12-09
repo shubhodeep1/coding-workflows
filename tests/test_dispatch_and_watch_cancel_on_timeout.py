@@ -797,6 +797,13 @@ def test_alt_model_predecessor_queue_switch_off_or_unreadable_keeps_the_old_outc
 	inside["jobs"].update({"41": _pred_jobs(-4400, 1500), "42": _pred_jobs(-4000, 500)})
 	out, _, _ = _run_alt_check(inside)
 	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41" in out, out
+	# A run created after the earliest candidate is not read or credited: its
+	# queue time lies inside the candidate's own wait.
+	later = _pred_state(completed=[_pred_run(41, "AI Clarify", -4400), _pred_run(47, "AI Plan", -500)])
+	later["jobs"]["47"] = _pred_jobs(-500, 400)
+	out, calls, _ = _run_alt_check(later)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41" in out, out
+	assert not [c for c in calls if "/runs/47/jobs" in c], calls
 	# A truncated completed listing still credits the visible runs (a lower
 	# bound); with none visible it reports unreadable, not none.
 	out, _, _ = _run_alt_check(_pred_state(completed_total=150))
