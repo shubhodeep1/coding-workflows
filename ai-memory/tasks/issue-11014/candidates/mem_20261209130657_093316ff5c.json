@@ -1,0 +1,40 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The heal scope marker covers only `.github/workflows/implement.yml`, `tests/**` and `changelog.d/*.md`. Option A brings back the missing diagnostic without leaving that scope. Option B would get the issue refused as `out_of_heal_scope` and need a human to refile it, which this unattended heal must avoid. I checked that A is feasible: `claude_run` creates `${RUNNER_TEMP:-/tmp}/claude-run-XXXXXXXX` at `scripts/ai_engine.sh:533` and writes `stderr-<account>.txt` into it (`:600`). Neither `ai_engine.sh` nor `scripts/implement_step_run_codex_implementation.sh` deletes that directory or overrides `RUNNER_TEMP`, so a later failure-only step in the same job can still read the files. C asks for the same thing as A, but phrases the remainder as \"a follow-up issue\", and the pipeline cannot file issues. A's `## Deferred scope` section already covers the remainder: per `scripts/partial_delivery.py`, the PR opens with `Refs` rather than `Closes`, and when it merges `issue_pr_status.yml` keeps the issue open and posts the deferred items.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1 (option A; binding details for the planner):\n  strategy: derive_from_repo\n  inputs:\n    - `.github/workflows/implement.yml`: the `Run Codex implementation` step (`id: implement_run`, about line 3087). It sources the staged `implement_step_run_codex_implementation.sh` and is followed by `Run workspace after_run hook`.\n    - `scripts/ai_engine.sh:533` (run_dir location), `:600` (stderr file name), `:618-623` (exit-75-only stderr tail), `:651-655` (crash branch). Read only; do not edit.\n    - `scripts/review_untrusted_sandbox.sh:899-908` (the Q65 `CLAUDE_POOL crash_detail` format to copy for the line shape).\n    - `scripts/partial_delivery.py` (`## Deferred scope` parsing; the partial-delivery PR marker).\n  steps:\n    - Add one new step to `.github/workflows/implement.yml` directly after `Run Codex implementation`, with a new unique name such as `Surface Claude isolation stderr on implement failure` (check that the name and any new identifier are not already taken in the file). Use `if: failure() && steps.implement_run.outcome == 'failure'` and `continue-on-error: true`, so the step can never change the job result. Indent the YAML with 2 spaces.\n    - In the step body, read `${RUNNER_TEMP}/claude-run-*/stderr-*.txt`, skipping symlinks and non-regular files. Cap the number of files read (for example the 5 newest). For each file, select only lines that contain `CODEX_ISOLATION`, at most 10 per file.\n    - Sanitise each selected line: printable ASCII only, cut to 300 characters, leading whitespace trimmed. Neutralise a leading `::` (for example by prefixing it so the line cannot act as a workflow command). Print each line with a fixed prefix that names its source file by basename only.\n    - Also print one summary line per file, `CLAUDE_POOL crash_detail role=IMPLEMENT account=<from the stderr-<account>.txt basename> isolation_lines=<n>`, based on the Q65 line. Mark it as coming from the workflow step: it does not replace the in-helper line, which is deferred. Validate the account token against `[A-Za-z0-9_-]+` before printing it.\n    - If no files or no matching lines are found, print one plain notice and exit 0.\n    - Do not edit `scripts/ai_engine.sh`, `scripts/claude_engine.py` or `scripts/implement_step_run_codex_implementation.sh`. Do not change exit codes, retry counts, `outcome=crashed` or the existing `CLAUDE_POOL run` lines.\n    - Measure `wc -c .github/workflows/implement.yml` after the edit. It must stay under 480,000 bytes (\u00a724). If it would cross that, keep the step body minimal. `scripts/` is out of scope, so do not move existing bodies there. Record any constraint you hit in the plan.\n    - Add contract tests under `tests/` (for example `tests/test_implement_isolation_stderr_surface.py`, after checking the name is free) that:\n      - parse `implement.yml` and assert the step exists, comes after `implement_run`, and has the failure-only `if:` and `continue-on-error: true`;\n      - extract the step's `run:` body and run it under bash against a temporary `RUNNER_TEMP` holding `claude-run-test/stderr-PERSONAL3.txt` with the line `::error::CODEX_ISOLATION transfer rejected: symlink result is not transferred: frontend/x`, plus a 400-character line and a non-CODEX_ISOLATION line;\n      - assert the rejection detail is printed, no output line starts with `::`, lines are at most 300 characters, the non-matching line is dropped, a symlinked stderr file is skipped, and an empty `RUNNER_TEMP` exits 0.\n    - Add one `changelog.d/<issue>-implement-isolation-stderr.md` entry.\n    - The plan must contain a `## Deferred scope` section with these bullets: (1) relabel `reason=result_success` to `reason=transfer_rejected` in `claude_run` / `claude_engine.py` `classify` when stderr shows `CODEX_ISOLATION ... transfer rejected`; (2) emit the in-helper `CLAUDE_POOL crash_detail` line and sanitised `CODEX_ISOLATION` lines from `claude_run`'s crash branch (`ai_engine.sh:651-655`), with the `tests/test_ai_engine.py` regression the issue describes; (3) optionally include `CODEX_ISOLATION` lines in the per-attempt diagnostics comment of `implement_step_run_codex_implementation.sh`; (4) stop retrying a deterministic transfer rejection, once the evidence is visible.\n  replaces_acceptance_criterion: \"claude_run's crash branch prints the CODEX_ISOLATION detail and labels reason=transfer_rejected\" becomes \"the implement job log of a failed `Run Codex implementation` step shows the sanitised CODEX_ISOLATION rejection detail per account; the relabel and in-helper diagnostics are deferred.\"\n  equivalence_argument: The diagnostic gap behind the 5x ~$2 blind retries is that the `stderr-<account>.txt` content never reaches the job log. The new step prints that same content, with the same sanitisation the issue asks for, in the same job, so the next failure names the rejected path or the CLI error. Exit-code and outcome meanings stay unchanged, as the issue's fix constraints require. The only thing missing is the corrected `reason=` label, and it stays tracked through the partial-delivery mechanism.\n  reversibility: The step is additive, failure-only and `continue-on-error`, so it can be removed in one edit with no behaviour change. If a human prefers B, the deferred bullets carry the in-helper fix forward and can make this step redundant later.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n- None.",
+  "fingerprint": "bfbfbeffed6bcc99399cae4163802cc2848263dd19bf4859ae4257379215e99a",
+  "injection_suspected": true,
+  "lineage": {
+    "issue_number": 11014,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48307602000",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48307602000",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11014"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261209130657_093316ff5c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11014,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48307602000"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11014",
+  "timestamps": {
+    "created_at": "2026-12-09T13:06:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
