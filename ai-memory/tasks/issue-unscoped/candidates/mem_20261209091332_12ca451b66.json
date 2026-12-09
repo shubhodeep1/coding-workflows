@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding) scripts/unblock_scan.py:`select()`, after `delivered = _fixup_delivered(info, number, trusted_login, fixup_map)` (line 613)\n  PROBLEM: The bypass has no limit on how often it applies. Several judge paths in `scripts/unblock_judge.sh` return without changing the open fix-up wait marker: line 3427 `reason=followup_failed`, line 3362 `escalation_record_failed`, line 3390 `hold_record_failed`, line 3311 `followup_handoff_failed`, and every `unblock_patch_comment ... || true` call whose edit fails. In each case `_fixup_delivered` keeps returning the fix-up number, so the item goes back to the judge after `--inflight-minutes` (60) instead of `--marker-hours` (6), ahead of every other blocked item.\n  WHY: Suggested fix: have `_fixup_delivered` return `closed_at` and clear the bypass when `number in last_runs and last_runs[number] >= closed_at`, which limits it to one judge run per closed fix-up (4-6 lines).\n- HARDENING_SUGGESTION (advisory, not a finding) scripts/unblock_scan.py:`select()`, the history-check block at lines 644-646\n  PROBLEM: A priority-0 unverified item now always wins the history-check slot. If its full-history read fails on every tick (`reason=full_history_unavailable`, `orchestrate_poll_process.sh` line 32332), nothing is dispatched and the same item is picked again on the next tick. The old 5-minute rotation spread such failures across all unverified items. The reviewer found no path that fails on every tick.\n  WHY: Suggested fix: `if verify_pool[0][0] == 0 and int(now.timestamp() // 300) % 4 == 3: verify_pool = sorted(unverified)` (2-3 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding) scripts/unblock_scan.py:select(), verify_history block, lines 644-646\n  PROBLEM: A delivered item whose full comment history stays unreadable occupies the priority-0 verify pool every tick, and dispatch stays empty until it leaves the blocked set. The previous run's rotation covered all unverified items.\n  WHY: Suggested fix: when `verify_pool[0][0] == 0` and `int(now.timestamp() // 300) % 4 == 3`, fall back to `sorted(unverified)` for that tick (3 lines). The reviewer says it is advisory only, with no evidence that any read fails persistently.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8c5de746782ad13143f67c1ac9d5ba4e5835c8b1cfd6e30580d91f7194087b09",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10989,
+    "run_id": "48254605949",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48254605949",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209091332_12ca451b66",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10989,
+    "run_id": "48254605949"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T09:13:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
