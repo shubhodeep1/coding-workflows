@@ -403,8 +403,9 @@ dispatch_watch_stop_release_gate()
 #
 # Predecessor queue (issue #10975): when candidates exist but none was created
 # early enough on its own (the result would be held or queued_late), the
-# queue time of this issue's completed clarify/plan runs (created_at to first
-# step start, see alt_rw_predecessor_queue) is added: a candidate counts as
+# queue time of this issue's completed clarify/plan runs created at or before
+# the earliest candidate (created_at to the earlier of first step start and
+# that candidate's creation, see alt_rw_predecessor_queue) is added: a candidate counts as
 # early when created at or before the two-thirds point plus that queue time.
 # The in_progress ran_early and failed-job rules keep the unshifted point.
 # Off with ALT_RUNNER_WAIT_PREDECESSOR_QUEUE_ENABLED=false.
