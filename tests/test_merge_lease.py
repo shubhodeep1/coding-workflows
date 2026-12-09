@@ -1126,6 +1126,12 @@ class LeaseRevocation(unittest.TestCase):
 			self.assertNotIn("final_ci_job_failed", out, conclusion)
 			self.assertEqual(self._jobs_calls(h), [], conclusion)
 
+	def test_not_yet_running_final_ci_run_makes_no_jobs_read(self) -> None:
+		for status in ("queued", "waiting", "requested", "pending"):
+			h, out = self._early([self._job("tests-heal-plan-and-validation")], runs=[self._final_run(status=status)])
+			self._assert_held(h, out)
+			self.assertEqual(self._jobs_calls(h), [], status)
+
 	def test_other_runs_make_no_jobs_read(self) -> None:
 		for run in (self._final_run(title="CI [pr:4] [sync-quick]"), self._final_run(title="CI [pr:44]"),
 				self._final_run(path=".github/workflows/other.yml@refs/heads/ai/issue-4"), self._final_run(event="pull_request")):

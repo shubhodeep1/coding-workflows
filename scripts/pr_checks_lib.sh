@@ -6338,6 +6338,11 @@ _merge_lease_final_ci_job_failed()
 	# A concluded run stays with the existing final_ci_failed path (plan D3 of
 	# #10097: cancelled and startup_failure runs are not a failure).
 	[ "${efj_status}" != "completed" ] || return 1
+	# Only an `in_progress` run can already hold a completed failed job in its
+	# latest attempt; a queued, waiting, requested or pending run keeps the
+	# holder without the jobs read (issue #10963: the read is made only for a
+	# holder whose run is in progress).
+	[ "${efj_status}" = "in_progress" ] || return 1
 	efj_key="${efj_id}:${efj_attempt}"
 	if [ -z "${_MERGE_LEASE_EARLY_JOBS_CACHE[${efj_key}]+set}" ]; then
 		efj_jobs="$(gh_retry _safe_gh_jq "repos/${efj_repo}/actions/runs/${efj_id}/jobs?filter=latest&per_page=100" 2>/dev/null)" || return 2
