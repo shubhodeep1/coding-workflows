@@ -43,7 +43,10 @@ PLAN_CI_EVIDENCE_ARTIFACT_MAX_BYTES=262144
 PLAN_CI_EVIDENCE_ARTIFACT_MAX_DOWNLOADS=2
 PLAN_CI_EVIDENCE_ARTIFACT_INLINE_MAX_BYTES=262144
 PLAN_CI_EVIDENCE_ZIP_DOWNLOAD_MAX_BYTES=1048576
-PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS=60
+# Per-call limit for every API call: at most 8 calls run one after another
+# (3 listings, 3 log GETs, 2 zip downloads), 8 x 30 = 240s, under the
+# step's outer `timeout 270`, so a slow API never kills the helper.
+PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS=30
 
 plan_ci_issue="-"
 [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] && plan_ci_issue="${ISSUE_NUMBER}"
@@ -209,14 +212,20 @@ def pick_jobs(jobs_file, selected_file, kind, job_id, names_json, out_dir, repo,
 		if body_file:
 			with open(body_file, encoding="utf-8", errors="replace") as handle:
 				body = handle.read()
+		# The workflow path / `<file>.yml` that parse() used names no check, so a
+		# job named like the workflow stem must not match through it.
+		body = re.sub(r"[A-Za-z0-9_./-]*\.ya?ml(?![A-Za-z0-9_-])", " ", body, flags=re.I)
 		def matches(item):
 			name = str(item.get("name") or "")
 			if name in names or job_short(name) in names:
 				return True
 			# A check named in plain text (no backticks) also counts, but only a
 			# job name of at least 8 characters that appears verbatim in the
-			# body, so short generic job names cannot match by accident.
-			return any(len(candidate) >= 8 and candidate in body for candidate in {name, job_short(name)})
+			# body as a whole token (not inside a path, branch or file name), so
+			# short generic job names cannot match by accident.
+			return any(len(candidate) >= 8 and re.search(
+				r"(?<![A-Za-z0-9_./-])" + re.escape(candidate) + r"(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])", body)
+				for candidate in {name, job_short(name)})
 		chosen = [j for j in failed if matches(j)]
 		if not chosen and any(isinstance(j, dict) and matches(j) for j in jobs):
 			status = "named_job_not_failed"
@@ -352,7 +361,7 @@ if [ "${plan_ci_kind}" = "workflow_branch" ]; then
 	plan_ci_branch="$(printf '%s' "${plan_ci_parsed}" | jq -r '.branch')"
 	[[ "${plan_ci_workflow}" =~ ^[A-Za-z0-9_.-]+\.ya?ml$ ]] || plan_ci_finish unavailable parse_failed
 	[[ "${plan_ci_branch}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || plan_ci_finish unavailable parse_failed
-	if ! gh api --method GET "repos/${plan_ci_repo}/actions/workflows/${plan_ci_workflow}/runs" \
+	if ! timeout "${PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS}" gh api --method GET "repos/${plan_ci_repo}/actions/workflows/${plan_ci_workflow}/runs" \
 		-f branch="${plan_ci_branch}" -f status=completed -F per_page=20 > "${plan_ci_scratch}/runs.json" 2>/dev/null; then
 		plan_ci_finish unavailable runs_unavailable
 	fi
@@ -373,7 +382,7 @@ fi
 # the jobs of every attempt (still one listing).
 plan_ci_jobs_filter=latest
 [ "${plan_ci_kind}" != "job_url" ] || plan_ci_jobs_filter=all
-if ! gh api --method GET "repos/${plan_ci_repo}/actions/runs/${plan_ci_run_id}/jobs" -F per_page=100 -f filter="${plan_ci_jobs_filter}" > "${plan_ci_scratch}/jobs.json" 2>/dev/null; then
+if ! timeout "${PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS}" gh api --method GET "repos/${plan_ci_repo}/actions/runs/${plan_ci_run_id}/jobs" -F per_page=100 -f filter="${plan_ci_jobs_filter}" > "${plan_ci_scratch}/jobs.json" 2>/dev/null; then
 	plan_ci_finish unavailable jobs_unavailable
 fi
 PYTHONDONTWRITEBYTECODE=1 python3 -B "${plan_ci_heal_py}" select-evidence-jobs --jobs-json "${plan_ci_scratch}/jobs.json" \
@@ -425,7 +434,7 @@ done
 [ "${plan_ci_logs_fetched}" -gt 0 ] || plan_ci_finish unavailable logs_unavailable
 
 printf '\nRun artifacts (name and size):\n' >> "${plan_ci_content}"
-if gh api --method GET "repos/${plan_ci_repo}/actions/runs/${plan_ci_run_id}/artifacts" -F per_page=100 > "${plan_ci_scratch}/artifacts.json" 2>/dev/null \
+if timeout "${PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS}" gh api --method GET "repos/${plan_ci_repo}/actions/runs/${plan_ci_run_id}/artifacts" -F per_page=100 > "${plan_ci_scratch}/artifacts.json" 2>/dev/null \
 	&& plan_ci_downloads="$(plan_ci_python artifacts "${plan_ci_scratch}/artifacts.json" "${plan_ci_scratch}/artifact_list" \
 		"${PLAN_CI_EVIDENCE_ARTIFACT_MAX_BYTES}" "${PLAN_CI_EVIDENCE_ARTIFACT_MAX_DOWNLOADS}")"; then
 	plan_ci_redact < "${plan_ci_scratch}/artifact_list" >> "${plan_ci_content}" || echo "(artifacts unavailable)" >> "${plan_ci_content}"

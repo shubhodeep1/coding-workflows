@@ -429,3 +429,37 @@ def test_plain_text_job_name_under_eight_characters_does_not_match(tmp_path: Pat
 	result, out, _, _ = _run(tmp_path, body, state)
 	assert "outcome=none reason=no_check_name" in _log_line(result)
 	assert not out.exists()
+
+
+@pytest.mark.parametrize("body", [
+	"The `.github/workflows/frontend-build.yml` workflow fails on branch `orchestrator/project-982`.\n",
+	"The .github/workflows/ci.yml workflow fails on branch orchestrator/frontend-build.\n",
+])
+def test_job_named_like_the_workflow_file_or_branch_does_not_match(tmp_path: Path, body: str) -> None:
+	state = _ftmc_state()
+	state["runs"] = [dict(run, head_branch=run["head_branch"] if "project-982" in body else "orchestrator/frontend-build") for run in state["runs"]]
+	state["jobs"] = [_job(400, "frontend-build")]
+	state["logs"] = {"400": "build failure\n"}
+	result, out, calls, _ = _run(tmp_path, body, state)
+	assert "outcome=none reason=no_check_name" in _log_line(result)
+	assert _count(calls, "/logs") == 0 and not out.exists()
+
+
+def test_plain_text_check_name_at_sentence_end_matches(tmp_path: Path) -> None:
+	state = _ftmc_state()
+	state["jobs"] = [_job(400, "frontend-build")]
+	state["logs"] = {"400": "build failure\n"}
+	body = "In .github/workflows/ci.yml on branch orchestrator/project-982 the failing check is frontend-build.\n"
+	result, out, _, _ = _run(tmp_path, body, state)
+	assert "outcome=attached reason=workflow_branch" in _log_line(result)
+	assert "Failed job: frontend-build" in out.read_text()
+
+
+def test_every_api_call_runs_under_the_per_call_limit() -> None:
+	text = SCRIPT.read_text(encoding="utf-8")
+	assert "PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS=30\n" in text
+	calls = [line for line in text.splitlines() if re.search(r"\bgh api\b", line) and not line.lstrip().startswith("#")]
+	assert len(calls) == 5
+	assert all('timeout "${PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS}" gh api' in line for line in calls)
+	# 8 sequential calls at most must fit under the step's outer `timeout 270`.
+	assert 8 * 30 < 270
