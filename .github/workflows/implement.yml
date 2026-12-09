@@ -3183,7 +3183,7 @@ jobs:
               result=no_result_event
               transcript="${f%/*}/transcript-${account}.jsonl"
               if [ "${account}" != invalid ] && [ -f "${transcript}" ] && [ ! -L "${transcript}" ]; then
-                result="$(python3 -c 'import json, sys
+                result="$(python3 -I -B -c 'import json, sys
           event = None
           with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
               for raw in handle:
