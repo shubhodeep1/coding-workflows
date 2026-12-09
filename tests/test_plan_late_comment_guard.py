@@ -412,6 +412,45 @@ def test_implement_step_adds_no_api_call() -> None:
 	assert "gh " not in run and "gh_retry" not in run and "curl" not in run
 
 
+def test_plan_run_marker_comments_with_text_are_not_late() -> None:
+	# The plan run's own `<!-- ai:... -->` comments posted after "Fetch issue
+	# comments" (decision-scope-grant note; plan-progress when its DELETE
+	# fails) go out as the owner account and carry visible text, so only the
+	# `<!-- ai:` automation marker tells them apart. They must never replan.
+	grant_note = ("<!-- ai:decision-scope-grant-note:v1 -->\nThe trusted answer above allows these files outside "
+		"`files_touched`; the plan gate may add them.\n\n- `src/app.py`")
+	progress = "<!-- ai:plan-progress -->⏳ Planning in progress — assembling context and invoking model…"
+	comments = SNAPSHOT + [_comment(30, grant_note, "2026-12-09T22:53:00Z"), _comment(31, progress, "2026-12-09T22:53:01Z")]
+	assert orchestrate_lib.plan_late_human_comments(comments, snapshot_ids={1, 2}) == []
+	result = _run_auto_approve(comments)
+	assert result["approved"] and result["edits"] == []
+	assert "AI_PLAN_LATE_COMMENT_V1 phase=plan outcome=none issue=123 late_comments=0" in result["stdout"]
+
+
+def test_extract_plan_keeps_marker_for_the_backstop() -> None:
+	# Mirrors the "Extract implementation plan" jq selection tests
+	# (tests/test_implement_extract_plan_diagnostics.py) with a marked plan
+	# comment: the selected PLAN_FILE keeps the plan-context marker, so the
+	# backstop in "Build implementation context" lists the late comment.
+	run = _step(IMPLEMENT_WF, "implement", "Extract implementation plan")["run"]
+	marked_comment = _comment(10, MARKED_PLAN.rstrip("\n"), PLAN_COMMENT["created_at"])
+	approval = _comment(12, "/approved", "2026-12-09T22:59:02Z")
+	comments = SNAPSHOT + [OWNER_LATE, marked_comment, approval]
+	with tempfile.TemporaryDirectory() as workdir:
+		tmp = Path(workdir)
+		comments_file = tmp / "comments.json"
+		comments_file.write_text(json.dumps(comments), encoding="utf-8")
+		plan_file = tmp / "plan.txt"
+		env = dict(os.environ, APPROVAL_COMMENT_ID="12", ISSUE_COMMENTS_FILE=str(comments_file), PLAN_FILE=str(plan_file))
+		subprocess.run(["bash", "-c", run], env=env, capture_output=True, text=True, check=True, timeout=60)
+		plan_text = plan_file.read_text(encoding="utf-8")
+	assert "<!-- ai:plan-context-at:v1 at=2026-12-09T22:55:00Z newest=2026-12-09T22:51:00Z -->" in plan_text
+	context, stdout = _build_context(plan_text, comments)
+	section = context[context.index(LATE_SECTION):context.index("APPROVED IMPLEMENTATION PLAN")]
+	assert f"[{OWNER_LATE['created_at']}] @owner:\n{OWNER_LATE['body']}" in section
+	assert "AI_PLAN_LATE_COMMENT_V1 phase=implement outcome=flagged issue=123 late_comments=1" in stdout
+
+
 # --- staging -----------------------------------------------------------------------
 
 
