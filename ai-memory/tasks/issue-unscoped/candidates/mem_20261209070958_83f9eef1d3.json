@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR description: \"This is a clean cherry-pick. The diff matches #10918.\" (port of d7a25abb from orchestrator/project-10453 to main; follow-up is to post /judge_resume --reset-recovery on #10453)\n  expected_change_site: /judge_resume handler in scripts/orchestrate_poll_process.sh (lines 39635-39687), README.md JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED row, agents.d/10912-judge-resume-integration-cap-reset.md, test_judge_resume_integration_cap_reset_switch_wired in tests/test_orchestrate_poll_process.py\n  confidence=[3]\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: Autofix rounds added JUDGE_RESUME_STATE_WRITE_OK, the write-failure `|| { ... }` handler (line 39649), the if/else around post_state_comment with `continue` at line 39663, reworded write_failed text in README and agents.d fragment, and new test assertions, so the port no longer matches #10918. main and orchestrator/project-10453 now differ at the same handler lines and in the same agents.d file, so the next sync is likely to conflict. Severity NIT; no deliverable is missing. The fix is to update the PR description or forward-port the hardening.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP (SEVERITY: NIT, ISSUE_CONFIDENCE: 2)\n  Requirement: PR description says \"This is a clean cherry-pick. The diff matches #10918.\" and #10918 (d7a25abb) is already merged into orchestrator/project-10453.\n  Expected change site: /judge_resume handler in scripts/orchestrate_poll_process.sh (lines 39635-39687), README.md row, agents.d/10912-judge-resume-integration-cap-reset.md, test_judge_resume_integration_cap_reset_switch_wired.\n  Evidence of absence: Three autofix rounds changed the port, so it is no longer identical to #10918. The changes are JUDGE_RESUME_STATE_WRITE_OK and the write-failure handler (line 39649), the if/else with `continue` at line 39663, the comment block at lines 39650-39657, the reworded write_failed text, and new test assertions. The next main \u2192 orchestrator/project-10453 sync is likely to conflict. Not directly verified.\n- HARDENING (risk score 1): tests/test_orchestrate_poll_process.py, test_judge_resume_integration_cap_reset_switch_wired, `success_branch` assertion. success_branch spans the rest of the poller script, so the in_progress fall-through is not pinned to the handler's else branch. Fix: split at the terminal-state block before asserting (1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- HARDENING (risk score 1): tests/test_orchestrate_poll_process.py, test_judge_resume_integration_cap_reset_switch_wired, lines 24672-24676. success_branch includes the rest of the poller script, so the PROJECT_STATUS=\"in_progress\" assertion is not tight. Fix: bound success_branch at the next top-level section (1 line).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP (SEVERITY: NIT, ISSUE_CONFIDENCE: 3)\n  Requirement: PR description states \"This is a clean cherry-pick. The diff matches #10918\".\n  Expected change site: /judge_resume handler in scripts/orchestrate_poll_process.sh (lines ~39607-39685), README.md row, agents.d/10912-judge-resume-integration-cap-reset.md, test_judge_resume_integration_cap_reset_switch_wired.\n  Evidence of absence: No named deliverable is missing. The delivery exceeds the stated port, because autofix runs added JUDGE_RESUME_STATE_WRITE_OK, the if/else around post_state_comment, the `continue` at line 39663, the write_failed wording, and test assertions at lines 24670-24676. main and orchestrator/project-10453 differ at the same handler location, so the next sync will conflict. Informational only.\n- HARDENING (risk score 1): tests/test_orchestrate_poll_process.py, test_judge_resume_integration_cap_reset_switch_wired, lines 24670-24676. success_branch is the remainder of the poller script, so the containment assertion does not pin the branch boundary. Fix: split at the terminal block `if [ \"${PROJECT_STATUS}\" = \"complete\" ]` before asserting (1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5142d62936a03eadcce76eab4646824308463808da53794e19190d852409a504",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10981,
+    "run_id": "48237724819",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48237724819",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209070958_83f9eef1d3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10981,
+    "run_id": "48237724819"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T07:09:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
