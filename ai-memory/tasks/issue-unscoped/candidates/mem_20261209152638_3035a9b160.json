@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAny API failure is logged as `PLAN_CI_EVIDENCE ... outcome=unavailable` and planning goes on as before.\u201d\n  expected_change_site: `scripts/plan_ci_evidence.sh`, artifact listing and download handling.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At lines 441-443 and 470-472, an artifact-listing failure only appends `(artifacts unavailable)`. At lines 456-458, a zip-download failure only appends a per-artifact note. Neither path marks the outcome unavailable; execution can still write and export the evidence file at lines 484-492 and finish with `outcome=attached` at line 494. (anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly declined to re-raise this, calling it a previously recorded one-reviewer advisory / accepted residual; the last run did not change that block.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAny API failure is logged as `PLAN_CI_EVIDENCE ... outcome=unavailable` and planning goes on as before.\u201d\n  Expected change site: `scripts/plan_ci_evidence.sh`, artifact listing and download handling.\n  Evidence of absence: At lines 441-443 and 470-472, an artifact-listing failure only appends `(artifacts unavailable)`. At lines 456-458, a zip-download failure only appends a per-artifact note. Neither path marks the outcome unavailable; execution can still write and export the evidence file at lines 484-492 and finish with `outcome=attached` at line 494.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d5480a352741474a501b102090e50b9b0f0fb62d7322ec646ae7ec6c29cfdc5e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11004,
+    "run_id": "48327727901",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48327727901",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209152638_3035a9b160",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11004,
+    "run_id": "48327727901"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T15:26:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
