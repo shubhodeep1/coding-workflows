@@ -24531,7 +24531,7 @@ _plan_red_base_gate()
   return 0
 }
 
-# _plan_wip_cap_gate <issue_num> <details_map_json> [phase]
+# _plan_wip_cap_gate <issue_num> <details_map_json> [phase] [comments_json]
 # Pipeline work-in-progress cap in the poller's plan auto-approval gate.
 # plan.yml holds `/approved [auto-approved-by-plan]` while PIPELINE_WIP_CAP or
 # more pipeline pull requests are in review or CI; this is the same check for
@@ -24542,13 +24542,20 @@ _plan_red_base_gate()
 # (no hold). Labels and body come from the batched details map, so the gate
 # adds no per-issue read. §14: the helper reads the in-flight set at most once
 # per poller process (one open-pulls read, plus one ai:implementing issues
-# read when the pulls alone are under the cap); every read fails open.
+# read when the pulls alone are under the cap, plus one GraphQL call for the
+# held queue and release-blocker dependencies); every read fails open.
+# Issue #11006: on a hold the gate posts the existing
+# `<!-- ai:pipeline-wip-cap-hold:v1 -->` comment once per plan (deduplicated
+# against comments_json, the comments the caller already has, so no extra
+# read), so poller-held issues get a hold time in the FIFO queue the helper
+# releases oldest first.
 # Returns 0 to allow, 1 to hold (after logging).
 _plan_wip_cap_gate()
 {
   local issue_num="$1"
   local details_map_json="${2:-}"
   local wcg_phase="${3:-}"
+  local wcg_comments_json="${4:-}"
   local wcg_labels_json="[]"
   local wcg_body=""
 
@@ -24562,6 +24569,9 @@ _plan_wip_cap_gate()
   if pipeline_wip_cap_hold_check "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_labels_json}" "${wcg_body}" false; then
     echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=pipeline_wip_cap outcome=hold issue=${issue_num} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0}"
     echo "STALL_SKIP issue=${issue_num} reason=pipeline_wip_cap_hold phase=${wcg_phase:-unknown} action=none"
+    if declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
+      pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_comments_json}" || true
+    fi
     return 1
   fi
   return 0
@@ -24631,8 +24641,9 @@ _plan_auto_approval_gate()
   fi
   # Work-in-progress cap: held before any issue-body write or comment, and
   # not a recovery attempt. Fails open like the red-base gate.
+  # The fallback stub accepts (and ignores) the optional comments argument.
   declare -F _plan_wip_cap_gate >/dev/null 2>&1 || _plan_wip_cap_gate() { return 0; }
-  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}"; then
+  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}" "${comments_json}"; then
     return 1
   fi
 
