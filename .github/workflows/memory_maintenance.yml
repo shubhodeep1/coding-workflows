@@ -229,6 +229,8 @@ jobs:
           # No capacity-resume pass re-runs memory maintenance, so an exhausted
           # utility tier returns 75 and the extractor calls OpenRouter.
           CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
+          # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+          WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
         run: |
           set -euo pipefail
 

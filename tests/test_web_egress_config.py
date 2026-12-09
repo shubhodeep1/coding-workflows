@@ -248,7 +248,12 @@ def test_workflows_copy_config_fail_open(workflow):
 
 
 def test_no_launcher_starts_web_broker():
-	allowed = {"scripts/dependency_registry_proxy.py", "scripts/web_egress_config.py"}
+	# Phase 2 (Refs #10805): scripts/web_egress_launch.sh is the one launcher
+	# that runs `proxy.py web-broker ...`; every Claude launch path goes
+	# through it, so prose mentions of the web-broker elsewhere are fine but
+	# no other file may invoke the mode.
+	allowed = {"scripts/dependency_registry_proxy.py", "scripts/web_egress_config.py", "scripts/web_egress_launch.sh"}
+	invocation = re.compile(r"web-broker\s+[\"'$/]")
 	offenders = []
 	for base in ("scripts", ".github/workflows", ".github/actions", "workflow-templates"):
 		root = REPO_ROOT / base
@@ -260,9 +265,10 @@ def test_no_launcher_starts_web_broker():
 			rel = path.relative_to(REPO_ROOT).as_posix()
 			if rel in allowed:
 				continue
-			if "web-broker" in path.read_text(encoding="utf-8", errors="replace"):
+			if invocation.search(path.read_text(encoding="utf-8", errors="replace")):
 				offenders.append(rel)
 	assert offenders == []
+	assert invocation.search((REPO_ROOT / "scripts" / "web_egress_launch.sh").read_text(encoding="utf-8"))
 
 
 def test_validate_rejects_duplicate_json_keys(tmp_path, capfd):

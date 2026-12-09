@@ -81,6 +81,8 @@ env:
   # waiting.
   AI_ENGINE_FALLBACK_POLICY: 'always'
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
   AI_ENGINE_IMPLEMENT: ${{ vars.AI_ENGINE_IMPLEMENT || '' }}
   AI_ENGINE_ALERT_BREAK_GLASS_REVIEWER: ${{ vars.AI_ENGINE_ALERT_BREAK_GLASS_REVIEWER || '' }}

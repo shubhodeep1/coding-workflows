@@ -106,6 +106,8 @@ broker_pid=""
 cleanup()
 {
 	if [ -n "${broker_pid}" ]; then kill "${broker_pid}" 2>/dev/null || true; wait "${broker_pid}" 2>/dev/null || true; fi
+	# Agent web fetch (Refs #10805, P2): stop the web-broker, keep its records.
+	if declare -F web_egress_collect >/dev/null; then web_egress_collect "${container_name}" || true; fi
 	env -u OPENROUTER_API_KEY -u GH_TOKEN -u GITHUB_TOKEN docker rm -f "${container_name}" >/dev/null 2>&1 || true
 	rm -rf -- "${run_root}"
 }
@@ -386,7 +388,26 @@ if [ "${engine}" = claude ]; then
 	claude_version="$(ai_engine_cli_version)"
 	probe_model="$(_ai_engine_py config --key probe_model)"
 	guard_hook="$(_ai_engine_py support-file --name guard-hook)" || { ai_engine_fallback "${engine_role}" policy_unavailable; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
-	instructions="$(_ai_engine_instructions_file)" || { ai_engine_fallback "${engine_role}" instructions_missing; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
+	# Agent web fetch (Refs #10805, P2): web_egress_fetch_decide checks the
+	# switch, the role and web_egress_config.py; web_egress_launch.sh starts the
+	# host web-broker once, before the account loop. Any failure logs
+	# `WEB_EGRESS outcome=skipped` and the run goes on without WebFetch.
+	clarify_web_fetch="$(web_egress_fetch_decide "${engine_role}")"
+	if [ "${clarify_web_fetch}" = true ]; then
+		if [ ! -f "${engine_dir}/web_egress_launch.sh" ] || [ -L "${engine_dir}/web_egress_launch.sh" ]; then
+			echo "WEB_EGRESS outcome=skipped reason=launcher_missing role=${engine_role}" >&2
+			clarify_web_fetch=false
+		else
+			# shellcheck source=web_egress_launch.sh
+			source "${engine_dir}/web_egress_launch.sh"
+			if web_egress_start "${engine_role}" "${engine_dir}" "${run_root}/web-egress" "${run_root}/socket/web.sock"; then
+				web_egress_docker_args
+			else
+				clarify_web_fetch=false
+			fi
+		fi
+	fi
+	instructions="$(_ai_engine_instructions_file "${clarify_web_fetch}")" || { ai_engine_fallback "${engine_role}" instructions_missing; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
 	# Provider-side web search (claude_engine.json `web_search`, default on);
 	# a failed read leaves it off and the relay refuses the tool as before.
 	clarify_web_search="$(_ai_engine_py config --key web_search 2>/dev/null || echo false)"
@@ -397,6 +418,10 @@ if [ "${engine}" = claude ]; then
 		clarify_claude_tools+=",WebSearch"
 		clarify_settings_args+=(--web-search)
 		clarify_relay_args+=(--allow-web-search)
+	fi
+	if [ "${clarify_web_fetch}" = true ]; then
+		clarify_claude_tools+=",WebFetch"
+		clarify_settings_args+=(--web-fetch)
 	fi
 	_ai_engine_py "${clarify_settings_args[@]}" || { ai_engine_fallback "${engine_role}" policy_unavailable; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
 	chmod 0644 "${run_root}/claude-settings.json"
@@ -438,6 +463,7 @@ if [ "${engine}" = claude ]; then
 			--mount "type=bind,src=${run_root}/claude-settings.json,dst=/settings.json,readonly" \
 			--mount "type=bind,src=$(realpath "${guard_hook}"),dst=/guard.py,readonly" \
 			--mount "type=bind,src=${run_root}/results,dst=/results" \
+			${WEB_EGRESS_DOCKER_ARGS[@]+"${WEB_EGRESS_DOCKER_ARGS[@]}"} \
 			--env HOME=/home/agent \
 			--env ANTHROPIC_BASE_URL=http://127.0.0.1:8765 \
 			--env CLAUDE_CODE_OAUTH_TOKEN=isolated-placeholder \
@@ -452,6 +478,18 @@ if [ "${engine}" = claude ]; then
 				bridge_pid=$!
 				trap '\''kill "${bridge_pid}" 2>/dev/null || true'\'' EXIT
 				python3 -c '\''import socket,time; [(time.sleep(.1) if s.connect_ex(("127.0.0.1",8765)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)'\''
+				if [ -n "${WEB_EGRESS_BRIDGE_SOCKET:-}" ]; then
+					python3 /web-egress/proxy.py bridge "${WEB_EGRESS_BRIDGE_SOCKET}" 3129 &
+					web_egress_bridge_pid=$!
+					trap '\''kill "${bridge_pid}" "${web_egress_bridge_pid}" 2>/dev/null || true'\'' EXIT
+					if ! python3 -c '\''import socket,time; [(time.sleep(.1) if s.connect_ex(("127.0.0.1",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)'\''; then
+						echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+						web_egress_tools=",${CLAUDE_TOOLS},"
+						web_egress_tools="${web_egress_tools//,WebFetch,/,}"
+						web_egress_tools="${web_egress_tools#,}"
+						CLAUDE_TOOLS="${web_egress_tools%,}"
+					fi
+				fi
 				if [ -n "${CLARIFY_ISOLATION_TIMEOUT_SECS}" ]; then
 					timeout "${CLARIFY_ISOLATION_TIMEOUT_SECS}" claude -p --model "${CLAUDE_MODEL}" --effort "${CLAUDE_EFFORT}" \
 						--system-prompt-file /instructions.md \
