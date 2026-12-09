@@ -1187,9 +1187,10 @@ GROUP_PINNED_STEPS = {
 	# group 4 in #8772, group 0 in #8980, split across 4 local processes in
 	# #9021) left the matrix for tests-release-and-log-analysis in #9214; see
 	# MOVED_POLL_GROUP_ZERO_9214_STEPS.
-	# Moved from group 3 to group 1 in #8072, to group 0 in #8091, and to
-	# group 4 in #8118.
-	"Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)": 4,
+	# "Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions
+	# Phase 7)" (moved from group 3 to group 1 in #8072, to group 0 in #8091,
+	# and to group 4 in #8118) left the matrix for tests-system-python leg 11
+	# in #10956; see MovedPollGroupFour10956StepsContractTest.
 	# "Isolated agent container tests (codex_isolated_exec.sh)" (moved from
 	# group 2 to group 3 in #10320) left the matrix for tests-system-python
 	# leg 10 in #10662; see MovedPollGroupThree10662StepsContractTest.
@@ -1220,12 +1221,14 @@ GROUP_PINNED_STEPS = {
 	# tests-release-and-log-analysis in #8777, and from group 1 to group 2 in
 	# #8805) left the matrix for tests-system-python leg 21 in #10587; see
 	# MovedPollGroupTwo10587StepsContractTest.
-	# Moved from tests-release-and-log-analysis in #7689, and from group 3 to
-	# group 4 in #9037.
-	"Orchestrator judges on the Claude engine tests (Phase 5c)": 4,
-	# Moved from tests-release-and-log-analysis in #7689, and from group 3 to
-	# group 4 in #9037.
-	"Validation harness sandbox tests": 4,
+	# "Orchestrator judges on the Claude engine tests (Phase 5c)" (moved from
+	# tests-release-and-log-analysis in #7689, and from group 3 to group 4 in
+	# #9037) left the matrix for tests-system-python leg 6 in #10956; see
+	# MovedPollGroupFour10956StepsContractTest.
+	# "Validation harness sandbox tests" (moved from
+	# tests-release-and-log-analysis in #7689, and from group 3 to group 4 in
+	# #9037) left the matrix for tests-system-python leg 4 in #10956; see
+	# MovedPollGroupFour10956StepsContractTest.
 	# "Check-failure triage workflow security tests" (moved from
 	# tests-release-and-log-analysis in #9450, from group 0 to group 2 in
 	# #10261, and from group 2 to group 1 in #10320) left the matrix for
@@ -1290,12 +1293,11 @@ GROUP_PINNED_STEPS = {
 # on to group 0 in #8980; #9037 moved the Claude engine judges and validation
 # harness sandbox steps in from group 3; #10301 pinned the validation
 # self-test step here first, then moved it on to group 0 when
-# orchestrate-poll (4) was cancelled in final CI run 46222327593).
-LAST_GROUP_PINNED_STEPS = (
-	"Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)",
-	"Orchestrator judges on the Claude engine tests (Phase 5c)",
-	"Validation harness sandbox tests",
-)
+# orchestrate-poll (4) was cancelled in final CI run 46222327593). #10956
+# moved all three remaining steps (unblock, Claude engine judges, validation
+# harness sandbox) to tests-system-python legs 11, 6 and 4, after group 4 took
+# 27m06s of its 30 minutes (run 48049661388), so group 4 pins no step.
+LAST_GROUP_PINNED_STEPS: tuple[str, ...] = ()
 POLL_JOB_UNGUARDED_STEPS = {
 	"Checkout repository",
 	"Verify the final-CI merge ref is current",
@@ -1341,6 +1343,10 @@ class PollGroupPinnedStepsTest(unittest.TestCase):
 		and validation harness sandbox steps in from group 3. #10301 put the
 		validation self-test step here first, then in group 0, because
 		orchestrate-poll (4) was cancelled with it (final CI run 46222327593).
+		Since #10956 group 4 pins no step: the unblock, Claude engine judges
+		and validation harness sandbox steps run on tests-system-python legs
+		11, 6 and 4, so group 4 runs only its slice. The method name is kept
+		for history.
 
 		A later move into group 4 must update LAST_GROUP_PINNED_STEPS on purpose.
 		"""
@@ -1390,13 +1396,18 @@ class MovedPollGroupThreeStepsContractTest(unittest.TestCase):
 		# two tables in step.
 		for name, (group, _modules) in MOVED_POLL_GROUP_THREE_STEPS.items():
 			with self.subTest(step=name):
+				if poll_group_four_10956_guard(name) is not None:
+					# #10956 moved it on to one tests-system-python leg.
+					self.assertNotIn(name, GROUP_PINNED_STEPS)
+					self.assertEqual(ci_workflow_step_10662(name).get("if"), poll_group_four_10956_guard(name))
+					continue
 				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, (_group, modules) in MOVED_POLL_GROUP_THREE_STEPS.items():
 			for module in modules:
 				with self.subTest(step=name, module=module):
-					self.assertIn(module, poll_job_step(name)["run"])
+					self.assertIn(module, ci_workflow_step_10662(name)["run"])
 					self.assertTrue((REPO_ROOT / module).is_file(), module)
 
 	def test_moved_steps_left_group_three(self) -> None:
@@ -1464,20 +1475,24 @@ class UnblockStepShardingContractTest(unittest.TestCase):
 	after three moves of this step. It now stays in group 4, by name, guard
 	and modules, and splits its test functions across 4 processes. Every
 	test must still run exactly once, and a shard that fails or records no
-	exit code must fail the step.
+	exit code must fail the step. #10956 moved it, name and body unchanged,
+	to tests-system-python leg 11.
 	"""
 
 	def setUp(self) -> None:
-		self.step = poll_job_step(UNBLOCK_STEP_NAME)
+		self.step = ci_workflow_step_10662(UNBLOCK_STEP_NAME)
 		self.run = self.step["run"]
 
 	def green(self) -> dict[int, dict[str, str]]:
 		return {n: {"txt": f"t{n}\n", "log": "ok\n", "rc": "0\n"} for n in range(4)}
 
 	def test_step_keeps_its_group_and_pin_tables(self) -> None:
-		self.assertEqual(self.step["if"], "strategy.job-index == 4")
-		self.assertEqual(GROUP_PINNED_STEPS[UNBLOCK_STEP_NAME], 4)
-		self.assertIn(UNBLOCK_STEP_NAME, LAST_GROUP_PINNED_STEPS)
+		# Name kept for history; #10956 moved the step to tests-system-python leg 11.
+		self.assertEqual(self.step["if"], "strategy.job-index == 11")
+		self.assertEqual(self.step["if"], poll_group_four_10956_guard(UNBLOCK_STEP_NAME))
+		self.assertNotIn(UNBLOCK_STEP_NAME, GROUP_PINNED_STEPS)
+		self.assertNotIn(UNBLOCK_STEP_NAME, LAST_GROUP_PINNED_STEPS)
+		self.assertEqual(poll_group_four_10956_owner(UNBLOCK_STEP_NAME), SYSTEM_PYTHON_JOB_ID_10587)
 
 	def test_body_names_modules_and_shard_count(self) -> None:
 		for module in UNBLOCK_STEP_MODULES:
@@ -1870,7 +1885,8 @@ class WiringGuardPartOneShardingContractTest(unittest.TestCase):
 # step name -> (matrix group that runs it, module paths its body names).
 # The two group-2 steps moved out of the matrix again in #7697; see
 # MOVED_POLL_GROUP_TWO_STEPS below. Both steps below moved from group 3 to
-# group 4 in #9037; see MOVED_POLL_GROUP_THREE_9037_STEPS.
+# group 4 in #9037; see MOVED_POLL_GROUP_THREE_9037_STEPS. #10956 moved them
+# on to tests-system-python legs 6 and 4; see MOVED_POLL_GROUP_FOUR_10956_STEPS.
 MOVED_RELEASE_STEPS = {
 	"Orchestrator judges on the Claude engine tests (Phase 5c)": (
 		4,
@@ -1895,16 +1911,26 @@ class MovedReleaseStepsContractTest(unittest.TestCase):
 	def test_each_step_is_guarded_to_its_group(self) -> None:
 		for name, (group, _modules) in MOVED_RELEASE_STEPS.items():
 			with self.subTest(step=name):
+				if poll_group_four_10956_guard(name) is not None:
+					# #10956 moved it on to one tests-system-python leg.
+					self.assertNotIn(name, GROUP_PINNED_STEPS)
+					self.assertEqual(ci_workflow_step_10662(name)["if"], poll_group_four_10956_guard(name))
+					continue
 				self.assertEqual(poll_job_step(name)["if"], f"strategy.job-index == {group}")
 
 	def test_guards_avoid_the_loaded_groups_and_stay_in_the_matrix(self) -> None:
 		group_count = poll_group_count()
 		for name, (group, _modules) in MOVED_RELEASE_STEPS.items():
 			with self.subTest(step=name):
+				if poll_group_four_10956_guard(name) is not None:
+					# #10956 moved it out of the poll matrix; its leg is checked
+					# by MovedPollGroupFour10956StepsContractTest.
+					continue
 				self.assertNotIn(group, (0, 1), "group 0 carries extra steps and group 1 carried the merge-train step until #7766")
 				self.assertLess(group, group_count, "guard names a group the matrix does not run")
 
 	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		# Name kept for history; #10956 moved both steps on to tests-system-python.
 		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
 		for name in MOVED_RELEASE_STEPS:
 			with self.subTest(step=name):
@@ -1914,13 +1940,13 @@ class MovedReleaseStepsContractTest(unittest.TestCase):
 					for step in job.get("steps", [])
 					if step.get("name") == name
 				]
-				self.assertEqual(owners, [POLL_JOB_ID])
+				self.assertEqual(owners, [poll_group_four_10956_owner(name)])
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, (_group, modules) in MOVED_RELEASE_STEPS.items():
 			for module in modules:
 				with self.subTest(step=name, module=module):
-					self.assertIn(module, poll_job_step(name)["run"])
+					self.assertIn(module, ci_workflow_step_10662(name)["run"])
 					self.assertTrue((REPO_ROOT / module).is_file(), module)
 
 
@@ -4472,9 +4498,16 @@ class MovedPollGroupFour8980StepsContractTest(unittest.TestCase):
 				self.assertNotEqual(group, last_group)
 
 	def test_group_four_keeps_the_unblock_step(self) -> None:
+		# Name kept for history; #10956 moved the kept step on to
+		# tests-system-python leg 11, so group 4 pins no step.
+		self.assertIsNotNone(poll_group_four_10956_guard(POLL_GROUP_FOUR_8980_KEPT_STEP_NAME))
 		self.assertEqual(
-			GROUP_PINNED_STEPS.get(POLL_GROUP_FOUR_8980_KEPT_STEP_NAME),
-			POLL_GROUP_FOUR_8980_SOURCE_GROUP,
+			ci_workflow_step_10662(POLL_GROUP_FOUR_8980_KEPT_STEP_NAME).get("if"),
+			poll_group_four_10956_guard(POLL_GROUP_FOUR_8980_KEPT_STEP_NAME),
+		)
+		self.assertEqual(
+			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_FOUR_8980_SOURCE_GROUP],
+			[],
 		)
 		for name in MOVED_POLL_GROUP_FOUR_8980_STEPS:
 			with self.subTest(step=name):
@@ -4515,11 +4548,12 @@ class MovedPollGroupThree9037StepsContractTest(unittest.TestCase):
 		]
 
 	def test_steps_are_owned_only_by_the_poll_job(self) -> None:
+		# Name kept for history; #10956 moved both steps on to tests-system-python.
 		for name in MOVED_POLL_GROUP_THREE_9037_STEPS:
 			with self.subTest(step=name):
 				self.assertEqual(
 					[owner for owner, _step in self.owning_steps(name)],
-					[POLL_JOB_ID],
+					[poll_group_four_10956_owner(name)],
 				)
 
 	def test_steps_are_guarded_to_their_new_group(self) -> None:
@@ -4527,6 +4561,12 @@ class MovedPollGroupThree9037StepsContractTest(unittest.TestCase):
 		for name, group in MOVED_POLL_GROUP_THREE_9037_STEPS.items():
 			with self.subTest(step=name):
 				self.assertEqual(group, POLL_GROUP_THREE_9037_TARGET_GROUP)
+				if poll_group_four_10956_guard(name) is not None:
+					# #10956 moved it on to one tests-system-python leg.
+					self.assertNotIn(name, GROUP_PINNED_STEPS)
+					for _owner, step in self.owning_steps(name):
+						self.assertEqual(step.get("if"), poll_group_four_10956_guard(name))
+					continue
 				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
 				self.assertEqual(MOVED_RELEASE_STEPS[name][0], group)
 				# A guard naming a group the matrix does not run would skip the step silently.
@@ -4547,13 +4587,18 @@ class MovedPollGroupThree9037StepsContractTest(unittest.TestCase):
 				self.assertNotIn(name, POLL_GROUP_THREE_8472_REMAINING_STEPS)
 
 	def test_steps_run_after_the_poll_job_setup(self) -> None:
-		names = [step.get("name") for step in load_poll_job()["steps"]]
-		self.assertIn(POLL_GROUP_THREE_9037_SETUP_STEP, names)
-		setup_index = names.index(POLL_GROUP_THREE_9037_SETUP_STEP)
+		# Name kept for history; #10956 moved both steps on to
+		# tests-system-python, where they also run after the shard step.
 		for name in MOVED_POLL_GROUP_THREE_9037_STEPS:
+			owner = poll_group_four_10956_owner(name)
+			names = [step.get("name") for step in self.jobs()[owner]["steps"]]
 			with self.subTest(step=name):
+				self.assertIn(POLL_GROUP_THREE_9037_SETUP_STEP, names)
 				self.assertIn(name, names)
-				self.assertLess(setup_index, names.index(name))
+				self.assertLess(names.index(POLL_GROUP_THREE_9037_SETUP_STEP), names.index(name))
+				if owner != POLL_JOB_ID:
+					self.assertIn(POLL_GROUP_FOUR_10956_SHARD_STEP, names)
+					self.assertLess(names.index(POLL_GROUP_FOUR_10956_SHARD_STEP), names.index(name))
 
 	def test_step_bodies_still_name_their_modules(self) -> None:
 		self.assertEqual(set(POLL_GROUP_THREE_9037_STEP_MODULES), set(MOVED_POLL_GROUP_THREE_9037_STEPS))
@@ -4573,13 +4618,14 @@ class MovedPollGroupThree9037StepsContractTest(unittest.TestCase):
 			ci_workflow_step_10662(SINGLE_FILE_MODULES_STEP).get("if"),
 			poll_group_three_10662_guard(SINGLE_FILE_MODULES_STEP),
 		)
-		self.assertEqual(
-			GROUP_PINNED_STEPS.get(UNBLOCK_STEP_NAME),
-			POLL_GROUP_THREE_9037_TARGET_GROUP,
-		)
-		for name in MOVED_POLL_GROUP_THREE_9037_STEPS:
+		# #10956 moved the unblock step and both steps here out of group 4 to
+		# one tests-system-python leg each; they carry that leg's guard.
+		for name in (UNBLOCK_STEP_NAME, *MOVED_POLL_GROUP_THREE_9037_STEPS):
 			with self.subTest(step=name):
-				self.assertIn(name, LAST_GROUP_PINNED_STEPS)
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				self.assertNotIn(name, LAST_GROUP_PINNED_STEPS)
+				self.assertIsNotNone(poll_group_four_10956_guard(name))
+				self.assertEqual(ci_workflow_step_10662(name).get("if"), poll_group_four_10956_guard(name))
 
 
 # Steps moved out of tests-hooks-and-orchestrator, which took 15m33s of its 20
@@ -9119,6 +9165,189 @@ class MovedHooks10776StepsContractTest(unittest.TestCase):
 		self.assertEqual(jobs[HOOKS_10776_SOURCE_JOB_ID].get("timeout-minutes"), HOOKS_10776_SOURCE_TIMEOUT_MINUTES)
 		self.assertNotIn("strategy", jobs[HOOKS_10776_SOURCE_JOB_ID])
 		target = jobs[HOOKS_10776_TARGET_JOB_ID]
+		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+# Steps moved out of orchestrate-poll group 4, which took 27m06s of its 30
+# minutes on main (run 48049661388, budget-watch issue #10956): step name ->
+# (tests-system-python leg, module paths its body names). That run's step
+# timings were read: poll slice 22m16s, the unblock step 4m17s, the Claude
+# engine judges step 0m11s, the validation harness sandbox step 0m10s. All
+# three moved, one step per leg, after the leg's shard: unblock to leg 11
+# (10m58s in that run), judges to leg 6 (12m14s), harness to leg 4 (12m21s).
+# Legs 30, 13, 2 and 25 had more headroom but sit at their #10587 or #10662
+# cap, leg 17 belongs to #10703, leg 7 took two steps in the #10884 swap and
+# leg 28 failed in that run. Names and bodies are unchanged; only the guards
+# changed. Group 4 now runs only its poll slice.
+POLL_GROUP_FOUR_10956_SOURCE_GROUP = 4
+POLL_GROUP_FOUR_10956_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
+POLL_GROUP_FOUR_10956_SETUP_STEP = "Install Python CI dependencies"
+POLL_GROUP_FOUR_10956_SHARD_STEP = "System-Python test shard"
+# A leg carries at most its #10432 steps (one or two) and one step moved here.
+POLL_GROUP_FOUR_10956_MAX_GUARDED_STEPS_PER_LEG = 3
+POLL_GROUP_FOUR_10956_JUDGES_STEP = "Orchestrator judges on the Claude engine tests (Phase 5c)"
+POLL_GROUP_FOUR_10956_HARNESS_STEP = "Validation harness sandbox tests"
+MOVED_POLL_GROUP_FOUR_10956_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
+	UNBLOCK_STEP_NAME: (11, UNBLOCK_STEP_MODULES),
+	POLL_GROUP_FOUR_10956_JUDGES_STEP: (6, ("tests/test_orchestrator_judges_claude_engine.py",)),
+	POLL_GROUP_FOUR_10956_HARNESS_STEP: (4, ("tests/test_validation_harness_sandbox.py",)),
+}
+
+
+def poll_group_four_10956_guard(name: str) -> str | None:
+	"""The one-leg guard a step moved in #10956 carries, or None for any other step."""
+	entry = MOVED_POLL_GROUP_FOUR_10956_STEPS.get(name)
+	if entry is None:
+		return None
+	return f"strategy.job-index == {entry[0]}"
+
+
+def poll_group_four_10956_owner(name: str) -> str:
+	"""The job that owns a step once pinned to orchestrate-poll group 4 (#10956)."""
+	if name in MOVED_POLL_GROUP_FOUR_10956_STEPS:
+		return POLL_GROUP_FOUR_10956_TARGET_JOB_ID
+	return POLL_JOB_ID
+
+
+class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
+	"""Group 4's three pinned steps run once, each on one tests-system-python leg (#10956)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_registry_covers_the_three_moved_steps(self) -> None:
+		self.assertEqual(
+			list(MOVED_POLL_GROUP_FOUR_10956_STEPS),
+			[UNBLOCK_STEP_NAME, POLL_GROUP_FOUR_10956_JUDGES_STEP, POLL_GROUP_FOUR_10956_HARNESS_STEP],
+		)
+		self.assertEqual(MOVED_POLL_GROUP_FOUR_10956_STEPS[UNBLOCK_STEP_NAME][1], UNBLOCK_STEP_MODULES)
+		self.assertEqual(POLL_GROUP_FOUR_10956_TARGET_JOB_ID, "tests-system-python")
+
+	def test_each_step_is_owned_only_by_the_system_python_job(self) -> None:
+		for name in MOVED_POLL_GROUP_FOUR_10956_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(
+					[owner for owner, _step in self.owning_steps(name)],
+					[POLL_GROUP_FOUR_10956_TARGET_JOB_ID],
+				)
+				self.assertEqual(poll_group_four_10956_owner(name), POLL_GROUP_FOUR_10956_TARGET_JOB_ID)
+
+	def test_each_step_is_guarded_to_its_leg(self) -> None:
+		# A leftover poll-group guard, or none, would run the step on the
+		# wrong leg or on all 32; the exact guard keeps it to one run.
+		for name, (leg, _modules) in MOVED_POLL_GROUP_FOUR_10956_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				self.assertNotIn(name, LAST_GROUP_PINNED_STEPS)
+				self.assertIsNone(promote_10432_guard(name))
+				self.assertIsNone(poll_group_two_10587_guard(name))
+				self.assertIsNone(heal_10628_guard(name))
+				self.assertIsNone(poll_group_three_10662_guard(name))
+				self.assertIsNone(poll_group_zero_10695_guard(name))
+				self.assertIsNone(release_10703_guard(name))
+				self.assertIsNone(hooks_10776_guard(name))
+				steps = self.owning_steps(name)
+				self.assertEqual(len(steps), 1)
+				self.assertEqual(steps[0][1].get("if"), f"strategy.job-index == {leg}")
+				self.assertEqual(steps[0][1].get("if"), poll_group_four_10956_guard(name))
+
+	def test_legs_are_distinct_in_the_matrix_and_free_of_other_moves(self) -> None:
+		job = self.jobs()[POLL_GROUP_FOUR_10956_TARGET_JOB_ID]
+		shards = job["strategy"]["matrix"]["system-python-shard"]
+		# The leg that runs the validation self-test step takes no moved step;
+		# read it from that step's guard so a later move of the step is tracked.
+		selftest_steps = [step for step in job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		selftest_leg = int(selftest_match.group(1))
+		earlier_legs = {
+			leg
+			for leg, _modules in (
+				*MOVED_POLL_GROUP_TWO_10587_STEPS.values(),
+				*MOVED_HEAL_10628_STEPS.values(),
+				*MOVED_POLL_GROUP_THREE_10662_STEPS.values(),
+				*MOVED_POLL_GROUP_ZERO_10695_STEPS.values(),
+				*MOVED_RELEASE_10703_STEPS.values(),
+				*MOVED_HOOKS_10776_STEPS.values(),
+			)
+		}
+		legs = [leg for leg, _modules in MOVED_POLL_GROUP_FOUR_10956_STEPS.values()]
+		self.assertEqual(len(legs), len(set(legs)), legs)
+		for name, (leg, _modules) in MOVED_POLL_GROUP_FOUR_10956_STEPS.items():
+			with self.subTest(step=name):
+				# A guard naming a leg the matrix does not run would skip the step silently.
+				self.assertIn(leg, shards)
+				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_10884_SOURCE_LEG, "that leg took two steps in the #10884 swap")
+				self.assertNotIn(
+					leg,
+					earlier_legs,
+					"that leg already took a #10587, #10628, #10662, #10695, #10703 or #10776 step",
+				)
+				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
+				self.assertLessEqual(len(guarded), POLL_GROUP_FOUR_10956_MAX_GUARDED_STEPS_PER_LEG, guarded)
+				self.assertIn(name, guarded)
+
+	def test_moved_steps_run_after_the_setup_and_shard_steps(self) -> None:
+		names = [step.get("name") for step in self.jobs()[POLL_GROUP_FOUR_10956_TARGET_JOB_ID]["steps"]]
+		self.assertIn(POLL_GROUP_FOUR_10956_SETUP_STEP, names)
+		self.assertIn(POLL_GROUP_FOUR_10956_SHARD_STEP, names)
+		for name in MOVED_POLL_GROUP_FOUR_10956_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(name, names)
+				self.assertLess(names.index(POLL_GROUP_FOUR_10956_SETUP_STEP), names.index(name))
+				self.assertLess(names.index(POLL_GROUP_FOUR_10956_SHARD_STEP), names.index(name))
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_leg, modules) in MOVED_POLL_GROUP_FOUR_10956_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			self.assertTrue(modules, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_each_step_uses_no_action(self) -> None:
+		for name in MOVED_POLL_GROUP_FOUR_10956_STEPS:
+			with self.subTest(step=name):
+				for _owner, step in self.owning_steps(name):
+					self.assertNotIn("uses", step)
+
+	def test_moved_steps_left_the_poll_job(self) -> None:
+		poll_names = {step.get("name") for step in self.jobs()[POLL_JOB_ID]["steps"]}
+		for name in MOVED_POLL_GROUP_FOUR_10956_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, poll_names)
+
+	def test_group_four_guards_no_step(self) -> None:
+		source_guard = f"strategy.job-index == {POLL_GROUP_FOUR_10956_SOURCE_GROUP}"
+		group_four_guarded = [
+			step.get("name")
+			for step in self.jobs()[POLL_JOB_ID]["steps"]
+			if str(step.get("if", "")) == source_guard
+		]
+		self.assertEqual(group_four_guarded, [])
+		self.assertEqual(
+			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_FOUR_10956_SOURCE_GROUP],
+			[],
+		)
+		self.assertEqual(LAST_GROUP_PINNED_STEPS, ())
+
+	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+		target = jobs[POLL_GROUP_FOUR_10956_TARGET_JOB_ID]
 		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
