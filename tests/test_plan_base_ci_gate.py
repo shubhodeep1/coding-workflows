@@ -1175,9 +1175,9 @@ def test_wip_queue_free_slot_goes_to_oldest_held_issue() -> None:
 		_held_node(305, "2026-12-09T02:00:00Z", extra=(quoted,))))
 	listing = _queue_helper('pipeline_wip_cap_held_queue owner/repo; echo "rc=$?"', graphql=not_queued, pulls=_pulls(1))
 	assert listing.stdout.split("CALLS_BEGIN")[0] == "305 2026-12-09T02:00:00Z\nrc=0\n", listing.stdout
-	# GraphQL failure, errors, truncation or malformed JSON fail open.
+	# GraphQL failure, errors or malformed JSON fail open (truncation: see the truncated-page test below).
 	for kwargs in ({"graphql": queue, "env": {"GRAPHQL_FAIL": "true"}}, {"graphql": {"errors": [{"message": "x"}]}},
-		{"graphql": _gql(held=(_held_node(301, "2026-12-09T01:00:00Z"),), held_next=True)}, {"graphql": "not json"}):
+		{"graphql": "not json"}):
 		failed = _queue_helper(_wip_check_issue(303) + 'pipeline_wip_cap_held_queue owner/repo; echo "queue_rc=$?"',
 			pulls=_pulls(1), **kwargs)
 		assert "rc[303]=1 reason=slot_free" in failed.stdout, (kwargs, failed.stdout)
@@ -1190,6 +1190,30 @@ def test_wip_queue_free_slot_goes_to_oldest_held_issue() -> None:
 		graphql=_gql(held=(_held_node(301, "2026-12-09T01:00:00Z"),), waiting=(_rb_wait_node(900, 303),), waiting_next=True))
 	assert "rc[303]=0 reason=queue_waiting queued=1" in waiting_cut.stdout, waiting_cut.stdout
 	assert "unavailable=waiting" in waiting_cut.stderr
+
+
+def test_wip_queue_truncated_held_page_is_a_lower_bound() -> None:
+	"""#11006 review: past 100 held issues, the first page still holds a fresh plan behind the older holds it lists."""
+	cut = _gql(held=(_held_node(301, "2026-12-09T01:00:00Z"), _held_node(302, "2026-12-09T02:00:00Z")), held_next=True)
+	snippet = (_wip_check_issue(303) + _wip_check_issue(301) + _wip_check_issue(302)
+		+ 'pipeline_wip_cap_held_queue owner/repo; echo "queue_rc=$?"')
+	result = _queue_helper(snippet, graphql=cut, pulls=_pulls(1), cap=2)
+	out = result.stdout
+	assert "rc[303]=0 reason=queue_waiting queued=2" in out, out
+	assert "rc[301]=1 reason=slot_free" in out and "rc[302]=0 reason=queue_waiting queued=1" in out, out
+	# The listing itself stays unavailable, and the fallback is logged once.
+	assert "queue_rc=1" in out
+	assert result.stderr.count("::notice::Work-in-progress cap queue read incomplete") == 1
+	assert "unavailable=held" in result.stderr
+	assert _wip_calls(result).count("api graphql") == 1
+	# Visible holds already in flight do not count, so a free slot still passes.
+	free = _queue_helper(_wip_check_issue(303), graphql=cut, pulls=_pulls(301, 302), cap=3)
+	assert "rc[303]=1 reason=slot_free" in free.stdout, free.stdout
+	# A malformed held page (no nodes array) is not a partial queue: legacy decision.
+	broken = {"data": {"repository": {"held": {"pageInfo": {"hasNextPage": True}, "nodes": None},
+		"waiting": {"pageInfo": {"hasNextPage": False}, "nodes": []}}}}
+	legacy = _queue_helper(_wip_check_issue(303), graphql=broken, pulls=_pulls(1), cap=2)
+	assert "rc[303]=1 reason=slot_free" in legacy.stdout, legacy.stdout
 
 
 def test_wip_cap_release_blocker_dependency_is_exempt() -> None:

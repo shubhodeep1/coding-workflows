@@ -375,7 +375,8 @@ PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS="ai:comprehensive-test-pending"
 PIPELINE_WIP_CAP_HOLD_MARKER="<!-- ai:pipeline-wip-cap-hold:v1 -->"
 # Sorted JSON array of in-flight issue numbers, or empty when not read yet.
 PIPELINE_WIP_IN_FLIGHT_CACHE=""
-# {"queue":[{"number":n,"held_at":"<iso>"}...],"rb_deps":[n...]} once read.
+# {"queue":[{"number":n,"held_at":"<iso>"}...],"queue_partial":null|[...],
+#  "rb_deps":[n...]} once read.
 PIPELINE_WIP_QUEUE_CACHE=""
 # "" (not read yet) | loaded | failed; a failed read is not repeated.
 PIPELINE_WIP_QUEUE_STATE=""
@@ -531,6 +532,10 @@ _pipeline_wip_cap_load_in_flight()
 #           listing on one alias sets only its own field to null ("queue":
 #           null keeps the legacy cap decision, "rb_deps": null grants no
 #           exemption), so one listing's size never switches off the other.
+#           A truncated (not malformed) held page is kept as "queue_partial":
+#           its entries are real older holds, so pipeline_wip_cap_hold_check
+#           uses them as a lower bound on the issues ahead (#11006 review);
+#           pipeline_wip_cap_held_queue still reports the queue unavailable.
 #           Every unavailable part logs one ::notice:: (stderr) per process.
 _pipeline_wip_cap_load_queue()
 {
@@ -563,12 +568,14 @@ _pipeline_wip_cap_load_queue()
 		def comments_of: [(.comments.nodes // [])[]? | select(type == "object") | rest_shape | select(trusted)];
 		def listing_ok: if type != "object" then false elif (.pageInfo | type) != "object" then false
 			elif .pageInfo.hasNextPage != false then false else ((.nodes | type) == "array") end;
+		def listing_truncated: type == "object" and ((.pageInfo | type) == "object")
+			and .pageInfo.hasNextPage == true and ((.nodes | type) == "array");
 		if type != "object" or (.errors // null) != null then error("graphql_error") else . end
 		| .data.repository as $r
 		| if ($r | type) != "object" then error("bad_listing") else . end
 		| ($r.held | listing_ok) as $held_ok
 		| ($r.waiting | listing_ok) as $waiting_ok
-		| (if ($held_ok | not) then null else ([ $r.held.nodes[] | select(type == "object") | select((.number | type) == "number")
+		| (if ($held_ok or ($r.held | listing_truncated)) | not then null else ([ $r.held.nodes[] | select(type == "object") | select((.number | type) == "number")
 			| select([(.labels.nodes // [])[]? | .name? | strings] | any(. as $l | $paused | index($l) != null) | not)
 			| select(((.labels.pageInfo.hasNextPage) // false) != true)
 			| .number as $n
@@ -579,7 +586,9 @@ _pipeline_wip_cap_load_queue()
 			| select($mark != null)
 			| select((any($c[]; is_approved and (event_key > ($mark | event_key)))) | not)
 			| {number: $n, held_at: $mark.created_at} ]
-			| sort_by([.held_at, .number])) end) as $queue
+			| sort_by([.held_at, .number])) end) as $held_page
+		| (if $held_ok then $held_page else null end) as $queue
+		| (if $held_ok then null else $held_page end) as $queue_partial
 		| (if ($waiting_ok | not) then null else ([ $r.waiting.nodes[] | select(type == "object") | select((.number | type) == "number")
 			| select([(.labels.nodes // [])[]? | .name? | strings] as $l
 				| ($l | index("ai:workflow-heal")) != null and ($l | index("ai:waiting-on-dependency")) != null)
@@ -598,7 +607,7 @@ _pipeline_wip_cap_load_queue()
 				and ((((.since | sub("\\.[0-9]+"; "") | sub("[+-]00:00$"; "Z") | fromdateiso8601?) // null) as $since
 					| ($since != null and $since <= now))))
 			| .number ] | unique) end) as $deps
-		| {queue: $queue, rb_deps: $deps}' 2>/dev/null | tail -n1)" || wq_parsed=""
+		| {queue: $queue, queue_partial: $queue_partial, rb_deps: $deps}' 2>/dev/null | tail -n1)" || wq_parsed=""
 	if [ -z "${wq_parsed}" ]; then
 		PIPELINE_WIP_QUEUE_STATE="failed"
 		_pipeline_wip_cap_queue_notice parse_failed "held,waiting"
@@ -618,7 +627,7 @@ _pipeline_wip_cap_load_queue()
 # at most once per process (the load result is cached).
 _pipeline_wip_cap_queue_notice()
 {
-	echo "::notice::Work-in-progress cap queue read incomplete: reason=${1-unknown} unavailable=${2-held,waiting}. A missing held queue keeps the legacy cap decision; a missing waiting listing grants no release-blocker exemption." >&2
+	echo "::notice::Work-in-progress cap queue read incomplete: reason=${1-unknown} unavailable=${2-held,waiting}. A missing held queue keeps the legacy cap decision (a truncated one still holds behind the older holds it lists); a missing waiting listing grants no release-blocker exemption." >&2
 }
 
 # pipeline_wip_cap_hold_marked <comments_json>: returns 0 when the REST-shaped
@@ -729,8 +738,11 @@ pipeline_wip_cap_hold_check()
 	if [ "${wip_queue_loaded}" = "true" ]; then
 		# Entries ahead: not this issue, not already in flight, and held before
 		# this issue (every entry when this issue is not queued, a fresh plan).
+		# A truncated held listing gives only its first page (queue_partial):
+		# those entries are real older holds, so the count is a lower bound
+		# and the hold never rests on entries that were not read.
 		wip_ahead="$(printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r --argjson n "${wip_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" '
-			(.queue // []) as $q
+			(.queue // .queue_partial // []) as $q
 			| ([$q[] | select(.number == $n)] | first) as $self
 			| [$q[] | select(.number != $n) | select(. as $e | ($inflight | index($e.number)) == null)
 				| select($self == null or ([.held_at, .number] < [$self.held_at, $n]))] | length' 2>/dev/null | tail -n1)" || wip_ahead=""
