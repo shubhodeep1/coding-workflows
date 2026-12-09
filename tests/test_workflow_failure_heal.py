@@ -16188,6 +16188,9 @@ def test_intake_release_blocker_gate_run_prompt_block_over_cap_is_marked(tmp_pat
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert f"release_blocker_gate_run outcome=fetched run={GATE_RUN_ID} reason=none" in result.stdout
 	assert "[... gate run evidence truncated ...]" in prompt
+	# The block is really cut, not only marked: the last job is past 8000 bytes.
+	gate_block = prompt.split("--- Release blocker gate run (UNTRUSTED names) ---", 1)[1].split("[... gate run evidence truncated ...]", 1)[0]
+	assert "job=job-0-" in gate_block and "job=job-19-" not in gate_block
 	assert len(state["issues_created"]) == 1
 
 
