@@ -150,7 +150,7 @@ case "${stage_support_phase}" in
 		stage_support_optional_scripts=(
 			emit_event.sh dependency_wait_resume.py
 			acceptance_check.py targeted_file_context.py evidence_pack.py evidence_broker.py
-			attempt_journal.py gh_api_retry.py
+			attempt_journal.py gh_api_retry.py plan_ci_evidence.sh
 		)
 		# clarify_isolated_run.sh (called by run_plan_codex.sh for PLAN) reads
 		# the Claude settings template and the sandbox Dockerfile from its own
