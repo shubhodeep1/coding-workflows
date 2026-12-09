@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dependency_wait_resume.py:543-553,853-859 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The new settle-window branch in decide() (lines 543-553) also changes park() (lines 853-859): a CLOSED issue target closed as COMPLETED without ai:merged inside the 60-minute window now returns \"waiting\", so park() returns \"parked\" where it previously returned \"already_resolved\". The agents.d fragment and changelog describe only the scan path, and no test covers it, since test_park_already_resolved_writes_nothing (tests/test_dependency_wait_resume.py:702-718) never exercises the branch.\n  WHY: The outcome converges and nothing crashes, so this is an undocumented behaviour change with no test pinning it. Both reviewers rated it NIT; confidence was 2 from anthropic_claude-opus-5_5 and 4 from z-ai_glm-5_3-flash.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/dependency_wait_resume.py:543-553 (decide()), reached via park() lines 853-859 | severity=low (source: NIT) | confidence=2\n  PROBLEM: park() and scan() both call decide(), so the new settle branch changes park(). Before this PR, a \"WAITING:\" target closed as COMPLETED without ai:merged gave resume_reclarify and park() returned \"already_resolved\", which led to the BLOCKED: path (asserted at tests/test_plan_clarify_blocked_output.py:1502-1505). Now, for 60 minutes after closedAt, park() returns \"parked\". A target closed by hand gets /reclarify up to 60 minutes later, at the cost of an extra clarify run. The behaviour is neither documented nor pinned by a test.\n  WHY: It does not crash. It is an undocumented behaviour change on the park entry point, with no test protecting it from regressions.\n- HARDENING_SUGGESTIONS: (1) tests/test_dependency_wait_resume.py, near lines 702-718: add a park test for a CLOSED/COMPLETED issue target with closedAt \"2026-11-05T11:55:00Z\" expecting \"parked\", and one with closedAt \"2026-11-05T10:59:00Z\" expecting \"already_resolved\" (6-8 lines). (2) agents.d/10924-dependency-wait-merged-label-settle.md line 2: add one sentence saying park() also parks such a target within the window (1 line). HARDENING_RISK_SCORE: 1\n- Other categories: NONE (checked clock skew, _parse_ts handling of missing, naive or oversized timestamps, NOT_PLANNED/DUPLICATE/null stateReason, API call count, naming, and trust boundary).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/dependency_wait_resume.py:853-855 (park(), with decide() settle branch at 546-552) | severity=low (source: NIT) | confidence=4\n  PROBLEM: The new settle-window branch also changes park()'s outcome. A CLOSED issue target without ai:merged, closed as COMPLETED within MERGED_LABEL_SETTLE_MINUTES, now yields \"waiting\", so park() posts the marker and returns \"parked\" instead of \"already_resolved\". The agents.d fragment and changelog do not document this, and no test pins it, since test_park_already_resolved_writes_nothing (tests/test_dependency_wait_resume.py:702-718) covers only the ai:merged case.\n  WHY: A clarify or plan run waiting on a target a person closed as completed minutes ago is now parked, with one extra park cycle and a later /reclarify, instead of being rejected up front. The outcome converges, so this is a behaviour-drift and documentation/test gap, not a failure.\n- HARDENING_SUGGESTIONS: tests/test_dependency_wait_resume.py (lines 702-710): add a parametrized park case with _issue(\"CLOSED\"), stateReason \"COMPLETED\" and closedAt \"2026-11-05T11:55:00Z\" expecting \"parked\", and a companion case with closedAt \"2026-11-05T10:59:00Z\" expecting \"already_resolved\" (6-8 lines). HARDENING_RISK_SCORE: 1\n- Other categories: NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c5e933668627d9257506ee9cabeff563a1e97273e693ef153071d5344e71e457",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10991,
+    "run_id": "48221796028",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48221796028",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209052902_d52fef313d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10991,
+    "run_id": "48221796028"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T05:29:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
