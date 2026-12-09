@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/ai_engine.sh `_ai_engine_skill_staging_prepare`, the leftover temp-file cleanup chain `git -C \"${workdir}\" ls-files --error-unmatch -- \"${stale_rel}\"` | HARDENING_RISK_SCORE: 1\n  PROBLEM: git treats `stale_rel` as a glob pathspec, so a leftover whose name contains `*`, `?` or `[` could glob-match a different tracked file, and the cleanup would wrongly leave the leftover in place.\n  WHY: The worst case is a file left behind, never a deletion. Real `mktemp` leftovers contain only alphanumeric characters. Suggested fix: pass `-- \":(literal)${stale_rel}\"` or prefix the call with `GIT_LITERAL_PATHSPECS=1` (1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/ai_engine.sh `_ai_engine_skill_staging_prepare`, lines 776-778 | HARDENING_RISK_SCORE: 1\n  PROBLEM: The `git ls-files` argument is read as a pathspec, so a matching file name containing glob characters can match a different tracked file.\n  WHY: The cleanup can then leave the file behind. Suggested fix: use a literal pathspec such as `:(literal)${stale_rel}` (1 line).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/ai_engine.sh `_ai_engine_skill_staging_prepare`, line 777 (`git -C \"${workdir}\" ls-files --error-unmatch -- \"${stale_rel}\"`) | HARDENING_RISK_SCORE: 1\n  PROBLEM: git reads `stale_rel` as a glob pathspec, so a leftover whose basename contains `*`, `?` or `[` could pathspec-match a different tracked file and be kept instead of removed.\n  WHY: This happens only with a crafted file name, and the failure mode is a file left behind, never a deletion. Suggested fix: prefix the call with `GIT_LITERAL_PATHSPECS=1`, a convention the repo already uses at `scripts/review_commit_changes.sh:236` and `scripts/review_conflict_resolve.sh:2980` (1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "606ad7a4299dda9333c32f4fe3e6d750ea4ab5c0ac976515df97f618ea605853",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11015,
+    "run_id": "48373810864",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48373810864",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209192106_ed9a319afc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11015,
+    "run_id": "48373810864"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T19:21:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
