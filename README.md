@@ -5014,15 +5014,18 @@ and resolver chains, a failed project) now goes to the unblock judge
   `orchestrator/project-<n>`, not closed); the item is not `ai:security`; the
   verdict's instructions name between 1 and 50 paths, every one under
   `scripts/`, `.github/workflows/` or `prompts/`, with no `..` segment; and no
-  extensionless slash path is named. The fix-up is then filed as a standalone issue with no
+  other slash path (extensionless, absolute such as `/src/config`, or a
+  directory such as `tests/`) is named. The fix-up is then filed as a standalone issue with no
   `- Integration branch:` line and a wait on the item, instead of the
   project-wave request comment. The judge logs
   `UNBLOCK_FIXUP_TARGET item=<n> fixup=unblock-<n>-r<r> target=main reason=self_hosted_runtime`.
   For the final pull request, `fixup-route` answers `none` with reason
   `self_hosted_runtime` (`op=fixup_route outcome=none reason=self_hosted_runtime`),
   so the pull request is not parked. Once the fix-up merges, the existing
-  follow-up resumes the item it waits on: for a tracking issue it posts
-  `/judge_resume --reset-recovery` there; for the final pull request it
+  follow-up resumes the item it waits on: for a tracking issue it posts that
+  stop's existing resume command there (`/re-security-pass` for
+  `security-pass-failed`, `/revalidate` for a validation stop, otherwise
+  `/judge_resume --reset-recovery`); for the final pull request it
   dispatches a review on that pull request and removes the stop label, and
   it does not post on the tracking issue.
   Fix-ups that also name feature, test or doc files, child issues and pull

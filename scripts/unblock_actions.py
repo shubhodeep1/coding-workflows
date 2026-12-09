@@ -1549,6 +1549,16 @@ def _self_hosted_runtime_fixup(verdict: dict, ctx: dict) -> bool:
 			return False
 		if not all(token.startswith(SELF_HOSTED_RUNTIME_PREFIXES) for token in tokens):
 			return False
+		# Any other slash token (an absolute `/src/config`, a directory `tests/`)
+		# escapes both helpers and may name project-side work: keep today's routing.
+		skip = {str(ctx["repo"]).lower(), HARNESS_REPO}
+		for raw in HARNESS_PATH_TOKEN_RE.findall(instructions):
+			token = raw
+			while token.startswith("./"):
+				token = token[2:]
+			token = re.sub(r":[0-9]+(?::[0-9]+)?$", "", token.rstrip(".,;:!)]}"))
+			if "/" in token and "://" not in token and token.lower() not in skip and token not in tokens:
+				return False
 		return not _has_unclassified_slash_token(instructions, ctx["repo"])
 	except Exception:
 		# Fail safe by design: an unreadable verdict or context keeps today's routing.
