@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/orchestrate_poll.yml:869 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The `run:` body of the \"Stage workflow support files\" step in job `poll` contains `${{ }}` expressions and is 18,058 characters long, over the 18,000-character guard, so `tests/test_workflow_file_size_limit.py::test_interpolated_run_bodies_below_expression_guard` fails in the tests-system-python CI shards.\n  WHY: Both reviewers say this PR does not change that step, the same failure is recorded on the merge-base, and GitHub only rejects such a body at 21,000 characters, so the fix belongs on the base branch. On severity they disagree: anthropic_claude-opus-5_5 rated it NIT and openai_gpt-6-luna rated it MAJOR, so the higher rating, MAJOR, is used here as high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/orchestrate_poll.yml:line 869, job poll, step \"Stage workflow support files\". The failing check is tests/test_workflow_file_size_limit.py::test_interpolated_run_bodies_below_expression_guard (line 92). | severity=NIT | confidence=4\n  PROBLEM: The CI checks tests-system-python (7) and tests-system-python (0) fail because this step's `run:` body contains `${{ }}` expressions and is 18,058 characters long, over the 18,000-character guard. This PR does not edit that step: its hunks in orchestrate_poll.yml add only the \"Upload web egress records\" steps at lines 3005, 3117 and 3289, and the same failure is recorded on the merge-base (0a5d1455\u2026, orchestrator/project-10892).\n  WHY: The check stays red until the base branch moves the `${{ }}` values into `env:` or moves the body into `scripts/`. GitHub rejects such a body only at 21,000 characters, so the workflow still runs today. The fix is outside this PR's files_touched scope, and this PR should not edit that step.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/orchestrate_poll.yml:Line 869, job `poll`, step `Stage workflow support files` (`run:` body) | severity=MAJOR | confidence=5\n  PROBLEM: The step's 18,058-character `run:` body contains `${{ }}` expressions and exceeds the 18,000-character limit checked by `tests/test_workflow_file_size_limit.py` at lines 87-97.\n  WHY: The `tests-system-python` CI shards fail at `test_interpolated_run_bodies_below_expression_guard`, so the check stays red. This PR does not change the step, and the failure is reported as inherited from the merge-base.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f81a25d1ea8a3a4b4748a1b2258812330e7c8ce7a6a2b9ba0a9fc60a73d42f5a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11025,
+    "run_id": "48411069256",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48411069256",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209222642_64d9b06ef5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11025,
+    "run_id": "48411069256"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T22:26:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
