@@ -188,8 +188,11 @@ def test_other_verdicts_get_no_self_hosted_route(name: str) -> None:
 		RUNTIME_ONLY + " Reset it when `/judge_resume --reset-recovery` is posted.",
 		RUNTIME_ONLY + " See shubhodeep1/coding-workflows#10453.",
 		"Reset the counter in scripts/orchestrate_poll_process.sh when `/judge_resume --reset-recovery` is posted (shubhodeep1/coding-workflows#10453).",
+		RUNTIME_ONLY + " Then post **/judge_resume** --reset-recovery.",
+		RUNTIME_ONLY + " See **shubhodeep1/coding-workflows#10453**.",
+		RUNTIME_ONLY + " Then post /revalidate.",
 	],
-	ids=["slash_command", "same_repo_reference", "both"],
+	ids=["slash_command", "same_repo_reference", "both", "bold_command", "bold_same_repo_reference", "revalidate_command"],
 )
 def test_slash_command_and_same_repo_reference_keep_main_route(instructions: str, capsys: pytest.CaptureFixture) -> None:
 	verdict = _verdict("descope", instructions)
@@ -204,8 +207,10 @@ def test_slash_command_and_same_repo_reference_keep_main_route(instructions: str
 	[
 		RUNTIME_ONLY + " Also see acme/app#3.",
 		RUNTIME_ONLY + " Also touch /src/config/x.",
+		RUNTIME_ONLY + " Also touch /src too.",
+		RUNTIME_ONLY + " Also touch **/src** too.",
 	],
-	ids=["other_repo_reference", "multi_segment_absolute"],
+	ids=["other_repo_reference", "multi_segment_absolute", "single_segment_absolute", "bold_single_segment_absolute"],
 )
 def test_other_slash_tokens_still_keep_project_wave(instructions: str) -> None:
 	assert actions._self_hosted_runtime_fixup(_verdict("descope", instructions), _ctx()) is False

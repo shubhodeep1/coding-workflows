@@ -310,6 +310,10 @@ HARNESS_MAX_PATH_TOKENS = 50
 # from the default branch. A self-hosted fix-up touching only these paths must
 # land on that branch to take effect (_self_hosted_runtime_fixup).
 SELF_HOSTED_RUNTIME_PREFIXES = ("scripts/", ".github/workflows/", "prompts/")
+# #10973: the pipeline's resume commands (module docstring, "Resume commands").
+# Only these one-word slash tokens are skipped as commands in
+# _self_hosted_runtime_fixup; any other (`/src`) may name a project path.
+SELF_HOSTED_RESUME_COMMANDS = frozenset(("/judge_resume", "/revalidate", "/re-security-pass", "/approved", "/answer", "/reclarify"))
 # A slash token made only of path characters (`src/config`); one that
 # _instruction_paths skips as not file-like may still name project-side work.
 HARNESS_SLASH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?$")
@@ -1557,12 +1561,15 @@ def _self_hosted_runtime_fixup(verdict: dict, ctx: dict) -> bool:
 			while token.startswith("./"):
 				token = token[2:]
 			token = re.sub(r":[0-9]+(?::[0-9]+)?$", "", token.rstrip(".,;:!)]}"))
-			# A pipeline slash command (`/judge_resume`, the #10912 remedy) is not
-			# a path; a multi-segment absolute path (`/src/config`) still is.
-			if re.fullmatch(r"/[A-Za-z][A-Za-z0-9_-]*", token):
+			# Markdown emphasis (`**/judge_resume**`) is not part of a command or
+			# a reference; the rejection below still checks the raw token.
+			bare = token.strip("*")
+			# A pipeline resume command (`/judge_resume`, the #10912 remedy) is not
+			# a path; any other absolute token (`/src`, `/src/config`) still is.
+			if bare in SELF_HOSTED_RESUME_COMMANDS:
 				continue
 			# A same-repository reference (`owner/repo#10453`) names an issue, not a path.
-			if re.sub(r"#[0-9]+$", "", token).lower() in skip:
+			if re.sub(r"#[0-9]+$", "", bare).lower() in skip:
 				continue
 			if "/" in token and "://" not in token and token.lower() not in skip and token not in tokens:
 				return False
