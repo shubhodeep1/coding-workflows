@@ -216,6 +216,12 @@ if args[:1] == ["api"]:
         save()
         sys.stdout.write(state.get("job_logs", {}).get(path.split("/actions/jobs/")[1].split("/")[0], ""))
         sys.exit(0)
+    # Issue #10924: the gate cancel after the gate wait ran out.
+    if path.endswith("/cancel") and method == "POST":
+        state.setdefault("gate_cancels", []).append(path)
+        if not state.get("gate_cancel_ok"):
+            save(); sys.stderr.write("HTTP 409: Conflict\n"); sys.exit(1)
+        respond({})
     if "/actions/runs/" in path and "/jobs" in path:
         state.setdefault("jobs_reads", []).append(path)
         if state.get("gate_jobs_error"):
@@ -2402,3 +2408,97 @@ def test_promote_workflow_routes_the_cycle_retry() -> None:
 	script = SCRIPT.read_text(encoding="utf-8")
 	assert f'PROMOTE_CYCLE_RETRY_MARKER_STEP="{MARKER_STEP}"' in script
 	assert f'PROMOTE_CYCLE_RETRY_TITLE="{RETRY_TITLE}"' in script
+
+
+# --- Gate wait expiry (issue #10924) ---
+
+GATE_STILL_RUNNING = [[], [{"id": 502, "status": "in_progress", "conclusion": None, "head_branch": "main", "display_title": "Test & Mark Stable Release [cycle:777]", "created_at": "2026-09-19T00:00:01Z"}]]
+
+
+def _gate_expiry_run(**state):
+	base = {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_STILL_RUNNING}
+	base.update(state)
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, env_out = _run(Path(tmp), base, env={"PROMOTE_CYCLE_GATE_WAIT_SECS": "3", "GH_RETRY_MAX_ATTEMPTS": "1"})
+		assert not env_out.exists()
+	return proc, final
+
+
+def _rw_marker_job(job_id: int, conclusion: str | None = "failure", extra_steps: list | None = None) -> dict:
+	steps = [{"name": "Phase 4: Wait for review & autofix to complete", "conclusion": "success"},
+		{"name": "RUNNER_WAIT_ONLY: review run got no runner", "conclusion": "failure"}]
+	return {"id": job_id, "name": "e2e-smoke-test", "status": "completed", "conclusion": conclusion, "steps": steps + (extra_steps or [])}
+
+
+def test_gate_wait_default_is_20700_and_cycle_job_fits_360_minutes() -> None:
+	text = SCRIPT.read_text(encoding="utf-8")
+	assert 'PROMOTE_CYCLE_GATE_WAIT_SECS="${PROMOTE_CYCLE_GATE_WAIT_SECS:-20700}"' in text
+	assert 'PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS="${PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS:-20700}"' in text
+	workflow = (REPO_ROOT / ".github" / "workflows" / "promote-main-to-stable.yml").read_text(encoding="utf-8")
+	cycle = workflow.split("\n  cycle:\n", 1)[1].split("\n  promote:\n", 1)[0]
+	assert "    timeout-minutes: 360\n" in cycle
+	assert "PROMOTE_CYCLE_GATE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '20700' }}" in cycle
+	assert "PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS || '1800' }}" in cycle
+	# The horizon plus a minute of setup stays under the job cap.
+	assert 20700 + 60 < 360 * 60
+
+
+def test_gate_wait_runner_wait_prefix_matches_the_gate_stop_check() -> None:
+	watcher = (REPO_ROOT / "scripts" / "dispatch_and_watch_workflow_run.sh").read_text(encoding="utf-8")
+	theirs = re.search(r'^DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX="([^"]+)"$', watcher, re.M)
+	ours = re.search(r'^PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX="([^"]+)"$', SCRIPT.read_text(encoding="utf-8"), re.M)
+	assert theirs is not None and ours is not None
+	assert ours.group(1) == theirs.group(1)
+
+
+def test_gate_wait_expiry_cancels_a_gate_without_real_failure() -> None:
+	for jobs in ({"jobs": []}, {"jobs": [_rw_marker_job(70), {"id": 71, "name": "source", "conclusion": "success", "steps": []}]}):
+		proc, final = _gate_expiry_run(gate_jobs=jobs, gate_cancel_ok=True)
+		assert proc.returncode == 0, proc.stderr + proc.stdout
+		assert re.search(r"^PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=cancel_requested waited_secs=\d+$", proc.stdout, re.M), proc.stdout
+		assert "PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=502 cause=runner_wait\n" in proc.stdout
+		assert "PROMOTE_CYCLE_FAILED" not in proc.stdout
+		assert "gate_cancel_cause=runner_wait\n" in final["github_output"]
+		assert "outcome=skipped:smoke_gate_cancelled" in final["github_output"]
+		assert final["gate_cancels"] == ["repos/owner/repo/actions/runs/502/cancel"]
+
+
+def test_gate_wait_expiry_with_a_real_failure_still_fails() -> None:
+	genuine = _rw_marker_job(70, extra_steps=[{"name": "Phase 5: Orchestrator script integration test", "conclusion": "failure"}])
+	timed_out = _rw_marker_job(70, conclusion="timed_out")
+	for jobs in ({"jobs": [genuine]}, {"jobs": [timed_out]}, {"jobs": [{"id": 72, "name": "validate", "conclusion": "failure", "steps": []}]}):
+		proc, final = _gate_expiry_run(gate_jobs=jobs, gate_cancel_ok=True)
+		assert proc.returncode == 1, proc.stdout
+		assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=real_failure_present" in proc.stdout
+		assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout run=502 still running after" in proc.stdout
+		assert "detail=real_failure_present" in proc.stdout
+		assert "gate_cancels" not in final
+
+
+def test_gate_wait_expiry_fails_closed_on_unreadable_jobs_or_failed_cancel() -> None:
+	proc, final = _gate_expiry_run(gate_jobs_error=True, gate_cancel_ok=True)
+	assert proc.returncode == 1
+	assert "outcome=jobs_unreadable" in proc.stdout
+	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout" in proc.stdout
+	assert "gate_cancels" not in final
+	proc, final = _gate_expiry_run()
+	assert proc.returncode == 1
+	assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=cancel_failed" in proc.stdout
+	assert "detail=cancel_failed" in proc.stdout
+	# One retry: the cancel is idempotent.
+	assert len(final["gate_cancels"]) == 2
+	assert "gate_cancel_cause" not in final["github_output"]
+
+
+def test_gate_wait_horizon_clamps_the_deadline() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_STILL_RUNNING},
+			env={"PROMOTE_CYCLE_GATE_WAIT_SECS": "600", "PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS": "3", "GH_RETRY_MAX_ATTEMPTS": "1"})
+	assert proc.returncode == 1
+	assert "Gate wait clamped to the 3s horizon from script start" in proc.stdout
+	# A slow setup can leave no time to see the run; either way the clamp ends the wait.
+	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout" in proc.stdout
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}}, env={"PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS": "0"})
+	assert proc.returncode == 1
+	assert "PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS must be a positive integer" in proc.stdout

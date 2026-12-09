@@ -171,6 +171,10 @@ echo "Posted orchestrator state to tracking issue #${TRACKING_NUMBER}"
 # the run whose status and logs this phase attributes to Phase 6.
 RATE_LIMIT_BACKOFF=0
 . ./scripts/comprehensive_test_and_release_gh_api.sh
+# Issue #10924: runner-wait cap and job ceiling for this phase.
+if declare -F e2e_runner_wait_init >/dev/null; then
+  e2e_runner_wait_init orchestrate "${E2E_ORCHESTRATE_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_ORCHESTRATE_MINUTES:-}"
+fi
 
 REGISTERED_POLLER_RUN_ID=""
 POLLER_DISPATCH_REF="ai/issue-${ISSUE_NUMBER}"
@@ -419,6 +423,23 @@ while true; do
   fi
 
   # Inactivity timeout
+  # Issue #10924: a watched run waiting for a hosted runner is not
+  # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
+  # throttled to one probe per 60 s while idle). On the runner-wait cap the
+  # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
+  if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
+
+    E2E_RW_PROBE_RC=0
+    e2e_runner_wait_probe "$NOW" "${POLLER_RUN_ID}" || E2E_RW_PROBE_RC=$?
+    if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
+      LAST_ACTIVITY=$NOW
+      IDLE=0
+    elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
+      e2e_runner_wait_finish orchestrate "${POLLER_RUN_ID}" runner_wait_cap
+      exit 0
+    fi
+  fi
+
   if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]; then
     echo "::warning::Review-blocked sim stalled — no activity for ${PHASE_TIMEOUT} minutes"
     echo "status=timeout" >> "$GITHUB_OUTPUT"

@@ -26,6 +26,10 @@ if [ -z "${ISSUE_TITLE}" ]; then
 fi
 
 . ./scripts/comprehensive_test_and_release_gh_api.sh
+# Issue #10924: runner-wait cap and job ceiling for this phase.
+if declare -F e2e_runner_wait_init >/dev/null; then
+  e2e_runner_wait_init plan "${E2E_PLAN_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_PLAN_MINUTES:-}"
+fi
 
 fetch_plan_runs_json() {
   gh_api_safe_print "repos/${TEST_REPO}/actions/runs?per_page=100&created=>${PLAN_CREATED_AFTER}"
@@ -297,6 +301,23 @@ while true; do
     echo "::error::Plan workflow completed but issue lacks expected labels (current: ${LABELS_RECHECK:-none})"
     echo "status=plan_failed" >> "$GITHUB_OUTPUT"
     exit 1
+  fi
+
+  # Issue #10924: a watched run waiting for a hosted runner is not
+  # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
+  # throttled to one probe per 60 s while idle). On the runner-wait cap the
+  # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
+  if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
+    PLAN_RW_RUN_ID=$(latest_scoped_run_field "Plan" "id" 1 || echo "")
+    E2E_RW_PROBE_RC=0
+    e2e_runner_wait_probe "$NOW" "${PLAN_RW_RUN_ID}" || E2E_RW_PROBE_RC=$?
+    if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
+      LAST_ACTIVITY=$NOW
+      IDLE=0
+    elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
+      e2e_runner_wait_finish plan "${PLAN_RW_RUN_ID}" runner_wait_cap
+      exit 0
+    fi
   fi
 
   # Inactivity timeout

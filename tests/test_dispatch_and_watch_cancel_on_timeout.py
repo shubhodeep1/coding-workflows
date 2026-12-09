@@ -781,3 +781,52 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+# --- Runner-wait caps of the e2e and alt-model jobs (issue #10924) ---
+
+E2E_REVIEW_RUNNER_WAIT_JOB = {
+	"id": 12,
+	"name": "e2e-smoke-test",
+	"status": "completed",
+	"conclusion": "failure",
+	"steps": [
+		{"name": "Phase 4: Wait for review & autofix to complete", "conclusion": "success"},
+		{"name": "RUNNER_WAIT_ONLY: e2e review run got no runner", "conclusion": "failure"},
+		{"name": "Phase 4d: Review-timeout run inventory", "conclusion": "success"},
+		{"name": "Verify all phases passed", "conclusion": "success"},
+	],
+}
+ALT_MODEL_RUNNER_WAIT_JOB = {
+	"id": 13,
+	"name": "e2e-alt-model-test",
+	"status": "completed",
+	"conclusion": "failure",
+	"steps": [
+		{"name": "Wait for clarify\u2192plan\u2192implement (alt-model)", "conclusion": "success"},
+		{"name": "RUNNER_WAIT_ONLY: alt-model run got no runner", "conclusion": "failure"},
+	],
+}
+
+
+def test_e2e_and_alt_model_runner_wait_markers_take_the_cancel_path() -> None:
+	rc, out, calls, _ = _run_watcher(extra_env=_gate_stop_env(_jobs(E2E_REVIEW_RUNNER_WAIT_JOB, ALT_MODEL_RUNNER_WAIT_JOB, CLARIFY_RUNNER_WAIT_JOB)))
+	assert rc == 1, out
+	assert "Gate jobs left out of the failure count (RUNNER_WAIT_ONLY: steps only): runner_wait_only_jobs=3" in out.splitlines(), out
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999 watched_run=4242" in out, out
+	assert GATE_CANCEL_CALL in calls, calls
+
+
+def test_e2e_runner_wait_marker_next_to_a_genuine_failure_still_counts() -> None:
+	genuine = dict(E2E_REVIEW_RUNNER_WAIT_JOB, steps=E2E_REVIEW_RUNNER_WAIT_JOB["steps"][:3] + [{"name": "Verify all phases passed", "conclusion": "failure"}])
+	for jobs in (_jobs(genuine), _jobs(ALT_MODEL_RUNNER_WAIT_JOB, {"id": 14, "name": "validate", "conclusion": "failure", "steps": []})):
+		rc, out, calls, _ = _run_watcher(extra_env=_gate_stop_env(jobs))
+		assert rc == 1, out
+		assert "RELEASE_GATE_RUNNER_WAIT outcome=real_failure_present gate_run=9999 watched_run=4242 reason=never_assigned failed_jobs=1" in out, out
+		assert GATE_CANCEL_CALL not in calls, calls
+
+
+def test_stop_usage_lists_the_runner_wait_cap_reason() -> None:
+	text = (REPO_ROOT / "scripts" / "dispatch_and_watch_workflow_run.sh").read_text(encoding="utf-8")
+	assert "[--runner-wait-reason <never_assigned|late_assigned|runner_wait_cap>]" in text
+
