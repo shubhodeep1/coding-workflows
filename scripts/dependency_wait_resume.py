@@ -40,8 +40,10 @@ Batching contract (§14):
   only read of the target and GraphQL cannot answer commit reachability or
   list a deleted branch's landing PR, so no existing call can carry this.
   Until then the item logs ``outcome=waiting detail=base_not_default`` and
-  ages into the usual escalation; an unreadable base, default branch,
-  compare or pulls list is ``read_failed``.
+  ages into the usual escalation; a missing base or default branch name, or
+  an unreadable compare or pulls list, is ``read_failed``. A name present but
+  unsafe for a REST path makes no REST call and never resumes on its own: it
+  logs ``outcome=waiting detail=base_name_unsafe`` and ages into escalation.
 - **Conditional reads.** One paginated REST comments read (at most 10 pages)
   only when a write is due and the 30-comment window is incomplete, and one
   paginated ``issues/<n>/events`` read only when clearing this wait's own
@@ -147,7 +149,8 @@ GENERIC_DEPENDS_LINE_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # Branch names that may go into a REST path or query (#11010); see _valid_branch.
-BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+# ``+`` is legal in Git branch names and both REST helpers URL-encode it.
+BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9._/+-]{1,200}$")
 LANDING_PULLS_PAGE_SIZE = 20
 WAIT_KINDS = ("pr", "release", "issue")
 COMMENT_WINDOW = 30
@@ -742,8 +745,10 @@ def _pr_off_default(wait: dict[str, Any], node: dict[str, Any] | None) -> tuple[
 	"""(base, default) when a ``pr`` target's base branch is not its repository's default branch.
 
 	None when the base is the default branch (or the wait is not a ``pr``
-	wait); ``("", "")`` when either name is missing or unsafe, which callers
-	treat as unreadable. Equal names need no REST call, so they are not held
+	wait); ``("", "")`` when either name is missing or unsafe. ``decide()``
+	treats a missing name as unreadable (``read_failed``) and a name present
+	but unsafe as a permanent wait that ages into escalation, with no REST
+	call either way. Equal names need no REST call, so they are not held
 	to ``_valid_branch`` (an unusual default branch name keeps today's resume).
 	"""
 	if wait.get("kind") != "pr" or not isinstance(node, dict):
@@ -1834,6 +1839,11 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 			if decision in ("waiting", "escalate") and _waits_for_default_branch(wait, target_node):
 				# Merged into a project branch whose code is not on the default branch yet (#11010).
 				fix_detail = "base_not_default"
+			elif decision in ("waiting", "escalate") and isinstance(target_node, dict) \
+				and (target_node.get("merged") is True or target_node.get("state") == "MERGED") \
+				and _pr_off_default(wait, target_node) == ("", ""):
+				# Merged, but a branch name is unsafe for a REST path: this wait cannot resume on its own.
+				fix_detail = "base_name_unsafe"
 		if decision in ("waiting", "invalid_marker", "read_failed"):
 			_log(issue.number, target, decision, fix_detail)
 			continue
