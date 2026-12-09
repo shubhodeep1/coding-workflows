@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5496-5497 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The required `lint` check failed because `tests-system-python (24)` (job 148285026880), the leg guarded for \"Promote cycle unit tests (moved part 1)\", was cancelled, and no cause is tied to the moved step.\n  WHY: The aggregate gate treats a cancelled job as unsuccessful, so it stays red until a replacement run (48328937162) finishes green. All three reviewers rated it NIT; confidence ranges from 2 to 3.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:5496-5497 | severity=NIT | confidence=2\n  PROBLEM: The required `lint` check on head dc35b743 is red because `tests-system-python (24)` (job 148285026880) was cancelled. That leg holds the moved promote-cycle part 1. The cause is not shown. A superseding run and a 30-minute timeout were both checked and neither is shown to explain it. No defect was found in the merge resolution itself.\n  WHY: `lint` treats a cancelled job as unsuccessful, so the merge gate stays red until run 48328937162 finishes green.\n- HARDENING_SUGGESTIONS: tests/test_ci_poll_test_sharding.py, `MovedPromote10894StepsContractTest.test_each_moved_step_is_owned_only_by_the_system_python_job_and_guarded_to_its_leg`, after line 9493. The check that no earlier move registry claims a moved step omits the #10956 registry (`poll_group_four_10956_guard`, line 9202). Suggested fix: add `self.assertIsNone(poll_group_four_10956_guard(name))` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:5496-5497 | severity=NIT | confidence=3\n  PROBLEM: `tests-system-python (24)` was cancelled and the aggregate `lint` check failed. The logs do not show whether the moved step caused the cancellation.\n  WHY: A cancelled matrix job counts as unsuccessful in the aggregate check. The later run was still in progress, so this step's outcome is not verified.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml (verification status; check-runs context, run 48294834116 job 148379548843) | severity=NIT | confidence=2\n  PROBLEM: `lint` failed on head dc35b743 because `tests-system-python` was cancelled. The cancelled leg, `tests-system-python (24)` (job 148285026880), is the one given \"Promote cycle unit tests (moved part 1)\". Replacement run 48328937162 is still queued or in progress, so no green result is on record.\n  WHY: The aggregate gate treats a cancelled job as unsuccessful. The logs do not tie the cancellation to either moved step, so this is a verification-status finding and not a diagnosed defect.\n- HARDENING_SUGGESTIONS: tests/test_ci_poll_test_sharding.py, `MovedPromote10894StepsContractTest.test_each_moved_step_is_owned_only_by_the_system_python_job_and_guarded_to_its_leg`, lines 9486-9493. The contract test does not check the moved step names against the #10956 registry (`poll_group_four_10956_guard`, line 9202). Suggested fix: add `self.assertIsNone(poll_group_four_10956_guard(name))` after line 9493 (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "975992d203f7cc9db76cf26444ca050ca11f10e721f2f21904562281343a1228",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10909,
+    "run_id": "48338208400",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48338208400",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209163629_d436d6d064",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10909,
+    "run_id": "48338208400"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T16:36:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
