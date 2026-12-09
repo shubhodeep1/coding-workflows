@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:~1187-1191 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new comment cites \"CLAUDE.md \u00a724\" for the 480,000-byte workflow guard, but in CLAUDE.md that section is \u00a727 (\"## \u00a727. Workflow File Size Limit\", line 1300); \u00a724 in CLAUDE.md is Cloudflare Access, and the \u00a724 numbering comes from unattended_system_instructions.md.\n  WHY: It has no runtime effect, but the comment points future editors to the wrong section and misleads incident analysis (the source marked it NIT, recorded here as low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"This phase lets every Claude role except the three security roles use WebFetch through the web-broker\" and the clarify/review launchers must make the changes \"by sourcing web_egress_launch.sh.\"\n  expected_change_site: scripts/stage_support_for_phase.sh and scripts/stage_workflow_support.sh\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Neither staging script stages web_egress_launch.sh; the clarify phase stages web_egress_config.py but not the launcher or dependency_registry_proxy.py; workflow support stages web_egress_config.py but not the launcher; so normal staged runs cannot reach the broker, and the new launch paths stay disabled with a skip instead of enabling WebFetch.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"This phase lets every Claude role except the three security roles use WebFetch through the web-broker\" and the clarify/review launchers must make the changes \"by sourcing web_egress_launch.sh.\"\n  Expected change site: scripts/stage_support_for_phase.sh and scripts/stage_workflow_support.sh, which stage the trusted support files used by the normal phase launchers.\n  Evidence of absence: Neither staging script stages web_egress_launch.sh. The clarify phase stages web_egress_config.py but not the launcher or dependency_registry_proxy.py; workflow support stages web_egress_config.py but not the launcher. Normal staged runs therefore cannot reach the broker, and the added launch paths stay disabled with a skip instead of enabling WebFetch.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_heal_isolated_editor.py:~1187-1191 | severity=NIT | confidence=5\n  PROBLEM: The comment cites \"CLAUDE.md \u00a724\" for the 480,000-byte workflow guard, but the workflow-size-limit section in CLAUDE.md is \u00a727 (CLAUDE.md line 1300 \"## \u00a727. Workflow File Size Limit\"); \u00a724 in CLAUDE.md is Cloudflare Access, and the \u00a724 numbering belongs to unattended_system_instructions.md.\n  WHY: No runtime effect; the comment records the guard's rationale for future editors but points to the wrong section, which misleads incident analysis.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4957f9e517081d602249c25d7eaf14fb8d22bfd00456a4469c89d1b45fac7b63",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10966,
+    "run_id": "48249983099",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48249983099",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209085952_0db25885a1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10966,
+    "run_id": "48249983099"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T08:59:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
