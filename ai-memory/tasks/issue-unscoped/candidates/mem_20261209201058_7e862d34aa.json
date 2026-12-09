@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Add the upload step as the \u201cLAST step\u201d of every job that runs a Claude or OpenCode agent.\n  expected_change_site: The upload-step ordering in `.github/workflows/clarify.yml` and `.github/workflows/orchestrate_poll.yml`, with corresponding ordering assertions in `tests/test_workflow_integrity.py`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: In `clarify.yml`, the upload step at lines 3058\u20133061 is followed by the GH_PAT budget end step at lines 3063\u20133064. In `orchestrate_poll.yml`, the upload step at lines 3005\u20133008 is followed by the budget end step at lines 3010\u20133011. The integrity test permits this trailing step at `tests/test_workflow_integrity.py:611\u2013612`, so these upload steps are not the last steps as required. An existing test separately requires the budget end step to remain last. (Reviewer severity: NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly rejected this gap: tests/test_review_autofix_sweep_zero_candidate_fast_exit.py line 176 lists (\"clarify.yml\", \"clarify\") and (\"orchestrate_poll.yml\", \"poll\") in GH_PAT_BUDGET_END_LAST_JOBS, and line 224 asserts `steps[-1] is budget[1]`, so the budget end step must stay last; z-ai_glm-5_3-flash cites tests/test_review_autofix_sweep_zero_candidate_fast_exit.py:176,223.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Notes: The last run added only agents.d/10805-web-egress-p4-record-collection.md. It targets section \"Isolated Codex agents\", which exists at agents.md line 3353, and has the same marker shape as the P1/P2 fragments. It uses no \"new\" flag and leaves agents.md unedited, so \u00a725 is followed.\n- Notes: The fragment's claims match the PR diff: the artifact name, `if-no-files-found: ignore`, `retention-days: 7` and the nested `if: always()` in .github/actions/upload-web-egress-records/action.yml; the `if:` gates match WEB_EGRESS_UPLOAD_IF_OVERRIDES; validate's `Stage web egress records upload action` step (id `web_egress_upload_action`); the check_failure_triage trim; WEB_EGRESS_UPLOAD_JOBS; and test_agent_job_registry_covers_every_agent_job.\n- Notes: Did not carry forward the pass-1 \"upload not last step in clarify/poll\" gap. tests/test_review_autofix_sweep_zero_candidate_fast_exit.py line 176 (GH_PAT_BUDGET_END_LAST_JOBS) and line 224 (`steps[-1] is budget[1]`) require the budget end step to be last. That step writes nothing to ${RUNNER_TEMP}/web-egress/, so the upload placed just before it collects the same records.\n- Notes: Every other deliverable in issue #11020 has a matching hunk: the composite action; the upload step in the 29 registered jobs across 21 workflows; the workflow-integrity tests; and changelog.d/10805-web-egress-p4-record-collection.md.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: Add the upload step as the \u201cLAST step\u201d of every job that runs a Claude or OpenCode agent.\n  Expected change site: The upload-step ordering in `.github/workflows/clarify.yml` and `.github/workflows/orchestrate_poll.yml`, with corresponding ordering assertions in `tests/test_workflow_integrity.py`.\n  Evidence of absence: In `clarify.yml`, the upload step at lines 3058\u20133061 is followed by the GH_PAT budget end step at lines 3063\u20133064. In `orchestrate_poll.yml`, the upload step at lines 3005\u20133008 is followed by the budget end step at lines 3010\u20133011. The integrity test permits this trailing step at `tests/test_workflow_integrity.py:611\u2013612`, so these upload steps are not the last steps as required. An existing test separately requires the budget end step to remain last.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Notes: Checked the docs-only last-run diff (the new agents.d fragment). Heading `Isolated Codex agents` exists (agents.md:3353) and matches the sibling P1/P2 fragments. The GH_PAT budget-end-step pinning is real (tests/test_review_autofix_sweep_zero_candidate_fast_exit.py:176,223). The gate conditions, validate staging step, check_failure_triage trim, artifact name, pin and retention all match the workflow diffs and the registry in tests/test_workflow_integrity.py.\n- Notes: Did not re-raise the earlier \"upload must be the last step\" task gap. The editor rejected it twice because the budget end step is contractually last, and there is no new evidence. The most recent run introduced no defects.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6b5e3a65e304af3f8e9aebb7b2eac703f4cd4d7ff1c8b71395131c02a233890c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11025,
+    "run_id": "48384566626",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48384566626",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209201058_7e862d34aa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11025,
+    "run_id": "48384566626"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T20:10:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
