@@ -2065,12 +2065,12 @@ def test_comment_post_stays_single_attempt_on_a_transient_error(tmp_path: Path) 
 
 
 def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
-	"""CONSIST-001: the helper source, the pass-through fallback and the eight wrapped reads."""
+	"""CONSIST-001: the helper source, the pass-through fallback and the listed wrapped reads."""
 	text = JUDGE.read_text(encoding="utf-8")
 	assert 'if [ -f "${SUPPORT_DIR}/scripts/gh_helpers.sh" ]; then' in text
 	assert 'source "${SUPPORT_DIR}/scripts/gh_helpers.sh" >/dev/null 2>&1 || true' in text
 	assert 'type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }' in text
-	for read in (
+	wrapped_reads = (
 		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${number}/comments?per_page=100" 2>/dev/null | jq -s \'add // []\'',
 		'gh_retry gh api user --jq \'.login\'',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item.json"',
@@ -2083,11 +2083,13 @@ def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
 		'gh_retry gh api "repos/${REPOSITORY}/branches/${head_uri}" --jq \'.protected\'',
 		# #11007: the heal release wait's events, only with a pending marker and no wait label.
 		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s \'add // []\'',
-	):
+	)
+	for read in wrapped_reads:
 		assert text.count(read) == 1, read
-	# The list above is exhaustive: a ninth wrapped read must be added to it
-	# and to the CONSIST-001 header comments.
-	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == 8
+	# The list above is exhaustive: a new wrapped read must be added to it
+	# and to the CONSIST-001 header comments. The count follows the list, so
+	# two branches that each add a read cannot leave a stale literal behind.
+	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == len(wrapped_reads)
 	for line in text.splitlines():
 		if "gh_retry" in line:
 			for write in ("-X POST", "-X PATCH", "-X DELETE", "/dispatches", "-f body="):
