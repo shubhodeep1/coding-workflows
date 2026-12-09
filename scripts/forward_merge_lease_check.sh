@@ -102,6 +102,10 @@ forward_merge_lease_decide()
 		# MERGE_LEASE_ENABLED is off: no gate enforces a leftover held
 		# record, so it must not defer the forward-merge (no API call).
 		FORWARD_MERGE_LEASE_OUTCOME="disabled"
+	elif ! declare -F _merge_lease_enabled >/dev/null 2>&1 \
+		&& [[ ! "$(printf '%s' "${MERGE_LEASE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" =~ ^(true|1|yes|on)$ ]]; then
+		# Library not loaded: same rule as _merge_lease_enabled, so an off switch still logs `disabled`.
+		FORWARD_MERGE_LEASE_OUTCOME="disabled"
 	elif ! declare -F _merge_lease_read >/dev/null 2>&1 \
 		|| ! declare -F _merge_lease_holder_paths >/dev/null 2>&1 \
 		|| ! declare -F _merge_lease_paths_intersect >/dev/null 2>&1; then
