@@ -611,6 +611,11 @@ def select(
 			continue
 		marker = _latest_marker(info.get("comments"), trusted_login)
 		delivered = _fixup_delivered(info, number, trusted_login, fixup_map)
+		# One bypassed judge run per closed fix-up: a run that started after the
+		# fix-up closed but left the wait open (a failed follow-up or record step
+		# in scripts/unblock_judge.sh) is retried after --marker-hours, as before.
+		if delivered is not None and number in last_runs and last_runs[number] >= _time(fixup_map[str(delivered)].get("closed_at")):
+			delivered = None
 		if marker and now - marker < marker_age and delivered is None:
 			skip("recent_verdict")
 			continue

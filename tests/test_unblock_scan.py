@@ -1219,3 +1219,21 @@ def test_delivered_item_with_incomplete_history_is_verified_first(monkeypatch: p
 	# Without the states it is an ordinary item and the older candidate dispatches.
 	plain = _select(search, details)
 	assert plain["dispatch"] == [{"item": 5, "kind": "issue"}] and plain["verify_history"] is None
+
+
+def test_fixup_bypass_allows_one_judge_run_per_closed_fixup(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	# The fix-up closed 3h ago; the wait marker is 4h old and still open.
+	search = [_item(1059, ["ai:blocked"])]
+	details = {"1059": _details("ai:blocked", 10, [_wait_comment(1059, 1060, 4)])}
+	states = {"1060": _fixup_state("closed", 3)}
+	delivered = [{"item": 1059, "kind": "issue", "fixup_closed": 1060}]
+	# A judge run before the fix-up closed does not use up the bypass.
+	before = [{"display_title": "Unblock judge #1059", "status": "completed", "conclusion": "success", "created_at": _iso(3.5)}]
+	assert _select(search, details, before, fixup_states=states)["dispatch"] == delivered
+	# A judge run after it closed that left the wait open falls back to the retry gate.
+	after = [{"display_title": "Unblock judge #1059", "status": "completed", "conclusion": "success", "created_at": _iso(2)}]
+	assert _select(search, details, after, fixup_states=states)["skipped"] == {"recent_verdict": 1}
+	# A cancelled run after it closed never judged the item, so the bypass stays.
+	cancelled = [dict(after[0], conclusion="cancelled")]
+	assert _select(search, details, cancelled, fixup_states=states)["dispatch"] == delivered

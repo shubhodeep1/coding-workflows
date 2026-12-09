@@ -4908,7 +4908,9 @@ and resolver chains, a failed project) now goes to the unblock judge
   (`<!-- ai:unblock-wait:v1 item=<n> fixup=<m> -->`, without ` done`) and
   fix-up `<m>` closed after that marker, the retry gate does not hold it, and
   it goes ahead of the oldest-first queue (its dispatch line carries
-  `fixup_closed=<m>`). The other gates (minimum blocked time, a running or
+  `fixup_closed=<m>`). The bypass covers one judge run per closed fix-up: once
+  a judge run started after the fix-up closed, the retry gate applies again.
+  The other gates (minimum blocked time, a running or
   recent judge run, one dispatch per tick) still apply. The fix-up states come
   from one more batched GraphQL query (25 fix-ups per page), made only when a
   candidate carries such a marker and rebuilt after a full-history read; a
