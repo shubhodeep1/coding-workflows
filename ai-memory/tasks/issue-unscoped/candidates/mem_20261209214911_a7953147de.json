@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The check `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails in the tests-heal-plan-and-validation and tests-system-python (2) check runs, and through them in the lint gate. The implement workflow CI built from the merge with main (base f130a20) is 482,042 bytes.\n  WHY: The workflow that grew is on main, and this PR does not touch .github/workflows/implement.yml, any scripts/implement_step_*.sh, or this test. The reviewer marked it NIT, which is shown here as low, and said no change is needed in this PR: the fix is on main (move inline run: bodies into scripts), followed by a re-run or rebase. z-ai_glm-5_3-flash noted the same CI failure as outside this PR but did not report it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: line 1187, assert len(workflow.encode()) < 480_000 in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails in the tests-heal-plan-and-validation and tests-system-python (2) check runs, and through them in the lint gate. The expanded implement workflow CI built from the merge with main (base f130a20) is 482,042 bytes, over the 480,000-byte limit.\n  WHY: The workflow that grew is on main. This PR does not touch .github/workflows/implement.yml, any scripts/implement_step_*.sh, or this test, and none of them is in the PR's allowed file list. \u00a724 forbids raising the guard. The fix is on main (move inline run: bodies out of implement.yml into scripts), followed by a re-run or rebase. No change is needed in this PR.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "03025f6fffabd63606cafb8e51ee23d3c5a26b2fc3337efd6f0523b4f4311071",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10936,
+    "run_id": "48401055222",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48401055222",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209214911_a7953147de",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10936,
+    "run_id": "48401055222"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T21:49:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
