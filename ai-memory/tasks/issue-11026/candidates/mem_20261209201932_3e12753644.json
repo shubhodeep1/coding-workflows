@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Fixes 1 and 2 are outside the heal scope. How should this proceed?\nChoices:\nA) Stay inside the current scope. Only archive `${RUNNER_TEMP}/claude-run-*/stderr-*.txt` (regular files only) in the `implement.yml` failure-log staging step, plus a contract test. The wrong `result_success` label and the five identical retries stay; this issue is closed as a partial delivery.\nB) Close this heal issue and replace it with a normal issue whose `files_touched:` lists `scripts/ai_engine.sh`, `scripts/implement_step_run_codex_implementation.sh`, `.github/workflows/implement.yml`, `tests/test_ai_engine.py`, an implement-loop test and a `changelog.d/` fragment. That issue carries all three fixes and both regression tests. (RECOMMENDED)\nC) Do A now, and also file a follow-up normal issue for fixes 1 and 2 (the `reason=transfer_rejected` label with up to 10 cleaned-up `CODEX_ISOLATION` lines, and stopping after two identical rejections plus the retry note).\nD) Make no code change yet. Wait until fun-token-multi-chain syncs to a stable release that contains #11014 (`79791150`) and the next failed run prints the actual rejection reason. Then re-file with the confirmed cause.",
+  "fingerprint": "ce230fba5a30f409394a5d3b24871f82713a9e1c2e5abeb3d992ea766ffe008a",
+  "lineage": {
+    "issue_number": 11026,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48393773868",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48393773868",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209201932_3e12753644",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11026,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48393773868"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11026 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T20:19:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
