@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:3186-3201 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The step \"Surface Claude isolation stderr on implement failure\" runs `python3 -c` without `-I -B`, so `import json` can load a model-written `json.py` from the workspace and run it on the host runner outside Docker isolation.\n  WHY: Python puts the current directory first on `sys.path` for `-c`, the step has no `working-directory`, and the isolation helper copies the worktree back even after failed attempts. The code can then write `GITHUB_ENV` and `GITHUB_PATH` and hijack later steps. Every other inline Python call in this workflow uses `python3 -I -B`. All three reviewers rated this BLOCKER, which is mapped to critical. The fix is `python3 -I -B -c`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/implement.yml:3186-3201 | severity=BLOCKER | confidence=5\n  PROBLEM: The step runs `python3 -c` without `-I -B`, so `import json` can load a `json.py` from the workspace root (the checkout the model edited). The other inline Python calls in the workflow use `-I -B` (lines 923, 926, 943, 4228, 4243, 4250).\n  WHY: scripts/codex_isolated_exec.sh:1072-1079 copies the sandbox workdir back after failed attempts too. A model-written `json.py` therefore runs on the host runner outside Docker isolation, and can write `$GITHUB_ENV` and `$GITHUB_PATH` to hijack later steps. Fix: `python3 -I -B -c`.\n- HARDENING: tests/test_implement_isolation_stderr_surface.py, test_crash_detail_reports_transcript_result: add a test that writes `runner_temp.parent / \"json.py\"` containing `raise SystemExit(3)` and asserts crash_detail still contains `result=API Error:` (about 3 lines).\n- HARDENING: .github/workflows/implement.yml, step at line 3148: add `timeout-minutes: 5` (1 line).\n- HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml:3186-3201 | severity=BLOCKER | confidence=5\n  PROBLEM: The host-side `python3 -c` imports `json` without isolated mode, so a model-written `json.py` in the workspace can run during the import.\n  WHY: The failure-only step executes that file as runner code outside the isolation container. It can modify the workspace or runner state, including `GITHUB_ENV` and `GITHUB_PATH`. Use `python3 -I -B -c`.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:3186 | severity=BLOCKER | confidence=5\n  PROBLEM: The step runs `python3 -c` without `-I -B`, while every other host-side python call in the workflow uses it (implement.yml:926, 943, 4228, 4243, 4250). With no `working-directory`, cwd is the job checkout.\n  WHY: scripts/codex_isolated_exec.sh:1072-1075 copies the isolated worktree back even after a failed or interrupted attempt. A model-authored `json.py` is not rejected by the transfer, so `import json` runs it on the host runner. A consumer repo that vendors a root-level `json.py` would also shadow the stdlib.\n- .github/workflows/implement.yml:3146-3218 (python invocation at 3186) | severity=BLOCKER | confidence=5\n  PROBLEM: This is the implicit-execution lens on the same defect. The host interpreter reads model-produced transcript artifacts without the `-I -B` convention and without a timeout.\n  WHY: It is the same execution path as the security finding, and the fix is the same one-liner `python3 -I -B -c`.\n- HARDENING: .github/workflows/implement.yml, step at line 3147: add `timeout-minutes: 5` (or wrap the python call in `timeout 60`) (1 line).\n- HARDENING: tests/test_implement_isolation_stderr_surface.py, test_crash_detail_reports_transcript_result (line 245): write a `json.py` containing `raise SystemExit(3)` into `runner_temp.parent` and assert crash_detail still reports the real transcript result (about 4 lines).\n- HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b69d1a52f3d39f265bf6f521f3c5cd59cb336023cd2c5fd422465f2545656958",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11017,
+    "run_id": "48330508860",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48330508860",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209153126_bef00439c5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11017,
+    "run_id": "48330508860"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T15:31:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
