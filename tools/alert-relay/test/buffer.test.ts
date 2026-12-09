@@ -2,11 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
 	AlertBuffer,
 	BUFFERED_BYTES_KEY,
+	DEFAULT_BOT_QUOTA_BYTES,
+	DEFAULT_CAPTURE_PER_BOT_PER_MIN,
 	FLUSH_BACKOFF_UNTIL_KEY,
 	FLUSH_BYTES,
 	GITHUB_API,
 	MAX_BUFFER_BYTES,
+	MAX_RECORD_BYTES,
+	RATE_PREFIX,
 	RECORD_PREFIX,
+	botQuotaBytes,
+	capturePerBotPerMin,
 	flushSeconds,
 	type AlertBufferEnv,
 	type AlertBufferStorageLike,
@@ -19,6 +25,8 @@ const BASE_TREE = "b".repeat(40);
 const TREE_SHA = "c".repeat(40);
 const COMMIT_SHA = "d".repeat(40);
 const ENV: AlertBufferEnv = { INBOX_GITHUB_TOKEN: TOKEN, INBOX_REPO: "shubhodeep1/alert-inbox", INBOX_BRANCH: "main", FLUSH_SECONDS: "60" };
+/** Many appends from one bot in one minute: lift the per-bot rate limit. */
+const BULK_ENV: AlertBufferEnv = { ...ENV, CAPTURE_PER_BOT_PER_MIN: "100000" };
 
 class FakeStorage implements AlertBufferStorageLike
 {
@@ -129,7 +137,7 @@ function setup(env: AlertBufferEnv = ENV, responder: Responder = githubOk)
 
 let counter = 0;
 
-function makeRecord(message = "hello", repo = "acme/widgets")
+function makeRecord(message = "hello", repo = "acme/widgets", botId = "123")
 {
 	counter += 1;
 	const id = `${counter.toString(16).padStart(8, "0")}${"0".repeat(24)}`;
@@ -145,7 +153,7 @@ function makeRecord(message = "hello", repo = "acme/widgets")
 		app: "",
 		run_url: "",
 		message,
-		telegram_bot_id: "123",
+		telegram_bot_id: botId,
 		telegram_message_id: 1,
 	};
 	return { path, record };
@@ -186,7 +194,7 @@ describe("append", () => {
 	});
 
 	it("flushes at once (immediate alarm) when 200 KB is buffered", async () => {
-		const t = setup();
+		const t = setup(BULK_ENV);
 		const message = "m".repeat(3900);
 		let appended = 0;
 		while (appended * 4000 < FLUSH_BYTES + 8000) {
@@ -200,7 +208,7 @@ describe("append", () => {
 	});
 
 	it("keeps the failed-flush backoff when appends pass 200 KB", async () => {
-		const t = setup();
+		const t = setup(BULK_ENV);
 		const message = "m".repeat(3900);
 		let appended = 0;
 		while (appended * 4000 < FLUSH_BYTES + 8000) {
@@ -231,6 +239,9 @@ describe("append", () => {
 		["path traversal", { ...makeRecord(), path: "inbox/../../x.json" }],
 		["bad id", { ...makeRecord(), record: { ...makeRecord().record, id: "zz" } }],
 		["oversized record", makeRecord("x".repeat(40 * 1024))],
+		["missing bot id", { ...makeRecord(), record: { ...makeRecord().record, telegram_bot_id: undefined } }],
+		["non-digit bot id", { ...makeRecord(), record: { ...makeRecord().record, telegram_bot_id: "12a" } }],
+		["numeric bot id", { ...makeRecord(), record: { ...makeRecord().record, telegram_bot_id: 123 } }],
 	])("rejects %s", async (_label, entry) => {
 		const t = setup();
 		expect((await append(t.buffer, entry as ReturnType<typeof makeRecord>)).status).toBe(400);
@@ -426,7 +437,8 @@ describe("flush", () => {
 
 describe("cap", () => {
 	it("drops the oldest records over 2 MB with a log line", async () => {
-		const t = setup({ ...ENV, INBOX_GITHUB_TOKEN: undefined });
+		// One bot: lift its rate limit and quota so the global backstop is what drops.
+		const t = setup({ ...BULK_ENV, INBOX_GITHUB_TOKEN: undefined, BOT_QUOTA_BYTES: String(4 * MAX_BUFFER_BYTES) });
 		const message = "m".repeat(3900);
 		const first = makeRecord(message);
 		await append(t.buffer, first);
@@ -446,6 +458,106 @@ describe("cap", () => {
 		for (const line of dropped) {
 			expect(line).toMatch(/^ALERT_RELAY buffer outcome=dropped records=[0-9]+ reason=over_cap$/);
 		}
+	});
+});
+
+describe("per-bot rate limit", () => {
+	it("accepts 30 captures per bot per minute, refuses the 31st without storing it and resets next minute", async () => {
+		const t = setup();
+		for (let i = 0; i < DEFAULT_CAPTURE_PER_BOT_PER_MIN; i++) {
+			expect((await append(t.buffer, makeRecord("a", "acme/widgets", "111"))).status).toBe(202);
+		}
+		const refused = await append(t.buffer, makeRecord("a", "acme/widgets", "111"));
+		expect(refused.status).toBe(429);
+		expect(await refused.json()).toEqual({ error: "rate_limited" });
+		expect(t.storage.recordKeys()).toHaveLength(DEFAULT_CAPTURE_PER_BOT_PER_MIN);
+		// Another bot is unaffected.
+		expect((await append(t.buffer, makeRecord("b", "acme/widgets", "222"))).status).toBe(202);
+		// The next minute is accepted again.
+		t.clock.now = (Math.floor(NOW_MS / 60_000) + 1) * 60_000;
+		expect((await append(t.buffer, makeRecord("a", "acme/widgets", "111"))).status).toBe(202);
+		expect(t.storage.recordKeys()).toHaveLength(DEFAULT_CAPTURE_PER_BOT_PER_MIN + 2);
+		expect(t.storage.data.get(`${RATE_PREFIX}111`)).toEqual({ minute: Math.floor(NOW_MS / 60_000) + 1, count: 1 });
+	});
+
+	it("honours CAPTURE_PER_BOT_PER_MIN", async () => {
+		const t = setup({ ...ENV, CAPTURE_PER_BOT_PER_MIN: "2" });
+		expect((await append(t.buffer)).status).toBe(202);
+		expect((await append(t.buffer)).status).toBe(202);
+		expect((await append(t.buffer)).status).toBe(429);
+	});
+
+	it("never flushes the rate counters", async () => {
+		const t = setup();
+		await append(t.buffer);
+		await t.buffer.alarm();
+		const tree = t.calls[1].body as { tree: Array<{ path: string }> };
+		expect(tree.tree).toHaveLength(1);
+		expect(t.storage.data.has(`${RATE_PREFIX}123`)).toBe(true);
+	});
+
+	it("falls back to the defaults for invalid vars", () => {
+		expect(capturePerBotPerMin("5")).toBe(5);
+		expect(capturePerBotPerMin("0")).toBe(DEFAULT_CAPTURE_PER_BOT_PER_MIN);
+		expect(capturePerBotPerMin("-3")).toBe(DEFAULT_CAPTURE_PER_BOT_PER_MIN);
+		expect(capturePerBotPerMin("ten")).toBe(DEFAULT_CAPTURE_PER_BOT_PER_MIN);
+		expect(capturePerBotPerMin(undefined)).toBe(DEFAULT_CAPTURE_PER_BOT_PER_MIN);
+		expect(botQuotaBytes(String(MAX_RECORD_BYTES))).toBe(MAX_RECORD_BYTES);
+		expect(botQuotaBytes("1048576")).toBe(1048576);
+		expect(botQuotaBytes(String(MAX_RECORD_BYTES - 1))).toBe(DEFAULT_BOT_QUOTA_BYTES);
+		expect(botQuotaBytes("0")).toBe(DEFAULT_BOT_QUOTA_BYTES);
+		expect(botQuotaBytes("1e6")).toBe(DEFAULT_BOT_QUOTA_BYTES);
+		expect(botQuotaBytes(undefined)).toBe(DEFAULT_BOT_QUOTA_BYTES);
+	});
+});
+
+describe("per-bot quota", () => {
+	it("drops only the flooding bot's oldest records and logs bot_quota", async () => {
+		const t = setup({ ...BULK_ENV, INBOX_GITHUB_TOKEN: undefined, BOT_QUOTA_BYTES: String(64 * 1024) });
+		const message = "m".repeat(3900);
+		const victim: string[] = [];
+		for (let i = 0; i < 10; i++) {
+			const entry = makeRecord(message, "acme/widgets", "222");
+			victim.push(entry.record.id);
+			await append(t.buffer, entry);
+			t.clock.now += 1;
+		}
+		const firstFlood = makeRecord(message, "acme/widgets", "111");
+		await append(t.buffer, firstFlood);
+		for (let i = 0; i < 40; i++) {
+			t.clock.now += 1;
+			await append(t.buffer, makeRecord(message, "acme/widgets", "111"));
+		}
+		const keys = t.storage.recordKeys();
+		for (const id of victim) {
+			expect(keys.some((key) => key.endsWith(id))).toBe(true);
+		}
+		expect(keys.some((key) => key.endsWith(firstFlood.record.id))).toBe(false);
+		let floodBytes = 0;
+		let total = 0;
+		for (const key of keys) {
+			const stored = t.storage.data.get(key) as { bytes: number; bot_id: string };
+			total += stored.bytes;
+			if (stored.bot_id === "111") {
+				floodBytes += stored.bytes;
+			}
+		}
+		expect(floodBytes).toBeLessThanOrEqual(64 * 1024);
+		expect(t.storage.data.get(BUFFERED_BYTES_KEY)).toBe(total);
+		const dropped = t.logs.filter((line) => line.startsWith("ALERT_RELAY capture outcome=dropped"));
+		expect(dropped.length).toBeGreaterThan(0);
+		for (const line of dropped) {
+			expect(line).toMatch(/^ALERT_RELAY capture outcome=dropped reason=bot_quota bot_id=111 records=[0-9]+$/);
+		}
+		expect(t.logs.some((line) => line.includes("over_cap"))).toBe(false);
+	});
+
+	it("does not drop anything while the whole buffer is under the quota", async () => {
+		const t = setup({ ...ENV, INBOX_GITHUB_TOKEN: undefined });
+		await append(t.buffer);
+		await append(t.buffer);
+		expect(t.storage.recordKeys()).toHaveLength(2);
+		expect(t.logs).toHaveLength(0);
 	});
 });
 

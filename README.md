@@ -3097,13 +3097,26 @@ Phase 2 (below) routes the pipeline senders through it.
   timeout; the `X-Alert-*` headers are not forwarded) and Telegram's status and
   body come back unchanged. A timeout returns 504 and a network error 502.
   Every response carries `X-Alert-Relay: 1`.
-- Capture: only when Telegram answered 200 with `ok:true`, the source repo is
-  `SELF_REPO` or listed in `.github/ai/consumer_repos.json` (read from
-  `REGISTRY_URL`, cached 10 minutes, last good copy kept on failure; matching is
-  case-insensitive) and `INBOX_GITHUB_TOKEN` is set. A missing, malformed or
-  unregistered source is not captured. `SELF_REPO` is captured without reading
-  the registry. Capture never changes the response; on Cloudflare it runs
-  after the response is returned (`ctx.waitUntil`).
+- Capture is fail closed (#10943, security finding #10898). A record is
+  written only when all of these hold, in this order: Telegram answered 200
+  with `ok:true`; the path token matches `^(\d{1,20}):[A-Za-z0-9_-]{20,}$`
+  (`bad_token`); the bot id is a key of the `ALERT_CAPTURE_ALLOWLIST` secret,
+  JSON `{"<bot_id>": {"sources": ["@registry" | "owner/repo", ...],
+  "chat_ids": ["-100...", ...]}}` (`allowlist_missing` when the secret is
+  unset, empty or invalid, where one bad entry invalidates the whole list;
+  `bot_not_allowed`); Telegram's `result.from.id` is that bot id and
+  `result.chat.id` is in its `chat_ids` (`chat_not_allowed`; the request's own
+  `chat_id` is never trusted, and a channel post without `from` fails closed);
+  `X-Alert-Source` is present and valid; `INBOX_GITHUB_TOKEN` is set; the
+  source's `owner/repo` is in the bot's `sources` (`source_not_allowed`), where
+  `@registry` means the registry; the source is in the registry, which is
+  `SELF_REPO` plus `.github/ai/consumer_repos.json` (read from `REGISTRY_URL`,
+  cached 10 minutes, last good copy kept on failure; matching is
+  case-insensitive; `registry_unavailable`, `source_unregistered`); and the bot
+  is under its per-minute limit (`rate_limited`). `SELF_REPO` needs an
+  allow-list entry like any other source, but is never fetched from the
+  registry. Capture never changes forwarding or the response; on Cloudflare it
+  runs after the response is returned (`ctx.waitUntil`).
 - Level: `X-Alert-Level` when valid (`level_source=header`); otherwise the
   first of `CRITICAL`/🚨, `ERROR`/❌ or `WARNING`/⚠️ (upper-case whole words or
   the `tg_helpers.sh` icon) in the first 40 characters of the text
@@ -3125,8 +3138,10 @@ Phase 2 (below) routes the pipeline senders through it.
 | `telegram_message_id` | `result.message_id` from Telegram's answer, or `null` |
 
   The bot token, the chat id and every other request field are never stored.
-  Anyone with a valid bot token can create a record under a registered source
-  name, so treat `message` as untrusted text and filter on `telegram_bot_id`.
+  Only allow-listed bots posting to their allow-listed chats can create a
+  record, and only under the sources listed for them. A bot listed with
+  `@registry` (the shared pipeline bot) can claim any registered repository,
+  so still treat `message` as untrusted text and filter on `telegram_bot_id`.
 - Buffer and flush: records go to the `AlertBuffer` Durable Object (binding
   `ALERT_BUFFER`, SQLite storage, one instance). It flushes `FLUSH_SECONDS`
   (default 60) after the first buffered record, or at once when 200 KB is
@@ -3134,18 +3149,32 @@ Phase 2 (below) routes the pipeline senders through it.
   POST commit, PATCH ref without force (4 GitHub calls). A 422 not-fast-forward
   retries from the GET up to 3 times (any other 422 fails at once as
   `http_422`); after that the records stay buffered for the next alarm, which
-  is `FLUSH_SECONDS` away, and the 200 KB trigger waits for it. The buffer is capped at 2 MB and drops the oldest records
-  when over. Retried flushes rewrite the same paths, so they are idempotent.
+  is `FLUSH_SECONDS` away, and the 200 KB trigger waits for it. The Durable
+  Object accepts at most `CAPTURE_PER_BOT_PER_MIN` (default 30) records per
+  bot id per minute and answers 429 past that (the relay logs `rate_limited`).
+  Each bot may hold at most `BOT_QUOTA_BYTES` (default 524288) buffered bytes;
+  over it, only that bot's oldest records are dropped, so a flooding bot cannot
+  evict another bot's alerts. The buffer as a whole is capped at 2 MB as a
+  backstop and drops the oldest records when over. Retried flushes rewrite the same paths, so they are idempotent.
   With no secret set, nothing is written.
 - Settings (`tools/alert-relay/wrangler.toml` `[vars]`): `INBOX_REPO`
   (`shubhodeep1/alert-inbox`), `INBOX_BRANCH` (`main`), `REGISTRY_URL` (the
   contents API for `.github/ai/consumer_repos.json` on `main`), `SELF_REPO`
-  (`shubhodeep1/coding-workflows`), `FLUSH_SECONDS` (`60`). Secret
-  `INBOX_GITHUB_TOKEN` (fine-grained, contents read/write on the inbox repo
-  only; also authenticates the registry read, sent only to api.github.com) is
-  set with `wrangler secret put` and is not in the file.
+  (`shubhodeep1/coding-workflows`), `FLUSH_SECONDS` (`60`),
+  `CAPTURE_PER_BOT_PER_MIN` (`30`) and `BOT_QUOTA_BYTES` (`524288`; at least
+  32768). An invalid number falls back to its default. Secrets, set with
+  `wrangler secret put` and not in the file: `INBOX_GITHUB_TOKEN`
+  (fine-grained, contents read/write on the inbox repo only; also
+  authenticates the registry read, sent only to api.github.com) and
+  `ALERT_CAPTURE_ALLOWLIST` (the capture allow-list above; a secret so the
+  public repository does not map bot ids to private apps and a merged PR
+  cannot add a bot). With either unset the relay forwards but captures
+  nothing.
 - Logs use the `ALERT_RELAY` prefix: `ALERT_RELAY forward status=<n>`,
-  `ALERT_RELAY capture outcome=queued|skipped reason=<token>`,
+  `ALERT_RELAY capture outcome=queued|skipped reason=<token>` (the gate adds
+  the reasons `bad_token`, `allowlist_missing`, `bot_not_allowed`,
+  `chat_not_allowed`, `source_not_allowed` and `rate_limited`),
+  `ALERT_RELAY capture outcome=dropped reason=bot_quota bot_id=<id> records=<n>`,
   `ALERT_RELAY flush outcome=written|retry|failed records=<n>` and
   `ALERT_RELAY buffer outcome=dropped records=<n> reason=over_cap`. They never
   carry the token, URL path, chat id, text or body. Stored Workers Logs are
@@ -3155,7 +3184,7 @@ Phase 2 (below) routes the pipeline senders through it.
   dashboard's real-time logs) still shows that URL: treat it as secret and
   never paste it into issues or chats.
 - Activation is an operator step: deploy the Worker with `wrangler deploy`,
-  set `INBOX_GITHUB_TOKEN`, and make sure the inbox repository has a commit on
+  set `INBOX_GITHUB_TOKEN` and `ALERT_CAPTURE_ALLOWLIST`, and make sure the inbox repository has a commit on
   its branch. Until then there is no runtime effect. Rollback: revert the PR,
   or delete the Worker or its secret.
 - Tests: `cd tools/alert-relay && npm ci && npx vitest run`; CI runs them in

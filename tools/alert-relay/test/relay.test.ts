@@ -7,6 +7,8 @@ import {
 	buildRecord,
 	createHandler,
 	extractText,
+	parseBotId,
+	parseCaptureAllowlist,
 	parseLevel,
 	parseSource,
 	recordPath,
@@ -17,6 +19,7 @@ import {
 	type Env,
 	type RelayContext,
 } from "../src/index";
+import worker from "../src/index";
 
 const NOW_MS = Date.UTC(2026, 11, 8, 3, 4, 5, 678);
 const BOT_ID = "123456789";
@@ -29,6 +32,17 @@ const SELF = "shubhodeep1/coding-workflows";
 const CONSUMER = "acme/widgets";
 const RELAY = "https://alert-relay.example.workers.dev";
 const SEND_PATH = `/bot${TOKEN}/sendMessage`;
+const ALLOWLIST = JSON.stringify({ [BOT_ID]: { sources: ["@registry"], chat_ids: [CHAT_ID] } });
+
+function allowlist(entry: Record<string, unknown>, botId: string = BOT_ID): string
+{
+	return JSON.stringify({ [botId]: entry });
+}
+
+function telegramAnswer(result: Record<string, unknown> = {}): string
+{
+	return JSON.stringify({ ok: true, result: { message_id: 42, from: { id: Number(BOT_ID), is_bot: true }, chat: { id: Number(CHAT_ID) }, text: TEXT, ...result } });
+}
 
 interface Appended {
 	url: string;
@@ -70,7 +84,7 @@ function harness(): Harness
 	const logs: string[] = [];
 	const clock = { now: NOW_MS };
 	let telegram: () => Response | Promise<Response> = () =>
-		new Response(JSON.stringify({ ok: true, result: { message_id: 42, chat: { id: Number(CHAT_ID) }, text: TEXT } }), {
+		new Response(telegramAnswer(), {
 			status: 200,
 			headers: { "content-type": "application/json" },
 		});
@@ -111,6 +125,7 @@ function env(namespace?: AlertBufferNamespace, overrides: Partial<Env> = {}): En
 		REGISTRY_URL: DEFAULT_REGISTRY_URL,
 		SELF_REPO: SELF,
 		FLUSH_SECONDS: "60",
+		ALERT_CAPTURE_ALLOWLIST: ALLOWLIST,
 		ALERT_BUFFER: namespace,
 		...overrides,
 	};
@@ -438,6 +453,209 @@ describe("capture", () => {
 		const namespace = fakeNamespace();
 		await h.handler(sendRequest({ "X-Alert-Source": SELF, "X-Alert-Run-Url": `https://github.com/${CONSUMER}/actions/runs/123` }), env(namespace));
 		expect(namespace.appended[0].body.record.run_url).toBe("");
+	});
+});
+
+describe("capture gate", () => {
+	const ANSWER_HEADERS = { "content-type": "application/json" };
+
+	async function gateCase(
+		headers: Record<string, string>,
+		overrides: Partial<Env>,
+		answer: string = telegramAnswer(),
+		namespace = fakeNamespace(),
+	): Promise<{ h: Harness; namespace: ReturnType<typeof fakeNamespace> }>
+	{
+		const h = harness();
+		h.setTelegram(() => new Response(answer, { status: 200, headers: ANSWER_HEADERS }));
+		const body = formBody();
+		const response = await h.handler(sendRequest(headers, body), env(namespace, overrides));
+		// Forwarding and the answer to the sender never depend on the gate.
+		const forward = h.calls.find((call) => call.url.startsWith(TELEGRAM_API));
+		expect(forward?.url).toBe(`${TELEGRAM_API}${SEND_PATH}`);
+		expect(new TextDecoder().decode(forward?.init?.body as Uint8Array)).toBe(body);
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe(answer);
+		expect(response.headers.get("X-Alert-Relay")).toBe("1");
+		return { h, namespace };
+	}
+
+	const registryCalls = (h: Harness) => h.calls.filter((call) => !call.url.startsWith(TELEGRAM_API)).length;
+
+	it("does not capture a valid but unlisted bot", async () => {
+		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: ["@registry"], chat_ids: [CHAT_ID] }, "987654321") });
+		expect(namespace.appended).toHaveLength(0);
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=bot_not_allowed");
+	});
+
+	it("does not capture a listed bot posting to a chat outside its chat_ids, even when the request chat_id is listed", async () => {
+		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, {}, telegramAnswer({ chat: { id: -100111 } }));
+		expect(namespace.appended).toHaveLength(0);
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=chat_not_allowed");
+	});
+
+	it.each([
+		["a different bot", { from: { id: 555, is_bot: true } }],
+		["no from", { from: undefined }],
+		["a string id", { from: { id: BOT_ID } }],
+		["a string chat id", { chat: { id: CHAT_ID } }],
+	])("does not capture when Telegram's answer names %s", async (_label, result) => {
+		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, {}, telegramAnswer(result));
+		expect(namespace.appended).toHaveLength(0);
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=chat_not_allowed");
+	});
+
+	it("does not capture a source outside the bot's sources and makes no registry call", async () => {
+		const { h, namespace } = await gateCase({ "X-Alert-Source": "Other/Repo" }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: [CONSUMER], chat_ids: [CHAT_ID] }) });
+		expect(namespace.appended).toHaveLength(0);
+		expect(registryCalls(h)).toBe(0);
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_not_allowed");
+	});
+
+	it("requires an allow-list entry for SELF_REPO too", async () => {
+		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: [CONSUMER], chat_ids: [CHAT_ID] }) });
+		expect(namespace.appended).toHaveLength(0);
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_not_allowed");
+	});
+
+	it("expands @registry to SELF_REPO (no fetch) and registered consumers", async () => {
+		const self = await gateCase({ "X-Alert-Source": SELF }, {});
+		expect(self.namespace.appended).toHaveLength(1);
+		expect(registryCalls(self.h)).toBe(0);
+		const consumer = await gateCase({ "X-Alert-Source": CONSUMER }, {});
+		expect(consumer.namespace.appended).toHaveLength(1);
+		expect(registryCalls(consumer.h)).toBe(1);
+		const outside = await gateCase({ "X-Alert-Source": "nobody/unregistered" }, {});
+		expect(outside.namespace.appended).toHaveLength(0);
+		expect(outside.h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_unregistered");
+	});
+
+	it("captures an explicitly listed registered source", async () => {
+		const { namespace } = await gateCase({ "X-Alert-Source": `${CONSUMER}/app` }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: [CONSUMER.toUpperCase()], chat_ids: [CHAT_ID] }) });
+		expect(namespace.appended).toHaveLength(1);
+	});
+
+	it("does not capture a listed source that is not in the registry", async () => {
+		const { h, namespace } = await gateCase({ "X-Alert-Source": "nobody/unregistered" }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: ["nobody/unregistered"], chat_ids: [CHAT_ID] }) });
+		expect(namespace.appended).toHaveLength(0);
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_unregistered");
+	});
+
+	it.each([
+		["unset", undefined],
+		["empty", ""],
+		["an empty object", "{}"],
+		["invalid JSON", "{nope"],
+		["a list", JSON.stringify([BOT_ID])],
+		["a non-digit key", JSON.stringify({ bot1: { sources: ["@registry"], chat_ids: [CHAT_ID] } })],
+		["one bad source", JSON.stringify({ [BOT_ID]: { sources: ["@registry"], chat_ids: [CHAT_ID] }, "42": { sources: ["a/b/c"], chat_ids: ["1"] } })],
+		["a bad chat id", allowlist({ sources: ["@registry"], chat_ids: ["chat"] })],
+		["a numeric chat id", allowlist({ sources: ["@registry"], chat_ids: [Number(CHAT_ID)] })],
+		["a zero-padded chat id", allowlist({ sources: ["@registry"], chat_ids: ["-0100123"] })],
+		["a minus-zero chat id", allowlist({ sources: ["@registry"], chat_ids: ["-0"] })],
+		["empty sources", allowlist({ sources: [], chat_ids: [CHAT_ID] })],
+		["empty chat_ids", allowlist({ sources: ["@registry"], chat_ids: [] })],
+		["an extra key", allowlist({ sources: ["@registry"], chat_ids: [CHAT_ID], note: "x" })],
+		["a missing key", allowlist({ sources: ["@registry"] })],
+		["a chat id beyond the safe-integer range", allowlist({ sources: ["@registry"], chat_ids: ["-10098765432101234"] })],
+	])("captures nothing with an allow-list that is %s", async (_label, raw) => {
+		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: raw });
+		expect(namespace.appended).toHaveLength(0);
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=allowlist_missing");
+	});
+
+	it("re-parses the allow-list when the secret changes", async () => {
+		const h = harness();
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace, { ALERT_CAPTURE_ALLOWLIST: "{}" }));
+		expect(namespace.appended).toHaveLength(0);
+		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace));
+		expect(namespace.appended).toHaveLength(1);
+	});
+
+	it("logs rate_limited when the buffer answers 429 and still returns Telegram's answer", async () => {
+		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, {}, telegramAnswer(), fakeNamespace(429));
+		expect(namespace.appended).toHaveLength(1);
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=rate_limited");
+		expect(h.logs.some((line) => line.includes("outcome=queued"))).toBe(false);
+	});
+
+	it("returns 404 for a malformed token and neither forwards nor captures", async () => {
+		const h = harness();
+		const namespace = fakeNamespace();
+		const response = await h.handler(sendRequest({ "X-Alert-Source": SELF }, formBody(), `/bot${BOT_ID}:short!secret_part_long_enough/sendMessage`), env(namespace));
+		expect(response.status).toBe(404);
+		expect(h.calls).toHaveLength(0);
+		expect(namespace.appended).toHaveLength(0);
+	});
+
+	it("parses the bot id from a well-formed token only", () => {
+		expect(parseBotId(TOKEN)).toBe(BOT_ID);
+		expect(parseBotId(`${BOT_ID}${SECRET_PART}`)).toBeNull();
+		expect(parseBotId(`${BOT_ID}:${"a".repeat(19)}`)).toBeNull();
+		expect(parseBotId(`${BOT_ID}:${"a".repeat(19)}!`)).toBeNull();
+		expect(parseBotId(`${"1".repeat(21)}:${SECRET_PART}`)).toBeNull();
+		expect(parseBotId(`abc:${SECRET_PART}`)).toBeNull();
+		expect(parseBotId(null)).toBeNull();
+	});
+
+	it("parses a valid allow-list", () => {
+		const list = parseCaptureAllowlist(JSON.stringify({ [BOT_ID]: { sources: ["@registry", "Acme/Widgets"], chat_ids: [CHAT_ID, "42"] } }));
+		const entry = list?.get(BOT_ID);
+		expect(entry?.registry).toBe(true);
+		expect([...(entry?.repos ?? [])]).toEqual(["acme/widgets"]);
+		expect([...(entry?.chatIds ?? [])]).toEqual([CHAT_ID, "42"]);
+		expect(parseCaptureAllowlist(undefined)).toBeNull();
+	});
+});
+
+describe("capture gate log privacy (default export)", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it("never logs the token, its secret part, the chat id or the text", async () => {
+		const lines: string[] = [];
+		for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+			vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+				lines.push(args.map(String).join(" "));
+			});
+		}
+		let answer = telegramAnswer();
+		vi.stubGlobal("fetch", async (input: string) => {
+			if (String(input).startsWith(TELEGRAM_API)) {
+				return new Response(answer, { status: 200, headers: { "content-type": "application/json" } });
+			}
+			return new Response(JSON.stringify([CONSUMER]), { status: 200 });
+		});
+		const cases: Array<[Record<string, string>, Partial<Env>, string]> = [
+			[{ "X-Alert-Source": SELF }, {}, telegramAnswer()],
+			[{ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: ["@registry"], chat_ids: [CHAT_ID] }, "1") }, telegramAnswer()],
+			[{ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: "{bad" }, telegramAnswer()],
+			[{ "X-Alert-Source": SELF }, {}, telegramAnswer({ chat: { id: -100111 } })],
+			[{ "X-Alert-Source": SELF }, {}, telegramAnswer({ from: { id: 1 } })],
+			[{ "X-Alert-Source": "nobody/x" }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: [CONSUMER], chat_ids: [CHAT_ID] }) }, telegramAnswer()],
+			[{ "X-Alert-Source": CONSUMER }, {}, telegramAnswer()],
+		];
+		for (const [headers, overrides, telegram] of cases) {
+			answer = telegram;
+			await worker.fetch(sendRequest(headers), env(fakeNamespace(), overrides));
+			await worker.fetch(sendRequest(headers), env(fakeNamespace(429), overrides));
+		}
+		expect(lines.length).toBeGreaterThan(0);
+		for (const line of lines) {
+			expect(line.startsWith("ALERT_RELAY ")).toBe(true);
+			expect(line).not.toContain(TOKEN);
+			expect(line).not.toContain(SECRET_PART);
+			expect(line).not.toContain(CHAT_ID);
+			expect(line).not.toContain("deploy failed");
+			expect(line).not.toContain("/bot");
+			expect(line).not.toContain(INBOX_TOKEN);
+		}
+		for (const reason of ["bot_not_allowed", "allowlist_missing", "chat_not_allowed", "source_not_allowed", "rate_limited"]) {
+			expect(lines).toContain(`ALERT_RELAY capture outcome=skipped reason=${reason}`);
+		}
 	});
 });
 

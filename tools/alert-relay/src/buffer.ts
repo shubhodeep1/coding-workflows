@@ -22,8 +22,16 @@
  * files (idempotent). After a failure the records stay buffered, the alarm is
  * set again and the buffer is capped at MAX_BUFFER_BYTES (oldest dropped).
  *
- * Log lines carry fixed tokens and counts only: never a path, record content,
- * token or GitHub response body.
+ * Per-bot limits (#10943): `/append` counts captures per bot id per minute in
+ * `rate:<bot_id>` -> {minute, count} and answers 429 past
+ * CAPTURE_PER_BOT_PER_MIN (default 30) without storing the record. Each
+ * buffered record keeps its bot id, and when one bot holds more than
+ * BOT_QUOTA_BYTES (default 512 KiB) only that bot's oldest records are dropped,
+ * so a flooding bot cannot evict another bot's alerts. The global
+ * MAX_BUFFER_BYTES cap stays as a backstop.
+ *
+ * Log lines carry fixed tokens, bot ids and counts only: never a path, record
+ * content, token or GitHub response body.
  */
 
 export const GITHUB_API = "https://api.github.com";
@@ -45,6 +53,11 @@ export const BUFFERED_BYTES_KEY = "buffered_bytes";
 /** Epoch ms until which a failed flush backs off; the 200 KB trigger waits for it. */
 export const FLUSH_BACKOFF_UNTIL_KEY = "flush_backoff_until";
 export const APPEND_PATH = "/append";
+export const DEFAULT_CAPTURE_PER_BOT_PER_MIN = 30;
+export const DEFAULT_BOT_QUOTA_BYTES = 524288;
+/** Per-bot minute counters; not under RECORD_PREFIX, so a flush never reads them. */
+export const RATE_PREFIX = "rate:";
+const RATE_WINDOW_MS = 60 * 1000;
 /** Durable Object storage deletes at most 128 keys per call. */
 const DELETE_CHUNK = 128;
 
@@ -52,6 +65,7 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const BRANCH_RE = /^[A-Za-z0-9._\/-]{1,200}$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const ID_RE = /^[0-9a-f]{32}$/;
+const BOT_ID_RE = /^[0-9]{1,20}$/;
 const PATH_RE = /^inbox\/[0-9]{4}\/[0-9]{2}\/[0-9]{2}\/[0-9]{2}\/[0-9]{1,15}-[a-z0-9_.-]{1,100}-[a-z0-9_.-]{1,100}-[0-9a-f]{8}\.json$/;
 
 /** The part of DurableObjectStorage that AlertBuffer uses. */
@@ -75,6 +89,10 @@ export interface AlertBufferEnv {
 	INBOX_REPO?: string;
 	INBOX_BRANCH?: string;
 	FLUSH_SECONDS?: string;
+	/** Captures accepted per bot id per minute; invalid values fall back to the default. */
+	CAPTURE_PER_BOT_PER_MIN?: string;
+	/** Buffered bytes one bot may hold; invalid values (or below MAX_RECORD_BYTES) fall back to the default. */
+	BOT_QUOTA_BYTES?: string;
 }
 
 export interface AlertBufferDeps {
@@ -87,6 +105,8 @@ interface BufferedRecord {
 	path: string;
 	content: string;
 	bytes: number;
+	/** The record's telegram_bot_id; "" for a record stored without one. */
+	bot_id: string;
 }
 
 type FlushResult = { ok: true } | { ok: false; reason: string };
@@ -107,7 +127,8 @@ function asBufferedRecord(value: unknown): BufferedRecord | null
 	if (typeof path !== "string" || typeof content !== "string" || typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
 		return null;
 	}
-	return { path, content, bytes };
+	const botId = typeof value.bot_id === "string" && BOT_ID_RE.test(value.bot_id) ? value.bot_id : "";
+	return { path, content, bytes, bot_id: botId };
 }
 
 function recordBytes(value: unknown): number
@@ -126,6 +147,34 @@ export function flushSeconds(raw: unknown): number
 		}
 	}
 	return DEFAULT_FLUSH_SECONDS;
+}
+
+/** CAPTURE_PER_BOT_PER_MIN as a positive integer; DEFAULT_CAPTURE_PER_BOT_PER_MIN when unset or invalid. */
+export function capturePerBotPerMin(raw: unknown): number
+{
+	if (typeof raw === "string" && /^[0-9]{1,6}$/.test(raw.trim())) {
+		const value = Number.parseInt(raw.trim(), 10);
+		if (value > 0) {
+			return value;
+		}
+	}
+	return DEFAULT_CAPTURE_PER_BOT_PER_MIN;
+}
+
+/**
+ * BOT_QUOTA_BYTES as an integer of at least MAX_RECORD_BYTES (so a bot's own
+ * quota never drops the record it just appended); DEFAULT_BOT_QUOTA_BYTES when
+ * unset or invalid.
+ */
+export function botQuotaBytes(raw: unknown): number
+{
+	if (typeof raw === "string" && /^[0-9]{1,9}$/.test(raw.trim())) {
+		const value = Number.parseInt(raw.trim(), 10);
+		if (value >= MAX_RECORD_BYTES) {
+			return value;
+		}
+	}
+	return DEFAULT_BOT_QUOTA_BYTES;
 }
 
 /** Encode each path segment, keeping the separators (branch names may hold `/`). */
@@ -179,12 +228,19 @@ export class AlertBuffer
 		if (typeof path !== "string" || !PATH_RE.test(path)) {
 			return json(400, { error: "invalid_body" });
 		}
+		const botId = record.telegram_bot_id;
+		if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) {
+			return json(400, { error: "invalid_body" });
+		}
 		const content = `${JSON.stringify(record)}\n`;
 		const bytes = encoder.encode(content).length;
 		if (bytes > MAX_RECORD_BYTES) {
 			return json(400, { error: "invalid_body" });
 		}
-		await this.append({ path, content, bytes }, record.id);
+		if (!(await this.checkRate(botId))) {
+			return json(429, { error: "rate_limited" });
+		}
+		await this.append({ path, content, bytes, bot_id: botId }, record.id);
 		return json(202, { ok: true });
 	}
 
@@ -213,6 +269,28 @@ export class AlertBuffer
 		}
 	}
 
+	/**
+	 * Count one capture for botId in the current fixed one-minute window.
+	 * Returns false (and writes nothing) when the bot is already at its limit.
+	 * The single instance serialises storage operations, like buffered_bytes.
+	 */
+	private async checkRate(botId: string): Promise<boolean>
+	{
+		const storage = this.state.storage;
+		const key = `${RATE_PREFIX}${botId}`;
+		const minute = Math.floor(this.deps.now() / RATE_WINDOW_MS);
+		const stored = await storage.get(key);
+		let count = 0;
+		if (isPlainObject(stored) && stored.minute === minute && typeof stored.count === "number" && Number.isFinite(stored.count) && stored.count > 0) {
+			count = stored.count;
+		}
+		if (count >= capturePerBotPerMin(this.env.CAPTURE_PER_BOT_PER_MIN)) {
+			return false;
+		}
+		await storage.put(key, { minute, count: count + 1 });
+		return true;
+	}
+
 	private async bufferedBytes(): Promise<number>
 	{
 		const value = await this.state.storage.get(BUFFERED_BYTES_KEY);
@@ -227,6 +305,7 @@ export class AlertBuffer
 		await storage.put(key, entry);
 		const total = (await this.bufferedBytes()) + entry.bytes;
 		await storage.put(BUFFERED_BYTES_KEY, total);
+		await this.enforceBotQuota(entry.bot_id);
 		await this.enforceCap();
 		if (total >= FLUSH_BYTES) {
 			// Flush at once through an immediate alarm, so this append (and the
@@ -246,6 +325,51 @@ export class AlertBuffer
 		}
 		if ((await storage.getAlarm()) === null) {
 			await storage.setAlarm(now + flushSeconds(this.env.FLUSH_SECONDS) * 1000);
+		}
+	}
+
+	/** Drop botId's oldest records while that bot holds more than BOT_QUOTA_BYTES; other bots' records are kept. */
+	private async enforceBotQuota(botId: string): Promise<void>
+	{
+		if (botId === "") {
+			return;
+		}
+		const quota = botQuotaBytes(this.env.BOT_QUOTA_BYTES);
+		// A bot cannot be over its quota unless the whole buffer is. Above that
+		// point every append lists the buffer; the cost is bounded by the 2 MB
+		// MAX_BUFFER_BYTES cap and by CAPTURE_PER_BOT_PER_MIN per allow-listed bot.
+		if ((await this.bufferedBytes()) <= quota) {
+			return;
+		}
+		const storage = this.state.storage;
+		const all = await storage.list({ prefix: RECORD_PREFIX });
+		let total = 0;
+		let botTotal = 0;
+		for (const value of all.values()) {
+			const record = asBufferedRecord(value);
+			const bytes = record ? record.bytes : 0;
+			total += bytes;
+			if (record && record.bot_id === botId) {
+				botTotal += bytes;
+			}
+		}
+		const drop: string[] = [];
+		for (const [key, value] of all) {
+			if (botTotal <= quota) {
+				break;
+			}
+			const record = asBufferedRecord(value);
+			if (!record || record.bot_id !== botId) {
+				continue;
+			}
+			drop.push(key);
+			botTotal -= record.bytes;
+			total -= record.bytes;
+		}
+		await this.deleteKeys(drop);
+		await storage.put(BUFFERED_BYTES_KEY, Math.max(0, total));
+		if (drop.length > 0) {
+			this.deps.log(`ALERT_RELAY capture outcome=dropped reason=bot_quota bot_id=${botId} records=${drop.length}`);
 		}
 	}
 

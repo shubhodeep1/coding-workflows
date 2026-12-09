@@ -11,11 +11,27 @@
  *
  * Every response carries `X-Alert-Relay: 1`. Anything other than the one
  * route is a 404. The request is forwarded to api.telegram.org (8 s timeout)
- * and Telegram's status and body are returned as they are. Only when Telegram
- * answered 200 with `ok:true`, the source is SELF_REPO or listed in
- * `.github/ai/consumer_repos.json` (REGISTRY_URL, cached 10 minutes) and the
- * INBOX_GITHUB_TOKEN secret is set, one alert_inbox.v2 record is appended to
- * the AlertBuffer Durable Object, which commits it to INBOX_REPO.
+ * and Telegram's status and body are returned as they are. Forwarding never
+ * depends on the capture gate below.
+ *
+ * Capture gate (fail closed, #10943 / security finding #10898). One
+ * alert_inbox.v2 record is appended to the AlertBuffer Durable Object, which
+ * commits it to INBOX_REPO, only when all of these hold:
+ * a. the path token matches `^(\d{1,20}):[A-Za-z0-9_-]{20,}$` (bad_token);
+ * b. the bot id is a key of the ALERT_CAPTURE_ALLOWLIST secret, a JSON object
+ *    `{"<bot_id>": {"sources": ["@registry" | "owner/repo", ...],
+ *    "chat_ids": ["-100...", ...]}}`; a missing, empty or invalid list (one bad
+ *    entry is enough) captures nothing (allowlist_missing / bot_not_allowed);
+ * c. Telegram answered 200 with `ok:true`, `result.from.id` is the token's bot
+ *    id and `result.chat.id` is in that bot's `chat_ids` (telegram_not_ok /
+ *    chat_not_allowed); the request's own chat_id is never trusted;
+ * d. the owner/repo of `X-Alert-Source` is in that bot's `sources` (where
+ *    `@registry` means the registry; source_not_allowed) and in the registry:
+ *    SELF_REPO plus `.github/ai/consumer_repos.json` (REGISTRY_URL, cached 10
+ *    minutes; registry_unavailable / source_unregistered);
+ * e. the bot is under CAPTURE_PER_BOT_PER_MIN captures this minute, counted in
+ *    the Durable Object (rate_limited).
+ * The INBOX_GITHUB_TOKEN secret must also be set (inbox_unconfigured).
  *
  * Privacy: the bot token, URL path, chat id, request and message bodies are
  * never logged, and the record is built from an explicit allow-list of fields
@@ -41,6 +57,12 @@ export interface AlertBufferNamespace {
 export interface Env {
 	/** Fine-grained token for INBOX_REPO; unset means nothing is captured. Never logged. */
 	INBOX_GITHUB_TOKEN?: string;
+	/** Secret JSON allow-list of bots, their chats and sources; unset or invalid means nothing is captured. Never logged. */
+	ALERT_CAPTURE_ALLOWLIST?: string;
+	/** Read by the AlertBuffer Durable Object (per-bot captures per minute). */
+	CAPTURE_PER_BOT_PER_MIN?: string;
+	/** Read by the AlertBuffer Durable Object (per-bot buffer quota in bytes). */
+	BOT_QUOTA_BYTES?: string;
 	INBOX_REPO?: string;
 	INBOX_BRANCH?: string;
 	REGISTRY_URL?: string;
@@ -69,6 +91,18 @@ export const BUFFER_OBJECT = "inbox";
 export const BUFFER_APPEND_URL = "https://alert-buffer/append";
 export const RELAY_HEADER = "X-Alert-Relay";
 export const LEVELS = ["DEBUG", "WARNING", "ERROR", "CRITICAL", "REPORT"] as const;
+/** The allow-list source that stands for the registry (SELF_REPO plus consumer_repos.json). */
+export const REGISTRY_SOURCE = "@registry";
+export const TOKEN_RE = /^(\d{1,20}):[A-Za-z0-9_-]{20,}$/;
+export const BOT_ID_RE = /^\d{1,20}$/;
+/**
+ * Canonical decimal chat id (no leading zeros, no "-0"): telegramId() yields
+ * String(Number), so a padded id could never match and would silently narrow
+ * the list; rejecting it invalidates the whole list instead.
+ */
+export const CHAT_ID_RE = /^(0|-?[1-9]\d{0,19})$/;
+/** The Durable Object answers 429 when the bot is over its per-minute capture limit. */
+export const BUFFER_RATE_LIMITED_STATUS = 429;
 
 export type Level = (typeof LEVELS)[number];
 export type LevelSource = "header" | "text" | "default";
@@ -100,6 +134,14 @@ export interface AlertRecord {
 export interface AlertSource {
 	repo: string;
 	app: string;
+}
+
+export interface CaptureAllowEntry {
+	/** Explicitly listed owner/repo values, lower-cased. */
+	repos: Set<string>;
+	/** True when `sources` holds `@registry`. */
+	registry: boolean;
+	chatIds: Set<string>;
 }
 
 function relayResponse(status: number, body: BodyInit | null, contentType: string | null): Response
@@ -230,6 +272,84 @@ export async function extractMultipartText(contentType: string | null | undefine
 	}
 }
 
+/** The numeric bot id of a Telegram bot token, or null when the token is malformed. */
+export function parseBotId(token: string | null | undefined): string | null
+{
+	if (typeof token !== "string") {
+		return null;
+	}
+	const match = TOKEN_RE.exec(token);
+	return match ? match[1] : null;
+}
+
+/**
+ * Parse the ALERT_CAPTURE_ALLOWLIST secret. Any invalid part makes the whole
+ * list invalid (null), so an operator typo captures nothing instead of
+ * silently widening or narrowing the list.
+ */
+export function parseCaptureAllowlist(raw: string | null | undefined): Map<string, CaptureAllowEntry> | null
+{
+	if (typeof raw !== "string" || raw.trim() === "") {
+		return null;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (!isPlainObject(parsed)) {
+		return null;
+	}
+	const entries = Object.entries(parsed);
+	if (entries.length === 0) {
+		return null;
+	}
+	const list = new Map<string, CaptureAllowEntry>();
+	for (const [botId, value] of entries) {
+		if (!BOT_ID_RE.test(botId) || !isPlainObject(value)) {
+			return null;
+		}
+		const keys = Object.keys(value).sort();
+		if (keys.length !== 2 || keys[0] !== "chat_ids" || keys[1] !== "sources") {
+			return null;
+		}
+		const { sources, chat_ids: chatIds } = value;
+		if (!Array.isArray(sources) || sources.length === 0 || !Array.isArray(chatIds) || chatIds.length === 0) {
+			return null;
+		}
+		const entry: CaptureAllowEntry = { repos: new Set(), registry: false, chatIds: new Set() };
+		for (const source of sources) {
+			if (source === REGISTRY_SOURCE) {
+				entry.registry = true;
+			} else if (typeof source === "string" && REPO_RE.test(source)) {
+				entry.repos.add(source.toLowerCase());
+			} else {
+				return null;
+			}
+		}
+		for (const chatId of chatIds) {
+			// telegramId() only yields safe integers, so a longer id could never
+			// match; reject the whole list instead of silently narrowing it.
+			if (typeof chatId !== "string" || !CHAT_ID_RE.test(chatId) || !Number.isSafeInteger(Number(chatId))) {
+				return null;
+			}
+			entry.chatIds.add(chatId);
+		}
+		list.set(botId, entry);
+	}
+	return list;
+}
+
+/** The id field of a Telegram User/Chat object as a decimal string, or null when not a safe integer. */
+function telegramId(value: unknown): string | null
+{
+	if (!isPlainObject(value) || !Number.isSafeInteger(value.id)) {
+		return null;
+	}
+	return String(value.id);
+}
+
 export function randomId(): string
 {
 	const bytes = new Uint8Array(16);
@@ -298,6 +418,20 @@ export interface RelayContext {
 export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: RelayContext) => Promise<Response>
 {
 	let registry: { repos: Set<string>; fetchedAt: number } | null = null;
+	// Parsed allow-list, keyed by the raw secret string so a changed secret is re-parsed.
+	let allowlistCache: { raw: string; list: Map<string, CaptureAllowEntry> | null } | null = null;
+
+	function loadAllowlist(env: Env): Map<string, CaptureAllowEntry> | null
+	{
+		const raw = env.ALERT_CAPTURE_ALLOWLIST;
+		if (typeof raw !== "string") {
+			return null;
+		}
+		if (allowlistCache === null || allowlistCache.raw !== raw) {
+			allowlistCache = { raw, list: parseCaptureAllowlist(raw) };
+		}
+		return allowlistCache.list;
+	}
 
 	async function loadRegistry(env: Env): Promise<Set<string> | null>
 	{
@@ -347,7 +481,7 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 	async function capture(
 		env: Env,
 		request: Request,
-		botId: string,
+		pathname: string,
 		status: number,
 		telegramBytes: Uint8Array,
 		requestBytes: Uint8Array,
@@ -366,6 +500,33 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			skip("telegram_not_ok");
 			return;
 		}
+		// Gate a: the token between /bot and /sendMessage. ROUTE_RE already
+		// matched, so this is defence in depth; the token is never logged.
+		const botId = parseBotId(pathname.slice("/bot".length, pathname.length - "/sendMessage".length));
+		if (botId === null) {
+			skip("bad_token");
+			return;
+		}
+		// Gate b: the bot must be in the secret allow-list.
+		const allowlist = loadAllowlist(env);
+		if (allowlist === null) {
+			skip("allowlist_missing");
+			return;
+		}
+		const allowEntry = allowlist.get(botId);
+		if (!allowEntry) {
+			skip("bot_not_allowed");
+			return;
+		}
+		// Gate c: Telegram's answer, not the request, names the bot and the chat.
+		// A missing result.from (channel posts) fails closed.
+		const result = isPlainObject(telegram.result) ? telegram.result : null;
+		const fromId = result ? telegramId(result.from) : null;
+		const chatId = result ? telegramId(result.chat) : null;
+		if (fromId === null || fromId !== botId || chatId === null || !allowEntry.chatIds.has(chatId)) {
+			skip("chat_not_allowed");
+			return;
+		}
 		const sourceHeader = request.headers.get("X-Alert-Source");
 		if (sourceHeader === null || sourceHeader.trim() === "") {
 			skip("source_missing");
@@ -382,8 +543,14 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			return;
 		}
 		const repoKey = source.repo.toLowerCase();
+		// Gate d, part 1: the source must be one the bot may claim.
+		if (!allowEntry.repos.has(repoKey) && !allowEntry.registry) {
+			skip("source_not_allowed");
+			return;
+		}
+		// Gate d, part 2: the source must also be in the registry. SELF_REPO is
+		// part of the registry by definition, so it never waits on the fetch.
 		const selfRepo = (env.SELF_REPO ?? DEFAULT_SELF_REPO).toLowerCase();
-		// SELF_REPO is allowed on its own, so it never waits on or depends on the registry.
 		if (repoKey !== selfRepo) {
 			const repos = await loadRegistry(env);
 			if (!repos) {
@@ -414,7 +581,6 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 		const nowMs = deps.now();
 		const id = randomId();
 		const { level, level_source } = parseLevel(request.headers.get("X-Alert-Level"), text);
-		const result = isPlainObject(telegram.result) ? telegram.result : {};
 		const record = buildRecord({
 			id,
 			nowMs,
@@ -424,10 +590,11 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			runUrl: request.headers.get("X-Alert-Run-Url") ?? "",
 			text,
 			botId,
-			messageId: result.message_id,
+			messageId: result?.message_id,
 		});
 		const path = recordPath(nowMs, source.repo, id);
 		let queued = false;
+		let rateLimited = false;
 		try {
 			const stub = namespace.get(namespace.idFromName(BUFFER_OBJECT));
 			const response = await stub.fetch(BUFFER_APPEND_URL, {
@@ -436,8 +603,14 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 				body: JSON.stringify({ path, record }),
 			});
 			queued = response.ok;
+			rateLimited = response.status === BUFFER_RATE_LIMITED_STATUS;
 		} catch {
 			queued = false;
+		}
+		if (rateLimited) {
+			// Gate e: the Durable Object counts captures per bot per minute.
+			skip("rate_limited");
+			return;
 		}
 		if (!queued) {
 			skip("buffer_error");
@@ -459,7 +632,6 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			// Nothing is logged: the path may hold a token.
 			return relayError(404, "Not Found");
 		}
-		const botId = route[1];
 		let requestBytes: Uint8Array;
 		try {
 			requestBytes = new Uint8Array(await request.arrayBuffer());
@@ -497,7 +669,7 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			return relayError(502, "Bad Gateway");
 		}
 		deps.log(`ALERT_RELAY forward status=${status}`);
-		const captured = capture(env, request, botId, status, telegramBytes, requestBytes).catch(() => {
+		const captured = capture(env, request, url.pathname, status, telegramBytes, requestBytes).catch(() => {
 			deps.log("ALERT_RELAY capture outcome=skipped reason=error");
 		});
 		if (ctx) {
