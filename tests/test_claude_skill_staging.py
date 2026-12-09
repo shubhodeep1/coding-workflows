@@ -58,7 +58,8 @@ def env(tmp_path: Path) -> dict:
 	prompt.write_text("do the thing\n", encoding="utf-8")
 	grant = _grant(tmp_path / "grant.json", [SKILL])
 	base = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE_", "AI_ENGINE", "AUTOMATION_PATH_GRANT"))}
-	base.update({"AUTOMATION_PATH_GRANT_FILE": str(grant), "ISSUE_NUMBER": ISSUE, "PYTHONDONTWRITEBYTECODE": "1"})
+	base.pop("ALLOW_WORKFLOW_EDITS", None)
+	base.update({"AUTOMATION_PATH_GRANT_FILE": str(grant), "ISSUE_NUMBER": ISSUE, "ALLOW_WORKFLOW_EDITS": "true", "PYTHONDONTWRITEBYTECODE": "1"})
 	return {"tmp": tmp_path, "work": work, "run": run_dir, "prompt": prompt, "grant": grant, "env": base}
 
 
@@ -223,6 +224,25 @@ def test_read_profile_and_other_roles_stage_nothing(env: dict, role: str, profil
 	assert not (env["work"] / ".ai").exists()
 
 
+@pytest.mark.parametrize("value", ["false", ""])
+def test_workflow_edits_disabled_stages_nothing(env: dict, value: str) -> None:
+	# The scope guard would reject every .claude/ path (workflow_edits_disabled).
+	result = _stage(env, ALLOW_WORKFLOW_EDITS=value)
+	assert _prompt(result) == str(env["prompt"])
+	assert "CLAUDE_SKILL_STAGING" not in result.stderr
+	assert not (env["work"] / ".ai").exists()
+
+
+def test_grant_over_the_cap_warns_about_truncation(env: dict) -> None:
+	paths = [f".claude/skills/s{index:02d}/SKILL.md" for index in range(53)]
+	_grant(env["grant"], paths)
+	result = _stage(env)
+	assert "::warning::CLAUDE_SKILL_STAGING truncated=3 max=50" in result.stderr
+	prompt = Path(_prompt(result)).read_text(encoding="utf-8")
+	assert "`.claude/skills/s49/SKILL.md`" in prompt
+	assert "`.claude/skills/s50/SKILL.md`" not in prompt
+
+
 def test_implement_repair_is_eligible(env: dict) -> None:
 	result = _stage(env, f"printf 'repaired\\n' > {STAGING}/{SKILL}", role="IMPLEMENT_REPAIR")
 	assert (env["work"] / SKILL).read_text(encoding="utf-8") == "repaired\n"
@@ -247,7 +267,7 @@ def test_claude_run_prompt_carries_staging_notice_and_cleans_up(sandbox: dict) -
 	skill.write_text("old skill\n", encoding="utf-8")
 	grant = _grant(sandbox["tmp"] / "grant.json", [SKILL])
 	_accounts(sandbox, A="TOK_OK")
-	result = _claude_run(sandbox, "IMPLEMENT", AUTOMATION_PATH_GRANT_FILE=str(grant), ISSUE_NUMBER=ISSUE)
+	result = _claude_run(sandbox, "IMPLEMENT", AUTOMATION_PATH_GRANT_FILE=str(grant), ISSUE_NUMBER=ISSUE, ALLOW_WORKFLOW_EDITS="true")
 	assert _rc(result) == 0, result.stderr
 	stdin = _calls(sandbox)[0]["stdin"]
 	assert stdin.startswith("## Granted .claude/skills files (staging)")
@@ -267,7 +287,7 @@ def test_claude_run_without_a_grant_feeds_the_prompt_unchanged(sandbox: dict) ->
 	assert not (sandbox["work"] / ".ai").exists()
 
 
-def test_signal_removes_staging_without_copying_back(env: dict) -> None:
+def test_signal_copies_back_and_removes_staging(env: dict) -> None:
 	work, run, prompt = (shlex.quote(str(env[key])) for key in ("work", "run", "prompt"))
 	script = (
 		f"set -euo pipefail; source {shlex.quote(str(AI_ENGINE))}; "
@@ -279,6 +299,7 @@ def test_signal_removes_staging_without_copying_back(env: dict) -> None:
 	# The trap re-raises TERM with the default disposition restored.
 	assert result.returncode in (-15, 143), result.stderr
 	assert "SURVIVED" not in result.stdout
-	assert "CLAUDE_SKILL_STAGING outcome=none paths=0 role=IMPLEMENT reason=interrupted" in result.stderr
+	# Like the isolated runner's interrupted transfer, the edit is kept.
+	assert "CLAUDE_SKILL_STAGING outcome=copied paths=1 role=IMPLEMENT reason=interrupted" in result.stderr
 	assert not (env["work"] / ".ai").exists()
-	assert (env["work"] / SKILL).read_text(encoding="utf-8") == "old skill\n"
+	assert (env["work"] / SKILL).read_text(encoding="utf-8") == "partial\n"

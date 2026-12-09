@@ -102,7 +102,8 @@
 #       (AUTOMATION_PATH_GRANT_FILE, issue ISSUE_NUMBER) names exactly into
 #       <workdir>/.ai/claude-skill-staging/, prepends a notice to the prompt
 #       and afterwards copies back only those paths, refuses every other
-#       staged file and removes the directory on every outcome; it logs
+#       staged file and removes the directory on every outcome (INT/TERM
+#       included); staging needs ALLOW_WORKFLOW_EDITS=true; it logs
 #       `CLAUDE_SKILL_STAGING outcome=<copied|refused|none> paths=<n> role=`
 #       (issue #11012). The .claude/** deny rules stay in the settings.
 #   claude_run_selected <role> <prompt_file> <out_file> <workdir> [--codex-stdio] -- <codex command...>
@@ -546,6 +547,10 @@ _AI_ENGINE_SKILL_STAGING_ROLE=""
 _AI_ENGINE_SKILL_STAGING_CREATED_AI="false"
 _AI_ENGINE_SKILL_STAGING_PREV_INT=""
 _AI_ENGINE_SKILL_STAGING_PREV_TERM=""
+# Saved at prepare so the INT/TERM handler can run the normal copy-back.
+_AI_ENGINE_SKILL_STAGING_WORKDIR=""
+_AI_ENGINE_SKILL_STAGING_RUN_DIR=""
+_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
 
 _ai_engine_skill_staging_enabled()
 {
@@ -640,7 +645,19 @@ for path in paths:
 	found.add(path)
 for path in sorted(found)[:limit]:
 	print(path)
+if len(found) > limit:
+	# A sentinel no granted path can match (paths start with .claude/).
+	print("#truncated=%d" % (len(found) - limit))
 ' "${grant_file}" "${ISSUE_NUMBER:-}" "${_AI_ENGINE_SKILL_STAGING_MAX}" 2>/dev/null | while IFS= read -r rel; do
+		case "${rel}" in
+			'#truncated='*)
+				# Granted paths past the cap are not staged; say so instead of
+				# dropping them silently.
+				[[ "${rel#\#truncated=}" =~ ^[0-9]+$ ]] \
+					&& echo "::warning::CLAUDE_SKILL_STAGING truncated=${rel#\#truncated=} max=${_AI_ENGINE_SKILL_STAGING_MAX}" >&2
+				continue
+				;;
+		esac
 		if _ai_engine_skill_staging_path_ok "${rel}" && _ai_engine_skill_staging_safe_target "${workdir}" "${rel}"; then
 			printf '%s\n' "${rel}"
 		fi
@@ -650,17 +667,24 @@ for path in sorted(found)[:limit]:
 
 _ai_engine_skill_staging_on_signal()
 {
-	# INT/TERM while staged: remove the staging directory without copying
-	# back, restore the caller's traps and re-raise the signal.
-	local sig="${1:-TERM}"
+	# INT/TERM while staged (for example the per-attempt `timeout` of
+	# codex_thread_reuse.sh): run the normal copy-back, as the isolated
+	# runner transfers every other edit of an interrupted attempt, then
+	# restore the caller's traps and re-raise the signal.
+	local sig="${1:-TERM}" finished=false
 	if [ -n "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ]; then
-		rm -rf -- "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" 2>/dev/null || true
-		if [ "${_AI_ENGINE_SKILL_STAGING_CREATED_AI}" = "true" ]; then
-			rmdir -- "$(dirname -- "${_AI_ENGINE_SKILL_STAGING_ACTIVE}")" 2>/dev/null || true
-		fi
-		echo "CLAUDE_SKILL_STAGING outcome=none paths=0 role=${_AI_ENGINE_SKILL_STAGING_ROLE} reason=interrupted" >&2
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="true"
+		# finish restores the caller's traps itself and clears ACTIVE.
+		_ai_engine_skill_staging_finish "${_AI_ENGINE_SKILL_STAGING_ROLE}" "${_AI_ENGINE_SKILL_STAGING_WORKDIR}" "${_AI_ENGINE_SKILL_STAGING_RUN_DIR}" || true
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+		[ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] && finished=true
 	fi
-	_ai_engine_skill_staging_restore_traps
+	if [ "${finished}" != "true" ]; then
+		# finish skipped a mismatched directory; never leave it behind.
+		[ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] \
+			|| rm -rf -- "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" 2>/dev/null || true
+		_ai_engine_skill_staging_restore_traps
+	fi
 	kill -s "${sig}" "${BASHPID}"
 }
 
@@ -691,6 +715,9 @@ _ai_engine_skill_staging_prepare()
 	_AI_ENGINE_SKILL_STAGING_ACTIVE=""
 	_ai_engine_skill_staging_enabled || return 0
 	[ "${profile}" = "write" ] || return 0
+	# files_touched_scope_guard.py rejects every .claude/ path unless
+	# ALLOW_WORKFLOW_EDITS is true; staging then would only fail late.
+	[ "${ALLOW_WORKFLOW_EDITS:-false}" = "true" ] || return 0
 	local eligible=false candidate
 	for candidate in "${_AI_ENGINE_SKILL_STAGING_ROLES[@]}"; do
 		[ "${candidate}" = "${role}" ] && eligible=true
@@ -725,6 +752,9 @@ _ai_engine_skill_staging_prepare()
 	fi
 	_AI_ENGINE_SKILL_STAGING_ROLE="${role}"
 	_AI_ENGINE_SKILL_STAGING_CREATED_AI="${created_ai}"
+	_AI_ENGINE_SKILL_STAGING_WORKDIR="${workdir}"
+	_AI_ENGINE_SKILL_STAGING_RUN_DIR="${run_dir}"
+	_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
 	_AI_ENGINE_SKILL_STAGING_PREV_INT="$(trap -p INT)"
 	_AI_ENGINE_SKILL_STAGING_PREV_TERM="$(trap -p TERM)"
 	_AI_ENGINE_SKILL_STAGING_ACTIVE="${staging}"
@@ -832,6 +862,10 @@ _ai_engine_skill_staging_finish()
 	if [ "${refused}" -gt 0 ]; then
 		outcome="refused"
 		suffix=" refused=${refused}"
+	fi
+	if [ "${_AI_ENGINE_SKILL_STAGING_INTERRUPTED}" = "true" ]; then
+		suffix="${suffix} reason=interrupted"
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
 	fi
 	echo "CLAUDE_SKILL_STAGING outcome=${outcome} paths=${copied} role=${role}${suffix}" >&2
 	return 0
