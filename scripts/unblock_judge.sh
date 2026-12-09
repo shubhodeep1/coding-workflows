@@ -3126,6 +3126,14 @@ unblock_heal_release_wait_skip()
 	result="$(unblock_heal_release_wait_check "" || true)"
 	read -r decision phase <<< "${result}"
 	if [ "${decision:-}" = "need_events" ]; then
+		# §14 audit (#11007): this read departs from the issue's "no new
+		# per-item API call" on purpose. The calls already in this path were
+		# checked: the item read (item.json / labels.json) has only the current
+		# labels, and the item comments read has no label history. Neither can
+		# tell a deliberate removal of the wait label (heal_release_wait_relabel_plan
+		# `released`, AC2) from a park whose label add failed. The read runs only
+		# with a pending marker and the wait label absent; with the label on,
+		# the label rule decides without any read.
 		if ! gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s 'add // []' > "${events_file}" 2>/dev/null \
 			|| ! jq -e 'type == "array"' "${events_file}" >/dev/null 2>&1; then
 			unblock_log "item=${ITEM} op=heal_release_wait outcome=skip reason=events_unavailable phase=${phase:-unknown}"
