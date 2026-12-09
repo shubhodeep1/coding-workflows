@@ -81,7 +81,14 @@ Batching contract (§14):
   always exits 0; an unreadable pin or compare writes nothing. Before a fix
   wait resumes, the scan holds it (``outcome=held``) while a human latch is
   set or, for implement, a plan comment is newer than the last trusted
-  ``/approved``.
+  ``/approved``. An implement fix wait whose item went back to clarification
+  (a comment after the park marker that opens with ``/reclarify`` from the
+  pipeline login or an OWNER/MEMBER/COLLABORATOR, or ``ai:clarification`` on
+  the live labels; issue #11007) is retired before the pin reads: one label
+  removal of ``ai:waiting-on-dependency`` (plus this wait's own escalation
+  latch), logged ``outcome=retired detail=reclarify|clarification``; a failed
+  removal logs ``outcome=held`` with the same detail. No ``/approved`` is
+  posted in that state.
 - **Output.** One ``DEPENDENCY_WAIT_RESUME issue=<n> target=<t> outcome=<o>``
   line per issue acted on, plus one ``DEPENDENCY_WAIT_RESUME op=scan ...``
   summary line.
@@ -239,6 +246,9 @@ PLAN_COMMENT_RE = re.compile(r"(?im)^\s*implementation\s+plan\b")
 # (startsWith(body, '/approved'): no leading whitespace, and GitHub's
 # startsWith ignores letter case).
 APPROVED_COMMAND_RE = re.compile(r"/approved\b", re.IGNORECASE)
+# Issue #11007: a /reclarify that opens the comment (used with .match, like the
+# wrappers' startsWith) sends a parked implement item back to clarification.
+RECLARIFY_COMMAND_RE = re.compile(r"/reclarify\b", re.IGNORECASE)
 # The consumer wrapper (workflow-templates/ai-implement.yml) rejects a
 # collaborator's /approved carrying this marker when AI_PIPELINE_APPROVER_LOGIN
 # is set. The helper cannot read that consumer variable, so such a comment
@@ -961,6 +971,24 @@ def _fix_wait_hold(gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, An
 			return "needs_human"
 	if wait.get("phase") == "implement" and _plan_superseded(issue.comments, login):
 		return "plan_superseded"
+	return ""
+
+
+def _fix_wait_reclarified(issue: IssueSnapshot, login: str, index: int) -> str:
+	"""Why an implement heal fix wait is over because the item went back to clarification (issue #11007).
+
+	``reclarify`` when a comment after the park marker at *index* opens with
+	``/reclarify`` and comes from the pipeline login or an
+	OWNER/MEMBER/COLLABORATOR; else ``clarification`` when the live labels
+	carry ``ai:clarification`` (an implement park never leaves it); else empty.
+	"""
+	for comment in issue.comments[index + 1:]:
+		if not RECLARIFY_COMMAND_RE.match(comment.get("body") or ""):
+			continue
+		if (login and comment.get("author") == login) or comment.get("association") in TRUSTED_ASSOCIATIONS:
+			return "reclarify"
+	if PLAN_ROLLBACK_LABEL in issue.labels:
+		return "clarification"
 	return ""
 
 
@@ -1824,10 +1852,25 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 	pin_cache: dict[str, str | None] = {}
 	contains_cache: dict[tuple[str, str], bool | None] = {}
 	on_default = _on_default_callback(gh)
-	for issue, wait, _index in pending:
+	for issue, wait, index in pending:
 		target = target_label(wait)
 		fix_detail = ""
 		if _is_fix_wait(wait):
+			reclarified = _fix_wait_reclarified(issue, login, index) if wait.get("phase") == "implement" else ""
+			if reclarified:
+				# Issue #11007: the item is back in clarification, so a resume
+				# /approved would run implement on a plan being redone. Retire
+				# the wait (before the pin reads); a failed removal holds and
+				# the next tick retries. No /approved, marker or escalation.
+				if gh.remove_label(issue.number, WAIT_LABEL):
+					issue.labels.discard(WAIT_LABEL)
+					latch = clear_latch(gh, issue, login, wait)
+					_log(issue.number, target, "retired", reclarified)
+					if latch:
+						_log(issue.number, target, latch)
+				else:
+					_log(issue.number, target, "held", reclarified)
+				continue
 			pin = consumer_wrapper_pin(gh, wait["phase"], pin_cache)
 			contained = pin_contains(gh, wait["fix_sha"], pin, contains_cache) if pin is not None else None
 			if contained is None:

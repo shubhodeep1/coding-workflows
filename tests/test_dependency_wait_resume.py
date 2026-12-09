@@ -1551,3 +1551,61 @@ def test_plan_superseded_ignores_a_collaborator_auto_approval_marker() -> None:
 	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [owner]], LOGIN) is False
 	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [plain]], LOGIN) is False
 	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [{"author": {"login": LOGIN}, "body": marked}]], LOGIN) is False
+
+
+# --- issue #11007: an implement fix wait sent back to clarification ----------
+
+def test_scan_retires_implement_fix_wait_after_trusted_reclarify(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:clarification"}, [_c(_fix_body()), _c("/reclarify")])
+	gh.add_issue(11, {dwr.WAIT_LABEL}, [_c(_fix_body()), dict(_c("/Reclarify please", author="human"), association="MEMBER")])
+	out = _scan(gh, capsys)
+	# The pin holds the fix, but no /approved is posted while the item is in clarification.
+	assert gh.posted == []
+	assert f"issue=10 target=release:{FIX} outcome=retired detail=reclarify" in out
+	assert f"issue=11 target=release:{FIX} outcome=retired detail=reclarify" in out
+	assert ("remove", 10, dwr.WAIT_LABEL) in gh.label_ops and ("remove", 11, dwr.WAIT_LABEL) in gh.label_ops
+	assert dwr.WAIT_LABEL not in gh.issues[10]["labels"] and "ai:clarification" in gh.issues[10]["labels"]
+	# Retired before the pin reads.
+	assert gh.wrapper_reads == [] and gh.ref_compares == []
+
+
+def test_scan_retires_implement_fix_wait_on_clarification_label(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:clarification"}, [_c(_fix_body())])
+	out = _scan(gh, capsys)
+	assert f"issue=10 target=release:{FIX} outcome=retired detail=clarification" in out
+	assert gh.posted == [] and gh.label_ops == [("remove", 10, dwr.WAIT_LABEL)]
+
+
+def test_scan_ignores_reclarify_from_an_outsider_or_before_the_park(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:implementing"}, [_c(_fix_body()), dict(_c("/reclarify", author="mallory"), association="NONE")])
+	gh.add_issue(11, {dwr.WAIT_LABEL, "ai:implementing"}, [_c("/reclarify"), _c(_fix_body())])
+	gh.add_issue(12, {dwr.WAIT_LABEL, "ai:implementing"}, [_c(_fix_body()), _c("please /reclarify later")])
+	out = _scan(gh, capsys)
+	assert "outcome=retired" not in out
+	assert [n for n, _ in gh.posted] == [10, 11, 12]
+	assert all(body.startswith("/approved\n") for _n, body in gh.posted)
+
+
+def test_scan_holds_reclarified_fix_wait_when_label_removal_fails(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL}, [_c(_fix_body()), _c("/reclarify")])
+	gh.remove_label = lambda number, label: False  # type: ignore[method-assign]
+	out = _scan(gh, capsys)
+	assert f"issue=10 target=release:{FIX} outcome=held detail=reclarify" in out
+	assert gh.posted == [] and gh.wrapper_reads == []
+	assert dwr.WAIT_LABEL in gh.issues[10]["labels"]
+
+
+def test_scan_plan_phase_fix_wait_is_not_retired_by_clarification() -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-plan.yml"] = _wrapper(NEW_PIN, "plan.yml")
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:clarification"}, [_c(_fix_body(phase="plan")), _c("/reclarify")])
+	_scan(gh)
+	assert gh.posted and gh.posted[0][1].startswith("/answer [auto-answered-by-poller]")
