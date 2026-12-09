@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: AC1, \"It reuses orchestrate_lib.heal_release_wait_pending_marker ... on the comments it already fetched, with no new per-item API call (\u00a714).\"\n  expected_change_site: scripts/unblock_judge.sh, unblock_heal_release_wait_skip (the need_events branch, at the gh_retry gh api --paginate \"repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100\" read)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: scripts/unblock_judge.sh unblock_heal_release_wait_skip still makes an extra paginated events read (line 3137) when a pending marker exists and ai:waiting-on-dependency is absent; only a \u00a714 audit comment was added. Severity disagreement: opus-5_5 rated NIT (conflict with AC2, which needs label events from scripts/orchestrate_lib.py:1829-1851, and the deviation is documented in the comment and changelog), luna rated MAJOR; highest is MAJOR.\n- requirement: Plan grant `files_touched` must include scripts/unblock_scan.py, scripts/unblock_actions.py, scripts/unblock_judge.sh, scripts/dependency_wait_resume.py, tests/test_unblock_*.py, tests/test_dependency_wait_resume.py, plus changelog.d/ and agents.d/ fragments.\n  expected_change_site: Issue #11007's `ai:pipeline-plan-grant:v1` `files_touched` list\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The grant in the linked issue omits `scripts/unblock_actions.py`, and the PR diff does not update the grant. Severity NIT. (opus-5_5 and glm-5_3-flash considered this issue-side metadata that needs no repo change.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: AC1, \"It reuses orchestrate_lib.heal_release_wait_pending_marker ... on the comments it already fetched, with no new per-item API call (\u00a714).\"\nExpected change site: scripts/unblock_judge.sh, unblock_heal_release_wait_skip (the need_events branch, at the gh_retry gh api --paginate \"repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100\" read)\nEvidence of absence: Only a \u00a714 audit comment was added; the extra per-item read remains. It runs only when the marker is pending and ai:waiting-on-dependency is absent. The deviation comes from a conflict with AC2, which needs label events (scripts/orchestrate_lib.py:1829-1851) that item.json and item_comments.json do not carry. It is documented in the code comment and changelog. The remaining work is a decision about which criterion wins.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"Reuse `heal_release_wait_pending_marker` on the comments it already fetched, with no new per-item API call.\"\nExpected change site: `scripts/unblock_judge.sh`, `unblock_heal_release_wait_skip`\nEvidence of absence: The judge makes an additional paginated issue-events API read at line 3137 when a pending marker exists and `ai:waiting-on-dependency` is absent. The added audit comment acknowledges the departure; the no-extra-call behavior is not implemented.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n\nTASK_GAP:\nRequirement: \"Plan grant `files_touched` must include scripts/unblock_scan.py, scripts/unblock_actions.py, scripts/unblock_judge.sh, scripts/dependency_wait_resume.py, tests/test_unblock_*.py, tests/test_dependency_wait_resume.py, plus changelog.d/ and agents.d/ fragments.\"\nExpected change site: Issue #11007's `ai:pipeline-plan-grant:v1` `files_touched` list\nEvidence of absence: The grant omits `scripts/unblock_actions.py`. The PR diff does not update the grant.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8e6dcb763766dce4c1184aa1d4af6dc7d86a1c165b1d5233f4f7706fae96513f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11011,
+    "run_id": "48314186709",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48314186709",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209143828_e0e5eee783",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11011,
+    "run_id": "48314186709"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T14:38:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
