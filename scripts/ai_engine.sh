@@ -774,7 +774,7 @@ _ai_engine_skill_staging_prepare()
 			# finish's mktemp leftovers are never tracked; committed content is
 			# not a leftover (git missing or no repo: best-effort removal).
 			[ "${stale_granted}" = "true" ] \
-				|| git -C "${workdir}" ls-files --error-unmatch -- "${stale_rel}" >/dev/null 2>&1 \
+				|| GIT_LITERAL_PATHSPECS=1 git -C "${workdir}" ls-files --error-unmatch -- "${stale_rel}" >/dev/null 2>&1 \
 				|| rm -f -- "${stale_entry}" 2>/dev/null || true
 		done < <(find "$(dirname -- "${workdir}/${rel}")" -maxdepth 1 -type f -name '.claude-skill-staging.????????' -print0 2>/dev/null)
 		dest="${staging}/${rel}"
