@@ -1242,6 +1242,22 @@ _merge_lease_release_hold_holder()
 		rhh_rc=0
 		_merge_lease_read "${rhh_base}" || rhh_rc=$?
 		if [ "${rhh_rc}" -eq 2 ]; then
+			# Issue #10888 step 3: no lease ref on this base, so no slot to give
+			# back. The merge-train tick lists only existing lease refs
+			# (git/matching-refs), so the labelled waiter would never be
+			# re-checked. Seed an empty released record (no holder, no skip
+			# entry; `pr=` empty parses as released) through the create path a
+			# first acquire uses: the tick then reaches the waiter like any other
+			# and its apply-mode eligibility re-runs the hold. A lost create race
+			# (3) means the ref exists now. Fail-open: a failed write only warns.
+			# API: at most 3 calls, once per base (the ref then exists).
+			rhh_rc=0
+			_merge_lease_write "${rhh_base}" released "" "" "" || rhh_rc=$?
+			if [ "${rhh_rc}" -eq 0 ]; then
+				_merge_lease_log "${rhh_pr}" "${rhh_base}" "${rhh_mode}" seeded "${rhh_reason}"
+			elif [ "${rhh_rc}" -ne 3 ]; then
+				echo "::warning::Could not create the merge lease record on ${rhh_base} for waiting PR #${rhh_pr} (${rhh_reason}); the merge-train tick reaches this base only once a lease record exists there."
+			fi
 			return 0
 		elif [ "${rhh_rc}" -ne 0 ]; then
 			echo "::warning::Could not read the merge lease on ${rhh_base} to release it for PR #${rhh_pr} at ${rhh_head:-?} (${rhh_reason}); the merge-train tick or the TTL frees it."

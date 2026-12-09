@@ -915,6 +915,40 @@ def test_label_wait_reports_a_failed_post(tmp_path: Path) -> None:
 	assert "outcome=label_failed" in out and "label_rc=1" in out and "label_rc=0" in out, (out, result["stderr"])
 
 
+def test_lease_gate_hold_seeds_a_missing_lease_record_so_the_tick_reaches_the_waiter(tmp_path: Path) -> None:
+	# Issue #10888 step 3: the merge-train tick lists only existing lease refs,
+	# so a labelled waiter on a base with no `refs/merge-lease/<base>` would
+	# never be re-checked. The gate seeds an empty released record (no holder,
+	# no skip entry); a lost create race or a failed write changes nothing else.
+	no_ref_read = (
+		"_merge_lease_read() { echo READ; MERGE_LEASE_SHA=''; MERGE_LEASE_TREE=''; MERGE_LEASE_STATE=''; MERGE_LEASE_PR='';"
+		" MERGE_LEASE_HEAD=''; MERGE_LEASE_SKIPS=''; MERGE_LEASE_REDISPATCHED=''; MERGE_LEASE_HOLDER_ALL_ROWS='';"
+		" MERGE_LEASE_HOLDER_ROWS=''; MERGE_LEASE_HOLDER_COUNT=0; return 2; }\n"
+	)
+	for name, cas_rc, env in (("seeded", "0", _release_env()), ("lost_race", "3", _release_env()), ("failed", "1", _release_env()),
+			("revoke_off", "0", _release_env(MERGE_LEASE_REVOKE_ENABLED="false"))):
+		case = tmp_path / name
+		case.mkdir()
+		body = (
+			"REC_PR=; REC_HEAD=; REC_ROWS=''\n" + RELEASE_STUBS + no_ref_read
+			+ "_merge_lease_cas_commit() { echo CAS; printf '%s\\n' \"$2\" > \"${FAKE_GH_DIR}/cas.txt\"; return " + cas_rc + "; }\n"
+			+ "_gate 2\n"
+		)
+		result = _run_lib(case, body, server=None, head=_HEAD7, env_extra=env)
+		out = result["stdout"]
+		assert "gate=1 outcome=wait reason=claude_live_copy_unknown blocker=- pr=-" in out, (name, out, result["stderr"])
+		assert "outcome=released" not in out, (name, out)
+		if name == "revoke_off":
+			assert "READ" not in out and "CAS" not in out and "outcome=seeded" not in out, (name, out)
+			continue
+		assert out.index("labelled 7") < out.index("READ") < out.index("CAS"), (name, out)
+		message = _cas(case)
+		assert "state=released" in message and "\npr=\n" in message and "skip=" not in message, (name, message)
+		seeded = "MERGE_LEASE pr=7 base=main mode=merge outcome=seeded reason=claude_live_copy_unknown holder=- blocker=-"
+		assert (seeded in out) == (name == "seeded"), (name, out)
+		assert ("Could not create the merge lease record on main" in out) == (name == "failed"), (name, out)
+
+
 FAKE_GIT_REMOTE_ADD_FAILS = textwrap.dedent(
 	r"""
 	#!/usr/bin/env bash
