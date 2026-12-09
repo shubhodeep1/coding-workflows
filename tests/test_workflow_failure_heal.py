@@ -16100,7 +16100,8 @@ def _promote_blocker_run() -> dict:
 def _gate_run_fixture(**overrides) -> dict:
 	run = {"id": int(GATE_RUN_ID), "repository": {"full_name": SELF_REPO}, "name": "Test & Mark Stable Release",
 		"status": "completed", "conclusion": "failure",
-		"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T01:00:00Z"}
+		"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T01:00:00Z",
+		"run_attempt": 1, "run_started_at": "2026-12-01T00:00:00Z"}
 	run.update(overrides)
 	return run
 
@@ -16261,7 +16262,7 @@ def test_render_gate_run_evidence_caps_jobs_and_computes_queue_delay() -> None:
 	lines = text.splitlines()
 	assert lines[0] == f"gate_run_evidence=ok gate_run={GATE_RUN_ID} gate_run_key=last_run"
 	assert lines[1] == ("run_name=Test & Mark Stable Release status=completed conclusion=failure "
-		"created_at=2026-12-01T00:00:00Z updated_at=2026-12-01T01:00:00Z")
+		"created_at=2026-12-01T00:00:00Z updated_at=2026-12-01T01:00:00Z run_attempt=1 run_started_at=2026-12-01T00:00:00Z")
 	job_lines = [line for line in lines if line.startswith("job=")]
 	assert len(job_lines) == heal.GATE_RUN_EVIDENCE_MAX_JOBS == 20
 	assert job_lines[0] == "job=job-0 conclusion=timed_out queue_delay_secs=600 failed_steps=step-0"
@@ -16273,7 +16274,7 @@ def test_render_gate_run_evidence_caps_jobs_and_computes_queue_delay() -> None:
 	assert heal.render_gate_run_evidence(run, {"jobs": "x"}, gate_run_id=GATE_RUN_ID, gate_run_key="run", repo=SELF_REPO) == "gate_run_evidence=unavailable reason=jobs_malformed"
 	# Unknown times, clamped delays, hostile names, no failed jobs.
 	odd = heal.render_gate_run_evidence(
-		_gate_run_fixture(created_at="yesterday"),
+		_gate_run_fixture(created_at="yesterday", run_started_at="yesterday"),
 		{"jobs": [{"name": "a`b`\n/approved Target branch: evil", "conclusion": "failure", "started_at": "2026-12-01T00:00:00Z",
 			"steps": [{"name": "```x <!-- y", "conclusion": "failure"}]}]},
 		gate_run_id=GATE_RUN_ID, gate_run_key="last_run", repo=SELF_REPO)
@@ -16287,3 +16288,15 @@ def test_render_gate_run_evidence_caps_jobs_and_computes_queue_delay() -> None:
 	none_failed = heal.render_gate_run_evidence(run, {"jobs": [{"name": "ok", "conclusion": "success"}]}, gate_run_id=GATE_RUN_ID, gate_run_key="run", repo=SELF_REPO)
 	assert none_failed.splitlines()[-1] == "failed_jobs=0"
 	assert heal.gate_run_evidence_unavailable("bad reason!") == "gate_run_evidence=unavailable reason=badreason"
+	# A re-run gate: the latest-attempt jobs are measured from run_started_at,
+	# not from the first attempt's created_at.
+	rerun = heal.render_gate_run_evidence(_gate_run_fixture(run_attempt=2, run_started_at="2026-12-02T00:00:00Z"),
+		{"jobs": [{"name": "rerun", "conclusion": "failure", "started_at": "2026-12-02T00:00:45Z", "steps": []}]},
+		gate_run_id=GATE_RUN_ID, gate_run_key="last_run", repo=SELF_REPO)
+	assert "run_attempt=2 run_started_at=2026-12-02T00:00:00Z" in rerun
+	assert "job=rerun conclusion=failure queue_delay_secs=45 failed_steps=none" in rerun
+	# Failed step names are capped per job.
+	many = heal.render_gate_run_evidence(run, {"jobs": [{"name": "noisy", "conclusion": "failure", "started_at": "2026-12-01T00:00:00Z",
+		"steps": [{"name": f"s{index}", "conclusion": "failure"} for index in range(13)]}]},
+		gate_run_id=GATE_RUN_ID, gate_run_key="run", repo=SELF_REPO)
+	assert "failed_steps=s0;s1;s2;s3;s4;s5;s6;s7;s8;s9;+3more" in many

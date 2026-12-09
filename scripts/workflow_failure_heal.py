@@ -7058,6 +7058,7 @@ def is_deterministic_failure(payload: dict[str, Any], gen: int) -> bool:
 # verify or refute the cause. Only the three promote-cycle reasons apply.
 GATE_RUN_EVIDENCE_REASONS = frozenset({"cycle_stale", "cycle_gate_unavailable", "cycle_held_untrusted_marker"})
 GATE_RUN_EVIDENCE_MAX_JOBS = 20
+GATE_RUN_EVIDENCE_MAX_STEPS = 10
 _GATE_RUN_LINE_RE = re.compile(r"gate_run=([1-9][0-9]{0,19}) gate_run_key=(last_run|run)")
 _GATE_RUN_FAILED_JOB_CONCLUSIONS = ("failure", "cancelled", "timed_out", "startup_failure")
 _GATE_RUN_FAILED_STEP_CONCLUSIONS = ("failure", "cancelled", "timed_out")
@@ -7137,10 +7138,14 @@ def render_gate_run_evidence(
 		(
 			f"run_name={_gate_run_name(run.get('name'))} status={_gate_run_word(run.get('status'))} "
 			f"conclusion={_gate_run_word(run.get('conclusion'))} created_at={_gate_run_time(run.get('created_at'))} "
-			f"updated_at={_gate_run_time(run.get('updated_at'))}"
+			f"updated_at={_gate_run_time(run.get('updated_at'))} run_attempt={_gate_run_word(run.get('run_attempt'))} "
+			f"run_started_at={_gate_run_time(run.get('run_started_at'))}"
 		),
 	]
-	created = _parse_iso(_gate_run_time(run.get("created_at")))
+	# The jobs listing (default filter=latest) holds the latest attempt's jobs,
+	# so measure the queue delay from that attempt's start, falling back to
+	# created_at as _trend_run_duration does; equal on a first attempt.
+	created = _parse_iso(_gate_run_time(run.get("run_started_at"))) or _parse_iso(_gate_run_time(run.get("created_at")))
 	failed = [job for job in job_list if isinstance(job, dict) and job.get("conclusion") in _GATE_RUN_FAILED_JOB_CONCLUSIONS]
 	limit = max(0, int(max_jobs))
 	for job in failed[:limit]:
@@ -7155,6 +7160,8 @@ def render_gate_run_evidence(
 			for step in steps
 			if isinstance(step, dict) and step.get("conclusion") in _GATE_RUN_FAILED_STEP_CONCLUSIONS
 		]
+		if len(failed_steps) > GATE_RUN_EVIDENCE_MAX_STEPS:
+			failed_steps = failed_steps[:GATE_RUN_EVIDENCE_MAX_STEPS] + [f"+{len(failed_steps) - GATE_RUN_EVIDENCE_MAX_STEPS}more"]
 		lines.append(
 			f"job={_gate_run_name(job.get('name'))} conclusion={_gate_run_word(job.get('conclusion'))} "
 			f"queue_delay_secs={queue_delay} failed_steps={';'.join(failed_steps) or 'none'}"

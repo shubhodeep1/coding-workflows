@@ -4809,7 +4809,9 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo
 		if [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE:-}" ]; then
 			echo "--- Release blocker gate run (UNTRUSTED names) ---"
-			cat "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
+			# Capped so a run with many failed steps cannot inflate the prompt;
+			# the issue-body copy is capped by sanitize_text (#10992).
+			head -c 8000 "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
 			echo
 		fi
 	fi
