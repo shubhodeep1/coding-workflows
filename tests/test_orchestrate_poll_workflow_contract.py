@@ -240,12 +240,29 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		'  release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"\n'
 	)
 	assert unblock_head in poller
-	# Issue #10567: only the scan is optional work in this block.
-	assert (
-		"    || gh_poll_optional_step_gate unblock_scan idle; then\n"
+	# Issue #10567: only the scan is optional work in this block. Issue #10796:
+	# with standalone recovery off, the pipeline watchdog that feeds the scan's
+	# handoff file runs inside the same gate, right before the scan.
+	gated = poller[poller.index(unblock_head):]
+	gated = gated[gated.index("    || gh_poll_optional_step_gate unblock_scan idle; then\n"):]
+	gated = gated[:gated.index("\n  fi\n") + len("\n  fi\n")]
+	assert gated.endswith(
 		'    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
 		"  fi\n"
-	) in poller[poller.index(unblock_head):]
+	)
+	assert (
+		'    if [ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ] && declare -F run_pipeline_watchdog >/dev/null 2>&1; then\n'
+		'      run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"\n'
+		"    fi\n"
+	) in gated
+	assert [line.strip() for line in gated.splitlines() if line.strip() and not line.strip().startswith("#")] == [
+		"|| gh_poll_optional_step_gate unblock_scan idle; then",
+		'if [ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ] && declare -F run_pipeline_watchdog >/dev/null 2>&1; then',
+		'run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"',
+		"fi",
+		'run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"',
+		"fi",
+	]
 	# The idle-tick check after merge (#8427 P5) follows the scan, then the block exits.
 	unblock_block = poller[poller.index(unblock_head):]
 	unblock_block = unblock_block[:unblock_block.index("\nfi\n")]

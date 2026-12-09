@@ -191,7 +191,8 @@
 # repository_dispatch to shubhodeep1/coding-workflows; a `hold_request` op:
 # one comment on the tracking issue.
 # CONSIST-001: the identity, item, item re-check, item comments, cited-run
-# chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head protection (#10383) reads go through gh_retry, so after a transient error (5xx, connection
+# chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head protection (#10383) reads,
+# and the watchdog-stall re-check's item and PR-head reads (#10796), go through gh_retry, so after a transient error (5xx, connection
 # reset) one of them may be attempted up to GH_RETRY_MAX_ATTEMPTS times in
 # total, with capped rate-limit waits. Permanent errors and every write still
 # make one attempt.
@@ -247,7 +248,8 @@ fi
 # judge's read-only GETs the same way the poller paths do. gh_retry wraps only
 # the comments, identity, item-metadata, item re-check, cited-run and
 # chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head
-# protection (#10383, `repos/<repo>/branches/<head>`) reads;
+# protection (#10383, `repos/<repo>/branches/<head>`) reads, plus the
+# watchdog-stall re-check's item and PR-head reads (#10796);
 # writes (comment POSTs, label POST/DELETE, PATCH, issue creation, dispatches)
 # stay single-attempt on purpose. gh_helpers.sh has a load guard, so this is a
 # no-op when label_helpers.sh already sourced it. A missing or unsourceable
@@ -3099,19 +3101,19 @@ unblock_watchdog_stall_recheck()
 {
 	local recheck_stop_json recheck_stop recheck_head="" recheck_marker_state="" recheck_ref recheck_marker_kind recheck_marker_fp recheck_phase_ok="false" recheck_label
 	local log_prefix="item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp:-} verdict=${verdict_name:-}"
-	if ! gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null \
-		|| ! jq -e '.number' "${RUNTIME_DIR}/item_recheck.json" >/dev/null 2>&1; then
+	if ! gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_watchdog_recheck.json" 2>/dev/null \
+		|| ! jq -e '.number' "${RUNTIME_DIR}/item_watchdog_recheck.json" >/dev/null 2>&1; then
 		unblock_log "${log_prefix} outcome=skip reason=block_state_recheck_unavailable"
 		return 1
 	fi
-	if [ "$(jq -r '.state' "${RUNTIME_DIR}/item_recheck.json")" != "open" ]; then
+	if [ "$(jq -r '.state' "${RUNTIME_DIR}/item_watchdog_recheck.json")" != "open" ]; then
 		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=closed"
 		return 1
 	fi
 	# A watchdog-stall item stays one only while it has no block label.
 	local -a recheck_watchdog_args=(--watchdog-stall)
 	if ! recheck_stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
-		--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" "${recheck_watchdog_args[@]}" 2>/dev/null)"; then
+		--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_watchdog_recheck.json")" "${recheck_watchdog_args[@]}" 2>/dev/null)"; then
 		unblock_log "${log_prefix} outcome=skip reason=block_state_recheck_unavailable"
 		return 1
 	fi
@@ -3155,7 +3157,7 @@ unblock_watchdog_stall_recheck()
 				*) continue ;;
 			esac
 			[ "$(printf '2|phase_budget_exceeded|%s' "${recheck_label}" | sha1sum | cut -c1-12)" != "${recheck_marker_fp}" ] || recheck_phase_ok="true"
-		done < <(jq -r '.labels[]?.name // empty' "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null || true)
+		done < <(jq -r '.labels[]?.name // empty' "${RUNTIME_DIR}/item_watchdog_recheck.json" 2>/dev/null || true)
 		if [ "${recheck_phase_ok}" != "true" ]; then
 			unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=watchdog_phase_moved"
 			return 1
