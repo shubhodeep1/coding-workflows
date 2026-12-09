@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dispatch_and_watch_workflow_run.sh:488-498 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The completed-runs lookup in alt_rw_predecessor_queue requests one page of 100 and never checks `.total_count`, so the clarify/plan runs can fall off the page and no predecessor queue credit is given.\n  WHY: In a busy repo the credit silently fails closed (gate ends queued_late/held instead of being cancelled) and the log says `outcome=none` with no truncation marker, unlike the in_progress listing's `listing_truncated`. All three reviewers rated it NIT.\n- scripts/dispatch_and_watch_workflow_run.sh:506-510, 653-656, 679 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Predecessor queue credit is computed from the earliest step `started_at` rather than the job's `started_at`, so the job-setup interval is counted as runner queue time.\n  WHY: This can set `runner_wait=true` and cancel the release gate on a slightly short true queue wait. Severity disagreement: openai_gpt-6-luna rated MAJOR (confidence 4), z-ai_glm-5_3-flash rated NIT (confidence 3). Anthropic_claude-opus-5_5 rejected the finding in its verification notes, so it is not in flagged_by. The highest severity is used here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/dispatch_and_watch_workflow_run.sh:492-505 | severity=NIT | confidence=3\n  PROBLEM: `alt_rw_list completed` fetches one page (per_page=100) and its jq filter never reads `.total_count`, so with more than 100 completed runs the clarify/plan rows fall off the page. The function then logs `ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=none queue_secs=0 runs=-`.\n  WHY: The credit silently does not apply in a busy repo. The gate ends queued_late/held instead of being cancelled, and the heal intake cannot tell \"no queue time\" from \"listing truncated\". It fails closed.\n- HARDENING_SUGGESTIONS (3 related items):\n  - scripts/dispatch_and_watch_workflow_run.sh, alt_rw_predecessor_queue after ~line 492: read `.total_count` with `jq -er '.total_count | numbers'`. If it is above 100, set ALT_RW_PRED_OUTCOME=\"unreadable\" (or add a `truncated` token), or log `truncated=1`. About 4-6 lines.\n  - scripts/dispatch_and_watch_workflow_run.sh, line 513 (`ALT_RW_PRED_SECS=$(( ALT_RW_PRED_SECS + alt_rw_pred_wait ))`): queue intervals are summed without merging overlaps. Clarify uses `cancel-in-progress: true` (.github/workflows/clarify.yml line 61), so overlapping intervals can be counted twice. Fix: track the end of the last counted interval and count only `start - max(created, last_end)`. About 4 lines.\n  - scripts/dispatch_and_watch_workflow_run.sh, header env list lines 412-416 (information only): ALT_RUNNER_WAIT_PREDECESSOR_QUEUE_ENABLED is not forwarded from `vars.*` in .github/workflows/test-and-mark-stable.yml. In a follow-up, add `ALT_RUNNER_WAIT_PREDECESSOR_QUEUE_ENABLED: ${{ vars.ALT_RUNNER_WAIT_PREDECESSOR_QUEUE_ENABLED || 'true' }}`. About 1 line.\n  - HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/dispatch_and_watch_workflow_run.sh:506-510, 653-656, 679 | severity=MAJOR | confidence=4\n  PROBLEM: Predecessor queue credit uses the earliest step start time instead of the first job start time. It calculates `step.started_at - created_at` and adds that to the runner-wait threshold.\n  WHY: The time between job start and its first step is counted as runner queue time. When that crosses the threshold, runner_wait=true and the release gate is cancelled although the predecessor did not wait long enough.\n- scripts/dispatch_and_watch_workflow_run.sh:437, 488-498 | severity=NIT | confidence=3\n  PROBLEM: The completed-runs lookup requests one page of 100 results but does not paginate or check `total_count` for truncation.\n  WHY: If more than 100 completed runs fall in the creation-time range and this issue's clarify/plan run is outside the page, no predecessor queue credit is reported. A late candidate then stays queued_late instead of runner_wait.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/dispatch_and_watch_workflow_run.sh:506-508, 653-655 | severity=NIT | confidence=3\n  PROBLEM: The predecessor queue credit is computed from the earliest step `started_at` (`.steps[]? .started_at | min`), while the linked issue specifies the queue window as \"created to first job start\". The credited `queue_secs` is overstated by the job-setup interval.\n  WHY: The overstatement is marginal, and it fails open toward runner_wait. The pre-existing `ran_early` verdict at line 633 uses the same step-min convention. A fix would use the job-level `started_at`, one jq edit.\n- scripts/dispatch_and_watch_workflow_run.sh:488-498 | severity=NIT | confidence=3\n  PROBLEM: The completed listing (`alt_rw_list completed`, per_page=100) never checks `.total_count`, unlike the in_progress listing at line 551. If more than 100 runs completed since the issue was created, the oldest clarify/plan runs drop off the page and the log says `outcome=none queue_secs=0 runs=-`.\n  WHY: In the deep-queue scenario the credit silently fails closed, and the log gives no truncation hint. The suggested fix is to read `.total_count` and emit a distinct outcome such as `truncated`, or to narrow the listing.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "09edc021f2912d80189600d48b4e3a9538a44f329a8eae4f4a441e2003db4ba5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10983,
+    "run_id": "48190843535",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48190843535",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209014812_db702b88e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10983,
+    "run_id": "48190843535"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T01:48:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
