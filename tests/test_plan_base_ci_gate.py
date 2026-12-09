@@ -1195,12 +1195,21 @@ def test_wip_queue_free_slot_goes_to_oldest_held_issue() -> None:
 def test_wip_queue_truncated_held_page_is_a_lower_bound() -> None:
 	"""#11006 review: past 100 held issues, the first page still holds a fresh plan behind the older holds it lists."""
 	cut = _gql(held=(_held_node(301, "2026-12-09T01:00:00Z"), _held_node(302, "2026-12-09T02:00:00Z")), held_next=True)
-	snippet = (_wip_check_issue(303) + _wip_check_issue(301) + _wip_check_issue(302)
+	fresh_303 = ('pipeline_wip_cap_hold_check owner/repo 303 "[]" "" false true; '
+		'echo "fresh[303]=$? reason=${PIPELINE_WIP_HOLD_REASON} queued=${PIPELINE_WIP_HOLD_QUEUED}"\n')
+	snippet = (fresh_303 + _wip_check_issue(303) + _wip_check_issue(301) + _wip_check_issue(302)
 		+ 'pipeline_wip_cap_held_queue owner/repo; echo "queue_rc=$?"')
 	result = _queue_helper(snippet, graphql=cut, pulls=_pulls(1), cap=2)
 	out = result.stdout
-	assert "rc[303]=0 reason=queue_waiting queued=2" in out, out
+	assert "fresh[303]=0 reason=queue_waiting queued=2" in out, out
+	# An issue missing from the page without the fresh flag may be an older hold past
+	# the page (the poller's call), so it keeps the legacy decision, never held behind newer holds.
+	assert "rc[303]=1 reason=slot_free" in out, out
 	assert "rc[301]=1 reason=slot_free" in out and "rc[302]=0 reason=queue_waiting queued=1" in out, out
+	# The plan step passes the fresh flag, so a fresh plan is held behind the visible holds.
+	step = _run_step(extra_env={"PIPELINE_WIP_CAP": "3", "PULLS_RESPONSE": json.dumps(_pulls(1)),
+		"GRAPHQL_RESPONSE": json.dumps(cut)})
+	assert step["approvals"] == [] and "reason=queue_waiting" in step["stdout"], step
 	# The listing itself stays unavailable, and the fallback is logged once.
 	assert "queue_rc=1" in out
 	assert result.stderr.count("::notice::Work-in-progress cap queue read incomplete") == 1

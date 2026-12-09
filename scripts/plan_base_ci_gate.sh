@@ -664,7 +664,11 @@ _pipeline_wip_cap_rb_dependency()
 	printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -e --argjson n "${wrb_issue}" '(.rb_deps // []) | index($n) != null' >/dev/null 2>&1
 }
 
-# pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route]
+# pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route] [fresh]
+#
+# fresh (default false): `true` only when the caller knows the issue has just
+# got a new plan (plan.yml), so it is newer than every hold marker; a truncated
+# held page then still counts as a lower bound on the issues ahead of it.
 #
 # Sets PIPELINE_WIP_HOLD_REASON, PIPELINE_WIP_HOLD_IN_FLIGHT,
 # PIPELINE_WIP_HOLD_CAP and PIPELINE_WIP_HOLD_QUEUED, logs one PIPELINE_WIP_CAP
@@ -676,6 +680,7 @@ _pipeline_wip_cap_rb_dependency()
 pipeline_wip_cap_hold_check()
 {
 	local wip_repo="${1-}" wip_issue="${2-}" wip_labels="${3-[]}" wip_body="${4-}" wip_heal_route="${5-false}"
+	local wip_fresh="${6-false}"
 	local wip_cap="" wip_others="" wip_queue_loaded="false" wip_ahead=""
 
 	PIPELINE_WIP_HOLD_REASON="unknown"
@@ -739,13 +744,16 @@ pipeline_wip_cap_hold_check()
 		# Entries ahead: not this issue, not already in flight, and held before
 		# this issue (every entry when this issue is not queued, a fresh plan).
 		# A truncated held listing gives only its first page (queue_partial):
-		# those entries are real older holds, so the count is a lower bound
-		# and the hold never rests on entries that were not read.
-		wip_ahead="$(printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r --argjson n "${wip_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" '
+		# it is a lower bound only for an issue on that page (ordered by its
+		# own hold time) or a caller-declared fresh plan (newer than every
+		# hold). Any other issue missing from the page may be an older hold
+		# past the page, so it keeps the legacy decision (0 ahead).
+		wip_ahead="$(printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r --argjson n "${wip_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" --arg fresh "${wip_fresh}" '
 			(.queue // .queue_partial // []) as $q
 			| ([$q[] | select(.number == $n)] | first) as $self
-			| [$q[] | select(.number != $n) | select(. as $e | ($inflight | index($e.number)) == null)
-				| select($self == null or ([.held_at, .number] < [$self.held_at, $n]))] | length' 2>/dev/null | tail -n1)" || wip_ahead=""
+			| if .queue == null and $self == null and $fresh != "true" then 0 else
+				[$q[] | select(.number != $n) | select(. as $e | ($inflight | index($e.number)) == null)
+				| select($self == null or ([.held_at, .number] < [$self.held_at, $n]))] | length end' 2>/dev/null | tail -n1)" || wip_ahead=""
 		if [[ "${wip_ahead}" =~ ^[0-9]+$ ]] && [ $((wip_others + wip_ahead)) -ge "${wip_cap}" ]; then
 			PIPELINE_WIP_HOLD_QUEUED="${wip_ahead}"
 			PIPELINE_WIP_HOLD_REASON="queue_waiting"
@@ -836,7 +844,7 @@ pipeline_wip_cap_hold_comment()
 
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 	echo "usage: source scripts/plan_base_ci_gate.sh, then call red_base_approval_hold_check <repo> <default_branch> <issue_number> <labels_json> [heal_route]" >&2
-	echo "       or pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route]" >&2
+	echo "       or pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route] [fresh]" >&2
 	echo "       or pipeline_wip_cap_held_queue <repo>" >&2
 	exit 2
 fi

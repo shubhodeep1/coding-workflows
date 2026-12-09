@@ -4344,7 +4344,7 @@ jobs:
                 pipeline_wip_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || pipeline_wip_labels_json="[]"
                 [ -n "${pipeline_wip_labels_json}" ] || pipeline_wip_labels_json="[]"
                 pipeline_wip_issue_body="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -r '.body // "" | strings' 2>/dev/null)" || pipeline_wip_issue_body=""
-                if pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${pipeline_wip_labels_json}" "${pipeline_wip_issue_body}" "${heal_cf_route:-false}"; then
+                if pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${pipeline_wip_labels_json}" "${pipeline_wip_issue_body}" "${heal_cf_route:-false}" true; then
                   echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=pipeline_wip_cap outcome=defer issue=${ISSUE_NUMBER}"
                   echo "auto_approve_hold_reason=pipeline_wip_cap" >> "$GITHUB_OUTPUT"
                   {
