@@ -1244,8 +1244,13 @@ jobs:
                   echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=skipped reason=body_absent"
                   exit 0
                 fi
-                glob_lint_lines="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${glob_lint_guard}" --lint-grant --issue-body-file "${glob_lint_body_file}" 2>/dev/null \
-                  | grep -E '^SCOPE_GRANT_GLOB path=[^ ]+ prefix=[^ ]+$' || true)"
+                # A guard that exits non-zero (an older support ref without
+                # --lint-grant exits 2 in argparse) did not lint: never log clean.
+                if ! glob_lint_raw="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${glob_lint_guard}" --lint-grant --issue-body-file "${glob_lint_body_file}" 2>/dev/null)"; then
+                  echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=skipped reason=helper_failed"
+                  exit 0
+                fi
+                glob_lint_lines="$(printf '%s\n' "${glob_lint_raw}" | grep -E '^SCOPE_GRANT_GLOB path=[^ ]+ prefix=[^ ]+$' || true)"
                 if [ -z "${glob_lint_lines}" ]; then
                   echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=clean entries=0"
                   exit 0

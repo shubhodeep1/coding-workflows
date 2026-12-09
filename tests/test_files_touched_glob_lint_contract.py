@@ -144,6 +144,12 @@ def test_clarify_lint_clean_disabled_and_helper_absent() -> None:
 		empty_support.mkdir()
 		run, posted = _run_clarify_lint(tmp, GLOB_BODY, [], support_dir=empty_support)
 		assert run.returncode == 0 and "reason=helper_absent" in run.stdout and posted is None
+		# An older guard without --lint-grant exits 2: skipped, never clean.
+		old_support = tmp / "old_support"
+		old_support.mkdir()
+		(old_support / "files_touched_scope_guard.py").write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
+		run, posted = _run_clarify_lint(tmp, GLOB_BODY, [], support_dir=old_support)
+		assert run.returncode == 0 and "reason=helper_failed" in run.stdout and "outcome=clean" not in run.stdout and posted is None
 
 
 def test_clarify_stages_guard_as_optional_helper() -> None:
