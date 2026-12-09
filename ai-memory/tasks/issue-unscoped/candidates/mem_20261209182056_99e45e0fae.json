@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/implement_approval_hold_preflight.sh:137-150 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The refusal comment's display filter `($paths | map(gsub(\"[^A-Za-z0-9._/-]\"; \"\"))) as $safe` strips `+` and `@` from denied paths, so `scripts/a+b.py` is shown as `scripts/ab.py` under \"Add these exact lines to the `files_touched` list\", even though the guard accepts both characters (scripts/files_touched_scope_guard.py:1077 `_PLAN_GRANT_SEGMENT_RE`, :928-936) and the preflight's own `exact_path` filter (scripts/implement_approval_hold_preflight.sh:60-63) passes them through.\n  WHY: A maintainer who grants the displayed path does not clear the real denied path, so the next `/approved` is refused again and the extra approval round that issue #10930 is meant to remove comes back; the reviewers disagreed on severity (anthropic_claude-opus-5_5 rated it NIT as a rare, non-regression usability defect; openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR), so the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/implement_approval_hold_preflight.sh:lines 137-150 | severity=NIT | confidence=3\n  PROBLEM: `($paths | map(gsub(\"[^A-Za-z0-9._/-]\"; \"\"))) as $safe`, then `($safe[:50] | map(\"- \" + .) | join(\"\\n\"))` strips characters that the guard accepts (`_PLAN_GRANT_SEGMENT_RE = ^[A-Za-z0-9_.@+-]+$` in scripts/files_touched_scope_guard.py:1077; the comment at :930-933 says `scripts/a+b.py` must stay whole), and `exact_path` does not reject `+`/`@`, so a held `scripts/a+b.py` is shown as `- scripts/ab.py`.\n  WHY: Granting the shown path brings back the extra approval round, and the \"_(N unsafe character(s) removed for display)_\" note does not say which characters were removed. The trigger is rare and the display class matches the existing `_PLAN_LOG_UNSAFE_RE` (files_touched_scope_guard.py:939), so this is a minor usability defect, not a regression.\n- HARDENING: scripts/implement_approval_hold_preflight.sh lines 137 and 149: widen the display class to `[^A-Za-z0-9._/@+-]` to match `_PLAN_GRANT_SEGMENT_RE`. Estimated 1 line changed. HARDENING_RISK_SCORE: 1\n- Trust boundary: no findings. The helper runs from `${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}` (.github/workflows/implement.yml:1978-2026, before :2229/:2585/:2646), which is staged through both the unified (:1576-1581) and legacy (:1643-1657, :1768) branches. The guard runs with `python3 -I -B` and with secrets unset. `IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED` defaults to `true`.\n- Task completeness: no gaps. Every deliverable of issue #10930 is in the diff.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/implement_approval_hold_preflight.sh:137-150 | severity=MAJOR | confidence=5\n  PROBLEM: The comment formatter removes `+` and `@` from denied paths, although the grant parser accepts both characters. For example, `scripts/a+b.py` is displayed as `scripts/ab.py`.\n  WHY: The refusal comment asks the maintainer to add an incorrect `files_touched` path, and granting that displayed path does not clear the hold on the next `/approved`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/implement_approval_hold_preflight.sh:line 137 \u2014 `($paths | map(gsub(\"[^A-Za-z0-9._/-]\"; \"\"))) as $safe` | severity=MAJOR | confidence=4\n  PROBLEM: The display sanitizer strips `+` and `@`, which the guard accepts (scripts/files_touched_scope_guard.py:928-936; tests/test_files_touched_scope_guard.py:817-823 and 1504). The preflight's `exact_path` jq filter (scripts/implement_approval_hold_preflight.sh:60-63) passes these characters through, so `scripts/a+b.py` is denied and then displayed as `scripts/ab.py`.\n  WHY: The maintainer adds `scripts/ab.py`, the guard still denies `scripts/a+b.py`, and the loop repeats, costing one implement-adjacent run per retry, which is the cost #10910/#10930 set out to remove. The non-`files_touched` wording branch is affected too, and the \"unsafe character(s) removed for display\" note is misleading. The hostile-path test (tests/test_implement_approval_hold_preflight.py:419-431) does not cover this case.\n- HARDENING: scripts/implement_approval_hold_preflight.sh line 137: widen the class to `gsub(\"[^A-Za-z0-9._/+@-]\"; \"\")`. `body.count(\"<!--\") == 1` in tests/test_implement_approval_hold_preflight.py:431 still holds. Add one test with a `+` path. Estimated 1 line changed, plus 1 test.\n- Task completeness: no gaps. CI on the head SHA shows zero failed check-runs.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b3c4733a55050ecb91ffa8aef52740c56694d5d4241229baaf0a10a36a2ab30e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10934,
+    "run_id": "48357735000",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48357735000",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209182056_99e45e0fae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10934,
+    "run_id": "48357735000"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T18:20:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
