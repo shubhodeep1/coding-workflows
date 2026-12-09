@@ -651,20 +651,23 @@ def test_review_edit_guard_treats_a_tracked_root_file_as_code(tmp_path):
 	# A tracked agents.md or .ai/ file is source (the commit step keeps or
 	# stages it); an untracked one is a pipeline artifact the guard ignores. A
 	# tracked pre_assembled_static.txt stays an artifact (the commit step
-	# restores it to HEAD), and so does .ai/.workspace_source_manifest.txt.
+	# restores it to HEAD), and so does .ai/.workspace_source_manifest.txt. A
+	# tracked review ledger stays an artifact too (it changes every pass).
 	repo, env = _setup(tmp_path, [FAIL, PASS])
 	(repo / "lib" / "a.py").write_text("X = 1\n", encoding="utf-8")
 	(repo / "agents.md").write_text("# agents\n", encoding="utf-8")
 	script = tmp_path / "support" / "scripts" / STEP_SCRIPT.name
 	probe = (f'source <(sed -n "/^review_prepush_test_gate_code_paths()$/,/^}}$/p" "{script}")\n'
-		"printf '%s\\n' agents.md .ai/x.py .ai/.workspace_source_manifest.txt pre_assembled_static.txt lib/a.py sub/node_modules/x.js"
+		"printf '%s\\n' agents.md .ai/x.py .ai/.workspace_source_manifest.txt .ai/review_issue_ledger/pr-1.txt pre_assembled_static.txt"
+		" lib/a.py sub/node_modules/x.js"
 		" | review_prepush_test_gate_code_paths\n")
 	untracked = subprocess.run(["bash", "-c", probe], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
 	assert untracked.stdout.splitlines() == ["lib/a.py"], untracked.stderr
-	(repo / ".ai").mkdir(exist_ok=True)
-	for rel in (".ai/x.py", ".ai/.workspace_source_manifest.txt", "pre_assembled_static.txt"):
+	(repo / ".ai" / "review_issue_ledger").mkdir(parents=True, exist_ok=True)
+	for rel in (".ai/x.py", ".ai/.workspace_source_manifest.txt", ".ai/review_issue_ledger/pr-1.txt", "pre_assembled_static.txt"):
 		(repo / rel).write_text("tracked\n", encoding="utf-8")
-	_git(repo, "add", "-f", "agents.md", ".ai/x.py", ".ai/.workspace_source_manifest.txt", "pre_assembled_static.txt")
+	_git(repo, "add", "-f", "agents.md", ".ai/x.py", ".ai/.workspace_source_manifest.txt", ".ai/review_issue_ledger/pr-1.txt",
+		"pre_assembled_static.txt")
 	_git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "agents")
 	tracked = subprocess.run(["bash", "-c", probe], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
 	assert tracked.stdout.splitlines() == ["agents.md", ".ai/x.py", "lib/a.py"], tracked.stderr

@@ -940,7 +940,11 @@ review_prepush_test_gate_repair_diag()
 # cleanup) and a tracked path under .ai/ or .github/ai/ (staged by its
 # `git add -u`, except .ai/.workspace_source_manifest.txt). A tracked
 # pre_assembled_static.txt stays an artifact: the commit step restores it to
-# HEAD. No API call; reads no environment variable.
+# HEAD. The review-issue ledger (default .ai/review_issue_ledger/) and the
+# round runtime tree (.ai/review_runtime/) stay artifacts even when tracked:
+# the ledger is rewritten every pass, so counting it as code would keep the
+# guard from ever firing. A REVIEW_LEDGER_PATH override elsewhere is not
+# recognised (this helper reads no environment variable). No API call.
 review_prepush_test_gate_code_paths()
 {
 	local cp_path
@@ -953,6 +957,7 @@ review_prepush_test_gate_code_paths()
 						git ls-files --error-unmatch -- "${cp_path}" >/dev/null 2>&1 || continue
 						;;
 					.ai/.workspace_source_manifest.txt) continue ;;
+					.ai/review_issue_ledger/*|.ai/review_runtime/*) continue ;;
 					.ai/*|.github/ai/*)
 						git ls-files --error-unmatch -- "${cp_path}" >/dev/null 2>&1 || continue
 						;;
@@ -1177,6 +1182,11 @@ review_prepush_test_gate_repair()
 			if ! rpg_post_repair_changed="$(review_prepush_test_gate_changed_checked)" \
 				|| [ -z "$(printf '%s\n' "${rpg_post_repair_changed}" | review_prepush_test_gate_code_paths)" ]; then
 				review_prepush_test_gate_log "outcome=warning reason=review_edit_restore_empty"
+			elif printf '%s\n' "${rpg_review_code}" | grep -Fvxq -f <(printf '%s\n' "${rpg_post_repair_changed}"); then
+				# A review code path did not come back: flag it so the summary
+				# reads "rollback incomplete".
+				: > "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
+				review_prepush_test_gate_log "outcome=warning reason=review_edit_restore_partial"
 			fi
 			rpg_repair="reverted (it removed the review edit)"
 			return 0
