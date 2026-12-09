@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Add `- if: always()` with `uses: ./.github/actions/upload-web-egress-records` as the LAST step of every job that runs a Claude or OpenCode agent.\"\n  expected_change_site: `.github/workflows/clarify.yml`, job `clarify`; `.github/workflows/orchestrate_poll.yml`, job `poll`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: In `clarify.yml`, the upload step at lines 3058\u20133061 is followed by \u201cRecord GH_PAT budget at clarify end\u201d at lines 3063\u20133077. In `orchestrate_poll.yml`, the upload step at lines 3005\u20133008 is followed by \u201cRecord GH_PAT budget at poll end\u201d at lines 3010\u20133024. The integrity test at `tests/test_workflow_integrity.py:611\u2013612` permits these later steps, so neither upload is the job\u2019s last step. (Severity stated by the reviewer: NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash say this is not a gap: tests/test_review_autofix_sweep_zero_candidate_fast_exit.py:176 lists (\"clarify.yml\", \"clarify\") and (\"orchestrate_poll.yml\", \"poll\") in GH_PAT_BUDGET_END_LAST_JOBS, and line 224 asserts `steps[-1] is budget[1]`, so the GH_PAT budget end step must be the last step in those jobs.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): .github/workflows/validate.yml, step \"Stage web egress records upload action\", the first guard (`if [ -z \"${VALIDATE_HELPER_STAGE_DIR:-}\" ] || [ ! -d \"${src}\" ] ...`)\n  PROBLEM: The job can stop before the support clone step exports VALIDATE_HELPER_STAGE_DIR (validate.yml:574). The warning then says the action \"is missing or holds a non-regular file\", which names the wrong cause.\n  WHY: Suggested fix: test `[ -z \"${VALIDATE_HELPER_STAGE_DIR:-}\" ]` first in its own branch, print \"::warning::Validation support clone unavailable; web egress records are not uploaded.\", then exit 1. Estimated lines changed: 4. HARDENING_RISK_SCORE: 1.\n- NOTE: The reviewer rejects the pass-1 \"upload must be the last step\" task gap for clarify and poll. tests/test_review_autofix_sweep_zero_candidate_fast_exit.py:176 and line 224 require the GH_PAT budget end step to be last in those jobs.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAdd `- if: always()` with `uses: ./.github/actions/upload-web-egress-records` as the LAST step of every job that runs a Claude or OpenCode agent.\u201d\n  Expected change site: `.github/workflows/clarify.yml`, job `clarify`; `.github/workflows/orchestrate_poll.yml`, job `poll`.\n  Evidence of absence: In `clarify.yml`, the upload step at lines 3058\u20133061 is followed by \u201cRecord GH_PAT budget at clarify end\u201d at lines 3063\u20133077. In `orchestrate_poll.yml`, the upload step at lines 3005\u20133008 is followed by \u201cRecord GH_PAT budget at poll end\u201d at lines 3010\u20133024. The integrity test at `tests/test_workflow_integrity.py:611\u2013612` permits these later steps, so neither upload is the job\u2019s last step.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION (not a finding): `.github/workflows/validate.yml`, `Stage web egress records upload action`, lines 1940\u20131941\n  PROBLEM: If `VALIDATE_HELPER_STAGE_DIR` is unset, the warning says the action is missing or non-regular. That hides the fact that the support clone may not have been staged.\n  WHY: Suggested fix: handle an unset `VALIDATE_HELPER_STAGE_DIR` separately and emit a support-clone-unavailable warning. Estimated lines changed: 4. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): .github/workflows/validate.yml, step \"Stage web egress records upload action\", run body lines 1938-1943 (the first guard)\n  PROBLEM: When the support-clone staging step never ran (`VALIDATE_HELPER_STAGE_DIR` is empty), the step prints the generic \"Trusted upload-web-egress-records action is missing or holds a non-regular file\" warning, which points an operator at the wrong cause.\n  WHY: Suggested fix: split the `[ -z \"${VALIDATE_HELPER_STAGE_DIR:-}\" ]` test onto its own branch first and emit a distinct message, e.g. `if [ -z \"${VALIDATE_HELPER_STAGE_DIR:-}\" ]; then echo \"::warning::Support clone unavailable (VALIDATE_HELPER_STAGE_DIR unset); web egress records are not uploaded.\"; exit 1; fi`. Estimated lines changed: 4. HARDENING_RISK_SCORE: 1.\n- NOTE: The reviewer says the \"upload is not the last step in clarify/poll\" TASK_GAP was already judged a reviewer error in the previous round. `GH_PAT_BUDGET_END_LAST_JOBS` (tests/test_review_autofix_sweep_zero_candidate_fast_exit.py:176, 224) pins the budget step last.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "173ac68da626e3e0a698e07aecd0ce39515cd2e7b07ae478f2f84f548eb68e4f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11025,
+    "run_id": "48369238431",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48369238431",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209191422_d5503959e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11025,
+    "run_id": "48369238431"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T19:14:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
