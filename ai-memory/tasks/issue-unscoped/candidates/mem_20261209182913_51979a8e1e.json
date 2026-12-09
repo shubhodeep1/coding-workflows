@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAPI budget (\u00a715): +1 compare read, only on a due candidate carrying the new marker.\u201d\n  expected_change_site: `scripts/promote_main_cycle.sh`, `promote_cycle_retry_check`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The retry path performs a branch-ref read through `resolve_stable_branch_commit` at line 2061 and then a compare read at line 2067. `tests/test_promote_main_cycle.py` lines 2410-2413 confirms both reads occur, bringing the API-read count to five. This exceeds the specified budget of one additional read. (Reviewer severity: NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both said earlier rounds had deliberately deferred this \"+1 compare read\" wording mismatch and did not raise it again.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Review notes (no findings): reviewer checked the forward-merge status `case` mapping in `promote_cycle_retry_check`. The dispatch gate still compares raw rc_compare_raw exactly against \"behind\" and \"identical\". The reviewer also checked the PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED header comment (lines 187-199), the \"behind2\" test assertion ending in \"status=unexpected\\n\", and resolve_stable_branch_commit (scripts/promote_main_cycle.sh:786-794) failing closed on a non-40-hex SHA. It checked that emit_output (line 461) runs before skip_cycle (line 468). It did not raise the \"+1 compare read\" comment wording again because earlier rounds kept it deliberately.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAPI budget (\u00a715): +1 compare read, only on a due candidate carrying the new marker.\u201d\n  Expected change site: `scripts/promote_main_cycle.sh`, `promote_cycle_retry_check`\n  Evidence of absence: The retry path performs a branch-ref read through `resolve_stable_branch_commit` at line 2061 and then a compare read at line 2067. `tests/test_promote_main_cycle.py` lines 2410-2413 confirms both reads occur, bringing the API-read count to five. This exceeds the specified budget of one additional read.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Verification notes (no findings): reviewer checked that scripts/promote_main_cycle.sh:2073-2086 maps the raw compare status through an explicit `case`, that the dispatch gate at scripts/promote_main_cycle.sh:2083 still compares the raw value exactly against `behind`/`identical`, and that tests/test_promote_main_cycle.py:2438 matches `PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=unexpected\\n` byte-for-byte. All issue deliverables are present. It did not flag again the stale \"+1 compare read\" comment in .github/workflows/orchestrate_poll.yml:2520 against the actual 2 reads, because that item was deferred earlier with a documented rationale.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b4d78aa191e3f3be8631aca809001607a101d56d4612166a9c28df0eec4a57b6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10897,
+    "run_id": "48359203161",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48359203161",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209182913_51979a8e1e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10897,
+    "run_id": "48359203161"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T18:29:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
