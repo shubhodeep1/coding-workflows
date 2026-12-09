@@ -2832,7 +2832,9 @@ jobs:
               DEP_WAIT_PARK_MSG+="Issue: ${ISSUE_URL:-}"
               DEP_WAIT_PARK_MSG+=$'\n'
               DEP_WAIT_PARK_MSG+="Run: ${DEP_WAIT_PARK_RUN_URL}"
-              tg_send_tracked "${ISSUE_NUMBER}" "${DEP_WAIT_PARK_MSG}" "CRITICAL"
+              # DEBUG: the poller resumes the item itself and adds ai:needs-human after
+              # DEPENDENCY_WAIT_ESCALATE_DAYS, so a park needs no person (tg_helpers.sh convention).
+              tg_send_tracked "${ISSUE_NUMBER}" "${DEP_WAIT_PARK_MSG}" "DEBUG"
               exit 0
             fi
             BLOCKED_REASON="${BLOCKED_REASON} (dependency wait not parked: ${DEP_WAIT_PARK_STATUS:-error})"
