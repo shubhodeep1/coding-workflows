@@ -16172,8 +16172,23 @@ def test_intake_release_blocker_cycle_stale_gets_gate_run_block(tmp_path: Path) 
 		assert "lint-ok-job" not in text
 	assert "- **Gate run (read from the Actions API by the intake; names UNTRUSTED):**" in body
 	assert "--- Release blocker gate run (UNTRUSTED names) ---" in prompt
+	assert "[... gate run evidence truncated ...]" not in prompt
 	assert len(_gate_run_reads(state, GATE_RUN_ID)) == 2
 	assert any("Release blocker filed: cycle_stale on main (" in line for line in _tg_lines(tg_log, "WARNING")), _tg_lines(tg_log)
+
+
+def test_intake_release_blocker_gate_run_prompt_block_over_cap_is_marked(tmp_path: Path) -> None:
+	# The prompt copy is cut at 8000 bytes; a cut block must say so (#10992).
+	jobs = [{"id": 9000 + index, "name": f"job-{index}-" + "j" * 100, "conclusion": "failure", "started_at": "2026-12-01T00:30:00Z",
+		"steps": [{"name": f"step-{step}-" + "s" * 100, "conclusion": "failure"} for step in range(10)]} for index in range(20)]
+	payload = _promote_blocker_payload(_cycle_stale_evidence(f"gate_run={GATE_RUN_ID} gate_run_key=last_run"))
+	result, state, prompt, _ = _run_promote_blocker_intake(
+		tmp_path, payload, run_details={BLOCKER_RUN_ID: _promote_blocker_run(), GATE_RUN_ID: _gate_run_fixture()}, jobs={GATE_RUN_ID: jobs},
+	)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"release_blocker_gate_run outcome=fetched run={GATE_RUN_ID} reason=none" in result.stdout
+	assert "[... gate run evidence truncated ...]" in prompt
+	assert len(state["issues_created"]) == 1
 
 
 def test_intake_release_blocker_gate_run_read_failure_still_files(tmp_path: Path) -> None:
