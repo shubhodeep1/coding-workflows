@@ -1362,6 +1362,55 @@ def test_poller_cap_hold_returns_early_once_marked_and_marks_only_awaiting_appro
 	assert [call for call in other["calls"] if "/comments" in call] == []
 
 
+def test_wip_hold_marker_followed_by_approved_is_not_current() -> None:
+	"""#11006 review: a marker with a later trusted /approved no longer counts, so the issue is marked again."""
+	plan = {"id": 1, "created_at": "2026-12-09T01:00:00Z", "author_association": "OWNER", "user": {"login": "maintainer"},
+		"body": "Implementation Plan\n\nstuff"}
+	marker = {"id": 2, "created_at": "2026-12-09T02:00:00Z", "author_association": "OWNER", "user": {"login": "maintainer"},
+		"body": "held\n\n" + WIP_MARKER}
+	approved = {"id": 3, "created_at": "2026-12-09T03:00:00Z", "author_association": "OWNER", "user": {"login": "maintainer"},
+		"body": "/approved [auto-approved-by-plan]"}
+	untrusted = dict(approved, author_association="NONE", user={"login": "someone"})
+	snippet = ('pipeline_wip_cap_hold_marked "${C1}"; echo "m1=$?"; pipeline_wip_cap_hold_marked "${C2}"; echo "m2=$?"; '
+		'pipeline_wip_cap_hold_marked "${C3}"; echo "m3=$?"; '
+		'PIPELINE_WIP_HOLD_REASON=cap_reached PIPELINE_WIP_HOLD_IN_FLIGHT=2 PIPELINE_WIP_HOLD_CAP=2 '
+		'pipeline_wip_cap_hold_comment owner/repo 123 "${C2}"')
+	result = _queue_helper(snippet, graphql=None, pulls=_pulls(1), env={"C1": json.dumps([plan, marker]),
+		"C2": json.dumps([plan, marker, approved]), "C3": json.dumps([plan, marker, untrusted])})
+	out = result.stdout
+	assert "m1=0" in out and "m2=1" in out and "m3=0" in out, out
+	assert "already reported" not in out
+	assert len([call for call in _wip_calls(result) if "issues/123/comments -f body=" in call]) == 1
+
+
+def test_wip_queue_paused_labels_match_stall_recovery_latch_labels() -> None:
+	"""#11006 review: the shell copy must not drift from orchestrate_lib.STALL_RECOVERY_LATCH_LABELS."""
+	import ast
+	import re
+
+	shell = HELPER.read_text(encoding="utf-8")
+	match = re.search(r"^PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON='(\[[^']*\])'$", shell, re.M)
+	assert match, "PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON not found"
+	lib = ast.parse((REPO_ROOT / "scripts" / "orchestrate_lib.py").read_text(encoding="utf-8"))
+	latch = None
+	for node in lib.body:
+		if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "STALL_RECOVERY_LATCH_LABELS":
+			latch = ast.literal_eval(node.value)
+		elif isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "STALL_RECOVERY_LATCH_LABELS" for t in node.targets):
+			latch = ast.literal_eval(node.value)
+	assert latch, "STALL_RECOVERY_LATCH_LABELS not found"
+	assert set(json.loads(match.group(1))) == {"ai:needs-human", *latch}
+
+
+def test_wip_queue_skips_held_issue_with_truncated_labels_page() -> None:
+	"""#11006 review: a paused label past the first 30 cannot be seen, so a truncated labels page takes no queue place."""
+	cut = _held_node(301, "2026-12-09T01:00:00Z", labels=("ai:awaiting-approval",))
+	cut["labels"]["pageInfo"] = {"hasNextPage": True}
+	queue = _gql(held=(cut, _held_node(302, "2026-12-09T02:00:00Z", labels=("ai:awaiting-approval",))))
+	result = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1))
+	assert result.stdout.split("CALLS_BEGIN")[0] == "302 2026-12-09T02:00:00Z\n", result.stdout
+
+
 if __name__ == "__main__":
 	import pytest
 

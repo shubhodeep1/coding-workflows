@@ -394,6 +394,7 @@ PIPELINE_WIP_TRUSTED_JQ_DEFS='
 	def trusted: ((.user.login // "" | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")));
 	def event_key: [(.created_at // ""), ((.id // .databaseId // 0) | tonumber? // 0)];
 	def is_plan: ((.body // "") | test("(^|\n)\\s*implementation\\s+plan\\b"; "i"));
+	def is_approved: ((.body // "") | test("\\A\\s*/approved(\\s|\\z)"));
 '
 
 # One GraphQL call, two aliased issue listings (held queue + release-blocker
@@ -403,7 +404,7 @@ _PIPELINE_WIP_QUEUE_QUERY='query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     held: issues(labels: ["ai:awaiting-approval"], states: OPEN, first: 100) {
       pageInfo { hasNextPage }
-      nodes { number labels(first: 30) { nodes { name } }
+      nodes { number labels(first: 30) { pageInfo { hasNextPage } nodes { name } }
         comments(last: 40) { nodes { databaseId createdAt body authorAssociation author { login } } } }
     }
     waiting: issues(labels: ["ai:waiting-on-dependency"], states: OPEN, first: 50) {
@@ -559,7 +560,6 @@ _pipeline_wip_cap_load_queue()
 		--argjson paused "${PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
 		def rest_shape: {id: (.databaseId // 0), created_at: (.createdAt // "" | tostring), body: (.body // "" | tostring),
 			author_association: (.authorAssociation // ""), user: {login: (.author.login // "")}};
-		def is_approved: ((.body // "") | test("\\A\\s*/approved(\\s|\\z)"));
 		def comments_of: [(.comments.nodes // [])[]? | select(type == "object") | rest_shape | select(trusted)];
 		def listing_ok: if type != "object" then false elif (.pageInfo | type) != "object" then false
 			elif .pageInfo.hasNextPage != false then false else ((.nodes | type) == "array") end;
@@ -570,6 +570,7 @@ _pipeline_wip_cap_load_queue()
 		| ($r.waiting | listing_ok) as $waiting_ok
 		| (if ($held_ok | not) then null else ([ $r.held.nodes[] | select(type == "object") | select((.number | type) == "number")
 			| select([(.labels.nodes // [])[]? | .name? | strings] | any(. as $l | $paused | index($l) != null) | not)
+			| select(((.labels.pageInfo.hasNextPage) // false) != true)
 			| .number as $n
 			| comments_of as $c
 			| ($c | map(select(is_plan)) | max_by(event_key)) as $plan
@@ -628,8 +629,10 @@ pipeline_wip_cap_hold_marked()
 	printf '%s' "${1-}" | jq -e --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
 		if type != "array" then false else
 			(map(select(type == "object" and trusted and is_plan)) | max_by(event_key)) as $plan
+			| (map(select(type == "object" and trusted and is_approved) | event_key) | max) as $approved
 			| any(.[]; type == "object" and trusted and ((.body // "") | contains($marker))
-				and (if $plan == null then true else (event_key > ($plan | event_key)) end)) end' >/dev/null 2>&1
+				and (if $plan == null then true else (event_key > ($plan | event_key)) end)
+				and (if $approved == null then true else (event_key > $approved) end)) end' >/dev/null 2>&1
 }
 
 # pipeline_wip_cap_held_queue <repo>: prints the held queue, oldest first, one
@@ -790,8 +793,10 @@ pipeline_wip_cap_hold_comment()
 	if [ "${wip_comments_ok}" = "true" ]; then
 		wip_duplicate="$(printf '%s' "${wip_comments_json}" | jq -r --arg marker "${wip_comment_marker}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
 			(map(select(trusted and is_plan)) | max_by(event_key)) as $plan
+			| (map(select(trusted and is_approved) | event_key) | max) as $approved
 			| any(.[]; trusted and ((.body // "") | contains($marker))
-				and (if $plan == null then true else (event_key > ($plan | event_key)) end))' 2>/dev/null)" || wip_duplicate="false"
+				and (if $plan == null then true else (event_key > ($plan | event_key)) end)
+				and (if $approved == null then true else (event_key > $approved) end))' 2>/dev/null)" || wip_duplicate="false"
 	else
 		echo "::warning::Could not read comments on issue #${wip_comment_issue} to de-duplicate the work-in-progress cap hold comment; posting it."
 	fi
