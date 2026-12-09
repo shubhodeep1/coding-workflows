@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10975-alt-model-predecessor-queue.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `queue_secs` description (\"created to first step start\") is stale. The same wording is in changelog.d/10975-review-unknown-coverage-deadline-alt-predecessor-queue.md:2 and in the header comment at scripts/dispatch_and_watch_workflow_run.sh:406. The cap at scripts/dispatch_and_watch_workflow_run.sh:530 now ends each credited interval at the earlier of first step start and the earliest candidate's creation, and only runs created at or before that candidate count.\n  WHY: The logged `queue_secs` can be lower than the documented definition. For example, a run that queued 1300 s logs `queued_secs=800`, which contradicts the contractual registry text and could mislead operators. The reviewers rated this a NIT, which maps to low. They disagreed only on severity wording, and the highest rating is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/10975-alt-model-predecessor-queue.md:2 (same wording in changelog.d/10975-review-unknown-coverage-deadline-alt-predecessor-queue.md:2 and scripts/dispatch_and_watch_workflow_run.sh:406) | severity=NIT | confidence=4\n  PROBLEM: The `queue_secs` description (\"created to first step start\") omits the cap added at scripts/dispatch_and_watch_workflow_run.sh:530 and the created-at-or-before filter. The function comment at lines 471-473 was updated, but the header at line 406 and both fragments were not.\n  WHY: Nothing fails at runtime, but `ALT_MODEL_RUNNER_WAIT_PREDECESSORS` prints values that contradict its registry text. The straddle test (tests/test_dispatch_and_watch_cancel_on_timeout.py:807-815) shows a run that queued 1300 s logging `queued_secs=800`.\n- HARDENING_SUGGESTIONS: reword \"created to first step start\" in the three places to \"created to the earlier of first step start and the earliest candidate's creation, runs created at or before that candidate only\" (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- (No findings reported in the review checklist sections.)\n- HARDENING_SUGGESTIONS: agents.d/10975-alt-model-predecessor-queue.md:2; changelog.d/10975-review-unknown-coverage-deadline-alt-predecessor-queue.md:2. Both descriptions say `queue_secs` runs from creation to first step start. The cap at `scripts/dispatch_and_watch_workflow_run.sh:528-530` means the described interval can exceed the logged value. Suggested fix: describe it as queue time capped at the earliest candidate's creation (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/10975-alt-model-predecessor-queue.md:2 (same wording at changelog.d/10975-review-unknown-coverage-deadline-alt-predecessor-queue.md:2) | severity=NIT | confidence=4\n  PROBLEM: The `ALT_MODEL_RUNNER_WAIT_PREDECESSORS` registry entry still describes `queue_secs` as \"the summed queue time (created to first step start) of the issue's completed clarify/plan runs\". The cap at scripts/dispatch_and_watch_workflow_run.sh:530 now ends each credited interval at the earlier of first step start and the earliest candidate's creation, and only runs created at or before that candidate count. The straddle test (tests/test_dispatch_and_watch_cancel_on_timeout.py:811-813) documents a run with a 1300 s queue reporting `queue_secs=800`.\n  WHY: No runtime failure, but the contractual registry text contradicts the emitted value.\n- HARDENING_SUGGESTIONS: reword the \"created to first step start\" clause in both fragments to \"created to the earlier of first step start and the earliest candidate's creation, for runs created at or before that candidate\" (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1f716485724ca96e7304d19278b54f9a0fb16401ee73b050db6147aba3a4c588",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10983,
+    "run_id": "48245089936",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48245089936",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209083651_7d4fc7f962",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10983,
+    "run_id": "48245089936"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T08:36:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
