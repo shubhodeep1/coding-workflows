@@ -1255,6 +1255,9 @@ _merge_lease_release_hold_holder()
 			_merge_lease_write "${rhh_base}" released "" "" "" || rhh_rc=$?
 			if [ "${rhh_rc}" -eq 0 ]; then
 				_merge_lease_log "${rhh_pr}" "${rhh_base}" "${rhh_mode}" seeded "${rhh_reason}"
+				# Holder `-`: the seeded record has none (an empty 8th argument
+				# would fall back to MERGE_LEASE_PR).
+				_merge_lease_metric seeded "${rhh_base}" "${rhh_pr}" "${rhh_mode}" "${rhh_reason}" "" "" - || true
 			elif [ "${rhh_rc}" -ne 3 ]; then
 				echo "::warning::Could not create the merge lease record on ${rhh_base} for waiting PR #${rhh_pr} (${rhh_reason}); the merge-train tick reaches this base only once a lease record exists there."
 			fi

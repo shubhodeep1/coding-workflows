@@ -946,6 +946,7 @@ def test_lease_gate_hold_seeds_a_missing_lease_record_so_the_tick_reaches_the_wa
 		assert "state=released" in message and "\npr=\n" in message and "skip=" not in message, (name, message)
 		seeded = "MERGE_LEASE pr=7 base=main mode=merge outcome=seeded reason=claude_live_copy_unknown holder=- blocker=-"
 		assert (seeded in out) == (name == "seeded"), (name, out)
+		assert ("METRIC seeded claude_live_copy_unknown" in out) == (name == "seeded"), (name, out)
 		assert ("Could not create the merge lease record on main" in out) == (name == "failed"), (name, out)
 
 
