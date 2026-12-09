@@ -7,6 +7,7 @@ the candidates and hands them to this script, which decides offline:
 
   select --search-file PATH --details-file PATH --runs-file PATH
          [--failed-projects-file PATH] [--parked-items-file PATH]
+         [--fixup-states-file PATH]
          --trusted-login LOGIN --now ISO8601
          [--min-blocked-minutes 30] [--marker-hours 6]
          [--inflight-minutes 60] [--escalated-recheck-hours 24] [--max 5]
@@ -32,6 +33,13 @@ Inputs:
   --parked-items-file     JSON array of item numbers the needs-human digest
                           lists this tick (`items` of
                           `operator_step_issue.py needs-human prune`).
+  --fixup-states-file     JSON object keyed by fix-up issue number (string):
+                          `{"state": "closed"|"open", "closed_at": ISO8601|null,
+                          "merged_label": bool}` (issue #10984), from one
+                          batched GraphQL read of the fix-ups named by the
+                          candidates' newest open fix-up wait markers. Advisory:
+                          an unreadable or non-object file is treated as `{}`
+                          with one stderr warning, never as exit 2.
 
 An item whose title matches the E2E test-title pattern (`[E2E Smoke Test`,
 `[E2E Orchestrate Smoke`, `[E2E Clarify Negative Test`, case-insensitive; the
@@ -93,11 +101,23 @@ An item is picked when all hold:
     the poller verifies its full comment history;
   - no judge run for it is queued or in progress, and no non-cancelled run
     started in the last --inflight-minutes.
+Fix-up delivered (issue #10984): when an item's newest trusted unblock marker
+(the one the --marker-hours gate reads) is an open fix-up wait
+`<!-- ai:unblock-wait:v1 item=<n> fixup=<m> -->` (no ` done`), and
+--fixup-states-file shows fix-up <m> closed strictly after that marker, the
+--marker-hours gate does not hold the item: the fix-up it waited on is over, so
+the judge resumes it on the next eligible tick instead of up to
+--marker-hours later. Every other gate still applies, and such items sort
+ahead of the oldest-first queue; their dispatch entry carries
+`"fixup_closed": <m>`. UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED is the off
+switch (unset, empty or `true` in any case is on; `false` is off; any other
+value is off with a stderr warning). Without the states file the gate is
+unchanged.
 Oldest block first, at most one dispatch per tick. --max=0 disables dispatch;
 larger values are capped at one. An active judge holds the queue until it
 finishes.
 Output: one JSON line
-`{"dispatch": [{"item", "kind"}], "skipped": {<reason>: <count>}, "verify_history": n|null}`,
+`{"dispatch": [{"item", "kind"[, "fixup_closed"]}], "skipped": {<reason>: <count>}, "verify_history": n|null}`,
 where kind is `project` (label ai:orchestrator-tracking), `pr` or `issue`.
 `verify_history` asks the poller to read one complete history and rerun selection.
 
@@ -183,6 +203,12 @@ VERDICT_MARKER_RE = re.compile(
 	r"verdict=(?P<verdict>[a-z_]+) round=[1-9][0-9]*(?: override=[a-z_]+)? -->$"
 )
 ESCALATED_MARKER_RE = re.compile(r"^<!-- ai:unblock-fixup-escalated:v1 item=(?P<item>[1-9][0-9]*) -->$")
+# Issue #10984: the fix-up wait marker, as read by `unblock_latest_wait` in
+# scripts/unblock_judge.sh; the judge appends ` done` once it saw the fix-up closed.
+FIXUP_WAIT_MARKER_RE = re.compile(
+	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) fixup=(?P<fixup>[1-9][0-9]*)(?P<done> done)? -->$"
+)
+FIXUP_BYPASS_FLAG = "UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED"
 # Verbatim copy of `_SMOKE_TITLE_RE` in scripts/workflow_failure_heal.py
 # (copied rather than imported: that module is large and this scan runs every
 # tick). tests/test_unblock_scan.py keeps the two copies identical.
@@ -265,6 +291,18 @@ def _skip_e2e_test_items_enabled() -> bool:
 	return False
 
 
+def _fixup_closed_bypass_enabled() -> bool:
+	"""Issue #10984 switch: unset, empty or `true` keep the bypass on; anything else turns it off."""
+	raw = os.environ.get(FIXUP_BYPASS_FLAG)
+	value = (raw or "").strip().lower()
+	if value in ("", "true"):
+		return True
+	if value != "false":
+		# stderr only: the poller parses stdout as the single JSON result line.
+		print(f"UNBLOCK_SCAN warning=invalid_flag name={FIXUP_BYPASS_FLAG} value={repr(raw)[:40]} fixup_bypass=off", file=sys.stderr)
+	return False
+
+
 def _item_title(item: dict, info: dict | None) -> str:
 	"""The item's title from the search payload, else from its details entry, else ''."""
 	title = item.get("title")
@@ -289,6 +327,40 @@ def _latest_marker(comments: object, trusted_login: str) -> dt.datetime | None:
 		if created and (newest is None or created > newest):
 			newest = created
 	return newest
+
+
+def _newest_marker_line(comments: object, trusted_login: str) -> tuple[dt.datetime, str] | None:
+	"""The newest trusted unblock marker and its line, chosen exactly like `_latest_marker`."""
+	newest = None
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict) or comment.get("login") != trusted_login:
+			continue
+		lines = [line.strip() for line in str(comment.get("body") or "").splitlines() if line.strip()]
+		if not lines or not lines[-1].startswith(MARKER_PREFIXES):
+			continue
+		created = _time(comment.get("created_at"))
+		if created and (newest is None or created > newest[0]):
+			newest = (created, lines[-1])
+	return newest
+
+
+def _fixup_delivered(info: dict, number: int, trusted_login: str, fixup_states: dict) -> int | None:
+	"""The fix-up number when the item's newest marker is an open wait on a fix-up closed after it (issue #10984)."""
+	if not fixup_states:
+		return None
+	found = _newest_marker_line(info.get("comments"), trusted_login)
+	if not found:
+		return None
+	match = FIXUP_WAIT_MARKER_RE.match(found[1])
+	if not match or match.group("item") != str(number) or match.group("done"):
+		return None
+	state = fixup_states.get(match.group("fixup"))
+	if not isinstance(state, dict) or state.get("state") != "closed":
+		return None
+	closed_at = _time(state.get("closed_at"))
+	if closed_at is None or closed_at <= found[0]:
+		return None
+	return int(match.group("fixup"))
 
 
 def _latest_verdict(comments: object, trusted_login: str) -> str:
@@ -434,7 +506,10 @@ def select(
 	limit: int,
 	parked_items: object = None,
 	escalated_recheck: dt.timedelta = dt.timedelta(hours=24),
+	fixup_states: object = None,
 ) -> dict:
+	# Issue #10984: no states (or the switch off) keeps the --marker-hours gate as before.
+	fixup_map = fixup_states if isinstance(fixup_states, dict) and fixup_states and _fixup_closed_bypass_enabled() else {}
 	parked_set = {int(n) for n in parked_items if str(n).isdigit()} if isinstance(parked_items, list) else None
 	block_labels = set(unblock_ledger.BLOCK_LABELS)
 	details = details if isinstance(details, dict) else {}
@@ -442,7 +517,8 @@ def select(
 	busy = _busy_items(runs, now, inflight)
 	last_runs = _last_run_times(runs)
 	skipped: dict[str, int] = {}
-	candidates: list[tuple[dt.datetime, int, str]] = []
+	# (priority, since, number, kind, fixup): priority 0 is a delivered fix-up wait.
+	candidates: list[tuple[int, dt.datetime, int, str, int | None]] = []
 	unverified: list[tuple[dt.datetime, int]] = []
 	seen: set[int] = set()
 	skip_e2e = _skip_e2e_test_items_enabled()
@@ -531,7 +607,8 @@ def select(
 			skip("terminal_unchanged")
 			continue
 		marker = _latest_marker(info.get("comments"), trusted_login)
-		if marker and now - marker < marker_age:
+		delivered = _fixup_delivered(info, number, trusted_login, fixup_map)
+		if marker and now - marker < marker_age and delivered is None:
 			skip("recent_verdict")
 			continue
 		if info.get("history_incomplete"):
@@ -544,7 +621,7 @@ def select(
 			kind = "pr"
 		else:
 			kind = "issue"
-		candidates.append((since, number, kind))
+		candidates.append((0 if delivered is not None else 1, since, number, kind, delivered))
 	candidates.sort()
 	# A running judge owns this scan's dispatch slot until it finishes.
 	active_judge = any(
@@ -557,13 +634,20 @@ def select(
 	effective_limit = 0 if active_judge else min(limit, 1)
 	chosen = candidates[:effective_limit]
 	verify_history = None
-	if effective_limit and unverified and (not chosen or min(unverified) < (chosen[0][0], chosen[0][1])):
+	# A delivered fix-up wait is not pre-empted by an unverified history check.
+	if effective_limit and unverified and (not chosen or (chosen[0][0] != 0 and min(unverified) < (chosen[0][1], chosen[0][2]))):
 		verify_history = sorted(unverified)[int(now.timestamp() // 300) % len(unverified)][1]
 		chosen = []
 	if len(candidates) > effective_limit:
 		reason = "judge_running" if active_judge else "over_tick_cap"
 		skipped[reason] = skipped.get(reason, 0) + len(candidates) - effective_limit
-	return {"dispatch": [{"item": number, "kind": kind} for _, number, kind in chosen], "skipped": skipped, "verify_history": verify_history}
+	dispatch = []
+	for _, _, number, kind, fixup in chosen:
+		entry: dict = {"item": number, "kind": kind}
+		if fixup is not None:
+			entry["fixup_closed"] = fixup
+		dispatch.append(entry)
+	return {"dispatch": dispatch, "skipped": skipped, "verify_history": verify_history}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -575,6 +659,7 @@ def build_parser() -> argparse.ArgumentParser:
 	cmd.add_argument("--runs-file", required=True)
 	cmd.add_argument("--failed-projects-file")
 	cmd.add_argument("--parked-items-file")
+	cmd.add_argument("--fixup-states-file")
 	cmd.add_argument("--trusted-login", required=True)
 	cmd.add_argument("--now", required=True)
 	cmd.add_argument("--min-blocked-minutes", type=int, default=30)
@@ -601,6 +686,15 @@ def run(argv: list[str] | None = None) -> dict:
 	runs = _read_json(args.runs_file, "--runs-file", [])
 	if isinstance(runs, dict):
 		runs = runs.get("workflow_runs", [])
+	# Issue #10984: advisory input, so an unreadable file fails open to `{}`.
+	try:
+		fixup_states = _read_json(args.fixup_states_file, "--fixup-states-file", {})
+	except InputError as exc:
+		print(f"UNBLOCK_SCAN warning=fixup_states_unreadable detail={str(exc)[:200]!r}", file=sys.stderr)
+		fixup_states = {}
+	if not isinstance(fixup_states, dict):
+		print("UNBLOCK_SCAN warning=fixup_states_not_object", file=sys.stderr)
+		fixup_states = {}
 	return select(
 		search,
 		_read_json(args.details_file, "--details-file", {}),
@@ -614,6 +708,7 @@ def run(argv: list[str] | None = None) -> dict:
 		args.max,
 		_read_json(args.parked_items_file, "--parked-items-file", None),
 		dt.timedelta(hours=args.escalated_recheck_hours),
+		fixup_states=fixup_states,
 	)
 
 

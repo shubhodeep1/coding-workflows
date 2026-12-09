@@ -37832,5 +37832,104 @@ def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
 
 
+# --- issue #10984: fix-up states for the unblock scan's retry-gate bypass ---
+
+def test_unblock_scan_passes_fixup_states_file_to_both_selects():
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "run_unblock_scan() {")
+	# The switch guard uses the selector's rule: unset, empty or `true` is on.
+	assert '"${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}"' in body
+	assert '""|true)' in body
+	assert body.count('_unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"') == 1
+	assert body.count('fixup_args=(--fixup-states-file "${work_dir}/fixup_states.json")') == 1
+	selects = [m.start() for m in re.finditer(r"python3 scripts/unblock_scan\.py select", body)]
+	assert len(selects) == 2
+	for start in selects:
+		call = body[start:body.index("--max ", start)]
+		assert '${fixup_args[@]+"${fixup_args[@]}"}' in call
+	# The fetch runs before the first select, after details.json is written.
+	assert body.index('printf \'%s\' "${details}" > "${work_dir}/details.json"') < body.index("_unblock_scan_fetch_fixup_states") < selects[0]
+	assert 'outcome=dispatched${fixup_note}' in body
+	assert '\\t\\(.fixup_closed // "")' in body
+	# The routing batch helper carries state and closedAt for the mapping.
+	routing = _extract_bash_function(script, "_fetch_blocked_issue_routing_graphql() {")
+	assert "issue(number: ${n}) { number state closedAt labels(first: 100)" in routing
+	assert script.index("_unblock_scan_fetch_fixup_states() {") < script.index("run_unblock_scan() {")
+
+
+def _run_fixup_states_helper(tmp_path, comments_by_item, stub_body):
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = _extract_bash_function(script, "_unblock_scan_fetch_fixup_states() {")
+	details = {str(item): {"labeled": [], "comments": comments} for item, comments in comments_by_item.items()}
+	details_file = tmp_path / "details.json"
+	details_file.write_text(json.dumps(details), encoding="utf-8")
+	out_file = tmp_path / "fixup_states.json"
+	calls_file = tmp_path / "calls"
+	harness = (
+		"_fetch_blocked_issue_routing_graphql() {\n"
+		f"  printf '%s\\n' \"$1\" >> {shlex.quote(str(calls_file))}\n"
+		f"{stub_body}\n"
+		"}\n"
+		+ helper
+		+ f"\n_unblock_scan_fetch_fixup_states {shlex.quote(str(details_file))} pipeline-bot {shlex.quote(str(out_file))}\n"
+	)
+	result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, check=False)
+	calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
+	return result, json.loads(out_file.read_text(encoding="utf-8")), calls
+
+
+def _fixup_wait(item, fixup, at, login="pipeline-bot", done=False):
+	suffix = " done" if done else ""
+	return {"login": login, "created_at": at, "body": f"Waiting.\n<!-- ai:unblock-wait:v1 item={item} fixup={fixup}{suffix} -->"}
+
+
+def test_unblock_scan_fixup_states_fetch_shape_and_fail_open(tmp_path):
+	routing = {
+		"1060": {"number": 1060, "state": "CLOSED", "closedAt": "2026-12-08T20:37:00Z",
+			"labels": {"nodes": [{"name": "ai:merged"}, {"name": "ai:closed"}]}},
+		"2001": {"number": 2001, "state": "OPEN", "closedAt": None, "labels": {"nodes": []}},
+	}
+	ok_stub = f"  printf '%s' {shlex.quote(json.dumps(routing))} > \"$2\""
+	comments = {
+		1059: [_fixup_wait(1059, 1060, "2026-12-08T18:05:00Z")],
+		2000: [_fixup_wait(2000, 2001, "2026-12-08T18:00:00Z")],
+		# Ignored: a `done` wait, an untrusted marker, a wait for another item,
+		# and a wait superseded by a newer verdict.
+		3000: [_fixup_wait(3000, 3001, "2026-12-08T18:00:00Z", done=True)],
+		4000: [_fixup_wait(4000, 4001, "2026-12-08T18:00:00Z", login="mallory")],
+		5000: [_fixup_wait(5999, 5001, "2026-12-08T18:00:00Z")],
+		6000: [_fixup_wait(6000, 6001, "2026-12-08T17:00:00Z"),
+			{"login": "pipeline-bot", "created_at": "2026-12-08T18:00:00Z",
+				"body": "<!-- ai:unblock:v1 item=6000 stop=blocked fingerprint=0123456789ab verdict=retry_budget round=1 -->"}],
+	}
+	result, states, calls = _run_fixup_states_helper(tmp_path, comments, ok_stub)
+	assert result.returncode == 0, result.stderr
+	assert calls == ["[1060,2001]"]
+	assert states == {
+		"1060": {"state": "closed", "closed_at": "2026-12-08T20:37:00Z", "merged_label": True},
+		"2001": {"state": "open", "closed_at": None, "merged_label": False},
+	}
+	assert "fixup_states_unavailable" not in result.stdout
+
+	# No open fix-up wait marker: no API call and an empty map.
+	(tmp_path / "none").mkdir()
+	result, states, calls = _run_fixup_states_helper(tmp_path / "none", {3000: comments[3000], 4000: comments[4000]}, ok_stub)
+	assert result.returncode == 0 and states == {} and calls == []
+	assert result.stdout == ""
+
+	# A failed fetch fails open to an empty map and logs the outcome.
+	(tmp_path / "fail").mkdir()
+	result, states, calls = _run_fixup_states_helper(tmp_path / "fail", {1059: comments[1059]}, "  return 1")
+	assert result.returncode == 0, result.stderr
+	assert states == {} and calls == ["[1060]"]
+	assert "UNBLOCK_SCAN fixups=1 outcome=fixup_states_unavailable" in result.stdout
+
+	# An unparseable response fails open too.
+	(tmp_path / "bad").mkdir()
+	result, states, _ = _run_fixup_states_helper(tmp_path / "bad", {1059: comments[1059]}, "  printf 'not json' > \"$2\"")
+	assert result.returncode == 0 and states == {}
+	assert "outcome=fixup_states_unavailable" in result.stdout
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())

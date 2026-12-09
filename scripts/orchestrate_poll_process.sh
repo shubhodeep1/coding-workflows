@@ -800,9 +800,11 @@ replay_failed_reclarify_commands() {
 # Batching contract (unattended_system_instructions.md §14):
 #   Input:  $1 = JSON array of issue numbers; $2 = output file.
 #   Output: $2 holds one JSON object keyed by issue number (string), each value
-#           the GraphQL issue: number, labels.nodes[].name, the last 20
-#           comments (databaseId, body, createdAt, authorAssociation,
-#           author{login,__typename}) and the last 20 LabeledEvents.
+#           the GraphQL issue: number, state, closedAt, labels.nodes[].name,
+#           the last 20 comments (databaseId, body, createdAt,
+#           authorAssociation, author{login,__typename}) and the last 20
+#           LabeledEvents. `state`/`closedAt` (issue #10984) serve
+#           _unblock_scan_fetch_fixup_states; other callers ignore them.
 #   Calls:  ceil(N/25) GraphQL calls through gh_retry; no per-issue REST read.
 #   Fail-open: returns 1 on any API or parse failure; the caller skips the tick.
 # Audited before adding: _fetch_candidate_issue_details_graphql and
@@ -822,7 +824,7 @@ _fetch_blocked_issue_routing_graphql() {
     aliases=""
     for n in "${all_numbers[@]:i:25}"; do
       if ! [[ "${n}" =~ ^[1-9][0-9]*$ ]]; then rm -rf "${page_dir}"; return 1; fi
-      aliases+=" i${n}: issue(number: ${n}) { number labels(first: 100) { nodes { name } } comments(last: 20) { nodes { databaseId body createdAt authorAssociation author { login __typename } } } timelineItems(last: 20, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }"
+      aliases+=" i${n}: issue(number: ${n}) { number state closedAt labels(first: 100) { nodes { name } } comments(last: 20) { nodes { databaseId body createdAt authorAssociation author { login __typename } } } timelineItems(last: 20, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }"
     done
     query="query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) {${aliases} } }"
     if ! gh_retry gh api graphql -f query="${query}" -f owner="${owner}" -f name="${name}" > "${page_dir}/page_${i}.json" 2>/dev/null; then
@@ -31968,6 +31970,63 @@ ${ios_marker}"
 	return 0
 }
 
+# Issue #10984: states of the fix-ups that unblock-scan candidates wait on, so
+# scripts/unblock_scan.py can lift the UNBLOCK_JUDGE_RETRY_HOURS gate for an
+# item whose fix-up already closed (`--fixup-states-file`).
+# Batching contract (unattended_system_instructions.md §14):
+#   Input:  $1 = the scan's details.json (item -> {comments: [{login, body,
+#           created_at}]}); $2 = trusted login; $3 = output file.
+#   Output: $3 holds {"<m>": {"state": "closed"|"open", "closed_at": ISO8601|null,
+#           "merged_label": bool}} for the fix-up numbers <m> named by each
+#           item's newest trusted unblock marker when that marker is an open
+#           (not ` done`) `ai:unblock-wait:v1 item=<n> fixup=<m>` wait for the
+#           same item. Digits only, deduped, sorted, capped at 25.
+#   Calls:  none when no candidate carries such a marker; otherwise one aliased
+#           GraphQL page through _fetch_blocked_issue_routing_graphql.
+#   Fail-open: any failure (helper missing, API, jq) leaves $3 as `{}`, logs
+#           `UNBLOCK_SCAN fixups=<k> outcome=fixup_states_unavailable` and
+#           returns 0, which keeps the age gate as before.
+# Audited before adding: the scan's own batched query returns only candidate
+# items, not their fix-ups; _fetch_candidate_issue_details_graphql is defined
+# after the sweep-only exit; close_orphan_fixup_chains_sweep resolves the
+# reverse direction (fix-up -> parent) and keeps no cache the scan can read.
+_unblock_scan_fetch_fixup_states() {
+  local details_file="$1" trusted_login="$2" out_file="$3" fixups count
+  printf '{}' > "${out_file}" 2>/dev/null || return 0
+  fixups="$(jq -c --arg login "${trusted_login}" '
+    [to_entries[]? | .key as $item | [(.value.comments // [])[]?
+        | select(type == "object" and (.login // "") == $login)
+        | {at: (.created_at // ""), last: ((.body // "") | split("\n") | map(select(test("\\S"))) | last // "" | gsub("^\\s+|\\s+$"; ""))}
+        | select((.last | startswith("<!-- ai:unblock:v1 ")) or (.last | startswith("<!-- ai:unblock-wait:v1 ")))]
+      | select(length > 0)
+      | (map(.at) | max) as $newest
+      | .[] | select(.at == $newest)
+      | (.last | capture("^<!-- ai:unblock-wait:v1 item=(?<item>[1-9][0-9]*) fixup=(?<fixup>[1-9][0-9]*) -->$")?)
+      | select(.item == $item) | .fixup | tonumber]
+    | unique | .[:25]' "${details_file}" 2>/dev/null)" || fixups=""
+  if [ -z "${fixups}" ]; then
+    echo "UNBLOCK_SCAN fixups=unknown outcome=fixup_states_unavailable reason=collect_failed"
+    return 0
+  fi
+  count="$(printf '%s' "${fixups}" | jq 'length' 2>/dev/null || echo 0)"
+  [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+  [ "${count}" -gt 0 ] || return 0
+  if ! declare -F _fetch_blocked_issue_routing_graphql >/dev/null 2>&1 \
+    || ! _fetch_blocked_issue_routing_graphql "${fixups}" "${out_file}.routing" \
+    || ! jq -c 'with_entries(select((.key | test("^[1-9][0-9]*$")) and (.value | type) == "object")
+        | .value |= {state: ((.state // "") | ascii_downcase), closed_at: (.closedAt // null),
+          merged_label: any((.labels.nodes // [])[]?; (.name // "") == "ai:merged")})' \
+      "${out_file}.routing" > "${out_file}.tmp" 2>/dev/null \
+    || ! mv -f "${out_file}.tmp" "${out_file}"; then
+    rm -f "${out_file}.tmp" "${out_file}.routing"
+    printf '{}' > "${out_file}" 2>/dev/null || true
+    echo "UNBLOCK_SCAN fixups=${count} outcome=fixup_states_unavailable"
+    return 0
+  fi
+  rm -f "${out_file}.routing"
+  return 0
+}
+
 # Once per tick, after the per-project loop: find blocked items and dispatch
 # unblock_judge_dispatch.yml for at most UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK
 # of them (scripts/unblock_scan.py decides).
@@ -31979,6 +32038,10 @@ ${ios_marker}"
 # need one paginated REST history read for the oldest eligible item; GraphQL
 # cannot order comments by edit time, so its last 30 cannot prove whether an
 # older wait marker was refreshed. Failed reads never dispatch on partial data.
+# Issue #10984: at most one more aliased GraphQL call
+# (_unblock_scan_fetch_fixup_states), only when a candidate's newest trusted
+# marker is an open fix-up wait; UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED=false
+# skips it.
 run_unblock_scan() {
   local labels_q search_items numbers_json count query fragment i n details_resp details runs now_iso selection verify_item verified_details
   local work_dir="${RUNNER_TEMP:-/tmp}/unblock-scan"
@@ -32188,10 +32251,20 @@ run_unblock_scan() {
   if [ -s "${NEEDS_HUMAN_PARKED_ITEMS_FILE}" ]; then
     parked_args=(--parked-items-file "${NEEDS_HUMAN_PARKED_ITEMS_FILE}")
   fi
+  # Issue #10984: a fix-up that closed after the item's wait marker lifts the
+  # UNBLOCK_JUDGE_RETRY_HOURS gate. Same switch rule as scripts/unblock_scan.py.
+  local -a fixup_args=()
+  case "$(printf '%s' "${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+    ""|true)
+      _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
+      fixup_args=(--fixup-states-file "${work_dir}/fixup_states.json")
+      ;;
+  esac
   if ! selection="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py select \
     --search-file "${work_dir}/search.json" --details-file "${work_dir}/details.json" \
     --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \
     ${parked_args[@]+"${parked_args[@]}"} \
+    ${fixup_args[@]+"${fixup_args[@]}"} \
     --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${now_iso}" \
     --min-blocked-minutes "${UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES:-30}" \
     --marker-hours "${UNBLOCK_JUDGE_RETRY_HOURS:-6}" \
@@ -32221,6 +32294,7 @@ run_unblock_scan() {
           --search-file "${work_dir}/search.json" --details-file "${work_dir}/details.json" \
           --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \
           ${parked_args[@]+"${parked_args[@]}"} \
+          ${fixup_args[@]+"${fixup_args[@]}"} \
           --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${now_iso}" \
           --min-blocked-minutes "${UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES:-30}" \
           --marker-hours "${UNBLOCK_JUDGE_RETRY_HOURS:-6}" \
@@ -32235,16 +32309,18 @@ run_unblock_scan() {
       echo "UNBLOCK_SCAN item=${verify_item} outcome=skip reason=full_history_unavailable"
     fi
   fi
-  local dispatched=0 item kind
-  while IFS=$'\t' read -r item kind; do
+  local dispatched=0 item kind fixup_closed fixup_note
+  while IFS=$'\t' read -r item kind fixup_closed; do
     [[ "${item}" =~ ^[0-9]+$ ]] || continue
+    fixup_note=""
+    [[ "${fixup_closed}" =~ ^[1-9][0-9]*$ ]] && fixup_note=" fixup_closed=${fixup_closed}"
     if gh_retry gh workflow run unblock_judge_dispatch.yml --repo "${GITHUB_REPOSITORY}" -f item="${item}" >/dev/null 2>&1; then
       dispatched=$((dispatched + 1))
-      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatched"
+      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatched${fixup_note}"
     else
-      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatch_failed"
+      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatch_failed${fixup_note}"
     fi
-  done < <(printf '%s' "${selection}" | jq -r '.dispatch[]? | "\(.item)\t\(.kind)"')
+  done < <(printf '%s' "${selection}" | jq -r '.dispatch[]? | "\(.item)\t\(.kind)\t\(.fixup_closed // "")"')
   echo "UNBLOCK_SCAN candidates=${count} dispatched=${dispatched} skipped=$(printf '%s' "${selection}" | jq -c '.skipped // {}') outcome=done"
 }
 
