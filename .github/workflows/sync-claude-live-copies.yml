@@ -128,3 +128,8 @@ jobs:
             alert_text="${REPO_NAME}: .claude live-copy sync held for human merge (draft PR #${HELD_PR}). ${HELD_SUMMARY}${HELD_DETAIL:+ Auto-approval: ${HELD_DETAIL}} ${RUN_URL}"
           fi
           tg_send_msg "${alert_text}" "WARNING" >/dev/null || true
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records

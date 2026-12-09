@@ -224,3 +224,8 @@ jobs:
             --target-repository "${TARGET_REPOSITORY}"
           verdicts="$(jq -c . "${gate_dir}/verdicts.json")"
           echo "verdicts_json=${verdicts}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

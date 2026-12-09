@@ -3002,6 +3002,11 @@ jobs:
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+
       - name: Record GH_PAT budget at poll end
         if: always()
         env:
@@ -3108,6 +3113,11 @@ jobs:
         with:
           path: .claude-pool-daily-usage/sent
           key: claude-pool-daily-usage-v1-${{ needs.poll.outputs.claude_pool_daily_date }}
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   # Plan autopilot (issue #10091): while no orchestrator project is open, run
   # the /audit-plans procedure unattended (role PLAN_AUDIT, isolated container,
@@ -3275,3 +3285,8 @@ jobs:
         with:
           path: .plan-autopilot-marker/done
           key: ${{ needs.poll.outputs.plan_autopilot_key }}
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

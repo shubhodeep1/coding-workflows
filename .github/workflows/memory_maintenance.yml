@@ -399,3 +399,8 @@ jobs:
           python3 scripts/ai_memory.py compact \
             --month "${ARCHIVE_MONTH}" \
             --prune true
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

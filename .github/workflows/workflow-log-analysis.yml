@@ -707,6 +707,11 @@ jobs:
           path: ${{ runner.temp }}/issue-pr-audit-tg-day
           key: issue-pr-audit-tg-${{ steps.issue_pr_audit_collect.outputs.day }}
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
+
   weekly-retro:
     needs: collect-logs
     if: ${{ github.event_name == 'schedule' && (vars.WORKFLOW_RETRO_ENABLED || 'true') == 'true' && github.event.schedule == (vars.WORKFLOW_RETRO_CRON || '0 9 * * 1') }}
@@ -1288,6 +1293,11 @@ jobs:
           MSG+=$'\n'
           MSG+="Run: ${RUN_URL}"
           tg_send_msg "${MSG}" "${ALERT_LEVEL}" >/dev/null
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   analyze-commit-notify:
     needs: collect-logs
@@ -2680,6 +2690,11 @@ jobs:
           fi
           tg_send_msg "${MSG}" "${ALERT_LEVEL}" >/dev/null
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
+
   deep-audit:
     needs: analyze-commit-notify
     # Runs only when the report is on the target branch: a report still in
@@ -3352,6 +3367,11 @@ jobs:
           MSG+=$'\n'
           MSG+="Run: ${RUN_URL}"
           tg_send_msg "${MSG}" "${ALERT_LEVEL}" >/dev/null
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   api-redundancy:
     needs: [analyze-commit-notify, deep-audit]
@@ -4051,6 +4071,11 @@ jobs:
           MSG+=$'\n'
           MSG+="Run: ${RUN_URL}"
           tg_send_msg "${MSG}" "${ALERT_LEVEL}" >/dev/null
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   # Issue #8963: the default branch requires the `lint` and
   # `ai-review/head-gate` checks and has no bypass actors, so the report

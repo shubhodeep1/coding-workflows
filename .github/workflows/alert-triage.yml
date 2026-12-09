@@ -182,3 +182,7 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_TRIAGE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: bash scripts/alert_triage_route.sh hotfix-scan
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
