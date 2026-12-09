@@ -1226,6 +1226,10 @@ jobs:
           # once per body revision, and only a trusted comment (bot login or
           # OWNER/MEMBER/COLLABORATOR) counts as already posted. Fail open:
           # nothing here can fail the step, and the lint widens no grant.
+          # Accepted residual risk: a poller release-marker run has its own
+          # concurrency group, so it and another clarify run for the same body
+          # can both miss the marker and post twice. That only duplicates a
+          # comment that blocks nothing, so no re-fetch (extra API call) or lock.
           glob_lint_dedupe_filter='any(.[]?; (((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))) and ((.body // "") | contains($marker)))'
           glob_lint_switch="$(printf '%s' "${FILES_TOUCHED_GLOB_LINT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" || glob_lint_switch="true"
           case "${glob_lint_switch}" in
