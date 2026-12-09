@@ -342,6 +342,9 @@ def _run(tmp: Path, state: dict, env: dict[str, str] | None = None, script: Path
 	(inbox_support / ".github" / "ai").mkdir(parents=True)
 	(inbox_support / ".github" / "ai" / "alert_inbox.json").write_text(json.dumps({"capture_enabled": False, "route_warning_error_to_inbox": False}), encoding="utf-8")
 	run_env["SUPPORT_ROOT_DIR"] = str(inbox_support)
+	# Alert relay (Phase 2) off: these cases count direct sends;
+	# tests/test_alert_relay_senders.py covers the relay path.
+	run_env["ALERT_RELAY_URL"] = "off"
 	if env:
 		run_env.update(env)
 	curl_log = tmp / "curl_log.jsonl"
