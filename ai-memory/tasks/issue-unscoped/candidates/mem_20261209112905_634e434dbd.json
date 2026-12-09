@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/clarify.yml:48-61,1195-1290 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The glob-grant advisory checks a comment snapshot for its marker and then posts in a separate request, and nothing serialises this across clarify runs. Trusted `/reclarify` runs share the `ai-clarify-<n>` concurrency group, but release-marker runs get a group keyed by the triggering comment ID, so two runs for the same issue can both miss the `ai:files-touched-glob-lint:v1` body-revision marker and both post.\n  WHY: Two runs can both snapshot comments before either posts (snapshot at ~1265, post via `gh_retry gh api` at ~1283/1287), which leaves two identical advisory comments for one body revision and breaks the once-per-body-revision contract. Both flagging reviewers rated it NIT, mapped here to low because the comment is advisory only. anthropic_claude-opus-5_5 looked at this and declined to report it: concurrent runs are unlikely and the only effect is a duplicate comment that blocks nothing.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/clarify.yml:Lines 48-61, 1195-1198, 1265-1267, 1287 | severity=NIT | confidence=4\n  PROBLEM: The advisory's snapshot-check-then-post deduplication is not serialised across all clarify runs for an issue. Trusted `/reclarify` runs share one concurrency group, but release-marker runs get a group keyed by the triggering comment ID.\n  WHY: A trusted `/reclarify` run and a valid release-marker run for the same issue can execute in separate groups. If both fetch the comment snapshot before either posts, both miss the body-revision marker and post the advisory, which breaks the one-comment-per-revision requirement.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/clarify.yml:glob-grant advisory block in the \"Fetch issue comments\" step, ~lines 1218-1290 (dedupe via `ISSUE_ALL_COMMENTS_FILE` snapshot at ~1265, post via `gh_retry gh api` at ~1283) | severity=NIT | confidence=4\n  PROBLEM: The dedupe check reads a comment snapshot fetched earlier in the same step and then posts in a separate request. Two concurrent clarify runs for the same issue can both miss the `ai:files-touched-glob-lint:v1` marker and both post the advisory. This is a check-then-act race with no lock or serialisation.\n  WHY: Both runs pass the `jq -e` dedupe and both POST, which leaves two identical advisory comments for one body revision. Later runs dedupe correctly, but the duplicate pair stays. The race predates the last run, which rewrote the surrounding lines without fixing it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3543f385d98ad6c361887676186e1e06de4e70918337364edb7a381b8a006428",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10999,
+    "run_id": "48281957087",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48281957087",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209112905_634e434dbd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10999,
+    "run_id": "48281957087"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T11:29:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
