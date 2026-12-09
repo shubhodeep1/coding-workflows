@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:39654-39659 (interacting with 39718-39727, 5355-5364, 39558-39565) | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: After the local state write fails, the handler keeps the project failed but falls into terminal-failed handling. If the failed completion-status marker is missing, `set_failed_completion_status_comment` posts a newer state comment, which makes the original `/judge_resume` comment ineligible on the next tick.\n  WHY: The resume is never retried, contrary to the documented \"next tick re-runs\" behavior, and a human has to post `/judge_resume` again. Severity: the sources label this MAJOR, mapped to high. anthropic_claude-opus-5_5 reviewed the same chain and did not adopt it, because it needs two separate failures.\n- tests/test_orchestrate_poll_process.py:~24668 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: No test covers the local-write-failure branch (`JUDGE_RESUME_STATE_WRITE_OK=false`, scripts/orchestrate_poll_process.sh:39635,39649,39654). A regression such as the `PROJECT_STATUS=\"in_progress\"` fall-through moving outside the `else` would pass CI.\n  WHY: This is a contract-regression gap for a failure-handling branch, not a current runtime failure. Severity: z-ai_glm-5_3-flash labeled it NIT; anthropic_claude-opus-5_5 gave it as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:~24668 | hardening suggestion\n  PROBLEM: No test covers the local-write-failure branch at scripts/orchestrate_poll_process.sh:39654-39659. Only the script mentions `JUDGE_RESUME_STATE_WRITE_OK` and the `write_failed` outcome.\n  WHY: A later edit could move the `PROJECT_STATUS=\"in_progress\"` fall-through outside the new `else` and CI would not catch it. Suggested fix: a static assertion in the style of the switch-wired test (about 6 lines). HARDENING_RISK_SCORE: 1.\n- Pass-1 consensus finding 1 (openai_gpt-6-luna, high) was checked and not adopted. It needs two separate failures: a missing `<!-- status:failed -->` marker (lines 5339-5365, 39718-39727) and a failed local `jq`/`mv` (lines 39637-39649). The pre-PR handler behaved no better under the same double failure.\n- All other lenses (security, correctness, concurrency, errors, performance, index/DB, naming, trust boundary, task completeness): NONE. The `/judge_resume` restructure at 39635-39680 was verified as balanced and correct.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:39654-59; 39718-27 | severity=MAJOR | confidence=4\n  PROBLEM: After the local state write fails, the handler leaves the project failed but continues into terminal-state handling. If the fetched comments lack a failed completion-status marker, that handling can post a newer state comment.\n  WHY: `/judge_resume` is accepted only when posted after the latest state comment (39558-65). `set_failed_completion_status_comment` can post a new state comment (39724-27; 5355-64). That makes the original resume command ineligible on the next tick, so the user must post `/judge_resume` again.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:39654-39658 (interacting with 39718-39727, 5355-5364, 39559-39561) | severity=MAJOR | confidence=4\n  PROBLEM: When the resume's local state write fails, the new branch keeps PROJECT_STATUS=\"failed\" and falls through to terminal-failed handling in the same tick. If the live comments lack the `<!-- status:failed -->` marker, `set_failed_completion_status_comment` posts a NEWER ORCHESTRATOR_STATE comment at 5363.\n  WHY: The resume-selection jq (39559-39561) accepts only a `/judge_resume` comment with `.key > $last_state_idx`, so the original comment becomes permanently ineligible. This contradicts the warning at 39655 and the docs (README.md:579, agents.d/10912-judge-resume-integration-cap-reset.md:5). The pre-change code set `in_progress` on a failed write and did not have this hazard.\n- tests/test_orchestrate_poll_process.py:no test drives `JUDGE_RESUME_STATE_WRITE_OK=false`; the identifier appears only in scripts/orchestrate_poll_process.sh:39635,39649,39654 | severity=NIT | confidence=4\n  PROBLEM: The write-failure branch (skip post_state_comment, skip the resume comment, keep PROJECT_STATUS=failed, close the `else` at 39680) has no test coverage. The five new tests only exercise the success path.\n  WHY: This is a contract-regression gap, not a current runtime failure.\n- All other lenses (security, concurrency, performance, index/DB, naming, trust boundary, task completeness): NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "53642261a0311e12151ceebad245783676a325bf109b791ba77e01516204208c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10981,
+    "run_id": "48221557117",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48221557117",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209052052_db76306077",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10981,
+    "run_id": "48221557117"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T05:20:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
