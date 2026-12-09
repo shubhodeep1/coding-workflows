@@ -113,8 +113,9 @@ def test_closed_final_pr_is_still_parked() -> None:
 		"Narrow the fix to the failing step.",
 		"Fix scripts/orchestrate_poll_process.sh and src/config.",
 		" ".join(f"scripts/s{index}.sh" for index in range(actions.HARNESS_MAX_PATH_TOKENS + 1)),
+		"Fix scripts/orchestrate_poll_process.sh and scripts/../src/feature.py.",
 	],
-	ids=["feature_file", "test_file", "no_paths", "extensionless_slash", "truncated"],
+	ids=["feature_file", "test_file", "no_paths", "extensionless_slash", "truncated", "dotdot_traversal"],
 )
 def test_self_hosted_mixed_paths_keep_project_wave(instructions: str, capsys: pytest.CaptureFixture) -> None:
 	ctx = _ctx()

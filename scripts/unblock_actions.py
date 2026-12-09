@@ -1543,6 +1543,10 @@ def _self_hosted_runtime_fixup(verdict: dict, ctx: dict) -> bool:
 		tokens = _instruction_paths(instructions, ctx["repo"])
 		if not 1 <= len(tokens) <= HARNESS_MAX_PATH_TOKENS:
 			return False
+		# A `..` segment (`scripts/../src/feature.py`) can leave the runtime
+		# directories, so it names project-side work (as in _harness_route).
+		if any(".." in token.split("/") for token in tokens):
+			return False
 		if not all(token.startswith(SELF_HOSTED_RUNTIME_PREFIXES) for token in tokens):
 			return False
 		return not _has_unclassified_slash_token(instructions, ctx["repo"])
