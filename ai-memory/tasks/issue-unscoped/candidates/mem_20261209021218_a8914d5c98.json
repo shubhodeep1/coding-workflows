@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_budget_watch.py:807,961-969 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new test `test_runner_load_shared_head_names_the_lowest_holder_pr` adds a fifth workflow run to the shared `_rl_responses` fixture but leaves `total_count` at 4, so the test feeds in an Actions API response that cannot happen.\n  WHY: The production truncation check at `scripts/ci_budget_watch.py:802` (`total > len(runs)`) runs on contradictory data (4 > 5 is False), so the asserted `outcome=ok` at line 969 is not tested against a valid response; the fix is to set `total_count` to 5. Both reviewers rated it SEVERITY: NIT, mapped here to low. anthropic_claude-opus-5_5 saw the same line but chose not to raise it, because the outcome has no runtime effect and earlier rounds accepted the same fixture pattern.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_ci_budget_watch.py:Lines 807 and 961-963 | severity=NIT | confidence=5\n  PROBLEM: The shared-head test appends a fifth workflow run to a fixture whose `total_count` remains 4.\n  WHY: The test supplies an impossible Actions API response. Because `runner_load_report` uses `total_count > len(runs)` to detect truncation, this fixture does not faithfully verify the report against a valid response. Set `total_count` to 5.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_budget_watch.py:`_rl_responses` line 807 (`RL_RUNS_KEY: {\"total_count\": 4, \"workflow_runs\": [...]}`) and `test_runner_load_shared_head_names_the_lowest_holder_pr` lines 961-963, assertion line 969 | severity=NIT | confidence=5\n  PROBLEM: The new test appends a fifth workflow run to the shared fixture (4 runs, `total_count` 4) without raising `total_count`, so the fixture reports fewer runs in `total_count` than it returns, which the GitHub API never does.\n  WHY: The production truncation check at `scripts/ci_budget_watch.py:802` (`truncated = truncated or (... total > len(runs))`) runs on contradictory data (4 > 5 is False), so the asserted `outcome=ok` on line 969 does not rest on a valid API response and the test would miss a regression that marks a short listing as `ok`. Fix: set `total_count` to 5. The tie-break logic itself is correct: `head_holder` at `scripts/ci_budget_watch.py:790` iterates PRs in descending order, so the lowest PR lands last and wins for the shared head.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b6e762e2559e6bbadb558f8796052300f8c20b223e6e0301e953928de9d85cba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10933,
+    "run_id": "48196352914",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48196352914",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209021218_a8914d5c98",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10933,
+    "run_id": "48196352914"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T02:12:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
