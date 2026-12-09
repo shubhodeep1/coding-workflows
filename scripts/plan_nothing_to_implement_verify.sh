@@ -385,14 +385,18 @@ if ! PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${pnti_helper}" verify-targets --p
 	--issue-json "${pnti_issue_json}" --repo-root "${pnti_repo_dir}" --out "${pnti_targets_json}" >/dev/null 2>&1; then
 	pnti_finish blocked no_tests 0 helper_absent "${PNTI_NOTE_NO_TESTS}"
 fi
+# An unreadable targets.json is not "no tests found": it keeps today's
+# no_tests block and never reaches the step 3a close below.
+pnti_targets_parsed=1
 if ! jq -r '.tests[]? | select(type == "string")' "${pnti_targets_json}" > "${pnti_tests_file}" 2>/dev/null; then
 	: > "${pnti_tests_file}"
+	pnti_targets_parsed=""
 fi
 pnti_count="$(grep -c . "${pnti_tests_file}" 2>/dev/null)" || pnti_count=0
 [[ "${pnti_count}" =~ ^[0-9]+$ ]] || pnti_count=0
 if [ "${pnti_count}" -eq 0 ]; then
 	# 3a. Review-loop follow-up whose cited files already changed (#10993).
-	if pnti_followup_check; then
+	if [ -n "${pnti_targets_parsed}" ] && pnti_followup_check; then
 		pnti_followup_body="$(printf '%s\n' \
 			'✅ **Already implemented — verified.**' \
 			'' \

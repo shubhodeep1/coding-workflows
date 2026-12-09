@@ -177,7 +177,7 @@ class ScriptHarness:
 	def run(self, *, reason: str = REASON, plan: str = "", issue_body: str = "", enabled: str | None = None,
 			repro_json: str | None = None, repro_rc: str = "", gh_fail: str = "", reproduce: Path | None = None, gh_fail2: str = "",
 			issue_extra: dict | None = None, pr_state: str = "", pr_state_fail: bool = False,
-			followup_enabled: str | None = None, repo_dir: Path | None = None) -> dict:
+			followup_enabled: str | None = None, repo_dir: Path | None = None, helper: Path | None = None) -> dict:
 		plan_file = self.root / "plan.txt"
 		plan_file.write_text(plan, encoding="utf-8")
 		issue_file = self.root / "issue.json"
@@ -200,7 +200,7 @@ class ScriptHarness:
 			"PLAN_PROGRESS_COMMENT_ID": "777",
 			"GITHUB_OUTPUT": str(output),
 			"RUNNER_TEMP": str(self.runner_temp),
-			"PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER": str(HELPER),
+			"PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER": str(helper or HELPER),
 			"PLAN_NOTHING_TO_IMPLEMENT_VERIFY_REPRODUCE_SCRIPT": str(reproduce or self.reproduce),
 			"STUB_LOG": str(self.root / "gh.log"),
 			"STUB_BODY": str(self.root / "body.md"),
@@ -817,6 +817,20 @@ class FollowupCloseTests(unittest.TestCase):
 		self.assertNotIn(PASS_PHRASE, r["outputs"]["note"])
 		self.assertNotIn("issue edit", r["gh"])
 		self.assertIn("<!-- ai:implement-success-noop:v1 issue=42 -->", r["body"])
+
+	def test_unreadable_targets_never_reach_the_followup_close(self) -> None:
+		# A verify-targets result that jq cannot parse keeps today's no_tests block.
+		self._touch_both()
+		helper = self.h.root / "bad_helper.py"
+		helper.write_text(
+			"import sys\nargs = sys.argv[1:]\n"
+			"open(args[args.index('--out') + 1], 'w', encoding='utf-8').write('not json')\n",
+			encoding="utf-8",
+		)
+		r = self._run(helper=helper)
+		self.assertEqual(self._log_line(r["stdout"]), NO_TESTS_LINE)
+		self.assertEqual(r["outputs"]["note"], PNTI_NOTE_NO_TESTS)
+		self.assertEqual(r["gh"], "")
 
 	def test_switch_is_documented_and_defaulted(self) -> None:
 		text = SCRIPT.read_text(encoding="utf-8")
