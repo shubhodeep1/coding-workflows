@@ -24,6 +24,8 @@
 #   - FORWARD_MERGE_LEASE_AWARE (default `true`): any value other than
 #     true/1/yes/on gives outcome `disabled` and today's direct push, with no
 #     API call.
+#   - MERGE_LEASE_ENABLED off (the lease switch, _merge_lease_enabled) also
+#     gives `disabled` and a direct push with no API call.
 #   - The lease is only read (scripts/pr_checks_lib.sh _merge_lease_read: at
 #     most 2 REST reads through gh_retry), never written.
 #   - A lease read failure, or a missing library, gives outcome `read_failed`
@@ -95,6 +97,10 @@ forward_merge_lease_decide()
 		fml_tip="unknown"
 	fi
 	if ! forward_merge_lease_aware; then
+		FORWARD_MERGE_LEASE_OUTCOME="disabled"
+	elif declare -F _merge_lease_enabled >/dev/null 2>&1 && ! _merge_lease_enabled; then
+		# MERGE_LEASE_ENABLED is off: no gate enforces a leftover held
+		# record, so it must not defer the forward-merge (no API call).
 		FORWARD_MERGE_LEASE_OUTCOME="disabled"
 	elif ! declare -F _merge_lease_read >/dev/null 2>&1 \
 		|| ! declare -F _merge_lease_holder_paths >/dev/null 2>&1 \

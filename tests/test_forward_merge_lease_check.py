@@ -318,6 +318,16 @@ def test_switch_off_restores_the_direct_push_without_api_calls() -> None:
 		assert doutputs.get("merge_status") == "pushed"
 
 
+def test_lease_switch_off_ignores_a_held_record_without_api_calls() -> None:
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_lease_") as td:
+		harness = Harness(Path(td), _setup(Path(td)))
+		proc = harness.run(LEASE_STEP, GH_STUB_REFS=_refs(), MERGE_LEASE_ENABLED="false")
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert _log(proc)[:3] == ("disabled", 0, 0)
+		assert harness.outputs()["decision"] == "push_direct"
+		assert harness.calls() == []
+
+
 def test_conflicting_merge_keeps_the_conflict_path() -> None:
 	with tempfile.TemporaryDirectory(prefix="fwd_merge_lease_") as td:
 		tmp = Path(td)
@@ -366,6 +376,7 @@ def _fallback_body(tmp: Path, overlap_prs: str) -> str:
 		LEASE_OVERLAP_PRS=overlap_prs,
 	)
 	assert fproc.returncode == 0, fproc.stdout + fproc.stderr
+	assert harness.outputs().get("reason") == "lease_deferred"
 	creates = [call for call in harness.calls() if call[:2] == ["pr", "create"]]
 	assert len(creates) == 1, harness.calls()
 	return creates[0][creates[0].index("--body") + 1]
@@ -394,7 +405,8 @@ def test_workflow_contract() -> None:
 	assert lease.get("continue-on-error") is True
 	assert lease.get("if") == "steps.check.outputs.ahead != '0'"
 	assert lease["env"]["FORWARD_MERGE_LEASE_AWARE"] == "${{ vars.FORWARD_MERGE_LEASE_AWARE || 'true' }}"
-	assert not any(key.startswith("MERGE_LEASE_") for key in lease["env"])
+	assert lease["env"]["MERGE_LEASE_ENABLED"] == "${{ vars.MERGE_LEASE_ENABLED || 'true' }}"
+	assert [key for key in lease["env"] if key.startswith("MERGE_LEASE_")] == ["MERGE_LEASE_ENABLED"]
 	direct = _step(DIRECT_STEP)
 	assert direct["env"]["FORWARD_MERGE_LEASE_DECISION"] == "${{ steps.lease_check.outputs.decision }}"
 	# The deferral exits after the conflict branch and before the push loop.
