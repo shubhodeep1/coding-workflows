@@ -2547,20 +2547,26 @@ WAITING_GATE_JOB = {"id": 77, "name": "e2e-smoke-test", "status": "in_progress",
 def test_gate_wait_expiry_counts_a_watched_run_wait_while_runs_are_queued() -> None:
 	# Issue #10924 review: a gate stretched by its watched runs' runner wait
 	# shows e2e-smoke-test in_progress (runner assigned) in a "Wait for" step.
-	# With runs queued in the repository that is runner-wait evidence.
-	queued = [{"id": 900, "status": "queued", "created_at": "2026-09-19T00:00:00Z"}]
+	# With runs queued in the repository since the gate dispatch that is
+	# runner-wait evidence; a run queued before the dispatch is not counted.
+	queued = [{"id": 900, "status": "queued", "created_at": _rw_minutes_ago(-30)},
+		{"id": 899, "status": "queued", "created_at": _rw_minutes_ago(120)}]
 	proc, final = _gate_expiry_run(gate_jobs={"jobs": [WAITING_GATE_JOB]}, gate_cancel_ok=True, window_runs=queued)
 	assert proc.returncode == 0, proc.stderr + proc.stdout
 	assert "has 1 job(s) in a watched-run wait step and the repository has 1 queued run(s)" in proc.stdout
+	assert any(a.startswith("created=>=") for read in final["window_reads"] for a in read), final["window_reads"]
 	assert re.search(r"^PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=cancel_requested waited_secs=\d+$", proc.stdout, re.M), proc.stdout
 	assert "PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=502 cause=runner_wait\n" in proc.stdout
 	assert final["gate_cancels"] == ["repos/owner/repo/actions/runs/502/cancel"]
 
 
 def test_gate_wait_expiry_watched_run_wait_without_queued_runs_still_fails() -> None:
-	# No queued run in the repository (or an unreadable queue) is no evidence:
-	# the gate is slow, not runner-starved (fail closed).
-	for extra in ({"window_runs": []}, {"window_error": True}):
+	# No queued run in the repository, only runs queued before the gate
+	# dispatch (a wedged or unrelated older run), or an unreadable queue is no
+	# evidence: the gate is slow, not runner-starved (fail closed).
+	stale = [{"id": 901, "status": "queued", "created_at": _rw_minutes_ago(120)},
+		{"id": 902, "status": "queued", "created_at": _rw_minutes_ago(60 * 48)}]
+	for extra in ({"window_runs": []}, {"window_runs": stale}, {"window_error": True}):
 		proc, final = _gate_expiry_run(gate_jobs={"jobs": [WAITING_GATE_JOB]}, gate_cancel_ok=True, **extra)
 		assert proc.returncode == 1, proc.stdout
 		assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=no_runner_wait_evidence" in proc.stdout

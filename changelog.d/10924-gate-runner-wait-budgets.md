@@ -11,7 +11,7 @@
   - New log lines: `E2E_RUNNER_WAIT` and `ALT_MODEL_WAIT`.
   - Promote cycle (`promote-main-to-stable.yml`, job `cycle`): `PROMOTE_CYCLE_GATE_WAIT_SECS` now defaults to `20700` (was `18000`), and the job's `timeout-minutes` goes from 340 to 360.
     - The new `PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS` (default `20700`) caps the wait at script start + that value.
-    - When the wait runs out with the gate still running, no real failure in its jobs and evidence of a runner wait (a job queued without a runner, a job failed only by `RUNNER_WAIT_ONLY:` steps, or a job still waiting on a watched run while runs are queued in the repository), the cycle cancels the gate. It then skips as `smoke_gate_cancelled cause=runner_wait`, so the same-day retry runs. Otherwise it fails as `smoke_gate_timeout`, as before.
+    - When the wait runs out with the gate still running, no real failure in its jobs and evidence of a runner wait (a job queued without a runner, a job failed only by `RUNNER_WAIT_ONLY:` steps, or a job still waiting on a watched run while runs queued since the gate started are waiting in the repository), the cycle cancels the gate. It then skips as `smoke_gate_cancelled cause=runner_wait`, so the same-day retry runs. Otherwise it fails as `smoke_gate_timeout`, as before.
     - New log line: `PROMOTE_CYCLE_GATE_WAIT_EXPIRED`.
 
 What this means for consumer repos: nothing changes. This affects only this repository's release gate and promote cycle.

@@ -598,22 +598,28 @@ gate_wait_expired_real_failures()
 	printf '%s\n' "${real_count}"
 }
 
-# gate_wait_expired_repo_queued <watch_waits> (issue #10924 review): returns 0
-# when a gate job is still in a watched-run wait step (watch_waits > 0) and
-# this repository, where the gate's watched runs live (the cycle dispatches
-# the gate without test_repo), has at least one queued run: the hosted-runner
-# queue, not the gate, is what is still pending. Prints the queued count on
-# success. Fail closed: a failed or malformed read returns 1 (no evidence).
-# API calls: 1 queued-runs read (per_page=1, total_count only), only at gate
-# wait expiry with no real failure and no other evidence. Audited: the
+# gate_wait_expired_repo_queued <watch_waits> <since_epoch> (issue #10924
+# review): returns 0 when a gate job is still in a watched-run wait step
+# (watch_waits > 0) and this repository, where the gate's watched runs live
+# (the cycle dispatches the gate without test_repo), has at least one queued
+# run created at or after since_epoch (the gate dispatch): the hosted-runner
+# queue, not the gate, is what is still pending. Runs queued before the gate
+# started never count, wedged (zombie) runs included: the gate wait is far
+# shorter than ZOMBIE_RUN_MAX_QUEUED_HOURS. Prints the count on success.
+# Fail closed: a missing since_epoch, or a failed or malformed read, returns
+# 1 (no evidence). API calls: 1 queued-runs read (created>= filter,
+# per_page=100, counted again client-side on created_at), only at gate wait
+# expiry with no real failure and no other evidence. Audited: the
 # runner-wait check before the gate (release_gate_oldest_queued_wait) reads
 # queued runs hours earlier, and the jobs read above carries no repo queue.
 gate_wait_expired_repo_queued()
 {
-	local watch_waits="${1:-0}" queued_json="" queued_count=""
+	local watch_waits="${1:-0}" since_epoch="${2:-}" since_iso="" queued_json="" queued_count=""
 	[[ "${watch_waits}" =~ ^[0-9]+$ ]] && [ "${watch_waits}" -gt 0 ] || return 1
-	queued_json="$(timeout 20 gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" -f status=queued -f per_page=1 2>/dev/null)" || return 1
-	queued_count="$(printf '%s' "${queued_json}" | jq -r 'if type == "object" and (.total_count | type) == "number" then .total_count else empty end' 2>/dev/null || true)"
+	[[ "${since_epoch}" =~ ^[0-9]{1,12}$ ]] || return 1
+	since_iso="$(date -u -d "@${since_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || return 1
+	queued_json="$(timeout 20 gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" -f status=queued -f "created=>=${since_iso}" -f per_page=100 2>/dev/null)" || return 1
+	queued_count="$(printf '%s' "${queued_json}" | jq -r --argjson since "${since_epoch}" 'if type == "object" and (.workflow_runs | type) == "array" then [.workflow_runs[] | select(type == "object") | select((((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z")) | (try fromdateiso8601 catch 0)) >= $since)] | length else empty end' 2>/dev/null || true)"
 	[[ "${queued_count}" =~ ^[0-9]+$ ]] && [ "${queued_count}" -gt 0 ] || return 1
 	printf '%s\n' "${queued_count}"
 }
@@ -2460,10 +2466,10 @@ if [ -z "${gate_conclusion}" ]; then
 	fi
 	# Issue #10924 review: a gate stretched by its watched runs' runner wait
 	# shows its own job in_progress in a "Wait for" step; with runs queued in
-	# the repository, that is runner-wait evidence too (the incident shape of
-	# promote run 47965141027).
+	# the repository since the gate dispatch, that is runner-wait evidence too
+	# (the incident shape of promote run 47965141027).
 	if [ -z "${gate_expired_detail}" ] && [ "${gate_expired_real}" = "0" ] && [ "${gate_expired_rw_evidence:-0}" = "0" ] \
-		&& gate_expired_repo_queued="$(gate_wait_expired_repo_queued "${gate_expired_watch_waits:-0}")"; then
+		&& gate_expired_repo_queued="$(gate_wait_expired_repo_queued "${gate_expired_watch_waits:-0}" "${gate_dispatched_at}")"; then
 		echo "Gate run ${gate_run_id} has ${gate_expired_watch_waits} job(s) in a watched-run wait step and the repository has ${gate_expired_repo_queued} queued run(s): runner-wait evidence."
 		gate_expired_rw_evidence="${gate_expired_watch_waits}"
 	fi

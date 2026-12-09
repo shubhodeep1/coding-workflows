@@ -543,8 +543,11 @@ e2e_runner_wait_probe()
 	if [ "${rw_kind}" != "waiting" ]; then
 		if [ "${E2E_RW_LAST_WAITING_AT:-0}" -gt 0 ] && [ "${rw_kind}" = "started" ]; then
 			echo "E2E_RUNNER_WAIT phase=${E2E_RW_PHASE} run=${rw_run} outcome=started total_wait_secs=${E2E_RW_TOTAL_SECS}"
-			E2E_RW_LAST_WAITING_AT=0
 		fi
+		# Issue #10924 review: any non-waiting probe (started, held, unknown)
+		# closes the stretch, so a hold between two waiting probes never adds
+		# to E2E_RW_TOTAL_SECS.
+		E2E_RW_LAST_WAITING_AT=0
 		return 1
 	fi
 	if [ "${E2E_RW_LAST_WAITING_AT:-0}" -gt 0 ] && [ "${rw_now}" -ge "${E2E_RW_LAST_WAITING_AT}" ]; then
