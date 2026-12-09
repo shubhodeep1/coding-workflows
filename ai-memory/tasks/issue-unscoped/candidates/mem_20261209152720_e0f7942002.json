@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Reuse `heal_release_wait_pending_marker` on the comments already fetched, with no new per-item API call.\n  expected_change_site: scripts/unblock_judge.sh, unblock_heal_release_wait_skip\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: scripts/unblock_judge.sh line 3137 adds a paginated issues/<n>/events API request when the marker is pending and the wait label is absent; the comment at lines 3129-3136 documents this deviation (severity NIT)\n- requirement: Plan grant `files_touched` must include `scripts/unblock_actions.py`\n  expected_change_site: The `files_touched` list in issue #11007's `ai:pipeline-plan-grant:v1` metadata\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The linked issue's grant lists scripts/unblock_judge.sh, scripts/unblock_scan.py and scripts/dependency_wait_resume.py but not scripts/unblock_actions.py; the PR diff does not update the grant (severity NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Reuse `heal_release_wait_pending_marker` on the comments already fetched, with no new per-item API call.\"\n  Expected change site: `scripts/unblock_judge.sh`, `unblock_heal_release_wait_skip`\n  Evidence of absence: The implementation adds a paginated `issues/<n>/events` API request at line 3137 when the marker is pending and the wait label is absent. The last-run comment at lines 3129-3136 documents this deviation; it does not meet the no-new-call requirement.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"Plan grant `files_touched` must include ... `scripts/unblock_actions.py` ...\"\n  Expected change site: The `files_touched` list in issue #11007's `ai:pipeline-plan-grant:v1` metadata.\n  Evidence of absence: The linked issue's grant lists `scripts/unblock_judge.sh`, `scripts/unblock_scan.py`, and `scripts/dependency_wait_resume.py`, but not `scripts/unblock_actions.py`. The PR diff does not update that grant.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b60f010823a0fc867aae2c1116538b3610c6c112d5fae2f7d011d9dc94c64f6d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11011,
+    "run_id": "48328437470",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48328437470",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209152720_e0f7942002",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11011,
+    "run_id": "48328437470"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T15:27:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
