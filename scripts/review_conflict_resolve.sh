@@ -2939,6 +2939,7 @@ _scan_residual_markers() {
 # and the decision also needs the host-verified facts above. On a match a
 # sanitised excerpt (BLOCKED line + at most 40 following non-fence lines,
 # control characters dropped, backticks -> ', <!-- and --> removed, @ -> (at),
+# lines that open with a --- BEGIN/END UNTRUSTED frame delimiter dropped,
 # at most 4,000 bytes) is written to RESOLVER_BLOCKED_EXCERPT_FILE for the PR
 # comment. No API calls; the summary text is never printed to the log.
 _resolver_summary_blocked() {
@@ -2969,10 +2970,15 @@ _resolver_summary_blocked() {
   head -c 65536 -- "${_rsb_summary}" > "${_rsb_capped}" 2>/dev/null || true
   _rsb_rc=0
   awk '
-    BEGIN { fence = 0; found = 0; kept = 0 }
+    BEGIN { fence = ""; found = 0; kept = 0 }
     { sub(/\r$/, "") }
-    /^ ? ? ?(```|~~~)/ { fence = !fence; next }
-    fence { next }
+    /^ ? ? ?(```|~~~)/ {
+      # Only a fence line of the opening delimiter (``` or ~~~) closes it.
+      d = $0; sub(/^ */, "", d); d = substr(d, 1, 3)
+      if (fence == "") { fence = d } else if (d == fence) { fence = "" }
+      next
+    }
+    fence != "" { next }
     found { if (kept < 40) { print; kept++ } else { exit } ; next }
     /^ ? ? ?BLOCKED:[[:space:]]*[^[:space:]]/ { found = 1; print; next }
     END { exit (found ? 0 : 1) }
@@ -2984,7 +2990,8 @@ _resolver_summary_blocked() {
   if [ -n "${RESOLVER_BLOCKED_EXCERPT_FILE:-}" ]; then
     rm -f -- "${RESOLVER_BLOCKED_EXCERPT_FILE}" 2>/dev/null || true
     LC_ALL=C tr -d '\000-\010\013-\037\177' < "${_rsb_raw}" 2>/dev/null \
-      | LC_ALL=C sed -e "s/\`/'/g" -e 's/@/(at)/g' -e ':a' -e 's/<!--//g' -e 's/-->//g' -e 'ta' 2>/dev/null \
+      | LC_ALL=C sed -e "s/\`/'/g" -e 's/@/(at)/g' -e ':a' -e 's/<!--//g' -e 's/-->//g' -e 'ta' \
+        -e '/^[[:space:]]*---[[:space:]]*BEGIN UNTRUSTED/d' -e '/^[[:space:]]*---[[:space:]]*END UNTRUSTED/d' 2>/dev/null \
       | head -c 4000 > "${RESOLVER_BLOCKED_EXCERPT_FILE}" 2>/dev/null || true
   fi
   rm -f "${_rsb_capped}" "${_rsb_raw}"

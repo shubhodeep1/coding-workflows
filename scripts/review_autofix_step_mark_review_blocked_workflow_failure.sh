@@ -11,7 +11,8 @@ if ! type ensure_label_exists >/dev/null 2>&1; then
   ensure_label_exists() {
     local label_name="$1"
     local repo="$2"
-    # Metadata per label (.github/ai/label_contract.v1.json): this step
+    # Metadata per label (.github/ai/label_contract.v1.json; values copied
+    # from the catalog in scripts/label_helpers.sh, keep them in sync): this step
     # ensures ai:review-blocked and, for a resolver BLOCKED answer (issue
     # #11003), ai:review-autofix-failed.
     case "${label_name}" in
