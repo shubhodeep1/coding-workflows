@@ -392,6 +392,8 @@ if ! jq -r '.tests[]? | select(type == "string")' "${pnti_targets_json}" > "${pn
 	: > "${pnti_tests_file}"
 	pnti_targets_parsed=""
 fi
+# Valid JSON without a "tests" array ({}, {"tests": 5}) is unreadable too.
+jq -e '(.tests | type) == "array"' "${pnti_targets_json}" >/dev/null 2>&1 || pnti_targets_parsed=""
 pnti_count="$(grep -c . "${pnti_tests_file}" 2>/dev/null)" || pnti_count=0
 [[ "${pnti_count}" =~ ^[0-9]+$ ]] || pnti_count=0
 if [ "${pnti_count}" -eq 0 ]; then

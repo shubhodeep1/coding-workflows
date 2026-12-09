@@ -832,6 +832,22 @@ class FollowupCloseTests(unittest.TestCase):
 		self.assertEqual(r["outputs"]["note"], PNTI_NOTE_NO_TESTS)
 		self.assertEqual(r["gh"], "")
 
+	def test_wrong_shape_targets_never_reach_the_followup_close(self) -> None:
+		# Valid JSON whose "tests" is not an array keeps today's no_tests block.
+		self._touch_both()
+		for doc in ("{}", '{"tests": 5}', '{"tests": "x"}', "[]"):
+			with self.subTest(doc=doc):
+				helper = self.h.root / "shape_helper.py"
+				helper.write_text(
+					"import sys\nargs = sys.argv[1:]\n"
+					f"open(args[args.index('--out') + 1], 'w', encoding='utf-8').write({doc!r})\n",
+					encoding="utf-8",
+				)
+				r = self._run(helper=helper)
+				self.assertEqual(self._log_line(r["stdout"]), NO_TESTS_LINE)
+				self.assertEqual(r["outputs"]["note"], PNTI_NOTE_NO_TESTS)
+				self.assertEqual(r["gh"], "")
+
 	def test_switch_is_documented_and_defaulted(self) -> None:
 		text = SCRIPT.read_text(encoding="utf-8")
 		self.assertIn('"${PLAN_NOTHING_TO_IMPLEMENT_FOLLOWUP_CLOSE_ENABLED:-true}"', text)
