@@ -909,13 +909,14 @@ jobs:
 
           # Issue #6680 stall-recovery helpers sourced by the poller. Optional:
           # when absent, the poller's fail-closed stubs keep the resolver path.
-          for f in orchestrate_stall_retired_conflict.sh; do
+          # #10834: review_sweep_round_cap.sh (idle head-desync pass) likewise.
+          for f in orchestrate_stall_retired_conflict.sh review_sweep_round_cap.sh; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
             fi
             if [ ! -f "${src}" ]; then
-              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; retired-conflict re-issue stays off."
+              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; its poller feature stays off."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -1693,11 +1694,30 @@ jobs:
           key: queue-backpressure-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: queue-backpressure-state-v1-
 
+      # Idle PR head-desync pass state (issue #10834): the poller's
+      # "checked recently" / sticky-skip file for review_sweep_head_desync_idle_pass.
+      # A key distinct from the sweep's pr-head-desync-idle-v1-*; a miss starts empty.
+      - name: Restore PR head desync idle poller state
+        # coding-workflows: the review sweep owns the pass (reason=sweep_owned).
+        if: github.repository != 'shubhodeep1/coding-workflows'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/pr-head-desync-idle-poll
+          key: pr-head-desync-idle-poll-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pr-head-desync-idle-poll-v1-
+
       - name: Process each tracking issue
         id: process_tracking
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue-dedup-gate Phase 3: issue_dedup_gate_pending_tick retries the
           # check-failure triage candidates the duplicate-issue gate held, from
           # the pre-step's one search (ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED=false rolls back).
@@ -2059,6 +2079,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue-dedup-gate Phase 3: same gate env as "Process each tracking
           # issue" (env parity, tests/test_orchestrate_poll_workflow_contract.py).
           ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
@@ -2481,6 +2507,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
@@ -2557,6 +2589,14 @@ jobs:
             exit 0
           fi
           bash scripts/orchestrate_poll_process.sh
+
+      - name: Save PR head desync idle poller state
+        if: ${{ !cancelled() && github.repository != 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/pr-head-desync-idle-poll
+          key: pr-head-desync-idle-poll-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Run worktree registry GC
         run: bash scripts/worktree_gc.sh

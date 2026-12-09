@@ -10345,16 +10345,19 @@ def check_heal_already_fixed_claim(diagnosis: str, summary: dict[str, Any]) -> d
 	The claim stands only when the branch has commits after the failing SHA
 	and the ``## Fixed by`` section cites at least one of them (a 7-40 hex
 	prefix of a commit in ``summary['commits']``). Returns ``{"ok": bool,
-	"reason": str, "commits": [full shas cited and found]}``.
+	"reason": str, "commits": [full shas cited and found], "newest_commit":
+	str}``. ``newest_commit`` (#10835) is the cited commit that comes last in
+	``summary['commits']`` order (empty when the claim fails); the intake parks
+	a consumer item until its wrapper pin contains it.
 	"""
 	if not isinstance(summary, dict) or not summary.get("available"):
-		return {"ok": False, "reason": "branch_progress_unavailable", "commits": []}
+		return {"ok": False, "reason": "branch_progress_unavailable", "commits": [], "newest_commit": ""}
 	if int(summary.get("ahead_by") or 0) <= 0:
-		return {"ok": False, "reason": "no_commits_after_failing_sha", "commits": []}
+		return {"ok": False, "reason": "no_commits_after_failing_sha", "commits": [], "newest_commit": ""}
 	text = sanitize_text(diagnosis)
 	match = _HEAL_FIXED_BY_SECTION_RE.search(text)
 	if not match:
-		return {"ok": False, "reason": "fixed_by_section_missing", "commits": []}
+		return {"ok": False, "reason": "fixed_by_section_missing", "commits": [], "newest_commit": ""}
 	rest = text[match.end():]
 	end = re.search(r"^##\s", rest, re.MULTILINE)
 	section = rest[: end.start()] if end else rest
@@ -10365,8 +10368,9 @@ def check_heal_already_fixed_claim(diagnosis: str, summary: dict[str, Any]) -> d
 			if sha.startswith(token) and sha not in cited:
 				cited.append(sha)
 	if not cited:
-		return {"ok": False, "reason": "fixed_by_commit_not_after_failing_sha", "commits": []}
-	return {"ok": True, "reason": "fixed_by_commit_verified", "commits": cited}
+		return {"ok": False, "reason": "fixed_by_commit_not_after_failing_sha", "commits": [], "newest_commit": ""}
+	newest = max(cited, key=known.index)
+	return {"ok": True, "reason": "fixed_by_commit_verified", "commits": cited, "newest_commit": newest}
 
 
 def _write_json(value: Any) -> None:

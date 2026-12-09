@@ -10,6 +10,7 @@ values reach GITHUB_OUTPUT.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -44,7 +45,9 @@ RATE_LIMIT_BODY = (
 # Fake `gh`: each clarify.yml / plan.yml runs read fails STUB_RUNS_FAIL_COUNT
 # times per workflow (-1: always) the way gh reports a failed request (error
 # body on stdout, message on stderr, exit 1), then returns STUB_RUNS_PAYLOAD through the real jq. The
-# issue POST prints STUB_ISSUE_OUT verbatim.
+# issue POST prints STUB_ISSUE_OUT verbatim. Issue #10910: the capture step
+# reads the repo-wide `actions/runs?event=issues` list without --jq; it is
+# served the same way (raw payload when no --jq is given).
 STUB_GH = r'''#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 args = sys.argv[1:]
@@ -55,7 +58,7 @@ if len(args) < 2 or args[0] != "api":
 	sys.exit(1)
 path = args[1]
 jq_filter = args[args.index("--jq") + 1] if "--jq" in args else None
-runs_match = re.search(r"/actions/workflows/(clarify|plan)\.yml/runs\?", path)
+runs_match = re.search(r"/actions/workflows/(clarify|plan)\.yml/runs\?|/actions/runs\?event=issues&", path)
 if runs_match:
 	with open(log_path, encoding="utf-8") as log:
 		reads = sum(1 for line in log if runs_match.group(0) in json.loads(line)[1])
@@ -65,6 +68,9 @@ if runs_match:
 		sys.stderr.write("gh: API rate limit exceeded (HTTP 403)\n")
 		sys.exit(1)
 	payload = os.environ.get("STUB_RUNS_PAYLOAD", '{"workflow_runs": []}')
+	if jq_filter is None:
+		sys.stdout.write(payload)
+		sys.exit(0)
 	result = subprocess.run(["jq", "-r", jq_filter], input=payload, text=True, capture_output=True)
 	sys.stdout.write(result.stdout)
 	sys.stderr.write(result.stderr)
@@ -96,6 +102,15 @@ STUB_FAKES = (
 )
 
 OUTPUT_LINE_RE = re.compile(r"^[a-z_]+=[0-9]+$")
+
+# Issue #10910: the capture step matches the issue's clarify run by workflow
+# name, title (GITHUB_RUN_ID=1 below) and created window.
+NEG_TITLE = "[E2E Clarify Negative Test] under-specified task (run 1)"
+CREATED_AFTER_EPOCH = "1796700000"
+
+
+def _neg_run(run_id: int, created_at: str = "2026-12-08T02:57:15Z") -> dict:
+	return {"id": run_id, "name": "Internal: AI Clarify", "display_title": NEG_TITLE, "event": "issues", "conclusion": None, "created_at": created_at}
 
 
 def _step_script_from_text(step_id: str, job: str) -> str:
@@ -174,11 +189,12 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 	def tearDown(self) -> None:
 		self._tmp.cleanup()
 
-	def _run(self, step_id: str, job: str = JOB, **extra: str) -> subprocess.CompletedProcess:
+	def _run(self, step_id: str, job: str = JOB, cwd: Path = REPO_ROOT, **extra: str) -> subprocess.CompletedProcess:
 		env = dict(self.env)
 		env.update(extra)
 		return subprocess.run(
 			["bash", "-c", STUB_FAKES + _step_script(step_id, job)],
+			cwd=cwd,
 			env=env,
 			text=True,
 			capture_output=True,
@@ -195,7 +211,11 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 	def _runs_reads(self) -> int:
 		if not self.gh_log.exists():
 			return 0
-		return sum(1 for line in self.gh_log.read_text(encoding="utf-8").splitlines() if "clarify.yml/runs?" in line)
+		return sum(
+			1
+			for line in self.gh_log.read_text(encoding="utf-8").splitlines()
+			if "clarify.yml/runs?" in line or "/actions/runs?event=issues&" in line
+		)
 
 	def _plan_reads(self) -> int:
 		if not self.gh_log.exists():
@@ -269,39 +289,54 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 		result = self._run(
 			"capture_clarify_run",
 			PRE="100",
+			CREATED_AFTER_EPOCH=CREATED_AFTER_EPOCH,
 			STUB_RUNS_FAIL_COUNT="2",
-			STUB_RUNS_PAYLOAD='{"workflow_runs": [{"id": 90, "created_at": "2026-11-19T09:00:00Z"}, {"id": 150, "created_at": "2026-11-19T09:16:00Z"}]}',
+			STUB_RUNS_PAYLOAD=json.dumps({"workflow_runs": [_neg_run(90, "2026-12-08T02:57:00Z"), _neg_run(150)]}),
 		)
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertEqual(self._outputs(), ["run_id=150"])
 		self.assertGreater(self._runs_reads(), 1)
 
 	def test_capture_step_all_polls_rate_limited_emits_no_run_id(self) -> None:
-		result = self._run("capture_clarify_run", PRE="100", STUB_RUNS_FAIL_COUNT="-1")
+		result = self._run("capture_clarify_run", PRE="100", CREATED_AFTER_EPOCH=CREATED_AFTER_EPOCH, STUB_RUNS_FAIL_COUNT="-1")
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertEqual(self._outputs(), [])
 		self.assertIn("::warning::Could not capture clarify run id", result.stdout)
 
 	def test_capture_step_unreadable_baseline_skips_poll(self) -> None:
-		# A failed baseline read must not anchor the poll at 0, which would
-		# capture an older, unrelated clarify run for the analyser.
-		payload = '{"workflow_runs": [{"id": 42, "created_at": "2026-11-19T09:16:00Z"}]}'
+		# Without the helper, a failed baseline read must not anchor the poll
+		# at 0, which would capture an older, unrelated clarify run for the
+		# analyser. With it (#10910), the title + created-window match needs
+		# no baseline, so the step still captures the issue's run.
+		payload = json.dumps({"workflow_runs": [_neg_run(42)]})
 		for extra in ({"PRE": "0", "PRE_READ_FAILED": "1"}, {"PRE": "garbage"}, {"PRE": ""}):
-			with self.subTest(**extra):
-				self.output.write_text("", encoding="utf-8")
-				if self.gh_log.exists():
-					self.gh_log.unlink()
-				result = self._run("capture_clarify_run", STUB_RUNS_PAYLOAD=payload, **extra)
-				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-				self.assertEqual(self._outputs(), [])
-				self.assertIn("baseline run id unavailable", result.stdout)
-				self.assertEqual(self._runs_reads(), 0)
+			for helper in (False, True):
+				with self.subTest(helper=helper, **extra):
+					self.output.write_text("", encoding="utf-8")
+					if self.gh_log.exists():
+						self.gh_log.unlink()
+					result = self._run(
+						"capture_clarify_run",
+						cwd=REPO_ROOT if helper else self.tmp,
+						CREATED_AFTER_EPOCH=CREATED_AFTER_EPOCH,
+						STUB_RUNS_PAYLOAD=payload,
+						**extra,
+					)
+					self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+					if helper:
+						self.assertEqual(self._outputs(), ["run_id=42"])
+						self.assertNotIn("baseline run id unavailable", result.stdout)
+					else:
+						self.assertEqual(self._outputs(), [])
+						self.assertIn("baseline run id unavailable", result.stdout)
+						self.assertEqual(self._runs_reads(), 0)
 
 	def test_capture_step_real_zero_baseline_still_polls(self) -> None:
 		result = self._run(
 			"capture_clarify_run",
 			PRE="0",
-			STUB_RUNS_PAYLOAD='{"workflow_runs": [{"id": 42, "created_at": "2026-11-19T09:16:00Z"}]}',
+			CREATED_AFTER_EPOCH=CREATED_AFTER_EPOCH,
+			STUB_RUNS_PAYLOAD=json.dumps({"workflow_runs": [_neg_run(42)]}),
 		)
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertEqual(self._outputs(), ["run_id=42"])
