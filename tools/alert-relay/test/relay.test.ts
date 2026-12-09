@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	BUFFER_APPEND_URL,
 	DEFAULT_REGISTRY_URL,
+	FORWARD_TIMEOUT_MS,
 	REGISTRY_TTL_MS,
 	TELEGRAM_API,
 	buildRecord,
@@ -200,6 +201,12 @@ describe("forwarding", () => {
 		expect(await response.json()).toEqual({ ok: false, error_code: 404, description: "Not Found" });
 		expect(h.calls).toHaveLength(0);
 		expect(h.logs).toHaveLength(0);
+	});
+
+	it("keeps the Telegram forward timeout below the senders' 5 s relay timeout", () => {
+		// Senders give up on the relay after 5 s and send direct; a longer
+		// forward wait would let one alert be delivered twice.
+		expect(FORWARD_TIMEOUT_MS).toBeLessThanOrEqual(4000);
 	});
 
 	it("returns 504 with X-Alert-Relay on a Telegram timeout", async () => {

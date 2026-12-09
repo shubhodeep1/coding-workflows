@@ -10,7 +10,7 @@
  * - `X-Alert-Run-Url: https://github.com/<owner/repo>/actions/runs/<id>` (optional)
  *
  * Every response carries `X-Alert-Relay: 1`. Anything other than the one
- * route is a 404. The request is forwarded to api.telegram.org (8 s timeout)
+ * route is a 404. The request is forwarded to api.telegram.org (4 s timeout)
  * and Telegram's status and body are returned as they are. Forwarding never
  * depends on the capture gate below.
  *
@@ -82,7 +82,15 @@ export const DEFAULT_REGISTRY_URL = "https://api.github.com/repos/shubhodeep1/co
 export const DEFAULT_SELF_REPO = "shubhodeep1/coding-workflows";
 export const REGISTRY_TTL_MS = 10 * 60 * 1000;
 export const REGISTRY_TIMEOUT_MS = 5000;
-export const FORWARD_TIMEOUT_MS = 8000;
+/**
+ * Must stay below every sender's 5 s relay timeout (`--max-time 5` in
+ * scripts/tg_helpers.sh, scripts/gh_helpers.sh,
+ * scripts/implement_handle_guard_block.sh and the inline workflow senders;
+ * RELAY_TIMEOUT in tools/runner_scaler/runner_scaler/alerts.py). The marked
+ * reply (Telegram's answer or the 504) must reach the sender before it falls
+ * back to a direct send, or the alert is delivered twice.
+ */
+export const FORWARD_TIMEOUT_MS = 4000;
 export const MESSAGE_MAX_BYTES = 4000;
 export const MAX_PARSE_BYTES = 256 * 1024;
 export const APP_MAX_LENGTH = 64;

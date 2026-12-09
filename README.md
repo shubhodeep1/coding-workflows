@@ -3093,7 +3093,7 @@ Phase 2 (below) routes the pipeline senders through it.
   `X-Alert-Level: DEBUG|WARNING|ERROR|CRITICAL|REPORT` and optional
   `X-Alert-Run-Url: https://github.com/<owner/repo>/actions/runs/<id>`.
 - Forward: only `POST /bot<token>/sendMessage` is routed; anything else is a
-  404. The body and content type go to api.telegram.org unchanged (8 s
+  404. The body and content type go to api.telegram.org unchanged (4 s
   timeout; the `X-Alert-*` headers are not forwarded) and Telegram's status and
   body come back unchanged. A timeout returns 504 and a network error 502.
   Every response carries `X-Alert-Relay: 1`.
