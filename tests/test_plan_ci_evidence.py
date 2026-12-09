@@ -297,7 +297,8 @@ def test_artifact_caps_redaction_and_fences(tmp_path: Path) -> None:
 	text = out.read_text()
 	assert TOKEN not in text
 	assert "- npm-audit-report (900 bytes)" in text and "- coverage (5000 bytes)" in text
-	assert "old-report" not in text
+	assert "- old-report (10 bytes, expired)" in text
+	assert not any("artifacts/15/zip" in c for c in calls)
 	assert '"key":"GHSA-0001"' in text
 	assert "not json" not in text
 	assert "big.json" not in text
@@ -405,3 +406,26 @@ def test_inline_read_budget_counts_uncompressed_bytes_read(tmp_path: Path) -> No
 	assert "outcome=attached" in _log_line(result)
 	# 262,144 bytes of reads admit two 100,003-byte members, not five.
 	assert out.read_text().count("--- artifact padded-report member ") == 2
+
+
+def test_plain_text_check_name_attaches_only_that_job(tmp_path: Path) -> None:
+	body = (
+		"The Dependency Audit Gate (frontend) check in .github/workflows/security-dependency-audit.yml "
+		"fails on branch orchestrator/project-982. Fix the 17 findings.\n"
+	)
+	result, out, calls, _ = _run(tmp_path, body, _ftmc_state())
+	assert _log_line(result) == "PLAN_CI_EVIDENCE issue=7 outcome=attached reason=workflow_branch run_id=48239566192 jobs=1"
+	text = out.read_text()
+	assert len(re.findall(r"\[audit:ci\] - GHSA-\d{4}-frontend-key-148085935694", text)) == 17
+	assert "Unit tests" not in text
+	assert _count(calls, "/logs") == 1
+
+
+def test_plain_text_job_name_under_eight_characters_does_not_match(tmp_path: Path) -> None:
+	state = _ftmc_state()
+	state["jobs"] = [_job(300, "lint")]
+	state["logs"] = {"300": "lint failure\n"}
+	body = "The lint job in .github/workflows/ci.yml fails on branch orchestrator/project-982.\n"
+	result, out, _, _ = _run(tmp_path, body, state)
+	assert "outcome=none reason=no_check_name" in _log_line(result)
+	assert not out.exists()

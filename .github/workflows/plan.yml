@@ -2376,7 +2376,9 @@ jobs:
             echo "PLAN_CI_EVIDENCE issue=${ISSUE_NUMBER:-} outcome=unavailable reason=helper_absent run_id=- jobs=0"
             exit 0
           fi
-          WORKFLOW_HEAL_PY="${SUPPORT_SCRIPTS_DIR:-scripts}/workflow_failure_heal.py" bash "${plan_ci_evidence_helper}" \
+          # timeout 270 ends a hung helper before the 5-minute step timeout, so the
+          # fallback below still logs the one PLAN_CI_EVIDENCE line (exit 124).
+          WORKFLOW_HEAL_PY="${SUPPORT_SCRIPTS_DIR:-scripts}/workflow_failure_heal.py" timeout 270 bash "${plan_ci_evidence_helper}" \
             || echo "PLAN_CI_EVIDENCE issue=${ISSUE_NUMBER:-} outcome=unavailable reason=helper_failed run_id=- jobs=0"
 
       - name: Run Codex planning

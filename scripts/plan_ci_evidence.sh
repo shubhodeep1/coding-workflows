@@ -43,6 +43,7 @@ PLAN_CI_EVIDENCE_ARTIFACT_MAX_BYTES=262144
 PLAN_CI_EVIDENCE_ARTIFACT_MAX_DOWNLOADS=2
 PLAN_CI_EVIDENCE_ARTIFACT_INLINE_MAX_BYTES=262144
 PLAN_CI_EVIDENCE_ZIP_DOWNLOAD_MAX_BYTES=1048576
+PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS=60
 
 plan_ci_issue="-"
 [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] && plan_ci_issue="${ISSUE_NUMBER}"
@@ -185,7 +186,7 @@ def job_short(name):
 	return name.rsplit(" / ", 1)[-1]
 
 
-def pick_jobs(jobs_file, selected_file, kind, job_id, names_json, out_dir, repo, run_id, max_jobs):
+def pick_jobs(jobs_file, selected_file, kind, job_id, names_json, out_dir, repo, run_id, max_jobs, body_file=""):
 	doc = load(jobs_file)
 	jobs = doc.get("jobs") if isinstance(doc, dict) else None
 	if not isinstance(jobs, list):
@@ -204,9 +205,18 @@ def pick_jobs(jobs_file, selected_file, kind, job_id, names_json, out_dir, repo,
 			status = "named_job_not_failed"
 	elif kind == "workflow_branch":
 		names = set(json.loads(names_json))
+		body = ""
+		if body_file:
+			with open(body_file, encoding="utf-8", errors="replace") as handle:
+				body = handle.read()
 		def matches(item):
 			name = str(item.get("name") or "")
-			return name in names or job_short(name) in names
+			if name in names or job_short(name) in names:
+				return True
+			# A check named in plain text (no backticks) also counts, but only a
+			# job name of at least 8 characters that appears verbatim in the
+			# body, so short generic job names cannot match by accident.
+			return any(len(candidate) >= 8 and candidate in body for candidate in {name, job_short(name)})
 		chosen = [j for j in failed if matches(j)]
 		if not chosen and any(isinstance(j, dict) and matches(j) for j in jobs):
 			status = "named_job_not_failed"
@@ -246,12 +256,17 @@ def artifacts(artifacts_file, listing_out, max_size, max_downloads):
 	lines = []
 	downloads = []
 	for item in items:
-		if not isinstance(item, dict) or item.get("expired") or not isinstance(item.get("id"), int) or item["id"] < 1:
+		if not isinstance(item, dict):
 			continue
 		name = clean(item.get("name"))
 		size = item.get("size_in_bytes")
 		size = size if isinstance(size, int) and size >= 0 else -1
-		lines.append("- %s (%s bytes)" % (name, size if size >= 0 else "unknown"))
+		# Expired artifacts are listed (marked) so the planner can tell an
+		# expired report from one that never existed; they are never downloaded.
+		expired = bool(item.get("expired"))
+		lines.append("- %s (%s bytes%s)" % (name, size if size >= 0 else "unknown", ", expired" if expired else ""))
+		if expired or not isinstance(item.get("id"), int) or item["id"] < 1:
+			continue
 		lowered = name.lower()
 		if 0 <= size <= max_size and ("audit" in lowered or "report" in lowered) and len(downloads) < max_downloads:
 			downloads.append(str(item["id"]))
@@ -304,7 +319,7 @@ if MODE == "parse":
 elif MODE == "pick-run":
 	print(pick_run(ARGS[0], ARGS[1]))
 elif MODE == "pick-jobs":
-	print(json.dumps(pick_jobs(*ARGS[:8], int(ARGS[8]))))
+	print(json.dumps(pick_jobs(*ARGS[:8], int(ARGS[8]), *ARGS[9:10])))
 elif MODE == "artifacts":
 	print("\n".join(artifacts(ARGS[0], ARGS[1], int(ARGS[2]), int(ARGS[3]))))
 elif MODE == "inline-zips":
@@ -365,7 +380,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B "${plan_ci_heal_py}" select-evidence-jobs -
 	--kind issue --limit 100 > "${plan_ci_scratch}/selected.json" 2>/dev/null || plan_ci_finish unavailable jobs_unavailable
 plan_ci_names="$(printf '%s' "${plan_ci_parsed}" | jq -c '.names // []')" || plan_ci_names="[]"
 plan_ci_choice="$(plan_ci_python pick-jobs "${plan_ci_scratch}/jobs.json" "${plan_ci_scratch}/selected.json" "${plan_ci_kind}" \
-	"${plan_ci_job_id}" "${plan_ci_names}" "${plan_ci_scratch}" "${plan_ci_repo}" "${plan_ci_run_id}" "${PLAN_CI_EVIDENCE_MAX_JOBS}")" \
+	"${plan_ci_job_id}" "${plan_ci_names}" "${plan_ci_scratch}" "${plan_ci_repo}" "${plan_ci_run_id}" "${PLAN_CI_EVIDENCE_MAX_JOBS}" "${plan_ci_scratch}/body")" \
 	|| plan_ci_finish unavailable jobs_unavailable
 plan_ci_status="$(printf '%s' "${plan_ci_choice}" | jq -r '.status')"
 case "${plan_ci_status}" in
@@ -393,7 +408,8 @@ for plan_ci_job in "${plan_ci_job_ids[@]}"; do
 	# No gh_retry: it would buffer raw stdout (including credentials) on disk.
 	# The whole stream is redacted before the cut, so a credential that
 	# crosses the cut is still masked.
-	if gh api --allow-escape-sequences "repos/${plan_ci_repo}/actions/jobs/${plan_ci_job}/logs" 2>/dev/null \
+	# A per-call limit keeps one stalled stream from using up the step budget.
+	if timeout "${PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS}" gh api --allow-escape-sequences "repos/${plan_ci_repo}/actions/jobs/${plan_ci_job}/logs" 2>/dev/null \
 		| plan_ci_redact > "${plan_ci_scratch}/redacted_${plan_ci_job}"; then
 		tail -n "${PLAN_CI_EVIDENCE_LOG_MAX_LINES}" "${plan_ci_scratch}/redacted_${plan_ci_job}" \
 			| tail -c "${plan_ci_log_budget}" >> "${plan_ci_content}"
@@ -420,7 +436,7 @@ if gh api --method GET "repos/${plan_ci_repo}/actions/runs/${plan_ci_run_id}/art
 		[ "${plan_ci_download_count}" -lt "${PLAN_CI_EVIDENCE_ARTIFACT_MAX_DOWNLOADS}" ] || break
 		plan_ci_download_count=$((plan_ci_download_count + 1))
 		plan_ci_zip="${plan_ci_scratch}/artifact_${plan_ci_artifact}.zip"
-		if gh api "repos/${plan_ci_repo}/actions/artifacts/${plan_ci_artifact}/zip" 2>/dev/null \
+		if timeout "${PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS}" gh api "repos/${plan_ci_repo}/actions/artifacts/${plan_ci_artifact}/zip" 2>/dev/null \
 			| head -c "${PLAN_CI_EVIDENCE_ZIP_DOWNLOAD_MAX_BYTES}" > "${plan_ci_zip}"; then
 			plan_ci_artifact_name="$(jq -r --argjson id "${plan_ci_artifact}" '.artifacts[] | select(.id == $id) | .name' "${plan_ci_scratch}/artifacts.json" 2>/dev/null | head -n 1 | tr -d '=\000-\037')"
 			plan_ci_zip_args+=("${plan_ci_artifact_name:-artifact-${plan_ci_artifact}}=${plan_ci_zip}")
