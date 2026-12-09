@@ -215,6 +215,18 @@ def test_stale_copy_back_temp_file_is_removed_at_prepare(env: dict) -> None:
 	assert (env["work"] / SKILL).read_text(encoding="utf-8") == "old skill\n"
 
 
+def test_granted_file_matching_the_temp_pattern_is_not_deleted(env: dict) -> None:
+	named = ".claude/skills/demo/.claude-skill-staging.Keep1234"
+	(env["work"] / named).write_text("granted\n", encoding="utf-8")
+	stale = env["work"] / ".claude" / "skills" / "demo" / ".claude-skill-staging.AbCd1234"
+	stale.write_text("half-copied\n", encoding="utf-8")
+	_grant(env["grant"], [SKILL, named])
+	result = _stage(env)
+	assert (env["work"] / named).read_text(encoding="utf-8") == "granted\n"
+	assert not stale.exists()
+	assert f"`{STAGING}/{named}` -> `{named}`" in Path(_prompt(result)).read_text(encoding="utf-8")
+
+
 def test_ai_root_swapped_for_symlink_is_refused_at_finish(env: dict, tmp_path: Path) -> None:
 	elsewhere = tmp_path / "elsewhere"
 	planted = elsewhere / "claude-skill-staging" / ".claude" / "skills" / "demo"

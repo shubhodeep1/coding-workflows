@@ -762,8 +762,17 @@ _ai_engine_skill_staging_prepare()
 	trap '_ai_engine_skill_staging_on_signal TERM' TERM
 	for rel in "${staged[@]}"; do
 		# A SIGKILL between finish's mktemp and mv leaves a copy-back temp file
-		# next to the real target (the path already passed safe_target).
-		find "$(dirname -- "${workdir}/${rel}")" -maxdepth 1 -type f -name '.claude-skill-staging.????????' -delete 2>/dev/null || true
+		# next to the real target (the path already passed safe_target). A
+		# match the grant itself names is real content, never a leftover.
+		local stale_entry stale_rel stale_granted granted_rel
+		while IFS= read -r -d '' stale_entry; do
+			stale_rel="${stale_entry#"${workdir}/"}"
+			stale_granted=false
+			for granted_rel in "${staged[@]}"; do
+				[ "${granted_rel}" = "${stale_rel}" ] && stale_granted=true
+			done
+			[ "${stale_granted}" = "true" ] || rm -f -- "${stale_entry}" 2>/dev/null || true
+		done < <(find "$(dirname -- "${workdir}/${rel}")" -maxdepth 1 -type f -name '.claude-skill-staging.????????' -print0 2>/dev/null)
 		dest="${staging}/${rel}"
 		mkdir -p -- "$(dirname -- "${dest}")" || continue
 		if [ -f "${workdir}/${rel}" ]; then
