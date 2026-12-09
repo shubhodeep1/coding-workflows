@@ -328,7 +328,9 @@ def main(argv):
 		failures = entries(load(argv[2]), "failures")
 		ids, truncated = [], 0
 		for entry in failures:
-			test = str(entry.get("test"))
+			test = entry.get("test")
+			if not isinstance(test, str) or not test.strip():
+				continue
 			raw_names = entry.get("names") if isinstance(entry.get("names"), list) else []
 			for ident in [test + "::" + n for n in raw_names if isinstance(n, str)] or [test]:
 				if len(ids) >= 20:
@@ -931,9 +933,14 @@ review_prepush_test_gate_repair_diag()
 # Review-edit guard filter (issue #10978): reads one path per line and prints
 # only the paths that are not pipeline artifacts. Keep the pattern aligned
 # with the "pipeline artifact" arm of scripts/review_commit_changes.sh
-# (tests/test_review_prepush_test_gate.py checks it). As in that script's
-# artifact cleanup, a tracked root file (agents.md and the other three) is
-# source, not an artifact. No API call; reads no environment variable.
+# (tests/test_review_prepush_test_gate.py checks it). That arm covers only
+# untracked files; as in that script's staging, a tracked path is source
+# when the commit step would commit it: a tracked agents.md,
+# unattended_system_instructions.md or ai_pipeline.md (kept by its artifact
+# cleanup) and a tracked path under .ai/ or .github/ai/ (staged by its
+# `git add -u`, except .ai/.workspace_source_manifest.txt). A tracked
+# pre_assembled_static.txt stays an artifact: the commit step restores it to
+# HEAD. No API call; reads no environment variable.
 review_prepush_test_gate_code_paths()
 {
 	local cp_path
@@ -942,7 +949,11 @@ review_prepush_test_gate_code_paths()
 		case "${cp_path}" in
 			.ai|.ai/*|.github/ai|.github/ai/*|.github/prompts|.github/prompts/*|.github/scripts|.github/scripts/*|ai-memory|ai-memory/*|.codex-workflow-src|.codex-workflow-src/*|.codex-workflow-src-main|.codex-workflow-src-main/*|node_modules|node_modules/*|*/node_modules|*/node_modules/*|pre_assembled_static.txt|unattended_system_instructions.md|ai_pipeline.md|agents.md)
 				case "${cp_path}" in
-					pre_assembled_static.txt|unattended_system_instructions.md|ai_pipeline.md|agents.md)
+					unattended_system_instructions.md|ai_pipeline.md|agents.md)
+						git ls-files --error-unmatch -- "${cp_path}" >/dev/null 2>&1 || continue
+						;;
+					.ai/.workspace_source_manifest.txt) continue ;;
+					.ai/*|.github/ai/*)
 						git ls-files --error-unmatch -- "${cp_path}" >/dev/null 2>&1 || continue
 						;;
 					*) continue ;;
@@ -1415,7 +1426,7 @@ review_prepush_test_gate_main()
 {
 	set +eu
 	set +o pipefail
-	local final initial pr_caused inherited status_line run1 run2 summary root
+	local final initial pr_caused inherited status_line run1 run2 summary root rpg_final_reason=""
 	local rpg_started="${SECONDS}" rpg_step_budget=3300 rpg_editor_reserve=900 rpg_run_wall
 	rpg_phase=review
 	rpg_repair="not needed"
@@ -1525,7 +1536,12 @@ review_prepush_test_gate_main()
 	fi
 	status_line="$(review_prepush_test_gate_py status "${final}")" || status_line="unverified 0 0"
 	read -r final pr_caused inherited <<< "${status_line}"
-	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')"
+	# Issue #10978: when the review-edit guard fired, the final line also
+	# carries reason=repair_reverted_review_edit (appended; fields unchanged).
+	case "${rpg_repair}" in
+		*"reverted (it removed the review edit)"*) rpg_final_reason=" reason=repair_reverted_review_edit" ;;
+	esac
+	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason}"
 	return 0
 }
 

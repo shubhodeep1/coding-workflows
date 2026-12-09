@@ -597,7 +597,7 @@ def test_repair_that_reverts_the_review_edit_keeps_it(tmp_path):
 	final = [line for line in proc.stderr.splitlines() if " initial=" in line and line.startswith("PREPUSH_TEST_GATE ")]
 	assert len(final) == 1
 	assert "outcome=fail initial=fail failures=1" in final[0]
-	assert final[0].endswith("repair=reverted_it_removed_the_review_edit")
+	assert final[0].endswith("repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit")
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "Repair turn: reverted (it removed the review edit)" in text and "Status: **fail**" in text
 	assert "tests/test_a.py" in text
@@ -648,20 +648,26 @@ def test_repair_that_keeps_a_review_code_path_is_kept(tmp_path, case):
 
 
 def test_review_edit_guard_treats_a_tracked_root_file_as_code(tmp_path):
-	# A tracked agents.md is source (the commit step keeps it); an untracked
-	# one is a pipeline artifact the guard ignores.
+	# A tracked agents.md or .ai/ file is source (the commit step keeps or
+	# stages it); an untracked one is a pipeline artifact the guard ignores. A
+	# tracked pre_assembled_static.txt stays an artifact (the commit step
+	# restores it to HEAD), and so does .ai/.workspace_source_manifest.txt.
 	repo, env = _setup(tmp_path, [FAIL, PASS])
 	(repo / "lib" / "a.py").write_text("X = 1\n", encoding="utf-8")
 	(repo / "agents.md").write_text("# agents\n", encoding="utf-8")
 	script = tmp_path / "support" / "scripts" / STEP_SCRIPT.name
 	probe = (f'source <(sed -n "/^review_prepush_test_gate_code_paths()$/,/^}}$/p" "{script}")\n'
-		"printf '%s\\n' agents.md .ai/x.py pre_assembled_static.txt lib/a.py sub/node_modules/x.js | review_prepush_test_gate_code_paths\n")
+		"printf '%s\\n' agents.md .ai/x.py .ai/.workspace_source_manifest.txt pre_assembled_static.txt lib/a.py sub/node_modules/x.js"
+		" | review_prepush_test_gate_code_paths\n")
 	untracked = subprocess.run(["bash", "-c", probe], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
 	assert untracked.stdout.splitlines() == ["lib/a.py"], untracked.stderr
-	_git(repo, "add", "agents.md")
+	(repo / ".ai").mkdir(exist_ok=True)
+	for rel in (".ai/x.py", ".ai/.workspace_source_manifest.txt", "pre_assembled_static.txt"):
+		(repo / rel).write_text("tracked\n", encoding="utf-8")
+	_git(repo, "add", "-f", "agents.md", ".ai/x.py", ".ai/.workspace_source_manifest.txt", "pre_assembled_static.txt")
 	_git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "agents")
 	tracked = subprocess.run(["bash", "-c", probe], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
-	assert tracked.stdout.splitlines() == ["agents.md", "lib/a.py"], tracked.stderr
+	assert tracked.stdout.splitlines() == ["agents.md", ".ai/x.py", "lib/a.py"], tracked.stderr
 
 
 def test_review_edit_artifact_patterns_match_the_commit_step():
@@ -676,7 +682,10 @@ def test_review_edit_artifact_patterns_match_the_commit_step():
 	roots = re.search(r"for _artifact in ([^;\n]+); do", commit)
 	assert roots
 	root_arm = re.search(r"^\s*([a-z_.|]+)\)\s*\n\s*git ls-files --error-unmatch", body, re.M)
-	assert root_arm and set(root_arm.group(1).split("|")) == set(roots.group(1).split())
+	# The commit step restores a tracked pre_assembled_static.txt to HEAD.
+	assert "git restore --source=HEAD --worktree" in commit
+	assert root_arm and set(root_arm.group(1).split("|")) == set(roots.group(1).split()) - {"pre_assembled_static.txt"}
+	assert re.search(r"^\s*\.ai/\*\|\.github/ai/\*\)\s*\n\s*git ls-files --error-unmatch", body, re.M)
 
 
 def test_initial_fail_detail_is_logged_before_the_repair_turn(tmp_path):
