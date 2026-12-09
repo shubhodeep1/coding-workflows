@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_autofix_review_pipeline_contract.py:3856 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `assert len(result[\"pr_issue_comments\"]) == 1` in test_review_collect_pr_metadata_helper_skips_optional_pr_reviews_by_default failed in tests-system-python (16), which turned the aggregate `lint` check red. The test and its helper are untouched by this PR.\n  WHY: The failure is not linked to the diff and looks inherited or flaky. Severity disagrees: openai_gpt-6-luna said MAJOR (confidence 5), and the other two said NIT (confidence 2). The highest severity and confidence are used here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_review_autofix_review_pipeline_contract.py:3856 | severity=NIT | confidence=2\n  PROBLEM: Check run tests-system-python (16) failed on `assert len(result[\"pr_issue_comments\"]) == 1` in final CI run 48173056885. The PR does not touch the helper, the test or the leg-16 step's guard or body, so the failure looks inherited or flaky.\n  WHY: CI stays red on leg 16 whatever this PR changes. The editor should not fix it in this PR. It needs a re-run or a comparison against main, and run 48225312174 had not finished.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_review_autofix_review_pipeline_contract.py:3856 | severity=MAJOR | confidence=5\n  PROBLEM: The check run reports that `result[\"pr_issue_comments\"]` has a length other than 1, failing `tests-system-python (16)` and the aggregate `lint` check. The test and its helper are untouched by this PR.\n  WHY: The assertion fails during the check run and leaves the reported CI checks red.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml (tests-system-python (16) leg, step \"Review autofix review-pipeline plumbing contract test\"); tests/test_review_autofix_review_pipeline_contract.py:3856 | severity=NIT | confidence=2\n  PROBLEM: Final CI run 48173056885 on head 2f6b54f failed tests-system-python (16) with AssertionError at `assert len(result[\"pr_issue_comments\"]) == 1`, which fails the aggregate `lint` check. The test is a subprocess harness with a mocked gh. The PR changed only step guards on legs 11, 6 and 4 plus comments, so the failure has no path through this diff.\n  WHY: It is real red CI on the reviewed head, but it is not introduced by the diff. The editor should confirm whether it reproduces on main or a re-run. Newer run 48225312174 was still queued or in progress, so its result is unknown. No code fix belongs in this PR.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d3162faf46657979d26b6d6cfe77ce1026fdd58188317847c0ae664d1a7df057",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10961,
+    "run_id": "48218008476",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48218008476",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209050319_739953cb4f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10961,
+    "run_id": "48218008476"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T05:03:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
