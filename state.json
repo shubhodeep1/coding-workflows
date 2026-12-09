@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-09T13:29:59Z",
+  "tick_at": "2026-12-09T14:00:09Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -36,7 +36,7 @@
     },
     {
       "current_wave": 2,
-      "integration_ahead_by": "3",
+      "integration_ahead_by": "4",
       "issue_counts": {
         "closed": 0,
         "done": 0,
