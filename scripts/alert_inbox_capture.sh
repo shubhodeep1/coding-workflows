@@ -78,10 +78,20 @@ _alert_inbox_config_path()
 #   capture: capture_enabled is JSON true;
 #   route:   capture_enabled and route_warning_error_to_inbox are JSON true.
 # Both switches must be JSON booleans; anything else is "off".
+# ALERT_INBOX_CAPTURE_OPT_OUT=true (default unset) forces "off" for the
+# caller: a job that runs in this public repository but puts private consumer
+# data (repository names, issue URLs, diagnosis excerpts) in its alerts sets
+# it, so those alerts go to Telegram only and never to the public inbox
+# branch, whose intake can only see the running repository
+# (scripts/workflow_failure_heal_intake.sh). It can only turn capture off.
 # ---------------------------------------------------------------
 alert_inbox_mode()
 {
 	local cfg="" mode="off"
+	if [ "${ALERT_INBOX_CAPTURE_OPT_OUT:-}" = "true" ]; then
+		printf 'off'
+		return 0
+	fi
 	if ! command -v jq >/dev/null 2>&1; then
 		printf 'off'
 		return 0
@@ -197,6 +207,16 @@ alert_inbox_capture()
 			_alert_inbox_log failed repo_mismatch
 			return 1
 		fi
+	fi
+	# The inbox branch lives in the public dispatch repository and the intake
+	# drops every record from another repository (store outcome=skipped
+	# reason=source_not_self). Do not dispatch one: it would only start an
+	# intake runner to discard it, and in route mode an accepted dispatch would
+	# suppress the Telegram fallback, so the alert would reach neither place.
+	repo_lc="$(printf '%s' "${repo}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${repo_lc}" != "$(printf '%s' "${_ALERT_INBOX_DISPATCH_REPO}" | tr '[:upper:]' '[:lower:]')" ]; then
+		_alert_inbox_log failed not_self
+		return 1
 	fi
 
 	local tmp_dir=""

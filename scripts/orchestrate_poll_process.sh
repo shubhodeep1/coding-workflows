@@ -33541,6 +33541,12 @@ run_standalone_stall_recovery() {
   local _std_marker_trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
   local _std_issue_author_trusted="false"
   local _std_marker_any=0
+  # #10835 heal release-wait backstop result for the current candidate.
+  local _std_heal_release_wait="false"
+  local _std_heal_release_marker=""
+  local _std_heal_release_events=""
+  local _std_heal_release_plan=""
+  local _std_heal_release_remove=""
 
   for ((c_idx=0; c_idx<c_count; c_idx++)); do
     issue_num="$(echo "${candidates}" | jq -r ".[${c_idx}].number")"
@@ -33917,6 +33923,102 @@ PY
     if [ -z "${UNBLOCK_TRUSTED_LOGIN:-}" ]; then
       echo "::warning::STANDALONE_STATE_AUTHOR_FILTER issue=${issue_num} outcome=identity_unavailable action=skip" >&2
       continue
+    fi
+    # #10835: the heal parked this item until the consumer's wrapper pin
+    # contains its fix (trusted AI_DEPENDENCY_WAIT_V1 heal fix marker, no
+    # resume yet). The wait label normally removes it from recovery already;
+    # this backstop covers a marker whose label add failed. Reads only the
+    # cached comments (no API call); any error means no skip (today's path).
+    # Python starts only when the marker token is present at all. With
+    # DEPENDENCY_WAIT_RESUME_ENABLED=false every wait is off, so a marker-only
+    # item takes today's recovery path and nothing re-labels it.
+    _std_heal_release_wait="false"
+    _std_heal_release_marker=""
+    if [ "${_security_dependency_resume_enabled}" = "true" ]; then
+      case "${comments_json}" in
+        *AI_DEPENDENCY_WAIT_V1*)
+      _std_heal_release_marker="$(printf '%s' "${comments_json}" | python3 -c '
+import json, sys
+sys.path.insert(0, "scripts")
+from orchestrate_lib import heal_release_wait_pending_marker
+try:
+    comments = json.load(sys.stdin)
+except ValueError:
+    comments = []
+marker = heal_release_wait_pending_marker(comments, sys.argv[1])
+print(json.dumps({"phase": marker.get("phase"), "since": marker.get("since")}) if marker else "")
+' "${UNBLOCK_TRUSTED_LOGIN}" 2>/dev/null || echo "")"
+          ;;
+      esac
+    fi
+    case "${_std_heal_release_marker}" in
+      "{"*) _std_heal_release_wait="true" ;;
+    esac
+    if [ "${_std_heal_release_wait}" = "true" ]; then
+      # #10835: an item that reaches here has the heal marker but not the wait
+      # label. Tell a failed park label add (finish the park so the "Resume
+      # dependency waits" scan, which selects by that label, takes it over)
+      # from a label the pipeline added and a person removed later (the park
+      # comment's manual hand-off: never put it back), with the same
+      # label-events rule as dependency_wait_resume.py _repair_half_park.
+      # §14: one paginated events read and at most one label write, only in
+      # this rare marker-without-label state; no existing call in this loop
+      # reads issue events. An unreadable events list keeps the skip and
+      # writes nothing (the next tick retries).
+      _std_heal_release_events=""
+      _std_heal_release_events="$(gh_retry gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/events?per_page=100" 2>/dev/null)" || _std_heal_release_events=""
+      _std_heal_release_plan="$(printf '%s' "${_std_heal_release_events}" | python3 -c '
+import json, sys
+sys.path.insert(0, "scripts")
+from orchestrate_lib import heal_release_wait_relabel_plan
+try:
+    events = json.loads(sys.stdin.read() or "null")
+except ValueError:
+    events = None
+try:
+    marker = json.loads(sys.argv[2])
+except ValueError:
+    marker = None
+try:
+    labels = json.loads(sys.argv[3])
+except ValueError:
+    labels = []
+action, remove = heal_release_wait_relabel_plan(events, sys.argv[1], marker, labels)
+print(action + (" " + ",".join(remove) if remove else ""))
+' "${UNBLOCK_TRUSTED_LOGIN}" "${_std_heal_release_marker}" "${labels_json:-[]}" 2>/dev/null || echo "unreadable")"
+      _std_heal_release_remove=""
+      case "${_std_heal_release_plan}" in
+        "relabel "*) _std_heal_release_remove="${_std_heal_release_plan#relabel }" ;;
+      esac
+      case "${_std_heal_release_plan}" in
+        released)
+          # Released on purpose: the wait is over, so recovery runs as today.
+          echo "STALL_HEAL_RELEASE_WAIT_RELABEL issue=${issue_num} outcome=released"
+          ;;
+        relabel|"relabel "*)
+          echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"
+          # The park strips the phase's stage labels after its wait label, so
+          # a queued /approved cannot run implement on the old pin: finish that
+          # in the same write. Failure is logged and the skip stands.
+          if [ -n "${_std_heal_release_remove}" ]; then
+            if gh_retry gh issue edit "${issue_num}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:waiting-on-dependency" --remove-label "${_std_heal_release_remove}" >/dev/null 2>&1; then
+              echo "STALL_HEAL_RELEASE_WAIT_RELABEL issue=${issue_num} outcome=labelled"
+            else
+              echo "STALL_HEAL_RELEASE_WAIT_RELABEL issue=${issue_num} outcome=label_failed"
+            fi
+          elif gh_retry gh issue edit "${issue_num}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:waiting-on-dependency" >/dev/null 2>&1; then
+            echo "STALL_HEAL_RELEASE_WAIT_RELABEL issue=${issue_num} outcome=labelled"
+          else
+            echo "STALL_HEAL_RELEASE_WAIT_RELABEL issue=${issue_num} outcome=label_failed"
+          fi
+          continue
+          ;;
+        *)
+          echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"
+          echo "STALL_HEAL_RELEASE_WAIT_RELABEL issue=${issue_num} outcome=events_unreadable"
+          continue
+          ;;
+      esac
     fi
     state_comment_id="$(_extract_standalone_state_comment_id_from_comments "${comments_json}")"
     state_json="$(_extract_standalone_state_json_from_comments "${comments_json}")"

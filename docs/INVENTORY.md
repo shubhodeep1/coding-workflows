@@ -425,6 +425,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/templates/cs_verdict.v1.schema.json` — JSON Schema for the cs_verdict v1 output of `cs_investigate.yml`.
 - `scripts/templates/slot_manifest.schema.json` — Template asset for slot_manifest.schema.json.
 - `scripts/test_and_mark_stable_alt_model_runs.sh` — alt-model wait-timeout diagnosis and repo-wide run-list title match for the test-and-mark-stable.yml `e2e-alt-model-test` job, sourced fail-open from the job's checkout by its wait and capture steps (moved out to keep the workflow at or under the 430,000-byte headroom ceiling; Refs #10303).
+- `scripts/test_and_mark_stable_clarify_negative_wait.sh` — clarify run lookup (workflow name, issue title, event `issues`, created window) and runner-wait deadline extension for the test-and-mark-stable.yml `clarify-rejects-unsolvable-test` job, sourced fail-open from the job's checkout by its capture and wait steps; queue time does not count against the 1500 s budget, capped by `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` (default 2700; Refs #10910).
 - `scripts/tg_helpers.sh` — tg_helpers.sh — Telegram message tracking & cleanup helpers.
 - `scripts/transcript_archive.sh` — transcript_archive.sh — fail-open JSON archive helper for captured phase output.
 - `scripts/truncate_to_utf8_byte_cap.py` — Truncate stdin to a UTF-8 byte cap on a codepoint boundary.
