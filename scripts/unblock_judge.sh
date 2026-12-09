@@ -205,7 +205,7 @@
 # A `heal_report` op (harness routing): one actions/runs listing and one
 # repository_dispatch to shubhodeep1/coding-workflows; a `hold_request` op:
 # one comment on the tracking issue.
-# CONSIST-001: the identity, item, item re-check, item comments, cited-run
+# CONSIST-001: the identity, item, item re-check, delivered-hold item re-check (#10881), item comments, cited-run
 # chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head protection (#10383) reads go through gh_retry, so after a transient error (5xx, connection
 # reset) one of them may be attempted up to GH_RETRY_MAX_ATTEMPTS times in
 # total, with capped rate-limit waits. Permanent errors and every write still
@@ -267,7 +267,8 @@ if [ -f "${SUPPORT_DIR}/scripts/label_helpers.sh" ]; then
 fi
 # CONSIST-001: retry transient GitHub errors (5xx, connection reset) on the
 # judge's read-only GETs the same way the poller paths do. gh_retry wraps only
-# the comments, identity, item-metadata, item re-check, cited-run and
+# the comments, identity, item-metadata, item re-check, delivered-hold item
+# re-check (#10881), cited-run and
 # chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head
 # protection (#10383, `repos/<repo>/branches/<head>`) reads;
 # writes (comment POSTs, label POST/DELETE, PATCH, issue creation, dispatches)
@@ -4225,15 +4226,16 @@ ${met_hold_line}" >/dev/null 2>&1; then
 					# The fresh labels also gate the close scope (ai:check-triage or
 					# ai:orchestrator-managed added meanwhile keep the item open).
 					local delivered_recheck_stop="" delivered_recheck_read="false"
-					if gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null \
-						&& jq -e '(.state | type) == "string"' "${RUNTIME_DIR}/item_recheck.json" >/dev/null 2>&1; then
+					# Own file (#10881): the CONSIST-001 gh_retry list names each wrapped read once.
+					if gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_delivered_recheck.json" 2>/dev/null \
+						&& jq -e '(.state | type) == "string"' "${RUNTIME_DIR}/item_delivered_recheck.json" >/dev/null 2>&1; then
 						delivered_recheck_read="true"
-						if [ "$(jq -r '.state // ""' "${RUNTIME_DIR}/item_recheck.json" 2>/dev/null)" = "open" ] \
+						if [ "$(jq -r '.state // ""' "${RUNTIME_DIR}/item_delivered_recheck.json" 2>/dev/null)" = "open" ] \
 							&& jq -e '[.labels[]?.name] | index("ai:check-triage") == null and index("ai:orchestrator-managed") == null' \
-								"${RUNTIME_DIR}/item_recheck.json" >/dev/null 2>&1; then
+								"${RUNTIME_DIR}/item_delivered_recheck.json" >/dev/null 2>&1; then
 							local delivered_stop_json=""
 							if delivered_stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
-								--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_recheck.json")" 2>/dev/null)"; then
+								--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_delivered_recheck.json")" 2>/dev/null)"; then
 								delivered_recheck_stop="$(jq -r '.stop // ""' <<< "${delivered_stop_json}" 2>/dev/null || true)"
 							elif [ "$(jq -r '.error // ""' <<< "${delivered_stop_json}" 2>/dev/null || true)" != "no block label on this item" ]; then
 								# Like the `close` recheck: only the ledger's own "no block label"
