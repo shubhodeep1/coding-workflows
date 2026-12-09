@@ -187,11 +187,14 @@
 # For an ai:workflow-heal issue (Q148, unblock_heal_already_fixed): the
 # repository's heal issues (paginated), one re-issue search, and at most three
 # closed-PR reads for the fix branches of matching siblings.
+# For an issue whose newest trusted wait is a pending heal release wait
+# (#11007, unblock_heal_release_wait_skip): one paginated `issues/<n>/events`
+# read, only when the marker is pending and ai:waiting-on-dependency is absent.
 # A `heal_report` op (harness routing): one actions/runs listing and one
 # repository_dispatch to shubhodeep1/coding-workflows; a `hold_request` op:
 # one comment on the tracking issue.
 # CONSIST-001: the identity, item, item re-check, item comments, cited-run
-# chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head protection (#10383) reads go through gh_retry, so after a transient error (5xx, connection
+# chain-title (a trusted PR's `ai/issue-<n>` issue), fix-up head protection (#10383) and heal release wait events (#11007) reads go through gh_retry, so after a transient error (5xx, connection
 # reset) one of them may be attempted up to GH_RETRY_MAX_ATTEMPTS times in
 # total, with capped rate-limit waits. Permanent errors and every write still
 # make one attempt.
@@ -207,6 +210,8 @@
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=review_editor_path_excluded path=
 #      UNBLOCK_JUDGE item= op=ci_owner outcome= reason=|pr=
 #      UNBLOCK_JUDGE item= op=heal_already_fixed outcome=closed|judge|skip sibling= pr= status=|reason=
+#      UNBLOCK_JUDGE item= op=heal_release_wait outcome=skip reason=pending|events_unavailable phase=
+#      UNBLOCK_JUDGE item= op=heal_release_wait outcome=judge reason=released|support_missing
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=nothing_to_implement outcome=closed|skip reason=comment_failed|label_failed|close_failed
 #        (fixup=none on the #9946 no-wait path)
 #      UNBLOCK_JUDGE item= kind= stop= fixup=none op=nothing_to_implement outcome=skip reason=verify_failed
@@ -247,7 +252,8 @@ fi
 # judge's read-only GETs the same way the poller paths do. gh_retry wraps only
 # the comments, identity, item-metadata, item re-check, cited-run and
 # chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head
-# protection (#10383, `repos/<repo>/branches/<head>`) reads;
+# protection (#10383, `repos/<repo>/branches/<head>`) and heal release wait
+# events (#11007, `repos/<repo>/issues/<n>/events`) reads;
 # writes (comment POSTs, label POST/DELETE, PATCH, issue creation, dispatches)
 # stay single-attempt on purpose. gh_helpers.sh has a load guard, so this is a
 # no-op when label_helpers.sh already sourced it. A missing or unsourceable
@@ -3050,6 +3056,115 @@ unblock_protected_context_merge()
 	return 1
 }
 
+# Issue #11007: an issue whose newest trusted wait is a pending heal
+# `already-fixed` release wait (orchestrate_lib.heal_release_wait_pending_marker:
+# an AI_DEPENDENCY_WAIT_V1 fix marker from the pipeline login, no later
+# resume, switch-off or trusted /approved|/answer|/reclarify, and `since`
+# within DEPENDENCY_WAIT_ESCALATE_DAYS, default 7) is not judged: the
+# consumer's wrapper pin lacks the fix, so an operator_step or a fix-up would
+# only run implement on the old pin again. Returns 0 (skip, nothing written)
+# or 1 (judge as before). The wait label released on purpose
+# (heal_release_wait_relabel_plan `released`, the stall-recovery rule) and an
+# escalated wait past the age limit keep today's behaviour.
+# API budget: no read when the wait label is on; one paginated
+# `issues/<n>/events` read (gh_retry) only when the marker is pending and the
+# label is absent. A failed import fails open (judge); an unreadable events
+# read on a pending marker skips (bounded by the helper's age limit).
+# Log: UNBLOCK_JUDGE item= op=heal_release_wait outcome=skip reason=pending|events_unavailable phase=
+#      UNBLOCK_JUDGE item= op=heal_release_wait outcome=judge reason=released|support_missing
+unblock_heal_release_wait_check()
+{
+	local events_file="${1:-}"
+	unblock_py - "${SUPPORT_DIR}/scripts" "${RUNTIME_DIR}/item_comments.json" "${RUNTIME_DIR}/labels.json" \
+		"${UNBLOCK_LOGIN}" "$(unblock_now)" "${events_file}" 2>/dev/null <<'PY'
+import json
+import sys
+from datetime import datetime, timezone
+
+scripts, comments_path, labels_path, login, now_raw, events_path = sys.argv[1:7]
+sys.path.insert(0, scripts)
+from orchestrate_lib import HEAL_RELEASE_WAIT_LABEL, heal_release_wait_pending_marker, heal_release_wait_relabel_plan
+
+now = datetime.fromisoformat(now_raw.replace("Z", "+00:00"))
+if now.tzinfo is None:
+	now = now.replace(tzinfo=timezone.utc)
+with open(comments_path, encoding="utf-8") as handle:
+	comments = json.load(handle)
+with open(labels_path, encoding="utf-8") as handle:
+	labels = json.load(handle)
+# No max_age_days: DEPENDENCY_WAIT_ESCALATE_DAYS bounds the skip (#11007 Q1=A).
+marker = heal_release_wait_pending_marker(comments, login, now)
+if marker is None:
+	print("none -")
+	sys.exit(0)
+phase = marker.get("phase") if marker.get("phase") in ("implement", "plan") else "unknown"
+if events_path:
+	try:
+		with open(events_path, encoding="utf-8") as handle:
+			events = json.load(handle)
+	except (OSError, ValueError):
+		events = None
+	decision, _strip = heal_release_wait_relabel_plan(events, login, marker, labels)
+	print(f"{decision} {phase}")
+elif isinstance(labels, list) and HEAL_RELEASE_WAIT_LABEL in labels:
+	# Empty events: only the label rule (the item moved to another phase) can release it.
+	decision, _strip = heal_release_wait_relabel_plan([], login, marker, labels)
+	print(f"{'released' if decision == 'released' else 'pending'} {phase}")
+else:
+	print(f"need_events {phase}")
+PY
+}
+
+unblock_heal_release_wait_skip()
+{
+	local result decision phase events_file="${RUNTIME_DIR}/item_events.json"
+	# Cheap pre-check: no trusted comment mentions the wait marker, nothing to do.
+	jq -e --arg login "${UNBLOCK_LOGIN}" 'type == "array" and any(.[];
+		((.user.login // "") | ascii_downcase) == ($login | ascii_downcase)
+		and ((.body // "") | type == "string" and contains("AI_DEPENDENCY_WAIT_V1")))' \
+		"${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1 || return 1
+	result="$(unblock_heal_release_wait_check "" || true)"
+	read -r decision phase <<< "${result}"
+	if [ "${decision:-}" = "need_events" ]; then
+		# §14 audit (#11007): this read departs from the issue's "no new
+		# per-item API call" on purpose. The calls already in this path were
+		# checked: the item read (item.json / labels.json) has only the current
+		# labels, and the item comments read has no label history. Neither can
+		# tell a deliberate removal of the wait label (heal_release_wait_relabel_plan
+		# `released`, AC2) from a park whose label add failed. The read runs only
+		# with a pending marker and the wait label absent; with the label on,
+		# the label rule decides without any read.
+		if ! gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s 'add // []' > "${events_file}" 2>/dev/null \
+			|| ! jq -e 'type == "array"' "${events_file}" >/dev/null 2>&1; then
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=skip reason=events_unavailable phase=${phase:-unknown}"
+			return 0
+		fi
+		result="$(unblock_heal_release_wait_check "${events_file}" || true)"
+		read -r decision phase <<< "${result}"
+	fi
+	case "${decision:-}" in
+		none)
+			return 1
+			;;
+		pending|relabel)
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=skip reason=pending phase=${phase:-unknown}"
+			return 0
+			;;
+		unreadable)
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=skip reason=events_unavailable phase=${phase:-unknown}"
+			return 0
+			;;
+		released)
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=judge reason=released"
+			return 1
+			;;
+		*)
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=judge reason=support_missing"
+			return 1
+			;;
+	esac
+}
+
 unblock_main()
 {
 	local now stop_json fp verdict_name round marker_line comment_body terminal ops_file wait
@@ -3088,6 +3203,11 @@ unblock_main()
 	fi
 	if ! unblock_fetch_comments "${ITEM}" "${RUNTIME_DIR}/item_comments.json"; then
 		unblock_log "item=${ITEM} outcome=skip reason=comments_unavailable"
+		return 0
+	fi
+	# Issue #11007: a pending heal release wait gets no verdict, fix-up or
+	# operator step (before the fix-up follow-up, holds and the model call).
+	if [ "${ITEM_KIND}" = "issue" ] && unblock_heal_release_wait_skip; then
 		return 0
 	fi
 

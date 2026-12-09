@@ -1929,6 +1929,13 @@ if method == "GET" and endpoint == "repos/o/r/issues/7" and not jq:
 			sys.exit(1)
 		if os.environ.get("FAKE_GH_ITEM_RECHECK"):
 			done(os.environ["FAKE_GH_ITEM_RECHECK"])
+# #11007: the heal release wait's events read (one page, --paginate piped to jq -s).
+if method == "GET" and endpoint.startswith("repos/o/r/issues/") and "/events?" in endpoint:
+	state.setdefault("event_reads", []).append(endpoint)
+	if os.environ.get("FAKE_GH_FAIL_EVENTS"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(os.environ.get("FAKE_GH_ITEM_EVENTS", "[]"))
 if endpoint.startswith("repos/o/r/issues/"):
 	number = endpoint.rsplit("/", 1)[1]
 	issue = state["issues"].get(number, {})
@@ -2054,7 +2061,7 @@ def test_comment_post_stays_single_attempt_on_a_transient_error(tmp_path: Path) 
 
 
 def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
-	"""CONSIST-001: the helper source, the pass-through fallback and the seven wrapped reads."""
+	"""CONSIST-001: the helper source, the pass-through fallback and the eight wrapped reads."""
 	text = JUDGE.read_text(encoding="utf-8")
 	assert 'if [ -f "${SUPPORT_DIR}/scripts/gh_helpers.sh" ]; then' in text
 	assert 'source "${SUPPORT_DIR}/scripts/gh_helpers.sh" >/dev/null 2>&1 || true' in text
@@ -2068,11 +2075,13 @@ def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${BASH_REMATCH[1]}" --jq \'(.title // "") | .[0:400]\'',
 		# #10383: the fix-up head's branch protection.
 		'gh_retry gh api "repos/${REPOSITORY}/branches/${head_uri}" --jq \'.protected\'',
+		# #11007: the heal release wait's events, only with a pending marker and no wait label.
+		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s \'add // []\'',
 	):
 		assert text.count(read) == 1, read
-	# The list above is exhaustive: an eighth wrapped read must be added to it
+	# The list above is exhaustive: a ninth wrapped read must be added to it
 	# and to the CONSIST-001 header comments.
-	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == 7
+	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == 8
 	for line in text.splitlines():
 		if "gh_retry" in line:
 			for write in ("-X POST", "-X PATCH", "-X DELETE", "/dispatches", "-f body="):
@@ -8844,3 +8853,83 @@ def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
 def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
 	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
 	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow
+
+
+# --- issue #11007: a pending heal release wait is not judged -----------------
+
+HEAL_WAIT_OPERATOR_VERDICT = {"verdict": "operator_step", "reason": "r", "instructions": "gate it",
+	"placeholder": "NIGHTLY_TOKEN_UNSET_OPERATOR_STEP", "operator_instructions": "set the secret"}
+
+
+def _heal_wait_marker(since: str = "2026-10-03T12:00:00Z", login: str = BOT, phase: str = "implement") -> dict:
+	payload = {"kind": "release", "repo": "shubhodeep1/coding-workflows", "fix_sha": "f" * 40, "phase": phase,
+		"pin": "a" * 40, "since": since, "source": "heal_already_fixed"}
+	body = f"Waiting on release: fix `{'f' * 12}` is on `stable`.\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+	return _comment(body, login, since)
+
+
+def _heal_wait_item(*labels: str) -> dict:
+	return dict(ISSUE, labels=[{"name": name} for name in labels])
+
+
+def _assert_nothing_written(state: dict) -> None:
+	assert state["created"] == [] and state["comments"] == []
+	assert state["labels_added"] == [] and state["labels_removed"] == [] and state["patched"] == []
+
+
+def test_pending_heal_release_wait_gets_no_operator_step(tmp_path: Path) -> None:
+	# fun-token-multi-chain #994-#996: ai:needs-human on a heal park whose pin lacks the fix.
+	item = _heal_wait_item("ai:needs-human", "ai:waiting-on-dependency")
+	result, state = _judge(tmp_path, item, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "UNBLOCK_JUDGE item=7 op=heal_release_wait outcome=skip reason=pending phase=implement" in result.stdout
+	assert "verdict=operator_step" not in result.stdout
+	_assert_nothing_written(state)
+	# The wait label is on: no events read.
+	assert state.get("event_reads", []) == []
+
+
+def test_heal_release_wait_released_label_keeps_todays_judge(tmp_path: Path) -> None:
+	events = [
+		{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": BOT}, "created_at": "2026-10-03T12:00:05Z"},
+		{"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "alice"}, "created_at": "2026-10-04T08:00:00Z"},
+	]
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT,
+		FAKE_GH_ITEM_EVENTS=json.dumps(events))
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=judge reason=released" in result.stdout
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
+	assert state["event_reads"] == ["repos/o/r/issues/7/events?per_page=100"]
+
+
+def test_heal_release_wait_without_label_or_removal_is_skipped(tmp_path: Path) -> None:
+	# The park's label add failed: no removal event, so the wait still holds.
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=skip reason=pending phase=implement" in result.stdout
+	assert len(state["event_reads"]) == 1
+	_assert_nothing_written(state)
+
+
+def test_heal_release_wait_unreadable_events_skip(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT, FAKE_GH_FAIL_EVENTS="1")
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=skip reason=events_unavailable phase=implement" in result.stdout
+	_assert_nothing_written(state)
+
+
+@pytest.mark.parametrize("comments", [
+	# Older than DEPENDENCY_WAIT_ESCALATE_DAYS (default 7): today's behaviour (#11007 Q1=A).
+	[_heal_wait_marker(since="2026-09-20T12:00:00Z")],
+	# A forged marker from another login.
+	[_heal_wait_marker(login="mallory")],
+	# A later trusted /approved hands the wait off.
+	[_heal_wait_marker(), _comment("/approved", BOT, "2026-10-04T09:00:00Z")],
+])
+def test_heal_release_wait_ended_or_untrusted_keeps_todays_judge(tmp_path: Path, comments: list) -> None:
+	item = _heal_wait_item("ai:blocked", "ai:waiting-on-dependency")
+	result, state = _judge(tmp_path, item, comments, verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait" not in result.stdout
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
+	assert state.get("event_reads", []) == []
