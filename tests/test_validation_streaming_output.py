@@ -20,7 +20,9 @@ These tests pin that:
 - skip_tests entries are matched after the same leading/trailing whitespace
   trimming as custom_tests commands (issue #10859);
 - plain CUSTOM_TESTS / SKIP_TESTS values reach the decoder as one env string,
-  not spliced into JSON, so tab, quote and backslash padding survive (#10864).
+  not spliced into JSON, so tab, quote and backslash padding survive (#10864);
+- a plain value holding CR/LF is refused, and the rendered plain CUSTOM_TESTS
+  default reaches the runner byte-exact through load_env_file (#10871).
 """
 
 from __future__ import annotations
@@ -116,6 +118,10 @@ def test_driver_pipeline_streams_and_keeps_the_exit_status(source: Path) -> None
 
 
 def _render(family: str, out: Path) -> Path:
+	return _render_manifest(FIXTURES / f"{family}.yml", out)
+
+
+def _render_manifest(manifest: Path, out: Path) -> Path:
 	# The renderer needs PyYAML, jinja2 and jsonschema. CI installs them
 	# (ci.yml); the credential-free pre-push gate container does not. Skip per
 	# test there, the same pattern as test_render_validation_templates_env_overrides.py.
@@ -126,7 +132,7 @@ def _render(family: str, out: Path) -> Path:
 	result = subprocess.run(
 		[
 			"python3", str(RENDERER),
-			"--manifest", str(FIXTURES / f"{family}.yml"),
+			"--manifest", str(manifest),
 			"--schema", str(SCHEMA),
 			"--templates-root", str(TEMPLATES_ROOT),
 			"--output-root", str(out),
@@ -329,6 +335,69 @@ def test_repo_checks_json_var_wins_over_plain_var() -> None:
 	assert "# ran-skipped-cmd" in lines, lines
 	# A non-empty CUSTOM_TESTS_JSON wins, so the plain CUSTOM_TESTS never runs.
 	assert "# plain-must-not-run" not in lines, lines
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r"], ids=["lf", "cr"])
+@pytest.mark.parametrize("plain_var", ["CUSTOM_TESTS", "SKIP_TESTS"])
+def test_repo_checks_plain_vars_refuse_line_breaks(plain_var: str, separator: str) -> None:
+	# A line break in a plain value would be split into several commands or skip
+	# entries by the newline-delimited read; it is refused instead (issue #10871).
+	plain_values = {"CUSTOM_TESTS": "echo ran-plain-cmd", "SKIP_TESTS": ""}
+	plain_values[plain_var] = f"echo ran-split-a{separator}echo ran-split-b"
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": "",
+			"SKIP_TESTS_JSON": "",
+			**plain_values,
+		})
+		ran_any = (root / "logs" / "repo_check_1.log").exists()
+	assert result.returncode != 0, result.stdout + result.stderr
+	assert f"invalid {plain_var}" in result.stderr, result.stderr
+	assert "ran-split" not in result.stdout, result.stdout
+	assert "ran-plain-cmd" not in result.stdout, result.stdout
+	assert "repo check 1 started" not in result.stdout, result.stdout
+	assert not ran_any
+
+
+def _driver_load_env_file_for_streaming_test() -> str:
+	driver_text = DRIVER.read_text(encoding="utf-8")
+	start = driver_text.index("load_env_file()\n{")
+	end = driver_text.index("\n}\n", start)
+	return driver_text[start : end + 3]
+
+
+def test_repo_checks_rendered_plain_default_reaches_runner_byte_exact() -> None:
+	# With CUSTOM_TESTS_JSON overridden to "", the runner falls back to the
+	# generated plain CUSTOM_TESTS default from validate.env. load_env_file never
+	# unescapes, so that default must be written byte-exact (issue #10871).
+	yaml = pytest.importorskip("yaml", reason="PyYAML is required to write the manifest")
+	manifest = yaml.safe_load((FIXTURES / "python-mongo-repo-checks.yml").read_text(encoding="utf-8"))
+	manifest["custom_tests"] = ['echo "ran-plain-cmd"']
+	manifest["env_overrides"] = {"CUSTOM_TESTS_JSON": "", "SKIP_TESTS_JSON": ""}
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		manifest_path = root / "validate.yml"
+		manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+		script = _render_manifest(manifest_path, root / "out")
+		harness = (
+			"set -euo pipefail\n"
+			+ _driver_load_env_file_for_streaming_test()
+			+ 'load_env_file "$1"\nexec bash "$2"\n'
+		)
+		env = {
+			"PATH": _fake_docker_path(root),
+			"HOME": str(root),
+			"LOG_DIR": str(root / "logs"),
+		}
+		result = subprocess.run(
+			["bash", "-c", harness, "harness", str(root / "out" / "validate.env"), str(script)],
+			cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False,
+		)
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "# ran-plain-cmd" in lines, lines
+	assert 'ok 1 - repo check command: echo "ran-plain-cmd"' in lines, lines
 
 
 def main() -> int:

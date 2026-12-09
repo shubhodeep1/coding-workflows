@@ -220,6 +220,9 @@ if [ -n "${SVB_REASON:-}" ]; then
     SCOPE_TG_COUNT_LABEL="non-code staged paths"
     SCOPE_TG_TRAILER="The alert behind this remediation is not fixed. Decide in the issue whether it needs a code change."
   fi
+  # Issue #10935: every scope reason drops ai:implementing, so removing
+  # ai:scope-blocked leaves the issue with no phase label.
+  SCOPE_PHASE_RESTORE_HINT="Removing \`ai:scope-blocked\` leaves this issue with no phase label. Add \`ai:awaiting-approval\` back before posting \`/approved\`. A trusted \`/approved\` on an issue with no phase label restores it automatically only when a trusted implementation plan is already on the issue."
   # Builds and posts the one rejection comment; its last line is the
   # ai:guard-rejection:v1 marker.
   scope_post_guard_comment() {
@@ -246,6 +249,8 @@ if [ -n "${SVB_REASON:-}" ]; then
         echo
       fi
       echo "${SCOPE_REDISPATCH_HINT}"
+      echo
+      echo "${SCOPE_PHASE_RESTORE_HINT}"
       if [ "${SVB_REASON}" = "scope-lock-label" ]; then
         guard_rejection_marker scope-lock "${SVB_REASON}" "${SVB_FILES}" "${SVB_COUNT}" || true
       elif [ "${SVB_REASON}" = "out-of-scope" ]; then

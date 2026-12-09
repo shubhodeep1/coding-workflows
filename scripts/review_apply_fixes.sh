@@ -1167,6 +1167,9 @@ review_unreachable_followup_sync() {
     # ru_find_jq already identify the issue exactly.
     if ru_gh_out="$(gh_retry gh issue list --repo "${ru_repo}" --state open --limit 100 --json number,title,body --jq "${ru_find_jq}" 2>/dev/null)"; then
       ru_followup="$(printf '%s\n' "${ru_gh_out}" | grep -E '^[1-9][0-9]{0,9}$' | head -n 1 || true)"
+      # Diagnostic (§8): fun-token-multi-chain PR #999 opened a second follow-up
+      # although an open one matched; record what the title+marker lookup saw.
+      echo "review_unreachable_followup lookup_hit=${ru_followup:-none} pr=${ru_pr}"
     elif [ -n "${ru_orphan_mark}" ]; then
       ru_skip_create=1
       ru_outcome="orphan"

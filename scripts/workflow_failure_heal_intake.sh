@@ -304,6 +304,10 @@ type gh_api_json_to_file >/dev/null 2>&1 || gh_api_json_to_file()
 	shift
 	"$@" > "${_gh_api_json_outfile}"
 }
+# This job runs in the public coding-workflows repository, but its alerts carry
+# consumer data (repository names, issue URLs, diagnosis excerpts). Keep them
+# off the public alert inbox branch: Telegram only (scripts/alert_inbox_capture.sh).
+export ALERT_INBOX_CAPTURE_OPT_OUT="true"
 source scripts/tg_helpers.sh 2>/dev/null || true
 type tg_send_msg >/dev/null 2>&1 || tg_send_msg() { :; }
 source scripts/label_helpers.sh 2>/dev/null || true
@@ -552,6 +556,21 @@ _pf()
 	jq -r "$1" "${PAYLOAD_FILE}"
 }
 SOURCE_REPO="$(_pf '.source_repo')"
+# The inbox opt-out above covers reports about consumer repositories. A report
+# whose source is this public repository carries only this repository's data,
+# so its alerts are captured as before (alert_inbox_mode reads the variable on
+# every call). The invalid-payload alert above, sent before the source is
+# known, stays opted out. An alert_triage report always names this repository
+# as its source and carries the alerting repository in alert_source_repo
+# (scripts/alert_triage.py build_heal_payload); it is cleared only when that is
+# this repository too, so the clear never depends on the store-side guard alone.
+if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then
+	_heal_alert_source_repo="$(_pf '.alert_source_repo // ""')"
+	if [ "$(_pf '.source_kind')" != "alert_triage" ] || [ "${_heal_alert_source_repo,,}" = "${SELF_REPO,,}" ]; then
+		unset ALERT_INBOX_CAPTURE_OPT_OUT
+	fi
+	unset _heal_alert_source_repo
+fi
 SOURCE_KIND="$(_pf '.source_kind')"
 ISSUE_NUMBER="$(_pf '.issue_number // ""')"
 ISSUE_TITLE="$(_pf '.issue_title // ""')"
@@ -5830,13 +5849,92 @@ case "${CLASSIFICATION}" in
 			echo
 			echo "<details><summary>Automated diagnosis</summary>"
 			echo
-			cat "${DIAG_FILE}"
+			# #10835: defang dependency-wait marker tokens in the model's text, so
+			# this trusted comment never carries a wait marker the poller reads.
+			sed 's/AI_DEPENDENCY_WAIT/AI-DEPENDENCY-WAIT/g' "${DIAG_FILE}"
 			echo
 			echo "</details>"
 			echo
 			echo "Heal intake run: ${RUN_URL}"
 		} > "${RUNTIME_DIR}/source_comment.md"
 		_comment_on_source "${RUNTIME_DIR}/source_comment.md"
+		# #10835: park the consumer item in ai:waiting-on-dependency while its
+		# wrapper pin lacks the fix, so stall recovery stops re-approving a run
+		# that cannot pass before the next wrapper sync; the poller's "Resume
+		# dependency waits" scan replies /approved (or /answer) once the pin
+		# contains the fix. Fail open: any skip or helper failure is logged and
+		# the intake carries on exactly as before.
+		ALREADY_FIXED_NEWEST="$(jq -r '.newest_commit // ""' "${ALREADY_FIXED_CHECK_FILE:-/dev/null}" 2>/dev/null || echo "")"
+		ALREADY_FIXED_PARK_HELPER="$(dirname "${HEAL_PY}")/dependency_wait_resume.py"
+		ALREADY_FIXED_PARK_SKIP=""
+		# The phase of the diagnosed run (consumer wrapper names, see
+		# workflow-templates/ai-implement.yml / ai-plan.yml): the helper parks
+		# only when the item's live labels still match it.
+		ALREADY_FIXED_PARK_PHASE=""
+		# Run ids of the diagnosed failure: the helper clears a stall-exhaustion
+		# or breaker ai:needs-human only when that comment lists one of them.
+		ALREADY_FIXED_PARK_RUN_IDS=""
+		if [ "${SOURCE_KIND}" = "phase_failure" ]; then
+			# verify-phase-provenance already bound failure_reason and the current
+			# run (run_refs[0]) to the consumer's wrapper path: use those, never a
+			# display name, and only the current run (the one diagnosed).
+			case "${FAILURE_REASON:-}" in
+				implement_failed) ALREADY_FIXED_PARK_PHASE="implement" ;;
+				plan_failed) ALREADY_FIXED_PARK_PHASE="plan" ;;
+			esac
+			ALREADY_FIXED_PARK_RUN_IDS="${PHASE_RUN_ID:-}"
+		else
+			case "${PAYLOAD_WORKFLOW_NAME:-}" in
+				"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
+				"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
+			esac
+			if [ -z "${ALREADY_FIXED_PARK_PHASE}" ]; then
+				case "${FIRST_WORKFLOW_NAME:-}" in
+					"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
+					"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
+				esac
+			fi
+			# Only the runs whose logs fed the diagnosis (rejected and runner-lost
+			# runs never reach the summaries), not every payload run reference.
+			ALREADY_FIXED_PARK_RUN_IDS="$(jq -r '[.[]?.run_id | tostring | select(test("^[1-9][0-9]{0,19}$"))] | unique | .[:20] | join(",")' "${SUMMARIES_FILE:-/dev/null}" 2>/dev/null || echo "")"
+		fi
+		[[ "${ALREADY_FIXED_PARK_RUN_IDS}" =~ ^[0-9,]{0,500}$ ]] || ALREADY_FIXED_PARK_RUN_IDS=""
+		if [ "${SOURCE_REPO}" = "${SELF_REPO}" ]; then
+			ALREADY_FIXED_PARK_SKIP="self_repo"
+		elif [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			ALREADY_FIXED_PARK_SKIP="release_blocker"
+		elif ! [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+			ALREADY_FIXED_PARK_SKIP="no_issue_number"
+		elif ! [[ "${WRAPPER_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || [ "${PROGRESS_SHA}" != "${WRAPPER_SHA}" ]; then
+			ALREADY_FIXED_PARK_SKIP="no_wrapper_pin"
+		elif [ "${PROGRESS_BRANCH}" != "stable" ]; then
+			# The park waits for a wrapper sync to stable; a fix found on another
+			# heal target branch (WORKFLOW_HEAL_TARGET_BRANCH) is not on stable.
+			ALREADY_FIXED_PARK_SKIP="target_not_stable"
+		elif [ -z "${ALREADY_FIXED_PARK_PHASE}" ]; then
+			ALREADY_FIXED_PARK_SKIP="phase_unknown"
+		elif [ "${REPORT_AUTH}" = "reconstructed" ]; then
+			ALREADY_FIXED_PARK_SKIP="reconstructed"
+		elif [ "${VALIDATION_ROUTE_ARMED}" = "true" ]; then
+			ALREADY_FIXED_PARK_SKIP="validation_route"
+		elif ! [[ "${ALREADY_FIXED_NEWEST}" =~ ^[0-9a-f]{40}$ ]]; then
+			ALREADY_FIXED_PARK_SKIP="fix_unknown"
+		elif [ ! -f "${ALREADY_FIXED_PARK_HELPER}" ] || [ -L "${ALREADY_FIXED_PARK_HELPER}" ]; then
+			ALREADY_FIXED_PARK_SKIP="helper_missing"
+		fi
+		if [ -n "${ALREADY_FIXED_PARK_SKIP}" ]; then
+			log "already_fixed_park status=skipped reason=${ALREADY_FIXED_PARK_SKIP} source=${SOURCE_LABEL} fp=${FP}"
+		else
+			ALREADY_FIXED_PARK_OUT="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${ALREADY_FIXED_PARK_HELPER}" park-release-fix \
+				--repo "${SOURCE_REPO}" --issue-number "${ISSUE_NUMBER}" --fix-sha "${ALREADY_FIXED_NEWEST}" --run-url "${RUN_URL}" \
+				--failed-phase "${ALREADY_FIXED_PARK_PHASE}" --run-ids "${ALREADY_FIXED_PARK_RUN_IDS}" \
+				2>"${RUNTIME_DIR}/already_fixed_park.err" | tail -n 1 || true)"
+			ALREADY_FIXED_PARK_STATUS="$(printf '%s' "${ALREADY_FIXED_PARK_OUT}" | jq -r '.status // "error"' 2>/dev/null || echo error)"
+			[[ "${ALREADY_FIXED_PARK_STATUS}" =~ ^[a-z_]{1,32}$ ]] || ALREADY_FIXED_PARK_STATUS="error"
+			# The helper's own DEPENDENCY_WAIT_PARK line (sanitized tokens only).
+			grep -E '^DEPENDENCY_WAIT_PARK ' "${RUNTIME_DIR}/already_fixed_park.err" 2>/dev/null | head -n 5 || true
+			log "already_fixed_park status=${ALREADY_FIXED_PARK_STATUS} fix=${ALREADY_FIXED_NEWEST:0:12} source=${SOURCE_LABEL} fp=${FP}"
+		fi
 		SUMMARY_LINE="$(sed -n '/^## Summary/,/^## /p' "${DIAG_FILE}" | sed '1d;/^## /d' | tr '\n' ' ' | head -c 400)"
 		log "no_issue classification=${CLASSIFICATION} fixed_by=${ALREADY_FIXED_COMMITS} branch=${PROGRESS_BRANCH} source=${SOURCE_LABEL} fp=${FP}"
 		if [ "${SOURCE_KIND}" = "release_blocker" ]; then

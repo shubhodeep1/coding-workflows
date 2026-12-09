@@ -3572,7 +3572,9 @@ _mt_merge_lease_pr_ready_cached()
 # and 1 label DELETE. Plus one cached `GET user`.
 # Fail-open: never merges on an unreadable state; logs and leaves the label.
 # Log: FINAL_CI_MERGE_RESUME pr=<n> head=<sha> outcome=auto_merge_enabled|
-# waiting|deferred|dropped|failed reason=<token>; the auto_merge_enabled line
+# waiting|deferred|dropped|failed reason=<token> (dropped with
+# reason=no_named_ci_configured hands a base without a named CI check back to
+# the review path); the auto_merge_enabled line
 # and the auto_merge_refused warning end with method=squash|merge.
 _mt_final_ci_merge_resume()
 {
@@ -3687,6 +3689,15 @@ _mt_final_ci_merge_resume()
 		# Resume only on a named required CI check that exists and passed: a
 		# base whose wait would read "no check-runs" as green is left to the
 		# review path, which polls a grace period first.
+		# A base with no named CI check configured (ci_state=disabled) can
+		# never reach "success" here, so hand the PR back to the review path
+		# now instead of waiting forever (incident: fun-token-multi-chain
+		# PR #1029 sat labelled from 02:51 to 08:48 on 2026-12-08).
+		if [ "${PR_CHECKS_LAST_CI_STATE:-}" = "disabled" ]; then
+			_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
+			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=no_named_ci_configured"
+			continue
+		fi
 		if [ "${PR_CHECKS_LAST_CI_STATE:-}" != "success" ]; then
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=no_named_ci_success ci_check=${PR_CHECKS_LAST_CI_NAME:-none}"
 			continue

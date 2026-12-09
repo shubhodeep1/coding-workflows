@@ -125,6 +125,14 @@ tool for the ecosystem (`npm install`, `uv lock`, `go mod tidy`,
 `cargo update -p <pkg>`). Never split manifest and lockfile across commits.
 If the regenerator tool is unavailable in the runner, record the blocker in
 your output instead of committing a partial change.
+Node lockfiles in the isolated implement sandbox: only when this prompt also
+carries the "Node lockfiles: the sandbox has no registry access" paragraph
+(added while the sandbox's lockfile regeneration is on), edit the manifest of
+a Node project (versions, `overrides`, `resolutions`) and leave its
+`package-lock.json`, `yarn.lock` or `pnpm-lock.yaml` to the sandbox, which
+regenerates it after your turn when it is in the issue's `files_touched`
+scope. Without that paragraph, the rule above applies unchanged: regenerate
+the lockfile with the ecosystem tool, or record the blocker.
 
 Code-style hints:
 - Prefer descriptive function and variable names over abbreviations unless the
