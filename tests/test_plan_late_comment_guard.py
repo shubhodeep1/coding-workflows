@@ -79,9 +79,15 @@ def test_helper_flags_late_owner_comment_and_ignores_pipeline_and_bots() -> None
 		_comment(19, "The task appears clear.\n\nNo questions.", "2026-12-09T22:59:09Z"),
 		_comment(20, "Also keep the old API.\n\n_Generated with [Claude Code](https://claude.com/claude-code)_",
 			"2026-12-09T22:59:10Z", association="MEMBER"),
+		# A note that opens with a path is a design note, not a command.
+		_comment(21, "/api/v2/scores must return per-message rows.", "2026-12-09T22:59:11Z"),
+		# A later-line /reclarify restarts clarification, never a replan.
+		_comment(22, "Scope changed, please re-ask.\n/reclarify", "2026-12-09T22:59:12Z"),
+		_comment(23, "/Approved", "2026-12-09T22:59:13Z"),
+		_comment(24, "/answerable is not a command", "2026-12-09T22:59:14Z"),
 	]
 	late = orchestrate_lib.plan_late_human_comments(comments, snapshot_ids={1, 2})
-	assert [comment["id"] for comment in late] == [11, 20]
+	assert [comment["id"] for comment in late] == [11, 20, 21, 24]
 
 
 def test_footer_default_behaviour_is_unchanged() -> None:
@@ -139,7 +145,7 @@ def test_fetch_step_records_snapshot_times() -> None:
 
 def test_post_step_strips_forged_marker_and_emits_it_above_the_trailers() -> None:
 	run = _step(PLAN_WF, "plan", "Post implementation plan")["run"]
-	assert "sed -i -E '/<!--[[:space:]]*ai:plan-context-at/d' \"${CODEX_OUTPUT_FILE}\"" in run
+	assert "sed -i -E '/^[[:space:]]*<!--[[:space:]]*ai:plan-context-at[^>]*-->[[:space:]]*$/d' \"${CODEX_OUTPUT_FILE}\"" in run
 	assert 'plan_context_marker="<!-- ai:plan-context-at:v1 at=${PLAN_CONTEXT_AT} newest=${plan_context_newest} -->"' in run
 	emit = run.index('echo "${plan_context_marker}"')
 	assert run.index('cat "${CODEX_OUTPUT_FILE}"') < emit < run.index("acceptance_marker.txt") < run.index('echo "<!-- ai:plan-proposal:v1 -->"')
@@ -151,13 +157,16 @@ def test_post_step_renders_marker() -> None:
 	snippet = run[start:run.index("{\n", start)]
 	with tempfile.TemporaryDirectory() as workdir:
 		out = Path(workdir) / "codex.txt"
-		out.write_text("plan body\n<!-- ai:plan-context-at:v1 at=2099-01-01T00:00:00Z newest=none -->\n", encoding="utf-8")
+		mention = "- Write the `<!-- ai:plan-context-at:v1 ... -->` marker in plan.yml."
+		out.write_text("plan body\n  <!-- ai:plan-context-at:v1 at=2099-01-01T00:00:00Z newest=none -->\n" + mention + "\n",
+			encoding="utf-8")
 		script = snippet + '\nprintf "%s" "${plan_context_marker}"\n'
 		env = dict(os.environ, CODEX_OUTPUT_FILE=str(out), PLAN_CONTEXT_AT="2026-12-09T22:55:00Z",
 			PLAN_CONTEXT_NEWEST_AT="2026-12-09T22:51:00Z")
 		result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
 		assert result.stdout == "<!-- ai:plan-context-at:v1 at=2026-12-09T22:55:00Z newest=2026-12-09T22:51:00Z -->"
-		assert "plan-context-at" not in out.read_text(encoding="utf-8")
+		# Only the whole-line forged marker goes; a line that mentions it stays.
+		assert out.read_text(encoding="utf-8") == "plan body\n" + mention + "\n"
 		env["PLAN_CONTEXT_AT"] = ""
 		result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
 		assert result.stdout == ""
@@ -168,11 +177,20 @@ def test_auto_approve_gate_wiring() -> None:
 	assert step["env"]["PLAN_LATE_COMMENT_GUARD_ENABLED"] == "${{ vars.PLAN_LATE_COMMENT_GUARD_ENABLED || 'true' }}"
 	assert str(step["env"]["PLAN_LATE_COMMENT_MAX_REPLANS"]) == "3"
 	run = step["run"]
-	gate = run.index('if [ "${PLAN_LATE_COMMENT_GUARD_ENABLED:-false}" = "true" ]; then')
-	assert run.index("pipeline_wip_cap_hold_check") < gate < run.index("sleep 3") < run.index("/approved [auto-approved-by-plan]")
-	gate_text = run[gate:run.index("sleep 3")]
+	gate = run.index('if [ "${plan_late_guard_switch}" = "true" ]; then')
+	assert "tr '[:upper:]' '[:lower:]'" in run[run.index('plan_late_guard_switch="'):gate]
+	# The gate runs before the heal, automation-path (grant write), red-base and
+	# WIP gates, so a plan about to be redone writes no grant and is never parked.
+	heal_gate = run.index("# Heal counterfactual gate (issue #8249)")
+	assert gate < heal_gate < run.index("--pipeline-grant-body-out") < run.index("red_base_approval_hold_check \"")
+	assert run.index("red_base_approval_hold_check \"") < run.index("pipeline_wip_cap_hold_check \"") < run.index("sleep 3")
+	assert run.index("sleep 3") < run.index("/approved [auto-approved-by-plan]")
+	gate_text = run[gate:heal_gate]
 	assert gate_text.count("gh api --paginate") == 1
 	assert "plan-late-comments --snapshot-comments" in gate_text
+	# The decision-scope-grant check reuses the kept read instead of reading again.
+	dsg = run[run.index("plan_gate_dsg_switch="):run.index('rm -f "${plan_gate_meta_file}"')]
+	assert dsg.index('plan_gate_dsg_file="${plan_late_comments_kept}"') < dsg.index("gh api --paginate")
 	notify = _step(PLAN_WF, "plan", "Telegram plan notification")
 	assert "steps.auto_approve.outputs.late_comment_replan != 'true'" in notify["if"]
 
@@ -272,7 +290,7 @@ def test_late_owner_comment_replans_instead_of_approving() -> None:
 	assert len(result["others"]) == 1
 	body = result["others"][0]
 	assert "body=/answer [auto-replan-late-comment]\n\n" in body
-	assert "- @owner: https://github.com/owner/repo/issues/123#issuecomment-11" in body
+	assert "- [2026-12-09T22:56:32Z] @owner: https://github.com/owner/repo/issues/123#issuecomment-11" in body
 	assert "<!-- ai:plan-late-comment-replan:v1 issue=123 plan_comment=10 late=1 -->" in body
 	assert OWNER_LATE["body"] not in body
 	assert "late_comment_replan=true" in result["output"]
@@ -327,6 +345,12 @@ def test_label_edit_failure_holds_without_answer() -> None:
 def test_guard_off_keeps_legacy_path() -> None:
 	result = _run_auto_approve(SNAPSHOT + [OWNER_LATE], guard="false")
 	assert result["approved"] and result["paginate"] == 0
+
+
+def test_guard_switch_is_case_insensitive() -> None:
+	result = _run_auto_approve(SNAPSHOT + [PLAN_COMMENT, OWNER_LATE], guard="TRUE")
+	assert not result["approved"] and result["paginate"] == 1
+	assert "late_comment_replan=true" in result["output"]
 
 
 # --- implement.yml ------------------------------------------------------------------

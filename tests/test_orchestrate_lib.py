@@ -4905,11 +4905,6 @@ def test_heal_release_wait_relabel_plan_and_strip_label_parity():
 	assert orchestrate_lib.heal_release_wait_pending_marker([_heal_wait_comment()], "pipeline-bot", now=_HEAL_NOW)["since"] == _HEAL_SINCE
 
 
-if __name__ == "__main__":
-	raise SystemExit(main())
-
-
-
 def test_unrouted_footer_default_unchanged_and_late_comment_override():
 	# Issue #11016: footer_is_status defaults to True, so the unrouted-reply
 	# rule (#8287) still treats a Claude Code footer note as a status note.
@@ -4920,3 +4915,7 @@ def test_unrouted_footer_default_unchanged_and_late_comment_override():
 	# Markers and pipeline openings stay non-human either way.
 	assert orchestrate_lib._is_unrouted_non_human_body("<!-- ai:plan-proposal:v1 -->", footer_is_status=False) is True
 	assert orchestrate_lib._is_unrouted_non_human_body("Implementation Plan\n\nx", footer_is_status=False) is True
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

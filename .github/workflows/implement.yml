@@ -2980,7 +2980,11 @@ jobs:
           # comments already in ISSUE_COMMENTS_FILE; no API call) go in a
           # section ahead of the plan. The last marker is the pipeline's own
           # (plan.yml strips the model's). No marker or a helper error leaves
-          # the context exactly as before.
+          # the context exactly as before. The cutoff is exclusive: created_at
+          # has one-second granularity, so a comment posted in the same second
+          # as the newest one the plan read is not listed here (an inclusive
+          # cutoff would re-list that already-seen comment on every plan); the
+          # plan-side guard compares comment ids and still catches it.
           plan_late_section_file=""
           plan_late_ts_re='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
           plan_late_marker="$(grep -oE "<!-- ai:plan-context-at:v1 at=${plan_late_ts_re} newest=(${plan_late_ts_re}|none) -->" "${PLAN_FILE}" 2>/dev/null | tail -n 1 || true)"

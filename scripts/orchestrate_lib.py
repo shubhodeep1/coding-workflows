@@ -4896,9 +4896,13 @@ def cmd_unrouted_blocked_comments(args: argparse.Namespace) -> int:
 
 PLAN_LATE_COMMENTS_SCHEMA = "plan_late_comments.v1"
 PLAN_LATE_COMMENT_REPLAN_MARKER = "<!-- ai:plan-late-comment-replan:v1 "
-# A pipeline command (/answer, /approved, /reclarify, ...) on the first
-# non-whitespace text is never a late design note.
-_PLAN_LATE_COMMAND_RE = re.compile(r"\A\s*/[A-Za-z]")
+# A pipeline command on the first non-whitespace text is never a late design
+# note. Only the slash commands the pipelines recognise count, so an owner note
+# that opens with a path ("/api/v2/scores ...") is still a design note.
+_PLAN_LATE_COMMAND_RE = re.compile(
+	r"\A\s*/(?:answer|approved|reclarify|clarify-now|re-security-pass|security-pass-waive)(?![A-Za-z0-9_-])",
+	re.IGNORECASE,
+)
 
 
 def _plan_late_comment_id(comment: dict) -> int | None:
@@ -4940,7 +4944,10 @@ def plan_late_human_comments(
 		if comment_id is None or not _plan_late_trusted_user(comment):
 			continue
 		body = comment.get("body") if isinstance(comment.get("body"), str) else ""
-		if _PLAN_LATE_COMMAND_RE.match(body) or _is_unrouted_non_human_body(body, footer_is_status=False):
+		# A later-line /reclarify restarts clarification through clarify.yml
+		# (is_reclarify_command_body mirrors its trigger), so it never replans.
+		if (_PLAN_LATE_COMMAND_RE.match(body) or is_reclarify_command_body(body)
+				or _is_unrouted_non_human_body(body, footer_is_status=False)):
 			continue
 		created = _parse_github_ts(comment.get("created_at"))
 		if known is not None:
