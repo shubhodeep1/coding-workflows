@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .claude/commands/implement-plan-ai.md:35 (Step 5a \"Check that it audited.\"; byte-identical copy at workflow-templates/.claude/commands/implement-plan-ai.md) | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Step 5a treats the audit as deferred when the text `AI_ENGINE_CAPACITY_WAIT role=SECURITY_AUDIT outcome=deferred` appears anywhere in `gh run view <id> -R <owner>/<repo> --log`, but that text is in every audit run's log because GitHub Actions copies the whole `run:` script, including `.github/workflows/security-audit.yml:548` `echo \"AI_ENGINE_CAPACITY_WAIT role=SECURITY_AUDIT outcome=deferred stage=security_audit\"`, into the `##[group]Run ...` header.\n  WHY: Every plan PR audit matches the deferred marker, so step 5a always stops with \"do not dispatch the orchestrator\", even after a clean audit (`security-audit: tracker=#N findings=0`, scripts/security_audit.sh:3997); this breaks the main path of Goal 3 for /implement-plan-ai and /implement-plan-claude, and tests/test_orchestrate_plan_drift.py::test_command_files_guard (654-656) pins only the wording, so it cannot catch this. All reviewers rated it MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .claude/commands/implement-plan-ai.md (byte-identical text in workflow-templates/.claude/commands/implement-plan-ai.md):Step 5a, the bullet \"Check that it audited.\" | severity=MAJOR | confidence=4\n  PROBLEM: Step 5a looks for `AI_ENGINE_CAPACITY_WAIT role=SECURITY_AUDIT outcome=deferred` as a plain substring of the `gh run view --log` output. That text is inside the inline `run: |` body at .github/workflows/security-audit.yml line 548 (the `rc -eq 80` branch, lines 538-552), and GitHub Actions writes that body into the `##[group]Run ...` header of every run's log.\n  WHY: Every audit looks deferred, so step 5a always reaches \"Stop and report ... do not dispatch the orchestrator\", and no plan that has a PR can be dispatched. This fails closed. The `security-audit: tracker=#<n> findings=<n>` check is not affected, because its only workflow-body copy is the sed regex at lines 600-602. tests/test_orchestrate_plan_drift.py::test_command_files_guard checks only the wording, so it does not catch this. Suggested fix: count markers only on printed output lines, or treat the run as deferred only when the positive summary line is missing and \"Report single-issue security pass\" was skipped (condition at line 574). Pin that wording in the test.\n- HARDENING: .claude/commands/implement-plan-ai.md and workflow-templates/.claude/commands/implement-plan-ai.md (keep byte-identical), plus tests/test_orchestrate_plan_drift.py::test_command_files_guard, step 5a \"Check that it audited.\". State that a marker counts only on a printed output line, not on an echoed script line (for example, ignore lines containing `echo \"`), and pin that wording in the test. Estimated lines changed: 3. HARDENING_RISK_SCORE: 3.\n- TASK COMPLETENESS: NONE. All three goals of issue #10944 are present: Goal 1 in scripts/orchestrate_poll_process.sh, scripts/orchestrate_lib.py and plan.yml; Goal 2 in scripts/orchestrate_poll_process.sh; Goal 3 in step 5a of both command copies.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .claude/commands/implement-plan-ai.md:Step 5a, line 35 (marker also in .github/workflows/security-audit.yml:548) | severity=MAJOR | confidence=5\n  PROBLEM: The deferred-audit check searches the whole run log for `AI_ENGINE_CAPACITY_WAIT role=SECURITY_AUDIT outcome=deferred`, and that text is in the workflow's echoed `echo` command on every audit run, not only in output from a deferred run.\n  WHY: Every plan PR audit matches the marker, so step 5a stops before dispatching the orchestrator even when the audit completed cleanly. tests/test_test_and_mark_stable_step_scripts_contract.py:419-431 shows that run logs contain both echoed command text and emitted output.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .claude/commands/implement-plan-ai.md (byte-identical copy at workflow-templates/.claude/commands/implement-plan-ai.md):line 35, step 5a bullet \"**Check that it audited.**\" (test pinned at tests/test_orchestrate_plan_drift.py:654-656) | severity=MAJOR | confidence=5\n  PROBLEM: The stop condition matches `AI_ENGINE_CAPACITY_WAIT role=SECURITY_AUDIT outcome=deferred` anywhere in `gh run view <id> -R <owner>/<repo> --log`, and the `##[group]Run ...` header copies the full `run:` script, which contains `.github/workflows/security-audit.yml:548` `echo \"AI_ENGINE_CAPACITY_WAIT role=SECURITY_AUDIT outcome=deferred stage=security_audit\"`.\n  WHY: The deferred check fires on every audit run before the positive evidence (`security-audit: tracker=#<n> findings=<n>`, scripts/security_audit.sh:3997) can count, so the command always stops before step 6 and Goal 3's main path is broken. The `security-audit: SECURITY_AUDIT_ENABLED=` check is not affected, because that text lives only in scripts/security_audit.sh:352, whose body is not copied into the log. The test at tests/test_orchestrate_plan_drift.py:656 pins only the marker string and cannot catch this.\n- HARDENING: .claude/commands/implement-plan-ai.md (keep workflow-templates copy byte-identical) plus tests/test_orchestrate_plan_drift.py::test_command_files_guard, step 5a line 35. Count the capacity-wait and disabled markers only on runtime output lines: ignore lines containing `echo \"` or lines inside `##[group]Run ... ##[endgroup]`, and/or treat the run as deferred when \"Report single-issue security pass\" was skipped (`env.CLAUDE_CAPACITY_WAIT != 'true'`, security-audit.yml:574). Mirror the fix in the test. Estimated lines changed: 3. HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "480299a355f1344636cd7542c6ea34d87a9a6677ae3526ac9cb5f82e85ed0f87",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10962,
+    "run_id": "48202349391",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48202349391",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209024207_51afa8902d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10962,
+    "run_id": "48202349391"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T02:42:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
