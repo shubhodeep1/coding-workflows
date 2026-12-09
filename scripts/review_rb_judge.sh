@@ -2861,9 +2861,13 @@ rb_judge_red_check_base_sync()
     rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=cap base_syncs=${synced_pr:-0} this_head=${synced_head:-0} ${skip_tail}"
     return 1
   fi
-  # Reuse the merge gate's result for this head when it proved fresh/clean;
-  # otherwise one _pr_base_freshness (not in $(...): its globals are needed).
+  # Reuse the merge gate's result for this head when it proved fresh/clean
+  # and no required-checks wait ran since (the wait can take minutes and the
+  # base may have gained the fix meanwhile, as the merge paths' post-wait
+  # re-check assumes); otherwise one _pr_base_freshness (not in $(...): its
+  # globals are needed).
   if [ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" != "${RB_JUDGED_HEAD_SHA}" ] \
+    || [ "${PR_CHECKS_WAIT_WAITED_S:-0}" != "0" ] \
     || { [ "${PR_BASE_FRESHNESS_OUTCOME:-}" != "fresh" ] && [ "${PR_BASE_FRESHNESS_OUTCOME:-}" != "clean" ]; }; then
     PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_freshness "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" >/dev/null 2>&1 || true
   fi
@@ -2930,7 +2934,9 @@ rb_judge_red_check_base_sync()
       fi
       if [ "${#file_args[@]}" -gt 0 ] && [ -f "${SUPPORT_SCRIPTS_DIR:-}/ci_cancelled_rerun.py" ] \
         && [[ "${REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-        log_failing="$(PYTHONDONTWRITEBYTECODE=1 timeout 200 python3 "${SUPPORT_SCRIPTS_DIR}/ci_cancelled_rerun.py" \
+        # 260 s covers the subcommand's worst case (2 jobs listings x 30 s +
+        # 3 log reads x 60 s = 240 s); it prints only after every read.
+        log_failing="$(PYTHONDONTWRITEBYTECODE=1 timeout 260 python3 "${SUPPORT_SCRIPTS_DIR}/ci_cancelled_rerun.py" \
           failing-test-files --repo "${REPOSITORY}" "${file_args[@]}" | rb_judge_base_sync_test_files)" || log_failing=""
       fi
       failing="$(printf '%s\n%s\n' "${failing}" "${log_failing}" | sed '/^$/d' | LC_ALL=C sort -u)"

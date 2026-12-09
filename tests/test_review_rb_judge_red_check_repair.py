@@ -860,6 +860,15 @@ def test_base_sync_reuses_the_merge_gate_freshness_for_this_head(tmp_path: Path)
 	assert not any(line.startswith("freshness ") for line in sync)
 
 
+def test_base_sync_recomputes_freshness_after_a_checks_wait(tmp_path: Path) -> None:
+	# The merge gate's pre-wait result (not behind) is stale once the checks wait slept.
+	stale = (f'PR_BASE_FRESHNESS_HEAD_SHA="{JUDGED}"; PR_BASE_FRESHNESS_OUTCOME="fresh"; PR_BASE_FRESHNESS_BEHIND_BY=0; '
+		'PR_BASE_FRESHNESS_BASE_REF="main"; PR_BASE_FRESHNESS_BASE_PATHS=""; PR_CHECKS_WAIT_WAITED_S=120\n')
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], blocking=stale, FAKE_BASE_PATHS="tests/test_x.py")
+	_assert_synced(run, sync)
+	assert any(line.startswith(f"freshness pr=42 head={JUDGED}") for line in sync), sync
+
+
 def test_base_sync_wiring_alert_and_aggregates() -> None:
 	raw = WORKFLOW.read_text(encoding="utf-8")
 	judge = raw[raw.index("      - name: Review-blocked judge decision\n"):]
