@@ -5,13 +5,30 @@
   "entry_id": "processed_command_10996_7542128840_approved",
   "issue_number": 10996,
   "metadata": {
+    "branch": "ai/issue-10996",
+    "changed_files": [
+      ".github/workflows/clarify.yml",
+      ".github/workflows/plan.yml",
+      "README.md",
+      "agents.d/10996-files-touched-glob-lint.md",
+      "changelog.d/10996-files-touched-glob-lint.md",
+      "scripts/files_touched_scope_guard.py",
+      "scripts/stage_support_for_phase.sh",
+      "tests/test_files_touched_glob_lint_contract.py",
+      "tests/test_files_touched_scope_guard.py"
+    ],
+    "issue_number": 10996,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10996",
+    "pr_number": 10999,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10999",
+    "run_attempt": "1",
+    "run_id": "48241309722",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48241309722"
   },
   "run_attempt": 1,
   "run_id": "48241309722",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-09T06:12:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-09T06:43:23Z",
   "workflow": "implement"
 }
