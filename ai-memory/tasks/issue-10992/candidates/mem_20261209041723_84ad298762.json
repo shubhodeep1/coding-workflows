@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The intake only sees what the producer sends in the payload. For release blockers it prints `.blocker_evidence` (`scripts/workflow_failure_heal_intake.sh` L4734-4737). The reporter run's log can't be downloaded while that run is still going, so option C doesn't work. Option B gives up the specific `last_run=` id the issue asks for and costs a third GET, so it doesn't fit. Option A is easy to build: `skip_cycle` already passes its detail to `release_blocker_on_skip` (`scripts/promote_main_cycle.sh` L454), and that function holds it as `rb_skip_detail` (L1842). However, `release_blocker_check_cycle_stale` gets only the reason (L1869) and writes only `skip_reason=` (L1830), so the id is dropped today.\nQ2: Both keys name the gate run. `runner_wait_long` uses `last_run=${rw_last_run_id}` (L2269), and `smoke_gate_cancelled` uses `run=${gate_run_id}` (L2348, header L69). Accepting both covers the #10987 case and the gate-cancel case at no extra API cost. Non-numeric values make no call, which matches the issue's test \"a non-numeric `last_run` makes no API call\".\nQ3: The issue limits the block to \"`cycle_stale` or another promote-cycle reason\". Those are the three reasons `scripts/promote_main_cycle.sh` reports (L205-217). The `scripts/auto_release_stable.sh` reporters (`release_in_flight`, `last_gate_failed`, `stable_release_stale`, L610/645/712) are a different reporter, and `last_gate_failed` already passes a failed run id, so taking them on would widen scope.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. All three decisions are lettered. These binding constraints apply to the planner:\nQ1:\n  strategy: derive_from_repo (constraints for choice A)\n  inputs:\n    - scripts/promote_main_cycle.sh: `skip_cycle` L449-460, `release_blocker_on_skip` L1840-1873, `release_blocker_check_cycle_stale` L1788-1832, the `cycle_gate_unavailable` evidence L1650 and L1664-1665, `release_blocker_safe` L1416-1421 (keeps only `[A-Za-z0-9_.:/@+=,-]`, at most 200 chars; spaces are removed)\n    - scripts/workflow_failure_heal_intake.sh: the release_blocker evidence block L4734-4737 and the `Release blocker filed` branch near L5744/L5776\n    - scripts/workflow_failure_heal.py: the release-blocker body builder (about L7089)\n    - tests/test_promote_main_cycle.py, tests/test_workflow_failure_heal.py\n  steps:\n    - In the producer, pass `rb_skip_detail` into `release_blocker_check_cycle_stale` as a new optional second argument; existing callers stay valid. In the `cycle_stale` evidence, write `skip_detail=<detail>` after the `skip_reason=` line, with spaces changed to `_` before masking (as L1665 does). Masking alone would strip the spaces and run the fields together.\n    - The producer also writes one dedicated line, `gate_run=<digits|none> gate_run_key=<last_run|run|none>`. The id comes from the raw skip detail and must match `^[0-9]+$`. Write this line in the `cycle_stale` and `cycle_gate_unavailable` evidence (and in `cycle_held_untrusted_marker` when its skip detail carries a key), so the consumer never has to parse the 200-char-capped `skip_detail` text.\n    - The intake or heal.py reads only the `gate_run=` line. It must not take ids from the existing `run=<url>` lines in `cycle_gate_unavailable` (L1650/L1665): those are promote-cycle run URLs, not gate runs.\n    - When `gate_run` is numeric, make the 2 GETs (`actions/runs/<id>`, `actions/runs/<id>/jobs`) under a \u00a714 comment stating the budget (2 GETs per release-blocker filing, none for other kinds). When `gate_run` is `none`, missing or not numeric, make no call and write `gate_run_evidence=unavailable reason=no_gate_run_id`. When a read fails, write `gate_run_evidence=unavailable reason=<token>` and file the issue as today.\n    - Add a producer test to tests/test_promote_main_cycle.py: a `runner_wait_long` skip with main ahead puts `gate_run=<id> gate_run_key=last_run` and `skip_detail=` into the `cycle_stale` evidence. Add the four intake/heal tests the issue lists to tests/test_workflow_failure_heal.py.\n  replaces_acceptance_criterion: Issue step 1 (\"copy the reporting run's PROMOTE_CYCLE_* lines from the job log the intake reads\") becomes \"the producer writes the masked skip detail and the gate run id into blocker_evidence\".\n  equivalence_argument: The skip line is `PROMOTE_CYCLE_SKIPPED reason=<reason> <detail>` (L457). Writing `<detail>` and the parsed id into the evidence passes on the same facts, with the same masking, at the only point where the intake can see them.\n  reversibility: Additive evidence lines only. Removing them brings back today's evidence. The intake's fail-open line keeps filing unchanged.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "2892b768fad030f9a0f01dd771ba4829cc518a60c2c290a66565ab947865b980",
+  "lineage": {
+    "issue_number": 10992,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48224999305",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48224999305",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10992"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261209041723_84ad298762",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10992,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48224999305"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10992",
+  "timestamps": {
+    "created_at": "2026-12-09T04:17:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
