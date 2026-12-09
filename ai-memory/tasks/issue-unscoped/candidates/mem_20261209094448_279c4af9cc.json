@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal.py:7148 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The queue-delay calculation uses `run_started_at` before `created_at`, contrary to the issue's required `job.started_at \u2212 run.created_at` calculation (rerun assertion at tests/test_workflow_failure_heal.py:16291-16297).\n  WHY: On a rerun, `run_started_at` can be later than `created_at`, so the reported queue delay leaves out the time between run creation and the latest attempt (fixture asserts 45s; the issue's formula gives 86,445s). The source gave severity MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly rejected this finding: the jobs endpoint returns only latest-attempt jobs, and the precedence matches `_trend_run_duration` at scripts/workflow_failure_heal.py:7740-7741, as a deliberate, documented change.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/workflow_failure_heal_intake.sh:the diagnosis prompt block after `echo \"--- Release blocker gate run (UNTRUSTED names) ---\"`, at `head -c 8000 \"${RELEASE_BLOCKER_GATE_RUN_FILE}\" 2>/dev/null || true` | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: The 8000-byte cut adds no truncation marker, so the diagnosis model cannot tell the gate-run block was cut. The issue-body copy does get a marker from `sanitize_text`.\n  WHY: The cap is reached only with close to 20 failed jobs that each list up to 10 long step names. Fix: after `head`, add a `wc -c` check against 8000 and print `[... gate run evidence truncated ...]` (1-2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal.py:7148; the rerun assertion at tests/test_workflow_failure_heal.py:16291-16297 | severity=MAJOR | confidence=5\n  PROBLEM: The queue-delay calculation uses `run_started_at` before `created_at`, contrary to the issue's required `job.started_at \u2212 run.created_at` calculation.\n  WHY: On a rerun, `run_started_at` can be later than `created_at`. The fixture times are a day apart and the test asserts a 45s delay, while `created_at` gives 86,445s, so the reported delay leaves out the time between run creation and the latest attempt.\n- scripts/workflow_failure_heal_intake.sh:4814 | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: The prompt copy is capped at 8,000 bytes without indicating that truncation occurred.\n  WHY: The diagnosis cannot tell complete evidence from a truncated block. Fix: append a short truncation notice when the file exceeds the limit (2-3 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal_intake.sh:line 4814 (`head -c 8000 \"${RELEASE_BLOCKER_GATE_RUN_FILE}\"`) | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: The byte cap can cut mid-line and in the middle of a multi-byte UTF-8 character, with no truncation marker, so the diagnosis model cannot tell the gate-run block was cut.\n  WHY: This is reachable with about 20 failed jobs with long step names, and a dangling partial byte could show up as an encoding artifact downstream. Fix: append a marker line when the file is over 8000 bytes, and optionally cut at the last full line first (2-4 lines). The reviewer notes this is a combined suggestion and not a defect.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "10dd4e2017525ca324c7211314df29fc7c8f63dd7c423d9b1e340304a7023dc9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10997,
+    "run_id": "48261055793",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48261055793",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209094448_279c4af9cc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10997,
+    "run_id": "48261055793"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T09:44:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
