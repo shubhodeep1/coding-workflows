@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_prepush_test_gate.sh:1182\u20131195 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: When restoring the review edit fails, the gate marks the rollback as incomplete but still returns with `rpg_repair=\"reverted (it removed the review edit)\"`, and nothing stops the later editor-changes-lost detection from running.\n  WHY: The restore-failure flag only adds `; rollback incomplete` to the gate summary at lines 1538\u20131540, so `review_autofix_step_editor_uncommitted_changes.sh:72\u201373, 206\u2013218` can still set `EDITOR_CHANGES_LOST=true` when there is no commit (`.github/workflows/review_autofix.yml:4104`). The reviewer's severity was MAJOR, mapped here to high. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash checked this claim and did not raise it: they say the classification is accurate when the backup restore really failed, and that the earlier round accepted it as a known residual.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_review_prepush_test_gate.py:test_review_edit_guard_prefixes_are_registered, token tuple (around lines 745-747) | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: `review_edit_restore_partial` is documented in agents.d/10978-repair-reverted-review-edit.md, but the registration test does not assert it. Neither the restore-empty branch nor the partial branch has a test checking that the restore-failed flag is written.\n  WHY: A later edit could drop the flag write (the regression the last run fixed) and no test would fail. Suggested fix: add \"review_edit_restore_partial\" to the token tuple, and add a script-level assertion that `prepush_gate_restore_failed.flag` appears before each of `reason=review_edit_restore_empty` and `reason=review_edit_restore_partial`. Estimated 4-6 lines.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_prepush_test_gate.sh:1182\u20131195 | severity=MAJOR | confidence=4\n  PROBLEM: When restoring the review edit fails, the gate marks the rollback as incomplete but still returns with `rpg_repair=\"reverted (it removed the review edit)\"`. It does not prevent the later editor-changes-lost detection.\n  WHY: Suppose the repair deletes the editor's only untracked code path and the backup extraction at line 847 fails. The flag only adds `; rollback incomplete` at lines 1538\u20131540. The detector then runs on `steps.commit_changes.outputs.did_commit != 'true'` (`.github/workflows/review_autofix.yml:4104`), and `review_autofix_step_editor_uncommitted_changes.sh:72\u201373, 206\u2013218` sets `EDITOR_CHANGES_LOST=true`, so the round can still end as `editor_changes_lost`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "acc5f246b33b81c42d851582e03560d1613383eda9186d1794fd90dfcc3ad6b8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10985,
+    "run_id": "48247750072",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48247750072",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209085215_4b328ab229",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10985,
+    "run_id": "48247750072"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T08:52:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
