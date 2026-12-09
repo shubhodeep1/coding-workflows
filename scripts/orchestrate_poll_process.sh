@@ -39632,6 +39632,7 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
         fi
       fi
       echo "  /judge_resume requested for project #${TRACKING_NUM}. ${RESUME_SUMMARY}. Status failed -> in_progress."
+      JUDGE_RESUME_STATE_WRITE_OK="true"
 
       jq \
         --argjson new_judge_stall "${NEW_JUDGE_STALL}" \
@@ -39644,8 +39645,12 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
          .final_merge_failure_kind = null |
          (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end) |
          (if $cap_reset == "true" then .integration_conflict_total_dispatches = 0 | .integration_conflict_unresolved_ticks = 0 | .integration_conflict_dispatch_ts = 0 | .integration_sync_status = "conflict" else . end)' \
-        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
-      if post_state_comment; then
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
+        || { JUDGE_RESUME_STATE_WRITE_OK="false"; rm -f "${STATE_FILE}.tmp"; }
+      # A failed jq/mv leaves STATE_FILE unchanged, and post_state_comment can
+      # then return 0 through its skip-unchanged path; do not log outcome=reset
+      # for a reset that never reached the local state.
+      if post_state_comment && [ "${JUDGE_RESUME_STATE_WRITE_OK:-true}" = "true" ]; then
         if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
           echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=reset"
         fi
