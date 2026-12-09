@@ -426,13 +426,16 @@ find_latest_scoped_run_field()
 # Time their watched run spends waiting for a hosted runner is not
 # inactivity: e2e_runner_wait_probe confirms that wait and the caller then
 # resets its inactivity timer, up to a per-phase cap and a job-level
-# ceiling. A started run gets its normal inactivity budget. On the cap the
+# ceiling. A started run gets its normal inactivity budget. Reaching the job
+# ceiling only stops the extension: the reserve behind it covers the phase's
+# own budget, so the phase then falls back to its normal inactivity limit and
+# never ends earlier than before the extension existed. On the cap the
 # caller runs e2e_runner_wait_finish and exits 0; the step after it, named
 # with the RUNNER_WAIT_ONLY: marker, fails the job, so the gate's runner-wait
 # stop (scripts/dispatch_and_watch_workflow_run.sh) does not count that job
 # as a real failure. Sourcing this file still only defines functions and
 # state. Log line (stable prefix):
-#   E2E_RUNNER_WAIT phase=<p> run=<id> outcome=waiting|started|cap total_wait_secs=<n> ...
+#   E2E_RUNNER_WAIT phase=<p> run=<id> outcome=waiting|started|ceiling|cap total_wait_secs=<n> ...
 E2E_RW_PHASE=""
 E2E_RW_CAP_SECS=0
 E2E_RW_CEILING=0
@@ -441,6 +444,7 @@ E2E_RW_LAST_PROBE_AT=0
 E2E_RW_LAST_WAITING_AT=0
 E2E_RW_RUN_ID=""
 E2E_RW_LIMIT=""
+E2E_RW_CEILING_HIT=0
 
 # e2e_runner_wait_init <phase> <cap_minutes> <reserve_minutes>
 #
@@ -473,6 +477,7 @@ e2e_runner_wait_init()
 	E2E_RW_LAST_WAITING_AT=0
 	E2E_RW_RUN_ID=""
 	E2E_RW_LIMIT=""
+	E2E_RW_CEILING_HIT=0
 	return 0
 }
 
@@ -483,6 +488,7 @@ e2e_runner_wait_probe_due()
 	local rw_due_now="${1:-}"
 	[[ "${rw_due_now}" =~ ^[0-9]+$ ]] || return 1
 	[ "${E2E_RW_CAP_SECS:-0}" -gt 0 ] && [ "${E2E_RW_CEILING:-0}" -gt 0 ] || return 1
+	[ "${E2E_RW_CEILING_HIT:-0}" = "0" ] || return 1
 	[ $(( rw_due_now - ${E2E_RW_LAST_PROBE_AT:-0} )) -ge 60 ]
 }
 
@@ -495,15 +501,19 @@ e2e_runner_wait_probe_due()
 # hold) is never a runner wait. Only the time between two consecutive
 # waiting probes of the same run adds to E2E_RW_TOTAL_SECS.
 # Returns 0 on a confirmed runner-wait poll (the caller resets its
-# inactivity timer), 3 when still waiting and the total reached the cap or
-# now + POLL_INTERVAL reached the ceiling (E2E_RW_LIMIT=cap|job_ceiling),
-# and 1 otherwise, including a failed read (fail open: the old inactivity
-# rules apply). API calls: at most one probe per 60 s, each 1 run read plus,
-# for an in_progress run, 1 jobs?per_page=10 read.
+# inactivity timer), 3 when still waiting and the total reached the cap
+# (E2E_RW_LIMIT=cap), and 1 otherwise, including a failed read (fail open:
+# the old inactivity rules apply). When still waiting and now +
+# POLL_INTERVAL reached the job ceiling it logs outcome=ceiling once, stops
+# probing (E2E_RW_CEILING_HIT=1) and returns 1: the phase keeps its normal
+# inactivity budget from its last reset, which the reserve covers. API
+# calls: at most one probe per 60 s, each 1 run read plus, for an
+# in_progress run, 1 jobs?per_page=100 read.
 e2e_runner_wait_probe()
 {
 	local rw_now="${1:-}" rw_run="${2:-}" rw_run_json="" rw_status="" rw_jobs_json="" rw_kind="" rw_margin="${POLL_INTERVAL:-0}"
 	[ "${E2E_RW_CAP_SECS:-0}" -gt 0 ] && [ "${E2E_RW_CEILING:-0}" -gt 0 ] || return 1
+	[ "${E2E_RW_CEILING_HIT:-0}" = "0" ] || return 1
 	[[ "${rw_now}" =~ ^[0-9]+$ ]] || return 1
 	[[ "${rw_margin}" =~ ^[0-9]+$ ]] || rw_margin=0
 	if [ $(( rw_now - ${E2E_RW_LAST_PROBE_AT:-0} )) -lt 60 ]; then
@@ -521,7 +531,7 @@ e2e_runner_wait_probe()
 	case "${rw_status}" in
 		queued) rw_kind="waiting" ;;
 		in_progress)
-			rw_jobs_json="$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/runs/${rw_run}/jobs?per_page=10")" || return 1
+			rw_jobs_json="$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/runs/${rw_run}/jobs?per_page=100")" || return 1
 			rw_kind="$(printf '%s' "${rw_jobs_json}" | jq -r 'if (.jobs | type) != "array" then "unknown"
 				elif any(.jobs[]; ((.status // "") == "waiting" or (.status // "") == "pending") and ((.runner_name // "") == "")) then "held"
 				elif ([.jobs[] | select(.status == "in_progress")] | length) == 0 and any(.jobs[]; (.status // "") == "queued" and ((.runner_name // "") == "")) then "waiting"
@@ -548,8 +558,11 @@ e2e_runner_wait_probe()
 		return 3
 	fi
 	if [ $(( rw_now + rw_margin )) -ge "${E2E_RW_CEILING}" ]; then
-		E2E_RW_LIMIT="job_ceiling"
-		return 3
+		# Issue #10924 review: the ceiling never ends a phase early. It stops
+		# the extension; the old inactivity limit runs from the last reset.
+		E2E_RW_CEILING_HIT=1
+		echo "E2E_RUNNER_WAIT phase=${E2E_RW_PHASE} run=${rw_run} outcome=ceiling total_wait_secs=${E2E_RW_TOTAL_SECS} ceiling=${E2E_RW_CEILING}"
+		return 1
 	fi
 	return 0
 }

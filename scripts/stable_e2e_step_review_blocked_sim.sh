@@ -425,17 +425,23 @@ while true; do
   # Inactivity timeout
   # Issue #10924: a watched run waiting for a hosted runner is not
   # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
-  # throttled to one probe per 60 s while idle). On the runner-wait cap the
-  # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
+  # throttled to one probe per 60 s while idle). Phase 6 never blocks the
+  # release (Verify reads status=timeout as a non-blocking WARN), so on the
+  # runner-wait cap it takes the same non-blocking timeout path as a stall:
+  # no runner_wait output (its RUNNER_WAIT_ONLY: marker step stays skipped),
+  # no gate stop, and the tracking issue is closed.
   if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
-
     E2E_RW_PROBE_RC=0
     e2e_runner_wait_probe "$NOW" "${POLLER_RUN_ID}" || E2E_RW_PROBE_RC=$?
     if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
       LAST_ACTIVITY=$NOW
       IDLE=0
     elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
-      e2e_runner_wait_finish orchestrate "${POLLER_RUN_ID}" runner_wait_cap
+      echo "E2E_RUNNER_WAIT phase=orchestrate run=${POLLER_RUN_ID:-none} outcome=cap total_wait_secs=${E2E_RW_TOTAL_SECS:-0} cap_secs=${E2E_RW_CAP_SECS:-0} limit=${E2E_RW_LIMIT:-cap}"
+      echo "::warning::Review-blocked sim: orchestrate-poll run ${POLLER_RUN_ID:-none} waited $(( ${E2E_RW_TOTAL_SECS:-0} / 60 )) minutes for a runner (cap); runner wait, non-blocking"
+      echo "status=timeout" >> "$GITHUB_OUTPUT"
+      gh api "repos/${TEST_REPO}/issues/${TRACKING_NUMBER}" \
+        -X PATCH -f state=closed -f state_reason=not_planned 2>/dev/null || true
       exit 0
     fi
   fi

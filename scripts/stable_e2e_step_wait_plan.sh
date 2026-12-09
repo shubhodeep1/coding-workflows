@@ -308,7 +308,7 @@ while true; do
   # throttled to one probe per 60 s while idle). On the runner-wait cap the
   # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
   if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
-    PLAN_RW_RUN_ID=$(latest_scoped_run_field "Plan" "id" 1 || echo "")
+    PLAN_RW_RUN_ID=$(latest_scoped_run_field "Plan" "id" || echo "")
     E2E_RW_PROBE_RC=0
     e2e_runner_wait_probe "$NOW" "${PLAN_RW_RUN_ID}" || E2E_RW_PROBE_RC=$?
     if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then

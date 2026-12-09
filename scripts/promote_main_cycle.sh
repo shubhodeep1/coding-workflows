@@ -79,8 +79,8 @@
 #                                                           workflow's marker step lets the poller
 #                                                           retry within the hour (issue #10266)
 #   PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=<id> conclusion=<c> failed_job=<name|unknown> failed_step=<name|unknown>
-#   PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout [detail=jobs_unreadable|real_failure_present|cancel_failed]
-#   PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=<id> outcome=<cancel_requested|cancel_failed|real_failure_present|jobs_unreadable> waited_secs=<n>
+#   PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout [detail=jobs_unreadable|real_failure_present|no_runner_wait_evidence|cancel_failed]
+#   PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=<id> outcome=<cancel_requested|completed_meanwhile|cancel_failed|real_failure_present|no_runner_wait_evidence|jobs_unreadable> waited_secs=<n>
 #                                                           issue #10924: the gate wait ran out with
 #                                                           the gate still running. With no real
 #                                                           failure in its jobs (failed steps that
@@ -141,7 +141,11 @@
 #                                       the gate can run longer)
 #   PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS default 20700: the gate wait also ends at
 #                                       script start + this, so the idle wait plus
-#                                       the gate wait fit the cycle job's 360 minutes
+#                                       the gate wait fit the cycle job's 360 minutes.
+#                                       Job environment only, not a repository
+#                                       variable: it is tied to the job's
+#                                       timeout-minutes, and a larger value would let
+#                                       GitHub kill the job mid-wait with no result
 #   PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS   default 1800
 #   PROMOTE_CYCLE_GATE_POLL_SECS        default 60
 #   PROMOTE_CYCLE_MIN_DOCS              default 2 (proving + verifying)
@@ -547,27 +551,37 @@ gate_failure_location()
 # ended on its own runner wait and is not a real failure.
 PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX="RUNNER_WAIT_ONLY:"
 
-# gate_wait_expired_real_failures <run_id> (issue #10924): prints the number
-# of gate jobs with a real failure: a job that ended failure or timed_out, or
-# has a failed step, unless every failed step starts with
-# PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX and the job is not timed_out (the
-# rw_only rule of dispatch_watch_stop_release_gate, copied). Returns 1 when
-# the jobs cannot be read. API calls: 1 jobs read (at most 2 attempts), only
-# when the gate wait ran out with the gate still running; no listing this
-# script already reads carries job data.
+# gate_wait_expired_real_failures <run_id> (issue #10924): prints two
+# numbers, "<real> <runner_wait_evidence>". real: gate jobs with a real
+# failure: a job that ended failure or timed_out, or has a failed step, unless
+# every failed step starts with PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX and the
+# job is not timed_out (the rw_only rule of dispatch_watch_stop_release_gate,
+# copied), or its exact name is in DISPATCH_WATCH_STOP_IGNORE_JOBS (default
+# `workflow-log-analysis-test`, the same non-blocking list the gate's own
+# runner-wait stop leaves out). runner_wait_evidence: jobs queued without a
+# runner plus rw_only jobs; with none, the gate is slow, not runner-starved.
+# Returns 1 when the jobs cannot be read. API calls: 1 jobs read (at most 2
+# attempts), only when the gate wait ran out with the gate still running; no
+# listing this script already reads carries job data.
 gate_wait_expired_real_failures()
 {
 	local run_id="$1" jobs_json="" real_count=""
 	local jobs_attempts="${GH_RETRY_MAX_ATTEMPTS:-2}"
+	local expired_ignore="${DISPATCH_WATCH_STOP_IGNORE_JOBS-workflow-log-analysis-test}"
 	if ! [[ "${jobs_attempts}" =~ ^[0-9]+$ ]] || [ "${jobs_attempts}" -gt 2 ] || [ "${jobs_attempts}" -lt 1 ]; then
 		jobs_attempts=2
 	fi
 	[[ "${run_id}" =~ ^[0-9]{1,20}$ ]] || return 1
 	jobs_json="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null)" || return 1
-	real_count="$(printf '%s' "${jobs_json}" | jq -er --arg rw_prefix "${PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX}" '
+	real_count="$(printf '%s' "${jobs_json}" | jq -er --arg stop_ignore "${expired_ignore}" --arg rw_prefix "${PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX}" '
 		def rw_only: [.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out")] as $fs | (.conclusion != "timed_out") and ($fs | length) > 0 and all($fs[]; (.name // "") | tostring | startswith($rw_prefix));
-		.jobs | if type == "array" then [.[] | select(.conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out")) | select(rw_only | not)] | length else error("no jobs") end' 2>/dev/null)" || return 1
-	[[ "${real_count}" =~ ^[0-9]+$ ]] || return 1
+		def failed: .conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out");
+		([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig
+		| .jobs | if type == "array" then
+			[.[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not)] as $counted
+			| "\([$counted[] | select(failed) | select(rw_only | not)] | length) \(([$counted[] | select((.status // "") == "queued" and ((.runner_name // "") == ""))] | length) + ([$counted[] | select(failed) | select(rw_only)] | length))"
+		else error("no jobs") end' 2>/dev/null)" || return 1
+	[[ "${real_count}" =~ ^[0-9]+\ [0-9]+$ ]] || return 1
 	printf '%s\n' "${real_count}"
 }
 
@@ -2388,17 +2402,32 @@ fi
 emit_output smoke_run_id "${gate_run_id}"
 if [ -z "${gate_conclusion}" ]; then
 	# Issue #10924: the gate's waits no longer count runner wait, so a gate
-	# still running here is held up by the runner queue unless a job already
-	# failed for real. With no real failure in its jobs, cancel the gate and
-	# skip as smoke_gate_cancelled cause=runner_wait (the #10266 same-day
-	# retry). A real failure, an unreadable jobs list or a failed cancel
-	# keeps the old smoke_gate_timeout failure (fail closed).
+	# still running here may be held up by the runner queue. The issue's
+	# options (a wait of ~30000 s, or a wait that skips the gate's queued time)
+	# both outlast this job's own 360-minute limit, GitHub's maximum, so the
+	# job would be killed mid-wait with no result. Instead, at expiry: with no
+	# real failure in the gate's jobs and positive runner-wait evidence (a job
+	# queued without a runner, or a job failed only by RUNNER_WAIT_ONLY:
+	# steps), cancel the gate and skip as smoke_gate_cancelled
+	# cause=runner_wait (the #10266 same-day retry). A real failure, no
+	# runner-wait evidence (a slow gate), an unreadable jobs list or a failed
+	# cancel keeps the old smoke_gate_timeout failure (fail closed). A cancel
+	# that fails because the gate just completed reads the run once and uses
+	# its conclusion.
 	gate_waited_secs=$(( $(date +%s) - gate_dispatched_at ))
 	gate_expired_detail=""
+	gate_expired_rw_evidence=""
 	if ! gate_expired_real="$(gate_wait_expired_real_failures "${gate_run_id}")"; then
 		gate_expired_detail="jobs_unreadable"
+	else
+		read -r gate_expired_real gate_expired_rw_evidence <<< "${gate_expired_real}"
+	fi
+	if [ -n "${gate_expired_detail}" ]; then
+		:
 	elif [ "${gate_expired_real}" != "0" ]; then
 		gate_expired_detail="real_failure_present"
+	elif [ "${gate_expired_rw_evidence:-0}" = "0" ]; then
+		gate_expired_detail="no_runner_wait_evidence"
 	else
 		gate_cancel_landed="false"
 		# Cancel is idempotent, so one retry is safe.
@@ -2415,9 +2444,21 @@ if [ -z "${gate_conclusion}" ]; then
 			skip_cycle smoke_gate_cancelled "run=${gate_run_id} cause=runner_wait"
 		fi
 		gate_expired_detail="cancel_failed"
+		# The cancel is refused for a run that completed meanwhile (HTTP 409):
+		# one run read, only on this path.
+		gate_reread_state="$(timeout 20 gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${gate_run_id}" 2>/dev/null \
+			| jq -r --argjson id "${gate_run_id}" 'if type == "object" and .id == $id and .status == "completed" and ((.conclusion // "") | test("^[a-z_]+$")) then .conclusion + " " + (.head_sha // "") else empty end' 2>/dev/null || true)"
+		if [ -n "${gate_reread_state}" ]; then
+			gate_conclusion="$(printf '%s' "${gate_reread_state}" | cut -d' ' -f1)"
+			gate_head_sha="$(printf '%s' "${gate_reread_state}" | cut -d' ' -f2)"
+			echo "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=${gate_run_id} outcome=completed_meanwhile waited_secs=${gate_waited_secs} conclusion=${gate_conclusion}"
+			gate_expired_detail=""
+		fi
 	fi
-	echo "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=${gate_run_id} outcome=${gate_expired_detail} waited_secs=${gate_waited_secs}"
-	fail_cycle smoke_gate_timeout "run=${gate_run_id} still running after ${gate_waited_secs}s detail=${gate_expired_detail}"
+	if [ -n "${gate_expired_detail}" ]; then
+		echo "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=${gate_run_id} outcome=${gate_expired_detail} waited_secs=${gate_waited_secs}"
+		fail_cycle smoke_gate_timeout "run=${gate_run_id} still running after ${gate_waited_secs}s detail=${gate_expired_detail}"
+	fi
 fi
 if [ "${gate_conclusion}" = "cancelled" ]; then
 	# A cancelled gate proved nothing either way (concurrency, a runner loss,

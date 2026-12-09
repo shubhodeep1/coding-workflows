@@ -123,14 +123,19 @@ def test_started_run_closes_the_stretch_and_gets_its_normal_budget() -> None:
 	assert "E2E_RUNNER_WAIT phase=plan run=55 outcome=started total_wait_secs=60" in result.stdout
 
 
-def test_cap_and_job_ceiling_end_with_return_code_3() -> None:
+def test_cap_ends_with_return_code_3_and_job_ceiling_only_stops_the_extension() -> None:
 	result, _, _ = _bash(_probe_script([NOW, NOW + 60], cap="1"), [["/runs/55", _run("queued")]], JOB_ENV)
 	assert _probe_results(result.stdout) == [(0, 0), (3, 60)]
 	assert "limit=cap" in result.stdout.splitlines()[-1]
 	# Ceiling = job start + (360 - 299) min = NOW + 60 s: the second probe plus a poll reaches it.
-	result, _, _ = _bash(_probe_script([NOW, NOW + 60], reserve="299"), [["/runs/55", _run("queued")]], JOB_ENV)
-	assert _probe_results(result.stdout) == [(0, 0), (3, 60)]
-	assert "limit=job_ceiling" in result.stdout.splitlines()[-1]
+	# The ceiling never ends the phase (no rc 3): the extension stops (rc 1, no more probes)
+	# and the phase keeps its normal inactivity budget, which the reserve covers.
+	result, _, _ = _bash(_probe_script([NOW, NOW + 60, NOW + 180], reserve="299"), [["/runs/55", _run("queued")]], JOB_ENV)
+	assert _probe_results(result.stdout) == [(0, 0), (1, 60), (1, 60)]
+	assert "E2E_RUNNER_WAIT phase=plan run=55 outcome=ceiling total_wait_secs=60" in result.stdout
+	assert result.stdout.count("outcome=ceiling") == 1
+	result, _, _ = _bash(f'. "{HELPER}"\ne2e_runner_wait_init plan 60 299\nE2E_RW_CEILING_HIT=1\ne2e_runner_wait_probe_due "{NOW + 600}" && echo due || echo not_due\n', [], JOB_ENV)
+	assert result.stdout.strip().splitlines()[-1] == "not_due"
 
 
 def test_read_failure_cap_off_or_missing_ceiling_fail_open() -> None:
@@ -202,7 +207,7 @@ def test_alt_model_queued_run_extends_the_deadline() -> None:
 	rc, deadline_in, total, out, _ = _alt([_alt_run(3, "Internal: AI Implement", "queued", now - 1800), _alt_run(2, "Internal: AI Plan", "completed", now - 4000)],
 		jobs={2: _jobs({"id": 9, "started_at": _iso(now - 3700)})})
 	assert rc == 0, out
-	assert 55 <= deadline_in <= 61
+	assert 295 <= deadline_in <= 301
 	assert 2090 <= total <= 2110
 	assert "ALT_MODEL_WAIT outcome=extended run=3" in out
 
@@ -231,6 +236,19 @@ def test_alt_model_cap_returns_3_and_stops_the_gate() -> None:
 	assert stop_args[-2:] == ["--runner-wait-reason", "runner_wait_cap"]
 	rc, _, _, _, stop_args = _alt(runs)
 	assert rc == 3 and stop_args == []
+
+
+def test_alt_model_measures_from_the_job_queue_time_and_skips_holds() -> None:
+	now = int(time.time())
+	# Run created 4000 s ago but held at run level until its job was created
+	# 3800 s ago; the job started 3700 s ago: 100 s of runner wait, not 300.
+	rc, _, total, out, _ = _alt([_alt_run(2, "Internal: AI Plan", "completed", now - 4000)],
+		jobs={2: _jobs({"id": 9, "created_at": _iso(now - 3800), "started_at": _iso(now - 3700)})})
+	assert total == 100, out
+	# An in_progress run whose job waits on a hold (no runner) is not runner wait.
+	rc, _, total, out, _ = _alt([_alt_run(3, "Internal: AI Implement", "in_progress", now - 2000)],
+		jobs={3: _jobs({"id": 10, "status": "waiting", "runner_name": None})})
+	assert total == 0 and "outcome=extended" not in out, out
 
 
 def test_alt_model_side_by_side_implement_runs_count_once_and_reads_fail_open() -> None:
@@ -311,8 +329,7 @@ def test_reserves_keep_each_phase_budget() -> None:
 
 def test_step_scripts_wire_the_probe() -> None:
 	for name, phase, run_var in (("stable_e2e_step_wait_plan.sh", "plan", "PLAN_RW_RUN_ID"),
-			("stable_e2e_step_wait_implement.sh", "implement", "IMPL_RW_RUN_ID"),
-			("stable_e2e_step_review_blocked_sim.sh", "orchestrate", "POLLER_RUN_ID")):
+			("stable_e2e_step_wait_implement.sh", "implement", "IMPL_RW_RUN_ID")):
 		text = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
 		assert f"e2e_runner_wait_init {phase} " in text, name
 		assert f'e2e_runner_wait_probe "$NOW" "${{{run_var}}}" || E2E_RW_PROBE_RC=$?' in text, name
@@ -320,5 +337,17 @@ def test_step_scripts_wire_the_probe() -> None:
 		assert text[finish: finish + 120].split("\n")[1].strip() == "exit 0", name
 		# The probe sits before the inactivity check.
 		assert finish < text.index('if [ "$IDLE" -ge', finish)
+	# Phase 6 is non-blocking: its cap takes the stall path's non-blocking
+	# timeout (status=timeout, tracking issue closed, exit 0), never the
+	# runner_wait output, the gate stop or its RUNNER_WAIT_ONLY: marker.
+	sim = (REPO_ROOT / "scripts" / "stable_e2e_step_review_blocked_sim.sh").read_text(encoding="utf-8")
+	assert "e2e_runner_wait_init orchestrate " in sim
+	assert 'e2e_runner_wait_probe "$NOW" "${POLLER_RUN_ID}" || E2E_RW_PROBE_RC=$?' in sim
+	assert "e2e_runner_wait_finish" not in sim and "runner_wait=true" not in sim and "--stop-release-gate" not in sim
+	cap = sim[sim.index('elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then'):]
+	cap = cap[: cap.index("\n    fi\n")]
+	assert 'echo "status=timeout" >> "$GITHUB_OUTPUT"' in cap
+	assert "-X PATCH -f state=closed -f state_reason=not_planned" in cap
+	assert cap.rstrip().endswith("exit 0")
 	clarify = _job(_workflow(), "e2e-smoke-test")
 	assert 'e2e_runner_wait_finish clarify "${CLARIFY_RW_RUN_ID}" runner_wait_cap' in clarify

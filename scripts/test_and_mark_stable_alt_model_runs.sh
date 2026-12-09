@@ -168,11 +168,14 @@ alt_model_repo_wide_match() {
 # 5400, at most 5400, 0 turns the extension off). Re-reads the repo-wide run
 # list (alt_repo_runs_load, same name/title filter as alt_model_repo_wide_match)
 # and reads the jobs of at most ALT_RUNNER_WAIT_MAX_RUNS (default 5) started
-# runs once each (cached). The wait of a phase is the longest wait of its
-# runs, so implement runs queued side by side are not counted twice.
+# runs once each (cached). A started run's wait runs from its first-started
+# job's created_at to that job's started_at, so a run-level concurrency hold
+# is not counted; a run whose jobs wait on a hold counts 0. The wait of a
+# phase is the longest wait of its runs, so implement runs queued side by
+# side are not counted twice.
 #   queued now: returns 3 when the total reached the cap (with
 #     DISPATCH_WATCH_STOP_RELEASE_GATE=true it asks the gate to stop itself),
-#     else sets DEADLINE to min(now + 60, the time the cap is reached), 0;
+#     else sets DEADLINE to min(now + 300, the time the cap is reached), 0;
 #   nothing queued: DEADLINE = ALT_WAIT_BASE_STARTED_AT + 4500 + min(total,
 #     cap); 0 when that is later than now, else 1;
 #   a read failure: 1 (fail open: the step times out as before).
@@ -185,7 +188,7 @@ alt_model_wait_extend() {
   local alt_rw_max_runs="${ALT_RUNNER_WAIT_MAX_RUNS:-5}" alt_rw_title alt_rw_lines="" alt_rw_line=""
   local alt_rw_id="" alt_rw_phase="" alt_rw_status="" alt_rw_created="" alt_rw_created_epoch=0 alt_rw_wait=0
   local alt_rw_jobs="" alt_rw_first_start="" alt_rw_start_epoch=0 alt_rw_jobs_reads=0 alt_rw_queued_id="" alt_rw_total=0
-  local alt_rw_new_deadline=0 alt_rw_cap_at=0 alt_rw_counted
+  local alt_rw_new_deadline=0 alt_rw_cap_at=0 alt_rw_counted alt_rw_job_created_epoch=0
   local -A alt_rw_phase_wait=()
   alt_rw_now=$(date +%s)
   [[ "${alt_rw_cap}" =~ ^[0-9]{1,6}$ ]] || alt_rw_cap=5400
@@ -233,12 +236,35 @@ alt_model_wait_extend() {
           alt_rw_wait="${ALT_RW_STARTED_WAIT[${alt_rw_id}]}"
         elif [ "${alt_rw_jobs_reads}" -lt "${alt_rw_max_runs}" ]; then
           alt_rw_jobs_reads=$(( alt_rw_jobs_reads + 1 ))
-          alt_rw_jobs=$(timeout 20 gh api "repos/${TEST_REPO}/actions/runs/${alt_rw_id}/jobs?per_page=10" 2>/dev/null) \
-            || { echo "ALT_MODEL_WAIT outcome=fail_open reason=jobs_unreadable run=${alt_rw_id}"; return 1; }
-          alt_rw_first_start=$(printf '%s' "${alt_rw_jobs}" | jq -r 'if (.jobs | type) != "array" then error("bad") else [.jobs[] | .started_at | select(type == "string" and test("^[0-9TZ:-]+$"))] | sort | first // "" end' 2>/dev/null) \
+          # Rate-limit-aware read when the step sourced scripts/gh_helpers.sh (#10225).
+          if declare -F gh_api_retry >/dev/null; then
+            alt_rw_jobs=$(gh_api_retry "repos/${TEST_REPO}/actions/runs/${alt_rw_id}/jobs?per_page=100" 2>/dev/null) \
+              || { echo "ALT_MODEL_WAIT outcome=fail_open reason=jobs_unreadable run=${alt_rw_id}"; return 1; }
+          else
+            alt_rw_jobs=$(timeout 20 gh api "repos/${TEST_REPO}/actions/runs/${alt_rw_id}/jobs?per_page=100" 2>/dev/null) \
+              || { echo "ALT_MODEL_WAIT outcome=fail_open reason=jobs_unreadable run=${alt_rw_id}"; return 1; }
+          fi
+          # The first job to start, "<started_at> <job created_at>", or "held"
+          # when no job started and one waits on an environment/concurrency
+          # hold. The wait runs from that job's created_at (its queueing), not
+          # the run's, so a run-level concurrency hold is not counted.
+          alt_rw_first_start=$(printf '%s' "${alt_rw_jobs}" | jq -r 'def ts: if type == "string" and test("^[0-9TZ:-]+$") then . else "" end;
+            if (.jobs | type) != "array" then error("bad") else
+              ([.jobs[] | select((.started_at | ts) != "")] | sort_by(.started_at) | first) as $f
+              | if $f != null then "\($f.started_at) \($f.created_at | ts)"
+                elif any(.jobs[]; ((.status // "") == "waiting" or (.status // "") == "pending") and ((.runner_name // "") == "")) then "held"
+                else "" end end' 2>/dev/null) \
             || { echo "ALT_MODEL_WAIT outcome=fail_open reason=jobs_unparsable run=${alt_rw_id}"; return 1; }
-          if [ -n "${alt_rw_first_start}" ] && alt_rw_start_epoch=$(date -u -d "${alt_rw_first_start}" +%s 2>/dev/null); then
-            alt_rw_wait=$(( alt_rw_start_epoch - alt_rw_created_epoch ))
+          alt_rw_job_created_epoch="${alt_rw_created_epoch}"
+          if [[ "${alt_rw_first_start}" =~ ^[0-9TZ:-]+\ ([0-9TZ:-]+)$ ]]; then
+            alt_rw_job_created_epoch=$(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) || alt_rw_job_created_epoch="${alt_rw_created_epoch}"
+          fi
+          alt_rw_first_start="${alt_rw_first_start%% *}"
+          if [ "${alt_rw_first_start}" = "held" ]; then
+            # A hold, not a runner wait (not cached: the run may still start).
+            alt_rw_wait=0
+          elif [ -n "${alt_rw_first_start}" ] && alt_rw_start_epoch=$(date -u -d "${alt_rw_first_start}" +%s 2>/dev/null); then
+            alt_rw_wait=$(( alt_rw_start_epoch - alt_rw_job_created_epoch ))
             [ "${alt_rw_wait}" -ge 0 ] || alt_rw_wait=0
             ALT_RW_STARTED_WAIT[${alt_rw_id}]="${alt_rw_wait}"
           elif [ "${alt_rw_status}" = "in_progress" ]; then
@@ -272,7 +298,9 @@ alt_model_wait_extend() {
       return 3
     fi
     alt_rw_cap_at=$(( alt_rw_now + alt_rw_cap - alt_rw_total ))
-    alt_rw_new_deadline=$(( alt_rw_now + 60 ))
+    # Steps of 300 s keep the run-list and jobs re-reads to one per 5 minutes
+    # (shared GH_PAT budget); the cap time still bounds the step exactly.
+    alt_rw_new_deadline=$(( alt_rw_now + 300 ))
     [ "${alt_rw_cap_at}" -ge "${alt_rw_new_deadline}" ] || alt_rw_new_deadline="${alt_rw_cap_at}"
     DEADLINE="${alt_rw_new_deadline}"
     echo "ALT_MODEL_WAIT outcome=extended run=${alt_rw_queued_id} total_wait_secs=${alt_rw_total} cap_secs=${alt_rw_cap} deadline=${DEADLINE}"

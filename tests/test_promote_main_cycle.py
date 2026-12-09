@@ -222,6 +222,10 @@ if args[:1] == ["api"]:
         if not state.get("gate_cancel_ok"):
             save(); sys.stderr.write("HTTP 409: Conflict\n"); sys.exit(1)
         respond({})
+    # Issue #10924: the one gate-run read after a refused cancel.
+    if state.get("gate_run_get") is not None and path.endswith("/actions/runs/" + str(state["gate_run_get"].get("id"))):
+        state.setdefault("gate_run_gets", []).append(path)
+        respond(state["gate_run_get"])
     if "/actions/runs/" in path and "/jobs" in path:
         state.setdefault("jobs_reads", []).append(path)
         if state.get("gate_jobs_error"):
@@ -2451,8 +2455,17 @@ def test_gate_wait_runner_wait_prefix_matches_the_gate_stop_check() -> None:
 	assert ours.group(1) == theirs.group(1)
 
 
+QUEUED_GATE_JOB = {"id": 74, "name": "e2e-smoke-test", "status": "queued", "conclusion": None, "runner_name": None, "steps": []}
+IGNORED_FAILED_JOB = {"id": 75, "name": "workflow-log-analysis-test", "status": "completed", "conclusion": "failure",
+	"steps": [{"name": "Run the analysis", "conclusion": "failure"}]}
+
+
 def test_gate_wait_expiry_cancels_a_gate_without_real_failure() -> None:
-	for jobs in ({"jobs": []}, {"jobs": [_rw_marker_job(70), {"id": 71, "name": "source", "conclusion": "success", "steps": []}]}):
+	# Runner-wait evidence: a job queued without a runner, or a job failed only
+	# by RUNNER_WAIT_ONLY: steps. A failed job the gate's own runner-wait stop
+	# ignores (DISPATCH_WATCH_STOP_IGNORE_JOBS default) is not a real failure.
+	for jobs in ({"jobs": [QUEUED_GATE_JOB]}, {"jobs": [_rw_marker_job(70), {"id": 71, "name": "source", "conclusion": "success", "steps": []}]},
+			{"jobs": [QUEUED_GATE_JOB, IGNORED_FAILED_JOB]}):
 		proc, final = _gate_expiry_run(gate_jobs=jobs, gate_cancel_ok=True)
 		assert proc.returncode == 0, proc.stderr + proc.stdout
 		assert re.search(r"^PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=cancel_requested waited_secs=\d+$", proc.stdout, re.M), proc.stdout
@@ -2475,13 +2488,35 @@ def test_gate_wait_expiry_with_a_real_failure_still_fails() -> None:
 		assert "gate_cancels" not in final
 
 
+def test_gate_wait_expiry_without_runner_wait_evidence_still_fails() -> None:
+	# A slow gate (no job queued without a runner, no RUNNER_WAIT_ONLY: job) is
+	# not cancelled as a runner wait.
+	running = {"id": 76, "name": "e2e-smoke-test", "status": "in_progress", "conclusion": None, "runner_name": "GitHub Actions 3", "steps": []}
+	for jobs in ({"jobs": []}, {"jobs": [running]}, {"jobs": [running, IGNORED_FAILED_JOB]}):
+		proc, final = _gate_expiry_run(gate_jobs=jobs, gate_cancel_ok=True)
+		assert proc.returncode == 1, proc.stdout
+		assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=no_runner_wait_evidence" in proc.stdout
+		assert "detail=no_runner_wait_evidence" in proc.stdout
+		assert "gate_cancels" not in final
+
+
+def test_gate_wait_expiry_refused_cancel_uses_a_completed_gate_result() -> None:
+	completed = {"id": 502, "status": "completed", "conclusion": "failure", "head_sha": TIP}
+	proc, final = _gate_expiry_run(gate_jobs={"jobs": [QUEUED_GATE_JOB]}, gate_run_get=completed)
+	assert proc.returncode == 1, proc.stdout
+	assert re.search(r"^PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=completed_meanwhile waited_secs=\d+ conclusion=failure$", proc.stdout, re.M), proc.stdout
+	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=502 conclusion=failure" in proc.stdout
+	assert "smoke_gate_timeout" not in proc.stdout
+	assert len(final["gate_cancels"]) == 2
+
+
 def test_gate_wait_expiry_fails_closed_on_unreadable_jobs_or_failed_cancel() -> None:
 	proc, final = _gate_expiry_run(gate_jobs_error=True, gate_cancel_ok=True)
 	assert proc.returncode == 1
 	assert "outcome=jobs_unreadable" in proc.stdout
 	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout" in proc.stdout
 	assert "gate_cancels" not in final
-	proc, final = _gate_expiry_run()
+	proc, final = _gate_expiry_run(gate_jobs={"jobs": [QUEUED_GATE_JOB]})
 	assert proc.returncode == 1
 	assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=cancel_failed" in proc.stdout
 	assert "detail=cancel_failed" in proc.stdout
