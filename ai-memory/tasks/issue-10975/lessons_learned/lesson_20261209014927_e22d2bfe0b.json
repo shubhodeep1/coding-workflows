@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-09T01:49:27Z",
+  "issue_number": 10975,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/dispatch_and_watch_workflow_run.sh:412-416; cited_path=.github/workflows/test-and-mark-stable.yml; files_touched=agents.d/10975-alt-model-predecessor-queue.md, changelog.d/10975-review-unknown-coverage-deadline-alt-predecessor-queue.md, scripts/dispatch_and_watch_workflow_run.sh, scripts/stable_e2e_step_wait_review.sh, tests/test_dispatch_and_watch_cancel_on_timeout.py, tests/test_test_and_mark_stable_review_blocked_budget.py.",
+  "phase": "review_autofix",
+  "pr_number": 10983,
+  "record_id": "lesson_20261209014927_e22d2bfe0b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/test-and-mark-stable.yml",
+    "scripts/dispatch_and_watch_workflow_run.sh",
+    "agents.d/10975-alt-model-predecessor-queue.md",
+    "changelog.d/10975-review-unknown-coverage-deadline-alt-predecessor-queue.md",
+    "scripts/stable_e2e_step_wait_review.sh",
+    "tests/test_dispatch_and_watch_cancel_on_timeout.py",
+    "tests/test_test_and_mark_stable_review_blocked_budget.py"
+  ]
+}
