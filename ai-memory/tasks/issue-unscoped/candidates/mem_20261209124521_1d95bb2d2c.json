@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:2975-2979 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_resolver_summary_blocked`, the awk fence tracker closes an open fence on any line whose first three non-space characters match the opening delimiter, even when an info string follows (e.g. \"```text\" or \"```bash\"). CommonMark treats such a line as content, so the parser exits the fence too early. Because it compares only those first three characters, a fence opened with four or more backticks is also closed by a plain ``` line.\n  WHY: A fenced `BLOCKED:` line after a nested \"```text\" line gets matched, so `_resolver_summary_blocked` returns 0 and the resolver stops retrying with RESOLVER_OUTCOME=blocked reason=semantic_conflict. The PR is then handed to the unblock judge, which breaks the issue requirement that \"`BLOCKED:` only inside a code fence is not matched\". Reviewers disagree on severity: anthropic_claude-opus-5_5 says NIT (this only matters when the host checks also pass), while openai_gpt-6-luna and z-ai_glm-5_3-flash say MAJOR. The highest (MAJOR\u2192high) is used here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_conflict_resolve.sh:lines 2975-2979, the awk fence tracker in _resolver_summary_blocked: d = $0; sub(/^ */, \"\", d); d = substr(d, 1, 3); if (fence == \"\") { fence = d } else if (d == fence) { fence = \"\" } | severity=NIT | confidence=4\n  PROBLEM: The tracker closes an open fence on any line whose first three characters match the delimiter, even when an info string follows (\"```text\", \"```bash\"). Under CommonMark that line is content. A fence opened with four or more backticks (````) is also closed by a plain ``` line. Example: \"```\\nlog\\n```text\\nBLOCKED: example\\n```\\n\".\n  WHY: With that summary, _resolver_summary_blocked returns 0 and the loop exits with RESOLVER_OUTCOME=blocked and semantic_conflict, skipping the remaining retries. This only matters when the host checks also pass, so the practical impact is small. Suggested fix: close the fence only when the line, trimmed of leading spaces and trailing whitespace, exactly equals the opening delimiter. Add a test with \"```text\" nested inside an open ``` fence.\n- HARDENING: scripts/review_autofix_step_failure_comment.sh | line 73-75, the resolver_blocked_excerpt pipeline (head -c 4000 ... | sed -e 's/@/(at)/g' ...)\n  PROBLEM: The 4,000-byte cap runs before `@` is replaced with `(at)`, so the posted excerpt can exceed the documented 4,000-byte bound (up to about 16,000 bytes). That is still under GitHub's comment limit.\n  WHY: Suggested fix: add a final `| head -c 4000` after the sed, before `|| true` (1 line). HARDENING_RISK_SCORE: 1.\n- Task completeness: NONE. The reviewer confirmed that every Goal and Test from the issue is in the diff.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_resolve.sh:2975-2978, `_resolver_summary_blocked` fence parsing | severity=MAJOR | confidence=5\n  PROBLEM: The parser treats any line that starts with the opening three fence characters as a closing fence, even when the line has trailing text.\n  WHY: A content line such as ` ```text ` inside a ` ``` ` block closes the fence state, so a later fenced `BLOCKED:` example is matched. The resolver then stops retrying and routes the PR to the unblock judge.\n- Task completeness: NONE. Hardening: NONE (HARDENING_RISK_SCORE: 0).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:_resolver_summary_blocked, lines 2975-2979 (awk fence parser) | severity=MAJOR | confidence=4\n  PROBLEM: The fence toggle closes an open fence on any line whose first three non-space characters are the opening delimiter, including lines with trailing info text. After an opening ``` line, a ```text line sets d=\"```\", so `if (d == fence) { fence = \"\" }` closes the fence, which is wrong under CommonMark.\n  WHY: Take a summary that quotes a prior log in a fenced block, where the quoted log has a \"```text\" line followed by a \"BLOCKED:\" line. The later BLOCKED: line is parsed as outside the fence, so the resolver skips its remaining attempts, writes RESOLVER_OUTCOME=blocked reason=semantic_conflict, and hands the PR to the unblock judge. No test covers a fence-info line inside an open fence. Suggested fix: close only when the rest of the line after the delimiter is whitespace, and add that test.\n- HARDENING: scripts/review_autofix_step_failure_comment.sh | semantic_conflict branch, the resolver_blocked_excerpt command substitution (head -c 4000 | tr | sed)\n  PROBLEM: The 4,000-byte cap runs before the sed that replaces @ with (at), so an excerpt full of @ characters can grow to about 3x. The helper's own excerpt file (scripts/review_conflict_resolve.sh:2995) caps after the substitution.\n  WHY: Suggested fix: add a final `| head -c 4000` after the sed pipeline (1 line). HARDENING_RISK_SCORE: 1.\n- Task completeness: NONE. The reviewer confirmed the unblock hand-off is wired (ai:review-autofix-failed in BLOCK_LABELS, scripts/unblock_ledger.py:156-171). It also judged the \"reuse the host-only-conflict route\" wording delivered by the equivalent BLOCK_LABELS hand-off, so not a gap.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8bcc2e24d92d2dff4b054a7034b62f9aa254f27ba91674dbd53e77c7df6c7e03",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11008,
+    "run_id": "48296319087",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48296319087",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209124521_1d95bb2d2c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11008,
+    "run_id": "48296319087"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T12:45:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
