@@ -718,6 +718,19 @@ def test_park_already_resolved_writes_nothing(kind: str, node: dict, compare: st
 	assert gh.posted == [] and gh.label_ops == []
 
 
+@pytest.mark.parametrize(
+	("closed_at", "expected"),
+	(("2026-11-05T11:55:00Z", "parked"), ("2026-11-05T10:59:00Z", "already_resolved")),
+)
+def test_park_issue_closed_completed_without_merged_label(closed_at: str, expected: str) -> None:
+	# Inside the settle window park() parks the target; after it, already_resolved (#10924).
+	gh = FakeGitHub()
+	node = _issue("CLOSED")
+	node.update({"stateReason": "COMPLETED", "closedAt": closed_at})
+	gh.targets[(REPO, 7)] = node
+	assert _park(gh, "issue") == expected
+
+
 def test_park_invalid_or_unreadable_target_writes_nothing() -> None:
 	gh = FakeGitHub()
 	gh.targets[(REPO, 7)] = _issue()
