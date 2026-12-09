@@ -381,6 +381,12 @@ PIPELINE_WIP_QUEUE_CACHE=""
 PIPELINE_WIP_QUEUE_STATE=""
 # Queued issues ahead of the checked issue on a queue_waiting hold.
 PIPELINE_WIP_HOLD_QUEUED="0"
+# Labels that pause stall recovery (ai:needs-human plus
+# STALL_RECOVERY_LATCH_LABELS in scripts/orchestrate_lib.py): a held issue
+# carrying one is never released automatically, so it takes no queue place
+# (#11006 review; e.g. stall-recovery exhaustion adds ai:needs-human but keeps
+# ai:awaiting-approval).
+PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON='["ai:needs-human","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated"]'
 
 # Shared jq definitions over REST-shaped comments ({id, created_at, body,
 # author_association, user.login}): trusted author, event order, plan comment.
@@ -392,11 +398,13 @@ PIPELINE_WIP_TRUSTED_JQ_DEFS='
 
 # One GraphQL call, two aliased issue listings (held queue + release-blocker
 # dependency waits). Variables go through -f, never into the query text.
+# shellcheck disable=SC2016 # $owner/$name are GraphQL variables, not shell.
 _PIPELINE_WIP_QUEUE_QUERY='query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     held: issues(labels: ["ai:awaiting-approval"], states: OPEN, first: 100) {
       pageInfo { hasNextPage }
-      nodes { number comments(last: 40) { nodes { databaseId createdAt body authorAssociation author { login } } } }
+      nodes { number labels(first: 30) { nodes { name } }
+        comments(last: 40) { nodes { databaseId createdAt body authorAssociation author { login } } } }
     }
     waiting: issues(labels: ["ai:waiting-on-dependency"], states: OPEN, first: 50) {
       pageInfo { hasNextPage }
@@ -547,7 +555,8 @@ _pipeline_wip_cap_load_queue()
 	# The payload's `since` must be a UTC ISO-8601 time (Z or +00:00, optional
 	# fractional seconds) that is not in the future, as _validate_wait requires;
 	# other offsets are not parsed here and grant no exemption (legacy hold).
-	wq_parsed="$(printf '%s' "${wq_raw}" | jq -c --arg repo "${wq_repo}" --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
+	wq_parsed="$(printf '%s' "${wq_raw}" | jq -c --arg repo "${wq_repo}" --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" \
+		--argjson paused "${PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
 		def rest_shape: {id: (.databaseId // 0), created_at: (.createdAt // "" | tostring), body: (.body // "" | tostring),
 			author_association: (.authorAssociation // ""), user: {login: (.author.login // "")}};
 		def is_approved: ((.body // "") | test("\\A\\s*/approved(\\s|\\z)"));
@@ -560,6 +569,7 @@ _pipeline_wip_cap_load_queue()
 		| ($r.held | listing_ok) as $held_ok
 		| ($r.waiting | listing_ok) as $waiting_ok
 		| (if ($held_ok | not) then null else ([ $r.held.nodes[] | select(type == "object") | select((.number | type) == "number")
+			| select([(.labels.nodes // [])[]? | .name? | strings] | any(. as $l | $paused | index($l) != null) | not)
 			| .number as $n
 			| comments_of as $c
 			| ($c | map(select(is_plan)) | max_by(event_key)) as $plan
@@ -608,6 +618,18 @@ _pipeline_wip_cap_load_queue()
 _pipeline_wip_cap_queue_notice()
 {
 	echo "::notice::Work-in-progress cap queue read incomplete: reason=${1-unknown} unavailable=${2-held,waiting}. A missing held queue keeps the legacy cap decision; a missing waiting listing grants no release-blocker exemption." >&2
+}
+
+# pipeline_wip_cap_hold_marked <comments_json>: returns 0 when the REST-shaped
+# comments array holds a trusted hold marker newer than the newest trusted plan
+# comment (the issue already has its queue place), 1 otherwise or on bad input.
+pipeline_wip_cap_hold_marked()
+{
+	printf '%s' "${1-}" | jq -e --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
+		if type != "array" then false else
+			(map(select(type == "object" and trusted and is_plan)) | max_by(event_key)) as $plan
+			| any(.[]; type == "object" and trusted and ((.body // "") | contains($marker))
+				and (if $plan == null then true else (event_key > ($plan | event_key)) end)) end' >/dev/null 2>&1
 }
 
 # pipeline_wip_cap_held_queue <repo>: prints the held queue, oldest first, one
@@ -777,8 +799,13 @@ pipeline_wip_cap_hold_comment()
 		echo "Work-in-progress cap hold already reported for issue #${wip_comment_issue}; not posting another comment."
 		return 0
 	fi
-	wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests are already in review or CI (cap ${wip_comment_cap}).**"$'\n\n'
-	wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the cap is reached."$'\n\n'
+	if [ "${PIPELINE_WIP_HOLD_REASON:-}" = "queue_waiting" ]; then
+		wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests in review or CI plus ${wip_comment_queued} older held issues fill the cap (${wip_comment_cap}).**"$'\n\n'
+		wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the free slots go to older holds."$'\n\n'
+	else
+		wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests are already in review or CI (cap ${wip_comment_cap}).**"$'\n\n'
+		wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the cap is reached."$'\n\n'
+	fi
 	if [ "${PIPELINE_WIP_HOLD_REASON:-}" = "queue_waiting" ]; then
 		wip_hold_body+="${wip_comment_queued} held issues are ahead of this one in the approval queue; free slots go to the oldest hold first."$'\n\n'
 	fi

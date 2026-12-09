@@ -24654,6 +24654,13 @@ _plan_auto_approval_gate()
   declare -F _plan_wip_cap_gate >/dev/null 2>&1 || _plan_wip_cap_gate() { return 0; }
   if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}" "${comments_json}" defer; then
     gate_wip_hold="true"
+    # Issue #11006 review: a plan already marked (trusted marker newer than
+    # the newest plan comment in comments_json) keeps its queue place and the
+    # later gates cannot change the outcome, so skip them on every later tick.
+    if declare -F pipeline_wip_cap_hold_marked >/dev/null 2>&1 \
+      && pipeline_wip_cap_hold_marked "${comments_json}"; then
+      return 1
+    fi
   fi
 
   guard_py="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/files_touched_scope_guard.py"
@@ -24789,7 +24796,11 @@ _plan_auto_approval_gate()
     # _plan_wip_cap_gate already logged the cap hold and STALL_SKIP. No grant
     # write, no other hold notice, no recovery attempt; the marker is posted
     # (once per plan) only for a plan every later gate would approve.
-    if [ "${gate_decision}" = "approve" ] && declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
+    # Only ai:awaiting-approval issues are marked: the FIFO queue
+    # (_pipeline_wip_cap_load_queue) lists only that label, so a marker on an
+    # issue in another phase (a stall-judge choice) would never be queued.
+    if [ "${gate_decision}" = "approve" ] && [ "${phase}" = "ai:awaiting-approval" ] \
+      && declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
       pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}" "${issue_num}" "${comments_json}" || true
     fi
     return 1

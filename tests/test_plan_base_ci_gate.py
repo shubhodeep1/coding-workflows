@@ -1020,8 +1020,11 @@ def test_wip_cap_wiring() -> None:
 	poller = POLLER.read_text(encoding="utf-8")
 	gate = _extract_bash_function(poller, "_plan_auto_approval_gate()\n{")
 	wip_check = ('if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}" "${comments_json}" defer; then\n'
-		'    gate_wip_hold="true"\n  fi')
+		'    gate_wip_hold="true"\n')
 	assert wip_check in gate
+	# #11006 review: an already-marked plan skips the later gates; only ai:awaiting-approval is marked.
+	assert gate.index(wip_check) < gate.index('pipeline_wip_cap_hold_marked "${comments_json}"') < gate.index("unblock_trusted_login")
+	assert '[ "${gate_decision}" = "approve" ] && [ "${phase}" = "ai:awaiting-approval" ]' in gate
 	assert gate.index("_plan_red_base_gate \"${issue_num}\"") < gate.index(wip_check) < gate.index("unblock_trusted_login")
 	# #11006 review: a cap hold skips the grant write and posts the marker only after the later gates approve.
 	assert '[ "${gate_wip_hold}" != "true" ] && [ "${gate_decision}" = "approve" ]' in gate
@@ -1059,10 +1062,13 @@ def _gql_comment(body: str, created: str, *, cid: int = 1, assoc: str = "OWNER",
 
 
 def _held_node(number: int, marker_at: str, *, plan_at: str = "2026-12-09T00:00:00Z", marker_assoc: str = "OWNER",
-	extra: tuple = ()) -> dict:
+	extra: tuple = (), labels: tuple | None = None) -> dict:
 	comments = [_gql_comment(ORDINARY_PLAN, plan_at, cid=number * 10 + 1),
 		_gql_comment("held\n\n" + WIP_MARKER, marker_at, cid=number * 10 + 2, assoc=marker_assoc), *extra]
-	return {"number": number, "comments": {"nodes": comments}}
+	node = {"number": number, "comments": {"nodes": comments}}
+	if labels is not None:
+		node["labels"] = {"nodes": [{"name": name} for name in labels]}
+	return node
 
 
 def _rb_wait_node(waiting: int, dependency: int, *, repo: str = "owner/repo", labels: tuple = ("ai:workflow-heal",
@@ -1313,6 +1319,47 @@ def test_poller_cap_hold_marks_only_plans_the_later_gates_approve() -> None:
 	free = _run_poller_wip_gate(_POLLER_FULL_GATE, pulls=_pulls(1), details=details, env=env,
 		extra_signatures=signatures, guard_output='{"decision": "approve", "reason": "no_protected_paths"}')
 	assert "gate=approve" in free["stdout"], free
+
+
+def test_wip_queue_skips_issues_stall_recovery_never_releases() -> None:
+	"""#11006 review: an escalated or latched held issue takes no queue place."""
+	waiting = ("ai:awaiting-approval",)
+	for latch in ("ai:needs-human", "ai:destructive-blocked", "ai:scope-blocked", "ai:workflow-heal-escalated"):
+		queue = _gql(held=(_held_node(301, "2026-12-09T01:00:00Z", labels=(*waiting, latch)),
+			_held_node(302, "2026-12-09T02:00:00Z", labels=waiting)))
+		result = _queue_helper(_wip_check_issue(302) + _wip_check_issue(303) + "pipeline_wip_cap_held_queue owner/repo\n",
+			graphql=queue, pulls=_pulls(1), cap=2)
+		out = result.stdout
+		assert "rc[302]=1 reason=slot_free" in out, (latch, out)
+		assert "rc[303]=1 reason=slot_free" not in out and "rc[303]=0 reason=queue_waiting queued=1" in out, (latch, out)
+		assert "301 2026-12-09T01:00:00Z" not in out and "302 2026-12-09T02:00:00Z" in out
+
+
+def test_wip_queue_waiting_hold_comment_headline_names_the_queue() -> None:
+	snippet = ('PIPELINE_WIP_HOLD_REASON=queue_waiting PIPELINE_WIP_HOLD_IN_FLIGHT=1 PIPELINE_WIP_HOLD_CAP=3 '
+		'PIPELINE_WIP_HOLD_QUEUED=2 pipeline_wip_cap_hold_comment owner/repo 123')
+	result = _queue_helper(snippet, graphql=None, pulls=_pulls(1), cap=3, env={"COMMENTS_RESPONSE": "[]"})
+	assert "plus 2 older held issues fill the cap (3)" in result.stdout + "\n".join(_wip_calls(result)), result.stdout
+
+
+def test_poller_cap_hold_returns_early_once_marked_and_marks_only_awaiting_approval() -> None:
+	details = {"602": {"labels": ["ai:awaiting-approval"], "body": "x", "author_login": "maintainer"}}
+	marker = {"id": 2, "created_at": "2026-12-09T02:00:00Z", "author_association": "OWNER", "user": {"login": "pipeline-bot"},
+		"body": "held\n\n" + WIP_MARKER}
+	gate = ('unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN=pipeline-bot; LATER_GATES_RAN=1; }\n'
+		'_plan_heal_counterfactual_check() { return 0; }\n_plan_red_base_gate() { return 0; }\n'
+		'if _plan_auto_approval_gate 602 "${DETAILS}" "${COMMENTS}" "${PHASE}"; then echo "gate=approve"; '
+		'else echo "gate=hold"; fi; echo "later=${LATER_GATES_RAN:-0}"')
+	signatures = ("_plan_auto_approval_gate()\n{",)
+	approve = '{"decision": "approve", "reason": "no_protected_paths"}'
+	marked = _run_poller_wip_gate(gate, pulls=_pulls(1, 2), details=details, extra_signatures=signatures, guard_output=approve,
+		env={"COMMENTS": json.dumps([_POLLER_PLAN_COMMENT, marker]), "PHASE": "ai:awaiting-approval"})
+	assert "gate=hold" in marked["stdout"] and "later=0" in marked["stdout"], marked
+	assert [call for call in marked["calls"] if "/comments" in call] == []
+	other = _run_poller_wip_gate(gate, pulls=_pulls(1, 2), details=details, extra_signatures=signatures, guard_output=approve,
+		env={"COMMENTS": json.dumps([_POLLER_PLAN_COMMENT]), "PHASE": "ai:planning"})
+	assert "gate=hold" in other["stdout"] and "later=1" in other["stdout"], other
+	assert [call for call in other["calls"] if "/comments" in call] == []
 
 
 if __name__ == "__main__":
