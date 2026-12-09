@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_actions.py:1555-1567 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The skips for slash commands and same-repository references in `_self_hosted_runtime_fixup` run on the raw token, and `HARNESS_PATH_TOKEN_RE` (line 302) keeps `*`, so markdown-bold text such as `**/judge_resume**`, `**shubhodeep1/coding-workflows#10453**` or `**scripts/x.sh**` fails the `/[A-Za-z][A-Za-z0-9_-]*` fullmatch and the `#[0-9]+$` strip, and the token is rejected.\n  WHY: A runtime-only fix-up whose instructions bold the resume command or a path returns False, so a tracking issue falls back to the project-wave `ai:unblock-fixup-request:v1` route and a final PR is re-parked as `fixup_head_unroutable`, with no `UNBLOCK_FIXUP_TARGET` log line. Both reviewers rated it MAJOR. anthropic_claude-opus-5_5 checked the same behaviour and called it a safe fallback that is only a hardening suggestion, not a defect.\n- scripts/unblock_actions.py:1560-1567 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The command skip treats any one-segment absolute token that matches `/[A-Za-z][A-Za-z0-9_-]*` as a slash command, so a project-side token such as `/src` passes it.\n  WHY: When runtime paths are also present, `_instruction_paths` drops `/src`, the command skip lets it through, and `_has_unclassified_slash_token` does not catch it (its regex allows no leading slash), so the fix-up is routed to the default branch instead of keeping project-wave routing. anthropic_claude-opus-5_5 noted that an earlier editor run accepted this as leftover risk and did not report it.\n- scripts/unblock_actions.py:1504-1570 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `_self_hosted_runtime_fixup` has no `_ENABLED` kill switch and reads no environment variable, unlike its sibling gates `UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED` (799), `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` (840-846) and `UNBLOCK_DESCOPE_FOLLOWUP_ENABLED` (1125-1128).\n  WHY: The calls at 914/1777/1788/1970 bypass every existing gate, so an operator who sets `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED=false` still gets fix-ups filed against `main`, and only a code revert undoes a misfire. Rated NIT by its reviewer. anthropic_claude-opus-5_5 judged a missing kill switch an operational nice-to-have and did not report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_actions.py:1560-1567; HARNESS_PATH_TOKEN_RE at line 302 | severity=MAJOR | confidence=5\n  PROBLEM: The slash-command skip does not handle markdown bold: in `**/judge_resume**` the token keeps its asterisks, fails the command regex, and is rejected as an unclassified slash token.\n  WHY: `_self_hosted_runtime_fixup` returns False, so tracking issues use the project-wave route and final PRs can be parked as `fixup_head_unroutable`. The tests cover the backticked form but not the bold form.\n- scripts/unblock_actions.py:1560-1567 | severity=MAJOR | confidence=4\n  PROBLEM: Any one-segment absolute token that matches `/[A-Za-z][A-Za-z0-9_-]*` is treated as a slash command, so `/src` matches even though it can name project-side work.\n  WHY: `/src` is left out by `_instruction_paths`, passes the command skip, and is not caught by `_has_unclassified_slash_token` (its regex allows no leading slash), so the fix-up is routed to the default branch.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_actions.py:1555-1567 in `_self_hosted_runtime_fixup` (slash-command fullmatch at 1562, same-repo `#`-reference skip at 1565-1566, final rejection at 1567); token source `HARNESS_PATH_TOKEN_RE` at line 302 | severity=MAJOR | confidence=4\n  PROBLEM: `HARNESS_PATH_TOKEN_RE` keeps `*`, so markdown-bold tokens (`**/judge_resume**`, `**shubhodeep1/coding-workflows#10453**`, `**scripts/x.sh**`) fail the line-1562 fullmatch and the `#`-skip and are rejected at line 1567. Bold runtime paths are also dropped by `_instruction_paths`, so `tokens` can be empty at the `1 <= len(tokens)` gate.\n  WHY: For a tracking issue, `_fixup_ops` (1788) falls through to the project-wave `ai:unblock-fixup-request:v1` comment. For the final PR, `fixup_route_result` (914) does not return `route: none`, so `plan` re-parks it as `fixup_head_unroutable`, with no `UNBLOCK_FIXUP_TARGET` log line. The verdict instructions are prose written by an LLM.\n- scripts/unblock_actions.py:`_self_hosted_runtime_fixup` (1504-1570), called with no env argument from fixup_route_result (914), `_fixup_body` (1777), `_fixup_ops` (1788) and the `plan()` park gate (1966-1970) | severity=NIT | confidence=4\n  PROBLEM: The new main routing has no `_ENABLED` kill switch, unlike its sibling gates (799, 840-846 registered in scripts/stage_switches.json:903, 1125-1128).\n  WHY: Setting `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED=false` leaves the new routing fully active, so fix-ups are still filed against `main` and only a code revert restores project-wave routing.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8adc4df31ec63db42305721ca96ee9da79934015b923cbb8c71f31249b6df014",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10982,
+    "run_id": "48241377494",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48241377494",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209074639_f7fd918b6a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10982,
+    "run_id": "48241377494"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T07:46:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
