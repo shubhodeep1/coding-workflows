@@ -549,6 +549,8 @@ def test_shipped_config_is_off() -> None:
 	# WARNING/ERROR away from Telegram stays off until triage has proven itself.
 	assert cfg["capture_enabled"] is True
 	assert cfg["route_warning_error_to_inbox"] is False
+	# Alert relay Phase 3: the switch ships off, so capture is unchanged.
+	assert cfg["relay_capture"] is False
 	for key in ("pipeline_self_files", "break_glass_allowed_paths", "break_glass_denied_paths"):
 		assert isinstance(cfg[key], list) and cfg[key]
 		assert all(isinstance(item, str) and item for item in cfg[key])
@@ -578,6 +580,42 @@ def test_invalid_or_off_config_is_off(tmp_path: Path, raw: str) -> None:
 	calls = _calls(state)
 	assert _kinds(calls, "dispatch") == []
 	assert len(_kinds(calls, "telegram")) == 1
+
+
+_RELAY_CAPTURE_MISSING = object()
+
+
+@pytest.mark.parametrize("base", ["capture", "route"])
+def test_relay_capture_true_turns_capture_off(tmp_path: Path, base: str) -> None:
+	# Alert relay Phase 3: the relay Worker already stores relayed alerts in
+	# the private inbox, so JSON true stops the public repository_dispatch.
+	env, state = _env(tmp_path, None)
+	_write_config(tmp_path / "support", None, None, raw=json.dumps({
+		"capture_enabled": True, "route_warning_error_to_inbox": base == "route", "relay_capture": True}))
+	assert _mode(env) == "off"
+	result = _send(env, "WARNING")
+	calls = _calls(state)
+	assert _kinds(calls, "dispatch") == []
+	assert len(_kinds(calls, "telegram")) == 1
+	assert _out(result) == "77"
+	assert "ALERT_INBOX" not in result.stderr
+
+
+@pytest.mark.parametrize("base", ["capture", "route"])
+@pytest.mark.parametrize("relay_value", [False, _RELAY_CAPTURE_MISSING, "true", 1, None, "yes"])
+def test_relay_capture_false_missing_or_non_boolean_keeps_mode(tmp_path: Path, base: str, relay_value) -> None:
+	env, state = _env(tmp_path, None)
+	cfg = {"capture_enabled": True, "route_warning_error_to_inbox": base == "route"}
+	if relay_value is not _RELAY_CAPTURE_MISSING:
+		cfg["relay_capture"] = relay_value
+	_write_config(tmp_path / "support", None, None, raw=json.dumps(cfg))
+	assert _mode(env) == base
+	result = _send(env, "WARNING")
+	tg_calls, dispatch_calls, out, _ = ROUTING[(base, "WARNING")]
+	calls = _calls(state)
+	assert len(_kinds(calls, "telegram")) == tg_calls
+	assert len(_kinds(calls, "dispatch")) == dispatch_calls
+	assert _out(result) == out
 
 
 def test_missing_config_everywhere_is_off(tmp_path: Path) -> None:
