@@ -9259,6 +9259,7 @@ class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
 				self.assertIsNone(poll_group_zero_10695_guard(name))
 				self.assertIsNone(release_10703_guard(name))
 				self.assertIsNone(hooks_10776_guard(name))
+				self.assertIsNone(promote_10894_guard(name))
 				steps = self.owning_steps(name)
 				self.assertEqual(len(steps), 1)
 				self.assertEqual(steps[0][1].get("if"), f"strategy.job-index == {leg}")
