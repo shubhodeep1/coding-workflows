@@ -714,9 +714,6 @@ _HOLD_GATE_FAILURE_STEPS = {
 _HOLD_GATE_SELF_GUARDED_STEPS = {
 	"Record GH_PAT budget at clarify end",
 	"Report refused AI engine fallbacks",
-	# Refs #10805 (P4): uploads ${RUNNER_TEMP}/web-egress/, which is empty on
-	# the hold path, so it uploads nothing there.
-	"Upload web egress records",
 }
 
 

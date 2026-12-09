@@ -4691,7 +4691,7 @@ jobs:
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
       - name: Upload web egress records
-        if: always()
+        if: always() && steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
 

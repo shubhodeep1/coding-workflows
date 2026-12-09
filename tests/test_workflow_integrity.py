@@ -555,9 +555,14 @@ WEB_EGRESS_UPLOAD_JOBS = {
 WEB_EGRESS_AGENT_ACTIONS = ("install-claude", "install-opencode", "claude-pool-token")
 # A job whose every later step waits for its own gate keeps that gate on the
 # upload step (tests/test_clarify_respond_standalone.py): when the gate says
-# no, the support checkout holding the action never happens.
+# no, the support checkout holding the action never happens. Clarify and plan
+# skip their support checkout on the label-missing hold (plan also on the
+# rate-limited deferral), and validate stages the action in its own step.
 WEB_EGRESS_UPLOAD_IF_OVERRIDES = {
 	("orchestrate_clarify_respond.yml", "respond"): "always() && steps.check_orchestrator.outputs.respond == 'true'",
+	("clarify.yml", "clarify"): "always() && steps.refctx.outputs.label_missing_hold != 'true'",
+	("plan.yml", "plan"): "always() && steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true'",
+	("validate.yml", "validate"): "always() && steps.web_egress_upload_action.outcome == 'success'",
 }
 
 
@@ -594,6 +599,15 @@ def test_agent_jobs_upload_web_egress_records() -> None:
 			expected_prefix = install_prefixes.pop() if install_prefixes else "."
 			assert not install_prefixes, (workflow_name, job_id)
 			assert _web_egress_action_prefix(upload["uses"], WEB_EGRESS_UPLOAD_ACTION) == expected_prefix, (workflow_name, job_id)
+			if expected_prefix == "./.codex-workflow-src":
+				# The action must actually be under that path: a full support
+				# checkout there, or a step that stages the action by name.
+				assert any(
+					(step.get("with") or {}).get("path") == ".codex-workflow-src"
+					and "sparse-checkout" not in (step.get("with") or {})
+					or WEB_EGRESS_UPLOAD_ACTION in (step.get("run") or "")
+					for step in steps[:uploads[0]]
+				), (workflow_name, job_id)
 			for later in steps[uploads[0] + 1:]:
 				assert re.fullmatch(r"Record GH_PAT budget at .+ end", later.get("name") or ""), (workflow_name, job_id, later.get("name"))
 
@@ -627,6 +641,7 @@ def test_upload_web_egress_records_action_contract() -> None:
 		pins.update(int(found) for found in re.findall(r"actions/upload-artifact@v(\d+)\b", workflow.read_text(encoding="utf-8")))
 	assert pins
 	assert steps[0]["uses"] == f"actions/upload-artifact@v{max(pins)}"
+	assert steps[0]["if"] == "always()"
 	assert steps[0]["with"] == {
 		"name": "web-egress-${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}",
 		"path": "${{ runner.temp }}/web-egress/",

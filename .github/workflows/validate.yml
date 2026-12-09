@@ -1923,8 +1923,35 @@ jobs:
           else
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
-      - name: Upload web egress records
+      - name: Stage web egress records upload action
+        id: web_egress_upload_action
         if: always()
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          # Refs #10805 (P4): `uses:` resolves local actions only inside
+          # GITHUB_WORKSPACE, and this job has no support checkout there (the
+          # Claude staging above runs only for Claude and copies only its two
+          # actions). Copy the action from the verified support clone, never
+          # the PR checkout, for both engines, replacing any copy already at
+          # the destination. A failure here only skips the upload.
+          src="${VALIDATE_HELPER_STAGE_DIR:-}/.github/actions/upload-web-egress-records"
+          dest="${GITHUB_WORKSPACE}/.codex-workflow-src/.github/actions"
+          if [ -z "${VALIDATE_HELPER_STAGE_DIR:-}" ] || [ ! -d "${src}" ] || [ -L "${src}" ] || [ -n "$(find "${src}" ! -type f ! -type d -print -quit)" ]; then
+            echo "::warning::Trusted upload-web-egress-records action is missing or holds a non-regular file; web egress records are not uploaded."
+            exit 1
+          fi
+          for path in "${GITHUB_WORKSPACE}/.codex-workflow-src" "${GITHUB_WORKSPACE}/.codex-workflow-src/.github" "${dest}"; do
+            if [ -L "${path}" ] || { [ -e "${path}" ] && [ ! -d "${path}" ]; }; then
+              echo "::warning::${path} is not a plain directory; web egress records are not uploaded."
+              exit 1
+            fi
+          done
+          mkdir -p "${dest}"
+          rm -rf "${dest}/upload-web-egress-records"
+          cp -R "${src}" "${dest}/"
+      - name: Upload web egress records
+        if: always() && steps.web_egress_upload_action.outcome == 'success'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
 
