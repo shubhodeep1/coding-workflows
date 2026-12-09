@@ -520,7 +520,9 @@ def select(
 	skipped: dict[str, int] = {}
 	# (priority, since, number, kind, fixup): priority 0 is a delivered fix-up wait.
 	candidates: list[tuple[int, dt.datetime, int, str, int | None]] = []
-	unverified: list[tuple[dt.datetime, int]] = []
+	# (priority, since, number): priority 0 keeps a delivered fix-up wait's status
+	# while its comment history is verified (issue #10984).
+	unverified: list[tuple[int, dt.datetime, int]] = []
 	seen: set[int] = set()
 	skip_e2e = _skip_e2e_test_items_enabled()
 
@@ -613,7 +615,7 @@ def select(
 			skip("recent_verdict")
 			continue
 		if info.get("history_incomplete"):
-			unverified.append((since, number))
+			unverified.append((0 if delivered is not None else 1, since, number))
 			skip("unverified_marker_history")
 			continue
 		if TRACKING_LABEL in labels or number in failed:
@@ -635,9 +637,13 @@ def select(
 	effective_limit = 0 if active_judge else min(limit, 1)
 	chosen = candidates[:effective_limit]
 	verify_history = None
-	# A delivered fix-up wait is not pre-empted by an unverified history check.
-	if effective_limit and unverified and (not chosen or (chosen[0][0] != 0 and min(unverified) < (chosen[0][1], chosen[0][2]))):
-		verify_history = sorted(unverified)[int(now.timestamp() // 300) % len(unverified)][1]
+	# A delivered fix-up wait is not pre-empted by an unverified history check,
+	# and a delivered item whose history is incomplete is verified ahead of the
+	# oldest-first queue (issue #10984): the rotation picks among delivered
+	# unverified items first.
+	if effective_limit and unverified and (not chosen or (chosen[0][0] != 0 and min(unverified) < chosen[0][:3])):
+		verify_pool = sorted(pending for pending in unverified if pending[0] == min(unverified)[0])
+		verify_history = verify_pool[int(now.timestamp() // 300) % len(verify_pool)][2]
 		chosen = []
 	if len(candidates) > effective_limit:
 		reason = "judge_running" if active_judge else "over_tick_cap"

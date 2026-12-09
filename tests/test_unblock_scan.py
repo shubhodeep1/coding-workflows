@@ -1200,3 +1200,22 @@ def test_unreadable_fixup_states_file_fails_open(tmp_path: Path, capsys: pytest.
 		captured = capsys.readouterr()
 		assert json.loads(captured.out)["dispatch"] == [{"item": 1, "kind": "issue"}], states
 		assert "UNBLOCK_SCAN warning=fixup_states_" in captured.err
+
+
+def test_delivered_item_with_incomplete_history_is_verified_first(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	# Item 5 is older, complete and not delivered; 1059's fix-up closed but its
+	# history has more comments than the batched window, so it is verified first.
+	search = [_item(5, ["ai:blocked"]), _item(1059, ["ai:blocked"])]
+	delivered_details = dict(_details("ai:blocked", 10, [_wait_comment(1059, 1060, 1)]), history_incomplete=True)
+	details = {"5": _details("ai:blocked", 30), "1059": delivered_details}
+	states = {"1060": _fixup_state("closed", 0.5)}
+	result = _select(search, details, fixup_states=states)
+	assert result["dispatch"] == [] and result["verify_history"] == 1059
+	# Older non-delivered unverified items do not take the rotation from it.
+	search3 = search + [_item(7, ["ai:blocked"])]
+	details3 = dict(details, **{"7": dict(_details("ai:blocked", 40), history_incomplete=True)})
+	assert _select(search3, details3, fixup_states=states)["verify_history"] == 1059
+	# Without the states it is an ordinary item and the older candidate dispatches.
+	plain = _select(search, details)
+	assert plain["dispatch"] == [{"item": 5, "kind": "issue"}] and plain["verify_history"] is None
