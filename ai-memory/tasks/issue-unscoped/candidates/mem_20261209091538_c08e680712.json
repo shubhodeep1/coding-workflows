@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: Three check-runs on head 76f3af4d fail on `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed: \"tests-system-python (28)\", \"tests-heal-plan-and-validation\" (heal shard 1) and the aggregate \"lint\". The expanded .github/workflows/implement.yml is 482042 bytes, so `482042 < 480000` fails.\n  WHY: The reviewer marked this SEVERITY: NIT, shown here as low. The oversized implement.yml comes from base branch orchestrator/project-10895, and this PR touches only tools/alert-relay/**, README.md and fragment files. The fix belongs in a separate \u00a724 change on that branch that moves run: bodies into scripts/. Raising the guard is not allowed, and the PR's code needs no edit.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: A malformed token must not be captured with reason `bad_token`.\n  expected_change_site: `tools/alert-relay/src/index.ts`, route handling and `capture()` token validation.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `ROUTE_RE` at line 110 rejects malformed tokens, and `handle()` returns 404 at lines 630-633 before calling `capture()`. So the `bad_token` branch at lines 505-508 is never reached for malformed tokens. The test at `tools/alert-relay/test/relay.test.ts:583` confirms the request returns 404 with no capture-reason log. The reviewer marked this SEVERITY: NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly rejected this gap: the issue's non-goals say \"No change to forwarding, the response returned to senders\", and the \"not captured\" outcome is already met and tested.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: In test_implement_workflow_maps_exit_43_to_repro_not_fixed, `assert len(workflow.encode()) < 480_000` fails as 482042 < 480000 on the expanded .github/workflows/implement.yml. Three check-runs on head 76f3af4d fail on it: \"tests-system-python (28)\", \"tests-heal-plan-and-validation\" (heal shard 1) and the aggregate \"lint\".\n  WHY: This PR did not cause the failure. It changes only tools/alert-relay/**, README.md and the two fragment files, and the oversized file comes from base branch orchestrator/project-10895. The fix is a separate \u00a724 change on that branch that moves run: bodies of implement.yml into scripts/. Raising the guard is not allowed. The PR's code needs no edit, and these checks stay red until the base branch is fixed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: A malformed token must not be captured with reason `bad_token`.\n  Expected change site: `tools/alert-relay/src/index.ts`, route handling and `capture()` token validation.\n  Evidence of absence: `ROUTE_RE` at line 110 rejects malformed tokens, and `handle()` returns 404 at lines 630-633 before calling `capture()`. So the `bad_token` branch at lines 505-508 is never reached for malformed tokens. The test at `tools/alert-relay/test/relay.test.ts:583` confirms the request returns 404 with no capture-reason log.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- tools/alert-relay/src/index.ts:103 (hardening suggestion only; HARDENING_RISK_SCORE: 0)\n  PROBLEM: The `CHAT_ID_RE` regex still accepts 17-20 digit chat ids, which are only rejected afterwards by the safe-integer check at line 334.\n  WHY: The suggested minimal fix is \"none required\". The two checks together already reject such entries and fail closed. Narrowing the quantifier would be redundant, and the previous run declined it to avoid churn. Estimated lines changed: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2acbf8ae577417c7ee9f184ad9d8ab207cb6c2eb893521ee2362f5f60c617d74",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48252639595",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48252639595",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209091538_c08e680712",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48252639595"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T09:15:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
