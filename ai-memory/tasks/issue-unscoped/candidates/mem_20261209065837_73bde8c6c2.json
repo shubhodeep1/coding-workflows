@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_nothing_to_implement_verify.sh:406-408 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `pnti_close_completed \"${pnti_followup_body}\" findings_touched 0 ...` and the first block of agents.d/10993-nti-followup-findings-close.md say that leaving out the pass phrase makes the unblock judge re-plan, but the judge actually closes the issue.\n  WHY: `unblock_nothing_to_implement_verify_failed` (scripts/unblock_judge.sh:1030-1061) returns 0 only for a \"did not all pass on the planning ref (failed|timeout\" note, so the findings_touched close_failed note takes the plain nothing-to-implement close (scripts/unblock_judge.sh:3649, lines 1186-1194). Runtime behaviour is fine, but the contract fragment tells operators the wrong thing. Both reviewers rated this NIT, mapped here to low.\n- scripts/plan_nothing_to_implement_verify.sh:263-279 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: pnti_followup_check step c parses cited paths only from the ISSUE_META_FILE `.body`, so findings that later review rounds add as comments are never checked.\n  WHY: scripts/review_apply_fixes.sh:1245 writes \"More review findings from PR #N ...\" and line 1311 posts it with `gh issue comment`, so a follow-up can close as `findings_touched` with the `ai:implement-success-noop:v1` marker while files cited only in comments were never changed. Both reviewers note this matches the linked issue's body-only spec and is documented in the agents.d fragment, though the README row does not mention it. Both rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/plan_nothing_to_implement_verify.sh:lines 406-408, the comment above `pnti_close_completed \"${pnti_followup_body}\" findings_touched 0 ...` (\"so the judge's reset path re-plans instead of closing\"). Also agents.d/10993-nti-followup-findings-close.md, first block | severity=NIT | confidence=4\n  PROBLEM: The comment and the agents.d text do not match what the unblock judge does. Leaving out the pass phrase only stops the verified close at scripts/unblock_judge.sh line 3467 from matching. The no-wait call at line 3649 still runs, and `unblock_nothing_to_implement_verify_failed` (lines 1044-1061) does not hold it back for the close_failed note, so the issue takes the plain close at lines 1186-1194 and is not re-planned.\n  WHY: Runtime behaviour is fine, but the agents.d contract fragment misstates the result of `detail=close_failed`. Suggested fix: reword both sentences to say the verified close path is skipped and the plain nothing-to-implement close still applies.\n- scripts/plan_nothing_to_implement_verify.sh:pnti_followup_check step \"c. Cited paths\", `while IFS= read -r pfc_line ... done < \"${pfc_body}\"` | severity=NIT | confidence=3\n  PROBLEM: Only the ISSUE_META_FILE `.body` is read. Paths cited in later-round comments (scripts/review_apply_fixes.sh line 1245, posted with `gh issue comment` at line 1311) are never checked.\n  WHY: Unresolved findings that exist only in comments are closed as completed with `ai:implement-success-noop:v1`. This is a documented trade-off, not a regression, but the README row does not mention the limit.\n- HARDENING_SUGGESTION scripts/plan_nothing_to_implement_verify.sh:line 413, `pnti_finish blocked no_tests 0 \"${pnti_followup_detail}\" \"${PNTI_NOTE_NO_TESTS}\"`\n  PROBLEM: When an eligible follow-up fails a check, the blocked comment's `Verify:` line still shows the generic \"no tests found ...\" note, and the reason appears only in the step log.\n  WHY: The person triaging the issue cannot see why it did not close. Suggested fix: when pnti_followup_detail is non-empty, use the note \"Verify: no tests found; the review-loop follow-up check did not pass (${pnti_followup_detail}); the block stays.\" Keep the judge's pass phrase and its failed/timeout pattern out of the note. Estimated 4 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_nothing_to_implement_verify.sh:pnti_followup_check step c, lines 263-279 (body-only heading parse) | severity=NIT | confidence=3\n  PROBLEM: Later review rounds add findings as issue comments (scripts/review_apply_fixes.sh:1245, posted via `gh issue comment` at line 1311), but pnti_followup_check parses only the issue body, so a follow-up can close as `findings_touched` while findings added in comments are still unresolved.\n  WHY: The issue closes while a comment cites an unchanged file, and the unblock/poll logic then treats it as terminal, so those findings are never retried. The reviewer notes this matches the linked issue's spec and is documented in agents.d/10993-nti-followup-findings-close.md as a known residual.\n- scripts/plan_nothing_to_implement_verify.sh:comment at lines 406-408 (\"no tests passed here, so the judge's reset path re-plans instead of closing\"); same sentence in agents.d/10993-nti-followup-findings-close.md | severity=NIT | confidence=4\n  PROBLEM: scripts/unblock_judge.sh:1030-1061 contradicts the claim. The close-failed note matches neither the pass phrase (:1016) nor the failed/timeout regex, so the judge takes the plain close (scripts/unblock_judge.sh:3649) and does not re-plan.\n  WHY: There is no runtime failure, but the contract agents.md text gives operators a wrong account of the judge's behaviour for `detail=close_failed`.\n- HARDENING_SUGGESTION scripts/plan_nothing_to_implement_verify.sh:line 413, `pnti_finish blocked no_tests 0 \"${pnti_followup_detail}\" \"${PNTI_NOTE_NO_TESTS}\"`\n  PROBLEM: When an eligible follow-up fails a check, the blocked comment still carries the generic \"no tests found ...\" note, and the reason appears only in the log line.\n  WHY: Suggested fix: when `pnti_followup_detail` is non-empty, emit a second note such as \"Verify: review-loop follow-up check did not pass (${pnti_followup_detail}); the block stays.\", keeping the judge's pass phrase out of it. Estimated 4 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "95ba03d9ffd59e46f6441a7a4efb1b492d7fccc4778a7c147838ae815bacc30e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10995,
+    "run_id": "48235521239",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48235521239",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209065837_73bde8c6c2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10995,
+    "run_id": "48235521239"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T06:58:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
