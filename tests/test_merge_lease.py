@@ -3886,13 +3886,28 @@ class LeaseSecurityFragmentPriority(unittest.TestCase):
 		self.assertEqual(res.stdout.count("rc=1 reason=holder_shares_paths"), 2, out)
 		self.assertEqual(res.stdout.count("MERGE_LEASE_PRIORITY pr=9 source=changelog_security outcome=labelled"), 1, out)
 		self.assertIn("ai:security", h.state["labels"]["9"])
-		# Two path reads by the merge-mode gate plus one scan read, memoised.
-		self.assertEqual(sum("/pulls/9/files" in c for c in h.calls), 3, h.calls)
+		# One files read per merge-mode gate call, shared by the paths and the
+		# security scan (no extra read for the scan).
+		self.assertEqual(sum("/pulls/9/files" in c for c in h.calls), 2, h.calls)
 		h = _Harness(state(["shared.py"]))
 		res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n{gate}")
 		self.assertIn("rc=1 reason=holder_shares_paths", res.stdout, res.stdout + res.stderr)
 		self.assertNotIn("MERGE_LEASE_PRIORITY", res.stdout)
 		self.assertNotIn("ai:security", h.state["labels"].get("9", []))
+
+	def test_up_to_date_wait_without_a_paths_read_makes_no_files_read(self) -> None:
+		# A holder with unknown paths makes the merge-mode gate wait without
+		# reading the PR's files; outside the review job's PR read cache the
+		# wait adds no files read either (§14), so the PR keeps number order.
+		st = {"pulls": [_pull(8), _pull(9)], "labels": {}, "files": {"9": [_fragment(SEC_PATCH)]},
+			"compare": {"ahead_by": 0, "files": [], "commits": []}}
+		_seed_lease(st, _record(8, paths="*"))
+		h = _Harness(st)
+		res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n"
+			f"_merge_lease_gate 9 main {HEAD} merge; echo \"rc=$? reason=$MERGE_LEASE_REASON\"")
+		self.assertIn("rc=1 reason=holder_shares_paths", res.stdout, res.stdout + res.stderr)
+		self.assertEqual(sum("/pulls/9/files" in c for c in h.calls), 0, h.calls)
+		self.assertNotIn("MERGE_LEASE_PRIORITY", res.stdout)
 
 	def _scan(self, payload: str) -> str:
 		# Unparseable input may make jq exit non-zero; the caller treats any

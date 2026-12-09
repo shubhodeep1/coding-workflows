@@ -4393,8 +4393,10 @@ _merge_lease_split_soft()
 # audit: the held and final-CI wait paths hold no labels for the PR) plus one
 # `ai:security` label POST, once per process, and only for a same-repository
 # PR whose security fragment was detected. A PR whose freshness check never
-# read its files (up to date: the merge-mode wait) gets one files read at its
-# wait instead, once per process (_merge_lease_security_fragment_fill).
+# read its files (up to date) is scanned from the merge-mode gate's own paths
+# read (_merge_lease_security_files_prefetch, no extra call); elsewhere only
+# the review job's run-local PR read cache is consulted
+# (_merge_lease_security_fragment_fill), so a tick adds no files read.
 #
 # Log: `MERGE_LEASE pr=<n> base=<ref> mode=update|merge|tick outcome=<word>
 # reason=<token> holder=<n|-> blocker=<n|->`.
@@ -5264,7 +5266,14 @@ _merge_lease_pr_paths()
 		printf '%s\n' "${PR_BASE_FRESHNESS_PR_PATHS}"
 		return 0
 	fi
-	lease_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lease_repo}/pulls/${lease_pr}/files?per_page=100" 2>/dev/null)" || return 1
+	# Issue #10980: the merge-mode gate may hold this PR's files JSON
+	# (_merge_lease_security_files_prefetch), read once for both the paths and
+	# the security-fragment scan; otherwise read it here as before.
+	if [ -n "${_MERGE_LEASE_PR_FILES_JSON:-}" ] && [ "${_MERGE_LEASE_PR_FILES_JSON_FOR:-}" = "${lease_pr}" ]; then
+		lease_files_json="${_MERGE_LEASE_PR_FILES_JSON}"
+	else
+		lease_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lease_repo}/pulls/${lease_pr}/files?per_page=100" 2>/dev/null)" || return 1
+	fi
 	jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lease_files_json}" || return 1
 	# Phase 4 (Refs #9781): with the soft class on, a path holding CR/LF
 	# yields `*` (fail closed) instead of newline-split fragments that could
@@ -6974,15 +6983,55 @@ _merge_lease_security_label_listed()
 	printf ',%s,' "${lsll_raw}" | grep -Fq ",ai:security,"
 }
 
-# _merge_lease_security_fragment_fill <pr>: a PR whose _pr_base_freshness
-# returned before its files read (ahead_by == 0: an up-to-date PR waiting in
-# merge mode) has no scan. At its wait, read its files once (the run-local PR
-# read cache in the review job, else one `pulls/<n>/files` read; §14: the
-# merge-mode path list is read inside a command substitution, so its JSON is
-# not held here) and scan them. Only while `ai:security` is a priority label,
-# at most once per PR per process (the result is memoised); a cache already
-# for this PR, including an unreadable list, is never re-read. A failed read
-# leaves the scan unknown (number order). Always returns 0.
+# _merge_lease_security_files_prefetch <pr>: called by the merge-mode gates
+# just before their `_merge_lease_pr_paths <pr>` read. A PR whose
+# _pr_base_freshness returned before its files read (ahead_by == 0: an
+# up-to-date PR) has no scan; read its files here instead of in
+# _merge_lease_pr_paths (the same single read, §14: no extra call), hold the
+# JSON in _MERGE_LEASE_PR_FILES_JSON for that path read (the caller clears it
+# right after) and scan it. Only while `ai:security` is a priority label and
+# the freshness check did not already read this PR's files. A failed read
+# holds nothing (_merge_lease_pr_paths reads as before) and leaves the scan
+# unknown for this PR, so the wait never reads it again. Always returns 0.
+_MERGE_LEASE_PR_FILES_JSON=""
+_MERGE_LEASE_PR_FILES_JSON_FOR=""
+_merge_lease_security_files_prefetch()
+{
+	local lsfp_pr="$1" lsfp_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" lsfp_json="" lsfp_scan=""
+	_MERGE_LEASE_PR_FILES_JSON=""
+	_MERGE_LEASE_PR_FILES_JSON_FOR=""
+	[[ "${lsfp_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" != "${lsfp_pr}" ] || return 0
+	{ [ "${PR_BASE_FRESHNESS_PR_PATHS_FOR:-}" = "${lsfp_pr}" ] && [ -n "${PR_BASE_FRESHNESS_PR_PATHS:-}" ]; } && return 0
+	_merge_lease_security_label_listed || return 0
+	[ -n "${lsfp_repo}" ] || return 0
+	lsfp_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lsfp_repo}/pulls/${lsfp_pr}/files?per_page=100" 2>/dev/null)" || lsfp_json=""
+	if [ -n "${lsfp_json}" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lsfp_json}"; then
+		_MERGE_LEASE_PR_FILES_JSON="${lsfp_json}"
+		_MERGE_LEASE_PR_FILES_JSON_FOR="${lsfp_pr}"
+		lsfp_scan="$(_merge_lease_security_fragment_scan <<< "${lsfp_json}" 2>/dev/null | tail -n1)" || lsfp_scan=""
+	fi
+	case "${lsfp_scan}" in
+		0|1) ;;
+		*) lsfp_scan="" ;;
+	esac
+	_MERGE_LEASE_SECURITY_FILL_PR="${lsfp_pr}"
+	_MERGE_LEASE_SECURITY_FILL_VALUE="${lsfp_scan}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT="${lsfp_scan}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${lsfp_pr}"
+	return 0
+}
+
+# _merge_lease_security_fragment_fill <pr>: a PR that reached its wait with
+# no scan (its freshness check returned before its files read and no
+# merge-mode prefetch ran, e.g. a holder with unknown paths or the claude
+# live-copy hold). Only in the review job, where the run-local PR read cache
+# (gh_pr_cached_read) may already hold the list; a merge-train tick or other
+# process makes no read here (§14: no new per-tick API call) and keeps number
+# order. Only while `ai:security` is a priority label, at most once per PR per
+# process (the result is memoised); a cache already for this PR, including an
+# unreadable list, is never re-read. A failed read leaves the scan unknown
+# (number order). Always returns 0.
 _MERGE_LEASE_SECURITY_FILL_PR=""
 _MERGE_LEASE_SECURITY_FILL_VALUE=""
 _merge_lease_security_fragment_fill()
@@ -6993,11 +7042,9 @@ _merge_lease_security_fragment_fill()
 	_merge_lease_security_label_listed || return 0
 	if [ "${_MERGE_LEASE_SECURITY_FILL_PR}" != "${lsf_pr}" ]; then
 		[ -n "${lsf_repo}" ] || return 0
-		if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
-			lsf_json="$(gh_pr_cached_read files "${lsf_repo}" "${lsf_pr}" 2>/dev/null)" || lsf_json=""
-		else
-			lsf_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lsf_repo}/pulls/${lsf_pr}/files?per_page=100" 2>/dev/null)" || lsf_json=""
-		fi
+		# Issue #10980 (§14): no live files read outside the review job's cache.
+		{ [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; } || return 0
+		lsf_json="$(gh_pr_cached_read files "${lsf_repo}" "${lsf_pr}" 2>/dev/null)" || lsf_json=""
 		lsf_scan="$(_merge_lease_security_fragment_scan <<< "${lsf_json}" 2>/dev/null | tail -n1)" || lsf_scan=""
 		case "${lsf_scan}" in
 			0|1) ;;
@@ -7194,13 +7241,19 @@ _merge_lease_gate_multi()
 			gm_hpaths="$(_merge_lease_holder_paths "${gm_h}")"
 			if [ "${gm_hpaths}" != "*" ] && [ "${gm_own_read}" = 0 ]; then
 				gm_own_read=1
+				# Issue #10980: one files read for the paths and the security scan.
+				_merge_lease_security_files_prefetch "${gm_pr}"
 				if ! gm_own_paths="$(_merge_lease_pr_paths "${gm_pr}")"; then
+					_MERGE_LEASE_PR_FILES_JSON=""
+					_MERGE_LEASE_PR_FILES_JSON_FOR=""
 					MERGE_LEASE_OUTCOME="unavailable"
 					MERGE_LEASE_REASON="pr_files_failed"
 					echo "::warning::$(_merge_lease_log "${gm_pr}" "${gm_base}" merge unavailable pr_files_failed) (fail-open)"
 					_merge_lease_metric unavailable "${gm_base}" "${gm_pr}" merge pr_files_failed || true
 					return 0
 				fi
+				_MERGE_LEASE_PR_FILES_JSON=""
+				_MERGE_LEASE_PR_FILES_JSON_FOR=""
 			fi
 			MERGE_LEASE_SOFT_SHARED=""
 			if _merge_lease_paths_intersect "${gm_hpaths}" "${gm_own_paths:-*}" "${gm_head}" "${gm_h_head}" "${gm_h}" "${gm_base}"; then
@@ -7467,13 +7520,19 @@ _merge_lease_gate()
 			MERGE_LEASE_BLOCKER="${MERGE_LEASE_PR}"
 			if [ "${lease_mode}" = "merge" ]; then
 				if [ "${MERGE_LEASE_PATHS}" != "*" ]; then
+					# Issue #10980: one files read for the paths and the security scan.
+					_merge_lease_security_files_prefetch "${lease_pr}"
 					if ! lease_own_paths="$(_merge_lease_pr_paths "${lease_pr}")"; then
+						_MERGE_LEASE_PR_FILES_JSON=""
+						_MERGE_LEASE_PR_FILES_JSON_FOR=""
 						MERGE_LEASE_OUTCOME="unavailable"
 						MERGE_LEASE_REASON="pr_files_failed"
 						echo "::warning::$(_merge_lease_log "${lease_pr}" "${lease_base}" merge unavailable pr_files_failed) (fail-open)"
 						_merge_lease_metric unavailable "${lease_base}" "${lease_pr}" merge pr_files_failed || true
 						return 0
 					fi
+					_MERGE_LEASE_PR_FILES_JSON=""
+					_MERGE_LEASE_PR_FILES_JSON_FOR=""
 				fi
 				MERGE_LEASE_SOFT_SHARED=""
 				if ! _merge_lease_paths_intersect "${MERGE_LEASE_PATHS}" "${lease_own_paths:-*}" "${lease_head}" "${MERGE_LEASE_HEAD:-}" "${MERGE_LEASE_PR}" "${lease_base}"; then
