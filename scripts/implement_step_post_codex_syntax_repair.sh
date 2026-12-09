@@ -44,6 +44,120 @@ if [ -z "${CODEX_ISOLATED_ROOT}" ] || [ ! -d "${CODEX_ISOLATED_ROOT}" ]; then
 fi
 CODEX_ISOLATED_MODE="workspace"
 export CODEX_ISOLATED_EXEC CODEX_ISOLATED_ROOT CODEX_ISOLATED_MODE
+# The executor's post-agent lockfile phase (issue #10862) reads
+# CODEX_LOCKFILE_REGEN_GRANT_FILE. The implementation step exports the grant
+# through GITHUB_ENV as CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE (default
+# empty) so later steps such as the pre-push repair do not inherit it; this
+# step maps it back. Without it every project is skipped as no_grant.
+CODEX_LOCKFILE_REGEN_GRANT_FILE="${CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE:-}"
+export CODEX_LOCKFILE_REGEN_GRANT_FILE
+# Its status lines are printed (filtered, host-built) after each repair run
+# and kept in repair_lockfile_regen_lines for the checks below; the exact
+# lockfiles the phase wrote back (host-written lockfile-regen-handed-back.txt)
+# are kept in repair_lockfile_regen_handed_back, and the exact project path
+# of every failed line (host-written lockfile-regen-failed-projects.txt; the
+# line's project= label is lossy) in repair_lockfile_regen_failed_projects.
+# The executor appends to the two record files, so one repair turn made of a
+# resumed run plus a fresh fallback run keeps both runs' entries; they are
+# emptied before each repair turn and after reading, so a later turn never
+# reads an earlier turn's entries.
+repair_lockfile_regen_lines=""
+repair_lockfile_regen_handed_back=""
+repair_lockfile_regen_failed_projects=""
+clear_repair_lockfile_regen_records() {
+  [ -n "${CODEX_ISOLATED_ROOT:-}" ] || return 0
+  : > "${CODEX_ISOLATED_ROOT}/lockfile-regen-handed-back.txt" 2>/dev/null || true
+  : > "${CODEX_ISOLATED_ROOT}/lockfile-regen-failed-projects.txt" 2>/dev/null || true
+}
+print_repair_lockfile_regen_log() {
+  local repair_lockfile_regen_log="${CODEX_ISOLATED_ROOT:-}/lockfile-regen.log"
+  local repair_lockfile_regen_list="${CODEX_ISOLATED_ROOT:-}/lockfile-regen-handed-back.txt"
+  local repair_lockfile_regen_failed_list="${CODEX_ISOLATED_ROOT:-}/lockfile-regen-failed-projects.txt"
+  repair_lockfile_regen_lines=""
+  repair_lockfile_regen_handed_back=""
+  repair_lockfile_regen_failed_projects=""
+  [ -n "${CODEX_ISOLATED_ROOT:-}" ] || return 0
+  if [ -f "${repair_lockfile_regen_list}" ] && [ ! -L "${repair_lockfile_regen_list}" ]; then
+    repair_lockfile_regen_handed_back="$(grep -E '^[A-Za-z0-9._@+/-]+$' "${repair_lockfile_regen_list}" || true)"
+    : > "${repair_lockfile_regen_list}" || true
+  fi
+  if [ -f "${repair_lockfile_regen_failed_list}" ] && [ ! -L "${repair_lockfile_regen_failed_list}" ]; then
+    # Every line is kept (a control character only fails the stray check),
+    # so the count can be compared with the failed report lines.
+    repair_lockfile_regen_failed_projects="$(cat -- "${repair_lockfile_regen_failed_list}" 2>/dev/null || true)"
+    : > "${repair_lockfile_regen_failed_list}" || true
+  fi
+  [ -f "${repair_lockfile_regen_log}" ] && [ ! -L "${repair_lockfile_regen_log}" ] || return 0
+  repair_lockfile_regen_lines="$(grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${repair_lockfile_regen_log}" || true)"
+  [ -z "${repair_lockfile_regen_lines}" ] || printf '%s\n' "${repair_lockfile_regen_lines}"
+  : > "${repair_lockfile_regen_log}" || true
+}
+# A lockfile the phase regenerated belongs to the repaired manifest: add
+# exactly that path to the repair allow-list so the stray rollback below does
+# not restore the stale copy. Only when its package.json is allowed too: a
+# manifest the rollback restores takes its regenerated lockfile back with it,
+# so the pair never ends up mismatched. Such a lockfile is recorded in
+# repair_lockfile_regen_stray_locks and rolled back even when it is on the
+# allow-list itself (for example the lockfile under syntax repair).
+repair_lockfile_regen_stray_locks=""
+allow_repair_regenerated_lockfiles() {
+  local regen_lock regen_manifest
+  repair_lockfile_regen_stray_locks=""
+  while IFS= read -r regen_lock; do
+    [ -n "${regen_lock}" ] || continue
+    case "${regen_lock}" in /*|../*|*/../*|*/..|*//*) continue ;; esac
+    case "$(basename -- "${regen_lock}")" in package-lock.json|yarn.lock|pnpm-lock.yaml) ;; *) continue ;; esac
+    regen_manifest="$(dirname -- "${regen_lock}")/package.json"
+    regen_manifest="${regen_manifest#./}"
+    if ! is_allowed_path "${regen_manifest}"; then
+      repair_lockfile_regen_stray_locks="${repair_lockfile_regen_stray_locks}${regen_lock}"$'\n'
+      continue
+    fi
+    grep -Fqx -- "${regen_lock}" "${ALLOW_LIST_FILE}" 2>/dev/null || printf '%s\n' "${regen_lock}" >> "${ALLOW_LIST_FILE}"
+  done <<< "${repair_lockfile_regen_handed_back}"
+}
+is_repair_regen_stray_lock() {
+  [ -n "${repair_lockfile_regen_stray_locks}" ] && grep -Fqx -- "$1" <<< "${repair_lockfile_regen_stray_locks}"
+}
+# The hand-off also moved the node_modules resolved for a stray manifest into
+# the persistent sandbox. The rollback restores the manifest and lockfile, so
+# drop that dependency tree too: the next repair turn then runs without it
+# instead of against dependencies of the discarded edit. Only a real directory
+# path inside the sandbox work copy (no symlinked component) is removed.
+drop_repair_regen_stray_node_modules() {
+  local regen_lock regen_dir regen_work regen_parent
+  [ -n "${CODEX_ISOLATED_ROOT:-}" ] && [ -d "${CODEX_ISOLATED_ROOT}/work" ] || return 0
+  regen_work="$(realpath -e -- "${CODEX_ISOLATED_ROOT}/work" 2>/dev/null)" || return 0
+  while IFS= read -r regen_lock; do
+    [ -n "${regen_lock}" ] || continue
+    regen_dir="$(dirname -- "${regen_lock}")"
+    if [ "${regen_dir}" = . ]; then regen_parent="${regen_work}"; else regen_parent="${regen_work}/${regen_dir}"; fi
+    [ "$(realpath -e -- "${regen_parent}" 2>/dev/null)" = "${regen_parent}" ] || continue
+    if [ -e "${regen_parent}/node_modules" ] || [ -L "${regen_parent}/node_modules" ]; then
+      rm -rf -- "${regen_parent}/node_modules" || true
+      echo "::notice::Post-Codex syntax repair: dropped the sandbox node_modules regenerated for the rolled-back ${regen_dir}/package.json."
+    fi
+  done <<< "${repair_lockfile_regen_stray_locks}"
+}
+# A failed regeneration whose manifest the agent changed out of scope is not
+# terminal: the stray rollback restores that manifest (its lockfile was not
+# handed back) and the next attempt runs. The argument is an exact project
+# path from lockfile-regen-failed-projects.txt, never the lossy report label.
+# The manifest must also differ from HEAD, because the rollback only lists
+# `git diff HEAD` paths. Anything else stays terminal (fails closed).
+repair_regen_failure_is_stray() {
+  local regen_failed_project="$1" regen_manifest regen_base regen_current regen_head_rc=0
+  case "${regen_failed_project}" in ""|-|/*|../*|*/../*|*/..|*[[:cntrl:]]*) return 1 ;; esac
+  if [ "${regen_failed_project}" = . ]; then regen_manifest="package.json"; else regen_manifest="${regen_failed_project}/package.json"; fi
+  is_allowed_path "${regen_manifest}" && return 1
+  [ -f "${regen_manifest}" ] && [ ! -L "${regen_manifest}" ] || return 1
+  git diff --quiet HEAD -- "${regen_manifest}" 2>/dev/null || regen_head_rc=$?
+  [ "${regen_head_rc}" -eq 1 ] || return 1
+  regen_base="$(get_blob_for_source "${BASELINE_COMMIT}" "${regen_manifest}")"
+  regen_current="$(git hash-object -- "${regen_manifest}" 2>/dev/null || echo "__MISSING__")"
+  [ "${regen_base}" != "${regen_current}" ]
+}
+repair_lockfile_regen_failed=""
 emit_implement_substate() {
   local phase_name="$1"
   local mode_name="$2"
@@ -419,6 +533,9 @@ for attempt in $(seq 1 "${max_attempts}"); do
   emit_implement_substate "implement_repair" "implement_repair" "InitializingSession" "${attempt}" "${REPAIR_LOG_FILE}"
   emit_implement_substate "implement_repair" "implement_repair" "StreamingTurn" "${attempt}" "${REPAIR_LOG_FILE}"
   # Same ledger scrub as the implementation launch above.
+  # Earlier runs' records (the implement step, an earlier attempt) never
+  # count for this turn.
+  clear_repair_lockfile_regen_records
   repair_direct_rc=0
   CODEX_THREAD_REUSE_STATE_KEY="implement-repair" \
     CODEX_THREAD_REUSE_ENGINE="${AI_ENGINE_RESOLVED_IMPLEMENT_REPAIR:-codex}" \
@@ -435,6 +552,48 @@ for attempt in $(seq 1 "${max_attempts}"); do
     CODEX_THREAD_REUSE_MARKER_START="=== CAPTURED SYNTAX DIAGNOSTICS (FULL) ===" \
     env -u STAGED_SUPPORT_LEDGER -u STAGED_SUPPORT_BASE_DIR -u STAGED_SUPPORT_EDITOR_HEAD_LEDGER -u IMPLEMENT_STAGED_SUPPORT_RUN_DIR \
     bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_thread_reuse.sh" direct-run || repair_direct_rc=$?
+  print_repair_lockfile_regen_log
+  # The failed lines are waived only together, and only when the stray
+  # rollback below is sure to run (exit 0: a non-zero exit skips it and the
+  # next attempt's baseline would absorb the edit), every failed line has an
+  # exact recorded project (same count, none without a project) and every
+  # recorded project is a stray manifest. Otherwise the first failed line
+  # is terminal.
+  repair_lockfile_regen_failed=""
+  repair_lockfile_regen_failed_count=0
+  repair_lockfile_regen_waivable=true
+  [ "${repair_direct_rc}" -eq 0 ] || repair_lockfile_regen_waivable=false
+  while IFS= read -r repair_lockfile_regen_line; do
+    case "${repair_lockfile_regen_line}" in *" outcome=failed "*) ;; *) continue ;; esac
+    [ -n "${repair_lockfile_regen_failed}" ] || repair_lockfile_regen_failed="${repair_lockfile_regen_line}"
+    repair_lockfile_regen_failed_count=$((repair_lockfile_regen_failed_count + 1))
+    case "${repair_lockfile_regen_line}" in *" project=- "*) repair_lockfile_regen_waivable=false ;; esac
+  done <<< "${repair_lockfile_regen_lines}"
+  if [ -n "${repair_lockfile_regen_failed}" ]; then
+    repair_lockfile_regen_failed_dir_count=0
+    while IFS= read -r repair_lockfile_regen_failed_dir; do
+      [ -n "${repair_lockfile_regen_failed_dir}" ] || continue
+      repair_lockfile_regen_failed_dir_count=$((repair_lockfile_regen_failed_dir_count + 1))
+      repair_regen_failure_is_stray "${repair_lockfile_regen_failed_dir}" || repair_lockfile_regen_waivable=false
+    done <<< "${repair_lockfile_regen_failed_projects}"
+    [ "${repair_lockfile_regen_failed_dir_count}" -eq "${repair_lockfile_regen_failed_count}" ] || repair_lockfile_regen_waivable=false
+    if [ "${repair_lockfile_regen_waivable}" = true ]; then
+      echo "::warning::Post-Codex syntax repair: lockfile regeneration failed only for out-of-scope manifest edits; the stray rollback restores them (${repair_lockfile_regen_failed#CODEX_ISOLATION lockfile_regen })."
+      repair_lockfile_regen_failed=""
+    fi
+  fi
+  if [ -n "${repair_lockfile_regen_failed}" ]; then
+    # Issue #10862: the repaired manifest's granted lockfile could not be
+    # regenerated; a later attempt would not retry (its snapshot holds the
+    # repaired manifest), so fail the repair instead of committing a stale lockfile.
+    echo "::error::Post-Codex syntax repair: lockfile regeneration failed after a package manifest change (${repair_lockfile_regen_failed#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile."
+    # Same terminal BLOCKED verdict as the implementation step's
+    # write_lockfile_regen_blocked, so the failure handlers name the resolver error.
+    printf '%s\n' "BLOCKED: lockfile regeneration failed after a package manifest change (${repair_lockfile_regen_failed#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile." > "${RUNTIME_DIR}/codex_blocked.flag"
+    emit_implement_substate "implement_repair" "implement_repair" "Failed" "${attempt}" "${REPAIR_LOG_FILE}"
+    break
+  fi
+  allow_repair_regenerated_lockfiles
   if [ "${repair_direct_rc}" -eq 80 ]; then
     # Claude capacity wait (issue #7370): stop without codex.
     echo "AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT_REPAIR outcome=deferred stage=implement"
@@ -452,7 +611,7 @@ for attempt in $(seq 1 "${max_attempts}"); do
   tracked_strays=()
   while IFS= read -r -d '' changed_path; do
     [ -n "${changed_path}" ] || continue
-    if ! is_allowed_path "${changed_path}"; then
+    if ! is_allowed_path "${changed_path}" || is_repair_regen_stray_lock "${changed_path}"; then
       baseline_blob="$(get_blob_for_source "${BASELINE_COMMIT}" "${changed_path}")"
       if [ -f "${changed_path}" ]; then
         current_blob="$(git hash-object -- "${changed_path}" 2>/dev/null || echo "__MISSING__")"
@@ -477,6 +636,7 @@ for attempt in $(seq 1 "${max_attempts}"); do
 
   if [ "${#tracked_strays[@]}" -gt 0 ] || [ "${#untracked_strays[@]}" -gt 0 ]; then
     echo "::warning::Repair attempt ${attempt} produced out-of-scope edits. Rolling back stray files."
+    drop_repair_regen_stray_node_modules
     if [ "${#tracked_strays[@]}" -gt 0 ]; then
       restore_from_baseline=()
       remove_from_baseline=()

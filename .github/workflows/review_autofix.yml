@@ -162,7 +162,7 @@ env:
   REVIEWER_MODELS: |
     anthropic/claude-opus-5.5
     z-ai/glm-5.3-flash
-    openai/gpt-6.2-sol
+    openai/gpt-6-luna
   # The anthropic/claude-* slot above runs on the Claude account pool, not
   # OpenRouter (scripts/review_run_reviewers.sh run_pool_reviewer). When its
   # Opus run does not succeed it retries once on this pool model; a
@@ -185,7 +185,7 @@ env:
   # slug (or clear it) to disable the switch. Inherited by review_apply_fixes.sh
   # via the step environment.
   MODEL_EDITOR_FALLBACK: ${{ vars.WORKFLOW_EDITOR_FALLBACK_MODEL || 'openai/gpt-5.6-sol' }}
-  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6.2-sol
+  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6-luna
   # slot) sit outside the gpt-6-sol editor `high` default. Override per-repo via vars.THINKING_LEVEL_REVIEWER; the smoke
   # path forces `low` separately in the "Detect smoke test" step.
   REVIEWER_REASONING_EFFORT: ${{ vars.THINKING_LEVEL_REVIEWER || 'xhigh' }}
@@ -4775,6 +4775,9 @@ jobs:
           # A red required check on a judge merge goes to the final-CI repair or a
           # hand-over (issue #10063); false keeps the checks_failed page.
           RB_JUDGE_RED_CHECK_REPAIR_ENABLED: ${{ vars.RB_JUDGE_RED_CHECK_REPAIR_ENABLED || 'true' }}
+          # Extra fix passes in the same run when a judge fix changes no file while
+          # blocking items remain (issue #10738; 0..3).
+          RB_JUDGE_FIX_NO_CHANGE_RETRIES: ${{ vars.RB_JUDGE_FIX_NO_CHANGE_RETRIES || '1' }}
           # A merge_with_followup refused on settled failed required checks names
           # them and reruns a cancelled/timed-out run once (issue #10137/#10368).
           RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED: ${{ vars.RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED || 'true' }}

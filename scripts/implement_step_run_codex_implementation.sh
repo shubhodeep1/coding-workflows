@@ -236,6 +236,34 @@ news in other words, fails the run.
 
 Output: repository changes only.
 EOF
+# Node lockfile handoff (issue #10862). Added only while the executor's
+# post-agent lockfile phase is on; with CODEX_LOCKFILE_REGEN_ENABLED=false
+# the agent gets no such promise and keeps the earlier behaviour. The heal
+# route never runs the phase (its editor gets an ephemeral root and the
+# workflow skips syntax repair there), so heal agents get no promise either.
+case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}:${HEAL_ROUTE:-false}" in
+  false:*|False:*|FALSE:*|0:*|no:*|off:*|*:true) ;;
+  *)
+    cat >> "${PROMPT_TEMPLATE_FILE}" <<'EOF'
+
+Node lockfiles: the sandbox has no registry access. For a Node project
+(`package.json` with `package-lock.json`, `yarn.lock` or
+`pnpm-lock.yaml`), edit the manifest (versions, `overrides`,
+`resolutions`) and leave the lockfile alone: after your turn the
+sandbox regenerates that lockfile itself, with registry integrity
+hashes and install scripts off, when the lockfile is in the issue's
+`files_touched` scope, and a following attempt sees the new lockfile
+and `node_modules`. Do not stop with `BLOCKED` only because the
+sandbox has no registry access. When the lockfile is outside
+`files_touched`, or the project uses `file:`/`link:` dependencies,
+workspaces or a Yarn Berry lockfile, the sandbox cannot regenerate it:
+leave that project's dependency versions unchanged and stop with a
+`BLOCKED` line naming lockfile regeneration (a changed manifest is
+committed even when you report `BLOCKED`). If regeneration fails, the
+run stops with a `BLOCKED` reason naming the resolver error.
+EOF
+    ;;
+esac
 
 # Self-repo staged-support editor view: show the editor the
 # branch's own copies of the helpers that "Stage workflow support
@@ -642,6 +670,28 @@ delta_is_substantive() {
     echo "::notice::CODEX_ISOLATION base_branch=unset_or_invalid outcome=skipped; the sandbox git has no isolated-base branch."
   fi
   export CODEX_ISOLATED_GIT_BASE_REF
+  # Lockfile regeneration grant (issue #10862): the executor regenerates a
+  # lockfile after an agent turn only when that path is in this list (one
+  # files_touched entry per line, the same inputs as the commit-time scope
+  # guard in implement_commit_changes.sh). An empty or missing list skips
+  # every project as no_grant (fail closed).
+  LOCKFILE_REGEN_GRANT_PATH="${RUNTIME_DIR}/lockfile_regen_grant.txt"
+  : > "${LOCKFILE_REGEN_GRANT_PATH}"
+  if [ "${HEAL_ROUTE:-false}" = true ]; then
+    # Heal route: no grant. Neither heal turn runs the phase (the heal
+    # editor gets an ephemeral root; the workflow skips syntax repair).
+    :
+  elif [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ]; then
+    lockfile_regen_empty_staged="$(mktemp "${TMPDIR:-/tmp}/implement-lockfile-regen-staged.XXXXXX")"
+    python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" \
+      --issue-body-file "${ISSUE_BODY_FILE:-}" --issue-number "${ISSUE_NUMBER:-}" \
+      --issue-meta-file "${ISSUE_META_FILE:-}" --pipeline-login "${IMPLEMENT_SCOPE_PIPELINE_LOGIN:-}" \
+      --staged-file "${lockfile_regen_empty_staged}" \
+      --allowlist-out "${LOCKFILE_REGEN_GRANT_PATH}" >/dev/null 2>&1 || true
+    rm -f -- "${lockfile_regen_empty_staged}"
+  fi
+  CODEX_LOCKFILE_REGEN_GRANT_FILE="${LOCKFILE_REGEN_GRANT_PATH}"
+  export CODEX_LOCKFILE_REGEN_GRANT_FILE
   # Only the sandbox image build is retried (bounded, #7196); every
   # other isolation failure still fails the step on its first try.
   if ! CODEX_ISOLATED_ROOT="$(CODEX_ISOLATED_IMAGE_BUILD_ATTEMPTS=3 bash "${CODEX_ISOLATED_EXEC}" prepare --workdir "$(pwd)" --deps)"; then
@@ -651,6 +701,42 @@ delta_is_substantive() {
   CODEX_ISOLATED_MODE="workspace"
   export CODEX_ISOLATED_EXEC CODEX_ISOLATED_ROOT CODEX_ISOLATED_MODE
   echo "CODEX_ISOLATED_IMPLEMENT_ROOT=${CODEX_ISOLATED_ROOT}" >> "$GITHUB_ENV"
+  # Exported under a separate name: only the syntax-repair step maps it back
+  # to CODEX_LOCKFILE_REGEN_GRANT_FILE. The pre-push repair turn keeps its
+  # own, narrower per-file allowlist and so runs without a grant (no_grant).
+  echo "CODEX_LOCKFILE_REGEN_IMPLEMENT_GRANT_FILE=${CODEX_LOCKFILE_REGEN_GRANT_FILE}" >> "$GITHUB_ENV"
+
+  # Print the executor's lockfile phase status lines (issue #10862) and
+  # empty the file. The file is host-built; the filter keeps any workflow
+  # command out of the log.
+  # The first `outcome=failed` line of any attempt is kept in
+  # lockfile_regen_failed_line and never cleared: a manifest edit whose
+  # granted lockfile could not be regenerated ends the run as BLOCKED naming
+  # the resolver error instead of committing the manifest with a stale
+  # lockfile. It stays set because a later attempt cannot retry (its
+  # snapshot already holds the edited manifest), and every path that
+  # accepts a delta (normal, empty-output and non-zero-exit salvage) checks it.
+  lockfile_regen_failed_line=""
+  print_lockfile_regen_log()
+  {
+    local lockfile_regen_log="${CODEX_ISOLATED_ROOT:-}/lockfile-regen.log"
+    [ -n "${CODEX_ISOLATED_ROOT:-}" ] && [ -f "${lockfile_regen_log}" ] && [ ! -L "${lockfile_regen_log}" ] || return 0
+    grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${lockfile_regen_log}" || true
+    [ -n "${lockfile_regen_failed_line}" ] || lockfile_regen_failed_line="$(grep -E '^CODEX_ISOLATION lockfile_regen [a-z_=. /0-9A-Z-]+$' "${lockfile_regen_log}" | grep -E ' outcome=failed ' | head -n 1 || true)"
+    : > "${lockfile_regen_log}" || true
+    # The executor appends these records and only the syntax-repair step
+    # reads them: empty them here so they never carry this step's entries.
+    : > "${CODEX_ISOLATED_ROOT}/lockfile-regen-handed-back.txt" 2>/dev/null || true
+    : > "${CODEX_ISOLATED_ROOT}/lockfile-regen-failed-projects.txt" 2>/dev/null || true
+  }
+  # Writes the BLOCKED verdict for a recorded lockfile failure (salvage paths).
+  write_lockfile_regen_blocked()
+  {
+    codex_blocked_reason="BLOCKED: lockfile regeneration failed after a package manifest change (${lockfile_regen_failed_line#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile."
+    echo "::error::${implement_engine_name} implement attempt ${attempt}: $(_gh_actions_escape "${codex_blocked_reason}")"
+    printf '%s\n' "${codex_blocked_reason}" > "${RUNTIME_DIR}/codex_blocked.flag"
+    emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
+  }
 
   # Name the engine that actually runs, so a Claude run is not logged as
   # Codex. codex_thread_reuse.sh writes the claude-implement.unavailable
@@ -844,6 +930,7 @@ RETRY_EOF
     env -u STAGED_SUPPORT_LEDGER -u STAGED_SUPPORT_BASE_DIR -u STAGED_SUPPORT_EDITOR_HEAD_LEDGER -u IMPLEMENT_STAGED_SUPPORT_RUN_DIR \
     bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_thread_reuse.sh" direct-run || cmd_rc=$?
   fi
+  print_lockfile_regen_log
   implement_engine_name="$(implement_engine_display_name)"
 
   emit_implement_substate "implement" "implement" "Finishing" "${attempt}" "${attempt_log_file}"
@@ -886,6 +973,17 @@ RETRY_EOF
       # bootstrap artifacts (.codex-workflow-src*, etc.) don't
       # count as a false-positive Codex change.
       codex_delta="$(git status --porcelain -uall | filter_runtime_status_noise | grep -vxFf "${CODEX_PRE_BASELINE}" || true)"
+      if [ -n "${codex_delta}" ] && [ -n "${lockfile_regen_failed_line}" ]; then
+        # Issue #10862: the agent changed a package manifest but the
+        # granted lockfile could not be regenerated. A later attempt would
+        # not retry (its snapshot already holds the edited manifest), so
+        # stop with a BLOCKED reason naming the resolver error.
+        codex_blocked_reason="BLOCKED: lockfile regeneration failed after a package manifest change (${lockfile_regen_failed_line#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile."
+        echo "::error::${implement_engine_name} implement attempt ${attempt}: $(_gh_actions_escape "${codex_blocked_reason}")"
+        printf '%s\n' "${codex_blocked_reason}" > "${RUNTIME_DIR}/codex_blocked.flag"
+        emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
+        break
+      fi
       if [ -n "${codex_delta}" ]; then
         echo "${implement_engine_name} implement succeeded with file changes on attempt ${attempt}."
         implement_succeeded=true
@@ -1003,6 +1101,10 @@ RETRY_EOF
       # discarded full sets of streamed apply_patch diffs.
       # Salvage any file changes already on disk here too.
       codex_delta="$(git status --porcelain -uall | filter_runtime_status_noise | grep -vxFf "${CODEX_PRE_BASELINE}" || true)"
+      if [ -n "${codex_delta}" ] && [ -n "${lockfile_regen_failed_line}" ]; then
+        write_lockfile_regen_blocked
+        break
+      fi
       if delta_is_substantive "${codex_delta}"; then
         echo "::warning::${implement_engine_name} returned empty output on attempt ${attempt} but produced file changes; salvaging partial work."
         implement_succeeded=true
@@ -1044,6 +1146,10 @@ RETRY_EOF
       echo "::warning::${implement_engine_name} exited with code $cmd_rc on attempt ${attempt} after a codex stall-guard kill."
     fi
     codex_delta="$(git status --porcelain -uall | filter_runtime_status_noise | grep -vxFf "${CODEX_PRE_BASELINE}" || true)"
+    if [ -n "${codex_delta}" ] && [ -n "${lockfile_regen_failed_line}" ]; then
+      write_lockfile_regen_blocked
+      break
+    fi
     if delta_is_substantive "${codex_delta}"; then
       echo "::warning::${implement_engine_name} exited with code $cmd_rc on attempt ${attempt} but produced file changes; salvaging partial work."
       implement_succeeded=true
@@ -1160,6 +1266,7 @@ RETRY_EOF
     sleep "${sleep_secs}"
   fi
 done
+print_lockfile_regen_log
 
 # Put SCRIPT_REF's copies back for every support path the editor
 # left untouched; edited paths stay as the editor's plain edits.

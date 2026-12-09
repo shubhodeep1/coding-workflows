@@ -181,6 +181,12 @@ def _render_rb_judge_prompt(
 					_extract_shell_function(script_text, "render_review_rb_semble_prefetch"),
 					_extract_shell_function(script_text, "emit_review_rb_untrusted_file"),
 					_extract_shell_function(script_text, "render_review_rb_prior_round_decisions_file"),
+					# Issue #10738: the prompt block calls rb_judge_fix_no_change_budget_apply.
+					_extract_shell_block(
+						script_text,
+						"# BEGIN rb-judge fix no-change (#10738)",
+						"# END rb-judge fix no-change (#10738)",
+					),
 				]
 			)
 			+ "\n\n"
