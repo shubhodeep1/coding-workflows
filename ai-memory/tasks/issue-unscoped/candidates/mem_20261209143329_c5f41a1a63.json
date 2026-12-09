@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Take the newest completed run of that workflow on that branch whose named job failed.\"\n  expected_change_site: `scripts/plan_ci_evidence.sh`, `pick_run()` and the workflow-branch run-selection flow.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `pick_run()` selects the newest run whose overall conclusion is `failure` or `timed_out` (lines 175-185). The workflow-branch path checks jobs only for that run. If the named job did not fail there, `pick_jobs()` returns `named_job_not_failed` or `no_check_name` (lines 209-236). It never checks an older run in which that job failed.\n- requirement: \"Fail open: any API failure logs `outcome=unavailable` and planning proceeds as today.\"\n  expected_change_site: `scripts/plan_ci_evidence.sh`, artifact listing and download error handling.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: When the artifact-list request or its parsing fails, lines 441-472 append an unavailable marker but still write and export the evidence file, and line 494 then logs `outcome=attached`. Artifact zip download failures also append a marker at lines 452-458 and still reach `attached`. These API failures therefore do not produce the required `outcome=unavailable`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cTake the newest completed run of that workflow on that branch whose named job failed.\u201d\n  Expected change site: `scripts/plan_ci_evidence.sh`, `pick_run()` and the workflow-branch run-selection flow.\n  Evidence of absence: `pick_run()` selects the newest run whose overall conclusion is `failure` or `timed_out` (lines 175-185). The workflow-branch path checks jobs only for that run; if the named job did not fail there, `pick_jobs()` returns `named_job_not_failed` or `no_check_name` (lines 209-236). It never checks an older run where that job failed.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \u201cFail open: any API failure logs `outcome=unavailable` and planning proceeds as today.\u201d\n  Expected change site: `scripts/plan_ci_evidence.sh`, artifact listing and download error handling.\n  Evidence of absence: When the artifact-list request or parsing fails, lines 441-472 append an unavailable marker but continue to write and export the evidence file; line 494 then logs `outcome=attached`. Artifact zip download failures similarly append a marker at lines 452-458 and still reach `attached`. These API failures therefore do not produce the required `outcome=unavailable`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "14df288518bdedad9c58efe55c4a17d80c1fc9a2dcc1cd3aef2853e29f5d314c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11004,
+    "run_id": "48313357671",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48313357671",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209143329_c5f41a1a63",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11004,
+    "run_id": "48313357671"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T14:33:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
