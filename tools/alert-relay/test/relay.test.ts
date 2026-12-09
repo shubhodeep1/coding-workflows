@@ -557,6 +557,7 @@ describe("capture gate", () => {
 		["empty chat_ids", allowlist({ sources: ["@registry"], chat_ids: [] })],
 		["an extra key", allowlist({ sources: ["@registry"], chat_ids: [CHAT_ID], note: "x" })],
 		["a missing key", allowlist({ sources: ["@registry"] })],
+		["a chat id beyond the safe-integer range", allowlist({ sources: ["@registry"], chat_ids: ["-10098765432101234"] })],
 	])("captures nothing with an allow-list that is %s", async (_label, raw) => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: raw });
 		expect(namespace.appended).toHaveLength(0);

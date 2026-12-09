@@ -329,7 +329,9 @@ export function parseCaptureAllowlist(raw: string | null | undefined): Map<strin
 			}
 		}
 		for (const chatId of chatIds) {
-			if (typeof chatId !== "string" || !CHAT_ID_RE.test(chatId)) {
+			// telegramId() only yields safe integers, so a longer id could never
+			// match; reject the whole list instead of silently narrowing it.
+			if (typeof chatId !== "string" || !CHAT_ID_RE.test(chatId) || !Number.isSafeInteger(Number(chatId))) {
 				return null;
 			}
 			entry.chatIds.add(chatId);
