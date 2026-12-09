@@ -1016,6 +1016,127 @@ def test_repo_checks_refuses_decoded_nul_deep_json_and_missing_app_service() -> 
 	assert "APP_SERVICE" in str(excinfo.value) and "worker" not in str(excinfo.value)
 
 
+def _render_repo_checks_lists(temp_root: Path, custom_tests: list, skip_tests: list, overrides: dict):
+	manifest_path = temp_root / "validate.yml"
+	output_root = temp_root / "out"
+	payload = _manifest_payload("python-mongo-repo-checks")
+	payload["custom_tests"] = list(custom_tests)
+	payload["skip_tests"] = list(skip_tests)
+	if overrides:
+		payload["env_overrides"] = dict(overrides)
+	_write_yaml(manifest_path, payload)
+	return _run_renderer(manifest_path, output_root), output_root
+
+
+def test_repo_checks_plain_list_defaults_round_trip_through_driver_parser() -> None:
+	# The generated plain CUSTOM_TESTS / SKIP_TESTS defaults must read back
+	# byte-exact through load_env_file: the runner runs the plain value as-is
+	# when the *_JSON value is empty (issue #10871).
+	_require_render_deps()
+	if shutil.which("bash") is None:
+		pytest.skip("bash is required to run validate_driver.sh load_env_file")
+	cases = [
+		(
+			['echo "hi"', "printf a\\b", "echo $HOME ${X}", "echo `id`"],
+			['say "hi"', "$SKIP_ME"],
+		),
+		(["echo it's", "true"], ["it's"]),
+	]
+	for index, (custom_tests, skip_tests) in enumerate(cases):
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			result, output_root = _render_repo_checks_lists(Path(td), custom_tests, skip_tests, {})
+			assert result.returncode == 0, f"case {index}: {result.stderr}"
+			script = (
+				"set -euo pipefail\n"
+				+ _driver_load_env_file_source()
+				+ 'load_env_file "$1"\nprintf \'%s\\0%s\\0\' "${CUSTOM_TESTS}" "${SKIP_TESTS}"\n'
+			)
+			proc = subprocess.run(
+				["bash", "-c", script, "bash", str(output_root / "validate.env")],
+				capture_output=True,
+				env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+			)
+			assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+			values = proc.stdout.decode("utf-8").split("\0")[:-1]
+			assert values == [" && ".join(custom_tests), " ".join(skip_tests)], f"case {index}: {values!r}"
+
+
+def test_repo_checks_refuses_uncarriable_plain_default_when_json_override_empty() -> None:
+	_require_render_deps()
+	secret = "SECRETISH_PLAIN_DEFAULT"
+	uncarriable = f"sh -c 'echo \"${secret}\"'"
+	cases = [
+		("custom_tests", "CUSTOM_TESTS", "CUSTOM_TESTS_JSON"),
+		("skip_tests", "SKIP_TESTS", "SKIP_TESTS_JSON"),
+	]
+	for list_key, plain_key, json_key in cases:
+		custom_tests = [uncarriable] if list_key == "custom_tests" else ["pytest -q"]
+		skip_tests = [uncarriable] if list_key == "skip_tests" else []
+		# An empty *_JSON override makes the runner read the plain default: refuse.
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			result, output_root = _render_repo_checks_lists(Path(td), custom_tests, skip_tests, {json_key: ""})
+			assert result.returncode == 1, f"{list_key}: {result.stdout}{result.stderr}"
+			assert "Manifest safety check failed" in result.stderr, result.stderr
+			assert f"/{list_key}" in result.stderr, result.stderr
+			assert f"/env_overrides/{json_key}" in result.stderr, result.stderr
+			assert secret not in result.stderr
+			assert secret not in result.stdout
+			assert not output_root.exists(), f"{list_key}: output written"
+		# Without the override the JSON default wins, so the render succeeds and the
+		# unused plain default is written empty instead of altered.
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			result, output_root = _render_repo_checks_lists(Path(td), custom_tests, skip_tests, {})
+			assert result.returncode == 0, f"{list_key}: {result.stderr}"
+			parsed = _parse_validate_env((output_root / "validate.env").read_text(encoding="utf-8"))
+			assert parsed[plain_key] == "", f"{list_key}: {parsed[plain_key]!r}"
+			assert secret not in parsed[plain_key]
+		# An explicit plain override replaces the generated default: no refusal.
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			result, _output_root = _render_repo_checks_lists(
+				Path(td), custom_tests, skip_tests, {json_key: "", plain_key: "pytest -q"}
+			)
+			assert result.returncode == 0, f"{list_key}: {result.stderr}"
+
+
+def test_validate_env_plain_default_branches() -> None:
+	module = _load_renderer_module()
+	assert module.validate_env_plain_default('echo "x" $Y `z` a\\b') == "'echo \"x\" $Y `z` a\\b'"
+	assert module.validate_env_plain_default("") == "''"
+	assert module.validate_env_plain_default("echo it's") == "\"echo it's\""
+	for bad in ("it's $X", 'it\'s "q"', "it's \\ x", "ends\\", "a\nb", "a\rb"):
+		assert module.validate_env_plain_default(bad) == "''"
+	assert module.VALIDATE_ENV_PLAIN_LIST_DEFAULTS == (
+		("CUSTOM_TESTS", "CUSTOM_TESTS_JSON", "custom_tests", " && "),
+		("SKIP_TESTS", "SKIP_TESTS_JSON", "skip_tests", " "),
+	)
+	# The refusal only applies when the *_JSON override is empty and the plain key
+	# is not overridden; the error names pointers, never the value.
+	with pytest.raises(module.ManifestSafetyError) as excinfo:
+		module.enforce_validate_env_override_values(
+			{
+				"type": "python-mongo-repo-checks",
+				"custom_tests": ["it's $SECRETISH"],
+				"env_overrides": {"CUSTOM_TESTS_JSON": ""},
+			}
+		)
+	assert "/custom_tests" in str(excinfo.value)
+	assert "SECRETISH" not in str(excinfo.value)
+	module.enforce_validate_env_override_values(
+		{
+			"type": "python-mongo-repo-checks",
+			"custom_tests": ["it's $SECRETISH"],
+			"env_overrides": {"CUSTOM_TESTS_JSON": "", "CUSTOM_TESTS": "pytest -q"},
+		}
+	)
+	module.enforce_validate_env_override_values(
+		{
+			"type": "python-mongo-repo-checks",
+			"custom_tests": ["it's $SECRETISH"],
+			"env_overrides": {"UNRELATED": "1"},
+		}
+	)
+
+
 def main() -> int:
 	tests = [func for name, func in sorted(globals().items()) if name.startswith("test_")]
 	failures = 0

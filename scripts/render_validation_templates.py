@@ -172,6 +172,16 @@ VALIDATE_ENV_ALTERNATE_NAME_DEFAULTS = (
 # Overrides holding a JSON list the repo-check runner decodes and splits on
 # newlines, like custom_tests / skip_tests (VALIDATE_ENV_LINE_BREAK_LIST_KEYS).
 VALIDATE_ENV_JSON_LIST_OVERRIDE_KEYS = ("CUSTOM_TESTS_JSON", "SKIP_TESTS_JSON")
+# (plain key, JSON key, manifest list key, joiner) for the generated plain
+# CUSTOM_TESTS / SKIP_TESTS defaults in python-mongo-repo-checks/validate.env.j2.
+# The joiners mirror validate.env.j2 and must stay identical to it. The runner
+# reads the plain value only when the matching *_JSON value is empty, so the
+# renderer refuses a list it cannot write byte-exact when the *_JSON override is
+# "" and the plain key is not overridden (issue #10871).
+VALIDATE_ENV_PLAIN_LIST_DEFAULTS = (
+	("CUSTOM_TESTS", "CUSTOM_TESTS_JSON", "custom_tests", " && "),
+	("SKIP_TESTS", "SKIP_TESTS_JSON", "skip_tests", " "),
+)
 ENV_FILE_ASSIGNMENT_PATTERN = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z")
 # validate_driver.sh load_env_file exports every validate.env key into the
 # host-side driver (`export "${key}=${value}"` under `set -euo pipefail`). Keys
@@ -647,6 +657,23 @@ def validate_env_literal(value: Any) -> str:
 	)
 
 
+def validate_env_plain_default(value: Any) -> str:
+	"""Jinja filter: write a generated plain CUSTOM_TESTS / SKIP_TESTS default byte-exact.
+
+	The runner uses the plain default only when the matching *_JSON value is
+	empty. A value validate_env_literal cannot carry is written as an empty
+	literal (`''`) rather than an altered command. An empty CUSTOM_TESTS fails
+	closed ("custom tests are configured"); an empty SKIP_TESTS skips nothing, so
+	the real safeguard for both keys is enforce_validate_env_override_values,
+	which refuses the render when that plain default would actually be used
+	(issue #10871). The value is never echoed.
+	"""
+	try:
+		return validate_env_literal(value)
+	except ManifestSafetyError:
+		return "''"
+
+
 def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 	"""Refuse env_overrides values validate.env cannot carry byte-exact (issue #10793).
 
@@ -706,6 +733,23 @@ def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 			"and not nested too deeply to decode; a value holding a single quote must not also hold "
 			"a double quote, backslash or $; a value must not end in a backslash)"
 		)
+	for plain_key, json_key, list_key, joiner in VALIDATE_ENV_PLAIN_LIST_DEFAULTS:
+		# The generated plain default is what the runner reads when the *_JSON
+		# override is empty; refuse it here instead of writing `''` (issue #10871).
+		if plain_key in env_overrides or env_overrides.get(json_key) != "":
+			continue
+		entries = manifest.get(list_key)
+		if not isinstance(entries, list):
+			continue
+		try:
+			validate_env_literal(joiner.join(str(entry) for entry in entries))
+		except ManifestSafetyError:
+			raise ManifestSafetyError(
+				f"Manifest safety check failed: /{list_key} cannot be written byte-exact to "
+				f"{ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} {plain_key}, which the runner uses because "
+				f"/env_overrides/{json_key} is empty (a joined value holding a single quote must not also "
+				"hold a double quote, backslash or $, and must not end in a backslash)"
+			) from None
 
 
 def _flask_entry_target_parses(entry: str) -> bool:
@@ -886,6 +930,7 @@ def render_templates(
 	)
 	environment.filters["shell_quote"] = shell_quote
 	environment.filters["validate_env_literal"] = validate_env_literal
+	environment.filters["validate_env_plain_default"] = validate_env_plain_default
 
 	rendered_files: list[RenderedFile] = []
 	for template_spec in template_specs:

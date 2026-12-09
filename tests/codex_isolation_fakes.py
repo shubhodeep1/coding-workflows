@@ -107,6 +107,47 @@ if container_name.startswith("codex-isolated-deps"):
 		with open(os.path.join(host_cwd, ".codex-deps", "nested.json"), "w") as handle:
 			handle.write('[{"index": 0, "path": "src", "mode": "npm-ci"}]')
 	sys.exit(1 if PASSTHROUGH.get("FAKE_DEPS_FAIL") else 0)
+if container_name.startswith("codex-isolated-lockfile"):
+	# Post-agent lockfile phase (issue #10862): emulate the resolver on the
+	# mounted stage only. FAKE_LOCKFILE_REGEN_WRITE writes a lockfile whose
+	# resolved entries carry integrity hashes plus a node_modules marker;
+	# FAKE_LOCKFILE_REGEN_FAIL records an npm E404 resolve failure.
+	stage = next((m.get("src") for m in mounts if m.get("dst") == "/codex-lock"), None)
+	lock_root = os.path.join(stage, ".codex-lock") if stage else ""
+	lock_names = {"npm": "package-lock.json", "yarn": "yarn.lock", "pnpm": "pnpm-lock.yaml"}
+	if PASSTHROUGH.get("FAKE_LOCKFILE_REGEN_LIST") and stage:
+		# Record every path the resolver container was given.
+		seen = sorted(os.path.relpath(os.path.join(base, name), stage)
+			for base, _dirs, names in os.walk(stage) for name in names)
+		with open(PASSTHROUGH["FAKE_LOCKFILE_REGEN_LIST"], "w") as handle:
+			json.dump(seen, handle)
+	for entry in sorted(os.listdir(lock_root)) if lock_root and os.path.isdir(lock_root) else []:
+		project = os.path.join(lock_root, entry)
+		mode_path = os.path.join(project, "mode")
+		if not os.path.isfile(mode_path):
+			continue
+		mode = open(mode_path).read().strip()
+		if PASSTHROUGH.get("FAKE_LOCKFILE_REGEN_FAIL"):
+			open(os.path.join(project, "status"), "w").write("resolve_failed\n")
+			open(os.path.join(project, "error-code"), "w").write("E404\n")
+			continue
+		if PASSTHROUGH.get("FAKE_LOCKFILE_REGEN_WRITE"):
+			if mode == "npm":
+				body = json.dumps({"name": "fake", "lockfileVersion": 3, "packages": {
+					"": {"name": "fake"},
+					"node_modules/ws": {"version": "8.18.0", "resolved": "https://registry.npmjs.org/ws/-/ws-8.18.0.tgz",
+						"integrity": "sha512-" + "A" * 86 + "=="}}}, indent=2) + "\n"
+				if PASSTHROUGH.get("FAKE_LOCKFILE_REGEN_NO_INTEGRITY"):
+					body = json.dumps({"lockfileVersion": 3, "packages": {"node_modules/ws": {
+						"resolved": "https://registry.npmjs.org/ws/-/ws-8.18.0.tgz"}}}) + "\n"
+			else:
+				# Shapes the host-side check accepts (classic yarn, pnpm with a version).
+				body = "# yarn lockfile v1\n" if mode == "yarn" else "lockfileVersion: '9.0'\n"
+			open(os.path.join(project, lock_names.get(mode, "lock")), "w").write(body)
+			os.makedirs(os.path.join(project, "node_modules"), exist_ok=True)
+			open(os.path.join(project, "node_modules", "marker"), "w").write(f"regenerated {entry}\n")
+			open(os.path.join(project, "status"), "w").write("resolved\n")
+	sys.exit(0)
 env = dict(container_env)
 env.update(PASSTHROUGH)
 env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
@@ -186,6 +227,7 @@ def isolation_support_files(scripts_dir: Path) -> list[str]:
 		"write_codex_config.sh",
 		"codex_model_catalog.json",
 		"claude_anthropic_relay.py",
+		"files_touched_scope_guard.py",
 	]
 
 
