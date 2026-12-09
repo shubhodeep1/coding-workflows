@@ -5020,7 +5020,8 @@ and resolver chains, a failed project) now goes to the unblock judge
   `and/or`). The pipeline's resume commands (`/judge_resume`, `/revalidate`,
   `/re-security-pass`, `/approved`, `/answer`, `/reclarify`) and a reference
   to this repository (`shubhodeep1/coding-workflows#N`) do not count, also
-  when wrapped in markdown bold. The fix-up is then filed as a standalone issue with no
+  when wrapped in `**` bold (underscore emphasis such as `__/judge_resume__`
+  still counts, which keeps today's routing). The fix-up is then filed as a standalone issue with no
   `- Integration branch:` line and a wait on the item, instead of the
   project-wave request comment. The judge logs
   `UNBLOCK_FIXUP_TARGET item=<n> fixup=unblock-<n>-r<r> target=main reason=self_hosted_runtime`.
