@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The suggested fix (print the sanitised `CODEX_ISOLATION` stderr lines and a `CLAUDE_POOL crash_detail` line in `claude_run`, and relabel the reason as `reason=transfer_rejected`) needs changes to `scripts/ai_engine.sh` and possibly `scripts/claude_engine.py`. Neither file is in this heal issue's scope marker, and editing the issue body to add them makes the implement preflight refuse it. How should this heal be delivered?\nChoices:\n- A: Stay inside the frozen scope. Add a failure-only step to `.github/workflows/implement.yml`, after `Run Codex implementation`, that reads `${RUNNER_TEMP}/claude-run-*/stderr-*.txt`. `claude_run` creates that directory with `mktemp -d` at `ai_engine.sh:533` and never deletes it. The step prints at most 10 `CODEX_ISOLATION` lines, printable characters only, each cut to about 300 characters, with a leading `::` neutralised. Add contract tests under `tests/` and a `changelog.d` entry. The `claude_run` relabel to `reason=transfer_rejected` goes under `## Deferred scope`, so `CLAUDE_POOL run` lines keep saying `reason=result_success` until a later fix. (RECOMMENDED)\n- B: Deliver the fix as the issue describes it, in `scripts/ai_engine.sh` (crash-branch diagnostics and the `transfer_rejected` reason, with `outcome=crashed` and exit 1 unchanged), plus `tests/test_ai_engine.py`. This heal issue cannot do that: it would be refused as `out_of_heal_scope` and need a human. It has to be closed and refiled as a regular, non-heal issue whose `files_touched` lists `scripts/ai_engine.sh`.\n- C: Do both. Use A now to restore visibility within scope, and record B (the `claude_run` relabel and in-helper `crash_detail` line) under `## Deferred scope` as a follow-up issue, so this heal can merge without it.\nAssumptions:\n- The evidence in the issue is correct (the logs themselves were unavailable, `logs_unavailable`). The code I checked matches it: `claude_run`'s crash branch at `ai_engine.sh:651-655` prints nothing from `${stderr_file}`, and only the exit-75 branch at lines 618-623 echoes the stderr file.\n- Option A needs the `claude-run-*` directory to still exist under `RUNNER_TEMP` when the failure step runs. I found no cleanup of it in `ai_engine.sh`. Whether `scripts/implement_step_run_codex_implementation.sh` removes it is still to be checked at plan time.\nMissing context:\n- `stderr-PERSONAL3.txt` from run 48292807881 is not available, so which candidate root cause it was (a rejected workspace transfer or the CLI exiting 1) is still unconfirmed.\n- Five open PRs touch these paths: #10954, #10867, #10940, #10934 and #10511. They may cause merge conflicts in `implement.yml` or `ai_engine.sh`; none of them blocks this issue.",
+  "fingerprint": "c444294e2ec579f94142639bdb52f29e6597501c54b109b062acc05382af5640",
+  "lineage": {
+    "issue_number": 11014,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48306866869",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48306866869",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209130038_7084a12c79",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11014,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48306866869"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11014 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T13:00:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
