@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Should the new skip (no `operator_step`, no fix-up issue) also cover heal fix waits that `dependency_wait_resume.py` has already escalated to `ai:needs-human` after `DEPENDENCY_WAIT_ESCALATE_DAYS`, while the consumer's wrapper pin still lacks the fix?\nChoices:\n- A: No. Follow AC1 and AC2 as written: reuse `heal_release_wait_pending_marker` with its built-in age limit. The skip covers only waits younger than `DEPENDENCY_WAIT_ESCALATE_DAYS`, such as items latched before #10845 and items whose label add failed. Escalated waits keep today's judge behaviour, including `operator_step` fix-ups. (RECOMMENDED)\n- B: Yes. For the judge check, call the helper with no age limit, so any heal fix wait that was not released, resumed or handed off by hand is skipped. The item then leaves `ai:needs-human` only when the wait-resume step sees the pin move or a person hands it off. It could stay parked indefinitely if the release never ships. **Note:** this replaces the age part of AC2. The \"released on purpose\" rule still applies.\n- C: Partly. Escalated heal fix waits still go to the judge, but `operator_step` (and its fix-up issue) is not allowed for them. Other verdicts, such as close or retry, stay available. Waits younger than `DEPENDENCY_WAIT_ESCALATE_DAYS` are skipped completely, as in AC1.",
+  "fingerprint": "4a152bf6573a1ff901e1810e1195fc496ba7d7b5ad7b52f1ae9e4826fc1173d7",
+  "lineage": {
+    "issue_number": 11007,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48275306025",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48275306025",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209100255_51c683e953",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11007,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48275306025"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11007 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T10:02:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
