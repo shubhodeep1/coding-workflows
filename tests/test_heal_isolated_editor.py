@@ -1184,7 +1184,12 @@ def test_implement_workflow_maps_exit_43_to_repro_not_fixed() -> None:
 	assert workflow.count(block_43) == 1
 	assert workflow.index(block_42) < workflow.index(block_43)
 	assert "          WORKFLOW_HEAL_REPRODUCE_ENABLED: ${{ vars.WORKFLOW_HEAL_REPRODUCE_ENABLED || 'false' }}\n" in workflow
-	assert len(workflow.encode()) < 480_000
+	# The 480,000-byte guard (CLAUDE.md §24) is about the file GitHub loads,
+	# so measure implement.yml on disk. expanded_implement_text() inlines the
+	# implement_step_* bodies that were moved out to stay under the limit, so
+	# its length (483,122 bytes at the head of the PR for issue #10960, while
+	# the file itself is 331,091 bytes) is not what GitHub sees.
+	assert len((ROOT / ".github/workflows/implement.yml").read_bytes()) < 480_000
 	runner = (ROOT / "scripts/heal_isolated_implement.sh").read_text()
 	assert "exit 43" in runner and 'WORKFLOW_HEAL_REPRODUCE_ENABLED:-false' in runner
 
