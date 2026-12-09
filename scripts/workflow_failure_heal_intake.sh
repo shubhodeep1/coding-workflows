@@ -4812,6 +4812,10 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 			# Capped so a run with many failed steps cannot inflate the prompt;
 			# the issue-body copy is capped by sanitize_text (#10992).
 			head -c 8000 "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
+			# Tell the diagnosis the block was cut; an unreadable size prints nothing.
+			if [ "$(wc -c < "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || echo 0)" -gt 8000 ] 2>/dev/null; then
+				printf '\n[... gate run evidence truncated ...]\n'
+			fi
 			echo
 		fi
 	fi
