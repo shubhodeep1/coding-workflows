@@ -45,6 +45,8 @@ STEP_SCRIPTS = (
 	"scripts/stable_e2e_step_review_blocked_sim.sh",
 	# Alt-model wait/capture lookups moved out of the workflow (Refs #10303).
 	"scripts/test_and_mark_stable_alt_model_runs.sh",
+	# Clarify negative-test run lookup and runner-wait deadline (issue #10910).
+	"scripts/test_and_mark_stable_clarify_negative_wait.sh",
 )
 
 # Jobs that hold secrets.GH_PAT as GH_TOKEN. `validate` holds no PAT by

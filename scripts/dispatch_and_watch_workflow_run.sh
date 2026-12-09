@@ -301,15 +301,25 @@ dispatch_workflow()
 # gate jobs whose exact name is listed in DISPATCH_WATCH_STOP_IGNORE_JOBS
 # (default `workflow-log-analysis-test`) are left out of that failure count,
 # so the gate can still cancel; a plain line reports how many were left out.
+# Runner-wait marker (issue #10910): a gate job that ended on its own runner
+# wait fails through a step whose name starts with DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX
+# (`RUNNER_WAIT_ONLY:`). A job whose failed steps all carry that prefix (at
+# least one; the job itself not timed_out) is left out of the failure count
+# too, and a plain line reports how many. Any other failed step, or a failed
+# job with no failed step, still counts as a real failure. Other gate jobs
+# reuse the marker by naming their runner-wait fail step the same way.
 # Log lines (stable prefix, matched by the heal intake):
 #   RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested|real_failure_present|stop_failed ...
 # API calls: 1 gate-jobs read, 1 cancel. Returns 1 when the gate is not
 # stopped (the caller then fails the step as before).
+DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX="RUNNER_WAIT_ONLY:"
 dispatch_watch_stop_release_gate()
 {
 	local stop_watched="${1:-}" stop_display="${2:-}" stop_reason="${3:-}"
 	local stop_jobs="" stop_real="" stop_waited=0 stop_wait_secs="${DISPATCH_WATCH_STOP_WAIT_SECS:-240}"
-	local stop_ignore="" stop_ignored_failed=""
+	local stop_ignore="" stop_ignored_failed="" stop_runner_wait_only=""
+	# Issue #10910: a job that failed only through RUNNER_WAIT_ONLY: steps.
+	local stop_rw_def='def rw_only: [.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out")] as $fs | (.conclusion != "timed_out") and ($fs | length) > 0 and all($fs[]; (.name // "") | tostring | startswith($rw_prefix));'
 	# Issue #10541: failed gate jobs named in DISPATCH_WATCH_STOP_IGNORE_JOBS
 	# (exact names; unset gives the default, empty ignores none) are left out
 	# of the failure count. Off with DISPATCH_WATCH_FINAL_READ_ENABLED=false.
@@ -325,7 +335,7 @@ dispatch_watch_stop_release_gate()
 		return 1
 	fi
 	if ! stop_jobs="$(gh_api_safe_quiet_print "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100")" \
-		|| ! stop_real="$(printf '%s' "${stop_jobs}" | jq -er --arg stop_ignore "${stop_ignore}" '([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig | .jobs | if type == "array" then [.[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not) | select(.conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out"))] | length else error("no jobs") end' 2>/dev/null)"; then
+		|| ! stop_real="$(printf '%s' "${stop_jobs}" | jq -er --arg stop_ignore "${stop_ignore}" --arg rw_prefix "${DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX}" "${stop_rw_def}"' ([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig | .jobs | if type == "array" then [.[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not) | select(.conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out")) | select(rw_only | not)] | length else error("no jobs") end' 2>/dev/null)"; then
 		echo "RELEASE_GATE_RUNNER_WAIT outcome=stop_failed detail=gate_jobs_unreadable gate_run=${GITHUB_RUN_ID} watched_run=${stop_watched} reason=${stop_reason:-unknown} display_name=${stop_display:-unknown}"
 		return 1
 	fi
@@ -336,6 +346,12 @@ dispatch_watch_stop_release_gate()
 		if [[ "${stop_ignored_failed}" =~ ^[0-9]+$ ]] && [ "${stop_ignored_failed}" -gt 0 ]; then
 			echo "Gate jobs left out of the failure count (DISPATCH_WATCH_STOP_IGNORE_JOBS): ignored_failed_jobs=${stop_ignored_failed}"
 		fi
+	fi
+	# Network-free count of the runner-wait-only jobs left out above (issue
+	# #10910); a plain line, not a RELEASE_GATE_RUNNER_WAIT one.
+	stop_runner_wait_only="$(printf '%s' "${stop_jobs}" | jq -r --arg stop_ignore "${stop_ignore}" --arg rw_prefix "${DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX}" "${stop_rw_def}"' ([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig | [.jobs[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not) | select(.conclusion == "failure" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out")) | select(rw_only)] | length' 2>/dev/null || true)"
+	if [[ "${stop_runner_wait_only}" =~ ^[0-9]+$ ]] && [ "${stop_runner_wait_only}" -gt 0 ]; then
+		echo "Gate jobs left out of the failure count (${DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX} steps only): runner_wait_only_jobs=${stop_runner_wait_only}"
 	fi
 	if [ "${stop_real}" != "0" ]; then
 		echo "RELEASE_GATE_RUNNER_WAIT outcome=real_failure_present gate_run=${GITHUB_RUN_ID} watched_run=${stop_watched} reason=${stop_reason:-unknown} failed_jobs=${stop_real} display_name=${stop_display:-unknown}"
