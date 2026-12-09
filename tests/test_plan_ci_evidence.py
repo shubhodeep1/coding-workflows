@@ -466,3 +466,20 @@ def test_every_api_call_runs_under_the_per_call_limit() -> None:
 	per_call = int(re.search(r"^PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS=(\d+)$", text, re.M).group(1))
 	outer = int(re.search(r"\btimeout (\d+) bash \"\$\{plan_ci_evidence_helper\}\"", PLAN_YML.read_text(encoding="utf-8")).group(1))
 	assert 8 * per_call < outer < 300
+
+
+@pytest.mark.parametrize(("fail", "marker"), [("/artifacts", "(artifacts unavailable)"), ("/zip", "(artifact 11 download unavailable)")])
+def test_artifact_failure_after_logs_keeps_the_log_evidence_attached(tmp_path: Path, fail: str, marker: str) -> None:
+	# Partial-failure contract: once a log tail is fetched, an artifact listing or
+	# download failure is marked inline and the run still ends `attached`.
+	state = _ftmc_state()
+	state["artifacts"] = [{"id": 11, "name": "npm-audit-report", "size_in_bytes": 900, "expired": False}]
+	state["zips"] = {"11": _zip({"audit.json": b"{}"})}
+	state["fail"] = [fail]
+	result, out, _, github_env = _run(tmp_path, FTMC_BODY, state)
+	assert result.returncode == 0
+	assert _log_line(result) == "PLAN_CI_EVIDENCE issue=7 outcome=attached reason=workflow_branch run_id=48239566192 jobs=1"
+	text = out.read_text()
+	assert marker in text
+	assert len(re.findall(r"\[audit:ci\] - GHSA-\d{4}-frontend-key-148085935694", text)) == 17
+	assert github_env.read_text() == f"PLAN_CI_EVIDENCE_FILE={out}\n"
