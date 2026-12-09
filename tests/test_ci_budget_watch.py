@@ -941,6 +941,7 @@ def test_runner_load_measures_an_integration_pr_push_run(monkeypatch, capsys) ->
 	responses[RL_RUNS_KEY]["workflow_runs"].append(
 		{"id": 77, "event": "push", "display_title": "chore", "head_branch": "orchestrator/project-9",
 			"head_sha": integration_head, "created_at": "2026-12-08T01:00:00Z"})
+	responses[RL_RUNS_KEY]["total_count"] = len(responses[RL_RUNS_KEY]["workflow_runs"])
 	responses["repos/o/r/actions/runs/77/jobs?per_page=100"] = {"jobs": [
 		{"name": "lint", "status": "completed", "conclusion": "success", "created_at": "2026-12-08T01:00:00Z", "started_at": "2026-12-08T04:00:00Z"},
 	]}
@@ -961,6 +962,8 @@ def test_runner_load_shared_head_names_the_lowest_holder_pr(monkeypatch, capsys)
 	responses[RL_RUNS_KEY]["workflow_runs"].append(
 		{"id": 77, "event": "push", "display_title": "chore", "head_branch": "orchestrator/project-1",
 			"head_sha": shared_head, "created_at": "2026-12-08T01:00:00Z"})
+	# Keep the listing a shape the API returns: total_count matches the runs listed.
+	responses[RL_RUNS_KEY]["total_count"] = len(responses[RL_RUNS_KEY]["workflow_runs"])
 	responses["repos/o/r/actions/runs/77/jobs?per_page=100"] = {"jobs": [
 		{"name": "lint", "status": "completed", "conclusion": "success", "created_at": "2026-12-08T01:00:00Z", "started_at": "2026-12-08T04:00:00Z"},
 	]}
