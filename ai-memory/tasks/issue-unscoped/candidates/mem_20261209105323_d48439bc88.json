@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_nothing_to_implement_verify.sh:388-399 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `pnti_targets_parsed` guard treats only a non-zero `jq` exit as unreadable targets. Valid JSON with a missing or wrong-shaped `tests` (`{}`, `{\"tests\": 5}`, `{\"tests\": \"x\"}`) makes `jq` exit 0 with empty output, so `pnti_targets_parsed` stays set.\n  WHY: An eligible follow-up can then pass `pnti_followup_check` and be closed as completed (`reason=findings_touched`) even though the targets output was malformed. `test_unreadable_targets_never_reach_the_followup_close` only covers invalid JSON. Both reviewers gave MAJOR, recorded here as high. anthropic_claude-opus-5_5 checked this finding and did not re-raise it: the shipped helper always writes a list-valued `tests`, and only a replaced helper path set by an environment variable could produce the wrong shape.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Otherwise keep today's blocked comment, with reason=no_tests.\"\n  expected_change_site: scripts/plan_nothing_to_implement_verify.sh, the follow-up check failure handling\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: For eligible follow-ups that fail a check, lines 420-425 use a new detail-specific note instead of the existing `PNTI_NOTE_NO_TESTS` note (reviewer severity NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/plan_nothing_to_implement_verify.sh lines 390-394, the jq parse of pnti_targets_json\n  PROBLEM: The parse guard does not check that \"tests\" is an array. The shipped helper (scripts/acceptance_check.py:660-677, 774-778) cannot produce any other shape.\n  WHY: Optional, and the reviewer recommends leaving it as is. If wanted, add `jq -e '(.tests | type) == \"array\"' \"${pnti_targets_json}\" >/dev/null 2>&1 || pnti_targets_parsed=\"\"` after the existing parse. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_nothing_to_implement_verify.sh:390-399 | severity=MAJOR | confidence=4\n  PROBLEM: The `jq` filter treats valid JSON with a missing or invalid `tests` shape, such as `{}`, as successfully parsed with zero tests.\n  WHY: `pnti_targets_parsed` remains set, so an eligible follow-up can pass `pnti_followup_check` and close as completed even though the targets output was malformed. The new guard only handles JSON parse or `jq` execution errors.\n- TASK_GAP | severity=NIT | confidence=4\n  Requirement: \"Otherwise keep today's blocked comment, with reason=no_tests.\"\n  Expected change site: scripts/plan_nothing_to_implement_verify.sh, the follow-up check failure handling.\n  Evidence of absence: For eligible follow-ups that fail a check, lines 420-425 use a new detail-specific note instead of the existing `PNTI_NOTE_NO_TESTS` note. The issue requires retaining today's blocked comment in this case.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_nothing_to_implement_verify.sh:388-399 | severity=MAJOR | confidence=4\n  PROBLEM: The last-run guard treats only a non-zero `jq` exit as \"targets unreadable\". Valid JSON with the wrong shape (`{}`, `{\"tests\": 5}`, `{\"tests\": \"x\"}`) makes `jq -r '.tests[]? | select(type == \"string\")'` exit 0 with empty output, so `pnti_targets_parsed` stays `1`. The filter cannot tell a legitimate `tests: []` (scripts/acceptance_check.py:677) from a wrong-shape document.\n  WHY: If the helper (overridable via `PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER`, line 72) or a future helper revision emits a valid-JSON document that breaks the schema, an eligible follow-up reaches `pnti_followup_check` and is closed as completed (`reason=findings_touched`, marker comment posted). That is the outcome lines 388-389 and `test_unreadable_targets_never_reach_the_followup_close` claim to prevent, and the test only exercises invalid JSON. Suggested fix: `jq -r 'if (.tests|type) == \"array\" then \"OK\", (.tests[]? | select(type == \"string\")) else empty end'`, then clear `pnti_targets_parsed` unless the first output line is `OK`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2ccb4436ab64cb930d6bda5a8f8fbdfdad0c4ee4551a5b18aa9156fd1871d55c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10995,
+    "run_id": "48268060286",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48268060286",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209105323_d48439bc88",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10995,
+    "run_id": "48268060286"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T10:53:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
