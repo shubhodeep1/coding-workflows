@@ -468,6 +468,12 @@ alt_rw_predecessor_queue_enabled()
 # completed listing (same created/per_page scope as alt_rw_list) and one jobs
 # list per kept run (at most ALT_RW_MAX_RUNS, oldest first). A run whose
 # jobs cannot be read, or that has no started step, adds 0 (fail closed).
+# Queue intervals that overlap an earlier counted one add only the part after
+# it, so the same wall-clock queue time is never counted twice. A listing
+# whose total_count is unreadable or above the 100-run page may have dropped
+# the issue's oldest runs: the visible runs still give a lower-bound credit,
+# and a truncated listing that yields no credit reports `unreadable`, not
+# `none`.
 # Sets ALT_RW_PRED_SECS, ALT_RW_PRED_RUNS (credited ids, comma-separated) and
 # ALT_RW_PRED_OUTCOME (credited|none|unreadable|disabled).
 ALT_RW_PRED_SECS=0
@@ -478,6 +484,7 @@ alt_rw_predecessor_queue()
 {
 	local alt_rw_pred_json="" alt_rw_pred_rows="" alt_rw_pred_id="" alt_rw_pred_created=""
 	local alt_rw_pred_jobs="" alt_rw_pred_start="" alt_rw_pred_wait=0
+	local alt_rw_pred_total="" alt_rw_pred_truncated=0 alt_rw_pred_last_end=0 alt_rw_pred_from=0
 	ALT_RW_PRED_SECS=0
 	ALT_RW_PRED_RUNS=""
 	ALT_RW_PRED_OUTCOME="none"
@@ -499,6 +506,10 @@ alt_rw_predecessor_queue()
 		ALT_RW_PRED_OUTCOME="unreadable"
 		return 0
 	fi
+	alt_rw_pred_total="$(printf '%s' "${alt_rw_pred_json}" | jq -er '.total_count | numbers' 2>/dev/null || true)"
+	if ! [[ "${alt_rw_pred_total:-}" =~ ^[0-9]+$ ]] || [ "${alt_rw_pred_total}" -gt 100 ]; then
+		alt_rw_pred_truncated=1
+	fi
 	while read -r alt_rw_pred_id alt_rw_pred_created; do
 		[[ "${alt_rw_pred_id:-}" =~ ^[0-9]+$ ]] || continue
 		[[ "${alt_rw_pred_created:-}" =~ ^[1-9][0-9]*$ ]] || continue
@@ -507,7 +518,10 @@ alt_rw_predecessor_queue()
 			if (.jobs | type) != "array" then "" else
 			([.jobs[] | select(type == "object") | .steps[]? | (.started_at // empty) | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch empty)] | min) // "" end' 2>/dev/null || true)"
 		[[ "${alt_rw_pred_start:-}" =~ ^[1-9][0-9]*$ ]] || continue
-		alt_rw_pred_wait=$(( alt_rw_pred_start - alt_rw_pred_created ))
+		alt_rw_pred_from="${alt_rw_pred_created}"
+		[ "${alt_rw_pred_last_end}" -le "${alt_rw_pred_from}" ] || alt_rw_pred_from="${alt_rw_pred_last_end}"
+		[ "${alt_rw_pred_last_end}" -ge "${alt_rw_pred_start}" ] || alt_rw_pred_last_end="${alt_rw_pred_start}"
+		alt_rw_pred_wait=$(( alt_rw_pred_start - alt_rw_pred_from ))
 		[ "${alt_rw_pred_wait}" -gt 0 ] || continue
 		[ "${alt_rw_pred_wait}" -le "${ALT_RW_BUDGET}" ] || alt_rw_pred_wait="${ALT_RW_BUDGET}"
 		ALT_RW_PRED_SECS=$(( ALT_RW_PRED_SECS + alt_rw_pred_wait ))
@@ -515,6 +529,9 @@ alt_rw_predecessor_queue()
 	done <<< "${alt_rw_pred_rows}"
 	[ "${ALT_RW_PRED_SECS}" -le "${ALT_RW_BUDGET}" ] || ALT_RW_PRED_SECS="${ALT_RW_BUDGET}"
 	[ "${ALT_RW_PRED_SECS}" -eq 0 ] || ALT_RW_PRED_OUTCOME="credited"
+	if [ "${ALT_RW_PRED_OUTCOME}" = "none" ] && [ "${alt_rw_pred_truncated}" = "1" ]; then
+		ALT_RW_PRED_OUTCOME="unreadable"
+	fi
 	return 0
 }
 

@@ -783,10 +783,28 @@ def test_alt_model_predecessor_queue_switch_off_or_unreadable_keeps_the_old_outc
 	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS" not in out, out
 	assert not _completed_listings(calls), calls
 	# Queue time is clamped to the budget per run and in total.
-	big = _pred_state(completed=[_pred_run(41, "AI Clarify", -9000), _pred_run(42, "AI Plan", -8000)])
-	big["jobs"].update({"41": _pred_jobs(-9000, 8000), "42": _pred_jobs(-8000, 7000)})
+	big = _pred_state(completed=[_pred_run(41, "AI Clarify", -9500), _pred_run(42, "AI Plan", -4400)])
+	big["jobs"].update({"41": _pred_jobs(-9500, 5000), "42": _pred_jobs(-4400, 4000)})
 	out, _, _ = _run_alt_check(big)
 	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=4500 runs=41,42" in out, out
+	# Overlapping queue intervals count the shared wall-clock time once.
+	overlap = _pred_state(completed=[_pred_run(41, "AI Clarify", -4400), _pred_run(42, "AI Plan", -4000)])
+	overlap["jobs"].update({"41": _pred_jobs(-4400, 1500), "42": _pred_jobs(-4000, 1500)})
+	out, _, _ = _run_alt_check(overlap)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1900 runs=41,42" in out, out
+	# A run queued entirely inside an earlier counted interval adds nothing.
+	inside = _pred_state(completed=[_pred_run(41, "AI Clarify", -4400), _pred_run(42, "AI Plan", -4000)])
+	inside["jobs"].update({"41": _pred_jobs(-4400, 1500), "42": _pred_jobs(-4000, 500)})
+	out, _, _ = _run_alt_check(inside)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41" in out, out
+	# A truncated completed listing still credits the visible runs (a lower
+	# bound); with none visible it reports unreadable, not none.
+	out, _, _ = _run_alt_check(_pred_state(completed_total=150))
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=2800 runs=41,42" in out, out
+	out, _, github_output = _run_alt_check(_pred_state(completed=[], completed_total=150))
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=unreadable queue_secs=0 runs=-" in out, out
+	assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=queued_late runs=51" in out, out
+	assert "runner_wait=true" not in github_output
 
 
 def test_cancel_issue_runs_mode_cancels_only_the_issue_runs_in_flight() -> None:
