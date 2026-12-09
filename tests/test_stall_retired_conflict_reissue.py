@@ -599,7 +599,9 @@ def test_poller_sources_helper_file_with_fail_closed_stubs() -> None:
 	assert 'source "${_OPP_RETIRED_CONFLICT_DIR}/orchestrate_stall_retired_conflict.sh"' in POLLER_TEXT
 	assert "outcome=skip reason=helper_unavailable" in POLLER_TEXT
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
-	assert "for f in orchestrate_stall_retired_conflict.sh; do" in workflow
+	# The optional staging loop may stage further helpers (issue #10834 adds
+	# review_sweep_round_cap.sh), so only require this helper's membership.
+	assert re.search(r"^\s*for f in (?:\S+ )*orchestrate_stall_retired_conflict\.sh(?: \S+)*; do$", workflow, re.M)
 
 
 def test_poller_stub_fails_closed_when_helper_missing(tmp_path: Path) -> None:
