@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-09T11:48:45Z",
+  "issue_number": 10888,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/review_merge_train.sh:2171-2177; cited_path=scripts/review_merge_train.sh; files_touched=agents.d/10888-lease-holder-live-copy-hold.md, changelog.d/10888-lease-holder-live-copy-hold.md, scripts/pr_checks_lib.sh, tests/test_claude_live_copy_premerge_hold.py.",
+  "phase": "review_autofix",
+  "pr_number": 10901,
+  "record_id": "lesson_20261209114845_a4bee10638",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/review_merge_train.sh",
+    "agents.d/10888-lease-holder-live-copy-hold.md",
+    "changelog.d/10888-lease-holder-live-copy-hold.md",
+    "scripts/pr_checks_lib.sh",
+    "tests/test_claude_live_copy_premerge_hold.py"
+  ]
+}
