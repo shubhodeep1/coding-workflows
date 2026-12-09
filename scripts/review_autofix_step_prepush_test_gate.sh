@@ -1181,6 +1181,10 @@ review_prepush_test_gate_repair()
 			review_prepush_test_gate_log "outcome=repair_reverted reason=repair_reverted_review_edit"
 			if ! rpg_post_repair_changed="$(review_prepush_test_gate_changed_checked)" \
 				|| [ -z "$(printf '%s\n' "${rpg_post_repair_changed}" | review_prepush_test_gate_code_paths)" ]; then
+				# Nothing came back (or the restore cannot be confirmed), e.g.
+				# a failed untracked tar restore: flag it as well, so the
+				# summary never claims the review edit was kept.
+				: > "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
 				review_prepush_test_gate_log "outcome=warning reason=review_edit_restore_empty"
 			elif printf '%s\n' "${rpg_review_code}" | grep -Fvxq -f <(printf '%s\n' "${rpg_post_repair_changed}"); then
 				# A review code path did not come back: flag it so the summary
