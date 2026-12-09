@@ -441,7 +441,8 @@ def test_extract_plan_keeps_marker_for_the_backstop() -> None:
 		comments_file = tmp / "comments.json"
 		comments_file.write_text(json.dumps(comments), encoding="utf-8")
 		plan_file = tmp / "plan.txt"
-		env = dict(os.environ, APPROVAL_COMMENT_ID="12", ISSUE_COMMENTS_FILE=str(comments_file), PLAN_FILE=str(plan_file))
+		env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")}
+		env.update(APPROVAL_COMMENT_ID="12", ISSUE_COMMENTS_FILE=str(comments_file), PLAN_FILE=str(plan_file))
 		subprocess.run(["bash", "-c", run], env=env, capture_output=True, text=True, check=True, timeout=60)
 		plan_text = plan_file.read_text(encoding="utf-8")
 	assert "<!-- ai:plan-context-at:v1 at=2026-12-09T22:55:00Z newest=2026-12-09T22:51:00Z -->" in plan_text
