@@ -55,8 +55,10 @@ Batching contract (§14):
 - **Park (stuck-states P8a-2).** ``parse-waiting`` reads one agent output
   file and makes no API call. ``park`` (clarify and plan, after a validated
   ``WAITING:`` line) makes one aliased GraphQL target read, at most one REST
-  ``compare`` (a merged release PR only), one marker comment and one label
-  write. Both print exactly one JSON line on stdout, log one
+  read (a ``compare`` for a merged release PR or, #11010, for a ``pr`` target
+  merged into a live non-default branch; or one closed-pulls listing for a
+  ``pr`` target merged into a deleted non-default branch), one marker comment
+  and one label write. Both print exactly one JSON line on stdout, log one
   ``DEPENDENCY_WAIT_PARK op=parse|park issue=<n> target=<t> phase=<p> outcome=<o>``
   line on stderr and always exit 0; ``{"status":"error"}`` on any failure.
 - **Heal fix waits (#10835).** A release wait that carries ``fix_sha`` (no
@@ -1005,7 +1007,13 @@ def decide(
 				if off_default is None:
 					return "resume_answer"
 				if not off_default[0]:
-					# Base or default branch unreadable: never treated as satisfied.
+					# Never treated as satisfied. A missing name is unreadable; a name
+					# present but unsafe for a REST path is permanent, so the wait
+					# ages into the usual escalation instead of stalling silently.
+					names = (node.get("baseRefName"), (((node.get("baseRepository") or {}).get("defaultBranchRef")) or {}).get("name")
+						if isinstance(node.get("baseRepository"), dict) else None)
+					if all(isinstance(name, str) and name for name in names):
+						return "escalate" if overdue else "waiting"
 					return "read_failed"
 				on_default_branch = on_default(wait, node, off_default[0], off_default[1])
 				if on_default_branch is None:

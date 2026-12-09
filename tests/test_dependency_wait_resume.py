@@ -670,6 +670,14 @@ def test_project_branch_compare_failure_is_read_failed(capsys: pytest.CaptureFix
 	assert "outcome=read_failed" in _scan(gh, capsys) and gh.landing_calls == [] and gh.posted == []
 
 
+@pytest.mark.parametrize("pr", ({"base": ""}, {"default": None}, {"default": ""}))
+def test_project_branch_with_missing_names_is_read_failed_without_rest(pr: dict, capsys: pytest.CaptureFixture) -> None:
+	gh = FakeGitHub()
+	_project_waiter(gh, **pr)
+	assert "outcome=read_failed" in _scan(gh, capsys)
+	assert gh.repo_compare_calls == [] and gh.landing_calls == [] and gh.posted == []
+
+
 @pytest.mark.parametrize(
 	"pr",
 	(
@@ -677,16 +685,22 @@ def test_project_branch_compare_failure_is_read_failed(capsys: pytest.CaptureFix
 		{"base": "main?x=1"},
 		{"base": "-x"},
 		{"base": "x.lock"},
-		{"base": ""},
+		{"base": "release/v1+hotfix"},
 		{"default": "../main"},
-		{"default": None},
 	),
 )
-def test_project_branch_with_unsafe_names_is_read_failed_without_rest(pr: dict, capsys: pytest.CaptureFixture) -> None:
+def test_project_branch_with_unsafe_names_waits_then_escalates_without_rest(pr: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	"""A name unsafe for a REST path is permanent: never resumed, but it ages into escalation."""
 	gh = FakeGitHub()
 	_project_waiter(gh, **pr)
-	assert "outcome=read_failed" in _scan(gh, capsys)
+	assert f"issue=10 target=pr:{REPO}#7 outcome=waiting" in _scan(gh, capsys)
 	assert gh.repo_compare_calls == [] and gh.landing_calls == [] and gh.posted == []
+	monkeypatch.setenv("DEPENDENCY_WAIT_ESCALATE_DAYS", "7")
+	old = FakeGitHub()
+	_project_waiter(old, since=OLD_SINCE, **pr)
+	assert f"issue=10 target=pr:{REPO}#7 outcome=escalated" in _scan(old, capsys)
+	assert old.repo_compare_calls == [] and old.landing_calls == []
+	assert dwr.NEEDS_HUMAN_LABEL in old.issues[10]["labels"]
 
 
 def test_project_branch_wait_escalates_with_detail_and_shares_one_compare(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:

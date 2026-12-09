@@ -101,6 +101,13 @@ from the same open-issue list (it also needs `title` and `id`):
     planning reads. The poller reads the three fields in the same aliased
     parent query; when any is missing, or the base branch was deleted (the
     project's final squash merge deletes it), the reroute above applies.
+    Whether the base branch still exists stands in for "the parent's merge
+    commit is on the default branch": the final merge is a squash, so the
+    sub-PR's merge commit never becomes reachable from the default branch
+    and a reachability check would skip forever. Two known gaps: a project
+    branch left alive after its final merge (branch deletion failed) keeps
+    its findings issues skipped until the branch is deleted, and a branch
+    deleted without landing (abandoned project) reroutes as before #11010.
   - heals: an `ai:workflow-heal` issue in `ai:awaiting-approval` or
     `ai:blocked` is `close_duplicate` (rule `heal_superseded`) when a newer
     open pipeline heal has the same fingerprint (`match=fingerprint`), else the
