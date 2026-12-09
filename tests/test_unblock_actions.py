@@ -182,6 +182,35 @@ def test_other_verdicts_get_no_self_hosted_route(name: str) -> None:
 	assert actions._self_hosted_runtime_fixup(_verdict(name), _ctx()) is False
 
 
+@pytest.mark.parametrize(
+	"instructions",
+	[
+		RUNTIME_ONLY + " Reset it when `/judge_resume --reset-recovery` is posted.",
+		RUNTIME_ONLY + " See shubhodeep1/coding-workflows#10453.",
+		"Reset the counter in scripts/orchestrate_poll_process.sh when `/judge_resume --reset-recovery` is posted (shubhodeep1/coding-workflows#10453).",
+	],
+	ids=["slash_command", "same_repo_reference", "both"],
+)
+def test_slash_command_and_same_repo_reference_keep_main_route(instructions: str, capsys: pytest.CaptureFixture) -> None:
+	verdict = _verdict("descope", instructions)
+	assert actions._self_hosted_runtime_fixup(verdict, _ctx()) is True
+	ops = actions.plan(verdict, _ctx())
+	assert ops[0]["op"] == "create_issue" and ops[0]["wait_on"] == 7
+	assert TARGET_LINE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+	"instructions",
+	[
+		RUNTIME_ONLY + " Also see acme/app#3.",
+		RUNTIME_ONLY + " Also touch /src/config/x.",
+	],
+	ids=["other_repo_reference", "multi_segment_absolute"],
+)
+def test_other_slash_tokens_still_keep_project_wave(instructions: str) -> None:
+	assert actions._self_hosted_runtime_fixup(_verdict("descope", instructions), _ctx()) is False
+
+
 def test_prompts_path_counts_as_runtime() -> None:
 	verdict = _verdict("descope", "Tighten prompts/mode-plan.txt and scripts/a.py")
 	assert actions._self_hosted_runtime_fixup(verdict, _ctx()) is True

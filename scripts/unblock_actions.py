@@ -1557,6 +1557,13 @@ def _self_hosted_runtime_fixup(verdict: dict, ctx: dict) -> bool:
 			while token.startswith("./"):
 				token = token[2:]
 			token = re.sub(r":[0-9]+(?::[0-9]+)?$", "", token.rstrip(".,;:!)]}"))
+			# A pipeline slash command (`/judge_resume`, the #10912 remedy) is not
+			# a path; a multi-segment absolute path (`/src/config`) still is.
+			if re.fullmatch(r"/[A-Za-z][A-Za-z0-9_-]*", token):
+				continue
+			# A same-repository reference (`owner/repo#10453`) names an issue, not a path.
+			if re.sub(r"#[0-9]+$", "", token).lower() in skip:
+				continue
 			if "/" in token and "://" not in token and token.lower() not in skip and token not in tokens:
 				return False
 		return not _has_unclassified_slash_token(instructions, ctx["repo"])

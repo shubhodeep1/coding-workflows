@@ -5014,8 +5014,11 @@ and resolver chains, a failed project) now goes to the unblock judge
   `orchestrator/project-<n>`, not closed); the item is not `ai:security`; the
   verdict's instructions name between 1 and 50 paths, every one under
   `scripts/`, `.github/workflows/` or `prompts/`, with no `..` segment; and no
-  other slash path (extensionless, absolute such as `/src/config`, or a
-  directory such as `tests/`) is named. The fix-up is then filed as a standalone issue with no
+  other token with a `/` is named (an extensionless or absolute path such as
+  `/src/config`, a directory such as `tests/`, another repository's
+  `owner/repo#N`, or prose such as `and/or`). A one-word slash command such as
+  `/judge_resume` and a reference to this repository
+  (`shubhodeep1/coding-workflows#N`) do not count. The fix-up is then filed as a standalone issue with no
   `- Integration branch:` line and a wait on the item, instead of the
   project-wave request comment. The judge logs
   `UNBLOCK_FIXUP_TARGET item=<n> fixup=unblock-<n>-r<r> target=main reason=self_hosted_runtime`.
