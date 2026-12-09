@@ -300,7 +300,7 @@ def test_red_check_routing_is_unchanged() -> None:
                 RB_MERGE_STATUS="checks_failed"
                 rb_judge_route_red_checks merge_with_followup || true
                 case "${RB_MERGE_STATUS}" in
-                  final_ci_repair_requested|final_ci_handover|final_ci_handover_posted) _rb_mwf_red_status="${RB_MERGE_STATUS}" ;;
+                  final_ci_repair_requested|final_ci_handover|final_ci_handover_posted|base_synced) _rb_mwf_red_status="${RB_MERGE_STATUS}" ;;
                 esac
               fi
               if [ -n "${_rb_mwf_red_status}" ]; then

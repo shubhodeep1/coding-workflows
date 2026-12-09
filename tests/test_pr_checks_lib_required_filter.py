@@ -1380,6 +1380,60 @@ def test_blocking_detail_jq_failure_fails_open_without_changing_the_gate() -> No
 	assert gate == "1:blocking" and names == [] and run_ids == [], (gate, names, run_ids)
 
 
+
+# Issue #11000: PR_CHECKS_LAST_BLOCKING_JOB_IDS (additive) gives the
+# review-blocked judge's base sync the job ids, from the same listing.
+
+
+def _job_ids(runs_json: str, args: str = '5 "abc1234" "main"', env: dict[str, str] | None = None,
+		prefix: str = "") -> tuple[str, list[str], list[str], list[str]]:
+	body = (
+		prefix
+		+ f'_pr_checks_completed {args} >/dev/null 2>&1; rc=$?; '
+		'printf "%s\\n" "${rc}:${PR_CHECKS_LAST_REASON}"; '
+		'printf "NAMES<%s>\\n" "${PR_CHECKS_LAST_BLOCKING_NAMES}"; '
+		'printf "RUNS<%s>\\n" "${PR_CHECKS_LAST_BLOCKING_RUN_IDS}"; '
+		'printf "JOBS<%s>\\n" "${PR_CHECKS_LAST_BLOCKING_JOB_IDS}"'
+	)
+	res = _run(body, runs_json=runs_json, env={**DETAIL_ENV, **(env or {})})
+	assert res.returncode == 0, res.stderr
+	out = res.stdout
+
+	def field(name: str, nxt: str | None) -> list[str]:
+		start = out.index(f"{name}<") + len(name) + 1
+		end = out.index(f">\n{nxt}<") if nxt else out.rindex(">")
+		return [line for line in out[start:end].split("\n") if line]
+
+	return out.splitlines()[0], field("NAMES", "RUNS"), field("RUNS", "JOBS"), field("JOBS", None)
+
+
+def test_blocking_detail_job_ids_follow_the_names_order() -> None:
+	runs = _page([
+		_drun("tests (1)", "completed", "failure", "701", 11),
+		_drun("CI", "completed", "failure", "701", 12),
+		_drun("ext", "completed", "failure", check_id=13, url="https://ci.example.com/build/9"),
+		_drun("other-repo", "completed", "failure", check_id=14, url="https://github.com/evil/other/actions/runs/1/job/99"),
+		_drun("run-only", "completed", "failure", check_id=15, url="https://github.com/o/r/actions/runs/702"),
+	])
+	gate, names, run_ids, job_ids = _job_ids(runs, args='5 "abc1234"')
+	assert gate == "1:blocking", gate
+	assert len(names) == len(run_ids) == len(job_ids) == 5, (names, run_ids, job_ids)
+	by_name = dict(zip([n.rsplit(":", 1)[0] for n in names], job_ids))
+	assert by_name == {"tests (1)": "11:failure", "CI": "12:failure", "ext": "none:failure",
+		"other-repo": "none:failure", "run-only": "none:failure"}, by_name
+
+
+def test_blocking_detail_job_ids_reset_on_entry_and_early_returns() -> None:
+	stale = 'PR_CHECKS_LAST_BLOCKING_JOB_IDS="9:failure"; '
+	gate, _, _, job_ids = _job_ids("{}", prefix=stale)
+	assert gate == "1:query_failed" and job_ids == [], (gate, job_ids)
+	gate, _, _, job_ids = _job_ids(_page([_drun("CI", "completed", "success")]), prefix=stale)
+	assert gate == "0:ok" and job_ids == [], (gate, job_ids)
+	gate, _, _, job_ids = _job_ids(_page([_drun("CI", "completed", "failure")]), prefix=stale,
+		env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": ""})
+	assert gate == "0:allow_all" and job_ids == [], (gate, job_ids)
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = skipped = failed = 0
