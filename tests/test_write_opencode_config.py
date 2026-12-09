@@ -369,7 +369,15 @@ def test_review_sandbox_opencode_web_egress_contract() -> None:
 	assert "--cap-drop ALL" in docker_run
 	assert "OPENROUTER_API_KEY=isolated-placeholder" in docker_run
 	assert '${WEB_EGRESS_DOCKER_ARGS[@]+"${WEB_EGRESS_DOCKER_ARGS[@]}"}' in docker_run
-	assert "proxy.py bridge" in docker_run and "reason=bridge_unavailable" in docker_run
+	assert "proxy.py bridge" in docker_run and "reason=bridge_unavailable role=${REVIEW_WEB_EGRESS_ROLE:-unknown}" in docker_run
+	assert '--env "REVIEW_WEB_EGRESS_ROLE=${claude_role}"' in docker_run
+	# A dead in-container bridge falls back to fetch-off: no proxy and a
+	# webfetch-denied config copy on the tmpfs.
+	bridge_failed = docker_run[docker_run.index("reason=bridge_unavailable"):]
+	assert "unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy" in bridge_failed
+	assert '"webfetch", "deny"' in bridge_failed and "/tmp/opencode-config.json" in bridge_failed
+	launch = opencode[opencode.index("OPENCODE_CONFIG=/config.json"):]
+	assert 'export OPENCODE_CONFIG="${web_egress_config_override}"' in launch[: launch.index("opencode run --dir /source")]
 	reviewers = REVIEWERS.read_text(encoding="utf-8")
 	assert not re.search(r"--web-fetch\s+on", reviewers)
 	assert "reason=unsandboxed_host_run role=PANEL_REVIEWER" in reviewers

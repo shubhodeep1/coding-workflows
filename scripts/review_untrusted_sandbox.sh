@@ -1249,7 +1249,8 @@ env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --name "${container}"
 	${WEB_EGRESS_DOCKER_ARGS[@]+"${WEB_EGRESS_DOCKER_ARGS[@]}"} \
 	--mount "type=bind,src=$(realpath "${support}/clarify_openrouter_broker.py"),dst=/bridge.py,readonly" \
 	--env HOME=/home/agent --env OPENROUTER_API_KEY=isolated-placeholder \
-	--env "MODEL=${model}" --env "VARIANT=${variant}" --env "OPENCODE_AGENT=${opencode_agent}" --workdir /source "${image}" /bin/bash -c '
+	--env "MODEL=${model}" --env "VARIANT=${variant}" --env "OPENCODE_AGENT=${opencode_agent}" \
+	--env "REVIEW_WEB_EGRESS_ROLE=${claude_role}" --workdir /source "${image}" /bin/bash -c '
 		set -euo pipefail
 		python3 /bridge.py review-bridge /socket/provider.sock &
 		bridge_pid=$!
@@ -1260,13 +1261,20 @@ env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --name "${container}"
 			web_egress_bridge_pid=$!
 			trap '\''kill "${bridge_pid}" "${web_egress_bridge_pid}" 2>/dev/null || true'\'' EXIT
 			if ! python3 -c '\''import socket,time; [(time.sleep(.1) if s.connect_ex(("127.0.0.1",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)'\''; then
-				echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+				echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable role=${REVIEW_WEB_EGRESS_ROLE:-unknown}" >&2
+				# Refs #10805 (P3): fall back to fetch-off like the Claude path: no
+				# proxy, and a webfetch-denied copy of the read-only /config.json.
+				unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+				if python3 -c '\''import json; c=json.load(open("/config.json", encoding="utf-8")); a=c.get("agent"); hs=[c]+([v for v in a.values() if isinstance(v, dict)] if isinstance(a, dict) else []); [(h["permission"].__setitem__("webfetch", "deny"), isinstance(h.get("tools"), dict) and h["tools"].__setitem__("webfetch", False)) for h in hs if isinstance(h.get("permission"), dict)]; json.dump(c, open("/tmp/opencode-config.json", "w", encoding="utf-8"))'\''; then
+					web_egress_config_override=/tmp/opencode-config.json
+				fi
 			fi
 		fi
 		if [ "${REVIEW_STATIC_AGENTS_MOUNTED:-}" = 1 ] && [ ! -r /support/static-context/agents.rendered.md ]; then
 			echo "REVIEW_SANDBOX_STATIC_CONTEXT agents=unreadable" >&2
 		fi
 		export PATH=/source/.review-venv/bin:$PATH OPENCODE_CONFIG=/config.json NO_COLOR=1
+		[ -z "${web_egress_config_override:-}" ] || export OPENCODE_CONFIG="${web_egress_config_override}"
 		opencode run --dir /source -m "openrouter/${MODEL}" --agent "${OPENCODE_AGENT}" --variant "${VARIANT}" --title coding-workflows-agent-run --print-logs --log-level INFO --auto < /prompt
 	' > "${output}" || rc=$?
 	# Never transfer on a failed model invocation or a swapped host baseline.
