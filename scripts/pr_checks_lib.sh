@@ -6415,7 +6415,8 @@ _merge_lease_final_ci_job_failed()
 # actions/runs?head_sha read for a holder past the grace with a pending
 # head-gate (that path makes no required-checks read). The judge status is
 # read from the same statuses response (no extra call). Issue #10963: +1
-# actions/runs/<id>/jobs read (cached per run attempt) for a holder whose
+# actions/runs/<id>/jobs read (only a failed-job verdict is cached per run
+# attempt; a no-failure verdict is read again) for a holder whose
 # required checks are still pending with its newest final-CI run running
 # (_merge_lease_final_ci_job_failed; MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE).
 # Issue #10098 (merge-lease short critical section, Phase 1): the statuses
