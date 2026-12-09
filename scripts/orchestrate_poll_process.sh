@@ -32241,6 +32241,10 @@ run_pipeline_watchdog() {
   PIPELINE_WATCHDOG_TICK_WRITES=0
   PIPELINE_WATCHDOG_TICK_HEALS=0
   if [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
+    # The kill switch also empties the unblock handoff: the scan is the only
+    # dispatcher of the judge, so no label-less item reaches it while this is
+    # off (unblock_judge.yml does not forward the switch to the judge itself).
+    printf '[]' > "${UNBLOCK_WATCHDOG_ITEMS_FILE}" 2>/dev/null || true
     echo "PIPELINE_WATCHDOG outcome=skip reason=disabled"
     return 0
   fi

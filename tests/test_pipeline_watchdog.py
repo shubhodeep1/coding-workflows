@@ -804,3 +804,11 @@ def test_poller_round5_guards() -> None:
 	assert '> "${PIPELINE_WATCHDOG_STATE_FILE}.tmp"' in ladder[fallback:]
 	body = _function(text, "run_pipeline_watchdog")
 	assert body.count("comments(last: 30) { totalCount nodes { author { login } body createdAt url } }") == 2
+
+
+def test_kill_switch_empties_the_unblock_handoff() -> None:
+	# The judge is dispatched only by the unblock scan, which reads label-less
+	# items from this handoff: the disabled path must leave it empty.
+	body = _function(POLLER.read_text(encoding="utf-8"), "run_pipeline_watchdog")
+	disabled = body[:body.index('echo "PIPELINE_WATCHDOG outcome=skip reason=disabled"')]
+	assert 'printf \'[]\' > "${UNBLOCK_WATCHDOG_ITEMS_FILE}"' in disabled[disabled.index('PIPELINE_WATCHDOG_ENABLED}'):]
