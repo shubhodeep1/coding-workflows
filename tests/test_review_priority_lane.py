@@ -387,6 +387,18 @@ class LeaseTickPriorityLaneTest(unittest.TestCase):
 		h, out = self._tick(pulls, labels, {6: (6, ["ai:priority"])})
 		self.assertIn("MERGE_LEASE pr=6 base=main mode=tick outcome=granted", out)
 		self.assertIn("pr=6", h.record())
+		# Issue #10980: the linked-issue source is logged once, with no label write.
+		self.assertEqual(out.count("MERGE_LEASE_PRIORITY pr=6 source=linked_issue outcome=already"), 1, out)
+		self.assertNotIn("MERGE_LEASE_PRIORITY pr=5", out)
+		self.assertNotIn("ai:security", h.state["labels"].get("6", []))
+
+	def test_verified_priority_pr_that_does_not_wait_logs_no_lease_priority(self) -> None:
+		# Issue #10980: only a waiting PR gets the MERGE_LEASE_PRIORITY line.
+		pulls = [_pull(5), _pull(6)]
+		labels = {"5": ["ai:merge-lease-wait"]}
+		h, out = self._tick(pulls, labels, {6: (6, ["ai:priority"])})
+		self.assertNotIn("MERGE_LEASE_PRIORITY", out)
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out)
 
 	def test_unverified_claims_and_the_switch_keep_the_number_order(self) -> None:
 		cases = {
