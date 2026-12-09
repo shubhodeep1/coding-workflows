@@ -3871,6 +3871,29 @@ class LeaseSecurityFragmentPriority(unittest.TestCase):
 		self.assertEqual(rc, 1, out)
 		self.assertIn("reason=queued_behind blocker=5", out)
 
+	def test_up_to_date_merge_mode_wait_reads_its_files_once_and_labels(self) -> None:
+		# An up-to-date PR (ahead_by 0) returns from _pr_base_freshness before
+		# its files read; its merge-mode wait scans the files itself, once.
+		def state(files9: list) -> dict:
+			st = {"pulls": [_pull(8), _pull(9)], "labels": {}, "files": {"9": files9},
+				"compare": {"ahead_by": 0, "files": [], "commits": []}}
+			_seed_lease(st, _record(8, paths="shared.py"))
+			return st
+		gate = f"_merge_lease_gate 9 main {HEAD} merge; echo \"rc=$? reason=$MERGE_LEASE_REASON\""
+		h = _Harness(state([_fragment(SEC_PATCH), "shared.py"]))
+		res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n{gate}\n_pr_base_freshness 9 {HEAD} main >/dev/null\n{gate}")
+		out = res.stdout + res.stderr
+		self.assertEqual(res.stdout.count("rc=1 reason=holder_shares_paths"), 2, out)
+		self.assertEqual(res.stdout.count("MERGE_LEASE_PRIORITY pr=9 source=changelog_security outcome=labelled"), 1, out)
+		self.assertIn("ai:security", h.state["labels"]["9"])
+		# Two path reads by the merge-mode gate plus one scan read, memoised.
+		self.assertEqual(sum("/pulls/9/files" in c for c in h.calls), 3, h.calls)
+		h = _Harness(state(["shared.py"]))
+		res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n{gate}")
+		self.assertIn("rc=1 reason=holder_shares_paths", res.stdout, res.stdout + res.stderr)
+		self.assertNotIn("MERGE_LEASE_PRIORITY", res.stdout)
+		self.assertNotIn("ai:security", h.state["labels"].get("9", []))
+
 	def _scan(self, payload: str) -> str:
 		# Unparseable input may make jq exit non-zero; the caller treats any
 		# output but `0` / `1` as unknown, so only stdout is the contract.

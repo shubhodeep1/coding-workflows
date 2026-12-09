@@ -2382,6 +2382,10 @@ _pr_base_freshness()
 	else
 		pr_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${repo}/pulls/${pr_number}/files?per_page=100" 2>/dev/null || echo "{}")"
 	fi
+	# Issue #10980: the files list was read for this PR; an unreadable list
+	# (or an early return below) leaves the scan unknown, so the lease wait
+	# does not read it again (_merge_lease_security_fragment_fill).
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${pr_number}"
 	if ! tmp_compare="$(mktemp "${TMPDIR:-/tmp}/pr_base_compare.XXXXXX" 2>/dev/null)"; then
 		PR_BASE_FRESHNESS_LAST_REASON="tmp_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
@@ -4388,7 +4392,9 @@ _merge_lease_split_soft()
 # most one `pulls/<n>` read (only when the caller holds no listing row; §14
 # audit: the held and final-CI wait paths hold no labels for the PR) plus one
 # `ai:security` label POST, once per process, and only for a same-repository
-# PR whose security fragment was detected.
+# PR whose security fragment was detected. A PR whose freshness check never
+# read its files (up to date: the merge-mode wait) gets one files read at its
+# wait instead, once per process (_merge_lease_security_fragment_fill).
 #
 # Log: `MERGE_LEASE pr=<n> base=<ref> mode=update|merge|tick outcome=<word>
 # reason=<token> holder=<n|-> blocker=<n|->`.
@@ -6946,19 +6952,63 @@ _merge_lease_security_fragment_scan()
 
 # _merge_lease_security_priority_on <pr>: 0 when `ai:security` is an exact
 # MERGE_TRAIN_PRIORITY_LABELS entry (parsed as _merge_lease_order_key:
-# empty, none or off mean no list) and _pr_base_freshness found a security
-# fragment for this PR; 1 otherwise (another PR's cache, unknown scan).
+# empty, none or off mean no list) and _pr_base_freshness (or
+# _merge_lease_security_fragment_fill) found a security fragment for this PR; 1 otherwise (another PR's cache, unknown scan).
 _merge_lease_security_priority_on()
 {
-	local lsp_pr="$1" lsp_raw
+	local lsp_pr="$1"
 	[[ "${lsp_pr}" =~ ^[1-9][0-9]*$ ]] || return 1
 	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" = "${lsp_pr}" ] || return 1
 	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT:-}" = "1" ] || return 1
-	lsp_raw="${MERGE_TRAIN_PRIORITY_LABELS-ai:workflow-heal,ai:security,ai:priority}"
-	case "$(printf '%s' "${lsp_raw}" | tr '[:upper:]' '[:lower:]')" in
+	_merge_lease_security_label_listed
+}
+
+# _merge_lease_security_label_listed: 0 when `ai:security` is an exact
+# MERGE_TRAIN_PRIORITY_LABELS entry (empty, none or off mean no list).
+_merge_lease_security_label_listed()
+{
+	local lsll_raw="${MERGE_TRAIN_PRIORITY_LABELS-ai:workflow-heal,ai:security,ai:priority}"
+	case "$(printf '%s' "${lsll_raw}" | tr '[:upper:]' '[:lower:]')" in
 		""|none|off) return 1 ;;
 	esac
-	printf ',%s,' "${lsp_raw}" | grep -Fq ",ai:security,"
+	printf ',%s,' "${lsll_raw}" | grep -Fq ",ai:security,"
+}
+
+# _merge_lease_security_fragment_fill <pr>: a PR whose _pr_base_freshness
+# returned before its files read (ahead_by == 0: an up-to-date PR waiting in
+# merge mode) has no scan. At its wait, read its files once (the run-local PR
+# read cache in the review job, else one `pulls/<n>/files` read; §14: the
+# merge-mode path list is read inside a command substitution, so its JSON is
+# not held here) and scan them. Only while `ai:security` is a priority label,
+# at most once per PR per process (the result is memoised); a cache already
+# for this PR, including an unreadable list, is never re-read. A failed read
+# leaves the scan unknown (number order). Always returns 0.
+_MERGE_LEASE_SECURITY_FILL_PR=""
+_MERGE_LEASE_SECURITY_FILL_VALUE=""
+_merge_lease_security_fragment_fill()
+{
+	local lsf_pr="$1" lsf_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" lsf_json="" lsf_scan=""
+	[[ "${lsf_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" != "${lsf_pr}" ] || return 0
+	_merge_lease_security_label_listed || return 0
+	if [ "${_MERGE_LEASE_SECURITY_FILL_PR}" != "${lsf_pr}" ]; then
+		[ -n "${lsf_repo}" ] || return 0
+		if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
+			lsf_json="$(gh_pr_cached_read files "${lsf_repo}" "${lsf_pr}" 2>/dev/null)" || lsf_json=""
+		else
+			lsf_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lsf_repo}/pulls/${lsf_pr}/files?per_page=100" 2>/dev/null)" || lsf_json=""
+		fi
+		lsf_scan="$(_merge_lease_security_fragment_scan <<< "${lsf_json}" 2>/dev/null | tail -n1)" || lsf_scan=""
+		case "${lsf_scan}" in
+			0|1) ;;
+			*) lsf_scan="" ;;
+		esac
+		_MERGE_LEASE_SECURITY_FILL_PR="${lsf_pr}"
+		_MERGE_LEASE_SECURITY_FILL_VALUE="${lsf_scan}"
+	fi
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT="${_MERGE_LEASE_SECURITY_FILL_VALUE}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${lsf_pr}"
+	return 0
 }
 
 # _merge_lease_security_priority_csv <pr> <pulls_json>: prints <pr> (the
@@ -6990,6 +7040,8 @@ _MERGE_LEASE_SECURITY_PRIORITY_SEEN=""
 _merge_lease_security_priority_apply()
 {
 	local lspa_pr="$1" lspa_pulls="${2:-}" lspa_repo lspa_repo_lc lspa_row="" lspa_state=""
+	# An up-to-date PR has no scan from _pr_base_freshness; fill it here.
+	_merge_lease_security_fragment_fill "${lspa_pr}"
 	_merge_lease_security_priority_on "${lspa_pr}" || return 0
 	case ",${_MERGE_LEASE_SECURITY_PRIORITY_SEEN}," in
 		*",${lspa_pr},"*) return 0 ;;
@@ -7040,12 +7092,12 @@ _merge_lease_security_priority_apply()
 # the caller already read saves its PR read); never changes the result.
 _merge_lease_label_wait()
 {
-	local lease_pr="$1" lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" lease_wait_rc=0
+	local lease_pr="$1" lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 	GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${lease_repo}/issues/${lease_pr}/labels" \
 		-f "labels[]=${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" >/dev/null 2>&1 \
-		|| { echo "::warning::MERGE_LEASE pr=${lease_pr} outcome=label_failed (the merge-train release cannot find this waiter; the review sweep still re-dispatches it)"; lease_wait_rc=$?; }
+		|| echo "::warning::MERGE_LEASE pr=${lease_pr} outcome=label_failed (the merge-train release cannot find this waiter; the review sweep still re-dispatches it)"
 	_merge_lease_security_priority_apply "${lease_pr}" "${2:-}" 2>/dev/null || true
-	return "${lease_wait_rc}"
+	return 0
 }
 
 _merge_lease_unlabel_wait()
@@ -7300,7 +7352,7 @@ _merge_lease_gate_multi()
 	# (_merge_lease_direct_ready); a renewal above is never checked.
 	if [ "${gm_ready_first}" = "ready_first" ] && ! _merge_lease_direct_ready "${gm_pr}" "${gm_base}" "${gm_head}" "${gm_pulls_json:-}"; then
 		MERGE_LEASE_BLOCKER=""
-		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update final_ci_pending -
+		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update final_ci_pending - "${gm_pulls_json:-}"
 		return 1
 	fi
 	# Disjoint from every holder and first among the disjoint waiters: join.
