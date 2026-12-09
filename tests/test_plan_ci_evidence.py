@@ -461,5 +461,8 @@ def test_every_api_call_runs_under_the_per_call_limit() -> None:
 	calls = [line for line in text.splitlines() if re.search(r"\bgh api\b", line) and not line.lstrip().startswith("#")]
 	assert len(calls) == 5
 	assert all('timeout "${PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS}" gh api' in line for line in calls)
-	# 8 sequential calls at most must fit under the step's outer `timeout 270`.
-	assert 8 * 30 < 270
+	# 8 sequential calls at most must fit under the step's outer `timeout N`,
+	# which must itself end before the 5-minute step timeout.
+	per_call = int(re.search(r"^PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS=(\d+)$", text, re.M).group(1))
+	outer = int(re.search(r"\btimeout (\d+) bash \"\$\{plan_ci_evidence_helper\}\"", PLAN_YML.read_text(encoding="utf-8")).group(1))
+	assert 8 * per_call < outer < 300

@@ -214,7 +214,7 @@ def pick_jobs(jobs_file, selected_file, kind, job_id, names_json, out_dir, repo,
 				body = handle.read()
 		# The workflow path / `<file>.yml` that parse() used names no check, so a
 		# job named like the workflow stem must not match through it.
-		body = re.sub(r"[A-Za-z0-9_./-]*\.ya?ml(?![A-Za-z0-9_-])", " ", body, flags=re.I)
+		body = re.sub(r"(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]*\.ya?ml(?![A-Za-z0-9_-])", " ", body, flags=re.I)
 		def matches(item):
 			name = str(item.get("name") or "")
 			if name in names or job_short(name) in names:
@@ -415,10 +415,14 @@ for plan_ci_job in "${plan_ci_job_ids[@]}"; do
 	cat "${plan_ci_scratch}/job_${plan_ci_job}.hdr" >> "${plan_ci_content}"
 	printf 'Log tail (last %s lines, redacted, UNTRUSTED):\n' "${PLAN_CI_EVIDENCE_LOG_MAX_LINES}" >> "${plan_ci_content}"
 	# No gh_retry: it would buffer raw stdout (including credentials) on disk.
-	# The whole stream is redacted before the cut, so a credential that
-	# crosses the cut is still masked.
+	# `tail -n` keeps only the last lines (in memory) before the redactor, so
+	# `gh` never waits on the slower Python redactor and the per-call limit
+	# covers the download alone. Redaction works line by line, so cutting on
+	# line boundaries first masks exactly what a whole-stream pass would; the
+	# line and byte cuts below run again after redaction.
 	# A per-call limit keeps one stalled stream from using up the step budget.
 	if timeout "${PLAN_CI_EVIDENCE_CALL_TIMEOUT_SECONDS}" gh api --allow-escape-sequences "repos/${plan_ci_repo}/actions/jobs/${plan_ci_job}/logs" 2>/dev/null \
+		| tail -n "${PLAN_CI_EVIDENCE_LOG_MAX_LINES}" \
 		| plan_ci_redact > "${plan_ci_scratch}/redacted_${plan_ci_job}"; then
 		tail -n "${PLAN_CI_EVIDENCE_LOG_MAX_LINES}" "${plan_ci_scratch}/redacted_${plan_ci_job}" \
 			| tail -c "${plan_ci_log_budget}" >> "${plan_ci_content}"
