@@ -2842,6 +2842,9 @@ def _run_guard_handler_case(
 			"GH_TOKEN": "test-token",
 			"TG_BOT_SECRET": "test-bot-token",
 			"TG_ADMIN_CHAT_ID": "12345",
+			# Alert relay (Phase 2) off: these cases pin the direct send;
+			# tests/test_alert_relay_senders.py covers the relay path.
+			"ALERT_RELAY_URL": "off",
 			"DCB_REASON": destructive_reason,
 			"DCB_COUNT": "1",
 			"DCB_THRESHOLD_LABEL": "BULK_DELETE_THRESHOLD",

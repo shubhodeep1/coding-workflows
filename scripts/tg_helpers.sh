@@ -207,6 +207,55 @@ tg_send_msg_direct()
 }
 
 # ---------------------------------------------------------------
+# _tg_relay_post LEVEL TEXT — POST one sendMessage through the alert relay
+# (alert relay plan, Phase 2) and print the final response body.
+# ALERT_RELAY_URL defaults to https://alert-relay.shubhodeep.workers.dev;
+# only an https:// value is used, so "off" (or any other value) sends
+# straight to api.telegram.org. The relay request carries the same form
+# fields plus X-Alert-Source, X-Alert-Level and (when GITHUB_SERVER_URL,
+# GITHUB_REPOSITORY and GITHUB_RUN_ID are all set) X-Alert-Run-Url, with a
+# 5 s timeout and no redirects. A reply carrying X-Alert-Relay: 1 is final,
+# even a Telegram error, so a message is never sent twice; the header dump is
+# checked whatever curl's exit status (a transfer cut off after the headers
+# arrived is still final). A curl failure or timeout before the headers,
+# mktemp failure or missing header falls back to the direct call.
+# Returns non-zero only when the direct call fails. Never logs the URL or
+# the token.
+# ---------------------------------------------------------------
+_tg_relay_post()
+{
+	local level="$1" text="$2"
+	local chat_id tg_relay_url tg_relay_hdr tg_relay_body="" tg_relay_level
+	chat_id="$(_tg_chat_id)"
+	# Header value: letters only, upper-cased (no header injection).
+	tg_relay_level="$(printf '%s' "${level}" | tr -cd 'A-Za-z' | tr '[:lower:]' '[:upper:]')"
+	tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+	tg_relay_url="${tg_relay_url%/}"
+	if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+		local -a tg_relay_hdrs=(-H "X-Alert-Level: ${tg_relay_level:-CRITICAL}")
+		[ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_hdrs+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+		if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+			tg_relay_hdrs+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+		fi
+		tg_relay_body=$(curl -s --max-time 5 -D "${tg_relay_hdr}" -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+			"${tg_relay_hdrs[@]}" \
+			-d "chat_id=${chat_id}" \
+			-d "disable_web_page_preview=true" \
+			--data-urlencode "text=${text}" 2>/dev/null) || true
+		if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+			rm -f "${tg_relay_hdr}"
+			printf '%s' "${tg_relay_body}"
+			return 0
+		fi
+		rm -f "${tg_relay_hdr}"
+	fi
+	curl -s --max-time 30 -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+		-d "chat_id=${chat_id}" \
+		-d "disable_web_page_preview=true" \
+		--data-urlencode "text=${text}" 2>/dev/null
+}
+
+# ---------------------------------------------------------------
 # _tg_send_now LEVEL MSG — the Telegram send used by tg_send_msg and
 # tg_send_msg_direct (no level filter, no capture): prefix, credential
 # check, sendMessage, echo the message_id.
@@ -225,10 +274,7 @@ _tg_send_now()
 	local resp
 	# Bounded like tg_send_report_msg: the needs-human alert (P6b) sends once
 	# after its claim, so a hung endpoint must not stall the judge or poller.
-	resp=$(curl -s --max-time 30 -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-		-d "chat_id=${chat_id}" \
-		-d "disable_web_page_preview=true" \
-		--data-urlencode "text=${msg}" 2>/dev/null) || {
+	resp=$(_tg_relay_post "${level}" "${msg}") || {
 		echo "::warning::Telegram send failed" >&2
 		return 0
 	}
@@ -261,10 +307,7 @@ tg_send_report_msg()
 		return 0
 	fi
 	local resp
-	resp=$(curl -s --max-time 30 -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-		-d "chat_id=${chat_id}" \
-		-d "disable_web_page_preview=true" \
-		--data-urlencode "text=${msg}" 2>/dev/null) || {
+	resp=$(_tg_relay_post REPORT "${msg}") || {
 		echo "::warning::Telegram send failed" >&2
 		return 0
 	}
