@@ -213,7 +213,8 @@ def test_scan_budget_is_one_search_one_graphql_one_runs_list() -> None:
 	assert body.count("gh api graphql") == 1
 	assert body.count("unblock_judge_dispatch.yml/runs") == 1
 	# Issue #10984: the fix-up states come from the shared batched helper, outside this body.
-	assert body.count('_unblock_scan_fetch_fixup_states "${work_dir}/details.json"') == 1
+	# A second call rebuilds the states after a verify_history full-history read.
+	assert body.count('_unblock_scan_fetch_fixup_states "${work_dir}/details.json"') == 2
 	assert body.count('${fixup_args[@]+"${fixup_args[@]}"}') == 2
 	assert body.count('gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${verify_item}/comments?per_page=100"') == 1
 	assert '([.[][]] | length >= $expected)' in body
@@ -1106,6 +1107,9 @@ def test_fixup_closed_after_wait_marker_bypasses_retry_hours(monkeypatch: pytest
 	result = _select(search, details, fixup_states=states)
 	assert result["dispatch"] == [{"item": 1059, "kind": "issue", "fixup_closed": 1060}]
 	assert result["skipped"] == {}
+	# The raw GraphQL enum casing counts as closed too.
+	raw = {"1060": dict(states["1060"], state="CLOSED")}
+	assert _select(search, details, fixup_states=raw)["dispatch"] == result["dispatch"]
 	# Without the states the six-hour gate holds it, as before.
 	assert _select(search, details)["skipped"] == {"recent_verdict": 1}
 

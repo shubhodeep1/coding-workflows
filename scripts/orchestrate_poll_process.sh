@@ -806,7 +806,9 @@ replay_failed_reclarify_commands() {
 #           LabeledEvents. `state`/`closedAt` (issue #10984) serve
 #           _unblock_scan_fetch_fixup_states; other callers ignore them.
 #   Calls:  ceil(N/25) GraphQL calls through gh_retry; no per-issue REST read.
-#   Fail-open: returns 1 on any API or parse failure; the caller skips the tick.
+#   Fail-open: returns 1 on any API or parse failure; the caller decides:
+#           detect_unrouted_blocked_comments skips the tick, while
+#           _unblock_scan_fetch_fixup_states writes `{}` and keeps the age gate.
 # Audited before adding: _fetch_candidate_issue_details_graphql and
 # _fetch_linked_pr_status_graphql are defined after the sweep-only exit (so they
 # are unavailable on idle ticks) and fetch cross-reference / PR timelines this
@@ -31980,18 +31982,21 @@ ${ios_marker}"
 #           "merged_label": bool}} for the fix-up numbers <m> named by each
 #           item's newest trusted unblock marker when that marker is an open
 #           (not ` done`) `ai:unblock-wait:v1 item=<n> fixup=<m>` wait for the
-#           same item. Digits only, deduped, sorted, capped at 25.
-#   Calls:  none when no candidate carries such a marker; otherwise one aliased
-#           GraphQL page through _fetch_blocked_issue_routing_graphql.
-#   Fail-open: any failure (helper missing, API, jq) leaves $3 as `{}`, logs
-#           `UNBLOCK_SCAN fixups=<k> outcome=fixup_states_unavailable` and
+#           same item. Digits only, deduped, sorted; not capped, so every
+#           candidate gets an entry (the scan has at most 30 candidates).
+#   Calls:  none when no candidate carries such a marker; otherwise ceil(k/25)
+#           aliased GraphQL pages through _fetch_blocked_issue_routing_graphql
+#           (one page up to 25 fix-ups, two at most for 30 candidates).
+#   Fail-open: any failure leaves $3 as `{}`, logs
+#           `UNBLOCK_SCAN fixups=<k> outcome=fixup_states_unavailable
+#           reason=collect_failed|helper_missing|fetch_failed|map_failed` and
 #           returns 0, which keeps the age gate as before.
 # Audited before adding: the scan's own batched query returns only candidate
 # items, not their fix-ups; _fetch_candidate_issue_details_graphql is defined
 # after the sweep-only exit; close_orphan_fixup_chains_sweep resolves the
 # reverse direction (fix-up -> parent) and keeps no cache the scan can read.
 _unblock_scan_fetch_fixup_states() {
-  local details_file="$1" trusted_login="$2" out_file="$3" fixups count
+  local details_file="$1" trusted_login="$2" out_file="$3" fixups count fail_reason=""
   printf '{}' > "${out_file}" 2>/dev/null || return 0
   fixups="$(jq -c --arg login "${trusted_login}" '
     [to_entries[]? | .key as $item | [(.value.comments // [])[]?
@@ -32003,7 +32008,7 @@ _unblock_scan_fetch_fixup_states() {
       | .[] | select(.at == $newest)
       | (.last | capture("^<!-- ai:unblock-wait:v1 item=(?<item>[1-9][0-9]*) fixup=(?<fixup>[1-9][0-9]*) -->$")?)
       | select(.item == $item) | .fixup | tonumber]
-    | unique | .[:25]' "${details_file}" 2>/dev/null)" || fixups=""
+    | unique' "${details_file}" 2>/dev/null)" || fixups=""
   if [ -z "${fixups}" ]; then
     echo "UNBLOCK_SCAN fixups=unknown outcome=fixup_states_unavailable reason=collect_failed"
     return 0
@@ -32011,16 +32016,21 @@ _unblock_scan_fetch_fixup_states() {
   count="$(printf '%s' "${fixups}" | jq 'length' 2>/dev/null || echo 0)"
   [[ "${count}" =~ ^[0-9]+$ ]] || count=0
   [ "${count}" -gt 0 ] || return 0
-  if ! declare -F _fetch_blocked_issue_routing_graphql >/dev/null 2>&1 \
-    || ! _fetch_blocked_issue_routing_graphql "${fixups}" "${out_file}.routing" \
-    || ! jq -c 'with_entries(select((.key | test("^[1-9][0-9]*$")) and (.value | type) == "object")
+  if ! declare -F _fetch_blocked_issue_routing_graphql >/dev/null 2>&1; then
+    fail_reason="helper_missing"
+  elif ! _fetch_blocked_issue_routing_graphql "${fixups}" "${out_file}.routing"; then
+    fail_reason="fetch_failed"
+  elif ! jq -c 'with_entries(select((.key | test("^[1-9][0-9]*$")) and (.value | type) == "object")
         | .value |= {state: ((.state // "") | ascii_downcase), closed_at: (.closedAt // null),
           merged_label: any((.labels.nodes // [])[]?; (.name // "") == "ai:merged")})' \
       "${out_file}.routing" > "${out_file}.tmp" 2>/dev/null \
     || ! mv -f "${out_file}.tmp" "${out_file}"; then
+    fail_reason="map_failed"
+  fi
+  if [ -n "${fail_reason}" ]; then
     rm -f "${out_file}.tmp" "${out_file}.routing"
     printf '{}' > "${out_file}" 2>/dev/null || true
-    echo "UNBLOCK_SCAN fixups=${count} outcome=fixup_states_unavailable"
+    echo "UNBLOCK_SCAN fixups=${count} outcome=fixup_states_unavailable reason=${fail_reason}"
     return 0
   fi
   rm -f "${out_file}.routing"
@@ -32038,10 +32048,11 @@ _unblock_scan_fetch_fixup_states() {
 # need one paginated REST history read for the oldest eligible item; GraphQL
 # cannot order comments by edit time, so its last 30 cannot prove whether an
 # older wait marker was refreshed. Failed reads never dispatch on partial data.
-# Issue #10984: at most one more aliased GraphQL call
-# (_unblock_scan_fetch_fixup_states), only when a candidate's newest trusted
-# marker is an open fix-up wait; UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED=false
-# skips it.
+# Issue #10984: one more aliased GraphQL call (a second page only past 25
+# fix-ups) through _unblock_scan_fetch_fixup_states, only when a candidate's
+# newest trusted marker is an open fix-up wait, and once more after a
+# verify_history read so a marker only the full history shows is covered;
+# UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED=false skips it.
 run_unblock_scan() {
   local labels_q search_items numbers_json count query fragment i n details_resp details runs now_iso selection verify_item verified_details
   local work_dir="${RUNNER_TEMP:-/tmp}/unblock-scan"
@@ -32254,10 +32265,17 @@ run_unblock_scan() {
   # Issue #10984: a fix-up that closed after the item's wait marker lifts the
   # UNBLOCK_JUDGE_RETRY_HOURS gate. Same switch rule as scripts/unblock_scan.py.
   local -a fixup_args=()
-  case "$(printf '%s' "${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+  local fixup_switch
+  fixup_switch="$(printf '%s' "${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  case "${fixup_switch}" in
     ""|true)
       _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
       fixup_args=(--fixup-states-file "${work_dir}/fixup_states.json")
+      ;;
+    false) ;;
+    *)
+      # Any other value is off, as in scripts/unblock_scan.py; say so in the poll log.
+      echo "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED value=$(printf '%s' "${fixup_switch:0:40}" | tr -c 'a-z0-9._-' '?') fixup_bypass=off"
       ;;
   esac
   if ! selection="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py select \
@@ -32290,6 +32308,11 @@ run_unblock_scan() {
       ' "${work_dir}/details.json" 2>/dev/null || true)"
       if [ -n "${verified_details}" ]; then
         printf '%s' "${verified_details}" > "${work_dir}/details.json"
+        # Issue #10984: the full history can show a wait marker the last-30
+        # window missed, so rebuild the fix-up states from it (switch on only).
+        if [ "${#fixup_args[@]}" -gt 0 ]; then
+          _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
+        fi
         selection="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py select \
           --search-file "${work_dir}/search.json" --details-file "${work_dir}/details.json" \
           --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \

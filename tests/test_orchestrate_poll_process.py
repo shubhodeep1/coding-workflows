@@ -37840,10 +37840,17 @@ def test_unblock_scan_passes_fixup_states_file_to_both_selects():
 	# The switch guard uses the selector's rule: unset, empty or `true` is on.
 	assert '"${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}"' in body
 	assert '""|true)' in body
-	assert body.count('_unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"') == 1
+	assert body.count('_unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"') == 2
 	assert body.count('fixup_args=(--fixup-states-file "${work_dir}/fixup_states.json")') == 1
+	# An invalid switch value is off and logged; `false` is off silently.
+	assert "    false) ;;" in body
+	assert "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED" in body
 	selects = [m.start() for m in re.finditer(r"python3 scripts/unblock_scan\.py select", body)]
 	assert len(selects) == 2
+	# The verify_history reselect rebuilds the states from the full history first.
+	verified_write = body.index('printf \'%s\' "${verified_details}" > "${work_dir}/details.json"')
+	refetch = body.index("_unblock_scan_fetch_fixup_states", verified_write)
+	assert verified_write < refetch < selects[1]
 	for start in selects:
 		call = body[start:body.index("--max ", start)]
 		assert '${fixup_args[@]+"${fixup_args[@]}"}' in call
@@ -37922,13 +37929,19 @@ def test_unblock_scan_fixup_states_fetch_shape_and_fail_open(tmp_path):
 	result, states, calls = _run_fixup_states_helper(tmp_path / "fail", {1059: comments[1059]}, "  return 1")
 	assert result.returncode == 0, result.stderr
 	assert states == {} and calls == ["[1060]"]
-	assert "UNBLOCK_SCAN fixups=1 outcome=fixup_states_unavailable" in result.stdout
+	assert "UNBLOCK_SCAN fixups=1 outcome=fixup_states_unavailable reason=fetch_failed" in result.stdout
 
 	# An unparseable response fails open too.
 	(tmp_path / "bad").mkdir()
 	result, states, _ = _run_fixup_states_helper(tmp_path / "bad", {1059: comments[1059]}, "  printf 'not json' > \"$2\"")
 	assert result.returncode == 0 and states == {}
-	assert "outcome=fixup_states_unavailable" in result.stdout
+	assert "outcome=fixup_states_unavailable reason=map_failed" in result.stdout
+
+	# More than 25 fix-ups are not cut: every one reaches the paged helper.
+	(tmp_path / "many").mkdir()
+	many = {item: [_fixup_wait(item, item + 1000, "2026-12-08T18:00:00Z")] for item in range(100, 130)}
+	_, _, calls = _run_fixup_states_helper(tmp_path / "many", many, ok_stub)
+	assert len(calls) == 1 and len(json.loads(calls[0])) == 30
 
 
 if __name__ == "__main__":

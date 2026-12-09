@@ -355,7 +355,8 @@ def _fixup_delivered(info: dict, number: int, trusted_login: str, fixup_states: 
 	if not match or match.group("item") != str(number) or match.group("done"):
 		return None
 	state = fixup_states.get(match.group("fixup"))
-	if not isinstance(state, dict) or state.get("state") != "closed":
+	# Case-insensitive, so a states file holding the raw GraphQL enum (`CLOSED`) still counts.
+	if not isinstance(state, dict) or str(state.get("state") or "").strip().lower() != "closed":
 		return None
 	closed_at = _time(state.get("closed_at"))
 	if closed_at is None or closed_at <= found[0]:

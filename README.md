@@ -4910,9 +4910,11 @@ and resolver chains, a failed project) now goes to the unblock judge
   it goes ahead of the oldest-first queue (its dispatch line carries
   `fixup_closed=<m>`). The other gates (minimum blocked time, a running or
   recent judge run, one dispatch per tick) still apply. The fix-up states come
-  from one more batched GraphQL query, made only when a candidate carries such
-  a marker; a failed read logs `outcome=fixup_states_unavailable` and keeps
-  the retry gate. `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` (default `true`;
+  from one more batched GraphQL query (25 fix-ups per page), made only when a
+  candidate carries such a marker and rebuilt after a full-history read; a
+  failed read logs `outcome=fixup_states_unavailable reason=<token>` and keeps
+  the retry gate. An invalid switch value turns the bypass off and logs
+  `UNBLOCK_SCAN warning=invalid_flag`. `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` (default `true`;
   `false` restores the plain retry gate) is read from the poll job's
   environment; it is not yet forwarded from a repository variable.
 - **Judge.** `unblock_judge_dispatch.yml` (from `workflow-templates/` in a
