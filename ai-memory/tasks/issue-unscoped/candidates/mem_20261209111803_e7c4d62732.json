@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_scan.py:617-620 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The one-run bypass guard forgets a judge run once that run drops out of the poller's 50-run response.\n  WHY: If more than 50 newer judge runs arrive before the wait marker reaches marker_age, the next scan finds no post-closure run in last_runs, so the item can bypass the retry gate and jump the queue a second time. The source rated this SEVERITY: NIT, recorded here as low. anthropic_claude-opus-5_5 raised the same 50-run window only as a non-blocking hardening suggestion about doc wording. z-ai_glm-5_3-flash said this item was already rejected as won't-fix in a prior round.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (non-blocking): file: README.md and changelog.d/10984-unblock-fixup-closed-bypass.md\n  location: the README sentence \"The bypass covers one judge run per closed fix-up: once a judge run started after the fix-up closed, the retry gate applies again.\" and the matching changelog bullet\n  PROBLEM: The bound only sees the runs in the single `unblock_judge_dispatch.yml/runs` listing (`per_page=50`). Once the bypassed run drops out of that listing, the bypass can apply again, so the real limit is per listing window, not strictly per closed fix-up.\n  WHY: The impact is small, because one dispatch per tick, the in-flight gate and the retry gate still hold the item. Only the wording overstates the guarantee. Suggested fix: add \"(while that run is in the judge runs list the scan reads)\" to both sentences (2 lines).\n- HARDENING (non-blocking): file: scripts/unblock_scan.py\n  location: `_last_run_times` (lines 461-474), now used by the bound at line 617\n  PROBLEM: `_last_run_times` does not exclude wedged queued runs, while `_busy_items` and the active-judge check do (issue #9473). A bypassed dispatch that wedges in `queued` still clears the bypass even though it never judged the item.\n  WHY: The item falls back to the `--marker-hours` gate, which matches base behaviour, so there is no regression, only a lost bypass. Suggested fix: in the line-617 condition, skip runs where `_is_wedged_queued(run, int(now.timestamp()), \"unblock_scan_fixup_bound\")` is true (4 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_scan.py:617-620; runs are limited to 50 by scripts/orchestrate_poll_process.sh:32167 | severity=NIT | confidence=4\n  PROBLEM: The one-run bypass guard forgets a judge run after it falls out of the poller's 50-run response.\n  WHY: If more than 50 newer judge runs arrive before the wait marker reaches marker_age, the next scan finds no post-closure run in last_runs. Because delivered remains set, the item bypasses the retry gate again and can be dispatched ahead of the queue a second time.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- NOTE: The reviewer did not re-flag the doc wording \"one bypassed judge run per closed fix-up\" against the 50-run listing window at scripts/orchestrate_poll_process.sh:32167. It says this item was raised in a prior round and the editor rejected it as won't-fix with documented reasons.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e2b04b90483b5ee9053d190f2c99f0b247e99eaf46ecdfd5270b026d9d964282",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10989,
+    "run_id": "48276390549",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48276390549",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209111803_e7c4d62732",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10989,
+    "run_id": "48276390549"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T11:18:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
