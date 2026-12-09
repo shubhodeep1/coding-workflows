@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-09T16:23:54Z",
+  "issue_number": 11019,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/web_egress_launch.sh:170; cited_path=scripts/web_egress_launch.sh; files_touched=agents.d/10805-web-egress-p3-opencode-fetch.md, changelog.d/10805-web-egress-p3-opencode-fetch.md, scripts/review_run_reviewers.sh, scripts/review_untrusted_sandbox.sh, scripts/write_opencode_config.sh, tests/test_write_opencode_config.py.",
+  "phase": "review_autofix",
+  "pr_number": 11023,
+  "record_id": "lesson_20261209162354_db450fc062",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/web_egress_launch.sh",
+    "agents.d/10805-web-egress-p3-opencode-fetch.md",
+    "changelog.d/10805-web-egress-p3-opencode-fetch.md",
+    "scripts/review_run_reviewers.sh",
+    "scripts/review_untrusted_sandbox.sh",
+    "scripts/write_opencode_config.sh",
+    "tests/test_write_opencode_config.py"
+  ]
+}
