@@ -6,12 +6,19 @@ claim that each phase lands directly in production."""
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+# PR-time drift tolerance shared with tests/test_claude_template_live_parity.py:
+# a PR may change only the workflow-templates/ copy until the post-merge sync.
+_drift_spec = importlib.util.spec_from_file_location("claude_template_drift", ROOT / "tests" / "claude_template_drift.py")
+assert _drift_spec is not None and _drift_spec.loader is not None
+claude_template_drift = importlib.util.module_from_spec(_drift_spec)
+_drift_spec.loader.exec_module(claude_template_drift)
 LIVE = ROOT / ".claude" / "commands"
 TEMPLATE = ROOT / "workflow-templates" / ".claude" / "commands"
 NAMES = ("write-plan", "implement-plan-ai", "apply-analysis")
@@ -19,9 +26,11 @@ PAIRS = [(LIVE / f"{name}.md", TEMPLATE / f"{name}.md") for name in NAMES]
 ALL_FILES = [path for pair in PAIRS for path in pair]
 WRITE_PLAN_FILES = [LIVE / "write-plan.md", TEMPLATE / "write-plan.md"]
 
-PRODUCTION_DIRECT_PHRASES = ("lands directly in production", "ships each phase as its own PR")
+PRODUCTION_DIRECT_PHRASES = ("lands directly in production", "lands in production directly", "ships each phase as its own PR")
 PER_PHASE_PRODUCTION_SAFE_PHRASES = (
 	"independently-mergeable",
+	"independently mergeable",
+	"Independently mergeable",
 	"Production-safe at merge",
 	"production-safe at merge time",
 )
@@ -33,6 +42,8 @@ def _normalised(path: Path) -> str:
 
 @pytest.mark.parametrize("live,template", PAIRS, ids=NAMES)
 def test_six_files_are_template_parity_pairs(live, template):
+	if f"commands/{live.name}" in claude_template_drift.pending_template_paths(ROOT):
+		pytest.skip(f"pending post-merge sync: commands/{live.name}")
 	assert live.read_bytes() == template.read_bytes(), (live, template)
 
 
