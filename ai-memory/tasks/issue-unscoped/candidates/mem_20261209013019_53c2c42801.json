@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tools/alert-relay/src/index.ts | location: CHAT_ID_RE (line 103), used in parseCaptureAllowlist (line 332) | HARDENING_RISK_SCORE: 1\n  PROBLEM: CHAT_ID_RE accepts up to 20 digits, but telegramId() (line 343-345) returns null for any id that is not a safe integer. A canonical chat id longer than 16 digits passes parsing but can never match, so the allow-list is quietly narrowed instead of rejected. This contradicts the fail-closed comment added in this run.\n  WHY: The reviewer says this has no impact today because real Telegram chat ids fit in the safe range. Suggested fix: in the chat-id loop, also return null when !Number.isSafeInteger(Number(chatId)). Estimated lines changed: 1-2.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tools/alert-relay/src/index.ts | location: CHAT_ID_RE line 103; telegramId() line 345 | HARDENING_RISK_SCORE: 1\n  PROBLEM: The allow-list accepts chat IDs with up to 20 digits, but telegramId() rejects Telegram IDs that are not safe JavaScript integers. An accepted entry outside that range can never match, which silently narrows the configured allow-list.\n  WHY: Suggested fix: during allow-list parsing, also reject chat IDs for which Number.isSafeInteger(Number(chatId)) is false. Estimated lines changed: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tools/alert-relay/src/index.ts | location: line 103 (CHAT_ID_RE), consumed in parseCaptureAllowlist line 332 | HARDENING_RISK_SCORE: 1\n  PROBLEM: The regex `/^(0|-?[1-9]\\d{0,19})$/` accepts up to 20 digits, but telegramId() (line 345) returns null for any id above Number.MAX_SAFE_INTEGER (16 digits). An allow-list entry of 17-20 digits can never match, so it quietly narrows the list instead of rejecting it.\n  WHY: This contradicts the new comment's fail-closed promise. Suggested fix: reject the list when `!Number.isSafeInteger(Number(chatId))` in the chatId loop, or tighten the quantifier to `{0,15}`. Estimated lines changed: 1-2.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dc68b0ee4ee611f2d6613848edef4374b71b370652a6ab474f6a204d54298fd9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48189072217",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48189072217",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209013019_53c2c42801",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48189072217"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T01:30:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
