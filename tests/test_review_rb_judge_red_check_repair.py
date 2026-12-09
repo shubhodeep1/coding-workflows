@@ -836,6 +836,16 @@ def test_base_sync_refused_update_hands_over(tmp_path: Path) -> None:
 	assert f"sync pr=42 head={JUDGED} repo=o/r" in sync
 
 
+def test_base_sync_marker_post_failure_keeps_base_synced(tmp_path: Path) -> None:
+	# The branch is already updated: a failed marker post (after one retry)
+	# warns and logs marker=failed, but never hands the PR over.
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], FAKE_BASE_PATHS="tests/test_x.py", FAKE_POST_FAIL="1")
+	assert _status(run) == "base_synced", run["result"].stdout + run["result"].stderr
+	assert f"sync pr=42 head={JUDGED} repo=o/r" in sync
+	assert run["posts"] == [] and _label_calls(run) == []
+	assert "marker=failed" in run["result"].stdout and "could not post the base-sync marker" in run["result"].stdout
+
+
 def test_base_sync_switches_and_unknown_freshness_hand_over(tmp_path: Path) -> None:
 	for env, skip in (({"RB_JUDGE_BASE_SYNC_ENABLED": "false"}, "disabled"),
 			({"RB_JUDGE_BASE_SYNC_ENABLED": "maybe"}, "disabled"),

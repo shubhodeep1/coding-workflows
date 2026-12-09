@@ -2966,7 +2966,11 @@ rb_judge_red_check_base_sync()
   body="$(printf '**Final CI is red on head `%s`, but the branch was %s commit(s) behind `%s`, which changed the failing test file(s), so the branch was updated instead of handing this PR to a person.**\n\nThe review-blocked judge chose `%s`; the final-CI repair for this head cannot run again (%s). `%s` changed: %s\n\nThe branch update creates a new head. CI and review run again on it, and it gets its own final-CI repair. This happens at most once per head and %s times per PR; after that a red head is handed over as before.\n\n<!-- ai:rb-judge-base-sync:v1 pr=%s head=%s -->' \
     "${RB_JUDGED_HEAD_SHA:0:12}" "${behind_by}" "${base_label}" "${decision:-merge}" \
     "${reason}" "${base_label}" "${listed}" "${RB_JUDGE_BASE_SYNC_MAX_PER_PR}" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}")"
-  if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1; then
+  # One retry: gh_retry makes a single attempt for a POST create (#6634), and
+  # an unposted marker leaves this sync out of the per-PR cap. A duplicate
+  # names the same head, which rb_judge_red_check_scan counts once.
+  if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1 \
+    && { sleep 2; ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1; }; then
     echo "::warning::Review-blocked judge updated the branch of PR #${PR_NUMBER} but could not post the base-sync marker; the per-PR cap may undercount."
     marker="failed"
   fi
