@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:3933-4479 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: A trusted human comment posted after the guard reads the comments (lines 3933-3935) but before `/approved` is posted (lines 4478-4479) is not caught, so automatic approval still goes ahead.\n  WHY: The workflow runs the later gates and a three-second sleep (lines 4472-4475) on the earlier snapshot, then posts `/approved` without checking again; the implement-time backstop can show the late comment but does not stop approval, so implementation can still follow a superseded plan. The source rated this MAJOR, mapped here to high. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash checked the same window and chose not to report it, calling it a residual window by design that the implement.yml backstop in linked issue #11016 covers.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/plan.yml:The comment snapshot is read at lines 3933-3935; the workflow later sleeps at lines 4472-4475 and posts `/approved` at lines 4478-4479 without another comment check. | severity=MAJOR | confidence=4\n  PROBLEM: A trusted human comment posted after the guard\u2019s read but before `/approved` is not detected.\n  WHY: The workflow proceeds through later gates and a three-second sleep using the earlier snapshot, then posts automatic approval. The implement-time backstop can show the late comment but does not prevent approval, so implementation can still follow a superseded plan.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "06b3dbe23b15a313054e5bedd462221c037e7e8f5a30c31f9b77ab7f9fd66304",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11022,
+    "run_id": "48397546368",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48397546368",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209211141_64ff637fcb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11022,
+    "run_id": "48397546368"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T21:11:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
