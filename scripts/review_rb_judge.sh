@@ -2830,7 +2830,8 @@ rb_judge_base_sync_test_files()
 # API budget (§14), only on this hand-over path: 0-1 compare + 0-1 paginated
 # pulls/{n}/files (inside _pr_base_freshness; none when the merge gate already
 # computed fresh/clean for this head), at most 2 jobs listings (fallback only),
-# at most 3 job-log reads, at most 1 PUT update-branch and 1 comment POST.
+# at most 3 job-log reads, at most 1 PUT update-branch and 2 comment POST
+# attempts (the marker post is retried once when the first attempt fails).
 # Log text is untrusted: a path counts only when it equals a base-side path
 # from GitHub's compare, and only base-side paths appear in the comment.
 rb_judge_red_check_base_sync()
@@ -2970,7 +2971,7 @@ rb_judge_red_check_base_sync()
   # an unposted marker leaves this sync out of the per-PR cap. A duplicate
   # names the same head, which rb_judge_red_check_scan counts once.
   if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1 \
-    && { sleep 2; ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1; }; then
+    && { sleep 2; ! rb_judge_post_issue_comment -f body="${body}" >/dev/null; }; then
     echo "::warning::Review-blocked judge updated the branch of PR #${PR_NUMBER} but could not post the base-sync marker; the per-PR cap may undercount."
     marker="failed"
   fi
