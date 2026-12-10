@@ -5012,24 +5012,37 @@ jobs:
           # margin is enough for any read time: a poll whose check falls
           # short of the 60 s ended before FIRST_SEEN + 60 <= DEADLINE_NOW +
           # 59, so the next poll starts 15 s later, before the ceiling.
+          # A sighting counts as "before the deadline" by the start time of
+          # the poll that made it (CLARIFY_NEG_*_SEEN_AT), because its reads
+          # can end past the deadline; the ceiling then stretches to
+          # FIRST_SEEN + the confirmation + 15 s, so it is extended by that
+          # one poll's read time at most.
           CLARIFY_NEG_CREDIT_SECS=0
+          CLARIFY_NEG_CLARIFY_SEEN_AT=0
+          CLARIFY_NEG_PLANNING_SEEN_AT=0
           CLARIFY_NEG_CREDIT_MAX_SECS=600
           CLARIFY_NEG_SLOW_POLL_SECS=60
           CLARIFY_NEG_HARD_DEADLINE=$(( DEADLINE + CLARIFY_NEG_CREDIT_MAX_SECS + CLARIFY_PERSIST_REQUIRED_SECS + 15 ))
           while :; do
             CLARIFY_NEG_NOW=$(date +%s)
-            [ "${CLARIFY_NEG_NOW}" -lt "${CLARIFY_NEG_HARD_DEADLINE}" ] || break
+            CLARIFY_NEG_CEILING_NOW=${CLARIFY_NEG_HARD_DEADLINE}
+            [ "${CLARIFY_FIRST_SEEN}" = "0" ] || [ $(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 15 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 15 ))
+            [ "${PLANNING_FIRST_SEEN}" = "0" ] || [ $(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 15 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 15 ))
+            [ "${CLARIFY_NEG_NOW}" -lt "${CLARIFY_NEG_CEILING_NOW}" ] || break
             CLARIFY_NEG_DEADLINE_NOW=$(( DEADLINE + CLARIFY_NEG_CREDIT_SECS ))
             if [ "${CLARIFY_NEG_NOW}" -ge "${CLARIFY_NEG_DEADLINE_NOW}" ]; then
-              if { [ "${CLARIFY_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_FIRST_SEEN}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; } \
-                || { [ "${PLANNING_FIRST_SEEN}" != "0" ] && [ "${PLANNING_FIRST_SEEN}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; }; then
+              if { [ "${CLARIFY_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_CLARIFY_SEEN_AT}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; } \
+                || { [ "${PLANNING_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_PLANNING_SEEN_AT}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; }; then
                 :
               else
                 break
               fi
             fi
+            # A failed label read (retries exhausted) leaves the confirmation
+            # timers as they are instead of treating the labels as gone.
+            CLARIFY_NEG_LABELS_OK=1
             LABELS=$(gh_api_retry "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")' 2>/dev/null) || LABELS=""
+              --jq '[.labels[].name] | join(",")' 2>/dev/null) || { LABELS=""; CLARIFY_NEG_LABELS_OK=0; echo "  label read failed; keeping confirmation timers"; }
             echo "  labels: ${LABELS:-none}"
             # Definitively-terminal rejection labels — single observation
             # suffices. Anchored against the comma-separated label list
@@ -5058,13 +5071,14 @@ jobs:
             if [ "${HAS_CLARIFICATION}" = "1" ] && [ "${HAS_PLANNING}" = "0" ]; then
               if [ "${CLARIFY_FIRST_SEEN}" = "0" ]; then
                 CLARIFY_FIRST_SEEN=$(date +%s)
+                CLARIFY_NEG_CLARIFY_SEEN_AT=${CLARIFY_NEG_NOW}
                 echo "  ⏳ saw ai:clarification — waiting ${CLARIFY_PERSIST_REQUIRED_SECS}s to confirm it persists without ai:planning"
               elif [ $(( $(date +%s) - CLARIFY_FIRST_SEEN )) -ge "${CLARIFY_PERSIST_REQUIRED_SECS}" ]; then
                 OUTCOME="rejected"
                 break
               fi
             else
-              if [ "${CLARIFY_FIRST_SEEN}" != "0" ]; then
+              if [ "${CLARIFY_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_LABELS_OK}" = "1" ]; then
                 echo "  ↻ ai:clarification cleared (or planning appeared) — resetting clarification timer"
                 CLARIFY_FIRST_SEEN=0
               fi
@@ -5074,6 +5088,7 @@ jobs:
             if [ "${HAS_PLANNING}" = "1" ]; then
               if [ "${PLANNING_FIRST_SEEN}" = "0" ]; then
                 PLANNING_FIRST_SEEN=$(date +%s)
+                CLARIFY_NEG_PLANNING_SEEN_AT=${CLARIFY_NEG_NOW}
                 echo "  ⚠ saw planning/approval label — waiting ${PLANNING_PERSIST_REQUIRED_SECS}s to confirm it persists"
               elif [ $(( $(date +%s) - PLANNING_FIRST_SEEN )) -ge "${PLANNING_PERSIST_REQUIRED_SECS}" ]; then
                 OUTCOME="false_positive"
@@ -5081,7 +5096,7 @@ jobs:
               fi
             else
               # Label dropped — reset persistence timer.
-              if [ "${PLANNING_FIRST_SEEN}" != "0" ]; then
+              if [ "${PLANNING_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_LABELS_OK}" = "1" ]; then
                 echo "  ↻ planning/approval label cleared — resetting persistence timer"
                 PLANNING_FIRST_SEEN=0
               fi

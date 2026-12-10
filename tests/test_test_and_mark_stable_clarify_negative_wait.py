@@ -35,6 +35,8 @@ TITLE = "[E2E Clarify Negative Test] under-specified task (run 1)"
 # read first applies the first unconsumed STUB_SLOW entry whose offset has
 # passed (advancing the clock by its seconds, a rate-limit reset wait), then
 # returns the labels of the last STUB_LABELS entry whose offset has passed.
+# Optional: STUB_STARTS records each label read's start offset, and a label
+# read that ends inside STUB_FAIL_WINDOW ("from,to" offsets) fails.
 STUB_GH = r'''#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
@@ -55,8 +57,17 @@ for index, (offset, secs) in enumerate(json.loads(os.environ.get("STUB_SLOW", "[
 		open(clock_path, "w").write(str(now))
 		json.dump(sorted(consumed), open(consumed_path, "w"))
 		break
+if os.environ.get("STUB_STARTS"):
+	with open(os.environ["STUB_STARTS"], "a", encoding="utf-8") as starts:
+		starts.write(str(now - base) + "\n")
 now += int(os.environ.get("STUB_READ_SECS", "0"))
 open(clock_path, "w").write(str(now))
+fail_window = os.environ.get("STUB_FAIL_WINDOW", "")
+if fail_window:
+	fail_from, fail_to = (int(part) for part in fail_window.split(","))
+	if fail_from <= now - base < fail_to:
+		sys.stderr.write("gh: HTTP 403: API rate limit exceeded\n")
+		sys.exit(1)
 labels = ""
 for offset, value in json.loads(os.environ.get("STUB_LABELS", "[]")):
 	if now - base >= offset:
@@ -118,8 +129,9 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 	def tearDown(self) -> None:
 		self._tmp.cleanup()
 
-	def _wait(self, labels: list, slow: list | None = None, read_secs: int = 0) -> subprocess.CompletedProcess:
+	def _wait(self, labels: list, slow: list | None = None, read_secs: int = 0, **extra: str) -> subprocess.CompletedProcess:
 		env = dict(self.env)
+		env.update(extra)
 		env["STUB_READ_SECS"] = str(read_secs)
 		env["STUB_LABELS"] = json.dumps(labels)
 		env["STUB_SLOW"] = json.dumps(slow or [])
@@ -159,6 +171,36 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 				result = self._wait([[label_at, "ai:clarification"]], slow=[[100, 608]], read_secs=read_secs)
 				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 				self.assertIn("Clarify correctly rejected", result.stdout)
+
+	def _reset_clock(self) -> None:
+		self.clock.write_text(str(BASE), encoding="utf-8")
+		(self.tmp / "consumed.json").unlink(missing_ok=True)
+
+	def test_sighting_read_ending_past_the_deadline_is_confirmed(self) -> None:
+		# The poll that first sees ai:clarification starts before the
+		# (extended) deadline, but its label read ends after it. The
+		# confirmation started before the deadline, so it must finish.
+		for slow, deadline, read_secs in (([], DEADLINE_OFFSET, 7), ([[100, 608]], DEADLINE_OFFSET + CREDIT_MAX, 44)):
+			with self.subTest(slow=slow, read_secs=read_secs):
+				self._reset_clock()
+				starts = self.tmp / "starts"
+				starts.unlink(missing_ok=True)
+				probe = self._wait([], slow=slow, read_secs=read_secs, STUB_STARTS=str(starts))
+				self.assertEqual(probe.returncode, 1, probe.stdout + probe.stderr)
+				last_start = max(int(x) for x in starts.read_text(encoding="utf-8").split() if int(x) < deadline)
+				self.assertGreaterEqual(last_start + read_secs, deadline)
+				self._reset_clock()
+				result = self._wait([[last_start + read_secs, "ai:clarification"]], slow=slow, read_secs=read_secs)
+				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+				self.assertIn("Clarify correctly rejected", result.stdout)
+
+	def test_failed_label_read_keeps_pending_confirmation(self) -> None:
+		# A label read that fails after the deadline is not a sign that the
+		# label went away, so it must not discard the running confirmation.
+		result = self._wait([[1480, "ai:clarification"]], STUB_FAIL_WINDOW=f"{DEADLINE_OFFSET},{DEADLINE_OFFSET + 30}")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertIn("label read failed", result.stdout)
+		self.assertIn("Clarify correctly rejected", result.stdout)
 
 	def test_planning_after_clarification_still_fails(self) -> None:
 		result = self._wait([[1400, "ai:clarification"], [1450, "ai:planning"]])
