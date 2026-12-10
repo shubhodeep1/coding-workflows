@@ -3253,6 +3253,9 @@ jobs:
           # The default branch the sandbox git shows as `isolated-base`
           # (fun-token-multi-chain#639).
           IMPLEMENT_ISOLATED_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          # An exact in-scope `.npmrc` may be written back when its content
+          # stays credential-free (#10863); `false` restores the block.
+          CODEX_PROJECT_DOTFILE_WRITE_ENABLED: ${{ vars.CODEX_PROJECT_DOTFILE_WRITE_ENABLED || 'true' }}
           # Required by the Fix #5 diagnostics-posting branch. Without
           # this, `[ -n "${GH_TOKEN:-}" ]` at the gh-issue-comment guard
           # is always false and the per-attempt failure diagnostics
@@ -3268,6 +3271,85 @@ jobs:
           fi
           # shellcheck source=/dev/null
           source "${IMPLEMENT_STEP_SCRIPT}"
+
+      # Heal #11014: claude_run keeps the isolation helper's stderr in
+      # ${RUNNER_TEMP}/claude-run-*/stderr-<account>.txt and logs none of it
+      # when a run crashes, so a rejected workspace transfer never reached the
+      # job log. Print the CODEX_ISOLATION lines (sanitised, capped, every line
+      # prefixed and every "##[" defanged so none can act as a workflow
+      # command). Run dirs holding claude_run's successful-transcript.jsonl
+      # marker are skipped: that attempt succeeded, so it is not a crash. The
+      # crash_detail line ends with result=<first 400 printable chars of the
+      # transcript's result event | empty | no_result_event | unavailable>, as
+      # the Q65 line in scripts/review_untrusted_sandbox.sh does. Read-only and
+      # failure-only; it never changes the job result.
+      - name: Surface Claude isolation stderr on implement failure
+        if: failure() && steps.implement_run.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          base="${RUNNER_TEMP:-/tmp}"
+          shopt -s nullglob
+          candidates=()
+          for f in "${base}"/claude-run-*/stderr-*.txt; do
+            case "${f}" in *$'\n'*) continue ;; esac
+            [ -L "${f%/*}" ] && continue
+            [ -L "${f%/*}/successful-transcript.jsonl" ] && continue
+            [ -e "${f%/*}/successful-transcript.jsonl" ] && continue
+            [ -L "${f}" ] && continue
+            [ -f "${f}" ] || continue
+            candidates+=("$(stat -c '%Y' "${f}" 2>/dev/null || echo 0) ${f}")
+          done
+          shown=0
+          if [ "${#candidates[@]}" -gt 0 ]; then
+            while IFS= read -r entry; do
+              f="${entry#* }"
+              fname="$(printf '%s' "${f##*/}" | tr -cd 'A-Za-z0-9._-')"
+              dname="${f%/*}"
+              dname="$(printf '%s' "${dname##*/}" | tr -cd 'A-Za-z0-9._-')"
+              account="${f##*/stderr-}"
+              account="${account%.txt}"
+              [[ "${account}" =~ ^[A-Za-z0-9_-]+$ ]] || account=invalid
+              count=0
+              while IFS= read -r line; do
+                line="$(printf '%s' "${line}" | tr '\t' ' ' | tr -cd '\040-\176')"
+                line="${line#"${line%%[! ]*}"}"
+                case "${line}" in '::'*) line=": :${line#::}" ;; esac
+                line="${line//'##['/'##\['}"
+                echo "CLAUDE_POOL isolation_stderr run_dir=${dname} file=${fname} line=${line:0:300}"
+                count=$((count + 1))
+              done < <(tail -c 1048576 "${f}" 2>/dev/null | grep -a -F 'CODEX_ISOLATION' | tail -n 10 || true)
+              result=no_result_event
+              transcript="${f%/*}/transcript-${account}.jsonl"
+              if [ "${account}" != invalid ] && [ -f "${transcript}" ] && [ ! -L "${transcript}" ]; then
+                result="$(python3 -I -B -c 'import json, sys
+          event = None
+          with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+              for raw in handle:
+                  try:
+                      item = json.loads(raw)
+                  except ValueError:
+                      continue
+                  if isinstance(item, dict) and item.get("type") == "result":
+                      event = item
+          if event is None:
+              print("no_result_event")
+          else:
+              text = event.get("result")
+              text = text if isinstance(text, str) else ""
+              print(" ".join(text[:400].split()) or "empty")' "${transcript}" 2>/dev/null)" || result=unavailable
+                result="$(printf '%s' "${result}" | tr '\t' ' ' | tr -cd '\040-\176')"
+                result="${result//'##['/'##\['}"
+                result="${result:0:400}"
+                [ -n "${result}" ] || result=unavailable
+              fi
+              echo "CLAUDE_POOL crash_detail role=IMPLEMENT account=${account} exit_code=unknown source=implement_workflow_step run_dir=${dname} isolation_lines=${count} result=${result}"
+              shown=$((shown + count))
+            done < <(printf '%s\n' "${candidates[@]}" | sort -rn -k1,1 | head -n 5)
+          fi
+          if [ "${shown}" -eq 0 ]; then
+            echo "CLAUDE_POOL isolation_stderr none: no CODEX_ISOLATION lines in claude-run stderr files under RUNNER_TEMP"
+          fi
+          exit 0
 
       - name: Run workspace after_run hook
         if: always() && env.SKIP_IMPLEMENT != 'true' && env.HEAL_ROUTE != 'true' && steps.implement_run.outcome != 'skipped' && env.IMPLEMENT_STAGED_SUPPORT_RUN_DIR != ''
@@ -5431,7 +5513,9 @@ jobs:
           # rejection would surface), the combined codex log, codex
           # stdout, the assembled prompt, the diagnose-step outputs,
           # and the codex CLI's own ~/.codex/log directory (raw HTTP
-          # wire logs when present).
+          # wire logs when present). The Claude per-account isolation
+          # stderr files go under runtime/claude-run/, because the reason
+          # a workspace transfer was rejected is only there (#11026).
           STAGE_DIR="${RUNNER_TEMP:-/tmp}/codex-implement-failure-logs"
           rm -rf "${STAGE_DIR}"
           mkdir -p "${STAGE_DIR}/runtime" "${STAGE_DIR}/codex-home-log"
@@ -5447,6 +5531,25 @@ jobs:
               [ -f "${f}" ] && cp -f "${f}" "${STAGE_DIR}/runtime/" || true
             done
           fi
+          # Claude isolation stderr (#11026): regular files only, symlinked
+          # files and run dirs skipped, last 1 MiB each, at most 25 files.
+          (
+            mkdir -p "${STAGE_DIR}/runtime/claude-run"
+            shopt -s nullglob
+            n=0
+            for f in "${RUNNER_TEMP:-/tmp}"/claude-run-*/stderr-*.txt; do
+              case "${f}" in *$'\n'*) continue ;; esac
+              [ -L "${f%/*}" ] && continue
+              [ -L "${f}" ] && continue
+              [ -f "${f}" ] || continue
+              [ "${n}" -ge 25 ] && break
+              d="${f%/*}"
+              dname="$(printf '%s' "${d##*/}" | tr -cd 'A-Za-z0-9._-')"
+              fname="$(printf '%s' "${f##*/}" | tr -cd 'A-Za-z0-9._-')"
+              tail -c 1048576 "${f}" > "${STAGE_DIR}/runtime/claude-run/${dname}-${fname}" 2>/dev/null || true
+              n=$((n + 1))
+            done
+          ) || true
           if [ -d "${CODEX_HOME:-$HOME/.codex}/log" ]; then
             # Copy ALL files under ~/.codex/log/ — no wall-clock cutoff.
             # The job can run up to 180 min and a single Codex attempt
