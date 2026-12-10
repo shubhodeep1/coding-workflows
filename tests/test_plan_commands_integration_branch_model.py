@@ -31,6 +31,7 @@ PER_PHASE_PRODUCTION_SAFE_PHRASES = (
 	"independently-mergeable",
 	"independently mergeable",
 	"Independently mergeable",
+	"Independently-mergeable",
 	"Production-safe at merge",
 	"production-safe at merge time",
 )
