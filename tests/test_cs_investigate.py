@@ -538,9 +538,19 @@ def test_workflow_is_a_credential_free_reusable_workflow() -> None:
 	assert "persist-credentials: false" in text and text.count("token: ${{ github.token }}") == 2
 	bodies = _run_bodies(text)
 	assert len(bodies) >= 6
+	# Issue #11060: only "Resolve trusted CS support commit" calls gh, and only
+	# the two read-only reads that peel an annotated @stable tag.
+	resolve_bodies = [body for body in bodies if "support_workflow_repository=" in body]
+	assert len(resolve_bodies) == 1
+	assert sorted(re.findall(r"gh api \"?(repos/[^\s\"$)]+)", resolve_bodies[0])) == [
+		"repos/shubhodeep1/coding-workflows/git/ref/tags/stable",
+		"repos/shubhodeep1/coding-workflows/git/tags/",
+	]
+	assert len(re.findall(r"(^|[\s;&|(])gh\s", resolve_bodies[0])) == 2
 	for body in bodies:
 		assert "${{" not in body, body
-		assert not re.search(r"(^|[\s;&|(])gh\s", body), body
+		if body is not resolve_bodies[0]:
+			assert not re.search(r"(^|[\s;&|(])gh\s", body), body
 
 
 def test_workflow_is_not_propagated_to_consumers() -> None:
