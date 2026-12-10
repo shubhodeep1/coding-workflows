@@ -835,7 +835,7 @@ class FollowupCloseTests(unittest.TestCase):
 	def test_wrong_shape_targets_never_reach_the_followup_close(self) -> None:
 		# Valid JSON whose "tests" is not an array keeps today's no_tests block.
 		self._touch_both()
-		for doc in ("{}", '{"tests": 5}', '{"tests": "x"}', "[]"):
+		for doc in ("{}", '{"tests": 5}', '{"tests": "x"}', "[]", '{"tests": [null]}', '{"tests": [1, {}]}'):
 			with self.subTest(doc=doc):
 				helper = self.h.root / "shape_helper.py"
 				helper.write_text(
