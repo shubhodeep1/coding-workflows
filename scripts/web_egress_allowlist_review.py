@@ -97,6 +97,9 @@ DELIVER_PRE_PR_REASONS = frozenset({
 	"report_file_invalid", "delivery_config_invalid", "pr_body_lint_failed",
 	"fetch_failed", "worktree_failed", "report_branch_invalid", "run_context_invalid",
 	"token_missing", "section_base_invalid", "push_rejected_by_ruleset",
+	# The helper's rename push (section 6b) fails before `gh pr create`. The
+	# review's own push_failed returns before this set is consulted.
+	"push_failed",
 })
 # The deliver step has `timeout-minutes: 10` (600 s). The worktree, commit,
 # push and helper share one 420 s deadline, and each cleanup call (branch
@@ -200,7 +203,9 @@ def http_get(url: str, limit: int) -> bytes:
 
 # --- collect ------------------------------------------------------------------
 
-def review_repos(root: str) -> list:
+def review_repos(root: str, counters: "dict | None" = None) -> list:
+	"""This repository plus the consumers. An unreadable or invalid registry
+	increments counters["incomplete_reads"]: consumer usage is then unknown."""
 	repos = []
 	own = os.environ.get("GITHUB_REPOSITORY", "")
 	if REPO_RE.fullmatch(own):
@@ -209,7 +214,10 @@ def review_repos(root: str) -> list:
 		with open(os.path.join(root, ".github", "ai", "consumer_repos.json"), encoding="utf-8") as handle:
 			consumers = json.load(handle)
 	except (OSError, ValueError):
-		consumers = []
+		consumers = None
+	if not isinstance(consumers, list) and counters is not None:
+		counters["incomplete_reads"] += 1
+		log("outcome=collecting reason=consumer_registry_unreadable")
 	if isinstance(consumers, list):
 		for repo in consumers:
 			if isinstance(repo, str) and REPO_RE.fullmatch(repo) and ".." not in repo and repo not in repos:
@@ -217,8 +225,11 @@ def review_repos(root: str) -> list:
 	return repos
 
 
-def list_artifacts(repo: str, now: datetime.datetime) -> list:
-	"""Unexpired same-repository web-egress artifacts of the last 7 days, newest first."""
+def list_artifacts(repo: str, now: datetime.datetime, counters: "dict | None" = None) -> list:
+	"""Unexpired same-repository web-egress artifacts of the last 7 days, newest first.
+
+	A skipped over-size artifact or a page-capped listing increments
+	counters["incomplete_reads"] (usage evidence that was not read)."""
 	cutoff = now - datetime.timedelta(days=LOOKBACK_DAYS)
 	found = []
 	for page in range(1, MAX_LIST_PAGES + 1):
@@ -256,6 +267,8 @@ def list_artifacts(repo: str, now: datetime.datetime) -> list:
 				continue
 			if size > MAX_ARTIFACT_BYTES:
 				log(f"repo={repo} outcome=skipped reason=artifact_too_large artifact={artifact_id}")
+				if counters is not None:
+					counters["incomplete_reads"] += 1
 				continue
 			found.append({"repo": repo, "id": artifact_id, "run_id": str(run_id), "created": created})
 		if older or len(artifacts) < 100:
@@ -263,6 +276,8 @@ def list_artifacts(repo: str, now: datetime.datetime) -> list:
 	else:
 		# Page cap reached before the 7-day cutoff: older demand is not read.
 		log(f"repo={repo} outcome=skipped reason=listing_truncated pages={MAX_LIST_PAGES}")
+		if counters is not None:
+			counters["incomplete_reads"] += 1
 	return found
 
 
@@ -330,9 +345,9 @@ def parse_artifact_zip(blob: bytes, counters: dict) -> list:
 def collect_records(root: str, now: datetime.datetime, counters: dict) -> list:
 	max_artifacts = _env_int("WEB_EGRESS_REVIEW_MAX_ARTIFACTS", 300, 1, 5000)
 	candidates = []
-	for repo in review_repos(root):
+	for repo in review_repos(root, counters):
 		try:
-			candidates.extend(list_artifacts(repo, now))
+			candidates.extend(list_artifacts(repo, now, counters))
 		except Exception:
 			counters["skipped_repos"] += 1
 			log(f"repo={repo} outcome=skipped reason=artifact_list_failed")
@@ -340,6 +355,7 @@ def collect_records(root: str, now: datetime.datetime, counters: dict) -> list:
 	if len(candidates) > max_artifacts:
 		log(f"outcome=collecting truncated=true artifacts={len(candidates)} max={max_artifacts}")
 		candidates = candidates[:max_artifacts]
+		counters["incomplete_reads"] += 1
 	records = []
 	window_start = (now - datetime.timedelta(days=LOOKBACK_DAYS)).date().isoformat()
 	today = now.date().isoformat()
@@ -665,13 +681,18 @@ def cmd_review(root: str, workdir: str) -> int:
 		return 0
 	deny = {"suffixes": denylist["suffixes"], "hosts": denylist["hosts"]}
 	listed = set(allowlist["hosts"]) | set(probation["hosts"]) | set(wec.WEB_EGRESS_PINNED_HOSTS)
-	counters = {key: 0 for key in ("artifacts", "records", "malformed", "invalid_host", "skipped_members", "bad_artifacts", "skipped_repos")}
+	counters = {key: 0 for key in ("artifacts", "records", "malformed", "invalid_host", "skipped_members", "bad_artifacts", "skipped_repos", "incomplete_reads")}
 	records = collect_records(root, now, counters)
 	if counters["invalid_host"]:
 		log(f"host=invalid outcome=rejected reason=host_invalid count={counters['invalid_host']}")
-	# Expiry is a removal: it needs every repository's artifact listing, so a
-	# failed listing never counts as "not used".
-	expire = counters["skipped_repos"] == 0
+	# Expiry is a removal: it needs complete usage evidence, so a failed
+	# listing, an unread artifact (download, zip, size or count cap), a
+	# page-capped listing or an unreadable consumer registry never counts as
+	# "not used".
+	expire = counters["skipped_repos"] == 0 and counters["bad_artifacts"] == 0 and counters["incomplete_reads"] == 0
+	if not expire:
+		log(f"outcome=collecting reason=expiry_held skipped_repos={counters['skipped_repos']} "
+			f"bad_artifacts={counters['bad_artifacts']} incomplete_reads={counters['incomplete_reads']}")
 	# An empty window still runs the expiry pass when an entry is due to expire.
 	if not records and not (enabled and update_probation(probation, [], [], today, expiry_days, expire)["expired"]):
 		log(f"outcome=no_records artifacts={counters['artifacts']} skipped_repos={counters['skipped_repos']}")

@@ -324,6 +324,33 @@ def test_expiry_is_held_when_an_artifact_listing_failed(env, capsys):
 	assert outputs["changed"] == "false"
 
 
+@pytest.mark.parametrize("case", ["artifact_cap", "unreadable_zip", "too_large", "page_cap", "registry_unreadable"])
+def test_expiry_is_held_when_usage_evidence_is_incomplete(env, capsys, case):
+	old = (TODAY - datetime.timedelta(days=100)).isoformat()
+	probation = {"version": 1, "hosts": [{"host": "old.org", "added_at": old, "last_seen_at": old}]}
+	registry = "{not json\n" if case == "registry_unreadable" else "[]\n"
+	(env["root"] / ".github" / "ai" / "consumer_repos.json").write_text(registry, encoding="utf-8")
+	used = [_record("old.org", outcome="allowed", reason="ok", tier="probation")]
+	other = [_record("seen.org", outcome="allowed", reason="ok", tier="probation")]
+	settings = {}
+	artifacts = [(other, {})]
+	if case == "artifact_cap":
+		# The newer artifact is read; the older one holding old.org's use is dropped.
+		artifacts = [(other, {}), (used, {"created_at": _ts(1)[:19] + "Z"})]
+		settings["WEB_EGRESS_REVIEW_MAX_ARTIFACTS"] = "1"
+	elif case == "unreadable_zip":
+		artifacts.append((b"not a zip", {}))
+	elif case == "too_large":
+		artifacts.append((used, {"size_in_bytes": review.MAX_ARTIFACT_BYTES + 1}))
+	elif case == "page_cap":
+		env["monkeypatch"].setattr(review, "MAX_LIST_PAGES", 0)
+	outputs = _run(env, Fake(artifacts), probation=probation, **settings)
+	out = capsys.readouterr().out
+	assert "reason=expiry_held" in out, case
+	assert "outcome=expired" not in out, case
+	assert outputs["changed"] == "false", case
+
+
 def test_kill_switch_fails_closed_on_unexpected_values(env, capsys):
 	outputs = _run(env, Fake(_two_runs("api.good.com")), WEB_EGRESS_AUTO_ALLOWLIST_ENABLED="yes")
 	assert "WEB_EGRESS_REVIEW outcome=disabled" in capsys.readouterr().out
@@ -466,7 +493,7 @@ def test_deliver_helper_failure_logs_push_refused_and_alerts(tmp_path, monkeypat
 	assert _git(box["bare"], "branch", "--list", "auto/web-egress-review-100-1") == ""
 
 
-@pytest.mark.parametrize("reason", ["fetch_failed", "worktree_failed", "push_rejected_by_ruleset"])
+@pytest.mark.parametrize("reason", ["fetch_failed", "worktree_failed", "push_rejected_by_ruleset", "push_failed"])
 def test_deliver_deletes_the_run_branch_for_other_pre_pr_refusals(tmp_path, monkeypatch, capsys, reason):
 	box = _deliver_sandbox(tmp_path, monkeypatch)
 	monkeypatch.setenv("STUB_FAIL", "1")
