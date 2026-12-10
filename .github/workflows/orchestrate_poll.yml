@@ -3133,6 +3133,9 @@ jobs:
       PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS: ${{ vars.PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS || '24' }}
       # Codex fallback model; empty means the script default (openai/gpt-6-sol).
       PLAN_AUTOPILOT_CODEX_MODEL: ${{ vars.PLAN_AUTOPILOT_CODEX_MODEL || '' }}
+      # Issue #10848: auto-decide plan decision questions from the audit's
+      # RECOMMENDED options (human-only questions wait); only `false` turns it off.
+      PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED: ${{ vars.PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED || 'true' }}
     steps:
       - name: Checkout repository for the plan audit
         uses: actions/checkout@v7

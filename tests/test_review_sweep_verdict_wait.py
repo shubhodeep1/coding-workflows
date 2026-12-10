@@ -222,7 +222,9 @@ def _reset_logs(tmp_path: Path) -> None:
 		(tmp_path / name).unlink(missing_ok=True)
 
 
-TG = {"TG_BOT_SECRET": "secret", "TG_CHAT_ID": "1", "ALERT_MSG_LEVEL": "WARNING"}
+# Alert relay (Phase 2) off: these cases count direct sends;
+# tests/test_alert_relay_senders.py covers the relay path.
+TG = {"TG_BOT_SECRET": "secret", "TG_CHAT_ID": "1", "ALERT_MSG_LEVEL": "WARNING", "ALERT_RELAY_URL": "off"}
 
 
 def test_approved_head_with_auto_merge_is_not_dispatched(tmp_path: Path) -> None:
