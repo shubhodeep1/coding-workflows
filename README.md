@@ -5152,6 +5152,38 @@ and resolver chains, a failed project) now goes to the unblock judge
   instead of waiting indefinitely. `false` restores the `ai/issue-<n>`-only
   routing, no refusal and the plain hold. With the needs-human digest off,
   the fix-up is filed as before.
+  **Self-hosted runtime fix-ups** (issue #10973). In
+  `shubhodeep1/coding-workflows` itself, the poller and the reusable
+  workflows run from `main`, so a fix-up that changes their code has no
+  effect on a project's integration branch. A `descope` or `operator_step`
+  fix-up therefore goes to `main` when all of these hold: the item is a
+  project's tracking issue or its trusted final pull request (head
+  `orchestrator/project-<n>`, not closed); the item is not `ai:security`; the
+  verdict's instructions name between 1 and 50 paths, every one under
+  `scripts/`, `.github/workflows/` or `prompts/`, with no `..` segment; and no
+  other token with a `/` is named (an extensionless or absolute path such as
+  `/src/config`, a directory such as `tests/`, another repository's
+  `owner/repo#N`, a one-word absolute path such as `/src`, or prose such as
+  `and/or`). The pipeline's resume commands (`/judge_resume`, `/revalidate`,
+  `/re-security-pass`, `/approved`, `/answer`, `/reclarify`) and a reference
+  to this repository (`shubhodeep1/coding-workflows#N`) do not count, also
+  when wrapped in `**` bold (underscore emphasis such as `__/judge_resume__`
+  still counts, which keeps today's routing). The fix-up is then filed as a standalone issue with no
+  `- Integration branch:` line and a wait on the item, instead of the
+  project-wave request comment. The judge logs
+  `UNBLOCK_FIXUP_TARGET item=<n> fixup=unblock-<n>-r<r> target=main reason=self_hosted_runtime`.
+  For the final pull request, `fixup-route` answers `none` with reason
+  `self_hosted_runtime` (`op=fixup_route outcome=none reason=self_hosted_runtime`),
+  so the pull request is not parked. Once the fix-up merges, the existing
+  follow-up resumes the item it waits on: for a tracking issue it posts that
+  stop's existing resume command there (`/re-security-pass` for
+  `security-pass-failed`, `/revalidate` for a validation stop, otherwise
+  `/judge_resume --reset-recovery`); for the final pull request it
+  dispatches a review on that pull request and removes the stop label, and
+  it does not post on the tracking issue.
+  Fix-ups that also name feature, test or doc files, child issues and pull
+  requests, check-triage issues (#10877) and every consumer repository keep
+  their current routing.
 - **Harness routing** (Phase 3 of
   `docs/plans/validation-failure-harness-routing-plan.md`). A `retry_budget`,
   `descope`, `reissue`, `accept_with_followup` or `operator_step` verdict
