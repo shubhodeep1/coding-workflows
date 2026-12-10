@@ -5513,7 +5513,9 @@ jobs:
           # rejection would surface), the combined codex log, codex
           # stdout, the assembled prompt, the diagnose-step outputs,
           # and the codex CLI's own ~/.codex/log directory (raw HTTP
-          # wire logs when present).
+          # wire logs when present). The Claude per-account isolation
+          # stderr files go under runtime/claude-run/, because the reason
+          # a workspace transfer was rejected is only there (#11026).
           STAGE_DIR="${RUNNER_TEMP:-/tmp}/codex-implement-failure-logs"
           rm -rf "${STAGE_DIR}"
           mkdir -p "${STAGE_DIR}/runtime" "${STAGE_DIR}/codex-home-log"
@@ -5529,6 +5531,25 @@ jobs:
               [ -f "${f}" ] && cp -f "${f}" "${STAGE_DIR}/runtime/" || true
             done
           fi
+          # Claude isolation stderr (#11026): regular files only, symlinked
+          # files and run dirs skipped, last 1 MiB each, at most 25 files.
+          (
+            mkdir -p "${STAGE_DIR}/runtime/claude-run"
+            shopt -s nullglob
+            n=0
+            for f in "${RUNNER_TEMP:-/tmp}"/claude-run-*/stderr-*.txt; do
+              case "${f}" in *$'\n'*) continue ;; esac
+              [ -L "${f%/*}" ] && continue
+              [ -L "${f}" ] && continue
+              [ -f "${f}" ] || continue
+              [ "${n}" -ge 25 ] && break
+              d="${f%/*}"
+              dname="$(printf '%s' "${d##*/}" | tr -cd 'A-Za-z0-9._-')"
+              fname="$(printf '%s' "${f##*/}" | tr -cd 'A-Za-z0-9._-')"
+              tail -c 1048576 "${f}" > "${STAGE_DIR}/runtime/claude-run/${dname}-${fname}" 2>/dev/null || true
+              n=$((n + 1))
+            done
+          ) || true
           if [ -d "${CODEX_HOME:-$HOME/.codex}/log" ]; then
             # Copy ALL files under ~/.codex/log/ — no wall-clock cutoff.
             # The job can run up to 180 min and a single Codex attempt
