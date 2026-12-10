@@ -2566,6 +2566,16 @@ jobs:
           npm ci --no-audit --no-fund
           npx vitest run
 
+      # alert-relay Worker (#10896, telegram-alert-relay-private-inbox plan
+      # Phase 1). Reuses the Node 22 setup above; a separate step only because
+      # the broker step pins its working-directory. No new job (§26).
+      - name: alert-relay Worker tests (vitest)
+        working-directory: tools/alert-relay
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx vitest run
+
       # Moved from tests-heal-plan-and-validation, which took 16m08s of its 20
       # minutes on main (run 42373283876, budget-watch issue #8993). Step
       # timings could not be read; picked as that job's next slowest unsplit

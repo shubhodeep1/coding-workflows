@@ -596,6 +596,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `REVIEW_BLOCKED_AUTO_UNSTICK` | No | `true` | orchestrate_poll | Before invoking the review-blocked judge, the poller inspects each `ai:review-blocked` PR. If the PR is `mergeable=false` it dispatches `review_autofix.yml` (via `_dispatch_review_for_conflicts`) so the in-workflow Codex resolver gets a fresh shot at the conflict, and skips the judge for this tick. If the PR head commit was authored by an **external** identity (anything other than the logins `codex`, `codex-bot`, `github-actions`, or `github-actions[bot]`, or, when the commit has no linked login, the names `codex`, `codex-bot`, `claude-bot`, `GitHub Actions` or the pipeline emails `codex@users.noreply.github.com`, `codex-bot@users.noreply.invalid`, `claude-bot@users.noreply.invalid`), the poller also dispatches the review workflow AND clears `ai:review-blocked`, re-entering the normal phase loop — this bridges the GitHub platform rule that suppresses `pull_request.synchronize` events on commits pushed with the default `GITHUB_TOKEN` (Claude Code on the web, custom wrapper actions) and matches the "push a new commit to re-trigger the review workflow" contract printed in the workflow-failure comment. Set to `false` to disable both paths and force the judge-first flow. Dispatch is always gated by the existing `_dispatch_review_for_conflicts` cycle-local dedup and active-run detection, so repeat calls are cheap no-ops. |
 | `TG_ADMIN_CHAT_ID` | No | — | clarify, plan, implement, review_autofix, orchestrate, orchestrate_poll, validate, security-audit | Telegram chat ID for notifications (pair with `TG_BOT_SECRET`); security-audit uses it for partial-coverage warnings |
 | `ALERT_MSG_LEVEL` | No | `WARNING` (except `update_workflows` → `SILENT`) | clarify, plan, implement, review_autofix, orchestrate, orchestrate_poll, orchestrate_clarify_respond, validate, issue_pr_status, update_workflows, test-and-mark-stable, security-audit | Minimum Telegram alert level to send. Alerts below this threshold are suppressed. Valid values: `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`. **Level convention:** `DEBUG` means the pipeline is already handling the event (a dispatch, retry, re-issue, stall-recovery step, auto-answer, or a success ping); `WARNING` and above mean a person has to act (blocked, budget or retry cap exhausted, escalated, credentials or configuration missing). With the default `WARNING` threshold only events that need a human reach Telegram, plus the final integration merge and project-complete messages, which stay visible on purpose. Set `vars.ALERT_MSG_LEVEL=DEBUG` to receive the full stream again. Each alert is prefixed with an icon and level (e.g. `🔍 DEBUG:`, `⚠️ WARNING:`, `❌ ERROR:`, `🚨 CRITICAL:`). New alerts default to `CRITICAL` until explicitly recategorised. **Exception:** `update_workflows.yml` defaults its in-workflow `ALERT_MSG_LEVEL` env to `SILENT` so the per-run `🔍 DEBUG: Workflow wrappers updated in <repo>…` notification is suppressed by default; consumer repos that want the alert back can set `vars.ALERT_MSG_LEVEL=DEBUG` (or pass `alert_msg_level=DEBUG` on `workflow_dispatch`). **Exception:** `review_autofix.yml`'s "PR processed: #N" notification is gated independently by the dedicated `PR_PROCESSED_ALERT_LEVEL` knob (default `SILENT`; set `vars.PR_PROCESSED_ALERT_LEVEL=DEBUG` to re-enable). The remaining `review_autofix.yml` Telegram sends continue to honour `ALERT_MSG_LEVEL`. **Smoke-test precedence:** when a pipeline run detects the `test-and-mark-stable.yml` smoke fixture it exports `ALERT_MSG_LEVEL=SILENT` to the job env, and every Telegram step reads that job-env value first (`${{ env.ALERT_MSG_LEVEL \|\| vars.ALERT_MSG_LEVEL \|\| 'WARNING' }}`, likewise ahead of `PR_PROCESSED_ALERT_LEVEL` / `CONFLICT_RESOLVED_ALERT_LEVEL`), so the gate's single pass/fail message is the only notification a release run produces. A step-level `env:` value overrides `$GITHUB_ENV`, which is why the step must consult `env.` explicitly; `tests/test_smoke_alert_silencing_contract.py` pins this. `validate.yml` takes the same threshold through its `alert_msg_level` input (the gate passes `SILENT`; empty honours `vars.ALERT_MSG_LEVEL`), and `check_failure_triage.yml` runs SILENT for PRs carrying the `e2e-smoke-test` label. |
+| `ALERT_RELAY_URL` | No | `https://alert-relay.shubhodeep.workers.dev` | implement, update_workflows, validation-refresh, test-and-mark-stable, issue_pr_status, check_failure_triage (and every `tg_helpers.sh` / `gh_helpers.sh` sender) | Alert relay (Phase 2) base URL. Every pipeline Telegram `sendMessage` first goes to `${ALERT_RELAY_URL}/bot<token>/sendMessage` (5 s timeout, headers `X-Alert-Source`, `X-Alert-Level`, `X-Alert-Run-Url`); a reply carrying `X-Alert-Relay: 1` is final, and a failure, timeout or missing header falls back to `https://api.telegram.org`. Only an `https://` value is used; set `off` to send straight to Telegram (rollback). The repository variable reaches only the six workflows listed here; other workflows that source `tg_helpers.sh` without mapping it, and the runner scaler (its own process environment), keep the relay default. Empty uses the default carried by each script. |
 | `PR_PROCESSED_ALERT_LEVEL` | No | `SILENT` | review_autofix | Step-scoped `ALERT_MSG_LEVEL` override for the `review_autofix.yml` "Telegram success" step that emits the `🔍 DEBUG: PR processed: #N` notification once per successful run. Because orchestrator-driven branches synchronize many times, the underlying DEBUG ping is noisy by default; the step's `ALERT_MSG_LEVEL` env defaults to `SILENT` so `tg_helpers.sh::_tg_should_send` suppresses the call. Valid values: `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`, `SILENT`. Set `vars.PR_PROCESSED_ALERT_LEVEL=DEBUG` on a consumer repo to receive the ping on every successful iteration again; values above `DEBUG` keep the ping suppressed without affecting any other Telegram alert (those still honour `ALERT_MSG_LEVEL`). Mirrors the `update_workflows.yml` `SILENT` default pattern. |
 | `CONFLICT_RESOLVED_ALERT_LEVEL` | No | (falls back to `ALERT_MSG_LEVEL`, then `WARNING`) | review_autofix | Step-scoped `ALERT_MSG_LEVEL` override for the `review_autofix.yml` "Telegram conflict resolution message" step that emits the `🔍 DEBUG: Merge conflicts resolved automatically` ping after every `[ai-merge-resolve]` push. Valid values: `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`, `SILENT`. Unset keeps today's behaviour (the ping honours the global `ALERT_MSG_LEVEL`, default `WARNING`, which filters this DEBUG ping); set `vars.CONFLICT_RESOLVED_ALERT_LEVEL=SILENT` on a repo to drop this one ping while every other resolver alert (failures, escalations) still honours `ALERT_MSG_LEVEL`. Pre-review resolutions (see `PRE_REVIEW_CONFLICT_RESOLVE_ENABLED`) append `(pre-review; reviewers re-dispatched on the merged head)` to the message so an operator can tell the two paths apart. Mirrors the `PR_PROCESSED_ALERT_LEVEL` pattern. |
 | `AI_LABEL_SYNC_SUCCESS_ALERT_LEVEL` | No | `SILENT` | sync_ai_labels | Step-scoped `ALERT_MSG_LEVEL` override for the `sync_ai_labels.yml` "Telegram status" step, applied **only** when the run outcome is clean (exit 0 and zero per-label errors, which the step emits at `DEBUG`, e.g. `🔍 DEBUG: AI label sync for <repo>: created=0, updated=0, unchanged=49, errors=0`). That ping fires on every `@stable` release dispatch in every consumer repo, so the step's threshold defaults to `SILENT` and `tg_helpers.sh::_tg_should_send` drops it. Valid values: `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`, `SILENT`. Set `vars.AI_LABEL_SYNC_SUCCESS_ALERT_LEVEL=DEBUG` on a repo to receive the clean-run ping again (it then bypasses the global `ALERT_MSG_LEVEL` for that one ping, same as `PR_PROCESSED_ALERT_LEVEL`). Dry-runs are gated identically. The `WARNING` (per-label errors) and `ERROR` (sync failed / unparseable result) pings from the same step are unaffected and keep honouring the global `ALERT_MSG_LEVEL`. Mirrors the `PR_PROCESSED_ALERT_LEVEL` pattern. |
@@ -3062,6 +3063,145 @@ to the inbox, and DEBUG alerts go to Telegram only) through
   sends about itself; `tg_send_report_msg` is never captured.
 - Logs use the `ALERT_INBOX` prefix. Rollback: set both switches to `false`.
 
+### Alert relay (Phase 1)
+
+`tools/alert-relay/` is a Cloudflare Worker (`alert-relay`, workers.dev only,
+account FT_GAMES_CF) that forwards every Telegram `sendMessage` unchanged and
+copies alerts from registered sources into the private repository
+`shubhodeep1/alert-inbox`, so consumer alerts never reach the public inbox
+branch (issue #10896; plan `docs/plans/telegram-alert-relay-private-inbox-plan.md`).
+This phase adds only the Worker, its tests and docs: nothing is deployed.
+Phase 2 (below) routes the pipeline senders through it.
+
+- Senders (Phase 2, issue #10945): `tg_helpers.sh` (`_tg_relay_post`, used by
+  `_tg_send_now` and `tg_send_report_msg` with level `REPORT`), the
+  `gh_helpers.sh` rate-limit `sendMessage` (`getChat`, pin and delete stay
+  direct), the runner scaler's `alerts.py` and the 11 inline curl sites in
+  `implement_handle_guard_block.sh` and the workflows first POST to
+  `ALERT_RELAY_URL` (default `https://alert-relay.shubhodeep.workers.dev`,
+  https only, 5 s timeout, no redirects). A reply with `X-Alert-Relay: 1` is
+  final, even a Telegram error; anything else is sent again straight to
+  api.telegram.org. The marker is read from the dumped headers whatever curl's
+  exit status, so a reply cut off after its headers is not sent twice. Rollback:
+  the repo variable `ALERT_RELAY_URL=off` reaches only the six workflows above,
+  which map `vars.ALERT_RELAY_URL`; other workflows that source `tg_helpers.sh`
+  without that mapping (for example `orchestrate.yml`) keep the script default,
+  and the runner scaler needs `ALERT_RELAY_URL=off` in its own process
+  environment.
+
+- Sender contract: `POST {ALERT_RELAY_URL}/bot<token>/sendMessage` with the
+  same body as a Telegram call (form-encoded, multipart or JSON; a `text`
+  query parameter is read when the body has none), plus the headers
+  `X-Alert-Source: <owner/repo>[/<app>]`, optional
+  `X-Alert-Level: DEBUG|WARNING|ERROR|CRITICAL|REPORT` and optional
+  `X-Alert-Run-Url: https://github.com/<owner/repo>/actions/runs/<id>`.
+- Forward: only `POST /bot<token>/sendMessage` is routed; anything else is a
+  404. The body and content type go to api.telegram.org unchanged (4 s
+  timeout; the `X-Alert-*` headers are not forwarded) and Telegram's status and
+  body come back unchanged. A timeout returns 504 and a network error or an
+  unreadable request body 502. Every response carries `X-Alert-Relay: 1`
+  except those relay-made 502/504 replies, which are unmarked so the sender
+  sends direct (a late Telegram delivery after a timeout can then duplicate the
+  alert, which beats losing it).
+- Capture is fail closed (#10943, security finding #10898). A record is
+  written only when all of these hold, in this order: Telegram answered 200
+  with `ok:true`; the path token matches `^(\d{1,20}):[A-Za-z0-9_-]{20,}$`
+  (`bad_token`); the bot id is a key of the `ALERT_CAPTURE_ALLOWLIST` secret,
+  JSON `{"<bot_id>": {"sources": ["@registry" | "owner/repo", ...],
+  "chat_ids": ["-100...", ...]}}` (`allowlist_missing` when the secret is
+  unset, empty or invalid, where one bad entry invalidates the whole list;
+  `bot_not_allowed`); Telegram's `result.from.id` is that bot id and
+  `result.chat.id` is in its `chat_ids` (`chat_not_allowed`; the request's own
+  `chat_id` is never trusted, and a channel post without `from` fails closed);
+  `X-Alert-Source` is present and valid; `INBOX_GITHUB_TOKEN` is set; the
+  source's `owner/repo` is in the bot's `sources` (`source_not_allowed`), where
+  `@registry` means the registry; the source is in the registry, which is
+  `SELF_REPO` plus `.github/ai/consumer_repos.json` (read from `REGISTRY_URL`,
+  cached 10 minutes, last good copy kept on failure; matching is
+  case-insensitive; `registry_unavailable`, `source_unregistered`); and the bot
+  is under its per-minute limit (`rate_limited`). `SELF_REPO` needs an
+  allow-list entry like any other source, but is never fetched from the
+  registry. Capture never changes forwarding or the response; on Cloudflare it
+  runs after the response is returned (`ctx.waitUntil`).
+- Level: `X-Alert-Level` when valid (`level_source=header`); otherwise the
+  first of `CRITICAL`/🚨, `ERROR`/❌ or `WARNING`/⚠️ (upper-case whole words or
+  the `tg_helpers.sh` icon) in the first 40 characters of the text
+  (`level_source=text`); otherwise `CRITICAL` (`level_source=default`).
+- Record `alert_inbox.v2`, written to
+  `inbox/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<owner-repo>-<id8>.json` (UTC):
+
+| Field | Value |
+|---|---|
+| `schema` | `"alert_inbox.v2"` |
+| `id` | 32 random hex characters |
+| `captured_at` | ISO-8601 UTC with milliseconds |
+| `level`, `level_source` | per the level rule |
+| `source_repo` | `owner/repo` from `X-Alert-Source`, allow-listed |
+| `app` | the optional app part (at most 64 characters) or `""` |
+| `run_url` | an Actions run URL of `source_repo`, else `""` |
+| `message` | the `text` field, cut to at most 4,000 UTF-8 bytes on a character boundary |
+| `telegram_bot_id` | the numeric token prefix, as a string |
+| `telegram_message_id` | `result.message_id` from Telegram's answer, or `null` |
+
+  The bot token, the chat id and every other request field are never stored.
+  Only allow-listed bots posting to their allow-listed chats can create a
+  record, and only under the sources listed for them. A bot listed with
+  `@registry` (the shared pipeline bot) can claim any registered repository,
+  so still treat `message` as untrusted text and filter on `telegram_bot_id`.
+- Buffer and flush: records go to the `AlertBuffer` Durable Object (binding
+  `ALERT_BUFFER`, SQLite storage, one instance). It flushes `FLUSH_SECONDS`
+  (default 60) after the first buffered record, or at once when 200 KB is
+  buffered, as one commit on `INBOX_REPO`/`INBOX_BRANCH`: GET branch, POST tree,
+  POST commit, PATCH ref without force (4 GitHub calls). A 422 not-fast-forward
+  retries from the GET up to 3 times (any other 422 fails at once as
+  `http_422`); after that the records stay buffered for the next alarm, which
+  is `FLUSH_SECONDS` away, and the 200 KB trigger waits for it. The Durable
+  Object accepts at most `CAPTURE_PER_BOT_PER_MIN` (default 30) records per
+  bot id per minute and answers 429 past that (the relay logs `rate_limited`).
+  Each bot may hold at most `BOT_QUOTA_BYTES` (default 524288) buffered bytes;
+  over it, only that bot's oldest records are dropped, so a flooding bot cannot
+  evict another bot's alerts. The buffer as a whole is capped at 2 MB as a
+  backstop and drops the oldest records when over. Retried flushes rewrite the same paths, so they are idempotent.
+  With no secret set, nothing is written.
+- Settings (`tools/alert-relay/wrangler.toml` `[vars]`): `INBOX_REPO`
+  (`shubhodeep1/alert-inbox`), `INBOX_BRANCH` (`main`), `REGISTRY_URL` (the
+  contents API for `.github/ai/consumer_repos.json` on `main`), `SELF_REPO`
+  (`shubhodeep1/coding-workflows`), `FLUSH_SECONDS` (`60`),
+  `CAPTURE_PER_BOT_PER_MIN` (`30`) and `BOT_QUOTA_BYTES` (`524288`; at least
+  32768). An invalid number falls back to its default. Secrets, set with
+  `wrangler secret put` and not in the file: `INBOX_GITHUB_TOKEN`
+  (fine-grained, contents read/write on the inbox repo only; also
+  authenticates the registry read, sent only to api.github.com) and
+  `ALERT_CAPTURE_ALLOWLIST` (the capture allow-list above; a secret so the
+  public repository does not map bot ids to private apps and a merged PR
+  cannot add a bot). With either unset the relay forwards but captures
+  nothing.
+- Logs use the `ALERT_RELAY` prefix: `ALERT_RELAY forward status=<n>`,
+  `ALERT_RELAY capture outcome=queued|skipped reason=<token>` (the gate adds
+  the reasons `bad_token`, `allowlist_missing`, `bot_not_allowed`,
+  `chat_not_allowed`, `source_not_allowed` and `rate_limited`),
+  `ALERT_RELAY capture outcome=dropped reason=bot_quota bot_id=<id> records=<n>`,
+  `ALERT_RELAY flush outcome=written|retry|failed records=<n>` and
+  `ALERT_RELAY buffer outcome=dropped records=<n> reason=over_cap`. They never
+  carry the token, URL path, chat id, text or body. Stored Workers Logs are
+  off (`[observability.logs] enabled = false`), because Workers Logs attaches
+  the request URL, which holds the bot token, to invocation logs and to every
+  console event of the invocation. Live output (`wrangler tail`, the
+  dashboard's real-time logs) still shows that URL: treat it as secret and
+  never paste it into issues or chats.
+- Activation is an operator step: deploy the Worker with `wrangler deploy`,
+  set `INBOX_GITHUB_TOKEN` and `ALERT_CAPTURE_ALLOWLIST`, and make sure the inbox repository has a commit on
+  its branch. Until then there is no runtime effect. Rollback: revert the PR,
+  or delete the Worker or its secret.
+- Tests: `cd tools/alert-relay && npm ci && npx vitest run`; CI runs them in
+  the `tests-release-and-log-analysis` job.
+- Stop the public capture (Phase 3, issue #11021): once the relay is live, set
+  `"relay_capture": true` in `.github/ai/alert_inbox.json`. `alert_inbox_mode`
+  then returns `off`, so relayed alerts are no longer also sent by
+  `repository_dispatch` to `alert-inbox-intake.yml`. The intake,
+  `alert_inbox_store.sh` and the dispatch path stay in place. Ships `false`;
+  rollback: set it back to `false`.
+
 ## Required Secrets
 
 | Secret | Used By | Description |
@@ -3441,6 +3581,7 @@ to the inbox, and DEBUG alerts go to Telegram only) through
 | `PLAN_SUPERSEDED_MERGED_PR_CHECK_ENABLED` | `true` | Close a CI-repair issue before planning (#7216), or in implement once its CI-triage pull request is no longer open (#7540), when that pull request already merged with the failing check passing |
 | `capture_enabled` (`.github/ai/alert_inbox.json`) | `true` (shipped `false` until project #9394 was activated) | coding-workflows config, not a repository variable. Alert inbox capture (alert triage Phase 1): when `true`, `tg_send_msg` sends WARNING, ERROR and CRITICAL alerts to the `alert-inbox` intake as well as Telegram. Read only from the trusted support checkout; a missing or invalid file means off. |
 | `route_warning_error_to_inbox` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config. When `true` together with `capture_enabled`, WARNING and ERROR alerts go only to the inbox (Telegram when capture fails); CRITICAL still goes to Telegram. When `false`, capture alone keeps sending every alert to Telegram and copies WARNING, ERROR and CRITICAL alerts to the inbox (DEBUG is never captured). |
+| `relay_capture` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config. When JSON `true`, `alert_inbox_mode` returns `off`, so `tg_send_msg` and the orchestrator poller stop dispatching alerts to the public `alert-inbox` intake (the alert relay already stores relayed alerts in the private inbox). Missing, `false` or a non-boolean value keeps the two switches above in charge. Rollback: set it to `false`. |
 | `SCOPE_GUARD_AUTO_ALLOW_PATHS` | `changelog.d/*.md,tests/fixtures/**` | Globs the general `files_touched` scope guard auto-allows outside the issue's list (automation and `.git` paths never); `none` turns it off. See main table above. |
 | `ALERT_TRIAGE_ENABLED` | `false` | Run the hourly alert triage (`.github/workflows/alert-triage.yml`, alert triage Phase 2, Refs #9394); the job is skipped unless `true` |
 | `ALERT_TRIAGE_DRY_RUN` | `true` | Alert triage logs its decisions (`ALERT_TRIAGE` prefix) and commits done markers and ledger occurrences, but dispatches nothing and sends no Telegram; `false` acts |
