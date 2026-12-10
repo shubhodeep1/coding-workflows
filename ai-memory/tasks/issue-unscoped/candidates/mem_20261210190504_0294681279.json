@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1): tests/test_plan_commands_integration_branch_model.py:30-36 (PER_PHASE_PRODUCTION_SAFE_PHRASES tuple)\n  PROBLEM: The ban list is case-sensitive. It covers \"independently-mergeable\", \"independently mergeable\" and \"Independently mergeable\", but not \"Independently-mergeable\" (capital I, with a hyphen).\n  WHY: If the removed bullet came back in that form, the regression test would not catch it. None of the six files contains any of these forms today.\n  FIX: add \"Independently-mergeable\" to the tuple, or compare against text.lower() using lowercase phrases (1-2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1): tests/test_plan_commands_integration_branch_model.py:30-36 (PER_PHASE_PRODUCTION_SAFE_PHRASES tuple)\n  PROBLEM: The ban list covers \"independently-mergeable\", \"independently mergeable\" and \"Independently mergeable\", but not the capitalized hyphenated form \"Independently-mergeable\".\n  WHY: The PR removed exactly that form from write-plan.md's old bullet (\"- **Independently-mergeable** \u2014 ...\"), so if that bullet ever comes back in one of the six command files, the regression guard at test_no_per_phase_production_safe_requirement (line 58) would not catch it.\n  FIX: add `\"Independently-mergeable\"` to the tuple alongside the existing variants (1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ed7928e18fb19ed233ec89c801d186495645eb4ddb2712cade2ca1d015784082",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10994,
+    "run_id": "48620513377",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48620513377",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210190504_0294681279",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10994,
+    "run_id": "48620513377"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T19:05:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
