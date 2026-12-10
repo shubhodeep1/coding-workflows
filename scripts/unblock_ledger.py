@@ -58,10 +58,18 @@ Rules enforced here:
     itself holds (HOLD_KINDS). It records a hold marker, not a round, so it
     uses no round and never counts toward the caps:
 
-      <!-- ai:unblock-wait:v1 item=<n> hold=<kind> ref=<ref>[ done| expired] -->
+      <!-- ai:unblock-wait:v1 item=<n> hold=<kind> ref=<ref>[ delivers=true][ done| expired] -->
+
+    ` delivers=true` (issue #10881, `wait_for.delivers`, pr_on_branch only)
+    records that the pull request delivers the item: once the hold is met,
+    scripts/unblock_judge.sh closes a standalone issue as completed instead
+    of resuming it.
 
     It is offered at most MAX_HOLDS_PER_ITEM times per item, never for a
-    condition this item already saw met, and not at all when the caller
+    condition this item already saw met (one exception, #10881: a
+    `delivers: true` pr_on_branch wait may reuse, once, a condition an
+    ordinary hold met, never one listed in the decision's
+    `holds_met_delivers`), and not at all when the caller
     passes `decide --wait-disabled` (UNBLOCK_JUDGE_WAIT_ENABLED=false).
     A `placeholder_retired` wait is accepted only for a name in the decision's
     `variable_step_placeholders`: the item's newest trusted operator_step
@@ -124,7 +132,7 @@ verdict, 2 unreadable input):
   marker --item <n> --stop <id> --fingerprint <fp> --verdict <v> --round <k>
          [--override bulk_delete]
       The marker line to end the verdict comment with (never for `wait`).
-  hold-marker --item <n> --kind <kind> --ref <ref> [--state done|expired]
+  hold-marker --item <n> --kind <kind> --ref <ref> [--state done|expired] [--delivers]
       The hold marker line for a `wait` verdict or an operator-step hold.
 
 No GitHub API calls and no network (CLAUDE.md §15): callers pass the
@@ -305,8 +313,11 @@ AUTOMATION_PATH_REJECTION_RE = re.compile(
 )
 HOLD_MARKER_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) hold=(?P<kind>[a-z_]+) "
-	r"ref=(?P<ref>[A-Za-z0-9_./@%-]{1,120})(?: (?P<state>done|expired))? -->$"
+	r"ref=(?P<ref>[A-Za-z0-9_./@%-]{1,120})(?: (?P<delivers>delivers=true))?(?: (?P<state>done|expired))? -->$"
 )
+# Issue #10881: the only hold kind whose marker may carry ` delivers=true`
+# (the pull request delivers the item, so a met hold closes it as completed).
+DELIVERS_HOLD_KINDS = ("pr_on_branch",)
 # A branch name a hold may name: no option-like start, no `..`, `//`, `@{`,
 # trailing `/` or `.`, or `.lock` suffix, as `git check-ref-format` refuses.
 HOLD_BRANCH_RE = re.compile(r"^(?![-./])(?!.*\.\.)(?!.*//)(?!.*\.lock$)[A-Za-z0-9._/-]{1,100}(?<![./])$")
@@ -626,14 +637,19 @@ def wait_for_from_ref(kind: str, ref: str) -> dict:
 	return {"kind": kind, "placeholder": ref}
 
 
-def hold_marker(item: int, kind: str, ref: str, state: str = "") -> str:
+def hold_marker(item: int, kind: str, ref: str, state: str = "", delivers: bool = False) -> str:
 	if kind not in HOLD_KINDS:
 		raise UsageError(f"unknown hold kind {kind!r}")
+	if delivers and kind not in DELIVERS_HOLD_KINDS:
+		raise UsageError("delivers is only for pr_on_branch")
 	if hold_ref(wait_for_from_ref(kind, ref), item) != (kind, ref):
 		raise UsageError(f"hold ref {ref!r} is not a canonical {kind} reference")
 	if state and state not in HOLD_STATES:
 		raise UsageError(f"hold state must be one of {list(HOLD_STATES)}")
-	line = f"<!-- ai:unblock-wait:v1 item={item} hold={kind} ref={ref}{' ' + state if state else ''} -->"
+	line = (
+		f"<!-- ai:unblock-wait:v1 item={item} hold={kind} ref={ref}"
+		f"{' delivers=true' if delivers else ''}{' ' + state if state else ''} -->"
+	)
 	match = HOLD_MARKER_RE.match(line)
 	if not match or match.group("kind") != kind:
 		raise UsageError(f"hold ref {ref!r} is not a valid {kind} reference")
@@ -660,6 +676,7 @@ def parse_holds(comments: object, trusted_login: str, item: int) -> list[dict]:
 			"ref": match.group("ref"),
 			"state": match.group("state") or "open",
 			"created_at": comment.get("created_at") or "",
+			"delivers": bool(match.group("delivers")),
 		})
 	return holds
 
@@ -1196,6 +1213,11 @@ def decide(
 	# A hold is not a round, so it is bounded by its own count instead.
 	holds = [hold for hold in (holds or []) if isinstance(hold, dict)]
 	holds_met = sorted({f"{hold.get('kind')}:{hold.get('ref')}" for hold in holds if hold.get("state") == "done"})
+	# Issue #10881: the met holds that carried ` delivers=true`; a delivers wait
+	# may reuse a condition an ordinary hold met, never one a delivers hold met.
+	holds_met_delivers = sorted({
+		f"{hold.get('kind')}:{hold.get('ref')}" for hold in holds if hold.get("state") == "done" and hold.get("delivers") is True
+	})
 	if not wait_enabled or len(holds) >= MAX_HOLDS_PER_ITEM:
 		allowed = [verdict for verdict in allowed if verdict != "wait"]
 	# The terminal close is never on the model's menu (issue #6557): the judge
@@ -1234,7 +1256,7 @@ def decide(
 		terminal_reason = "menu_exhausted"
 	elif invalid_verdicts_in_row >= INVALID_VERDICT_PARK_AFTER:
 		terminal_reason = "invalid_verdicts"
-	return {
+	result = {
 		"item": item,
 		"kind": kind,
 		"stop": stop,
@@ -1258,6 +1280,11 @@ def decide(
 			{name for name in (variable_step_placeholders or []) if isinstance(name, str)}
 		),
 	}
+	# Issue #10881: only present once a delivers hold was met, so every other
+	# decision (and the judge context built from it) stays byte-identical.
+	if holds_met_delivers:
+		result["holds_met_delivers"] = holds_met_delivers
+	return result
 
 
 def _strip_comment_delimiters(text: str) -> str:
@@ -1608,12 +1635,26 @@ def validate(
 				f"wait placeholder_retired needs an operator step that sets a repository variable or secret named {ref}; "
 				"pick another verdict"
 			)
-		if f"{hold_kind}:{ref}" in (decision.get("holds_met") or []):
+		# Issue #10881: optional; a verdict without it gives today's output.
+		# Read before the met-condition check: a delivers hold closes the item
+		# instead of resuming it, so a condition an ordinary hold already met
+		# (the item resumed and blocked again) may still carry it once.
+		hold_delivers = verdict["wait_for"].get("delivers")
+		if hold_delivers is not None and not isinstance(hold_delivers, bool):
+			raise UsageError("wait_for delivers must be true or false")
+		if hold_delivers is True and hold_kind not in DELIVERS_HOLD_KINDS:
+			raise UsageError("delivers is only for pr_on_branch")
+		condition = f"{hold_kind}:{ref}"
+		if condition in (decision.get("holds_met") or []) and (
+			hold_delivers is not True or condition in (decision.get("holds_met_delivers") or [])
+		):
 			raise UsageError(f"wait condition {hold_kind}:{ref} was already met on this item; pick another verdict")
 		if type(decision.get("item")) is int:
 			hold_marker(decision["item"], hold_kind, ref)
 		normalised["hold_kind"] = hold_kind
 		normalised["hold_ref"] = ref
+		if hold_delivers is True:
+			normalised["hold_delivers"] = True
 	if name == "operator_step":
 		flag = verdict.get("placeholder")
 		if not isinstance(flag, str) or not ENV_NAME_RE.match(flag):
@@ -1753,6 +1794,7 @@ def build_parser() -> argparse.ArgumentParser:
 	hold_cmd.add_argument("--kind", required=True)
 	hold_cmd.add_argument("--ref", required=True)
 	hold_cmd.add_argument("--state", default="")
+	hold_cmd.add_argument("--delivers", action="store_true", help="the pull request delivers the item (pr_on_branch only, #10881)")
 	return parser
 
 
@@ -1837,7 +1879,7 @@ def run(argv: list[str] | None = None) -> dict:
 		)
 	item = _check_item(args.item)
 	if args.command == "hold-marker":
-		return {"marker": hold_marker(item, args.kind, args.ref, args.state)}
+		return {"marker": hold_marker(item, args.kind, args.ref, args.state, args.delivers)}
 	return {
 		"marker": marker(
 			item, _check_stop(args.stop), _check_fingerprint(args.fingerprint), args.verdict, args.round, args.override
