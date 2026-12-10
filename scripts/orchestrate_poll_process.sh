@@ -29396,10 +29396,14 @@ _stall_merge_lease_label_age_minutes()
 
 # _stall_merge_lease_queue_progress_minutes <base> — whole minutes since the
 # newest merge into <base> (issue #11057: a deep but moving merge-lease queue
-# is not a stall). The signal is the newest `merged_at` among the 20 most
-# recently updated closed PRs on <base>; every merge into the base goes
-# through refs/merge-lease/<base>, so a recent merge means the lease queue is
-# moving. Runs only from _stall_pr_ai_hold_reason, only when a lease-labelled
+# is not a stall). The signal is the newest `merged_at` among the 100 most
+# recently updated closed PRs on <base> (100, not 20, so a burst of
+# closed-unmerged PRs does not push every merge out of the window). It counts
+# ANY merge into the base, including merges that skip refs/merge-lease/<base>
+# (alert self-fix auto-merges, report/sync merges, operator merges), so such
+# merges can keep a hold alive while the lease queue itself is wedged; the
+# STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES cap in _stall_pr_ai_hold_reason
+# bounds that. Runs only from _stall_pr_ai_hold_reason, only when a lease-labelled
 # PR's label is older than STALL_MERGE_LEASE_WAIT_MAX_MINUTES.
 # The newest merge epoch (`none` when the list holds no merge, `error` on any
 # gh / jq / shape failure) is cached per base in the per-process file
@@ -29428,7 +29432,7 @@ _stall_merge_lease_queue_progress_minutes()
     # base per poller process (cached above, errors included). The base is a
     # query parameter (-X GET -f), never part of the URL path.
     _smqp_resp="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
-      -f state=closed -f base="${_smqp_base}" -f sort=updated -f direction=desc -f per_page=20 2>/dev/null)" || _smqp_rc=$?
+      -f state=closed -f base="${_smqp_base}" -f sort=updated -f direction=desc -f per_page=100 2>/dev/null)" || _smqp_rc=$?
     if [ "${_smqp_rc}" -eq 0 ] && [ -n "${_smqp_resp}" ]; then
       _smqp_epoch="$(printf '%s' "${_smqp_resp}" | jq -r '
         if type != "array" then error("shape")
