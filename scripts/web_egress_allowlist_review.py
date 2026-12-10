@@ -36,7 +36,7 @@ credentials. Any lookup failure rejects the host (fail closed).
 Log lines (stable prefixes):
   WEB_EGRESS_REVIEW host=<h|invalid> outcome=added|rejected|expired|refreshed|qualified reason=<r>
   WEB_EGRESS_REVIEW repo=<r> outcome=skipped reason=<t>
-  WEB_EGRESS_REVIEW outcome=done|no_records|no_change|dry_run|disabled|circuit_open|invalid_output|pr_opened|push_refused|skipped ...
+  WEB_EGRESS_REVIEW outcome=done|no_records|no_change|dry_run|disabled|circuit_open|invalid_output|pr_opened|push_refused|skipped|collecting ...
   WEB_EGRESS_REVIEW_TG outcome=sent|skipped reason=<r>
 """
 
@@ -318,15 +318,23 @@ def parse_artifact_zip(blob: bytes, counters: dict) -> list:
 		infos = archive.infolist()
 		if len(infos) > MAX_MEMBERS:
 			counters["skipped_members"] += len(infos)
+			# Usage records were dropped unread: hold expiry (incomplete_reads).
+			counters["incomplete_reads"] += 1
 			return []
 		for info in infos:
-			if not MEMBER_RE.fullmatch(info.filename) or info.file_size > MAX_MEMBER_BYTES:
+			if not MEMBER_RE.fullmatch(info.filename):
+				# Not a record file: no usage evidence is lost.
 				counters["skipped_members"] += 1
+				continue
+			if info.file_size > MAX_MEMBER_BYTES:
+				counters["skipped_members"] += 1
+				counters["incomplete_reads"] += 1
 				continue
 			with archive.open(info) as handle:
 				data = handle.read(MAX_MEMBER_BYTES + 1)
 			if len(data) > MAX_MEMBER_BYTES:
 				counters["skipped_members"] += 1
+				counters["incomplete_reads"] += 1
 				continue
 			for line in data.splitlines():
 				if not line.strip():
@@ -615,7 +623,8 @@ def render_report(day: str, mode: str, counters: dict, decisions: list, update: 
 		f"- Gate version: `{GATE_VERSION}`",
 		f"- Artifacts read: {counters['artifacts']}; records: {counters['records']}; malformed lines: {counters['malformed']}; "
 		f"invalid hosts: {counters['invalid_host']}; skipped members: {counters['skipped_members']}; "
-		f"unreadable artifacts: {counters['bad_artifacts']}; skipped repositories: {counters['skipped_repos']}",
+		f"unreadable artifacts: {counters['bad_artifacts']}; skipped repositories: {counters['skipped_repos']}; "
+		f"incomplete reads: {counters.get('incomplete_reads', 0)}",
 		"",
 		"## Demand decisions",
 		"",

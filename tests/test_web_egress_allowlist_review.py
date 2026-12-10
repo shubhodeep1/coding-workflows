@@ -351,6 +351,26 @@ def test_expiry_is_held_when_usage_evidence_is_incomplete(env, capsys, case):
 	assert outputs["changed"] == "false", case
 
 
+@pytest.mark.parametrize("case", ["member_cap", "member_too_large"])
+def test_expiry_is_held_when_zip_members_are_dropped(env, capsys, case):
+	old = (TODAY - datetime.timedelta(days=100)).isoformat()
+	probation = {"version": 1, "hosts": [{"host": "old.org", "added_at": old, "last_seen_at": old}]}
+	(env["root"] / ".github" / "ai" / "consumer_repos.json").write_text("[]\n", encoding="utf-8")
+	used = _jsonl([_record("old.org", outcome="allowed", reason="ok", tier="probation")])
+	if case == "member_cap":
+		env["monkeypatch"].setattr(review, "MAX_MEMBERS", 1)
+		blob = _zip({"records-a.jsonl": used, "records-b.jsonl": used})
+	else:
+		env["monkeypatch"].setattr(review, "MAX_MEMBER_BYTES", 10)
+		blob = _zip({"records-a.jsonl": used})
+	outputs = _run(env, Fake([(blob, {})]), probation=probation)
+	out = capsys.readouterr().out
+	assert "reason=expiry_held" in out, case
+	assert "outcome=expired" not in out, case
+	assert outputs["changed"] == "false", case
+	assert "incomplete reads: 1" in (env["work"] / "report.md").read_text(encoding="utf-8"), case
+
+
 def test_kill_switch_fails_closed_on_unexpected_values(env, capsys):
 	outputs = _run(env, Fake(_two_runs("api.good.com")), WEB_EGRESS_AUTO_ALLOWLIST_ENABLED="yes")
 	assert "WEB_EGRESS_REVIEW outcome=disabled" in capsys.readouterr().out
