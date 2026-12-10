@@ -5,13 +5,29 @@
   "entry_id": "processed_command_10925_7596840819_approved",
   "issue_number": 10925,
   "metadata": {
+    "branch": "ai/issue-10925",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "README.md",
+      "agents.d/10925-delta-foreign-rerun.md",
+      "changelog.d/10925-delta-foreign-rerun.md",
+      "scripts/ci_cancelled_rerun.py",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_final_ci_failed.sh",
+      "tests/test_review_final_ci.py"
+    ],
+    "issue_number": 10925,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10925",
+    "pr_number": 11084,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11084",
+    "run_attempt": "1",
+    "run_id": "48621063267",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48621063267"
   },
   "run_attempt": 1,
   "run_id": "48621063267",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-10T18:53:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-10T19:36:00Z",
   "workflow": "implement"
 }
