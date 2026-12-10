@@ -207,9 +207,10 @@ describe("forwarding", () => {
 		// Senders give up on the relay after 5 s and send direct; a longer
 		// forward wait would let one alert be delivered twice.
 		expect(FORWARD_TIMEOUT_MS).toBeLessThanOrEqual(4000);
+		expect(FORWARD_TIMEOUT_MS).toBeGreaterThan(0);
 	});
 
-	it("returns 504 with X-Alert-Relay on a Telegram timeout", async () => {
+	it("returns an unmarked 504 on a Telegram timeout so the sender falls back", async () => {
 		const h = harness();
 		h.setTelegram(() => {
 			throw new DOMException(`timed out ${TELEGRAM_API}${SEND_PATH}`, "TimeoutError");
@@ -217,19 +218,32 @@ describe("forwarding", () => {
 		const namespace = fakeNamespace();
 		const response = await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace));
 		expect(response.status).toBe(504);
-		expect(response.headers.get("X-Alert-Relay")).toBe("1");
+		expect(response.headers.get("X-Alert-Relay")).toBeNull();
 		expect(h.logs).toEqual(["ALERT_RELAY forward status=504"]);
 		expect(namespace.appended).toHaveLength(0);
 	});
 
-	it("returns 502 with X-Alert-Relay on a network error and does not log the error message", async () => {
+	it("returns an unmarked 502 on a network error and does not log the error message", async () => {
 		const h = harness();
 		h.setTelegram(() => {
 			throw new TypeError(`fetch failed for ${TELEGRAM_API}${SEND_PATH}`);
 		});
 		const response = await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(fakeNamespace()));
 		expect(response.status).toBe(502);
-		expect(response.headers.get("X-Alert-Relay")).toBe("1");
+		expect(response.headers.get("X-Alert-Relay")).toBeNull();
+		expect(h.logs).toEqual(["ALERT_RELAY forward status=502"]);
+	});
+
+	it("returns an unmarked 502 and never forwards when the request body cannot be read", async () => {
+		const h = harness();
+		const request = sendRequest({ "X-Alert-Source": SELF });
+		Object.defineProperty(request, "arrayBuffer", {
+			value: () => Promise.reject(new TypeError("body read failed")),
+		});
+		const response = await h.handler(request, env(fakeNamespace()));
+		expect(response.status).toBe(502);
+		expect(response.headers.get("X-Alert-Relay")).toBeNull();
+		expect(h.calls).toHaveLength(0);
 		expect(h.logs).toEqual(["ALERT_RELAY forward status=502"]);
 	});
 });

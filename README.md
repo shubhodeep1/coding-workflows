@@ -3095,8 +3095,11 @@ Phase 2 (below) routes the pipeline senders through it.
 - Forward: only `POST /bot<token>/sendMessage` is routed; anything else is a
   404. The body and content type go to api.telegram.org unchanged (4 s
   timeout; the `X-Alert-*` headers are not forwarded) and Telegram's status and
-  body come back unchanged. A timeout returns 504 and a network error 502.
-  Every response carries `X-Alert-Relay: 1`.
+  body come back unchanged. A timeout returns 504 and a network error or an
+  unreadable request body 502. Every response carries `X-Alert-Relay: 1`
+  except those relay-made 502/504 replies, which are unmarked so the sender
+  sends direct (a late Telegram delivery after a timeout can then duplicate the
+  alert, which beats losing it).
 - Capture is fail closed (#10943, security finding #10898). A record is
   written only when all of these hold, in this order: Telegram answered 200
   with `ok:true`; the path token matches `^(\d{1,20}):[A-Za-z0-9_-]{20,}$`

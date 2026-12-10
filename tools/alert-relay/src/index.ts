@@ -9,10 +9,13 @@
  * - `X-Alert-Level: DEBUG|WARNING|ERROR|CRITICAL|REPORT` (optional)
  * - `X-Alert-Run-Url: https://github.com/<owner/repo>/actions/runs/<id>` (optional)
  *
- * Every response carries `X-Alert-Relay: 1`. Anything other than the one
- * route is a 404. The request is forwarded to api.telegram.org (4 s timeout)
- * and Telegram's status and body are returned as they are. Forwarding never
- * depends on the capture gate below.
+ * Every response carries `X-Alert-Relay: 1` except the relay's own 502/504
+ * replies sent before Telegram answered (request body unreadable, fetch
+ * rejected, forward timeout): those are left unmarked so the sender falls back
+ * to its direct api.telegram.org call instead of losing the alert. Anything
+ * other than the one route is a 404. The request is forwarded to
+ * api.telegram.org (4 s timeout) and Telegram's status and body are returned
+ * as they are. Forwarding never depends on the capture gate below.
  *
  * Capture gate (fail closed, #10943 / security finding #10898). One
  * alert_inbox.v2 record is appended to the AlertBuffer Durable Object, which
@@ -86,9 +89,11 @@ export const REGISTRY_TIMEOUT_MS = 5000;
  * Must stay below every sender's 5 s relay timeout (`--max-time 5` in
  * scripts/tg_helpers.sh, scripts/gh_helpers.sh,
  * scripts/implement_handle_guard_block.sh and the inline workflow senders;
- * RELAY_TIMEOUT in tools/runner_scaler/runner_scaler/alerts.py). The marked
- * reply (Telegram's answer or the 504) must reach the sender before it falls
- * back to a direct send, or the alert is delivered twice.
+ * RELAY_TIMEOUT in tools/runner_scaler/runner_scaler/alerts.py), so Telegram's
+ * marked answer reaches the sender before it gives up and sends direct (else
+ * the alert is delivered twice). The relay's own 504 on this timeout is
+ * unmarked, so the sender then sends direct: a late Telegram delivery can
+ * duplicate the alert, which is preferred over losing it.
  */
 export const FORWARD_TIMEOUT_MS = 4000;
 export const MESSAGE_MAX_BYTES = 4000;
@@ -152,19 +157,23 @@ export interface CaptureAllowEntry {
 	chatIds: Set<string>;
 }
 
-function relayResponse(status: number, body: BodyInit | null, contentType: string | null): Response
+function relayResponse(status: number, body: BodyInit | null, contentType: string | null, final: boolean = true): Response
 {
 	const headers = new Headers();
 	if (contentType) {
 		headers.set("content-type", contentType);
 	}
-	headers.set(RELAY_HEADER, "1");
+	// Unmarked (final=false) only for the relay's own failures before Telegram
+	// answered, so the sender runs its direct fallback.
+	if (final) {
+		headers.set(RELAY_HEADER, "1");
+	}
 	return new Response(NULL_BODY_STATUSES.has(status) ? null : body, { status, headers });
 }
 
-function relayError(status: number, description: string): Response
+function relayError(status: number, description: string, final: boolean = true): Response
 {
-	return relayResponse(status, JSON.stringify({ ok: false, error_code: status, description }), "application/json");
+	return relayResponse(status, JSON.stringify({ ok: false, error_code: status, description }), "application/json", final);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown>
@@ -645,7 +654,8 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			requestBytes = new Uint8Array(await request.arrayBuffer());
 		} catch {
 			deps.log("ALERT_RELAY forward status=502");
-			return relayError(502, "Bad Gateway");
+			// Nothing was forwarded: unmarked, so the sender sends direct.
+			return relayError(502, "Bad Gateway", false);
 		}
 		const forwardHeaders: Record<string, string> = {};
 		const contentType = request.headers.get("content-type");
@@ -666,7 +676,8 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			const name = isPlainObject(error) || error instanceof Error ? (error as { name?: unknown }).name : undefined;
 			const status = name === "TimeoutError" || name === "AbortError" ? 504 : 502;
 			deps.log(`ALERT_RELAY forward status=${status}`);
-			return status === 504 ? relayError(504, "Gateway Timeout") : relayError(502, "Bad Gateway");
+			// Unmarked: Telegram gave no answer, so the sender sends direct.
+			return status === 504 ? relayError(504, "Gateway Timeout", false) : relayError(502, "Bad Gateway", false);
 		}
 		const status = upstream.status;
 		let response: Response;
