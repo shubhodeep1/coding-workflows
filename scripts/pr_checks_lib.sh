@@ -1507,6 +1507,17 @@ _pr_head_ci_runs_pending()
 # wiring check above (§14/§15 API hygiene): 0 calls when the freshness side
 # channel covers <sha>, else one `GET pulls/<pr>` when no base ref is known
 # plus the helper's own budget (see _pr_final_ci_wiring_behind_update).
+# Delta-foreign re-run (issue #10925): on `dispatch delta_failed`, when
+# FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED (default true; `false` = off, anything
+# else = off with a warning) is on and the newest failed `[delta]` run of the
+# head is at run_attempt 1, `ci_cancelled_rerun.py delta-foreign-rerun` (90 s
+# timeout) re-runs that run's failed jobs when its `final-ci-failed` job wrote
+# the deferral notice: one attempt-1 jobs GET, one annotations GET, one
+# `rerun-failed-jobs` POST and, when refused, one run GET. `posted` or
+# `in_flight` answer PR_FINAL_CI_OUTCOME=exists, PR_FINAL_CI_REASON=in_flight
+# with no dispatch; anything else dispatches as below. One
+# `REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN pr= head= run= outcome=posted|in_flight|skip
+# [reason=]` line per delta_failed decision.
 # Fail-open: a failed
 # read dispatches anyway, because a duplicate run is harmless and a missing
 # run blocks the merge (the required `lint` check never appears).
@@ -1599,6 +1610,61 @@ _pr_ensure_final_ci()
 			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=read_failed action=dispatch"
 			;;
 	esac
+	# Delta-foreign re-run (issue #10925): a failed delta run whose in-run
+	# `final-ci-failed` job found every failing test passing on the base wrote
+	# a fixed notice instead of a marker (GitHub refuses to re-run a run that
+	# is still in progress). Its failed jobs are re-run once here, at attempt
+	# 1 only, instead of dispatching the full suite; anything else falls
+	# through to the full run below.
+	if [ "${reason}" = "delta_failed" ]; then
+		local final_ci_foreign_switch final_ci_foreign_run="" final_ci_foreign_id="" final_ci_foreign_attempt=""
+		local final_ci_foreign_helper="${BASH_SOURCE[0]%/*}/ci_cancelled_rerun.py" final_ci_foreign_answer="" final_ci_foreign_skip=""
+		final_ci_foreign_switch="$(printf '%s' "${FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+		case "${final_ci_foreign_switch}" in
+			''|true) ;;
+			false) final_ci_foreign_skip="disabled" ;;
+			*)
+				echo "::warning::FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED has an unrecognised value; a failed delta final CI run gets the full run. Use true or false."
+				final_ci_foreign_skip="disabled"
+				;;
+		esac
+		if [ -z "${final_ci_foreign_skip}" ]; then
+			# The newest failed delta run of this head, from the listing above (no API call).
+			final_ci_foreign_run="$(printf '%s' "${runs_json}" | jq -r --arg path ".github/workflows/${wf}" --arg sha "${sha}" '
+				[.workflow_runs[]? | select(type == "object")
+					| select(((.path // "") | split("@") | .[0]) == $path and (.head_sha // "") == $sha)
+					| select((.conclusion // "") == "failure" and ((.display_title // "") | endswith(" [delta]")))]
+				| sort_by((.created_at // "" | tostring), (.id // 0 | tostring)) | last
+				| if type == "object" then "\(.id // "") \(.run_attempt // "")" else "" end' 2>/dev/null | tail -n1)"
+			read -r final_ci_foreign_id final_ci_foreign_attempt <<<"${final_ci_foreign_run}"
+			if ! [[ "${final_ci_foreign_id:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${final_ci_foreign_attempt:-}" =~ ^[1-9][0-9]*$ ]]; then
+				final_ci_foreign_skip="attempt_unknown"
+			elif [ "${final_ci_foreign_attempt}" != "1" ]; then
+				final_ci_foreign_skip="not_attempt_one"
+			elif [ ! -f "${final_ci_foreign_helper}" ]; then
+				final_ci_foreign_skip="helper_missing"
+			fi
+		fi
+		if [ -z "${final_ci_foreign_skip}" ]; then
+			final_ci_foreign_answer="$(PYTHONDONTWRITEBYTECODE=1 timeout 90 python3 "${final_ci_foreign_helper}" delta-foreign-rerun \
+				--repo "${repo}" --run-id "${final_ci_foreign_id}" --pr "${pr}" 2>/dev/null | tail -n1)"
+			case "${final_ci_foreign_answer}" in
+				posted|in_flight)
+					PR_FINAL_CI_OUTCOME="exists"
+					PR_FINAL_CI_REASON="in_flight"
+					echo "REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN pr=${pr} head=${sha} run=${final_ci_foreign_id} outcome=${final_ci_foreign_answer}"
+					echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=exists reason=in_flight"
+					return 0
+					;;
+			esac
+			if [[ "${final_ci_foreign_answer}" =~ ^skip\ reason=([a-z_]+)$ ]]; then
+				final_ci_foreign_skip="${BASH_REMATCH[1]}"
+			else
+				final_ci_foreign_skip="helper_failed"
+			fi
+		fi
+		echo "REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN pr=${pr} head=${sha} run=${final_ci_foreign_id:-none} outcome=skip reason=${final_ci_foreign_skip}"
+	fi
 	if [ -z "${ref}" ]; then
 		pr_json="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${pr}" 2>/dev/null || echo "")"
 		ref="$(printf '%s' "${pr_json}" | jq -r 'if type == "object" then (.head.ref // "") else "" end' 2>/dev/null | tail -n1)"

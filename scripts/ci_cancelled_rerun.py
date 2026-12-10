@@ -118,6 +118,19 @@ delta final CI run failed only on tests the pull request adds or changes, or
 head back to review instead of dispatching the full suite. At most one jobs
 GET, DELTA_OWN_MAX_FAILED_JOBS (4) log GETs and DELTA_OWN_MAX_FILE_PAGES (3)
 `pulls/<n>/files` pages (one when the PR has 100 files or fewer).
+`classify-delta-foreign --repo <o/r> --run-id <id> --pr <n> --changed-files <n>
+--base <ref> [--workflow <file>] [--attempt <n>]` (issue #10925) runs the same
+analysis and, on `foreign_test`, compares the failing tests with the base's
+newest finished push or scheduled run: `rerun tests=<n> base_run=<id>`
+(attempt 1) or `handback tests=<n> base_run=<id>` (attempt 2 or later) when
+every failing test passed there, else `full_run reason=<token>`; the other
+classify-delta-own answers are printed unchanged. Extra reads: one base runs
+listing, one base jobs GET and DELTA_FOREIGN_MAX_BASE_LOGS (4) base log GETs.
+`delta-foreign-rerun --repo <o/r> --run-id <id> --pr <n>` (issue #10925,
+called by _pr_ensure_final_ci in scripts/pr_checks_lib.sh) sends the one
+`rerun-failed-jobs` POST a deferred delta run's `final-ci-failed` notice asks
+for and prints `posted`, `in_flight` or `skip reason=<token>`: one attempt-1
+jobs GET, one annotations GET, the POST, and one run GET when it is refused.
 """
 
 from __future__ import annotations
@@ -865,6 +878,16 @@ def budget_deferral_noticed(repo: str, check_run_id: int, pr_number: int) -> boo
 	One annotations GET (issue #10440 review). Read and shape errors raise
 	ValueError like failure_annotations. Annotation text is never logged.
 	"""
+	return _final_ci_notice_present(repo, check_run_id, BUDGET_DEFERRAL_NOTICE.format(number=pr_number))
+
+
+def _final_ci_notice_present(repo: str, check_run_id: int, expected: str) -> bool:
+	"""True when the check run carries a `notice` annotation whose text is exactly <expected>.
+
+	One annotations GET (budget deferral, issue #10440; delta-foreign re-run,
+	issue #10925). Read and shape errors raise ValueError like
+	failure_annotations. Annotation text is never logged.
+	"""
 	result = subprocess.run(
 		["gh", "api", "-X", "GET", f"repos/{repo}/check-runs/{check_run_id}/annotations",
 			"-f", "per_page=100"],
@@ -880,7 +903,6 @@ def budget_deferral_noticed(repo: str, check_run_id: int, pr_number: int) -> boo
 			not isinstance(item, dict) or not isinstance(item.get("message"), str)
 			or not isinstance(item.get("annotation_level"), str) for item in payload):
 		raise ValueError("annotations_unreadable")
-	expected = BUDGET_DEFERRAL_NOTICE.format(number=pr_number)
 	return any(item["annotation_level"] == "notice" and item["message"].strip() == expected for item in payload)
 
 
@@ -1383,10 +1405,11 @@ def _heal_lib() -> object:
 	return module
 
 
-def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
-	"""Id of the red run that currently decides the base's CI state, else None.
+def _base_ci_runs(repo: str, workflow: str, base: str) -> list[dict]:
+	"""The base's finished push and scheduled runs of <workflow>, oldest first.
 
-	Raises ValueError when the listing cannot be read.
+	One runs listing (the newest 30 completed runs). Cancelled, skipped and
+	neutral runs are left out. Raises ValueError when the listing cannot be read.
 	"""
 	result = subprocess.run(
 		["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/{workflow}/runs",
@@ -1405,6 +1428,26 @@ def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
 		and run.get("head_branch") == base
 		and run.get("conclusion") not in ("cancelled", "skipped", "neutral", "", None)]
 	done.sort(key=lambda run: (str(run.get("updated_at") or run.get("created_at") or ""), str(run.get("created_at") or "")))
+	return done
+
+
+def newest_base_run(repo: str, workflow: str, base: str) -> int | None:
+	"""Id of the base's newest finished push or scheduled run, else None (issue #10925).
+
+	Raises ValueError when the listing cannot be read.
+	"""
+	done = _base_ci_runs(repo, workflow, base)
+	if not done or not positive_number(done[-1].get("id")):
+		return None
+	return int(done[-1]["id"])
+
+
+def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
+	"""Id of the red run that currently decides the base's CI state, else None.
+
+	Raises ValueError when the listing cannot be read.
+	"""
+	done = _base_ci_runs(repo, workflow, base)
 	red = next((run for run in reversed(done) if run.get("conclusion") != "success"), None)
 	if red is None or not positive_number(red.get("id")):
 		return None
@@ -1460,6 +1503,17 @@ def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] 
 	return failed
 
 
+def _job_log_text(repo: str, job_id: int) -> str:
+	"""The job's raw log as text (one log GET). Raises ValueError("log_unreadable")."""
+	result = subprocess.run(
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		capture_output=True, timeout=60, check=False,
+	)
+	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
+		raise ValueError("log_unreadable")
+	return result.stdout.decode("utf-8", errors="replace")
+
+
 def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Pattern | None = None) \
 		-> tuple[set[str], bool]:
 	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable.
@@ -1468,13 +1522,7 @@ def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Patt
 	log, a failure the parser cannot name is present and the list is reported
 	incomplete.
 	"""
-	result = subprocess.run(
-		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
-		capture_output=True, timeout=60, check=False,
-	)
-	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
-		raise ValueError("log_unreadable")
-	text = result.stdout.decode("utf-8", errors="replace")
+	text = _job_log_text(repo, job_id)
 	kept = "\n".join(line for line in text.split("\n") if any(hint in line for hint in INHERITED_LOG_LINE_HINTS))
 	found = heal.extract_failing_tests(kept)
 	names, pairs = list(found.get("names") or []), list(found.get("pairs") or [])
@@ -1688,47 +1736,58 @@ def pr_test_file_changes(repo: str, pr: int, changed_files: int) -> tuple[dict[s
 	return defined, added
 
 
-def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, attempt: int = 1) -> str:
-	"""`own_tests tests=<n>` or `not_own reason=<token>` (see the block comment above)."""
+def _delta_own_detail(repo: str, run_id: int, pr: int, changed_files: int, attempt: int = 1) \
+		-> tuple[str, dict[str, dict], dict[str, set[str]]]:
+	"""(classify_delta_own verdict, failed jobs by name, failing tests by failed job name).
+
+	The two dicts are as far as the analysis got: complete for every failed
+	job whenever the verdict is `not_own reason=foreign_test ...` or
+	`own_tests ...` (classify-delta-foreign, issue #10925, reuses them so the
+	run's own jobs and logs are read once).
+	"""
 	started_at = time.monotonic()
+	failed: dict[str, dict] = {}
+	tests_by_name: dict[str, set[str]] = {}
 	try:
 		try:
-			failed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=("final-ci-failed",), attempt=attempt))
+			listed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=("final-ci-failed",), attempt=attempt))
 		except ValueError:
-			return "not_own reason=jobs_unreadable"
-		if failed is None:
-			return "not_own reason=non_test_failure"
+			return "not_own reason=jobs_unreadable", failed, tests_by_name
+		if listed is None:
+			return "not_own reason=non_test_failure", failed, tests_by_name
+		failed = listed
 		if not failed or len(failed) > DELTA_OWN_MAX_FAILED_JOBS:
-			return "not_own reason=failed_job_count"
+			return "not_own reason=failed_job_count", failed, tests_by_name
 		heal = _heal_lib()
 		if heal is None:
-			return "not_own reason=parser_unavailable"
+			return "not_own reason=parser_unavailable", failed, tests_by_name
 		tests_by_job: list[set[str]] = []
-		for job in failed.values():
+		for job_name, job in failed.items():
 			if time.monotonic() - started_at > DELTA_OWN_READ_START_LIMIT_SECONDS:
-				return "not_own reason=time_budget"
+				return "not_own reason=time_budget", failed, tests_by_name
 			try:
 				tests, complete = job_failing_tests(repo, int(job["id"]), heal, unexplained=DELTA_OWN_UNEXPLAINED)
 			except ValueError:
-				return "not_own reason=log_unreadable"
+				return "not_own reason=log_unreadable", failed, tests_by_name
 			if not tests:
 				# A job whose only failed step is not a test step is a non-test
 				# failure (lint, build, setup); a test step naming no test is `no_tests`.
 				# ci.yml's "Select the delta tests" step selects but runs no tests.
 				delta_own_failed_step = _single_failed_step(job).lower()
 				if "test" not in delta_own_failed_step or delta_own_failed_step.startswith("select "):
-					return "not_own reason=non_test_failure"
-				return "not_own reason=no_tests"
+					return "not_own reason=non_test_failure", failed, tests_by_name
+				return "not_own reason=no_tests", failed, tests_by_name
 			if not complete:
-				return "not_own reason=tests_incomplete"
+				return "not_own reason=tests_incomplete", failed, tests_by_name
 			tests_by_job.append(tests)
+			tests_by_name[job_name] = tests
 		try:
 			defined, added = pr_test_file_changes(repo, pr, changed_files)
 		except ValueError as exc:
 			reason = str(exc)
 			if reason not in ("too_many_files", "files_unreadable", "patch_unavailable"):
 				reason = "files_unreadable"
-			return f"not_own reason={reason}"
+			return f"not_own reason={reason}", failed, tests_by_name
 		defined_anywhere = set().union(*defined.values()) if defined else set()
 		total = 0
 		for tests in tests_by_job:
@@ -1746,12 +1805,17 @@ def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, atte
 				elif bare and (bare in defined_anywhere or bare in own_pair_names):
 					continue
 				name = DELTA_OWN_NAME_UNSAFE.sub("", test)[:120]
-				return f"not_own reason=foreign_test name={name}"
+				return f"not_own reason=foreign_test name={name}", failed, tests_by_name
 			# A pytest line yields a name and a file::name pair for one test; count it once.
 			total += len({test for test in tests if "::" in test}) or len(tests)
 	except (OSError, subprocess.TimeoutExpired):
-		return "not_own reason=read_failed"
-	return f"own_tests tests={total}"
+		return "not_own reason=read_failed", failed, tests_by_name
+	return f"own_tests tests={total}", failed, tests_by_name
+
+
+def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, attempt: int = 1) -> str:
+	"""`own_tests tests=<n>` or `not_own reason=<token>` (see the block comment above)."""
+	return _delta_own_detail(repo, run_id, pr, changed_files, attempt=attempt)[0]
 
 
 def classify_delta_own_cli(argv: list[str]) -> int:
@@ -1777,6 +1841,280 @@ def classify_delta_own_cli(argv: list[str]) -> int:
 		return 0
 	print(classify_delta_own(values["--repo"], int(values["--run-id"]), int(values["--pr"]),
 		int(values["--changed-files"]), attempt=int(values["--attempt"])))
+	return 0
+
+
+# `classify-delta-foreign` (issue #10925) extends classify-delta-own for
+# scripts/review_final_ci_failed.sh: a failed delta final CI run that failed
+# on a test the pull request does not add or change (`foreign_test`) gets one
+# re-run of its failed jobs instead of the full suite when the base branch's
+# own CI ran every failing test green, and goes back to review when that
+# re-run (attempt 2) fails again.
+#
+# It runs the classify-delta-own analysis in the same process (the run's jobs
+# and logs are read once) and prints exactly one line:
+#   - `own_tests tests=<n>` and every `not_own reason=<token>` other than
+#     `foreign_test` verbatim (the #10916 answers, unchanged);
+#   - `rerun tests=<n> base_run=<id>` on attempt 1 and
+#     `handback tests=<n> base_run=<id>` on attempt 2 or later, when every
+#     check below holds;
+#   - otherwise `full_run reason=<token>`, which keeps today's full run.
+# Checks, in order:
+#   1. The base is a branch with push CI (INHERITED_BASE_PATTERN) and has a
+#      finished push or scheduled run of <workflow> (`base_missing`); the
+#      newest one is used.
+#   2. Each failed job of the run has a job of the same name in that base run,
+#      else the jobs of its matrix family (`_job_family`); none, or only
+#      skipped ones, answer `test_not_in_base`. A matched job that did not
+#      succeed answers `base_red_for_test`. More than
+#      DELTA_FOREIGN_MAX_BASE_LOGS matched jobs answer `test_not_in_base`.
+#   3. Each matched job's log reads (`log_unreadable`); no base log read
+#      starts after DELTA_FOREIGN_READ_START_LIMIT_SECONDS (`time_budget`).
+#   4. Every failing test is named as passed by those logs
+#      (DELTA_FOREIGN_PASS_PATTERNS: the script runner's `PASS <name>`, a JSON
+#      `"status": "pass"` record, pytest or unittest verbose) and never as
+#      failed (`base_red_for_test`); a test with no pass line answers
+#      `test_not_in_base`. A `file::name` id needs that exact pair, or its bare
+#      name passed with no pass line binding that name to another file.
+# Read errors answer `full_run reason=read_failed`.
+# API reads beyond classify-delta-own: one base runs listing, one base jobs
+# GET and at most DELTA_FOREIGN_MAX_BASE_LOGS base log GETs.
+#
+# The re-run itself cannot be requested from inside the run (GitHub refuses
+# to re-run a run that is still in progress, and `final-ci-failed` is part of
+# it). The in-run job writes DELTA_FOREIGN_RERUN_NOTICE as a `::notice::` on
+# the `final-ci-failed` job instead, and `delta-foreign-rerun` sends the
+# `rerun-failed-jobs` POST from _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
+# once the run has finished, at the point that would otherwise dispatch the
+# full run. Keep the text in sync with scripts/review_final_ci_failed.sh.
+DELTA_FOREIGN_MAX_BASE_LOGS = 4
+DELTA_FOREIGN_READ_START_LIMIT_SECONDS = 80
+DELTA_FOREIGN_RERUN_NOTICE = ("The delta final CI run for PR #{number} failed only on tests that pass on its "
+	"base branch; the next final-CI check re-runs its failed jobs once instead of dispatching the full suite.")
+DELTA_FOREIGN_LOG_TIMESTAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z[ \t]?", re.MULTILINE)
+# Each pattern's groups are (file or None, test name); the name drops any
+# `[param]` suffix and class, like workflow_failure_heal.extract_failing_tests.
+DELTA_FOREIGN_PASS_PATTERNS = (
+	re.compile(r"^[ \t]*PASS[ \t]+()(test_[A-Za-z0-9_]{1,160})\b", re.MULTILINE),
+	re.compile(r'"test_name"\s*:\s*"()(test_[A-Za-z0-9_]{1,160})(?:\[[^"\]]{0,200}\])?"\s*,\s*"status"\s*:\s*"pass"'),
+	re.compile(r'"status"\s*:\s*"pass"\s*,\s*"test_name"\s*:\s*"()(test_[A-Za-z0-9_]{1,160})(?:\[[^"\]]{0,200}\])?"'),
+	re.compile(r"^[ \t]*(tests/[A-Za-z0-9_./-]{1,200}\.py)::(?:[A-Za-z_][A-Za-z0-9_]{0,160}::)?"
+		r"(test_[A-Za-z0-9_]{1,160})(?:\[[^\]\n]{0,200}\])?[ \t]+PASSED\b", re.MULTILINE),
+	re.compile(r"^[ \t]*()(test_[A-Za-z0-9_]{1,160}) \([A-Za-z0-9_.]{1,300}\)(?: \.\.\.)? ok[ \t]*$", re.MULTILINE),
+)
+
+
+def job_test_outcomes(repo: str, job_id: int, heal: object) -> tuple[set[str], set[str], set[str]]:
+	"""(passed bare names, passed `file::name` pairs, failing test ids) from one job log read.
+
+	Raises ValueError("log_unreadable"). The log is untrusted text: it is
+	only matched against the bounded patterns above and never printed.
+	"""
+	text = _job_log_text(repo, job_id)
+	cleaned = DELTA_FOREIGN_LOG_TIMESTAMP.sub("", text)
+	passed_bare: set[str] = set()
+	passed_pairs: set[str] = set()
+	for pattern in DELTA_FOREIGN_PASS_PATTERNS:
+		for match in pattern.finditer(cleaned):
+			test_file, name = match.group(1), match.group(2)
+			passed_bare.add(name)
+			if test_file:
+				passed_pairs.add(f"{test_file}::{name}")
+	kept = "\n".join(line for line in text.split("\n") if any(hint in line for hint in INHERITED_LOG_LINE_HINTS))
+	found = heal.extract_failing_tests(kept)
+	failed_ids = set(found.get("names") or []) | set(found.get("pairs") or [])
+	return passed_bare, passed_pairs, failed_ids
+
+
+def _delta_foreign_test_on_base(test: str, passed_bare: set[str], passed_pairs: set[str], failed_ids: set[str]) -> str:
+	""""passed", "red" or "absent" for one failing test id against the base logs."""
+	bare = _delta_own_bare_name(test)
+	if not bare:
+		return "absent"
+	if test in failed_ids or bare in failed_ids or any(item.rsplit("::", 1)[-1] == bare for item in failed_ids):
+		return "red"
+	if "::" in test:
+		pair = f"{test.split('::', 1)[0]}::{bare}"
+		if pair in passed_pairs:
+			return "passed"
+		if bare in passed_bare and not any(item.rsplit("::", 1)[-1] == bare for item in passed_pairs):
+			return "passed"
+		return "absent"
+	return "passed" if bare in passed_bare else "absent"
+
+
+def classify_delta_foreign(repo: str, run_id: int, pr: int, changed_files: int, base: str,
+		workflow: str = "ci.yml", attempt: int = 1) -> str:
+	"""One verdict line (see the block comment above)."""
+	started_at = time.monotonic()
+	verdict, failed, tests_by_name = _delta_own_detail(repo, run_id, pr, changed_files, attempt=attempt)
+	if not verdict.startswith("not_own reason=foreign_test"):
+		return verdict
+	if not failed or set(failed) != set(tests_by_name):
+		return "full_run reason=tests_incomplete"
+	if not INHERITED_BASE_PATTERN.match(base) or ".." in base:
+		return "full_run reason=base_missing"
+	try:
+		try:
+			base_run = newest_base_run(repo, workflow, base)
+		except ValueError:
+			return "full_run reason=base_missing"
+		if base_run is None or base_run == run_id:
+			return "full_run reason=base_missing"
+		try:
+			base_jobs = [job for job in _latest_attempt_jobs(repo, base_run)
+				if job["name"] not in INHERITED_AGGREGATE_JOBS]
+		except ValueError:
+			return "full_run reason=base_missing"
+		matches: dict[str, list[dict]] = {}
+		base_job_ids: list[int] = []
+		for name in failed:
+			matched = [job for job in base_jobs if job["name"] == name] \
+				or [job for job in base_jobs if _job_family(job["name"]) == _job_family(name)]
+			matched = [job for job in matched if job["conclusion"] != "skipped"]
+			if not matched:
+				return "full_run reason=test_not_in_base"
+			if any(job["conclusion"] != "success" for job in matched):
+				return "full_run reason=base_red_for_test"
+			matches[name] = matched
+			for job in matched:
+				if int(job["id"]) not in base_job_ids:
+					base_job_ids.append(int(job["id"]))
+		if len(base_job_ids) > DELTA_FOREIGN_MAX_BASE_LOGS:
+			return "full_run reason=test_not_in_base"
+		heal = _heal_lib()
+		if heal is None:
+			return "full_run reason=read_failed"
+		outcomes: dict[int, tuple[set[str], set[str], set[str]]] = {}
+		total = 0
+		for name, tests in tests_by_name.items():
+			passed_bare: set[str] = set()
+			passed_pairs: set[str] = set()
+			failed_ids: set[str] = set()
+			for job in matches[name]:
+				job_id = int(job["id"])
+				if job_id not in outcomes:
+					if time.monotonic() - started_at > DELTA_FOREIGN_READ_START_LIMIT_SECONDS:
+						return "full_run reason=time_budget"
+					try:
+						outcomes[job_id] = job_test_outcomes(repo, job_id, heal)
+					except ValueError:
+						return "full_run reason=log_unreadable"
+				passed_bare |= outcomes[job_id][0]
+				passed_pairs |= outcomes[job_id][1]
+				failed_ids |= outcomes[job_id][2]
+			states = {_delta_foreign_test_on_base(test, passed_bare, passed_pairs, failed_ids) for test in tests}
+			if "red" in states:
+				return "full_run reason=base_red_for_test"
+			if "absent" in states:
+				return "full_run reason=test_not_in_base"
+			# A pytest line yields a name and a file::name pair for one test; count it once.
+			total += len({test for test in tests if "::" in test}) or len(tests)
+	except (OSError, subprocess.TimeoutExpired):
+		return "full_run reason=read_failed"
+	if attempt <= 1:
+		return f"rerun tests={total} base_run={base_run}"
+	return f"handback tests={total} base_run={base_run}"
+
+
+def classify_delta_foreign_cli(argv: list[str]) -> int:
+	"""`classify-delta-foreign --repo <o/r> --run-id <id> --pr <n> --changed-files <n> --base <ref>
+	[--workflow <file>] [--attempt <n>]`.
+
+	Prints one line, the classify_delta_foreign verdict, and returns 0. Bad
+	arguments print `full_run reason=invalid_input`. A base ref outside
+	INHERITED_BASE_PATTERN is accepted here and answers `base_missing` after
+	the delta-own analysis.
+	"""
+	values = {"--repo": "", "--run-id": "", "--pr": "", "--changed-files": "", "--base": "",
+		"--workflow": "ci.yml", "--attempt": "1"}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("full_run reason=invalid_input")
+			return 0
+		values[flag] = args.pop(0)
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--run-id"]) \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--pr"]) \
+			or not re.fullmatch(r"[0-9]{1,5}", values["--changed-files"]) \
+			or not re.fullmatch(r"[1-9][0-9]{0,3}", values["--attempt"]) \
+			or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", values["--base"]) or values["--base"].startswith("-") \
+			or not INHERITED_WORKFLOW_PATTERN.match(values["--workflow"]) or ".." in values["--workflow"]:
+		print("full_run reason=invalid_input")
+		return 0
+	print(classify_delta_foreign(values["--repo"], int(values["--run-id"]), int(values["--pr"]),
+		int(values["--changed-files"]), values["--base"], workflow=values["--workflow"],
+		attempt=int(values["--attempt"])))
+	return 0
+
+
+def delta_foreign_rerun(repo: str, run_id: int, pr: int) -> str:
+	"""`posted`, `in_flight` or `skip reason=<token>` (issue #10925).
+
+	Sends the one `rerun-failed-jobs` POST a failed delta final CI run was
+	deferred to: only when attempt 1's `final-ci-failed` job succeeded and
+	carries DELTA_FOREIGN_RERUN_NOTICE for <pr>. A refused POST answers
+	`in_flight` when one run GET shows the run running again or at attempt 2
+	or later (another caller re-ran it), else `skip reason=refused`.
+	API calls: one attempt-1 jobs GET, one annotations GET, one POST, and one
+	run GET only when the POST is refused.
+	"""
+	try:
+		try:
+			jobs = list_run_jobs(repo, run_id, attempt=1)
+		except ValueError:
+			return "skip reason=jobs_unreadable"
+		final_jobs = [job for job in jobs if job["name"] == FINAL_CI_FAILED_JOB_NAME and job["conclusion"] == "success"]
+		if len(final_jobs) != 1:
+			return "skip reason=no_final_ci_job"
+		check_run_id = int(CHECK_RUN_URL_PATTERN.search(final_jobs[0]["check_run_url"])[1])
+		try:
+			noticed = _final_ci_notice_present(repo, check_run_id, DELTA_FOREIGN_RERUN_NOTICE.format(number=pr))
+		except ValueError:
+			return "skip reason=annotations_unreadable"
+		if not noticed:
+			return "skip reason=no_notice"
+		if rerun_failed_jobs(repo, run_id):
+			return "posted"
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+		if result.returncode != 0:
+			return "skip reason=refused"
+		try:
+			run = json.loads(result.stdout)
+		except ValueError:
+			return "skip reason=refused"
+		if not isinstance(run, dict):
+			return "skip reason=refused"
+		attempt = run.get("run_attempt")
+		if (isinstance(run.get("status"), str) and run["status"] != "completed") \
+				or (type(attempt) is int and attempt >= 2):
+			return "in_flight"
+		return "skip reason=refused"
+	except (OSError, subprocess.TimeoutExpired):
+		return "skip reason=read_failed"
+
+
+def delta_foreign_rerun_cli(argv: list[str]) -> int:
+	"""`delta-foreign-rerun --repo <o/r> --run-id <id> --pr <n>`: prints the delta_foreign_rerun answer."""
+	values = {"--repo": "", "--run-id": "", "--pr": ""}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("skip reason=invalid_input")
+			return 0
+		values[flag] = args.pop(0)
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--run-id"]) \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--pr"]):
+		print("skip reason=invalid_input")
+		return 0
+	print(delta_foreign_rerun(values["--repo"], int(values["--run-id"]), int(values["--pr"])))
 	return 0
 
 
@@ -3288,6 +3626,10 @@ def main() -> None:
 		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-delta-own"]:
 		raise SystemExit(classify_delta_own_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-delta-foreign"]:
+		raise SystemExit(classify_delta_foreign_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["delta-foreign-rerun"]:
+		raise SystemExit(delta_foreign_rerun_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["review-dead-pr"]:
 		raise SystemExit(review_dead_pr_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
