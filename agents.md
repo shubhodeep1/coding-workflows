@@ -7314,6 +7314,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/sync-claude-live-copies.yml
 .github/workflows/sync_ai_labels.yml
 .github/workflows/test-and-mark-stable.yml
+.github/workflows/tg_group_pool.yml
 .github/workflows/unblock_judge.yml
 .github/workflows/unblock_judge_dispatch.yml
 .github/workflows/update_workflows.yml
