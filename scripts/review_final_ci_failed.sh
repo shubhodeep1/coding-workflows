@@ -165,16 +165,20 @@
 # above calls `ci_cancelled_rerun.py classify-delta-foreign --base <base ref>`
 # (150 s timeout) instead of classify-delta-own. Its #10916 answers are
 # handled as above. On `foreign_test` it compares the failing tests with the
-# base's newest finished push or scheduled CI run:
+# base's newest finished push or scheduled CI run, which must be green (a
+# green full-suite run vouches for every test; see classify-delta-foreign):
 #   - `rerun` (attempt 1, every failing test passed there): no marker and no
 #     dispatch; the job writes the fixed `::notice::` that
 #     DELTA_FOREIGN_RERUN_NOTICE in ci_cancelled_rerun.py holds and logs
 #       REVIEW_FINAL_CI_DELTA_FOREIGN pr=<n> head=<sha> outcome=rerun base_run=<id> tests=<n>
 #     and the terminal `outcome=delta_foreign_rerun_deferred`. GitHub refuses
 #     to re-run a run that is still in progress, so the re-run of the failed
-#     jobs is sent by _pr_ensure_final_ci (scripts/pr_checks_lib.sh) once the
-#     run has finished, where it would otherwise dispatch the full run.
-#   - `handback` (attempt 2 or later, the same check): logs
+#     jobs is sent by _pr_final_ci_delta_foreign_rerun (scripts/pr_checks_lib.sh)
+#     once the run has finished: from _pr_ensure_final_ci, where it would
+#     otherwise dispatch the full run, and from the merge-lease eligibility
+#     check, before it would revoke the head with `final_ci_failed`.
+#   - `handback` (attempt 2 or later, the same check, and every failing test
+#     also failed on attempt 1, else `full_run reason=tests_changed`): logs
 #     `REVIEW_FINAL_CI_DELTA_FOREIGN ... outcome=handback base_run=<id> tests=<n>`
 #     and `outcome=delta_foreign_handback tests=<n>`, then takes the normal
 #     hand-back (failed marker, review dispatch; a marker that cannot be

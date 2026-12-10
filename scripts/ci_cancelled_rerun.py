@@ -121,13 +121,16 @@ GET, DELTA_OWN_MAX_FAILED_JOBS (4) log GETs and DELTA_OWN_MAX_FILE_PAGES (3)
 `classify-delta-foreign --repo <o/r> --run-id <id> --pr <n> --changed-files <n>
 --base <ref> [--workflow <file>] [--attempt <n>]` (issue #10925) runs the same
 analysis and, on `foreign_test`, compares the failing tests with the base's
-newest finished push or scheduled run: `rerun tests=<n> base_run=<id>`
-(attempt 1) or `handback tests=<n> base_run=<id>` (attempt 2 or later) when
-every failing test passed there, else `full_run reason=<token>`; the other
-classify-delta-own answers are printed unchanged. Extra reads: one base runs
-listing, one base jobs GET and DELTA_FOREIGN_MAX_BASE_LOGS (4) base log GETs.
+newest finished push or scheduled run, which must be green: `rerun tests=<n>
+base_run=<id>` (attempt 1) or `handback tests=<n> base_run=<id>` (attempt 2 or
+later, every failing test also failed on attempt 1) when every failing test
+passed there, else `full_run reason=<token>`; the other classify-delta-own
+answers are printed unchanged. Extra reads: one base runs listing, one base
+jobs GET, at most DELTA_FOREIGN_MAX_BASE_LOGS (4) base log GETs (none for a
+full-suite base) and, on attempt 2 or later, one attempt-1 jobs GET and at
+most 4 attempt-1 log GETs.
 `delta-foreign-rerun --repo <o/r> --run-id <id> --pr <n>` (issue #10925,
-called by _pr_ensure_final_ci in scripts/pr_checks_lib.sh) sends the one
+called by _pr_final_ci_delta_foreign_rerun in scripts/pr_checks_lib.sh) sends the one
 `rerun-failed-jobs` POST a deferred delta run's `final-ci-failed` notice asks
 for and prints `posted`, `in_flight` or `skip reason=<token>`: one attempt-1
 jobs GET, one annotations GET, the POST, and one run GET when it is refused.
@@ -1431,15 +1434,15 @@ def _base_ci_runs(repo: str, workflow: str, base: str) -> list[dict]:
 	return done
 
 
-def newest_base_run(repo: str, workflow: str, base: str) -> int | None:
-	"""Id of the base's newest finished push or scheduled run, else None (issue #10925).
+def newest_base_run(repo: str, workflow: str, base: str) -> dict | None:
+	"""The base's newest finished push or scheduled run (the listing's run object), else None (issue #10925).
 
 	Raises ValueError when the listing cannot be read.
 	"""
 	done = _base_ci_runs(repo, workflow, base)
 	if not done or not positive_number(done[-1].get("id")):
 		return None
-	return int(done[-1]["id"])
+	return done[-1]
 
 
 def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
@@ -1862,23 +1865,39 @@ def classify_delta_own_cli(argv: list[str]) -> int:
 # Checks, in order:
 #   1. The base is a branch with push CI (INHERITED_BASE_PATTERN) and has a
 #      finished push or scheduled run of <workflow> (`base_missing`); the
-#      newest one is used.
-#   2. Each failed job of the run has a job of the same name in that base run,
-#      else the jobs of its matrix family (`_job_family`); none, or only
-#      skipped ones, answer `test_not_in_base`. A matched job that did not
-#      succeed answers `base_red_for_test`. More than
-#      DELTA_FOREIGN_MAX_BASE_LOGS matched jobs answer `test_not_in_base`.
-#   3. Each matched job's log reads (`log_unreadable`); no base log read
+#      newest one is used, and it must have concluded `success` (`base_red`:
+#      a red or missing base keeps the full run).
+#   2. Full-suite base: when that run is scheduled, or no job of the delta
+#      selection (DELTA_FOREIGN_DELTA_JOB_PREFIX) ran in it, it ran the full
+#      suite, which runs every test file (tests/test_ci_wires_every_test_file.py).
+#      Its CI pytest calls use `-q`, which names no passing test, so its green
+#      result is the evidence: every non-skipped job must have succeeded
+#      (`base_red_for_test`) and at least one must have run
+#      (`test_not_in_base`). A `foreign_test` is defined on a line the pull
+#      request does not change, so the base has it. No base log is read.
+#   3. Otherwise (a push run that ran only the delta selection), each failed
+#      job of the run has a non-skipped job of the same name in that base run,
+#      else the non-skipped jobs of its matrix family (`_job_family`); none
+#      answers `test_not_in_base`. A matched job that did not succeed answers
+#      `base_red_for_test`. More than DELTA_FOREIGN_MAX_BASE_LOGS matched jobs
+#      answer `test_not_in_base`.
+#   4. Each matched job's log reads (`log_unreadable`); no base log read
 #      starts after DELTA_FOREIGN_READ_START_LIMIT_SECONDS (`time_budget`).
-#   4. Every failing test is named as passed by those logs
+#   5. Every failing test is named as passed by those logs
 #      (DELTA_FOREIGN_PASS_PATTERNS: the script runner's `PASS <name>`, a JSON
 #      `"status": "pass"` record, pytest or unittest verbose) and never as
 #      failed (`base_red_for_test`); a test with no pass line answers
 #      `test_not_in_base`. A `file::name` id needs that exact pair, or its bare
 #      name passed with no pass line binding that name to another file.
+#   6. On attempt 2 or later, every failing test must also have failed on
+#      attempt 1 of the same run ("fails again on the same tests"); a new
+#      failing test answers `tests_changed`. Attempt 1's failed jobs and logs
+#      are read again for this (one jobs GET and at most
+#      DELTA_OWN_MAX_FAILED_JOBS log GETs, attempt 2 or later only).
 # Read errors answer `full_run reason=read_failed`.
 # API reads beyond classify-delta-own: one base runs listing, one base jobs
-# GET and at most DELTA_FOREIGN_MAX_BASE_LOGS base log GETs.
+# GET and at most DELTA_FOREIGN_MAX_BASE_LOGS base log GETs (none for a
+# full-suite base), plus the attempt-1 reads of check 6.
 #
 # The re-run itself cannot be requested from inside the run (GitHub refuses
 # to re-run a run that is still in progress, and `final-ci-failed` is part of
@@ -1886,8 +1905,11 @@ def classify_delta_own_cli(argv: list[str]) -> int:
 # the `final-ci-failed` job instead, and `delta-foreign-rerun` sends the
 # `rerun-failed-jobs` POST from _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
 # once the run has finished, at the point that would otherwise dispatch the
-# full run. Keep the text in sync with scripts/review_final_ci_failed.sh.
+# full run, and from the merge-lease eligibility check, so a lease holder is
+# not revoked while its deferred re-run is still unsent. Keep the text in
+# sync with scripts/review_final_ci_failed.sh.
 DELTA_FOREIGN_MAX_BASE_LOGS = 4
+DELTA_FOREIGN_DELTA_JOB_PREFIX = "tests-main-delta"
 DELTA_FOREIGN_READ_START_LIMIT_SECONDS = 80
 DELTA_FOREIGN_RERUN_NOTICE = ("The delta final CI run for PR #{number} failed only on tests that pass on its "
 	"base branch; the next final-CI check re-runs its failed jobs once instead of dispatching the full suite.")
@@ -1943,6 +1965,33 @@ def _delta_foreign_test_on_base(test: str, passed_bare: set[str], passed_pairs: 
 	return "passed" if bare in passed_bare else "absent"
 
 
+def _delta_foreign_attempt_one_tests(repo: str, run_id: int, heal: object, started_at: float) -> set[str] | str:
+	"""Failing test ids of attempt 1 of the run (every failed job), else a `full_run` reason token.
+
+	One jobs GET and at most DELTA_OWN_MAX_FAILED_JOBS log GETs (issue #10925,
+	check 6). A failed job list the parser cannot name completely answers
+	`tests_changed`, so only a fully named attempt 1 can vouch for attempt 2.
+	"""
+	try:
+		listed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=(FINAL_CI_FAILED_JOB_NAME,), attempt=1))
+	except ValueError:
+		return "log_unreadable"
+	if not listed or len(listed) > DELTA_OWN_MAX_FAILED_JOBS:
+		return "tests_changed"
+	found: set[str] = set()
+	for job in listed.values():
+		if time.monotonic() - started_at > DELTA_FOREIGN_READ_START_LIMIT_SECONDS:
+			return "time_budget"
+		try:
+			tests, complete = job_failing_tests(repo, int(job["id"]), heal, unexplained=DELTA_OWN_UNEXPLAINED)
+		except ValueError:
+			return "log_unreadable"
+		if not tests or not complete:
+			return "tests_changed"
+		found |= tests
+	return found
+
+
 def classify_delta_foreign(repo: str, run_id: int, pr: int, changed_files: int, base: str,
 		workflow: str = "ci.yml", attempt: int = 1) -> str:
 	"""One verdict line (see the block comment above)."""
@@ -1956,60 +2005,86 @@ def classify_delta_foreign(repo: str, run_id: int, pr: int, changed_files: int, 
 		return "full_run reason=base_missing"
 	try:
 		try:
-			base_run = newest_base_run(repo, workflow, base)
+			base_info = newest_base_run(repo, workflow, base)
 		except ValueError:
 			return "full_run reason=base_missing"
-		if base_run is None or base_run == run_id:
+		if base_info is None or int(base_info["id"]) == run_id:
 			return "full_run reason=base_missing"
+		base_run = int(base_info["id"])
+		# A red base keeps the full run (issue #10925: "main's run is red or missing").
+		if base_info.get("conclusion") != "success":
+			return "full_run reason=base_red"
 		try:
 			base_jobs = [job for job in _latest_attempt_jobs(repo, base_run)
 				if job["name"] not in INHERITED_AGGREGATE_JOBS]
 		except ValueError:
 			return "full_run reason=base_missing"
-		matches: dict[str, list[dict]] = {}
-		base_job_ids: list[int] = []
-		for name in failed:
-			matched = [job for job in base_jobs if job["name"] == name] \
-				or [job for job in base_jobs if _job_family(job["name"]) == _job_family(name)]
-			matched = [job for job in matched if job["conclusion"] != "skipped"]
-			if not matched:
-				return "full_run reason=test_not_in_base"
-			if any(job["conclusion"] != "success" for job in matched):
-				return "full_run reason=base_red_for_test"
-			matches[name] = matched
-			for job in matched:
-				if int(job["id"]) not in base_job_ids:
-					base_job_ids.append(int(job["id"]))
-		if len(base_job_ids) > DELTA_FOREIGN_MAX_BASE_LOGS:
-			return "full_run reason=test_not_in_base"
+		ran_jobs = [job for job in base_jobs if job["conclusion"] != "skipped"]
 		heal = _heal_lib()
 		if heal is None:
 			return "full_run reason=read_failed"
-		outcomes: dict[int, tuple[set[str], set[str], set[str]]] = {}
 		total = 0
-		for name, tests in tests_by_name.items():
-			passed_bare: set[str] = set()
-			passed_pairs: set[str] = set()
-			failed_ids: set[str] = set()
-			for job in matches[name]:
-				job_id = int(job["id"])
-				if job_id not in outcomes:
-					if time.monotonic() - started_at > DELTA_FOREIGN_READ_START_LIMIT_SECONDS:
-						return "full_run reason=time_budget"
-					try:
-						outcomes[job_id] = job_test_outcomes(repo, job_id, heal)
-					except ValueError:
-						return "full_run reason=log_unreadable"
-				passed_bare |= outcomes[job_id][0]
-				passed_pairs |= outcomes[job_id][1]
-				failed_ids |= outcomes[job_id][2]
-			states = {_delta_foreign_test_on_base(test, passed_bare, passed_pairs, failed_ids) for test in tests}
-			if "red" in states:
-				return "full_run reason=base_red_for_test"
-			if "absent" in states:
+		full_suite = base_info.get("event") == "schedule" \
+			or not any(job["name"].startswith(DELTA_FOREIGN_DELTA_JOB_PREFIX) for job in ran_jobs)
+		if full_suite:
+			# Check 2: a green full-suite run vouches for every test it runs.
+			if not ran_jobs:
 				return "full_run reason=test_not_in_base"
-			# A pytest line yields a name and a file::name pair for one test; count it once.
-			total += len({test for test in tests if "::" in test}) or len(tests)
+			if any(job["conclusion"] != "success" for job in ran_jobs):
+				return "full_run reason=base_red_for_test"
+			for tests in tests_by_name.values():
+				# A pytest line yields a name and a file::name pair for one test; count it once.
+				total += len({test for test in tests if "::" in test}) or len(tests)
+		else:
+			matches: dict[str, list[dict]] = {}
+			base_job_ids: list[int] = []
+			for name in failed:
+				# Skipped jobs are dropped first, so a skipped same-name job
+				# does not hide its matrix family.
+				matched = [job for job in ran_jobs if job["name"] == name] \
+					or [job for job in ran_jobs if _job_family(job["name"]) == _job_family(name)]
+				if not matched:
+					return "full_run reason=test_not_in_base"
+				if any(job["conclusion"] != "success" for job in matched):
+					return "full_run reason=base_red_for_test"
+				matches[name] = matched
+				for job in matched:
+					if int(job["id"]) not in base_job_ids:
+						base_job_ids.append(int(job["id"]))
+			if len(base_job_ids) > DELTA_FOREIGN_MAX_BASE_LOGS:
+				return "full_run reason=test_not_in_base"
+			outcomes: dict[int, tuple[set[str], set[str], set[str]]] = {}
+			for name, tests in tests_by_name.items():
+				passed_bare: set[str] = set()
+				passed_pairs: set[str] = set()
+				failed_ids: set[str] = set()
+				for job in matches[name]:
+					job_id = int(job["id"])
+					if job_id not in outcomes:
+						if time.monotonic() - started_at > DELTA_FOREIGN_READ_START_LIMIT_SECONDS:
+							return "full_run reason=time_budget"
+						try:
+							outcomes[job_id] = job_test_outcomes(repo, job_id, heal)
+						except ValueError:
+							return "full_run reason=log_unreadable"
+					passed_bare |= outcomes[job_id][0]
+					passed_pairs |= outcomes[job_id][1]
+					failed_ids |= outcomes[job_id][2]
+				states = {_delta_foreign_test_on_base(test, passed_bare, passed_pairs, failed_ids) for test in tests}
+				if "red" in states:
+					return "full_run reason=base_red_for_test"
+				if "absent" in states:
+					return "full_run reason=test_not_in_base"
+				# A pytest line yields a name and a file::name pair for one test; count it once.
+				total += len({test for test in tests if "::" in test}) or len(tests)
+		if attempt > 1:
+			# Check 6: hand back only when attempt 2 fails again on tests that
+			# already failed on attempt 1; anything new keeps the full run.
+			first = _delta_foreign_attempt_one_tests(repo, run_id, heal, started_at)
+			if isinstance(first, str):
+				return f"full_run reason={first}"
+			if not set().union(*tests_by_name.values()) <= first:
+				return "full_run reason=tests_changed"
 	except (OSError, subprocess.TimeoutExpired):
 		return "full_run reason=read_failed"
 	if attempt <= 1:
