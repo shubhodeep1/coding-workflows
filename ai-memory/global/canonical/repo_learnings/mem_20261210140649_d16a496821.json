@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Edits to mode-plan-audit and mode-judge-unblock touched both the _templates source and the rendered prompt. Tests such as tests/test_plan_audit_prompt_contract.py guard the contract. Editing only one copy will cause drift or CI failures.",
+  "fingerprint": "e530d3ab868bfcb2cc242685837e3b574602f2298920cfb1f85f66e0a99736d5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48561758972",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48561758972",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10848",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10865",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10877",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11019",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11020",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10868",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10880",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11025"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261210140649_d16a496821",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Prompt changes must be made in both prompts/_templates/<mode>.txt and the rendered prompts/<mode>.txt, with a prompt-contract test covering them.",
+  "timestamps": {
+    "created_at": "2026-12-10T14:06:49Z",
+    "promoted_at": "2026-12-10T14:07:27Z",
+    "superseded_at": null
+  }
+}
