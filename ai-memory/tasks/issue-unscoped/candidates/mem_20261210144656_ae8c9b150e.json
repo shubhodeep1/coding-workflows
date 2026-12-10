@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:5023-5097 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: When CLARIFY_NEG_CREDIT_SECS is already at its 600 s cap, a sighting poll that starts before CLARIFY_NEG_DEADLINE_NOW can have a label read long enough that CLARIFY_FIRST_SEEN lands at or after the deadline. The guard at line 5024 then breaks the loop, and the step reports \"did not act\" even though ai:clarification was seen. The new test at tests/test_test_and_mark_stable_clarify_negative_wait.py:151-161 does not cover this straddling case.\n  WHY: This is the same failure mode the PR set out to fix, in the credit-exhausted corner case. The reviewer rated it NIT, which is the lowest severity, and it is mapped here to low.\n- .github/workflows/test-and-mark-stable.yml:5031-5070 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: When the label read fails after `gh_api_retry` exhausts its retries, LABELS is set to \"\" and the step treats the label as gone. It resets CLARIFY_FIRST_SEEN to 0, so a confirmation still in progress can end in \"did not act\". This was stated as pre-existing behaviour, and the reviewer offered it as a hardening suggestion.\n  WHY: This is the same symptom the PR fixes, but the reviewer called it rare because of the retries (hardening risk score 1). The reviewer gave no severity or confidence for it, so low and 2 here are placeholders.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:5031-5070 | severity=low | confidence=2\n  PROBLEM: A failed label read (retries exhausted) sets LABELS to \"\" and resets CLARIFY_FIRST_SEEN to 0. A confirmation still running can then end in \"did not act\". The reviewer reported this as a hardening suggestion; the suggested fix is a read-ok flag that skips the timer updates for that poll (about 4-6 lines). HARDENING_RISK_SCORE: 1.\n  WHY: The behaviour predates the PR and is rare, but it is the same symptom the PR fixes. The reviewer gave no severity or confidence for it, so the values here are placeholders.\n- All other categories were reported as NONE, and the reviewer found no task gaps. The reviewer checked that the deadline comment, the 15 s margin argument, the create-step comment and the new test match the code, and that all four deliverables of issue #11059 are present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:5023-5029 (label read 5031-5032, credit cap 5089-5097); tests/test_test_and_mark_stable_clarify_negative_wait.py:151-161 | severity=NIT | confidence=4\n  PROBLEM: When the credit is at its 600 s cap, a long sighting-poll label read can push CLARIFY_FIRST_SEEN to or past CLARIFY_NEG_DEADLINE_NOW. The strict `<` guard at line 5024 then breaks the loop and the step reports \"did not act\" (line 5114). The new test covers only the FIRST_SEEN < DEADLINE_NOW side of the boundary.\n  WHY: The label was observed and only the 60 s persistence window was pending, which is the incident's failure mode in the credit-exhausted corner.\n- The reviewer reported no other findings and no task gaps. All four deliverables of issue #11059 were confirmed present, and the reviewer gave no hardening suggestions.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7c0df572baa8f702b88bfe305b0788934cc721efdebbedfd8c1d10ba86901465",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11061,
+    "run_id": "48559269405",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48559269405",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210144656_ae8c9b150e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11061,
+    "run_id": "48559269405"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T14:46:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
