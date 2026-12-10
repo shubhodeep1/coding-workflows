@@ -3253,6 +3253,9 @@ jobs:
           # The default branch the sandbox git shows as `isolated-base`
           # (fun-token-multi-chain#639).
           IMPLEMENT_ISOLATED_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          # An exact in-scope `.npmrc` may be written back when its content
+          # stays credential-free (#10863); `false` restores the block.
+          CODEX_PROJECT_DOTFILE_WRITE_ENABLED: ${{ vars.CODEX_PROJECT_DOTFILE_WRITE_ENABLED || 'true' }}
           # Required by the Fix #5 diagnostics-posting branch. Without
           # this, `[ -n "${GH_TOKEN:-}" ]` at the gh-issue-comment guard
           # is always false and the per-attempt failure diagnostics
