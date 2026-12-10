@@ -4823,8 +4823,9 @@ jobs:
     # Issue #10225: 30 + 20; in-step deadlines are 90 s + 1,500 s and one
     # read may wait out a rate-limit reset ((3 - 1) x 600 s).
     # #11059: 90 s capture + 1,500 s wait + up to 600 s credited rate-limit
-    # wait + 75 s confirmation + 360 s other steps + one uncredited reset
-    # wait (2 x 600 s) = 3,825 s, rounded up to 65 min.
+    # wait + 75 s confirmation + 60 s stretch for a sighting read + 360 s
+    # other steps + one uncredited reset wait (2 x 600 s) = 3,885 s, rounded
+    # up to 65 min.
     timeout-minutes: 65
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -5015,19 +5016,26 @@ jobs:
           # A sighting counts as "before the deadline" by the start time of
           # the poll that made it (CLARIFY_NEG_*_SEEN_AT), because its reads
           # can end past the deadline; the ceiling then stretches to
-          # FIRST_SEEN + the confirmation + 15 s, so it is extended by that
-          # one poll's read time at most.
+          # FIRST_SEEN + the confirmation + 16 s (1 s over the sleep, for
+          # whole-second rounding), so it is extended by that one poll's
+          # read time at most. The stretch is capped at
+          # CLARIFY_NEG_STRETCH_MAX (hard deadline + CLARIFY_NEG_SLOW_POLL_SECS):
+          # a sighting read that sat in an uncredited rate-limit reset wait
+          # (credit used up) may have seen a label applied after the
+          # deadline, so its confirmation cannot finish and the step fails.
           CLARIFY_NEG_CREDIT_SECS=0
           CLARIFY_NEG_CLARIFY_SEEN_AT=0
           CLARIFY_NEG_PLANNING_SEEN_AT=0
           CLARIFY_NEG_CREDIT_MAX_SECS=600
           CLARIFY_NEG_SLOW_POLL_SECS=60
           CLARIFY_NEG_HARD_DEADLINE=$(( DEADLINE + CLARIFY_NEG_CREDIT_MAX_SECS + CLARIFY_PERSIST_REQUIRED_SECS + 15 ))
+          CLARIFY_NEG_STRETCH_MAX=$(( CLARIFY_NEG_HARD_DEADLINE + CLARIFY_NEG_SLOW_POLL_SECS ))
           while :; do
             CLARIFY_NEG_NOW=$(date +%s)
             CLARIFY_NEG_CEILING_NOW=${CLARIFY_NEG_HARD_DEADLINE}
-            [ "${CLARIFY_FIRST_SEEN}" = "0" ] || [ $(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 15 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 15 ))
-            [ "${PLANNING_FIRST_SEEN}" = "0" ] || [ $(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 15 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 15 ))
+            [ "${CLARIFY_FIRST_SEEN}" = "0" ] || [ $(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 16 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 16 ))
+            [ "${PLANNING_FIRST_SEEN}" = "0" ] || [ $(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 16 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 16 ))
+            [ "${CLARIFY_NEG_CEILING_NOW}" -le "${CLARIFY_NEG_STRETCH_MAX}" ] || CLARIFY_NEG_CEILING_NOW=${CLARIFY_NEG_STRETCH_MAX}
             [ "${CLARIFY_NEG_NOW}" -lt "${CLARIFY_NEG_CEILING_NOW}" ] || break
             CLARIFY_NEG_DEADLINE_NOW=$(( DEADLINE + CLARIFY_NEG_CREDIT_SECS ))
             if [ "${CLARIFY_NEG_NOW}" -ge "${CLARIFY_NEG_DEADLINE_NOW}" ]; then

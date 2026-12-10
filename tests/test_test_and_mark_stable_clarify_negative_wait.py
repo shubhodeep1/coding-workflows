@@ -194,6 +194,19 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 				self.assertIn("Clarify correctly rejected", result.stdout)
 
+	def test_label_applied_during_uncredited_reset_wait_still_fails(self) -> None:
+		# The 600 s credit is used up, then the last poll before the extended
+		# deadline sits in a second reset wait, and ai:clarification is
+		# applied during it (after the deadline). Its read starts before the
+		# deadline, but the stretched ceiling is capped, so the late label
+		# cannot be confirmed and the step fails.
+		deadline = DEADLINE_OFFSET + CREDIT_MAX
+		result = self._wait([[deadline + 300, "ai:clarification"]], slow=[[100, 608], [deadline - 10, 600]])
+		self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+		self.assertIn("still awaiting its 60s confirmation", result.stdout)
+		self.assertIn("::error::Clarify did not act on the under-specified issue within timeout", result.stdout)
+		self.assertNotIn("Clarify correctly rejected", result.stdout)
+
 	def test_failed_label_read_keeps_pending_confirmation(self) -> None:
 		# A label read that fails after the deadline is not a sign that the
 		# label went away, so it must not discard the running confirmation.
@@ -225,7 +238,7 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 	def test_job_timeout_holds_the_worst_case(self) -> None:
 		match = re.search(r"^    timeout-minutes: (\d+)\s*$", _job_block("clarify-rejects-unsolvable-test"), re.M)
 		self.assertIsNotNone(match)
-		self.assertGreaterEqual(int(match.group(1)) * 60, 90 + 1500 + 600 + 60 + 15 + 360 + 1200)
+		self.assertGreaterEqual(int(match.group(1)) * 60, 90 + 1500 + 600 + 60 + 15 + 60 + 360 + 1200)
 
 	def test_capture_step_does_not_read_clarify_workflow_listing(self) -> None:
 		self.assertNotIn("actions/workflows/clarify.yml/runs", _step_script("capture_clarify_run"))
