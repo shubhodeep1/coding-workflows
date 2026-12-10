@@ -87,6 +87,7 @@ def test_discovery_finds_sample_switches():
 	assert found, "no default-on switches discovered"
 	assert "FINAL_CI_FAILED_REDISPATCH_ENABLED" in found
 	assert "CLAUDE_POOL_CAPACITY_WAIT_ENABLED" in found  # chained form
+	assert "REVIEW_DEAD_PR_RETRY_ENABLED" in found  # issue #10931
 	assert "not_false" in found["E2E_ALT_MODEL_ENABLED"]["forms"]  # `!= 'false'` form
 	assert "readme" in found["HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED"]["forms"]  # Required Variables table
 	assert not set(found) & set(README_NOT_REPOSITORY_VARIABLES)

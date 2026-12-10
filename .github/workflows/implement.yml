@@ -705,6 +705,7 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
         run: |
           set -euo pipefail
           mkdir -p scripts
@@ -998,6 +999,7 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail
@@ -1751,6 +1753,22 @@ jobs:
             fi
             if [ ! -f "${src}" ]; then
               echo "::notice::Optional files_touched scope guard ${f} is unavailable on ${SCRIPT_REF}; scope enforcement will fail open this run."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+            _staged_support_installed_paths+=("scripts/${f}")
+          done
+
+          # Optional: approval hold preflight body (issue #10930). Fail-open:
+          # without it the step logs skipped helper_unavailable.
+          for f in implement_approval_hold_preflight.sh; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional approval hold preflight ${f} is unavailable on ${SCRIPT_REF}; the preflight fails open this run."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -2745,6 +2763,37 @@ jobs:
             exit 0
           fi
 
+      - name: Approval automation-path hold preflight
+        # Issue #10930 (incident #10910): a hand /approved after plan.yml's
+        # `ai:automation-path-plan-hold:v1` marker used to run the whole agent
+        # turn before the commit-time automation-path guard refused. This step
+        # makes the same decision first, with the guard's own
+        # --check-automation-paths and the grant file "Fetch issue metadata"
+        # wrote, so a still-ungranted held path stops the run before the agent
+        # (comment + back to ai:awaiting-approval, no ai:scope-blocked). It can
+        # only refuse earlier: it never writes a grant, and every error fails
+        # open to today's flow, where the commit guard still decides. It reads
+        # only the comments file and grant file this job already has (no new
+        # API read). After the claim (one comment per /approved) and before
+        # the bulk-delete override (a refused run spends no override marker).
+        # IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED=false turns it off.
+        if: env.SKIP_IMPLEMENT != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED: ${{ vars.IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED || 'true' }}
+        run: |
+          # Body: scripts/implement_approval_hold_preflight.sh, run with a plain
+          # bash call from the trusted pre-editor copy so it stays out of the
+          # implement.yml size guard. Missing or symlinked copy: fail open.
+          hold_preflight_script="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/implement_approval_hold_preflight.sh"
+          if [ -z "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" ] || [ ! -f "${hold_preflight_script}" ] || [ -L "${hold_preflight_script}" ]; then
+            echo "IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue=$(printf '%s' "${ISSUE_NUMBER:-}" | tr -cd '0-9') reason=helper_unavailable paths=0"
+            exit 0
+          fi
+          bash "${hold_preflight_script}"
+
       - name: Unblock judge bulk-delete override
         # Q12 of docs/plans/replace-claude-sessions-with-cli-engine-plan.md:
         # an `override_guard` verdict on ai:destructive-blocked leaves
@@ -3253,6 +3302,9 @@ jobs:
           # The default branch the sandbox git shows as `isolated-base`
           # (fun-token-multi-chain#639).
           IMPLEMENT_ISOLATED_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          # An exact in-scope `.npmrc` may be written back when its content
+          # stays credential-free (#10863); `false` restores the block.
+          CODEX_PROJECT_DOTFILE_WRITE_ENABLED: ${{ vars.CODEX_PROJECT_DOTFILE_WRITE_ENABLED || 'true' }}
           # Required by the Fix #5 diagnostics-posting branch. Without
           # this, `[ -n "${GH_TOKEN:-}" ]` at the gh-issue-comment guard
           # is always false and the per-attempt failure diagnostics
@@ -3268,6 +3320,85 @@ jobs:
           fi
           # shellcheck source=/dev/null
           source "${IMPLEMENT_STEP_SCRIPT}"
+
+      # Heal #11014: claude_run keeps the isolation helper's stderr in
+      # ${RUNNER_TEMP}/claude-run-*/stderr-<account>.txt and logs none of it
+      # when a run crashes, so a rejected workspace transfer never reached the
+      # job log. Print the CODEX_ISOLATION lines (sanitised, capped, every line
+      # prefixed and every "##[" defanged so none can act as a workflow
+      # command). Run dirs holding claude_run's successful-transcript.jsonl
+      # marker are skipped: that attempt succeeded, so it is not a crash. The
+      # crash_detail line ends with result=<first 400 printable chars of the
+      # transcript's result event | empty | no_result_event | unavailable>, as
+      # the Q65 line in scripts/review_untrusted_sandbox.sh does. Read-only and
+      # failure-only; it never changes the job result.
+      - name: Surface Claude isolation stderr on implement failure
+        if: failure() && steps.implement_run.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          base="${RUNNER_TEMP:-/tmp}"
+          shopt -s nullglob
+          candidates=()
+          for f in "${base}"/claude-run-*/stderr-*.txt; do
+            case "${f}" in *$'\n'*) continue ;; esac
+            [ -L "${f%/*}" ] && continue
+            [ -L "${f%/*}/successful-transcript.jsonl" ] && continue
+            [ -e "${f%/*}/successful-transcript.jsonl" ] && continue
+            [ -L "${f}" ] && continue
+            [ -f "${f}" ] || continue
+            candidates+=("$(stat -c '%Y' "${f}" 2>/dev/null || echo 0) ${f}")
+          done
+          shown=0
+          if [ "${#candidates[@]}" -gt 0 ]; then
+            while IFS= read -r entry; do
+              f="${entry#* }"
+              fname="$(printf '%s' "${f##*/}" | tr -cd 'A-Za-z0-9._-')"
+              dname="${f%/*}"
+              dname="$(printf '%s' "${dname##*/}" | tr -cd 'A-Za-z0-9._-')"
+              account="${f##*/stderr-}"
+              account="${account%.txt}"
+              [[ "${account}" =~ ^[A-Za-z0-9_-]+$ ]] || account=invalid
+              count=0
+              while IFS= read -r line; do
+                line="$(printf '%s' "${line}" | tr '\t' ' ' | tr -cd '\040-\176')"
+                line="${line#"${line%%[! ]*}"}"
+                case "${line}" in '::'*) line=": :${line#::}" ;; esac
+                line="${line//'##['/'##\['}"
+                echo "CLAUDE_POOL isolation_stderr run_dir=${dname} file=${fname} line=${line:0:300}"
+                count=$((count + 1))
+              done < <(tail -c 1048576 "${f}" 2>/dev/null | grep -a -F 'CODEX_ISOLATION' | tail -n 10 || true)
+              result=no_result_event
+              transcript="${f%/*}/transcript-${account}.jsonl"
+              if [ "${account}" != invalid ] && [ -f "${transcript}" ] && [ ! -L "${transcript}" ]; then
+                result="$(python3 -I -B -c 'import json, sys
+          event = None
+          with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+              for raw in handle:
+                  try:
+                      item = json.loads(raw)
+                  except ValueError:
+                      continue
+                  if isinstance(item, dict) and item.get("type") == "result":
+                      event = item
+          if event is None:
+              print("no_result_event")
+          else:
+              text = event.get("result")
+              text = text if isinstance(text, str) else ""
+              print(" ".join(text[:400].split()) or "empty")' "${transcript}" 2>/dev/null)" || result=unavailable
+                result="$(printf '%s' "${result}" | tr '\t' ' ' | tr -cd '\040-\176')"
+                result="${result//'##['/'##\['}"
+                result="${result:0:400}"
+                [ -n "${result}" ] || result=unavailable
+              fi
+              echo "CLAUDE_POOL crash_detail role=IMPLEMENT account=${account} exit_code=unknown source=implement_workflow_step run_dir=${dname} isolation_lines=${count} result=${result}"
+              shown=$((shown + count))
+            done < <(printf '%s\n' "${candidates[@]}" | sort -rn -k1,1 | head -n 5)
+          fi
+          if [ "${shown}" -eq 0 ]; then
+            echo "CLAUDE_POOL isolation_stderr none: no CODEX_ISOLATION lines in claude-run stderr files under RUNNER_TEMP"
+          fi
+          exit 0
 
       - name: Run workspace after_run hook
         if: always() && env.SKIP_IMPLEMENT != 'true' && env.HEAL_ROUTE != 'true' && steps.implement_run.outcome != 'skipped' && env.IMPLEMENT_STAGED_SUPPORT_RUN_DIR != ''
@@ -3666,6 +3797,7 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
           DCB_REASON: ${{ steps.preflight_destructive_guard.outputs.destructive_commit_blocked || steps.commit_changes.outputs.destructive_commit_blocked }}
           DCB_COUNT: ${{ steps.preflight_destructive_guard.outputs.destructive_commit_count || steps.commit_changes.outputs.destructive_commit_count }}
           DCB_THRESHOLD_LABEL: ${{ steps.preflight_destructive_guard.outputs.destructive_commit_threshold_label || steps.commit_changes.outputs.destructive_commit_threshold_label }}
@@ -3700,6 +3832,7 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
           REMAINING_CHANGES: ${{ steps.commit_changes.outputs.remaining_changes }}
           IMPL_NOOP_ANCESTRY_THRESHOLD: ${{ vars.IMPL_NOOP_ANCESTRY_THRESHOLD || '2' }}
         run: |
@@ -3810,11 +3943,36 @@ jobs:
                 "run: ${RUN_URL}" \
                 "" \
                 "Issue is now ai:needs-human. Automation will not re-issue until a human adjusts the implement.yml exclusions.")"
-              curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-                -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-                -d "disable_web_page_preview=true" \
-                --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
-                echo "::warning::Telegram alert send failed for pathspec hard-fail on issue #${ISSUE_NUMBER}"
+              # Alert relay (Phase 2): try ALERT_RELAY_URL first (https only; "off"
+              # sends direct), 5 s timeout. A reply with X-Alert-Relay: 1 is final;
+              # otherwise the direct api.telegram.org call below runs unchanged.
+              tg_relay_done=false
+              tg_relay_code=""
+              tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+              tg_relay_url="${tg_relay_url%/}"
+              if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+                tg_relay_run=(-H "X-Alert-Level: CRITICAL")
+                [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_run+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+                if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+                  tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+                fi
+                tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+                  "${tg_relay_run[@]}" \
+                  -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+                  -d "disable_web_page_preview=true" \
+                  --data-urlencode "text=${TG_MSG}" 2>/dev/null)" || true
+                if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+                  tg_relay_done=true
+                fi
+                rm -f "${tg_relay_hdr}"
+              fi
+              if [ "${tg_relay_done}" != "true" ]; then
+                curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+                  -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+                  -d "disable_web_page_preview=true" \
+                  --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
+                  echo "::warning::Telegram alert send failed for pathspec hard-fail on issue #${ISSUE_NUMBER}"
+              fi
             fi
 
             # Hard-fail the job so the red X surfaces in the Actions UI
@@ -4612,6 +4770,7 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
         run: |
           # #10872: the PR base chosen at run start was deleted before the PR
           # could be opened. Keep the pushed branch, block the issue and leave
@@ -5328,6 +5487,7 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
         run: |
           set -euo pipefail
           if [ ! -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/tg_helpers.sh" ]; then
@@ -5431,7 +5591,9 @@ jobs:
           # rejection would surface), the combined codex log, codex
           # stdout, the assembled prompt, the diagnose-step outputs,
           # and the codex CLI's own ~/.codex/log directory (raw HTTP
-          # wire logs when present).
+          # wire logs when present). The Claude per-account isolation
+          # stderr files go under runtime/claude-run/, because the reason
+          # a workspace transfer was rejected is only there (#11026).
           STAGE_DIR="${RUNNER_TEMP:-/tmp}/codex-implement-failure-logs"
           rm -rf "${STAGE_DIR}"
           mkdir -p "${STAGE_DIR}/runtime" "${STAGE_DIR}/codex-home-log"
@@ -5447,6 +5609,25 @@ jobs:
               [ -f "${f}" ] && cp -f "${f}" "${STAGE_DIR}/runtime/" || true
             done
           fi
+          # Claude isolation stderr (#11026): regular files only, symlinked
+          # files and run dirs skipped, last 1 MiB each, at most 25 files.
+          (
+            mkdir -p "${STAGE_DIR}/runtime/claude-run"
+            shopt -s nullglob
+            n=0
+            for f in "${RUNNER_TEMP:-/tmp}"/claude-run-*/stderr-*.txt; do
+              case "${f}" in *$'\n'*) continue ;; esac
+              [ -L "${f%/*}" ] && continue
+              [ -L "${f}" ] && continue
+              [ -f "${f}" ] || continue
+              [ "${n}" -ge 25 ] && break
+              d="${f%/*}"
+              dname="$(printf '%s' "${d##*/}" | tr -cd 'A-Za-z0-9._-')"
+              fname="$(printf '%s' "${f##*/}" | tr -cd 'A-Za-z0-9._-')"
+              tail -c 1048576 "${f}" > "${STAGE_DIR}/runtime/claude-run/${dname}-${fname}" 2>/dev/null || true
+              n=$((n + 1))
+            done
+          ) || true
           if [ -d "${CODEX_HOME:-$HOME/.codex}/log" ]; then
             # Copy ALL files under ~/.codex/log/ — no wall-clock cutoff.
             # The job can run up to 180 min and a single Codex attempt

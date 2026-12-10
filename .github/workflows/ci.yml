@@ -17,6 +17,10 @@ name: CI
   # check-failure triage has a base-branch result to compare a failing PR
   # against (a green base means the failure is the PR's own and is left to
   # its autofix). Heal intake and budget-watch act on main pushes only.
+  # Issue #10927: with INTEGRATION_PUSH_DELTA_CI_ENABLED on (the default), a
+  # push to an orchestrator/project-* branch runs the delta suite against
+  # that branch's last green push run, like a push to main; the seven gated
+  # test jobs run only when tests-main-delta asks for the full suite.
   push:
     branches: [main, stable, "orchestrator/project-*"]
   # Full suite on main every 6 hours (issue #10156). With
@@ -761,7 +765,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -1136,7 +1140,7 @@ jobs:
       - name: CS investigate workflow tests
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_cs_investigate.py tests/test_cs_bridge_query.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_cs_investigate.py tests/test_cs_bridge_query.py tests/test_tg_group_pool.py
 
       # "Issue dedup gate tests" moved to tests-system-python leg 8 by #10776
       # (this job took 16m24s of its 20 minutes, run 47639015007).
@@ -1663,7 +1667,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
@@ -1952,13 +1956,15 @@ jobs:
     # Since #10432 only the sharded promote-cycle step runs here; the other
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
+    # Since #10894 the step runs 3 of its 9 modules; the rest run on
+    # tests-system-python legs 24 and 15.
     # Since #10884 the self-test step runs on leg 14 and leg 7 runs leg 14's
     # two moved steps, so the moved steps run on legs 0-13 and 15-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -2016,20 +2022,28 @@ jobs:
       # cases together). Every test seeds its own temp dirs and subprocesses,
       # and each shard is a separate pytest process. The savings are an
       # estimate; the step timings of run 39257527801 were not readable.
+      # Budget-watch issue #10894: tests-promote-stall-and-review took 16m34s
+      # of its 20 minutes on main (run 47935199474), 16m23s of it in this
+      # step. Moving the whole step would put any target job past the 22m30s
+      # warning line, so it was split by module: this step keeps three
+      # modules; test_orchestrate_poll_promote_cycle.py,
+      # test_apply_analysis_on_main.py, test_promote_cycle_infra_crash_escape.py
+      # and test_promote_candidate_follow.py run in "Promote cycle unit tests
+      # (moved part 1)" on tests-system-python leg 24, and
+      # test_auto_release_stable.py and test_rollback_stable.py in "Promote
+      # cycle unit tests (moved part 2)" on leg 15. The split balances test
+      # function counts (169/180/152), not measured times: that run's step
+      # timings were not read. If budget-watch flags leg 24 or leg 15, read
+      # that run's step timings and move single modules between the three
+      # groups. Name, sharding and failure handling unchanged.
       - name: Promote cycle and blocked-verdict unit tests
         run: |
           set -euo pipefail
           pc_shards=4
           pc_modules=(
             tests/test_promote_main_cycle.py
-            tests/test_apply_analysis_on_main.py
-            tests/test_auto_release_stable.py
             tests/test_stable_hold.py
-            tests/test_rollback_stable.py
-            tests/test_orchestrate_poll_promote_cycle.py
             tests/test_implement_blocked_verdict_terminalizes.py
-            tests/test_promote_candidate_follow.py
-            tests/test_promote_cycle_infra_crash_escape.py
           )
           rm -f /tmp/promote_cycle_collect.log /tmp/promote_cycle_tests.txt \
             /tmp/promote_cycle_shard_*.txt /tmp/promote_cycle_shard_*.log /tmp/promote_cycle_shard_*.rc
@@ -2107,7 +2121,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -2556,6 +2570,16 @@ jobs:
           npm ci --no-audit --no-fund
           npx vitest run
 
+      # alert-relay Worker (#10896, telegram-alert-relay-private-inbox plan
+      # Phase 1). Reuses the Node 22 setup above; a separate step only because
+      # the broker step pins its working-directory. No new job (§26).
+      - name: alert-relay Worker tests (vitest)
+        working-directory: tools/alert-relay
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx vitest run
+
       # Moved from tests-heal-plan-and-validation, which took 16m08s of its 20
       # minutes on main (run 42373283876, budget-watch issue #8993). Step
       # timings could not be read; picked as that job's next slowest unsplit
@@ -2693,11 +2717,15 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
       fail-fast: false
+      # Issue #10927 (§26 "Bound fan-out"): at most 3 of the 5 groups hold a
+      # runner at once, so one CI run leaves slots for merge-lease final CI.
+      # timeout-minutes is per leg and unchanged.
+      max-parallel: 3
       matrix:
         poll-group: [0, 1, 2, 3, 4]
     timeout-minutes: 30
@@ -3154,6 +3182,9 @@ jobs:
     # Anthropic relay steps after their shard (moved from
     # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
     # one step per leg.
+    # Since #10894, legs 24 and 15 also run parts 1 and 2 of the promote-cycle
+    # step after their shard (moved from tests-promote-stall-and-review,
+    # 16m34s of 20 minutes, run 47935199474).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -3169,7 +3200,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
@@ -5462,6 +5493,180 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_anthropic_relay.py
 
+      # Moved from tests-promote-stall-and-review, which took 16m34s of its 20
+      # minutes on main (run 47935199474, budget-watch issue #10894), 16m23s
+      # of it in "Promote cycle and blocked-verdict unit tests". The whole
+      # step would have put any leg past the 22m30s warning line, so its nine
+      # modules were split into three groups by test function count (169, 180
+      # and 152), not by measured time: that run's step timings were not read.
+      # Part 1 (180 tests) runs once, after leg 24's shard (8m09s in that run,
+      # the most headroom); part 2 (152 tests) after leg 15's (12m50s). Leg
+      # 14 (9m29s in that run) is not used: since #10884 it runs the ~7.5
+      # minute validation self-test step and takes no other guarded step.
+      # Leg 29 is not used either: it carries a #10628 step, whose cap is two
+      # guarded steps per leg. Each leg then carries three guarded steps, the
+      # #10662 cap. If budget-watch flags leg 24 or leg 15, read that run's
+      # step timings and move single modules between the three groups. Each
+      # body is the kept step's body with its own module list, a pcm_ variable
+      # prefix, its own /tmp stem and a "part N" label; sharding and failure
+      # handling are unchanged.
+      # This job runs them on /usr/bin/python3 instead of the pinned 3.12.
+      - name: Promote cycle unit tests (moved part 1)
+        if: strategy.job-index == 24
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_orchestrate_poll_promote_cycle.py
+            tests/test_apply_analysis_on_main.py
+            tests/test_promote_cycle_infra_crash_escape.py
+            tests/test_promote_candidate_follow.py
+          )
+          rm -f /tmp/promote_cycle_part1_collect.log /tmp/promote_cycle_part1_tests.txt \
+            /tmp/promote_cycle_part1_shard_*.txt /tmp/promote_cycle_part1_shard_*.log /tmp/promote_cycle_part1_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part1_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part1_collect.log; echo "::error::Test collection failed for the promote-cycle part 1 modules."; exit 1; }
+          : > /tmp/promote_cycle_part1_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part1_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part1_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part1_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 1 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 1 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part1_tests.txt > "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part1_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part1_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part1_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 1 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 1 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part1_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 1 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
+
+      - name: Promote cycle unit tests (moved part 2)
+        if: strategy.job-index == 15
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_auto_release_stable.py
+            tests/test_rollback_stable.py
+          )
+          rm -f /tmp/promote_cycle_part2_collect.log /tmp/promote_cycle_part2_tests.txt \
+            /tmp/promote_cycle_part2_shard_*.txt /tmp/promote_cycle_part2_shard_*.log /tmp/promote_cycle_part2_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part2_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part2_collect.log; echo "::error::Test collection failed for the promote-cycle part 2 modules."; exit 1; }
+          : > /tmp/promote_cycle_part2_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part2_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part2_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part2_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 2 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 2 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part2_tests.txt > "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part2_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part2_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part2_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 2 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 2 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part2_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 2 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
+
       # Moved from orchestrate-poll group 4 to tests-system-python in #10956.
       # orchestrate-poll (4) took 27m06s of its 30 minutes (run 48049661388).
       # That run's step timings were read: poll slice 22m16s, the unblock
@@ -5663,11 +5868,13 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # Issue #10927 (§26 "Bound fan-out"): at most 2 of the 3 legs at once.
+      max-parallel: 2
       matrix:
         sandbox-family: [clarify, review, codex-isolated-codex]
     permissions:
@@ -5964,7 +6171,11 @@ jobs:
     # limit on main (14m21s, 15m18s), and this work needs `actions: read` and
     # the full history. Skipped in every other run (`lint` accepts that skip),
     # and with MAIN_PUSH_DELTA_CI_ENABLED=false.
-    if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
+    # Issue #10927: a push to an orchestrator/project-* branch runs it too,
+    # against that branch's own push runs (CI_MAIN_DELTA_BRANCH is the pushed
+    # branch), unless INTEGRATION_PUSH_DELTA_CI_ENABLED=false. A first push, a
+    # rebuilt branch (base_not_ancestor) or a red base runs the full suite.
+    if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
@@ -6019,7 +6230,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_MAIN_DELTA_REPOSITORY: ${{ github.repository }}
           CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
-          CI_MAIN_DELTA_BRANCH: main
+          # Issue #10927: a push to an orchestrator/project-* branch reads
+          # that branch's own runs; PR mode reads no runs.
+          CI_MAIN_DELTA_BRANCH: ${{ github.event_name == 'push' && github.ref_name || 'main' }}
           # PR delta final CI (Q12 A): the checkout is refs/pull/<n>/merge;
           # select diffs its base parent against it and requires its second
           # parent to be the head this run certifies (github.sha).
@@ -6142,6 +6355,13 @@ jobs:
           CI_BUDGET_JOB_WARN_RATIO: ${{ vars.CI_BUDGET_JOB_WARN_RATIO || '0.75' }}
           CI_BUDGET_REFILE_COOLDOWN_DAYS: ${{ vars.CI_BUDGET_REFILE_COOLDOWN_DAYS || '7' }}
           CI_BUDGET_REFILE_URGENT_RATIO: ${{ vars.CI_BUDGET_REFILE_URGENT_RATIO || '0.9' }}
+          # Issue #10927: once a day (the scheduled run created in the 6 hours
+          # from CI_RUNNER_LOAD_REPORT_HOUR_UTC) log one CI_RUNNER_LOAD line:
+          # queued and in-progress runs now, and the longest runner wait of
+          # the merge-lease holders' final-CI runs in the last 24 hours.
+          CI_RUNNER_LOAD_ENABLED: ${{ vars.CI_RUNNER_LOAD_ENABLED || 'true' }}
+          CI_RUNNER_LOAD_REPORT_HOUR_UTC: ${{ vars.CI_RUNNER_LOAD_REPORT_HOUR_UTC || '4' }}
+          CI_RUNNER_LOAD_WARN_WAIT_MINUTES: ${{ vars.CI_RUNNER_LOAD_WARN_WAIT_MINUTES || '60' }}
         run: |
           set -uo pipefail
           python3 -m pip install --quiet pyyaml || true
@@ -6237,7 +6457,7 @@ jobs:
           # #10156). Then the gated jobs' `skipped` counts like `success` only
           # when tests-main-delta succeeded with full_required exactly "false";
           # in every other run tests-main-delta's `skipped` is accepted instead.
-          CI_MAIN_DELTA_REQUESTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true') }}
+          CI_MAIN_DELTA_REQUESTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true') }}
           CI_MAIN_DELTA_JOB: tests-main-delta
           # Issue #10316: must succeed when tests-main-delta's held selection
           # has shard_count 2-8; its skip is accepted in every other case.
@@ -6349,7 +6569,7 @@ jobs:
           # Run kind on main (issue #10156): `delta` for a push run whose
           # tests-main-delta selection held, `full` for a scheduled run or a
           # push run that ran the full suite; empty everywhere else.
-          CI_FINAL_STATUS_RUN_KIND: ${{ ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true')) && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}
+          CI_FINAL_STATUS_RUN_KIND: ${{ ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')) || (startsWith(github.ref, 'refs/heads/orchestrator/project-') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true')) && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}
           CI_FINAL_STATUS_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED: ${{ vars.CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED || 'true' }}
         run: bash .ci-final-status/scripts/ci_final_status.sh
@@ -6397,6 +6617,9 @@ jobs:
           # A failed sync-quick run gets the full suite instead of a hand-back.
           # A failed delta run (Q12 A) gets the full suite the same way.
           FINAL_CI_FAILED_SYNC_QUICK: ${{ inputs.sync_quick == 'true' || inputs.pr_delta == 'true' }}
+          # A failed delta run whose failing tests are all the PR's own goes back to review, not to a full run (issue #10916).
+          FINAL_CI_FAILED_PR_DELTA: ${{ inputs.pr_delta == 'true' && inputs.sync_quick != 'true' }}
+          FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED: ${{ vars.FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED || 'true' }}
           # Infra failures are left to the sweep's failed-jobs re-run
           # (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1); the
           # classifier switches match the sweep's step.
