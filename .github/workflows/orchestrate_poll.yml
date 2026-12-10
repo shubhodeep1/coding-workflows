@@ -909,13 +909,14 @@ jobs:
 
           # Issue #6680 stall-recovery helpers sourced by the poller. Optional:
           # when absent, the poller's fail-closed stubs keep the resolver path.
-          for f in orchestrate_stall_retired_conflict.sh; do
+          # #10834: review_sweep_round_cap.sh (idle head-desync pass) likewise.
+          for f in orchestrate_stall_retired_conflict.sh review_sweep_round_cap.sh; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
             fi
             if [ ! -f "${src}" ]; then
-              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; retired-conflict re-issue stays off."
+              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; its poller feature stays off."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -1692,11 +1693,30 @@ jobs:
           key: queue-backpressure-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: queue-backpressure-state-v1-
 
+      # Idle PR head-desync pass state (issue #10834): the poller's
+      # "checked recently" / sticky-skip file for review_sweep_head_desync_idle_pass.
+      # A key distinct from the sweep's pr-head-desync-idle-v1-*; a miss starts empty.
+      - name: Restore PR head desync idle poller state
+        # coding-workflows: the review sweep owns the pass (reason=sweep_owned).
+        if: github.repository != 'shubhodeep1/coding-workflows'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/pr-head-desync-idle-poll
+          key: pr-head-desync-idle-poll-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pr-head-desync-idle-poll-v1-
+
       - name: Process each tracking issue
         id: process_tracking
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue-dedup-gate Phase 3: issue_dedup_gate_pending_tick retries the
           # check-failure triage candidates the duplicate-issue gate held, from
           # the pre-step's one search (ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED=false rolls back).
@@ -1920,6 +1940,10 @@ jobs:
           # most this many failed reviews of PRs with no linked issue (0 logs only).
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
+          WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
+          AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
+          AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           # Standalone conflict / no-op sweeps page for real standalone PRs even
           # when every tracking issue is a smoke fixture (find_tracking's SILENT
           # override, issue #7177), so read vars, not env.
@@ -2034,6 +2058,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue-dedup-gate Phase 3: same gate env as "Process each tracking
           # issue" (env parity, tests/test_orchestrate_poll_workflow_contract.py).
           ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
@@ -2231,6 +2261,10 @@ jobs:
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
+          WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
+          AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
+          AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           STANDALONE_SWEEP_ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
           MAX_STALL_RECOVERIES_DONE: ${{ vars.MAX_STALL_RECOVERIES_DONE || '99' }}
           STALL_JUDGE_TRIGGER_COUNT: ${{ vars.STALL_JUDGE_TRIGGER_COUNT || '2' }}
@@ -2407,6 +2441,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
@@ -2429,6 +2469,13 @@ jobs:
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
+          WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
+          AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
+          AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
+          # The stuck auto-merge pass parks PRs in the needs-human digest; honour
+          # the digest kill switch on idle ticks too (#10791).
+          NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           REVIEW_RUN_MAX_RUNTIME_MINUTES: ${{ vars.REVIEW_RUN_MAX_RUNTIME_MINUTES || '250' }}
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
@@ -2476,6 +2523,14 @@ jobs:
             exit 0
           fi
           bash scripts/orchestrate_poll_process.sh
+
+      - name: Save PR head desync idle poller state
+        if: ${{ !cancelled() && github.repository != 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/pr-head-desync-idle-poll
+          key: pr-head-desync-idle-poll-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Run worktree registry GC
         run: bash scripts/worktree_gc.sh
@@ -3078,6 +3133,9 @@ jobs:
       PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS: ${{ vars.PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS || '24' }}
       # Codex fallback model; empty means the script default (openai/gpt-6-sol).
       PLAN_AUTOPILOT_CODEX_MODEL: ${{ vars.PLAN_AUTOPILOT_CODEX_MODEL || '' }}
+      # Issue #10848: auto-decide plan decision questions from the audit's
+      # RECOMMENDED options (human-only questions wait); only `false` turns it off.
+      PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED: ${{ vars.PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED || 'true' }}
     steps:
       - name: Checkout repository for the plan audit
         uses: actions/checkout@v7
