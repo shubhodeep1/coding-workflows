@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:5010 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"No new poll starts at or after CLARIFY_NEG_HARD_DEADLINE\" is false when a confirmation timer is pending, because lines 5038-5040 raise CLARIFY_NEG_CEILING_NOW up to CLARIFY_NEG_STRETCH_MAX.\n  WHY: Comment-only with no runtime effect, but it contradicts the corrected comment at lines 5021-5027 in the same block (reported as NIT; mapped to low). anthropic_claude-opus-5_5 saw the same comment and chose not to report it, because the last run did not touch it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Only report 'did not act' when no candidate label was pending.\"\n  expected_change_site: .github/workflows/test-and-mark-stable.yml, `clarify-rejects-unsolvable-test` job's `wait` step, after the outcome checks (around line 5139)\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Lines 5133-5137 report a pending clarification or planning confirmation, but line 5139 unconditionally reports \"Clarify did not act on the under-specified issue within timeout.\", and tests/test_test_and_mark_stable_clarify_negative_wait.py:197-208 expects that message even when clarification is pending. Severity NIT. The other two reviewers considered this item and did not re-raise it, treating it as non-blocking.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Only report 'did not act' when no candidate label was pending.\"\n  Expected change site: `.github/workflows/test-and-mark-stable.yml`, `clarify-rejects-unsolvable-test` job's `wait` step, after the outcome checks.\n  Evidence of absence: Lines 5133\u20135137 report when clarification or planning confirmation is pending, but line 5139 unconditionally reports \"Clarify did not act on the under-specified issue within timeout.\" The regression test at `tests/test_test_and_mark_stable_clarify_negative_wait.py:197-208` expects that message even when clarification is pending.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:5010 (contradicting the loop at lines 5037-5041) | severity=low (source: NIT) | confidence=4\n  PROBLEM: The sentence \"No new poll starts at or after CLARIFY_NEG_HARD_DEADLINE\" is false when a confirmation timer is pending. Lines 5038-5040 raise CLARIFY_NEG_CEILING_NOW to FIRST_SEEN + persist + 16, capped at CLARIFY_NEG_STRETCH_MAX = CLARIFY_NEG_HARD_DEADLINE + CLARIFY_NEG_SLOW_POLL_SECS (line 5034).\n  WHY: Comment-only with no runtime effect. It contradicts the corrected wording at lines 5021-5027 in the same comment block. The changelog fragment states the accurate bound.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "04842e696c122288768fd13752a930a5d2c745e914a8e9704a4f3c3c99fb8b68",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11061,
+    "run_id": "48611147095",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48611147095",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210183953_69caed4ebc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11061,
+    "run_id": "48611147095"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T18:39:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
