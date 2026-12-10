@@ -3182,9 +3182,10 @@ jobs:
     # Anthropic relay steps after their shard (moved from
     # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
     # one step per leg.
-    # Since #10894, legs 25 and 15 also run parts 1 and 2 of the promote-cycle
+    # Since #10894, legs 24 and 15 also ran parts 1 and 2 of the promote-cycle
     # step after their shard (moved from tests-promote-stall-and-review,
-    # 16m34s of 20 minutes, run 47935199474).
+    # 16m34s of 20 minutes, run 47935199474); since #11088 part 1 runs on
+    # leg 25 instead of leg 24.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5499,13 +5500,14 @@ jobs:
       # step would have put any leg past the 22m30s warning line, so its nine
       # modules were split into three groups by test function count (169, 180
       # and 152), not by measured time: that run's step timings were not read.
-      # Part 1 (180 tests) runs once, after leg 24's shard (8m09s in that run,
-      # the most headroom); part 2 (152 tests) after leg 15's (12m50s). Leg
-      # 14 (9m29s in that run) is not used: since #10884 it runs the ~7.5
-      # minute validation self-test step and takes no other guarded step.
+      # Part 1 (180 tests) ran once, after leg 24's shard (8m09s in that run,
+      # the most headroom; leg 25 since #11088, below); part 2 (152 tests)
+      # after leg 15's (12m50s). Leg 14 (9m29s in that run) is not used:
+      # since #10884 it runs the ~7.5 minute validation self-test step and
+      # takes no other guarded step.
       # Leg 29 is not used either: it carries a #10628 step, whose cap is two
       # guarded steps per leg. Each leg then carries three guarded steps, the
-      # #10662 cap. If budget-watch flags leg 24 or leg 15, read that run's
+      # #10662 cap. If budget-watch flags leg 25 or leg 15, read that run's
       # step timings and move single modules between the three groups. Each
       # body is the kept step's body with its own module list, a pcm_ variable
       # prefix, its own /tmp stem and a "part N" label; sharding and failure
