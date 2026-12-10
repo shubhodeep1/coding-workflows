@@ -2430,8 +2430,9 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 		if ctx["kind"] != "issue" or _is_security_issue(ctx):
 			raise UsageError("cancelled applies only to an issue that is not a security finding")
 		evidence_text = _cancel_evidence_text(evidence)
-		ops.append({"op": "close", "issue": item, "reason": "not_planned", "pr": False})
-		ops.append({"op": "add_labels", "issue": item, "labels": [CLOSED_LABEL]})
+		# The fix-ups go first: a failed op skips every later one, and the item
+		# stays open (and `cancelled` stays on the menu) only while it is not
+		# closed, so a failure must never leave a closed item with open fix-ups.
 		for fixup in ctx["cancel_fixups"]:
 			ops.append({
 				"op": "comment",
@@ -2445,6 +2446,8 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				]),
 			})
 			ops.append({"op": "close", "issue": fixup, "reason": "not_planned", "pr": False})
+		ops.append({"op": "close", "issue": item, "reason": "not_planned", "pr": False})
+		ops.append({"op": "add_labels", "issue": item, "labels": [CLOSED_LABEL]})
 		ops.append({
 			"op": "telegram",
 			"level": "DEBUG",

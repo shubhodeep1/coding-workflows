@@ -245,6 +245,20 @@ CANCEL_REF_RE = re.compile(
 	re.IGNORECASE,
 )
 CANCEL_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
+# What may stand between a reference and its cancel word: punctuation, an
+# HTML comment and status words only, so the word states that the reference
+# is cancelled (`Phase 5b - superseded`, `#7 was cancelled`) rather than
+# describing the work (`Phase 5b: replace the superseded scorer`).
+CANCEL_GAP_MAX = 80
+CANCEL_GAP_RE = re.compile(
+	r"(?:[\s\-\u2013\u2014:;,.()\[\]*_~|]|<!--[^>]*-->"
+	r"|\b(?:is|was|were|are|has|have|had|been|be|being|now|status|marked|as|already|officially|and|got|it"
+	r"|this\s+(?:phase|item|issue|work|step|task))\b)*",
+	re.IGNORECASE,
+)
+CANCEL_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*+>]|\d{1,3}[.)])\s+")
+# A comment names its item as `#<item>`, the phase label or `this issue`.
+CANCEL_SELF_REF_RE = re.compile(r"\bthis\s+(?:issue|phase|item|work|task|feature|step|change|ticket)\b", re.IGNORECASE)
 CANCEL_INTEGRATION_REF_RE = re.compile(r"^orchestrator/", re.IGNORECASE)
 # What a `wait` verdict may hold an item for: conditions the judge checks
 # itself on its next runs (scripts/unblock_judge.sh unblock_hold_condition).
@@ -1225,10 +1239,14 @@ def decide(
 		{(entry["item"], entry["round"]) for entry in pool}
 	) if project_entries is not None else None
 	used = sorted({entry["verdict"] for entry in pool if entry["stop"] == stop and entry["fingerprint"] == fp})
+	# Issue #11082: `cancelled` files nothing and acts only on evidence the
+	# judge re-checks every time, but its marker is recorded before its close
+	# runs; a used one stays on the menu so a failed close can be retried. It
+	# never keeps an otherwise exhausted menu open (see menu_exhausted below).
 	allowed = [
 		verdict
 		for verdict in VERDICTS
-		if verdict == TERMINAL_VERDICT or verdict not in used
+		if verdict in (TERMINAL_VERDICT, CANCELLED_VERDICT) or verdict not in used
 	]
 	if stop not in GUARD_STOPS or not isinstance(rejection, dict) or rejection.get("status") != "ok" \
 		or rejection.get("guard") != GUARD_FOR_STOP.get(stop) or not isinstance(rejection.get("paths"), list) \
@@ -1297,7 +1315,7 @@ def decide(
 		terminal_reason = "project_cap"
 	elif last_times and now - max(last_times) >= dt.timedelta(hours=BLOCKED_AFTER_LAST_ROUND_HOURS):
 		terminal_reason = "still_blocked_24h"
-	elif not options:
+	elif not [verdict for verdict in options if verdict != CANCELLED_VERDICT or CANCELLED_VERDICT not in used]:
 		terminal_reason = "menu_exhausted"
 	elif invalid_verdicts_in_row >= INVALID_VERDICT_PARK_AFTER:
 		terminal_reason = "invalid_verdicts"
@@ -1857,10 +1875,11 @@ def cancel_plan_refs(tracking_issue: object, trusted_login: str) -> list[dict]:
 def cancel_target(claim: object, tracking_issue: object, trusted_login: str, default_branch: str, item_has_tracking: bool) -> dict:
 	"""Which plan file and refs the pipeline may read to check a plan claim (issue #11082).
 
-	Allowed: each `Path:` of a trusted tracking issue at its `Branch:`, the
-	same path at the default branch, and, when the body names no plan, any
-	plan path at the default branch only. The orchestrator integration branch
-	(pipeline-written) is never allowed. Returns {status: "fetch", path, ref,
+	Allowed: each `Path:` of a trusted tracking issue at its `Branch:` and the
+	same path at the default branch. A tracking issue that names no plan
+	allows nothing (`no_plan_reference`): phase labels repeat across plans, so
+	another project's plan must never cancel this item. The orchestrator
+	integration branch (pipeline-written) is never allowed. Returns {status: "fetch", path, ref,
 	refs} (refs: the claim's ref, then the default branch for the same path)
 	or {status: "missing", reason}.
 	"""
@@ -1879,17 +1898,16 @@ def cancel_target(claim: object, tracking_issue: object, trusted_login: str, def
 	if not isinstance(path, str) or not helpers.valid_plan_path(path):
 		return {"status": "missing", "reason": "bad_path"}
 	refs = cancel_plan_refs(tracking_issue, trusted_login)
+	if not refs:
+		return {"status": "missing", "reason": "no_plan_reference"}
 	allowed: list[str] = []
-	if refs:
-		for entry in refs:
-			if entry["path"] != path:
-				continue
-			if entry["branch"] and entry["branch"] not in allowed:
-				allowed.append(entry["branch"])
-			if default_branch not in allowed:
-				allowed.append(default_branch)
-	else:
-		allowed.append(default_branch)
+	for entry in refs:
+		if entry["path"] != path:
+			continue
+		if entry["branch"] and entry["branch"] not in allowed:
+			allowed.append(entry["branch"])
+		if default_branch not in allowed:
+			allowed.append(default_branch)
 	if not allowed:
 		return {"status": "missing", "reason": "path_not_referenced"}
 	ref = claim.get("ref") or allowed[0]
@@ -1916,39 +1934,79 @@ def _phase_label(title: object) -> str:
 	return ""
 
 
-def _plan_cancel_window(lines: list[str], lo: int, hi: int, item: int, phase: str) -> tuple[int, int] | None:
-	"""The first (i, j) with our reference on line i and a cancel word after it by line j.
+def _cancel_own_ref(match, item: int, phase: str) -> bool:
+	"""Whether a CANCEL_REF_RE match names this item (`#<item>`) or its phase label."""
+	if match.group("num"):
+		return match.group("num") == str(item)
+	return bool(phase) and match.group("phase").lower() == phase
 
-	Nothing between them may be a heading or name another phase or item, so
-	`Phase 5b replaces Phase 4, which is superseded` does not cancel Phase 5b.
+
+def _cancel_gap_ok(gap: str) -> bool:
+	return len(gap) <= CANCEL_GAP_MAX and CANCEL_GAP_RE.fullmatch(gap) is not None
+
+
+def _comment_line_cancels(line: str, item: int, phase: str) -> bool:
+	"""A comment line naming this item, then (status words only between) a cancel word."""
+	ends = [match.end() for match in CANCEL_REF_RE.finditer(line) if _cancel_own_ref(match, item, phase)]
+	ends += [match.end() for match in CANCEL_SELF_REF_RE.finditer(line)]
+	for end in ends:
+		for pos in _cancel_word_hits(line[end:], line[:end]):
+			if _cancel_gap_ok(line[end : end + pos]):
+				return True
+	return False
+
+
+def _plan_cancel_window(lines: list[str], lo: int, hi: int, item: int, phase: str) -> tuple[int, int] | None:
+	"""The first (i, j) with our reference on line i and a cancel word stating it by line j.
+
+	The cancel word follows the reference on its line with only status words
+	between (CANCEL_GAP_RE), or opens the first non-blank line after it (past a
+	list marker) when line i is a heading, a bare reference, or the next line
+	is indented under it. No heading and no other phase or item may come in
+	between, so `Phase 5b replaces Phase 4, which is superseded` and
+	`## Phase 5b: replace the superseded scorer` do not cancel Phase 5b.
 	"""
 	def own(match) -> bool:
-		if match.group("num"):
-			return match.group("num") == str(item)
-		return bool(phase) and match.group("phase").lower() == phase
+		return _cancel_own_ref(match, item, phase)
+
+	def indent(text: str) -> int:
+		return len(text) - len(text.lstrip())
 
 	for i in range(max(0, lo), min(hi, len(lines))):
 		for ref_match in CANCEL_REF_RE.finditer(lines[i]):
 			if not own(ref_match):
 				continue
+			rest = CANCEL_REF_RE.sub(lambda m: " " if own(m) else m.group(0), lines[i][ref_match.end():])
 			found = None
 			for j in range(i, min(hi, len(lines), i + CANCEL_WINDOW_LINES)):
 				line = lines[j]
-				if j > i and CANCEL_HEADING_RE.match(line):
-					break
+				gap_from = 0
+				if j > i:
+					if not line.strip():
+						continue
+					if CANCEL_HEADING_RE.match(line):
+						break
+					if not (CANCEL_HEADING_RE.match(lines[i]) or _cancel_gap_ok(rest) or indent(line) > indent(lines[i])):
+						break
+					list_prefix = CANCEL_LIST_PREFIX_RE.match(line)
+					gap_from = list_prefix.end() if list_prefix else 0
 				offset = ref_match.end() if j == i else 0
 				segment = line[offset:]
-				events = [(pos, "cancel") for pos in _cancel_word_hits(segment, line[:offset])]
-				events += [(match.start(), "own" if own(match) else "other") for match in CANCEL_REF_RE.finditer(segment)]
+				events = [(pos, pos, "cancel") for pos in _cancel_word_hits(segment, line[:offset])]
+				events += [(match.start(), match.end(), "own" if own(match) else "other") for match in CANCEL_REF_RE.finditer(segment)]
 				blocked = False
-				for _pos, event in sorted(events):
+				for pos, end, event in sorted(events):
 					if event == "other":
 						blocked = True
 						break
-					if event == "cancel":
+					if event == "own":
+						gap_from = max(gap_from, end)
+						continue
+					if pos >= gap_from and _cancel_gap_ok(segment[gap_from:pos]):
 						found = (i, j)
 						break
-				if found or blocked:
+				# Only the first non-blank line after the reference may carry it.
+				if found or blocked or j > i:
 					break
 			if found:
 				return found
@@ -1977,7 +2035,8 @@ def cancel_evidence(
 	(from the title) and then a non-negated cancel word. Comment: the cited
 	comment on the item is by a User with OWNER, MEMBER or COLLABORATOR
 	association who is not the pipeline login, carries no `<!-- ai:` marker,
-	and has a non-quoted line with a non-negated cancel word.
+	and has a non-quoted line naming this item (`#<item>`, its phase label or
+	`this issue` / `this phase` ...) followed by a non-negated cancel word.
 	Returns {status: "verified", ...} or {status: "missing", reason}.
 	"""
 	if not isinstance(claim, dict) or claim.get("kind") not in CANCEL_EVIDENCE_KINDS:
@@ -2002,8 +2061,12 @@ def cancel_evidence(
 		body = found.get("body") if isinstance(found.get("body"), str) else ""
 		if "<!-- ai:" in body:
 			return {"status": "missing", "reason": "comment_has_marker"}
+		# The cancel word must say this item is cancelled: the same non-quoted
+		# line names it (`#<item>`, its phase label or `this issue`) with only
+		# status words in between, so "the CI run was cancelled" never counts.
+		comment_phase = _phase_label(title)
 		if not any(
-			next(_cancel_word_hits(line), None) is not None
+			_comment_line_cancels(line, item, comment_phase)
 			for line in body.splitlines()
 			if not line.lstrip().startswith(">")
 		):

@@ -157,13 +157,17 @@
 # off): an issue that is not an ai:security finding and not under a no-waiver
 # stop may get the `cancelled` verdict, for work its owner cancelled. The
 # verdict cites a plan line (a `Path:` of the trusted tracking issue at its
-# `Branch:`, or the default branch) or a trusted owner/collaborator comment
-# on the item; the judge re-reads and re-checks it (unblock_ledger.py
+# `Branch:`, or that path on the default branch; a tracking issue naming no
+# plan allows none) naming the item or its phase with only status words
+# before the cancel word, or a trusted owner/collaborator comment on the item
+# naming it (`#<n>`, its phase or `this issue`) the same way; the judge
+# re-reads and re-checks it (unblock_ledger.py
 # cancel-target / cancel-evidence) before it closes the item and its open
 # unblock fix-ups `not_planned`. Evidence that does not verify is a refused
 # answer (counted invalid_verdict wait marker, never a fallback verdict); a
 # failed read posts the uncounted marker. Read from the script's environment
-# only; unblock_judge.yml does not forward it. Logs:
+# only; unblock_judge.yml does not forward it, so a repository variable has
+# no effect yet. Logs:
 # UNBLOCK_JUDGE_CANCELLED item=<n> evidence=<plan|comment> outcome=closed fixups=<k>,
 # UNBLOCK_JUDGE_CANCELLED item=<n> evidence=<plan|comment> outcome=failed reason=actuation_failed,
 # UNBLOCK_JUDGE_CANCELLED item=<n> evidence=<plan|comment|none> outcome=wait reason=cancel_evidence_missing detail=<token>.
@@ -2691,10 +2695,6 @@ unblock_try_regrant()
 	return 0
 }
 
-# A blocked fix-up the judge filed for another item (Q56): the trusted fix-up
-# marker on the first non-blank line of an issue the pipeline login authored
-# (a project fix-up the poller files from a request comment starts with a
-# blank line). Prints the original item number.
 # Issue #11082: default on; only `false` (any case) takes `cancelled` off the menu.
 unblock_cancel_enabled()
 {
@@ -2870,6 +2870,10 @@ unblock_verify_cancel_evidence()
 	return 0
 }
 
+# A blocked fix-up the judge filed for another item (Q56): the trusted fix-up
+# marker on the first non-blank line of an issue the pipeline login authored
+# (a project fix-up the poller files from a request comment starts with a
+# blank line). Prints the original item number.
 unblock_fixup_origin()
 {
 	jq -r --arg login "${UNBLOCK_LOGIN}" '

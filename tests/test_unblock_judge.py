@@ -9632,8 +9632,10 @@ def test_cancelled_offered_only_for_issues(kind: str) -> None:
 		assert "cancelled" not in ledger.decide(7, "blocked", FP, [], None, NOW, cancel_enabled=False)["allowed"]
 		for stop in ledger.NO_WAIVER_STOPS:
 			assert "cancelled" not in ledger.decide(7, stop, FP, [], None, NOW)["allowed"]
+		# A used `cancelled` stays on the menu: its marker is recorded before its
+		# close runs, so a failed close must be retryable.
 		used = [{**entry, "created_at": ""} for entry in ledger.parse_markers([_comment(_marker(verdict="cancelled"))], BOT)]
-		assert "cancelled" not in ledger.decide(7, "blocked", FP, used, None, NOW)["allowed"]
+		assert "cancelled" in ledger.decide(7, "blocked", FP, used, None, NOW)["allowed"]
 		assert "close" not in decision["allowed"]
 
 
@@ -9684,9 +9686,10 @@ def test_cancel_target_allows_only_trusted_plan_refs() -> None:
 	assert ledger.cancel_target(claim, untrusted, BOT, "main", True)["reason"] == "tracking_untrusted"
 	integration = dict(CANCEL_TRACKING, body=f"- Path: {CANCEL_PLAN_PATH}\n- Branch: orchestrator/project-40\n")
 	assert ledger.cancel_target(claim, integration, BOT, "main", True)["refs"] == ["main"]
+	# A tracking issue naming no plan allows no plan at all, not any docs/ file.
 	no_refs = dict(CANCEL_TRACKING, body="Spec only")
-	assert ledger.cancel_target(dict(claim, path="docs/other.md"), no_refs, BOT, "main", True)["refs"] == ["main"]
-	assert ledger.cancel_target(dict(claim, ref="plan/promo"), no_refs, BOT, "main", True)["reason"] == "ref_not_allowed"
+	assert ledger.cancel_target(dict(claim, path="docs/other.md"), no_refs, BOT, "main", True)["reason"] == "no_plan_reference"
+	assert ledger.cancel_target(dict(claim, ref="main"), no_refs, BOT, "main", True)["reason"] == "no_plan_reference"
 
 
 @pytest.mark.parametrize(("item", "title", "text", "verified"), [
@@ -9698,6 +9701,12 @@ def test_cancel_target_allows_only_trusted_plan_refs() -> None:
 	(9, "Phase 5b: promo", "Phase 5b replaces Phase 4, which is superseded.", False),
 	(9, "Phase 5b: promo", "## Phase 5b\n## Phase 6\n- Superseded.", False),
 	(9, "Phase 5b: promo", "Phase 4 is superseded by Phase 5b.", False),
+	(9, "Phase 5b: promo", "## Phase 5b: replace the superseded scorer", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Remove the cancelled-order handling", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Refund withdrawn deposits", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Build scoring.\n- Superseded tokens are purged.", False),
+	(7, "Phase 5b: promo", "## Phase 5b: promo\n\nThis phase was superseded on 2026-12-08.", True),
+	(7, "Phase 5b: promo", "### Phase 5b (cancelled)", True),
 ])
 def test_cancel_evidence_plan_lines(item: int, title: str, text: str, verified: bool) -> None:
 	claim = {"kind": "plan", "path": CANCEL_PLAN_PATH}
@@ -9724,6 +9733,10 @@ def test_cancel_evidence_checks_the_cited_window_first_and_cuts_the_excerpt() ->
 	(_cancel_comment(5, "It won't be cancelled."), "comment_no_cancel_word"),
 	(_cancel_comment(5, "Cancelled.\n<!-- ai:unblock:v1 x -->"), "comment_has_marker"),
 	(_cancel_comment(6, "This phase was cancelled."), "comment_not_found"),
+	(_cancel_comment(5, "#7 is not planned any more."), ""),
+	(_cancel_comment(5, "The CI run was cancelled; retrying."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "On this issue the old deploy was cancelled."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "#7 and #8 are cancelled."), "comment_no_cancel_word"),
 ])
 def test_cancel_evidence_comment_rules(comment: dict, reason: str) -> None:
 	result = ledger.cancel_evidence({"kind": "comment", "comment_id": 5}, 7, "", [comment], BOT)
@@ -9747,11 +9760,13 @@ def test_cancelled_plan_closes_item_and_fixups_without_a_page() -> None:
 	evidence = {"status": "verified", "kind": "plan", "path": CANCEL_PLAN_PATH, "ref": "plan/promo",
 		"line_start": 6, "line_end": 7, "excerpt": "## Phase 5b (#7) - Superseded"}
 	ops = actions.plan(_verdict("cancelled", cancel_evidence=evidence), _ctx(cancel_fixups=[50]))
-	assert [op["op"] for op in ops] == ["close", "add_labels", "comment", "close", "telegram"]
-	assert ops[0] == {"op": "close", "issue": 7, "reason": "not_planned", "pr": False}
-	assert ops[1]["labels"] == [actions.CLOSED_LABEL]
-	assert ops[2]["issue"] == 50 and ops[2]["body"].endswith("<!-- ai:unblock-cancelled:v1 item=7 fixup=50 -->")
-	assert ops[3] == {"op": "close", "issue": 50, "reason": "not_planned", "pr": False}
+	# Fix-ups first: a failed op skips every later one, so a failure never
+	# leaves a closed item with open fix-ups.
+	assert [op["op"] for op in ops] == ["comment", "close", "close", "add_labels", "telegram"]
+	assert ops[0]["issue"] == 50 and ops[0]["body"].endswith("<!-- ai:unblock-cancelled:v1 item=7 fixup=50 -->")
+	assert ops[1] == {"op": "close", "issue": 50, "reason": "not_planned", "pr": False}
+	assert ops[2] == {"op": "close", "issue": 7, "reason": "not_planned", "pr": False}
+	assert ops[3]["labels"] == [actions.CLOSED_LABEL]
 	assert ops[4]["level"] == "DEBUG"
 	with pytest.raises(actions.UsageError):
 		actions.plan(_verdict("cancelled"), _ctx())
@@ -9764,7 +9779,7 @@ def test_cancelled_with_plan_line_evidence_closes_item_and_fixups(tmp_path: Path
 	result, state = _cancel_judge(tmp_path, CANCEL_PLAN_VERDICT, comments=comments)
 	assert result.returncode == 0, result.stderr
 	assert "UNBLOCK_JUDGE_CANCELLED item=7 evidence=plan outcome=closed fixups=1" in result.stdout, result.stdout
-	assert _closed(state) == ["repos/o/r/issues/7", "repos/o/r/issues/50"]
+	assert _closed(state) == ["repos/o/r/issues/50", "repos/o/r/issues/7"]
 	verdict_comment = next(c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments")
 	assert f"Evidence: `{CANCEL_PLAN_PATH}` at `plan/promo`, lines 6-7:" in verdict_comment
 	assert verdict_comment.endswith("verdict=cancelled round=1 -->")
@@ -9815,7 +9830,7 @@ def test_cancelled_untrusted_comment_is_not_evidence(tmp_path: Path, comment: di
 
 
 def test_cancelled_trusted_comment_closes_a_standalone_issue(tmp_path: Path) -> None:
-	comment = _cancel_comment(501, "We dropped this; it is not planned any more.")
+	comment = _cancel_comment(501, "We dropped this issue; it is not planned any more.")
 	verdict = {"verdict": "cancelled", "reason": "The owner dropped it.", "evidence": {"kind": "comment", "comment_id": 501}}
 	result, state = _judge(tmp_path, ISSUE, [comment], verdict=verdict)
 	assert result.returncode == 0, result.stderr
@@ -9826,7 +9841,7 @@ def test_cancelled_trusted_comment_closes_a_standalone_issue(tmp_path: Path) -> 
 
 
 def test_cancelled_switch_off_refuses_the_verdict(tmp_path: Path) -> None:
-	comment = _cancel_comment(501, "This is cancelled.")
+	comment = _cancel_comment(501, "This issue is cancelled.")
 	verdict = {"verdict": "cancelled", "reason": "r", "evidence": {"kind": "comment", "comment_id": 501}}
 	result, state = _judge(tmp_path, ISSUE, [comment], verdict=verdict, UNBLOCK_JUDGE_CANCELLED_ENABLED="false")
 	assert result.returncode == 0, result.stderr
