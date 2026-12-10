@@ -6735,28 +6735,38 @@ _merge_lease_deadlock_log()
 #   2. statuses: read failed / not an array      none/statuses_unavailable    1
 #      newest ai-review/head-gate not success    none/gate_not_success        1
 #      newest ci/final not absent                none/final_ci_status_<state> 1
-#   3. final-CI runs (PR_FINAL_CI_JQ_DECISION_DEF): read_failed none/runs_unavailable 1;
+#   3. checks_incomplete only, the arm's wait already ran _pr_ensure_final_ci
+#      on this head (the arm resets PR_FINAL_CI_OUTCOME before that wait):
+#      dispatched none/final_ci_in_flight 0 (never a second dispatch);
+#      deferred after a lease-gated CI-wiring update base_sync/ci_wiring_behind 0;
+#      any other deferral none/final_ci_deferred 1
+#   4. final-CI runs (PR_FINAL_CI_JQ_DECISION_DEF): read_failed none/runs_unavailable 1;
 #      in flight none/final_ci_in_flight 0; success none/final_ci_run_without_status 1;
 #      failure none/final_ci_failed 1 (the final-CI hand-back owns a red head)
-#   4. base_not_fresh only: freshness's own update this call accepted
+#   5. base_not_fresh: freshness's own lease-gated update this call accepted
 #      base_sync/freshness_update_accepted 0, failed none/base_sync_failed 1;
-#      branch behind -> one head-bound update: base_sync/behind 0 or
-#      none/base_sync_failed 1
-#   5. otherwise _pr_ensure_final_ci (PR_FINAL_CI_WIRING_NO_UPDATE=true, so it
-#      never re-enters the lease): dispatched final_ci/<reason> 0, any other
-#      outcome none/final_ci_<outcome> 1.
+#      no update (freshness failed closed, e.g. outcome unknown)
+#      none/freshness_<outcome> 1. The kick never issues an update-branch
+#      itself: a lease-waiting PR is updated only through _merge_lease_gate.
+#   6. checks_incomplete: an empty head ref (fork or unconfirmed head, which
+#      the arm blanks on purpose) none/head_ref_unavailable 1; otherwise
+#      _pr_ensure_final_ci with the arm's head and base refs, in the same
+#      update mode as the arm's wait (a CI-wiring-behind branch is updated
+#      only through the lease gate; an e2e-smoke-test PR stays check-only):
+#      dispatched final_ci/<reason> 0; deferred after a wiring update
+#      base_sync/ci_wiring_behind 0; any other outcome none/final_ci_<outcome> 1.
 # API (§14): one `GET commits/<head>/statuses` (the PR payload, the
 # check-runs read and the runs listing the arm already made carry no commit
 # statuses); one `GET actions/workflows/<wf>/runs?head_sha=` unless the
 # checks_incomplete wait already read this head's runs
-# (PR_CHECKS_RUNS_RAW_JSON); then one head-bound update-branch PUT or
-# _pr_ensure_final_ci's dispatch budget. Fail-closed for the budget: any
-# failed read or write returns 1.
+# (PR_CHECKS_RUNS_RAW_JSON); then _pr_ensure_final_ci's dispatch budget.
+# Fail-closed for the budget: any failed read or write returns 1.
 _merge_lease_deadlock_kick()
 {
-	local mldk_pr="${1:-}" mldk_head="${2:-}" mldk_ref="${4:-}" mldk_refusal="${5:-}" mldk_pr_json="${6:-}"
+	local mldk_pr="${1:-}" mldk_head="${2:-}" mldk_base="${3:-}" mldk_ref="${4:-}" mldk_refusal="${5:-}" mldk_pr_json="${6:-}"
 	local mldk_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" mldk_wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
-	local mldk_statuses="" mldk_states="" mldk_gate="" mldk_final="" mldk_runs="" mldk_decision="" mldk_behind="false"
+	local mldk_statuses="" mldk_states="" mldk_gate="" mldk_final="" mldk_runs="" mldk_decision="" mldk_no_update=""
+	local mldk_wait_outcome="" mldk_wait_reason="" mldk_wait_wiring=""
 	MERGE_LEASE_DEADLOCK_ACTION="none"
 	MERGE_LEASE_DEADLOCK_REASON=""
 	[[ "${mldk_pr}" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -6767,6 +6777,14 @@ _merge_lease_deadlock_kick()
 		*) return 1 ;;
 	esac
 	_merge_lease_deadlock_has_wait_label "${mldk_pr_json}" || return 1
+	# Only a checks_incomplete refusal follows the arm's reset of these side
+	# channels and its wait; base_not_fresh returns before that reset, so
+	# their values could belong to another PR and are not read.
+	if [ "${mldk_refusal}" = "checks_incomplete" ]; then
+		mldk_wait_outcome="${PR_FINAL_CI_OUTCOME:-}"
+		mldk_wait_reason="${PR_FINAL_CI_REASON:-}"
+		mldk_wait_wiring="${PR_FINAL_CI_WIRING_OUTCOME:-}"
+	fi
 	if [ -z "${mldk_wf}" ] || ! [[ "${mldk_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]]; then
 		MERGE_LEASE_DEADLOCK_REASON="final_ci_workflow_unset"
 		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
@@ -6792,6 +6810,27 @@ _merge_lease_deadlock_kick()
 		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
 		return 1
 	fi
+	# The 0-minute wait can dispatch final CI and still return failed (the
+	# arm marks in flight only for a timeout), and its runs listing predates
+	# that dispatch: never dispatch a second time from that listing.
+	case "${mldk_wait_outcome}" in
+		dispatched)
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_in_flight"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 0
+			;;
+		deferred)
+			if [ "${mldk_wait_reason}" = "ci_wiring_behind" ] && { [ "${mldk_wait_wiring}" = "updated" ] || [ "${mldk_wait_wiring}" = "requested" ]; }; then
+				MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+				MERGE_LEASE_DEADLOCK_REASON="ci_wiring_behind"
+				_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+				return 0
+			fi
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_deferred"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 1
+			;;
+	esac
 	# A checks_incomplete refusal means the wait just read this head's runs.
 	if [ "${mldk_refusal}" = "checks_incomplete" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ]; then
 		mldk_runs="${PR_CHECKS_RUNS_RAW_JSON}"
@@ -6836,32 +6875,43 @@ _merge_lease_deadlock_kick()
 				return 1
 				;;
 		esac
-		if [ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" = "${mldk_head}" ] && [[ "${PR_BASE_FRESHNESS_BEHIND_BY:-}" =~ ^[0-9]+$ ]] \
-			&& [ "${PR_BASE_FRESHNESS_BEHIND_BY}" -gt 0 ]; then
-			mldk_behind="true"
-		elif printf '%s' "${mldk_pr_json}" | jq -e 'type == "object" and .mergeable_state == "behind"' >/dev/null 2>&1; then
-			mldk_behind="true"
-		fi
-		if [ "${mldk_behind}" = "true" ]; then
-			# Bound to expected_head_sha, so it can never land on a moved head.
-			if _pr_base_sync_for_fresh_ci "${mldk_pr}" "${mldk_head}"; then
-				MERGE_LEASE_DEADLOCK_ACTION="base_sync"
-				MERGE_LEASE_DEADLOCK_REASON="behind"
-				_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
-				return 0
-			fi
-			MERGE_LEASE_DEADLOCK_REASON="base_sync_failed"
-			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
-			return 1
-		fi
+		# No update this call: _pr_base_fresh_for_merge failed closed (it
+		# updates only an overlap branch, and only under the merge lease). A
+		# direct update-branch here would bypass the lease another PR may
+		# hold, so the refusal is counted as before.
+		MERGE_LEASE_DEADLOCK_REASON="freshness_${PR_BASE_FRESHNESS_OUTCOME:-unknown}"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 1
+	fi
+	# The arm blanks the head ref for a head it cannot confirm in this
+	# repository; _pr_ensure_final_ci would re-read it and let a null
+	# head.repo through, so nothing is dispatched (#9732 guard).
+	if [ -z "${mldk_ref}" ]; then
+		MERGE_LEASE_DEADLOCK_REASON="head_ref_unavailable"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 1
+	fi
+	# Both refs are passed, so _pr_ensure_final_ci makes no PR read and
+	# cannot see the e2e-smoke-test label itself (its contract: such a
+	# caller sets check-only mode). Otherwise the arm wait's mode.
+	if printf '%s' "${mldk_pr_json}" | jq -e 'type == "object" and ([(.labels // [])[]? | if type == "object" then (.name // "") else . end] | index("e2e-smoke-test") != null)' >/dev/null 2>&1; then
+		mldk_no_update="true"
 	fi
 	PR_FINAL_CI_OUTCOME=""
 	PR_FINAL_CI_REASON=""
-	PR_FINAL_CI_RUNS_JSON="${mldk_runs}" PR_FINAL_CI_WIRING_NO_UPDATE=true \
+	PR_FINAL_CI_WIRING_OUTCOME=""
+	PR_FINAL_CI_RUNS_JSON="${mldk_runs}" PR_FINAL_CI_BASE_REF="${mldk_base}" PR_FINAL_CI_WIRING_NO_UPDATE="${mldk_no_update}" \
 		_pr_ensure_final_ci "${mldk_repo}" "${mldk_pr}" "${mldk_head}" "${mldk_ref}" || true
 	if [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatched" ]; then
 		MERGE_LEASE_DEADLOCK_ACTION="final_ci"
 		MERGE_LEASE_DEADLOCK_REASON="${PR_FINAL_CI_REASON:-no_run}"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 0
+	fi
+	if [ "${PR_FINAL_CI_OUTCOME:-}" = "deferred" ] && [ "${PR_FINAL_CI_REASON:-}" = "ci_wiring_behind" ] \
+		&& { [ "${PR_FINAL_CI_WIRING_OUTCOME:-}" = "updated" ] || [ "${PR_FINAL_CI_WIRING_OUTCOME:-}" = "requested" ]; }; then
+		MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+		MERGE_LEASE_DEADLOCK_REASON="ci_wiring_behind"
 		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
 		return 0
 	fi

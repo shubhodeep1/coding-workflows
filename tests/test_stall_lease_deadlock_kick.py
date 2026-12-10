@@ -91,9 +91,10 @@ _safe_gh_jq() {
 }
 _pr_base_sync_for_fresh_ci() { echo "update $*" >> "$LOG"; return "${UPDATE_RC:-0}"; }
 _pr_ensure_final_ci() {
-	echo "ensure $* wf=${REVIEW_FINAL_CI_WORKFLOW:-} no_update=${PR_FINAL_CI_WIRING_NO_UPDATE:-} runs=${PR_FINAL_CI_RUNS_JSON:+given}" >> "$LOG"
+	echo "ensure $* wf=${REVIEW_FINAL_CI_WORKFLOW:-} no_update=${PR_FINAL_CI_WIRING_NO_UPDATE:-} runs=${PR_FINAL_CI_RUNS_JSON:+given} base=${PR_FINAL_CI_BASE_REF:-}" >> "$LOG"
 	PR_FINAL_CI_OUTCOME="${ENSURE_OUTCOME:-dispatched}"
-	PR_FINAL_CI_REASON="no_run"
+	PR_FINAL_CI_REASON="${ENSURE_REASON:-no_run}"
+	PR_FINAL_CI_WIRING_OUTCOME="${ENSURE_WIRING:-}"
 	return 0
 }
 '''
@@ -107,14 +108,17 @@ def _run(tmp_path: Path, calls: list[tuple[str, str]], env: dict[str, str] | Non
 	seen = tmp_path / "seen"
 	seen.write_text("", encoding="utf-8")
 	body = ""
-	for head, refusal in calls:
+	for idx, (head, refusal) in enumerate(calls):
+		if idx:
+			# The arm resets these before every wait (and so before every kick).
+			body += 'PR_FINAL_CI_OUTCOME=""\nPR_FINAL_CI_REASON=""\n'
 		body += (
 			"rc=0\n"
-			f'_stall_lease_deadlock_kick 501 416 {head} main ai/issue-501 {refusal} "${{PR_JSON}}" || rc=$?\n'
+			f'_stall_lease_deadlock_kick 501 416 {head} main "${{HEAD_REF-ai/issue-501}}" {refusal} "${{PR_JSON}}" || rc=$?\n'
 			'echo "RESULT rc=${rc} action=${MERGE_LEASE_DEADLOCK_ACTION} reason=${MERGE_LEASE_DEADLOCK_REASON}"\n'
 		)
 	script = "set -euo pipefail\n" + STUBS + _sources() + body
-	run_env = {k: v for k, v in os.environ.items() if not k.startswith(("STALL_LEASE_", "PR_BASE_", "PR_CHECKS_", "MERGE_LEASE_"))}
+	run_env = {k: v for k, v in os.environ.items() if not k.startswith(("STALL_LEASE_", "PR_BASE_", "PR_CHECKS_", "PR_FINAL_CI_", "MERGE_LEASE_", "HEAD_REF"))}
 	run_env.update({
 		"LOG": str(log),
 		"GITHUB_REPOSITORY": "owner/repo",
@@ -166,22 +170,21 @@ def test_switch_parsing():
 # --- the three outcomes -----------------------------------------------------------------------
 
 
-def test_base_sync_when_behind(tmp_path):
-	out, api = _run(tmp_path, [(HEAD, "base_not_fresh")], {
-		"PR_BASE_FRESHNESS_HEAD_SHA": HEAD,
-		"PR_BASE_FRESHNESS_BEHIND_BY": "3",
-	})
-	assert _lines(out, PREFIX) == [f"STALL_LEASE_DEADLOCK pr=416 head={HEAD} action=base_sync reason=behind"]
-	assert out[-1] == "RESULT rc=0 action=base_sync reason=behind"
-	assert [c for c in api if c.startswith("update ")] == [f"update 416 {HEAD}"]
-	assert not [c for c in api if c.startswith("ensure ")]
-
-
-def test_base_sync_from_mergeable_state_behind(tmp_path):
-	pr_json = json.dumps({"number": 416, "mergeable_state": "behind", "labels": [{"name": "ai:merge-lease-wait"}]})
-	out, api = _run(tmp_path, [(HEAD, "base_not_fresh")], {"PR_JSON": pr_json})
-	assert out[-1] == "RESULT rc=0 action=base_sync reason=behind"
-	assert [c for c in api if c.startswith("update ")] == [f"update 416 {HEAD}"]
+@pytest.mark.parametrize("env", [
+	{"PR_BASE_FRESHNESS_OUTCOME": "unknown", "PR_BASE_FRESHNESS_HEAD_SHA": HEAD, "PR_BASE_FRESHNESS_BEHIND_BY": "3"},
+	{"PR_BASE_FRESHNESS_OUTCOME": "unknown", "PR_JSON": json.dumps({"number": 416, "mergeable_state": "behind", "labels": [{"name": "ai:merge-lease-wait"}]})},
+	{"PR_BASE_FRESHNESS_OUTCOME": "unknown", "PR_BASE_FRESHNESS_HEAD_SHA": HEAD, "PR_BASE_FRESHNESS_BEHIND_BY": "0"},
+	# A stale side channel from another PR is never read for base_not_fresh.
+	{"PR_BASE_FRESHNESS_OUTCOME": "unknown", "PR_FINAL_CI_OUTCOME": "dispatched"},
+])
+def test_base_not_fresh_without_freshness_update_is_counted_and_never_updates(tmp_path, env):
+	# Freshness failed closed (no lease-gated update this call): the kick
+	# never issues an update-branch itself (it would bypass the merge lease)
+	# and starts no final CI on a head the base must still reach.
+	out, api = _run(tmp_path, [(HEAD, "base_not_fresh")], env)
+	assert _lines(out, PREFIX) == [f"STALL_LEASE_DEADLOCK pr=416 head={HEAD} action=none reason=freshness_unknown"]
+	assert out[-1] == "RESULT rc=1 action=none reason=freshness_unknown"
+	assert not [c for c in api if c.startswith(("update ", "ensure "))]
 
 
 def test_base_sync_reuses_freshness_update(tmp_path):
@@ -195,18 +198,54 @@ def test_final_ci_dispatched_once_for_checks_incomplete(tmp_path):
 	assert _lines(out, PREFIX) == [f"STALL_LEASE_DEADLOCK pr=416 head={HEAD} action=final_ci reason=no_run"]
 	assert out[-1] == "RESULT rc=0 action=final_ci reason=no_run"
 	ensures = [c for c in api if c.startswith("ensure ")]
-	assert ensures == [f"ensure owner/repo 416 {HEAD} ai/issue-501 wf=ci.yml no_update=true runs=given"]
+	# The arm wait's update mode (lease-gated wiring update) and the base ref.
+	assert ensures == [f"ensure owner/repo 416 {HEAD} ai/issue-501 wf=ci.yml no_update= runs=given base=main"]
 	assert not [c for c in api if c.startswith("update ")]
 
 
-def test_final_ci_for_base_not_fresh_that_is_not_behind(tmp_path):
-	out, api = _run(tmp_path, [(HEAD, "base_not_fresh")], {
-		"PR_BASE_FRESHNESS_HEAD_SHA": HEAD,
-		"PR_BASE_FRESHNESS_BEHIND_BY": "0",
-	})
+def test_e2e_smoke_test_pr_stays_check_only(tmp_path):
+	pr_json = json.dumps({"number": 416, "labels": [{"name": "ai:merge-lease-wait"}, {"name": "e2e-smoke-test"}]})
+	out, api = _run(tmp_path, [(HEAD, "checks_incomplete")], {"PR_JSON": pr_json})
 	assert out[-1] == "RESULT rc=0 action=final_ci reason=no_run"
-	assert not [c for c in api if c.startswith("update ")]
+	assert [c for c in api if c.startswith("ensure ")] == [f"ensure owner/repo 416 {HEAD} ai/issue-501 wf=ci.yml no_update=true runs=given base=main"]
+
+
+def test_wiring_behind_update_is_a_base_sync(tmp_path):
+	out, api = _run(tmp_path, [(HEAD, "checks_incomplete"), (HEAD, "checks_incomplete")], {
+		"ENSURE_OUTCOME": "deferred",
+		"ENSURE_REASON": "ci_wiring_behind",
+		"ENSURE_WIRING": "updated",
+	})
+	assert [line for line in out if line.startswith("RESULT")] == [
+		"RESULT rc=0 action=base_sync reason=ci_wiring_behind",
+		"RESULT rc=0 action=none reason=already_kicked",
+	]
 	assert len([c for c in api if c.startswith("ensure ")]) == 1
+	assert not [c for c in api if c.startswith("update ")]
+
+
+def test_final_ci_dispatched_by_the_wait_is_not_dispatched_again(tmp_path):
+	# The 0-minute wait dispatched final CI and still returned failed; its
+	# runs listing predates the dispatch.
+	out, api = _run(tmp_path, [(HEAD, "checks_incomplete")], {
+		"PR_FINAL_CI_OUTCOME": "dispatched",
+		"PR_CHECKS_RUNS_READ": "true",
+		"PR_CHECKS_RUNS_RAW_JSON": NO_RUNS,
+	})
+	assert _lines(out, PREFIX) == [f"STALL_LEASE_DEADLOCK pr=416 head={HEAD} action=none reason=final_ci_in_flight"]
+	assert out[-1] == "RESULT rc=0 action=none reason=final_ci_in_flight"
+	assert not [c for c in api if c.startswith(("ensure ", "update "))]
+	assert not [c for c in api if "/runs?head_sha=" in c]
+
+
+def test_wait_wiring_update_is_a_base_sync_without_second_call(tmp_path):
+	out, api = _run(tmp_path, [(HEAD, "checks_incomplete")], {
+		"PR_FINAL_CI_OUTCOME": "deferred",
+		"PR_FINAL_CI_REASON": "ci_wiring_behind",
+		"PR_FINAL_CI_WIRING_OUTCOME": "requested",
+	})
+	assert out[-1] == "RESULT rc=0 action=base_sync reason=ci_wiring_behind"
+	assert not [c for c in api if c.startswith(("ensure ", "update "))]
 
 
 def test_checks_incomplete_reuses_the_wait_listing(tmp_path):
@@ -220,37 +259,49 @@ def test_checks_incomplete_reuses_the_wait_listing(tmp_path):
 
 
 NONE_CASES = {
-	"gate_not_success": ({"STATUSES_JSON": json.dumps([{"context": "ai-review/head-gate", "state": "pending"}])}, "checks_incomplete"),
+	"gate_not_success": ({"STATUSES_JSON": json.dumps([{"context": "ai-review/head-gate", "state": "pending"}])}, "checks_incomplete", "gate_not_success"),
 	"final_ci_status_pending": (
 		{"STATUSES_JSON": json.dumps([
 			{"context": "ci/final", "state": "pending"},
 			{"context": "ai-review/head-gate", "state": "success"},
 		])},
 		"checks_incomplete",
+		"final_ci_status_pending",
 	),
-	"statuses_unavailable": ({"STATUSES_FAIL": "1"}, "checks_incomplete"),
-	"statuses_not_array": ({"STATUSES_JSON": "{}"}, "checks_incomplete"),
-	"runs_unavailable": ({"RUNS_FAIL": "1"}, "checks_incomplete"),
-	"final_ci_failed": ({"RUNS_JSON": _runs("completed", "failure")}, "checks_incomplete"),
-	"final_ci_run_without_status": ({"RUNS_JSON": _runs("completed", "success")}, "checks_incomplete"),
-	"final_ci_dispatch_failed": ({"ENSURE_OUTCOME": "dispatch_failed"}, "checks_incomplete"),
-	"base_sync_failed": ({"PR_BASE_FRESHNESS_HEAD_SHA": HEAD, "PR_BASE_FRESHNESS_BEHIND_BY": "2", "UPDATE_RC": "1"}, "base_not_fresh"),
-	"base_sync_failed_in_freshness": ({"PR_BASE_FRESH_UPDATE_OUTCOME": "failed"}, "base_not_fresh"),
-	"final_ci_workflow_unset": ({"REVIEW_FINAL_CI_WORKFLOW": ""}, "checks_incomplete"),
+	"statuses_unavailable": ({"STATUSES_FAIL": "1"}, "checks_incomplete", "statuses_unavailable"),
+	"statuses_not_array": ({"STATUSES_JSON": "{}"}, "checks_incomplete", "statuses_unavailable"),
+	"runs_unavailable": ({"RUNS_FAIL": "1"}, "checks_incomplete", "runs_unavailable"),
+	"final_ci_failed": ({"RUNS_JSON": _runs("completed", "failure")}, "checks_incomplete", "final_ci_failed"),
+	"final_ci_run_without_status": ({"RUNS_JSON": _runs("completed", "success")}, "checks_incomplete", "final_ci_run_without_status"),
+	"final_ci_dispatch_failed": ({"ENSURE_OUTCOME": "dispatch_failed"}, "checks_incomplete", "final_ci_dispatch_failed"),
+	"final_ci_deferred_wiring_held": (
+		{"ENSURE_OUTCOME": "deferred", "ENSURE_REASON": "ci_wiring_behind", "ENSURE_WIRING": "held"},
+		"checks_incomplete",
+		"final_ci_deferred",
+	),
+	"wait_deferred_release_gate": (
+		{"PR_FINAL_CI_OUTCOME": "deferred", "PR_FINAL_CI_REASON": "release_gate_active"},
+		"checks_incomplete",
+		"final_ci_deferred",
+	),
+	"head_ref_unavailable": ({"HEAD_REF": ""}, "checks_incomplete", "head_ref_unavailable"),
+	"base_sync_failed_in_freshness": ({"PR_BASE_FRESH_UPDATE_OUTCOME": "failed"}, "base_not_fresh", "base_sync_failed"),
+	"freshness_unknown": ({"PR_BASE_FRESHNESS_OUTCOME": "unknown"}, "base_not_fresh", "freshness_unknown"),
+	"final_ci_workflow_unset": ({"REVIEW_FINAL_CI_WORKFLOW": ""}, "checks_incomplete", "final_ci_workflow_unset"),
 }
+ENSURE_CALLED_CASES = {"final_ci_dispatch_failed", "final_ci_deferred_wiring_held"}
 
 
 @pytest.mark.parametrize("case", sorted(NONE_CASES))
 def test_none_outcome_is_counted(tmp_path, case):
-	env, refusal = NONE_CASES[case]
-	reason = case.replace("statuses_not_array", "statuses_unavailable").replace("base_sync_failed_in_freshness", "base_sync_failed")
+	env, refusal, reason = NONE_CASES[case]
 	out, api = _run(tmp_path, [(HEAD, refusal)], env)
 	assert _lines(out, PREFIX) == [f"STALL_LEASE_DEADLOCK pr=416 head={HEAD} action=none reason={reason}"], out
 	assert out[-1] == f"RESULT rc=1 action=none reason={reason}"
-	if case != "final_ci_dispatch_failed":
+	if case not in ENSURE_CALLED_CASES:
 		assert not [c for c in api if c.startswith("ensure ")]
-	if case != "base_sync_failed":
-		assert not [c for c in api if c.startswith("update ")]
+	# The kick never updates a branch itself.
+	assert not [c for c in api if c.startswith("update ")]
 	# Nothing was kicked, so the next call tries again.
 	assert (tmp_path / "seen").read_text(encoding="utf-8") == ""
 
@@ -275,14 +326,15 @@ def test_second_call_on_same_head_is_already_kicked(tmp_path):
 
 def test_base_sync_is_kicked_once_per_head(tmp_path):
 	out, api = _run(tmp_path, [(HEAD, "base_not_fresh"), (HEAD, "base_not_fresh")], {
-		"PR_BASE_FRESHNESS_HEAD_SHA": HEAD,
-		"PR_BASE_FRESHNESS_BEHIND_BY": "3",
+		"PR_BASE_FRESH_UPDATE_OUTCOME": "accepted",
 	})
 	assert [line for line in out if line.startswith("RESULT")] == [
-		"RESULT rc=0 action=base_sync reason=behind",
+		"RESULT rc=0 action=base_sync reason=freshness_update_accepted",
 		"RESULT rc=0 action=none reason=already_kicked",
 	]
-	assert len([c for c in api if c.startswith("update ")]) == 1
+	assert not [c for c in api if c.startswith(("update ", "ensure "))]
+	# The second call makes no API call at all.
+	assert len([c for c in api if c.startswith("read ")]) == 2
 
 
 def test_new_head_is_kicked_again(tmp_path):
