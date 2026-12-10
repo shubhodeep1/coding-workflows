@@ -5019,10 +5019,12 @@ jobs:
           # FIRST_SEEN + the confirmation + 16 s (1 s over the sleep, for
           # whole-second rounding), so it is extended by that one poll's
           # read time at most. The stretch is capped at
-          # CLARIFY_NEG_STRETCH_MAX (hard deadline + CLARIFY_NEG_SLOW_POLL_SECS):
-          # a sighting read that sat in an uncredited rate-limit reset wait
-          # (credit used up) may have seen a label applied after the
-          # deadline, so its confirmation cannot finish and the step fails.
+          # CLARIFY_NEG_STRETCH_MAX (hard deadline + CLARIFY_NEG_SLOW_POLL_SECS),
+          # so a label first seen at about CLARIFY_NEG_HARD_DEADLINE or later
+          # cannot be confirmed and the step fails. That covers a sighting
+          # read that sat in an uncredited 600 s rate-limit reset wait (credit
+          # used up); a shorter uncredited sighting read (up to about 75 s
+          # past the fully credited deadline) can still be confirmed.
           CLARIFY_NEG_CREDIT_SECS=0
           CLARIFY_NEG_CLARIFY_SEEN_AT=0
           CLARIFY_NEG_PLANNING_SEEN_AT=0
