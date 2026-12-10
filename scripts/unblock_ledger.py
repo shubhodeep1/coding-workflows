@@ -263,11 +263,23 @@ CANCEL_SELF_REF_RE = re.compile(r"\bthis\s+(?:issue|phase|item|ticket)\b", re.IG
 # What may follow a cancel word for it to state a status rather than modify a
 # noun (`Cancelled orders`, `Superseded-token cleanup`, `Withdrawn deposits`,
 # `superseded Phase 4`): the end of the line, punctuation, a date or one of
-# these continuation words. Anything else fails closed.
+# these continuation words. Anything else fails closed. Closing emphasis
+# (`**Cancelled** orders`) is stepped over first, so it never stands in for
+# punctuation; an ISO date is the only number accepted (`superseded 2
+# scorers` describes work, not a status).
 CANCEL_TAIL_RE = re.compile(
-	r"\s*$|\s*(?:[.,;:!?()\]|*_~\u2013\u2014]|<!--|-(?![\w-]))|\s+[0-9]"
+	r"\s*$|\s*(?:[.,;:!?)\]|\u2013\u2014]|<!--|-(?![\w-]))|\s+[0-9]{4}-[0-9]{2}-[0-9]{2}\b"
 	r"|\s+(?:on|by|since|as|per|for|any|now|already|effective|after|because|due|until|entirely|indefinitely|today)\b(?!-)",
 	re.IGNORECASE,
+)
+CANCEL_EMPHASIS_CLOSE_RE = re.compile(r"[*_~]*")
+# Every clause of the line after the cancel word's own clause must be blank,
+# a date, or another cancel statement, so a clause that goes on with other
+# prose (`Cancelled: release the hold`, `#7 is cancelled, but do not close
+# this item yet`, `Cancelled after timeout: refund the deposit.`) fails closed.
+CANCEL_CLAUSE_SPLIT_RE = re.compile(r"[,;|\u2013\u2014]|[:.!?](?=\s|$)|(?<=\s)-(?=\s)|\bbut\b", re.IGNORECASE)
+CANCEL_CLAUSE_DATE_RE = re.compile(
+	r"(?:(?:on|since|effective|as\s+of)\s+)?[0-9]{4}-[0-9]{2}-[0-9]{2}", re.IGNORECASE
 )
 CANCEL_INTEGRATION_REF_RE = re.compile(r"^orchestrator/", re.IGNORECASE)
 # What a `wait` verdict may hold an item for: conditions the judge checks
@@ -1932,9 +1944,25 @@ def _cancel_word_hits(text: str, prefix: str = ""):
 	for match in CANCEL_WORD_RE.finditer(text):
 		if CANCEL_NEGATION_RE.search(prefix + text[: match.start()]):
 			continue
-		if not CANCEL_TAIL_RE.match(text, match.end()):
+		tail_at = CANCEL_EMPHASIS_CLOSE_RE.match(text, match.end()).end()
+		if not CANCEL_TAIL_RE.match(text, tail_at):
+			continue
+		if not _cancel_later_clauses_ok(text[tail_at:]):
 			continue
 		yield match.start()
+
+
+def _cancel_later_clauses_ok(rest: str) -> bool:
+	"""Whether every clause after the first in ``rest`` is blank, a date or a cancel statement."""
+	clauses = CANCEL_CLAUSE_SPLIT_RE.split(re.sub(r"<!--.*?-->", " ", rest))
+	for clause in clauses[1:]:
+		bare = clause.strip(" \t*_~`()[]")
+		if not bare or CANCEL_CLAUSE_DATE_RE.fullmatch(bare):
+			continue
+		# Strictly shorter text, so the recursion ends.
+		if not any(_cancel_gap_ok(clause[:pos]) for pos in _cancel_word_hits(clause)):
+			return False
+	return True
 
 
 def _phase_label(title: object) -> str:

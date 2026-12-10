@@ -9726,6 +9726,16 @@ def test_cancel_target_allows_only_trusted_plan_refs() -> None:
 	(9, "Phase 5b: promo", "| Phase 5b | Withdrawn deposits | In progress |", False),
 	(9, "Phase 5b: promo", "Phase 5b superseded Phase 4.", False),
 	(9, "Phase 5b: promo", "| Phase 5b | Withdrawn | 2026-12-08 |", True),
+	# Emphasis, a label or a clause that goes on with other prose is not a status.
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- **Cancelled** orders are refunded.", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- _Withdrawn_ deposits are refunded", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Cancelled: release the hold", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Cancelled (unpaid) orders are purged", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Cancelled after timeout: refund the deposit.", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Cancelled - refund the deposit.", False),
+	(9, "Phase 5b: promo", "Phase 5b superseded 2 legacy scorers.", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- **Superseded** on 2026-12-08; must not be built.", True),
+	(9, "Phase 5b: promo", "- Phase 5b: superseded, not planned.", True),
 ])
 def test_cancel_evidence_plan_lines(item: int, title: str, text: str, verified: bool) -> None:
 	claim = {"kind": "plan", "path": CANCEL_PLAN_PATH}
@@ -9759,6 +9769,9 @@ def test_cancel_evidence_checks_the_cited_window_first_and_cuts_the_excerpt() ->
 	(_cancel_comment(5, "The deploy job failed; this step was cancelled."), "comment_no_cancel_word"),
 	(_cancel_comment(5, "This change was cancelled."), "comment_no_cancel_word"),
 	(_cancel_comment(5, "#7: this step was cancelled."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "#7 is cancelled, but do not close this item yet."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "#7 cancelled 2 jobs."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "#7 is cancelled. Do not reopen it."), "comment_no_cancel_word"),
 ])
 def test_cancel_evidence_comment_rules(comment: dict, reason: str) -> None:
 	result = ledger.cancel_evidence({"kind": "comment", "comment_id": 5}, 7, "", [comment], BOT)
