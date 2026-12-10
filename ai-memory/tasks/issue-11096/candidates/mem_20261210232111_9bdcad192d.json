@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which fix should this heal ship, given that the artifact that would confirm the cause is not available?\nChoices:\nA) Stop earlier when nothing changes: on any head, not just integration-sync heads, end the retry loop with `RESOLVER_TERMINAL_EXIT_CLASS=no_progress` when the files that still have conflict markers and their content are the same as after the previous attempt. Log the unchanged state per file as plain lines. The regression test is a stub engine that exits 0 without editing; the run must stop after attempt 2.\nB) Fix candidate 2 only: change `prompts/conflict-resolver.txt` so the model edits large conflicted files (such as the ~415 KB `test-and-mark-stable.yml`) one conflict hunk at a time with offset reads.\nC) Both A and B: B targets the most likely cause, and A stops wasted attempts and records which file did not change. (RECOMMENDED)\nD) Neither: only add plain, unfiltered logging of the resolver summary and the per-file marker list, then re-diagnose after the next occurrence.\nQ2: Should this issue's heal scope be widened to cover the files the fix needs?\nChoices:\nA) Yes: add `scripts/review_conflict_resolve.sh` and `prompts/conflict-resolver.txt` to the allowed paths, alongside the existing `tests/**` and `changelog.d/*.md`. (RECOMMENDED)\nB) No: keep the current scope. This allows only test and changelog edits, which cannot make the fix in Q1.\n**Note:** B is incompatible with Q1 A, B and C. Choosing them together will require re-clarification.\nQ3: Should this issue also unblock PR #11089 (and PR #11095, which has the same conflicts)?\nChoices:\nA) No. This issue fixes only the pipeline. The forward-merge PRs are resolved separately, by an operator merging `main` into each branch and keeping `main`'s #10910 version of the `clarify-rejects-unsolvable-test` steps and tests. (RECOMMENDED)\nB) Yes. This issue's PR must also resolve the conflicts in `.github/workflows/test-and-mark-stable.yml` and the two `tests/test_test_and_mark_stable_clarify_negative_*.py` files on the forward-merge branch.",
+  "fingerprint": "d3c27a2497e00661c301e005a66fa5024b68639d0f40bd2d527bcf9e1767989e",
+  "lineage": {
+    "issue_number": 11096,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48670695036",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48670695036",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261210232111_9bdcad192d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11096,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48670695036"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11096 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-10T23:21:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
