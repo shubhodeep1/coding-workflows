@@ -37890,7 +37890,13 @@ def _fixup_wait(item, fixup, at, login="pipeline-bot", done=False):
 	return {"login": login, "created_at": at, "body": f"Waiting.\n<!-- ai:unblock-wait:v1 item={item} fixup={fixup}{suffix} -->"}
 
 
-def test_unblock_scan_fixup_states_fetch_shape_and_fail_open(tmp_path):
+def test_unblock_scan_fixup_states_fetch_shape_and_fail_open():
+	# The custom runner calls every test as func(), so no pytest tmp_path fixture.
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		_check_unblock_scan_fixup_states_fetch(Path(tmp_dir))
+
+
+def _check_unblock_scan_fixup_states_fetch(tmp_path):
 	routing = {
 		"1060": {"number": 1060, "state": "CLOSED", "closedAt": "2026-12-08T20:37:00Z",
 			"labels": {"nodes": [{"name": "ai:merged"}, {"name": "ai:closed"}]}},
