@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "The web-egress record-collection change touched about 20 workflows plus `tests/test_workflow_integrity.py` and `tests/test_workflow_checkout_integration_ref_audit.py`. Plans for cross-workflow changes should list every affected workflow and these audit tests, and check file sizes against the 480,000-byte guard.",
+  "fingerprint": "3075a21bf83545b70a5905cc34b1cd3804e00cba7a02898c9acc8d7551159cbb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48498381828",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48498381828",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10693",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10848",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10881",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11012",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11020",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10807",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10885",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11015",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11025"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261210075711_7852d83021",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Bulk edits across many `.github/workflows/*.yml` files, such as adding a shared action step or an integration-ref checkout fix, must be paired with updates to the workflow-integrity and checkout-audit tests.",
+  "timestamps": {
+    "created_at": "2026-12-10T07:57:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
