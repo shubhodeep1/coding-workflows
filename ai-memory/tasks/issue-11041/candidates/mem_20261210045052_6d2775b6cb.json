@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11041,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11041\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11044\",\"pr_number\":11044,\"branch\":\"ai/issue-11041\",\"run_id\":\"48470016075\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48470016075\",\"changed_files\":[\"agents.d/11041-unrouted-pending-run.md\",\"changelog.d/11041-unrouted-pending-run.md\",\"scripts/orchestrate_lib.py\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_lib.py\",\"tests/test_orchestrate_poll_process.py\"]}",
+  "fingerprint": "12653ae7a4a82307266743171d0e6a0a299ea3d5ea51465b4a9fb81d77e49577",
+  "lineage": {
+    "issue_number": 11041,
+    "parent_ids": [],
+    "pr_number": 11044,
+    "run_id": "48470016075",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48470016075",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11044"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261210045052_6d2775b6cb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11041,
+    "level": "run",
+    "pr_number": 11044,
+    "run_id": "48470016075"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11041: https://github.com/shubhodeep1/coding-workflows/pull/11044",
+  "timestamps": {
+    "created_at": "2026-12-10T04:50:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
