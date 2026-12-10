@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "The plan-audit and judge-unblock changes edited the prompt and its `_templates` twin together, with tests such as test_plan_audit_prompt_contract.py and test_plan_autopilot_workflow_contract.py. Plans touching prompts should include both copies and the contract tests, or the contract tests will fail.",
+  "fingerprint": "5a64521407775502e32dd0b059f744b82659a1a73b9fa2d7f99ce326c5b67167",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48498381828",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48498381828",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10693",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10848",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10881",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11012",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11020",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10807",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10885",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11015",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11025"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261210075502_3bd0c0600d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Prompt changes are made in both `prompts/<mode>.txt` and `prompts/_templates/<mode>.txt`, and a prompt-contract test guards them. The same applies to workflow-contract tests.",
+  "timestamps": {
+    "created_at": "2026-12-10T07:55:02Z",
+    "promoted_at": "2026-12-10T07:55:37Z",
+    "superseded_at": null
+  }
+}
