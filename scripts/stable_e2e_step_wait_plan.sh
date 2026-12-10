@@ -157,7 +157,12 @@ plan_wait_deadline_reached_exit() {
   local plan_deadline_now plan_deadline_run_id plan_deadline_note
   plan_deadline_now=$(date +%s)
   [ "$plan_deadline_now" -ge "$PLAN_WAIT_DEADLINE_EPOCH" ] || return 0
-  plan_deadline_run_id=$(capture_run_id "Plan")
+  # No retrying run lookup while rate-limited: it would delay the timeout
+  # and add calls on the throttled token; the run is then "unknown".
+  plan_deadline_run_id=""
+  if [ "${RATE_LIMIT_BACKOFF:-0}" -eq 0 ]; then
+    plan_deadline_run_id=$(capture_run_id "Plan")
+  fi
   if [[ "$plan_deadline_run_id" =~ ^[0-9]+$ ]]; then
     plan_deadline_note=" (Plan run: https://github.com/${TEST_REPO}/actions/runs/${plan_deadline_run_id})"
   else

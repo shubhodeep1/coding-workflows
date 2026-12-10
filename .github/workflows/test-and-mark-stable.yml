@@ -1128,7 +1128,12 @@ jobs:
             local clarify_deadline_now clarify_deadline_run_id clarify_deadline_note
             clarify_deadline_now=$(date +%s)
             [ "$clarify_deadline_now" -ge "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
-            clarify_deadline_run_id=$(capture_run_id "Clarif")
+            # No retrying run lookup while rate-limited: it would delay the
+            # timeout and add calls on the throttled token.
+            clarify_deadline_run_id=""
+            if [ "${RATE_LIMIT_BACKOFF:-0}" -eq 0 ]; then
+              clarify_deadline_run_id=$(capture_run_id "Clarif")
+            fi
             if [[ "$clarify_deadline_run_id" =~ ^[0-9]+$ ]]; then
               clarify_deadline_note=" (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${clarify_deadline_run_id})"
             else
@@ -1187,10 +1192,6 @@ jobs:
               exit 1
             fi
 
-            # Checked after the success and capacity exits, so a phase that completes on
-            # the deadline's poll still passes (#11080).
-            clarify_wait_deadline_reached_exit
-
             # Check for failure: look for error comments from bot. The list is
             # oldest first, so read 100 to see clarify's own failure comment and
             # take the last (newest) bot comment (#9223).
@@ -1242,6 +1243,11 @@ jobs:
               fi
               echo "  ⚠ Clarify failure comment names run ${CLARIFY_COMMENT_RUN_ID}; newer Clarify run ${CLARIFY_LATEST_RUN_ID} exists — still waiting"
             done
+
+            # Checked after the success, capacity, clarification-needed and
+            # failure exits, so a status first seen on the deadline's poll
+            # keeps its own value (#11080).
+            clarify_wait_deadline_reached_exit
 
             # Inactivity timeout
             if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]; then

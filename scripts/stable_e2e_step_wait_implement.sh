@@ -354,10 +354,6 @@ while true; do
     exit 0
   fi
 
-  # Checked after the success exit, so a PR that appears on the
-  # deadline's poll still passes (#11080).
-  implement_wait_deadline_reached_exit
-
   # Track labels and implement workflow run status for activity detection
   LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
     --jq '[.labels[].name] | join(",")' || echo "")
@@ -396,6 +392,10 @@ while true; do
     echo "status=claude_capacity" >> "$GITHUB_OUTPUT"
     exit 1
   fi
+
+  # Checked after the success and capacity exits, so a PR or capacity
+  # pause first seen on the deadline's poll keeps its own status (#11080).
+  implement_wait_deadline_reached_exit
 
   # ── Adaptive signals: step name + commit count ──
   IMPL_STEP_NAME=""
