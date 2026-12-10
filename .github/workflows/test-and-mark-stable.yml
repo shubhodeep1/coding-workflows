@@ -4896,17 +4896,18 @@ jobs:
         run: |
           declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
-          # Capture the latest clarify.yml run id BEFORE creating the
-          # issue so the post-create capture step can find the new
-          # run via `id > PRE_CLARIFY_RUN_ID`.
+          # Record the latest clarify.yml run id BEFORE creating the issue.
+          # #11059: the capture step below no longer reads this baseline (it
+          # matches the repository-wide actions/runs listing created after
+          # created_after_epoch); pre_clarify_run_id and
+          # pre_clarify_run_id_read_failed stay as step outputs for compatibility.
           PRE_CLARIFY_RUN_ID=$(gh_api_retry "repos/${TEST_REPO}/actions/workflows/clarify.yml/runs?per_page=1" --jq '.workflow_runs[0].id // 0' 2>/dev/null) || PRE_CLARIFY_RUN_ID=""
           # #9797 (run 44490333814): a failed `gh api` prints its error body
           # to stdout, and a failure with empty stdout would otherwise pass
           # as a real 0, so a nonzero exit clears the value. Write only digits to
           # GITHUB_OUTPUT; never echo the captured value (untrusted text).
           # A 0 written here after a failed read is not a real watermark, so
-          # pre_clarify_run_id_read_failed=1 tells the capture step to skip
-          # rather than match an older, unrelated clarify run.
+          # pre_clarify_run_id_read_failed=1 marks it as unreadable.
           if ! [[ "${PRE_CLARIFY_RUN_ID}" =~ ^[0-9]+$ ]]; then
             echo "::warning::Could not read the latest clarify.yml run id (gh api failed or returned a non-numeric value); using 0"
             PRE_CLARIFY_RUN_ID=0
@@ -5005,7 +5006,12 @@ jobs:
           # rate-limit reset wait) extends the deadline, up to
           # CLARIFY_NEG_CREDIT_MAX_SECS in total. Past the deadline the loop
           # keeps going only while a confirmation timer started before it is
-          # running, and never past CLARIFY_NEG_HARD_DEADLINE.
+          # running. No new poll starts at or after CLARIFY_NEG_HARD_DEADLINE;
+          # a poll already running can overrun it by its own reads (one
+          # rate-limit reset wait at most, held by the job timeout). The 15 s
+          # margin is enough for any read time: a poll whose check falls
+          # short of the 60 s ended before FIRST_SEEN + 60 <= DEADLINE_NOW +
+          # 59, so the next poll starts 15 s later, before the ceiling.
           CLARIFY_NEG_CREDIT_SECS=0
           CLARIFY_NEG_CREDIT_MAX_SECS=600
           CLARIFY_NEG_SLOW_POLL_SECS=60

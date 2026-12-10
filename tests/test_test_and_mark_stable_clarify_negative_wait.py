@@ -55,6 +55,8 @@ for index, (offset, secs) in enumerate(json.loads(os.environ.get("STUB_SLOW", "[
 		open(clock_path, "w").write(str(now))
 		json.dump(sorted(consumed), open(consumed_path, "w"))
 		break
+now += int(os.environ.get("STUB_READ_SECS", "0"))
+open(clock_path, "w").write(str(now))
 labels = ""
 for offset, value in json.loads(os.environ.get("STUB_LABELS", "[]")):
 	if now - base >= offset:
@@ -116,8 +118,9 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 	def tearDown(self) -> None:
 		self._tmp.cleanup()
 
-	def _wait(self, labels: list, slow: list | None = None) -> subprocess.CompletedProcess:
+	def _wait(self, labels: list, slow: list | None = None, read_secs: int = 0) -> subprocess.CompletedProcess:
 		env = dict(self.env)
+		env["STUB_READ_SECS"] = str(read_secs)
 		env["STUB_LABELS"] = json.dumps(labels)
 		env["STUB_SLOW"] = json.dumps(slow or [])
 		return subprocess.run(
@@ -144,6 +147,18 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 				self.assertIn("Clarify correctly rejected", result.stdout)
 				self.assertIn("deadline extended by 600s (credit 600/600s)", result.stdout)
+
+	def test_slow_reads_confirm_label_seen_before_full_credit_deadline(self) -> None:
+		# Full credit used, label first seen on the last poll before the
+		# extended deadline, and every label read takes virtual time.
+		for read_secs in (0, 4, 10, 14, 44):
+			with self.subTest(read_secs=read_secs):
+				self.clock.write_text(str(BASE), encoding="utf-8")
+				(self.tmp / "consumed.json").unlink(missing_ok=True)
+				label_at = DEADLINE_OFFSET + CREDIT_MAX - (15 + read_secs)
+				result = self._wait([[label_at, "ai:clarification"]], slow=[[100, 608]], read_secs=read_secs)
+				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+				self.assertIn("Clarify correctly rejected", result.stdout)
 
 	def test_planning_after_clarification_still_fails(self) -> None:
 		result = self._wait([[1400, "ai:clarification"], [1450, "ai:planning"]])
