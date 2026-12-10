@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIts diff adds or changes a `changelog.d/*.md` fragment whose first line is `<!-- changelog: security -->`.\u201d\n  expected_change_site: `scripts/pr_checks_lib.sh`, `_merge_lease_security_fragment_scan`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The scanner only recognizes a patch whose first hunk starts at new-side line 1 and whose first new-side line is the marker (`scripts/pr_checks_lib.sh:6938-6946`), the `hunk_not_at_line_one` test explicitly verifies that such a changed fragment receives no priority (`tests/test_merge_lease.py:3803, 3815`), so a change to an existing security fragment whose diff hunk does not reach line 1 is not prioritized even though the issue's trigger includes changes to that fragment (severity=MAJOR per reviewer; anthropic_claude-opus-5_5 notes this as accepted-residual in the ledger and did not re-report it)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIts diff adds or changes a `changelog.d/*.md` fragment whose first line is `<!-- changelog: security -->`.\u201d\n  Expected change site: `scripts/pr_checks_lib.sh`, `_merge_lease_security_fragment_scan`.\n  Evidence of absence: The scanner only recognizes a patch whose first hunk starts at new-side line 1 and whose first new-side line is the marker (`scripts/pr_checks_lib.sh:6938-6946`). The `hunk_not_at_line_one` test explicitly verifies that such a changed fragment receives no priority (`tests/test_merge_lease.py:3803, 3815`). Thus a change to an existing security fragment whose diff hunk does not reach line 1 is not prioritized, although the issue\u2019s trigger includes changes to that fragment.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e26f60684f32e480d7cbd751c6c0f4bb5caacdab6477b01d4e42e7d38b8cd0c1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10986,
+    "run_id": "48568578538",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48568578538",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210153847_15aefe7967",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10986,
+    "run_id": "48568578538"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T15:38:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
