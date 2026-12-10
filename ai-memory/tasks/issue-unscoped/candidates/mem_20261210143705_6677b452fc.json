@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_nothing_to_implement_verify.sh:391-401 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The guard at line 396 only checks `jq -e '(.tests | type) == \"array\"'`, but the extraction at line 391 silently drops non-string entries (`select(type == \"string\")`). So `{\"tests\":[null]}` passes the guard and produces zero tests with `pnti_targets_parsed=1`, and an eligible follow-up reaches the `pnti_close_completed` / `findings_touched` close path at line 401.\n  WHY: A misconfigured or faulty `PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER` that emits malformed array entries could close a follow-up even though its targets were never shown to be a valid empty test list. `test_wrong_shape_targets_never_reach_the_followup_close` does not cover this shape. Both reviewers rated it NIT, mapped here to low. The git and PR-state checks still gate the close, so the impact is bounded. anthropic_claude-opus-5_5 did not adopt this finding: it says production cannot reach this state and raised it only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/plan_nothing_to_implement_verify.sh line 396 (targets shape guard) | HARDENING_RISK_SCORE: 1\n  PROBLEM: the guard accepts an array with non-string elements. The jq select at line 391 then drops them silently, so a malformed helper result looks the same as \"no tests\".\n  WHY: Not adopted as a finding. The override `PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER` is set only in tests, and the default helper, scripts/acceptance_check.py, builds its result at line 677 from lists initialised at line 327, so it never writes null elements. Suggested fix: `jq -e '(.tests | type) == \"array\" and all(.tests[]; type == \"string\")'`, about 1 line.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_nothing_to_implement_verify.sh:391-396 | severity=NIT | confidence=4\n  PROBLEM: The targets validation accepts an array containing only non-string values as a valid empty test list. The extraction filters out non-strings, while the shape check verifies only that `.tests` is an array.\n  WHY: If the configured `PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER` emits `{\"tests\":[null]}`, extraction produces no tests and the array check succeeds. The follow-up check can then pass and close the issue as `findings_touched` without establishing that the targets are a valid empty test list.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_nothing_to_implement_verify.sh:lines 391-401 (extraction at 391, new array guard at 396, close-path condition at 401) | severity=NIT | confidence=3\n  PROBLEM: The guard (`jq -e '(.tests | type) == \"array\"'`) does not reject arrays with non-string entries, which the extraction at line 391 drops silently (`select(type == \"string\")`). So `{\"tests\":[null]}` passes the guard and yields `pnti_count=0` with `pnti_targets_parsed=1`, and an eligible follow-up reaches the `pnti_close_completed` path at line 401. The comment at lines 395/388-389 says this must be prevented. `tests/test_plan_nothing_to_implement_verify.py::test_wrong_shape_targets_never_reach_the_followup_close` covers only `{}`, `{\"tests\": 5}`, `{\"tests\": \"x\"}` and `[]`.\n  WHY: A misconfigured or malfunctioning `PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER` could let a follow-up close as `findings_touched` despite malformed targets, and no test exercises that case. The git and PR-state checks bound the impact. Suggested fix: extend the guard to `jq -e '(.tests | type) == \"array\" and all(.tests[]; type == \"string\")'` and add `{\"tests\":[null]}` to the wrong-shape test's document list.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a83a2df2d1d2b03ff57d073197f845efe906f69000bd10c66b0ab5a1413f6238",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10995,
+    "run_id": "48558689411",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48558689411",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210143705_6677b452fc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10995,
+    "run_id": "48558689411"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T14:37:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
