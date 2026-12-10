@@ -50,6 +50,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -94,7 +95,15 @@ REVIEW_ARTIFACT_PREFIX = "web-egress-review-"
 DELIVER_PRE_PR_REASONS = frozenset({
 	"earlier_config_pr_open", "pr_list_failed", "unexpected_paths", "report_file_missing",
 	"report_file_invalid", "delivery_config_invalid", "pr_body_lint_failed",
+	"fetch_failed", "worktree_failed", "report_branch_invalid", "run_context_invalid",
+	"token_missing", "section_base_invalid", "push_rejected_by_ruleset",
 })
+# The deliver step has `timeout-minutes: 10` (600 s). The worktree, commit,
+# push and helper share one 420 s deadline, and each cleanup call (branch
+# delete, worktree remove, prune) is capped at 30 s, so a hang ends in
+# `push_refused` plus an alert before GitHub kills the step.
+DELIVER_BUDGET_SECONDS = 420
+DELIVER_CLEANUP_TIMEOUT = 30
 
 
 class LookupFailed(Exception):
@@ -529,8 +538,12 @@ def build_evidence(host: str, stats: dict, decision: dict) -> dict:
 	return evidence
 
 
-def update_probation(probation: dict, records: list, additions: list, today: datetime.date, expiry_days: int) -> dict:
-	"""Refresh, expire and append. Legacy string entries are never touched."""
+def update_probation(probation: dict, records: list, additions: list, today: datetime.date, expiry_days: int, expire: bool = True) -> dict:
+	"""Refresh, expire and append. Legacy string entries are never touched.
+
+	expire=False keeps entries past expiry: used when an artifact listing
+	failed, so absence of use is not confirmed.
+	"""
 	legacy = set(probation["legacy_hosts"])
 	seen = {}
 	for record in records:
@@ -550,7 +563,7 @@ def update_probation(probation: dict, records: list, additions: list, today: dat
 			entry["last_seen_at"] = last_seen
 			stored = last_seen
 			refreshed.append(host)
-		if stored and (today - datetime.date.fromisoformat(stored)).days > expiry_days:
+		if expire and stored and (today - datetime.date.fromisoformat(stored)).days > expiry_days:
 			expired.append(host)
 			continue
 		items.append(entry)
@@ -656,8 +669,11 @@ def cmd_review(root: str, workdir: str) -> int:
 	records = collect_records(root, now, counters)
 	if counters["invalid_host"]:
 		log(f"host=invalid outcome=rejected reason=host_invalid count={counters['invalid_host']}")
+	# Expiry is a removal: it needs every repository's artifact listing, so a
+	# failed listing never counts as "not used".
+	expire = counters["skipped_repos"] == 0
 	# An empty window still runs the expiry pass when an entry is due to expire.
-	if not records and not (enabled and update_probation(probation, [], [], today, expiry_days)["expired"]):
+	if not records and not (enabled and update_probation(probation, [], [], today, expiry_days, expire)["expired"]):
 		log(f"outcome=no_records artifacts={counters['artifacts']} skipped_repos={counters['skipped_repos']}")
 		_write_text(os.path.join(workdir, "report.md"), render_report(day, mode, counters, [], {}, "no_records"))
 		_output("report_path", os.path.join(workdir, "report.md"))
@@ -702,7 +718,7 @@ def cmd_review(root: str, workdir: str) -> int:
 			for item in qualified:
 				item.update(decision="added", reason="gates_passed")
 				additions.append((item["host"], item["evidence"]))
-		update = update_probation(probation, records, additions, today, expiry_days)
+		update = update_probation(probation, records, additions, today, expiry_days, expire)
 	for item in decisions:
 		log(f"host={item['host']} outcome={item['decision']} reason={item['reason']} runs={item['runs']} repos={item['repos']} "
 			f"subjects={item['subjects']} days={item['days']} mode={mode}")
@@ -752,8 +768,8 @@ def cmd_review(root: str, workdir: str) -> int:
 	return 0
 
 
-def _git(args: list, cwd: str, env: "dict | None" = None) -> subprocess.CompletedProcess:
-	return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=300, check=False)
+def _git(args: list, cwd: str, env: "dict | None" = None, timeout: float = 300) -> subprocess.CompletedProcess:
+	return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
 
 
 def _refuse(workdir: str, reason: str, day: str) -> int:
@@ -794,8 +810,20 @@ def cmd_deliver(root: str, workdir: str) -> int:
 	expired = [h for h in summary.get("expired", []) if wec.web_egress_valid_host(h)] if isinstance(summary, dict) else []
 	work = tempfile.mkdtemp(prefix="web-egress-review-deliver.", dir=os.environ.get("RUNNER_TEMP") or None)
 	worktree = os.path.join(work, "wt")
+	deadline = time.monotonic() + DELIVER_BUDGET_SECONDS
+
+	def time_left() -> float:
+		return max(1.0, deadline - time.monotonic())
+
+	def delete_run_branch(env: dict) -> None:
+		# Best effort: a refused run leaves no orphan branch behind.
+		try:
+			_git(["push", "origin", "--delete", f"refs/heads/{branch}"], worktree, env, DELIVER_CLEANUP_TIMEOUT)
+		except subprocess.TimeoutExpired:
+			pass
+
 	try:
-		proc = _git(["worktree", "add", "--detach", worktree, "HEAD"], root)
+		proc = _git(["worktree", "add", "--detach", worktree, "HEAD"], root, None, time_left())
 		if proc.returncode != 0:
 			sys.stderr.write(_redact(proc.stdout + proc.stderr))
 			return _refuse(workdir, "worktree_failed", day)
@@ -808,7 +836,7 @@ def cmd_deliver(root: str, workdir: str) -> int:
 			["-c", "user.name=github-actions[bot]", "-c", "user.email=github-actions[bot]@users.noreply.github.com",
 				"commit", "-q", "-m", f"chore(web-egress): probation +{len(added)} -{len(expired)}", "-m", "\n".join(body)],
 		):
-			proc = _git(args, worktree)
+			proc = _git(args, worktree, None, time_left())
 			if proc.returncode != 0:
 				sys.stderr.write(_redact(proc.stdout + proc.stderr))
 				return _refuse(workdir, "commit_failed", day)
@@ -824,8 +852,10 @@ def cmd_deliver(root: str, workdir: str) -> int:
 			"GIT_CONFIG_VALUE_1": "",
 		})
 		try:
-			proc = _git(["push", "origin", f"HEAD:refs/heads/{branch}"], worktree, push_env)
+			proc = _git(["push", "origin", f"HEAD:refs/heads/{branch}"], worktree, push_env, time_left())
 		except subprocess.TimeoutExpired:
+			# The remote may have taken the ref after the client gave up.
+			delete_run_branch(push_env)
 			return _refuse(workdir, "push_timeout", day)
 		if proc.returncode != 0:
 			sys.stderr.write(_redact(proc.stdout + proc.stderr))
@@ -845,7 +875,7 @@ def cmd_deliver(root: str, workdir: str) -> int:
 		})
 		helper = os.environ.get("WEB_EGRESS_REVIEW_DELIVER_HELPER") or os.path.join(SCRIPT_DIR, "workflow_log_analysis_deliver_report.sh")
 		try:
-			proc = subprocess.run(["bash", helper], cwd=root, env=helper_env, capture_output=True, text=True, timeout=600, check=False)
+			proc = subprocess.run(["bash", helper], cwd=root, env=helper_env, capture_output=True, text=True, timeout=time_left(), check=False)
 		except subprocess.TimeoutExpired:
 			return _refuse(workdir, "helper_timeout", day)
 		output = _redact(proc.stdout + proc.stderr)
@@ -854,10 +884,7 @@ def cmd_deliver(root: str, workdir: str) -> int:
 			match = re.findall(r"outcome=failed reason=([a-z_]+)", output)
 			reason = match[-1] if match else "helper_failed"
 			if reason in DELIVER_PRE_PR_REASONS:
-				try:
-					_git(["push", "origin", "--delete", f"refs/heads/{branch}"], worktree, push_env)
-				except subprocess.TimeoutExpired:
-					pass
+				delete_run_branch(push_env)
 			return _refuse(workdir, reason, day)
 		numbers = re.findall(r"^WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=pr_opened .* pr=([0-9]+) ", output, re.M)
 		pr_number = numbers[-1] if numbers else ""
@@ -867,9 +894,15 @@ def cmd_deliver(root: str, workdir: str) -> int:
 		log(f"outcome=pr_opened pr={pr_number or 'unknown'} branch={branch} file={report_rel}")
 		_output("alert", "false")
 		return 0
+	except subprocess.TimeoutExpired:
+		# worktree add or commit ran past the deliver deadline.
+		return _refuse(workdir, "git_timeout", day)
 	finally:
-		_git(["worktree", "remove", "--force", worktree], root)
-		_git(["worktree", "prune"], root)
+		for cleanup in (["worktree", "remove", "--force", worktree], ["worktree", "prune"]):
+			try:
+				_git(cleanup, root, None, DELIVER_CLEANUP_TIMEOUT)
+			except subprocess.TimeoutExpired:
+				pass
 		shutil.rmtree(work, ignore_errors=True)
 
 

@@ -257,6 +257,8 @@ def test_refresh_expiry_and_legacy_strings(env, capsys):
 	records = [_record("seen.org", outcome="allowed", reason="ok", tier="probation"),
 		_record("fresh.org", outcome="allowed", reason="ok", tier="probation"),
 		_record("legacy.org", outcome="allowed", reason="ok", tier="probation")]
+	# Every listing must succeed for expiry to run.
+	(env["root"] / ".github" / "ai" / "consumer_repos.json").write_text("[]\n", encoding="utf-8")
 	outputs = _run(env, Fake([(records, {})]), probation=probation)
 	out = capsys.readouterr().out
 	assert "host=old.org outcome=expired" in out
@@ -299,11 +301,27 @@ def test_expiry_runs_when_the_window_has_no_records(env, capsys):
 	recent = (TODAY - datetime.timedelta(days=3)).isoformat()
 	probation = {"version": 1, "hosts": ["legacy.org", {"host": "old.org", "added_at": old, "last_seen_at": old},
 		{"host": "fresh.org", "added_at": recent, "last_seen_at": recent}]}
+	(env["root"] / ".github" / "ai" / "consumer_repos.json").write_text("[]\n", encoding="utf-8")
 	outputs = _run(env, Fake([]), probation=probation)
 	out = capsys.readouterr().out
 	assert "host=old.org outcome=expired" in out and "outcome=no_records" not in out
 	assert outputs["changed"] == "true" and outputs["alert"] == "true"
 	assert _probation_out(env)["hosts"] == ["legacy.org", {"host": "fresh.org", "added_at": recent, "last_seen_at": recent}]
+
+
+def test_expiry_is_held_when_an_artifact_listing_failed(env, capsys):
+	# The fixture's consumer listing fails: usage there is unknown.
+	old = (TODAY - datetime.timedelta(days=100)).isoformat()
+	probation = {"version": 1, "hosts": [{"host": "old.org", "added_at": old, "last_seen_at": old}]}
+	outputs = _run(env, Fake([]), probation=probation)
+	out = capsys.readouterr().out
+	assert "repo=other/consumer outcome=skipped reason=artifact_list_failed" in out
+	assert "outcome=expired" not in out and "WEB_EGRESS_REVIEW outcome=no_records" in out
+	assert outputs["changed"] == "false"
+	records = [_record("seen.org", outcome="allowed", reason="ok", tier="probation")]
+	outputs = _run(env, Fake([(records, {})]), probation=probation)
+	assert "outcome=expired" not in capsys.readouterr().out
+	assert outputs["changed"] == "false"
 
 
 def test_kill_switch_fails_closed_on_unexpected_values(env, capsys):
@@ -355,7 +373,7 @@ def test_no_records(env, capsys):
 STUB_HELPER = """#!/usr/bin/env bash
 env | grep -E '^(REPORT_BRANCH|REPORT_FILE|WLA_DELIVER_[A-Z_]+|PURGED_DOCS)=' | sort > "${STUB_ENV_DUMP}"
 if [ "${STUB_FAIL:-0}" = "1" ]; then
-  echo "::error::WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=failed reason=earlier_config_pr_open branch=${REPORT_BRANCH}"
+  echo "::error::WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=failed reason=${STUB_REASON:-earlier_config_pr_open} branch=${REPORT_BRANCH}"
   exit 1
 fi
 echo "WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=pr_opened branch=${REPORT_BRANCH} pr=321 file=${REPORT_FILE}"
@@ -446,6 +464,22 @@ def test_deliver_helper_failure_logs_push_refused_and_alerts(tmp_path, monkeypat
 	assert "alert=true" in box["output"].read_text(encoding="utf-8")
 	# The refused run branch is deleted from the remote (no orphan branch).
 	assert _git(box["bare"], "branch", "--list", "auto/web-egress-review-100-1") == ""
+
+
+@pytest.mark.parametrize("reason", ["fetch_failed", "worktree_failed", "push_rejected_by_ruleset"])
+def test_deliver_deletes_the_run_branch_for_other_pre_pr_refusals(tmp_path, monkeypatch, capsys, reason):
+	box = _deliver_sandbox(tmp_path, monkeypatch)
+	monkeypatch.setenv("STUB_FAIL", "1")
+	monkeypatch.setenv("STUB_REASON", reason)
+	assert review.main(["deliver", "--root", str(box["root"]), "--workdir", str(box["work"])]) == 0
+	assert f"WEB_EGRESS_REVIEW outcome=push_refused reason={reason}" in capsys.readouterr().out
+	assert _git(box["bare"], "branch", "--list", "auto/web-egress-review-100-1") == ""
+
+
+def test_deliver_budget_fits_the_step_timeout():
+	# Deadline plus three capped cleanup calls stays under the 600 s step.
+	assert review.DELIVER_BUDGET_SECONDS + 3 * review.DELIVER_CLEANUP_TIMEOUT < 600
+	assert "timeout=600" not in SCRIPT.read_text(encoding="utf-8")
 
 
 def test_deliver_push_failure_and_missing_token(tmp_path, monkeypatch, capsys):
