@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cCopy the reporting run\u2019s PROMOTE_CYCLE_* lines \u2026 into the evidence, with the same masking as the existing evidence.\u201d\n  expected_change_site: scripts/promote_main_cycle.sh release-blocker evidence builders, including release_blocker_check_skip_streak and release_blocker_check_cycle_stale\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The evidence builders add structured fields such as reason/detail, skip_reason/skip_detail, and gate_run, but do not include or construct the PROMOTE_CYCLE_* log lines; the intake prints blocker_evidence and does not read the reporting run\u2019s log; the payload-based approach supplies related skip details, but the requested log-line evidence is absent.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cCopy the reporting run\u2019s PROMOTE_CYCLE_* lines \u2026 into the evidence, with the same masking as the existing evidence.\u201d\n  Expected change site: scripts/promote_main_cycle.sh release-blocker evidence builders, including release_blocker_check_skip_streak and release_blocker_check_cycle_stale.\n  Evidence of absence: The evidence builders add structured fields such as reason/detail, skip_reason/skip_detail, and gate_run, but do not include or construct the PROMOTE_CYCLE_* log lines. The intake prints blocker_evidence and does not read the reporting run\u2019s log. The payload-based approach supplies related skip details, but the requested log-line evidence is absent.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "030563076eddaf8b79fced1ed380933ee6ba5baf293f9d3a9c86c5cbbc636a85",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10997,
+    "run_id": "48584036587",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48584036587",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210160109_80c5e2d5fe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10997,
+    "run_id": "48584036587"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T16:01:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
