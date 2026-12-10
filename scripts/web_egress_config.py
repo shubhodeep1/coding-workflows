@@ -10,7 +10,16 @@ Lists (repository root relative):
   .github/ai/web_egress_probation.json  {"version": 1, "hosts": [...]}
   .github/ai/web_egress_denylist.json   {"version": 1, "suffixes": [...], "hosts": [...]}
 
-`suffixes` match the host or any parent; `hosts` match exactly. The denylist
+`suffixes` match the host or any parent; `hosts` match exactly. Probation
+`hosts` items (Refs #10805, P5) are either a host string (the legacy form) or
+an object {"host": str, "added_at"?: "YYYY-MM-DD", "last_seen_at"?:
+"YYYY-MM-DD", "evidence"?: {...}} written by the daily review
+(scripts/web_egress_allowlist_review.py). Unknown entry or evidence keys are
+rejected, every evidence string is a bounded token (WEB_EGRESS_EVIDENCE_TOKEN_RE)
+and every list and integer is bounded. Allowlist and denylist items stay plain
+host strings. The loaded probation list keeps `hosts` as host strings (so the
+broker config is unchanged) and adds `entries` (normalised objects, file
+order) and `legacy_hosts` (hosts written as plain strings). The denylist
 is applied on top of every tier at build time; each dropped host logs
 `WEB_EGRESS outcome=dropped host=<h> tier=<t> reason=denylist bytes_up=0`.
 
@@ -22,6 +31,7 @@ Exit status: 0 ok; 1 invalid (`WEB_EGRESS outcome=invalid file=<name> reason=<to
 """
 
 import argparse
+import datetime
 import ipaddress
 import json
 import os
@@ -45,6 +55,24 @@ WEB_EGRESS_LIST_MAX_BYTES = 1024 * 1024
 WEB_EGRESS_MAX_HOSTS = 1000
 # Same pattern as scripts/dependency_registry_proxy.py HOST_RE.
 HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+
+# Probation entry objects (Refs #10805, P5). Only `host` is required.
+WEB_EGRESS_PROBATION_ENTRY_KEYS = frozenset({"host", "added_at", "last_seen_at", "evidence"})
+# Evidence keys and their bounds: ("int", min, max), ("list", max_items),
+# ("date",) or ("token",). Every key is optional; an unknown key is rejected.
+WEB_EGRESS_EVIDENCE_LIMITS = {
+	"runs": ("int", 0, 10_000_000),
+	"days": ("int", 0, 10_000_000),
+	"tranco_rank": ("int", 1, 1_000_000),
+	"run_urls": ("list", 10),
+	"repos": ("list", 20),
+	"subjects": ("list", 20),
+	"registered_at": ("date",),
+	"gate_version": ("token",),
+}
+# No spaces, backticks, brackets or <>: evidence cannot inject markdown or HTML.
+WEB_EGRESS_EVIDENCE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/@#+-]{1,200}$")
+WEB_EGRESS_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
 WEB_EGRESS_LIST_KEYS = {
 	"allowlist": {"version", "hosts", "limits"},
@@ -128,6 +156,82 @@ def _check_hosts(value: object, name: str) -> list:
 	return list(value)
 
 
+def web_egress_valid_date(value: object) -> bool:
+	"""A UTC calendar date written as YYYY-MM-DD."""
+	if not isinstance(value, str) or not WEB_EGRESS_DATE_RE.fullmatch(value):
+		return False
+	try:
+		datetime.date.fromisoformat(value)
+	except ValueError:
+		return False
+	return True
+
+
+def web_egress_valid_token(value: object) -> bool:
+	return isinstance(value, str) and WEB_EGRESS_EVIDENCE_TOKEN_RE.fullmatch(value) is not None
+
+
+def _check_probation_evidence(value: object, name: str) -> dict:
+	if not isinstance(value, dict) or not set(value) <= set(WEB_EGRESS_EVIDENCE_LIMITS):
+		raise WebEgressConfigError("evidence_invalid", name)
+	checked = {}
+	for key, item in value.items():
+		limit = WEB_EGRESS_EVIDENCE_LIMITS[key]
+		if limit[0] == "int":
+			if type(item) is not int or not limit[1] <= item <= limit[2]:
+				raise WebEgressConfigError("evidence_invalid", name)
+		elif limit[0] == "list":
+			if not isinstance(item, list) or len(item) > limit[1] or not all(web_egress_valid_token(x) for x in item):
+				raise WebEgressConfigError("evidence_invalid", name)
+			item = list(item)
+		elif limit[0] == "date":
+			if not web_egress_valid_date(item):
+				raise WebEgressConfigError("evidence_invalid", name)
+		elif not web_egress_valid_token(item):
+			raise WebEgressConfigError("evidence_invalid", name)
+		checked[key] = item
+	return checked
+
+
+def _check_probation_entries(value: object, name: str) -> tuple:
+	"""Probation `hosts` items: a host string or a strict entry object.
+
+	Returns (hosts, entries, legacy_hosts): host strings in file order, the
+	normalised entry objects ({"host": h} for a string) and the hosts written
+	as plain strings.
+	"""
+	if not isinstance(value, list) or len(value) > WEB_EGRESS_MAX_HOSTS:
+		raise WebEgressConfigError("hosts_invalid", name)
+	hosts = []
+	entries = []
+	legacy = []
+	for item in value:
+		if isinstance(item, str):
+			if not web_egress_valid_host(item):
+				raise WebEgressConfigError("host_invalid", name)
+			hosts.append(item)
+			entries.append({"host": item})
+			legacy.append(item)
+			continue
+		if not isinstance(item, dict) or "host" not in item or not set(item) <= WEB_EGRESS_PROBATION_ENTRY_KEYS:
+			raise WebEgressConfigError("entry_keys_invalid", name)
+		if not web_egress_valid_host(item["host"]):
+			raise WebEgressConfigError("host_invalid", name)
+		entry = {"host": item["host"]}
+		for field in ("added_at", "last_seen_at"):
+			if field in item:
+				if not web_egress_valid_date(item[field]):
+					raise WebEgressConfigError("date_invalid", name)
+				entry[field] = item[field]
+		if "evidence" in item:
+			entry["evidence"] = _check_probation_evidence(item["evidence"], name)
+		hosts.append(item["host"])
+		entries.append(entry)
+	if len(set(hosts)) != len(hosts):
+		raise WebEgressConfigError("host_duplicate", name)
+	return hosts, entries, legacy
+
+
 def validate_web_egress_limits(limits: object, name: str = "") -> dict:
 	if not isinstance(limits, dict) or set(limits) != set(WEB_EGRESS_LIMIT_CEILINGS):
 		raise WebEgressConfigError("limits_invalid", name)
@@ -164,6 +268,9 @@ def load_web_egress_list(path: str, kind: str) -> dict:
 		raise WebEgressConfigError("keys_invalid", name)
 	if type(data["version"]) is not int or data["version"] != 1:
 		raise WebEgressConfigError("version_invalid", name)
+	if kind == "probation":
+		hosts, entries, legacy = _check_probation_entries(data["hosts"], name)
+		return {"version": 1, "hosts": hosts, "entries": entries, "legacy_hosts": legacy}
 	result = {"version": 1, "hosts": _check_hosts(data["hosts"], name)}
 	if kind == "allowlist":
 		result["limits"] = validate_web_egress_limits(data["limits"], name)
