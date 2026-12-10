@@ -2830,8 +2830,10 @@ rb_judge_base_sync_test_files()
 # API budget (§14), only on this hand-over path: 0-1 compare + 0-1 paginated
 # pulls/{n}/files (inside _pr_base_freshness; none when the merge gate already
 # computed fresh/clean for this head), at most 2 jobs listings (fallback only),
-# at most 3 job-log reads, at most 1 PUT update-branch and 2 comment POST
-# attempts (the marker post is retried once when the first attempt fails).
+# at most 3 job-log reads, at most 1 PUT update-branch and 2 comment-post
+# helper calls (the marker post is retried once when the first attempt fails;
+# each call can POST twice when the job token is refused, so at most 4 POST
+# requests).
 # Log text is untrusted: a path counts only when it equals a base-side path
 # from GitHub's compare, and only base-side paths appear in the comment.
 rb_judge_red_check_base_sync()
