@@ -914,6 +914,13 @@ _security_audit_tracker_release_pipeline_labels() {
 # quiet. Fails open on every path; never exits non-zero. One rate-limit read,
 # one issue listing, then ceil(N/25) GraphQL calls; a comment POST and a
 # Telegram WARNING only for flagged issues.
+# Issue #11041: before posting, each flagged issue is checked for a pending
+# run (_unrouted_pending_issue_run): a reply whose `[issue:<n>]` run is still
+# waiting for a runner is skipped this tick (`outcome=skip reason=run_pending`)
+# and looked at again next tick. A failed lookup fails open and flags as
+# before (`reason=run_lookup_failed`). Cost: one actions/runs REST read (up to
+# 3 pages) per flagged issue, none on quiet ticks.
+# RECLARIFY_UNROUTED_PENDING_RUN_CHECK=false (any case) turns the check off.
 # Issue #3576: the long-lived security-audit tracker (label ai:security-audit)
 # is not a work item, so the unrouted-comment detector skips it like
 # ai:orchestrator-tracking. SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED=false
@@ -939,10 +946,51 @@ _unrouted_blocked_candidate_numbers() {
     | .number | select(type == "number" and . > 0)] | unique' 2>/dev/null
 }
 
+# Issue #11041: is a run for this issue still waiting or running? A reply on
+# a blocked issue starts its `[issue:<n>]` wrapper runs at once, but their jobs
+# can sit in the runner queue past the grace period.
+# Args: <issue_num> <comment createdAt, YYYY-MM-DDTHH:MM:SSZ>.
+# Prints the pending run id and returns 0; returns 1 when no run is pending;
+# returns 2 on bad input or any gh/jq/payload failure (the caller flags as
+# before). Reads page 1, then pages 2 and 3 only while total_count says more
+# runs exist (hard cap 3 pages).
+# §14 audit: no existing call on this path covers runs. The detector's
+# _fetch_blocked_issue_routing_graphql batch reads comments and label events
+# only, and ACTIVE_WORKFLOW_ISSUES, _candidate_details_json and
+# STALL_MANAGED_LINKED_PR_CACHE are not built on the sweep-only path. The read
+# is per flagged issue, and flagged issues are rare.
+_unrouted_pending_issue_run() {
+  local upr_issue="${1-}" upr_created="${2-}" upr_page=1 upr_payload upr_run upr_total
+  [[ "${upr_issue}" =~ ^[1-9][0-9]*$ ]] || return 2
+  [[ "${upr_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 2
+  while [ "${upr_page}" -le 3 ]; do
+    upr_payload="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" \
+      -f event=issue_comment -f "created=>=${upr_created}" -f per_page=100 -f "page=${upr_page}" 2>/dev/null)" || return 2
+    [ "$(printf '%s' "${upr_payload}" | jq -r 'if type == "object" and (.workflow_runs | type) == "array" then "ok" else "bad" end' 2>/dev/null)" = "ok" ] || return 2
+    upr_run="$(printf '%s' "${upr_payload}" | jq -r --arg n "${upr_issue}" '[.workflow_runs[]?
+      | select((.status // "") as $s | ["queued","in_progress","waiting","requested","pending"] | any(. == $s))
+      | select((.display_title // "") | endswith("[issue:" + $n + "]"))
+      | .id] | first // empty' 2>/dev/null)" || return 2
+    if [[ "${upr_run}" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s\n' "${upr_run}"
+      return 0
+    fi
+    [ -z "${upr_run}" ] || return 2
+    upr_total="$(printf '%s' "${upr_payload}" | jq -r '.total_count // 0' 2>/dev/null)" || return 2
+    [[ "${upr_total}" =~ ^[0-9]+$ ]] || return 2
+    [ "${upr_total}" -gt $((upr_page * 100)) ] || return 1
+    upr_page=$((upr_page + 1))
+  done
+  return 1
+}
+
 detect_unrouted_blocked_comments() {
   [ "${RECLARIFY_UNROUTED_DETECT_ENABLED:-true}" = "true" ] || return 0
   local grace="${RECLARIFY_UNROUTED_GRACE_MINUTES:-15}" max_age="${RECLARIFY_UNROUTED_MAX_AGE_HOURS:-168}"
   local budget blocked numbers work_dir lib_py issue_num comment_id reason age body msg
+  local pending_check reply_command reply_created_at pending_run_id pending_lookup_rc
+  # Issue #11041: only `false` (any case) turns the pending-run check off.
+  pending_check="$(printf '%s' "${RECLARIFY_UNROUTED_PENDING_RUN_CHECK:-true}" | tr '[:upper:]' '[:lower:]')"
   [[ "${grace}" =~ ^[0-9]{1,5}$ ]] || grace=15
   [[ "${max_age}" =~ ^[1-9][0-9]{0,4}$ ]] || max_age=168
   budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || budget=""
@@ -969,15 +1017,31 @@ detect_unrouted_blocked_comments() {
     echo "RECLARIFY_UNROUTED outcome=skip reason=classifier_failed"
     rm -rf "${work_dir}"; return 0
   fi
-  while IFS=$'\t' read -r issue_num comment_id reason age; do
+  while IFS=$'\t' read -r issue_num comment_id reason age reply_command reply_created_at; do
     [[ "${issue_num}" =~ ^[1-9][0-9]*$ && "${comment_id}" =~ ^[1-9][0-9]*$ && "${age}" =~ ^[0-9]+$ ]] || continue
     case "${reason}" in
       command_unrouted)
-        body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) contains a reclarify command that did not start clarification. To resume, post a new comment whose first line is \`/reclarify\`." ;;
+        # Only these fixed literals reach the body; comment text never does.
+        case "${reply_command}" in
+          /answer|/approved)
+            body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) starts with \`${reply_command}\`, but the pipeline has not resumed. If no \`[issue:${issue_num}]\` run started for it, or that run finished without moving the issue out of \`ai:blocked\`, post a new comment whose first line is \`/reclarify\`." ;;
+          *)
+            body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) contains a reclarify command that did not start clarification. To resume, post a new comment whose first line is \`/reclarify\`." ;;
+        esac ;;
       no_command)
         body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) did not resume the pipeline. To resume, post a new comment whose first line is \`/reclarify\`." ;;
       *) continue ;;
     esac
+    if [ "${pending_check}" != "false" ]; then
+      pending_lookup_rc=0
+      pending_run_id="$(_unrouted_pending_issue_run "${issue_num}" "${reply_created_at}" </dev/null)" || pending_lookup_rc=$?
+      if [ "${pending_lookup_rc}" -eq 0 ] && [[ "${pending_run_id}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} outcome=skip reason=run_pending run=${pending_run_id}"
+        continue
+      elif [ "${pending_lookup_rc}" -ne 1 ]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=run_lookup_failed outcome=lookup_failed_flagging"
+      fi
+    fi
     body+=$'\n\n'"<!-- ai:reclarify-unrouted:v1 comment=${comment_id} -->"
     if gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments" -f body="${body}" >/dev/null 2>&1; then
       echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=${reason} age_minutes=${age} outcome=flagged"
@@ -992,7 +1056,7 @@ detect_unrouted_blocked_comments() {
     else
       echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=${reason} age_minutes=${age} outcome=post_failed"
     fi
-  done < <(jq -r '.[]? | [.issue, .comment_id, .reason, .age_minutes] | @tsv' "${work_dir}/flagged.json" 2>/dev/null)
+  done < <(jq -r '.[]? | [.issue, .comment_id, .reason, .age_minutes, (.command // "none"), (.created_at // "none")] | @tsv' "${work_dir}/flagged.json" 2>/dev/null)
   rm -rf "${work_dir}"
   return 0
 }

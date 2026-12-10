@@ -31630,6 +31630,212 @@ def _extract_bash_function(script: str, signature: str) -> str:
 	return script[start:end]
 
 
+# ---------------------------------------------------------------------------
+# Issue #11041: unrouted-reply detector skips an issue whose run is pending
+# ---------------------------------------------------------------------------
+
+_UNROUTED_DETECTOR_HARNESS = r'''
+set -euo pipefail
+source "${UNROUTED_WORK}/funcs.sh"
+gh() {
+  printf '%s\n' "$*" >> "${UNROUTED_WORK}/calls.txt"
+  if [ "$1 $2" = "api rate_limit" ]; then echo 5000; return 0; fi
+  if [ "$1 $2" = "issue list" ]; then cat "${UNROUTED_WORK}/listing.json"; return 0; fi
+  if [ "$1 $2 $3" = "api -X GET" ]; then
+    case "$4" in
+      */actions/runs)
+        [ "${UNROUTED_RUNS_FAIL:-0}" != "1" ] || return 1
+        local arg page=1
+        for arg in "$@"; do
+          case "${arg}" in page=*) page="${arg#page=}" ;; esac
+        done
+        printf '%s\n' "$*" >> "${UNROUTED_WORK}/runs_calls.txt"
+        cat "${UNROUTED_WORK}/runs_page_${page}.json"
+        return 0 ;;
+    esac
+  fi
+  if [ "$1 $2 $3" = "api -X POST" ]; then
+    local arg
+    for arg in "$@"; do
+      case "${arg}" in body=*) printf '%s' "${arg#body=}" > "${UNROUTED_WORK}/post_body.txt" ;; esac
+    done
+    echo POST >> "${UNROUTED_WORK}/posts.txt"
+    return 0
+  fi
+  return 1
+}
+gh_retry() { "$@"; }
+_fetch_blocked_issue_routing_graphql() { printf '{}' > "$2"; return 0; }
+python3() { cat "${UNROUTED_WORK}/flagged.json"; }
+tg_send_msg() { printf '%s|%s\n' "$1" "$2" >> "${UNROUTED_WORK}/tg.txt"; }
+detect_unrouted_blocked_comments
+echo "rc=$?"
+'''
+
+_UNROUTED_CREATED_AT = "2026-12-10T03:10:48Z"
+
+
+def _unrouted_run(run_id: int, status: str, title: str) -> dict:
+	return {"id": run_id, "status": status, "display_title": title}
+
+
+def _run_unrouted_detector(runs_pages: list | None, *, command: str = "/answer", reason: str = "command_unrouted",
+		env_extra: dict | None = None, created_at: str = _UNROUTED_CREATED_AT) -> dict:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	funcs = (_extract_bash_function(script, "_unrouted_blocked_candidate_numbers() {") + "\n"
+		+ _extract_bash_function(script, "_unrouted_pending_issue_run() {") + "\n"
+		+ _extract_bash_function(script, "detect_unrouted_blocked_comments() {") + "\n")
+	with tempfile.TemporaryDirectory() as tmp:
+		work = Path(tmp)
+		(work / "funcs.sh").write_text(funcs, encoding="utf-8")
+		(work / "listing.json").write_text(json.dumps([{"number": 10343, "labels": [{"name": "ai:blocked"}]}]))
+		(work / "flagged.json").write_text(json.dumps([{
+			"issue": 10343, "comment_id": 7573633012, "reason": reason, "age_minutes": 19,
+			"command": command, "created_at": created_at}]))
+		for index, page in enumerate(runs_pages or [], start=1):
+			(work / f"runs_page_{index}.json").write_text(json.dumps(page))
+		env = {
+			"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+			"HOME": tmp,
+			"TMPDIR": tmp,
+			"GITHUB_REPOSITORY": "owner/repo",
+			"UNROUTED_WORK": tmp,
+			"UNROUTED_RUNS_FAIL": "1" if runs_pages is None else "0",
+		}
+		env.update(env_extra or {})
+		result = subprocess.run(["bash", "-c", _UNROUTED_DETECTOR_HARNESS], cwd=tmp, env=env,
+			capture_output=True, text=True, timeout=60)
+		read = lambda name: (work / name).read_text(encoding="utf-8") if (work / name).exists() else ""
+		return {
+			"stdout": result.stdout,
+			"stderr": result.stderr,
+			"calls": read("calls.txt"),
+			"runs_calls": read("runs_calls.txt"),
+			"posts": read("posts.txt").count("POST"),
+			"body": read("post_body.txt"),
+			"tg": read("tg.txt"),
+		}
+
+
+def test_unrouted_detector_skips_issue_with_pending_run():
+	"""Issue #11041: a reply whose `[issue:<n>]` run still waits for a runner
+	is skipped this tick: no advisory comment and no WARNING alert."""
+	page = {"total_count": 2, "workflow_runs": [
+		_unrouted_run(48462343011, "completed", "Internal: AI Clarify [issue:10343]"),
+		_unrouted_run(48462343014, "queued", "Internal: AI Plan [issue:10343]"),
+	]}
+	out = _run_unrouted_detector([page])
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert ("RECLARIFY_UNROUTED issue=10343 comment=7573633012 outcome=skip reason=run_pending run=48462343014"
+		in out["stdout"]), out["stdout"]
+	assert "outcome=flagged" not in out["stdout"]
+	assert out["posts"] == 0
+	assert out["tg"] == ""
+	assert "repos/owner/repo/actions/runs" in out["runs_calls"]
+	assert "event=issue_comment" in out["runs_calls"]
+	assert f"created=>={_UNROUTED_CREATED_AT}" in out["runs_calls"]
+	assert "per_page=100" in out["runs_calls"]
+
+
+def test_unrouted_detector_flags_when_run_completed():
+	"""Issue #11041: once the run has finished without a label change, the
+	reply is still flagged."""
+	page = {"total_count": 1, "workflow_runs": [
+		_unrouted_run(48462343014, "completed", "Internal: AI Plan [issue:10343]")]}
+	out = _run_unrouted_detector([page])
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert "reason=run_pending" not in out["stdout"]
+	assert "reason=run_lookup_failed" not in out["stdout"]
+	assert "RECLARIFY_UNROUTED issue=10343 comment=7573633012 reason=command_unrouted age_minutes=19 outcome=flagged" in out["stdout"]
+	assert out["posts"] == 1
+	assert out["tg"].count("|WARNING") == 1
+
+
+def test_unrouted_detector_flags_when_run_lookup_fails():
+	"""Issue #11041: a failed runs read fails open and flags as before."""
+	out = _run_unrouted_detector(None)
+	assert "rc=0" in out["stdout"], out["stderr"]
+	lines = out["stdout"].splitlines()
+	failed = "RECLARIFY_UNROUTED issue=10343 comment=7573633012 reason=run_lookup_failed outcome=lookup_failed_flagging"
+	assert failed in lines, out["stdout"]
+	flagged = [i for i, line in enumerate(lines) if line.endswith("outcome=flagged")]
+	assert flagged and flagged[0] > lines.index(failed)
+	assert out["posts"] == 1
+	assert out["tg"].count("|WARNING") == 1
+	# A bad or missing created_at never reaches gh; it also fails open.
+	page = {"total_count": 0, "workflow_runs": []}
+	bad = _run_unrouted_detector([page], command="none", reason="no_command", created_at="none")
+	assert "reason=run_lookup_failed outcome=lookup_failed_flagging" in bad["stdout"]
+	assert "outcome=flagged" in bad["stdout"]
+	assert bad["runs_calls"] == ""
+	# A non-object payload also fails open.
+	broken = _run_unrouted_detector([["not", "an", "object"]])
+	assert "reason=run_lookup_failed" in broken["stdout"]
+	assert broken["posts"] == 1
+
+
+def test_unrouted_detector_ignores_run_for_other_issue():
+	"""Issue #11041: only an exact `[issue:<n>]` title suffix suppresses the flag."""
+	page = {"total_count": 3, "workflow_runs": [
+		_unrouted_run(1, "queued", "Internal: AI Plan [issue:343]"),
+		_unrouted_run(2, "in_progress", "Internal: AI Plan [issue:103430]"),
+		_unrouted_run(3, "waiting", "Internal: AI Plan [issue:10343] extra"),
+	]}
+	out = _run_unrouted_detector([page])
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert "reason=run_pending" not in out["stdout"]
+	assert "outcome=flagged" in out["stdout"]
+	assert out["posts"] == 1
+
+
+def test_unrouted_detector_pending_run_check_switch_off():
+	"""Issue #11041: RECLARIFY_UNROUTED_PENDING_RUN_CHECK=false (any case)
+	restores the previous behaviour: no runs read, the issue is flagged."""
+	page = {"total_count": 1, "workflow_runs": [
+		_unrouted_run(48462343014, "queued", "Internal: AI Plan [issue:10343]")]}
+	out = _run_unrouted_detector([page], env_extra={"RECLARIFY_UNROUTED_PENDING_RUN_CHECK": "FALSE"})
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert "actions/runs" not in out["calls"]
+	assert "reason=run_pending" not in out["stdout"]
+	assert "outcome=flagged" in out["stdout"]
+	assert out["posts"] == 1
+
+
+def test_unrouted_detector_pending_run_on_second_page():
+	"""Issue #11041: the runs read follows total_count to later pages (max 3)."""
+	filler = [_unrouted_run(100 + i, "completed", f"Other run {i}") for i in range(100)]
+	pages = [
+		{"total_count": 150, "workflow_runs": filler},
+		{"total_count": 150, "workflow_runs": [_unrouted_run(777, "pending", "Internal: AI Plan [issue:10343]")]},
+	]
+	out = _run_unrouted_detector(pages)
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert "outcome=skip reason=run_pending run=777" in out["stdout"]
+	assert out["runs_calls"].count("actions/runs") == 2
+	assert out["posts"] == 0
+
+
+def test_unrouted_detector_answer_advice_names_command():
+	"""Issue #11041: an `/answer` reply's advice names `/answer` and says to
+	post `/reclarify` only if no run started; the marker is unchanged."""
+	page = {"total_count": 0, "workflow_runs": []}
+	out = _run_unrouted_detector([page])
+	assert "rc=0" in out["stdout"], out["stderr"]
+	body = out["body"]
+	assert "starts with `/answer`" in body, body
+	assert "If no `[issue:10343]` run started for it" in body
+	assert "post a new comment whose first line is `/reclarify`" in body
+	assert body.endswith("<!-- ai:reclarify-unrouted:v1 comment=7573633012 -->")
+	assert "contains a reclarify command" not in body
+	# A /reclarify reply keeps the previous advice text.
+	reclarify = _run_unrouted_detector([page], command="/reclarify")
+	assert "contains a reclarify command that did not start clarification" in reclarify["body"]
+	# An unknown command value never reaches the body.
+	odd = _run_unrouted_detector([page], command="/answer`<b>")
+	assert "<b>" not in odd["body"]
+	assert "contains a reclarify command" in odd["body"]
+
+
 def test_finalize_fallback_reads_final_pr_once():
 	"""API-001: the final-PR fallback in finalize_integration_merge_if_needed
 	reads ``pulls/${final_pr}`` once and parses state and merged_at locally,
