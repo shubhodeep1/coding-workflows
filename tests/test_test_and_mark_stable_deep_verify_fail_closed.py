@@ -237,9 +237,18 @@ def test_step_sanitizes_and_caps_step_name() -> None:
 	proc, errors, passed = _run_step(body=_jobs((name, "failure")))
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert passed == ["deep_passed=false"]
-	expected = name.replace("\r", "\\r").replace("%", "%25").replace("::", ":%3A")[:200]
+	expected = name.replace("\r", "").replace("%", "%25").replace("::", ":%3A")[:200]
 	assert len(expected) == 200
 	assert errors == [f"::error::DEEP_VERIFY_FAILED phase={phase} step={expected} reason=step_failed" for phase in PHASE_NAMES]
+
+
+def test_step_keeps_backslash_n_inside_step_name() -> None:
+	# jq @tsv writes a backslash as \\; decoding only the `\n` separator would split this name in two.
+	name = "grep '\\n' a\\b"
+	proc, errors, passed = _run_step(body=_jobs(("Checkout", "success"), (name, "failure")))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert passed == ["deep_passed=false"]
+	assert errors == [f"::error::DEEP_VERIFY_FAILED phase={phase} step={name} reason=step_failed" for phase in PHASE_NAMES]
 
 
 def test_step_prints_no_error_line_when_all_steps_pass() -> None:

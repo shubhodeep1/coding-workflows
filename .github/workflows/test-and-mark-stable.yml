@@ -2602,7 +2602,9 @@ jobs:
           # Issue #11078: one ::error:: line per deep-verify failure, so a truncated log still names it. Builtins only.
           dv_diag_field() { local s="${2//$'\r'/}"; s="${s//$'\n'/}"; s="${s//"%"/%25}"; s="${s//::/:%3A}"; s="${s:0:200}"; printf -v "$1" '%s' "${s:--}"; }
           if [ "${DEEP_PASS:-true}" != "true" ]; then
-            dv_diag_list=${FAILED_STEPS//"\n"/$'\n'}
+            # Decode like the script's `echo -e "$FAILED_STEPS"`: entries are `\n`-joined and step names
+            # are jq @tsv-escaped (\\ \t \r \n), so `%b` keeps a literal backslash-n inside a name.
+            printf -v dv_diag_list '%b' "${FAILED_STEPS}"
             while IFS= read -r dv_diag_e; do
               dv_diag_e="${dv_diag_e#  - }"
               [ -n "${dv_diag_e}" ] || continue
