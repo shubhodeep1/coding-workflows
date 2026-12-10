@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIts diff adds or changes a `changelog.d/*.md` fragment whose first line is `<!-- changelog: security -->`.\u201d\n  expected_change_site: `scripts/pr_checks_lib.sh`, `_merge_lease_security_fragment_scan`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The scanner recognizes a changed fragment only when its first diff hunk starts at new-side line 1 (lines 6940-6946). The test `hunk_not_at_line_one` explicitly expects no priority for a security marker in a changed fragment whose hunk starts later (`tests/test_merge_lease.py`). Thus edits to an existing security fragment that do not include line 1 are not given the required priority. (Reviewer severity: NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both call this an accepted residual from earlier rounds, iss_5e937e2df6e2e4cd, with no new evidence, so neither reported it again.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIts diff adds or changes a `changelog.d/*.md` fragment whose first line is `<!-- changelog: security -->`.\u201d\n  Expected change site: `scripts/pr_checks_lib.sh`, `_merge_lease_security_fragment_scan`.\n  Evidence of absence: The scanner recognizes a changed fragment only when its first diff hunk starts at new-side line 1 (lines 6940-6946). The test `hunk_not_at_line_one` explicitly expects no priority for a security marker in a changed fragment whose hunk starts later (`tests/test_merge_lease.py`). Thus edits to an existing security fragment that do not include line 1 are not given the required priority.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fd8fe88686c630511b67b61c8d409c209773f542ea08f6283ab051a5615bbb9b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10986,
+    "run_id": "48541545785",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48541545785",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210122100_98e48c0e17",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10986,
+    "run_id": "48541545785"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T12:21:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
