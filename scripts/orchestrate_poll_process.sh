@@ -12731,6 +12731,9 @@ PY
 # existing conflict-resolution pipeline has a concrete PR to target.
 # Prints the PR number on stdout, empty string on failure.
 # Also updates final_merge_pr in state when a new PR is created.
+# Returns 0 with a PR number, 1 on failure, and 2 (empty stdout) when no PR
+# was created because the tracking issue is closed (issue #10865), so
+# callers can tell that intentional skip apart from a create failure.
 ensure_eager_final_pr() {
   local integration_branch="$1"
   local default_branch="$2"
@@ -12760,6 +12763,38 @@ ensure_eager_final_pr() {
     --jq '.[0].number // empty' 2>/dev/null || true)"
 
   if [ -z "${discovered}" ]; then
+    # Issue #10865: the tick's tracking-issue listing is read at tick start
+    # and can be stale by the time we get here. A project closed mid-tick
+    # (tele-funtoken-msg-scoring#5811, closed 14:00:02; run 47834226313
+    # then opened PR #6124 at 14:03:51) must not get a new final PR that no
+    # later tick will ever process. Re-read the tracking issue state, only
+    # on this create path: one issue read (through gh_retry's usual
+    # retries) per call that would create a PR; the reuse/discovery paths
+    # above add no call. A confirmed closure is kept for the rest of this
+    # poller process in a memo file keyed by run, process and tracking
+    # issue (callers run this helper in a command substitution, so a shell
+    # variable would not survive), so later create-path calls in the same
+    # tick skip with no read and cannot fall open on a failed second read.
+    # Fail-open like judge_tracking_issue_closed_skip (#8953): a read error
+    # or non-JSON reply creates the PR as before. Returns 2 on this skip.
+    if [[ "${TRACKING_NUM:-}" =~ ^[1-9][0-9]*$ ]]; then
+      local eager_tracking_json="" eager_tracking_state=""
+      local eager_tracking_memo="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/eager_final_pr_tracking_closed.${GITHUB_RUN_ID:-0}.$$.${TRACKING_NUM}"
+      if [ -f "${eager_tracking_memo}" ] && [ ! -L "${eager_tracking_memo}" ]; then
+        eager_tracking_state="closed"
+      else
+        eager_tracking_json="$(get_issue_state_labels_json "${TRACKING_NUM}" 2>/dev/null || true)"
+        eager_tracking_state="$(printf '%s' "${eager_tracking_json}" | jq -r '.state // ""' 2>/dev/null || true)"
+        if [ "${eager_tracking_state}" = "closed" ] && [ ! -L "${eager_tracking_memo}" ]; then
+          { : > "${eager_tracking_memo}"; } 2>/dev/null || true
+        fi
+      fi
+      if [ "${eager_tracking_state}" = "closed" ]; then
+        echo "EAGER_FINAL_PR_SKIPPED tracking_issue=${TRACKING_NUM} reason=tracking_closed" >&2
+        echo ""
+        return 2
+      fi
+    fi
     local pr_url
     mapfile -t _engine_label_args < <(engine_label_create_args)
     pr_url="$(gh_retry gh pr create "${_engine_label_args[@]}" \
@@ -16044,8 +16079,14 @@ heal_integration_branch_conflict() {
 
   ensure_integration_conflict_state_fields
 
-  local final_pr
-  final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}" || true)"
+  local final_pr _heal_eager_final_pr_rc=0
+  final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _heal_eager_final_pr_rc=$?
+  if [ "${_heal_eager_final_pr_rc}" -eq 2 ]; then
+    # Issue #10865: the tracking issue was closed after this tick listed it
+    # and no final PR was created on purpose. Not a heal failure: no warning
+    # and no integration_sync conflict state for a closed project.
+    return 0
+  fi
   if [ -z "${final_pr}" ]; then
     echo "::warning::heal_integration_branch_conflict could not obtain a final PR for ${integration_branch}." >&2
     jq --arg err "${error_msg}" \
@@ -17410,7 +17451,15 @@ finalize_integration_merge_if_needed() {
 	fi
 
   if [ -z "${final_pr}" ] || [ "${final_pr}" = "null" ]; then
-    final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")"
+    local _eager_final_pr_rc=0
+    final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _eager_final_pr_rc=$?
+    if [ "${_eager_final_pr_rc}" -eq 2 ]; then
+      # Issue #10865: the tracking issue was closed after this tick listed
+      # it, so no final PR was created on purpose. Not a failed attempt: no
+      # final_merge_error, no "could not start" comment, no retry budget.
+      FINAL_MERGE_BUDGET_ELIGIBLE="0"
+      return 1
+    fi
   fi
 
   if [ -z "${final_pr}" ]; then
