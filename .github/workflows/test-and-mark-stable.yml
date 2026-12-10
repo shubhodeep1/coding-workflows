@@ -1128,10 +1128,15 @@ jobs:
             local clarify_deadline_now clarify_deadline_run_id clarify_deadline_note
             clarify_deadline_now=$(date +%s)
             [ "$clarify_deadline_now" -ge "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
-            # No retrying run lookup while rate-limited: it would delay the
-            # timeout and add calls on the throttled token.
+            # No retrying run lookup when this poll's label read failed
+            # (gh_api_safe gave up, e.g. on a rate limit): it would delay the
+            # timeout and add calls on the throttled token. The flag is set
+            # in this shell; RATE_LIMIT_BACKOFF only changes in the reads'
+            # $(...) subshells. A run this poll already looked up is reused.
             clarify_deadline_run_id=""
-            if [ "${RATE_LIMIT_BACKOFF:-0}" -eq 0 ]; then
+            if [ "${CLARIFY_LATEST_RUN_LOOKED_UP:-0}" -eq 1 ] && [[ "${CLARIFY_LATEST_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
+              clarify_deadline_run_id="$CLARIFY_LATEST_RUN_ID"
+            elif [ "${CLARIFY_LABELS_READ_FAILED:-0}" -eq 0 ]; then
               clarify_deadline_run_id=$(capture_run_id "Clarif")
             fi
             if [[ "$clarify_deadline_run_id" =~ ^[0-9]+$ ]]; then
@@ -1151,8 +1156,11 @@ jobs:
             NOW=$(date +%s)
             IDLE=$((NOW - LAST_ACTIVITY))
 
+            # Same LABELS value as the former `|| echo ""`, plus a read-failed
+            # flag for the deadline exit (#11080).
+            CLARIFY_LABELS_READ_FAILED=0
             LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")' || echo "")
+              --jq '[.labels[].name] | join(",")') || CLARIFY_LABELS_READ_FAILED=1
 
             # If rate-limited, skip this cycle (don't corrupt state)
             if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then

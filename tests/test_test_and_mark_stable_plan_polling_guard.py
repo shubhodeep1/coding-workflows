@@ -42,6 +42,9 @@ if not args or args[0] != "api":
 path = args[1]
 jq_filter = args[args.index("--jq") + 1] if "--jq" in args else None
 issue_path = "repos/" + os.environ["TEST_REPO"] + "/issues/" + os.environ["ISSUE_NUMBER"]
+if path == issue_path and os.environ.get("STUB_LABELS_FAIL"):
+	# A failed label read (gh_api_safe gave up), no stderr: not transient.
+	sys.exit(1)
 if path == issue_path:
 	# STUB_LABELS until STUB_LABELS_SWITCH_AFTER issue reads, then STUB_LABELS_LATER.
 	with open(os.environ["STUB_GH_LOG"], encoding="utf-8") as log:
@@ -432,6 +435,21 @@ def test_plan_wait_stops_at_job_deadline() -> None:
 	assert re.search(r"E2E_PHASE_DEADLINE phase=plan outcome=reached waited_seconds=\d+ deadline=1000 run=\d+", log), log
 	assert "::error::Plan wait reached its job-deadline ceiling after 0 minutes" in log, log
 	assert "https://github.com/owner/repo/actions/runs/" in log, log
+
+
+def test_plan_deadline_skips_run_lookup_after_failed_label_read() -> None:
+	# Review of #11080: RATE_LIMIT_BACKOFF only changes in the reads' $(...)
+	# subshells, so the deadline exit gates its retrying run lookup on a flag
+	# set in the step's own shell when this poll's label read failed.
+	pages = [[_run(901, conclusion=None, status="in_progress")]]
+	rc, outputs, calls, log = _run_wait_plan(pages, "", extra_env={"E2E_PLAN_DEADLINE_EPOCH": "1000", "STUB_LABELS_FAIL": "1"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert "E2E_PHASE_DEADLINE phase=plan outcome=reached" in log and " run=unknown" in log, log
+	assert "no non-skipped Plan run titled" in log, log
+	# Only the loop's one-page status read touched the runs list.
+	assert sum(1 for call in calls if "/actions/runs?" in call[1]) == 1, calls
 
 
 def test_plan_success_exit_wins_over_past_deadline() -> None:

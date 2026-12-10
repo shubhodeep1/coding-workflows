@@ -157,10 +157,13 @@ plan_wait_deadline_reached_exit() {
   local plan_deadline_now plan_deadline_run_id plan_deadline_note
   plan_deadline_now=$(date +%s)
   [ "$plan_deadline_now" -ge "$PLAN_WAIT_DEADLINE_EPOCH" ] || return 0
-  # No retrying run lookup while rate-limited: it would delay the timeout
-  # and add calls on the throttled token; the run is then "unknown".
+  # No retrying run lookup when this poll's label read failed (gh_api_safe
+  # gave up, e.g. on a rate limit): it would delay the timeout and add
+  # calls on the throttled token; the run is then "unknown". The flag is
+  # set in this shell: RATE_LIMIT_BACKOFF only changes in the $(...)
+  # subshells of the reads, so this shell never sees it.
   plan_deadline_run_id=""
-  if [ "${RATE_LIMIT_BACKOFF:-0}" -eq 0 ]; then
+  if [ "${PLAN_LABELS_READ_FAILED:-0}" -eq 0 ]; then
     plan_deadline_run_id=$(capture_run_id "Plan")
   fi
   if [[ "$plan_deadline_run_id" =~ ^[0-9]+$ ]]; then
@@ -181,8 +184,10 @@ while true; do
   NOW=$(date +%s)
   IDLE=$((NOW - LAST_ACTIVITY))
 
+  # Same LABELS value as the former `|| echo ""`, plus a read-failed flag.
+  PLAN_LABELS_READ_FAILED=0
   LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-    --jq '[.labels[].name] | join(",")' || echo "")
+    --jq '[.labels[].name] | join(",")') || PLAN_LABELS_READ_FAILED=1
 
   # If rate-limited, skip this cycle (don't corrupt state)
   if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then
