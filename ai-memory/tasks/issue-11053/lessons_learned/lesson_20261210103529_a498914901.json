@@ -1,0 +1,14 @@
+{
+  "discovered_at": "2026-12-10T10:35:29Z",
+  "issue_number": 11053,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/e2e_smoke_canary.txt:1-3; cited_path=PR description acceptance table (`lint | not run`), which is not a repository file; files_touched=tests/e2e_smoke_canary.txt.",
+  "phase": "review_autofix",
+  "pr_number": 11056,
+  "record_id": "lesson_20261210103529_a498914901",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR description acceptance table (`lint | not run`), which is not a repository file",
+    "tests/e2e_smoke_canary.txt"
+  ]
+}
