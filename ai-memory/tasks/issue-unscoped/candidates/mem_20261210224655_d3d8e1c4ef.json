@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/web_egress_allowlist_review.py:339-346, 701 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In parse_artifact_zip, a record line that fails `parse_record` is dropped and only raises the `malformed` or `invalid_host` counter. The expiry gate at line 701 (`expire = counters[\"skipped_repos\"] == 0 and counters[\"bad_artifacts\"] == 0 and counters[\"incomplete_reads\"] == 0`) does not check either counter. Lines that fail this way include truncated JSON, missing or non-string fields, an unparseable `ts`, or an invalid host.\n  WHY: If the allowed-use record for a probation host is malformed or truncated, that usage evidence is lost while `incomplete_reads` stays 0. `expire` then stays true, `update_probation` (line 751) removes the host, and the deliver step opens a PR deleting a probation host that is in recent use. Both reviewers that flagged this rated it SEVERITY: MAJOR, mapped here to high. anthropic_claude-opus-5_5 checked this finding and did not adopt it. Its reasons: web_egress_collect in scripts/web_egress_launch.sh lines 180-202 writes only re-serialized json.loads-valid lines and truncates only on whole-line boundaries. Fork-PR artifacts are skipped by list_artifacts. `malformed` is also raised for records outside the 7-day window. Probation hosts already pass HOST_RE.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- NOTE: Explicitly rejected the pass-1 consensus finding (malformed records not holding expiry, scripts/web_egress_allowlist_review.py parse_artifact_zip and the expiry gate in cmd_review). Its reasons:\n  - Only web_egress_collect in scripts/web_egress_launch.sh, lines 180-202, writes records. It drops lines that fail json.loads, re-serializes each kept line with json.dumps(record, sort_keys=True) + \"\\n\", and stops at 5 MiB only on a whole-line boundary (`if written + len(line) > limit: break`).\n  - Fork-PR artifacts are skipped by list_artifacts.\n  - `malformed` is also raised in collect_records for records outside the 7-day window.\n  - invalid_host lines cannot be probation hosts, because every probation host already passes HOST_RE.\n  - Zip member names match MEMBER_RE (.github/actions/upload-web-egress-records/action.yml line 26).\n- TASK COMPLETENESS: NONE. All issue #11083 deliverables are present (_check_probation_entries/_check_probation_evidence, WLA_DELIVER_CONFIG_FILES in scripts/workflow_log_analysis_deliver_report.sh, cmd_deliver, _refuse plus the Telegram step).\n- HARDENING: scripts/web_egress_allowlist_review.py update_probation docstring (\"expire=False keeps entries past expiry: used when an artifact listing failed, so absence of use is not confirmed.\")\n  - Issue: The docstring is stale. expire=False is now passed whenever skipped_repos, bad_artifacts or incomplete_reads is non-zero.\n  - Fix: Change it to \"used when usage evidence is incomplete (skipped_repos, bad_artifacts or incomplete_reads > 0), so absence of use is not confirmed.\" (2 lines)\n- HARDENING: scripts/web_egress_allowlist_review.py module docstring, \"Log lines\" block, first line (`WEB_EGRESS_REVIEW host=<h|invalid> outcome=added|rejected|expired|refreshed|qualified`)\n  - Issue: The `held` outcome is missing. cmd_review logs `outcome=held reason=circuit_open`, and README.md and agents.d/11083-web-egress-p5-daily-review.md already list `held`.\n  - Fix: Add `|held`. (1 line)\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/web_egress_allowlist_review.py:342-346 and 701 | severity=MAJOR | confidence=4\n  PROBLEM: Malformed records raise the malformed counter but do not mark usage evidence incomplete, and the expiry gate does not check that counter.\n  WHY: If an allowed-use record for a probation host is malformed or truncated, parse_artifact_zip discards it. When the other incomplete-read counters are zero, the expiry gate still allows removal, so the review can deliver a PR removing a host that was recently used.\n- HARDENING: scripts/web_egress_allowlist_review.py update_probation docstring, lines 568-569\n  - Issue: The docstring says expiry is held only when an artifact listing failed, but the code also holds it for other incomplete-usage conditions.\n  - Fix: Describe `expire=False` as applying when usage evidence is incomplete. (2 lines)\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/web_egress_allowlist_review.py:parse_artifact_zip lines 339-346 (`status, record = parse_record(line)` / `else: counters[status] += 1`) and cmd_review line 701 (`expire = counters[\"skipped_repos\"] == 0 and counters[\"bad_artifacts\"] == 0 and counters[\"incomplete_reads\"] == 0`) | severity=MAJOR | confidence=4\n  PROBLEM: A record line that fails `parse_record` is dropped with only a `malformed` or `invalid_host` counter increment, and neither counter feeds the expiry gate at line 701. Failing lines include unparseable or truncated JSON, a missing or non-string `host`/`tier`/`outcome`/`reason`/`ts`, an unparseable `ts`, or an invalid host. This is the same dropped-evidence class as the over-size and over-count zip members fixed at lines 329-337.\n  WHY: A truncated final line, or an allowed-use line that fails `_parse_ts`, loses usage evidence while `incomplete_reads` stays 0. `update_probation` (line 751) then removes the host, and the deliver step opens a PR deleting a probation host in recent use. That is the failure the `expiry_held` gate was added to prevent.\n- HARDENING: scripts/web_egress_allowlist_review.py update_probation docstring, lines 567-569\n  - Issue: The docstring is stale. expire=False is also passed when `bad_artifacts` or `incomplete_reads` is non-zero.\n  - Fix: Replace it with \"expire=False keeps entries past expiry: used when usage evidence is incomplete (skipped_repos, bad_artifacts or incomplete_reads > 0), so absence of use is not confirmed.\" (2 lines)\n  - HARDENING_RISK_SCORE: 1\n- HARDENING (depends on the corrective fix): scripts/web_egress_allowlist_review.py parse_artifact_zip line 346 / cmd_review line 701\n  - Fix: Add `counters[\"incomplete_reads\"] += 1` in the `else: counters[status] += 1` branch, or add `counters[\"malformed\"] == 0 and counters[\"invalid_host\"] == 0` to the `expire` condition. Also extend the `test_expiry_is_held_when_zip_members_are_dropped`-style tests with a truncated-line case. (2-6 lines)\n  - HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e0c45d3460811a711958b751aaf629fe622394815505c5bb71b30423a26b5d7c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11085,
+    "run_id": "48663099591",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48663099591",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210224655_d3d8e1c4ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11085,
+    "run_id": "48663099591"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T22:46:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
