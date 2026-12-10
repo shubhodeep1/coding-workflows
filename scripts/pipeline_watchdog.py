@@ -40,7 +40,9 @@ Kinds (`kind` in the output; 0 is never listed):
   line of a trusted comment, as the review gate writes it.
   6  waiting on a person (`ai:needs-human`, `ai:scope-blocked`,
      `ai:destructive-blocked`, `ai:blocked` with a trusted "human input
-     required" comment, an untrusted author's engine-labelled issue) or on a
+     required" comment, a block-labelled item whose newest trusted unblock
+     verdict is `operator_step` with its "until the operator step is done"
+     line, an untrusted author's engine-labelled issue) or on a
      release (trusted `WAITING: release=` line); `WAITING: pr=` / `issue=`
      waits on time. Never routed.
   7  a pipeline stall whose fingerprint already has
@@ -211,6 +213,12 @@ DEPENDENCY_WAIT_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_V1\s+(\{[^<>]{1,1000
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 HUMAN_INPUT_RE = re.compile(r"human input required", re.IGNORECASE)
 WAITING_RE = re.compile(r"^\s*WAITING:\s*(release|pr|issue)=", re.IGNORECASE | re.MULTILINE)
+# scripts/unblock_judge.sh unblock_operator_step_placeholder: the trusted verdict
+# comment (its last line the `ai:unblock:v1` marker) is the operator-step record.
+UNBLOCK_VERDICT_RE = re.compile(
+	r"^<!-- ai:unblock:v1 item=([1-9][0-9]*) stop=[a-z-]+ fingerprint=[0-9a-f]{12} verdict=([a-z_]+) round=[1-9][0-9]*(?: override=[a-z_]+)? -->$"
+)
+OPERATOR_STEP_LINE_RE = re.compile(r"^Stays off behind `[A-Z][A-Z0-9_]{2,63}` until the operator step is done\.$", re.MULTILINE)
 TOKEN_RE = re.compile(r"^[a-z0-9_]{1,60}$")
 FP_RE = re.compile(r"^[0-9a-f]{12}$")
 PHASE_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_:.-]{0,59}$")
@@ -359,6 +367,23 @@ def _audit_hold_marker(trusted: list[tuple[dt.datetime, str]], number: int) -> t
 		match = AUDIT_HOLD_RE.fullmatch(_last_line(body))
 		if match and int(match.group(1)) == number:
 			return created, match.group(2)
+	return None
+
+
+def _operator_step_since(trusted: list[tuple[dt.datetime, str]], number: int) -> dt.datetime | None:
+	"""When the newest trusted unblock verdict on this item is an operator step, its time.
+
+	Same record as the judge's unblock_operator_step_placeholder: the verdict
+	marker on the comment's last line, and the "until the operator step is done"
+	line in the same comment. A later verdict of any other kind ends the wait.
+	"""
+	for created, body in reversed(trusted):
+		match = UNBLOCK_VERDICT_RE.fullmatch(_last_line(body))
+		if not match or int(match.group(1)) != number:
+			continue
+		if match.group(2) == "operator_step" and OPERATOR_STEP_LINE_RE.search(body):
+			return created
+		return None
 	return None
 
 
@@ -540,6 +565,11 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 		if release_since is not None:
 			return _entry(number, is_pr, 6, "release", "waiting_release", "ai:waiting-on-dependency", release_since, now), "", 0
 	if labels & set(BLOCK_LABELS):
+		# G4: a block parked on an operator step waits on a person; listed with its
+		# age, never routed (the unblock scan still owns the block label).
+		operator_since = _operator_step_since(trusted, number)
+		if operator_since is not None:
+			return _entry(number, is_pr, 6, "person", "operator_step", "none", operator_since, now), "", 0
 		return None, "unblock_scan_owns", 0
 	# Every kind below routes. A comment history longer than the fetched window
 	# that shows no hold marker for the item leaves the hold state unknown, but

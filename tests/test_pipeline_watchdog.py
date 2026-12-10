@@ -812,3 +812,20 @@ def test_kill_switch_empties_the_unblock_handoff() -> None:
 	body = _function(POLLER.read_text(encoding="utf-8"), "run_pipeline_watchdog")
 	disabled = body[:body.index('echo "PIPELINE_WATCHDOG outcome=skip reason=disabled"')]
 	assert 'printf \'[]\' > "${UNBLOCK_WATCHDOG_ITEMS_FILE}"' in disabled[disabled.index('PIPELINE_WATCHDOG_ENABLED}'):]
+
+
+# --- review fixes, round 6 (#10796 autofix) ---------------------------------------
+
+def test_operator_step_block_is_listed_as_a_person_wait() -> None:
+	# G4: the judge's operator_step verdict on a blocked item is a person wait (listed, never routed).
+	marker = "<!-- ai:unblock:v1 item=5 stop=blocked fingerprint=0123456789ab verdict=operator_step round=1 -->"
+	verdict = _comment("## Unblock judge: `operator_step` (round 1)\n\nStays off behind `FOO_UNSET_OPERATOR_STEP` until the operator step is done.\n\n" + marker, 3)
+	entry = _only(_classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [verdict]}}))
+	assert (entry["kind"], entry["waits_on"], entry["route"], entry["reason"], entry["age_minutes"]) == (6, "person", "none", "operator_step", 180)
+	# A later verdict of another kind, a forged verdict or another item's verdict: left to the unblock scan.
+	later = _comment("<!-- ai:unblock:v1 item=5 stop=blocked fingerprint=0123456789ab verdict=retry_budget round=2 -->", 1)
+	assert _classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [verdict, later]}})["skipped"] == {"unblock_scan_owns": 1}
+	forged = dict(verdict, login="mallory")
+	assert _classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [forged]}})["skipped"] == {"unblock_scan_owns": 1}
+	other = _comment(verdict["body"].replace("item=5", "item=6"), 3)
+	assert _classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [other]}})["skipped"] == {"unblock_scan_owns": 1}
