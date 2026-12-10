@@ -1952,6 +1952,8 @@ jobs:
     # Since #10432 only the sharded promote-cycle step runs here; the other
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
+    # Since #10894 the step runs 3 of its 9 modules; the rest run on
+    # tests-system-python legs 24 and 15.
     # Since #10884 the self-test step runs on leg 14 and leg 7 runs leg 14's
     # two moved steps, so the moved steps run on legs 0-13 and 15-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
@@ -2016,20 +2018,28 @@ jobs:
       # cases together). Every test seeds its own temp dirs and subprocesses,
       # and each shard is a separate pytest process. The savings are an
       # estimate; the step timings of run 39257527801 were not readable.
+      # Budget-watch issue #10894: tests-promote-stall-and-review took 16m34s
+      # of its 20 minutes on main (run 47935199474), 16m23s of it in this
+      # step. Moving the whole step would put any target job past the 22m30s
+      # warning line, so it was split by module: this step keeps three
+      # modules; test_orchestrate_poll_promote_cycle.py,
+      # test_apply_analysis_on_main.py, test_promote_cycle_infra_crash_escape.py
+      # and test_promote_candidate_follow.py run in "Promote cycle unit tests
+      # (moved part 1)" on tests-system-python leg 24, and
+      # test_auto_release_stable.py and test_rollback_stable.py in "Promote
+      # cycle unit tests (moved part 2)" on leg 15. The split balances test
+      # function counts (169/180/152), not measured times: that run's step
+      # timings were not read. If budget-watch flags leg 24 or leg 15, read
+      # that run's step timings and move single modules between the three
+      # groups. Name, sharding and failure handling unchanged.
       - name: Promote cycle and blocked-verdict unit tests
         run: |
           set -euo pipefail
           pc_shards=4
           pc_modules=(
             tests/test_promote_main_cycle.py
-            tests/test_apply_analysis_on_main.py
-            tests/test_auto_release_stable.py
             tests/test_stable_hold.py
-            tests/test_rollback_stable.py
-            tests/test_orchestrate_poll_promote_cycle.py
             tests/test_implement_blocked_verdict_terminalizes.py
-            tests/test_promote_candidate_follow.py
-            tests/test_promote_cycle_infra_crash_escape.py
           )
           rm -f /tmp/promote_cycle_collect.log /tmp/promote_cycle_tests.txt \
             /tmp/promote_cycle_shard_*.txt /tmp/promote_cycle_shard_*.log /tmp/promote_cycle_shard_*.rc
@@ -3154,6 +3164,9 @@ jobs:
     # Anthropic relay steps after their shard (moved from
     # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
     # one step per leg.
+    # Since #10894, legs 24 and 15 also run parts 1 and 2 of the promote-cycle
+    # step after their shard (moved from tests-promote-stall-and-review,
+    # 16m34s of 20 minutes, run 47935199474).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5461,6 +5474,180 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_anthropic_relay.py
+
+      # Moved from tests-promote-stall-and-review, which took 16m34s of its 20
+      # minutes on main (run 47935199474, budget-watch issue #10894), 16m23s
+      # of it in "Promote cycle and blocked-verdict unit tests". The whole
+      # step would have put any leg past the 22m30s warning line, so its nine
+      # modules were split into three groups by test function count (169, 180
+      # and 152), not by measured time: that run's step timings were not read.
+      # Part 1 (180 tests) runs once, after leg 24's shard (8m09s in that run,
+      # the most headroom); part 2 (152 tests) after leg 15's (12m50s). Leg
+      # 14 (9m29s in that run) is not used: since #10884 it runs the ~7.5
+      # minute validation self-test step and takes no other guarded step.
+      # Leg 29 is not used either: it carries a #10628 step, whose cap is two
+      # guarded steps per leg. Each leg then carries three guarded steps, the
+      # #10662 cap. If budget-watch flags leg 24 or leg 15, read that run's
+      # step timings and move single modules between the three groups. Each
+      # body is the kept step's body with its own module list, a pcm_ variable
+      # prefix, its own /tmp stem and a "part N" label; sharding and failure
+      # handling are unchanged.
+      # This job runs them on /usr/bin/python3 instead of the pinned 3.12.
+      - name: Promote cycle unit tests (moved part 1)
+        if: strategy.job-index == 24
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_orchestrate_poll_promote_cycle.py
+            tests/test_apply_analysis_on_main.py
+            tests/test_promote_cycle_infra_crash_escape.py
+            tests/test_promote_candidate_follow.py
+          )
+          rm -f /tmp/promote_cycle_part1_collect.log /tmp/promote_cycle_part1_tests.txt \
+            /tmp/promote_cycle_part1_shard_*.txt /tmp/promote_cycle_part1_shard_*.log /tmp/promote_cycle_part1_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part1_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part1_collect.log; echo "::error::Test collection failed for the promote-cycle part 1 modules."; exit 1; }
+          : > /tmp/promote_cycle_part1_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part1_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part1_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part1_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 1 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 1 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part1_tests.txt > "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part1_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part1_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part1_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 1 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 1 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part1_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 1 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
+
+      - name: Promote cycle unit tests (moved part 2)
+        if: strategy.job-index == 15
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_auto_release_stable.py
+            tests/test_rollback_stable.py
+          )
+          rm -f /tmp/promote_cycle_part2_collect.log /tmp/promote_cycle_part2_tests.txt \
+            /tmp/promote_cycle_part2_shard_*.txt /tmp/promote_cycle_part2_shard_*.log /tmp/promote_cycle_part2_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part2_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part2_collect.log; echo "::error::Test collection failed for the promote-cycle part 2 modules."; exit 1; }
+          : > /tmp/promote_cycle_part2_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part2_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part2_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part2_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 2 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 2 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part2_tests.txt > "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part2_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part2_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part2_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 2 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 2 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part2_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 2 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
 
       # Moved from orchestrate-poll group 4 to tests-system-python in #10956.
       # orchestrate-poll (4) took 27m06s of its 30 minutes (run 48049661388).

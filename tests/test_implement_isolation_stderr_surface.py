@@ -264,3 +264,110 @@ def test_crash_detail_reports_transcript_result(tmp_path: Path) -> None:
 	assert len(acc.split(" result=", 1)[1]) <= 400
 	assert details["NORES"].endswith(" result=no_result_event")
 	assert details["NOFILE"].endswith(" result=no_result_event")
+
+
+# --- #11026: the failure-log staging step archives the claude-run stderr files ---
+
+STAGE_STEP_NAME = "Stage codex logs for upload (failure only)"
+
+
+def _run_stage(tmp_path: Path, runner_temp: Path, *, runtime_dir: Path | None = None) -> subprocess.CompletedProcess[str]:
+	body_file = tmp_path / "stage_body.sh"
+	body_file.write_text(
+		_step_run_body(_workflow_step(_workflow_text(), STAGE_STEP_NAME)), encoding="utf-8"
+	)
+	codex_home = tmp_path / "codex-home"
+	codex_home.mkdir(exist_ok=True)
+	github_env = tmp_path / "github_env"
+	github_env.touch()
+	home = tmp_path / "home"
+	home.mkdir(exist_ok=True)
+	env = _clean_env(
+		RUNNER_TEMP=str(runner_temp),
+		RUNTIME_DIR=str(runtime_dir if runtime_dir is not None else tmp_path / "no-runtime"),
+		CODEX_HOME=str(codex_home),
+		GITHUB_ENV=str(github_env),
+		HOME=str(home),
+	)
+	return subprocess.run(
+		["bash", "--noprofile", "--norc", str(body_file)],
+		cwd=tmp_path,
+		env=env,
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=60,
+	)
+
+
+def _staged_claude_run(runner_temp: Path) -> Path:
+	return runner_temp / "codex-implement-failure-logs" / "runtime" / "claude-run"
+
+
+def test_stage_step_archives_claude_run_stderr(tmp_path: Path) -> None:
+	step = _workflow_step(_workflow_text(), STAGE_STEP_NAME)
+	assert "claude-run-*/stderr-*.txt" in step
+	assert "tail -c 1048576" in step
+	assert "${{" not in step
+	assert "-mmin" not in step
+	runner_temp = _runner_temp(tmp_path)
+	run_dir = runner_temp / "claude-run-AAAA"
+	run_dir.mkdir()
+	(run_dir / "stderr-TEAM6.txt").write_text("noise\n" + REJECTION + "\n", encoding="utf-8")
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir()
+	(runtime_dir / "codex_log_attempt_1.txt").write_text("attempt 1\n", encoding="utf-8")
+	result = _run_stage(tmp_path, runner_temp, runtime_dir=runtime_dir)
+	assert result.returncode == 0, result.stderr
+	staged = _staged_claude_run(runner_temp) / "claude-run-AAAA-stderr-TEAM6.txt"
+	assert staged.is_file()
+	assert REJECTION in staged.read_text(encoding="utf-8")
+	assert (runner_temp / "codex-implement-failure-logs" / "runtime" / "codex_log_attempt_1.txt").is_file()
+	assert "CODEX_FAILURE_LOG_DIR=" in (tmp_path / "github_env").read_text(encoding="utf-8")
+
+
+def test_stage_step_skips_symlinked_claude_run_stderr(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
+	outside = tmp_path / "outside"
+	outside.mkdir()
+	secret = outside / "secret.txt"
+	secret.write_text("SECRET_MARKER\n", encoding="utf-8")
+	(outside / "stderr-LINKED.txt").write_text("SECRET_MARKER\n", encoding="utf-8")
+	linked_file_dir = runner_temp / "claude-run-BBBB"
+	linked_file_dir.mkdir()
+	(linked_file_dir / "stderr-X.txt").symlink_to(secret)
+	(runner_temp / "claude-run-LINKED").symlink_to(outside, target_is_directory=True)
+	real_dir = runner_temp / "claude-run-REAL"
+	real_dir.mkdir()
+	(real_dir / "stderr-ACC.txt").write_text(REJECTION + "\n", encoding="utf-8")
+	result = _run_stage(tmp_path, runner_temp)
+	assert result.returncode == 0, result.stderr
+	staged = sorted(p.name for p in _staged_claude_run(runner_temp).iterdir())
+	assert staged == ["claude-run-REAL-stderr-ACC.txt"]
+	for path in (runner_temp / "codex-implement-failure-logs").rglob("*"):
+		if path.is_file():
+			assert "SECRET_MARKER" not in path.read_text(encoding="utf-8", errors="replace")
+
+
+def test_stage_step_tails_oversized_claude_run_stderr(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
+	run_dir = runner_temp / "claude-run-BIG"
+	run_dir.mkdir()
+	tail_line = (REJECTION + "\n").encode("utf-8")
+	filler = 1048576 + 4096 - len(b"HEAD_MARKER\n") - len(tail_line)
+	(run_dir / "stderr-ACC.txt").write_bytes(b"HEAD_MARKER\n" + b"x" * filler + tail_line)
+	result = _run_stage(tmp_path, runner_temp)
+	assert result.returncode == 0, result.stderr
+	staged = _staged_claude_run(runner_temp) / "claude-run-BIG-stderr-ACC.txt"
+	data = staged.read_bytes()
+	assert len(data) == 1048576
+	assert data.endswith(tail_line)
+	assert b"HEAD_MARKER" not in data
+
+
+def test_stage_step_without_claude_runs_exits_zero(tmp_path: Path) -> None:
+	runner_temp = _runner_temp(tmp_path)
+	result = _run_stage(tmp_path, runner_temp)
+	assert result.returncode == 0, result.stderr
+	claude_run = _staged_claude_run(runner_temp)
+	assert not claude_run.exists() or not any(claude_run.iterdir())
