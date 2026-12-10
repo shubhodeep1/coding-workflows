@@ -604,7 +604,8 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 	def test_timeout_env_is_honoured_with_default(self) -> None:
 		self.h.install_timeout_stub()
 		for value, inner, outer in ((None, 600, 900), ("1200", 1200, 1500), ("abc", 600, 900), ("99999", 600, 900),
-				("3601", 600, 900), ("0", 600, 900), ("3600", 3600, 3900)):
+				("3601", 600, 900), ("0", 600, 900), ("4", 600, 900), ("1", 600, 900), ("5", 5, 305),
+				("3600", 3600, 3900)):
 			with self.subTest(value=value):
 				env = {} if value is None else {"PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS": value}
 				r = self.h.run(plan=_plan_with_acceptance("tests/test_ok.py"), repro_json=_passing(["tests/test_ok.py"]), extra_env=env)

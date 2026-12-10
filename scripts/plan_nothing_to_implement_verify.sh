@@ -46,8 +46,8 @@
 #   GITHUB_OUTPUT               step outputs (default /dev/null)
 #   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER  default acceptance_check.py next to this script
 #   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_REPRODUCE_SCRIPT   default heal_reproduce.sh next to this script
-#   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS       default 600 (1..3600, else 600);
-#                               outer kill = value + 300 (issue #11045)
+#   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS       default 600 (5..3600, else 600;
+#                               heal_reproduce.sh's range); outer kill = value + 300 (issue #11045)
 #   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS     default 300 (0 = no cap; 0..999999,
 #                               else 300); top-level tests above which an unnamed
 #                               whole-file target is skipped (issue #11045)
@@ -79,9 +79,10 @@ pnti_targets_kind="none"
 pnti_skipped_count=0
 pnti_skipped_file=""
 
-# Budget (issue #11045): 1..3600 s, anything else falls back to 600.
+# Budget (issue #11045): 5..3600 s (the range heal_reproduce.sh accepts for
+# WORKFLOW_HEAL_REPRODUCE_TIMEOUT_SECS), anything else falls back to 600.
 pnti_timeout_secs="${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS:-600}"
-if ! [[ "${pnti_timeout_secs}" =~ ^[1-9][0-9]{0,3}$ ]] || [ "${pnti_timeout_secs}" -gt 3600 ]; then
+if ! [[ "${pnti_timeout_secs}" =~ ^([5-9]|[1-9][0-9]{1,3})$ ]] || [ "${pnti_timeout_secs}" -gt 3600 ]; then
 	pnti_timeout_secs=600
 fi
 pnti_outer_timeout=$((pnti_timeout_secs + 300))

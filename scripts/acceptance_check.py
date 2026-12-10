@@ -711,7 +711,7 @@ def _test_file_symbols(repo_root: str | Path, path: str, cache: dict | None = No
 def _issue_named_nodes(text: Any, path: str, symbols: dict | None) -> list[str]:
 	"""Node ids for the whole-file target `path` that the (untrusted) issue
 	body names: `path::name` tokens, and bare `test_*` tokens on a line that
-	names `path`. Each name must exist in the file's AST. More than
+	names `path` and no other test file. Each name must exist in the file's AST. More than
 	VERIFY_MAX_NAMES_PER_FILE valid names gives [] (the file stays whole)."""
 	if not isinstance(text, str) or not symbols:
 		return []
@@ -734,6 +734,10 @@ def _issue_named_nodes(text: Any, path: str, symbols: dict | None) -> list[str]:
 	for line in text.splitlines():
 		path_spans = [m.span(1) for m in ISSUE_TEST_PATH_RE.finditer(line) if m.group(1) == path]
 		if not path_spans:
+			continue
+		# A line naming several test files cannot tie a bare name to one of
+		# them: keep the file whole rather than narrow it to a guess.
+		if len({m.group(1) for m in ISSUE_TEST_PATH_RE.finditer(line)}) > 1:
 			continue
 		spans = [m.span() for m in ISSUE_TEST_PATH_RE.finditer(line)]
 		spans += [m.span() for m in ISSUE_NODE_ID_RE.finditer(line)]

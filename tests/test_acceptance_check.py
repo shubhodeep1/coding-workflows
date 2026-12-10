@@ -566,6 +566,17 @@ def test_verify_targets_ignores_unknown_and_foreign_names(repo):
 	assert result["tests"] == [big, f"{other}::test_n2"] and result["targets"] == "file"
 
 
+def test_verify_targets_bare_name_on_multi_file_line_keeps_files_whole(repo):
+	a = _big(repo, 5, name="a.py")
+	b = _big(repo, 5, name="b.py")
+	# `test_n1` exists in both files; the line cannot say which one it means.
+	result = ac.verify_targets(_accept(a, b), f"{a} and {b}: test_n1 passes", repo)
+	assert result["tests"] == [a, b] and result["targets"] == "file"
+	# On its own line next to one file, the bare name still narrows that file.
+	result = ac.verify_targets(_accept(a, b), f"{a} and {b}\n{a}: test_n1 passes", repo)
+	assert result["tests"] == [f"{a}::test_n1", b]
+
+
 def test_verify_targets_skips_large_unnamed_file(repo):
 	big = _big(repo, 400)
 	result = ac.verify_targets(_accept(big), "", repo, max_file_tests=300)
