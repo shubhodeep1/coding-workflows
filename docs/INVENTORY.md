@@ -252,6 +252,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/implement_heal_preflight.sh` — Verify the pipeline-authored heal scope before granting an isolated editor access to an issue.
 - `scripts/implement_diagnose_post_codex_failure.sh` — validation failures in implement.yml and file fix-up issues.
 - `scripts/implement_handle_guard_block.sh` — Handle destructive-commit and scope-guard rejections after support cleanup.
+- `scripts/implement_approval_hold_preflight.sh` — Body of implement.yml "Approval automation-path hold preflight": stops an `/approved` run before the agent when a trusted automation-path plan hold still names ungranted exact paths (issue #10930; log prefix `IMPLEMENT_APPROVAL_HOLD_PREFLIGHT`).
 - `scripts/implement_staged_support_workspace.sh` — implement_staged_support_workspace.sh — give the implement editor the branch's own copies of the staged support helpers (self-repo only).
 - `scripts/implement_stale_branch_check.sh` — Tell implement.yml whether a leftover ai/issue-<N> branch has no open PR, so the push replaces it instead of rebasing onto it.
 - `scripts/install_semble.sh` — install_semble.sh — fail-soft Semble installer for GitHub Actions jobs.
