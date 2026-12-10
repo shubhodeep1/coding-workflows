@@ -31733,7 +31733,8 @@ def test_unrouted_detector_skips_issue_with_pending_run():
 	assert out["tg"] == ""
 	assert "repos/owner/repo/actions/runs" in out["runs_calls"]
 	assert "event=issue_comment" in out["runs_calls"]
-	assert f"created=>={_UNROUTED_CREATED_AT}" in out["runs_calls"]
+	# The window is bounded to 30 minutes after the reply (review ISSUE 001).
+	assert f"created={_UNROUTED_CREATED_AT}..2026-12-10T03:40:48Z" in out["runs_calls"]
 	assert "per_page=100" in out["runs_calls"]
 
 
@@ -31813,6 +31814,22 @@ def test_unrouted_detector_pending_run_on_second_page():
 	assert "outcome=skip reason=run_pending run=777" in out["stdout"]
 	assert out["runs_calls"].count("actions/runs") == 2
 	assert out["posts"] == 0
+
+
+def test_unrouted_detector_page_cap_is_not_no_pending_run():
+	"""Issue #11041 review: reaching the 3-page cap while total_count says more
+	runs exist is a lookup cut short, not a confirmed "no run pending"; it is
+	logged as run_pages_truncated and flags as before (fail open)."""
+	pages = [{"total_count": 400, "workflow_runs": [
+		_unrouted_run(1000 * page + i, "completed", f"Other run {i}") for i in range(100)]} for page in range(1, 4)]
+	out = _run_unrouted_detector(pages)
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert ("RECLARIFY_UNROUTED issue=10343 comment=7573633012 reason=run_pages_truncated outcome=lookup_failed_flagging"
+		in out["stdout"]), out["stdout"]
+	assert "reason=run_lookup_failed" not in out["stdout"]
+	assert out["runs_calls"].count("actions/runs") == 3
+	assert "outcome=flagged" in out["stdout"]
+	assert out["posts"] == 1
 
 
 def test_unrouted_detector_answer_advice_names_command():

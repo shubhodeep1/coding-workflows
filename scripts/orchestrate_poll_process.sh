@@ -918,9 +918,12 @@ _security_audit_tracker_release_pipeline_labels() {
 # run (_unrouted_pending_issue_run): a reply whose `[issue:<n>]` run is still
 # waiting for a runner is skipped this tick (`outcome=skip reason=run_pending`)
 # and looked at again next tick. A failed lookup fails open and flags as
-# before (`reason=run_lookup_failed`). Cost: one actions/runs REST read (up to
+# before (`reason=run_lookup_failed`; a lookup cut short at the page cap logs
+# `reason=run_pages_truncated`). Cost: one actions/runs REST read (up to
 # 3 pages) per flagged issue, none on quiet ticks.
 # RECLARIFY_UNROUTED_PENDING_RUN_CHECK=false (any case) turns the check off.
+# It is read from the job environment only: orchestrate_poll.yml does not
+# forward it from a repository variable yet.
 # Issue #3576: the long-lived security-audit tracker (label ai:security-audit)
 # is not a work item, so the unrouted-comment detector skips it like
 # ai:orchestrator-tracking. SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED=false
@@ -952,8 +955,15 @@ _unrouted_blocked_candidate_numbers() {
 # Args: <issue_num> <comment createdAt, YYYY-MM-DDTHH:MM:SSZ>.
 # Prints the pending run id and returns 0; returns 1 when no run is pending;
 # returns 2 on bad input or any gh/jq/payload failure (the caller flags as
-# before). Reads page 1, then pages 2 and 3 only while total_count says more
-# runs exist (hard cap 3 pages).
+# before); returns 3 when the 3-page cap is reached while total_count says more
+# runs exist, so a lookup cut short is never reported as "no run pending" (the
+# caller flags as before and logs reason=run_pages_truncated). Reads page 1,
+# then pages 2 and 3 only while total_count says more runs exist (hard cap 3
+# pages). The `created` filter is bounded to 30 minutes after the reply
+# (<reply>..<reply+30m>): the reply's own wrapper runs are created within
+# seconds of it, and the bound stops later repo-wide issue_comment runs from
+# pushing them off the pages. If the date arithmetic fails, the unbounded
+# `>=<reply>` filter is used.
 # §14 audit: no existing call on this path covers runs. The detector's
 # _fetch_blocked_issue_routing_graphql batch reads comments and label events
 # only, and ACTIVE_WORKFLOW_ISSUES, _candidate_details_json and
@@ -963,9 +973,18 @@ _unrouted_pending_issue_run() {
   local upr_issue="${1-}" upr_created="${2-}" upr_page=1 upr_payload upr_run upr_total
   [[ "${upr_issue}" =~ ^[1-9][0-9]*$ ]] || return 2
   [[ "${upr_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 2
+  local upr_epoch upr_until upr_range=">=${upr_created}"
+  upr_epoch="$(date -u -d "${upr_created}" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "${upr_created}" +%s 2>/dev/null || true)"
+  if [[ "${upr_epoch}" =~ ^[0-9]+$ ]]; then
+    upr_epoch=$((upr_epoch + 1800))
+    upr_until="$(date -u -d "@${upr_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "${upr_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+    if [[ "${upr_until}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+      upr_range="${upr_created}..${upr_until}"
+    fi
+  fi
   while [ "${upr_page}" -le 3 ]; do
     upr_payload="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" \
-      -f event=issue_comment -f "created=>=${upr_created}" -f per_page=100 -f "page=${upr_page}" 2>/dev/null)" || return 2
+      -f event=issue_comment -f "created=${upr_range}" -f per_page=100 -f "page=${upr_page}" 2>/dev/null)" || return 2
     [ "$(printf '%s' "${upr_payload}" | jq -r 'if type == "object" and (.workflow_runs | type) == "array" then "ok" else "bad" end' 2>/dev/null)" = "ok" ] || return 2
     upr_run="$(printf '%s' "${upr_payload}" | jq -r --arg n "${upr_issue}" '[.workflow_runs[]?
       | select((.status // "") as $s | ["queued","in_progress","waiting","requested","pending"] | any(. == $s))
@@ -981,7 +1000,7 @@ _unrouted_pending_issue_run() {
     [ "${upr_total}" -gt $((upr_page * 100)) ] || return 1
     upr_page=$((upr_page + 1))
   done
-  return 1
+  return 3
 }
 
 detect_unrouted_blocked_comments() {
@@ -1038,6 +1057,8 @@ detect_unrouted_blocked_comments() {
       if [ "${pending_lookup_rc}" -eq 0 ] && [[ "${pending_run_id}" =~ ^[1-9][0-9]*$ ]]; then
         echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} outcome=skip reason=run_pending run=${pending_run_id}"
         continue
+      elif [ "${pending_lookup_rc}" -eq 3 ]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=run_pages_truncated outcome=lookup_failed_flagging"
       elif [ "${pending_lookup_rc}" -ne 1 ]; then
         echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=run_lookup_failed outcome=lookup_failed_flagging"
       fi
