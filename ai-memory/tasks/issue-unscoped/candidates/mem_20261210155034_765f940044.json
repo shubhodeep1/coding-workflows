@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- (check-run `copilot-pull-request-reviewer`, not a diff file):Actions run 48035037378 (job 147369554788) on head a8bd411e | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The only failing check-run on the PR head is the external Copilot reviewer service failure `Error creating PR review request: Prompt too big after adding system message` (errorCode `custom_instructions_too_large`, HTTP 422), raised before it reads any PR diff content.\n  WHY: The source rated this NIT, which is mapped here to the lowest allowed value; the failure is a prompt-size limit inside the Copilot reviewer service, no file in this PR can fix or cause it, and it is listed so the editor records it as investigated and external; anthropic_claude-opus-5_5 also called it external in its verification notes but did not file it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (check-run `copilot-pull-request-reviewer`, not a diff file):Actions run 48035037378 (job 147369554788) on head a8bd411e | severity=NIT | confidence=5\n  PROBLEM: The only failing check-run on the PR head is the external Copilot reviewer failure `Error creating PR review request: Prompt too big after adding system message`, errorCode `custom_instructions_too_large`, HTTP 422. It happens in the Copilot action's own system-message assembly, alongside internal 404s fetching the content-exclusion policy. The same failure occurred on earlier heads and was documented as external in editor summaries entries[16], [19], [20], [21], [22].\n  WHY: It is a prompt-size limit inside the Copilot reviewer configuration or service, not in any code path this PR changes. No edit within the PR's file grant (scripts/openrouter_spend_alert.py, orchestrate_poll.yml, workflow-templates/ai-orchestrate-poll.yml, README.md, agents.d/, changelog.d/, docs/INVENTORY.md, tests/) can fix or regress it. The reviewer raised it under the CI-signal rule so it is recorded as investigated and external.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ec26696c9525cc6ae277e2a91f601c97b877571f76b5295ac39c04bba2e73e59",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10833,
+    "run_id": "48580670614",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48580670614",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210155034_765f940044",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10833,
+    "run_id": "48580670614"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T15:50:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
