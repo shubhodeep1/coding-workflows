@@ -1549,12 +1549,143 @@ def test_security_and_tracked_issues_ignore_ci_owner() -> None:
 		assert actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=_owner("superseded"), **extra)) == baseline
 
 
+# --- #10877: a check-triage fix-up follows its owning PR ---------------------
+
+TRIAGE_OPERATOR = {"instructions": "pin the lockfile", "placeholder": "NIGHTLY_ENABLED", "operator_instructions": "none"}
+
+
+def _triage_owner(lifecycle: str = "merged", base_ref: str = "orchestrator/project-40", base_exists: object = True, **extra) -> dict:
+	state = extra.pop("state", "open" if lifecycle == "open" else "verified")
+	owner = _owner(state, head_ref="ai/issue-6789" if state == "open" else None, base_ref=base_ref, lifecycle=lifecycle, base_exists=base_exists)
+	if lifecycle != "open":
+		owner.update(closed_head_ref="ai/issue-6789", tracking_open=True)
+	owner.update(extra)
+	return owner
+
+
+def _route_lines(err: str) -> list[str]:
+	return [line for line in err.splitlines() if line.startswith("UNBLOCK_FIXUP_ROUTE ")]
+
+
+@pytest.mark.parametrize("verdict_name", ["operator_step", "descope"])
+def test_triage_fixup_merged_into_project_branch_goes_to_tracking_request(verdict_name: str, capsys: pytest.CaptureFixture[str]) -> None:
+	verdict = _verdict(verdict_name, **TRIAGE_OPERATOR)
+	ops = actions.plan(verdict, _ctx(ci_owner=_triage_owner()))
+	assert not any(op["op"] == "create_issue" for op in ops)
+	requests = [op for op in ops if op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ")]
+	assert len(requests) == 1 and requests[0]["issue"] == 40
+	lines = requests[0]["body"].splitlines()
+	assert lines[0] == "<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 owner_pr=6786 -->"
+	assert lines[1].startswith("### Unblock ")
+	# A project head is never named: the poller's metadata block adds the branch.
+	assert "Integration branch" not in requests[0]["body"]
+	assert list(actions.INTEGRATION_BRANCH_LINE_RE.finditer(requests[0]["body"])) == []
+	assert _route_lines(capsys.readouterr().err) == [
+		"UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=project reason=triage_pr_project_base tracking=40"]
+	# A closed (unmerged) PR into a live project branch routes the same way.
+	closed = actions.plan(verdict, _ctx(ci_owner=_triage_owner(lifecycle="closed")))
+	assert [op["issue"] for op in closed if op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ")] == [40]
+
+
+def test_triage_fixup_open_owner_with_writable_head_gets_head_line(capsys: pytest.CaptureFixture[str]) -> None:
+	ops = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=_triage_owner(lifecycle="open", base_exists=None)))
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1 and created[0]["wait_on"] == 7
+	assert [m.group(1) for m in actions.INTEGRATION_BRANCH_LINE_RE.finditer(created[0]["body"])] == ["ai/issue-6789"]
+	assert "\n- Integration branch: `ai/issue-6789`" in created[0]["body"]
+	assert not any(op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ") for op in ops)
+	assert _route_lines(capsys.readouterr().err) == ["UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=head reason=triage_pr_open_head"]
+	# An open PR whose head is not an `ai/issue-<n>` branch (here a project
+	# branch) gets no line: project heads stay refused.
+	for head in ("orchestrator/project-40", "feature/x"):
+		baseline = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx())
+		owner = _triage_owner(lifecycle="open", base_exists=None, head_ref=head)
+		assert actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=owner)) == baseline, head
+		assert "reason=triage_pr_head_unroutable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("owner", [
+	_triage_owner(base_ref="main"),
+	_triage_owner(base_ref="release/1"),
+	_triage_owner(base_exists=None),
+	_triage_owner(base_exists="true"),
+	_triage_owner(lifecycle="gone"),
+	_triage_owner(lifecycle=None),
+	_triage_owner(base_ref="orchestrator/project-0"),
+	_triage_owner(base_ref="orchestrator/project-4..0"),
+])
+def test_triage_fixup_merged_into_default_branch_is_unchanged(owner: dict, capsys: pytest.CaptureFixture[str]) -> None:
+	baseline = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx())
+	assert _route_lines(capsys.readouterr().err) == []
+	assert actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=owner)) == baseline
+	assert _route_lines(capsys.readouterr().err) == ["UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=none reason=triage_pr_base_unroutable"]
+
+
+@pytest.mark.parametrize(("owner", "reason"), [
+	# The poller binds a project request only through an `ai/issue-<n>` head.
+	(_triage_owner(closed_head_ref=None), "triage_pr_project_head_unroutable"),
+	(_triage_owner(closed_head_ref="feature/x"), "triage_pr_project_head_unroutable"),
+	# The poller reads requests only from open tracking issues.
+	(_triage_owner(tracking_open=None), "triage_pr_tracking_closed"),
+	# A failed (not 404) tracker read is named, not reported as a closed tracker.
+	(_triage_owner(tracking_open=None, tracking_read_failed=True), "triage_pr_tracking_read_failed"),
+	# A failed (not 404) base read is named, not reported as a gone branch.
+	(_triage_owner(base_exists=None, base_read_failed=True), "triage_pr_base_read_failed"),
+	# An open PR whose head read failed is a head problem, not a base one.
+	(_triage_owner(lifecycle="open", state="verified", head_ref=None, base_exists=None), "triage_pr_head_unroutable"),
+])
+def test_triage_fixup_unbindable_project_route_keeps_todays_fixup(owner: dict, reason: str, capsys: pytest.CaptureFixture[str]) -> None:
+	baseline = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx())
+	capsys.readouterr()
+	assert actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=owner)) == baseline
+	assert _route_lines(capsys.readouterr().err) == [f"UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=none reason={reason}"]
+
+
+def test_triage_fixup_route_switch_tracked_security_and_unverified_keep_todays_fixup(monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str]) -> None:
+	verdict = _verdict("operator_step", **TRIAGE_OPERATOR)
+	for extra in ({"labels": ["ai:blocked", "ai:security"], "security_finding_id": "abc-1"}, {"tracking": 12}, {}):
+		baseline = actions.plan(verdict, _ctx(**extra))
+		owner = _triage_owner() if extra else {"state": "unverified", "number": 6786}
+		assert actions.plan(verdict, _ctx(ci_owner=owner, **extra)) == baseline, extra
+	assert _route_lines(capsys.readouterr().err) == []
+	monkeypatch.setenv("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED", "false")
+	baseline = actions.plan(verdict, _ctx())
+	assert actions.plan(verdict, _ctx(ci_owner=_triage_owner())) == baseline
+	assert actions.plan(verdict, _ctx(ci_owner=_triage_owner(lifecycle="open", base_exists=None))) == baseline
+	assert "route=none reason=disabled" in capsys.readouterr().err
+
+
+def test_triage_route_fields_never_change_the_reissue() -> None:
+	for state in ("superseded", "open", "verified"):
+		plain = _owner(state, head_ref=None) if state == "verified" else _owner(state)
+		routed = dict(plain, lifecycle="merged", base_ref="orchestrator/project-40", base_exists=True)
+		assert actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=routed)) == \
+			actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=plain)), state
+
+
 def test_ci_owner_cli_reports_the_pr_and_declared_branch(tmp_path: Path) -> None:
 	item = tmp_path / "item.json"
 	item.write_text(json.dumps({"body": "<!-- check-failure-triage:pr=6786 -->\n- Integration branch: `orchestrator/project-9`", "labels": [{"name": "ai:blocked"}]}), encoding="utf-8")
 	result = subprocess.run([sys.executable, str(ACTIONS), "ci-owner", "--item-file", str(item), "--repo", "o/r"], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	assert json.loads(result.stdout) == {"pr": 6786, "reason": "marker", "declared_branch": "orchestrator/project-9"}
+
+
+def test_ci_owner_cli_outside_fences_ignores_quoted_markers(tmp_path: Path) -> None:
+	# #10877: fix-up routing reads markers outside fenced code blocks only.
+	item = tmp_path / "item.json"
+	body = "Example:\n```\n<!-- check-failure-triage:pr=6786 -->\n```\n"
+	item.write_text(json.dumps({"body": body, "labels": [{"name": "ai:blocked"}]}), encoding="utf-8")
+	cmd = [sys.executable, str(ACTIONS), "ci-owner", "--item-file", str(item), "--repo", "o/r"]
+	plain = subprocess.run(cmd, capture_output=True, text=True, check=False)
+	assert json.loads(plain.stdout)["pr"] == 6786
+	fenced = subprocess.run([*cmd, "--outside-fences"], capture_output=True, text=True, check=False)
+	assert fenced.returncode == 0, fenced.stderr
+	assert json.loads(fenced.stdout) == {"pr": None, "reason": "not_ci_failure", "declared_branch": None}
+	item.write_text(json.dumps({"body": body + "<!-- check-failure-triage:pr=6787 -->", "labels": []}), encoding="utf-8")
+	both = subprocess.run([*cmd, "--outside-fences"], capture_output=True, text=True, check=False)
+	assert json.loads(both.stdout)["pr"] == 6787 and json.loads(both.stdout)["reason"] == "marker"
 
 
 def test_ci_owner_cli_reports_base_keyed(tmp_path: Path) -> None:
@@ -1855,6 +1986,8 @@ owner_pr = json.loads(os.environ.get("FAKE_GH_OWNER_PR", "null"))
 if owner_pr is not None and endpoint == "repos/o/r/pulls/" + str(owner_pr.get("number")):
 	if os.environ.get("FAKE_GH_FAIL_OWNER_PR"):
 		json.dump(state, open(state_path, "w"))
+		# #10877: FAKE_GH_OWNER_PR_ERROR sets the failed read's stderr (e.g. a 404).
+		print(os.environ.get("FAKE_GH_OWNER_PR_ERROR", ""), file=sys.stderr)
 		sys.exit(1)
 	done(json.dumps(owner_pr))
 if endpoint.startswith("repos/o/r/commits/") and "/check-runs" in endpoint and "--slurp" in args:
@@ -1875,6 +2008,8 @@ if endpoint.startswith("repos/o/r/actions/runs?head_sha="):
 if endpoint.startswith("repos/o/r/git/ref/heads/"):
 	if not os.environ.get("FAKE_GH_OWNER_REF"):
 		json.dump(state, open(state_path, "w"))
+		# #10877: a missing ref is a 404; FAKE_GH_OWNER_REF_ERROR fakes a server error.
+		print(os.environ.get("FAKE_GH_OWNER_REF_ERROR", "gh: Not Found (HTTP 404)"), file=sys.stderr)
 		sys.exit(1)
 	done(json.dumps({"ref": "refs/heads/" + endpoint[len("repos/o/r/git/ref/heads/"):]}))
 hold_pr = json.loads(os.environ.get("FAKE_GH_HOLD_PR", "null"))
@@ -1933,6 +2068,11 @@ if method == "GET" and endpoint == "repos/o/r/issues/7" and not jq:
 			sys.exit(1)
 		if os.environ.get("FAKE_GH_ITEM_RECHECK"):
 			done(os.environ["FAKE_GH_ITEM_RECHECK"])
+if endpoint == "repos/o/r/issues/40" and os.environ.get("FAKE_GH_TRACKER_ERROR"):
+	# #10877: a failed project tracker read.
+	json.dump(state, open(state_path, "w"))
+	print(os.environ["FAKE_GH_TRACKER_ERROR"], file=sys.stderr)
+	sys.exit(1)
 # #11007: the heal release wait's events read (one page, --paginate piped to jq -s).
 if method == "GET" and endpoint.startswith("repos/o/r/issues/") and "/events?" in endpoint:
 	state.setdefault("event_reads", []).append(endpoint)
@@ -4006,6 +4146,188 @@ def test_open_owner_pr_reissue_records_its_head_branch(tmp_path: Path) -> None:
 
 def _owner_pr_reads(state: dict) -> list[list[str]]:
 	return [call for call in state["calls"] if "repos/o/r/pulls/6786" in call]
+
+
+TRIAGE_OPERATOR_VERDICT = {"verdict": "operator_step", "reason": "r", "instructions": "pin the lockfile",
+	"placeholder": "NIGHTLY_ENABLED", "operator_instructions": "none"}
+
+
+def _ref_reads(state: dict, branch: str) -> list[list[str]]:
+	return [call for call in state["calls"] if f"repos/o/r/git/ref/heads/{branch}" in call]
+
+
+OPEN_TRACKER = {"40": {"number": 40, "state": "open", "labels": [{"name": "ai:orchestrator-tracking"}]}}
+
+
+def _tracker_reads(state: dict) -> list[list[str]]:
+	return [call for call in state["calls"] if "repos/o/r/issues/40" in call]
+
+
+def test_judge_resolves_ci_owner_for_triage_operator_step(tmp_path: Path) -> None:
+	# #10877 (fun-token-multi-chain#1022): the owning PR merged into a project
+	# branch, so the fix-up request goes to that project's tracking issue.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1")
+	out = result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, out
+	assert "UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=project reason=triage_pr_project_base tracking=40" in result.stderr, out
+	assert len(_owner_pr_reads(state)) == 1
+	assert len(_ref_reads(state, "orchestrator/project-40")) == 1
+	assert len(_tracker_reads(state)) == 1
+	# The reissue-only required-checks gate is not run for a fix-up.
+	assert not any("check-runs" in " ".join(call) for call in state["calls"])
+	assert state["created"] == []
+	requests = [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+	assert len(requests) == 1
+	assert requests[0]["body"].splitlines()[0] == "<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 owner_pr=6786 -->"
+	assert "Integration branch" not in requests[0]["body"]
+
+	# The project branch is gone: today's standalone fix-up, logged.
+	gone_dir = tmp_path / "gone"
+	gone_dir.mkdir()
+	result, state = _judge(gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(merged))
+	assert "route=none reason=triage_pr_base_unroutable" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+
+	# The tracking issue is closed (an abandoned project keeps its branch):
+	# the poller would never read the request, so today's fix-up is filed.
+	closed_dir = tmp_path / "closed"
+	closed_dir.mkdir()
+	closed_tracker = {"40": dict(OPEN_TRACKER["40"], state="closed")}
+	result, state = _judge(closed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=closed_tracker, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1")
+	assert "route=none reason=triage_pr_tracking_closed" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+
+	# A server error on the tracker read defers the item: no verdict is
+	# recorded and no fix-up is filed on the default branch, so a later pass
+	# routes it once the read succeeds.
+	tracker_failed_dir = tmp_path / "tracker_failed"
+	tracker_failed_dir.mkdir()
+	result, state = _judge(tracker_failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1",
+		FAKE_GH_TRACKER_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=tracking_read_failed" in result.stdout, result.stdout + result.stderr
+	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
+	assert len(_tracker_reads(state)) == 1
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] in ("repos/o/r/issues/7/comments", "repos/o/r/issues/40/comments")]
+
+	# A server error on the base read defers the item the same way.
+	failed_dir = tmp_path / "failed"
+	failed_dir.mkdir()
+	result, state = _judge(failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
+		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=base_read_failed" in result.stdout, result.stdout + result.stderr
+	assert _tracker_reads(state) == []
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"]
+
+	# A marker quoted only inside a fenced block names no owner in fix-up mode.
+	fenced_dir = tmp_path / "fenced"
+	fenced_dir.mkdir()
+	fenced = dict(CI_ISSUE, body="Example:\n```\n<!-- check-failure-triage:pr=6786 -->\n```\nRe-issued by the unblock judge from #6801.")
+	result, state = _judge(fenced_dir, fenced, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1")
+	assert _owner_pr_reads(state) == [] and _ref_reads(state, "orchestrator/project-40") == []
+	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
+	assert len(state["created"]) == 1
+
+	# A merged PR from a head the poller cannot bind keeps today's fix-up and
+	# reads neither the project ref nor its tracking issue.
+	human_dir = tmp_path / "human"
+	human_dir.mkdir()
+	human = dict(merged, head={"sha": "c" * 40, "ref": "feature/x", "repo": {"full_name": "o/r"}})
+	result, state = _judge(human_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(human), FAKE_GH_OWNER_REF="1")
+	assert "route=none reason=triage_pr_project_head_unroutable" in result.stderr, result.stdout + result.stderr
+	assert _ref_reads(state, "orchestrator/project-40") == [] and _tracker_reads(state) == []
+	assert len(state["created"]) == 1
+
+	# The routing switch off: the owning PR is not read at all.
+	off_dir = tmp_path / "off"
+	off_dir.mkdir()
+	result, state = _judge(off_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1",
+		UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED="false")
+	assert _owner_pr_reads(state) == [] and _ref_reads(state, "orchestrator/project-40") == []
+	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
+	assert len(state["created"]) == 1
+
+	# Merged into the default branch: no ref read, today's fix-up.
+	main_dir = tmp_path / "main"
+	main_dir.mkdir()
+	result, state = _judge(main_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(_owner_pr()), FAKE_GH_OWNER_REF="1")
+	assert "route=none reason=triage_pr_base_unroutable" in result.stderr, result.stdout + result.stderr
+	assert len(_owner_pr_reads(state)) == 1
+	assert not any(any("git/ref/heads/" in arg for arg in call) for call in state["calls"])
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+
+def test_judge_triage_operator_step_with_open_owner_names_its_head(tmp_path: Path) -> None:
+	open_pr = _owner_pr(state="open", merged=False)
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr), FAKE_GH_OWNER_REF="1")
+	assert "UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=head reason=triage_pr_open_head" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert [m.group(1) for m in actions.INTEGRATION_BRANCH_LINE_RE.finditer(state["created"][0]["body"])] == ["ai/issue-6789"]
+
+
+def test_judge_triage_fixup_defers_on_failed_owner_pr_or_head_read(tmp_path: Path) -> None:
+	# #10877: a failed (not 404) owning-PR read defers the fix-up before the
+	# verdict is recorded, like the project-ref and tracker reads.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
+		FAKE_GH_FAIL_OWNER_PR="1", FAKE_GH_OWNER_PR_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=pr_read_failed" in result.stdout, result.stdout + result.stderr
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] in ("repos/o/r/issues/7/comments", "repos/o/r/issues/40/comments")]
+
+	# A 404 on the owning PR is definitive: today's standalone fix-up.
+	gone_dir = tmp_path / "pr_gone"
+	gone_dir.mkdir()
+	result, state = _judge(gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
+		FAKE_GH_FAIL_OWNER_PR="1", FAKE_GH_OWNER_PR_ERROR="gh: Not Found (HTTP 404)")
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+
+	# A failed (not 404) head-ref read on an open owner defers too.
+	head_dir = tmp_path / "head_failed"
+	head_dir.mkdir()
+	open_pr = _owner_pr(state="open", merged=False)
+	result, state = _judge(head_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr),
+		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=head_read_failed" in result.stdout, result.stdout + result.stderr
+	assert state["created"] == []
+
+	# A missing open head (404) keeps today's fix-up, without a branch line.
+	head_gone_dir = tmp_path / "head_gone"
+	head_gone_dir.mkdir()
+	result, state = _judge(head_gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr))
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+	# A failed (not 404) read of an open head the route can never use (not
+	# `ai/issue-<n>`) does not defer: today's fix-up is filed at once.
+	feature_dir = tmp_path / "feature_head_failed"
+	feature_dir.mkdir()
+	feature_pr = dict(open_pr, head={"sha": "c" * 40, "ref": "feature/x", "repo": {"full_name": "o/r"}})
+	result, state = _judge(feature_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(feature_pr),
+		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
+	assert "reason=fixup_route_read_failed" not in result.stdout, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert "route=none reason=triage_pr_head_unroutable" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+
+def test_judge_triage_protected_handoff_is_not_deferred_by_a_failed_route_read(tmp_path: Path) -> None:
+	# #10877: a protected-path operator handoff files no fix-up, so a failed
+	# route read does not hold it back.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	item = _scope_blocked_issue(body=CI_ISSUE["body"])
+	result, state = _judge(tmp_path, item, [_handoff_rejection()], verdict=HANDOFF_VERDICT, issues=OPEN_TRACKER,
+		FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)",
+		UNBLOCK_PROTECTED_HANDOFF_ENABLED="true", UNBLOCK_JUDGE_REGRANT_ENABLED="false")
+	assert "reason=fixup_route_read_failed" not in result.stdout, result.stdout + result.stderr
+	# The verdict is recorded (not deferred) and no fix-up is filed.
+	assert [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments" and c["body"].startswith("## Unblock judge: `operator_step`")]
+	assert _fixups(state) == []
 
 
 def test_base_keyed_ci_issue_reissue_stays_on_the_default_branch(tmp_path: Path) -> None:
