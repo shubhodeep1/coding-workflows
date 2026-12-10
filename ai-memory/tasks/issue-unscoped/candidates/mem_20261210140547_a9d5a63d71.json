@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Behaviour changes to poll, unblock and autopilot logic land together with tests in tests/test_orchestrate_poll_process.py, tests/test_unblock_judge.py, tests/test_unblock_scan.py and tests/test_plan_autopilot*.py. Plans for orchestrator changes should name the specific test files to extend. They should also name any workflow-contract tests that pin the behaviour.",
+  "fingerprint": "64a537af971e56ee9686889e53b179cd2394eb00f784aa53db36c2e344bfd3c7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48561758972",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48561758972",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10848",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10865",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10877",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11019",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11020",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10868",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10880",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11025"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261210140547_a9d5a63d71",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to orchestrator scripts, such as scripts/orchestrate_poll_process.sh, scripts/unblock_*.py|sh and scripts/plan_autopilot.py, are paired with updates to their matching tests/test_*.py contract tests.",
+  "timestamps": {
+    "created_at": "2026-12-10T14:05:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
