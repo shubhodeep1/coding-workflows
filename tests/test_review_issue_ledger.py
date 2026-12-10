@@ -1550,7 +1550,7 @@ def test_convergence_floor_failure_marker_keeps_blocking() -> None:
 
 
 def _pr10815_fixture(round_shape: int) -> tuple[str, dict[str, str], dict[str, str]]:
-	path = "changelog.d/review-panel-sol-cost-cut.md"
+	path = "changelog.d/pr10815-sample-fixture.md"
 	two = _nit_finding(path, 13, problem="the sentence overstates the saving") + _nit_finding(
 		path, 13, problem="the sentence names the wrong model"
 	)
