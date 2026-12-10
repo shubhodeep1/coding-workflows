@@ -5590,6 +5590,11 @@ jobs:
             rm -rf "${CODEX_FAILURE_LOG_DIR}"
           fi
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+
   heal-report:
     # Workflow failure heal (README "Workflow Failure Heal"): report a failed
     # implement run to coding-workflows' heal intake, which diagnoses it and opens
