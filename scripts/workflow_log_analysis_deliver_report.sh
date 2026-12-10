@@ -264,6 +264,11 @@ elif "${gh_list_cmd[@]}" api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=
 		"${pr_list_json}")
 else
 	wla_deliver_redact "${work_tmp}/open-prs.err"
+	if [ "${#wla_config_files[@]}" -gt 0 ]; then
+		# The config stream fails closed: without the listing the
+		# earlier_config_pr_open guard cannot run (issue #11083).
+		wla_deliver_fail pr_list_failed "branch=${REPORT_BRANCH}"
+	fi
 	echo "::warning::${WLA_DELIVER_PREFIX} outcome=degraded reason=pr_list_failed"
 fi
 if [ "${wla_sections_only}" != "true" ]; then

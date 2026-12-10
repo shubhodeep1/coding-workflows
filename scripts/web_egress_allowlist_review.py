@@ -87,6 +87,14 @@ PROBATION_REL = wec.WEB_EGRESS_PROBATION_PATH
 DELIVER_BRANCH_PREFIX = "auto/web-egress-review"
 DELIVER_DOC_PATTERN = r"^analysis/web-egress-review-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?\.md$"
 TG_MAX_CHARS = 3500
+# The review's own report artifact (web-egress-review-report) is not demand.
+REVIEW_ARTIFACT_PREFIX = "web-egress-review-"
+# Helper refusals raised before any PR exists: the pushed run branch is then
+# deleted (best effort) so refused runs leave no orphan branch behind.
+DELIVER_PRE_PR_REASONS = frozenset({
+	"earlier_config_pr_open", "pr_list_failed", "unexpected_paths", "report_file_missing",
+	"report_file_invalid", "delivery_config_invalid", "pr_body_lint_failed",
+})
 
 
 class LookupFailed(Exception):
@@ -223,6 +231,8 @@ def list_artifacts(repo: str, now: datetime.datetime) -> list:
 			run = artifact.get("workflow_run")
 			if not isinstance(name, str) or not name.startswith(ARTIFACT_PREFIX) or artifact.get("expired") is not False:
 				continue
+			if name.startswith(REVIEW_ARTIFACT_PREFIX):
+				continue
 			if not isinstance(run, dict):
 				continue
 			repo_id = run.get("repository_id")
@@ -241,6 +251,9 @@ def list_artifacts(repo: str, now: datetime.datetime) -> list:
 			found.append({"repo": repo, "id": artifact_id, "run_id": str(run_id), "created": created})
 		if older or len(artifacts) < 100:
 			break
+	else:
+		# Page cap reached before the 7-day cutoff: older demand is not read.
+		log(f"repo={repo} outcome=skipped reason=listing_truncated pages={MAX_LIST_PAGES}")
 	return found
 
 
@@ -614,7 +627,8 @@ def cmd_review(root: str, workdir: str) -> int:
 	today = now.date()
 	day = today.isoformat()
 	_output("day", day)
-	enabled = _env_true("WEB_EGRESS_AUTO_ALLOWLIST_ENABLED", True)
+	# Fail closed like the stage switch watch: only unset/empty or "true" is on.
+	enabled = os.environ.get("WEB_EGRESS_AUTO_ALLOWLIST_ENABLED", "").strip().lower() in ("", "true")
 	dry_run = _env_true("WEB_EGRESS_REVIEW_DRY_RUN", False)
 	mode = "dry_run" if dry_run else ("disabled" if not enabled else "apply")
 	thresholds = {
@@ -642,7 +656,8 @@ def cmd_review(root: str, workdir: str) -> int:
 	records = collect_records(root, now, counters)
 	if counters["invalid_host"]:
 		log(f"host=invalid outcome=rejected reason=host_invalid count={counters['invalid_host']}")
-	if not records:
+	# An empty window still runs the expiry pass when an entry is due to expire.
+	if not records and not (enabled and update_probation(probation, [], [], today, expiry_days)["expired"]):
 		log(f"outcome=no_records artifacts={counters['artifacts']} skipped_repos={counters['skipped_repos']}")
 		_write_text(os.path.join(workdir, "report.md"), render_report(day, mode, counters, [], {}, "no_records"))
 		_output("report_path", os.path.join(workdir, "report.md"))
@@ -808,7 +823,10 @@ def cmd_deliver(root: str, workdir: str) -> int:
 			"GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
 			"GIT_CONFIG_VALUE_1": "",
 		})
-		proc = _git(["push", "origin", f"HEAD:refs/heads/{branch}"], worktree, push_env)
+		try:
+			proc = _git(["push", "origin", f"HEAD:refs/heads/{branch}"], worktree, push_env)
+		except subprocess.TimeoutExpired:
+			return _refuse(workdir, "push_timeout", day)
 		if proc.returncode != 0:
 			sys.stderr.write(_redact(proc.stdout + proc.stderr))
 			return _refuse(workdir, "push_failed", day)
@@ -826,12 +844,21 @@ def cmd_deliver(root: str, workdir: str) -> int:
 			"API_REDUNDANCY_STATUS": "",
 		})
 		helper = os.environ.get("WEB_EGRESS_REVIEW_DELIVER_HELPER") or os.path.join(SCRIPT_DIR, "workflow_log_analysis_deliver_report.sh")
-		proc = subprocess.run(["bash", helper], cwd=root, env=helper_env, capture_output=True, text=True, timeout=600, check=False)
+		try:
+			proc = subprocess.run(["bash", helper], cwd=root, env=helper_env, capture_output=True, text=True, timeout=600, check=False)
+		except subprocess.TimeoutExpired:
+			return _refuse(workdir, "helper_timeout", day)
 		output = _redact(proc.stdout + proc.stderr)
 		sys.stdout.write(output)
 		if proc.returncode != 0:
 			match = re.findall(r"outcome=failed reason=([a-z_]+)", output)
-			return _refuse(workdir, match[-1] if match else "helper_failed", day)
+			reason = match[-1] if match else "helper_failed"
+			if reason in DELIVER_PRE_PR_REASONS:
+				try:
+					_git(["push", "origin", "--delete", f"refs/heads/{branch}"], worktree, push_env)
+				except subprocess.TimeoutExpired:
+					pass
+			return _refuse(workdir, reason, day)
 		numbers = re.findall(r"^WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=pr_opened .* pr=([0-9]+) ", output, re.M)
 		pr_number = numbers[-1] if numbers else ""
 		repo = os.environ.get("GITHUB_REPOSITORY", "")

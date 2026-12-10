@@ -1131,3 +1131,15 @@ def test_config_stream_refuses_while_an_earlier_config_pr_is_open() -> None:
 		env = _config_env(tmp, pr_list='[{"head": {"ref": "auto/issue-pr-audit-report-98-1", "repo": {"full_name": "owner/repo"}}}]')
 		proc = _deliver(tmp, env)
 		assert proc.returncode == 0, _out(proc)
+
+
+def test_config_stream_fails_closed_when_pr_listing_fails() -> None:
+	# Without the listing the earlier_config_pr_open guard cannot run.
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		env = _config_env(tmp, FAKE_PR_LIST_FAIL="1")
+		proc = _deliver(tmp, env)
+		out = _out(proc)
+		assert proc.returncode == 1, out
+		assert f"WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=failed reason=pr_list_failed branch={REVIEW_BRANCH}" in out
+		assert "pr create" not in (tmp / "gh.log").read_text(encoding="utf-8")

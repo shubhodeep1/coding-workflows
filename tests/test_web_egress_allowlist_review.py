@@ -294,6 +294,31 @@ def test_untrusted_records_and_artifacts_are_filtered(env, capsys):
 	assert "WEB_EGRESS_REVIEW outcome=no_records" in out
 
 
+def test_expiry_runs_when_the_window_has_no_records(env, capsys):
+	old = (TODAY - datetime.timedelta(days=100)).isoformat()
+	recent = (TODAY - datetime.timedelta(days=3)).isoformat()
+	probation = {"version": 1, "hosts": ["legacy.org", {"host": "old.org", "added_at": old, "last_seen_at": old},
+		{"host": "fresh.org", "added_at": recent, "last_seen_at": recent}]}
+	outputs = _run(env, Fake([]), probation=probation)
+	out = capsys.readouterr().out
+	assert "host=old.org outcome=expired" in out and "outcome=no_records" not in out
+	assert outputs["changed"] == "true" and outputs["alert"] == "true"
+	assert _probation_out(env)["hosts"] == ["legacy.org", {"host": "fresh.org", "added_at": recent, "last_seen_at": recent}]
+
+
+def test_kill_switch_fails_closed_on_unexpected_values(env, capsys):
+	outputs = _run(env, Fake(_two_runs("api.good.com")), WEB_EGRESS_AUTO_ALLOWLIST_ENABLED="yes")
+	assert "WEB_EGRESS_REVIEW outcome=disabled" in capsys.readouterr().out
+	assert outputs["changed"] == "false"
+
+
+def test_own_report_artifact_is_not_downloaded(env, capsys):
+	fake = Fake([([_record("api.good.com")], {"name": "web-egress-review-report"})])
+	_run(env, fake)
+	assert fake.downloads == []
+	assert "outcome=no_records" in capsys.readouterr().out
+
+
 def test_zip_member_count_cap(env, capsys):
 	env["monkeypatch"].setattr(review, "MAX_MEMBERS", 1)
 	blob = _zip({"records-a.jsonl": _jsonl([_record("api.good.com")]), "records-b.jsonl": _jsonl([_record("api.good.com")])})
@@ -419,6 +444,8 @@ def test_deliver_helper_failure_logs_push_refused_and_alerts(tmp_path, monkeypat
 	assert "WEB_EGRESS_REVIEW outcome=push_refused reason=earlier_config_pr_open" in capsys.readouterr().out
 	assert "reason=earlier_config_pr_open" in (box["work"] / "alert.txt").read_text(encoding="utf-8")
 	assert "alert=true" in box["output"].read_text(encoding="utf-8")
+	# The refused run branch is deleted from the remote (no orphan branch).
+	assert _git(box["bare"], "branch", "--list", "auto/web-egress-review-100-1") == ""
 
 
 def test_deliver_push_failure_and_missing_token(tmp_path, monkeypatch, capsys):

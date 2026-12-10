@@ -39,7 +39,7 @@ on:
         default: "false"
         type: string
       web_egress_review:
-        description: Run the daily web egress allowlist review (Refs #10805 P5) in this dispatch's collect-logs job. true runs it, dry_run only logs and uploads the report; it always runs on the 06:00 UTC schedule.
+        description: "Run the daily web egress allowlist review (Refs #10805 P5) in this dispatch's collect-logs job. true runs it, dry_run only logs and uploads the report; it always runs on the 06:00 UTC schedule."
         required: false
         default: "false"
         type: string
