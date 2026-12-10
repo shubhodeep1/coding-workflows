@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The root cause isn't known, but the fix constraints require removing it. How should this heal go ahead?\nChoices:\nA) You paste the \"Failed steps:\" block (phase \u2192 step, or the run-ID / listing / no-steps line) from the \"Deep verify: inspect all workflow run steps\" log of run 48548732123 into your `/answer`. The PR fixes that cause and adds a regression test that reproduces it.\nB) Ship only the diagnostic change this round: one `::error::DEEP_VERIFY_FAILED phase=<phase> step=<step> reason=<run_id_missing|listing_unavailable|no_steps|step_failed>` line at each of the four `DEEP_PASS=false` sites, with `deep_passed` unchanged. The \"remove the cause\" constraint is waived for this round only. The regression test checks for the `::error::` line, which fails on the reported head and passes with the fix. The real cause is fixed in a later heal (this is generation 2 of 3).\nC) A+B: add the diagnostic line, and also fix the cause named in the pasted block. (RECOMMENDED)\n**Note:** choosing A or C without pasting the block will need re-clarification.\nQ2: The suggested fix edits `scripts/stable_e2e_step_deep_verify.sh`, which is outside this issue's heal scope paths. Can the PR edit it?\nChoices:\nA) Yes. Add `scripts/stable_e2e_step_deep_verify.sh` to the allowed scope, plus the step-script that is actually at fault if Q1 names one. (RECOMMENDED)\nB) No. Stay inside the current scope (`.github/workflows/test-and-mark-stable.yml`, `tests/**`, `changelog.d/*.md`). The workflow step would capture the sourced script's output and print the \"Failed steps:\" lines as `::error::` itself, and the script would not change.\n**Note:** B cannot fix a cause that sits inside the deep-verify script or in another workflow or script outside that scope. If you pick B together with Q1:A or Q1:C, we may have to ask again.\nQ3: Suppose the failing step is a `continue-on-error` step whose failure is accepted by design, such as \"Pre-push affected-test gate\" or \"Write review findings record\" in the Implement or Review run. What should deep verify do with it? The jobs API doesn't report `continue-on-error`, so skipping all such steps by default isn't possible.\nChoices:\nA) Keep deep verify blocking, and fix that step so it no longer concludes `failure` on a healthy run. (RECOMMENDED)\nB) Add an explicit, named list of accepted-failure steps (phase + exact step name) that deep verify reports as a warning instead of a failure. Every other `failure` still blocks.\nC) Not applicable: the failing step is not a `continue-on-error` step, or the cause was a missing run ID, an unreadable listing or a run with no steps.",
+  "fingerprint": "df61e230a8b7f701796acbc243a31ce56e76f3e2f50bc7591ec712f3cba43bff",
+  "lineage": {
+    "issue_number": 11078,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48608297762",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48608297762",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261210175136_2bd91bac9d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11078,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48608297762"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11078 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-10T17:51:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
