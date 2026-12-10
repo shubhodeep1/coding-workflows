@@ -559,7 +559,7 @@ def _existing(calls: list[dict]) -> list[dict]:
 
 
 def _run_id_query(run_id: str) -> str:
-	return f'repo:{SELF_REPO} is:issue is:open "{run_id}"'
+	return f'repo:{SELF_REPO} in:title,body is:issue is:open "{run_id}"'
 
 
 def test_run_id_search_adds_open_non_heal_issue_first() -> None:

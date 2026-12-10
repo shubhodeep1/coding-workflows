@@ -5122,7 +5122,8 @@ _heal_dedup_gate_failing_sha()
 #   linked run whose workflow file is test-and-mark-stable.yml (no extra API call).
 #   Entries keep the existing_issues keys plus `source: "run_id_search"`; a
 #   hit is kept only when open, not a pull request, naming the id as a whole
-#   number in its title or body (the search also matches comments), and not
+#   number in its title or body (`in:title,body` keeps comment-only hits from
+#   using the 10 result slots; the filter re-checks it), and not
 #   the report's own source issue. At most 10 per run id.
 #   API budget (CLAUDE.md §14): one `search/issues` call per run id, per_page=10.
 #   Fails open: a failed search adds nothing; the function always writes a JSON
@@ -5159,7 +5160,7 @@ _heal_dedup_gate_run_id_matches()
 		# issues, and the re-issue lookup (_heal_reissue_lookup) searches a fixed
 		# `in:body "Re-issued by the unblock judge from"` query. One call per run
 		# id, at most 2 per gate check, 10 results each.
-		if ! gh_retry gh api --method GET search/issues -f q="repo:${rid_repo} is:issue is:open \"${rid_id}\"" -f per_page=10 \
+		if ! gh_retry gh api --method GET search/issues -f q="repo:${rid_repo} in:title,body is:issue is:open \"${rid_id}\"" -f per_page=10 \
 			--jq '[.items[]? | {number, title, state, state_reason, created_at, closed_at, body: (.body // ""), pull_request: (.pull_request != null)}]' \
 			> "${rid_part}" 2>/dev/null || ! jq -e 'type == "array"' "${rid_part}" >/dev/null 2>&1; then
 			log "dedup_gate_run_id_search outcome=failed run=${rid_id}"
