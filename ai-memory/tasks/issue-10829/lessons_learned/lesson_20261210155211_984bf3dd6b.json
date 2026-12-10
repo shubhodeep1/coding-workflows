@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-10T15:52:11Z",
+  "issue_number": 10829,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/orchestrate_poll.yml:1-1; cited_path=check-run copilot-pull-request-reviewer (external GitHub Copilot reviewer service; no repository path); files_touched=.github/workflows/orchestrate_poll.yml, README.md, agents.d/10829-openrouter-spend-alert.md, changelog.d/10829-openrouter-spend-alert.md, docs/INVENTORY.md, scripts/openrouter_spend_alert.py, tests/test_openrouter_spend_alert.py, tests/test_smoke_alert_silencing_contract.py, workflow-templates/ai-orchestrate-poll.yml.",
+  "phase": "review_autofix",
+  "pr_number": 10833,
+  "record_id": "lesson_20261210155211_984bf3dd6b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "check-run copilot-pull-request-reviewer (external GitHub Copilot reviewer service; no repository path)",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.d/10829-openrouter-spend-alert.md",
+    "changelog.d/10829-openrouter-spend-alert.md",
+    "docs/INVENTORY.md",
+    "scripts/openrouter_spend_alert.py",
+    "tests/test_openrouter_spend_alert.py",
+    "tests/test_smoke_alert_silencing_contract.py",
+    "workflow-templates/ai-orchestrate-poll.yml"
+  ]
+}
