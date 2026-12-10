@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:29492-29493 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The older paragraph of the `_stall_pr_ai_hold_reason` doc block (29492-29493) still gives the lapse line as `STALL_MERGE_LEASE_HOLD_LAPSED pr=<n> label_age_minutes=<a> max_minutes=<x>`. The code now emits a trailing `queue_progress_minutes=` field (line 29642), and the newer paragraph (29529-29531) documents that field, so the two paragraphs contradict each other.\n  WHY: There is no runtime failure, but this is a misleading doc comment in a changed function, and log line formats are contractual in this repo (agents.d \"Stable log prefixes (contractual)\" registry). The source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The newest closed PR with `merged_at` set whose head carried the lease.\"\n  expected_change_site: `scripts/orchestrate_poll_process.sh`, `_stall_merge_lease_queue_progress_minutes`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At lines 29440-29444 the query result is filtered only for objects with a non-empty `merged_at`, with no check that the PR's head carried the lease. Lines 29401-29405 explicitly confirm that non-lease merges count, so non-lease merges can keep the hold while the lease queue is stalled, until the hard cap. Source severity was MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash did not re-flag this. Their reason: the prior round accepted it as won't-fix / accepted-residual, the issue names \"newest closed PR ... taking the newest `merged_at`\" as the simplest signal, and `STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES` bounds it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION scripts/orchestrate_poll_process.sh:`_stall_merge_lease_queue_progress_minutes` `gh_retry gh api -X GET \"repos/${GITHUB_REPOSITORY}/pulls\" ... -f per_page=100` call | HARDENING_RISK_SCORE: 1\n  PROBLEM: At 100 entries the call returns full closed-PR objects (often a few MB). They are held in `_smqp_resp` and piped through `printf | jq`, although only `merged_at` is used.\n  WHY: The call runs once per base per process, so the cost is bounded, but it wastes memory and work on the poller. Suggested fix: add `--jq 'if type == \"array\" then [.[] | select(type == \"object\") | {merged_at}] else . end'`, which keeps rc 2 for an error body; the alternative is `--jq '[.[]? | select(type == \"object\") | {merged_at}]'`. About 1 line changed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cThe newest closed PR with `merged_at` set whose head carried the lease.\u201d\n  Expected change site: `scripts/orchestrate_poll_process.sh`, `_stall_merge_lease_queue_progress_minutes`.\n  Evidence of absence: The query result is filtered only for objects with a non-empty `merged_at` at lines 29440-29444; it does not check whether the PR\u2019s head carried the lease. Lines 29401-29405 explicitly confirm that non-lease merges count. Consequently, non-lease merges can keep the hold while the lease queue is stalled, until the hard cap.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:29492-29493 vs 29529-29531 and 29642 | severity=NIT | confidence=4\n  PROBLEM: The older `_stall_pr_ai_hold_reason` doc paragraph documents the lapse line as `STALL_MERGE_LEASE_HOLD_LAPSED pr=<n> label_age_minutes=<a> max_minutes=<x>`, but the code emits a trailing `queue_progress_minutes=` field (line 29642), which the newer paragraph (29529-29531) documents. The two paragraphs contradict each other.\n  WHY: There is no runtime failure, but log line formats are contractual (agents.d \"Stable log prefixes (contractual)\" registry), and the stale line shows the old, now-wrong shape.\n- HARDENING_SUGGESTION scripts/orchestrate_poll_process.sh:29434-29435 (`_stall_merge_lease_queue_progress_minutes` `gh api` call) | HARDENING_RISK_SCORE: 1\n  PROBLEM: With `per_page=100` the call returns up to 100 full closed-PR objects (often several MB) held in a bash variable and piped to jq, though only `merged_at` is used.\n  WHY: Suggested fix: add `--jq 'if type == \"array\" then [.[].merged_at | select(. != null)] else error(\"shape\") end'` and keep the existing non-array guard. A jq error makes gh exit non-zero, which the `_smqp_rc` check maps to the \"error\" path. About 1-2 lines changed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7127df6bd6c144e9530ef2f31d6e807f327baae20e1b2bdd7e4b96c95bac7467",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11062,
+    "run_id": "48552200235",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48552200235",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210133044_4ff5772a01",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11062,
+    "run_id": "48552200235"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T13:30:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
