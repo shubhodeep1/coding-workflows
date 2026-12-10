@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:5015-5019,5028-5035,5044-5045,5073-5074 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A label sighting is qualified as before the deadline by the poll's start time, but the label is only observed after the read returns. The ceiling stretches from the post-read FIRST_SEEN, so a clarification applied after the deadline can still pass the gate.\n  WHY: After the 600 s credit is used up, a poll that starts just before the deadline can wait out a second rate-limit reset, and the 60 s confirmation then completes. The gate exits 0 for a late clarification (reviewers rated it MAJOR; anthropic_claude-opus-5_5 examined this finding and did not raise it).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:5015-5019,5028-5035,5044-5045,5073-5074 | severity=high | confidence=4\n  PROBLEM: A label read is treated as started before the deadline based on the poll's start time, though the label is only observed after the read returns. The confirmation ceiling extends from CLARIFY_FIRST_SEEN, which is set after that read.\n  WHY: After the 600 s credit is exhausted, a poll started just before the deadline can wait for a rate-limit reset. If ai:clarification is applied during that wait, the earlier poll-start timestamp still qualifies it, so a clarification that arrived after the deadline is accepted.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:5034-5035,5029-5030,5073-5074,5090-5091 | severity=high | confidence=4\n  PROBLEM: A sighting is qualified by the poll's START time with no bound on how long the read took. The ceiling stretch at lines 5029-5030 raises the loop ceiling above CLARIFY_NEG_HARD_DEADLINE to FIRST_SEEN + PERSIST + 15 when the read ends late. The same unbounded qualification exists for the planning label at line 5035, but that direction fails the gate. The new test test_sighting_read_ending_past_the_deadline_is_confirmed only covers small reads (7 s and 44 s).\n  WHY: Two rate-limit resets within the 65-minute job are reachable. The negative gate then exits 0 for a clarification applied roughly 600 s after the credited deadline, which weakens the release gate.\n- .github/workflows/test-and-mark-stable.yml:5029-5030 | hardening, risk score 1\n  PROBLEM: The ceiling margin is integer-second based. If the confirmation check lands at FIRST_SEEN + 59 with a sub-second offset, the next poll can read FIRST_SEEN + 75, the `[ NOW -lt CEILING ]` test fails, and the step reports \"did not act\" with a confirmation still pending.\n  WHY: Suggested fix: use `+ 16` instead of `+ 15` in the two stretch expressions only (about 2 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b147671b86faff590a822b3736ef8549cb9fe99d223b416b9fb6c8238ee1a230",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11061,
+    "run_id": "48577573592",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48577573592",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210154625_b8d0062215",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11061,
+    "run_id": "48577573592"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T15:46:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
