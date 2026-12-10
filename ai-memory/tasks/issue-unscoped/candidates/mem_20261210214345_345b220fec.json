@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/web_egress_allowlist_review.py:674 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The expiry gate `expire = counters[\"skipped_repos\"] == 0` in cmd_review only covers a failed repository listing, so expiry still runs when usage evidence is incomplete. Five paths leave `skipped_repos` at 0: candidates dropped by the `WEB_EGRESS_REVIEW_MAX_ARTIFACTS` cap (lines 340-342), failed artifact downloads (lines 347-352/350), unreadable zips (line 325), page-cap truncation that only logs `listing_truncated` (lines 263-265), and an unreadable consumer_repos.json that becomes `consumers = []` (lines 208-214/212).\n  WHY: update_probation only refreshes `last_seen_at` from records it actually read, so a probation host still in use but missing from the collected records is expired and `changed=true` is set. The delivered PR then removes the host from `.github/ai/web_egress_probation.json`, which breaks the invariant the comment at lines 672-673 states (\"a failed listing never counts as 'not used'\"). All 3 reviewers rated it MAJOR, mapped here to high.\n- scripts/web_egress_allowlist_review.py:95-101 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `DELIVER_PRE_PR_REASONS` does not include the helper's `push_failed` refusal, so `delete_run_branch` is never called for it at lines 883-888. That refusal is emitted at `scripts/workflow_log_analysis_deliver_report.sh:604` (section 6b rename push), which runs before `gh pr create` at line 623.\n  WHY: When the rename push exhausts its retries, cmd_deliver logs `push_refused reason=push_failed` and leaves the pushed `auto/web-egress-review-<run_id>-<attempt>` branch with no PR. Orphan branches pile up, which contradicts the README and agents.d cleanup claims. The fix is to add \"push_failed\" to the frozenset. The script's own `push_failed` at line 862 returns before the set check, so that path does not change. All 3 reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/web_egress_allowlist_review.py:674 (with collect_records lines 342, 350; parse_artifact_zip line 325; list_artifacts line 265; review_repos line 212) | severity=MAJOR | confidence=4\n  PROBLEM: The expiry gate `expire = counters[\"skipped_repos\"] == 0` only covers a failed repository listing. `skipped_repos` stays 0 in five cases: max-artifacts truncation (default 300), a failed download, an unreadable zip, the 30-page listing cap, and an unreadable consumer registry.\n  WHY: A probation host whose recent `allowed` records sit only in dropped, failed or unlisted artifacts is missing from `seen`. It is expired and probation.json is written, and the deliver step opens a PR that removes a host agents still use. This breaks the comment at lines 672-673 and the agents.d text. Suggested fix: also require `bad_artifacts == 0` and add a counter for truncation, the page cap and registry read failure (about 6 lines).\n- scripts/web_egress_allowlist_review.py:95-100 (used at line 886) | severity=NIT | confidence=4\n  PROBLEM: The helper's `push_failed` at `scripts/workflow_log_analysis_deliver_report.sh` line 604 (section 6b rename push) fires before `gh pr create` at line 623 but is not in `DELIVER_PRE_PR_REASONS`. Its sibling `push_rejected_by_ruleset` (line 601) was added.\n  WHY: The run branch `auto/web-egress-review-<run>-<attempt>` is kept with no PR, and the next run does not hit `earlier_config_pr_open`, so orphan branches pile up. Suggested fix: add \"push_failed\" to the frozenset (1 line). The script's own `push_failed` at line 862 is unaffected.\n- TASK COMPLETENESS: NONE. The reviewer states all requirements of issue #11083 are in the PR diff.\n- HARDENING_SUGGESTIONS: the same 2 items as above (expiry gate, about 6 lines; DELIVER_PRE_PR_REASONS, 1 line); HARDENING_RISK_SCORE: 3 (2 related items)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/web_egress_allowlist_review.py:674 (artifact truncation at 340-342, download failures at 347-352) | severity=MAJOR | confidence=5\n  PROBLEM: Expiry proceeds even when artifact collection is incomplete. The gate checks only failed repository listings, not skipped artifacts, failed downloads, unreadable archives or candidates dropped by the cap.\n  WHY: A probation host whose recent use is in an omitted or unreadable artifact is absent from `records`, so it is removed and prepared for delivery without evidence that it was unused.\n- scripts/web_egress_allowlist_review.py:95-100 and 883-888 (helper `push_failed` at `scripts/workflow_log_analysis_deliver_report.sh:604`, before PR creation at line 623) | severity=NIT | confidence=4\n  PROBLEM: `push_failed` is not among the refusal reasons that trigger deletion of the already-pushed run branch.\n  WHY: When the helper's report-rename push exhausts its retries, it fails before a PR exists, and `cmd_deliver` keeps the run branch on the remote as an orphan with no PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/web_egress_allowlist_review.py:674 (contributing lines 208-214, 263-265, 347-352, 325/350) | severity=MAJOR | confidence=4\n  PROBLEM: The expiry gate holds removal only when an artifact listing fails. An unread consumer-repos registry, a truncated listing, capped or dropped candidates, and failed or unreadable downloads all leave `expire=True` while the `seen` map comes from incomplete records.\n  WHY: `update_probation` (line ~566-568) expires entries with no observed use, so a host in active use is removed from `.github/ai/web_egress_probation.json` until it re-qualifies. This contradicts the comment at lines 672-673. The reviewer notes the gate was newly introduced by the last run.\n- scripts/web_egress_allowlist_review.py:95-101 (consumed at line 886-888; helper line 604 fires before `gh pr create` at line 623) | severity=NIT | confidence=4\n  PROBLEM: The helper's pre-PR `push_failed` refusal is absent from `DELIVER_PRE_PR_REASONS`, so `delete_run_branch` is never called for it. The script's own `push_failed` at line 862 needs no deletion.\n  WHY: The run logs `WEB_EGRESS_REVIEW outcome=push_refused reason=push_failed` and leaves `auto/web-egress-review-<run_id>-<attempt>` on the remote with no PR, contrary to the agents.d cleanup claim.\n- HARDENING_SUGGESTIONS: the same 2 items (expiry gate, about 6 lines, HARDENING_RISK_SCORE: 3; DELIVER_PRE_PR_REASONS, 1 line, HARDENING_RISK_SCORE: 1) (2 related items)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4551694f7b2e65c27a4f19bc3176940458857630ae16a4bac3369ac3cc7240f6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11085,
+    "run_id": "48649496878",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48649496878",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210214345_345b220fec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11085,
+    "run_id": "48649496878"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T21:43:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
