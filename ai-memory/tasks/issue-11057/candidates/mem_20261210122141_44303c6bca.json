@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11057,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11057\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11062\",\"pr_number\":11062,\"branch\":\"ai/issue-11057\",\"run_id\":\"48524802675\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48524802675\",\"changed_files\":[\"README.md\",\"agents.d/11057-merge-lease-queue-progress-hold.md\",\"changelog.d/11057-merge-lease-queue-progress-hold.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_stall_recovery_pr_lookup.py\"]}",
+  "fingerprint": "618d74ec632650e192f7dec83378e0a3e3adebcfa50de14cb3b75d4b34b9067b",
+  "lineage": {
+    "issue_number": 11057,
+    "parent_ids": [],
+    "pr_number": 11062,
+    "run_id": "48524802675",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48524802675",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11062"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261210122141_44303c6bca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11057,
+    "level": "run",
+    "pr_number": 11062,
+    "run_id": "48524802675"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11057: https://github.com/shubhodeep1/coding-workflows/pull/11062",
+  "timestamps": {
+    "created_at": "2026-12-10T12:21:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
