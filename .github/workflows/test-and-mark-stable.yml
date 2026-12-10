@@ -4822,7 +4822,10 @@ jobs:
     runs-on: ubuntu-26.04
     # Issue #10225: 30 + 20; in-step deadlines are 90 s + 1,500 s and one
     # read may wait out a rate-limit reset ((3 - 1) x 600 s).
-    timeout-minutes: 50
+    # #11059: 90 s capture + 1,500 s wait + up to 600 s credited rate-limit
+    # wait + 75 s confirmation + 360 s other steps + one uncredited reset
+    # wait (2 x 600 s) = 3,825 s, rounded up to 65 min.
+    timeout-minutes: 65
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
       # Issue #10225: bounds for gh_api_retry / gh_retry reads in this job. A
@@ -4928,28 +4931,33 @@ jobs:
         id: capture_clarify_run
         if: steps.create.outputs.issue_number != ''
         env:
-          PRE: ${{ steps.create.outputs.pre_clarify_run_id }}
-          PRE_READ_FAILED: ${{ steps.create.outputs.pre_clarify_run_id_read_failed }}
+          CREATED_AFTER_EPOCH: ${{ steps.create.outputs.created_after_epoch }}
         run: |
           declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
-          # Poll up to 90s for clarify.yml to register a new run id
-          # past the pre-create snapshot. Fail-open: emits empty
-          # output when no new run is observed; the analyser step
-          # below skips (its `if:` gates on non-empty output).
-          # #9797: digits only, so an error body never reaches the jq
-          # filter or GITHUB_OUTPUT; a failed poll read keeps polling.
-          # Without a readable baseline, `id > 0` would match an older,
-          # unrelated run, so skip (fail-open) instead of polling.
-          if [ "${PRE_READ_FAILED:-}" = "1" ] || ! [[ "${PRE:-}" =~ ^[0-9]+$ ]]; then
+          # Poll up to 90s for the clarify run started by the new issue.
+          # Fail-open: emits empty output when no run is observed; the
+          # analyser step below skips (its `if:` gates on non-empty output).
+          # #11059: clarify.yml is workflow_call-only, so its runs are filed
+          # under the caller; search the repository-wide listing by event,
+          # workflow path suffix and the issue title ([E2E titles are the
+          # run-name). #9797: only digits reach GITHUB_OUTPUT.
+          CAPTURE_ISSUE_TITLE="[E2E Clarify Negative Test] under-specified task (run ${GITHUB_RUN_ID})"
+          export CAPTURE_ISSUE_TITLE
+          if ! [[ "${CREATED_AFTER_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Could not capture clarify run id for negative-test issue: baseline run id unavailable (analyser will be skipped)"
+            exit 0
+          fi
+          CAPTURE_CREATED_AFTER="$(date -u -d "@$(( CREATED_AFTER_EPOCH - 1 ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || CAPTURE_CREATED_AFTER=""
+          if [ -z "${CAPTURE_CREATED_AFTER}" ]; then
             echo "::warning::Could not capture clarify run id for negative-test issue: baseline run id unavailable (analyser will be skipped)"
             exit 0
           fi
           DEADLINE=$(( $(date +%s) + 90 ))
           NEW_ID=""
           while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-            NEW_ID=$(gh_api_retry "repos/${TEST_REPO}/actions/workflows/clarify.yml/runs?per_page=10" \
-              --jq "[.workflow_runs[] | select(.id > ${PRE:-0})] | sort_by(.created_at) | last | .id // empty" 2>/dev/null) || NEW_ID=""
+            NEW_ID=$(gh_api_retry "repos/${TEST_REPO}/actions/runs?per_page=100&created=>${CAPTURE_CREATED_AFTER}" \
+              --jq '[.workflow_runs[] | select(.event == "issues") | select(((.path // "") | sub("@.*$"; "")) | endswith("clarify.yml")) | select(.display_title == env.CAPTURE_ISSUE_TITLE) | select(.conclusion != "skipped")] | sort_by(.created_at) | last | .id // empty' 2>/dev/null) || NEW_ID=""
             [[ "${NEW_ID}" =~ ^[0-9]+$ ]] || NEW_ID=""
             [ -n "${NEW_ID}" ] && break
             sleep 5
@@ -4993,7 +5001,27 @@ jobs:
           # in-flight transient state machine.
           CLARIFY_FIRST_SEEN=0
           CLARIFY_PERSIST_REQUIRED_SECS=60
-          while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
+          # #11059: a poll whose reads took >= CLARIFY_NEG_SLOW_POLL_SECS (a
+          # rate-limit reset wait) extends the deadline, up to
+          # CLARIFY_NEG_CREDIT_MAX_SECS in total. Past the deadline the loop
+          # keeps going only while a confirmation timer started before it is
+          # running, and never past CLARIFY_NEG_HARD_DEADLINE.
+          CLARIFY_NEG_CREDIT_SECS=0
+          CLARIFY_NEG_CREDIT_MAX_SECS=600
+          CLARIFY_NEG_SLOW_POLL_SECS=60
+          CLARIFY_NEG_HARD_DEADLINE=$(( DEADLINE + CLARIFY_NEG_CREDIT_MAX_SECS + CLARIFY_PERSIST_REQUIRED_SECS + 15 ))
+          while :; do
+            CLARIFY_NEG_NOW=$(date +%s)
+            [ "${CLARIFY_NEG_NOW}" -lt "${CLARIFY_NEG_HARD_DEADLINE}" ] || break
+            CLARIFY_NEG_DEADLINE_NOW=$(( DEADLINE + CLARIFY_NEG_CREDIT_SECS ))
+            if [ "${CLARIFY_NEG_NOW}" -ge "${CLARIFY_NEG_DEADLINE_NOW}" ]; then
+              if { [ "${CLARIFY_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_FIRST_SEEN}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; } \
+                || { [ "${PLANNING_FIRST_SEEN}" != "0" ] && [ "${PLANNING_FIRST_SEEN}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; }; then
+                :
+              else
+                break
+              fi
+            fi
             LABELS=$(gh_api_retry "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
               --jq '[.labels[].name] | join(",")' 2>/dev/null) || LABELS=""
             echo "  labels: ${LABELS:-none}"
@@ -5052,6 +5080,15 @@ jobs:
                 PLANNING_FIRST_SEEN=0
               fi
             fi
+            CLARIFY_NEG_ELAPSED=$(( $(date +%s) - CLARIFY_NEG_NOW ))
+            if [ "${CLARIFY_NEG_ELAPSED}" -ge "${CLARIFY_NEG_SLOW_POLL_SECS}" ] && [ "${CLARIFY_NEG_CREDIT_SECS}" -lt "${CLARIFY_NEG_CREDIT_MAX_SECS}" ]; then
+              CLARIFY_NEG_ADD=$(( CLARIFY_NEG_CREDIT_MAX_SECS - CLARIFY_NEG_CREDIT_SECS ))
+              if [ "${CLARIFY_NEG_ELAPSED}" -lt "${CLARIFY_NEG_ADD}" ]; then
+                CLARIFY_NEG_ADD=${CLARIFY_NEG_ELAPSED}
+              fi
+              CLARIFY_NEG_CREDIT_SECS=$(( CLARIFY_NEG_CREDIT_SECS + CLARIFY_NEG_ADD ))
+              echo "  ⏱ GitHub reads took ${CLARIFY_NEG_ELAPSED}s (likely a rate-limit reset wait); deadline extended by ${CLARIFY_NEG_ADD}s (credit ${CLARIFY_NEG_CREDIT_SECS}/${CLARIFY_NEG_CREDIT_MAX_SECS}s)"
+            fi
             sleep 15
           done
           if [ "${OUTCOME}" = "rejected" ]; then
@@ -5061,6 +5098,12 @@ jobs:
           if [ "${OUTCOME}" = "false_positive" ]; then
             echo "::error::Clarify advanced an under-specified issue to planning — rejection path is broken"
             exit 1
+          fi
+          if [ "${CLARIFY_FIRST_SEEN}" != "0" ]; then
+            echo "  ai:clarification was still awaiting its ${CLARIFY_PERSIST_REQUIRED_SECS}s confirmation when the wait ended"
+          fi
+          if [ "${PLANNING_FIRST_SEEN}" != "0" ]; then
+            echo "  a planning/approval label was still awaiting its ${PLANNING_PERSIST_REQUIRED_SECS}s confirmation when the wait ended"
           fi
           echo "::error::Clarify did not act on the under-specified issue within timeout"
           exit 1
