@@ -565,8 +565,9 @@ def build_evidence(host: str, stats: dict, decision: dict) -> dict:
 def update_probation(probation: dict, records: list, additions: list, today: datetime.date, expiry_days: int, expire: bool = True) -> dict:
 	"""Refresh, expire and append. Legacy string entries are never touched.
 
-	expire=False keeps entries past expiry: used when an artifact listing
-	failed, so absence of use is not confirmed.
+	expire=False keeps entries past expiry: used when usage evidence is
+	incomplete (skipped_repos, bad_artifacts or incomplete_reads > 0), so
+	absence of use is not confirmed.
 	"""
 	legacy = set(probation["legacy_hosts"])
 	seen = {}
