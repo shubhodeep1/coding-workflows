@@ -1468,3 +1468,8 @@ jobs:
           TARGET_DIR="${GITHUB_WORKSPACE}/target" \
           RUNTIME_DIR="${RUNNER_TEMP}/activation-verify" \
             bash "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/activation_verify.sh" pr
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

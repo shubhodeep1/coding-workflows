@@ -1837,3 +1837,7 @@ jobs:
           else
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
+      - name: Upload web egress records
+        if: always() && steps.check_orchestrator.outputs.respond == 'true'
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

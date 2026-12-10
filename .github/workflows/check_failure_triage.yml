@@ -693,12 +693,20 @@ jobs:
 
           # The Claude credential step's post action (token cleanup) runs from
           # the support checkout at job end, so keep only that action
-          # directory. The sandbox snapshot never includes .codex-workflow-src.
+          # directory and the upload-web-egress-records action the job's last
+          # step runs (Refs #10805, P4). The sandbox snapshot never includes
+          # .codex-workflow-src.
           if [ "${CHECK_TRIAGE_ENGINE:-codex}" = "claude" ] && [ -d .codex-workflow-src/.github/actions/claude-pool-token ] &&
              [ ! -L .codex-workflow-src/.github/actions/claude-pool-token ]; then
             find .codex-workflow-src -mindepth 1 -maxdepth 1 ! -name .github -exec rm -rf {} +
             find .codex-workflow-src/.github -mindepth 1 -maxdepth 1 ! -name actions -exec rm -rf {} +
-            find .codex-workflow-src/.github/actions -mindepth 1 -maxdepth 1 ! -name claude-pool-token -exec rm -rf {} +
+            find .codex-workflow-src/.github/actions -mindepth 1 -maxdepth 1 ! -name claude-pool-token ! -name upload-web-egress-records -exec rm -rf {} +
+          elif [ -d .codex-workflow-src/.github/actions/upload-web-egress-records ] &&
+             [ ! -L .codex-workflow-src/.github/actions/upload-web-egress-records ] &&
+             [ ! -L .codex-workflow-src/.github ] && [ ! -L .codex-workflow-src/.github/actions ]; then
+            find .codex-workflow-src -mindepth 1 -maxdepth 1 ! -name .github -exec rm -rf {} +
+            find .codex-workflow-src/.github -mindepth 1 -maxdepth 1 ! -name actions -exec rm -rf {} +
+            find .codex-workflow-src/.github/actions -mindepth 1 -maxdepth 1 ! -name upload-web-egress-records -exec rm -rf {} +
           else
             rm -rf .codex-workflow-src
           fi
@@ -1081,3 +1089,8 @@ jobs:
               -d "chat_id=${TG_ADMIN_CHAT_ID:-${TG_CHAT_ID:-}}" -d 'disable_web_page_preview=true' \
               --data-urlencode "text=CRITICAL: ${notification}"$'\n'"Run: ${RUN_URL}" >/dev/null 2>&1 || true
           fi
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
