@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cWhen the base is not the default branch and the merge commit is not on the default branch, add a skip ... instead of reroute.\u201d The poller should pass the parent PR\u2019s base and merge commit to `sweep-select`.\n  expected_change_site: `scripts/orchestrate_poll_process.sh` parent GraphQL query and `parents.json` serialization; `scripts/orphan_fixup_close.py` `findings_parent_merged` rule.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The parent query and serialized data include base-branch fields but not `mergeCommit` (`scripts/orchestrate_poll_process.sh:31614, 31636`), the sweep skips only when a non-default base branch still exists (`scripts/orphan_fixup_close.py:459-466`), and if that branch is deleted without landing, the sweep proceeds to reroute after the grace period (`scripts/orphan_fixup_close.py:467-475`) without checking whether the parent\u2019s code reached the default branch. Note: anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash state that this deviation was accepted in earlier rounds as a documented residual (squash merge; base-branch-existence check), so they did not flag it again.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cWhen the base is not the default branch and the merge commit is not on the default branch, add a skip ... instead of reroute.\u201d The poller should pass the parent PR\u2019s base and merge commit to `sweep-select`.\n  Expected change site: `scripts/orchestrate_poll_process.sh` parent GraphQL query and `parents.json` serialization; `scripts/orphan_fixup_close.py` `findings_parent_merged` rule.\n  Evidence of absence: The parent query and serialized data include base-branch fields but not `mergeCommit` (`scripts/orchestrate_poll_process.sh:31614, 31636`). The sweep skips only when a non-default base branch still exists (`scripts/orphan_fixup_close.py:459-466`); if that branch is deleted without landing, it proceeds to reroute after the grace period (`scripts/orphan_fixup_close.py:467-475`), without checking whether the parent\u2019s code reached the default branch.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "70fa333e9ee4deb29e01adb063e426a817757035d66c0186f394fa96be369fce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11013,
+    "run_id": "48620765441",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48620765441",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210190131_7ec7d08531",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11013,
+    "run_id": "48620765441"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T19:01:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
