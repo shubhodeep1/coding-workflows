@@ -253,12 +253,22 @@ CANCEL_GAP_MAX = 80
 CANCEL_GAP_RE = re.compile(
 	r"(?:[\s\-\u2013\u2014:;,.()\[\]*_~|]|<!--[^>]*-->"
 	r"|\b(?:is|was|were|are|has|have|had|been|be|being|now|status|marked|as|already|officially|and|got|it"
-	r"|this\s+(?:phase|item|issue|work|step|task))\b)*",
+	r"|this\s+(?:phase|item|issue))\b)*",
 	re.IGNORECASE,
 )
 CANCEL_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*+>]|\d{1,3}[.)])\s+")
-# A comment names its item as `#<item>`, the phase label or `this issue`.
-CANCEL_SELF_REF_RE = re.compile(r"\bthis\s+(?:issue|phase|item|work|task|feature|step|change|ticket)\b", re.IGNORECASE)
+# A comment names its item as `#<item>`, the phase label or `this issue`
+# (never `this step` / `this change`, which name a CI step or a diff).
+CANCEL_SELF_REF_RE = re.compile(r"\bthis\s+(?:issue|phase|item|ticket)\b", re.IGNORECASE)
+# What may follow a cancel word for it to state a status rather than modify a
+# noun (`Cancelled orders`, `Superseded-token cleanup`, `Withdrawn deposits`,
+# `superseded Phase 4`): the end of the line, punctuation, a date or one of
+# these continuation words. Anything else fails closed.
+CANCEL_TAIL_RE = re.compile(
+	r"\s*$|\s*(?:[.,;:!?()\]|*_~\u2013\u2014]|<!--|-(?![\w-]))|\s+[0-9]"
+	r"|\s+(?:on|by|since|as|per|for|any|now|already|effective|after|because|due|until|entirely|indefinitely|today)\b(?!-)",
+	re.IGNORECASE,
+)
 CANCEL_INTEGRATION_REF_RE = re.compile(r"^orchestrator/", re.IGNORECASE)
 # What a `wait` verdict may hold an item for: conditions the judge checks
 # itself on its next runs (scripts/unblock_judge.sh unblock_hold_condition).
@@ -1315,7 +1325,7 @@ def decide(
 		terminal_reason = "project_cap"
 	elif last_times and now - max(last_times) >= dt.timedelta(hours=BLOCKED_AFTER_LAST_ROUND_HOURS):
 		terminal_reason = "still_blocked_24h"
-	elif not [verdict for verdict in options if verdict != CANCELLED_VERDICT or CANCELLED_VERDICT not in used]:
+	elif not [verdict for verdict in options if verdict != CANCELLED_VERDICT]:
 		terminal_reason = "menu_exhausted"
 	elif invalid_verdicts_in_row >= INVALID_VERDICT_PARK_AFTER:
 		terminal_reason = "invalid_verdicts"
@@ -1921,6 +1931,8 @@ def _cancel_word_hits(text: str, prefix: str = ""):
 	"""Positions of non-negated cancel words in ``text`` (``prefix`` is the line text before it)."""
 	for match in CANCEL_WORD_RE.finditer(text):
 		if CANCEL_NEGATION_RE.search(prefix + text[: match.start()]):
+			continue
+		if not CANCEL_TAIL_RE.match(text, match.end()):
 			continue
 		yield match.start()
 

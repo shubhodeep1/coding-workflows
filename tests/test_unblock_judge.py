@@ -9639,6 +9639,18 @@ def test_cancelled_offered_only_for_issues(kind: str) -> None:
 		assert "close" not in decision["allowed"]
 
 
+def test_unused_cancelled_never_keeps_an_exhausted_issue_menu_open() -> None:
+	# A chain-capped issue with every other verdict used is terminal even though
+	# `cancelled` was never tried: it never keeps the menu from menu_exhausted.
+	used = [{"item": 7, "round": n + 1, "fingerprint": FP, "verdict": verdict, "stop": "blocked", "created_at": "2026-11-17T23:00:00Z"}
+		for n, verdict in enumerate(("retry_budget", "auto_answer"))]
+	capped = ledger.decide(7, "blocked", FP, used, None, _CHAIN_NOW, kind="issue", wait_enabled=False, chain_title=_CHAIN_TWO)
+	assert capped["terminal_reason"] == "menu_exhausted" and capped["allowed"] == ["close"]
+	# With another verdict left, `cancelled` stays on the menu.
+	open_menu = ledger.decide(7, "blocked", FP, used[:1], None, _CHAIN_NOW, kind="issue", wait_enabled=False, chain_title=_CHAIN_TWO)
+	assert not open_menu["terminal"] and open_menu["allowed"] == ["auto_answer", "cancelled"]
+
+
 def test_cancelled_decide_cli_cancel_disabled(tmp_path: Path) -> None:
 	comments = tmp_path / "c.json"
 	comments.write_text("[]", encoding="utf-8")
@@ -9707,6 +9719,13 @@ def test_cancel_target_allows_only_trusted_plan_refs() -> None:
 	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Build scoring.\n- Superseded tokens are purged.", False),
 	(7, "Phase 5b: promo", "## Phase 5b: promo\n\nThis phase was superseded on 2026-12-08.", True),
 	(7, "Phase 5b: promo", "### Phase 5b (cancelled)", True),
+	# A cancel word that modifies a noun does not state a status.
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Cancelled orders are refunded.", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Superseded tokens are purged.", False),
+	(9, "Phase 5b: promo", "## Phase 5b: Superseded-token cleanup", False),
+	(9, "Phase 5b: promo", "| Phase 5b | Withdrawn deposits | In progress |", False),
+	(9, "Phase 5b: promo", "Phase 5b superseded Phase 4.", False),
+	(9, "Phase 5b: promo", "| Phase 5b | Withdrawn | 2026-12-08 |", True),
 ])
 def test_cancel_evidence_plan_lines(item: int, title: str, text: str, verified: bool) -> None:
 	claim = {"kind": "plan", "path": CANCEL_PLAN_PATH}
@@ -9737,6 +9756,9 @@ def test_cancel_evidence_checks_the_cited_window_first_and_cuts_the_excerpt() ->
 	(_cancel_comment(5, "The CI run was cancelled; retrying."), "comment_no_cancel_word"),
 	(_cancel_comment(5, "On this issue the old deploy was cancelled."), "comment_no_cancel_word"),
 	(_cancel_comment(5, "#7 and #8 are cancelled."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "The deploy job failed; this step was cancelled."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "This change was cancelled."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "#7: this step was cancelled."), "comment_no_cancel_word"),
 ])
 def test_cancel_evidence_comment_rules(comment: dict, reason: str) -> None:
 	result = ledger.cancel_evidence({"kind": "comment", "comment_id": 5}, 7, "", [comment], BOT)
