@@ -85,6 +85,12 @@ exit 0
 
 STUB_GH_HELPERS = "gh_retry() { \"$@\"; }\n"
 
+# Logs its arguments, then runs the real `timeout` (issue #11045).
+STUB_TIMEOUT = """#!/usr/bin/env bash
+printf 'timeout_args=%s\\n' "$*" >> "${STUB_REPRO_LOG}"
+exec "${STUB_REAL_TIMEOUT}" "$@"
+"""
+
 
 def _passing(tests: list[str]) -> str:
 	return json.dumps({
@@ -147,8 +153,20 @@ class ScriptHarness:
 		self.runner_temp = root / "runner_temp"
 		self.runner_temp.mkdir()
 
+	def write_test_file(self, name: str, count: int) -> str:
+		"""A `tests/<name>` file with `count` top-level tests (issue #11045)."""
+		body = "".join(f"def test_n{i}():\n\tassert True\n\n" for i in range(count))
+		(self.repo / "tests" / name).write_text(body, encoding="utf-8")
+		return f"tests/{name}"
+
+	def install_timeout_stub(self) -> None:
+		stub = self.bin / "timeout"
+		stub.write_text(STUB_TIMEOUT, encoding="utf-8")
+		stub.chmod(0o755)
+
 	def run(self, *, reason: str = REASON, plan: str = "", issue_body: str = "", enabled: str | None = None,
-			repro_json: str | None = None, repro_rc: str = "", gh_fail: str = "", reproduce: Path | None = None, gh_fail2: str = "") -> dict:
+			repro_json: str | None = None, repro_rc: str = "", gh_fail: str = "", reproduce: Path | None = None, gh_fail2: str = "",
+			extra_env: dict | None = None) -> dict:
 		plan_file = self.root / "plan.txt"
 		plan_file.write_text(plan, encoding="utf-8")
 		issue_file = self.root / "issue.json"
@@ -158,6 +176,8 @@ class ScriptHarness:
 			(self.root / name).unlink(missing_ok=True)
 		env = _clean_git_env()
 		env.pop("PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED", None)
+		env.pop("PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS", None)
+		env.pop("PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS", None)
 		env.update({
 			"PATH": f"{self.bin}:{os.environ['PATH']}",
 			"ISSUE_NUMBER": "42",
@@ -180,7 +200,10 @@ class ScriptHarness:
 			"STUB_GH_FAIL": gh_fail,
 			"STUB_GH_FAIL2": gh_fail2,
 			"PYTHONDONTWRITEBYTECODE": "1",
+			"STUB_REAL_TIMEOUT": shutil.which("timeout") or "timeout",
 		})
+		if extra_env:
+			env.update(extra_env)
 		if enabled is not None:
 			env["PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED"] = enabled
 		result = subprocess.run(
@@ -217,7 +240,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 	def test_passing_tests_close_the_issue(self) -> None:
 		r = self.h.run(plan=_plan_with_acceptance("tests/test_ok.py"), repro_json=_passing(["tests/test_ok.py"]))
 		self.assertEqual(r["rc"], 0, r["stderr"])
-		self.assertEqual(self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=closed reason=passed tests=1")
+		self.assertEqual(self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=closed reason=passed tests=1 targets=file skipped_large=0")
 		self.assertEqual(r["outputs"]["outcome"], "closed")
 		self.assertEqual(r["outputs"]["note"], "Verify: 1 test(s) passed on the planning ref; issue closed as completed.")
 		self.assertIn("<!-- ai:implement-success-noop:v1 issue=42 -->", r["body"])
@@ -258,7 +281,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 		)
 		self.assertEqual(
 			self._log_line(r["stdout"]),
-			"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=failed tests=1 detail=regression",
+			"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=failed tests=1 targets=file skipped_large=0 detail=regression",
 		)
 		self.assertEqual(r["outputs"]["outcome"], "blocked")
 		self.assertEqual(
@@ -286,7 +309,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 				self.assertEqual(r["rc"], 0, r["stderr"])
 				self.assertEqual(
 					self._log_line(r["stdout"]),
-					f"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=env_red tests={len(targets)}",
+					f"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=env_red tests={len(targets)} targets=file skipped_large=0",
 				)
 				self.assertEqual(r["outputs"]["outcome"], "blocked")
 				self.assertEqual(
@@ -310,7 +333,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 				)
 				self.assertEqual(
 					self._log_line(r["stdout"]),
-					f"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=failed tests=2 detail={detail}",
+					f"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=failed tests=2 targets=file skipped_large=0 detail={detail}",
 				)
 				self.assertEqual(
 					r["outputs"]["note"],
@@ -321,7 +344,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 			plan=_plan_with_acceptance(*targets),
 			repro_json=_result([("tests/test_ok.py", "not_reproduced", "pre_existing")]),
 		)
-		self.assertIn("outcome=blocked reason=failed tests=2 detail=count_mismatch", r["stdout"])
+		self.assertIn("outcome=blocked reason=failed tests=2 targets=file skipped_large=0 detail=count_mismatch", r["stdout"])
 		self.assertIn("(failed: count_mismatch)", r["outputs"]["note"])
 		self.assertEqual(r["gh"], "")
 
@@ -334,7 +357,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 			]),
 		)
 		self.assertEqual(
-			self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=timeout tests=2",
+			self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=timeout tests=2 targets=file skipped_large=0",
 		)
 		self.assertEqual(
 			r["outputs"]["note"], "Verify: 2 listed test(s) did not all pass on the planning ref (timeout); the block stays.",
@@ -346,7 +369,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 			plan=_plan_with_acceptance("tests/test_ok.py"),
 			repro_json=_result([("tests/test_ok.py", "unverified", "image_unavailable")], reason="image_unavailable"),
 		)
-		self.assertIn("outcome=blocked reason=failed tests=1 detail=image_unavailable", r["stdout"])
+		self.assertIn("outcome=blocked reason=failed tests=1 targets=file skipped_large=0 detail=image_unavailable", r["stdout"])
 		self.assertTrue(
 			r["outputs"]["note"].startswith("Verify: 1 listed test(s) did not all pass on the planning ref ("), r["outputs"],
 		)
@@ -370,7 +393,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 			plan=_plan_with_acceptance("tests/test_ok.py", "tests/test_other.py"),
 			repro_json=_passing(["tests/test_ok.py"]),
 		)
-		self.assertIn("outcome=blocked reason=failed tests=2 detail=count_mismatch", r["stdout"])
+		self.assertIn("outcome=blocked reason=failed tests=2 targets=file skipped_large=0 detail=count_mismatch", r["stdout"])
 		self.assertTrue(
 			r["outputs"]["note"].startswith("Verify: 2 listed test(s) did not all pass on the planning ref ("), r["outputs"],
 		)
@@ -386,7 +409,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 
 	def test_no_tests_keeps_the_block_without_running_the_gate(self) -> None:
 		r = self.h.run(plan="BLOCKED: " + REASON + "\n", issue_body="Nothing named here; tests/missing.py does not exist.")
-		self.assertEqual(self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=no_tests tests=0")
+		self.assertEqual(self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=no_tests tests=0 targets=none skipped_large=0")
 		self.assertEqual(
 			r["outputs"]["note"],
 			"Verify: no tests found in the plan's ACCEPTANCE lines or the issue body; the block stays.",
@@ -413,7 +436,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 				r = self.h.run(
 					plan=_plan_with_acceptance("tests/test_ok.py"), enabled=value, repro_json=_passing(["tests/test_ok.py"]),
 				)
-				self.assertEqual(self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=skipped reason=disabled tests=0")
+				self.assertEqual(self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=skipped reason=disabled tests=0 targets=none skipped_large=0")
 				self.assertEqual(r["outputs"]["outcome"], "skipped")
 				self.assertEqual(r["outputs"]["note"], "")
 				self.assertEqual(r["gh"], "")
@@ -465,7 +488,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 		r = self.h.run(
 			plan=_plan_with_acceptance("tests/test_ok.py"), repro_json=_passing(["tests/test_ok.py"]), gh_fail="/comments",
 		)
-		self.assertIn("outcome=blocked reason=passed tests=1 detail=comment_failed", r["stdout"])
+		self.assertIn("outcome=blocked reason=passed tests=1 targets=file skipped_large=0 detail=comment_failed", r["stdout"])
 		self.assertEqual(r["outputs"]["outcome"], "blocked")
 		self.assertNotIn("issue close", r["gh"])
 		self.assertNotIn("issue edit", r["gh"])
@@ -474,7 +497,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 		r = self.h.run(
 			plan=_plan_with_acceptance("tests/test_ok.py"), repro_json=_passing(["tests/test_ok.py"]), gh_fail="issue close",
 		)
-		self.assertIn("outcome=blocked reason=passed tests=1 detail=close_failed", r["stdout"])
+		self.assertIn("outcome=blocked reason=passed tests=1 targets=file skipped_large=0 detail=close_failed", r["stdout"])
 		self.assertEqual(r["outputs"]["outcome"], "blocked")
 		self.assertIn("<!-- ai:implement-success-noop:v1 issue=42 -->", r["body"])
 		# Close runs before the label swap, so the open issue never gets the
@@ -489,18 +512,111 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 			gh_fail="issue edit",
 		)
 		self.assertEqual(
-			self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=closed reason=passed tests=1",
+			self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=closed reason=passed tests=1 targets=file skipped_large=0",
 		)
 		self.assertIn("::warning::issue #42 is closed but its labels could not be swapped to ai:closed", r["stdout"])
 		self.assertEqual(r["outputs"]["outcome"], "closed")
 		self.assertIn("issue close 42 --repo o/r --reason completed", r["gh"])
 		self.assertIn("api -X DELETE repos/o/r/issues/comments/777", r["gh"])
 
+	# --- Issue #11045: node ids, large-file cap, budget ------------------------
+
+	def test_named_functions_in_large_file_verify_as_node_ids_and_close(self) -> None:
+		big = self.h.write_test_file("test_big.py", 400)
+		cases = (
+			# Named in the plan's ACCEPTANCE line.
+			(_plan_with_acceptance(f"{big}::test_n1"), ""),
+			# Named in the issue body only, as a node id and as a bare name.
+			("BLOCKED: " + REASON + "\n", f"The work: `{big}::test_n1`."),
+			("BLOCKED: " + REASON + "\n", f"See {big} (test_n1 covers it)."),
+		)
+		for plan, body in cases:
+			with self.subTest(plan=plan, body=body):
+				r = self.h.run(plan=plan, issue_body=body, repro_json=_passing([f"{big}::test_n1"]))
+				self.assertEqual(r["rc"], 0, r["stderr"])
+				self.assertEqual(
+					self._log_line(r["stdout"]),
+					"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=closed reason=passed tests=1 targets=node skipped_large=0",
+				)
+				self.assertIn(f"{big}::test_n1\n", r["repro"])
+				self.assertNotIn(f"{big}\n", r["repro"])
+				self.assertIn(f"- `{big}::test_n1`", r["body"])
+				self.assertIn("issue close 42", r["gh"])
+
+	def test_large_unnamed_file_with_other_pass_is_partial(self) -> None:
+		big = self.h.write_test_file("test_big.py", 400)
+		r = self.h.run(
+			plan=_plan_with_acceptance("tests/test_ok.py", big), repro_json=_passing(["tests/test_ok.py"]),
+		)
+		self.assertEqual(r["rc"], 0, r["stderr"])
+		self.assertEqual(
+			self._log_line(r["stdout"]),
+			"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=partial tests=1 targets=file skipped_large=1 "
+			"detail=unverified_large_file",
+		)
+		self.assertEqual(r["outputs"]["outcome"], "blocked")
+		note = r["outputs"]["note"]
+		self.assertEqual(
+			note,
+			"Verify: 1 test(s) passed on the planning ref, but 1 large test file(s) were not run "
+			f"(unverified_large_file); the block stays: {big}",
+		)
+		self.assertNotIn("did not all pass", note)
+		self.assertNotIn("passed on the planning ref, but the issue could not be closed automatically", note)
+		self.assertIn("tests/test_ok.py\n", r["repro"])
+		self.assertNotIn(big, r["repro"])
+		self.assertEqual(r["gh"], "")
+
+	def test_only_large_unnamed_file_keeps_timeout_path(self) -> None:
+		big = self.h.write_test_file("test_big.py", 400)
+		r = self.h.run(plan=_plan_with_acceptance(big), repro_json=_passing([big]))
+		self.assertEqual(
+			self._log_line(r["stdout"]),
+			"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=timeout tests=0 targets=none skipped_large=1 "
+			"detail=unverified_large_file",
+		)
+		self.assertEqual(
+			r["outputs"]["note"], "Verify: 1 listed test(s) did not all pass on the planning ref (timeout); the block stays.",
+		)
+		self.assertEqual(r["repro"], "")
+		self.assertEqual(r["gh"], "")
+
+	def test_max_file_tests_zero_runs_the_large_file_whole(self) -> None:
+		big = self.h.write_test_file("test_big.py", 400)
+		for env, closes in (({"PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS": "0"}, True),
+				({"PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS": "500"}, True),
+				({"PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS": "abc"}, False)):
+			with self.subTest(env=env):
+				r = self.h.run(plan=_plan_with_acceptance(big), repro_json=_passing([big]), extra_env=env)
+				if closes:
+					self.assertIn("outcome=closed reason=passed tests=1 targets=file skipped_large=0", r["stdout"])
+					self.assertIn(f"{big}\n", r["repro"])
+				else:
+					# An invalid value falls back to the default cap of 300.
+					self.assertIn("reason=timeout tests=0 targets=none skipped_large=1", r["stdout"])
+
+	def test_small_whole_file_runs_as_today(self) -> None:
+		small = self.h.write_test_file("test_small.py", 5)
+		r = self.h.run(plan=_plan_with_acceptance(small), repro_json=_passing([small]))
+		self.assertIn("outcome=closed reason=passed tests=1 targets=file skipped_large=0", r["stdout"])
+		self.assertIn(f"{small}\n", r["repro"])
+
+	def test_timeout_env_is_honoured_with_default(self) -> None:
+		self.h.install_timeout_stub()
+		for value, inner, outer in ((None, 600, 900), ("1200", 1200, 1500), ("abc", 600, 900), ("99999", 600, 900),
+				("3601", 600, 900), ("0", 600, 900), ("3600", 3600, 3900)):
+			with self.subTest(value=value):
+				env = {} if value is None else {"PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS": value}
+				r = self.h.run(plan=_plan_with_acceptance("tests/test_ok.py"), repro_json=_passing(["tests/test_ok.py"]), extra_env=env)
+				self.assertIn("outcome=closed reason=passed tests=1", r["stdout"])
+				self.assertIn(f"timeout_secs={inner}\n", r["repro"])
+				self.assertIn(f"timeout_args=--kill-after=30s {outer} bash ", r["repro"])
+
 	def test_missing_reproduce_script_is_failed(self) -> None:
 		r = self.h.run(
 			plan=_plan_with_acceptance("tests/test_ok.py"), reproduce=self.h.root / "absent.sh",
 		)
-		self.assertIn("outcome=blocked reason=failed tests=1 detail=support_missing", r["stdout"])
+		self.assertIn("outcome=blocked reason=failed tests=1 targets=file skipped_large=0 detail=support_missing", r["stdout"])
 		self.assertTrue(
 			r["outputs"]["note"].startswith("Verify: 1 listed test(s) did not all pass on the planning ref ("), r["outputs"],
 		)
@@ -529,6 +645,8 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 		self.assertIn('${REPOSITORY:-${GITHUB_REPOSITORY:-}}', text)
 		self.assertIn('${REPO_DIR:-${GITHUB_WORKSPACE:-$PWD}}', text)
 		self.assertIn('PNTI_REASON_LITERAL="' + REASON + '"', text)
+		self.assertIn('"${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS:-600}"', text)
+		self.assertIn('"${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS:-300}"', text)
 		unblock = (SCRIPTS / "unblock_judge.sh").read_text(encoding="utf-8")
 		self.assertIn(REASON, unblock)
 
@@ -583,7 +701,10 @@ class ExtractIssueTestPathsTests(unittest.TestCase):
 		self.assertEqual(rc, 0)
 		self.assertEqual(
 			json.loads(out.read_text(encoding="utf-8")),
-			{"schema": "plan_verify_targets.v1", "source": "plan", "tests": ["tests/test_1.py"]},
+			{
+				"schema": "plan_verify_targets.v1", "source": "plan", "tests": ["tests/test_1.py"],
+				"targets": "file", "skipped_large": [],
+			},
 		)
 		plan.write_text("no acceptance\n", encoding="utf-8")
 		acceptance_check.main([
@@ -597,7 +718,8 @@ class ExtractIssueTestPathsTests(unittest.TestCase):
 			"--repo-root", str(self.root), "--out", str(out),
 		])
 		self.assertEqual(
-			json.loads(out.read_text(encoding="utf-8")), {"schema": "plan_verify_targets.v1", "source": "none", "tests": []},
+			json.loads(out.read_text(encoding="utf-8")),
+			{"schema": "plan_verify_targets.v1", "source": "none", "tests": [], "targets": "none", "skipped_large": []},
 		)
 		rc = acceptance_check.main([
 			"verify-targets", "--plan-file", str(self.root / "absent.txt"), "--issue-json", str(issue),

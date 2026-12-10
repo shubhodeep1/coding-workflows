@@ -515,3 +515,107 @@ def test_fetch_plan_without_identity_or_linked_issue_is_none(tmp_path, monkeypat
 	assert obj["state"] == "none" and reason == "identity_unavailable"
 	# No comments read without a trusted identity.
 	assert calls == [None]
+
+
+# --- Nothing-to-implement verify targets (issue #11045) ----------------------
+
+
+def _big(repo, count: int, name: str = "big.py", extra: str = "") -> str:
+	body = "".join(f"def test_n{i}():\n\tpass\n\n" for i in range(count)) + extra
+	(repo / "tests" / name).write_text(body, encoding="utf-8")
+	return f"tests/{name}"
+
+
+def _accept(*targets: str) -> str:
+	return _plan(*[f"ACCEPTANCE: test {t}" for t in targets], "ACCEPTANCE: post-merge none: n/a")
+
+
+def test_verify_targets_narrows_whole_file_to_issue_named_node_ids(repo):
+	big = _big(repo, 400, extra="class TestK:\n\tdef test_m(self):\n\t\tpass\n")
+	for body in (
+		f"Covered by `{big}::test_n1`.",
+		f"Run {big} - test_n1 already passes.",
+		f"{big} test_n1 and {big}::test_n1 again",
+	):
+		result = ac.verify_targets("no acceptance\n", body, repo, max_file_tests=300)
+		assert result["tests"] == [f"{big}::test_n1"], body
+		assert result["targets"] == "node" and result["skipped_large"] == [] and result["source"] == "issue"
+	# Class methods and parametrized ids; first-seen order, no duplicates.
+	body = f"{big}::TestK::test_m and {big}::test_n2[a-1] and {big}::test_n2[a-1]"
+	assert ac.verify_targets("x\n", body, repo)["tests"] == [f"{big}::TestK::test_m", f"{big}::test_n2[a-1]"]
+	# The plan's own node id drops the whole file.
+	result = ac.verify_targets(_accept(big, f"{big}::test_n3"), "", repo, max_file_tests=300)
+	assert result["tests"] == [f"{big}::test_n3"] and result["targets"] == "node"
+
+
+def test_verify_targets_ignores_unknown_and_foreign_names(repo):
+	big = _big(repo, 5)
+	other = _big(repo, 5, name="other.py")
+	# Unknown names, names on lines without the path, names in other paths'
+	# node ids and URL tails are dropped; the file stays whole.
+	body = "\n".join([
+		f"{big}::test_missing",
+		f"{big} test_ghost",
+		"test_n1 on a line without the path",
+		f"{big} and {other}::test_n2",
+		f"{big} https://x.invalid/a/test_n3",
+		f"{big} mod.test_n4",
+	])
+	result = ac.verify_targets("x\n", body, repo)
+	# `big` stays whole; `other` is narrowed to the name its own node id gives.
+	assert result["tests"] == [big, f"{other}::test_n2"] and result["targets"] == "file"
+
+
+def test_verify_targets_skips_large_unnamed_file(repo):
+	big = _big(repo, 400)
+	result = ac.verify_targets(_accept(big), "", repo, max_file_tests=300)
+	assert result["tests"] == [] and result["skipped_large"] == [big] and result["targets"] == "none"
+	result = ac.verify_targets(_accept("tests/test_a.py", big), "", repo, max_file_tests=300)
+	assert result["tests"] == ["tests/test_a.py"] and result["skipped_large"] == [big] and result["targets"] == "file"
+	# Class methods count toward the cap.
+	cls = "class TestBig:\n" + "".join(f"\tdef test_m{i}(self):\n\t\tpass\n" for i in range(5))
+	(repo / "tests" / "cls.py").write_text(cls, encoding="utf-8")
+	assert ac.verify_targets(_accept("tests/cls.py"), "", repo, max_file_tests=4)["skipped_large"] == ["tests/cls.py"]
+	assert ac.verify_targets(_accept("tests/cls.py"), "", repo, max_file_tests=5)["skipped_large"] == []
+
+
+def test_verify_targets_keeps_small_whole_file(repo):
+	small = _big(repo, 5)
+	result = ac.verify_targets(_accept(small), "", repo, max_file_tests=300)
+	assert result == {
+		"schema": "plan_verify_targets.v1", "source": "plan", "tests": [small],
+		"targets": "file", "skipped_large": [],
+	}
+
+
+def test_verify_targets_no_cap_and_unparsable_files_run_whole(repo):
+	big = _big(repo, 400)
+	assert ac.verify_targets(_accept(big), "", repo)["tests"] == [big]
+	assert ac.verify_targets(_accept(big), "", repo, max_file_tests=0)["tests"] == [big]
+	broken = repo / "tests" / "broken.py"
+	broken.write_text("def test_x(:\n" + "def test_y():\n\tpass\n" * 400, encoding="utf-8")
+	result = ac.verify_targets(_accept("tests/broken.py"), "tests/broken.py test_y", repo, max_file_tests=1)
+	assert result["tests"] == ["tests/broken.py"] and result["skipped_large"] == []
+
+
+def test_verify_targets_too_many_names_keeps_the_file(repo):
+	big = _big(repo, 400)
+	names = " ".join(f"test_n{i}" for i in range(21))
+	result = ac.verify_targets("x\n", f"{big} {names}", repo, max_file_tests=300)
+	assert result["tests"] == [] and result["skipped_large"] == [big]
+	names = " ".join(f"test_n{i}" for i in range(20))
+	assert len(ac.verify_targets("x\n", f"{big} {names}", repo, max_file_tests=300)["tests"]) == 20
+
+
+def test_verify_targets_cli_max_file_tests(repo, tmp_path):
+	big = _big(repo, 400)
+	plan_file = tmp_path / "plan.txt"
+	plan_file.write_text(_accept(big), encoding="utf-8")
+	issue = tmp_path / "issue.json"
+	issue.write_text(json.dumps({"body": ""}), encoding="utf-8")
+	out = tmp_path / "out.json"
+	base = ["verify-targets", "--plan-file", str(plan_file), "--issue-json", str(issue), "--repo-root", str(repo), "--out", str(out)]
+	assert _cli(*base, "--max-file-tests", "300").returncode == 0
+	assert json.loads(out.read_text(encoding="utf-8"))["skipped_large"] == [big]
+	assert _cli(*base).returncode == 0
+	assert json.loads(out.read_text(encoding="utf-8"))["tests"] == [big]

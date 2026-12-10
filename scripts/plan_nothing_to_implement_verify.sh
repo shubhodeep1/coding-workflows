@@ -17,14 +17,22 @@
 #      scripts/unblock_judge.sh). Any other reason: no output, no log.
 #   2. PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED off: outcome=skipped.
 #   3. acceptance_check.py verify-targets picks the tests: the plan's
-#      ACCEPTANCE test lines, else tests/ paths in the issue body.
+#      ACCEPTANCE test lines, else tests/ paths in the issue body. Whole files
+#      are narrowed to the node ids the plan or issue names (issue #11045);
+#      an unnamed whole file with more than
+#      PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS top-level tests is
+#      skipped (unverified_large_file). Nothing left to run but something
+#      skipped ends blocked reason=timeout detail=unverified_large_file.
 #   4. heal_reproduce.sh runs them in the credential-free gate container
-#      with the planning HEAD as both tested commit and baseline.
+#      with the planning HEAD as both tested commit and baseline, budget
+#      PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS (outer kill +300 s).
 #   5. Every listed test must be not_reproduced/passes_at_failing_sha.
 #      When the only non-passing tests are not_reproduced/pre_existing (no
 #      unverified or timeout test), it ends blocked reason=env_red (#10720).
 #      Failed notes carry the detail, e.g. "(failed: regression)"; timeout
 #      notes have no detail token and stay "(timeout)".
+#      A pass with skipped large files ends blocked reason=partial
+#      detail=unverified_large_file; the note names the skipped files.
 #   6. On pass: marker comment, close as completed, then the label swap (as
 #      implement.yml Guard 0), delete the progress comment. No Telegram page.
 #
@@ -38,11 +46,18 @@
 #   GITHUB_OUTPUT               step outputs (default /dev/null)
 #   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER  default acceptance_check.py next to this script
 #   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_REPRODUCE_SCRIPT   default heal_reproduce.sh next to this script
+#   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS       default 600 (1..3600, else 600);
+#                               outer kill = value + 300 (issue #11045)
+#   PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS     default 300 (0 = no cap; 0..999999,
+#                               else 300); top-level tests above which an unnamed
+#                               whole-file target is skipped (issue #11045)
 #
 # Outputs: outcome=closed|blocked|skipped, note=<one line, at most 300 chars>.
 # Log (once per matching run):
 #   PLAN_NOTHING_TO_IMPLEMENT issue=<n> outcome=closed|blocked|skipped
-#     reason=passed|no_tests|failed|timeout|disabled|env_red tests=<k>[ detail=<[a-z_]+>]
+#     reason=passed|no_tests|failed|timeout|disabled|env_red|partial tests=<k>
+#     targets=file|node|none skipped_large=<n>[ detail=<[a-z_]+>]
+#   tests=<k> counts the runnable targets after narrowing and skipping.
 set -uo pipefail
 
 PNTI_REASON_LITERAL="work is already on the planning ref; nothing to implement"
@@ -60,6 +75,23 @@ pnti_helper="${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ACCEPTANCE_HELPER:-${pnti_dir}/a
 pnti_reproduce="${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_REPRODUCE_SCRIPT:-${pnti_dir}/heal_reproduce.sh}"
 pnti_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 pnti_work=""
+pnti_targets_kind="none"
+pnti_skipped_count=0
+pnti_skipped_file=""
+
+# Budget (issue #11045): 1..3600 s, anything else falls back to 600.
+pnti_timeout_secs="${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS:-600}"
+if ! [[ "${pnti_timeout_secs}" =~ ^[1-9][0-9]{0,3}$ ]] || [ "${pnti_timeout_secs}" -gt 3600 ]; then
+	pnti_timeout_secs=600
+fi
+pnti_outer_timeout=$((pnti_timeout_secs + 300))
+# Whole-file size cap (issue #11045): 0 turns it off, invalid falls back to 300.
+pnti_max_file_tests="${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS:-300}"
+if [[ "${pnti_max_file_tests}" =~ ^[0-9]{1,6}$ ]]; then
+	pnti_max_file_tests=$((10#${pnti_max_file_tests}))
+else
+	pnti_max_file_tests=300
+fi
 
 # 1. Exact reason only (trailing whitespace and CR removed).
 pnti_reason="${pnti_reason//$'\r'/}"
@@ -89,7 +121,14 @@ pnti_one_line()
 pnti_finish()
 {
 	local outcome="$1" reason="$2" count="$3" detail="${4:-}" note="${5:-}"
+	local kind
+	case "${pnti_targets_kind}" in
+		file|node|none) kind="${pnti_targets_kind}" ;;
+		*) kind="none" ;;
+	esac
+	[[ "${pnti_skipped_count}" =~ ^[0-9]+$ ]] || pnti_skipped_count=0
 	local line="PLAN_NOTHING_TO_IMPLEMENT issue=${pnti_issue} outcome=${outcome} reason=${reason} tests=${count}"
+	line+=" targets=${kind} skipped_large=${pnti_skipped_count}"
 	detail="$(printf '%s' "${detail}" | tr -cd 'a-z_')"
 	if [ -n "${detail}" ]; then
 		line+=" detail=${detail}"
@@ -126,6 +165,19 @@ pnti_note_env_red()
 {
 	printf 'Verify: %s listed test(s) also fail in the gate container on the planning ref (pre_existing); this does not show missing work; the block stays.' "$1"
 }
+# Partial pass (issue #11045): the listed tests passed but large files were
+# skipped. Contains neither the pass-but-close-failed phrase nor "did not all
+# pass on the planning ref (", so the unblock judge matches neither pattern.
+# The paths go last, so the 300-character cut only shortens the list.
+pnti_note_partial()
+{
+	local pnti_partial_paths=""
+	if [ -n "${3:-}" ] && [ -f "$3" ]; then
+		pnti_partial_paths="$(tr '\n' ' ' < "$3" | tr -d '`\000-\037\177')"
+		pnti_partial_paths="${pnti_partial_paths%"${pnti_partial_paths##*[![:space:]]}"}"
+	fi
+	printf 'Verify: %s test(s) passed on the planning ref, but %s large test file(s) were not run (unverified_large_file); the block stays: %s' "$1" "$2" "${pnti_partial_paths}"
+}
 PNTI_NOTE_NO_TESTS="Verify: no tests found in the plan's ACCEPTANCE lines or the issue body; the block stays."
 
 pnti_work="$(mktemp -d "${pnti_tmp_base}/plan-nti-verify.XXXXXX" 2>/dev/null)" || pnti_work=""
@@ -150,7 +202,8 @@ if [ ! -f "${pnti_helper}" ] || [ -L "${pnti_helper}" ]; then
 	pnti_finish blocked no_tests 0 helper_absent "${PNTI_NOTE_NO_TESTS}"
 fi
 if ! PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${pnti_helper}" verify-targets --plan-file "${pnti_plan_file}" \
-	--issue-json "${pnti_issue_json}" --repo-root "${pnti_repo_dir}" --out "${pnti_targets_json}" >/dev/null 2>&1; then
+	--issue-json "${pnti_issue_json}" --repo-root "${pnti_repo_dir}" --out "${pnti_targets_json}" \
+	--max-file-tests "${pnti_max_file_tests}" >/dev/null 2>&1; then
 	pnti_finish blocked no_tests 0 helper_absent "${PNTI_NOTE_NO_TESTS}"
 fi
 if ! jq -r '.tests[]? | select(type == "string")' "${pnti_targets_json}" > "${pnti_tests_file}" 2>/dev/null; then
@@ -158,6 +211,21 @@ if ! jq -r '.tests[]? | select(type == "string")' "${pnti_targets_json}" > "${pn
 fi
 pnti_count="$(grep -c . "${pnti_tests_file}" 2>/dev/null)" || pnti_count=0
 [[ "${pnti_count}" =~ ^[0-9]+$ ]] || pnti_count=0
+pnti_skipped_file="${pnti_work}/skipped.txt"
+if ! jq -r '.skipped_large[]? | select(type == "string")' "${pnti_targets_json}" > "${pnti_skipped_file}" 2>/dev/null; then
+	: > "${pnti_skipped_file}"
+fi
+pnti_skipped_count="$(grep -c . "${pnti_skipped_file}" 2>/dev/null)" || pnti_skipped_count=0
+[[ "${pnti_skipped_count}" =~ ^[0-9]+$ ]] || pnti_skipped_count=0
+pnti_targets_kind="$(jq -r 'if (.targets | type) == "string" then .targets else "none" end' "${pnti_targets_json}" 2>/dev/null)" || pnti_targets_kind="none"
+case "${pnti_targets_kind}" in
+	file|node|none) ;;
+	*) pnti_targets_kind="none" ;;
+esac
+if [ "${pnti_count}" -eq 0 ] && [ "${pnti_skipped_count}" -gt 0 ]; then
+	# Every target was a large unnamed file: today's timeout path (issue #11045).
+	pnti_finish blocked timeout 0 unverified_large_file "$(pnti_note_failed "${pnti_skipped_count}" timeout)"
+fi
 if [ "${pnti_count}" -eq 0 ]; then
 	pnti_finish blocked no_tests 0 "" "${PNTI_NOTE_NO_TESTS}"
 fi
@@ -171,7 +239,7 @@ if [ ! -f "${pnti_reproduce}" ] || [ -L "${pnti_reproduce}" ]; then
 	pnti_finish blocked failed "${pnti_count}" support_missing "$(pnti_note_failed "${pnti_count}" failed support_missing)"
 fi
 pnti_repro_json="${pnti_work}/repro.json"
-WORKFLOW_HEAL_REPRODUCE_TIMEOUT_SECS=600 timeout --kill-after=30s 900 \
+WORKFLOW_HEAL_REPRODUCE_TIMEOUT_SECS="${pnti_timeout_secs}" timeout --kill-after=30s "${pnti_outer_timeout}" \
 	bash "${pnti_reproduce}" --tests-file "${pnti_tests_file}" --sha "${pnti_head}" --baseline "${pnti_head}" \
 	--repo "${pnti_repo_dir}" --out "${pnti_repro_json}" >/dev/null 2>&1
 pnti_rc=$?
@@ -200,7 +268,12 @@ pnti_verdict="$(jq -r --argjson want "${pnti_count}" '
 pnti_kind="${pnti_verdict%%:*}"
 pnti_detail="$(printf '%s' "${pnti_verdict#*:}" | tr -cd 'a-z_' | cut -c1-64)"
 case "${pnti_kind}" in
-	passed) ;;
+	passed)
+		# Large files were skipped: a partial pass never closes (issue #11045).
+		if [ "${pnti_skipped_count}" -gt 0 ]; then
+			pnti_finish blocked partial "${pnti_count}" unverified_large_file \
+				"$(pnti_note_partial "${pnti_count}" "${pnti_skipped_count}" "${pnti_skipped_file}")"
+		fi ;;
 	env_red)
 		pnti_env_red_count="${pnti_verdict#env_red:}"
 		[[ "${pnti_env_red_count}" =~ ^[1-9][0-9]{0,3}$ ]] || pnti_env_red_count="${pnti_count}"

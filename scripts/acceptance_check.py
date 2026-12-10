@@ -38,7 +38,10 @@ CLI (exit 0 on handled outcomes; 2 on usage or IO errors):
 	fetch-plan --repo R --pr N --head-ref REF [--issue N] [--comments-file F]
 		[--trusted-login L] --out F                           (P3, review)
 	verify-targets --plan-file F --issue-json F --repo-root D --out F
-		(issue #10015: tests a nothing-to-implement plan block runs)
+		[--max-file-tests N]
+		(issue #10015: tests a nothing-to-implement plan block runs; issue
+		#11045: whole files narrowed to named node ids, files with more than
+		N top-level tests (AST count, no import; 0 = no cap) skipped)
 Log lines (stderr, tokens only):
 	PERSIST acceptance outcome=<valid|invalid|none> errors=<n>
 
@@ -54,6 +57,7 @@ comments read plus one cached identity read, through attempt_journal.py).
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -637,6 +641,18 @@ VERIFY_TARGETS_SCHEMA = "plan_verify_targets.v1"
 ISSUE_TEST_PATH_RE = re.compile(
 	r"(?<![A-Za-z0-9._/:@~-])(tests/[A-Za-z0-9._/-]{1,290}?\.py)(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])"
 )
+# Issue #11045: narrowing whole-file targets to node ids the issue names.
+VERIFY_MAX_TARGETS = 30
+VERIFY_MAX_NAMES_PER_FILE = 20
+VERIFY_MAX_AST_BYTES = 16 * 1024 * 1024
+# `tests/x.py::name[::method][[param]]`, same left guard as ISSUE_TEST_PATH_RE.
+ISSUE_NODE_ID_RE = re.compile(
+	r"(?<![A-Za-z0-9._/:@~-])(tests/[A-Za-z0-9._/-]{1,290}?\.py)"
+	r"::([A-Za-z_][A-Za-z0-9_]{0,150}(?:::[A-Za-z_][A-Za-z0-9_]{0,150})?)"
+	r"(\[[A-Za-z0-9_.:/-]{1,100}\])?(?![A-Za-z0-9_\[])"
+)
+# A bare test name; not part of a path, URL, dotted or `::` token.
+ISSUE_BARE_TEST_NAME_RE = re.compile(r"(?<![A-Za-z0-9_./:@~-])test_[A-Za-z0-9_]{1,150}(?![A-Za-z0-9_])")
 
 
 def extract_issue_test_paths(text: Any, repo_root: str | Path, limit: int = MAX_TESTS) -> list[str]:
@@ -657,9 +673,107 @@ def extract_issue_test_paths(text: Any, repo_root: str | Path, limit: int = MAX_
 	return out
 
 
-def verify_targets(plan_text: str, issue_body: Any, repo_root: str | Path) -> dict:
+def _test_file_symbols(repo_root: str | Path, path: str, cache: dict | None = None) -> dict | None:
+	"""Top-level tests of a repository test file, read with `ast.parse` (never
+	imported): {"functions": set, "classes": {name: set(methods)}, "count": int}.
+	Only `test*` functions and methods are kept and counted. None when the
+	file is unsafe, missing, larger than VERIFY_MAX_AST_BYTES or unparsable."""
+	if cache is not None and path in cache:
+		return cache[path]
+	symbols = None
+	if _safe_test_path(path) and _test_exists(repo_root, path):
+		target = Path(repo_root) / path
+		try:
+			if target.stat().st_size <= VERIFY_MAX_AST_BYTES:
+				tree = ast.parse(target.read_bytes(), filename=path)
+				functions: set[str] = set()
+				classes: dict[str, set[str]] = {}
+				count = 0
+				for node in tree.body:
+					if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+						functions.add(node.name)
+						count += 1
+					elif isinstance(node, ast.ClassDef):
+						methods = {
+							child.name for child in node.body
+							if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")
+						}
+						classes.setdefault(node.name, set()).update(methods)
+						count += len(methods)
+				symbols = {"functions": functions, "classes": classes, "count": count}
+		except (SyntaxError, ValueError, RecursionError, MemoryError, OSError):
+			symbols = None
+	if cache is not None:
+		cache[path] = symbols
+	return symbols
+
+
+def _issue_named_nodes(text: Any, path: str, symbols: dict | None) -> list[str]:
+	"""Node ids for the whole-file target `path` that the (untrusted) issue
+	body names: `path::name` tokens, and bare `test_*` tokens on a line that
+	names `path`. Each name must exist in the file's AST. More than
+	VERIFY_MAX_NAMES_PER_FILE valid names gives [] (the file stays whole)."""
+	if not isinstance(text, str) or not symbols:
+		return []
+	nodes: list[str] = []
+
+	def add(name: str, param: str) -> bool:
+		parts = name.split("::")
+		if len(parts) == 1:
+			ok = parts[0] in symbols["functions"]
+		else:
+			ok = parts[1] in symbols["classes"].get(parts[0], set())
+		node = f"{path}::{name}{param}"
+		if ok and node not in nodes:
+			nodes.append(node)
+		return len(nodes) <= VERIFY_MAX_NAMES_PER_FILE
+
+	for match in ISSUE_NODE_ID_RE.finditer(text):
+		if match.group(1) == path and not add(match.group(2), match.group(3) or ""):
+			return []
+	for line in text.splitlines():
+		path_spans = [m.span(1) for m in ISSUE_TEST_PATH_RE.finditer(line) if m.group(1) == path]
+		if not path_spans:
+			continue
+		spans = [m.span() for m in ISSUE_TEST_PATH_RE.finditer(line)]
+		spans += [m.span() for m in ISSUE_NODE_ID_RE.finditer(line)]
+		for match in ISSUE_BARE_TEST_NAME_RE.finditer(line):
+			start, end = match.span()
+			if any(start < s_end and end > s_start for s_start, s_end in spans):
+				continue
+			if not add(match.group(0), ""):
+				return []
+	return nodes
+
+
+def _narrow_verify_targets(tests: list[str], issue_body: Any, repo_root: str | Path, cache: dict) -> list[str]:
+	"""Replace whole-file targets by the node ids the plan or the issue body
+	names (issue #11045). A file the plan already names `file::name` for is
+	dropped; issue names replace the file only when the list stays at most
+	VERIFY_MAX_TARGETS, otherwise the file stays whole (no silent truncation)."""
+	out: list[str] = []
+	for index, target in enumerate(tests):
+		if "::" in target:
+			if target not in out:
+				out.append(target)
+			continue
+		if any(other.startswith(target + "::") for other in tests):
+			continue
+		nodes = _issue_named_nodes(issue_body, target, _test_file_symbols(repo_root, target, cache))
+		nodes = [node for node in nodes if node not in out]
+		remaining = len(tests) - index - 1
+		if nodes and len(out) + len(nodes) + remaining <= VERIFY_MAX_TARGETS:
+			out.extend(nodes)
+		elif target not in out:
+			out.append(target)
+	return out
+
+
+def verify_targets(plan_text: str, issue_body: Any, repo_root: str | Path, max_file_tests: int = 0) -> dict:
 	"""Tests a nothing-to-implement block runs: the plan's valid `ACCEPTANCE:
-	test` lines whose file exists, else `tests/` paths in the issue body."""
+	test` lines whose file exists, else `tests/` paths in the issue body.
+	Whole files are narrowed to named node ids; with `max_file_tests` > 0 a
+	remaining whole file with more top-level tests goes to `skipped_large`."""
 	items, _errors = parse_acceptance_lines(plan_text)
 	tests: list[str] = []
 	for item in items:
@@ -674,7 +788,28 @@ def verify_targets(plan_text: str, issue_body: Any, repo_root: str | Path) -> di
 	if not tests:
 		tests = extract_issue_test_paths(issue_body, repo_root)
 		source = "issue" if tests else "none"
-	return {"schema": VERIFY_TARGETS_SCHEMA, "source": source, "tests": tests}
+	cache: dict[str, dict | None] = {}
+	tests = _narrow_verify_targets(tests, issue_body, repo_root, cache)
+	runnable: list[str] = []
+	skipped_large: list[str] = []
+	for target in tests:
+		if max_file_tests > 0 and "::" not in target:
+			symbols = _test_file_symbols(repo_root, target, cache)
+			# Unknown count (parse failure, too big): runs whole, as before #11045.
+			if symbols is not None and symbols["count"] > max_file_tests:
+				skipped_large.append(target)
+				continue
+		runnable.append(target)
+	if not runnable:
+		kind = "none"
+	elif all("::" in target for target in runnable):
+		kind = "node"
+	else:
+		kind = "file"
+	return {
+		"schema": VERIFY_TARGETS_SCHEMA, "source": source, "tests": runnable,
+		"targets": kind, "skipped_large": skipped_large,
+	}
 
 
 # --- CLI ----------------------------------------------------------------------
@@ -731,6 +866,7 @@ def build_parser() -> argparse.ArgumentParser:
 	targets.add_argument("--issue-json", required=True)
 	targets.add_argument("--repo-root", required=True)
 	targets.add_argument("--out", required=True)
+	targets.add_argument("--max-file-tests", type=int, default=0)
 	return parser
 
 
@@ -774,7 +910,7 @@ def main(argv: list[str] | None = None) -> int:
 		elif args.cmd == "verify-targets":
 			issue = _read_json(args.issue_json)
 			body = issue.get("body") if isinstance(issue, dict) else None
-			targets = verify_targets(_read_text(args.plan_file), body, args.repo_root)
+			targets = verify_targets(_read_text(args.plan_file), body, args.repo_root, max(0, args.max_file_tests))
 			Path(args.out).write_text(_dump(targets), encoding="utf-8")
 	except OSError:
 		log("error", "reason=io")
