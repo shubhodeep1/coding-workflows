@@ -45,6 +45,15 @@
 # spent. A row without the field takes the ci/final state from the same
 # per-head `commits/<sha>/status` response as its head-gate state (no second
 # call) and is skipped the same way.
+# Judge final-CI wait (issue #11092): a head the review-blocked judge marked
+# as waiting for final CI (ai-review/judge-merge-pending success whose
+# description says `waiting for final CI`; the snapshot's
+# `judge_merge_pending_reason` is `final_ci`) counts as gate success here, so
+# its final CI is ensured even though the judge posts ai-review/head-gate only
+# right before its merge. A row without the snapshot fields reads the same
+# mark from the same combined `commits/<sha>/status` response (no extra
+# call). `_pr_ensure_final_ci` re-runs its wiring-behind check every tick, so
+# a head held as ci_wiring_behind is retried on the next sweep.
 # Fail-open: a failed listing or status read skips that PR this tick.
 # Logs: one `REVIEW_FINAL_CI_SWEEP outcome=... ` summary line, plus the
 # helper's `REVIEW_FINAL_CI` lines.
@@ -530,7 +539,12 @@ review_final_ci_sweep_main()
 			| select(((.head_ref // "") | startswith("orchestrator/project-")) | not)
 			| select($filter == "" or ((.head_ref // "") | contains($filter)))
 			| select(.head_sha as $s | ($covered | index($s)) == null)
-			| . + {known_gate: (.head_gate_state // "unknown" | if type == "string" and test("^[a-z]{1,16}$") then . else "unknown" end),
+			# Issue #11092: the review-blocked judge decided merge and marked the
+			# head as waiting for final CI (judge-merge-pending, reason final_ci):
+			# the head counts as approved here, so its final CI is ensured.
+			| (if (.head_gate_state // "") != "success" and .judge_merge_pending_state == "success"
+					and .judge_merge_pending_reason == "final_ci" then {head_gate_state: "success"} else {} end) as $judge_wait
+			| . + {known_gate: ((. + $judge_wait).head_gate_state // "unknown" | if type == "string" and test("^[a-z]{1,16}$") then . else "unknown" end),
 				known_ci_final: (.ci_final_state // "unknown" | if type == "string" and test("^[a-z]{1,16}$") then . else "unknown" end)}]
 		| if $lane_on then
 			# Priority heads whose gate still needs a read come before other
@@ -587,7 +601,10 @@ review_final_ci_sweep_main()
 		else
 			# One read gives both the head-gate and the ci/final state (#10489).
 			state="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/commits/${sha}/status" \
-				--jq '([.statuses[]? | select(.context == "ai-review/head-gate") | .state] | first // "absent") + " " + ([.statuses[]? | select(.context == "ci/final") | .state] | first // "absent")' 2>/dev/null || echo "unknown unknown")"
+				--jq '(([.statuses[]? | select(.context == "ai-review/head-gate") | .state] | first // "absent") as $g
+					| if $g != "success" and any(.statuses[]?; .context == "ai-review/judge-merge-pending" and .state == "success"
+						and ((.description // "") | tostring | contains("waiting for final CI"))) then "success" else $g end)
+					+ " " + ([.statuses[]? | select(.context == "ci/final") | .state] | first // "absent")' 2>/dev/null || echo "unknown unknown")"
 			read -r state fci_known_ci_final _ <<< "${state:-unknown unknown}"
 			if [ "${fci_known_ci_final:-}" = "success" ]; then
 				echo "REVIEW_FINAL_CI pr=${number} head=${sha} outcome=exists reason=status_success"

@@ -1097,6 +1097,22 @@ jobs:
                 verdict_wait_reason="auto_merge_waiting"
               fi
             fi
+            # Judge final-CI wait (issue #11092): the review-blocked judge
+            # decided merge but its checks wait timed out with final CI
+            # missing or running, and it marked the head (judge-merge-pending,
+            # `waiting for final CI`). While final CI is none or in flight,
+            # the "Ensure the final CI run" step dispatches it; re-running the
+            # judge would only use up a review round. Any other answer dispatches.
+            if [ "${verdict_wait_on}" = "true" ] && type review_sweep_judge_final_ci_wait >/dev/null 2>&1; then
+              judge_final_ci_wait="$(GH_TOKEN="${READ_TOKEN}" review_sweep_judge_final_ci_wait "${REPOSITORY}" "${row}" || true)"
+              if [ "${judge_final_ci_wait%% *}" = "skip" ]; then
+                echo "VERDICT_WAIT_SKIP source=sweep pr=${pr_number} head=$(printf '%s' "${row}" | jq -r '.head_sha // ""') reason=judge_final_ci_wait"
+                echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=verdict_wait detail=judge_final_ci_wait head_ref=${head_ref}"
+                type review_sweep_verdict_wait_alert >/dev/null 2>&1 && { review_sweep_verdict_wait_alert "${REPOSITORY}" "${row}" "${DRY_RUN:-false}" judge_final_ci_wait || true; }
+                skipped_verdict_wait=$((skipped_verdict_wait + 1))
+                continue
+              fi
+            fi
             approved_final_ci=""
             # Issue #10712: the infra_failure retry line, printed only once
             # the dispatch below succeeded (reset for every PR).
