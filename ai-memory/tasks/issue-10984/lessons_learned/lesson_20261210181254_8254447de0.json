@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-12-10T18:12:54Z",
+  "issue_number": 10984,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/review_autofix.yml:555-560; cited_path=.github/workflows/review_autofix.yml; files_touched=README.md, agents.d/10984-unblock-fixup-closed-bypass.md, changelog.d/10984-unblock-fixup-closed-bypass.md, scripts/orchestrate_poll_process.sh, scripts/unblock_scan.py, tests/test_orchestrate_poll_process.py, tests/test_unblock_scan.py.",
+  "phase": "review_autofix",
+  "pr_number": 10989,
+  "record_id": "lesson_20261210181254_8254447de0",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/10984-unblock-fixup-closed-bypass.md",
+    "changelog.d/10984-unblock-fixup-closed-bypass.md",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/unblock_scan.py",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_unblock_scan.py"
+  ]
+}
