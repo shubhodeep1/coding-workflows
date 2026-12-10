@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Nearly every merged implementation PR adds both an agents.d fragment and a changelog.d entry alongside the code and tests. Plans should list both as expected changed files so the scope and files_touched cover them. Fragment names may use the parent project's slug rather than the sub-issue number, as in the 10805-* fragments under issue #11019.",
+  "fingerprint": "01b5943e3ce9b2388ee326f73b0c5f7c3cf3366db6b785361fee3efbee614b39",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48561758972",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48561758972",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10848",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10865",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10877",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11019",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11020",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10868",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10880",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11025"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261210140437_e08d176f75",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Each implementation PR ships paired fragments: an agents.d/<issue>-<slug>.md fragment and a changelog.d/<issue>-<slug>.md entry, not direct edits to agents.md.",
+  "timestamps": {
+    "created_at": "2026-12-10T14:04:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
