@@ -244,6 +244,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          # Issue #10935: inputs for the no-phase approval restore below.
+          APPROVAL_COMMENT_CREATED_AT: ${{ github.event.comment.created_at }}
+          APPROVAL_COMMENT_USER_TYPE: ${{ github.event.comment.user.type }}
+          APPROVAL_COMMENT_AUTHOR_ASSOCIATION: ${{ github.event.comment.author_association }}
+          APPROVAL_COMMENT_AUTO_APPROVED: ${{ contains(github.event.comment.body, '[auto-approved-by-plan]') }}
+          IMPLEMENT_NO_PHASE_APPROVAL_RESTORE_ENABLED: ${{ vars.IMPLEMENT_NO_PHASE_APPROVAL_RESTORE_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true
@@ -324,9 +330,121 @@ jobs:
             echo "AI_PHASE_GATE_V1 phase=implement gate=phase_precheck reason=already_implementing outcome=skip issue=${ISSUE_NUMBER}"
             echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
           elif ! printf '%s' "${ISSUE_LABELS_JSON}" | jq -e 'index("ai:awaiting-approval") != null' >/dev/null; then
-            echo "Issue #${ISSUE_NUMBER} is not in ai:awaiting-approval phase. Skipping implementation steps."
-            echo "AI_PHASE_GATE_V1 phase=implement gate=phase_precheck reason=wrong_phase outcome=skip issue=${ISSUE_NUMBER}"
-            echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
+            # Issue #10935 (incident #10910): a trusted human /approved on an
+            # issue with no phase label at all (for example after a maintainer
+            # removed ai:scope-blocked) used to skip without any trace. When
+            # every check below passes, restore ai:awaiting-approval and
+            # continue; the first failing check names the skip reason, and any
+            # failure keeps today's skip (fail closed).
+            # Inline copy of _AI_PHASE_LABELS in scripts/label_helpers.sh: no
+            # checkout or staged support exists yet. A test pins the two equal.
+            IMPLEMENT_PRECHECK_PHASE_LABELS_JSON='["ai:done","ai:implementing","ai:awaiting-approval","ai:planning","ai:clarification","ai:validating","ai:validated","ai:validation-failed","ai:validation-fixing","ai:validation-recovery","ai:security-pass","ai:security-pass-fixing","ai:security-pass-failed","ai:ready-to-merge","ai:needs-human","ai:blocked","ai:waiting-on-dependency","ai:review-blocked","ai:implementation-failed","ai:merged","ai:closed"]'
+            IMPLEMENT_PRECHECK_STOP_LABELS_JSON='["ai:scope-blocked","ai:destructive-blocked","ai:needs-human","ai:blocked","ai:orchestrator-tracking","ai:claude-capacity-wait","ai:merge-lease-wait","ai:split-to-project"]'
+            no_phase_restore_reason=""
+            no_phase_restore_no_phase=false
+            if ! printf '%s' "${ISSUE_LABELS_JSON}" | jq -e --argjson phases "${IMPLEMENT_PRECHECK_PHASE_LABELS_JSON}" 'any(.[]; . as $l | ($phases | index($l)) != null)' >/dev/null; then
+              no_phase_restore_no_phase=true
+            fi
+            if [ "${IMPLEMENT_NO_PHASE_APPROVAL_RESTORE_ENABLED:-true}" != "true" ]; then
+              no_phase_restore_reason=disabled
+            elif [ "${APPROVAL_COMMENT_USER_TYPE:-}" != "User" ] || ! [[ "${APPROVAL_COMMENT_AUTHOR_ASSOCIATION:-}" =~ ^(OWNER|MEMBER|COLLABORATOR)$ ]]; then
+              no_phase_restore_reason=untrusted_trigger
+            elif [ "${APPROVAL_COMMENT_AUTO_APPROVED:-}" != "false" ]; then
+              no_phase_restore_reason=auto_approved
+            elif [ "${no_phase_restore_no_phase}" != true ]; then
+              no_phase_restore_reason=phase_label_present
+            elif printf '%s' "${ISSUE_LABELS_JSON}" | jq -e --argjson stops "${IMPLEMENT_PRECHECK_STOP_LABELS_JSON}" 'any(.[]; . as $l | ($stops | index($l)) != null)' >/dev/null; then
+              no_phase_restore_reason=stop_label
+            else
+              # §14: the GET issues/N call above returns no comments, and
+              # "Fetch issue comments" runs only after this skip decision, so
+              # this one paginated read cannot be folded into either. It runs
+              # only for a trusted human /approved on an issue with no phase.
+              PRECHECK_COMMENTS_FILE="${RUNTIME_DIR}/precheck_comments.json"
+              if ! gh_api_retry --optional --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${PRECHECK_COMMENTS_FILE}.raw" \
+                || ! jq -se 'add // [] | if type == "array" then . else error("not an array") end' "${PRECHECK_COMMENTS_FILE}.raw" > "${PRECHECK_COMMENTS_FILE}" 2>/dev/null; then
+                no_phase_restore_reason=comments_read_failed
+              # Same trusted-plan predicate as the "Extract plan" step.
+              elif ! jq -e --arg approval_at "${APPROVAL_COMMENT_CREATED_AT:-}" '
+                  any(.[];
+                    ((.body // "") | test("(?im)^\\s*implementation\\s+plan\\b")) and
+                    ((.created_at | type) == "string") and
+                    ($approval_at != "") and
+                    (.created_at <= $approval_at) and
+                    (
+                      (
+                        (.user.type == "Bot") and
+                        ((.user.login // "") as $bot_login | ["github-actions[bot]", "codex-bot[bot]"] | index($bot_login))
+                      ) or
+                      ((.author_association // "") as $assoc | ["OWNER", "MEMBER", "COLLABORATOR"] | index($assoc))
+                    )
+                  )' "${PRECHECK_COMMENTS_FILE}" >/dev/null 2>&1; then
+                no_phase_restore_reason=no_plan
+              else
+                # §14: the label POST answers with the issue's new label list,
+                # which serves as the read-back; no separate GET is needed.
+                no_phase_restore_reason=label_restore_failed
+                no_phase_restore_meta_tmp="${ISSUE_META_FILE}.restore.tmp"
+                if NO_PHASE_RESTORE_LABELS_RESP="$(gh_api_retry --idempotent -X POST "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels" -f 'labels[]=ai:awaiting-approval')" \
+                  && printf '%s' "${NO_PHASE_RESTORE_LABELS_RESP}" | jq -e 'type == "array" and any(.[]; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1; then
+                  # A stop label added after the issue read above is caught
+                  # here from the POST response (later steps re-check only
+                  # ai:scope-blocked and ai:destructive-blocked).
+                  if printf '%s' "${NO_PHASE_RESTORE_LABELS_RESP}" | jq -e --argjson stops "${IMPLEMENT_PRECHECK_STOP_LABELS_JSON}" 'any(.[]; (.name // "") as $l | ($stops | index($l)) != null)' >/dev/null 2>&1; then
+                    no_phase_restore_reason=stop_label
+                    # Undo the POST above so the issue is back in the no-phase
+                    # state: a leftover ai:awaiting-approval would let the next
+                    # /approved pass the check above and skip every stop label.
+                    # Not --optional: the rate-limit breaker must not skip this
+                    # state-correcting undo. A 404 means the label is already gone.
+                    if ! gh_api_retry --idempotent -X DELETE "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels/ai%3Aawaiting-approval" >/dev/null \
+                      && [ "${GH_API_RETRY_LAST_STATUS:-}" != "404" ]; then
+                      echo "::warning::Issue #${ISSUE_NUMBER}: could not remove the ai:awaiting-approval label this run just added next to a stop label; remove ai:awaiting-approval by hand before the next /approved."
+                    fi
+                  elif jq --argjson l "${NO_PHASE_RESTORE_LABELS_RESP}" '.labels = $l' "${ISSUE_META_FILE}" > "${no_phase_restore_meta_tmp}" 2>/dev/null \
+                    && mv -f "${no_phase_restore_meta_tmp}" "${ISSUE_META_FILE}"; then
+                    no_phase_restore_reason=""
+                  fi
+                fi
+                rm -f "${no_phase_restore_meta_tmp}"
+              fi
+              rm -f "${PRECHECK_COMMENTS_FILE}.raw"
+            fi
+            if [ -z "${no_phase_restore_reason}" ]; then
+              echo "::notice::Issue #${ISSUE_NUMBER} had no phase label; a trusted /approved with a trusted implementation plan restored ai:awaiting-approval."
+              echo "AI_PHASE_GATE_V1 phase=implement gate=no_phase_restore reason=trusted_plan outcome=continue issue=${ISSUE_NUMBER} comment_id=${APPROVAL_COMMENT_ID}"
+            else
+              echo "Issue #${ISSUE_NUMBER} is not in ai:awaiting-approval phase. Skipping implementation steps."
+              echo "AI_PHASE_GATE_V1 phase=implement gate=phase_precheck reason=wrong_phase outcome=skip issue=${ISSUE_NUMBER}"
+              echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
+              if [ "${no_phase_restore_no_phase}" = true ]; then
+                echo "AI_PHASE_GATE_V1 phase=implement gate=no_phase_restore reason=${no_phase_restore_reason} outcome=skip issue=${ISSUE_NUMBER} comment_id=${APPROVAL_COMMENT_ID}"
+                # The recovery step depends on the reason: adding the label
+                # alone bypasses the stop-label and plan checks above.
+                case "${no_phase_restore_reason}" in
+                  stop_label) no_phase_restore_hint="Remove the stop label first, then add ai:awaiting-approval and post /approved again." ;;
+                  no_plan) no_phase_restore_hint="No trusted implementation plan exists at or before this /approved; get a plan posted first (for example with /reclarify) instead of adding ai:awaiting-approval." ;;
+                  untrusted_trigger) no_phase_restore_hint="The approval must come from an OWNER, MEMBER or COLLABORATOR: that person should add ai:awaiting-approval and post /approved again." ;;
+                  *) no_phase_restore_hint="To recover, add ai:awaiting-approval and post /approved again." ;;
+                esac
+                # An orchestrator project owns a plan-split source or tracking
+                # issue: removing its label and approving would implement the
+                # project's plan twice, so those labels get their own hint.
+                if [ "${no_phase_restore_reason}" = stop_label ]; then
+                  no_phase_restore_owner_label="$( { printf '%s\n' "${ISSUE_LABELS_JSON}"; printf '%s\n' "${NO_PHASE_RESTORE_LABELS_RESP:-[]}"; } | jq -rs '[.[][]? | if type == "object" then (.name // "") else . end | select(. == "ai:split-to-project" or . == "ai:orchestrator-tracking")] | first // ""' 2>/dev/null || true)"
+                  if [ -n "${no_phase_restore_owner_label}" ]; then
+                    # A tracking issue is the project itself, so pointing it at
+                    # "the project's tracking issue" would be circular.
+                    no_phase_restore_owner_tail="follow the project's tracking issue instead."
+                    if [ "${no_phase_restore_owner_label}" = "ai:orchestrator-tracking" ]; then
+                      no_phase_restore_owner_tail="this is the project's tracking issue: it is never implemented directly, and its sub-issues carry the work."
+                    fi
+                    no_phase_restore_hint="${no_phase_restore_owner_label} means an orchestrator project owns this issue's plan: do not remove that label or approve this issue directly; ${no_phase_restore_owner_tail}"
+                  fi
+                fi
+                echo "::warning::Issue #${ISSUE_NUMBER} has no phase label, so /approved was skipped (reason=${no_phase_restore_reason}). ${no_phase_restore_hint}"
+              fi
+            fi
           fi
 
       - name: Install dependencies
@@ -3135,6 +3253,9 @@ jobs:
           # The default branch the sandbox git shows as `isolated-base`
           # (fun-token-multi-chain#639).
           IMPLEMENT_ISOLATED_BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          # An exact in-scope `.npmrc` may be written back when its content
+          # stays credential-free (#10863); `false` restores the block.
+          CODEX_PROJECT_DOTFILE_WRITE_ENABLED: ${{ vars.CODEX_PROJECT_DOTFILE_WRITE_ENABLED || 'true' }}
           # Required by the Fix #5 diagnostics-posting branch. Without
           # this, `[ -n "${GH_TOKEN:-}" ]` at the gh-issue-comment guard
           # is always false and the per-attempt failure diagnostics
@@ -3150,6 +3271,85 @@ jobs:
           fi
           # shellcheck source=/dev/null
           source "${IMPLEMENT_STEP_SCRIPT}"
+
+      # Heal #11014: claude_run keeps the isolation helper's stderr in
+      # ${RUNNER_TEMP}/claude-run-*/stderr-<account>.txt and logs none of it
+      # when a run crashes, so a rejected workspace transfer never reached the
+      # job log. Print the CODEX_ISOLATION lines (sanitised, capped, every line
+      # prefixed and every "##[" defanged so none can act as a workflow
+      # command). Run dirs holding claude_run's successful-transcript.jsonl
+      # marker are skipped: that attempt succeeded, so it is not a crash. The
+      # crash_detail line ends with result=<first 400 printable chars of the
+      # transcript's result event | empty | no_result_event | unavailable>, as
+      # the Q65 line in scripts/review_untrusted_sandbox.sh does. Read-only and
+      # failure-only; it never changes the job result.
+      - name: Surface Claude isolation stderr on implement failure
+        if: failure() && steps.implement_run.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          base="${RUNNER_TEMP:-/tmp}"
+          shopt -s nullglob
+          candidates=()
+          for f in "${base}"/claude-run-*/stderr-*.txt; do
+            case "${f}" in *$'\n'*) continue ;; esac
+            [ -L "${f%/*}" ] && continue
+            [ -L "${f%/*}/successful-transcript.jsonl" ] && continue
+            [ -e "${f%/*}/successful-transcript.jsonl" ] && continue
+            [ -L "${f}" ] && continue
+            [ -f "${f}" ] || continue
+            candidates+=("$(stat -c '%Y' "${f}" 2>/dev/null || echo 0) ${f}")
+          done
+          shown=0
+          if [ "${#candidates[@]}" -gt 0 ]; then
+            while IFS= read -r entry; do
+              f="${entry#* }"
+              fname="$(printf '%s' "${f##*/}" | tr -cd 'A-Za-z0-9._-')"
+              dname="${f%/*}"
+              dname="$(printf '%s' "${dname##*/}" | tr -cd 'A-Za-z0-9._-')"
+              account="${f##*/stderr-}"
+              account="${account%.txt}"
+              [[ "${account}" =~ ^[A-Za-z0-9_-]+$ ]] || account=invalid
+              count=0
+              while IFS= read -r line; do
+                line="$(printf '%s' "${line}" | tr '\t' ' ' | tr -cd '\040-\176')"
+                line="${line#"${line%%[! ]*}"}"
+                case "${line}" in '::'*) line=": :${line#::}" ;; esac
+                line="${line//'##['/'##\['}"
+                echo "CLAUDE_POOL isolation_stderr run_dir=${dname} file=${fname} line=${line:0:300}"
+                count=$((count + 1))
+              done < <(tail -c 1048576 "${f}" 2>/dev/null | grep -a -F 'CODEX_ISOLATION' | tail -n 10 || true)
+              result=no_result_event
+              transcript="${f%/*}/transcript-${account}.jsonl"
+              if [ "${account}" != invalid ] && [ -f "${transcript}" ] && [ ! -L "${transcript}" ]; then
+                result="$(python3 -I -B -c 'import json, sys
+          event = None
+          with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+              for raw in handle:
+                  try:
+                      item = json.loads(raw)
+                  except ValueError:
+                      continue
+                  if isinstance(item, dict) and item.get("type") == "result":
+                      event = item
+          if event is None:
+              print("no_result_event")
+          else:
+              text = event.get("result")
+              text = text if isinstance(text, str) else ""
+              print(" ".join(text[:400].split()) or "empty")' "${transcript}" 2>/dev/null)" || result=unavailable
+                result="$(printf '%s' "${result}" | tr '\t' ' ' | tr -cd '\040-\176')"
+                result="${result//'##['/'##\['}"
+                result="${result:0:400}"
+                [ -n "${result}" ] || result=unavailable
+              fi
+              echo "CLAUDE_POOL crash_detail role=IMPLEMENT account=${account} exit_code=unknown source=implement_workflow_step run_dir=${dname} isolation_lines=${count} result=${result}"
+              shown=$((shown + count))
+            done < <(printf '%s\n' "${candidates[@]}" | sort -rn -k1,1 | head -n 5)
+          fi
+          if [ "${shown}" -eq 0 ]; then
+            echo "CLAUDE_POOL isolation_stderr none: no CODEX_ISOLATION lines in claude-run stderr files under RUNNER_TEMP"
+          fi
+          exit 0
 
       - name: Run workspace after_run hook
         if: always() && env.SKIP_IMPLEMENT != 'true' && env.HEAL_ROUTE != 'true' && steps.implement_run.outcome != 'skipped' && env.IMPLEMENT_STAGED_SUPPORT_RUN_DIR != ''
@@ -4261,6 +4461,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          IMPLEMENT_PR_CREATE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -4336,6 +4537,49 @@ jobs:
           pr_create_attempt=1
           pr_create_max_attempts=3
           pr_create_transient_re='Something went wrong while executing your query|HTTP 50[0-4]|50[0-4] (Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)|i/o timeout|timed out|timeout awaiting|TLS handshake timeout|connection reset|connection refused|unexpected EOF|(^|[^[:alnum:]_])EOF([^[:alnum:]_]|$)'
+          # Base branch gone (#10872): a routed base (the head of a CI-triage
+          # PR) can be deleted while this run works. Confirm with one branch
+          # read (branches/<ref>, 404 only) and hand the issue off instead of
+          # failing; never retarget, because the pushed branch carries that
+          # PR's commits. The exact-ref endpoint is not used inline: the
+          # integration-ref audit bans that lookup in this workflow.
+          # Any other result returns and keeps the fail-closed path below.
+          # §14: no earlier call in this step reads the base branch; the read
+          # runs only for a non-default base (routed runs), once before the
+          # create and once more only after a `Base ref must be a branch` error.
+          pr_base_handoff_if_missing() {
+            local pr_base_stage="$1" pr_base_encoded pr_base_seen_name pr_base_reason=base_missing
+            [ -n "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH:-}" ] || return 0
+            [ -n "${PR_BASE_BRANCH:-}" ] || return 0
+            [ "${PR_BASE_BRANCH}" != "${IMPLEMENT_PR_CREATE_DEFAULT_BRANCH}" ] || return 0
+            # `+` too: a declared "Target branch:" base (e.g. release/v1+hotfix)
+            # is not narrowed by the resolver; @uri encodes it for the read.
+            [[ "${PR_BASE_BRANCH}" =~ ^[A-Za-z0-9._/+-]+$ ]] || return 0
+            [[ "${PR_BASE_BRANCH}" != *..* ]] || return 0
+            pr_base_encoded="$(jq -rn --arg r "${PR_BASE_BRANCH}" '$r|@uri')" || return 0
+            if pr_base_seen_name="$(gh api "repos/${GITHUB_REPOSITORY}/branches/${pr_base_encoded}" --jq '.name' \
+                2> "${RUNTIME_DIR}/pr_base_ref_check.err")"; then
+              # branches/<ref> follows GitHub's rename redirect: a 200 naming
+              # another branch means the old ref is gone (renamed mid-run).
+              if [ -z "${pr_base_seen_name}" ] || [ "${pr_base_seen_name}" = "${PR_BASE_BRANCH}" ]; then
+                [ "${pr_base_stage}" = preflight ] || echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_present stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
+                return 0
+              fi
+              pr_base_reason=base_renamed
+            elif ! grep -qF '(HTTP 404)' "${RUNTIME_DIR}/pr_base_ref_check.err" 2>/dev/null; then
+              pr_base_reason=""
+            fi
+            if [ -n "${pr_base_reason}" ]; then
+              echo "IMPLEMENT_PR_CREATE issue=${ISSUE_NUMBER} head=${TARGET_BRANCH} attempt=${pr_create_attempt}/${pr_create_max_attempts} outcome=handoff reason=${pr_base_reason} stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
+              echo "::warning::PR base branch ${PR_BASE_BRANCH} no longer exists; ${TARGET_BRANCH} is kept and the issue is handed to the unblock judge."
+              echo "base_missing=true" >> "$GITHUB_OUTPUT"
+              echo "base_missing_ref=${PR_BASE_BRANCH}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::warning::IMPLEMENT_PR_CREATE base check outcome=base_check_failed stage=${pr_base_stage} base=${PR_BASE_BRANCH}"
+            return 0
+          }
+          pr_base_handoff_if_missing preflight
           while ! gh pr create "${PR_CREATE_ARGS[@]}" > "${RUNTIME_DIR}/created_pr_url.txt" 2> "${RUNTIME_DIR}/created_pr_url.err"; do
             echo "PR creation failed. This may indicate a PR was created by another process during execution."
             if [ -s "${RUNTIME_DIR}/created_pr_url.err" ]; then
@@ -4410,6 +4654,11 @@ jobs:
               echo "pr_url=${EXISTING_PR}" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            # The base can also vanish between the preflight read and this
+            # create (#10872): GitHub then answers `Base ref must be a branch`.
+            if grep -qF 'Base ref must be a branch' "${RUNTIME_DIR}/created_pr_url.err" 2>/dev/null; then
+              pr_base_handoff_if_missing create_failed
+            fi
             if [ "${pr_create_attempt}" -lt "${pr_create_max_attempts}" ] \
               && grep -qiE "${pr_create_transient_re}" "${RUNTIME_DIR}/created_pr_url.err" 2>/dev/null; then
               pr_create_wait_secs=$(( pr_create_attempt * 10 ))
@@ -4433,6 +4682,62 @@ jobs:
           fi
           echo "pr_url=${PR_URL}" >> "$GITHUB_OUTPUT"
 
+      - name: Hand off issue whose PR base branch disappeared
+        if: env.SKIP_IMPLEMENT != 'true' && steps.create_pr.outputs.base_missing == 'true'
+        id: pr_base_missing_handoff
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          BASE_MISSING_REF: ${{ steps.create_pr.outputs.base_missing_ref }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+        run: |
+          # #10872: the PR base chosen at run start was deleted before the PR
+          # could be opened. Keep the pushed branch, block the issue and leave
+          # the decision to the unblock judge (same pattern as #7540).
+          set -uo pipefail
+          sup="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}"
+          source "${sup}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+          source "${sup}/label_helpers.sh" 2>/dev/null || true
+          source "${sup}/tg_helpers.sh" 2>/dev/null || true
+          base="$(printf '%s' "${BASE_MISSING_REF:-}" | tr -cd 'A-Za-z0-9._/+-')"
+          head="$(printf '%s' "${TARGET_BRANCH:-}" | tr -cd 'A-Za-z0-9._/-')"
+          run_id="$(printf '%s' "${GITHUB_RUN_ID:-}" | tr -cd '0-9')"
+          type ensure_label_exists >/dev/null 2>&1 && { ensure_label_exists "ai:blocked" "${REPO_SLUG}" || true; }
+          if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --add-label 'ai:blocked' \
+              --remove-label 'ai:implementing' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1; then
+            echo "AI_PHASE_GATE_V1 phase=implement gate=pr_base_missing outcome=label_failed issue=${ISSUE_NUMBER} base=${base:-unknown}"
+            echo "::error::Could not label #${ISSUE_NUMBER} ai:blocked after its PR base branch ${base:-unknown} disappeared."
+            exit 1
+          fi
+          # Comment only after the label landed, so a failed run does not post it twice.
+          comment_state=posted
+          body="The implementation was pushed to \`${head:-unknown}\` and kept, but the pull request could not be opened: its base branch \`${base:-unknown}\`, chosen when this run started, no longer exists. The unblock judge decides whether to close or re-issue this issue."$'\n\n'"<!-- ai:implement-base-missing:v1 base=${base:-unknown} run=${run_id} -->"
+          gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${body}" >/dev/null 2>&1 || comment_state=failed
+          if [ "${comment_state}" = failed ]; then
+            echo "::warning::Could not post the base-missing comment on #${ISSUE_NUMBER}; the issue is ai:blocked."
+          fi
+          echo "AI_PHASE_GATE_V1 phase=implement gate=pr_base_missing outcome=handed_off label=applied comment=${comment_state} issue=${ISSUE_NUMBER} base=${base:-unknown}"
+          # Without the marker comment the blocked issue has no explanation,
+          # so alert at WARNING then (as the #7540 hand-off does when incomplete).
+          tg_level=DEBUG
+          [ "${comment_state}" != failed ] || tg_level=WARNING
+          if type tg_send_tracked >/dev/null 2>&1; then
+            tg_send_tracked "${ISSUE_NUMBER}" "Implementation for #${ISSUE_NUMBER} was pushed, but its PR base ${base:-unknown} no longer exists; handed to the unblock judge (marker comment: ${comment_state})."$'\n'"Issue: ${ISSUE_URL:-}" "${tg_level}" || true
+          fi
+          # Close the implement phase in memory: the success event needs a PR
+          # URL and the failure event a failed job, so neither fires here. Fail-open.
+          if source "${sup}/memory_helpers.sh" 2>/dev/null && type memory_record_run_event >/dev/null 2>&1; then
+            memory_record_run_event --run-id "${run_id:-0}" --workflow implement --event-type phase_completed \
+              --status blocked --message "Implementation pushed; PR base branch missing, handed to the unblock judge" \
+              --issue-number "${ISSUE_NUMBER}" --actor "${GITHUB_ACTOR:-unknown}" || true
+          fi
+          exit 0
+
       - name: Record attempt journal entry (implement)
         if: always() && env.PERSIST_JOURNAL_ENABLED == 'true' && env.SKIP_IMPLEMENT != 'true'
         continue-on-error: true
@@ -4443,11 +4748,19 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           PR_OUTCOME: ${{ steps.create_pr.outcome }}
           DID_COMMIT: ${{ steps.commit_changes.outputs.did_commit }}
+          PR_BASE_MISSING: ${{ steps.create_pr.outputs.base_missing }}
+          PR_BASE_MISSING_HANDOFF_OUTCOME: ${{ steps.pr_base_missing_handoff.outcome }}
         run: |
           # Attempt journal (issue #8428, P1): gate fields from the pre-push gate's
           # final result (run2 after a repair turn, else run1); fail-open.
           outcome=fail gate=""
           [ "${PR_OUTCOME}" != success ] || outcome=ok
+          # #10872: a base-missing hand-off opens no PR, so it is not "ok":
+          # blocked when the hand-off step succeeded, fail when it did not.
+          if [ "${PR_BASE_MISSING:-}" = true ]; then
+            outcome=fail
+            [ "${PR_BASE_MISSING_HANDOFF_OUTCOME:-}" != success ] || outcome=blocked
+          fi
           # The repair loop (issue #8427, P3) can leave its final result in run3..run6.
           for g in "${RUNTIME_DIR}"/prepush_gate/run{6,5,4,3}/result.json "${RUNTIME_DIR}/prepush_gate/run2/result.json" "${RUNTIME_DIR}/prepush_gate/run1/result.json"; do
             if [ -f "${g}" ]; then gate="${g}"; break; fi
@@ -5200,7 +5513,9 @@ jobs:
           # rejection would surface), the combined codex log, codex
           # stdout, the assembled prompt, the diagnose-step outputs,
           # and the codex CLI's own ~/.codex/log directory (raw HTTP
-          # wire logs when present).
+          # wire logs when present). The Claude per-account isolation
+          # stderr files go under runtime/claude-run/, because the reason
+          # a workspace transfer was rejected is only there (#11026).
           STAGE_DIR="${RUNNER_TEMP:-/tmp}/codex-implement-failure-logs"
           rm -rf "${STAGE_DIR}"
           mkdir -p "${STAGE_DIR}/runtime" "${STAGE_DIR}/codex-home-log"
@@ -5216,6 +5531,25 @@ jobs:
               [ -f "${f}" ] && cp -f "${f}" "${STAGE_DIR}/runtime/" || true
             done
           fi
+          # Claude isolation stderr (#11026): regular files only, symlinked
+          # files and run dirs skipped, last 1 MiB each, at most 25 files.
+          (
+            mkdir -p "${STAGE_DIR}/runtime/claude-run"
+            shopt -s nullglob
+            n=0
+            for f in "${RUNNER_TEMP:-/tmp}"/claude-run-*/stderr-*.txt; do
+              case "${f}" in *$'\n'*) continue ;; esac
+              [ -L "${f%/*}" ] && continue
+              [ -L "${f}" ] && continue
+              [ -f "${f}" ] || continue
+              [ "${n}" -ge 25 ] && break
+              d="${f%/*}"
+              dname="$(printf '%s' "${d##*/}" | tr -cd 'A-Za-z0-9._-')"
+              fname="$(printf '%s' "${f##*/}" | tr -cd 'A-Za-z0-9._-')"
+              tail -c 1048576 "${f}" > "${STAGE_DIR}/runtime/claude-run/${dname}-${fname}" 2>/dev/null || true
+              n=$((n + 1))
+            done
+          ) || true
           if [ -d "${CODEX_HOME:-$HOME/.codex}/log" ]; then
             # Copy ALL files under ~/.codex/log/ — no wall-clock cutoff.
             # The job can run up to 180 min and a single Codex attempt

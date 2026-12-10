@@ -1013,6 +1013,86 @@ def implementation_pr_candidate(raw: object, item: int, repo: str, pipeline_logi
 	return result(None, "none")
 
 
+# Issue #10881: at most this many cross-referenced pull requests reach the judge.
+CROSS_REF_PRS_MAX = 20
+CROSS_REF_PR_STATES = ("OPEN", "CLOSED", "MERGED")
+_CROSS_REF_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_CROSS_REF_MERGED_AT_RE = re.compile(r"^[0-9T:.+Z-]{1,40}$")
+
+
+def cross_referenced_prs(raw: object, item: int, repo: str, pipeline_login: str) -> dict:
+	"""Pull requests on the issue's timeline, with their merge facts (no network, #10881).
+
+	Reads the same GraphQL response as implementation_pr_candidate and keeps a
+	timeline pull request only under its rule 2 trust test: base `repository`
+	and `headRepository` both `repo`, and an author who is the pipeline login
+	or has an association in IMPL_PR_TRUSTED_ASSOCIATIONS. The item itself, a
+	bad number or state, and a base ref `_safe_branch_ref` refuses are dropped.
+	Each entry is `{number, state, merged, merged_at, base_ref, merge_commit}`;
+	de-duplicated by number, at most CROSS_REF_PRS_MAX. `default_branch` is
+	the repository's `defaultBranchRef.name` from the same response, or None.
+	Any unreadable shape is `{"status": "unreadable", "prs": []}`.
+	"""
+	unreadable = {"status": "unreadable", "prs": []}
+	if isinstance(item, bool) or not isinstance(item, int) or item < 1 or not repo:
+		return unreadable
+	try:
+		repository = raw["data"]["repository"]
+		issue = repository.get("issue") or {}
+		timeline = ((issue.get("timelineItems") or {}).get("nodes")) or []
+		if not isinstance(timeline, list):
+			return unreadable
+	except (KeyError, TypeError, AttributeError):
+		return unreadable
+
+	def owner_of(value: object) -> str:
+		owner = value.get("nameWithOwner") if isinstance(value, dict) else None
+		return owner.lower() if isinstance(owner, str) else ""
+
+	prs: list[dict] = []
+	seen: set[int] = set()
+	for event in timeline:
+		source = event.get("source") if isinstance(event, dict) else None
+		if not isinstance(source, dict):
+			continue
+		if owner_of(source.get("repository")) != repo.lower() or owner_of(source.get("headRepository")) != repo.lower():
+			continue
+		number = source.get("number")
+		if isinstance(number, bool) or not isinstance(number, int) or number < 1 or number == item or number in seen:
+			continue
+		author = source.get("author")
+		login = author.get("login") if isinstance(author, dict) else None
+		trusted = (isinstance(login, str) and bool(pipeline_login) and login == pipeline_login) \
+			or source.get("authorAssociation") in IMPL_PR_TRUSTED_ASSOCIATIONS
+		if not trusted:
+			continue
+		state = source.get("state")
+		base_ref = source.get("baseRefName")
+		if state not in CROSS_REF_PR_STATES or not isinstance(base_ref, str) or not _safe_branch_ref(base_ref):
+			continue
+		merged = source.get("merged") is True
+		merged_at = source.get("mergedAt")
+		merged_at = merged_at if isinstance(merged_at, str) and _CROSS_REF_MERGED_AT_RE.fullmatch(merged_at) else None
+		commit = source.get("mergeCommit")
+		oid = commit.get("oid") if isinstance(commit, dict) else None
+		merge_commit = oid if isinstance(oid, str) and _CROSS_REF_SHA_RE.fullmatch(oid) else None
+		seen.add(number)
+		prs.append({
+			"number": number,
+			"state": state,
+			"merged": merged,
+			"merged_at": merged_at if merged else None,
+			"base_ref": base_ref,
+			"merge_commit": merge_commit if merged else None,
+		})
+		if len(prs) >= CROSS_REF_PRS_MAX:
+			break
+	default_ref = repository.get("defaultBranchRef") if isinstance(repository, dict) else None
+	default_name = default_ref.get("name") if isinstance(default_ref, dict) else None
+	default_branch = default_name if isinstance(default_name, str) and _safe_branch_ref(default_name) else None
+	return {"status": "ok", "prs": prs, "default_branch": default_branch}
+
+
 def _own_pr_status_state(context: object, pipeline_login: str) -> str:
 	"""One named commit status of an own PR: only the pipeline login's counts (#10241)."""
 	if context is None:
@@ -2181,6 +2261,12 @@ def build_parser() -> argparse.ArgumentParser:
 	own_prs_cmd.add_argument("--item", required=True, type=int)
 	own_prs_cmd.add_argument("--repo", required=True)
 	own_prs_cmd.add_argument("--pipeline-login", required=True)
+	# #10881: the issue's cross-referenced PRs with merge facts, from the same response.
+	cross_ref_cmd = sub.add_parser("cross-ref-prs")
+	cross_ref_cmd.add_argument("--graphql-file", required=True)
+	cross_ref_cmd.add_argument("--item", required=True, type=int)
+	cross_ref_cmd.add_argument("--repo", required=True)
+	cross_ref_cmd.add_argument("--pipeline-login", required=True)
 	own_guard_cmd = sub.add_parser("own-pr-guard")
 	own_guard_cmd.add_argument("--context-file", required=True)
 	own_guard_cmd.add_argument("--require-facts", action="store_true")
@@ -2221,6 +2307,12 @@ def run(argv: list[str] | None = None) -> dict:
 		except InputError:
 			return {"status": "unknown", "prs": []}
 		return own_prs_from_graphql(raw, args.item, args.repo, args.pipeline_login)
+	if args.command == "cross-ref-prs":
+		try:
+			raw = _read_json(args.graphql_file, "--graphql-file")
+		except InputError:
+			return {"status": "unreadable", "prs": []}
+		return cross_referenced_prs(raw, args.item, args.repo, args.pipeline_login)
 	if args.command == "fixup-delivered-body":
 		return fixup_delivered_body(_read_json(args.item_file, "--item-file"), args.repo, args.pipeline_login)
 	ctx = _context(_read_json(args.context_file, "--context-file"))

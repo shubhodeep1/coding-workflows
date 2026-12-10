@@ -1750,6 +1750,10 @@ if method == "POST" and endpoint.endswith("/comments"):
 		json.dump(state, open(state_path, "w"))
 		print("gh: Bad Gateway (HTTP 502)", file=sys.stderr)
 		sys.exit(1)
+	# #10881: the same-run check of a new delivers hold needs its comment id.
+	if " delivers=true -->" in f.get("body", ""):
+		state["comments"].append({"endpoint": endpoint, "body": f.get("body", ""), "id": 4321})
+		done(json.dumps({"id": 4321}))
 	state["comments"].append({"endpoint": endpoint, "body": f.get("body", "")})
 	done("{}")
 if method == "POST" and endpoint.endswith("/labels"):
@@ -1929,6 +1933,13 @@ if method == "GET" and endpoint == "repos/o/r/issues/7" and not jq:
 			sys.exit(1)
 		if os.environ.get("FAKE_GH_ITEM_RECHECK"):
 			done(os.environ["FAKE_GH_ITEM_RECHECK"])
+# #11007: the heal release wait's events read (one page, --paginate piped to jq -s).
+if method == "GET" and endpoint.startswith("repos/o/r/issues/") and "/events?" in endpoint:
+	state.setdefault("event_reads", []).append(endpoint)
+	if os.environ.get("FAKE_GH_FAIL_EVENTS"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(os.environ.get("FAKE_GH_ITEM_EVENTS", "[]"))
 if endpoint.startswith("repos/o/r/issues/"):
 	number = endpoint.rsplit("/", 1)[1]
 	issue = state["issues"].get(number, {})
@@ -2054,25 +2065,31 @@ def test_comment_post_stays_single_attempt_on_a_transient_error(tmp_path: Path) 
 
 
 def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
-	"""CONSIST-001: the helper source, the pass-through fallback and the seven wrapped reads."""
+	"""CONSIST-001: the helper source, the pass-through fallback and the listed wrapped reads."""
 	text = JUDGE.read_text(encoding="utf-8")
 	assert 'if [ -f "${SUPPORT_DIR}/scripts/gh_helpers.sh" ]; then' in text
 	assert 'source "${SUPPORT_DIR}/scripts/gh_helpers.sh" >/dev/null 2>&1 || true' in text
 	assert 'type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }' in text
-	for read in (
+	wrapped_reads = (
 		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${number}/comments?per_page=100" 2>/dev/null | jq -s \'add // []\'',
 		'gh_retry gh api user --jq \'.login\'',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item.json"',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_recheck.json"',
+		# #10881: the same-run re-check of a new delivers hold.
+		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_delivered_recheck.json"',
 		'gh_retry gh api "repos/${REPOSITORY}/actions/runs/${candidate_id}"',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${BASH_REMATCH[1]}" --jq \'(.title // "") | .[0:400]\'',
 		# #10383: the fix-up head's branch protection.
 		'gh_retry gh api "repos/${REPOSITORY}/branches/${head_uri}" --jq \'.protected\'',
-	):
+		# #11007: the heal release wait's events, only with a pending marker and no wait label.
+		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s \'add // []\'',
+	)
+	for read in wrapped_reads:
 		assert text.count(read) == 1, read
-	# The list above is exhaustive: an eighth wrapped read must be added to it
-	# and to the CONSIST-001 header comments.
-	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == 7
+	# The list above is exhaustive: a new wrapped read must be added to it
+	# and to the CONSIST-001 header comments. The count follows the list, so
+	# two branches that each add a read cannot leave a stale literal behind.
+	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == len(wrapped_reads)
 	for line in text.splitlines():
 		if "gh_retry" in line:
 			for write in ("-X POST", "-X PATCH", "-X DELETE", "/dispatches", "-f body="):
@@ -4822,10 +4839,12 @@ def test_unblock_judge_workflow_forwards_the_hold_reevaluation_switches() -> Non
 		"UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED: ${{ vars.UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED || 'true' }}",
 		"HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}",
 		"HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}",
+		"UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED: ${{ vars.UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED || 'true' }}",
 	):
 		assert line in text
 	script = JUDGE.read_text(encoding="utf-8")
 	assert '"${UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED:-true}"' in script
+	assert '"${UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED:-true}"' in script
 	assert '"${UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED:-true}"' in script
 
 
@@ -8844,3 +8863,370 @@ def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
 def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
 	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
 	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow
+
+
+# --- #10881: a pull request that delivers the item closes it ------------------
+
+DELIVERED_SHA = "c" * 40
+
+
+def _delivers_hold(ref: str = "66@main", state: str = "", comment_id: int = 321) -> dict:
+	comment = _comment("Waiting.\n\n" + ledger.hold_marker(7, "pr_on_branch", ref, state, True), BOT, "2026-10-04T11:00:00Z")
+	comment["id"] = comment_id
+	return comment
+
+
+def _delivered_pr(base: str = "main", default: str = "main", merged: bool = True) -> str:
+	# The fake gh ignores --jq, so the pull request comes already flattened.
+	return json.dumps({"number": 66, "state": "closed" if merged else "open", "merged": merged,
+		"merge_commit_sha": DELIVERED_SHA if merged else None, "merged_at": "2026-10-04T09:00:00Z" if merged else None,
+		"base_ref": base, "default_branch": default})
+
+
+def _cross_ref_source(number: int = 66, *, state: str = "MERGED", assoc: str = "OWNER", login: str = "alice",
+		head: str = "o/r", base_repo: str = "o/r", base_ref: str = "main") -> dict:
+	merged = state == "MERGED"
+	return {"number": number, "state": state, "body": "Refs #7", "merged": merged,
+		"mergedAt": "2026-10-04T09:00:00Z" if merged else None, "baseRefName": base_ref,
+		"mergeCommit": {"oid": DELIVERED_SHA} if merged else None,
+		"repository": {"nameWithOwner": base_repo}, "headRepository": {"nameWithOwner": head},
+		"author": {"login": login}, "authorAssociation": assoc}
+
+
+def _subdir(tmp_path: Path, name: str) -> Path:
+	path = tmp_path / name
+	path.mkdir(parents=True, exist_ok=True)
+	return path
+
+
+def _assert_delivered_close(result, state, hold_id: int = 321) -> None:
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=closed reason=delivered" in result.stdout, result.stdout
+	closes = [c["body"] for c in state["comments"] if "ai:unblock-hold-delivered:v1" in c["body"]]
+	assert len(closes) == 1 and DELIVERED_SHA in closes[0]
+	assert closes[0].rstrip().endswith("<!-- ai:unblock-hold-delivered:v1 item=7 pr=66 -->")
+	assert ["repos/o/r/issues/7/labels", "ai:closed"] in state["labels_added"]
+	assert any(p[0] == "repos/o/r/issues/7" and p[1].get("state") == "closed" and p[1].get("state_reason") == "completed"
+		for p in state["patched"])
+	assert not any(c["body"].startswith(("/answer", "/approved", "/reclarify")) for c in state["comments"])
+	assert state["patched"][-1][0] == f"repos/o/r/issues/comments/{hold_id}"
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true done -->")
+
+
+def test_hold_marker_round_trips_the_delivers_flag(tmp_path: Path) -> None:
+	line = ledger.hold_marker(7, "pr_on_branch", "66@main", "", True)
+	assert line == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->"
+	done = ledger.hold_marker(7, "pr_on_branch", "66@main", "done", True)
+	assert done == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true done -->"
+	holds = ledger.parse_holds([_comment(line), _comment(ledger.hold_marker(7, "item_closed", "50"))], BOT, 7)
+	assert [(h["kind"], h["state"], h["delivers"]) for h in holds] == [("pr_on_branch", "open", True), ("item_closed", "open", False)]
+	assert ledger.parse_holds([_comment(done)], BOT, 7)[0]["state"] == "done"
+	# A marker without the token keeps today's meaning.
+	assert ledger.parse_holds([_comment("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main expired -->")], BOT, 7)[0]["delivers"] is False
+	with pytest.raises(ledger.UsageError):
+		ledger.hold_marker(7, "item_closed", "50", "", True)
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	base = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main"}}
+	assert "hold_delivers" not in ledger.validate(base, decision, "o/r")
+	assert "hold_delivers" not in ledger.validate(dict(base, wait_for=dict(base["wait_for"], delivers=False)), decision, "o/r")
+	assert ledger.validate(dict(base, wait_for=dict(base["wait_for"], delivers=True)), decision, "o/r")["hold_delivers"] is True
+	for bad in ("true", 1):
+		with pytest.raises(ledger.UsageError):
+			ledger.validate(dict(base, wait_for=dict(base["wait_for"], delivers=bad)), decision, "o/r")
+	with pytest.raises(ledger.UsageError, match="only for pr_on_branch"):
+		ledger.validate({"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "item": 50, "delivers": True}}, decision, "o/r")
+	result = subprocess.run([sys.executable, str(ROOT / "scripts" / "unblock_ledger.py"), "hold-marker", "--item", "7",
+		"--kind", "pr_on_branch", "--ref", "66@main", "--delivers"], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stdout
+	assert json.loads(result.stdout)["marker"] == line
+
+
+def test_cross_referenced_prs_keeps_only_trusted_same_repository_prs(tmp_path: Path) -> None:
+	sources = [
+		_cross_ref_source(66),
+		_cross_ref_source(66),  # duplicate
+		_cross_ref_source(67, state="OPEN"),
+		_cross_ref_source(68, head="evil/r"),
+		_cross_ref_source(69, base_repo="other/r"),
+		_cross_ref_source(70, assoc="NONE"),
+		_cross_ref_source(71, assoc="NONE", login="pipeline-bot"),
+		_cross_ref_source(7),
+		_cross_ref_source(72, base_ref="bad..ref"),
+		_cross_ref_source(73, state="WEIRD"),
+	]
+	result = actions.cross_referenced_prs(_impl_pr_payload([], sources), 7, "o/r", "pipeline-bot")
+	assert result["status"] == "ok"
+	assert [pr["number"] for pr in result["prs"]] == [66, 67, 71]
+	assert result["prs"][0] == {"number": 66, "state": "MERGED", "merged": True, "merged_at": "2026-10-04T09:00:00Z",
+		"base_ref": "main", "merge_commit": DELIVERED_SHA}
+	assert result["prs"][1]["merged"] is False and result["prs"][1]["merge_commit"] is None
+	many = actions.cross_referenced_prs(_impl_pr_payload([], [_cross_ref_source(100 + n) for n in range(30)]), 7, "o/r", "")
+	assert len(many["prs"]) == actions.CROSS_REF_PRS_MAX
+	for raw in (None, {}, {"data": {"repository": {"issue": {"timelineItems": {"nodes": "x"}}}}}):
+		assert actions.cross_referenced_prs(raw, 7, "o/r", "pipeline-bot") == {"status": "unreadable", "prs": []}
+	path = tmp_path / "graphql.json"
+	path.write_text("not json", encoding="utf-8")
+	assert actions.run(["cross-ref-prs", "--graphql-file", str(path), "--item", "7", "--repo", "o/r", "--pipeline-login", "pipeline-bot"]) \
+		== {"status": "unreadable", "prs": []}
+
+
+def test_judge_context_lists_cross_referenced_prs(tmp_path: Path) -> None:
+	raw = _impl_pr_payload([], [_cross_ref_source(66), _cross_ref_source(68, head="evil/r"), _cross_ref_source(70, assoc="NONE")])
+	raw["data"]["repository"]["defaultBranchRef"] = {"name": "trunk"}
+	payload = json.dumps(raw)
+	verdict = {"verdict": "retry_budget", "reason": "r", "instructions": "i"}
+	result, state = _judge(_subdir(tmp_path, "on"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload)
+	assert result.returncode == 0, result.stderr
+	assert "op=cross_ref_prs outcome=ok count=1" in result.stdout, result.stdout
+	assert len(state["graphql"]) == 1
+	context = json.loads((tmp_path / "on" / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["cross_referenced_prs"] == [{"number": 66, "state": "MERGED", "merged": True, "merged_at": "2026-10-04T09:00:00Z",
+		"base_ref": "main", "merge_commit": DELIVERED_SHA}]
+	assert context["repository_default_branch"] == "trunk"
+	# The switch off keeps today's context.
+	result, state = _judge(_subdir(tmp_path, "off"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	context = json.loads((tmp_path / "off" / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert "cross_referenced_prs" not in context and "op=cross_ref_prs" not in result.stdout
+	assert "repository_default_branch" not in context
+
+
+def test_met_pr_on_branch_hold_that_delivers_closes_the_issue(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, comments=[_delivers_hold()], FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert result.returncode == 0, result.stderr
+	_assert_delivered_close(result, state)
+	assert "outcome=met" not in result.stdout
+
+
+@pytest.mark.parametrize("case", ["no_token", "disabled", "tracking", "managed_no_tracking", "pr_item", "base_not_default", "hold_branch_stable"])
+def test_delivered_hold_keeps_the_resume_otherwise(tmp_path: Path, case: str) -> None:
+	item, env, ref = ISSUE, {}, "66@main"
+	hold = _delivers_hold()
+	pr = _delivered_pr()
+	if case == "no_token":
+		hold = _hold_comment("pr_on_branch", "66@main")
+	elif case == "disabled":
+		env["UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED"] = "false"
+	elif case == "tracking":
+		item = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+		env["FAKE_GH_PROJECT_COMMENTS"] = _project_comments_for_item(7)
+	elif case == "managed_no_tracking":
+		# #10881 review: a managed sub-issue without a parseable tracking line
+		# still closes only by its orchestrator path.
+		item = dict(ISSUE, labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	elif case == "pr_item":
+		item = dict(ISSUE, pull_request={"url": "u"})
+	elif case == "base_not_default":
+		pr = _delivered_pr(base="develop")
+	elif case == "hold_branch_stable":
+		ref = "66@stable"
+		hold = _delivers_hold(ref)
+	result, state = _judge(tmp_path, item, comments=[hold], FAKE_GH_HOLD_PR=pr, FAKE_GH_COMPARE_STATUS="behind", **env)
+	assert result.returncode == 0, result.stderr
+	assert f"op=hold hold=pr_on_branch ref={ref} outcome=met" in result.stdout, result.stdout
+	assert "reason=delivered" not in result.stdout
+	# The resume ran: a slash command on an issue, a dispatch for a pull request.
+	assert any(c["body"].startswith("/") for c in state["comments"]) or state["dispatched"], state
+	assert not any("ai:unblock-hold-delivered:v1" in c["body"] for c in state["comments"])
+	assert not any(p[1].get("state") == "closed" for p in state["patched"])
+	# With the switch off no delivered close was tried, so the done marker
+	# drops the token and does not use up the delivers attempt.
+	token = "" if case in ("no_token", "disabled") else " delivers=true"
+	assert state["patched"][-1][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref={ref}{token} done -->")
+
+
+def test_delivers_hold_keeps_its_token_while_unmet(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, comments=[_delivers_hold()], FAKE_GH_HOLD_PR=_delivered_pr(merged=False))
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
+	assert state["patched"][0][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
+
+
+def test_delivered_close_failure_keeps_the_hold_open_and_does_not_resume(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, comments=[_delivers_hold()], FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind",
+		FAKE_GH_FAIL_CLOSE="1")
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=skip reason=close_failed" in result.stdout, result.stdout
+	assert not any(c["body"].startswith("/") for c in state["comments"])
+	assert state["patched"] == []
+	# The next run finds the trusted close comment and does not post it again.
+	posted = [c for c in state["comments"] if "ai:unblock-hold-delivered:v1" in c["body"]]
+	assert len(posted) == 1
+	again, state = _judge(_subdir(tmp_path, "again"), ISSUE, comments=[_delivers_hold(), _comment(posted[0]["body"], BOT, "2026-10-04T11:30:00Z")],
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert "outcome=closed reason=delivered" in again.stdout, again.stdout
+	assert not any("ai:unblock-hold-delivered:v1" in c["body"] for c in state["comments"])
+
+
+def test_wait_on_an_already_merged_delivering_pr_closes_on_the_same_run(tmp_path: Path) -> None:
+	verdict = {"verdict": "wait", "reason": "#66 delivered the whole plan",
+		"wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66)]))
+	result, state = _judge(_subdir(tmp_path, "trusted"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload,
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert result.returncode == 0, result.stderr
+	assert "verdict=wait op=hold hold=pr_on_branch ref=66@main outcome=held" in result.stdout, result.stdout
+	hold = state["comments"][0]["body"]
+	assert hold.rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->"
+	assert "That pull request delivers this item" in hold
+	_assert_delivered_close(result, state, hold_id=4321)
+	# A pull request that is not on the trusted cross-reference list drops the flag.
+	untrusted = json.dumps(_impl_pr_payload([], [_cross_ref_source(66, assoc="NONE")]))
+	result, state = _judge(_subdir(tmp_path, "untrusted"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=untrusted,
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert "op=hold_delivered outcome=dropped reason=pr_not_cross_referenced pr=66" in result.stdout, result.stdout
+	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main -->"
+	assert "reason=delivered" not in result.stdout
+	assert not any(p[1].get("state") == "closed" for p in state["patched"]) and state["labels_added"] == []
+	# An unmet delivers hold stays open on the posting run.
+	result, state = _judge(_subdir(tmp_path, "unmerged"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload,
+		FAKE_GH_HOLD_PR=_delivered_pr(merged=False))
+	assert "outcome=held" in result.stdout and "reason=delivered" not in result.stdout, result.stdout
+	assert state["patched"] == [] and state["labels_added"] == []
+
+
+def test_delivers_wait_reuses_a_condition_an_ordinary_hold_met() -> None:
+	# #10881 review: an ordinary hold on #66 met and resumed the item, which
+	# blocked again; a delivers wait on the same condition is still valid once.
+	ordinary_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done"), BOT, "2026-10-04T10:00:00Z")
+	holds = ledger.parse_holds([ordinary_done], BOT, 7)
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, holds=holds)
+	assert decision["holds_met"] == ["pr_on_branch:66@main"] and "holds_met_delivers" not in decision
+	wait = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main"}}
+	with pytest.raises(ledger.UsageError, match="already met"):
+		ledger.validate(wait, decision, "o/r")
+	delivers = dict(wait, wait_for=dict(wait["wait_for"], delivers=True))
+	assert ledger.validate(delivers, decision, "o/r")["hold_delivers"] is True
+	# A delivers hold that already met the condition is not offered again.
+	delivered_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done", True), BOT, "2026-10-04T11:00:00Z")
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, holds=ledger.parse_holds([ordinary_done, delivered_done], BOT, 7))
+	assert decision["holds_met_delivers"] == ["pr_on_branch:66@main"]
+	with pytest.raises(ledger.UsageError, match="already met"):
+		ledger.validate(delivers, decision, "o/r")
+
+
+def test_delivers_drop_names_the_cause_when_there_is_no_list(tmp_path: Path) -> None:
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66)]))
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(merged=False),
+		UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED="false")
+	assert "op=hold_delivered outcome=dropped reason=disabled pr=66" in result.stdout, result.stdout
+	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main -->"
+
+
+def test_dropped_delivers_on_an_already_met_condition_posts_no_hold(tmp_path: Path) -> None:
+	# #10881 review: validate() lets a delivers wait reuse a condition an
+	# ordinary hold met; when the shell drops the flag, an ordinary hold on that
+	# met condition would resume the item again, so the hold is posted already
+	# expired: its marker throttles the scan and counts toward the hold cap.
+	ordinary_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done"), BOT, "2026-10-04T10:00:00Z")
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	untrusted = json.dumps(_impl_pr_payload([], [_cross_ref_source(66, assoc="NONE")]))
+	result, state = _judge(tmp_path, ISSUE, comments=[ordinary_done], verdict=verdict, FAKE_GH_GRAPHQL=untrusted,
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert result.returncode == 0, result.stderr
+	assert "op=hold_delivered outcome=dropped reason=pr_not_cross_referenced pr=66" in result.stdout, result.stdout
+	assert "op=hold_delivered ref=66@main outcome=skip reason=condition_already_met" in result.stdout, result.stdout
+	holds = [c["body"] for c in state["comments"] if "ai:unblock-wait:v1" in c["body"]]
+	assert len(holds) == 1, state["comments"]
+	assert holds[0].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main expired -->"
+	assert ledger.parse_holds([_comment(holds[0])], BOT, 7)[0]["state"] == "expired"
+	assert not any(c["body"].startswith("/") for c in state["comments"])
+	assert "reason=record_failed" not in result.stdout
+
+
+def test_same_run_delivers_hold_expires_when_the_item_changed(tmp_path: Path) -> None:
+	# #10881 review: a fresh read that shows the block gone ends the new hold,
+	# so a later run cannot close the item on a verdict given for the old state.
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66)]))
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(),
+		FAKE_GH_COMPARE_STATUS="behind", FAKE_GH_ITEM_RECHECK=json.dumps(dict(ISSUE, labels=[])))
+	assert result.returncode == 0, result.stderr
+	assert "outcome=skip reason=block_state_changed_or_unavailable" in result.stdout, result.stdout
+	assert "reason=delivered" not in result.stdout
+	assert state["labels_added"] == [] and not any(p[1].get("state") == "closed" for p in state["patched"])
+	assert state["patched"][-1][0] == "repos/o/r/issues/comments/4321"
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true expired -->")
+	# A failed read keeps the hold open for the next run.
+	result, state = _judge(_subdir(tmp_path, "failed"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(),
+		FAKE_GH_COMPARE_STATUS="behind", FAKE_GH_FAIL_ITEM_RECHECK="1")
+	assert "outcome=skip reason=block_state_changed_or_unavailable" in result.stdout, result.stdout
+	assert state["patched"] == []
+
+
+# --- issue #11007: a pending heal release wait is not judged -----------------
+
+HEAL_WAIT_OPERATOR_VERDICT = {"verdict": "operator_step", "reason": "r", "instructions": "gate it",
+	"placeholder": "NIGHTLY_TOKEN_UNSET_OPERATOR_STEP", "operator_instructions": "set the secret"}
+
+
+def _heal_wait_marker(since: str = "2026-10-03T12:00:00Z", login: str = BOT, phase: str = "implement") -> dict:
+	payload = {"kind": "release", "repo": "shubhodeep1/coding-workflows", "fix_sha": "f" * 40, "phase": phase,
+		"pin": "a" * 40, "since": since, "source": "heal_already_fixed"}
+	body = f"Waiting on release: fix `{'f' * 12}` is on `stable`.\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+	return _comment(body, login, since)
+
+
+def _heal_wait_item(*labels: str) -> dict:
+	return dict(ISSUE, labels=[{"name": name} for name in labels])
+
+
+def _assert_nothing_written(state: dict) -> None:
+	assert state["created"] == [] and state["comments"] == []
+	assert state["labels_added"] == [] and state["labels_removed"] == [] and state["patched"] == []
+
+
+def test_pending_heal_release_wait_gets_no_operator_step(tmp_path: Path) -> None:
+	# fun-token-multi-chain #994-#996: ai:needs-human on a heal park whose pin lacks the fix.
+	item = _heal_wait_item("ai:needs-human", "ai:waiting-on-dependency")
+	result, state = _judge(tmp_path, item, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "UNBLOCK_JUDGE item=7 op=heal_release_wait outcome=skip reason=pending phase=implement" in result.stdout
+	assert "verdict=operator_step" not in result.stdout
+	_assert_nothing_written(state)
+	# The wait label is on: no events read.
+	assert state.get("event_reads", []) == []
+
+
+def test_heal_release_wait_released_label_keeps_todays_judge(tmp_path: Path) -> None:
+	events = [
+		{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": BOT}, "created_at": "2026-10-03T12:00:05Z"},
+		{"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "alice"}, "created_at": "2026-10-04T08:00:00Z"},
+	]
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT,
+		FAKE_GH_ITEM_EVENTS=json.dumps(events))
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=judge reason=released" in result.stdout
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
+	assert state["event_reads"] == ["repos/o/r/issues/7/events?per_page=100"]
+
+
+def test_heal_release_wait_without_label_or_removal_is_skipped(tmp_path: Path) -> None:
+	# The park's label add failed: no removal event, so the wait still holds.
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=skip reason=pending phase=implement" in result.stdout
+	assert len(state["event_reads"]) == 1
+	_assert_nothing_written(state)
+
+
+def test_heal_release_wait_unreadable_events_skip(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT, FAKE_GH_FAIL_EVENTS="1")
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=skip reason=events_unavailable phase=implement" in result.stdout
+	_assert_nothing_written(state)
+
+
+@pytest.mark.parametrize("comments", [
+	# Older than DEPENDENCY_WAIT_ESCALATE_DAYS (default 7): today's behaviour (#11007 Q1=A).
+	[_heal_wait_marker(since="2026-09-20T12:00:00Z")],
+	# A forged marker from another login.
+	[_heal_wait_marker(login="mallory")],
+	# A later trusted /approved hands the wait off.
+	[_heal_wait_marker(), _comment("/approved", BOT, "2026-10-04T09:00:00Z")],
+])
+def test_heal_release_wait_ended_or_untrusted_keeps_todays_judge(tmp_path: Path, comments: list) -> None:
+	item = _heal_wait_item("ai:blocked", "ai:waiting-on-dependency")
+	result, state = _judge(tmp_path, item, comments, verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait" not in result.stdout
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
+	assert state.get("event_reads", []) == []
