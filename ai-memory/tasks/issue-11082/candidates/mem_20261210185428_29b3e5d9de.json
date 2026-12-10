@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Once the pipeline verifies a cancellation and closes the item `not_planned`, how should the project's state machine and completion reporting count it? Today an owner's `not_planned` close lets the wave advance, but the completion comment and alert still report it as a blocking failure (`any_failed_blocking=true`) and the snapshot shows it as failed.\nChoices:\nA) Reuse the existing handling exactly, with no change to `orchestrate_lib.py`. The wave advances, and the completion comment and alert still report the cancelled phase as a blocking failure, the same as any owner `not_planned` close. (RECOMMENDED)\nB) Count a verified cancellation as non-blocking. Extend the existing `closed_as_delivered` check so a `not_planned` close carrying the pipeline's signed cancellation marker clears `any_failed_blocking`. `any_failed` and the other gates stay as they are. This changes the poller and needs its own contract tests.\nC) Count every owner `not_planned` close (pipeline-cancelled or not) as non-blocking in the completion comment and alert. This changes existing behaviour for all projects.",
+  "fingerprint": "959f4ddc60415e5302c4cefd9d42be00c7208dc89609a1d9cd9c2872d2ca5422",
+  "lineage": {
+    "issue_number": 11082,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48620934831",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48620934831",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261210185428_29b3e5d9de",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11082,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48620934831"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11082 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-10T18:54:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
