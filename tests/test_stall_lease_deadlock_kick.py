@@ -284,6 +284,12 @@ NONE_CASES = {
 		"checks_incomplete",
 		"final_ci_deferred",
 	),
+	# The wait's own dispatch attempt failed: no second attempt this pass.
+	"wait_dispatch_failed": (
+		{"PR_FINAL_CI_OUTCOME": "dispatch_failed", "PR_CHECKS_RUNS_READ": "true", "PR_CHECKS_RUNS_RAW_JSON": NO_RUNS},
+		"checks_incomplete",
+		"final_ci_dispatch_failed",
+	),
 	"head_ref_unavailable": ({"HEAD_REF": ""}, "checks_incomplete", "head_ref_unavailable"),
 	"base_sync_failed_in_freshness": ({"PR_BASE_FRESH_UPDATE_OUTCOME": "failed"}, "base_not_fresh", "base_sync_failed"),
 	"freshness_unknown": ({"PR_BASE_FRESHNESS_OUTCOME": "unknown"}, "base_not_fresh", "freshness_unknown"),

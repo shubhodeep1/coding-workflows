@@ -6739,7 +6739,8 @@ _merge_lease_deadlock_log()
 #      on this head (the arm resets PR_FINAL_CI_OUTCOME before that wait):
 #      dispatched none/final_ci_in_flight 0 (never a second dispatch);
 #      deferred after a lease-gated CI-wiring update base_sync/ci_wiring_behind 0;
-#      any other deferral none/final_ci_deferred 1
+#      any other deferral none/final_ci_deferred 1;
+#      dispatch_failed none/final_ci_dispatch_failed 1 (no second attempt)
 #   4. final-CI runs (PR_FINAL_CI_JQ_DECISION_DEF): read_failed none/runs_unavailable 1;
 #      in flight none/final_ci_in_flight 0; success none/final_ci_run_without_status 1;
 #      failure none/final_ci_failed 1 (the final-CI hand-back owns a red head)
@@ -6827,6 +6828,14 @@ _merge_lease_deadlock_kick()
 				return 0
 			fi
 			MERGE_LEASE_DEADLOCK_REASON="final_ci_deferred"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 1
+			;;
+		dispatch_failed)
+			# The wait already tried this head; a lost success response may
+			# have started a run, so never try again this pass ("One
+			# attempt" in _pr_ensure_final_ci). Counted, as before.
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_dispatch_failed"
 			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
 			return 1
 			;;
