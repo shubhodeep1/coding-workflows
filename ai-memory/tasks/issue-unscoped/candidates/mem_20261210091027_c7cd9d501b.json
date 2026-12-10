@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `assert len(workflow.encode()) < 480_000` check in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails with 482042 < 480000 on the expanded implement.yml text, so tests-system-python (28), tests-heal-plan-and-validation and the lint aggregate are red.\n  WHY: The extra bytes come from the CI base (f40b89e4), not from this PR, which touches neither implement.yml nor its step scripts. The issue is inherited and out of scope. Both reviewers rated it NIT, which is mapped to low here, so there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails with \"assert 482042 < 480000\" on head 93bd29d2, which turns tests-system-python (28), tests-heal-plan-and-validation and the lint aggregate red.\n  WHY: The measured text is implement.yml with its moved step bodies put back inline. This PR does not touch it, so the extra bytes come from the CI base (f40b89e4). It is inherited and out of scope, and the fix is to move `run:` bodies into scripts/ on the base branch (\u00a724).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: The 480,000-byte guard on the expanded implement.yml text is breached (482,042 bytes) on this head.\n  WHY: The assertion fails on every CI run of tests-system-python and tests-heal-plan-and-validation and propagates to the lint aggregate. The bytes come from the base branch, not from any file in this PR's diff or file grant.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eac7423d76432f6904a8f5fa4d2329bf3daa367d48f80758dc4766f13e495031",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10937,
+    "run_id": "48505539379",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48505539379",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210091027_c7cd9d501b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10937,
+    "run_id": "48505539379"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T09:10:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
