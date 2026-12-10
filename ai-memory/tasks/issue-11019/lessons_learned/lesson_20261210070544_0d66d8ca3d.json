@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-10T07:05:44Z",
+  "issue_number": 11019,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/orchestrate_poll.yml:869; cited_path=.github/workflows/orchestrate_poll.yml; files_touched=agents.d/10805-web-egress-p3-opencode-fetch.md, changelog.d/10805-web-egress-p3-opencode-fetch.md, scripts/review_run_reviewers.sh, scripts/review_untrusted_sandbox.sh, scripts/write_opencode_config.sh, tests/test_write_opencode_config.py.",
+  "phase": "review_autofix",
+  "pr_number": 11023,
+  "record_id": "lesson_20261210070544_0d66d8ca3d",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/orchestrate_poll.yml",
+    "agents.d/10805-web-egress-p3-opencode-fetch.md",
+    "changelog.d/10805-web-egress-p3-opencode-fetch.md",
+    "scripts/review_run_reviewers.sh",
+    "scripts/review_untrusted_sandbox.sh",
+    "scripts/write_opencode_config.sh",
+    "tests/test_write_opencode_config.py"
+  ]
+}
