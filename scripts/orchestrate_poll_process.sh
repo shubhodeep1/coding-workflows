@@ -29394,6 +29394,68 @@ _stall_merge_lease_label_age_minutes()
   printf '%s\n' "${_smla_age}"
 }
 
+# _stall_merge_lease_queue_progress_minutes <base> — whole minutes since the
+# newest merge into <base> (issue #11057: a deep but moving merge-lease queue
+# is not a stall). The signal is the newest `merged_at` among the 20 most
+# recently updated closed PRs on <base>; every merge into the base goes
+# through refs/merge-lease/<base>, so a recent merge means the lease queue is
+# moving. Runs only from _stall_pr_ai_hold_reason, only when a lease-labelled
+# PR's label is older than STALL_MERGE_LEASE_WAIT_MAX_MINUTES.
+# The newest merge epoch (`none` when the list holds no merge, `error` on any
+# gh / jq / shape failure) is cached per base in the per-process file
+# _STALL_MERGE_LEASE_QUEUE_PROGRESS_CACHE_FILE (created with mktemp below,
+# because the hold check runs in $(...) subshells), so the read happens at
+# most once per base per poller process, including failed reads: ~40 waiters
+# on one base must not make ~40 failing gh_retry calls in one cycle (§14).
+# The next poller process reads again. The age is recomputed on every call.
+# Prints the minutes (clamped at 0) and returns 0; returns 1 when the list
+# holds no merge; returns 2 on a read error, a base outside
+# ^[A-Za-z0-9._/-]+$ or containing `..`, no repository, or no clock.
+_stall_merge_lease_queue_progress_minutes()
+{
+  local _smqp_base="${1:-}"
+  [ -n "${_smqp_base}" ] && [[ "${_smqp_base}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${_smqp_base}" != *..* ]] || return 2
+  [[ "${GITHUB_REPOSITORY:-}" =~ ^[^/]+/[^/]+$ ]] || return 2
+  local _smqp_cache="${_STALL_MERGE_LEASE_QUEUE_PROGRESS_CACHE_FILE:-}" _smqp_epoch=""
+  if [ -n "${_smqp_cache}" ] && [ -f "${_smqp_cache}" ]; then
+    _smqp_epoch="$(awk -F'\t' -v b="${_smqp_base}" '$1 == b { v = $2 } END { if (v != "") print v }' "${_smqp_cache}" 2>/dev/null || true)"
+  fi
+  if [ -z "${_smqp_epoch}" ]; then
+    local _smqp_resp="" _smqp_rc=0
+    # §14 audit: no existing poller call lists recent merges per base.
+    # _fetch_linked_pr_status_graphql returns per-issue linked-PR state and
+    # the pulls/<n> reads are per PR. This list read runs at most once per
+    # base per poller process (cached above, errors included). The base is a
+    # query parameter (-X GET -f), never part of the URL path.
+    _smqp_resp="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
+      -f state=closed -f base="${_smqp_base}" -f sort=updated -f direction=desc -f per_page=20 2>/dev/null)" || _smqp_rc=$?
+    if [ "${_smqp_rc}" -eq 0 ] && [ -n "${_smqp_resp}" ]; then
+      _smqp_epoch="$(printf '%s' "${_smqp_resp}" | jq -r '
+        if type != "array" then error("shape")
+        else
+          [.[]
+            | select(type == "object")
+            | (.merged_at // "") | select(type == "string" and . != "")
+            | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty)]
+          | if length == 0 then "none" else (max | floor | tostring) end
+        end
+      ' 2>/dev/null)" || _smqp_epoch=""
+    fi
+    [[ "${_smqp_epoch}" =~ ^([0-9]+|none)$ ]] || _smqp_epoch="error"
+    if [ -n "${_smqp_cache}" ]; then
+      printf '%s\t%s\n' "${_smqp_base}" "${_smqp_epoch}" >> "${_smqp_cache}" 2>/dev/null || true
+    fi
+  fi
+  [ "${_smqp_epoch}" != "none" ] || return 1
+  [[ "${_smqp_epoch}" =~ ^[0-9]+$ ]] || return 2
+  local _smqp_now="" _smqp_age=0
+  _smqp_now="$(date -u +%s 2>/dev/null || echo "")"
+  [[ "${_smqp_now}" =~ ^[0-9]+$ ]] || return 2
+  _smqp_age=$(( (10#${_smqp_now} - 10#${_smqp_epoch}) / 60 ))
+  [ "${_smqp_age}" -ge 0 ] || _smqp_age=0
+  printf '%s\n' "${_smqp_age}"
+}
+
 # _stall_pr_ai_hold_reason <pr_json> — owner hold on a PR (PR #9750).
 # Prints `draft` when the PR is a draft, `skip_ai_title` when its title holds
 # the `[skip ai]` marker (the same substring match as the review gate in
@@ -29447,6 +29509,22 @@ _stall_merge_lease_label_age_minutes()
 # guard refuses (check_unavailable) whenever the label-age read fails. The
 # review-blocked arm passes `0`, so neither backstop fires there. Without the second argument (the conflict sweep) output is exactly
 # as before.
+# Queue-progress extension (issue #11057): when a readable label age passes
+# the maximum, the hold is kept while the lease queue for the PR's base
+# (.base.ref / .base_ref / .baseRefName) is moving: the newest merge into the
+# base (_stall_merge_lease_queue_progress_minutes, one REST read per base per
+# poller process) is at most STALL_MERGE_LEASE_QUEUE_STALL_MINUTES (default
+# 360; `0` turns the extension off) ago. Keeping it logs one
+# `STALL_MERGE_LEASE_HOLD_KEPT pr=<n> label_age_minutes=<a> queue_progress_minutes=<q> max_minutes=<x>`
+# line per PR per process (marker file _STALL_MERGE_LEASE_KEPT_LOG_FILE).
+# Past STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES (default 10080, 7 days; a
+# value at or below the maximum turns the extension off) the hold lapses
+# even when the queue moves, so a PR the lease never picks up still
+# surfaces. A stalled queue, a list with no merge, a progress read error,
+# no base or a missing helper lapse as before. The `unknown` / `read_error`
+# backstops never read progress. The lapse line ends with
+# `queue_progress_minutes=<q|unknown>` (<q> only when progress was read and
+# is older than the threshold).
 _stall_pr_ai_hold_reason()
 {
   local _spahr_json="$1"
@@ -29468,16 +29546,20 @@ _stall_pr_ai_hold_reason()
                 end] | index($lease_label)) != null then "lease" else "" end),
         ((.number // "") | tostring | gsub("[^0-9]"; "")),
         ((.updated_at // .updatedAt // "")
-          | if type == "string" and . != "" then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring) catch "") else "" end) ]
+          | if type == "string" and . != "" then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring) catch "") else "" end),
+        ((if (.base | type) == "object" then (.base.ref // "") else "" end) as $base_obj_ref
+          | (if ($base_obj_ref | type) == "string" and $base_obj_ref != "" then $base_obj_ref else (.base_ref // .baseRefName // "") end)
+          | if type == "string" then gsub("[\r\n]"; "") else "" end) ]
     | join("\n")
   ' 2>/dev/null)" || return 0
   [ -n "${_spahr_fields}" ] || return 0
-  local _spahr_draft _spahr_title _spahr_lease _spahr_number _spahr_updated
+  local _spahr_draft _spahr_title _spahr_lease _spahr_number _spahr_updated _spahr_base
   _spahr_draft="$(printf '%s\n' "${_spahr_fields}" | sed -n '1p')"
   _spahr_title="$(printf '%s\n' "${_spahr_fields}" | sed -n '2p')"
   _spahr_lease="$(printf '%s\n' "${_spahr_fields}" | sed -n '3p')"
   _spahr_number="$(printf '%s\n' "${_spahr_fields}" | sed -n '4p')"
   _spahr_updated="$(printf '%s\n' "${_spahr_fields}" | sed -n '5p')"
+  _spahr_base="$(printf '%s\n' "${_spahr_fields}" | sed -n '6p')"
   if [ "${_spahr_draft}" = "draft" ]; then
     printf 'draft\n'
   elif [[ "${_spahr_title}" == *"[skip ai]"* ]]; then
@@ -29509,6 +29591,43 @@ _stall_pr_ai_hold_reason()
         fi
       fi
     fi
+    # Queue-progress extension (issue #11057): a readable label age past the
+    # maximum keeps the hold while the lease queue for the base is moving,
+    # up to the hard cap. Any failed read or missing input lapses as before.
+    local _spahr_queue_progress="unknown"
+    if [[ "${_spahr_label_age}" =~ ^[0-9]+$ ]] && [ "${_spahr_label_age}" -gt "${_spahr_max}" ]; then
+      local _spahr_queue_stall="${STALL_MERGE_LEASE_QUEUE_STALL_MINUTES:-360}"
+      if ! [[ "${_spahr_queue_stall}" =~ ^[0-9]+$ ]]; then
+        echo "::warning::STALL_MERGE_LEASE_QUEUE_STALL_MINUTES is not a non-negative integer; using 360." >&2
+        _spahr_queue_stall=360
+      fi
+      local _spahr_hard_max="${STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES:-10080}"
+      if ! [[ "${_spahr_hard_max}" =~ ^[0-9]+$ ]]; then
+        echo "::warning::STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES is not a non-negative integer; using 10080." >&2
+        _spahr_hard_max=10080
+      fi
+      if [ "${_spahr_queue_stall}" -gt 0 ] && [ "${_spahr_hard_max}" -gt "${_spahr_max}" ] \
+        && [ "${_spahr_label_age}" -le "${_spahr_hard_max}" ] && [ -n "${_spahr_base}" ] \
+        && type _stall_merge_lease_queue_progress_minutes >/dev/null 2>&1; then
+        local _spahr_progress=""
+        _spahr_progress="$(_stall_merge_lease_queue_progress_minutes "${_spahr_base}" 2>/dev/null)" || _spahr_progress=""
+        if [[ "${_spahr_progress}" =~ ^[0-9]+$ ]]; then
+          if [ "${_spahr_progress}" -le "${_spahr_queue_stall}" ]; then
+            local _spahr_kept_file="${_STALL_MERGE_LEASE_KEPT_LOG_FILE:-}"
+            local _spahr_kept_key="${_spahr_number:-}"
+            # No PR number: skip the dedupe rather than share one `unknown` key.
+            [ -n "${_spahr_kept_key}" ] || _spahr_kept_file=""
+            if [ -z "${_spahr_kept_file}" ] || ! grep -qxF "${_spahr_kept_key}" "${_spahr_kept_file}" 2>/dev/null; then
+              [ -z "${_spahr_kept_file}" ] || printf '%s\n' "${_spahr_kept_key}" >> "${_spahr_kept_file}" 2>/dev/null || true
+              echo "STALL_MERGE_LEASE_HOLD_KEPT pr=${_spahr_number:-unknown} label_age_minutes=${_spahr_label_age} queue_progress_minutes=${_spahr_progress} max_minutes=${_spahr_max}" >&2
+            fi
+            printf 'merge_lease_wait\n'
+            return 0
+          fi
+          _spahr_queue_progress="${_spahr_progress}"
+        fi
+      fi
+    fi
     if [ "${_spahr_label_age}" = "unknown" ] || [ "${_spahr_label_age}" = "read_error" ] || { [[ "${_spahr_label_age}" =~ ^[0-9]+$ ]] && [ "${_spahr_label_age}" -gt "${_spahr_max}" ]; }; then
       local _spahr_lapse_file="${_STALL_MERGE_LEASE_LAPSE_LOG_FILE:-}"
       local _spahr_lapse_key="${_spahr_number:-}"
@@ -29516,7 +29635,7 @@ _stall_pr_ai_hold_reason()
       [ -n "${_spahr_lapse_key}" ] || _spahr_lapse_file=""
       if [ -z "${_spahr_lapse_file}" ] || ! grep -qxF "${_spahr_lapse_key}" "${_spahr_lapse_file}" 2>/dev/null; then
         [ -z "${_spahr_lapse_file}" ] || printf '%s\n' "${_spahr_lapse_key}" >> "${_spahr_lapse_file}" 2>/dev/null || true
-        echo "STALL_MERGE_LEASE_HOLD_LAPSED pr=${_spahr_number:-unknown} label_age_minutes=${_spahr_label_age} max_minutes=${_spahr_max}" >&2
+        echo "STALL_MERGE_LEASE_HOLD_LAPSED pr=${_spahr_number:-unknown} label_age_minutes=${_spahr_label_age} max_minutes=${_spahr_max} queue_progress_minutes=${_spahr_queue_progress}" >&2
       fi
       return 0
     fi
@@ -29538,6 +29657,18 @@ fi
 # failure, in which case every hold check reads the label age again.
 if [ -z "${_STALL_MERGE_LEASE_AGE_CACHE_FILE:-}" ]; then
   _STALL_MERGE_LEASE_AGE_CACHE_FILE="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stall_merge_lease_age.XXXXXX" 2>/dev/null || true)"
+fi
+# Per-process cache of the newest merge epoch per base for
+# _stall_merge_lease_queue_progress_minutes (issue #11057, §14: at most one
+# REST list read per base per poller process, errors included). Same mktemp
+# pattern; empty on failure, in which case every check reads again.
+if [ -z "${_STALL_MERGE_LEASE_QUEUE_PROGRESS_CACHE_FILE:-}" ]; then
+  _STALL_MERGE_LEASE_QUEUE_PROGRESS_CACHE_FILE="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stall_merge_lease_queue.XXXXXX" 2>/dev/null || true)"
+fi
+# Per-process dedupe marker for STALL_MERGE_LEASE_HOLD_KEPT (issue #11057).
+# Empty on failure, in which case the kept line is logged on every check.
+if [ -z "${_STALL_MERGE_LEASE_KEPT_LOG_FILE:-}" ]; then
+  _STALL_MERGE_LEASE_KEPT_LOG_FILE="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stall_merge_lease_kept.XXXXXX" 2>/dev/null || true)"
 fi
 
 # _pr_json_closes_issue — conservative closing-keyword check used only
