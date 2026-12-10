@@ -1634,7 +1634,7 @@ _pr_final_ci_delta_foreign_rerun()
 	echo "REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN pr=${foreign_pr} head=${foreign_sha} run=${final_ci_foreign_id:-none} outcome=skip reason=${final_ci_foreign_skip}"
 	case "${final_ci_foreign_skip}" in
 		refused|read_failed|helper_failed)
-			echo "::warning::The deferred re-run of failed delta final CI run ${final_ci_foreign_id} for PR #${foreign_pr} was not sent (${final_ci_foreign_skip}); the full run is used instead."
+			echo "::warning::The deferred re-run of failed delta final CI run ${final_ci_foreign_id} for PR #${foreign_pr} was not sent (${final_ci_foreign_skip}); the head falls back to the full-run path (_pr_ensure_final_ci dispatches the full run; the merge-lease check revokes the head with final_ci_failed)."
 			;;
 	esac
 	return 1

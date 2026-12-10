@@ -3090,6 +3090,14 @@ def _count_calls(calls: list[list[str]], fragment: str) -> int:
 		f"rerun tests=1 base_run={FOREIGN_BASE_RUN}"),
 	({"base_jobs": [_test_job("tests-system-python (10)", 30, "skipped", ()), _test_job("tests-system-python (3)", 31, "success", ())],
 		"delta_base": True}, {}, "", None, f"rerun tests=1 base_run={FOREIGN_BASE_RUN}"),
+	# A delta push base whose `tests-main-delta` asked for the full suite
+	# (full_required=true: every gated full-suite job ran) vouches like a full
+	# run, with no log read, even though its `-q` logs name no passing test.
+	({"base_jobs": [_test_job(f"{family} (1)", 50 + index, "success", ())
+		for index, family in enumerate(_rerun_module().DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES)]
+		+ [_test_job("tests-system-python (10)", 31, "success", ())],
+		"delta_base": True, "base_log": _pytest_pass_log("tests/test_other.py::test_something_else")}, {}, "", None,
+		f"rerun tests=1 base_run={FOREIGN_BASE_RUN}"),
 	# A script-runner `PASS <name>` line vouches for a bare failing id.
 	({"pr_tests": (), "delta_base": True, "base_log": "2026-12-01T23:10:00.0000000Z PASS test_untouched_on_this_pr\n"},
 		{f"repos/{INFRA_REPO}/actions/jobs/11/logs": {"raw": "2026-12-02T00:00:03.0000000Z FAIL test_untouched_on_this_pr: boom\n"}},
@@ -3369,3 +3377,19 @@ def test_merge_lease_eligibility_sends_the_deferred_rerun_before_revoking() -> N
 	body = body[:body.index("\n}\n")]
 	call = body.index('_pr_final_ci_delta_foreign_rerun "${elig_repo}" "${elig_pr}" "${elig_head}" "${PR_CHECKS_RUNS_RAW_JSON}"')
 	assert call < body.index('MERGE_LEASE_INELIGIBLE_REASON="final_ci_failed"')
+
+
+def test_delta_foreign_full_suite_families_match_the_gated_ci_jobs() -> None:
+	# Issue #10925: the families whose all-ran shape marks a full_required base
+	# run are exactly the jobs ci.yml gates on tests-main-delta's full_required.
+	import re as _re
+	text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+	gated: list[str] = []
+	job = ""
+	for line in text.split("\n"):
+		found = _re.match(r"^  ([A-Za-z0-9_-]+):$", line)
+		if found:
+			job = found.group(1)
+		elif line.startswith("    if:") and "needs.tests-main-delta.outputs.full_required == 'true'" in line:
+			gated.append(job)
+	assert sorted(gated) == sorted(_rerun_module().DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES)

@@ -1868,8 +1868,10 @@ def classify_delta_own_cli(argv: list[str]) -> int:
 #      newest one is used, and it must have concluded `success` (`base_red`:
 #      a red or missing base keeps the full run).
 #   2. Full-suite base: when that run is scheduled, or no job of the delta
-#      selection (DELTA_FOREIGN_DELTA_JOB_PREFIX) ran in it, it ran the full
-#      suite, which runs every test file (tests/test_ci_wires_every_test_file.py).
+#      selection (DELTA_FOREIGN_DELTA_JOB_PREFIX) ran in it, or the delta job
+#      asked for the full suite (`full_required=true`: every job of
+#      DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES ran in the same run), it ran the
+#      full suite, which runs every test file (tests/test_ci_wires_every_test_file.py).
 #      Its CI pytest calls use `-q`, which names no passing test, so its green
 #      result is the evidence: every non-skipped job must have succeeded
 #      (`base_red_for_test`) and at least one must have run
@@ -1910,6 +1912,13 @@ def classify_delta_own_cli(argv: list[str]) -> int:
 # sync with scripts/review_final_ci_failed.sh.
 DELTA_FOREIGN_MAX_BASE_LOGS = 4
 DELTA_FOREIGN_DELTA_JOB_PREFIX = "tests-main-delta"
+# The test jobs ci.yml gates on `needs.tests-main-delta.outputs.full_required
+# == 'true'` on a push to main (check 2): when every one of them ran, the delta
+# job asked for the full suite and the run is a full-suite run. A family
+# missing from a run (renamed or removed) keeps the log path (the safe side).
+DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES = ("tests-hooks-and-orchestrator", "tests-heal-plan-and-validation",
+	"tests-promote-stall-and-review", "tests-release-and-log-analysis", "orchestrate-poll",
+	"tests-system-python", "tests-sandbox-python")
 DELTA_FOREIGN_READ_START_LIMIT_SECONDS = 80
 DELTA_FOREIGN_RERUN_NOTICE = ("The delta final CI run for PR #{number} failed only on tests that pass on its "
 	"base branch; the next final-CI check re-runs its failed jobs once instead of dispatching the full suite.")
@@ -2024,8 +2033,10 @@ def classify_delta_foreign(repo: str, run_id: int, pr: int, changed_files: int, 
 		if heal is None:
 			return "full_run reason=read_failed"
 		total = 0
+		ran_families = {_job_family(job["name"]) for job in ran_jobs}
 		full_suite = base_info.get("event") == "schedule" \
-			or not any(job["name"].startswith(DELTA_FOREIGN_DELTA_JOB_PREFIX) for job in ran_jobs)
+			or not any(job["name"].startswith(DELTA_FOREIGN_DELTA_JOB_PREFIX) for job in ran_jobs) \
+			or all(family in ran_families for family in DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES)
 		if full_suite:
 			# Check 2: a green full-suite run vouches for every test it runs.
 			if not ran_jobs:
