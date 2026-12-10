@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: B\nQ3: A\n\nRATIONALE:\nQ1: Options A and C need the \"Failed steps:\" block from run 48548732123. That block isn't in the issue, in GITHUB FACTS or in the repository, and this phase can't read Actions logs, so the data-provision guard rules both out. B is the fallback that works with what is available. The cause can't be derived or synthesized: `scripts/stable_e2e_step_deep_verify.sh` has four separate `DEEP_PASS=false` sites (lines 67, 193, 213 and 249), and nothing in the repo says which one fired. So this round is reframed as a diagnostics fix, and the \"remove the cause\" constraint is waived for this round only. Generation 3 of this lineage then gets a report that names the failing phase and step.\nQ2: A clarify answer can't widen the heal scope. `scripts/files_touched_scope_guard.py` `run_heal_plan_scope_gate` (lines 1608-1710) approves a heal plan only inside the paths of the intake's `ai:workflow-heal-scope:v1` marker, and holds on `heal_scope_plan_out_of_scope` otherwise. The implement preflight also refuses an edited issue body. B needs no script change anyway. The workflow step sources the script (`.github/workflows/test-and-mark-stable.yml:2601`), so after `source` returns, the script's `FAILED_STEPS` and `DEEP_PASS` variables are still set in the step's shell. The step can then print the `::error::` lines itself.\nQ3: Keep deep verify blocking. This is the policy that binds generation 3 once the failing step is named. This round changes no step's conclusion, adds no allow-list and doesn't change `deep_passed`. That follows the \"do not weaken the failing check\" constraint.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - .github/workflows/test-and-mark-stable.yml, step \"Deep verify: inspect all workflow run steps\" (id `deep-verify`, lines 2588-2601). Its `run:` block ends with `source \"${STABLE_E2E_STEP_SCRIPT}\"`.\n    - scripts/stable_e2e_step_deep_verify.sh, read only and not edited. `FAILED_STEPS` uses the literal two-character `\\n` as the separator between entries (lines 68, 194, 214 and 250). The entry shapes are:\n      - `<phase>: run ID not found (phase may not have triggered)` \u2192 reason `run_id_missing`\n      - `<phase>: jobs listing unavailable (gh_api_retry rc=N)` \u2192 reason `listing_unavailable`\n      - `<phase>: no steps found in run` \u2192 reason `no_steps`\n      - `<phase> \u2192 <step>` \u2192 reason `step_failed`\n    - tests/test_test_and_mark_stable_deep_verify_fail_closed.py: its `_run` helper stubs `gh_api_retry` and runs `bash -c \"<stub> source <script>\"` with `GITHUB_OUTPUT` set.\n  steps:\n    - In the `deep-verify` step's `run:` block, add a compact block after the existing `source` line. It runs only when `DEEP_PASS` is not `true`.\n      - Split `FAILED_STEPS` on the literal `\\n` sequence and skip empty entries.\n      - Classify each entry by the four shapes above. Take the phase from the text before ` \u2192 `, or before the first `: ` for the non-step reasons. The step is the text after ` \u2192 `, or `-` when there is none.\n      - Sanitize phase and step: strip CR and LF, encode `%` as `%25`, break `::` (for example as `:%3A`), and cap each at 200 characters.\n      - Print one line per entry: `::error::DEEP_VERIFY_FAILED phase=<phase> step=<step> reason=<run_id_missing|listing_unavailable|no_steps|step_failed>`.\n    - Leave the existing `::error::` guard, the `if:`, `env:`, `id:` and `name:`, all existing script output, and the `deep_passed` output exactly as they are. Don't change `scripts/stable_e2e_step_deep_verify.sh`. Don't change the \"Verify all phases passed\" step.\n    - Keep the addition small and run `tests/test_test_and_mark_stable_step_scripts_contract.py`. It enforces `MAX_WORKFLOW_BYTES = WORKFLOW_TEST_CEILING_BYTES` on this workflow.\n    - Add a regression test under `tests/`, either in `tests/test_test_and_mark_stable_deep_verify_fail_closed.py` or a new test file wired into the same CI coverage.\n      - Parse the workflow YAML and extract the `deep-verify` step's `run:` text.\n      - Point `STABLE_E2E_STEP_SCRIPT` at `scripts/stable_e2e_step_deep_verify.sh`, set `STABLE_E2E_STEP_SCRIPTS_VERIFIED=true`, and run it with the existing `gh_api_retry` stub pattern.\n      - Use these synthetic fixtures. No real run IDs are needed; arbitrary numeric strings such as `101` are enough:\n        - (a) A jobs listing `{\"jobs\":[{\"conclusion\":\"success\",\"steps\":[{\"name\":\"Checkout\",\"conclusion\":\"success\",\"status\":\"completed\"},{\"name\":\"Pre-push affected-test gate\",\"conclusion\":\"failure\",\"status\":\"completed\"}]}]}` for every phase. Assert `::error::DEEP_VERIFY_FAILED phase=Clarify step=Pre-push affected-test gate reason=step_failed` and `deep_passed=false`.\n        - (b) An empty `CLARIFY_RUN_ID`. Assert `phase=Clarify step=- reason=run_id_missing`.\n        - (c) A step name containing `::`, `%` and a CR, longer than 200 characters. Assert the sanitized, capped form.\n        - (d) All steps `success`. Assert no `DEEP_VERIFY_FAILED` line and `deep_passed=true`.\n      - Record in the PR that the test fails on head `ae2b20cf95f249d5e42695506ffe6e02053aa09f` (no `DEEP_VERIFY_FAILED` line is printed) and passes with the change.\n    - Add a `changelog.d/*.md` fragment that describes the new diagnostic line.\n    - The PR body must say three things: this round is diagnostics only, the \"remove the cause\" constraint is waived for this round per this decision, and `deep_passed` semantics are unchanged.\n  replaces_acceptance_criterion: \"The fix must remove the cause and ship a regression test that reproduces the failing condition.\"\n  equivalence_argument: The cause can't be identified from the issue, GITHUB FACTS or the repository, because the naming block was truncated out of the heal log. A guessed fix would be invented work and could mask the real failure. The heal log filter keeps `##[error]` lines, so this change makes the next recurrence name its phase, step and reason even when the log tail is truncated. That gives generation 3 exactly the data it needs to remove the cause. The regression test reproduces the real defect fixed here: a deep-verify failure that doesn't name its culprit in an error line. It fails on the reported head and passes with the fix. The release gate stays fully blocking.\n  reversibility: The change is purely additive output. Reverting the block and its test restores the previous behaviour exactly. If a human pastes the \"Failed steps:\" block later, a follow-up PR can fix the cause directly.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):",
+  "fingerprint": "fa4cc2f1176b09ac7bd052efe1b83827f6550b9d4f866c9d4794df5bcb8264b8",
+  "lineage": {
+    "issue_number": 11078,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48609254701",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48609254701",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11078"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261210175806_b0cd7ff5f2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11078,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48609254701"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11078",
+  "timestamps": {
+    "created_at": "2026-12-10T17:58:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
