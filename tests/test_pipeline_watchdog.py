@@ -851,3 +851,36 @@ def test_operator_step_line_needs_the_unset_placeholder_suffix() -> None:
 	marker = "<!-- ai:unblock:v1 item=5 stop=blocked fingerprint=0123456789ab verdict=operator_step round=1 -->"
 	verdict = _comment("Stays off behind `SOME_FLAG` until the operator step is done.\n\n" + marker, 3)
 	assert _classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [verdict]}})["skipped"] == {"unblock_scan_owns": 1}
+
+
+# --- review fixes, round 8 (#10796 autofix) ---------------------------------------
+
+def test_human_input_comment_older_than_any_verdict_is_history() -> None:
+	# A newer non-operator-step verdict: the stale question no longer parks the item on a person.
+	question = _comment("Planning blocked: human input required.", 6)
+	verdict = _comment("<!-- ai:unblock:v1 item=5 stop=blocked fingerprint=0123456789ab verdict=retry_budget round=2 -->", 3)
+	info = {"labeled": [{"label": "ai:blocked", "created_at": _iso(6)}], "comments": [question, verdict]}
+	assert _classify([_issue(5, ["ai:blocked"])], {"5": info})["skipped"] == {"unblock_scan_owns": 1}
+	# A forged verdict does not end the wait.
+	info["comments"] = [question, dict(verdict, login="mallory")]
+	assert _only(_classify([_issue(5, ["ai:blocked"])], {"5": info}))["reason"] == "human_input_required"
+
+
+def test_operator_step_verdict_with_crlf_body_is_recognised() -> None:
+	marker = "<!-- ai:unblock:v1 item=5 stop=blocked fingerprint=0123456789ab verdict=operator_step round=1 -->"
+	verdict = _comment("Stays off behind `FOO_UNSET_OPERATOR_STEP` until the operator step is done.\r\n\r\n" + marker, 3)
+	assert _only(_classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [verdict]}}))["reason"] == "operator_step"
+
+
+def test_detail_slots_rotate_across_ticks() -> None:
+	body = _function(POLLER.read_text(encoding="utf-8"), "run_pipeline_watchdog")
+	start = body.index('candidates="$(jq -c --argjson max')
+	program = body[start:].split("'", 1)[1].split("' \"${work_dir}/open_items.json\"", 1)[0]
+	assert "(now / 900 | floor)" in program
+	items = [{"number": n, "labels": [], "is_pr": True, "draft": False, "created_at": _iso(500), "updated_at": _iso(400 - n)}
+		for n in range(1, 61)]
+	out = json.loads(subprocess.run(["jq", "-c", "--argjson", "max", "10", "--arg", "since", "", program],
+		input=json.dumps(items), capture_output=True, text=True, check=True).stdout)
+	# Half the slots stay on the oldest-updated items, the rest is a rotating window.
+	assert len(out) == 10 == len(set(out)) and out[:5] == [1, 2, 3, 4, 5]
+	assert all(6 <= n <= 60 for n in out[5:])

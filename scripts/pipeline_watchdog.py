@@ -385,9 +385,23 @@ def _operator_step_since(trusted: list[tuple[dt.datetime, str]], number: int) ->
 		match = UNBLOCK_VERDICT_RE.fullmatch(_last_line(body))
 		if not match or int(match.group(1)) != number:
 			continue
-		if match.group(2) == "operator_step" and OPERATOR_STEP_LINE_RE.search(body):
+		# CRLF bodies: the line regex is anchored on `$`, so normalize first.
+		if match.group(2) == "operator_step" and OPERATOR_STEP_LINE_RE.search(body.replace("\r\n", "\n")):
 			return created
 		return None
+	return None
+
+
+def _newest_verdict_since(trusted: list[tuple[dt.datetime, str]], number: int) -> dt.datetime | None:
+	"""The time of the newest trusted unblock verdict on this item, of any kind.
+
+	A "human input required" comment older than a later verdict is history:
+	the judge has acted on the block since then.
+	"""
+	for created, body in reversed(trusted):
+		match = UNBLOCK_VERDICT_RE.fullmatch(_last_line(body))
+		if match and int(match.group(1)) == number:
+			return created
 	return None
 
 
@@ -549,9 +563,10 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 		if label in labels:
 			since = (_newest_labeled(info, label) if info else None) or _time(item.get("updated_at"))
 			return _entry(number, is_pr, 6, "person", label.removeprefix("ai:").replace("-", "_"), label, since, now), "", 0
-	# A "human input required" comment older than a newer operator_step verdict
-	# is history: that item waits on its operator step (listed below).
-	operator_cutoff = _operator_step_since(trusted, number) if "ai:blocked" in labels else None
+	# A "human input required" comment older than a newer trusted unblock
+	# verdict of any kind is history: an operator_step verdict is listed below,
+	# any other verdict leaves the block to the unblock scan.
+	operator_cutoff = _newest_verdict_since(trusted, number) if "ai:blocked" in labels else None
 	if "ai:blocked" in labels and any(HUMAN_INPUT_RE.search(body) for created, body in trusted
 			if operator_cutoff is None or created > operator_cutoff):
 		since = (_newest_labeled(info, "ai:blocked") if info else None) or _time(item.get("updated_at"))

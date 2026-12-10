@@ -32413,14 +32413,26 @@ run_pipeline_watchdog() {
   # Up to half the detail slots go to issues created inside the kind-1
   # lookback window (newest first), the rest to the least recently updated
   # items, so a busy repository does not starve new issues of details.
+  # Of those remaining slots, half stay on the oldest-updated items and half
+  # take a window that rotates every 15-minute tick over the rest, so an item
+  # past the cap still gets details within ceil(rest / window) ticks instead
+  # of never (G1; the per-tick GraphQL bound is unchanged).
   candidates="$(jq -c --argjson max "$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_CANDIDATES}" 100)" --arg since "${since_iso}" '
     [.[] | select((.labels | any(. == "ai:operator-step" or . == "ai:retro" or . == "ai:security-audit"
       or . == "ai:heal-intake-queue" or . == "ai:orchestrator-tracking" or . == "ai:orchestrator-managed")) | not)
       | select(.draft != true)] as $eligible
     | (if $since == "" then [] else [$eligible[] | select((.is_pr | not) and ((.created_at // "") >= $since))]
         | sort_by(.created_at) | reverse | .[:(($max / 2) | floor)] end) as $recent
-    | reduce (($recent + ($eligible | sort_by(.updated_at))) | .[] | .number) as $n ([]; if index([$n]) then . else . + [$n] end)
-    | .[:$max]' "${work_dir}/open_items.json" 2>/dev/null || echo '[]')"
+    | ($recent | map(.number)) as $recent_numbers
+    | [$eligible | sort_by(.updated_at) | .[] | .number | select(. as $n | $recent_numbers | index($n) | not)] as $oldest
+    | ([$max - ($recent_numbers | length), 0] | max) as $slots
+    | ((($slots + 1) / 2) | floor) as $fixed
+    | ($oldest[$fixed:]) as $rest
+    | ($slots - $fixed) as $window
+    | (if $window > 0 and ($rest | length) > $window
+        then (((now / 900 | floor) * $window) % ($rest | length)) as $offset | ($rest[$offset:] + $rest[:$offset])
+        else $rest end) as $rotated
+    | ($recent_numbers + $oldest[:$fixed] + $rotated[:$window]) | .[:$max]' "${work_dir}/open_items.json" 2>/dev/null || echo '[]')"
   count="$(printf '%s' "${candidates}" | jq 'length' 2>/dev/null || echo 0)"
   printf '{}' > "${work_dir}/details.json"
   for ((i = 0; i < count; i += 25)); do
