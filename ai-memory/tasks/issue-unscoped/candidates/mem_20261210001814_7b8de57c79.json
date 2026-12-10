@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_forward_merge_lease_check.py:whole file (no test exercises the new branch) | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: No test covers the branch the last run added at scripts/forward_merge_lease_check.sh:105-108 (\"library not loaded + MERGE_LEASE_ENABLED off \u2192 disabled\"). The harness symlinks the full scripts/ directory (tests/test_forward_merge_lease_check.py:_setup), so pr_checks_lib.sh is always present, and only the off-switch path with the library loaded (test_lease_switch_off_ignores_a_held_record_without_api_calls) runs.\n  WHY: This does not fail at runtime. But if the regex or default drifted from `_merge_lease_enabled`, a partial checkout would silently switch between `outcome=disabled` and `read_failed`, and no test would catch it. That goes against the repo's contract-test convention for script changes. The source rated it SEVERITY: NIT, recorded here as low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cLog one line per run: `FORWARD_MERGE_LEASE_CHECK outcome=push_direct|deferred_to_pr|read_failed|disabled holders=<n> overlap=<n> stable=<tip12>`.\u201d\n  expected_change_site: `.github/workflows/forward-merge-stable-to-main.yml` lease-check step and `scripts/forward_merge_lease_check.sh::forward_merge_lease_decide`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The lease-check step is skipped when `steps.check.outputs.ahead == '0'`, and only `forward_merge_lease_decide` emits the log line, so runs with no commits to forward do not log it. The documentation limits the line to runs with commits to forward, but the linked issue does not state that exception. The source rated it SEVERITY: NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both chose not to re-flag it, for the reasons given in their sections.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- All categories NONE; HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0.\n- The new elif in `forward_merge_lease_decide` (scripts/forward_merge_lease_check.sh lines 105-108) applies the same rule as `_merge_lease_enabled` (scripts/pr_checks_lib.sh lines 4427-4433). The branch order is correct, the bash regex syntax is valid, and `FORWARD_MERGE_LEASE_DECISION` stays `push_direct`.\n- The reviewer chose not to re-raise the ahead=0 logging NIT, for three reasons: the step sits before \"Attempt direct merge into main\", which is also skipped when ahead=0; earlier editor runs deliberately deferred it; and the agents.d fragment scopes the line to \"one per forward-merge run that has commits to forward\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cLog one line per run: `FORWARD_MERGE_LEASE_CHECK outcome=push_direct|deferred_to_pr|read_failed|disabled holders=<n> overlap=<n> stable=<tip12>`.\u201d\n  Expected change site: `.github/workflows/forward-merge-stable-to-main.yml` lease-check step and `scripts/forward_merge_lease_check.sh::forward_merge_lease_decide`.\n  Evidence of absence: The lease-check step is skipped when `steps.check.outputs.ahead == '0'`, and the log line is emitted only by `forward_merge_lease_decide`. Therefore, workflow runs with no commits to forward do not emit the required line. The documentation narrows this to runs with commits to forward, but the linked issue does not state that exception.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_forward_merge_lease_check.py:whole file (no test exercises the new branch) | severity=NIT | confidence=4\n  PROBLEM: the branch added by the last run (scripts/forward_merge_lease_check.sh:105-108, \"library not loaded + MERGE_LEASE_ENABLED off \u2192 disabled\") has no test coverage; the harness symlinks the full scripts/ directory (tests/test_forward_merge_lease_check.py:_setup), so pr_checks_lib.sh is always present and only the library-loaded off-switch path (test_lease_switch_off_ignores_a_held_record_without_api_calls) is exercised.\n  WHY: not a runtime failure, but a regression in this branch (e.g. the regex or default drifting from `_merge_lease_enabled`) would silently change `outcome=disabled` back to `read_failed` (or vice versa) for a partial checkout, and no test would catch it, contrary to this repo's contract-test convention for script changes.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3cd8b4119391a4bbff39984a875ea5d0ee58b84ac6627097b6d1fe0b504cd087",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11029,
+    "run_id": "48432985994",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48432985994",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210001814_7b8de57c79",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11029,
+    "run_id": "48432985994"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T00:18:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
