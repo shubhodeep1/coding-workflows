@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The change that added the shared upload-web-egress-records composite action to many workflows also had to update tests/test_workflow_integrity.py and tests/test_workflow_checkout_integration_ref_audit.py. Fleet-wide workflow edits should reuse a composite action instead of inline steps. They should also account for the 480,000-byte workflow size guard and for the runner-concurrency rules, which favour extra steps over new jobs.",
+  "fingerprint": "cb555441078a972b2df6e8ac0fd61e0b2b5610864fc728c0ee3fed70688308ab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48561758972",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48561758972",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10848",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10865",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10877",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11019",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11020",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10868",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10880",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11025"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261210140748_c363e1b723",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "A change applied across many workflow files, such as the web-egress record-upload action added to about 20 workflows, must pass the workflow integrity and checkout-ref audit tests. Keep each workflow under the size limit.",
+  "timestamps": {
+    "created_at": "2026-12-10T14:07:48Z",
+    "promoted_at": "2026-12-10T14:08:24Z",
+    "superseded_at": null
+  }
+}

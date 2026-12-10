@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "A change applied across many workflow files, such as the web-egress record-upload action added to about 20 workflows, must pass the workflow integrity and checkout-ref audit tests. Keep each workflow under the size limit.",
   "timestamps": {
     "created_at": "2026-12-10T14:07:48Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-10T14:08:24Z",
     "superseded_at": null
   }
 }
