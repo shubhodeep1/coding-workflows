@@ -1753,6 +1753,25 @@ endpoint = next((a for a in args[1:] if a == "user" or a.startswith("repos/")), 
 jq = args[args.index("--jq") + 1] if "--jq" in args else ""
 if endpoint == "user":
 	done("pipeline-bot")
+# Issue #11082: raw plan contents reads; FAKE_GH_CONTENTS maps "<path>@<ref>" to the text.
+if endpoint.startswith("repos/o/r/contents/"):
+	import urllib.parse
+	content_path, _, content_query = endpoint[len("repos/o/r/contents/"):].partition("?")
+	content_ref = urllib.parse.unquote(content_query[len("ref="):]) if content_query.startswith("ref=") else ""
+	content_key = urllib.parse.unquote(content_path) + "@" + content_ref
+	state.setdefault("contents_reads", []).append(content_key)
+	json.dump(state, open(state_path, "w"))
+	if os.environ.get("FAKE_GH_FAIL_CONTENTS"):
+		print("gh: Server Error (HTTP 500)", file=sys.stderr)
+		sys.exit(1)
+	contents = json.loads(os.environ.get("FAKE_GH_CONTENTS", "{}"))
+	if content_key not in contents:
+		print("gh: Not Found (HTTP 404)", file=sys.stderr)
+		sys.exit(1)
+	sys.stdout.write(contents[content_key])
+	sys.exit(0)
+if endpoint == "repos/o/r" and os.environ.get("FAKE_GH_REPO_DEFAULT_BRANCH"):
+	done(os.environ["FAKE_GH_REPO_DEFAULT_BRANCH"])
 if endpoint == "repos/o/r/actions/runs":
 	state["run_listings"] = state.get("run_listings", 0) + 1
 	done(os.environ.get("FAKE_GH_RUN_LISTING", '{"workflow_runs": []}'))
@@ -9552,3 +9571,263 @@ def test_heal_release_wait_ended_or_untrusted_keeps_todays_judge(tmp_path: Path,
 	assert "op=heal_release_wait" not in result.stdout
 	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
 	assert state.get("event_reads", []) == []
+
+
+# --- Issue #11082: the `cancelled` verdict -----------------------------------
+
+CANCEL_PLAN_PATH = "docs/plans/promo.md"
+CANCEL_PLAN = (
+	"# Promo plan\n"
+	"\n"
+	"## Phase 5\n"
+	"- Delivered.\n"
+	"\n"
+	"## Phase 5b (#7)\n"
+	"- Superseded on 2026-12-08; must not be built.\n"
+)
+CANCEL_TRACKING = {
+	"number": 40, "state": "open", "title": "Project: promo", "labels": [],
+	"body": f"- Path: {CANCEL_PLAN_PATH}\n- Branch: plan/promo\n",
+	"user": {"login": BOT}, "author_association": "OWNER",
+}
+CANCEL_FIXUP = {
+	"number": 50, "state": "open", "title": "Unblock operator step for #7: Phase 5b", "labels": [],
+	"body": "<!-- ai:unblock-fixup:v1 item=7 round=1 -->\nNo code change.", "user": {"login": BOT},
+}
+CANCEL_PLAN_VERDICT = {
+	"verdict": "cancelled", "reason": "The project plan says Phase 5b was superseded.",
+	"evidence": {"kind": "plan", "path": CANCEL_PLAN_PATH, "ref": "plan/promo", "line_start": 6, "line_end": 7},
+}
+
+
+def _cancel_child() -> dict:
+	return dict(ISSUE, title="Phase 5b: promo scoring", body="- Tracking issue: #40",
+		labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+
+
+def _cancel_comment(comment_id: int, body: str, login: str = "alice", association: str = "COLLABORATOR", user_type: str = "User") -> dict:
+	return {"id": comment_id, "user": {"login": login, "type": user_type}, "author_association": association, "body": body,
+		"created_at": "2026-10-04T09:30:00Z", "html_url": f"https://github.com/o/r/issues/7#issuecomment-{comment_id}"}
+
+
+def _cancel_judge(tmp_path: Path, verdict: dict, item: dict | None = None, comments: list | None = None, **env):
+	target = tmp_path / "target"
+	target.mkdir(exist_ok=True)
+	env.setdefault("FAKE_GH_CONTENTS", json.dumps({f"{CANCEL_PLAN_PATH}@plan/promo": CANCEL_PLAN}))
+	env.setdefault("FAKE_GH_PROJECT_COMMENTS", _project_comments_for_item(7))
+	return _judge(tmp_path, item or _cancel_child(), comments, verdict=verdict,
+		issues={"40": CANCEL_TRACKING, "50": CANCEL_FIXUP}, TARGET_DIR=str(target), FAKE_GH_REPO_DEFAULT_BRANCH="main", **env)
+
+
+def _closed(state: dict) -> list[str]:
+	return [endpoint for endpoint, fields in state["patched"] if fields.get("state") == "closed" and fields.get("state_reason") == "not_planned"]
+
+
+@pytest.mark.parametrize("kind", ["issue", "pr", "project"])
+def test_cancelled_offered_only_for_issues(kind: str) -> None:
+	decision = ledger.decide(7, "blocked", FP, [], [] if kind == "project" else None, NOW, kind)
+	assert ("cancelled" in decision["allowed"]) == (kind == "issue")
+	if kind == "issue":
+		assert "cancelled" not in ledger.decide(7, "blocked", FP, [], None, NOW, security_issue=True)["allowed"]
+		assert "cancelled" not in ledger.decide(7, "blocked", FP, [], None, NOW, cancel_enabled=False)["allowed"]
+		for stop in ledger.NO_WAIVER_STOPS:
+			assert "cancelled" not in ledger.decide(7, stop, FP, [], None, NOW)["allowed"]
+		used = [{**entry, "created_at": ""} for entry in ledger.parse_markers([_comment(_marker(verdict="cancelled"))], BOT)]
+		assert "cancelled" not in ledger.decide(7, "blocked", FP, used, None, NOW)["allowed"]
+		assert "close" not in decision["allowed"]
+
+
+def test_cancelled_decide_cli_cancel_disabled(tmp_path: Path) -> None:
+	comments = tmp_path / "c.json"
+	comments.write_text("[]", encoding="utf-8")
+	base = ["decide", "--item", "7", "--stop", "blocked", "--fingerprint", FP, "--comments-file", str(comments),
+		"--trusted-login", BOT, "--now", "2026-10-04T12:00:00Z"]
+	assert "cancelled" in _cli(*base)[1]["allowed"]
+	assert "cancelled" not in _cli(*base, "--cancel-disabled")[1]["allowed"]
+
+
+@pytest.mark.parametrize(("evidence", "token"), [
+	(None, "no_evidence"),
+	({"kind": "vibes"}, "bad_kind"),
+	({"kind": "plan", "path": "src/plan.md"}, "bad_path"),
+	({"kind": "plan", "path": "docs/../x.md"}, "bad_path"),
+	({"kind": "plan", "path": CANCEL_PLAN_PATH, "ref": "orchestrator/project-40"}, "bad_ref"),
+	({"kind": "plan", "path": CANCEL_PLAN_PATH, "line_start": 9, "line_end": 3}, "bad_lines"),
+	({"kind": "plan", "path": CANCEL_PLAN_PATH, "line_start": 1, "line_end": 41}, "bad_lines"),
+	({"kind": "comment", "comment_id": 0}, "bad_comment_id"),
+	({"kind": "comment", "comment_id": "5"}, "bad_comment_id"),
+])
+def test_cancelled_validate_refuses_bad_evidence(evidence: object, token: str) -> None:
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	with pytest.raises(ledger.UsageError, match=f"^cancel_evidence_missing:{token}$"):
+		ledger.validate({"verdict": "cancelled", "reason": "r", "evidence": evidence}, decision, "o/r")
+
+
+def test_cancelled_validate_keeps_the_claim() -> None:
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	result = ledger.validate(CANCEL_PLAN_VERDICT, decision, "o/r")
+	assert result["cancel_evidence_claim"] == CANCEL_PLAN_VERDICT["evidence"]
+	result = ledger.validate({"verdict": "cancelled", "reason": "r", "evidence": {"kind": "comment", "comment_id": 5}}, decision, "o/r")
+	assert result["cancel_evidence_claim"] == {"kind": "comment", "comment_id": 5}
+	assert "cancelled" in ledger.marker(7, "blocked", FP, "cancelled", 1)
+
+
+def test_cancel_target_allows_only_trusted_plan_refs() -> None:
+	claim = {"kind": "plan", "path": CANCEL_PLAN_PATH}
+	assert ledger.cancel_target(claim, CANCEL_TRACKING, BOT, "main", True) == {
+		"status": "fetch", "path": CANCEL_PLAN_PATH, "ref": "plan/promo", "refs": ["plan/promo", "main"]}
+	assert ledger.cancel_target(dict(claim, ref="main"), CANCEL_TRACKING, BOT, "main", True)["refs"] == ["main"]
+	assert ledger.cancel_target(dict(claim, ref="feature/x"), CANCEL_TRACKING, BOT, "main", True)["reason"] == "ref_not_allowed"
+	assert ledger.cancel_target(dict(claim, path="docs/other.md"), CANCEL_TRACKING, BOT, "main", True)["reason"] == "path_not_referenced"
+	assert ledger.cancel_target(claim, CANCEL_TRACKING, BOT, "main", False)["reason"] == "no_project"
+	untrusted = dict(CANCEL_TRACKING, user={"login": "mallory"}, author_association="NONE")
+	assert ledger.cancel_target(claim, untrusted, BOT, "main", True)["reason"] == "tracking_untrusted"
+	integration = dict(CANCEL_TRACKING, body=f"- Path: {CANCEL_PLAN_PATH}\n- Branch: orchestrator/project-40\n")
+	assert ledger.cancel_target(claim, integration, BOT, "main", True)["refs"] == ["main"]
+	no_refs = dict(CANCEL_TRACKING, body="Spec only")
+	assert ledger.cancel_target(dict(claim, path="docs/other.md"), no_refs, BOT, "main", True)["refs"] == ["main"]
+	assert ledger.cancel_target(dict(claim, ref="plan/promo"), no_refs, BOT, "main", True)["reason"] == "ref_not_allowed"
+
+
+@pytest.mark.parametrize(("item", "title", "text", "verified"), [
+	(7, "Phase 5b: promo", CANCEL_PLAN, True),
+	(9, "Phase 5b: promo", "- Phase 5b - superseded by Phase 6 on 2026-12-08.", True),
+	(9, "Phase 5: promo", CANCEL_PLAN, False),
+	(63, "Promo", "- #6358 is superseded.", False),
+	(9, "Phase 5b: promo", "- Phase 5b is not superseded.", False),
+	(9, "Phase 5b: promo", "Phase 5b replaces Phase 4, which is superseded.", False),
+	(9, "Phase 5b: promo", "## Phase 5b\n## Phase 6\n- Superseded.", False),
+	(9, "Phase 5b: promo", "Phase 4 is superseded by Phase 5b.", False),
+])
+def test_cancel_evidence_plan_lines(item: int, title: str, text: str, verified: bool) -> None:
+	claim = {"kind": "plan", "path": CANCEL_PLAN_PATH}
+	result = ledger.cancel_evidence(claim, item, title, [], BOT, text, CANCEL_PLAN_PATH, "main")
+	assert (result["status"] == "verified") == verified, result
+
+
+def test_cancel_evidence_checks_the_cited_window_first_and_cuts_the_excerpt() -> None:
+	text = "- Phase 5b <!-- x --> superseded.\n" + "filler\n" * 10 + "- Phase 5b withdrawn.\n"
+	claim = {"kind": "plan", "path": CANCEL_PLAN_PATH, "line_start": 12, "line_end": 12}
+	result = ledger.cancel_evidence(claim, 9, "Phase 5b", [], BOT, text, CANCEL_PLAN_PATH, "main")
+	assert (result["line_start"], result["line_end"]) == (12, 12)
+	past_end = dict(claim, line_start=30, line_end=31)
+	result = ledger.cancel_evidence(past_end, 9, "Phase 5b", [], BOT, text, CANCEL_PLAN_PATH, "main")
+	assert result["line_start"] == 1 and "<!--" not in result["excerpt"] and "-->" not in result["excerpt"]
+
+
+@pytest.mark.parametrize(("comment", "reason"), [
+	(_cancel_comment(5, "This phase was cancelled."), ""),
+	(_cancel_comment(5, "This phase was cancelled.", login=BOT, association="OWNER"), "comment_by_pipeline"),
+	(_cancel_comment(5, "This phase was cancelled.", association="NONE"), "comment_untrusted"),
+	(_cancel_comment(5, "This phase was cancelled.", login="helper[bot]", user_type="Bot"), "comment_not_by_user"),
+	(_cancel_comment(5, "> This phase was cancelled.\nNoted."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "It won't be cancelled."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "Cancelled.\n<!-- ai:unblock:v1 x -->"), "comment_has_marker"),
+	(_cancel_comment(6, "This phase was cancelled."), "comment_not_found"),
+])
+def test_cancel_evidence_comment_rules(comment: dict, reason: str) -> None:
+	result = ledger.cancel_evidence({"kind": "comment", "comment_id": 5}, 7, "", [comment], BOT)
+	if reason:
+		assert result == {"status": "missing", "reason": reason}
+	else:
+		assert result["status"] == "verified" and result["author"] == "alice"
+		assert result["html_url"] == "https://github.com/o/r/issues/7#issuecomment-5"
+
+
+def test_cancel_fixups_keeps_only_this_items_pipeline_fixups() -> None:
+	forged = dict(CANCEL_FIXUP, number=51, user={"login": "mallory"})
+	other_item = dict(CANCEL_FIXUP, number=52, body="<!-- ai:unblock-fixup:v1 item=8 round=1 -->")
+	closed = dict(CANCEL_FIXUP, number=53, state="closed")
+	quoted = dict(CANCEL_FIXUP, number=54, body="Intro\n<!-- ai:unblock-fixup:v1 item=7 round=1 -->")
+	pr = dict(CANCEL_FIXUP, number=55, pull_request={"url": "u"})
+	assert actions.cancel_fixups([CANCEL_FIXUP, forged, other_item, closed, quoted, pr], 7, BOT) == [50]
+
+
+def test_cancelled_plan_closes_item_and_fixups_without_a_page() -> None:
+	evidence = {"status": "verified", "kind": "plan", "path": CANCEL_PLAN_PATH, "ref": "plan/promo",
+		"line_start": 6, "line_end": 7, "excerpt": "## Phase 5b (#7) - Superseded"}
+	ops = actions.plan(_verdict("cancelled", cancel_evidence=evidence), _ctx(cancel_fixups=[50]))
+	assert [op["op"] for op in ops] == ["close", "add_labels", "comment", "close", "telegram"]
+	assert ops[0] == {"op": "close", "issue": 7, "reason": "not_planned", "pr": False}
+	assert ops[1]["labels"] == [actions.CLOSED_LABEL]
+	assert ops[2]["issue"] == 50 and ops[2]["body"].endswith("<!-- ai:unblock-cancelled:v1 item=7 fixup=50 -->")
+	assert ops[3] == {"op": "close", "issue": 50, "reason": "not_planned", "pr": False}
+	assert ops[4]["level"] == "DEBUG"
+	with pytest.raises(actions.UsageError):
+		actions.plan(_verdict("cancelled"), _ctx())
+	with pytest.raises(actions.UsageError):
+		actions.plan(_verdict("cancelled", cancel_evidence=evidence), _ctx(labels=["ai:blocked", "ai:security"]))
+
+
+def test_cancelled_with_plan_line_evidence_closes_item_and_fixups(tmp_path: Path) -> None:
+	comments = [_comment("Waiting for fix-up #50.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->", BOT, "2026-10-04T09:00:00Z")]
+	result, state = _cancel_judge(tmp_path, CANCEL_PLAN_VERDICT, comments=comments)
+	assert result.returncode == 0, result.stderr
+	assert "UNBLOCK_JUDGE_CANCELLED item=7 evidence=plan outcome=closed fixups=1" in result.stdout, result.stdout
+	assert _closed(state) == ["repos/o/r/issues/7", "repos/o/r/issues/50"]
+	verdict_comment = next(c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments")
+	assert f"Evidence: `{CANCEL_PLAN_PATH}` at `plan/promo`, lines 6-7:" in verdict_comment
+	assert verdict_comment.endswith("verdict=cancelled round=1 -->")
+	assert any(c["endpoint"] == "repos/o/r/issues/50/comments" and "ai:unblock-cancelled:v1 item=7 fixup=50" in c["body"] for c in state["comments"])
+	assert any(c["endpoint"] == "repos/o/r/issues/40/comments" and "verdict=cancelled" in c["body"] for c in state["comments"])
+	assert state["created"] == [] and state["contents_reads"] == [f"{CANCEL_PLAN_PATH}@plan/promo"]
+
+
+@pytest.mark.parametrize("case", ["other_phase", "no_evidence", "unreferenced_path"])
+def test_cancelled_without_verifiable_evidence_becomes_wait(tmp_path: Path, case: str) -> None:
+	verdict = json.loads(json.dumps(CANCEL_PLAN_VERDICT))
+	env = {}
+	if case == "other_phase":
+		env["FAKE_GH_CONTENTS"] = json.dumps({f"{CANCEL_PLAN_PATH}@plan/promo": "## Phase 5 (#6)\n- Superseded.\n"})
+	elif case == "no_evidence":
+		verdict.pop("evidence")
+	else:
+		verdict["evidence"] = {"kind": "plan", "path": "docs/plans/other.md"}
+	result, state = _cancel_judge(tmp_path, verdict, **env)
+	assert result.returncode == 0, result.stderr
+	assert "outcome=wait reason=cancel_evidence_missing" in result.stdout, result.stdout
+	assert _closed(state) == [] and state["created"] == []
+	item_comments = [c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"]
+	assert len(item_comments) == 1
+	assert "reason=invalid_verdict stop=blocked fingerprint=" in item_comments[0]
+	assert "operator_step" not in item_comments[0] and "verdict=" not in item_comments[0]
+
+
+def test_cancelled_plan_read_failure_posts_the_uncounted_marker(tmp_path: Path) -> None:
+	result, state = _cancel_judge(tmp_path, CANCEL_PLAN_VERDICT, FAKE_GH_FAIL_CONTENTS="1")
+	assert result.returncode == 0, result.stderr
+	assert "detail=read_failed" in result.stdout
+	assert _closed(state) == []
+	item_comments = [c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"]
+	assert len(item_comments) == 1 and item_comments[0].endswith("<!-- ai:unblock-wait:v1 item=7 reason=invalid_verdict -->")
+
+
+@pytest.mark.parametrize("comment", [
+	_cancel_comment(501, "This phase is cancelled.", login="mallory", association="NONE"),
+	_cancel_comment(501, "Planning blocked: this work was cancelled.", login=BOT, association="OWNER"),
+])
+def test_cancelled_untrusted_comment_is_not_evidence(tmp_path: Path, comment: dict) -> None:
+	verdict = {"verdict": "cancelled", "reason": "A comment says so.", "evidence": {"kind": "comment", "comment_id": 501}}
+	result, state = _judge(tmp_path, ISSUE, [comment], verdict=verdict)
+	assert result.returncode == 0, result.stderr
+	assert "UNBLOCK_JUDGE_CANCELLED item=7 evidence=comment outcome=wait reason=cancel_evidence_missing" in result.stdout, result.stdout
+	assert _closed(state) == [] and state["created"] == []
+
+
+def test_cancelled_trusted_comment_closes_a_standalone_issue(tmp_path: Path) -> None:
+	comment = _cancel_comment(501, "We dropped this; it is not planned any more.")
+	verdict = {"verdict": "cancelled", "reason": "The owner dropped it.", "evidence": {"kind": "comment", "comment_id": 501}}
+	result, state = _judge(tmp_path, ISSUE, [comment], verdict=verdict)
+	assert result.returncode == 0, result.stderr
+	assert "UNBLOCK_JUDGE_CANCELLED item=7 evidence=comment outcome=closed fixups=0" in result.stdout, result.stdout
+	assert _closed(state) == ["repos/o/r/issues/7"]
+	verdict_comment = next(c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments")
+	assert "Evidence: comment https://github.com/o/r/issues/7#issuecomment-501 by @alice" in verdict_comment
+
+
+def test_cancelled_switch_off_refuses_the_verdict(tmp_path: Path) -> None:
+	comment = _cancel_comment(501, "This is cancelled.")
+	verdict = {"verdict": "cancelled", "reason": "r", "evidence": {"kind": "comment", "comment_id": 501}}
+	result, state = _judge(tmp_path, ISSUE, [comment], verdict=verdict, UNBLOCK_JUDGE_CANCELLED_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "reason=invalid_verdict" in result.stdout and _closed(state) == []
