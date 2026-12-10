@@ -29430,9 +29430,13 @@ _stall_merge_lease_queue_progress_minutes()
     # _fetch_linked_pr_status_graphql returns per-issue linked-PR state and
     # the pulls/<n> reads are per PR. This list read runs at most once per
     # base per poller process (cached above, errors included). The base is a
-    # query parameter (-X GET -f), never part of the URL path.
+    # query parameter (-X GET -f), never part of the URL path. The --jq
+    # projection keeps only {merged_at} per PR (a full 100-PR page can be
+    # several MB); a non-array body passes through unchanged, so the shape
+    # check below still maps it to `error` (rc 2).
     _smqp_resp="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" \
-      -f state=closed -f base="${_smqp_base}" -f sort=updated -f direction=desc -f per_page=100 2>/dev/null)" || _smqp_rc=$?
+      -f state=closed -f base="${_smqp_base}" -f sort=updated -f direction=desc -f per_page=100 \
+      --jq 'if type == "array" then [.[] | select(type == "object") | {merged_at}] else . end' 2>/dev/null)" || _smqp_rc=$?
     if [ "${_smqp_rc}" -eq 0 ] && [ -n "${_smqp_resp}" ]; then
       _smqp_epoch="$(printf '%s' "${_smqp_resp}" | jq -r '
         if type != "array" then error("shape")
@@ -29490,7 +29494,7 @@ _stall_merge_lease_queue_progress_minutes()
 # one GraphQL read made only when the label is present), exceeds
 # STALL_MERGE_LEASE_WAIT_MAX_MINUTES (default 1440; `0` turns the hold off).
 # The lapse logs one
-# `STALL_MERGE_LEASE_HOLD_LAPSED pr=<n> label_age_minutes=<a> max_minutes=<x>`
+# `STALL_MERGE_LEASE_HOLD_LAPSED pr=<n> label_age_minutes=<a> max_minutes=<x> queue_progress_minutes=<q|unknown>`
 # line on stderr per PR per poller process (callers run this in $(...), so
 # the dedupe lives in the per-process marker file
 # _STALL_MERGE_LEASE_LAPSE_LOG_FILE, created with mktemp below; without it
