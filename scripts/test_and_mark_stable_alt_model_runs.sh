@@ -236,14 +236,16 @@ alt_model_wait_extend() {
           alt_rw_wait="${ALT_RW_STARTED_WAIT[${alt_rw_id}]}"
         elif [ "${alt_rw_jobs_reads}" -lt "${alt_rw_max_runs}" ]; then
           alt_rw_jobs_reads=$(( alt_rw_jobs_reads + 1 ))
-          # Rate-limit-aware read when the step sourced scripts/gh_helpers.sh (#10225).
-          if declare -F gh_api_retry >/dev/null; then
-            alt_rw_jobs=$(gh_api_retry "repos/${TEST_REPO}/actions/runs/${alt_rw_id}/jobs?per_page=100" 2>/dev/null) \
-              || { echo "ALT_MODEL_WAIT outcome=fail_open reason=jobs_unreadable run=${alt_rw_id}"; return 1; }
-          else
-            alt_rw_jobs=$(timeout 20 gh api "repos/${TEST_REPO}/actions/runs/${alt_rw_id}/jobs?per_page=100" 2>/dev/null) \
-              || { echo "ALT_MODEL_WAIT outcome=fail_open reason=jobs_unreadable run=${alt_rw_id}"; return 1; }
+          # Rate-limit-aware read only (#10225): the step sources
+          # scripts/gh_helpers.sh; load it here when it did not, and fail
+          # open (the step times out as before) when it cannot be loaded.
+          if ! declare -F gh_api_retry >/dev/null; then
+            # shellcheck source=/dev/null
+            { [ -f scripts/gh_helpers.sh ] && source scripts/gh_helpers.sh && declare -F gh_api_retry >/dev/null; } \
+              || { echo "ALT_MODEL_WAIT outcome=fail_open reason=no_rate_limit_helper run=${alt_rw_id}"; return 1; }
           fi
+          alt_rw_jobs=$(gh_api_retry "repos/${TEST_REPO}/actions/runs/${alt_rw_id}/jobs?per_page=100" 2>/dev/null) \
+            || { echo "ALT_MODEL_WAIT outcome=fail_open reason=jobs_unreadable run=${alt_rw_id}"; return 1; }
           # The first job to start, "<started_at> <job created_at>", or "held"
           # when no job started and one waits on an environment/concurrency
           # hold. The wait runs from that job's created_at (its queueing), not
