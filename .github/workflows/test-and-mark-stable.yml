@@ -2599,6 +2599,26 @@ jobs:
             exit 1
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
+          # Issue #11078: one ::error:: line per deep-verify failure, so a truncated log still names it. Builtins only.
+          dv_diag_field() { local s="${2//$'\r'/}"; s="${s//$'\n'/}"; s="${s//"%"/%25}"; s="${s//::/:%3A}"; s="${s:0:200}"; printf -v "$1" '%s' "${s:--}"; }
+          if [ "${DEEP_PASS:-true}" != "true" ]; then
+            dv_diag_list=${FAILED_STEPS//"\n"/$'\n'}
+            while IFS= read -r dv_diag_e; do
+              dv_diag_e="${dv_diag_e#  - }"
+              [ -n "${dv_diag_e}" ] || continue
+              dv_diag_step=-
+              case "${dv_diag_e}" in
+                *" → "*) dv_diag_r=step_failed; dv_diag_phase="${dv_diag_e%%" → "*}"; dv_diag_step="${dv_diag_e#*" → "}" ;;
+                *": run ID not found"*) dv_diag_r=run_id_missing; dv_diag_phase="${dv_diag_e%%": "*}" ;;
+                *": jobs listing unavailable"*) dv_diag_r=listing_unavailable; dv_diag_phase="${dv_diag_e%%": "*}" ;;
+                *": no steps found in run"*) dv_diag_r=no_steps; dv_diag_phase="${dv_diag_e%%": "*}" ;;
+                *) dv_diag_r=unclassified; dv_diag_phase=-; dv_diag_step="${dv_diag_e}" ;;
+              esac
+              dv_diag_field dv_diag_p "${dv_diag_phase}"
+              dv_diag_field dv_diag_s "${dv_diag_step}"
+              printf '::error::DEEP_VERIFY_FAILED phase=%s step=%s reason=%s\n' "${dv_diag_p}" "${dv_diag_s}" "${dv_diag_r}"
+            done <<< "${dv_diag_list}"
+          fi
 
       # Per-phase soft-error analysis: orchestrate-poll (RBSIM)
       - name: "Phase 6b: Soft-error analyser (orchestrate-poll)"
