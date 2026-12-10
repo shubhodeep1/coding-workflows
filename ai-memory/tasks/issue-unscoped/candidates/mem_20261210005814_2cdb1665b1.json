@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/alert-relay-p1-worker.md:4 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog fragment still says the Worker always adds `X-Alert-Relay: 1`. The last run changed `relayResponse`/`relayError` in tools/alert-relay/src/index.ts so that the relay's own 502 (failed body read, rejected fetch) and 504 (forward timeout) replies go out without the marker. README.md (Forward bullet) and the index.ts header comment were updated; this fragment was not.\n  WHY: There is no runtime failure, because senders fall back to a direct send when the marker is missing. But the fragment is folded verbatim into the release notes, so operators would read a relay 502/504 as final. They would not expect the direct fallback, or the possible duplicate alert after a relay timeout. All three reviewers rated this NIT, mapped here to low; they agree on severity.\n- changelog.d/alert-relay-p1-worker.md:7 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The changelog says no sender uses the Worker, although this PR routes pipeline senders through it.\n  WHY: There is no direct runtime failure; the assembled release notes misstate the PR's sender integration. Rated NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/alert-relay-p1-worker.md:line 4, \"A Cloudflare Worker that forwards every Telegram `sendMessage` unchanged (adding `X-Alert-Relay: 1`) ...\" | severity=NIT | confidence=4\n  PROBLEM: The last run changed the marker contract in tools/alert-relay/src/index.ts. The relay's own replies are now sent without the marker in three cases: line 658: `relayError(502, \"Bad Gateway\", false)` (body unreadable); line 680: `relayError(504, \"Gateway Timeout\", false)` (forward timeout); line 680: `relayError(502, \"Bad Gateway\", false)` (fetch rejected). README.md and the index.ts header were updated, but the changelog fragment still says the marker is always added, and it is folded verbatim into the release notes.\n  WHY: The code is correct, and the senders fall back to a direct send without the marker (`_tg_relay_post` in scripts/tg_helpers.sh, `relay_post` in alerts.py, the inline curl sites). Operators reading the release notes would not expect the direct fallback, or the possible duplicate alert after a relay timeout. Hardening fix (estimated lines changed: 1; HARDENING_RISK_SCORE: 1): change \"(adding `X-Alert-Relay: 1`)\" to \"(adding `X-Alert-Relay: 1` to every reply except its own 502/504 when Telegram never answered, so the sender sends direct)\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/alert-relay-p1-worker.md:Lines 4 and 7 | severity=NIT | confidence=4\n  PROBLEM: The changelog says the Worker adds `X-Alert-Relay: 1` without noting that its own 502/504 replies are unmarked. It also says no sender uses the Worker, although this PR routes pipeline senders through it.\n  WHY: There is no direct runtime failure; the assembled release notes misstate the sender fallback behavior and the PR's sender integration.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/alert-relay-p1-worker.md:line 4 \u2014 \"A Cloudflare Worker that forwards every Telegram `sendMessage` unchanged (adding `X-Alert-Relay: 1`)\" | severity=NIT | confidence=4\n  PROBLEM: `relayResponse`/`relayError` in tools/alert-relay/src/index.ts gained a `final` argument. The relay's own 502 (failed body read, rejected fetch) and 504 (forward timeout) replies are now sent without `X-Alert-Relay: 1`. README.md (Forward bullet) and the index.ts header were updated to state the exception, but the fragment still says the marker is added to every response. The fragment is folded verbatim into CHANGELOG.md via scripts/assemble_changelog.py.\n  WHY: There is no runtime failure, but the release note misstates the sender contract. A relay 504 reads as final, yet the sender actually falls back and may deliver a duplicate after a late Telegram response. Suggested fix: change \"(adding `X-Alert-Relay: 1`)\" to \"(adding `X-Alert-Relay: 1` to every reply except the relay's own 502/504 when Telegram never answered, so the sender sends direct)\", mirroring README.md.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "52028878fe3d1e33c416b50cc20e5fde20467b87daf113522f6a8ec1185c1760",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10940,
+    "run_id": "48438973255",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48438973255",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210005814_2cdb1665b1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10940,
+    "run_id": "48438973255"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T00:58:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
