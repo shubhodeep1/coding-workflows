@@ -545,6 +545,14 @@ class ReleaseTick(unittest.TestCase):
 		self.assertIn("reason=no_named_ci_success", h.out)  # type: ignore[attr-defined]
 		self.assertNotIn("merged", h.state)
 
+	def test_no_named_ci_configured_hands_back_to_review(self) -> None:
+		"""A base with no named CI check (ci_state=disabled) never waits forever: the label is dropped."""
+		h = self._resume([self.MARK, self.GATE], ci_state="disabled")
+		self.assertIn("outcome=dropped reason=no_named_ci_configured", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("reason=no_named_ci_success", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
 	def test_lease_or_freshness_defers_the_merge(self) -> None:
 		h = self._resume([self.MARK, self.GATE], fresh_rc=1)
 		self.assertIn("outcome=deferred reason=lease_wait", h.out)  # type: ignore[attr-defined]

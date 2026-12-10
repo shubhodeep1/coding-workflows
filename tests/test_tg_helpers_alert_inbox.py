@@ -48,6 +48,7 @@ args = sys.argv[1:]
 method = None
 out_file = None
 write_out = None
+dump_header = None
 headers = []
 data = []
 body_ref = None
@@ -61,6 +62,8 @@ while i < len(args):
 		out_file = args[i + 1]; i += 2
 	elif arg == "-w":
 		write_out = args[i + 1]; i += 2
+	elif arg == "-D":
+		dump_header = args[i + 1]; i += 2
 	elif arg == "-H":
 		headers.append(args[i + 1]); i += 2
 	elif arg in ("-d", "--data", "--data-urlencode"):
@@ -89,6 +92,8 @@ for item in headers:
 
 if "api.telegram.org" in url:
 	kind = "telegram"
+elif "relay.test/" in url or url.startswith("https://alert-relay.shubhodeep.workers.dev/"):
+	kind = "relay"
 elif url.endswith("/dispatches"):
 	kind = "dispatch"
 elif "/contents/" in url and "?ref=" in url:
@@ -108,12 +113,13 @@ else:
 
 with open(os.path.join(state, "calls.jsonl"), "a", encoding="utf-8") as fh:
 	fh.write(json.dumps({
-		"method": method, "kind": kind, "url": url, "argv": args, "body": body,
+		"method": method, "kind": kind, "url": url, "argv": args, "body": body, "headers": headers,
 		"auth_ok": ("Authorization: Bearer " + os.environ.get("EXPECT_TOKEN", "?")) in header_text,
 	}) + "\n")
 
 defaults = {
 	"telegram": [200, '{"ok":true,"result":{"message_id":77}}'],
+	"relay": [200, '{"ok":true,"result":{"message_id":88}}', {"X-Alert-Relay": "1"}],
 	"dispatch": [204, ""],
 	"contents": [201, '{"content":{}}'],
 	"contents_get": [404, '{"message":"Not Found"}'],
@@ -132,7 +138,13 @@ with open(queues_path, "w", encoding="utf-8") as fh:
 	json.dump(queues, fh)
 if isinstance(entry, str) and entry.startswith("exit:"):
 	sys.exit(int(entry.split(":", 1)[1]))
-status, resp = entry
+status, resp = entry[0], entry[1]
+if dump_header:
+	with open(dump_header, "w", encoding="utf-8") as fh:
+		fh.write("HTTP/1.1 %d\r\n" % status)
+		for key, value in (entry[2] if len(entry) > 2 else {}).items():
+			fh.write("%s: %s\r\n" % (key, value))
+		fh.write("\r\n")
 if out_file:
 	with open(out_file, "w", encoding="utf-8") as fh:
 		fh.write(resp)
@@ -140,7 +152,9 @@ else:
 	sys.stdout.write(resp)
 if write_out is not None:
 	sys.stdout.write(write_out.replace("%{http_code}", str(status)))
-sys.exit(0)
+# Optional 4th element: curl exit code after the headers were dumped
+# (a transfer cut off after the headers, e.g. exit 18 / 56).
+sys.exit(int(entry[3]) if len(entry) > 3 else 0)
 '''
 
 
@@ -173,7 +187,7 @@ def _env(tmp_path: Path, mode: str | None, **overrides: str) -> tuple[dict, Path
 	workspace = tmp_path / "ws"
 	workspace.mkdir(exist_ok=True)
 	env = {k: v for k, v in os.environ.items() if not k.startswith(
-		("TG_", "ALERT_MSG_LEVEL", "_TG_", "_ALERT_", "GH_", "GITHUB_", "SUPPORT_ROOT_DIR", "RUNNER_"))}
+		("TG_", "ALERT_MSG_LEVEL", "ALERT_INBOX_", "_TG_", "_ALERT_", "GH_", "GITHUB_", "SUPPORT_ROOT_DIR", "RUNNER_"))}
 	env.update({
 		"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
 		"FAKE_CURL_STATE": str(state),
@@ -190,6 +204,9 @@ def _env(tmp_path: Path, mode: str | None, **overrides: str) -> tuple[dict, Path
 		"TG_BOT_SECRET": BOT_TOKEN,
 		"TG_ADMIN_CHAT_ID": "-1001",
 		"ALERT_MSG_LEVEL": "DEBUG",
+		# Alert relay (Phase 2) off by default so the direct-send argv
+		# assertions below stay exact; the relay tests opt in.
+		"ALERT_RELAY_URL": "off",
 		"GH_RETRY_MAX_ATTEMPTS": "1",
 		"TMPDIR": str(tmp_path),
 		"PYTHONDONTWRITEBYTECODE": "1",
@@ -392,6 +409,71 @@ def test_repo_not_matching_the_runner_event_is_not_dispatched(tmp_path: Path, mo
 	assert "ALERT_INBOX capture outcome=failed reason=repo_mismatch" in result.stderr
 
 
+@pytest.mark.parametrize("mode,level", [
+	("capture", "WARNING"),
+	("capture", "CRITICAL"),
+	("route", "ERROR"),
+	("route", "CRITICAL"),
+])
+def test_consumer_repo_is_not_dispatched_and_reaches_telegram(tmp_path: Path, mode: str, level: str) -> None:
+	# The intake drops every record from a repository other than the public
+	# dispatch repository (store outcome=skipped reason=source_not_self), so a
+	# consumer never dispatches: no wasted intake runner, and in route mode the
+	# alert falls back to Telegram instead of reaching neither destination.
+	consumer = "some-owner/private-consumer"
+	event = _event_file(tmp_path, {"repository": {"full_name": consumer}})
+	env, state = _env(tmp_path, mode, GITHUB_REPOSITORY=consumer, GITHUB_EVENT_PATH=event)
+	result = _send(env, level)
+	calls = _calls(state)
+	assert _kinds(calls, "dispatch") == []
+	assert len(_kinds(calls, "telegram")) == 1
+	assert _out(result) == "77"
+	assert "ALERT_INBOX capture outcome=failed reason=not_self" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["capture", "route"])
+@pytest.mark.parametrize("level", ["WARNING", "ERROR", "CRITICAL"])
+def test_capture_opt_out_keeps_alerts_on_telegram_only(tmp_path: Path, mode: str, level: str) -> None:
+	# A job in the public repository whose alerts carry consumer data (the heal
+	# intake) opts out: the alert reaches Telegram as with capture off and is
+	# never dispatched to the public inbox.
+	env, state = _env(tmp_path, mode, ALERT_INBOX_CAPTURE_OPT_OUT="true")
+	assert _mode(env) == "off"
+	result = _send(env, level)
+	calls = _calls(state)
+	assert _kinds(calls, "dispatch") == []
+	assert len(_kinds(calls, "telegram")) == 1
+	assert _out(result) == "77"
+	assert "ALERT_INBOX" not in result.stderr
+
+
+@pytest.mark.parametrize("value", ["", "false", "1", "TRUE"])
+def test_capture_opt_out_other_values_do_not_change_the_mode(tmp_path: Path, value: str) -> None:
+	env, _ = _env(tmp_path, "route", ALERT_INBOX_CAPTURE_OPT_OUT=value)
+	assert _mode(env) == "route"
+
+
+def test_heal_intake_opts_out_before_sourcing_tg_helpers() -> None:
+	text = (REPO_ROOT / "scripts" / "workflow_failure_heal_intake.sh").read_text(encoding="utf-8")
+	opt_out = text.index('export ALERT_INBOX_CAPTURE_OPT_OUT="true"')
+	assert opt_out < text.index("source scripts/tg_helpers.sh")
+
+
+def test_heal_intake_clears_opt_out_for_self_sourced_reports() -> None:
+	# Reports about this repository carry no consumer data, so their alerts are
+	# captured as before; the clear runs only once the source is known.
+	text = (REPO_ROOT / "scripts" / "workflow_failure_heal_intake.sh").read_text(encoding="utf-8")
+	source_set = text.index("SOURCE_REPO=\"$(_pf '.source_repo')\"")
+	clear = text.index('if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then\n')
+	assert text.index("invalid_payload") < source_set < clear
+	assert text.count("unset ALERT_INBOX_CAPTURE_OPT_OUT") == 1
+	# An alert_triage report names this repository as its source but carries
+	# the alerting repository separately: the clear also requires that to be
+	# this repository, so a consumer-origin triage report stays opted out.
+	gate = text.index('[ "$(_pf \'.source_kind\')" != "alert_triage" ] || [ "${_heal_alert_source_repo,,}" = "${SELF_REPO,,}" ]')
+	assert clear < gate < text.index("unset ALERT_INBOX_CAPTURE_OPT_OUT")
+
+
 @pytest.mark.parametrize("payload", [
 	{"repository": {"full_name": SELF_REPO}},
 	{"repository": {"full_name": SELF_REPO.upper()}},
@@ -467,6 +549,8 @@ def test_shipped_config_is_off() -> None:
 	# WARNING/ERROR away from Telegram stays off until triage has proven itself.
 	assert cfg["capture_enabled"] is True
 	assert cfg["route_warning_error_to_inbox"] is False
+	# Alert relay Phase 3: the switch ships off, so capture is unchanged.
+	assert cfg["relay_capture"] is False
 	for key in ("pipeline_self_files", "break_glass_allowed_paths", "break_glass_denied_paths"):
 		assert isinstance(cfg[key], list) and cfg[key]
 		assert all(isinstance(item, str) and item for item in cfg[key])
@@ -496,6 +580,42 @@ def test_invalid_or_off_config_is_off(tmp_path: Path, raw: str) -> None:
 	calls = _calls(state)
 	assert _kinds(calls, "dispatch") == []
 	assert len(_kinds(calls, "telegram")) == 1
+
+
+_RELAY_CAPTURE_MISSING = object()
+
+
+@pytest.mark.parametrize("base", ["capture", "route"])
+def test_relay_capture_true_turns_capture_off(tmp_path: Path, base: str) -> None:
+	# Alert relay Phase 3: the relay Worker already stores relayed alerts in
+	# the private inbox, so JSON true stops the public repository_dispatch.
+	env, state = _env(tmp_path, None)
+	_write_config(tmp_path / "support", None, None, raw=json.dumps({
+		"capture_enabled": True, "route_warning_error_to_inbox": base == "route", "relay_capture": True}))
+	assert _mode(env) == "off"
+	result = _send(env, "WARNING")
+	calls = _calls(state)
+	assert _kinds(calls, "dispatch") == []
+	assert len(_kinds(calls, "telegram")) == 1
+	assert _out(result) == "77"
+	assert "ALERT_INBOX" not in result.stderr
+
+
+@pytest.mark.parametrize("base", ["capture", "route"])
+@pytest.mark.parametrize("relay_value", [False, _RELAY_CAPTURE_MISSING, "true", 1, None, "yes"])
+def test_relay_capture_false_missing_or_non_boolean_keeps_mode(tmp_path: Path, base: str, relay_value) -> None:
+	env, state = _env(tmp_path, None)
+	cfg = {"capture_enabled": True, "route_warning_error_to_inbox": base == "route"}
+	if relay_value is not _RELAY_CAPTURE_MISSING:
+		cfg["relay_capture"] = relay_value
+	_write_config(tmp_path / "support", None, None, raw=json.dumps(cfg))
+	assert _mode(env) == base
+	result = _send(env, "WARNING")
+	tg_calls, dispatch_calls, out, _ = ROUTING[(base, "WARNING")]
+	calls = _calls(state)
+	assert len(_kinds(calls, "telegram")) == tg_calls
+	assert len(_kinds(calls, "dispatch")) == dispatch_calls
+	assert _out(result) == out
 
 
 def test_missing_config_everywhere_is_off(tmp_path: Path) -> None:
@@ -698,3 +818,123 @@ def test_captured_at_ignores_a_short_date_reading(tmp_path: Path) -> None:
 	record = _record(_kinds(_calls(state), "dispatch")[0])
 	assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z", record["captured_at"])
 	assert record["captured_at"] == "2001-01-01T00:00:00.000Z"
+
+
+# ---------------------------------------------------------------------------
+# Alert relay (Phase 2): _tg_relay_post
+# ---------------------------------------------------------------------------
+
+RELAY = "https://relay.test/"
+
+
+def _queue(state: Path, **queues: list) -> None:
+	(state / "queues.json").write_text(json.dumps(queues), encoding="utf-8")
+
+
+def _header_values(call: dict) -> dict:
+	values = {}
+	for item in call["headers"]:
+		key, _, value = item.partition(": ")
+		values[key] = value
+	return values
+
+
+def _form(call: dict) -> list[str]:
+	argv = call["argv"]
+	return [argv[i + 1] for i, arg in enumerate(argv) if arg in ("-d", "--data-urlencode")]
+
+
+def test_relay_request_shape_and_headers(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY)
+	result = _send(env, "ERROR", "line one\nline two")
+	assert _out(result) == "88"
+	calls = _calls(state)
+	assert [c["kind"] for c in calls] == ["relay"]
+	relay = calls[0]
+	assert relay["url"] == f"https://relay.test/bot{BOT_TOKEN}/sendMessage"
+	assert relay["method"] == "POST"
+	argv = relay["argv"]
+	assert argv[argv.index("--max-time") + 1] == "5"
+	assert "-D" in argv and "-L" not in argv
+	assert _header_values(relay) == {
+		"X-Alert-Level": "ERROR",
+		"X-Alert-Source": SELF_REPO,
+		"X-Alert-Run-Url": f"https://github.com/{SELF_REPO}/actions/runs/12345",
+	}
+	expected = _expected_telegram_argv("❌ ERROR: line one\nline two")
+	assert _form(relay) == [expected[i + 1] for i, arg in enumerate(expected) if arg in ("-d", "--data-urlencode")]
+	assert "Telegram" not in result.stderr
+
+
+def test_relay_omits_run_url_without_run_id(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY, GITHUB_RUN_ID=None)
+	_send(env, "WARNING")
+	headers = _header_values(_calls(state)[0])
+	assert "X-Alert-Run-Url" not in headers and headers["X-Alert-Level"] == "WARNING"
+
+
+@pytest.mark.parametrize("relay_entry", ["exit:7", "exit:28", [200, '{"ok":true,"result":{"message_id":88}}'], [404, "nope", {"X-Alert-Relay": "0"}]])
+def test_relay_failure_falls_back_to_telegram(tmp_path: Path, relay_entry) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY)
+	_queue(state, relay=[relay_entry])
+	result = _send(env, "ERROR")
+	assert _out(result) == "77"
+	calls = _calls(state)
+	assert [c["kind"] for c in calls] == ["relay", "telegram"]
+	assert calls[1]["argv"] == _expected_telegram_argv("❌ ERROR: deploy broke")
+	assert result.stderr == ""
+
+
+def test_relayed_telegram_error_is_final(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY)
+	_queue(state, relay=[[400, '{"ok":false,"description":"Bad Request: chat not found"}', {"x-alert-relay": "1"}]])
+	result = _send(env, "ERROR")
+	assert _out(result) == ""
+	assert [c["kind"] for c in _calls(state)] == ["relay"]
+	assert "Telegram returned no message id: Bad Request: chat not found" in result.stderr
+
+
+@pytest.mark.parametrize("value", ["off", "http://relay.test/"])
+def test_relay_off_or_plain_http_sends_direct(tmp_path: Path, value: str) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=value)
+	result = _send(env, "ERROR")
+	assert _out(result) == "77"
+	assert [c["kind"] for c in _calls(state)] == ["telegram"]
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_relay_default_url_when_unset(tmp_path: Path, value) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=value)
+	result = _send(env, "ERROR")
+	assert _out(result) == "88"
+	calls = _calls(state)
+	assert [c["kind"] for c in calls] == ["relay"]
+	assert calls[0]["url"] == f"https://alert-relay.shubhodeep.workers.dev/bot{BOT_TOKEN}/sendMessage"
+
+
+def test_report_msg_uses_report_level(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY)
+	result = _send(env, None, "📊 Daily report", fn="tg_send_report_msg")
+	assert _out(result) == "88"
+	relay = _calls(state)[0]
+	assert _header_values(relay)["X-Alert-Level"] == "REPORT"
+	assert "text=📊 Daily report" in relay["argv"]
+
+
+def test_direct_sender_uses_relay_and_falls_back(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY)
+	_queue(state, relay=["exit:6"])
+	result = _send(env, "CRITICAL", fn="tg_send_msg_direct")
+	assert _out(result) == "77"
+	calls = _calls(state)
+	assert [c["kind"] for c in calls] == ["relay", "telegram"]
+	assert _header_values(calls[0])["X-Alert-Level"] == "CRITICAL"
+
+
+@pytest.mark.parametrize("exit_code", [18, 28, 56])
+def test_relay_marker_is_final_even_when_curl_fails_after_headers(tmp_path: Path, exit_code: int) -> None:
+	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY)
+	_queue(state, relay=[[200, "", {"X-Alert-Relay": "1"}, exit_code]])
+	result = _send(env, "ERROR")
+	assert _out(result) == ""
+	assert [c["kind"] for c in _calls(state)] == ["relay"]
