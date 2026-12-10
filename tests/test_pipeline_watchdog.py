@@ -829,3 +829,25 @@ def test_operator_step_block_is_listed_as_a_person_wait() -> None:
 	assert _classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [forged]}})["skipped"] == {"unblock_scan_owns": 1}
 	other = _comment(verdict["body"].replace("item=5", "item=6"), 3)
 	assert _classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [other]}})["skipped"] == {"unblock_scan_owns": 1}
+
+
+# --- review fixes, round 7 (#10796 autofix) ---------------------------------------
+
+def test_operator_step_verdict_newer_than_a_human_input_comment_wins() -> None:
+	marker = "<!-- ai:unblock:v1 item=5 stop=blocked fingerprint=0123456789ab verdict=operator_step round=1 -->"
+	verdict = _comment("Stays off behind `FOO_UNSET_OPERATOR_STEP` until the operator step is done.\n\n" + marker, 3)
+	old_question = _comment("Planning blocked: human input required.", 6)
+	info = {"labeled": [{"label": "ai:blocked", "created_at": _iso(6)}], "comments": [old_question, verdict]}
+	entry = _only(_classify([_issue(5, ["ai:blocked"])], {"5": info}))
+	assert (entry["reason"], entry["age_minutes"]) == ("operator_step", 180)
+	# A human-input comment newer than the verdict still decides.
+	newer_question = _comment("Planning blocked: human input required.", 1)
+	info["comments"] = [verdict, newer_question]
+	assert _only(_classify([_issue(5, ["ai:blocked"])], {"5": info}))["reason"] == "human_input_required"
+
+
+def test_operator_step_line_needs_the_unset_placeholder_suffix() -> None:
+	# The judge records an operator step only for `_UNSET_OPERATOR_STEP` names.
+	marker = "<!-- ai:unblock:v1 item=5 stop=blocked fingerprint=0123456789ab verdict=operator_step round=1 -->"
+	verdict = _comment("Stays off behind `SOME_FLAG` until the operator step is done.\n\n" + marker, 3)
+	assert _classify([_issue(5, ["ai:blocked"])], {"5": {"labeled": [], "comments": [verdict]}})["skipped"] == {"unblock_scan_owns": 1}

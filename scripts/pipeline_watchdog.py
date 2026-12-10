@@ -218,7 +218,11 @@ WAITING_RE = re.compile(r"^\s*WAITING:\s*(release|pr|issue)=", re.IGNORECASE | r
 UNBLOCK_VERDICT_RE = re.compile(
 	r"^<!-- ai:unblock:v1 item=([1-9][0-9]*) stop=[a-z-]+ fingerprint=[0-9a-f]{12} verdict=([a-z_]+) round=[1-9][0-9]*(?: override=[a-z_]+)? -->$"
 )
-OPERATOR_STEP_LINE_RE = re.compile(r"^Stays off behind `[A-Z][A-Z0-9_]{2,63}` until the operator step is done\.$", re.MULTILINE)
+# Only `_UNSET_OPERATOR_STEP` names, the judge's own record rule
+# (unblock_operator_step_placeholder / unblock_operator_step_record).
+OPERATOR_STEP_LINE_RE = re.compile(
+	r"^Stays off behind `(?=[A-Z][A-Z0-9_]{2,63}`)[A-Z0-9_]*_UNSET_OPERATOR_STEP` until the operator step is done\.$", re.MULTILINE
+)
 TOKEN_RE = re.compile(r"^[a-z0-9_]{1,60}$")
 FP_RE = re.compile(r"^[0-9a-f]{12}$")
 PHASE_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_:.-]{0,59}$")
@@ -545,7 +549,11 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 		if label in labels:
 			since = (_newest_labeled(info, label) if info else None) or _time(item.get("updated_at"))
 			return _entry(number, is_pr, 6, "person", label.removeprefix("ai:").replace("-", "_"), label, since, now), "", 0
-	if "ai:blocked" in labels and any(HUMAN_INPUT_RE.search(body) for _, body in trusted):
+	# A "human input required" comment older than a newer operator_step verdict
+	# is history: that item waits on its operator step (listed below).
+	operator_cutoff = _operator_step_since(trusted, number) if "ai:blocked" in labels else None
+	if "ai:blocked" in labels and any(HUMAN_INPUT_RE.search(body) for created, body in trusted
+			if operator_cutoff is None or created > operator_cutoff):
 		since = (_newest_labeled(info, "ai:blocked") if info else None) or _time(item.get("updated_at"))
 		return _entry(number, is_pr, 6, "person", "human_input_required", "ai:blocked", since, now), "", 0
 	# Only the newest trusted pipeline comment (stall-state and routing markers
