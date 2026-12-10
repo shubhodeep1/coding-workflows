@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:2069-2076,3574-3592,6834-6841 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The new `dispatch_failed)` arm in `_merge_lease_deadlock_kick` counts every `dispatch_failed` wait outcome as `none/final_ci_dispatch_failed` with rc=1, including the case where `_pr_final_ci_refused_base_update` just updated the branch from its base.\n  WHY: The issue says a base sync must not count as a used recovery attempt, but this path sets STALL_RECOVERY_SHOULD_INCREMENT=true. The reviewer rated it NIT and the path is narrow.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The retrigger_review arm must log the exact skip reason whenever it dispatches no review\" (Issue #11087)\n  expected_change_site: scripts/orchestrate_poll_process.sh, run_standalone_stall_recovery, merged-linked-PR guard at lines 34575-34586\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: The linked_pr_merged guard still runs `continue` without a `_stall_retrigger_review_skip_log standalone` block, unlike the fresh_push, queue_linkage_truncated, phase_capped and queue_backpressure guards. STANDALONE_GUARD_REASONS in tests/test_stall_retrigger_review_skip_log.py has no `linked_pr_merged` entry, and the expected count of 8 in test_standalone_pre_dispatch_guards_log leaves this guard out. The reason still appears in the generic STALL_SKIP line, so the impact is low.\n- requirement: \"It must sync the base by updating the PR branch when it is behind, otherwise start final CI once per head.\"\n  expected_change_site: scripts/pr_checks_lib.sh, `_merge_lease_deadlock_kick` and its interaction with `_pr_base_freshness`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `_pr_base_freshness` records the base as ahead at scripts/pr_checks_lib.sh:2322-2336 but returns `clean` when there are no shared paths at 2448-2451. For a `checks_incomplete` refusal, `_merge_lease_deadlock_kick` goes on to `_pr_ensure_final_ci` at 6903-6918 without checking the behind count or syncing the branch, so final CI starts on the stale head.\n- requirement: \"The new path is gated by `STALL_LEASE_DEADLOCK_KICK_ENABLED` (default true).\" The issue specifies that `false` turns it off.\n  expected_change_site: .github/workflows/orchestrate_poll.yml, both stall-recovery step environment blocks\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The environment blocks at .github/workflows/orchestrate_poll.yml:1914-1915 and 2252-2253 pass `STALL_MERGE_REQUIRED_CHECKS_ENABLED` and `REVIEW_FINAL_CI_WORKFLOW` but not `STALL_LEASE_DEADLOCK_KICK_ENABLED`, so a repository variable cannot disable the path in the scheduled poller.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:2069-2076,3574-3592,6834-6841 (_merge_lease_deadlock_kick `dispatch_failed)` arm, _pr_wait_for_required_checks, _pr_final_ci_refused_base_update) | severity=low (NIT) | confidence=2\n  PROBLEM: The new `dispatch_failed)` arm counts every `dispatch_failed` wait outcome as `none/final_ci_dispatch_failed` with rc=1, including the case where `_pr_final_ci_refused_base_update` just updated the branch from its base.\n  WHY: The issue says a base sync must not count as a used attempt, but this path sets STALL_RECOVERY_SHOULD_INCREMENT=true. A minimal fix is a PR_FINAL_CI_REFUSED_UPDATE_OUTCOME side channel that maps `updated|requested` to `base_sync/dispatch_refused_base_update` with rc=0.\n- TASK_GAP: Requirement: \"The retrigger_review arm must log the exact skip reason whenever it dispatches no review\" (Issue #11087).\n  Expected change site: scripts/orchestrate_poll_process.sh, run_standalone_stall_recovery, linked_pr_merged guard at lines 34575-34586.\n  Evidence of absence: The guard still runs `continue` without a `_stall_retrigger_review_skip_log` block, and tests/test_stall_retrigger_review_skip_log.py has no `linked_pr_merged` entry.\n  ISSUE_CONFIDENCE: 3 (NIT)\n- HARDENING: tests/test_stall_lease_deadlock_kick.py `_run()` per-call reset should also clear PR_FINAL_CI_WIRING_OUTCOME (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"It must sync the base by updating the PR branch when it is behind, otherwise start final CI once per head.\"\n  Expected change site: `scripts/pr_checks_lib.sh`, `_merge_lease_deadlock_kick` and its interaction with `_pr_base_freshness`.\n  Evidence of absence: `_pr_base_freshness` records that the base is ahead at `scripts/pr_checks_lib.sh:2322-2336`, but returns `clean` when there are no shared paths at `scripts/pr_checks_lib.sh:2448-2451`. For a `checks_incomplete` refusal, `_merge_lease_deadlock_kick` proceeds to `_pr_ensure_final_ci` at `scripts/pr_checks_lib.sh:6903-6918` without syncing the branch.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP: Requirement: \"The new path is gated by `STALL_LEASE_DEADLOCK_KICK_ENABLED` (default true).\"\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, both stall-recovery step environment blocks.\n  Evidence of absence: The blocks at `.github/workflows/orchestrate_poll.yml:1914-1915` and `2252-2253` do not pass `STALL_LEASE_DEADLOCK_KICK_ENABLED`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: Requirement: \"The retrigger_review arm must log the exact skip reason whenever it dispatches no review\" (Issue #11087).\n  Expected change site: scripts/orchestrate_poll_process.sh, run_standalone_stall_recovery, merged-linked-PR guard at lines 34575-34586.\n  Evidence of absence: the guard writes only `STALL_SKIP ... reason=linked_pr_merged pr=... action=${action}` (line 34580) and `continue`s with no `_stall_retrigger_review_skip_log standalone ... linked_pr_merged ...` block. `STANDALONE_GUARD_REASONS` in tests/test_stall_retrigger_review_skip_log.py and the expected count of 8 in `test_standalone_pre_dispatch_guards_log` have no `linked_pr_merged` entry. Low impact.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- Correctness: no defects found in the last-run changes. The `dispatch_failed)` arm (scripts/pr_checks_lib.sh:6834-6841) returns 1 before the runs-listing reuse at line 6844, as test `wait_dispatch_failed` (tests/test_stall_lease_deadlock_kick.py:288-292) pins.\n- Skipped with deferral cited: forwarding `STALL_LEASE_DEADLOCK_KICK_ENABLED` in .github/workflows/orchestrate_poll.yml, and the \"sync the base when the PR is behind\" pass-1 finding.\n- HARDENING: tests/test_stall_lease_deadlock_kick.py `_run()` per-call reset should also clear `PR_FINAL_CI_WIRING_OUTCOME` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fb3dcf2191e8fe5e94058eb06b886088fba5bd87922a10529dac2ce35de336a6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11091,
+    "run_id": "48672711973",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48672711973",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210235705_d190027c2c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11091,
+    "run_id": "48672711973"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T23:57:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
