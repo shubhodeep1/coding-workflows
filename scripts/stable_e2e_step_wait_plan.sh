@@ -11,6 +11,9 @@
 # expressions read PLAN_CREATED_AFTER, which the step's env: now sets.
 # Review autofix later narrowed the #9473 ZOMBIE_RUN_IGNORED logging below
 # to the runs the guard counts, logging each run once.
+# Issue #11080 added the job-deadline ceiling (E2E_PLAN_DEADLINE_EPOCH, set
+# by Validate prerequisites) and the inactivity check in the "other active
+# Plan run(s)" branch, which used to `continue` past the loop's own check.
 set -euo pipefail
 echo "Waiting for plan to finish on issue #${ISSUE_NUMBER}..."
 echo "Inactivity timeout: ${PLAN_PHASE_TIMEOUT} minutes"
@@ -122,6 +125,53 @@ capture_run_id() {
   return 0
 }
 
+# Same rule for the "other active Plan run(s)" branch, which also
+# `continue`s before the loop's inactivity check (#11080): with no limit
+# there the wait lasted as long as the real Plan run was queued or
+# running. A change of that run's id:status counts as activity.
+fail_plan_active_wait_if_idle() {
+  local plan_active_idle=$(( $(date +%s) - LAST_ACTIVITY ))
+  local plan_active_note=""
+  if [ "$plan_active_idle" -ge "$INACTIVITY_LIMIT" ]; then
+    if [[ "${PLAN_ACTIVE_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
+      plan_active_note=" (https://github.com/${TEST_REPO}/actions/runs/${PLAN_ACTIVE_RUN_ID})"
+    fi
+    echo "::error::Plan phase stalled — no activity for ${PLAN_PHASE_TIMEOUT} minutes while Plan run ${PLAN_ACTIVE_RUN_ID:-unknown} stayed ${PLAN_ACTIVE_RUN_STATUS:-unknown}${plan_active_note}"
+    echo "status=timeout" >> "$GITHUB_OUTPUT"
+    exit 1
+  fi
+}
+
+# Job-deadline ceiling (#11080). Validate prerequisites sets
+# E2E_PLAN_DEADLINE_EPOCH so this wait leaves the serial budget of every
+# later phase plus the finalization reserve; missing or not a number
+# leaves the ceiling off (a hand-run script keeps today's behaviour).
+PLAN_WAIT_STARTED_EPOCH=$(date +%s)
+PLAN_WAIT_DEADLINE_EPOCH=""
+if [[ "${E2E_PLAN_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then
+  PLAN_WAIT_DEADLINE_EPOCH="${E2E_PLAN_DEADLINE_EPOCH}"
+  echo "E2E_PHASE_DEADLINE phase=plan outcome=armed deadline=${PLAN_WAIT_DEADLINE_EPOCH} remaining_seconds=$((PLAN_WAIT_DEADLINE_EPOCH - PLAN_WAIT_STARTED_EPOCH))"
+fi
+plan_wait_deadline_reached_exit() {
+  [ -n "$PLAN_WAIT_DEADLINE_EPOCH" ] || return 0
+  local plan_deadline_now plan_deadline_run_id plan_deadline_note
+  plan_deadline_now=$(date +%s)
+  [ "$plan_deadline_now" -ge "$PLAN_WAIT_DEADLINE_EPOCH" ] || return 0
+  plan_deadline_run_id=$(capture_run_id "Plan")
+  if [[ "$plan_deadline_run_id" =~ ^[0-9]+$ ]]; then
+    plan_deadline_note=" (Plan run: https://github.com/${TEST_REPO}/actions/runs/${plan_deadline_run_id})"
+  else
+    plan_deadline_run_id="unknown"
+    plan_deadline_note=" (no non-skipped Plan run titled '${ISSUE_TITLE}' found)"
+  fi
+  echo "::error::Plan wait reached its job-deadline ceiling after $(( (plan_deadline_now - PLAN_WAIT_STARTED_EPOCH) / 60 )) minutes; the later phases' budgets would not fit in the remaining job time${plan_deadline_note}"
+  echo "E2E_PHASE_DEADLINE phase=plan outcome=reached waited_seconds=$((plan_deadline_now - PLAN_WAIT_STARTED_EPOCH)) deadline=${PLAN_WAIT_DEADLINE_EPOCH} run=${plan_deadline_run_id}"
+  echo "status=timeout" >> "$GITHUB_OUTPUT"
+  echo "deadline_reached=true" >> "$GITHUB_OUTPUT"
+  exit 1
+}
+
+PLAN_ACTIVE_RUN_SEEN=""
 while true; do
   NOW=$(date +%s)
   IDLE=$((NOW - LAST_ACTIVITY))
@@ -131,6 +181,7 @@ while true; do
 
   # If rate-limited, skip this cycle (don't corrupt state)
   if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then
+    plan_wait_deadline_reached_exit
     continue
   fi
 
@@ -193,6 +244,10 @@ while true; do
     exit 1
   fi
 
+  # Checked after the success and capacity exits, so a phase that
+  # completes on the deadline's poll still passes (#11080).
+  plan_wait_deadline_reached_exit
+
   # Detect plan workflow failure (completed but no expected label)
   if [ "$PLAN_RUN_STATUS" = "completed" ]; then
     # Plan finished but didn't produce awaiting-approval or implementing
@@ -249,6 +304,9 @@ while true; do
       fi
     fi
     OTHER_ACTIVE_PLAN_RUNS=0
+    # The page holding the active run(s), read again below for that run's
+    # id and status (#11080); no extra API call.
+    PLAN_ACTIVE_SOURCE_JSON="$PLAN_RUNS_JSON"
     if _OTHER_ACTIVE_PLAN_RUNS=$(printf '%s' "$PLAN_RUNS_JSON" \
       | jq -r --arg title "${ISSUE_TITLE}" --argjson zq_cutoff "$PLAN_ZQ_CUTOFF" "$PLAN_ZQ_DEF"'[.workflow_runs[] | select(.name | test("Plan"; "i")) | select(.display_title == $title) | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not)] | length' 2>/dev/null); then
       OTHER_ACTIVE_PLAN_RUNS="$_OTHER_ACTIVE_PLAN_RUNS"
@@ -279,6 +337,7 @@ while true; do
           | jq -r --arg title "${ISSUE_TITLE}" --argjson zq_cutoff "$PLAN_ZQ_CUTOFF" "$PLAN_ZQ_DEF"'[.workflow_runs[] | select(.name | test("Plan"; "i")) | select(.display_title == $title) | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not)] | length' 2>/dev/null || echo "0")
         if [[ "$ACTIVE_WALK_PAGE_COUNT" =~ ^[0-9]+$ ]] && [ "$ACTIVE_WALK_PAGE_COUNT" -gt 0 ]; then
           OTHER_ACTIVE_PLAN_RUNS="$ACTIVE_WALK_PAGE_COUNT"
+          PLAN_ACTIVE_SOURCE_JSON="$ACTIVE_WALK_PAGE_JSON"
           break
         fi
         ACTIVE_WALK_PAGE_LEN=$(printf '%s' "$ACTIVE_WALK_PAGE_JSON" | jq -r '.workflow_runs | length' 2>/dev/null || echo "0")
@@ -292,6 +351,18 @@ while true; do
     fi
     if [ "$OTHER_ACTIVE_PLAN_RUNS" -gt 0 ]; then
       echo "  ⏳ Found ${OTHER_ACTIVE_PLAN_RUNS} other active Plan run(s) — waiting for the real run to finish"
+      # Newest active run of the same selection: id, status and two
+      # timestamps, each checked to a safe shape before it is printed.
+      PLAN_ACTIVE_RUN_FIELDS=$(printf '%s' "$PLAN_ACTIVE_SOURCE_JSON" \
+        | jq -r --arg title "${ISSUE_TITLE}" --argjson zq_cutoff "$PLAN_ZQ_CUTOFF" "$PLAN_ZQ_DEF"'def ts: if type == "string" and test("^[0-9][0-9:TZ.+-]{0,39}$") then . else "unknown" end; [.workflow_runs[] | select(.name | test("Plan"; "i")) | select(.display_title == $title) | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not) | select(.id | type == "number" and . > 0 and floor == .)] | first // empty | "\(.id) \(.status) \(.created_at | ts) \(.run_started_at | ts)"' 2>/dev/null || echo "")
+      PLAN_ACTIVE_RUN_ID=""; PLAN_ACTIVE_RUN_STATUS=""; PLAN_ACTIVE_RUN_CREATED_AT=""; PLAN_ACTIVE_RUN_STARTED_AT=""
+      read -r PLAN_ACTIVE_RUN_ID PLAN_ACTIVE_RUN_STATUS PLAN_ACTIVE_RUN_CREATED_AT PLAN_ACTIVE_RUN_STARTED_AT <<< "$PLAN_ACTIVE_RUN_FIELDS" || true
+      if [[ "$PLAN_ACTIVE_RUN_ID" =~ ^[0-9]+$ ]] && [ "${PLAN_ACTIVE_RUN_ID}:${PLAN_ACTIVE_RUN_STATUS}" != "$PLAN_ACTIVE_RUN_SEEN" ]; then
+        PLAN_ACTIVE_RUN_SEEN="${PLAN_ACTIVE_RUN_ID}:${PLAN_ACTIVE_RUN_STATUS}"
+        LAST_ACTIVITY=$(date +%s)
+        echo "E2E_PLAN_WAIT_ACTIVE_RUN run=${PLAN_ACTIVE_RUN_ID} status=${PLAN_ACTIVE_RUN_STATUS} created_at=${PLAN_ACTIVE_RUN_CREATED_AT:-unknown} run_started_at=${PLAN_ACTIVE_RUN_STARTED_AT:-unknown}"
+      fi
+      fail_plan_active_wait_if_idle
       continue
     fi
     echo "::error::Plan workflow completed but issue lacks expected labels (current: ${LABELS_RECHECK:-none})"

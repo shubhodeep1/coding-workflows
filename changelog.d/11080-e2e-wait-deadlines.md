@@ -1,0 +1,7 @@
+<!-- changelog: fixed -->
+- **Release gate waits for clarify, plan and implement now stop at a job deadline, and the plan wait no longer waits with no limit while another Plan run is active.** (issue #11080)
+
+  - "Validate prerequisites" in the `e2e-smoke-test` job of `test-and-mark-stable.yml` writes `E2E_CLARIFY_DEADLINE_EPOCH`, `E2E_PLAN_DEADLINE_EPOCH` and `E2E_IMPLEMENT_DEADLINE_EPOCH` to `GITHUB_ENV`. They come from the serial budget that step already checks, and each one leaves room for the later phases and the finalization reserve. With the default budgets they fall 90, 150 and 185 minutes after the job's start mark. A wait that reaches its deadline fails with `status=timeout`, `deadline_reached=true`, an `::error::... job-deadline ceiling` line with the run URL, and an `E2E_PHASE_DEADLINE` log line. A success on the same poll still passes. When the value is missing or is not a number, no deadline applies.
+  - Phase 2 (`scripts/stable_e2e_step_wait_plan.sh`) used to skip its inactivity check in the "Found N other active Plan run(s)" branch, so a queued or slow Plan run kept the job waiting (144 minutes in run 48548732123). That branch now applies `PLAN_PHASE_TIMEOUT` and names the run in its stall error. A change in the active run's id or status counts as activity and is logged once as `E2E_PLAN_WAIT_ACTIVE_RUN`. No new API calls.
+
+Consumer repos: no change. This only affects the release gate in this repository.

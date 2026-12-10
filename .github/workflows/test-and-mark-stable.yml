@@ -803,7 +803,9 @@ jobs:
           set -euo pipefail
           # Phase 4 (#8004) and Phase 4b cap their deadline extensions
           # against the job's start, so the serial budget below still holds.
-          echo "E2E_JOB_STARTED_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          # Kept in a local too: GITHUB_ENV is not visible in this step (#11080).
+          E2E_JOB_STARTED_LOCAL_EPOCH=$(date +%s)
+          echo "E2E_JOB_STARTED_EPOCH=${E2E_JOB_STARTED_LOCAL_EPOCH}" >> "$GITHUB_ENV"
           if [ -z "${GH_TOKEN}" ]; then
             echo "::error::GH_PAT secret is required for E2E tests (GITHUB_TOKEN cannot trigger downstream workflows)"
             exit 1
@@ -858,6 +860,23 @@ jobs:
             echo "::error::Budget = 2*phase(${PHASE_TIMEOUT}) + plan(${PLAN_PHASE_TIMEOUT}) + max(review=${REVIEW_TIMEOUT}, min(review-step=${REVIEW_STEP_TIMEOUT}, cap=90) + handoff=${REVIEW_PHASE_HANDOFF_BUDGET_MINUTES}) + editor-retry(${EDITOR_RETRY_BUDGET_MINUTES}) + phase-6(${PHASE_TIMEOUT}) + phase-7(${PHASE7_WAIT_BUDGET_MINUTES}) + finalization(${E2E_FINALIZATION_RESERVE_MINUTES}) + prepush-gate-extra(${PREPUSH_GATE_EXTRA_BUDGET_MINUTES})."
             exit 1
           fi
+          # BEGIN e2e wait deadlines (#11080)
+          # Latest end time of the Phase 1, 2 and 3b waits: each leaves the
+          # serial budget of every later phase plus the finalization reserve,
+          # so a slow wait fails by name instead of the job hitting
+          # timeout-minutes. The check above keeps every value positive.
+          E2E_IMPLEMENT_WAIT_BUDGET_MINUTES=$((PHASE_TIMEOUT + PREPUSH_GATE_EXTRA_BUDGET_MINUTES))
+          E2E_AFTER_IMPLEMENT_BUDGET_MINUTES=$((REVIEW_EFFECTIVE_BUDGET_MINUTES + EDITOR_RETRY_BUDGET_MINUTES + PHASE_TIMEOUT + PHASE7_WAIT_BUDGET_MINUTES + E2E_FINALIZATION_RESERVE_MINUTES))
+          E2E_IMPLEMENT_DEADLINE_MINUTES=$((E2E_JOB_TIMEOUT_MINUTES - E2E_AFTER_IMPLEMENT_BUDGET_MINUTES))
+          E2E_PLAN_DEADLINE_MINUTES=$((E2E_IMPLEMENT_DEADLINE_MINUTES - E2E_IMPLEMENT_WAIT_BUDGET_MINUTES))
+          E2E_CLARIFY_DEADLINE_MINUTES=$((E2E_PLAN_DEADLINE_MINUTES - PLAN_PHASE_TIMEOUT))
+          {
+            echo "E2E_CLARIFY_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_CLARIFY_DEADLINE_MINUTES * 60))"
+            echo "E2E_PLAN_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_PLAN_DEADLINE_MINUTES * 60))"
+            echo "E2E_IMPLEMENT_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_IMPLEMENT_DEADLINE_MINUTES * 60))"
+          } >> "$GITHUB_ENV"
+          echo "E2E phase deadlines (minutes after start): clarify=${E2E_CLARIFY_DEADLINE_MINUTES} plan=${E2E_PLAN_DEADLINE_MINUTES} implement=${E2E_IMPLEMENT_DEADLINE_MINUTES}"
+          # END e2e wait deadlines (#11080)
           echo "Target repo: ${TEST_REPO}"
           echo "Phase timeout: ${PHASE_TIMEOUT} minutes"
           echo "Review workflow file: ${REVIEW_WORKFLOW_FILE}"
@@ -1096,6 +1115,33 @@ jobs:
           # its own 3 tries and one comment cannot use up another's.
           declare -A CLARIFY_FAILURE_LOOKUP_MISSES=()
 
+          # Job-deadline ceiling (#11080): E2E_CLARIFY_DEADLINE_EPOCH comes from
+          # Validate prerequisites; missing or not a number leaves it off.
+          CLARIFY_WAIT_STARTED_EPOCH=$(date +%s)
+          CLARIFY_WAIT_DEADLINE_EPOCH=""
+          if [[ "${E2E_CLARIFY_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then
+            CLARIFY_WAIT_DEADLINE_EPOCH="${E2E_CLARIFY_DEADLINE_EPOCH}"
+            echo "E2E_PHASE_DEADLINE phase=clarify outcome=armed deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} remaining_seconds=$((CLARIFY_WAIT_DEADLINE_EPOCH - CLARIFY_WAIT_STARTED_EPOCH))"
+          fi
+          clarify_wait_deadline_reached_exit() {
+            [ -n "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
+            local clarify_deadline_now clarify_deadline_run_id clarify_deadline_note
+            clarify_deadline_now=$(date +%s)
+            [ "$clarify_deadline_now" -ge "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
+            clarify_deadline_run_id=$(capture_run_id "Clarif")
+            if [[ "$clarify_deadline_run_id" =~ ^[0-9]+$ ]]; then
+              clarify_deadline_note=" (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${clarify_deadline_run_id})"
+            else
+              clarify_deadline_run_id="unknown"
+              clarify_deadline_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
+            fi
+            echo "::error::Clarify wait reached its job-deadline ceiling after $(( (clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH) / 60 )) minutes; the later phases' budgets would not fit in the remaining job time${clarify_deadline_note}"
+            echo "E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=$((clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH)) deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} run=${clarify_deadline_run_id}"
+            echo "status=timeout" >> "$GITHUB_OUTPUT"
+            echo "deadline_reached=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          }
+
           while true; do
             NOW=$(date +%s)
             IDLE=$((NOW - LAST_ACTIVITY))
@@ -1105,6 +1151,7 @@ jobs:
 
             # If rate-limited, skip this cycle (don't corrupt state)
             if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then
+              clarify_wait_deadline_reached_exit
               continue
             fi
 
@@ -1139,6 +1186,10 @@ jobs:
               echo "status=claude_capacity" >> "$GITHUB_OUTPUT"
               exit 1
             fi
+
+            # Checked after the success and capacity exits, so a phase that completes on
+            # the deadline's poll still passes (#11080).
+            clarify_wait_deadline_reached_exit
 
             # Check for failure: look for error comments from bot. The list is
             # oldest first, so read 100 to see clarify's own failure comment and

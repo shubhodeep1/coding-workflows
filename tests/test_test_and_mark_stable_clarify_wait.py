@@ -194,7 +194,7 @@ def _execute(script: str, env_extra: dict[str, str], fake_date: bool = False) ->
 		return proc.returncode, outputs, calls, proc.stdout + proc.stderr
 
 
-def _run_wait_clarify(comments: list[dict], runs: list[dict], phase_timeout: str = "0", labels: str = "ai:clarification") -> tuple[int, dict[str, str], str]:
+def _run_wait_clarify(comments: list[dict], runs: list[dict], phase_timeout: str = "0", labels: str = "ai:clarification", extra_env: dict[str, str] | None = None) -> tuple[int, dict[str, str], str]:
 	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
 	rc, outputs, _calls, log = _execute(script, {
 		"ISSUE_TITLE": ISSUE_TITLE,
@@ -202,6 +202,7 @@ def _run_wait_clarify(comments: list[dict], runs: list[dict], phase_timeout: str
 		"STUB_LABELS": labels,
 		"STUB_COMMENTS": json.dumps(comments),
 		"STUB_RUNS": json.dumps(runs),
+		**(extra_env or {}),
 	})
 	return rc, outputs, log
 
@@ -342,6 +343,35 @@ def test_clarification_needed_bot_comment_is_unchanged() -> None:
 	rc, outputs, log = _run_wait_clarify(comments, [], phase_timeout="60")
 	assert rc == 1, log
 	assert outputs.get("status") == "clarification_needed", outputs
+
+
+def test_clarify_wait_stops_at_job_deadline() -> None:
+	# Issue #11080: a past E2E_CLARIFY_DEADLINE_EPOCH fails the wait by name
+	# before the (here 60-minute) inactivity limit.
+	rc, outputs, log = _run_wait_clarify([], [_run(901, conclusion=None, status="in_progress")], phase_timeout="60", extra_env={"E2E_CLARIFY_DEADLINE_EPOCH": "1000"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert "E2E_PHASE_DEADLINE phase=clarify outcome=armed deadline=1000" in log, log
+	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=901", log), log
+	assert any("Clarify wait reached its job-deadline ceiling" in e and "https://github.com/owner/repo/actions/runs/901" in e for e in _error_lines(log)), log
+	assert "Clarify phase stalled" not in log, log
+
+
+def test_clarify_success_exit_wins_over_past_deadline() -> None:
+	rc, outputs, log = _run_wait_clarify([], [_run(901, conclusion="success")], phase_timeout="60", labels="ai:planning", extra_env={"E2E_CLARIFY_DEADLINE_EPOCH": "1000"})
+	assert rc == 0, log
+	assert outputs.get("status") == "success", outputs
+	assert "deadline_reached" not in outputs, outputs
+	assert "outcome=reached" not in log, log
+
+
+def test_clarify_wait_without_a_numeric_deadline_keeps_the_inactivity_timeout() -> None:
+	rc, outputs, log = _run_wait_clarify([], [_run(901, conclusion=None, status="in_progress")], extra_env={"E2E_CLARIFY_DEADLINE_EPOCH": "soon"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert "deadline_reached" not in outputs, outputs
+	assert "E2E_PHASE_DEADLINE" not in log, log
 
 
 def _run_alt_wait(title: str, runs: list[dict]) -> tuple[int, list[list[str]], str]:
