@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:555 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The `review / gate` check failed on head 4a3d53f7 at the protected-main lookup `support_main_json=\"$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)\"` with HTTP 403 and exit code 75.\n  WHY: The core REST rate limit ran out, so the trust check failed closed as designed. The line is outside the PR diff and the PR does not cause the failure. The fix is to re-run the gate after the limit resets, without weakening the fail-closed check. Both reviewers said NIT, mapped here to low; confidence was 2 from anthropic_claude-opus-5_5 and 5 from openai_gpt-6-luna.\n- CI check run \"review / gate\" on head 4a3d53f73c8bdfe92a07ec334f30aa0c8c69a2fb (not a file this PR changes):gate job support-identity step | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The only failed check on this head is the review gate. It failed on a primary rate-limit 403 while resolving the protected main branch (`GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 attempt=1/5 wait_secs=810 endpoint=repos/shubhodeep1/coding-workflows/branches/main` then `exit code 75`).\n  WHY: This is an infrastructure outcome, not a defect in the 7 files this PR touches; the fix is a re-run after the rate limit resets. The reviewer said NIT, mapped here to low. It is likely the same root cause as the entry above, but it is kept separate because no file or line was cited.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/review_autofix.yml:line 555, `support_main_json=\"$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)\"` (the `review / gate` support-identity step) | severity=NIT | confidence=2\n  PROBLEM: The only failed check on head 4a3d53f7 is `review / gate`. Its log shows `SUPPORT_REF source=promote_candidate_unprotected`, a fall-through to the protected-main lookup, then `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 attempt=1/5 wait_secs=810 endpoint=repos/shubhodeep1/coding-workflows/branches/main` and `Process completed with exit code 75`.\n  WHY: The core REST rate limit was used up, so the trust check failed closed as designed. The PR does not touch this file and does not cause the failure. The fix is to re-run the gate after the reset without weakening the check; the reviewer listed it only so every failed check is accounted for.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:555, protected-main lookup via `gh_api_retry` | severity=NIT | confidence=5\n  PROBLEM: The `review / gate` check failed on this lookup with HTTP 403 and exit code 75.\n  WHY: The API request failure stops the gate before reviewers run. The line is outside the PR diff, and the failure is an API-access issue, not a defect in the reviewed changes. Keep the fail-closed trust check and re-run once API access recovers.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- CI check run \"review / gate\" on head 4a3d53f73c8bdfe92a07ec334f30aa0c8c69a2fb (not a file this PR changes):gate job support-identity step; log shows `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 attempt=1/5 wait_secs=810 endpoint=repos/shubhodeep1/coding-workflows/branches/main` then `exit code 75` | severity=NIT | confidence=4\n  PROBLEM: The only failed check on this head is the review gate itself. It failed on a primary rate-limit 403 while resolving the protected main branch, which is an infrastructure outcome, not a defect in any of the 7 files this PR touches.\n  WHY: The gate exits before reviewers run when the API call is exhausted, and the remedy is a re-run after the rate limit resets. The reviewer surfaced it only so the failed check is accounted for; no PR code fix is warranted and none would address it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "34334682c7d08ee009f78a6516294c2fa3fe653441cb51e1f2f37f7e4c0d6f36",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10989,
+    "run_id": "48583986592",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48583986592",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210155848_224e6c2696",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10989,
+    "run_id": "48583986592"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T15:58:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
