@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cCheck that `_pr_ensure_final_ci` and the review sweep then see the head as handed back. They already skip a head carrying the `final-ci-failed` marker.\u201d\n  expected_change_site: `scripts/pr_checks_lib.sh`, `PR_FINAL_CI_JQ_DECISION_DEF` / `_pr_ensure_final_ci`, and the review-sweep path that uses that decision.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR adds no change to these code paths. `PR_FINAL_CI_JQ_DECISION_DEF` maps a failed delta run to `dispatch delta_failed` (`scripts/pr_checks_lib.sh:1528`); `_pr_ensure_final_ci` then bypasses another delta run and reaches the full-suite dispatch (`scripts/pr_checks_lib.sh:1702-1703, 1747`). The documentation edits confirm that the helper does not read the marker and that an unchanged head gets a full run after review. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash checked the same code path and did not report it as a gap. They call it accepted residual (iss_678f3aecbf91aa71), fail-open, documented, and outside the plan's `files_touched`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Note (not a gap): `_pr_ensure_final_ci` still dispatches a full run after a delta failure; the code at `scripts/pr_checks_lib.sh:1528` still answers `dispatch delta_failed` and does not read the marker. It is not raised again. The reasons given: it is already in the ledger as accepted-residual (iss_678f3aecbf91aa71), the last run only documents the behaviour, it fails open at the cost of one extra full run, and the file is outside the plan grant's `files_touched`.\n- Note: it verified that the comment-only edits match the code: `scripts/pr_checks_lib.sh:1527`, `scripts/pr_checks_lib.sh:1528`, `scripts/pr_checks_lib.sh:1702`, and the marker check at `scripts/review_final_ci_failed.sh:527-533` (logs `already_reported`, no loop).\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cCheck that `_pr_ensure_final_ci` and the review sweep then see the head as handed back. They already skip a head carrying the `final-ci-failed` marker.\u201d\n  Expected change site: `scripts/pr_checks_lib.sh`, `PR_FINAL_CI_JQ_DECISION_DEF` / `_pr_ensure_final_ci`, and the review-sweep path that uses that decision.\n  Evidence of absence: The PR adds no change to these code paths. `PR_FINAL_CI_JQ_DECISION_DEF` maps a failed delta run to `dispatch delta_failed` (`scripts/pr_checks_lib.sh:1528`); `_pr_ensure_final_ci` then bypasses another delta run and reaches the full-suite dispatch (`scripts/pr_checks_lib.sh:1702-1703, 1747`). The helper does not treat the marked head as already handed back.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Note (not a gap): the issue's step 4 premise that `_pr_ensure_final_ci` \"already skips a head carrying the `final-ci-failed` marker\" is false (scripts/pr_checks_lib.sh:1528 answers `dispatch delta_failed` without reading the marker). It is not reported as a gap for these reasons: the behaviour is fail-open as \"any doubt means the full run\" requires, it is now documented, and the lease is released before it can occur. Prior rounds recorded it as accepted residual, and a marker-aware `exists failure` would break \"the head is never left stuck\".\n- Note: it verified that the comment-only edits match `PR_FINAL_CI_JQ_DECISION_DEF` (scripts/pr_checks_lib.sh:1518-1532) and the `already_reported` marker path in `review_final_ci_failed.sh`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "11197124e4599bf8903b3dd5dfbfe8cd3ef76152ab48df548fe8b530639e78bb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10920,
+    "run_id": "48499218533",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48499218533",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210084238_61d98eb81c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10920,
+    "run_id": "48499218533"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T08:42:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
