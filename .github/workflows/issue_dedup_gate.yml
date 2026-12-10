@@ -163,6 +163,10 @@ jobs:
             fi
             support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
             support_tag_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
+            if [[ ! "${support_tag_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Issue dedup gate support stable tag ref response is invalid (no 40-hex object SHA)."
+              exit 1
+            fi
             if [ "${support_tag_sha}" != "${support_sha}" ]; then
               echo "::error::Issue dedup gate support stable tag moved during this run (refs/tags/stable no longer matches the called workflow SHA)."
               exit 1

@@ -243,3 +243,18 @@ def test_dedup_gate_support_ref_still_matches_the_raw_workflow_sha() -> None:
 	assert "support_sha=\"$(jq -r '.workflow_sha // \"\"' <<< \"${WORKFLOW_JOB_JSON}\")\"" in body
 	assert '[ "${SUPPORT_REF}" != "${support_sha}" ]' in body
 	assert "gh " not in body
+
+
+@needs_tools
+@pytest.mark.parametrize(("workflow", "job", "step_name", "prefix"), WORKFLOWS)
+@pytest.mark.parametrize("ref_object", [{"type": "tag"}, {"type": "tag", "sha": ""}, {"type": "commit", "sha": "not-a-sha"}])
+def test_stable_ref_without_a_valid_sha_is_not_reported_as_moved(
+	tmp_path: Path, workflow: str, job: str, step_name: str, prefix: str, ref_object: dict
+) -> None:
+	responses = {REF_PATH: {"object": ref_object}}
+	result, output, calls = _run(tmp_path, workflow, job, step_name, "refs/tags/stable", TAG_SHA, responses)
+	assert result.returncode != 0
+	assert f"::error::{prefix} stable tag ref response is invalid" in result.stdout
+	assert "moved during this run" not in result.stdout
+	assert output == ""
+	assert calls == [f"api {REF_PATH}"]
