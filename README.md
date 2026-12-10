@@ -118,6 +118,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `PLAN_AUTOPILOT_ENABLED` | No | `false` | orchestrate_poll (`plan_autopilot` job) | Plan autopilot (#10091). Only `true` turns it on: while no `ai:orchestrator-tracking` issue is open, the poll runs the `/audit-plans` procedure unattended at most once per (default-branch SHA, UTC day), lands plan refreshes, archives and registry removals in an `ai/plan-autopilot-*` maintenance PR, opens one `ai:plan-decision` issue per plan that needs a decision, and starts the recommended plan (or bundle) as one Claude-engine orchestrator project. Status lives on the `ai:plan-autopilot` issue. Set it to `false` to stop it at once. |
 | `PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS` | No | `24` | orchestrate_poll (`plan_autopilot` job) | The plan autopilot waits while its maintenance PR is open; once that PR is older than this many hours (integer 1-720, otherwise `24`), the status issue flags it. |
 | `PLAN_AUTOPILOT_CODEX_MODEL` | No | empty (`openai/gpt-6-sol`) | orchestrate_poll (`plan_autopilot` job) | Codex fallback model for the plan autopilot's `PLAN_AUDIT` role, used when the role runs on codex (`AI_ENGINE_PLAN_AUDIT` / `AI_ENGINE` set to `codex`, or the Claude fallback). Empty uses the script default `openai/gpt-6-sol`; set it to a slug declared in `scripts/codex_model_catalog.json` to override. |
+| `PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED` | No | `true` | orchestrate_poll (`plan_autopilot` job) | The plan autopilot answers each `ai:plan-decision` question with the RECOMMENDED option its audit chose, in one `<!-- ai:auto-decisions:v1 -->` comment on the decision issue, and applies the plan once every question has an answer. Questions that commit funds, set trading behaviour or touch keys, wallets or accounts (the audit's `human_only` tag plus a keyword guard) are never auto-decided and wait for a repository member, whose `Q<n>: X` reply also overrides any auto pick. Logs one `PLAN_AUTOPILOT_AUTO_DECIDE` line per plan. Only `false` turns it off, which restores the previous behaviour: the audit prompt is sent without the RECOMMENDED and `human_only` instructions, and decisions are handled as before. |
 | `AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED` | No | `true` | plan, orchestrate_poll | Issue #6769. Gates every automatic `/approved` for a plan that lists automation paths (`.github/`, `.claude/`, `scripts/`, `prompts/`, `workflow-templates/`): plan.yml's "Auto-approve clear plan" step, the managed and standalone stall-recovery `auto_approve` arms, and the `retrigger_implement` arms while the issue is still in `ai:awaiting-approval`. While `false`, such plans are held for a human `/approved`; plans that list no protected path are approved as before. When `true`, every protected path the plan lists needs a trusted, exact `files_touched` entry in the issue body (author is the `GH_PAT` login or OWNER/MEMBER/COLLABORATOR); the open grant a pipeline-authored issue without `files_touched` gets at implement time does not count. Instead, for such an issue, the gate proposes an exact `files_touched` block (every file the plan's Files section lists, plus `tests/**`, `changelog.d/*` and `agents.d/*`) and approves only after plan.yml or the poller writes it into the issue body (one issue PATCH; the poller first re-reads the body and skips the write when it changed). The block then is the issue's implement-time scope. A plan that lists a directory or glob, or more than 50 files, gets no block and holds. Each write logs `PIPELINE_PLAN_GRANT issue=<n> source=plan|poller outcome=written|failed [reason=...]`; a failed write holds with `pipeline_plan_grant_write_failed` or `pipeline_plan_grant_body_changed`. `scripts/files_touched_scope_guard.py --plan-auto-approval-gate` decides; every error holds. A hold logs `AI_PHASE_GATE_V1 phase=plan|stall_recovery gate=auto_approve reason=<r> outcome=defer issue=<n> paths=<...>`; plan.yml and the poller each post one deduplicated `ai:automation-path-plan-hold:v1` comment naming the paths (`source=plan` / `source=poller`) and send a WARNING, and the poller logs `STALL_SKIP ... reason=automation_path_plan_hold` without counting a recovery attempt. Every protected path in the plan's Files section counts, including paths under nested headings or after negated wording. The poller holds with `plan_comment_unavailable` when it finds no `<!-- ai:plan-proposal:v1 -->` comment by the `GH_PAT` login. The implement-time automation-path guard is unchanged. The staged-support latch release is not gated. On by default; set to `false` to hold every automation-path plan for a human `/approved`. |
 | `PLAN_FILES_TOUCHED_GATE_ENABLED` | No | `true` | plan, orchestrate_poll | Holds an automatic `/approved` (plan.yml's "Auto-approve clear plan" step and the poller's stall-recovery approvals) for a plan whose "Files ... change" section lists an exact file outside the issue's `files_touched` list, which the implement-time `files_touched` guard would refuse. Reason `plan_files_outside_files_touched`; the hold posts the usual `ai:automation-path-plan-hold:v1` comment naming the files. It uses the implement matcher (lockfiles allowed) and is skipped when the issue has no list, when the issue is on the workflow-heal route (`ai:workflow-heal` label or heal fingerprint marker; implement then enforces the heal scope marker), when `ENFORCE_FILES_TOUCHED` is set to a value other than `true` (unset or empty counts as `true`), or when `ALLOW_OUT_OF_SCOPE_FILES` is `true`. Set to `false` to turn the plan-time check off; the implement guard is unchanged. |
 | `PLAN_DECISION_SCOPE_GRANT_ENABLED` | No | `true` | plan, orchestrate_poll | When a plan is held only with `plan_files_outside_files_touched`, approves it anyway if every outside file is covered by a trusted `<!-- ai:decision-scope-grant:v1 issue=<n> decision=<AD-k\|Qn> paths=<base64 JSON list> -->` marker: the clarify-respond auto-decisions comment writes one for a decision whose chosen option allows exact files (`AD-<k>`), and plan.yml writes one for a trusted human `/answer` (`Q<n>`). The gate appends the files to `files_touched` through the pipeline plan-grant block (no companions) and logs `PLAN_DECISION_SCOPE_GRANT outcome=granted`. Protected paths (automation paths and `db/contracts/`), a delete or remove on a covered file, a heal-route issue and a body that already has a pipeline plan-grant block still hold. Paths in a chosen option whose text has exclusion wording ("stays untouched", "do not") are never granted. Set to `false` (or `0`, `no`, `off`) to keep every such plan held for a person and stop both writers (issue #10735). |
@@ -172,6 +173,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED` | No | `true` | orchestrate_poll | The stall judge picks the PR it reasons about implementation-first (#9986): an open `ai/issue-<n>` PR, then the newest cross-referenced PR that is the issue's implementation PR (head `ai/issue-<n>`, a closing keyword, or `Implements #<n>`), then the last cross-reference. A cross-referencing PR whose changed files are all under `docs/plans/` is skipped unless its head is `ai/issue-<n>` (one cached `pulls/<n>/files` read; a read failure keeps the PR). Log: `STALL_JUDGE_LINKED_PR issue=<n> pr=<n\|none> source=branch\|cross_ref_impl\|cross_ref_last\|none\|legacy skipped_docs_plans=<k>`. `false` restores the last-cross-reference lookup. |
 | `UNBLOCK_TRIAGE_NOTHING_TO_IMPLEMENT_GATE_ENABLED` | No | `true` | unblock_judge | When a standalone `ai:check-triage` issue's newest pipeline "Planning blocked" comment gives the reason `work is already on the planning ref; nothing to implement`, the judge reuses this run's check-triage resolution gate verdict: `resolved` or `already_resolved` means the gate closed the issue; an `unverified` verdict posts one note (carrying `<!-- ai:unblock-triage-superseded:v1 item=<n> -->`, posted once per issue) saying the issue waits for the pull request head's check to pass, and posts no `/answer` or `/approved`, so planning does not loop (#9659). The note's last line is `<!-- ai:unblock-wait:v1 item=<n> reason=triage_superseded -->`, and each later held run re-writes the note, so the poller's recent-marker throttle re-checks a held issue once per `--marker-hours` window instead of on every tick. A note older than `UNBLOCK_JUDGE_WAIT_MAX_DAYS` parks the issue in the needs-human digest for a person, after one trusted `close` round marker (`<!-- ai:unblock:v1 ... verdict=close ... -->`, recorded once, as the judge's own close of an issue does), so the poller's parked skip stops redispatching it (still no resume; if the marker write or the park fails, or `NEEDS_HUMAN_DIGEST_ENABLED=false` (no marker then), the issue stays held and the park is retried next run). Any other verdict (`not_triage`, `disabled`) or no gate verdict (gate off or failed) judges as before. Orchestrator items and other issues are unchanged. Logs `UNBLOCK_JUDGE ... op=triage_superseded outcome=closed\|noted\|parked\|held\|skip reason=`. `false` restores the previous judging. Set as a repository variable; `unblock_judge.yml` forwards it to the script. |
 | `UNBLOCK_FIXUP_DELIVERED_CLOSE_ENABLED` | No | `true` | unblock_judge | When a fix-up the judge filed merged into the default branch through its `ai/issue-<f>` pull request, and that pull request changed every file a standalone, pipeline-authored `ai:workflow-heal` issue lists under `## Affected files`, while the issue's `Target branch:` is another branch (normally `stable`), the judge closes the issue as completed (`ai:closed`, comment ending in `<!-- ai:unblock-fixup-delivered:v1 item=<n> fixup=<f> pr=<pr> -->`) instead of posting `/answer`, which would re-plan the same change on a branch that does not have it yet (#8530, after #8481). Orchestrator items, issues that target the default branch, and any line under Affected files that does not parse keep the resume. `false` restores the resume. Read from the script's environment; `unblock_judge.yml` does not forward it. |
+| `UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED` | No | `true` | unblock_judge | The judge context lists the trusted pull requests on a standalone issue's timeline (cross-reference events only, at most 20; not `ai:orchestrator-managed` or `ai:check-triage` issues, which close by their own paths) with their merge facts (`cross_referenced_prs`: `state`, `merged`, `merged_at`, `base_ref`, `merge_commit`) and the repository's default branch (`repository_default_branch`), taken from the timeline GraphQL read the judge already makes. That read is made only while `UNBLOCK_EXISTING_PR_ROUTING_ENABLED` or `UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED` is on (both default `true`); with both `false` there is no list (`op=cross_ref_prs outcome=unavailable reason=no_shared_read`) and every `delivers` flag is dropped. A `wait` on `pr_on_branch` may carry `delivers: true` for one of those pull requests; the hold marker then ends in ` delivers=true` (a pull request not on that list drops the flag: `op=hold_delivered outcome=dropped reason=pr_not_cross_referenced`, or `reason=cross_ref_unavailable|disabled` when there is no list; when the flag is dropped on a condition an earlier hold already met, the hold is posted already `expired`, so nothing resumes but the marker still throttles the scan: `op=hold_delivered outcome=skip reason=condition_already_met`). When that hold is met, on a later run or on the run that posted it (there only after a fresh issue read shows it still open with the same stop and no `ai:check-triage` or `ai:orchestrator-managed` label; a read that shows otherwise marks the new hold `expired`), and the item is a standalone issue (no tracking issue) whose pull request merged into the default branch named by the hold, the judge closes the issue as completed (`ai:closed`, comment ending in `<!-- ai:unblock-hold-delivered:v1 item=<n> pr=<pr> -->`) instead of posting its resume command, which would re-run implement for work that is already done. Log: `op=hold hold=pr_on_branch ref= outcome=closed reason=delivered`. Every other item keeps the resume; with the switch `false` the resumed hold's done marker drops ` delivers=true`. `false` restores the resume and today's judge context (#10881). Set as a repository variable; `unblock_judge.yml` forwards it to the script. |
 | `UNBLOCK_PROTECTED_HANDOFF_ENABLED` | No | `false` | unblock_judge | When `true`, a `scope-blocked` issue whose newest trusted guard comment is an automation-path grant rejection gets an operator handoff instead of a fix-up for a `descope` or `operator_step` verdict: an `ai:operator-step` entry, then a comment naming the rejected run and paths, then a Telegram WARNING. The issue stays blocked, and later judge runs skip it (`reason=operator_handoff_pending`, refreshing the hold comment) until a newer guard comment appears or a person clears the block label. The guard itself is unchanged. |
 | `UNBLOCK_JUDGE_REGRANT_ENABLED` | No | `true` | unblock_judge | Re-check a scope-blocked issue's automation-path rejection with the current grant guard before asking the judge, and resume it without a verdict when every rejected path is now granted (once per rejection run). `false` sends every such item to the judge. The re-check reads `ALLOW_WORKFLOW_EDITS` with the same `true` default as `implement.yml`. |
 | `UNBLOCK_HEAL_ALREADY_FIXED_ENABLED` | No | `true` | unblock_judge | Before judging a blocked `ai:workflow-heal` issue, the judge looks for a sibling with the same `source=` marker and failure reason (or, for kinds without a reason line, the same fingerprint): another heal issue, or an unblock-judge re-issue of one, written by the pipeline login, closed as completed with `ai:merged`, whose `ai/issue-<N>` pull request merged after the issue was created (an earlier fix did not hold, so the item is judged). When it finds one, it comments with the sibling and pull request (`<!-- ai:unblock-heal-already-fixed:v1 item= sibling= pr= -->`, posted once only: a run retrying a failed close reuses its trusted earlier comment) and closes the issue as completed without using a round. Reads: the repository's heal issues, one re-issue search and at most three closed-pull-request reads; any read failure judges the item as before. `false` turns the check off. |
@@ -594,6 +596,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `REVIEW_BLOCKED_AUTO_UNSTICK` | No | `true` | orchestrate_poll | Before invoking the review-blocked judge, the poller inspects each `ai:review-blocked` PR. If the PR is `mergeable=false` it dispatches `review_autofix.yml` (via `_dispatch_review_for_conflicts`) so the in-workflow Codex resolver gets a fresh shot at the conflict, and skips the judge for this tick. If the PR head commit was authored by an **external** identity (anything other than the logins `codex`, `codex-bot`, `github-actions`, or `github-actions[bot]`, or, when the commit has no linked login, the names `codex`, `codex-bot`, `claude-bot`, `GitHub Actions` or the pipeline emails `codex@users.noreply.github.com`, `codex-bot@users.noreply.invalid`, `claude-bot@users.noreply.invalid`), the poller also dispatches the review workflow AND clears `ai:review-blocked`, re-entering the normal phase loop — this bridges the GitHub platform rule that suppresses `pull_request.synchronize` events on commits pushed with the default `GITHUB_TOKEN` (Claude Code on the web, custom wrapper actions) and matches the "push a new commit to re-trigger the review workflow" contract printed in the workflow-failure comment. Set to `false` to disable both paths and force the judge-first flow. Dispatch is always gated by the existing `_dispatch_review_for_conflicts` cycle-local dedup and active-run detection, so repeat calls are cheap no-ops. |
 | `TG_ADMIN_CHAT_ID` | No | — | clarify, plan, implement, review_autofix, orchestrate, orchestrate_poll, validate, security-audit | Telegram chat ID for notifications (pair with `TG_BOT_SECRET`); security-audit uses it for partial-coverage warnings |
 | `ALERT_MSG_LEVEL` | No | `WARNING` (except `update_workflows` → `SILENT`) | clarify, plan, implement, review_autofix, orchestrate, orchestrate_poll, orchestrate_clarify_respond, validate, issue_pr_status, update_workflows, test-and-mark-stable, security-audit | Minimum Telegram alert level to send. Alerts below this threshold are suppressed. Valid values: `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`. **Level convention:** `DEBUG` means the pipeline is already handling the event (a dispatch, retry, re-issue, stall-recovery step, auto-answer, or a success ping); `WARNING` and above mean a person has to act (blocked, budget or retry cap exhausted, escalated, credentials or configuration missing). With the default `WARNING` threshold only events that need a human reach Telegram, plus the final integration merge and project-complete messages, which stay visible on purpose. Set `vars.ALERT_MSG_LEVEL=DEBUG` to receive the full stream again. Each alert is prefixed with an icon and level (e.g. `🔍 DEBUG:`, `⚠️ WARNING:`, `❌ ERROR:`, `🚨 CRITICAL:`). New alerts default to `CRITICAL` until explicitly recategorised. **Exception:** `update_workflows.yml` defaults its in-workflow `ALERT_MSG_LEVEL` env to `SILENT` so the per-run `🔍 DEBUG: Workflow wrappers updated in <repo>…` notification is suppressed by default; consumer repos that want the alert back can set `vars.ALERT_MSG_LEVEL=DEBUG` (or pass `alert_msg_level=DEBUG` on `workflow_dispatch`). **Exception:** `review_autofix.yml`'s "PR processed: #N" notification is gated independently by the dedicated `PR_PROCESSED_ALERT_LEVEL` knob (default `SILENT`; set `vars.PR_PROCESSED_ALERT_LEVEL=DEBUG` to re-enable). The remaining `review_autofix.yml` Telegram sends continue to honour `ALERT_MSG_LEVEL`. **Smoke-test precedence:** when a pipeline run detects the `test-and-mark-stable.yml` smoke fixture it exports `ALERT_MSG_LEVEL=SILENT` to the job env, and every Telegram step reads that job-env value first (`${{ env.ALERT_MSG_LEVEL \|\| vars.ALERT_MSG_LEVEL \|\| 'WARNING' }}`, likewise ahead of `PR_PROCESSED_ALERT_LEVEL` / `CONFLICT_RESOLVED_ALERT_LEVEL`), so the gate's single pass/fail message is the only notification a release run produces. A step-level `env:` value overrides `$GITHUB_ENV`, which is why the step must consult `env.` explicitly; `tests/test_smoke_alert_silencing_contract.py` pins this. `validate.yml` takes the same threshold through its `alert_msg_level` input (the gate passes `SILENT`; empty honours `vars.ALERT_MSG_LEVEL`), and `check_failure_triage.yml` runs SILENT for PRs carrying the `e2e-smoke-test` label. |
+| `ALERT_RELAY_URL` | No | `https://alert-relay.shubhodeep.workers.dev` | implement, update_workflows, validation-refresh, test-and-mark-stable, issue_pr_status, check_failure_triage (and every `tg_helpers.sh` / `gh_helpers.sh` sender) | Alert relay (Phase 2) base URL. Every pipeline Telegram `sendMessage` first goes to `${ALERT_RELAY_URL}/bot<token>/sendMessage` (5 s timeout, headers `X-Alert-Source`, `X-Alert-Level`, `X-Alert-Run-Url`); a reply carrying `X-Alert-Relay: 1` is final, and a failure, timeout or missing header falls back to `https://api.telegram.org`. Only an `https://` value is used; set `off` to send straight to Telegram (rollback). The repository variable reaches only the six workflows listed here; other workflows that source `tg_helpers.sh` without mapping it, and the runner scaler (its own process environment), keep the relay default. Empty uses the default carried by each script. |
 | `PR_PROCESSED_ALERT_LEVEL` | No | `SILENT` | review_autofix | Step-scoped `ALERT_MSG_LEVEL` override for the `review_autofix.yml` "Telegram success" step that emits the `🔍 DEBUG: PR processed: #N` notification once per successful run. Because orchestrator-driven branches synchronize many times, the underlying DEBUG ping is noisy by default; the step's `ALERT_MSG_LEVEL` env defaults to `SILENT` so `tg_helpers.sh::_tg_should_send` suppresses the call. Valid values: `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`, `SILENT`. Set `vars.PR_PROCESSED_ALERT_LEVEL=DEBUG` on a consumer repo to receive the ping on every successful iteration again; values above `DEBUG` keep the ping suppressed without affecting any other Telegram alert (those still honour `ALERT_MSG_LEVEL`). Mirrors the `update_workflows.yml` `SILENT` default pattern. |
 | `CONFLICT_RESOLVED_ALERT_LEVEL` | No | (falls back to `ALERT_MSG_LEVEL`, then `WARNING`) | review_autofix | Step-scoped `ALERT_MSG_LEVEL` override for the `review_autofix.yml` "Telegram conflict resolution message" step that emits the `🔍 DEBUG: Merge conflicts resolved automatically` ping after every `[ai-merge-resolve]` push. Valid values: `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`, `SILENT`. Unset keeps today's behaviour (the ping honours the global `ALERT_MSG_LEVEL`, default `WARNING`, which filters this DEBUG ping); set `vars.CONFLICT_RESOLVED_ALERT_LEVEL=SILENT` on a repo to drop this one ping while every other resolver alert (failures, escalations) still honours `ALERT_MSG_LEVEL`. Pre-review resolutions (see `PRE_REVIEW_CONFLICT_RESOLVE_ENABLED`) append `(pre-review; reviewers re-dispatched on the merged head)` to the message so an operator can tell the two paths apart. Mirrors the `PR_PROCESSED_ALERT_LEVEL` pattern. |
 | `AI_LABEL_SYNC_SUCCESS_ALERT_LEVEL` | No | `SILENT` | sync_ai_labels | Step-scoped `ALERT_MSG_LEVEL` override for the `sync_ai_labels.yml` "Telegram status" step, applied **only** when the run outcome is clean (exit 0 and zero per-label errors, which the step emits at `DEBUG`, e.g. `🔍 DEBUG: AI label sync for <repo>: created=0, updated=0, unchanged=49, errors=0`). That ping fires on every `@stable` release dispatch in every consumer repo, so the step's threshold defaults to `SILENT` and `tg_helpers.sh::_tg_should_send` drops it. Valid values: `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`, `SILENT`. Set `vars.AI_LABEL_SYNC_SUCCESS_ALERT_LEVEL=DEBUG` on a repo to receive the clean-run ping again (it then bypasses the global `ALERT_MSG_LEVEL` for that one ping, same as `PR_PROCESSED_ALERT_LEVEL`). Dry-runs are gated identically. The `WARNING` (per-label errors) and `ERROR` (sync failed / unparseable result) pings from the same step are unaffected and keep honouring the global `ALERT_MSG_LEVEL`. Mirrors the `PR_PROCESSED_ALERT_LEVEL` pattern. |
@@ -3060,6 +3063,145 @@ to the inbox, and DEBUG alerts go to Telegram only) through
   sends about itself; `tg_send_report_msg` is never captured.
 - Logs use the `ALERT_INBOX` prefix. Rollback: set both switches to `false`.
 
+### Alert relay (Phase 1)
+
+`tools/alert-relay/` is a Cloudflare Worker (`alert-relay`, workers.dev only,
+account FT_GAMES_CF) that forwards every Telegram `sendMessage` unchanged and
+copies alerts from registered sources into the private repository
+`shubhodeep1/alert-inbox`, so consumer alerts never reach the public inbox
+branch (issue #10896; plan `docs/plans/telegram-alert-relay-private-inbox-plan.md`).
+This phase adds only the Worker, its tests and docs: nothing is deployed.
+Phase 2 (below) routes the pipeline senders through it.
+
+- Senders (Phase 2, issue #10945): `tg_helpers.sh` (`_tg_relay_post`, used by
+  `_tg_send_now` and `tg_send_report_msg` with level `REPORT`), the
+  `gh_helpers.sh` rate-limit `sendMessage` (`getChat`, pin and delete stay
+  direct), the runner scaler's `alerts.py` and the 11 inline curl sites in
+  `implement_handle_guard_block.sh` and the workflows first POST to
+  `ALERT_RELAY_URL` (default `https://alert-relay.shubhodeep.workers.dev`,
+  https only, 5 s timeout, no redirects). A reply with `X-Alert-Relay: 1` is
+  final, even a Telegram error; anything else is sent again straight to
+  api.telegram.org. The marker is read from the dumped headers whatever curl's
+  exit status, so a reply cut off after its headers is not sent twice. Rollback:
+  the repo variable `ALERT_RELAY_URL=off` reaches only the six workflows above,
+  which map `vars.ALERT_RELAY_URL`; other workflows that source `tg_helpers.sh`
+  without that mapping (for example `orchestrate.yml`) keep the script default,
+  and the runner scaler needs `ALERT_RELAY_URL=off` in its own process
+  environment.
+
+- Sender contract: `POST {ALERT_RELAY_URL}/bot<token>/sendMessage` with the
+  same body as a Telegram call (form-encoded, multipart or JSON; a `text`
+  query parameter is read when the body has none), plus the headers
+  `X-Alert-Source: <owner/repo>[/<app>]`, optional
+  `X-Alert-Level: DEBUG|WARNING|ERROR|CRITICAL|REPORT` and optional
+  `X-Alert-Run-Url: https://github.com/<owner/repo>/actions/runs/<id>`.
+- Forward: only `POST /bot<token>/sendMessage` is routed; anything else is a
+  404. The body and content type go to api.telegram.org unchanged (4 s
+  timeout; the `X-Alert-*` headers are not forwarded) and Telegram's status and
+  body come back unchanged. A timeout returns 504 and a network error or an
+  unreadable request body 502. Every response carries `X-Alert-Relay: 1`
+  except those relay-made 502/504 replies, which are unmarked so the sender
+  sends direct (a late Telegram delivery after a timeout can then duplicate the
+  alert, which beats losing it).
+- Capture is fail closed (#10943, security finding #10898). A record is
+  written only when all of these hold, in this order: Telegram answered 200
+  with `ok:true`; the path token matches `^(\d{1,20}):[A-Za-z0-9_-]{20,}$`
+  (`bad_token`); the bot id is a key of the `ALERT_CAPTURE_ALLOWLIST` secret,
+  JSON `{"<bot_id>": {"sources": ["@registry" | "owner/repo", ...],
+  "chat_ids": ["-100...", ...]}}` (`allowlist_missing` when the secret is
+  unset, empty or invalid, where one bad entry invalidates the whole list;
+  `bot_not_allowed`); Telegram's `result.from.id` is that bot id and
+  `result.chat.id` is in its `chat_ids` (`chat_not_allowed`; the request's own
+  `chat_id` is never trusted, and a channel post without `from` fails closed);
+  `X-Alert-Source` is present and valid; `INBOX_GITHUB_TOKEN` is set; the
+  source's `owner/repo` is in the bot's `sources` (`source_not_allowed`), where
+  `@registry` means the registry; the source is in the registry, which is
+  `SELF_REPO` plus `.github/ai/consumer_repos.json` (read from `REGISTRY_URL`,
+  cached 10 minutes, last good copy kept on failure; matching is
+  case-insensitive; `registry_unavailable`, `source_unregistered`); and the bot
+  is under its per-minute limit (`rate_limited`). `SELF_REPO` needs an
+  allow-list entry like any other source, but is never fetched from the
+  registry. Capture never changes forwarding or the response; on Cloudflare it
+  runs after the response is returned (`ctx.waitUntil`).
+- Level: `X-Alert-Level` when valid (`level_source=header`); otherwise the
+  first of `CRITICAL`/🚨, `ERROR`/❌ or `WARNING`/⚠️ (upper-case whole words or
+  the `tg_helpers.sh` icon) in the first 40 characters of the text
+  (`level_source=text`); otherwise `CRITICAL` (`level_source=default`).
+- Record `alert_inbox.v2`, written to
+  `inbox/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<owner-repo>-<id8>.json` (UTC):
+
+| Field | Value |
+|---|---|
+| `schema` | `"alert_inbox.v2"` |
+| `id` | 32 random hex characters |
+| `captured_at` | ISO-8601 UTC with milliseconds |
+| `level`, `level_source` | per the level rule |
+| `source_repo` | `owner/repo` from `X-Alert-Source`, allow-listed |
+| `app` | the optional app part (at most 64 characters) or `""` |
+| `run_url` | an Actions run URL of `source_repo`, else `""` |
+| `message` | the `text` field, cut to at most 4,000 UTF-8 bytes on a character boundary |
+| `telegram_bot_id` | the numeric token prefix, as a string |
+| `telegram_message_id` | `result.message_id` from Telegram's answer, or `null` |
+
+  The bot token, the chat id and every other request field are never stored.
+  Only allow-listed bots posting to their allow-listed chats can create a
+  record, and only under the sources listed for them. A bot listed with
+  `@registry` (the shared pipeline bot) can claim any registered repository,
+  so still treat `message` as untrusted text and filter on `telegram_bot_id`.
+- Buffer and flush: records go to the `AlertBuffer` Durable Object (binding
+  `ALERT_BUFFER`, SQLite storage, one instance). It flushes `FLUSH_SECONDS`
+  (default 60) after the first buffered record, or at once when 200 KB is
+  buffered, as one commit on `INBOX_REPO`/`INBOX_BRANCH`: GET branch, POST tree,
+  POST commit, PATCH ref without force (4 GitHub calls). A 422 not-fast-forward
+  retries from the GET up to 3 times (any other 422 fails at once as
+  `http_422`); after that the records stay buffered for the next alarm, which
+  is `FLUSH_SECONDS` away, and the 200 KB trigger waits for it. The Durable
+  Object accepts at most `CAPTURE_PER_BOT_PER_MIN` (default 30) records per
+  bot id per minute and answers 429 past that (the relay logs `rate_limited`).
+  Each bot may hold at most `BOT_QUOTA_BYTES` (default 524288) buffered bytes;
+  over it, only that bot's oldest records are dropped, so a flooding bot cannot
+  evict another bot's alerts. The buffer as a whole is capped at 2 MB as a
+  backstop and drops the oldest records when over. Retried flushes rewrite the same paths, so they are idempotent.
+  With no secret set, nothing is written.
+- Settings (`tools/alert-relay/wrangler.toml` `[vars]`): `INBOX_REPO`
+  (`shubhodeep1/alert-inbox`), `INBOX_BRANCH` (`main`), `REGISTRY_URL` (the
+  contents API for `.github/ai/consumer_repos.json` on `main`), `SELF_REPO`
+  (`shubhodeep1/coding-workflows`), `FLUSH_SECONDS` (`60`),
+  `CAPTURE_PER_BOT_PER_MIN` (`30`) and `BOT_QUOTA_BYTES` (`524288`; at least
+  32768). An invalid number falls back to its default. Secrets, set with
+  `wrangler secret put` and not in the file: `INBOX_GITHUB_TOKEN`
+  (fine-grained, contents read/write on the inbox repo only; also
+  authenticates the registry read, sent only to api.github.com) and
+  `ALERT_CAPTURE_ALLOWLIST` (the capture allow-list above; a secret so the
+  public repository does not map bot ids to private apps and a merged PR
+  cannot add a bot). With either unset the relay forwards but captures
+  nothing.
+- Logs use the `ALERT_RELAY` prefix: `ALERT_RELAY forward status=<n>`,
+  `ALERT_RELAY capture outcome=queued|skipped reason=<token>` (the gate adds
+  the reasons `bad_token`, `allowlist_missing`, `bot_not_allowed`,
+  `chat_not_allowed`, `source_not_allowed` and `rate_limited`),
+  `ALERT_RELAY capture outcome=dropped reason=bot_quota bot_id=<id> records=<n>`,
+  `ALERT_RELAY flush outcome=written|retry|failed records=<n>` and
+  `ALERT_RELAY buffer outcome=dropped records=<n> reason=over_cap`. They never
+  carry the token, URL path, chat id, text or body. Stored Workers Logs are
+  off (`[observability.logs] enabled = false`), because Workers Logs attaches
+  the request URL, which holds the bot token, to invocation logs and to every
+  console event of the invocation. Live output (`wrangler tail`, the
+  dashboard's real-time logs) still shows that URL: treat it as secret and
+  never paste it into issues or chats.
+- Activation is an operator step: deploy the Worker with `wrangler deploy`,
+  set `INBOX_GITHUB_TOKEN` and `ALERT_CAPTURE_ALLOWLIST`, and make sure the inbox repository has a commit on
+  its branch. Until then there is no runtime effect. Rollback: revert the PR,
+  or delete the Worker or its secret.
+- Tests: `cd tools/alert-relay && npm ci && npx vitest run`; CI runs them in
+  the `tests-release-and-log-analysis` job.
+- Stop the public capture (Phase 3, issue #11021): once the relay is live, set
+  `"relay_capture": true` in `.github/ai/alert_inbox.json`. `alert_inbox_mode`
+  then returns `off`, so relayed alerts are no longer also sent by
+  `repository_dispatch` to `alert-inbox-intake.yml`. The intake,
+  `alert_inbox_store.sh` and the dispatch path stay in place. Ships `false`;
+  rollback: set it back to `false`.
+
 ## Required Secrets
 
 | Secret | Used By | Description |
@@ -3439,6 +3581,7 @@ to the inbox, and DEBUG alerts go to Telegram only) through
 | `PLAN_SUPERSEDED_MERGED_PR_CHECK_ENABLED` | `true` | Close a CI-repair issue before planning (#7216), or in implement once its CI-triage pull request is no longer open (#7540), when that pull request already merged with the failing check passing |
 | `capture_enabled` (`.github/ai/alert_inbox.json`) | `true` (shipped `false` until project #9394 was activated) | coding-workflows config, not a repository variable. Alert inbox capture (alert triage Phase 1): when `true`, `tg_send_msg` sends WARNING, ERROR and CRITICAL alerts to the `alert-inbox` intake as well as Telegram. Read only from the trusted support checkout; a missing or invalid file means off. |
 | `route_warning_error_to_inbox` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config. When `true` together with `capture_enabled`, WARNING and ERROR alerts go only to the inbox (Telegram when capture fails); CRITICAL still goes to Telegram. When `false`, capture alone keeps sending every alert to Telegram and copies WARNING, ERROR and CRITICAL alerts to the inbox (DEBUG is never captured). |
+| `relay_capture` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config. When JSON `true`, `alert_inbox_mode` returns `off`, so `tg_send_msg` and the orchestrator poller stop dispatching alerts to the public `alert-inbox` intake (the alert relay already stores relayed alerts in the private inbox). Missing, `false` or a non-boolean value keeps the two switches above in charge. Rollback: set it to `false`. |
 | `SCOPE_GUARD_AUTO_ALLOW_PATHS` | `changelog.d/*.md,tests/fixtures/**` | Globs the general `files_touched` scope guard auto-allows outside the issue's list (automation and `.git` paths never); `none` turns it off. See main table above. |
 | `ALERT_TRIAGE_ENABLED` | `false` | Run the hourly alert triage (`.github/workflows/alert-triage.yml`, alert triage Phase 2, Refs #9394); the job is skipped unless `true` |
 | `ALERT_TRIAGE_DRY_RUN` | `true` | Alert triage logs its decisions (`ALERT_TRIAGE` prefix) and commits done markers and ledger occurrences, but dispatches nothing and sends no Telegram; `false` acts |

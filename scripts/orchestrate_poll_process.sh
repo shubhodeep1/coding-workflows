@@ -31093,6 +31093,9 @@ VALIDATION_HARNESS_HOLD_UNBLOCK_SKIP_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/unbloc
 # PROJECT_STATUS. Project/issue items need no extra API call; other items
 # require at most one pulls/<n> GET per pending request per tick to verify a
 # same-repository ai/issue-<n> head whose issue is in the project state.
+# A request whose line 0 ends ` owner_pr=<p> -->` (#10877: a check-triage
+# issue's fix-up routed to the project its PR merged into) reads pulls/<p>
+# instead of pulls/<n>, under the same base/head/member checks.
 # Membership for both issue and PR items uses already-fetched, author-filtered
 # tracking comments, never the potentially forged working STATE_FILE.
 # Definitive rejections are recorded so they are not read again. No batched
@@ -31102,6 +31105,7 @@ handle_unblock_judge_project_hooks() {
   local login requests count idx request req_item req_id req_title req_body full_body wave_idx new_url new_num
   local req_reissue filed_num reissue_retarget repair_resume
   local binding_pr_json binding_head_issue binding_reason binding_trusted_state_json="" binding_trusted_state_status="unset"
+  local req_owner_pr binding_pr_num
   local close_reason close_marker close_stop
   local -a unblock_fixup_security_label_args=()
   if has_label "${TRACKING_LABELS}" "ai:unblock-closed"; then
@@ -31169,8 +31173,9 @@ handle_unblock_judge_project_hooks() {
     [.[]? | select((.user.login // "") == $login) | . as $comment
       | (.body // "" | split("\n") | map(rtrimstr("\r"))) as $lines
       | select(($lines[0] // "") | startswith("<!-- ai:unblock-fixup-request:v1 "))
-      | (($lines[0] | capture("^<!-- ai:unblock-fixup-request:v1 item=(?<item>[1-9][0-9]*) id=(?<id>unblock-[0-9]+-r[0-9]+) -->$")?) // {}) as $m
-      | {comment_id: $comment.id, item: $m.item, id: $m.id,
+      | (($lines[0] | capture(" owner_pr=(?<owner_pr>[1-9][0-9]*) -->$")?) // {}) as $o
+      | (($lines[0] | sub(" owner_pr=[1-9][0-9]* -->$"; " -->") | capture("^<!-- ai:unblock-fixup-request:v1 item=(?<item>[1-9][0-9]*) id=(?<id>unblock-[0-9]+-r[0-9]+) -->$")?) // {}) as $m
+      | {comment_id: $comment.id, item: $m.item, id: $m.id, owner_pr: (if $m.item then $o.owner_pr else null end),
          title: (($lines[1] // "") | sub("^###\\s*"; "")),
          body: ($lines[2:] | join("\n"))}]' 2>/dev/null)"; then
     echo "UNBLOCK_PROJECT tracking_issue=${TRACKING_NUM} action=fixup outcome=request_parse_failed"
@@ -31183,7 +31188,12 @@ handle_unblock_judge_project_hooks() {
     req_id="$(jq -r '.id // ""' <<< "${request}" 2>/dev/null || true)"
     req_title="$(jq -r '.title // ""' <<< "${request}" 2>/dev/null || true)"
     req_body="$(jq -r '.body // ""' <<< "${request}" 2>/dev/null || true)"
-    if [[ ! "${req_item}" =~ ^[1-9][0-9]*$ ]] || [ -z "${req_id}" ]; then
+    # #10877: a check-triage issue's fix-up names its owning PR on line 0
+    # (written by unblock_actions.py, never model text); binding below reads
+    # that PR instead of the item.
+    req_owner_pr="$(jq -r '.owner_pr // ""' <<< "${request}" 2>/dev/null || true)"
+    if [[ ! "${req_item}" =~ ^[1-9][0-9]*$ ]] || [ -z "${req_id}" ] \
+      || { [ -n "${req_owner_pr}" ] && [[ ! "${req_owner_pr}" =~ ^[1-9][0-9]*$ ]]; }; then
       echo "UNBLOCK_PROJECT tracking_issue=${TRACKING_NUM} action=fixup comment=$(jq -r 'if (.comment_id | type) == "number" then .comment_id else "unknown" end' <<< "${request}") outcome=invalid_request"
       continue
     fi
@@ -31258,13 +31268,14 @@ handle_unblock_judge_project_hooks() {
     fi
     if [ "${req_item}" != "${TRACKING_NUM}" ] \
       && ! jq -e --argjson issue "${req_item}" 'any((.issue_number_map // {})[]; . == $issue) or any(.waves[]?.issues[]?; .github_issue == $issue) or any(.security_pass_active_fix_issues[]?; . == $issue) or any(.validation_active_fix_issues[]?; . == $issue)' <<< "${binding_trusted_state_json}" >/dev/null 2>&1; then
-      binding_pr_json="$(_fetch_pr_json "${req_item}")"
+      binding_pr_num="${req_owner_pr:-${req_item}}"
+      binding_pr_json="$(_fetch_pr_json "${binding_pr_num}")"
       if ! jq -e '.number | type == "number"' <<< "${binding_pr_json}" >/dev/null 2>&1; then
         echo "UNBLOCK_PROJECT tracking_issue=${TRACKING_NUM} action=fixup id=${req_id} item=${req_item} outcome=binding_unavailable reason=pr_read"
         continue
       fi
       binding_reason=""
-      if ! jq -e --argjson issue "${req_item}" --arg base "orchestrator/project-${TRACKING_NUM}" \
+      if ! jq -e --argjson issue "${binding_pr_num}" --arg base "orchestrator/project-${TRACKING_NUM}" \
         --argjson trusted_state "${binding_trusted_state_json}" \
         '.number == $issue and .base.ref == $base and .base.ref == ($trusted_state.integration_branch // "")' <<< "${binding_pr_json}" >/dev/null 2>&1; then
         binding_reason="base"

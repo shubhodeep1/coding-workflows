@@ -705,6 +705,7 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
         run: |
           set -euo pipefail
           mkdir -p scripts
@@ -998,6 +999,7 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail
@@ -3748,6 +3750,7 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
           DCB_REASON: ${{ steps.preflight_destructive_guard.outputs.destructive_commit_blocked || steps.commit_changes.outputs.destructive_commit_blocked }}
           DCB_COUNT: ${{ steps.preflight_destructive_guard.outputs.destructive_commit_count || steps.commit_changes.outputs.destructive_commit_count }}
           DCB_THRESHOLD_LABEL: ${{ steps.preflight_destructive_guard.outputs.destructive_commit_threshold_label || steps.commit_changes.outputs.destructive_commit_threshold_label }}
@@ -3782,6 +3785,7 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
           REMAINING_CHANGES: ${{ steps.commit_changes.outputs.remaining_changes }}
           IMPL_NOOP_ANCESTRY_THRESHOLD: ${{ vars.IMPL_NOOP_ANCESTRY_THRESHOLD || '2' }}
         run: |
@@ -3892,11 +3896,36 @@ jobs:
                 "run: ${RUN_URL}" \
                 "" \
                 "Issue is now ai:needs-human. Automation will not re-issue until a human adjusts the implement.yml exclusions.")"
-              curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-                -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-                -d "disable_web_page_preview=true" \
-                --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
-                echo "::warning::Telegram alert send failed for pathspec hard-fail on issue #${ISSUE_NUMBER}"
+              # Alert relay (Phase 2): try ALERT_RELAY_URL first (https only; "off"
+              # sends direct), 5 s timeout. A reply with X-Alert-Relay: 1 is final;
+              # otherwise the direct api.telegram.org call below runs unchanged.
+              tg_relay_done=false
+              tg_relay_code=""
+              tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+              tg_relay_url="${tg_relay_url%/}"
+              if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+                tg_relay_run=(-H "X-Alert-Level: CRITICAL")
+                [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_run+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+                if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+                  tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+                fi
+                tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+                  "${tg_relay_run[@]}" \
+                  -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+                  -d "disable_web_page_preview=true" \
+                  --data-urlencode "text=${TG_MSG}" 2>/dev/null)" || true
+                if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+                  tg_relay_done=true
+                fi
+                rm -f "${tg_relay_hdr}"
+              fi
+              if [ "${tg_relay_done}" != "true" ]; then
+                curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+                  -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+                  -d "disable_web_page_preview=true" \
+                  --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
+                  echo "::warning::Telegram alert send failed for pathspec hard-fail on issue #${ISSUE_NUMBER}"
+              fi
             fi
 
             # Hard-fail the job so the red X surfaces in the Actions UI
@@ -4694,6 +4723,7 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
         run: |
           # #10872: the PR base chosen at run start was deleted before the PR
           # could be opened. Keep the pushed branch, block the issue and leave
@@ -5410,6 +5440,7 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
         run: |
           set -euo pipefail
           if [ ! -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/tg_helpers.sh" ]; then
