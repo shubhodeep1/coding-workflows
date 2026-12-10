@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "Changes to scripts/codex_isolated_workspace.py, scripts/write_opencode_config.sh, scripts/review_untrusted_sandbox.sh and scripts/ai_engine.sh each came with targeted tests, such as tests/test_codex_isolated_workspace.py, tests/test_write_opencode_config.py and tests/test_claude_skill_staging.py. They sometimes also changed the wrapper steps in implement.yml and the implement_step_*.sh scripts. Plans touching engine sandboxing should include the engine-specific staging script, the workflow wrapper and the contract test.",
+  "fingerprint": "ce36a079f4aca93db58a2543260ed2afafe4434acb24317f4a412ade6e89adbd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48561758972",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48561758972",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10848",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10865",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10877",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11019",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11020",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10868",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10880",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11025"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261210140854_717d440a5c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Sandbox and isolation work, such as Codex isolated workspaces, OpenCode config and Claude skill staging, spans several scripts and is validated by dedicated contract tests.",
+  "timestamps": {
+    "created_at": "2026-12-10T14:08:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
