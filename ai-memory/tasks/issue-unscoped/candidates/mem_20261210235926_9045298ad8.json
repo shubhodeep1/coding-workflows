@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cParse each finding's `### \\`<path>\\` (lines a-b)` heading from the issue body (trusted structure the review loop wrote; reviewer text stays untrusted and unused).\u201d\n  expected_change_site: `scripts/plan_nothing_to_implement_verify.sh`, `pnti_followup_check` path parsing.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Lines 264-279 scan every body line for heading-shaped paths without excluding fenced reviewer text, `scripts/review_apply_fixes.sh` places untrusted reviewer text in fenced blocks at lines 1264-1268, so a matching heading in that text is treated as a cited finding and, if its path is missing or untouched, the follow-up stays blocked even when all actual finding paths pass (reviewer severity NIT; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly declined to re-raise it as an accepted residual that can only keep the issue blocked)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Note: verified that the jq guard at scripts/plan_nothing_to_implement_verify.sh line 397 accepts `{\"tests\": []}` and rejects `{}`, `{\"tests\": 5}`, `{\"tests\": \"x\"}`, top-level `[]`, `{\"tests\": [null]}` and `{\"tests\": [1, {}]}`, so those runs end at the plain `no_tests` finish on line 429. Did not re-raise the pass-1 TASK_GAP about fenced reviewer text in `pnti_followup_check`, because cited paths are AND-ed and can only keep the block. Found every issue #10993 deliverable in the diff. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cParse each finding's `### \\`<path>\\` (lines a-b)` heading from the issue body (trusted structure the review loop wrote; reviewer text stays untrusted and unused).\u201d\n  Expected change site: `scripts/plan_nothing_to_implement_verify.sh`, `pnti_followup_check` path parsing.\n  Evidence of absence: Lines 264-279 scan every body line for heading-shaped paths without excluding fenced reviewer text. `scripts/review_apply_fixes.sh` places untrusted reviewer text in fenced blocks at lines 1264-1268. A matching heading in that text is therefore treated as a cited finding; if its path is missing or untouched, the follow-up stays blocked even when all actual finding paths pass.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Note: verified the jq shape guard at scripts/plan_nothing_to_implement_verify.sh:397 and the shape-doc list in tests/test_plan_nothing_to_implement_verify.py:838. `{\"tests\": []}` stays reachable, malformed shapes clear `pnti_targets_parsed`, and the gate at line 402 holds. Did not re-report the fenced-heading entry at scripts/plan_nothing_to_implement_verify.sh:264-279, as an accepted residual the last run diff does not touch. Found all linked-issue deliverables in the diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9c2eb8494665c324e77abcbc34bf302f3f4ff702c44e6676eec613be762d08d4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10995,
+    "run_id": "48673016651",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48673016651",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210235926_9045298ad8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10995,
+    "run_id": "48673016651"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T23:59:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
