@@ -41,6 +41,7 @@ env:
   # `inputs` is null on schedule-triggered runs; use `github.event.inputs`
   # (which is null-safe via `||`) to avoid a parse-time/runtime miss.
   ALERT_MSG_LEVEL: ${{ (github.event.inputs.alert_msg_level || '') != '' && github.event.inputs.alert_msg_level || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+  ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
 
 permissions:
   # Read-only: this workflow renders + self-tests validation assets in a temp
@@ -353,7 +354,31 @@ jobs:
           esac
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           printf -v TEXT '⚠️ Validation refresh failed in %s\n%s' "${{ github.repository }}" "${RUN_URL}"
-          curl -sS -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-            -d "chat_id=${TG_CHAT_ID}" \
-            --data-urlencode "text=${TEXT}" \
-            > /dev/null
+          # Alert relay (Phase 2): try ALERT_RELAY_URL first (https only; "off"
+          # sends direct), 5 s timeout. A reply with X-Alert-Relay: 1 is final;
+          # otherwise the direct api.telegram.org call below runs unchanged.
+          tg_relay_done=false
+          tg_relay_code=""
+          tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+          tg_relay_url="${tg_relay_url%/}"
+          if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+            tg_relay_run=(-H "X-Alert-Level: WARNING")
+            [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_run+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+            if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+              tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+            fi
+            tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+              "${tg_relay_run[@]}" \
+              -d "chat_id=${TG_CHAT_ID}" \
+              --data-urlencode "text=${TEXT}" 2>/dev/null)" || true
+            if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+              tg_relay_done=true
+            fi
+            rm -f "${tg_relay_hdr}"
+          fi
+          if [ "${tg_relay_done}" != "true" ]; then
+            curl -sS -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+              -d "chat_id=${TG_CHAT_ID}" \
+              --data-urlencode "text=${TEXT}" \
+              > /dev/null
+          fi

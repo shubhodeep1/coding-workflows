@@ -3204,6 +3204,9 @@ def _stall_alert_setup(tmp_path: Path, pr_hours_old: float = 30) -> tuple[Path, 
 		"TG_ADMIN_CHAT_ID": "12345",
 		"TG_CHAT_ID": "",
 		"ALERT_MSG_LEVEL": "WARNING",
+		# Alert relay (Phase 2) off: these cases count direct sends;
+		# tests/test_alert_relay_senders.py covers the relay path.
+		"ALERT_RELAY_URL": "off",
 		"FAKE_TG_LOG": str(tg_log),
 		"BASE_BRANCH": "",
 	}
