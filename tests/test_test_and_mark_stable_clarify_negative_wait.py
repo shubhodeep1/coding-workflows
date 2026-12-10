@@ -204,7 +204,8 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 		result = self._wait([[deadline + 300, "ai:clarification"]], slow=[[100, 608], [deadline - 10, 600]])
 		self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 		self.assertIn("still awaiting its 60s confirmation", result.stdout)
-		self.assertIn("::error::Clarify did not act on the under-specified issue within timeout", result.stdout)
+		self.assertIn("::error::Clarify applied a label but its confirmation could not finish before the hard ceiling", result.stdout)
+		self.assertNotIn("Clarify did not act", result.stdout)
 		self.assertNotIn("Clarify correctly rejected", result.stdout)
 
 	def test_failed_label_read_keeps_pending_confirmation(self) -> None:

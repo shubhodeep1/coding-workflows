@@ -5136,6 +5136,12 @@ jobs:
           if [ "${PLANNING_FIRST_SEEN}" != "0" ]; then
             echo "  a planning/approval label was still awaiting its ${PLANNING_PERSIST_REQUIRED_SECS}s confirmation when the wait ended"
           fi
+          # #11059: "did not act" only when no candidate label was pending; a
+          # pending confirmation cut off by the hard ceiling still fails.
+          if [ "${CLARIFY_FIRST_SEEN}" != "0" ] || [ "${PLANNING_FIRST_SEEN}" != "0" ]; then
+            echo "::error::Clarify applied a label but its confirmation could not finish before the hard ceiling"
+            exit 1
+          fi
           echo "::error::Clarify did not act on the under-specified issue within timeout"
           exit 1
 
