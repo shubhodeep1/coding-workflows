@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/cs_investigate.yml:179-183 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: When the `refs/tags/stable` ref response has no `object.sha`, `jq -r '.object.sha // \"\"'` returns an empty string, so the `[ \"${support_tag_sha}\" != \"${support_sha}\" ]` check reports \"CS support stable tag moved during this run (...)\", which names the wrong cause for a malformed response. The same pattern is in .github/workflows/issue_dedup_gate.yml:164-168.\n  WHY: The run still fails closed, so correctness is not affected, but the error message names a tag move that never happened and can mislead an operator debugging a failed @stable run. The source gave severity NIT, mapped here to the lowest available level. anthropic_claude-opus-5_5 and openai_gpt-6-luna raised the same issue only as hardening suggestions, with no severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- All categories NONE, including SECURITY & INPUT VALIDATION, CORRECTNESS & LOGIC, CONCURRENCY, ERROR PATHS, PERFORMANCE, INDEX-CONTRACT, NAMING / BACKWARD COMPATIBILITY, IMPLICIT-EXECUTION, and TASK COMPLETENESS / INTENT GAPS.\n- HARDENING_SUGGESTION: .github/workflows/cs_investigate.yml (the same pattern is in .github/workflows/issue_dedup_gate.yml lines 164-169), \"Resolve trusted CS support commit\", the check at line 181: if [ \"${support_tag_sha}\" != \"${support_sha}\" ]\n  PROBLEM: If the refs/tags/stable response has no object.sha, jq returns \"\" and the step reports \"stable tag moved during this run\", which names the wrong cause. It still fails closed.\n  WHY: Suggested fix: before the equality check, add `if [[ ! \"${support_tag_sha}\" =~ ^[0-9a-f]{40}$ ]]; then echo \"::error::<prefix> stable tag is unavailable.\"; exit 1; fi` (about 4 lines per file). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- All categories NONE, including TASK COMPLETENESS / INTENT GAPS.\n- HARDENING_SUGGESTION: .github/workflows/cs_investigate.yml and .github/workflows/issue_dedup_gate.yml, Resolve trusted support commit steps, where `.object.sha` is compared with `support_sha` (lines 179-182 and 164-167, respectively)\n  PROBLEM: A response without a valid `.object.sha` is reported as a moved tag, which misstates the failure.\n  WHY: Suggested fix: check that the returned SHA is 40 hexadecimal characters before the comparison, and otherwise report an unavailable or invalid ref response (about 4 lines per file). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/cs_investigate.yml:179-183 (dedup gate: 164-168) | severity=NIT | confidence=4\n  PROBLEM: When the `refs/tags/stable` ref response has no `object.sha`, `jq -r '.object.sha // \"\"'` yields an empty string, which fails the `[ \"${support_tag_sha}\" != \"${support_sha}\" ]` comparison and reports \"CS support stable tag moved during this run (...)\", the wrong cause for a malformed response.\n  WHY: The run still fails closed, so correctness is not affected; only the error message names a tag move that never happened, which can mislead an operator debugging a failed @stable run.\n- HARDENING_SUGGESTION (same issue): the mismatch check at cs_investigate.yml:181 (dedup gate: 166). Suggested fix: add the 40-hex check on `support_tag_sha` before the comparison and exit 1 with \"stable tag is unavailable\" (4 lines per file, 8 total). HARDENING_RISK_SCORE: 1\n- All other categories NONE, including TASK COMPLETENESS / INTENT GAPS.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8ad76799126ac391c6a57e5dc11f2260465a3913a690f08caa12a33361704e68",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11063,
+    "run_id": "48545284546",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48545284546",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210124144_c521f7f51b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11063,
+    "run_id": "48545284546"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T12:41:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
