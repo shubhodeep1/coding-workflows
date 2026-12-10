@@ -213,6 +213,16 @@ jobs:
         if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'runner_wait'
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_runner_wait_cancel run=${GITHUB_RUN_ID}"
 
+      # Same contract for a [cycle-retry] run that skipped gate_busy (issue
+      # #11072): one busy gate at the wrong moment must not end the day's retry
+      # chain. Only retry runs get this marker, under the same
+      # PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX cap (reason=gate_busy_retry);
+      # scheduled and plain manual gate_busy skips are left to the
+      # release-blocker cycle_gate_unavailable streak reporter.
+      - name: Record gate-busy retry skip for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:gate_busy' && github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_busy_retry run=${GITHUB_RUN_ID}"
+
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true
     runs-on: ubuntu-26.04

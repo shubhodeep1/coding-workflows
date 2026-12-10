@@ -2391,6 +2391,94 @@ def test_promote_workflow_wires_the_gate_cancel_marker() -> None:
 	assert 'PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX="${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX:-3}"' in script
 
 
+# --- Gate-busy skip of a [cycle-retry] run (issue #11072) ---
+
+GATE_BUSY_MARKER_STEP = "Record gate-busy retry skip for the poller retry"
+
+
+def _busy_marker_jobs(conclusion: str = "success") -> dict:
+	return {"jobs": [{"id": 1, "name": "cycle", "steps": [{"name": "Run the promote cycle", "conclusion": "success"},
+		{"name": MARKER_STEP, "conclusion": "skipped"}, {"name": GATE_CANCEL_MARKER_STEP, "conclusion": "skipped"},
+		{"name": GATE_BUSY_MARKER_STEP, "conclusion": conclusion}]}]}
+
+
+def _busy_retry_run(**overrides) -> dict:
+	run = _retry_run(event="workflow_dispatch", display_title=RETRY_TITLE)
+	run.update(overrides)
+	return run
+
+
+def test_retry_check_dispatches_after_a_gate_busy_retry_skip() -> None:
+	# Replay of 2026-12-10: the [cycle-retry] run 48551953228 waited the idle
+	# window, skipped gate_busy, and the next try was the 00:00 UTC schedule.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run()], "self_run_jobs": {"880": _busy_marker_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=gate_busy_retry\n" in proc.stdout
+	assert final["dispatches"] == [["promote-main-to-stable.yml", "--repo", "owner/repo", "--ref", "main", "-f", "cycle_retry=true"]]
+	assert "PROMOTE_CYCLE_SKIPPED" not in proc.stdout
+	# Runs listing, jobs, runner wait: the busy marker adds no call.
+	api_paths = [c for c in final["calls"] if c[:1] == ["api"]]
+	assert len(api_paths) == 3, api_paths
+	# Hourly limit.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run(updated_at=_rw_minutes_ago(30))], "self_run_jobs": {"880": _busy_marker_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=30" in proc.stdout
+	assert not final.get("dispatches")
+	# A long runner wait holds it.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run()], "self_run_jobs": {"880": _busy_marker_jobs()}, "window_runs": [_rw_queued(1, 70)]})
+	assert "PROMOTE_CYCLE_RETRY outcome=wait_long after_run=880 oldest_queued_min=70 max=30 reason=gate_busy_retry\n" in proc.stdout
+	assert not final.get("dispatches")
+	# The daily schedule owns a skip 24 h or older.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run(updated_at=_rw_minutes_ago(1440))], "self_run_jobs": {"880": _busy_marker_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=stale run=880" in proc.stdout
+	assert not final.get("dispatches")
+	# A skipped busy marker step is not a retry.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run()], "self_run_jobs": {"880": _busy_marker_jobs(conclusion="skipped")}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_retry_check_gate_busy_retry_cap_reached() -> None:
+	def retry(run_id: int, minutes_ago: float) -> dict:
+		return _busy_retry_run(id=run_id, created_at=_rw_minutes_ago(minutes_ago + 10), updated_at=_rw_minutes_ago(minutes_ago))
+	three = [_retry_run(id=870, created_at=_rw_minutes_ago(500), updated_at=_rw_minutes_ago(490)),
+		retry(881, 400), retry(882, 250), retry(883, 120)]
+	proc, final = _retry_check({"self_runs": three, "self_run_jobs": {"883": _busy_marker_jobs()}})
+	assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason=gate_busy_retry after_run=883 head={TIP[:12]} retries=3 max=3\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not final.get("window_reads")
+	# The shared cap: a higher PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX lets it through.
+	proc, final = _retry_check({"self_runs": three, "self_run_jobs": {"883": _busy_marker_jobs()}}, {"PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX": "4"})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=883 age_min=120 reason=gate_busy_retry\n" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
+def test_retry_check_ignores_a_scheduled_gate_busy_skip() -> None:
+	# A scheduled gate_busy skip writes no marker: the new step's if: needs a
+	# retry run, so all three marker steps are skipped.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _busy_marker_jobs(conclusion="skipped")}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not final.get("window_reads")
+
+
+def test_promote_workflow_wires_the_gate_busy_retry_marker() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	cycle = text.index("      - name: Run the promote cycle\n")
+	marker = text.index(f"      - name: {MARKER_STEP}\n")
+	cancel = text.index(f"      - name: {GATE_CANCEL_MARKER_STEP}\n")
+	busy = text.index(f"      - name: {GATE_BUSY_MARKER_STEP}\n")
+	assert cycle < marker < cancel < busy < text.index("  promote:\n")
+	block = text[busy:text.index("  promote:\n")]
+	if_line = "        if: steps.cycle.outputs.outcome == 'skipped:gate_busy' && github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true\n"
+	assert if_line in block
+	cond = [line for line in block.splitlines() if line.startswith("        if: ")]
+	assert len(cond) == 1
+	assert "'skipped:gate_busy'" in cond[0] and "inputs.cycle_retry == true" in cond[0]
+	assert "schedule" not in cond[0]
+	assert '        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_busy_retry run=${GITHUB_RUN_ID}"\n' in block
+	script = SCRIPT.read_text(encoding="utf-8")
+	assert f'PROMOTE_CYCLE_GATE_BUSY_MARKER_STEP="{GATE_BUSY_MARKER_STEP}"' in script
+
+
 def test_promote_workflow_routes_the_cycle_retry() -> None:
 	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
 	assert "run-name: ${{ inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'Promote main to stable' }}" in text

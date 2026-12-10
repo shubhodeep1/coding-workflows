@@ -175,9 +175,14 @@
 #                                       skipped with smoke_gate_cancelled
 #                                       cause=runner_wait (reason=gate_runner_wait_cancel)
 #                                       and when a release-blocker report is not delivered
+#                                       Issue #11072: it also re-dispatches a
+#                                       [cycle-retry] run that skipped gate_busy
+#                                       (reason=gate_busy_retry)
 #   PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX default 3 (issue #10266): at most this many
 #                                       poller retries after a gate runner-wait
-#                                       self-cancel: [cycle-retry] runs created in
+#                                       self-cancel or (issue #11072) a gate_busy
+#                                       skip of a [cycle-retry] run:
+#                                       [cycle-retry] runs created in
 #                                       the last 24 h on any main tip (retries run on
 #                                       the tip of their dispatch), and on the
 #                                       newest cycle run's tip at any age; 1-99,
@@ -365,6 +370,9 @@ PROMOTE_CYCLE_RETRY_MARKER_STEP="Record runner-wait skip for the poller retry"
 # Marker step for a gate that cancelled itself for a long runner wait (issue
 # #10266); a contract with the workflow YAML, like the step above.
 PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP="Record runner-wait gate cancel for the poller retry"
+# Marker step for a [cycle-retry] run that skipped gate_busy (issue #11072); a
+# contract with the workflow YAML, like the steps above.
+PROMOTE_CYCLE_GATE_BUSY_MARKER_STEP="Record gate-busy retry skip for the poller retry"
 PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX="${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX:-3}"
 if ! [[ "${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" =~ ^[1-9][0-9]?$ ]]; then
 	echo "::warning::PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX must be an integer from 1 to 99; using 3."
@@ -1898,10 +1906,19 @@ release_blocker_on_skip()
 # also applies to the [cycle-retry] runs of the newest cycle run's head, of any
 # age in that listing (per tip), so retries= is the larger of the two counts.
 # The runner_wait_long path itself is unchanged and uncapped.
+#
+# Issue #11072: a newest cycle run that is itself a [cycle-retry] run and
+# skipped gate_busy (its "Record gate-busy retry skip for the poller retry"
+# marker step ran; the workflow writes it only for retry runs) is retried the
+# same way, logged with reason=gate_busy_retry, under the same cap block and
+# PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX. That run counts toward retries= itself,
+# so the first gate-busy retry shows at least retries=1 and, under the default
+# cap of 3, a busy gate gets at most 2 more retries. Scheduled and plain manual
+# gate_busy skips carry no marker (outcome=not_runner_wait, unchanged).
 promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
-	local rc_head="" rc_cancel_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
+	local rc_head="" rc_cancel_marker="" rc_busy_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
 		echo "PROMOTE_CYCLE_RETRY outcome=disabled reason=cycle_disabled"
@@ -1965,11 +1982,18 @@ promote_cycle_retry_check()
 	if ! [[ "${rc_marker}" =~ ^[0-9]+$ ]] || [ "${rc_marker}" -eq 0 ]; then
 		# Issue #10266: a gate that cancelled itself for a long runner wait.
 		rc_cancel_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
-		if ! [[ "${rc_cancel_marker}" =~ ^[0-9]+$ ]] || [ "${rc_cancel_marker}" -eq 0 ]; then
-			echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
-			return 0
+		if [[ "${rc_cancel_marker}" =~ ^[0-9]+$ ]] && [ "${rc_cancel_marker}" -gt 0 ]; then
+			rc_reason="gate_runner_wait_cancel"
+		else
+			# Issue #11072: a [cycle-retry] run that skipped gate_busy. Read
+			# from the same jobs response; no API call is added.
+			rc_busy_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_BUSY_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+			if ! [[ "${rc_busy_marker}" =~ ^[0-9]+$ ]] || [ "${rc_busy_marker}" -eq 0 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
+				return 0
+			fi
+			rc_reason="gate_busy_retry"
 		fi
-		rc_reason="gate_runner_wait_cancel"
 		# Counted on any head: each retry runs on main's tip at dispatch, so a
 		# head_sha filter restarts the count whenever main moves, and a pool
 		# that never clears could start a gate every hour. Every [cycle-retry]
