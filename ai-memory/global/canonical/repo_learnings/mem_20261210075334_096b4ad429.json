@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Merged PRs consistently include an agents.d fragment and a changelog.d entry next to the code and tests. Plans should list these files in the scope so implement runs don't miss them or edit agents.md directly, which CI rejects.",
+  "fingerprint": "74986eb51b3c1b2b9074500a1b96fcf3561e55b5d2709272924eaf119b36eedb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48498381828",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48498381828",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10693",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10848",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10881",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11012",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11020",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10807",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10850",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10885",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11015",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11025"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261210075334_096b4ad429",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every change that adds or alters pipeline behavior ships with companion artefacts: an `agents.d/<issue>-<slug>.md` fragment, a `changelog.d/<issue>-<slug>.md` entry, and a README update. The agents.md file is never edited directly.",
+  "timestamps": {
+    "created_at": "2026-12-10T07:53:34Z",
+    "promoted_at": "2026-12-10T07:54:18Z",
+    "superseded_at": null
+  }
+}
