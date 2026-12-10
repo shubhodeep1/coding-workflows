@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-10T08:43:50Z",
+  "issue_number": 10916,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/pr_checks_lib.sh:1527-1528; cited_path=scripts/pr_checks_lib.sh; files_touched=.github/workflows/ci.yml, README.md, agents.d/10916-delta-own-test-handback.md, changelog.d/10916-delta-own-test-handback.md, scripts/ci_cancelled_rerun.py, scripts/review_final_ci_failed.sh, tests/test_merge_lease.py, tests/test_review_final_ci.py.",
+  "phase": "review_autofix",
+  "pr_number": 10920,
+  "record_id": "lesson_20261210084350_83e020d109",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/pr_checks_lib.sh",
+    ".github/workflows/ci.yml",
+    "README.md",
+    "agents.d/10916-delta-own-test-handback.md",
+    "changelog.d/10916-delta-own-test-handback.md",
+    "scripts/ci_cancelled_rerun.py",
+    "scripts/review_final_ci_failed.sh",
+    "tests/test_merge_lease.py",
+    "tests/test_review_final_ci.py"
+  ]
+}
