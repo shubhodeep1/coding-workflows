@@ -884,3 +884,9 @@ def test_detail_slots_rotate_across_ticks() -> None:
 	# Half the slots stay on the oldest-updated items, the rest is a rotating window.
 	assert len(out) == 10 == len(set(out)) and out[:5] == [1, 2, 3, 4, 5]
 	assert all(6 <= n <= 60 for n in out[5:])
+	# The window follows issue numbers, so reordering `updated_at` among the
+	# rotating items does not move it, and a number listed twice takes one slot.
+	shuffled = [dict(item, updated_at=_iso(300 - (item["number"] * 7) % 50)) if item["number"] > 5 else item for item in items]
+	again = json.loads(subprocess.run(["jq", "-c", "--argjson", "max", "10", "--arg", "since", "", program],
+		input=json.dumps(shuffled + [items[0], items[0]]), capture_output=True, text=True, check=True).stdout)
+	assert len(again) == 10 == len(set(again)) and again[:5] == [1, 2, 3, 4, 5]

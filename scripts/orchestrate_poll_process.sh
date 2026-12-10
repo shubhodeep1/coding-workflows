@@ -32416,18 +32416,22 @@ run_pipeline_watchdog() {
   # Of those remaining slots, half stay on the oldest-updated items and half
   # take a window that rotates every 15-minute tick over the rest, so an item
   # past the cap still gets details within ceil(rest / window) ticks instead
-  # of never (G1; the per-tick GraphQL bound is unchanged).
+  # of never (G1; the per-tick GraphQL bound is unchanged). The window rotates
+  # over issue numbers, not over `updated_at` (which every comment, including
+  # the watchdog's own marker, reorders between ticks), and the eligible list
+  # is deduplicated first: a listing that shifts between page reads can return
+  # one number twice, which would otherwise spend two detail slots.
   candidates="$(jq -c --argjson max "$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_CANDIDATES}" 100)" --arg since "${since_iso}" '
     [.[] | select((.labels | any(. == "ai:operator-step" or . == "ai:retro" or . == "ai:security-audit"
       or . == "ai:heal-intake-queue" or . == "ai:orchestrator-tracking" or . == "ai:orchestrator-managed")) | not)
-      | select(.draft != true)] as $eligible
+      | select(.draft != true)] | unique_by(.number) as $eligible
     | (if $since == "" then [] else [$eligible[] | select((.is_pr | not) and ((.created_at // "") >= $since))]
         | sort_by(.created_at) | reverse | .[:(($max / 2) | floor)] end) as $recent
     | ($recent | map(.number)) as $recent_numbers
     | [$eligible | sort_by(.updated_at) | .[] | .number | select(. as $n | $recent_numbers | index($n) | not)] as $oldest
     | ([$max - ($recent_numbers | length), 0] | max) as $slots
     | ((($slots + 1) / 2) | floor) as $fixed
-    | ($oldest[$fixed:]) as $rest
+    | ($oldest[$fixed:] | sort) as $rest
     | ($slots - $fixed) as $window
     | (if $window > 0 and ($rest | length) > $window
         then (((now / 900 | floor) * $window) % ($rest | length)) as $offset | ($rest[$offset:] + $rest[:$offset])
