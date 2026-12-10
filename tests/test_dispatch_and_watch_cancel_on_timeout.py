@@ -514,6 +514,54 @@ def test_ignored_failed_gate_job_lets_the_gate_cancel() -> None:
 	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999" in out, out
 
 
+# --- Runner-wait marker step (issue #10910) ---
+
+CLARIFY_RUNNER_WAIT_JOB = {
+	"id": 11,
+	"name": "clarify-rejects-unsolvable-test",
+	"status": "completed",
+	"conclusion": "failure",
+	"steps": [
+		{"name": "Wait for clarify to flag for clarification", "conclusion": "success"},
+		{"name": "RUNNER_WAIT_ONLY: clarify run got no runner", "conclusion": "failure"},
+		{"name": "Cleanup negative-test issue", "conclusion": "success"},
+	],
+}
+RUNNER_WAIT_ONLY_LINE = "Gate jobs left out of the failure count (RUNNER_WAIT_ONLY: steps only): runner_wait_only_jobs=1"
+
+
+def test_clarify_runner_wait_marker_job_lets_the_gate_cancel() -> None:
+	# Gate run 47966939488: the clarify negative test failed only because its
+	# clarify run got no runner; that must not block the runner-wait stop.
+	running = dict(CLARIFY_RUNNER_WAIT_JOB, status="in_progress", conclusion=None)
+	for job in (CLARIFY_RUNNER_WAIT_JOB, running):
+		rc, out, calls, _ = _run_watcher(extra_env=_gate_stop_env(_jobs(job, {"id": 8, "conclusion": None})))
+		assert rc == 1, out
+		assert RUNNER_WAIT_ONLY_LINE in out.splitlines(), out
+		assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999 watched_run=4242 reason=never_assigned" in out, out
+		assert GATE_CANCEL_CALL in calls, calls
+		assert out.splitlines()[-1] == TIMEOUT_LINE, out
+
+
+def test_genuine_clarify_failure_still_blocks_the_gate_cancel() -> None:
+	steps = CLARIFY_RUNNER_WAIT_JOB["steps"]
+	genuine = dict(CLARIFY_RUNNER_WAIT_JOB, steps=[dict(steps[0], conclusion="failure"), dict(steps[1], conclusion="skipped"), steps[2]])
+	marker_and_other = dict(CLARIFY_RUNNER_WAIT_JOB, steps=[steps[0], steps[1], dict(steps[2], conclusion="failure")])
+	timed_out = dict(CLARIFY_RUNNER_WAIT_JOB, conclusion="timed_out")
+	no_failed_step = dict(CLARIFY_RUNNER_WAIT_JOB, steps=[steps[0]])
+	near_miss = dict(CLARIFY_RUNNER_WAIT_JOB, steps=[steps[0], dict(steps[1], name="Runner wait only: clarify"), steps[2]])
+	for job in (genuine, marker_and_other, timed_out, no_failed_step, near_miss):
+		rc, out, calls, _ = _run_watcher(extra_env=_gate_stop_env(_jobs(job)))
+		assert rc == 1, out
+		assert "RELEASE_GATE_RUNNER_WAIT outcome=real_failure_present gate_run=9999 watched_run=4242 reason=never_assigned failed_jobs=1" in out, (job, out)
+		assert GATE_CANCEL_CALL not in calls, calls
+		assert "runner_wait_only_jobs" not in out, out
+	# A runner-wait-only job next to a genuine failure still blocks the cancel.
+	rc, out, calls, _ = _run_watcher(extra_env=_gate_stop_env(_jobs(CLARIFY_RUNNER_WAIT_JOB, {"id": 9, "conclusion": "failure"})))
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=real_failure_present gate_run=9999 watched_run=4242 reason=never_assigned failed_jobs=1" in out, out
+	assert GATE_CANCEL_CALL not in calls, calls
+
+
 def test_final_read_flag_false_keeps_the_old_behaviour() -> None:
 	for switch, warned in (("false", False), ("FALSE", False), ("maybe", True)):
 		env = {"DISPATCH_WATCH_FINAL_READ_ENABLED": switch, "STUB_JOBS_BODY": _jobs(QUEUED_JOB), **LATE_SUCCESS_ENV, **READ_TOKEN_ENV}

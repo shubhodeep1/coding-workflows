@@ -28,6 +28,12 @@ name: AI Orchestrate Poller (Reusable)
       # Signed job-token comments (run-volume plan item 15): optional; see scripts/comment_signature.py.
       AI_COMMENT_SIGNING_SECRET:
         required: false
+      # OpenRouter spend alert (issue #10829): optional read-only OpenRouter
+      # management key, used only in shubhodeep1/coding-workflows (CLAUDE.md
+      # §29.D: its own Actions secret, never the session's key). Consumers
+      # forward an empty value; the repository gate keeps the steps inert.
+      OPENROUTER_MGMT_KEY:
+        required: false
 
 env:
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
@@ -909,13 +915,14 @@ jobs:
 
           # Issue #6680 stall-recovery helpers sourced by the poller. Optional:
           # when absent, the poller's fail-closed stubs keep the resolver path.
-          for f in orchestrate_stall_retired_conflict.sh; do
+          # #10834: review_sweep_round_cap.sh (idle head-desync pass) likewise.
+          for f in orchestrate_stall_retired_conflict.sh review_sweep_round_cap.sh; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
             fi
             if [ ! -f "${src}" ]; then
-              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; retired-conflict re-issue stays off."
+              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; its poller feature stays off."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -1680,6 +1687,86 @@ jobs:
           key: claude-pool-daily-usage-v1-${{ steps.pool_daily_slot.outputs.date }}
           lookup-only: true
 
+      # OpenRouter spend alert (issue #10829): account-wide, coding-workflows
+      # only. `today` sums today's usage_daily over every key (/keys) against
+      # the recent daily average (/activity); `models` names each model whose
+      # spend jumped yesterday. At most one message per check per UTC day: the
+      # run step reports *_sent / models_done and only then is the day's
+      # actions/cache marker saved. At most two OpenRouter calls per tick; any
+      # failure logs one OPENROUTER_SPEND_ALERT line and exits 0.
+      - name: Check OpenRouter spend alert slot
+        id: openrouter_spend_slot
+        if: github.repository == 'shubhodeep1/coding-workflows'
+        continue-on-error: true
+        env:
+          OPENROUTER_SPEND_ALERT_ENABLED: ${{ vars.OPENROUTER_SPEND_ALERT_ENABLED || 'true' }}
+          OPENROUTER_SPEND_ALERT_MIN_HOUR_UTC: ${{ vars.OPENROUTER_SPEND_ALERT_MIN_HOUR_UTC || '3' }}
+          OPENROUTER_SPEND_ALERT_MODEL_HOUR_UTC: ${{ vars.OPENROUTER_SPEND_ALERT_MODEL_HOUR_UTC || '1' }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+        run: python3 .codex-workflow-src/scripts/openrouter_spend_alert.py slot
+
+      - name: Look up today's OpenRouter spend alert marker
+        id: openrouter_spend_today_seen
+        if: steps.openrouter_spend_slot.outputs.today_due == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/openrouter-spend-alert/today-sent
+          key: openrouter-spend-alert-today-v1-${{ steps.openrouter_spend_slot.outputs.date }}
+          lookup-only: true
+
+      - name: Look up today's OpenRouter per-model spend alert marker
+        id: openrouter_spend_models_seen
+        if: steps.openrouter_spend_slot.outputs.models_due == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/openrouter-spend-alert/models-sent
+          key: openrouter-spend-alert-models-v1-${{ steps.openrouter_spend_slot.outputs.date }}
+          lookup-only: true
+
+      # A failed marker lookup counts as not due (like claude_pool_daily_due),
+      # so a cache-service outage cannot send on every tick.
+      - name: Run OpenRouter spend alert
+        id: openrouter_spend_run
+        if: github.repository == 'shubhodeep1/coding-workflows' && (steps.openrouter_spend_slot.outputs.today_due == 'true' || steps.openrouter_spend_slot.outputs.models_due == 'true')
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OPENROUTER_MGMT_KEY: ${{ secrets.OPENROUTER_MGMT_KEY }}
+          OPENROUTER_SPEND_ALERT_ENABLED: ${{ vars.OPENROUTER_SPEND_ALERT_ENABLED || 'true' }}
+          OPENROUTER_SPEND_ALERT_MIN_USD: ${{ vars.OPENROUTER_SPEND_ALERT_MIN_USD || '50' }}
+          OPENROUTER_SPEND_ALERT_RATIO: ${{ vars.OPENROUTER_SPEND_ALERT_RATIO || '2' }}
+          OPENROUTER_SPEND_ALERT_BASELINE_DAYS: ${{ vars.OPENROUTER_SPEND_ALERT_BASELINE_DAYS || '7' }}
+          OPENROUTER_SPEND_ALERT_MIN_HOUR_UTC: ${{ vars.OPENROUTER_SPEND_ALERT_MIN_HOUR_UTC || '3' }}
+          OPENROUTER_SPEND_ALERT_MODEL_HOUR_UTC: ${{ vars.OPENROUTER_SPEND_ALERT_MODEL_HOUR_UTC || '1' }}
+          OPENROUTER_SPEND_ALERT_DATE: ${{ steps.openrouter_spend_slot.outputs.date }}
+          OPENROUTER_SPEND_ALERT_MARKER_DIR: ${{ runner.temp }}/openrouter-spend-alert
+          OPENROUTER_SPEND_ALERT_TODAY_DUE: ${{ steps.openrouter_spend_slot.outputs.today_due == 'true' && steps.openrouter_spend_today_seen.outcome == 'success' && steps.openrouter_spend_today_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
+          OPENROUTER_SPEND_ALERT_MODELS_DUE: ${{ steps.openrouter_spend_slot.outputs.models_due == 'true' && steps.openrouter_spend_models_seen.outcome == 'success' && steps.openrouter_spend_models_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+        run: python3 .codex-workflow-src/scripts/openrouter_spend_alert.py run
+
+      - name: Save today's OpenRouter spend alert marker
+        if: steps.openrouter_spend_run.outputs.today_sent == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/openrouter-spend-alert/today-sent
+          key: openrouter-spend-alert-today-v1-${{ steps.openrouter_spend_slot.outputs.date }}
+
+      - name: Save today's OpenRouter per-model spend alert marker
+        if: steps.openrouter_spend_run.outputs.models_done == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/openrouter-spend-alert/models-sent
+          key: openrouter-spend-alert-models-v1-${{ steps.openrouter_spend_slot.outputs.date }}
+
       # Queue backpressure hysteresis marker (stuck-backlog Phase 3b). Cache
       # keys cannot be overwritten, so each run saves under its own key and the
       # next run restores the newest one by prefix. A miss reads as inactive.
@@ -1692,11 +1779,30 @@ jobs:
           key: queue-backpressure-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: queue-backpressure-state-v1-
 
+      # Idle PR head-desync pass state (issue #10834): the poller's
+      # "checked recently" / sticky-skip file for review_sweep_head_desync_idle_pass.
+      # A key distinct from the sweep's pr-head-desync-idle-v1-*; a miss starts empty.
+      - name: Restore PR head desync idle poller state
+        # coding-workflows: the review sweep owns the pass (reason=sweep_owned).
+        if: github.repository != 'shubhodeep1/coding-workflows'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/pr-head-desync-idle-poll
+          key: pr-head-desync-idle-poll-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pr-head-desync-idle-poll-v1-
+
       - name: Process each tracking issue
         id: process_tracking
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue-dedup-gate Phase 3: issue_dedup_gate_pending_tick retries the
           # check-failure triage candidates the duplicate-issue gate held, from
           # the pre-step's one search (ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED=false rolls back).
@@ -2042,6 +2148,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue-dedup-gate Phase 3: same gate env as "Process each tracking
           # issue" (env parity, tests/test_orchestrate_poll_workflow_contract.py).
           ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
@@ -2423,6 +2535,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
+          # carries the same defaults).
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_IDLE_HOURS: ${{ vars.PR_HEAD_DESYNC_IDLE_HOURS || '6' }}
+          PR_HEAD_DESYNC_IDLE_MAX_PER_TICK: ${{ vars.PR_HEAD_DESYNC_IDLE_MAX_PER_TICK || '10' }}
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
@@ -2504,6 +2622,14 @@ jobs:
             exit 0
           fi
           bash scripts/orchestrate_poll_process.sh
+
+      - name: Save PR head desync idle poller state
+        if: ${{ !cancelled() && github.repository != 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/pr-head-desync-idle-poll
+          key: pr-head-desync-idle-poll-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Run worktree registry GC
         run: bash scripts/worktree_gc.sh
@@ -3106,6 +3232,9 @@ jobs:
       PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS: ${{ vars.PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS || '24' }}
       # Codex fallback model; empty means the script default (openai/gpt-6-sol).
       PLAN_AUTOPILOT_CODEX_MODEL: ${{ vars.PLAN_AUTOPILOT_CODEX_MODEL || '' }}
+      # Issue #10848: auto-decide plan decision questions from the audit's
+      # RECOMMENDED options (human-only questions wait); only `false` turns it off.
+      PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED: ${{ vars.PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED || 'true' }}
     steps:
       - name: Checkout repository for the plan audit
         uses: actions/checkout@v7

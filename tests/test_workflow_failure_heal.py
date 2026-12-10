@@ -1883,7 +1883,11 @@ def test_check_heal_already_fixed_claim_requires_a_cited_commit_after_the_failin
 	summary = heal.summarize_branch_progress(_compare(2, [(SHA_FIX, "fix"), (SHA_C, "merge")]), failed_sha=SHA_A, branch="main")
 	good = f"## Classification\nalready-fixed\n\n## Fixed by\n- `{SHA_FIX[:12]}` adopts the active run (test-and-mark-stable.yml:2341)\n"
 	verdict = heal.check_heal_already_fixed_claim(good, summary)
-	assert verdict == {"ok": True, "reason": "fixed_by_commit_verified", "commits": [SHA_FIX]}
+	assert verdict == {"ok": True, "reason": "fixed_by_commit_verified", "commits": [SHA_FIX], "newest_commit": SHA_FIX}
+	# #10835: the newest cited commit follows the compare order, not the citation order.
+	both = f"## Fixed by\n- `{SHA_C[:12]}` merge\n- `{SHA_FIX[:12]}` fix\n"
+	assert heal.check_heal_already_fixed_claim(both, summary)["newest_commit"] == SHA_C
+	assert heal.check_heal_already_fixed_claim(good.replace("## Fixed by", "## Evidence"), summary)["newest_commit"] == ""
 	assert heal.check_heal_already_fixed_claim(good.replace("## Fixed by", "## Evidence"), summary)["reason"] == "fixed_by_section_missing"
 	assert heal.check_heal_already_fixed_claim(good.replace(SHA_FIX[:12], "deadbeef1234"), summary)["reason"] == "fixed_by_commit_not_after_failing_sha"
 	# A SHA cited outside the Fixed by section does not count.
@@ -3096,6 +3100,53 @@ def test_intake_already_fixed_consumer_report_comments_with_the_sync_hint() -> N
 	comment = [c for c in state_after["comments_posted"] if c["path"] == f"repos/{CONSUMER_REPO}/issues/42/comments"][0]
 	assert "`already-fixed`" in comment["body"] and SHA_FIX[:12] in comment["body"]
 	assert "next wrapper sync to `stable`" in comment["body"]
+
+
+def _stub_park_helper(record: Path, status: str = "parked"):
+	"""setup_git hook: a stub dependency_wait_resume.py that records its argv (#10835)."""
+	def _setup(_tmp: Path, work: Path) -> None:
+		(work / "scripts" / "dependency_wait_resume.py").write_text(
+			"import json, sys\n"
+			f"open({str(record)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+			"print('DEPENDENCY_WAIT_PARK op=park issue=42 target=release:x phase=implement outcome=" + status + "', file=sys.stderr)\n"
+			f"print(json.dumps({{'status': {status!r}}}))\n",
+			encoding="utf-8",
+		)
+	return _setup
+
+
+def test_intake_already_fixed_consumer_report_parks_the_item(tmp_path: Path) -> None:
+	compare = _compare(1, [(SHA_FIX, "AI implementation for issue #4350 (#4351)")])
+	record = tmp_path / "park_args.json"
+	result, state_after, _ = _run_intake(_consumer_payload(), _intake_state(compare=compare), diagnosis=DIAG_ALREADY_FIXED, setup_git=_stub_park_helper(record))
+	assert result.returncode == 0, result.stderr + result.stdout
+	args = json.loads(record.read_text(encoding="utf-8"))
+	assert args[:7] == ["park-release-fix", "--repo", CONSUMER_REPO, "--issue-number", "42", "--fix-sha", SHA_FIX]
+	assert args[7] == "--run-url" and args[8].endswith("/actions/runs/777")
+	assert f"WORKFLOW_HEAL already_fixed_park status=parked fix={SHA_FIX[:12]}" in result.stdout
+	assert "DEPENDENCY_WAIT_PARK op=park issue=42" in result.stdout
+	assert "WORKFLOW_HEAL no_issue classification=already-fixed" in result.stdout
+	assert "issues_created" not in state_after
+
+
+def test_intake_already_fixed_park_fails_open(tmp_path: Path) -> None:
+	compare = _compare(1, [(SHA_FIX, "AI implementation for issue #4350 (#4351)")])
+	# Helper absent (the staged scripts do not include it): skipped, outcome unchanged.
+	result, state_after, _ = _run_intake(_consumer_payload(), _intake_state(compare=compare), diagnosis=DIAG_ALREADY_FIXED)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL already_fixed_park status=skipped reason=helper_missing" in result.stdout
+	assert any(c["path"] == f"repos/{CONSUMER_REPO}/issues/42/comments" for c in state_after["comments_posted"])
+	# A helper that prints garbage is logged as an error, never fatal.
+	record = tmp_path / "park_args.json"
+	result, _, _ = _run_intake(_consumer_payload(), _intake_state(compare=compare), diagnosis=DIAG_ALREADY_FIXED, setup_git=_stub_park_helper(record, "Bad Status!"))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL already_fixed_park status=error" in result.stdout
+	# Self-repo gate failures never park.
+	record.unlink()
+	result, _, _ = _run_intake(_gate_run_payload(), _gate_state(), diagnosis=DIAG_ALREADY_FIXED, setup_git=_stub_park_helper(record))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL already_fixed_park status=skipped reason=self_repo" in result.stdout
+	assert not record.exists()
 
 
 def test_intake_downgrades_an_unverifiable_already_fixed_claim() -> None:
