@@ -5,13 +5,26 @@
   "entry_id": "processed_command_11166_7637931151_approved",
   "issue_number": 11166,
   "metadata": {
+    "branch": "ai/issue-11166",
+    "changed_files": [
+      "agents.d/wfopt-2026-12-11-approval-credential-names.md",
+      "changelog.d/wfopt-2026-12-11-approval-credential-names.md",
+      "tests/test_wrapper_auto_approval_credentials.py",
+      "workflow-templates/ai-implement.yml",
+      "workflow-templates/ai-plan.yml"
+    ],
+    "issue_number": 11166,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11166",
+    "pr_number": 11171,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11171",
+    "run_attempt": "1",
+    "run_id": "48894010032",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48894010032"
   },
   "run_attempt": 1,
   "run_id": "48894010032",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-11T23:03:08Z",
+  "status": "completed",
+  "timestamp": "2026-12-11T23:22:09Z",
   "workflow": "implement"
 }
