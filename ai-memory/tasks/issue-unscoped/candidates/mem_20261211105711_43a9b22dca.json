@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:535 (also changelog.d/11111-plan-scope-paths-retry.md:2) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The README `PLAN_SCOPE_BLOCK_ROUTING_ENABLED` row and the changelog entry say that every prose scope block reports `scope_block_without_paths`, but they leave out two exceptions added at scripts/plan_scope_block_route.sh:178-188: an unclosed fence opener keeps `no_scope_lines`, and an issue body with no `files_touched` list reports `no_scope_block`. Only agents.d/11111-plan-scope-paths-retry.md documents these exceptions.\n  WHY: This is a documentation mismatch and nothing fails at runtime. In the exception cases the planner retry and the \"did not name the files\" comment note do not run, so operators reading the README or changelog would expect them and could mistake the outcome for a router regression. All three reviewers rated it NIT, mapped here to low. openai_gpt-6-luna named only the unclosed-fence exception.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md (line 535, the `PLAN_SCOPE_BLOCK_ROUTING_ENABLED` row of the \"#### Variables\" table) and changelog.d/11111-plan-scope-paths-retry.md (line 2) | severity=NIT | confidence=4\n  PROBLEM: The last run added two exceptions to scripts/plan_scope_block_route.sh lines 180-188 and documented them only in agents.d/11111-plan-scope-paths-retry.md. An unclosed fence opener left after the strip keeps `no_scope_lines`, and a missing `files_touched` list reports `no_scope_block`. The README and changelog still say that every prose scope block reports `scope_block_without_paths`.\n  WHY: Nothing breaks at runtime; this is a documentation mismatch. Operators expect a planner retry and the \"did not name the files\" note, but `plan_scope_paths_retry_round` starts the retry only on `scope_block_without_paths`, and plan.yml adds the note only on that reason. The fix is one clause in each file.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:535; changelog.d/11111-plan-scope-paths-retry.md:2 (code ref: scripts/plan_scope_block_route.sh:178-180) | severity=NIT | confidence=4\n  PROBLEM: The README and changelog say that prose-only scope blocks report `scope_block_without_paths`, without noting that an unclosed fence keeps the result as `no_scope_lines`.\n  WHY: In that case the retry and the blocked-comment note do not run, while the docs lead operators to expect the new reason and the retry.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md line 535 (`PLAN_SCOPE_BLOCK_ROUTING_ENABLED` row, \"#### Variables\" table); same claim in changelog.d/11111-plan-scope-paths-retry.md line 2 | severity=NIT | confidence=4\n  PROBLEM: Both files say that every prose scope block reports `reason=scope_block_without_paths` and triggers the retry. They omit two exceptions at scripts/plan_scope_block_route.sh:178-188: an unclosed fence opener keeps `reason=no_scope_lines`, and a missing `files_touched` list keeps `reason=no_scope_block`. Only agents.d/11111-plan-scope-paths-retry.md line 2 was updated to match the code.\n  WHY: There is no runtime failure. An operator reading the README or changelog would expect the retry and the comment note, and could misdiagnose the `no_scope_lines`/`no_scope_block` outcome as a router regression.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3c1037feaba15655af0b5799b0763882364843fe349c48a1cb0ffb41c4a741e7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11116,
+    "run_id": "48763745076",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48763745076",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211105711_43a9b22dca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11116,
+    "run_id": "48763745076"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T10:57:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
