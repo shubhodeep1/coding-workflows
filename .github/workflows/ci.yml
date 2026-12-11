@@ -5552,7 +5552,7 @@ jobs:
       # headroom in that run; it carries the #10432 force-tick step and the
       # #10662 conflict-resolve sandbox-only step, so this makes three guarded
       # steps, the #10662 cap. Leg 30 (10m27s) would have reached about
-      # 22m33s, past the 22m30s warning line. Leg 14 is still the validation
+      # 22m33s, past the 22m30s warning line. Leg 14 was then the validation
       # self-test leg (leg 4 since #11156). Name and body are unchanged; only
       # the guard changed.
       # #11121 took part 1 off leg 25, which used 20.5 to 25 of its 30 minutes
