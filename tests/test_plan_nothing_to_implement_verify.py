@@ -569,6 +569,31 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 		self.assertNotIn(big, r["repro"])
 		self.assertEqual(r["gh"], "")
 
+	def test_large_unnamed_file_with_env_red_is_partial(self) -> None:
+		# The runnable test is env_red and the large file was skipped: the
+		# note must hold in the unblock judge, not take the env_red close.
+		big = self.h.write_test_file("test_big.py", 400)
+		r = self.h.run(
+			plan=_plan_with_acceptance("tests/test_ok.py", big),
+			repro_json=_result([("tests/test_ok.py", "not_reproduced", "pre_existing")]),
+		)
+		self.assertEqual(r["rc"], 0, r["stderr"])
+		self.assertEqual(
+			self._log_line(r["stdout"]),
+			"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=partial tests=1 targets=file skipped_large=1 "
+			"detail=unverified_large_file",
+		)
+		note = r["outputs"]["note"]
+		self.assertEqual(
+			note,
+			"Verify: 1 listed test(s) also fail in the gate container (pre_existing) and 1 large test file(s) were not run, "
+			f"so the tests did not all pass on the planning ref (timeout: unverified_large_file); the block stays: {big}",
+		)
+		self.assertRegex(note, r"^Verify: .*did not all pass on the planning ref \((failed|timeout)[:)]")
+		self.assertNotIn("passed on the planning ref, but the issue could not be closed automatically", note)
+		self.assertNotIn(big, r["repro"])
+		self.assertEqual(r["gh"], "")
+
 	def test_only_large_unnamed_file_keeps_timeout_path(self) -> None:
 		big = self.h.write_test_file("test_big.py", 400)
 		r = self.h.run(plan=_plan_with_acceptance(big), repro_json=_passing([big]))

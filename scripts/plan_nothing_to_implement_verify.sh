@@ -182,6 +182,21 @@ pnti_note_partial()
 	fi
 	printf 'Verify: %s test(s) passed, but %s large test file(s) were not run, so the tests did not all pass on the planning ref (timeout: unverified_large_file); the block stays: %s' "$1" "$2" "${pnti_partial_paths}"
 }
+# env_red with skipped large files (issue #11045): the runnable tests also
+# fail on the planning ref (pre_existing) and large files were not run. Like
+# pnti_note_partial it carries "did not all pass on the planning ref
+# (timeout:" so the unblock judge holds the block instead of closing it (the
+# plain env_red note would be closed), and it never contains the
+# pass-but-close-failed phrase. The paths go last.
+pnti_note_partial_env_red()
+{
+	local pnti_partial_env_red_paths=""
+	if [ -n "${3:-}" ] && [ -f "$3" ]; then
+		pnti_partial_env_red_paths="$(tr '\n' ' ' < "$3" | tr -d '`\000-\037\177')"
+		pnti_partial_env_red_paths="${pnti_partial_env_red_paths%"${pnti_partial_env_red_paths##*[![:space:]]}"}"
+	fi
+	printf 'Verify: %s listed test(s) also fail in the gate container (pre_existing) and %s large test file(s) were not run, so the tests did not all pass on the planning ref (timeout: unverified_large_file); the block stays: %s' "$1" "$2" "${pnti_partial_env_red_paths}"
+}
 PNTI_NOTE_NO_TESTS="Verify: no tests found in the plan's ACCEPTANCE lines or the issue body; the block stays."
 
 pnti_work="$(mktemp -d "${pnti_tmp_base}/plan-nti-verify.XXXXXX" 2>/dev/null)" || pnti_work=""
@@ -281,6 +296,11 @@ case "${pnti_kind}" in
 	env_red)
 		pnti_env_red_count="${pnti_verdict#env_red:}"
 		[[ "${pnti_env_red_count}" =~ ^[1-9][0-9]{0,3}$ ]] || pnti_env_red_count="${pnti_count}"
+		# Large files were skipped: a partial run never closes (issue #11045).
+		if [ "${pnti_skipped_count}" -gt 0 ]; then
+			pnti_finish blocked partial "${pnti_count}" unverified_large_file \
+				"$(pnti_note_partial_env_red "${pnti_env_red_count}" "${pnti_skipped_count}" "${pnti_skipped_file}")"
+		fi
 		pnti_finish blocked env_red "${pnti_count}" "" "$(pnti_note_env_red "${pnti_env_red_count}")" ;;
 	timeout) pnti_finish blocked timeout "${pnti_count}" "${pnti_detail}" "$(pnti_note_failed "${pnti_count}" timeout "${pnti_detail}")" ;;
 	*) pnti_finish blocked failed "${pnti_count}" "${pnti_detail}" "$(pnti_note_failed "${pnti_count}" failed "${pnti_detail}")" ;;
