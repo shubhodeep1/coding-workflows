@@ -45,7 +45,7 @@ Usage: dispatch_and_watch_workflow_run.sh \
 	--repo <child owner/repo> \
 	--watched-run-id <id> \
 	[--display-name <name>] \
-	[--runner-wait-reason <never_assigned|late_assigned>]
+	[--runner-wait-reason <never_assigned|late_assigned|runner_wait_cap>]
 
        dispatch_and_watch_workflow_run.sh --alt-model-runner-wait
 	(env: TEST_REPO, ALT_ISSUE_TITLE, ALT_CREATED_AFTER, ALT_WAIT_STARTED_AT)
@@ -308,6 +308,15 @@ dispatch_workflow()
 # too, and a plain line reports how many. Any other failed step, or a failed
 # job with no failed step, still counts as a real failure. Other gate jobs
 # reuse the marker by naming their runner-wait fail step the same way.
+# Issue #10924 reuses it in test-and-mark-stable.yml: the e2e-smoke-test
+# job's "RUNNER_WAIT_ONLY: e2e <clarify|plan|implement|review> run got no
+# runner" steps and the e2e-alt-model-test job's "RUNNER_WAIT_ONLY:
+# alt-model run got no runner" step, each right after its wait step, which
+# then passed after hitting its runner-wait cap (reason runner_wait_cap).
+# Phase 6 (orchestrate-poll) is non-blocking: at its cap it ends with a
+# warning and status=timeout and writes no runner_wait output, so its
+# "RUNNER_WAIT_ONLY: e2e orchestrate run got no runner" step stays skipped
+# and never fails the job.
 # Log lines (stable prefix, matched by the heal intake):
 #   RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested|real_failure_present|stop_failed ...
 # API calls: 1 gate-jobs read, 1 cancel. Returns 1 when the gate is not
