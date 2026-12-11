@@ -3108,6 +3108,11 @@ def test_fallback_never_overrides_a_fork_head(fake_gh) -> None:
 	result, calls = _ensure(fake_gh, fixtures, ref="", env={"PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
 	assert "outcome=dispatch_failed reason=fork_head" in result.stdout
 	assert _dispatches(calls) == []
+	# The reason is recorded so the judge does not mark a fork head as
+	# waiting for final CI (rb_judge_mark_final_ci_wait).
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{REPO}" 7 "{SHA}" ""; echo "reason=${{PR_FINAL_CI_REASON}}"'
+	result, _ = fake_gh(script, fixtures, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+	assert "reason=fork_head" in result.stdout, result.stdout
 
 
 def test_unsafe_caller_ref_names_the_detail(fake_gh) -> None:

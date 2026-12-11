@@ -4537,7 +4537,14 @@ rb_judge_mark_final_ci_wait() {
   [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
   declare -F _pr_judge_merge_pending_mark >/dev/null 2>&1 || return 0
   [ "${RB_JUDGE_MERGE_PENDING_MARKED:-false}" = "true" ] && return 0
+  # Only a branch of REPOSITORY can get a dispatched final CI: the judge sets
+  # PR_FINAL_CI_HEAD_REF_FALLBACK only for such a head. A fork head, an
+  # unread PR, or a refused dispatch (handled by the wait's base update; a
+  # failed update must stay visible) would otherwise be parked by the mark,
+  # with the round cap kept from escalating it.
+  [ -n "${PR_FINAL_CI_HEAD_REF_FALLBACK:-}" ] || return 0
   case "${PR_FINAL_CI_OUTCOME:-}:${PR_FINAL_CI_REASON:-}" in
+    dispatch_failed:fork_head|dispatch_failed:dispatch_refused) return 0 ;;
     dispatch_failed:*) rb_fcw_reason="final_ci_dispatch_failed" ;;
     deferred:ci_wiring_behind) rb_fcw_reason="final_ci_wiring_behind" ;;
     deferred:release_gate_active) rb_fcw_reason="final_ci_release_gate" ;;

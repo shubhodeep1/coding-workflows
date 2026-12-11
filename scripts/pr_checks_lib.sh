@@ -1640,6 +1640,7 @@ _pr_ensure_final_ci()
 		head_repo="$(printf '%s' "${pr_json}" | jq -r 'if type == "object" then (.head.repo.full_name // "") else "" end' 2>/dev/null | tail -n1)"
 		if [ -n "${head_repo}" ] && [ "${head_repo}" != "${repo}" ]; then
 			PR_FINAL_CI_OUTCOME="dispatch_failed"
+			PR_FINAL_CI_REASON="fork_head"
 			echo "::warning::REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatch_failed reason=fork_head (a workflow can only be dispatched on a branch of ${repo})"
 			return 0
 		fi
@@ -7526,7 +7527,7 @@ _pr_final_ci_merge_pending_mark()
 # the text and log above) or `final_ci`, posted when the judge's checks wait
 # timed out with the required CI check not green (final CI not dispatched,
 # deferred or still running). The description is then `Review-blocked judge
-# decided <decision>; waiting for final CI` (plus `; base=<sha>`, at most 116
+# decided <decision>; waiting for final CI` (plus `; base=<sha>`, at most 117
 # characters) and the log reason `final_ci_wait`. The review sweep reads that
 # text back (judge_merge_pending_reason=final_ci, scripts/review_sweep_head_gate.sh)
 # and dispatches final CI instead of re-running the judge. Any other value is

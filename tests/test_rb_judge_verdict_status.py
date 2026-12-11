@@ -136,7 +136,7 @@ def _final_ci_wait_block(tmp_path: Path) -> Path:
 
 WAIT_ENV = {"RB_MERGE_STATUS": "checks_not_ready", "PR_CHECKS_WAIT_OUTCOME": "timeout", "PR_CHECKS_LAST_CI_NAME": "lint",
 	"PR_CHECKS_LAST_CI_STATE": "absent", "REPOSITORY": "o/r", "PR_NUMBER": "7", "RB_JUDGED_HEAD_SHA": HEAD,
-	"PR_BASE_FRESHNESS_BASE_SHA": BASE}
+	"PR_BASE_FRESHNESS_BASE_SHA": BASE, "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-7"}
 
 
 @pytest.mark.parametrize("final_ci, reason", [
@@ -165,6 +165,11 @@ def test_timed_out_wait_marks_the_judged_head_once(tmp_path: Path, final_ci: dic
 	{"PR_CHECKS_LAST_CI_NAME": "none"},
 	{"RB_JUDGED_HEAD_SHA": "abc"},
 	{"RB_JUDGE_MERGE_PENDING_MARKED": "true"},
+	# Not a branch of the repository (fork head, or unread PR): final CI can
+	# never be dispatched, so the mark would park the PR past the round cap.
+	{"PR_FINAL_CI_HEAD_REF_FALLBACK": ""},
+	{"PR_FINAL_CI_OUTCOME": "dispatch_failed", "PR_FINAL_CI_REASON": "fork_head"},
+	{"PR_FINAL_CI_OUTCOME": "dispatch_failed", "PR_FINAL_CI_REASON": "dispatch_refused"},
 ])
 def test_no_mark_unless_the_wait_timed_out_on_a_missing_ci(tmp_path: Path, override: dict) -> None:
 	block = _final_ci_wait_block(tmp_path)
