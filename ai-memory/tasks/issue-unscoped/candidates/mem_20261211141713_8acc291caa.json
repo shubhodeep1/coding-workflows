@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "PRs for stable-gate waits, promote cycle, heal intake, conflict resolver and merge lease all changed a script plus a `tests/test_*.py` file. Workflow YAML changes are limited to env/wiring. This also keeps workflow files under the size guard. Plans should name the script and the test file to extend.",
+  "fingerprint": "9f016dfaa1a46b3d51f2f10c31f7e07b7d7853baab9fcf713ea2a6201a670ea0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48798666238",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48798666238",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10888",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10980",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11072",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11080",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11100",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10901",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10986",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11074",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11090",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11101"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261211141713_8acc291caa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Behavior changes to shell-driven workflow logic are made in `scripts/*.sh` or `scripts/*.py` helpers, with only thin wiring left in the workflow YAML. Each change is paired with a contract test under `tests/`.",
+  "timestamps": {
+    "created_at": "2026-12-11T14:17:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
