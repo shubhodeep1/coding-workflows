@@ -218,6 +218,37 @@ semble_should_query()
 	[ "$(grep -m1 '^state=' "${SEMBLE_BOOTSTRAP_STATE_FILE}" 2>/dev/null || true)" != 'state=failed' ]
 }
 
+# Prints one token naming why semble_query_block found no binary (issue #11163).
+# Builtins only: no external process, and no state-file content is printed.
+_semble_fallback_cause()
+{
+	local cause_state_line=""
+	if [ "${SEMBLE_ENABLED:-false}" != "true" ]; then
+		printf 'disabled\n'
+		return 0
+	fi
+	_semble_bootstrap_mode
+	if [ "${_SEMBLE_RESOLVED_BOOTSTRAP_MODE}" != "lazy" ]; then
+		printf 'eager_not_ready\n'
+		return 0
+	fi
+	if [ -f "${SEMBLE_BOOTSTRAP_STATE_FILE:-}" ] && [ -r "${SEMBLE_BOOTSTRAP_STATE_FILE}" ]; then
+		while IFS= read -r cause_state_line || [ -n "${cause_state_line}" ]; do
+			case "${cause_state_line}" in
+				state=*)
+					if [ "${cause_state_line}" = "state=failed" ]; then
+						printf 'prior_bootstrap_failed\n'
+						return 0
+					fi
+					break
+					;;
+			esac
+		done < "${SEMBLE_BOOTSTRAP_STATE_FILE}"
+	fi
+	printf 'unknown\n'
+	return 0
+}
+
 semble_ensure_ready()
 {
 	local target="${1:-semble}" bootstrap_root timeout_secs deadline remaining index_path wrapper_path install_result start_ms install_ms=0 workspace_root build_log="" build_rc=1
@@ -311,6 +342,7 @@ semble_query_block()
 	local stderr_tail=""
 	local bytes="0"
 	local last_byte=""
+	local fallback_cause=""
 
 	if [ "$#" -lt 3 ] || [ -z "${max_chunks}" ] || [ -z "${header_label}" ]; then
 		_semble_log_event "SEMBLE_FALLBACK" "target=invalid" "reason=invalid-args"
@@ -327,7 +359,8 @@ semble_query_block()
 	fi
 
 	if [ "${SEMBLE_AVAILABLE:-false}" != "true" ]; then
-		_semble_log_event "SEMBLE_FALLBACK" "target=${target}" "reason=binary-unavailable"
+		fallback_cause="$(_semble_fallback_cause)"
+		_semble_log_event "SEMBLE_FALLBACK" "target=${target}" "reason=binary-unavailable" "cause=${fallback_cause}"
 		return 1
 	fi
 	if [ "${SEMBLE_INDEX_AVAILABLE:-}" != "true" ]; then
@@ -337,7 +370,8 @@ semble_query_block()
 
 	semble_bin="${SEMBLE_BIN:-$(command -v semble 2>/dev/null || true)}"
 	if [ -z "${semble_bin}" ]; then
-		_semble_log_event "SEMBLE_FALLBACK" "target=${target}" "reason=binary-unavailable"
+		fallback_cause="$(_semble_fallback_cause)"
+		_semble_log_event "SEMBLE_FALLBACK" "target=${target}" "reason=binary-unavailable" "cause=${fallback_cause}"
 		return 1
 	fi
 
