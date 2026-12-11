@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "All the merged implementation PRs add both fragments rather than editing agents.md or the changelog. Plans should list both fragment files in the touched-file set. A direct edit to agents.md fails CI and causes merge conflicts between concurrent PRs.",
+  "fingerprint": "10cde0ecbfa084cc7d9644d463dcc49941a1a25de10c1a44a5e6ff6b46832875",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48798666238",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48798666238",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10888",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10980",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11072",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11080",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11100",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10901",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10986",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11074",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11090",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11101"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261211141555_5adbe6d975",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every PR in this repo ships an `agents.d/<issue>-<slug>.md` fragment and a `changelog.d/<issue>-<slug>.md` fragment. Edits to `agents.md` and the changelog are not made directly.",
+  "timestamps": {
+    "created_at": "2026-12-11T14:15:55Z",
+    "promoted_at": "2026-12-11T14:16:34Z",
+    "superseded_at": null
+  }
+}
