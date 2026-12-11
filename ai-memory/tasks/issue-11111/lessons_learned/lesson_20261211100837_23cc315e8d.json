@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-11T10:08:37Z",
+  "issue_number": 11111,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=.github/workflows/review_autofix.yml:555-559; cited_path=.github/workflows/review_autofix.yml; files_touched=.github/workflows/plan.yml, README.md, agents.d/11111-plan-scope-paths-retry.md, changelog.d/11111-plan-scope-paths-retry.md, scripts/plan_scope_block_route.sh, scripts/run_plan_codex.sh, tests/test_evidence_broker.py, tests/test_plan_clarify_blocked_output.py, tests/test_plan_scope_block_route.py.",
+  "phase": "review_autofix",
+  "pr_number": 11116,
+  "record_id": "lesson_20261211100837_23cc315e8d",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/plan.yml",
+    "README.md",
+    "agents.d/11111-plan-scope-paths-retry.md",
+    "changelog.d/11111-plan-scope-paths-retry.md",
+    "scripts/plan_scope_block_route.sh",
+    "scripts/run_plan_codex.sh",
+    "tests/test_evidence_broker.py",
+    "tests/test_plan_clarify_blocked_output.py",
+    "tests/test_plan_scope_block_route.py"
+  ]
+}
