@@ -677,7 +677,10 @@ def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, coo
 		when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 		if (now - when).total_seconds() > cooldown_days * 86400:
 			continue
-		closed_job = _closed_issue_job(issue.get("body"))
+		# Read from this finding's own marker on, so a marker pair for another
+		# finding quoted earlier in an edited body cannot decide the leg.
+		closed_body = str(issue.get("body") or "")
+		closed_job = _closed_issue_job(closed_body[closed_body.find(wanted):])
 		if closed_job is None or closed_job == job:
 			return None
 		if newest is None or when > newest[0]:

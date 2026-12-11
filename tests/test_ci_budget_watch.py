@@ -1170,3 +1170,17 @@ def test_issue_body_adds_the_job_marker_only_for_a_matrix_leg() -> None:
 	assert cbw.issue_body(plain, "u") == LEGACY_TESTS_A_BODY
 	size = {"kind": "workflow_size", "subject": ".github/workflows/x.yml", "value": 410_000, "limit": 480_000}
 	assert "ai:ci-budget:job:v1" not in cbw.issue_body(size, "u")
+
+
+def test_cooldown_other_leg_reads_the_job_after_the_findings_own_marker() -> None:
+	now = cbw.datetime(2026, 12, 11, 12, tzinfo=cbw.timezone.utc)
+	finding = {"kind": "job_duration", "subject": "tests-system-python", "value": 1380, "limit": 1800, "job": "tests-system-python (25)"}
+	# An edited body quoting another finding's marker pair before its own pair.
+	quoted = cbw.marker("job_duration", "tests-other") + "\n" + str(cbw.budget_job_marker("tests-other (3)"))
+	own = cbw.marker("job_duration", "tests-system-python") + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))
+	same_leg = {"number": 11088, "closed_at": "2026-12-11T01:53:00Z", "body": quoted + "\n\n" + own}
+	assert cbw.cooldown_other_leg([same_leg], finding, cooldown_days=7, now=now) is None
+	other = cbw.marker("job_duration", "tests-system-python") + "\n" + str(cbw.budget_job_marker("tests-system-python (24)"))
+	quoted_same = cbw.marker("job_duration", "tests-other") + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))
+	other_leg = {"number": 11089, "closed_at": "2026-12-11T01:53:00Z", "body": quoted_same + "\n\n" + other}
+	assert cbw.cooldown_other_leg([other_leg], finding, cooldown_days=7, now=now) == 11089
