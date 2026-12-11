@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:6838-6858 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `dispatch_refused_base_update` classification in `_merge_lease_deadlock_kick` (`dispatch_failed)` arm) requires `PR_FINAL_CI_OUTCOME=dispatch_failed` and `mldk_wait_reason=dispatch_refused`. `_pr_final_ci_refused_base_update` (lines 3581-3592) reaches `_pr_ensure_final_ci` on the update head (3124-3125), which overwrites both values (reset at 1559-1560). The case therefore misses, and an unmatched outcome such as `exists/in_flight` falls through to a second `_pr_ensure_final_ci` on the old head.\n  WHY: The pass that synced the base is counted against the recovery ladder (`final_ci_dispatch_failed`, or `final_ci_deferred` for the deferral variant), and a duplicate final-CI attempt can start in one pass. Severity disagreement: anthropic_claude-opus-5_5 rated MAJOR/confidence 4, and z-ai_glm-5_3-flash rated NIT/confidence 3. The highest is used. The proposed fix is to check `mldk_wait_refused_update` (`updated|requested`) before the `case`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The retrigger_review arm must log the exact skip reason whenever it dispatches no review (linked issue #11087)\n  expected_change_site: scripts/orchestrate_poll_process.sh, `run_standalone_stall_recovery`, merged-PR guard at lines 34576-34587 (`_check_merged_pr_guard`)\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: The guard prints only `STALL_SKIP issue=... reason=linked_pr_merged` (line 34581) and then runs `continue` (line 34586). It never calls `_stall_retrigger_review_skip_log standalone ... linked_pr_merged none \"${phase}\"`, and `STANDALONE_GUARD_REASONS` in tests/test_stall_retrigger_review_skip_log.py has no `linked_pr_merged` entry. No `STALL_REVIEW_RETRIGGER_SKIP` line is written. z-ai_glm-5_3-flash noted this gap as a residual, not re-flagged.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:6842-6857 | severity=MAJOR | confidence=4\n  PROBLEM: The new `dispatch_refused_base_update` case in `_merge_lease_deadlock_kick` covers the wrong state. The update head's `_pr_ensure_final_ci` overwrites `PR_FINAL_CI_OUTCOME` and `PR_FINAL_CI_REASON` (reset at lines 1559-1560) after the base update. The case's required `dispatch_failed` and `dispatch_refused` values are no longer present, and the `updated` test sets a combination the runtime never produces.\n  WHY: An unmatched outcome such as `exists` falls through to step 4, where it reuses the old-head listing and decides `dispatch no_run`. It then calls `_pr_ensure_final_ci` again on the old head. That call is refused again, and the pass is counted as `final_ci_dispatch_failed` (`STALL_RECOVERY_SHOULD_INCREMENT=true`). The fix is to check `mldk_wait_refused_update` before the `case`, and to change the test to `exists`/`in_flight`.\n- TASK_GAP: scripts/orchestrate_poll_process.sh:34576-34587 | severity=NIT | confidence=3\n  Requirement: The retrigger_review arm must log the exact skip reason whenever it dispatches no review (linked issue #11087)\n  Expected change site: `run_standalone_stall_recovery`, `_check_merged_pr_guard`\n  Evidence of absence: The guard prints only `STALL_SKIP ... reason=linked_pr_merged` (line 34581) and then runs `continue` (line 34586). It never calls `_stall_retrigger_review_skip_log` for `linked_pr_merged`.\n- HARDENING: scripts/pr_checks_lib.sh `_merge_lease_deadlock_kick`, before `case \"${mldk_wait_outcome}\"`. This is the same root cause as the finding above. The suggested fix is to return `base_sync`/`dispatch_refused_base_update` (rc 0) for `checks_incomplete` when `mldk_wait_refused_update` is `updated` or `requested` (about 8 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:6838-6858 | severity=NIT | confidence=3\n  PROBLEM: The `dispatch_refused_base_update` classification is checked only inside the `dispatch_failed)` arm and only when `mldk_wait_reason` still equals `dispatch_refused`. In the `updated` branch, `_pr_base_sync_dispatch_final_ci` (3124-3128) runs `_pr_ensure_final_ci` on the update head, which overwrites `PR_FINAL_CI_OUTCOME` and `PR_FINAL_CI_REASON` (reset at 1559).\n  WHY: A failed or deferred update-head re-dispatch burns a recovery attempt despite the base sync. An unmatched outcome such as `exists` (1582) falls through to the stale old-head listing and a second `_pr_ensure_final_ci` on the old head, which can start a duplicate final-CI run. The suggested fix is to move the `mldk_wait_refused_update` check before the `case`.\n- TASK COMPLETENESS: none reported. The `linked_pr_merged` guard gap (orchestrate_poll_process.sh:34576-34587) was noted as residual and not re-flagged.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f098ae6b1ff39b7f9a6cdc5ea4464f55905861bfe333a61d74aca9f6f9609192",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11091,
+    "run_id": "48681735648",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48681735648",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211010158_814d4676ed",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11091,
+    "run_id": "48681735648"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T01:01:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
