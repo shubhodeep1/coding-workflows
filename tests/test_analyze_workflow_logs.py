@@ -673,7 +673,7 @@ def test_normalized_run_view_passes_through_resolver_terminal_and_ai_memory():
 
 
 def test_normalized_run_view_omits_empty_or_wrong_type_resolver_terminal_and_ai_memory():
-	for bad in ([], "str", None, {"a": 1}, 5):
+	for bad in ([], "str", None, {"a": 1}, 5, ["junk", 7, None]):
 		view = analyzer._normalized_run_view({"run_id": 1, "resolver_terminal": bad})
 		assert "resolver_terminal" not in view, bad
 	for bad in ({}, [{"a": 1}], "x", None, 5):

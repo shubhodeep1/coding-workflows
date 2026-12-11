@@ -49,8 +49,9 @@ REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
 # Mirrors RESOLVER_TERMINAL_MAX_PER_RUN in scripts/collect_workflow_logs.py.
-# Not imported: the collector pulls in ai_memory_lib at module load, and the
-# analyzer's CI coverage gate installs only a few packages. A parity test in
+# Not imported: there is no circular import, but importing the collector would
+# load that large module and its ai_memory_lib / cost_audit imports at analyzer
+# startup just for one integer. A parity test in
 # tests/test_analyze_workflow_logs.py keeps the two values equal (Refs #11161).
 RESOLVER_TERMINAL_MAX_PER_RUN = 16
 RUN_DIAGNOSTIC_STATUS_FIELDS = (
@@ -263,9 +264,12 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 	# so resolver exit_class / fp_tier and AI memory telemetry reach the report.
 	resolver_terminal = run.get("resolver_terminal")
 	if isinstance(resolver_terminal, list) and resolver_terminal:
-		view["resolver_terminal"] = [
+		# Keep the key out when no entry is a dict (malformed input).
+		resolver_terminal_entries = [
 			dict(entry) for entry in resolver_terminal[:RESOLVER_TERMINAL_MAX_PER_RUN] if isinstance(entry, dict)
 		]
+		if resolver_terminal_entries:
+			view["resolver_terminal"] = resolver_terminal_entries
 	ai_memory_summary = run.get("ai_memory")
 	if isinstance(ai_memory_summary, dict) and ai_memory_summary:
 		view["ai_memory"] = dict(ai_memory_summary)
