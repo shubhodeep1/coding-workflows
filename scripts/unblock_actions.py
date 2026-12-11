@@ -37,7 +37,14 @@ the network; the shell only executes.
        (fixup_head_route). A refused head files no fix-up: with the
        needs-human digest on, `plan` parks the PR (`needs_human`, reason
        `fixup_head_unroutable`). Without the facts the `ai/issue-<n>` rule
-       holds. Trusted PR-derived issue bodies
+       holds. In this repository (SOURCE_REPO) a `descope` / `operator_step`
+       fix-up for a project's tracking issue or its trusted final PR (head
+       `orchestrator/project-<n>`) whose instructions name only runtime paths
+       (`scripts/`, `.github/workflows/`, `prompts/`) is filed standalone with
+       no `Integration branch` line and a wait on the item, so it lands on the
+       default branch the poller runs from; it logs
+       `UNBLOCK_FIXUP_TARGET item=<n> fixup=unblock-<n>-r<r> target=main
+       reason=self_hosted_runtime` (#10973). Trusted PR-derived issue bodies
        carry an audit-only `ai:unblock-provenance:v1` marker.
        `accept_with_followup` on an `ai:security` issue is refused here too: it
        yields only a keep-open comment and a WARNING, never a follow-up issue
@@ -113,6 +120,8 @@ the network; the shell only executes.
       parked) with `parked_verdict`, `instructions` and `target_repo` kept, so
       `plan` parks the PR and still files the heal report for the
       harness-owned half once. A rewritten answer carries `"action": "park"`.
+      A self-hosted runtime fix-up (see `plan`, #10973) is `none` with reason
+      `self_hosted_runtime` and its verdict unchanged.
   ci-owner --item-file PATH --repo R [--outside-fences]
       Reads the already-fetched item JSON and prints
       `{"pr": n|null, "reason": s, "declared_branch": s|null}`: the pull
@@ -304,6 +313,14 @@ HARNESS_PATH_PREFIXES = (".github/", ".claude/", "validation/", "workflow-templa
 # Well-known file names without an extension, accepted bare or as a last segment.
 HARNESS_EXTENSIONLESS_NAMES = frozenset(("Makefile", "Dockerfile", "Pipfile", "Procfile", "Gemfile", "LICENSE", "CODEOWNERS"))
 HARNESS_MAX_PATH_TOKENS = 50
+# #10973: the pipeline runtime code the poller and the reusable workflows run
+# from the default branch. A self-hosted fix-up touching only these paths must
+# land on that branch to take effect (_self_hosted_runtime_fixup).
+SELF_HOSTED_RUNTIME_PREFIXES = ("scripts/", ".github/workflows/", "prompts/")
+# #10973: the pipeline's resume commands (module docstring, "Resume commands").
+# Only these one-word slash tokens are skipped as commands in
+# _self_hosted_runtime_fixup; any other (`/src`) may name a project path.
+SELF_HOSTED_RESUME_COMMANDS = frozenset(("/judge_resume", "/revalidate", "/re-security-pass", "/approved", "/answer", "/reclarify"))
 # A slash token made only of path characters (`src/config`); one that
 # _instruction_paths skips as not file-like may still name project-side work.
 HARNESS_SLASH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?$")
@@ -990,6 +1007,11 @@ def fixup_route_result(verdict: dict, ctx: dict, env: object = None) -> dict:
 	route = fixup_head_route(ctx, env)
 	if name not in PROTECTED_HANDOFF_VERDICTS:
 		return {**route, "verdict": verdict}
+	# #10973: a runtime-only fix-up for the project's final PR in the pipeline's
+	# own repository is filed against the default branch, not the refused
+	# `orchestrator/project-<n>` head, so it is never rewritten to a parking close.
+	if _self_hosted_runtime_fixup(verdict, ctx):
+		return {"route": "none", "reason": "self_hosted_runtime", "verdict": verdict}
 	# Harness-owned work files no fix-up here (a heal report instead), so the
 	# head does not matter and no protection read is asked for.
 	harness_mode = _harness_route(verdict, ctx, env)["mode"] if route["route"] in ("refuse", "check_protection", "head") else "off"
@@ -1658,6 +1680,80 @@ def _harness_route(verdict: dict, ctx: dict, env: object = None) -> dict:
 	return route
 
 
+def _self_hosted_runtime_fixup(verdict: dict, ctx: dict) -> bool:
+	"""True when a fix-up must target the default branch because it changes this pipeline's own runtime (#10973).
+
+	In the pipeline's own repository the poller and the reusable workflows run
+	from the default branch, so a fix-up for a stuck project (its tracking
+	issue or its final PR) that changes only runtime code (`scripts/`,
+	`.github/workflows/`, `prompts/`) never takes effect on the project's
+	integration branch. Every check fails safe: any doubt keeps today's
+	routing (#9938, #10877).
+	"""
+	try:
+		if verdict.get("verdict") not in PROTECTED_HANDOFF_VERDICTS:
+			return False
+		if str(ctx.get("repo") or "").lower() != SOURCE_REPO:
+			return False
+		# Security findings keep their own invariants (#6541, project #7604).
+		if _is_security_issue(ctx):
+			return False
+		kind = ctx.get("kind")
+		if kind == "project":
+			eligible = True
+		elif kind == "pr":
+			# The project's final PR: a trusted same-repository PR whose head is
+			# the project's integration branch. Its base is not in the context;
+			# a runtime-only fix-up has to reach the default branch either way.
+			head = ctx.get("pr_head_ref")
+			eligible = (
+				ctx.get("pr_trusted") is True
+				and not ctx.get("tracking")
+				and isinstance(head, str)
+				and FIXUP_PROJECT_HEAD_RE.fullmatch(head) is not None
+				and ctx.get("pr_state") in (None, "open")
+			)
+		else:
+			# Child issues, check-triage issues (#10877) and every other item.
+			eligible = False
+		if not eligible:
+			return False
+		instructions = verdict.get("instructions")
+		tokens = _instruction_paths(instructions, ctx["repo"])
+		if not 1 <= len(tokens) <= HARNESS_MAX_PATH_TOKENS:
+			return False
+		# A `..` segment (`scripts/../src/feature.py`) can leave the runtime
+		# directories, so it names project-side work (as in _harness_route).
+		if any(".." in token.split("/") for token in tokens):
+			return False
+		if not all(token.startswith(SELF_HOSTED_RUNTIME_PREFIXES) for token in tokens):
+			return False
+		# Any other slash token (an absolute `/src/config`, a directory `tests/`)
+		# escapes both helpers and may name project-side work: keep today's routing.
+		skip = {str(ctx["repo"]).lower(), HARNESS_REPO}
+		for raw in HARNESS_PATH_TOKEN_RE.findall(instructions):
+			token = raw
+			while token.startswith("./"):
+				token = token[2:]
+			token = re.sub(r":[0-9]+(?::[0-9]+)?$", "", token.rstrip(".,;:!)]}"))
+			# Markdown emphasis (`**/judge_resume**`) is not part of a command or
+			# a reference; the rejection below still checks the raw token.
+			bare = token.strip("*")
+			# A pipeline resume command (`/judge_resume`, the #10912 remedy) is not
+			# a path; any other absolute token (`/src`, `/src/config`) still is.
+			if bare in SELF_HOSTED_RESUME_COMMANDS:
+				continue
+			# A same-repository reference (`owner/repo#10453`) names an issue, not a path.
+			if re.sub(r"#[0-9]+$", "", bare).lower() in skip:
+				continue
+			if "/" in token and "://" not in token and token.lower() not in skip and token not in tokens:
+				return False
+		return not _has_unclassified_slash_token(instructions, ctx["repo"])
+	except Exception:
+		# Fail safe by design: an unreadable verdict or context keeps today's routing.
+		return False
+
+
 def _heal_report_op(ctx: dict, verdict: dict, route: dict, env: object = None) -> dict:
 	# The intake rejects a label outside HEAL_REPORT_LABELS; prefer the stop's
 	# own label, then ai:harness-broken, then any accepted label on the item.
@@ -1858,7 +1954,9 @@ def _fixup_body(ctx: dict, verdict: dict, kind_word: str) -> str:
 	# head branch: any writable head once the judge verified it
 	# (fixup_head_route `head`), else only an `ai/issue-<n>` head. Project
 	# fix-ups and refused heads keep no line.
-	fixup_head_ref = _fixup_head_line_ref(ctx)
+	# #10973: a self-hosted runtime fix-up carries no line, so it is planned on
+	# the default branch the poller runs from.
+	fixup_head_ref = None if _self_hosted_runtime_fixup(verdict, ctx) else _fixup_head_line_ref(ctx)
 	if fixup_head_ref is not None:
 		lines += ["", f"- Integration branch: `{fixup_head_ref}`"]
 	if _provenance_line(ctx):
@@ -1869,6 +1967,14 @@ def _fixup_body(ctx: dict, verdict: dict, kind_word: str) -> str:
 def _fixup_ops(ctx: dict, verdict: dict, kind_word: str) -> list[dict]:
 	body = _fixup_body(ctx, verdict, kind_word)
 	title = f"Unblock {kind_word} for #{ctx['item']}: {_lineage_title(ctx)}"[:240]
+	if _self_hosted_runtime_fixup(verdict, ctx):
+		# #10973: filed standalone against the default branch (no project-wave
+		# request); the wait marker on the item resumes it once this merges.
+		print(
+			f"UNBLOCK_FIXUP_TARGET item={ctx['item']} fixup=unblock-{ctx['item']}-r{verdict['round']} target=main reason=self_hosted_runtime",
+			file=sys.stderr,
+		)
+		return [{"op": "create_issue", "title": title, "body": body, "labels": [], "wait_on": ctx["item"]}]
 	triage = fixup_triage_route(ctx)
 	if triage["reason"] != "not_triage_issue":
 		# Stdout carries the ops JSON; the route line goes to the job log.
@@ -2059,7 +2165,12 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	# planned, so the PR is parked instead (the judge normally rewrites the
 	# verdict to a close first, see fixup-route). With the digest off the
 	# fix-up is filed without the line, as before.
-	if name in PROTECTED_HANDOFF_VERDICTS and ctx["needs_human_digest"] and fixup_head_route(ctx)["route"] == "refuse":
+	# #10973: a self-hosted runtime fix-up for the final PR is filed on the
+	# default branch instead of being parked.
+	if (
+		name in PROTECTED_HANDOFF_VERDICTS and ctx["needs_human_digest"] and fixup_head_route(ctx)["route"] == "refuse"
+		and not _self_hosted_runtime_fixup(verdict, ctx)
+	):
 		parked = [{"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": FIXUP_HEAD_UNROUTABLE_REASON}]
 		return parked + (_mixed_heal_ops(ctx, verdict, route) if route["mode"] == "mixed" else [])
 	# #10383: the parking close fixup-route wrote for a refused mixed remedy

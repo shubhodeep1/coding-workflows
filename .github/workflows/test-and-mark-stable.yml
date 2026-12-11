@@ -625,6 +625,14 @@ jobs:
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
       PHASE_TIMEOUT: ${{ inputs.phase_timeout || 30 }}
       PLAN_PHASE_TIMEOUT: ${{ inputs.plan_timeout || inputs.phase_timeout || 60 }}
+      # Issue #10924: time a watched run waits for a hosted runner does not
+      # count against these phases' budgets, up to these caps (minutes; the
+      # scripts default to the same values, 0 turns a cap's extension off).
+      E2E_CLARIFY_MAX_RUNNER_WAIT_MINUTES: "60"
+      E2E_PLAN_MAX_RUNNER_WAIT_MINUTES: "60"
+      E2E_IMPLEMENT_MAX_RUNNER_WAIT_MINUTES: "60"
+      E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES: "120"
+      E2E_ORCHESTRATE_MAX_RUNNER_WAIT_MINUTES: "60"
       REVIEW_TIMEOUT: ${{ inputs.review_timeout || inputs.phase_timeout || 60 }}
       # Per-step wall-clock cap (minutes) for the review run's currently
       # in-progress step. For normal workflow_dispatch runs this comes from
@@ -858,6 +866,14 @@ jobs:
             echo "::error::Budget = 2*phase(${PHASE_TIMEOUT}) + plan(${PLAN_PHASE_TIMEOUT}) + max(review=${REVIEW_TIMEOUT}, min(review-step=${REVIEW_STEP_TIMEOUT}, cap=90) + handoff=${REVIEW_PHASE_HANDOFF_BUDGET_MINUTES}) + editor-retry(${EDITOR_RETRY_BUDGET_MINUTES}) + phase-6(${PHASE_TIMEOUT}) + phase-7(${PHASE7_WAIT_BUDGET_MINUTES}) + finalization(${E2E_FINALIZATION_RESERVE_MINUTES}) + prepush-gate-extra(${PREPUSH_GATE_EXTRA_BUDGET_MINUTES})."
             exit 1
           fi
+          # Issue #10924: job time each runner-wait extension must leave for
+          # its own phase and every later one (e2e_runner_wait_init).
+          {
+            echo "E2E_RESERVE_FROM_CLARIFY_MINUTES=${E2E_SERIAL_BUDGET_MINUTES}"
+            echo "E2E_RESERVE_FROM_PLAN_MINUTES=$(( E2E_SERIAL_BUDGET_MINUTES - PHASE_TIMEOUT ))"
+            echo "E2E_RESERVE_FROM_IMPLEMENT_MINUTES=$(( E2E_SERIAL_BUDGET_MINUTES - PHASE_TIMEOUT - PLAN_PHASE_TIMEOUT ))"
+            echo "E2E_RESERVE_FROM_ORCHESTRATE_MINUTES=$(( PHASE_TIMEOUT + PHASE7_WAIT_BUDGET_MINUTES + E2E_FINALIZATION_RESERVE_MINUTES ))"
+          } >> "${GITHUB_ENV:-/dev/null}"
           echo "Target repo: ${TEST_REPO}"
           echo "Phase timeout: ${PHASE_TIMEOUT} minutes"
           echo "Review workflow file: ${REVIEW_WORKFLOW_FILE}"
@@ -1026,6 +1042,10 @@ jobs:
           fi
 
           . ./scripts/comprehensive_test_and_release_gh_api.sh
+          # Issue #10924: runner-wait cap and job ceiling for this phase.
+          if declare -F e2e_runner_wait_init >/dev/null; then
+            e2e_runner_wait_init clarify "${E2E_CLARIFY_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_CLARIFY_MINUTES:-}"
+          fi
 
           # Robust workflow run-ID capture — retries on empty results to ride out
           # the brief race window where the matching run isn't yet indexed by the
@@ -1193,6 +1213,22 @@ jobs:
             done
 
             # Inactivity timeout
+            # Issue #10924: a watched run waiting for a hosted runner is not
+            # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
+            # throttled to one probe per 60 s while idle). On the runner-wait cap the
+            # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
+            if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
+              CLARIFY_RW_RUN_ID=$(capture_run_id "Clarif")
+              E2E_RW_PROBE_RC=0
+              e2e_runner_wait_probe "$NOW" "${CLARIFY_RW_RUN_ID}" || E2E_RW_PROBE_RC=$?
+              if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
+                LAST_ACTIVITY=$NOW
+                IDLE=0
+              elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
+                e2e_runner_wait_finish clarify "${CLARIFY_RW_RUN_ID}" runner_wait_cap
+                exit 0
+              fi
+            fi
             if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]; then
               CLARIFY_STALL_RUN_ID=$(capture_run_id "Clarif")
               # At most one run URL: the cancelled run only when no newest run is found.
@@ -1214,6 +1250,18 @@ jobs:
             echo "  ... idle ${IDLE}s (timeout in ~${REMAINING}m) — labels: ${LABELS:-none}"
             sleep "$POLL_INTERVAL"
           done
+
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e clarify run got no runner"
+        if: steps.wait-clarify.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait-clarify.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Clarify run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a clarify failure)"
+          exit 1
 
       # Soft-error analyser Claude pool (Refs #10483). Both steps fail open:
       # without id-token, a broker grant or a usable account, `available` is
@@ -1274,6 +1322,18 @@ jobs:
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
 
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e plan run got no runner"
+        if: steps.wait-plan.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait-plan.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Plan run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a plan failure)"
+          exit 1
+
       # Per-phase soft-error analysis: plan
       - name: "Phase 2b: Soft-error analyser (plan)"
         if: always() && steps.wait-plan.outputs.run_id != ''
@@ -1325,6 +1385,18 @@ jobs:
             exit 1
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
+
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e implement run got no runner"
+        if: steps.wait-implement.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait-implement.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Implement run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a implement failure)"
+          exit 1
 
       # ── Phase 3c: Inject editor "bait" commit ──────────────────
       # Forces the review/autofix pipeline to exercise the editor's
@@ -1441,6 +1513,18 @@ jobs:
             exit 1
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
+
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e review run got no runner"
+        if: steps.wait-review.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait-review.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Review run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a review failure)"
+          exit 1
 
       # ── Phase 4d: Review-timeout run inventory (#9418) ──
       # Release run 43283656910 timed out in Phase 4 while review runs
@@ -1772,6 +1856,18 @@ jobs:
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
 
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e orchestrate run got no runner"
+        if: steps.review-blocked-sim.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.review-blocked-sim.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Orchestrate-poll run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a orchestrate failure)"
+          exit 1
+
       # ── Deep verification: inspect every step in every workflow run ─
       - name: "Deep verify: inspect all workflow run steps"
         id: deep-verify
@@ -1868,6 +1964,8 @@ jobs:
         id: verify
         if: always()
         env:
+          # Issue #10924: set when a phase ended on its runner-wait cap.
+          E2E_RUNNER_WAIT_SEEN: ${{ steps.wait-clarify.outputs.runner_wait == 'true' || steps.wait-plan.outputs.runner_wait == 'true' || steps.wait-implement.outputs.runner_wait == 'true' || steps.wait-review.outputs.runner_wait == 'true' || steps.review-blocked-sim.outputs.runner_wait == 'true' }}
           ISSUE_NUMBER: ${{ steps.create-issue.outputs.issue_number }}
           PR_NUMBER: ${{ steps.wait-implement.outputs.pr_number }}
         run: |
@@ -2032,6 +2130,14 @@ jobs:
           else
             echo "  SOME PHASES FAILED — blocking release"
             echo "passed=false" >> "$GITHUB_OUTPUT"
+            # Issue #10924: phases run in order, so after a runner-wait cap
+            # every phase not passed is the runner-wait phase or one after
+            # it. Its RUNNER_WAIT_ONLY: step already fails the job; failing
+            # here too would count the job as a real failure.
+            if [ "${E2E_RUNNER_WAIT_SEEN:-false}" = "true" ]; then
+              echo "::warning::A phase ended on its runner-wait cap; its RUNNER_WAIT_ONLY: step fails this job"
+              exit 0
+            fi
             exit 1
           fi
 
@@ -4589,7 +4695,10 @@ jobs:
     # Refs #10483: + 29 for the two 3-minute soft-error Claude pool steps
     # and four Claude analyser calls (each up to 345 s: 300 s + 30 s
     # kill-after, Python cap + 45 s, then OpenRouter on exit 75): 110 -> 139.
-    timeout-minutes: 139
+    # Issue #10924: 139 + the 90-minute runner-wait cap
+    # (ALT_MODEL_MAX_RUNNER_WAIT_SECS) + 1; below 360 and below
+    # e2e-smoke-test, which runs in parallel.
+    timeout-minutes: 230
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -4777,10 +4886,13 @@ jobs:
           ALT_ISSUE_CREATED_EPOCH: ${{ steps.create.outputs.alt_issue_created_epoch }}
           ALT_ISSUE_TITLE: ${{ steps.create.outputs.title }}
           ALT_CREATED_AFTER: ${{ steps.create.outputs.created_after }}
+          # Issue #10924: runner-wait cap of the deadline extension (seconds).
+          ALT_MODEL_MAX_RUNNER_WAIT_SECS: "5400"
         run: |
           declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           DEADLINE=$(( $(date +%s) + 4500 ))
+          ALT_WAIT_BASE_STARTED_AT=$(( DEADLINE - 4500 ))
           # Post /approved once per arrival in ai:awaiting-approval, as
           # Phase 3a does. Posting on every poll left ~67 comments in run
           # 40831286935 (08:08:20-08:31:55); each one starts every
@@ -4792,6 +4904,10 @@ jobs:
           # dependency hold) and nothing else re-triggers it.
           ALT_APPROVED_POSTED=0
           ALT_APPROVED_POSTED_AT=0
+          # Issue #10924: when DEADLINE passes, alt_model_wait_extend moves it
+          # out by this issue's runner wait (0), ends on the runner-wait cap
+          # (3) or leaves the timeout below (anything else).
+          while true; do
           while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
             LABELS=$(gh_api_retry "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
               --jq '[.labels[].name] | join(",")' 2>/dev/null) || LABELS=""
@@ -4839,6 +4955,23 @@ jobs:
             fi
             sleep 20
           done
+          ALT_WAIT_EXTEND_RC=1
+          if declare -F alt_model_wait_extend >/dev/null \
+              || { [ -f scripts/test_and_mark_stable_alt_model_runs.sh ] && source scripts/test_and_mark_stable_alt_model_runs.sh && declare -F alt_model_wait_extend >/dev/null; }; then
+            ALT_WAIT_EXTEND_RC=0
+            alt_model_wait_extend || ALT_WAIT_EXTEND_RC=$?
+          fi
+          if [ "${ALT_WAIT_EXTEND_RC}" -eq 0 ]; then
+            continue
+          fi
+          if [ "${ALT_WAIT_EXTEND_RC}" -eq 3 ]; then
+            echo "runner_wait=true" >> "$GITHUB_OUTPUT"
+            echo "runner_wait_secs=${ALT_RW_TOTAL_SECS:-0}" >> "$GITHUB_OUTPUT"
+            echo "::error::Alt-model runs waited $(( ${ALT_RW_TOTAL_SECS:-0} / 60 )) minutes for a runner (cap); runner wait, not an alt-model failure"
+            exit 0
+          fi
+          break
+          done
           # Timeout diagnosis (release gate run 45567683554, Refs #10303): say
           # whether implement for this issue was queued, skipped or never
           # created. Body in scripts/test_and_mark_stable_alt_model_runs.sh; fail open,
@@ -4864,8 +4997,14 @@ jobs:
           # DISPATCH_WATCH_STOP_RELEASE_GATE=true, stops the gate (no attempt).
           # The grep skips a checkout whose watcher predates the mode.
           if grep -q -- '--alt-model-runner-wait)' ./scripts/dispatch_and_watch_workflow_run.sh 2>/dev/null; then
-            ALT_WAIT_STARTED_AT=$(( DEADLINE - 4500 )) ALT_WAIT_BUDGET_SECS=4500 \
+            ALT_WAIT_STARTED_AT="${ALT_WAIT_BASE_STARTED_AT}" ALT_WAIT_BUDGET_SECS=$(( DEADLINE - ALT_WAIT_BASE_STARTED_AT )) \
               bash ./scripts/dispatch_and_watch_workflow_run.sh --alt-model-runner-wait || true
+            # Issue #10924: a runner_wait result passes this step; the
+            # RUNNER_WAIT_ONLY: marker step fails the job instead.
+            if grep -qx 'runner_wait=true' "${GITHUB_OUTPUT}" 2>/dev/null; then
+              echo "::error::Alt-model run timed out waiting for runners (runner wait, not an alt-model failure)${ALT_CLARIFY_RUN_NOTE}"
+              exit 0
+            fi
           fi
           echo "::error::Alt-model run timed out before reaching review stage${ALT_CLARIFY_RUN_NOTE}"
           echo "  Issue: ${GITHUB_SERVER_URL:-https://github.com}/${TEST_REPO}/issues/${ISSUE_NUMBER}"
@@ -4887,6 +5026,18 @@ jobs:
           if grep -q -- '--cancel-issue-runs)' ./scripts/dispatch_and_watch_workflow_run.sh 2>/dev/null; then
             bash ./scripts/dispatch_and_watch_workflow_run.sh --cancel-issue-runs || true
           fi
+
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: alt-model run got no runner"
+        if: steps.wait.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Alt-model run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a alt-model failure)"
+          exit 1
 
       - name: Capture alt-model phase run ids
         id: capture_alt_runs

@@ -79,6 +79,21 @@ REVIEW_RUNNER_WAIT_CLOSED_SINCE=""
 REVIEW_RUNNER_WAIT_CLOSED_QUALIFIED=0
 # Consecutive polls whose runs lookup came back empty (#9480).
 REVIEW_RUNNER_WAIT_EMPTY_POLLS=0
+# Issue #10924: time the watched review run waited for a runner does not
+# count against the wall-clock budget. Closed stretches that qualify (a
+# queued job without a runner seen, no hold) add to the excluded total, and
+# the deadline moves out by it (review_runner_wait_apply_exclusion). The
+# extension, and an open stretch kept alive past the base deadline, stop at
+# E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES (default 120, at most 240, 0 turns the
+# exclusion and the cap off) and never pass the #8004 ceiling.
+REVIEW_RUNNER_WAIT_EXCLUDED_SECS=0
+REVIEW_RUNNER_WAIT_CAP_MINUTES="${E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES:-120}"
+[[ "${REVIEW_RUNNER_WAIT_CAP_MINUTES}" =~ ^[0-9]+$ ]] || REVIEW_RUNNER_WAIT_CAP_MINUTES=120
+[ "${REVIEW_RUNNER_WAIT_CAP_MINUTES}" -le 240 ] || REVIEW_RUNNER_WAIT_CAP_MINUTES=240
+REVIEW_RUNNER_WAIT_CAP_SECS=$(( 10#${REVIEW_RUNNER_WAIT_CAP_MINUTES} * 60 ))
+# Why the last bait-coverage check of a run ended unknown (issue #10924).
+BAIT_REVIEW_REASON=""
+BAIT_REVIEW_REASON_RUN_ID=""
 if [[ "${E2E_JOB_STARTED_EPOCH:-}" =~ ^[0-9]+$ ]] \
     && [[ "${E2E_JOB_TIMEOUT_MINUTES:-}" =~ ^[0-9]+$ ]] \
     && [[ "${EDITOR_RETRY_BUDGET_MINUTES:-}" =~ ^[0-9]+$ ]] \
@@ -140,6 +155,18 @@ review_phase_deadline_extension_allowed() {
   case ",${BAIT_UNCOVERED_RUN_IDS:-}," in
     *",${ext_run_id},"*) return 1 ;;
   esac
+  # Issue #10924: a completed review run whose bait coverage is unknown only
+  # because its job log could not be read gets its retries (the 3-strike
+  # rule in require_bait_review_coverage still drops it), still bounded by
+  # the ceiling check above.
+  if [ "$ext_status" = "completed" ] && { [ "${RUN_CONCLUSION:-}" = "success" ] || [ "${RUN_CONCLUSION:-}" = "failure" ]; } \
+      && [ "${BAIT_REVIEW_VERDICT:-}" = "unknown" ] && [ "${BAIT_REVIEW_REASON:-}" = "logs_unavailable" ] \
+      && [ "${BAIT_REVIEW_REASON_RUN_ID:-}" = "$ext_run_id" ] \
+      && [ "${BAIT_REVIEW_UNKNOWN_COUNTS[$ext_run_id]:-0}" -lt 3 ]; then
+    return 0
+  fi
+  # Issue #10924: an open runner-wait stretch stops at the runner-wait cap.
+  if review_runner_wait_cap_reached "$ext_now"; then return 1; fi
   case "$ext_status" in
     queued|pending|waiting|requested) return 0 ;;
     in_progress) ;;
@@ -161,6 +188,45 @@ review_phase_deadline_extension_allowed() {
     fi
   fi
   return 1
+}
+# Issue #10924: total runner wait of the phase so far: the closed stretches
+# that qualified plus the open one when it qualifies. Prints seconds.
+review_runner_wait_total_secs() {
+  local rwt_now="${1:-}" rwt_total="${REVIEW_RUNNER_WAIT_EXCLUDED_SECS:-0}"
+  [[ "$rwt_total" =~ ^[0-9]+$ ]] || rwt_total=0
+  if [[ "$rwt_now" =~ ^[0-9]+$ ]] && [[ "${REVIEW_RUNNER_WAIT_SINCE:-}" =~ ^[0-9]+$ ]] \
+      && [ "${REVIEW_RUNNER_WAIT_QUEUED_SEEN:-0}" = "1" ] && [ "${REVIEW_RUNNER_WAIT_HELD_SEEN:-0}" = "0" ] \
+      && [ "$rwt_now" -ge "${REVIEW_RUNNER_WAIT_SINCE}" ]; then
+    rwt_total=$(( rwt_total + rwt_now - REVIEW_RUNNER_WAIT_SINCE ))
+  fi
+  printf '%s' "$rwt_total"
+}
+# Returns 0 when a runner-wait stretch is open and the phase's total runner
+# wait reached the cap (issue #10924). A cap of 0 never matches.
+review_runner_wait_cap_reached() {
+  local rwc_cap="${REVIEW_RUNNER_WAIT_CAP_SECS:-0}"
+  [[ "$rwc_cap" =~ ^[0-9]+$ ]] && [ "$rwc_cap" -gt 0 ] || return 1
+  [[ "${REVIEW_RUNNER_WAIT_SINCE:-}" =~ ^[0-9]+$ ]] || return 1
+  [ "$(review_runner_wait_total_secs "${1:-}")" -ge "$rwc_cap" ]
+}
+# Moves REVIEW_PHASE_DEADLINE out by the closed runner-wait stretches
+# (issue #10924), at most by the cap and never past the ceiling; it never
+# moves the deadline in. An open stretch keeps the run alive through the
+# extension above instead.
+review_runner_wait_apply_exclusion() {
+  local rwx_excluded="${REVIEW_RUNNER_WAIT_EXCLUDED_SECS:-0}" rwx_cap="${REVIEW_RUNNER_WAIT_CAP_SECS:-0}" rwx_target=0 rwx_bound=0
+  [[ "$rwx_excluded" =~ ^[0-9]+$ ]] && [[ "$rwx_cap" =~ ^[0-9]+$ ]] || return 0
+  [ "$rwx_cap" -gt 0 ] && [ "$rwx_excluded" -gt 0 ] || return 0
+  [ "$rwx_excluded" -le "$rwx_cap" ] || rwx_excluded="$rwx_cap"
+  rwx_target=$(( REVIEW_PHASE_BASE_DEADLINE + rwx_excluded ))
+  rwx_bound="${REVIEW_PHASE_DEADLINE_CEILING}"
+  [ "$rwx_bound" -ge "${REVIEW_PHASE_BASE_DEADLINE}" ] || rwx_bound="${REVIEW_PHASE_BASE_DEADLINE}"
+  [ "$rwx_target" -le "$rwx_bound" ] || rwx_target="$rwx_bound"
+  if [ "$rwx_target" -gt "${REVIEW_PHASE_DEADLINE}" ]; then
+    REVIEW_PHASE_DEADLINE="$rwx_target"
+    echo "E2E_REVIEW_RUNNER_WAIT run=${RUN_ID:-none} outcome=excluded excluded_seconds=${rwx_excluded} deadline=${REVIEW_PHASE_DEADLINE}"
+  fi
+  return 0
 }
 # END phase4 review deadline extension (#8004)
 # Watched run URLs (#8248): ids already read, no API calls.
@@ -337,6 +403,8 @@ review_run_checked_out_bait() {
   fi
   if [ -n "${BAIT_REVIEW_COVERAGE_CACHE[$coverage_run_id]:-}" ]; then
     BAIT_REVIEW_VERDICT="${BAIT_REVIEW_COVERAGE_CACHE[$coverage_run_id]}"
+    BAIT_REVIEW_REASON="cached"
+    BAIT_REVIEW_REASON_RUN_ID="$coverage_run_id"
     return
   fi
   if [ "$RUN_STATUS" = "in_progress" ] && [ -n "${JOBS_JSON:-}" ] && [ "${RUN_ID:-}" = "$coverage_run_id" ]; then
@@ -398,6 +466,8 @@ review_run_checked_out_bait() {
     fi
   fi
   BAIT_REVIEW_VERDICT="$coverage_verdict"
+  BAIT_REVIEW_REASON="$coverage_reason"
+  BAIT_REVIEW_REASON_RUN_ID="$coverage_run_id"
   if [ "$coverage_verdict" != "unknown" ]; then
     BAIT_REVIEW_COVERAGE_CACHE[$coverage_run_id]="$coverage_verdict"
   fi
@@ -446,6 +516,7 @@ sleep 5
 while true; do
   NOW=$(date +%s)
   IDLE=$((NOW - LAST_ACTIVITY))
+  review_runner_wait_apply_exclusion
   if [ "$NOW" -ge "$REVIEW_PHASE_DEADLINE" ]; then
     if review_phase_deadline_extension_allowed; then
       if [ "$REVIEW_PHASE_DEADLINE_EXTENSION_LOGGED" = "0" ]; then
@@ -471,7 +542,6 @@ while true; do
           echo "::error::Review run ${REVIEW_RUNNER_WAIT_RUN_ID} had been waiting for a runner for $((rw_waited / 60)) minutes when the ceiling was reached (the last poll did not answer, so the wait is unconfirmed); the hosted-runner queue, not the review, most likely blocked the release"
         fi
       fi
-      echo "::error::Review phase exceeded its ${REVIEW_PHASE_WALL_BUDGET_MINUTES}-minute total wall-clock budget$(e2e_watched_run_urls)"
       # Runner wait (issue #10037, G3): the watched review run never got a
       # runner (the stretch is still open and the runs lookup still answers),
       # or got one only in the last third of the time spent here. status
@@ -480,10 +550,15 @@ while true; do
       # ends cancelled instead of failed. Anything else fails as before.
       rw_result_reason=""
       rw_result_run=""
+      # Issue #10924: the open stretch reached the runner-wait cap.
+      if [[ "${REVIEW_RUNNER_WAIT_RUN_ID}" =~ ^[0-9]+$ ]] && [ "${REVIEW_RUNNER_WAIT_QUEUED_SEEN}" = "1" ] \
+          && [ "${REVIEW_RUNNER_WAIT_HELD_SEEN}" = "0" ] && review_runner_wait_cap_reached "$NOW"; then
+        rw_result_reason="runner_wait_cap"
+        rw_result_run="${REVIEW_RUNNER_WAIT_RUN_ID}"
       # never_assigned also needs the open stretch to have started in the
       # first third of the time spent here: a replacement run queued late,
       # after an earlier review run overran, stays a real timeout.
-      if [[ "${REVIEW_RUNNER_WAIT_SINCE}" =~ ^[0-9]+$ ]] && [[ "${REVIEW_RUNNER_WAIT_RUN_ID}" =~ ^[0-9]+$ ]] \
+      elif [[ "${REVIEW_RUNNER_WAIT_SINCE}" =~ ^[0-9]+$ ]] && [[ "${REVIEW_RUNNER_WAIT_RUN_ID}" =~ ^[0-9]+$ ]] \
           && [ "${REVIEW_RUNNER_WAIT_EMPTY_POLLS:-0}" -le 2 ] \
           && [ "${REVIEW_RUNNER_WAIT_QUEUED_SEEN}" = "1" ] && [ "${REVIEW_RUNNER_WAIT_HELD_SEEN}" = "0" ] \
           && [ "${REVIEW_RUNNER_WAIT_SINCE}" -le $(( REVIEW_PHASE_STARTED_AT + (NOW - REVIEW_PHASE_STARTED_AT) / 3 )) ]; then
@@ -500,14 +575,23 @@ while true; do
       fi
       echo "status=timeout" >> "$GITHUB_OUTPUT"
       if [ -n "${rw_result_reason}" ]; then
+        rw_total_secs="$(review_runner_wait_total_secs "$NOW")"
         echo "E2E_REVIEW_RUNNER_WAIT run=${rw_result_run} outcome=runner_wait reason=${rw_result_reason}"
+        echo "E2E_RUNNER_WAIT phase=review run=${rw_result_run} outcome=cap total_wait_secs=${rw_total_secs} cap_secs=${REVIEW_RUNNER_WAIT_CAP_SECS} reason=${rw_result_reason}"
+        echo "::error::Review run ${rw_result_run} waited about $(( rw_total_secs / 60 )) minutes for a runner (reason=${rw_result_reason}); runner wait, not a review failure$(e2e_watched_run_urls)"
         echo "runner_wait=true" >> "$GITHUB_OUTPUT"
+        echo "runner_wait_secs=${rw_total_secs}" >> "$GITHUB_OUTPUT"
         if [ "$(printf '%s' "${DISPATCH_WATCH_STOP_RELEASE_GATE:-false}" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
           bash "${E2E_RUNNER_WAIT_STOP_HELPER:-./scripts/dispatch_and_watch_workflow_run.sh}" --stop-release-gate \
             --repo "${TEST_REPO}" --watched-run-id "${rw_result_run}" --display-name review \
             --runner-wait-reason "${rw_result_reason}" || true
         fi
+        # Issue #10924: the step passes; the next step, named with the
+        # RUNNER_WAIT_ONLY: marker, fails the job, so the gate's runner-wait
+        # stop does not count this job as a real failure.
+        exit 0
       fi
+      echo "::error::Review phase exceeded its ${REVIEW_PHASE_WALL_BUDGET_MINUTES}-minute total wall-clock budget$(e2e_watched_run_urls)"
       exit 1
     fi
   fi
@@ -674,6 +758,10 @@ while true; do
       REVIEW_RUNNER_WAIT_CLOSED_SINCE="${REVIEW_RUNNER_WAIT_SINCE}"
       REVIEW_RUNNER_WAIT_CLOSED_QUALIFIED=0
       [ "${REVIEW_RUNNER_WAIT_QUEUED_SEEN}" = "1" ] && [ "${REVIEW_RUNNER_WAIT_HELD_SEEN}" = "0" ] && REVIEW_RUNNER_WAIT_CLOSED_QUALIFIED=1
+      # Issue #10924: a qualifying stretch no longer counts against the budget.
+      if [ "${REVIEW_RUNNER_WAIT_CLOSED_QUALIFIED}" = "1" ] && [[ "${REVIEW_RUNNER_WAIT_SINCE}" =~ ^[0-9]+$ ]] && [ "$NOW" -ge "${REVIEW_RUNNER_WAIT_SINCE}" ]; then
+        REVIEW_RUNNER_WAIT_EXCLUDED_SECS=$(( REVIEW_RUNNER_WAIT_EXCLUDED_SECS + NOW - REVIEW_RUNNER_WAIT_SINCE ))
+      fi
       REVIEW_RUNNER_WAIT_SINCE=""
       REVIEW_RUNNER_WAIT_RUN_ID=""
     fi
@@ -1053,6 +1141,10 @@ while true; do
     REVIEW_RUNNER_WAIT_CLOSED_SINCE="${REVIEW_RUNNER_WAIT_SINCE}"
     REVIEW_RUNNER_WAIT_CLOSED_QUALIFIED=0
     [ "${REVIEW_RUNNER_WAIT_QUEUED_SEEN}" = "1" ] && [ "${REVIEW_RUNNER_WAIT_HELD_SEEN}" = "0" ] && REVIEW_RUNNER_WAIT_CLOSED_QUALIFIED=1
+    # Issue #10924: a qualifying stretch no longer counts against the budget.
+    if [ "${REVIEW_RUNNER_WAIT_CLOSED_QUALIFIED}" = "1" ] && [[ "${REVIEW_RUNNER_WAIT_SINCE}" =~ ^[0-9]+$ ]] && [ "$NOW" -ge "${REVIEW_RUNNER_WAIT_SINCE}" ]; then
+      REVIEW_RUNNER_WAIT_EXCLUDED_SECS=$(( REVIEW_RUNNER_WAIT_EXCLUDED_SECS + NOW - REVIEW_RUNNER_WAIT_SINCE ))
+    fi
     REVIEW_RUNNER_WAIT_SINCE=""
     REVIEW_RUNNER_WAIT_RUN_ID=""
   fi
