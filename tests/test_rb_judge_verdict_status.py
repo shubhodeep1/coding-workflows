@@ -190,6 +190,11 @@ def test_failed_mark_post_is_logged(tmp_path: Path) -> None:
 	('{"head": {"ref": "ai/issue-7", "repo": {"full_name": "o/r"}}}', "ai/issue-7"),
 	('{"head": {"ref": "main", "repo": {"full_name": "someone/fork"}}}', ""),
 	('{"head": {"ref": "ai/issue-7", "repo": null}}', ""),
+	# Same-repository refs _pr_ensure_final_ci would reject: no fallback, so
+	# no final-CI wait mark that would park the PR past the round cap.
+	('{"head": {"ref": "fix/a+b", "repo": {"full_name": "o/r"}}}', ""),
+	('{"head": {"ref": "a/../b", "repo": {"full_name": "o/r"}}}', ""),
+	('{"head": {"ref": "-x", "repo": {"full_name": "o/r"}}}', ""),
 	("{}", ""),
 	("not json", ""),
 ])

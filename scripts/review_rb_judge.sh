@@ -4558,15 +4558,24 @@ rb_judge_mark_final_ci_wait() {
 }
 
 # `rb_judge_head_ref_fallback <pr json>`: prints `.head.ref` of the judge's
-# own PR read only when the head is a branch of REPOSITORY, else nothing. The
-# judge stores it in PR_FINAL_CI_HEAD_REF_FALLBACK (a plain shell global, not
-# exported), which _pr_ensure_final_ci uses only when its own PR read fails
-# twice (issue #11092). No API call.
+# own PR read only when the head is a branch of REPOSITORY and the ref passes
+# the same validation _pr_ensure_final_ci applies before a dispatch
+# (`^[A-Za-z0-9._/-]+$`, no `..`, no leading `-`), else nothing. A branch
+# that check rejects (e.g. `fix/a+b`) can never get a dispatched final CI, so
+# it must not get the final-CI wait mark either: the mark would keep the
+# round cap from escalating the PR. The judge stores it in
+# PR_FINAL_CI_HEAD_REF_FALLBACK (a plain shell global, not exported), which
+# _pr_ensure_final_ci uses only when its own PR read fails twice (issue
+# #11092). No API call.
 rb_judge_head_ref_fallback() {
+  local rb_hrf_ref=""
   [ -n "${REPOSITORY:-}" ] || return 0
-  printf '%s' "${1:-}" | jq -r --arg repo "${REPOSITORY}" '
+  rb_hrf_ref="$(printf '%s' "${1:-}" | jq -r --arg repo "${REPOSITORY}" '
     if type == "object" and ((.head.repo.full_name // "") == $repo) and ((.head.ref // null) | type) == "string"
-    then .head.ref else "" end' 2>/dev/null | head -n1 || true
+    then .head.ref else "" end' 2>/dev/null | head -n1 || true)"
+  if [[ "${rb_hrf_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${rb_hrf_ref}" != *..* ]] && [[ "${rb_hrf_ref}" != -* ]]; then
+    printf '%s\n' "${rb_hrf_ref}"
+  fi
   return 0
 }
 # END rb-judge final-CI wait mark (#11092)
@@ -4630,6 +4639,9 @@ case "${RB_ACTION}" in
     # when its own PR read fails (no extra call).
     # shellcheck disable=SC2034  # read by _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
     PR_FINAL_CI_HEAD_REF_FALLBACK="$(rb_judge_head_ref_fallback "${_pr_json:-}")"
+    # Classify a final-CI wait mark only from this run's dispatch result.
+    PR_FINAL_CI_OUTCOME=""
+    PR_FINAL_CI_REASON=""
 
     if [ "${PR_STATE}" = "open" ] && [ "${PR_MERGEABLE}" = "true" ]; then
       if [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
@@ -4804,6 +4816,9 @@ case "${RB_ACTION}" in
       # Issue #11092: the head ref for _pr_ensure_final_ci's fallback (no call).
       # shellcheck disable=SC2034  # read by _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
       PR_FINAL_CI_HEAD_REF_FALLBACK="$(rb_judge_head_ref_fallback "${_rb_terminal_pr_json:-}")"
+      # Classify a final-CI wait mark only from this run's dispatch result.
+      PR_FINAL_CI_OUTCOME=""
+      PR_FINAL_CI_REASON=""
       PR_STATE="$(printf '%s\n' "${_rb_terminal_pr_json}" | jq -r '.state // ""' 2>/dev/null | grep -xE 'open|closed' || echo "")"
       if [ "${PR_STATE}" = "open" ] && [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
         # Best-effort merge — see note above re: gh_retry.
