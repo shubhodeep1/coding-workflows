@@ -296,7 +296,9 @@ review_sweep_annotate_head_gate()
 	if [ -n "${PR_PRIORITY_LANE_JQ_DEF:-}" ] && declare -F _pr_priority_lane_enabled >/dev/null 2>&1 \
 		&& _pr_priority_lane_enabled && declare -F _pr_priority_lane_settings >/dev/null 2>&1; then
 		_pr_priority_lane_settings
-		if [ "${PRIORITY_LANE_LABELS_JSON:-[]}" != "[]" ]; then
+		# Head prefixes alone also turn the lane on (issue #11108), as
+		# _merge_lease_order_key ranks them with MERGE_TRAIN_PRIORITY_LABELS off.
+		if [ "${PRIORITY_LANE_LABELS_JSON:-[]}" != "[]" ] || [ "${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}" != "[]" ]; then
 			gate_prio=true
 			gate_prio_labels="${PRIORITY_LANE_LABELS_JSON}"
 			gate_query="${REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY}"

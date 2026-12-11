@@ -292,6 +292,8 @@ class SweepPriorityLaneTest(unittest.TestCase):
 			"same_repo": ({}, False, True),
 			"fork_head": ({}, True, False),
 			"prefixes_off": ({"MERGE_LEASE_PRIORITY_HEAD_PREFIXES": "none"}, False, False),
+			# Label priority off: the lease still ranks the head first, so the lane does.
+			"labels_off": ({"MERGE_TRAIN_PRIORITY_LABELS": "none"}, False, True),
 		}
 		for name, (env, cross_repo, first) in cases.items():
 			with self.subTest(case=name):
