@@ -3534,6 +3534,9 @@ _pr_final_ci_refused_base_update()
 	{
 		echo "REVIEW_FINAL_CI_BASE_UPDATE pr=${refused_pr:-?} head=${refused_head:-?} outcome=$1 reason=$2"
 	}
+	# Issue #11087: updated|requested when this call issued the update
+	# (empty otherwise). Read only by _merge_lease_deadlock_kick.
+	PR_FINAL_CI_REFUSED_UPDATE_OUTCOME=""
 	case "$(printf '%s' "${FINAL_CI_REFUSED_BASE_UPDATE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
 		*) refused_log skipped disabled; return 0 ;;
@@ -3586,9 +3589,11 @@ _pr_final_ci_refused_base_update()
 			_pr_base_sync_marker_post "${refused_pr}" "${refused_head}" "${refused_sync_number}" "${MERGE_BASE_FRESHNESS_MAX_SYNCS:-2}" \
 			"${PR_BASE_SYNC_BASE_SHA}" "${PR_BASE_SYNC_MERGE_SHA}"
 		_pr_base_sync_dispatch_final_ci "${refused_pr}" "${refused_head}" "${PR_BASE_SYNC_MERGE_SHA}"
+		PR_FINAL_CI_REFUSED_UPDATE_OUTCOME="updated"
 		refused_log updated workflow_predates_dispatch
 	else
 		echo "MERGE_BASE_SYNC_MARKER pr=${refused_pr} head_sha=${refused_head} outcome=skipped reason=${PR_BASE_SYNC_OBSERVE_REASON:-head_not_observed}"
+		PR_FINAL_CI_REFUSED_UPDATE_OUTCOME="requested"
 		refused_log requested "${PR_BASE_SYNC_OBSERVE_REASON:-head_not_observed}"
 	fi
 	return 0
@@ -6740,7 +6745,9 @@ _merge_lease_deadlock_log()
 #      dispatched none/final_ci_in_flight 0 (never a second dispatch);
 #      deferred after a lease-gated CI-wiring update base_sync/ci_wiring_behind 0;
 #      any other deferral none/final_ci_deferred 1;
-#      dispatch_failed none/final_ci_dispatch_failed 1 (no second attempt)
+#      dispatch_refused answered by the wait's base update (updated|requested)
+#      base_sync/dispatch_refused_base_update 0;
+#      any other dispatch_failed none/final_ci_dispatch_failed 1 (no second attempt)
 #   4. final-CI runs (PR_FINAL_CI_JQ_DECISION_DEF): read_failed none/runs_unavailable 1;
 #      in flight none/final_ci_in_flight 0; success none/final_ci_run_without_status 1;
 #      failure none/final_ci_failed 1 (the final-CI hand-back owns a red head)
@@ -6767,7 +6774,7 @@ _merge_lease_deadlock_kick()
 	local mldk_pr="${1:-}" mldk_head="${2:-}" mldk_base="${3:-}" mldk_ref="${4:-}" mldk_refusal="${5:-}" mldk_pr_json="${6:-}"
 	local mldk_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" mldk_wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
 	local mldk_statuses="" mldk_states="" mldk_gate="" mldk_final="" mldk_runs="" mldk_decision="" mldk_no_update=""
-	local mldk_wait_outcome="" mldk_wait_reason="" mldk_wait_wiring=""
+	local mldk_wait_outcome="" mldk_wait_reason="" mldk_wait_wiring="" mldk_wait_refused_update=""
 	MERGE_LEASE_DEADLOCK_ACTION="none"
 	MERGE_LEASE_DEADLOCK_REASON=""
 	[[ "${mldk_pr}" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -6785,6 +6792,7 @@ _merge_lease_deadlock_kick()
 		mldk_wait_outcome="${PR_FINAL_CI_OUTCOME:-}"
 		mldk_wait_reason="${PR_FINAL_CI_REASON:-}"
 		mldk_wait_wiring="${PR_FINAL_CI_WIRING_OUTCOME:-}"
+		mldk_wait_refused_update="${PR_FINAL_CI_REFUSED_UPDATE_OUTCOME:-}"
 	fi
 	if [ -z "${mldk_wf}" ] || ! [[ "${mldk_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]]; then
 		MERGE_LEASE_DEADLOCK_REASON="final_ci_workflow_unset"
@@ -6834,7 +6842,15 @@ _merge_lease_deadlock_kick()
 		dispatch_failed)
 			# The wait already tried this head; a lost success response may
 			# have started a run, so never try again this pass ("One
-			# attempt" in _pr_ensure_final_ci). Counted, as before.
+			# attempt" in _pr_ensure_final_ci). A refused dispatch the wait
+			# answered with a base update (_pr_final_ci_refused_base_update)
+			# is a base sync; any other failure is counted, as before.
+			if [ "${mldk_wait_reason}" = "dispatch_refused" ] && { [ "${mldk_wait_refused_update}" = "updated" ] || [ "${mldk_wait_refused_update}" = "requested" ]; }; then
+				MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+				MERGE_LEASE_DEADLOCK_REASON="dispatch_refused_base_update"
+				_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+				return 0
+			fi
 			MERGE_LEASE_DEADLOCK_REASON="final_ci_dispatch_failed"
 			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
 			return 1

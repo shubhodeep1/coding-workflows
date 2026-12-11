@@ -111,7 +111,7 @@ def _run(tmp_path: Path, calls: list[tuple[str, str]], env: dict[str, str] | Non
 	for idx, (head, refusal) in enumerate(calls):
 		if idx:
 			# The arm resets these before every wait (and so before every kick).
-			body += 'PR_FINAL_CI_OUTCOME=""\nPR_FINAL_CI_REASON=""\n'
+			body += 'PR_FINAL_CI_OUTCOME=""\nPR_FINAL_CI_REASON=""\nPR_FINAL_CI_WIRING_OUTCOME=""\nPR_FINAL_CI_REFUSED_UPDATE_OUTCOME=""\n'
 		body += (
 			"rc=0\n"
 			f'_stall_lease_deadlock_kick 501 416 {head} main "${{HEAD_REF-ai/issue-501}}" {refusal} "${{PR_JSON}}" || rc=$?\n'
@@ -248,6 +248,22 @@ def test_wait_wiring_update_is_a_base_sync_without_second_call(tmp_path):
 	assert not [c for c in api if c.startswith(("ensure ", "update "))]
 
 
+@pytest.mark.parametrize("refused_update", ["updated", "requested"])
+def test_wait_refused_dispatch_base_update_is_a_base_sync(tmp_path, refused_update):
+	# The wait's dispatch was refused and _pr_final_ci_refused_base_update
+	# updated the branch from its base: a base sync, not counted, and no
+	# second dispatch or update from the kick.
+	out, api = _run(tmp_path, [(HEAD, "checks_incomplete")], {
+		"PR_FINAL_CI_OUTCOME": "dispatch_failed",
+		"PR_FINAL_CI_REASON": "dispatch_refused",
+		"PR_FINAL_CI_REFUSED_UPDATE_OUTCOME": refused_update,
+	})
+	assert _lines(out, PREFIX) == [f"STALL_LEASE_DEADLOCK pr=416 head={HEAD} action=base_sync reason=dispatch_refused_base_update"]
+	assert out[-1] == "RESULT rc=0 action=base_sync reason=dispatch_refused_base_update"
+	assert not [c for c in api if c.startswith(("ensure ", "update "))]
+	assert (tmp_path / "seen").read_text(encoding="utf-8").splitlines() == [f"416:{HEAD}"]
+
+
 def test_checks_incomplete_reuses_the_wait_listing(tmp_path):
 	out, api = _run(tmp_path, [(HEAD, "checks_incomplete")], {
 		"PR_CHECKS_RUNS_READ": "true",
@@ -287,6 +303,12 @@ NONE_CASES = {
 	# The wait's own dispatch attempt failed: no second attempt this pass.
 	"wait_dispatch_failed": (
 		{"PR_FINAL_CI_OUTCOME": "dispatch_failed", "PR_CHECKS_RUNS_READ": "true", "PR_CHECKS_RUNS_RAW_JSON": NO_RUNS},
+		"checks_incomplete",
+		"final_ci_dispatch_failed",
+	),
+	# A refused dispatch the wait did not answer with a base update.
+	"wait_dispatch_refused_no_update": (
+		{"PR_FINAL_CI_OUTCOME": "dispatch_failed", "PR_FINAL_CI_REASON": "dispatch_refused", "PR_FINAL_CI_REFUSED_UPDATE_OUTCOME": ""},
 		"checks_incomplete",
 		"final_ci_dispatch_failed",
 	),

@@ -3395,8 +3395,9 @@ _standalone_attempt_merge_required_checks()
 	PR_CHECKS_LAST_CI_STATE=""
 	PR_FINAL_CI_OUTCOME=""
 	PR_FINAL_CI_REASON=""
-	# Issue #11087: _merge_lease_deadlock_kick reads this one too.
+	# Issue #11087: _merge_lease_deadlock_kick reads these too.
 	PR_FINAL_CI_WIRING_OUTCOME=""
+	PR_FINAL_CI_REFUSED_UPDATE_OUTCOME=""
 	# An empty head_ref means the caller could not confirm a same-repository
 	# head (fork head, or a deleted fork whose head.repo is null, which
 	# _pr_ensure_final_ci's own fork check lets through). Evaluate the
