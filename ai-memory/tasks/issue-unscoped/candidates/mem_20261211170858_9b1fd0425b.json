@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- CHANGELOG.md:6087 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The entry folded from changelog.d/10872-implement-pr-base-missing.md has no `- ` list marker, so it renders as a continuation of the preceding #10527 Claude-pool bullet instead of its own entry.\n  WHY: Readers scanning the Unreleased list won't find a separate entry for the PR-base-missing hand-off. The reviewers rated it NIT. Confidence ranged from 3 to 5.\n- CHANGELOG.md:6095 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The folded clarify-rejects-unsolvable-test entry describes behaviour the merged tree lacks (slow-read deadline extension up to 600 s, no reset on a failed label read, and a 50 to 65 minute job limit). The workflow has a fixed deadline, resets CLARIFY_FIRST_SEEN on a failed read, and sets `timeout-minutes: 110` at .github/workflows/test-and-mark-stable.yml:4377.\n  WHY: Operators triaging release-gate runs will look for protections that do not exist. The entry also contradicts changelog.d/10910-clarify-negative-runner-wait.md. The reviewers rated it NIT. Confidence ranged from 4 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- CHANGELOG.md:6095 | severity=NIT | confidence=4\n  PROBLEM: The clarify-negative entry claims slow-read deadline credit (up to 600 s), no reset of a running confirmation on a failed label read, and a job time limit going from 50 to 65 minutes. In .github/workflows/test-and-mark-stable.yml, line 4556 sets a fixed deadline and line 4597 and line 4632 reset CLARIFY_FIRST_SEEN on a failed read. The job has `timeout-minutes: 110` (line 4377), pinned by tests/test_test_and_mark_stable_clarify_negative_wait.py:381. The entry also contradicts changelog.d/10910-clarify-negative-runner-wait.md:5.\n  WHY: No code path breaks, but the changelog claims protection that main lacks, which would mislead anyone triaging a recurrence.\n- CHANGELOG.md:6087 | severity=NIT | confidence=3\n  PROBLEM: The text folded from changelog.d/10872-implement-pr-base-missing.md has no list marker, so it renders as more text in the #10527 broker-retry entry.\n  WHY: Documentation only. Readers won't find a separate entry for the `ai:implement-base-missing:v1` hand-off.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- CHANGELOG.md:6087 | severity=NIT | confidence=5\n  PROBLEM: The implement base-branch entry lacks the `- **` list marker used by neighbouring entries.\n  WHY: It renders as a standalone paragraph, not a distinct changelog list entry.\n- CHANGELOG.md:6095; contradicted by `.github/workflows/test-and-mark-stable.yml:4369-4377` and `scripts/test_and_mark_stable_clarify_negative_wait.sh:119-201` | severity=NIT | confidence=5\n  PROBLEM: The entry says slow GitHub reads extend the deadline, describes confirmation behaviour the runner-wait helper does not implement, and says the job timeout changes from 50 to 65 minutes. The workflow sets `timeout-minutes: 110`.\n  WHY: Gate behaviour is unchanged, but operators get wrong timeout and polling expectations when diagnosing release-gate runs.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- CHANGELOG.md:lines 6083-6087 | severity=NIT | confidence=4\n  PROBLEM: The entry folded from changelog.d/10872-implement-pr-base-missing.md has no `- ` marker, so it renders as a continuation paragraph of the preceding #10527 Claude-pool bullet. Lines 6089, 6091, 6093, 6095 and 6097 all carry `- `.\n  WHY: Readers attribute the PR-base-missing hand-off to `scripts/claude_pool_token.sh`, and the implement.yml `pr_base_missing` gate has no findable entry. Documentation only.\n- CHANGELOG.md:6095 | severity=NIT | confidence=4\n  PROBLEM: The folded clarify-rejects-unsolvable-test entry describes behaviour the merged tree lacks. That covers the 600 s slow-read extension, no reset on a failed label read, the 675 s and 735 s poll-start caps, and the 50 to 65 minute limit. The job timeout is `timeout-minutes: 110` (.github/workflows/test-and-mark-stable.yml:4377). The wait step (.github/workflows/test-and-mark-stable.yml:4556, 4631-4636) uses a fixed deadline extended only by `clarify_negative_wait_extend`. scripts/test_and_mark_stable_clarify_negative_wait.sh has no slow-read extension or poll-start caps. The entry also contradicts changelog.d/10910-clarify-negative-runner-wait.md.\n  WHY: Operators diagnosing rate-limit stalls will look for behaviour that does not exist. Documentation only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bc48f25e14428913ae66a27c27f8ccdbe0a02f8edf2c178f0c6af52909968b70",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11136,
+    "run_id": "48827492302",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48827492302",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211170858_9b1fd0425b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11136,
+    "run_id": "48827492302"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T17:08:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
