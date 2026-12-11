@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:1793-1796 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: printf %b decodes the entire FAILED_STEPS string before the read loop splits it, so a newline embedded in a failed step name becomes an entry delimiter, giving a truncated step_failed line plus a spurious phase=- reason=unclassified line.\n  WHY: The diagnostic no longer names the failed step accurately. No injection is possible, because every line keeps the fixed ::error::DEEP_VERIFY_FAILED prefix. Reviewers rated it NIT or hardening, and the script's own echo -e summary already splits the same way.\n- .github/workflows/test-and-mark-stable.yml:1809 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The new fixed-format log prefix DEEP_VERIFY_FAILED (phase=, step=, reason= with five reason tokens) is not registered under \"Stable log prefixes (contractual)\", because no agents.d fragment exists for it. The format is documented in changelog.d/11078-deep-verify-failed-error-line.md:2.\n  WHY: Nothing breaks at runtime, but a later rename or reshape of the fields would not be treated as a contract break, and heal log filters keyed on the prefix could lose the line. Both reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:1809 | severity=low | confidence=3\n  PROBLEM: The new DEEP_VERIFY_FAILED log prefix, with fields phase=, step=, reason= and five reason tokens, is not registered under \"Stable log prefixes (contractual)\". The format is also documented in changelog.d/11078-deep-verify-failed-error-line.md line 2.\n  WHY: Nothing breaks at runtime. Without the registry entry, a later rename or reshape of the fields would not be treated as a contract break.\n- .github/workflows/test-and-mark-stable.yml:1795-1796 (hardening suggestion) | HARDENING_RISK_SCORE=1\n  PROBLEM: jq @tsv encodes a line feed in a step name as \\n, and %b decodes it back before the read loop splits entries. A step name with a newline gives a truncated step_failed line plus an extra unclassified line.\n  WHY: The result is a misleading extra diagnostic line, with no workflow-command injection. Suggested fix: split on the literal \\n  - separator first, then decode each entry (6-8 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:1793-1796 | severity=low | confidence=4\n  PROBLEM: The code decodes the whole FAILED_STEPS string with printf %b before splitting it into entries, so an embedded newline in a failed step name is decoded into the loop's delimiter.\n  WHY: A failed step whose API name contains a newline gives a truncated step_failed annotation plus a spurious unclassified annotation.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:1809 (also changelog.d/11078-deep-verify-failed-error-line.md:2, agents.md:5229) | severity=low | confidence=4\n  PROBLEM: The DEEP_VERIFY_FAILED phase=<phase> step=<step> reason=<run_id_missing|listing_unavailable|no_steps|step_failed|unclassified> line is not registered under \"Stable log prefixes (contractual)\". The reviewer lists the repo convention as unattended_system_instructions.md \u00a725 and prompts/mode-implement.txt:107, and a repo-wide grep finds the prefix only in the workflow, the two tests and the changelog fragment.\n  WHY: No immediate runtime failure. It is contract-registration drift, and heal log filters keyed on the prefix could silently lose the line. Fix: add an agents.d fragment with the section marker, a bullet and the LOG_PREFIX.name line.\n- .github/workflows/test-and-mark-stable.yml:1795-1796 (hardening suggestion) | HARDENING_RISK_SCORE=1\n  PROBLEM: A failed step name with an embedded LF, reachable through a YAML double-quoted name: with a \\n escape, is split by the %b decode before dv_diag_field can strip it. The result is a truncated step_failed line plus a spurious phase=- reason=unclassified line.\n  WHY: There is no injection, since every line keeps the fixed prefix and the ::/CR escaping. The script's own echo -e summary already split the same way, so this is not a regression. Suggested fix: split on the literal \\n  - separator first, then decode each entry (6-8 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7722659dc9c96a3117082b1eb02b25a14a33f2f1ee76c874ac5bec64c76678de",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11095,
+    "run_id": "48685369448",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48685369448",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211013248_d34f496048",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11095,
+    "run_id": "48685369448"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T01:32:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
