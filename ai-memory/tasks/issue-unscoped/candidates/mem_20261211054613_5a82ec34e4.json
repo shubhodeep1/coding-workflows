@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_sweep_head_gate.sh:296-307 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: In review_sweep_annotate_head_gate, the line `if [ \"${PRIORITY_LANE_LABELS_JSON:-[]}\" != \"[]\" ]; then gate_prio=true ... gate_head_prefixes=\"${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}\"` turns the lane on and loads the head prefixes only when the priority label list is non-empty. By contrast, _merge_lease_order_key in scripts/pr_checks_lib.sh, lines 5913-5923, runs its head-prefix loop whether or not lease_prio_raw is empty. As a result, MERGE_TRAIN_PRIORITY_LABELS=none or off removes forward-merge priority in the sweep but not in the lease queue.\n  WHY: With the label list off and MERGE_LEASE_PRIORITY_HEAD_PREFIXES at its default, gate_prio stays false and no row gets priority_lane. The hold logs outcome=none reason=no_priority_pr, while the lease still ranks the auto/forward-merge-stable- head first. The lane and the lease drift apart, which contradicts the changelog, the agents.d fragment and the README row. The default configuration is not affected. The reviewer stated SEVERITY: NIT, recorded here as low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_sweep_head_gate.sh:review_sweep_annotate_head_gate, lines 296-307 | severity=NIT | confidence=3\n  PROBLEM: The line `if [ \"${PRIORITY_LANE_LABELS_JSON:-[]}\" != \"[]\" ]; then gate_prio=true ... gate_head_prefixes=\"${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}\"` loads the head prefixes, and turns the lane on, only when the priority label list is non-empty. _merge_lease_order_key in scripts/pr_checks_lib.sh, lines 5913-5923, runs its head-prefix loop regardless. With MERGE_TRAIN_PRIORITY_LABELS=none or off (forwarded by review_autofix_sweep.yml at lines 331 and 1324), PRIORITY_LANE_LABELS_JSON='[]' and gate_prio stays false. No row gets priority_lane, and review_sweep_priority_lane_hold logs outcome=none reason=no_priority_pr, while the lease still ranks the auto/forward-merge-stable- head first.\n  WHY: The lane and the lease disagree again. Forward-merge PRs are dispatched in REST order in the sweep and final-CI, and no PRIORITY_LANE ... outcome=first line is logged. This contradicts the changelog and agents.d fragment (\"so they cannot drift\") and the README row. The default configuration is not affected. Suggested fix: turn the lane on when either PRIORITY_LANE_LABELS_JSON or PRIORITY_LANE_HEAD_PREFIXES_JSON is non-empty, or document the coupling. The hardening suggestion for line 299 restates this fix: `if [ \"${PRIORITY_LANE_LABELS_JSON:-[]}\" != \"[]\" ] || [ \"${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}\" != \"[]\" ]; then`, keeping the ai:priority label-create guard. Estimated 1-2 lines changed; HARDENING_RISK_SCORE: 1 (2 related items).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "72ceb0eb13574d6603f6927951f9275d7f33e4e07321911421ebaac04b739ecd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11109,
+    "run_id": "48718942635",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48718942635",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211054613_5a82ec34e4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11109,
+    "run_id": "48718942635"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T05:46:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
