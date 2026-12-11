@@ -5236,10 +5236,12 @@ JUDGE_SKIP_KEPT_RE = re.compile(
 	r"|still\s+(?:planned|live|in\s+scope)|remains?\s+(?:planned|live|in\s+scope))\b",
 	re.IGNORECASE,
 )
-# Negated forms ("(not kept)", "no longer retained", "won't be kept") are
-# removed before JUDGE_SKIP_KEPT_RE is applied, so they stay superseded.
+# Negated forms ("(not kept)", "no longer retained", "won't be kept", "not
+# going to be kept") are removed before JUDGE_SKIP_KEPT_RE is applied, so they
+# stay superseded.
 JUDGE_SKIP_KEPT_NEGATED_RE = re.compile(
-	r"(?:\bnot|\bno\s+longer|\bnever|n't|n\u2019t)\s+(?:be(?:ing)?\s+|been\s+)?(?:kept|retained)\b",
+	r"(?:\bnot|\bno\s+longer|\bnever|n't|n\u2019t)\s+(?:(?:going|planned|meant|expected)\s+to\s+)?"
+	r"(?:be(?:ing)?\s+|been\s+)?(?:kept|retained)\b",
 	re.IGNORECASE,
 )
 # A finding whose TITLE names a skipped item is a re-filing when the title asks
@@ -5387,8 +5389,9 @@ def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
 	matching (JUDGE_SKIP_TEXT_ID_RE). A nested subsection whose own heading or
 	first non-empty line says it is kept (JUDGE_SKIP_KEPT_RE, for example
 	"### Phase 5c (kept)"; not when negated, "(not kept)") is left out of the
-	superseded section. A level-1 heading whose cue is only its first body
-	line covers its own text up to the next heading, not the whole document.
+	superseded section. In a document with a single level-1 heading (its
+	title), that heading's first-body-line cue covers only its own text up to
+	the next heading, not the whole document.
 	Fenced code is ignored.
 	"""
 	found: set[str] = set()
@@ -5420,15 +5423,18 @@ def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
 				return line
 		return ""
 
+	single_h1 = sum(1 for _, level, _ in headings if level == 1) == 1
 	for pos, (start, _level, heading_text) in enumerate(headings):
 		heading_cue = _judge_skip_is_superseded_text(heading_text)
 		if not heading_cue and not _judge_skip_is_superseded_text(_first_body_line(pos)):
 			continue
 		end = _section_end(pos)
-		if not heading_cue and headings[pos][1] == 1:
+		if not heading_cue and headings[pos][1] == 1 and single_h1:
 			# A document title's intro line ("Superseded sections are marked
 			# inline below.") reaches only up to the next heading, not the
 			# whole document; a "# Superseded: ..." title itself still does.
+			# A doc with several H1s uses them for phases: a phase's first-line
+			# cue still covers its nested "##" sub-phases.
 			end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
 		included = [True] * (end - start)
 		for sub_pos in range(pos + 1, len(headings)):
@@ -5651,6 +5657,14 @@ def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[di
 		# is kept. A body match needs a re-delivery cue; a title match also
 		# accepts a plain delivery verb in a title that is not about cleanup
 		# ("Implement p5a-promo-bandit"), so the filter does not hinge on wording.
+		# A cleanup or defect title is kept even when its body explains the
+		# leftover with "never implemented" / "not implemented", unless the
+		# title itself asks for re-delivery ("Re-implement <id>: stub errors").
+		if (
+			JUDGE_SKIP_TITLE_CLEANUP_CUE_RE.search(title) or JUDGE_SKIP_TITLE_DEFECT_CUE_RE.search(title)
+		) and not JUDGE_SKIP_REDELIVERY_CUE_RE.search(title):
+			kept.append(entry)
+			continue
 		body_cue = bool(JUDGE_SKIP_REDELIVERY_CUE_RE.search(f"{title}\n{body}"))
 		title_cue = body_cue or bool(
 			JUDGE_SKIP_TITLE_DELIVERY_CUE_RE.search(title)

@@ -4997,6 +4997,12 @@ def test_judge_skip_items_marker_fallback_and_not_planned():
 	h1_intro = "# Promo plan\n\nSuperseded sections are marked inline below.\n\n## Phase 6\np6-live-work ships.\n"
 	assert orchestrate_lib.judge_skip_superseded_ids(h1_intro, parent_ids) == set()
 	assert orchestrate_lib.judge_skip_superseded_ids("# Superseded: promo plan\n\n## Phase 6\np6-live-work\n", parent_ids) == {"p6-live-work"}
+	# A doc with several H1s uses them for phases: a phase's first-line cue covers its "##" sub-phases.
+	h1_phases = "# Phase 5\nSuperseded (owner decision): the whole phase is dropped.\n\n## Phase 5a: p5a-promo-bandit\nText.\n\n# Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(h1_phases, parent_ids) == {"p5a-promo-bandit"}
+	# Negations with an intervening "going to" / "planned to" stay superseded.
+	going = "## Superseded: Phase 5\n\n### Phase 5a (not going to be kept): p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nNot planned to be retained.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(going, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
 	# A negated "do not use <id>" names the dropped item, not a replacement.
 	assert orchestrate_lib.judge_skip_superseded_ids("## Phase 5\nSuperseded: do not use p5a-old-flow.\n", ["p5a-old-flow"]) == {"p5a-old-flow"}
 	# Plain-word ids never match prose; a structured marker still applies.
@@ -5113,10 +5119,16 @@ def test_judge_filter_skipped_drops_only_matching_findings():
 		{"id": "guard", "title": "Add a guard to keep p5a-promo-bandit disabled", "body": "The flag can be toggled on."},
 		{"id": "crash", "title": "Fix crash in handler shipped by #11", "body": "Null dereference."},
 		{"id": "break", "title": "Tests added in #11 break the importer", "body": "Import fails."},
+		# A re-delivery phrase in the body does not override a defect / cleanup title.
+		{"id": "ci-body", "title": "CI build fails on p5a-promo-bandit stub", "body": "The stub was never implemented and the import raises."},
+		{"id": "cleanup-body", "title": "Remove dead p5a-promo-bandit feature flag", "body": "The bandit was not implemented, so the flag is dead."},
 	]}
 	defect_filtered, defect_dropped = orchestrate_lib.judge_filter_skipped(defect_titles, skip)
 	assert defect_dropped == [] and defect_filtered["status"] == "failed"
-	assert [e["id"] for e in defect_filtered["new_issues"]] == ["ci-build", "guard", "crash", "break"]
+	assert [e["id"] for e in defect_filtered["new_issues"]] == ["ci-build", "guard", "crash", "break", "ci-body", "cleanup-body"]
+	# A defect title that itself asks for re-delivery is still a re-filing.
+	redo = {"status": "in_progress", "new_issues": [{"id": "redo", "title": "Re-implement p5a-promo-bandit: stub errors", "body": "x"}]}
+	assert [d["finding_id"] for d in orchestrate_lib.judge_filter_skipped(redo, skip)[1]] == ["redo"]
 	# Plain-word ids match by #N only.
 	plain = {"status": "in_progress", "new_issues": [{"id": "f", "title": "Fix tests", "body": "re-deliver tests"}]}
 	assert orchestrate_lib.judge_filter_skipped(plain, [{"id": "tests", "wave_issue": None, "reason": "superseded"}]) == (plain, [])
