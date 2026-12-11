@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Where should the skip of closed-as-not-planned and superseded plan items be enforced, given that today the judge is a language-model prompt?\nChoices:\nA) The host works out the skipped items (wave issues closed with `state_reason=not_planned`, plus plan-doc sections marked superseded) and passes them to the judge as a \"SKIPPED PLAN ITEMS\" block, with a prompt rule not to report them. The host then also drops any judge `new_issues` entry that names a skipped item id or its wave issue number. `JUDGE_SKIP_NOT_PLANNED item=<id> reason=closed_not_planned|superseded` is logged for each skipped item, and a second line is logged for each finding dropped. (RECOMMENDED)\nB) Pass the skipped list and the prompt rule to the judge only, and log `JUDGE_SKIP_NOT_PLANNED` when the list is built. Judge output is not filtered.\nC) Wait until #10944's deterministic plan-drift check lands, and add the skip to its expected-deliverables list only.\n   **Note:** the 2026-12-11 TFMS findings came from the existing language-model judge, so C on its own would not have prevented them.\nQ2: How should a plan-doc section be recognised as superseded?\nChoices:\nA) Add a structured marker to the plan-doc conventions, for example `<!-- orchestrator-item: id=<item-id> status=superseded|do-not-implement -->`. Also accept, as a fallback, a section heading or first line that starts with `Superseded` or `Do not implement`, so existing docs such as the TFMS design doc are covered without edits. (RECOMMENDED)\nB) Accept the new structured marker only. Existing docs must be edited to add it.\nC) Do not parse the plan doc. Rely only on wave issues closed with `state_reason=not_planned`, which alone covers the #6428 and #6429 incident.",
+  "fingerprint": "c20e57578b4dd4e0465e67c984d7d0714b5da8f9c6c19d096a7707f993ddd145",
+  "lineage": {
+    "issue_number": 11135,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48818288827",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48818288827",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211155748_cf73cc4920",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11135,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48818288827"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11135 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T15:57:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
