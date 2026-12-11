@@ -251,6 +251,16 @@ def test_step_keeps_backslash_n_inside_step_name() -> None:
 	assert errors == [f"::error::DEEP_VERIFY_FAILED phase={phase} step={name} reason=step_failed" for phase in PHASE_NAMES]
 
 
+def test_step_keeps_embedded_newline_and_literal_separator_in_one_line() -> None:
+	# A line feed inside a name (jq @tsv `\n`) and a literal `\n  - ` (jq @tsv `\\n  - `)
+	# must not split the entry; the line feed is stripped from the error line.
+	for name, shown in (("first\nsecond", "firstsecond"), ("a\\n  - b", "a\\n  - b")):
+		proc, errors, passed = _run_step(body=_jobs(("Checkout", "success"), (name, "failure")))
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert passed == ["deep_passed=false"]
+		assert errors == [f"::error::DEEP_VERIFY_FAILED phase={phase} step={shown} reason=step_failed" for phase in PHASE_NAMES]
+
+
 def test_step_prints_no_error_line_when_all_steps_pass() -> None:
 	proc, errors, passed = _run_step(body=_jobs(("Checkout", "success"), ("Run", "success")))
 	assert proc.returncode == 0, proc.stdout + proc.stderr
