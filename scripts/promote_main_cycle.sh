@@ -2431,7 +2431,7 @@ promote_cycle_state_artifact_count()
 # costs that read each tick until the window ends.
 PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS=3600
 
-# promote_cycle_gate_in_flight_guard (guard 2b, switch on only): skips with
+# promote_cycle_gate_in_flight_guard (guard 2b, whatever the async switch says): skips with
 # gate_in_flight while the newest [cycle:<id>] gate run is live (not a wedged
 # queued run), or completed less than PROMOTE_CYCLE_GATE_MAX_HOURS ago after
 # its start run ended (an asynchronous start) with no finish run yet, so
@@ -2853,10 +2853,12 @@ if [ -n "${in_flight}" ]; then
 fi
 
 # 2b. Issue #11043: a smoke gate an asynchronous cycle started is still running
-#     or still waits for its finish run. Never start a second gate.
-if is_truthy "${PROMOTE_CYCLE_ASYNC_GATE_ENABLED}"; then
-	promote_cycle_gate_in_flight_guard
-fi
+#     or still waits for its finish run. Never start a second gate. Runs
+#     whatever PROMOTE_CYCLE_ASYNC_GATE_ENABLED says, like the poller's finish
+#     check and the finish run: a gate started before the switch went off
+#     still finishes, and a tick must not freeze or dispatch over it. With no
+#     started gate it costs one gate listing and lets the cycle run.
+promote_cycle_gate_in_flight_guard
 
 # 3. Code change since the last promotion.
 main_tip="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${PROMOTE_CYCLE_DEFAULT_BRANCH}" | jq -r '.object.sha // empty')"

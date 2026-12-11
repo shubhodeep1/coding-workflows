@@ -2841,8 +2841,29 @@ def test_async_switch_off_keeps_in_job_wait() -> None:
 	assert f"PROMOTE_CYCLE_DISPATCHED doc=analysis/workflow-optimization-2026-08-30.md baseline={TIP} smoke={TIP}" in proc.stdout
 	assert "PROMOTE_CYCLE_GATE_STARTED" not in proc.stdout
 	assert "gate_in_flight" not in proc.stdout
-	assert not final.get("async_gate_reads")
+	# Guard 2b still runs with the switch off (one gate listing, no started gate).
+	assert len(final["async_gate_reads"]) == 1
 	assert "outcome=dispatched" in final["github_output"]
+
+
+def test_switch_off_still_holds_a_started_gate() -> None:
+	# The switch went off while an asynchronous cycle's gate runs or waits for
+	# its finish run: the tick must not freeze or dispatch a second gate.
+	base = {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "pin_branch": "protected"}
+	off = {"PROMOTE_CYCLE_ASYNC_GATE_ENABLED": "false"}
+	live = _async_gate(id=600, status="in_progress", conclusion=None, display_title="Test & Mark Stable Release [cycle:776]", updated_at=_async_iso(0.5))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {**base, "async_gate_runs": [live]}, env=off)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "PROMOTE_CYCLE_SKIPPED reason=gate_in_flight run=600\n" in proc.stdout
+	assert not final.get("dispatches") and not final.get("ref_creates") and not final.get("tag_deletes")
+	done = _async_gate(id=600, display_title="Test & Mark Stable Release [cycle:776]", updated_at=_async_iso(0.5))
+	start = _async_start_run(id=776, updated_at=_async_iso(2))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {**base, "async_gate_runs": [done], "self_runs": [start],
+			"artifacts": [{"name": "promote-cycle-state", "expired": False}]}, env=off)
+	assert "PROMOTE_CYCLE_SKIPPED reason=gate_in_flight run=600 pending=finish\n" in proc.stdout
+	assert not final.get("dispatches") and not final.get("tag_deletes")
 
 
 def test_scheduled_tick_skips_gate_in_flight() -> None:
