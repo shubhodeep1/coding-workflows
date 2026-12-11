@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"API budget (\u00a715): +1 compare read, only on a due candidate carrying the new marker.\" The design also specifies one REST call for the compare.\n  expected_change_site: scripts/promote_main_cycle.sh, promote_cycle_retry_check\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The forward-merge path makes a branch-ref request at lines 2201\u20132202, then a compare request at line 2207, which adds two REST reads instead of the one specified; tests/test_promote_main_cycle.py:2423\u20132426 confirms both requests are made; .github/workflows/orchestrate_poll.yml:2657\u20132659 still describes this as \"+1 compare read.\" (SEVERITY: NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash say earlier rounds accepted the +2 reads and the stale comments as residual, so they did not raise it.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"API budget (\u00a715): +1 compare read, only on a due candidate carrying the new marker.\" The design also specifies one REST call for the compare.\n  Expected change site: scripts/promote_main_cycle.sh, promote_cycle_retry_check.\n  Evidence of absence: The forward-merge path makes a branch-ref request at lines 2201\u20132202, then a compare request at line 2207. That adds two REST reads, not the specified one. The test at tests/test_promote_main_cycle.py:2423\u20132426 confirms both requests are made. The poller comment at .github/workflows/orchestrate_poll.yml:2657\u20132659 still describes this as \"+1 compare read.\"\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aaee3150e664197e167d853913e8104bb0513b19fa8d1e36f40a0b4e36cdf00d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10897,
+    "run_id": "48739532641",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48739532641",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211080521_085dd13084",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10897,
+    "run_id": "48739532641"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T08:05:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
