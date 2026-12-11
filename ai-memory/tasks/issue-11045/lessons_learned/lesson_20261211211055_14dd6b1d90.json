@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-11T21:10:55Z",
+  "issue_number": 11045,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/plan.yml:2754; cited_path=.github/workflows/plan.yml; files_touched=agents.d/11045-pnti-verify-node-ids.md, changelog.d/11045-pnti-verify-node-ids.md, scripts/acceptance_check.py, scripts/plan_nothing_to_implement_verify.sh, tests/test_acceptance_check.py, tests/test_plan_nothing_to_implement_verify.py.",
+  "phase": "review_autofix",
+  "pr_number": 11046,
+  "record_id": "lesson_20261211211055_14dd6b1d90",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/plan.yml",
+    "agents.d/11045-pnti-verify-node-ids.md",
+    "changelog.d/11045-pnti-verify-node-ids.md",
+    "scripts/acceptance_check.py",
+    "scripts/plan_nothing_to_implement_verify.sh",
+    "tests/test_acceptance_check.py",
+    "tests/test_plan_nothing_to_implement_verify.py"
+  ]
+}
