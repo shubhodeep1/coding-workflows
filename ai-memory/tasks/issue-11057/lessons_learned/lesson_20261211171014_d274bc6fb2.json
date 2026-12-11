@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-11T17:10:14Z",
+  "issue_number": 11057,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/review_autofix.yml:555; cited_path=.github/workflows/review_autofix.yml; files_touched=README.md, agents.d/11057-merge-lease-queue-progress-hold.md, changelog.d/11057-merge-lease-queue-progress-hold.md, scripts/orchestrate_poll_process.sh, tests/test_stall_recovery_pr_lookup.py.",
+  "phase": "review_autofix",
+  "pr_number": 11062,
+  "record_id": "lesson_20261211171014_d274bc6fb2",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/11057-merge-lease-queue-progress-hold.md",
+    "changelog.d/11057-merge-lease-queue-progress-hold.md",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_stall_recovery_pr_lookup.py"
+  ]
+}
