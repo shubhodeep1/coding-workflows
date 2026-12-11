@@ -1027,6 +1027,27 @@ def test_not_planned_step_newer_answer_closes_nothing(tmp_path):
 	assert "note=Not-planned close skipped: answer_superseded" in github_output.splitlines()
 
 
+def test_not_planned_step_edited_answer_closes_nothing(tmp_path):
+	# Review of #11134: an edit keeps the comment id, so the body digest decides.
+	comments = _np_comments()
+	comments[1] = dict(comments[1], body=NP_ANSWER_BODY.replace("Q1: A", "Q1: B"))
+	proc, calls, github_output = _run_np_step(tmp_path, fresh_comments=comments)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert _np_writes(calls) == []
+	assert "note=Not-planned close skipped: answer_superseded" in github_output.splitlines()
+
+
+def test_not_planned_step_failed_writes_log_comment_skipped(tmp_path):
+	# No marker comment exists and none is posted, so the log must not say present.
+	for case, env_extra in (("label", {"FAKE_EDIT_FAIL": "1"}), ("close", {"FAKE_CLOSE_FAIL": "1"})):
+		run_dir = tmp_path / case
+		run_dir.mkdir()
+		proc, _calls, _github_output = _run_np_step(run_dir, env_extra=env_extra)
+		output = proc.stdout + proc.stderr
+		assert "comment=skipped" in output, (case, output)
+		assert "comment=present" not in output, (case, output)
+
+
 def test_not_planned_step_refresh_failure_closes_nothing(tmp_path):
 	proc, calls, github_output = _run_np_step(tmp_path, env_extra={"FAKE_REFRESH_FAIL": "1"})
 	assert proc.returncode == 0, proc.stdout + proc.stderr

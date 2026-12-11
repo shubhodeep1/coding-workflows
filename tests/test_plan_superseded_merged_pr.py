@@ -8,6 +8,7 @@ is a re-issue (no labels, pipeline author) of check-failure triage issue
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -477,6 +478,8 @@ def test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase():
 		("Use the existing workflow, no workers needed", "plan"),
 		("Implement now; a v2 redesign is not planned", "plan"),
 		("Do not close this as not planned; implement the requested fix", "plan"),
+		("Implement the fix in X and do nothing else", "plan"),
+		("Build nothing more than the retry wrapper", "plan"),
 		("Keep it. Build nothing and close this issue as not planned", "not_planned"),
 	):
 		questions = NP_QUESTIONS.replace(
@@ -492,6 +495,7 @@ def test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase():
 def test_not_planned_reports_the_answer_id_and_refuses_without_one():
 	result = psm.not_planned_decision(NP_OUTPUT, np_thread(), np_meta(), PIPELINE, REPO)
 	assert result["answer_id"] == "12"
+	assert result["answer_digest"] == hashlib.sha256(NP_AUTO_ANSWER.encode("utf-8")).hexdigest()
 	thread = np_thread()
 	thread[1] = {key: value for key, value in thread[1].items() if key != "id"}
 	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)

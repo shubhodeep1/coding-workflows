@@ -2852,8 +2852,11 @@ jobs:
           marker="<!-- ai:plan-not-planned:v1 question=${question} option=${option} -->"
           answer_id="$(field answer_id | tr -cd '0-9' | cut -c1-20)"
           [ -n "${answer_id}" ] || skip classifier_failed
+          # sha256 of the classified answer body: an edited answer keeps its id.
+          answer_digest="$(field answer_digest | tr -cd '0-9a-f' | cut -c1-64)"
+          [ "${#answer_digest}" -eq 64 ] || skip classifier_failed
           # Freshness (#11134 review): the classifier read the snapshot taken
-          # before planning, and a newer /answer may have landed since. §14:
+          # before planning, and a newer or edited /answer may have landed since. §14:
           # "Fetch issue comments" is the only other comments read and it runs
           # before the planner; this one paginated re-read runs only on the
           # not_planned close path. A failed read closes nothing (fail closed).
@@ -2862,10 +2865,11 @@ jobs:
             skip comments_refresh_failed
           fi
           # Prints "superseded" when the newest /answer is not the one the
-          # classifier used, else "present"/"absent" for a marker the pipeline
-          # login wrote (the paginated output may hold several JSON arrays).
+          # classifier used (another id, or the same id with an edited body),
+          # else "present"/"absent" for a marker the pipeline login wrote (the
+          # paginated output may hold several JSON arrays).
           fresh_state="$(python3 -I -B -c '
-          import json, re, sys
+          import hashlib, json, re, sys
           text = open(sys.argv[1], encoding="utf-8").read()
           decoder, pos, comments = json.JSONDecoder(), 0, []
           while True:
@@ -2877,14 +2881,15 @@ jobs:
               comments.extend(page if isinstance(page, list) else [])
           comments = [c for c in comments if isinstance(c, dict)]
           comments.sort(key=lambda c: str(c.get("created_at") or ""))
-          answers = [c for c in comments if re.match(r"\s*/answer\b", c.get("body") or "")]
-          if not answers or str(answers[-1].get("id")) != sys.argv[4]:
+          answers = [c for c in comments if re.match(r"(?i)\s*/answer\b", c.get("body") or "")]
+          if not answers or str(answers[-1].get("id")) != sys.argv[4] or hashlib.sha256(
+              (answers[-1].get("body") or "").encode("utf-8")).hexdigest() != sys.argv[5]:
               print("superseded")
           elif any((c.get("user") or {}).get("login") == sys.argv[2] and sys.argv[3] in (c.get("body") or "") for c in comments):
               print("present")
           else:
               print("absent")
-          ' "${fresh_comments}" "${login}" "${marker}" "${answer_id}" 2>/dev/null)" || fresh_state=""
+          ' "${fresh_comments}" "${login}" "${marker}" "${answer_id}" "${answer_digest}" 2>/dev/null)" || fresh_state=""
           case "${fresh_state}" in
             present|absent) ;;
             superseded) skip answer_superseded ;;
@@ -2897,7 +2902,10 @@ jobs:
           label_state="applied"
           close_state="done"
           closed_label_state="applied"
+          # "present" only when the marker comment already exists; else
+          # "skipped" until the post below runs (a failed label or close).
           comment="present"
+          [ "${fresh_state}" = "absent" ] && comment="skipped"
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh" 2>/dev/null || true
           if type ensure_label_exists >/dev/null 2>&1; then
             ensure_label_exists "ai:not-planned-decision" "${REPO_SLUG}" || true

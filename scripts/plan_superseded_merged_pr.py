@@ -56,6 +56,7 @@ one pull request read, and one check-run read or two workflow-run reads.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -425,14 +426,14 @@ ANSWER_COMMAND_RE = re.compile(r"^\s*/answer\b")
 # ([auto-answered-by-orchestrator], [auto-answered-by-clarify], ...); an
 # unknown future token also counts as automatic, the stricter reading.
 AUTO_ANSWER_TOKEN_RE = re.compile(r"^\s*/answer\b[^\n]*\[[^\]\n]+\]")
-NO_WORK_PHRASES = ("not planned", "not_planned", "build nothing", "no work")
-# Bounded, positive forms of NO_WORK_PHRASES (review of #11134): whole words
-# only, so "no workaround" or "no workers" never match, and "not planned" only
+# Bounded, positive no-work phrases (review of #11134): whole words only, so
+# "no workaround" or "no workers" never match, "do nothing else" (work plus
+# nothing more) never matches, and "not planned" only
 # as "close ... as not planned" in one clause, so "a v2 redesign is not
 # planned" does not match. NO_WORK_NEGATED_RE refuses a negated form such as
 # "Do not close this as not planned; implement the fix".
 NO_WORK_RE = re.compile(
-	r"\b(?:build|do|implement)\s+nothing\b|\bno\s+work\b(?![-\w])"
+	r"\b(?:build|do|implement)\s+nothing\b(?!\s+(?:else|more|other|beyond)\b)|\bno\s+work\b(?![-\w])"
 	r"|\bclos(?:e|es|ing)\b[^.;:!?\n]{0,80}?\bas\s+not[ _]planned\b",
 	re.IGNORECASE,
 )
@@ -521,7 +522,8 @@ def render_not_planned_comment(result: dict) -> str:
 def not_planned_decision(output_text: str, comments: object, meta: object, pipeline_login: str, repo: str = "") -> dict:
 	"""Verify a planner `PLAN_OUTCOME: not_planned` line against the trusted thread."""
 	result: dict = {"outcome": "plan", "reason": "", "question": "", "option": "", "answer_source": "",
-		"question_text": "", "option_text": "", "reason_text": "", "answer_url": "", "answer_id": ""}
+		"question_text": "", "option_text": "", "reason_text": "", "answer_url": "", "answer_id": "",
+		"answer_digest": ""}
 
 	def done(reason: str) -> dict:
 		result["outcome"] = "plan"
@@ -604,6 +606,8 @@ def not_planned_decision(output_text: str, comments: object, meta: object, pipel
 		# The workflow re-checks this id against a fresh read before closing.
 		return done("answer_id_missing")
 	result["answer_id"] = str(answer_id)
+	# An edited answer keeps its id; the workflow also compares this digest.
+	result["answer_digest"] = hashlib.sha256(answer_body.encode("utf-8")).hexdigest()
 	result["question_text"] = _safe_text(question.get("question") or "", 300)
 	result["option_text"] = _safe_text(option_text, 300)
 	url = answer.get("html_url")
