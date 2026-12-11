@@ -1016,3 +1016,18 @@ def test_probe_init_failure_names_its_stage(tmp_path: Path) -> None:
 	assert "CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE pr=7 stage=mktemp rc=1 err=" in result["stderr"]
 	probe = next(line for line in result["stderr"].splitlines() if line.startswith("CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE "))
 	assert len(probe.split(" err=", 1)[1].encode()) <= 300
+
+
+def test_review_job_git_dir_and_work_tree_do_not_break_the_probe(tmp_path: Path) -> None:
+	# The review job exports GIT_DIR and GIT_WORK_TREE to every later step
+	# ("Activate workspace shell context" in review_autofix.yml). `git init
+	# --bare` refuses GIT_WORK_TREE, which left every judge merge at
+	# probe_init_failed (lease wait, then released). The probe must ignore them.
+	server, head = _origin(tmp_path, pr_live_copy=True)
+	checkout = tmp_path / "workspace"
+	checkout.mkdir()
+	result = _run_lib(tmp_path, HOLD_CALL.format(mode="check", head=head), server=server, head=head,
+		files=f"{TEMPLATE}\n{LIVE}",
+		env_extra={"GIT_DIR": str(tmp_path / "repo" / ".git"), "GIT_WORK_TREE": str(checkout)})
+	assert "rc=0 outcome=clear reason=no_pr_caused_drift" in result["stdout"], result["stderr"]
+	assert "probe_init_failed" not in result["stdout"] + result["stderr"]
