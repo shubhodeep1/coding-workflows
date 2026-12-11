@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_nothing_to_implement_verify.sh:281-284 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The env_red arm of the `case \"${pnti_kind}\" in` decision does not check `pnti_skipped_count`. A run that moved a large unnamed file to skipped_large, and whose runnable tests came back env_red, therefore finishes with `reason=env_red`. Its note does not mention the skipped file and does not match the unblock judge's hold pattern.\n  WHY: unblock_nothing_to_implement_verify_failed (scripts/unblock_judge.sh:1078-1095, regex at 1089) holds only on `did not all pass on the planning ref \\((failed|timeout)[:)]`. The no-wait path in unblock_nothing_to_implement_close (scripts/unblock_judge.sh:1213-1228) then closes the issue as completed, although the skipped large file never ran. This is a new close-without-verify path that contradicts the PR's own rule \"The issue is never closed on a partial run\" (changelog.d/11045-pnti-verify-node-ids.md). All three reviewers said MAJOR, which is recorded here as high; they did not disagree on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/plan_nothing_to_implement_verify.sh:lines 281-284, the env_red arm of the decision `case \"${pnti_kind}\" in` | severity=MAJOR | confidence=4\n  PROBLEM: The passed arm (lines 275-280) routes `[ \"${pnti_skipped_count}\" -gt 0 ]` to `pnti_finish blocked partial ... unverified_large_file`. The env_red arm has no such guard, so if verify-targets moves an unnamed large file to `skipped_large` and the tests that ran give verdict `env_red:<n>`, the run ends with `reason=env_red` and a note that does not mention the skipped file.\n  WHY: In scripts/unblock_judge.sh, unblock_nothing_to_implement_verify_failed (lines 1078-1095) holds only when the `did not all pass on the planning ref \\((failed|timeout)[:)]` pattern matches. The comment at lines 1164-1171 says env_red is deliberately left to close. On the no-wait path, unblock_nothing_to_implement_close (lines 1213-1228) falls through to unblock_nothing_to_implement_write, which posts the close comment, adds `ai:closed` and closes the issue as completed. This path is new in this PR: before #11045 the file ran whole, and a timeout gave a note that holds. It contradicts changelog.d/11045-pnti-verify-node-ids.md and agents.d/11045-pnti-verify-node-ids.md. No test combines skipped_large with env_red (test_large_unnamed_file_with_other_pass_is_partial covers only the passed verdict). Suggested fix: add the same skipped-count guard before the env_red finish (about 4 lines) plus one test case. HARDENING_RISK_SCORE: 3.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Forwarding PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS and PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS through .github/workflows/plan.yml is not a gap: the issue's scope and files_touched leave out plan.yml, and agents.d/11045-pnti-verify-node-ids.md records the deferral.\n- Checked and found correct (3 related items): the right guard on ISSUE_BARE_TEST_NAME_RE, the position of the hold phrase in the partial note (inside the 300-character cut, matches unblock_judge.sh:1089), and the absence of the pass-but-close-failed phrase from the partial note.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_nothing_to_implement_verify.sh:Lines 281-284, `env_red` branch | severity=MAJOR | confidence=5\n  PROBLEM: This branch ignores `pnti_skipped_count` and emits the env-red note even when a large test file was skipped.\n  WHY: If a runnable target returns `env_red` while another large target is skipped, the note does not match the failed/timeout hold pattern in `scripts/unblock_judge.sh:1084-1090`. The no-wait path can then close the issue as completed at `scripts/unblock_judge.sh:1213-1228`, although the skipped target was never verified.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_nothing_to_implement_verify.sh:lines 281-284 (env_red branch of the verdict case); compare the passed branch guard at lines 275-280, pnti_note_env_red at lines 165-168, and scripts/unblock_judge.sh hold pattern at line 1089 with the close path at lines 1176-1228 | severity=MAJOR | confidence=5\n  PROBLEM: The env_red branch does not check pnti_skipped_count. A run with a large file in skipped_large, whose runnable tests are all not_reproduced/pre_existing, therefore finishes `blocked reason=env_red`. That note matches neither the hold pattern (unblock_judge.sh:1089) nor the pass phrase (unblock_nothing_to_implement_verified, unblock_judge.sh:1050-1057), so it falls through to the close-as-completed write (unblock_judge.sh:1228).\n  WHY: Example: the plan names `tests/test_ok.py` plus an unnamed file with more than 300 tests. acceptance_check.py verify_targets puts the large file in skipped_large, heal_reproduce returns env_red for the runnable target, and a later unblock-judge run closes the issue as completed without the skipped file ever running. This violates \"the issue is never closed on a partial run\" (changelog.d/11045-pnti-verify-node-ids.md). Suggested fix: add the passed-branch guard before the env_red finish and extend tests/test_plan_nothing_to_implement_verify.py (about 4 script lines and about 10 test lines). HARDENING_RISK_SCORE: 3.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All four issue behaviours are present: node-id narrowing (`_narrow_verify_targets`/`_issue_named_nodes`), the `--max-file-tests` cap with `skipped_large`, the timeout budget with 5..3600 validation, and the `targets=`/`skipped_large=` log fields. The plan.yml forwarding was deferred on purpose (scope excludes plan.yml, and agents.d/11045-pnti-verify-node-ids.md documents it), so it is not a gap.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "05a5c506f7fd40ec8602e7a6135f5fbfdc49ed958c2ec3e2a1f2915ca0e6869d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11046,
+    "run_id": "48868987303",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48868987303",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211204128_04bcc36260",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11046,
+    "run_id": "48868987303"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T20:41:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
