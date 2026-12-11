@@ -49,6 +49,9 @@ issue_path = "repos/" + os.environ["TEST_REPO"] + "/issues/" + os.environ["ISSUE
 if path == issue_path and os.environ.get("STUB_LABELS_FAIL"):
 	# A failed label read (gh_api_safe gave up), no stderr: not transient.
 	sys.exit(1)
+if path.startswith(issue_path + "/comments") and os.environ.get("STUB_COMMENTS_FAIL"):
+	# A failed comments read (gh_api_safe gave up), no stderr.
+	sys.exit(1)
 if path == issue_path:
 	payload = {"labels": [{"name": n} for n in os.environ.get("STUB_LABELS", "").split(",") if n]}
 elif path.startswith(issue_path + "/comments"):
@@ -379,6 +382,16 @@ def test_clarify_deadline_after_failed_label_read_skips_later_reads() -> None:
 	assert outputs.get("deadline_reached") == "true", outputs
 	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
 	assert not any("/comments" in call[1] or "/actions/runs" in call[1] for call in calls if len(call) > 1), calls
+
+
+def test_clarify_deadline_after_failed_comments_read_skips_run_lookup() -> None:
+	# Review of #11080: the label read succeeds but this poll's comments reads
+	# fail, so the deadline exit makes no retrying run lookup.
+	rc, outputs, log = _run_wait_clarify([], [_run(901, conclusion=None, status="in_progress")], phase_timeout="60", extra_env={"E2E_CLARIFY_DEADLINE_EPOCH": "1000", "STUB_COMMENTS_FAIL": "1"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
 
 
 def test_clarify_success_exit_wins_over_past_deadline() -> None:

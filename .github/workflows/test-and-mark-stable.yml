@@ -1136,7 +1136,9 @@ jobs:
             clarify_deadline_run_id=""
             if [ "${CLARIFY_LATEST_RUN_LOOKED_UP:-0}" -eq 1 ] && [[ "${CLARIFY_LATEST_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
               clarify_deadline_run_id="$CLARIFY_LATEST_RUN_ID"
-            elif [ "${CLARIFY_LABELS_READ_FAILED:-0}" -eq 0 ]; then
+            # CLARIFY_POLL_READ_FAILED does the same for this poll's comments
+            # reads, which can fail after a successful label read.
+            elif [ "${CLARIFY_LABELS_READ_FAILED:-0}" -eq 0 ] && [ "${CLARIFY_POLL_READ_FAILED:-0}" -eq 0 ]; then
               clarify_deadline_run_id=$(capture_run_id "Clarif")
             fi
             if [[ "$clarify_deadline_run_id" =~ ^[0-9]+$ ]]; then
@@ -1174,8 +1176,10 @@ jobs:
               continue
             fi
 
+            # Same values as before; a failed read also sets CLARIFY_POLL_READ_FAILED.
+            CLARIFY_POLL_READ_FAILED=0
             COMMENT_COUNT=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments" \
-              --jq 'length' || echo "0")
+              --jq 'length' || { echo "0"; exit 1; }) || CLARIFY_POLL_READ_FAILED=1
 
             CUR_STATE="labels=${LABELS};comments=${COMMENT_COUNT}"
 
@@ -1209,7 +1213,7 @@ jobs:
             # Check for failure: look for error comments from bot. The list is
             # oldest first, so read 100 to see clarify's own failure comment and
             # take the last (newest) bot comment (#9223).
-            CLARIFY_COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" || echo "")
+            CLARIFY_COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" || { echo ""; exit 1; }) || CLARIFY_POLL_READ_FAILED=1
             LAST_BOT_COMMENT=$(printf '%s' "$CLARIFY_COMMENTS_JSON" | jq -r '[.[]? | objects | select(.user.login? == "github-actions[bot]")] | .[-1].body // ""' 2>/dev/null || echo "")
             if echo "$LAST_BOT_COMMENT" | grep -qi "failed\|error\|clarification.*needed"; then
               if echo "$LAST_BOT_COMMENT" | grep -qi "clarification.*needed\|NEEDS_CLARIFICATION"; then

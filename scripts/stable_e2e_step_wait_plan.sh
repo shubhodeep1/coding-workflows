@@ -162,8 +162,10 @@ plan_wait_deadline_reached_exit() {
   # calls on the throttled token; the run is then "unknown". The flag is
   # set in this shell: RATE_LIMIT_BACKOFF only changes in the $(...)
   # subshells of the reads, so this shell never sees it.
+  # PLAN_POLL_READ_FAILED does the same for this poll's comments and
+  # status reads, which can fail after a successful label read.
   plan_deadline_run_id=""
-  if [ "${PLAN_LABELS_READ_FAILED:-0}" -eq 0 ]; then
+  if [ "${PLAN_LABELS_READ_FAILED:-0}" -eq 0 ] && [ "${PLAN_POLL_READ_FAILED:-0}" -eq 0 ]; then
     plan_deadline_run_id=$(capture_run_id "Plan")
   fi
   if [[ "$plan_deadline_run_id" =~ ^[0-9]+$ ]]; then
@@ -200,7 +202,9 @@ while true; do
     continue
   fi
 
-  COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100&direction=desc" || echo "[]")
+  # Same values as before; a failed read also sets PLAN_POLL_READ_FAILED.
+  PLAN_POLL_READ_FAILED=0
+  COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100&direction=desc" || { echo "[]"; exit 1; }) || PLAN_POLL_READ_FAILED=1
   COMMENT_COUNT=$(echo "${COMMENTS_JSON}" | jq 'length' 2>/dev/null || echo "0")
   # Track latest comment updated_at so progress comment edits reset the timer
   LATEST_COMMENT_UPDATED=$(echo "${COMMENTS_JSON}" | jq -r '[.[].updated_at] | sort | last // ""' 2>/dev/null || echo "")
@@ -216,7 +220,8 @@ while true; do
   # One page only: this runs every POLL_INTERVAL and is an activity
   # signal, so it keeps its single-call cost; the run-ID capture
   # at the success exits pages further (issue #4723).
-  PLAN_RUN_STATUS=$(latest_scoped_run_field "Plan" "status" 1 || echo "")
+  # Exit 1 is an unreadable page; exit 2 (full page, no match) is not.
+  PLAN_RUN_STATUS=$(latest_scoped_run_field "Plan" "status" 1) || { [ $? -ne 1 ] || PLAN_POLL_READ_FAILED=1; }
   if [ -z "$PLAN_RUN_STATUS" ] || [ "$PLAN_RUN_STATUS" = "null" ]; then
     PLAN_RUN_STATUS="unknown"
   fi

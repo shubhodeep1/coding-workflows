@@ -454,6 +454,20 @@ def test_plan_deadline_skips_run_lookup_after_failed_label_read() -> None:
 	assert not any("/comments" in call[1] for call in calls), calls
 
 
+def test_plan_deadline_skips_run_lookup_after_failed_status_read() -> None:
+	# Review of #11080: the label read succeeds but this poll's one-page status
+	# read cannot be read, so the deadline exit makes no retrying run lookup.
+	pages = [[_run(901, conclusion=None, status="in_progress")]]
+	rc, outputs, calls, log = _run_wait_plan(pages, "", extra_env={"E2E_PLAN_DEADLINE_EPOCH": "1000", "STUB_RUN_PAGE_FAILS": "1"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert re.search(r"E2E_PHASE_DEADLINE phase=plan outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+	# Only the status read's own attempts (at most 4) touched the runs list;
+	# capture_run_id would add up to 5 more lookups.
+	assert sum(1 for call in calls if "/actions/runs?" in call[1]) <= 4, calls
+
+
 def test_plan_success_exit_wins_over_past_deadline() -> None:
 	rc, outputs, _calls, log = _run_wait_plan([[_run(777)]], "ai:awaiting-approval", extra_env={"E2E_PLAN_DEADLINE_EPOCH": "1000"})
 	assert rc == 0, log
