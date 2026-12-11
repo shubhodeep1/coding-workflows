@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/forward-merge-stable-to-main.yml:295-348 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `_fmc_try_carry` stages the resolution (`git rm -q -f -- ${_fmc_path}` and `git add -- ${_fmc_file}`) before it checks `still_unmerged` / `commit_failed`. On the commit_failed path the fragments are therefore no longer unmerged in the index, and `CONFLICT_FILES=$(git diff --name-only --diff-filter=U ...)` at line 348 does not list them.\n  WHY: `conflict_files=` is written to GITHUB_OUTPUT as empty, and the fallback PR body (line 535) shows \"(none captured)\" instead of the fragment paths that conflicted. The only harm is lost diagnostics because `git merge --abort` still restores the tree; the reviewer rated it NIT, mapped here to low.\n- .github/workflows/forward-merge-stable-to-main.yml:197-200 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: When temp-directory creation fails, fragment carry is disabled (lines 197-200) and the merge-conflict path runs (lines 340-351), but the required per-fragment `FORWARD_MERGE_FRAGMENT_CARRY fragment=<path> outcome=fallback` log is never emitted.\n  WHY: If `mktemp` fails during a modify/delete fragment conflict, the workflow opens the existing fallback PR and logs only a warning, with no fragment path or carry outcome; the reviewer rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/forward-merge-stable-to-main.yml:_fmc_try_carry, lines 295-315 (\"git rm -q -f -- ${_fmc_path}\" and \"git add -- ${_fmc_file}\" run before the \"still_unmerged\" / \"commit_failed\" checks), and the conflict block at line 348 (CONFLICT_FILES=$(git diff --name-only --diff-filter=U ...)) | severity=NIT | confidence=3\n  PROBLEM: The resolution is staged before the commit is checked. When `git commit` fails (reason=commit_failed), the modify/delete fragments are no longer unmerged in the index, so line 348 returns nothing for them.\n  WHY: `conflict_files=` is written empty to GITHUB_OUTPUT and the fallback PR body (line 535) shows \"(none captured)\". The only harm is the missing diagnostics because `git merge --abort` still restores the tree. Suggested fix: capture the unmerged list before `git rm`, or run `git merge --abort` and redo the merge on this path.\n- .github/workflows/forward-merge-stable-to-main.yml:_fmc_try_carry rollback loop, line 283 (\"git checkout -q -- ${_fmc_file} 2>/dev/null || true\") | hardening_risk_score=1\n  PROBLEM: A failed restore is ignored silently, and the later \"git merge --abort || true\" (line 350) can then also fail on the dirty file.\n  WHY: The step exits 0 with a half-merged worktree and no signal. Suggested fix: replace \"|| true\" with \"|| echo \\\"::warning::fragment carry could not restore ${_fmc_file}\\\"\" (1 line).\n- .github/workflows/forward-merge-stable-to-main.yml:line 191 (mktemp -d for _fmc_dir) | hardening_risk_score=1\n  PROBLEM: Nothing removes the temp dir that holds the copied helpers and the base/main fragment copies.\n  WHY: The files accumulate on reused self-hosted runners. Suggested fix: add trap 'rm -rf \"${_fmc_dir}\"' EXIT after mktemp succeeds (1 line).\n- TASK_GAP: NONE. The reviewer confirmed that every deliverable in issue #11137 is present in the diff.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/forward-merge-stable-to-main.yml:Lines 197-200 disable fragment carry when temporary-directory creation fails; the merge-conflict path then runs at lines 340-351 | severity=NIT | confidence=4\n  PROBLEM: When carry is enabled but unavailable, the required per-fragment `FORWARD_MERGE_FRAGMENT_CARRY fragment=<path> outcome=fallback` log is not emitted.\n  WHY: If `mktemp` fails during a modify/delete fragment conflict, the workflow opens the existing fallback PR but logs only a warning, with no fragment path or carry outcome.\n- TASK_GAP: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/forward-merge-stable-to-main.yml:line 191 (mktemp -d for `_fmc_dir`), block lines 191-198 | hardening_risk_score=1\n  PROBLEM: The carry temp dir (copied helpers plus base/main fragment files) is never removed.\n  WHY: It accumulates on a reused self-hosted runner. Suggested fix: add `trap 'rm -rf \"${_fmc_dir}\"' EXIT` after a successful `mktemp -d` (1 line).\n- .github/workflows/forward-merge-stable-to-main.yml:line 283 (`git checkout -q -- \"${_fmc_file}\" 2>/dev/null || true`) | hardening_risk_score=1\n  PROBLEM: A failed rollback restore is swallowed silently, and the dirty worktree would then also make the caller's `git merge --abort` fail.\n  WHY: Nothing reports the failed restore. Impact is contained because the fallback PR is pushed from `refs/remotes/origin/stable:refs/heads/<BRANCH>` or committed `HEAD`. Suggested fix: print one `::warning::` naming the file on checkout failure (2 lines).\n- scripts/assemble_changelog.py:lines 750-752 (`Path(args.changelog).resolve()` for an explicit `--changelog`) vs the `is_symlink()` guard in `carry_fragment` (line ~565) | hardening_risk_score=1\n  PROBLEM: `.resolve()` collapses a symlinked explicit path, so the `changelog_missing` symlink guard cannot fire and `write_text` would follow the symlink.\n  WHY: This is inconsistent with the default path, where the guard works. It is latent because the forward-merge workflow never passes `--changelog`. Suggested fix: drop `.resolve()` on `args.changelog`, or re-check `is_symlink()` on the pre-resolve path (\u22643 lines).\n- TASK_GAP: NONE. All four tests the issue requires are present, along with the switch-off and sibling-rollback cases, the README row, the changelog fragment and the `agents.d/` fragment.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e8b0c14ed9f288e6beb6a9be076f823a7e7216fa9378484806b64433070242b8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11141,
+    "run_id": "48840361765",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48840361765",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211182333_c6f0b0547e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11141,
+    "run_id": "48840361765"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T18:23:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
