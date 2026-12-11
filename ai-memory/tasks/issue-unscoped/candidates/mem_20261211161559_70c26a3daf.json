@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAPI budget: +1 compare read, only on a due candidate carrying the new marker.\u201d The design specifies one REST call for `compare/<main>...<stable>`.\n  expected_change_site: `scripts/promote_main_cycle.sh`, `promote_cycle_retry_check`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The forward-merge path makes a branch-ref API read via `resolve_stable_branch_commit` at lines 910\u2013917 and calls that helper at line 2201, then makes a separate compare API read at line 2207. This adds two REST reads for a due candidate, not the specified one. (SEVERITY: NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both said they are not re-raising this item. Their reason: earlier rounds accepted the +2 reads as a recorded residual deviation, because the bare `stable` name resolves to the release tag.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Notes: all categories NONE; HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0.\n- Notes: no conflict markers in scripts/promote_main_cycle.sh or .github/workflows/promote-main-to-stable.yml.\n- Notes: promote_cycle_retry_check (lines 2070-2251) merges correctly:\n  - locals at lines 2073-2074\n  - marker order 2134 / 2137-2139 / 2143, 2155 / 2146-2153\n  - cap block 2158-2190\n  - forward-merge reads 2191-2227 run after the cap_reached return\n  - resolve_stable_branch_commit (lines 910-918); the `if !` is at line 2201, the compare at line 2207 and the dispatch gate at line 2223\n  - constants at line 426 and lines 434-435\n- Notes: the workflow marker steps (lines 204-236) run in the correct order. Forward-merge is at lines 224-226 and gate-busy at lines 234-236, both before `promote:` at line 238. The `if:` depends on stable_branch_diverged == 'true'.\n- Notes: the \"+1 compare read\" budget gap from pass 1 is deliberately not re-flagged. It was accepted as a recorded deviation, the +2 reads are needed for correctness, and test_retry_check_forward_merge_holds_without_dispatching covers it.\n- Notes: all issue deliverables are present. CI shows 0 failed and 0 incomplete check-runs on head e5a7070.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAPI budget: +1 compare read, only on a due candidate carrying the new marker.\u201d The design specifies one REST call for `compare/<main>...<stable>`.\n  Expected change site: `scripts/promote_main_cycle.sh`, `promote_cycle_retry_check`.\n  Evidence of absence: The forward-merge path makes a branch-ref API read via `resolve_stable_branch_commit` at lines 910\u2013917 and calls that helper at line 2201, then makes a separate compare API read at line 2207. This adds two REST reads for a due candidate, not the specified one.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Notes: all other categories NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Notes: all categories NONE; HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0.\n- Notes: verified scripts/promote_main_cycle.sh:2134-2227:\n  - the merged marker-check topology is coherent, and `rc_reason` is set on every path to the cap block\n  - lines 2073-2074 keep both sets of locals\n  - the forward-merge block (2191-2226) uses `resolve_stable_branch_commit` (line 910) and fails closed\n  - `.github/workflows/promote-main-to-stable.yml:224-226` carries the marker step correctly\n  - there are no conflict markers\n- Notes: no identifiers were renamed or removed, and the orchestrate_poll.yml step name is unchanged.\n- Notes: all deliverables are present. They are contract-tested in tests/test_orchestrate_poll_workflow_contract.py:891-892, and the case tests are at tests/test_promote_main_cycle.py:2394-2520.\n- Notes: the \"+1 compare read\" NIT was handled in earlier rounds as a residual and is not re-raised.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "01495ba2303f1014a90a1dea9eae1a6f44eda4738d5a80813e0c2451e5d7fcd1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10897,
+    "run_id": "48819243207",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48819243207",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211161559_70c26a3daf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10897,
+    "run_id": "48819243207"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T16:15:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
