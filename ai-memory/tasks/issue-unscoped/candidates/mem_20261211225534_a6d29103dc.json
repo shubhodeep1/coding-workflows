@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:2766-2770,3128-3135,3431-3455,3845-3904 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The 167 offloaded poll tests now run only on the runner's system Python 3.14 in tests-system-python, so they no longer run on the Python 3.12 that orchestrate-poll and the production poller (orchestrate_poll.yml:702-704) pin.\n  WHY: A change that works on 3.13+ but not on 3.12 would pass PR CI and break the production poller after merge. Reviewers rated this MAJOR. Opus also noted the tests now run twice on 3.14, because the System-Python shard step already collects all of tests/.\n- .github/workflows/ci.yml:3500-3533,3845-4016 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The offload step on legs 4, 10, 19 and 23 re-runs 167 poll tests that the \"System-Python test shard\" step already ran on the same interpreter.\n  WHY: Each leg spends about 4-5 extra minutes of its 30-minute budget with no added signal (rated NIT).\n- .github/workflows/ci.yml:2721-2726,3185-3190,3835-3844 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The header and offload-step comments and changelog.d/11155-poll-slice-offload.md present the move as equivalent, without disclosing that the moved tests change interpreter from 3.12 to 3.14.\n  WHY: The documentation misleads readers about coverage (rated NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:3845-4016 (with 2766-2769, 3431-3455, 3500-3533) | severity=high (MAJOR) | confidence=4\n  PROBLEM: The 167 offloaded tests no longer run on Python 3.12 in per-PR CI. They run only on system Python 3.14, and twice there, because the shard step already collects tests/test_orchestrate_poll_process.py.\n  WHY: A 3.13+-only change passes PR CI and breaks the 3.12 production poller. The suggested fix is to run the offload step on a 3.12 interpreter via setup-python with update-environment: false.\n- .github/workflows/ci.yml: offload step on legs 4, 10, 19, 23 vs lines 3500-3533 | severity=low (NIT) | confidence=4\n  PROBLEM: The offload step re-runs 167 poll tests that the System-Python shard step already ran on the same interpreter.\n  WHY: Each leg spends about 4-5 duplicate minutes of its 30-minute budget. This is the same root cause as the finding above.\n- HARDENING: tests/test_ci_poll_test_sharding.py, PollSliceOffload11155ContractTest. The offload step's shard/reap/judge block is a hand copy of the poll step's, and no test pins the two together. Suggested fix: compare the comment-stripped run bodies (about 8 lines). HARDENING_RISK_SCORE: 1\n- HARDENING: scripts/ci_poll_test_subsets.py, collect_test_names(). Duplicate top-level test names are listed twice. Suggested fix: raise SystemExit on duplicates (about 3 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:2766-2770,3127-3135,3845-3851 | severity=high (MAJOR) | confidence=4\n  PROBLEM: The offloaded poll tests run on the runner's /usr/bin/python3 (3.14), while the remaining poll tests run on Python 3.12. The production poll workflow also pins 3.12 (orchestrate_poll.yml:700-704).\n  WHY: A Python 3.12-specific failure in the offloaded subset can pass PR CI and appear only after merge.\n- HARDENING: tests/test_ci_poll_test_sharding.py, PollSliceOffload11155ContractTest.test_offload_step_judges_like_the_poll_step. The contract test does not keep the copied failure-judging block aligned with the poll step's. Suggested fix: compare the normalized sections (about 8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3845-3904 (with 2766-2769, 3128-3132, 3431-3455; orchestrate_poll.yml:702-704) | severity=high (MAJOR) | confidence=3\n  PROBLEM: The 167 offloaded poll tests lose their per-PR run on Python 3.12 and run only on 3.14. The remaining 837 tests keep their 3.12 run.\n  WHY: A 3.13+-only construct in the offloaded tests would pass PR CI and be caught only by the release gate (test-and-mark-stable.yml:2520-2522) after merge.\n- .github/workflows/ci.yml:2721-2726,3185-3190,3835-3844 and changelog.d/11155-poll-slice-offload.md | severity=low (NIT) | confidence=4\n  PROBLEM: The comments and changelog state that the move is equivalent, without disclosing the interpreter change from 3.12 to 3.14.\n  WHY: Documentation gap attached to the finding above.\n- HARDENING: tests/test_ci_poll_test_sharding.py, PollSliceOffload11155ContractTest. No test pins the claim that the offload step is a copy of the poll step's shard/reap/judge block (ci.yml:3858-3859). Suggested fix: compare the comment-stripped run bodies (about 8 lines).\n- HARDENING: scripts/ci_poll_test_subsets.py, collect_test_names(). Duplicate test names are collected twice. Suggested fix: raise SystemExit on duplicates (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "58fc7902a9d7e2d7b80e05d7d387c21cb81a139e575dc273b77ccfb204afd00f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11159,
+    "run_id": "48890525817",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48890525817",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211225534_a6d29103dc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11159,
+    "run_id": "48890525817"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T22:55:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
