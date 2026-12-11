@@ -4580,6 +4580,7 @@ jobs:
           CLARIFY_NEG_PLANNING_SEEN_AT=0
           CLARIFY_NEG_CREDIT_MAX_SECS=600
           CLARIFY_NEG_SLOW_POLL_SECS=60
+          CLARIFY_NEG_CAPPED_QUEUED_SECS=""
           while :; do
             CLARIFY_NEG_HARD_DEADLINE=$(( DEADLINE + CLARIFY_NEG_CREDIT_MAX_SECS + CLARIFY_PERSIST_REQUIRED_SECS + 15 ))
             CLARIFY_NEG_STRETCH_MAX=$(( CLARIFY_NEG_HARD_DEADLINE + CLARIFY_NEG_SLOW_POLL_SECS ))
@@ -4613,12 +4614,22 @@ jobs:
                   exit 0
                 fi
                 [ "${CNW_RC}" = "0" ] || break
+                # The helper's own reads can wait out a rate-limit reset: take a
+                # fresh clock reading so the cap check below and this poll's
+                # credit are measured from after them.
+                CLARIFY_NEG_NOW=$(date +%s)
                 # A slow read that spans the runner-wait cap can return after the
                 # job started late; keep the started budget inside the window
-                # timeout-minutes holds (issue time + cap + 60 s + 1,500 s).
+                # timeout-minutes holds (issue time + cap + 60 s + 1,500 s). A
+                # cut means the job queued past the cap, so a wait that then ends
+                # without a verdict is reported as a runner wait (see below).
                 if [[ "${CREATED_AFTER_EPOCH:-}" =~ ^[0-9]+$ ]]; then
                   CLARIFY_NEG_DEADLINE_CAP=$(( CREATED_AFTER_EPOCH + CNW_MAX_RUNNER_WAIT + 60 + CNW_BUDGET_SECS ))
-                  [ "${DEADLINE}" -le "${CLARIFY_NEG_DEADLINE_CAP}" ] || DEADLINE=${CLARIFY_NEG_DEADLINE_CAP}
+                  if [ "${DEADLINE}" -gt "${CLARIFY_NEG_DEADLINE_CAP}" ]; then
+                    CLARIFY_NEG_CAPPED_QUEUED_SECS=$(( DEADLINE - CNW_BUDGET_SECS - CREATED_AFTER_EPOCH ))
+                    DEADLINE=${CLARIFY_NEG_DEADLINE_CAP}
+                    echo "CLARIFY_NEGATIVE_WAIT outcome=started_budget_capped queued_secs=${CLARIFY_NEG_CAPPED_QUEUED_SECS} remaining_secs=$(( DEADLINE > CLARIFY_NEG_NOW ? DEADLINE - CLARIFY_NEG_NOW : 0 ))"
+                  fi
                   [ "${CLARIFY_NEG_NOW}" -lt "${DEADLINE}" ] || break
                 fi
                 # The helper set a new DEADLINE (runner-wait step or
@@ -4720,6 +4731,15 @@ jobs:
           if [ "${CLARIFY_FIRST_SEEN}" != "0" ] || [ "${PLANNING_FIRST_SEEN}" != "0" ]; then
             echo "::error::Clarify applied a label but its confirmation could not finish before the hard ceiling"
             exit 1
+          fi
+          # The started budget was cut because the clarify job got its runner
+          # past the cap: report the runner wait like the rc=3 branch does, so
+          # the gate's runner-wait stop classifies it the same way.
+          if [[ "${CLARIFY_NEG_CAPPED_QUEUED_SECS}" =~ ^[0-9]+$ ]]; then
+            echo "CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=${CLARIFY_NEG_CAPPED_QUEUED_SECS} cap_secs=${CNW_MAX_RUNNER_WAIT}"
+            echo "runner_wait=true" >> "$GITHUB_OUTPUT"
+            echo "runner_wait_secs=${CLARIFY_NEG_CAPPED_QUEUED_SECS}" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "::error::Clarify did not act on the under-specified issue within timeout"
           exit 1

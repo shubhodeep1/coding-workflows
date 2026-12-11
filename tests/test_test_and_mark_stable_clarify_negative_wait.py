@@ -359,6 +359,11 @@ gh_api_retry() {
         printf '%s\n' "$STUB_LABELS"
       fi
       return 0 ;;
+    */actions/runs/*/jobs*)
+      if [ -n "${STUB_HELPER_SLOW_AT:-}" ] && [ ! -e "${CLOCK_FILE}.hslow" ] && [ "$(<"$CLOCK_FILE")" -ge $(( STUB_BASE + STUB_HELPER_SLOW_AT )) ]; then
+        : > "${CLOCK_FILE}.hslow"
+        printf '%s\n' "$(( $(<"$CLOCK_FILE") + STUB_HELPER_SLOW_SECS ))" > "$CLOCK_FILE"
+      fi ;;
   esac
   gh api "$@"
 }
@@ -430,6 +435,7 @@ class ClarifyNegativeRunnerWaitTest(unittest.TestCase):
 	def _run_body(self, body: str, state: dict, cwd: Path = RW_REPO_ROOT, **extra: str) -> subprocess.CompletedProcess:
 		self.clock.write_text(str(RW_BASE + 10), encoding="utf-8")
 		(self.tmp / "clock.slow").unlink(missing_ok=True)
+		(self.tmp / "clock.hslow").unlink(missing_ok=True)
 		self.state_file.write_text(json.dumps({"base": RW_BASE, **state}), encoding="utf-8")
 		labels = state.get("labels") or []
 		assert len(labels) <= 1, labels
@@ -575,14 +581,40 @@ class ClarifyNegativeRunnerWaitTest(unittest.TestCase):
 		# A 1,200 s read starts just before the 2700 s runner-wait cap and the
 		# job starts during it (at +3500). The helper's started_at + 1500 is
 		# capped at issue time + 2700 + 60 + 1500, the window timeout-minutes
-		# holds, so the step still ends with its own verdict.
+		# holds. The job queued past the cap, so a wait that ends without a
+		# verdict is a runner wait, as when a read sees it still queued.
 		result = self._wait({"job_start": 3500}, STUB_SLOW_AT="2690", STUB_SLOW_SECS="1200")
+		out = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 0, out)
+		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=started_budget ")
+		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=started_budget_capped queued_secs=3500 remaining_secs=[0-9]+$")
+		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=3500 cap_secs=2700$")
+		self.assertNotIn(RW_TIMEOUT_ERROR, out)
+		self.assertEqual(self._outputs(), ["runner_wait=true", "runner_wait_secs=3500"])
+		self.assertGreaterEqual(self._now(), RW_BASE + 2700 + 60 + 1500)
+		self.assertLess(self._now(), RW_BASE + 2700 + 60 + 1500 + 30)
+
+	def test_slow_helper_read_does_not_earn_credit(self) -> None:
+		# The helper's jobs read sits in a 1,700 s reset wait and sees the job
+		# started at +2750, so started_at + 1500 has already passed when it
+		# returns. The step must stop on a fresh clock reading, not keep
+		# polling and earn credit for the helper's read.
+		result = self._wait({"job_start": 2750}, STUB_HELPER_SLOW_AT="2700", STUB_HELPER_SLOW_SECS="1700")
 		out = result.stdout + result.stderr
 		self.assertEqual(result.returncode, 1, out)
 		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=started_budget ")
+		self.assertNotIn("deadline extended by", out)
 		self.assertEqual(out.strip().splitlines()[-1], RW_TIMEOUT_ERROR)
-		self.assertGreaterEqual(self._now(), RW_BASE + 2700 + 60 + 1500)
-		self.assertLess(self._now(), RW_BASE + 2700 + 60 + 1500 + 30)
+		self.assertLess(self._now(), RW_BASE + 2700 + 1700 + 60)
+
+	def test_capped_budget_still_takes_a_label_verdict(self) -> None:
+		# The cut keeps label verdicts: a label inside the capped window passes.
+		result = self._wait({"job_start": 3500, "labels": [[4000, "ai:awaiting-clarification"]]}, STUB_SLOW_AT="2690", STUB_SLOW_SECS="1200")
+		out = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 0, out)
+		self.assertIn("outcome=started_budget_capped", out)
+		self.assertIn("✓ Clarify correctly rejected the under-specified task", out)
+		self.assertEqual(self._outputs(), [])
 
 	def test_read_failures_and_missing_helper_keep_the_1500s_deadline(self) -> None:
 		cases = (
