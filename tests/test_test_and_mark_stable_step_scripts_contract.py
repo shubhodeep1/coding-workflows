@@ -462,7 +462,10 @@ def test_review_timeout_inventory_step_follows_wait_review() -> None:
 	"""Issue #9418: the timeout inventory runs right after Phase 4."""
 	names = [s["name"] for s in _e2e_steps(_raw())]
 	idx = names.index(WAIT_REVIEW_STEP)
-	assert names[idx + 1] == TIMEOUT_INV_STEP
+	# Issue #10924: the runner-wait marker step sits between them; it fails
+	# the job, so the failure()-gated inventory still runs after it.
+	assert names[idx + 1] == "RUNNER_WAIT_ONLY: e2e review run got no runner"
+	assert names[idx + 2] == TIMEOUT_INV_STEP
 	assert names.index(TIMEOUT_INV_STEP) < names.index("Phase 4c: Soft-error analyser (review_autofix)")
 
 
