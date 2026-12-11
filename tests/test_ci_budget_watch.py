@@ -1183,7 +1183,11 @@ def test_cooldown_other_leg_reads_the_job_after_the_findings_own_marker() -> Non
 	other = cbw.marker("job_duration", "tests-system-python") + "\n" + str(cbw.budget_job_marker("tests-system-python (24)"))
 	quoted_same = cbw.marker("job_duration", "tests-other") + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))
 	other_leg = {"number": 11089, "closed_at": "2026-12-11T01:53:00Z", "body": quoted_same + "\n\n" + other}
-	assert cbw.cooldown_other_leg([other_leg], finding, cooldown_days=7, now=now) == 11089
+	# The finding's own marker is not the first line, so the edited body keeps the cooldown.
+	assert cbw.cooldown_other_leg([other_leg], finding, cooldown_days=7, now=now) is None
+	# The same pair as the body's first line, with another finding's pair quoted after it, is bypassed.
+	other_first = {"number": 11089, "closed_at": "2026-12-11T01:53:00Z", "body": other + "\n\n" + quoted_same}
+	assert cbw.cooldown_other_leg([other_first], finding, cooldown_days=7, now=now) == 11089
 	# A legacy same-leg body with another finding's pair quoted after its text keeps the cooldown.
 	legacy_own = cbw.marker("job_duration", "tests-system-python") + "\nCI job `tests-system-python (25)` in `.github/workflows/ci.yml` took 23m00s"
 	legacy_same = {"number": 11090, "closed_at": "2026-12-11T01:53:00Z", "body": legacy_own + "\n\n" + quoted}
@@ -1198,6 +1202,8 @@ def test_cooldown_other_leg_fails_closed_on_an_ambiguous_edited_body() -> None:
 	quoted_legacy = v1 + "\nOpened.\n\n> CI job `tests-system-python (24)` in `.github/workflows/ci.yml` quoted\n\nCI job `tests-system-python (25)` in `.github/workflows/ci.yml` took 23m00s"
 	# A quoted copy of the finding's own marker pair (another leg) before the issue's own pair.
 	quoted_marker = v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (24)")) + "\n\n" + v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))
-	for body in (quoted_legacy, quoted_marker):
+	# The finding's marker quoted once mid-body (not the first line), then another leg's job marker.
+	quoted_once = "Edited note.\n" + v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (24)")) + "\nCI job `tests-system-python (25)` in `.github/workflows/ci.yml` took 23m00s"
+	for body in (quoted_legacy, quoted_marker, quoted_once):
 		issue = {"number": 11091, "closed_at": "2026-12-11T01:53:00Z", "body": body}
 		assert cbw.cooldown_other_leg([issue], finding, cooldown_days=7, now=now) is None, body

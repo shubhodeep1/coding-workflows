@@ -683,9 +683,11 @@ def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, coo
 		# job marker counts only directly after that marker (`.match` on the
 		# tail), so a pair quoted later cannot override the legacy text. An
 		# ambiguous edited body keeps the cooldown: one that repeats this
-		# finding's marker, or whose legacy text names more than one job.
+		# finding's marker, does not start with it (`issue_body` always writes
+		# it as the first line, so a marker quoted later is not the issue's
+		# own), or whose legacy text names more than one job.
 		closed_body = str(issue.get("body") or "")
-		if closed_body.count(wanted) != 1:
+		if closed_body.count(wanted) != 1 or not closed_body.startswith(wanted):
 			return None
 		closed_tail = closed_body[closed_body.find(wanted):]
 		tail_match = _BUDGET_JOB_MARKER_RE.match(closed_tail)
