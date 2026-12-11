@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"API budget (\u00a715): +1 compare read, only on a due candidate carrying the new marker.\" and the matching design note \"+1 compare read for that candidate\".\n  expected_change_site: .github/workflows/orchestrate_poll.yml, the PR-added comment above the \"Retry a promote cycle skipped for a long runner wait\" step (line 2659).\n  confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: The comment at orchestrate_poll.yml:2659 still says \"+1 compare read for that candidate\". The code makes 2 reads per due candidate: the branch ref read in `resolve_stable_branch_commit` (scripts/promote_main_cycle.sh:2201) and the compare read (line 2207). The script header (lines 2054-2055, \"+2 calls\"), the agents.d fragment and the changelog fragment all state the correct +2. The +2 is a documented, justified deviation, so the fix is a one-line comment correction, not a code change. Prior autofix runs deferred it. (Opposing view: anthropic_claude-opus-5_5 chose not to re-raise this item, because the bare name `stable` resolves to the release tag and a single compare would dispatch in the incident case, which test_retry_check_forward_merge_holds_without_dispatching covers.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"API budget (\u00a715): +1 compare read, only on a due candidate carrying the new marker.\" and the matching design note \"+1 compare read for that candidate\".\n  Expected change site: .github/workflows/orchestrate_poll.yml, the PR-added comment above the \"Retry a promote cycle skipped for a long runner wait\" step (line 2659).\n  Evidence of absence: The comment at orchestrate_poll.yml:2659 still states \"+1 compare read for that candidate\", but the delivered implementation costs 2 reads per due candidate \u2014 the branch ref read in `resolve_stable_branch_commit` (scripts/promote_main_cycle.sh:2201) plus the compare read (line 2207). The script header (lines 2054-2055, \"+2 calls\"), the agents.d fragment and the changelog fragment document the correct +2; only this comment keeps the stale \"+1\". The +2 is a documented, justified deviation, so the fix is a one-line comment correction. Prior autofix runs deferred it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "742b0419dcaedab4c9eba8583eaebf95cd7dd52d7c7d2c4447e8091fd1184396",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10897,
+    "run_id": "48717112607",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48717112607",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211051243_fe7ed54982",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10897,
+    "run_id": "48717112607"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T05:12:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
