@@ -165,6 +165,11 @@
 #                                   makes a selected sharded file run the full
 #                                   suite (sharded_test_selected) again
 #                                   instead of routing it to its owner job.
+#   CI_MAIN_DELTA_ROUTING_SUPPORTED default false; ci.yml's select step sets
+#                                   the literal `true`. Anything else keeps the
+#                                   selection_invalid (Worker test) and
+#                                   sharded_test_selected fallbacks, for a
+#                                   ci.yml without the issue #11094 wiring.
 #   CI_MAIN_DELTA_WORKER_TOOLS      run-worker-tests input (comma list; empty
 #                                   or invalid fails the step).
 #   GITHUB_STEP_SUMMARY             job summary for CI_MAIN_DELTA_SUMMARY
@@ -364,6 +369,13 @@ ci_main_delta_select()
 	local changed_file selection_file selected_file list_file selected_path
 	# Issue #11094: Worker tests and owner jobs of sharded files.
 	local sharded_files_enabled="${MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED:-true}"
+	# Capability marker: only a ci.yml whose select step sets it to the
+	# literal `true` has the main_delta_worker step, the owner-job `if:` arms
+	# and lint's delta_owner_jobs check. PR-delta final CI runs the head
+	# branch's ci.yml with the merge ref's script, so an older ci.yml (no
+	# marker) keeps the selection_invalid / sharded_test_selected fallbacks
+	# instead of dropping tests that it would then run nowhere (fail closed).
+	local routing_supported="${CI_MAIN_DELTA_ROUTING_SUPPORTED:-false}"
 	local worker_tool="" worker_test_count=0 worker_tools_value="none" owner_job="" owner_jobs_value="none"
 	local -a selected=() worker_tools=() owner_jobs=() unsharded_selected=()
 	local -A seen=() worker_tool_seen=() owner_job_seen=()
@@ -529,7 +541,7 @@ ci_main_delta_select()
 			if ! ci_main_delta_path_ok "${selected_path}"; then
 				# Issue #11094: an allowlisted Worker vitest file runs in this
 				# job (run-worker-tests); anything else stays fail closed.
-				if ! worker_tool="$(ci_main_delta_worker_tool "${selected_path}")"; then
+				if [ "${routing_supported}" != "true" ] || ! worker_tool="$(ci_main_delta_worker_tool "${selected_path}")"; then
 					rm -rf "${work_dir}"
 					ci_main_delta_full select selection_invalid
 					return 0
@@ -554,7 +566,7 @@ ci_main_delta_select()
 	# Issue #11094: a sharded file leaves the list and its owner job runs it,
 	# split the way the full suite splits it. Switched off (literal `false`)
 	# the file stays and the sharded_test_selected check below applies.
-	if [ "${sharded_files_enabled}" != "false" ]; then
+	if [ "${sharded_files_enabled}" != "false" ] && [ "${routing_supported}" = "true" ]; then
 		unsharded_selected=()
 		for selected_path in "${selected[@]}"; do
 			if owner_job="$(ci_main_delta_sharded_job "${selected_path}")"; then

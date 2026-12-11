@@ -247,7 +247,8 @@ class Repo:
 
 	def run(self, mode: str, **env: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
 		self.output.write_text("", encoding="utf-8")
-		full = {**self.env, "CI_MAIN_DELTA_HEAD_SHA": self.git("rev-parse", "HEAD"), **env}
+		# ci.yml's select step sets the issue #11094 capability marker.
+		full = {**self.env, "CI_MAIN_DELTA_HEAD_SHA": self.git("rev-parse", "HEAD"), "CI_MAIN_DELTA_ROUTING_SUPPORTED": "true", **env}
 		proc = subprocess.run(["bash", "scripts/ci_main_delta.sh", mode], cwd=self.root, env=full, capture_output=True, text=True, timeout=300)
 		outputs: dict[str, str] = {}
 		for line in self.output.read_text(encoding="utf-8").splitlines():
@@ -1270,6 +1271,21 @@ def test_sharded_file_routes_to_its_owner_job(repo: Repo, sharded: str) -> None:
 	assert "CI_MAIN_DELTA_SUMMARY outcome=full reason=sharded_test_selected" in proc.stdout
 
 
+@pytest.mark.parametrize("marker", ["", "false", "1"])
+def test_without_the_routing_marker_the_fallbacks_stay(repo: Repo, marker: str) -> None:
+	# An older ci.yml (PR-delta final CI runs the head branch's copy) has no
+	# Worker step, owner `if:` arms or owner check in lint: full suite.
+	_worker_files(repo, BROKER_TEST)
+	repo.commit("push", files={"src/a.sh": "echo 1\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=BROKER_TEST, CI_MAIN_DELTA_ROUTING_SUPPORTED=marker)
+	assert outputs == {"full_required": "true"}, proc.stdout
+	assert "reason=selection_invalid " in _terminal(proc)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA="tests/test_orchestrate_poll_process.py", CI_MAIN_DELTA_ROUTING_SUPPORTED=marker)
+	assert outputs == {"full_required": "true"}, proc.stdout
+	assert "reason=sharded_test_selected " in _terminal(proc)
+
+
 def test_every_sharded_file_routes_once_per_owner_job(repo: Repo) -> None:
 	repo.commit("push", files={"src/a.sh": "echo 1\n"})
 	repo.runs(_run(repo.base))
@@ -1386,12 +1402,14 @@ def test_delta_job_worker_and_owner_wiring() -> None:
 	steps = {step.get("name"): step for step in job["steps"]}
 	select = steps["Select the delta tests"]
 	assert select["env"]["MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED"] == "${{ vars.MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED || 'true' }}"
+	assert select["env"]["CI_MAIN_DELTA_ROUTING_SUPPORTED"] == "true"
 	worker_if = "steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.worker_tests == 'true'"
 	node = steps["Set up Node 22 for the delta Worker tests"]
 	assert node["if"] == worker_if
 	assert node["uses"].startswith("actions/setup-node@") and node["with"]["node-version"] == "22"
 	worker = steps["Run the delta Worker tests (vitest)"]
 	assert worker["id"] == "main_delta_worker"
+	assert worker["timeout-minutes"] == 8
 	assert worker["if"] == worker_if
 	assert worker["run"] == "bash scripts/ci_main_delta.sh run-worker-tests"
 	assert worker["env"] == {

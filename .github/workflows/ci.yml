@@ -6259,6 +6259,10 @@ jobs:
           # that already splits it (delta_owner_jobs); `false` runs the full
           # suite for it instead (sharded_test_selected), as before.
           MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED: ${{ vars.MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED || 'true' }}
+          # Issue #11094: tells the script this ci.yml runs Worker tests and
+          # owner jobs; without it (an older head-branch ci.yml in PR-delta
+          # final CI) select keeps the full-suite fallbacks.
+          CI_MAIN_DELTA_ROUTING_SUPPORTED: "true"
         run: bash scripts/ci_main_delta.sh select
 
       # Issue #11094: a selection with tools/<tool>/test/*.test.ts files runs
@@ -6277,6 +6281,8 @@ jobs:
       - name: Run the delta Worker tests (vitest)
         id: main_delta_worker
         if: steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.worker_tests == 'true'
+        # A hung `npm ci` or vitest run fails here, not at the job timeout.
+        timeout-minutes: 8
         env:
           CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
           CI_MAIN_DELTA_WORKER_TOOLS: ${{ steps.main_delta_select.outputs.worker_tools }}
