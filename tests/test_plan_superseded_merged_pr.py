@@ -487,6 +487,12 @@ def test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase():
 		("No work beyond the retry wrapper", "plan"),
 		("Build nothing except the retry wrapper, and close this issue as not planned", "plan"),
 		("Build nothing here except the guard", "plan"),
+		# The close branch must not accept an option that also asks for work.
+		("Close this issue as not planned and implement the retry wrapper", "plan"),
+		("Close this issue as not planned, then add a follow-up check", "plan"),
+		("Implement the retry wrapper and close this issue as not planned", "plan"),
+		("Close this issue as not planned and open a new one", "not_planned"),
+		("Already delivered by PR 123; close this issue as not planned", "not_planned"),
 		("Keep it. Build nothing and close this issue as not planned", "not_planned"),
 		("No work needed; close this issue as not planned", "not_planned"),
 		("Do nothing.", "not_planned"),

@@ -454,6 +454,17 @@ NO_WORK_NEGATED_RE = re.compile(
 	r"(?:build\s+nothing|clos(?:e|es|ing)\b|no\s+work\b)",
 	re.IGNORECASE,
 )
+# Review of #11134: the "close ... as not planned" branch has no clause-end
+# check, so an option that also asks for work ("Close this issue as not
+# planned and implement the retry wrapper", or "Implement X and close this
+# issue as not planned") would qualify. Refuse any imperative work verb
+# anywhere in the option, except inside a "build/implement nothing" phrase.
+# Past forms ("already delivered") describe existing state and stay allowed;
+# "open a new one" is not a work verb, so that option still qualifies.
+NO_WORK_ASKS_FOR_WORK_RE = re.compile(
+	r"\b(?:implement|build|add|fix|ship|deliver|re-?deliver|write|create|refactor)(?:s|es|ing)?\b(?!\s+nothing\b)",
+	re.IGNORECASE,
+)
 
 
 def _comments_from_text(text: str) -> list[dict]:
@@ -612,7 +623,7 @@ def not_planned_decision(output_text: str, comments: object, meta: object, pipel
 		return done("auto_not_recommended")
 	option_text = str(option.get("text") or "")
 	if (not NO_WORK_RE.search(option_text) or NO_WORK_NEGATED_RE.search(option_text)
-		or NO_WORK_QUALIFIED_RE.search(option_text)):
+		or NO_WORK_QUALIFIED_RE.search(option_text) or NO_WORK_ASKS_FOR_WORK_RE.search(option_text)):
 		return done("option_not_no_work")
 	answer_id = answer.get("id")
 	if isinstance(answer_id, bool) or not isinstance(answer_id, int) or answer_id <= 0:
