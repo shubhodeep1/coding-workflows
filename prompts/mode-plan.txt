@@ -147,8 +147,7 @@ Rules:
   `BLOCKED: scope-too-large; estimate=<N> minutes; recommend splitting into sequential sub-issues`.
   Practical >60-min signals: >10 files touched, multiple new MongoDB
   collections + contracts + indexes, broad cross-cutting refactors, or one
-  feature that needs a new write path AND a new read path AND a new
-  background worker.
+  feature that needs a new write path AND a new read path AND a new background worker.
 - Boil the Lake forcing question: if shipping the complete implementation
   costs ≤30 LOC more and ≤10 minutes more than the shortcut, and neither
   option adds a new dependency nor a new external interface, pick the

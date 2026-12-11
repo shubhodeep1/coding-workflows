@@ -2850,11 +2850,22 @@ jobs:
           option="$(field option | tr -cd 'A-Z' | cut -c1-1)"
           source_kind="$(field answer_source | tr -cd 'a-z')"
           marker="<!-- ai:plan-not-planned:v1 question=${question} option=${option} -->"
-          comment="present"
-          # Dedupe on a marker the pipeline login wrote (the paginated
-          # comments file may hold several JSON arrays back to back).
-          if ! python3 -I -B -c '
-          import json, sys
+          answer_id="$(field answer_id | tr -cd '0-9' | cut -c1-20)"
+          [ -n "${answer_id}" ] || skip classifier_failed
+          # Freshness (#11134 review): the classifier read the snapshot taken
+          # before planning, and a newer /answer may have landed since. §14:
+          # "Fetch issue comments" is the only other comments read and it runs
+          # before the planner; this one paginated re-read runs only on the
+          # not_planned close path. A failed read closes nothing (fail closed).
+          fresh_comments="${RUNTIME_DIR}/plan_not_planned_comments.json"
+          if ! gh_retry gh api --paginate "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${fresh_comments}" 2>/dev/null; then
+            skip comments_refresh_failed
+          fi
+          # Prints "superseded" when the newest /answer is not the one the
+          # classifier used, else "present"/"absent" for a marker the pipeline
+          # login wrote (the paginated output may hold several JSON arrays).
+          fresh_state="$(python3 -I -B -c '
+          import json, re, sys
           text = open(sys.argv[1], encoding="utf-8").read()
           decoder, pos, comments = json.JSONDecoder(), 0, []
           while True:
@@ -2864,26 +2875,29 @@ jobs:
                   break
               page, pos = decoder.raw_decode(text, pos)
               comments.extend(page if isinstance(page, list) else [])
-          found = any(isinstance(c, dict) and (c.get("user") or {}).get("login") == sys.argv[2]
-              and sys.argv[3] in (c.get("body") or "") for c in comments)
-          sys.exit(0 if found else 1)
-          ' "${ISSUE_COMMENTS_FILE}" "${login}" "${marker}" >/dev/null 2>&1; then
-            comment_file="${RUNTIME_DIR}/plan_not_planned_comment.md"
-            field comment_body > "${comment_file}"
-            if ! grep -qF -- "${marker}" "${comment_file}" || \
-              ! gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="$(cat "${comment_file}")" >/dev/null; then
-              out "outcome=failed"
-              out "note=Not-planned close skipped: comment_failed"
-              log "question=${question} option=${option} source=${source_kind} outcome=plan reason=comment_failed"
-              exit 0
-            fi
-            comment="posted"
-          fi
+          comments = [c for c in comments if isinstance(c, dict)]
+          comments.sort(key=lambda c: str(c.get("created_at") or ""))
+          answers = [c for c in comments if re.match(r"\s*/answer\b", c.get("body") or "")]
+          if not answers or str(answers[-1].get("id")) != sys.argv[4]:
+              print("superseded")
+          elif any((c.get("user") or {}).get("login") == sys.argv[2] and sys.argv[3] in (c.get("body") or "") for c in comments):
+              print("present")
+          else:
+              print("absent")
+          ' "${fresh_comments}" "${login}" "${marker}" "${answer_id}" 2>/dev/null)" || fresh_state=""
+          case "${fresh_state}" in
+            present|absent) ;;
+            superseded) skip answer_superseded ;;
+            *) skip comments_refresh_failed ;;
+          esac
           # Write order (#11134 D5): decision label, then close, then the
           # ai:closed swap, so an open issue never carries ai:closed and a
-          # failed decision label closes nothing.
+          # failed decision label closes nothing. The "Closed as not planned"
+          # comment goes last, so an issue left open never carries it.
           label_state="applied"
           close_state="done"
+          closed_label_state="applied"
+          comment="present"
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh" 2>/dev/null || true
           if type ensure_label_exists >/dev/null 2>&1; then
             ensure_label_exists "ai:not-planned-decision" "${REPO_SLUG}" || true
@@ -2902,9 +2916,25 @@ jobs:
             --remove-label 'ai:awaiting-approval' \
             --remove-label 'ai:blocked' \
             --remove-label 'ai:waiting-on-dependency' >/dev/null 2>&1; then
-            echo "::warning::Issue #${ISSUE_NUMBER} was closed as not planned, but the ai:closed label swap failed."
+            # A failed remove also drops the bundled add; the poller needs
+            # ai:closed to count this close as finished, so add it on its own.
+            if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --add-label 'ai:closed' >/dev/null 2>&1; then
+              closed_label_state="failed"
+            fi
+            echo "::warning::Issue #${ISSUE_NUMBER} was closed as not planned, but the ai:closed label swap failed (ai:closed=${closed_label_state})."
           fi
-          log "question=${question} option=${option} source=${source_kind} outcome=not_planned label=${label_state} close=${close_state} comment=${comment}"
+          if [ "${label_state}" = "applied" ] && [ "${close_state}" = "done" ] && [ "${fresh_state}" = "absent" ]; then
+            comment_file="${RUNTIME_DIR}/plan_not_planned_comment.md"
+            field comment_body > "${comment_file}"
+            if grep -qF -- "${marker}" "${comment_file}" && \
+              gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="$(cat "${comment_file}")" >/dev/null; then
+              comment="posted"
+            else
+              comment="failed"
+              echo "::warning::Issue #${ISSUE_NUMBER} was closed as not planned, but its explanation comment could not be posted."
+            fi
+          fi
+          log "question=${question} option=${option} source=${source_kind} outcome=not_planned label=${label_state} close=${close_state} comment=${comment} closed_label=${closed_label_state}"
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" 2>/dev/null || true
           if [ "${label_state}" = "failed" ] || [ "${close_state}" != "done" ]; then
             out "outcome=failed"
@@ -2918,9 +2948,15 @@ jobs:
           if [ -n "${PLAN_PROGRESS_COMMENT_ID:-}" ]; then
             gh_retry gh api -X DELETE "repos/${REPO_SLUG}/issues/comments/${PLAN_PROGRESS_COMMENT_ID}" >/dev/null 2>&1 || true
           fi
+          # The issue is closed either way, so "Handle blocked planning output"
+          # must not post on it; a missing ai:closed or comment pages a person.
           out "outcome=closed"
           if type tg_send_tracked >/dev/null 2>&1; then
-            tg_send_tracked "${ISSUE_NUMBER}" "Closed #${ISSUE_NUMBER} as not planned: the answered decision (${question}=${option}, ${source_kind} answer) is to build nothing." "DEBUG" || true
+            if [ "${closed_label_state}" = "failed" ] || [ "${comment}" = "failed" ]; then
+              tg_send_tracked "${ISSUE_NUMBER}" "Closed #${ISSUE_NUMBER} as not planned (${question}=${option}), but ai:closed=${closed_label_state} comment=${comment}. Add ai:closed by hand if it is missing, or the orchestrator counts the item as failed."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+            else
+              tg_send_tracked "${ISSUE_NUMBER}" "Closed #${ISSUE_NUMBER} as not planned: the answered decision (${question}=${option}, ${source_kind} answer) is to build nothing." "DEBUG" || true
+            fi
           fi
 
       - name: Handle blocked planning output

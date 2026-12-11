@@ -467,3 +467,32 @@ def test_not_planned_cli_reads_paginated_comments(tmp_path):
 	assert proc.returncode == 0, proc.stderr
 	assert json.loads(out.read_text())["outcome"] == "not_planned"
 	assert "PLAN_SUPERSEDED_MERGED_PR not-planned outcome=not_planned reason=- question=Q1 option=A source=auto" in proc.stderr
+
+
+def test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase():
+	# Review of #11134: substring matches ("no workaround", "is not planned")
+	# and negated forms never count as a no-work option.
+	for option_text, expected in (
+		("Add retry; no workaround exists", "plan"),
+		("Use the existing workflow, no workers needed", "plan"),
+		("Implement now; a v2 redesign is not planned", "plan"),
+		("Do not close this as not planned; implement the requested fix", "plan"),
+		("Keep it. Build nothing and close this issue as not planned", "not_planned"),
+	):
+		questions = NP_QUESTIONS.replace(
+			"Keep the decision. Build nothing here and close this issue as not planned", option_text, 1)
+		thread = np_thread()
+		thread[0] = dict(thread[0], body=questions)
+		result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == expected, (option_text, result)
+		if expected == "plan":
+			assert result["reason"] == "option_not_no_work", (option_text, result)
+
+
+def test_not_planned_reports_the_answer_id_and_refuses_without_one():
+	result = psm.not_planned_decision(NP_OUTPUT, np_thread(), np_meta(), PIPELINE, REPO)
+	assert result["answer_id"] == "12"
+	thread = np_thread()
+	thread[1] = {key: value for key, value in thread[1].items() if key != "id"}
+	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "answer_id_missing")
