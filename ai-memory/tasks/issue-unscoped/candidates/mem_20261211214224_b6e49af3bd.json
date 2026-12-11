@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Separate PRs added a retry after a gate-busy result, a forward-merge retry, and e2e wait deadlines for the plan and implement steps. When changing promotion or e2e logic, bound every wait, make retries idempotent, and extend `test_promote_main_cycle.py` and the stable e2e wait tests.",
+  "fingerprint": "8dd5fad327632ff671080680c518b5d1302389136109f5c443aad2574e262f70",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48880564701",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48880564701",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10886",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10963",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11097",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11111",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11121",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10897",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10967",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11114",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11116",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11127"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261211214224_b6e49af3bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Promotion and stable-gate automation (`promote_main_cycle.sh`, `promote-main-to-stable.yml`, `test-and-mark-stable.yml`) needs explicit retry and wait-deadline handling. Busy gates, forward-merge failures and e2e polling must not fail or hang a promotion cycle.",
+  "timestamps": {
+    "created_at": "2026-12-11T21:42:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
