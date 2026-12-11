@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`.\" (the stable release-gate fix for run 48490138596: crediting slow GitHub reads, letting an in-progress confirmation finish past the deadline, preserving its timer after a failed label read, and a 65-minute job limit)\n  expected_change_site: .github/workflows/test-and-mark-stable.yml, job clarify-rejects-unsolvable-test, step \"Wait for clarify to flag for clarification\" (wait loop lines 4523-4664, job timeout line 4377), and scripts/test_and_mark_stable_clarify_negative_wait.sh\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff has no change to the workflow or its helper. The wait step still uses a fixed `DEADLINE=$(( $(date +%s) + 1500 ))` (line 4556), a failed label read (`LABELS=\"\"` at line 4597) resets the confirmation timer (lines 4631-4635), and `timeout-minutes: 110` is at line 4377. There is no read-credit mechanism and no reference to run 48490138596 outside the CHANGELOG. The helper implements only runner-wait. CHANGELOG.md:6095 states the stable fix is not carried into `main` by this forward-merge. (Both reviewers rated it MAJOR. anthropic_claude-opus-5_5 considered the same gap and did not adopt it. It reasoned that the workflow merged without conflict and that porting the fix would be a separate code change.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"So the bug fix on stable is also present on main.\" The PR's changelog identifies the stable release-gate fix for run 48490138596: crediting slow GitHub reads, allowing an in-progress confirmation to finish past the deadline, preserving its timer after a failed label read, and using a 65-minute job limit.\nExpected change site: `.github/workflows/test-and-mark-stable.yml`, job `clarify-rejects-unsolvable-test`, step \"Wait for clarify to flag for clarification,\" and its `timeout-minutes`.\nEvidence of absence: The PR diff has no change to that workflow or its helper. The current step still uses a fixed 1,500-second deadline (line 4556), resets the clarification timer when the label is absent (lines 4631-4635), and the job timeout remains 110 minutes (line 4377). The edited `CHANGELOG.md` entry at line 6095 explicitly says the stable fix is not carried into `main`.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: PR description: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`.\"\nExpected change site: .github/workflows/test-and-mark-stable.yml, job clarify-rejects-unsolvable-test, step \"Wait for clarify to flag for clarification\" (wait loop lines 4523-4664, job timeout at line 4377) and scripts/test_and_mark_stable_clarify_negative_wait.sh.\nEvidence of absence: The wait step's deadline is a fixed `DEADLINE=$(( $(date +%s) + 1500 ))` (line 4556), extended only by the clarify runner wait (`CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` at line 4544; comment at line 4551 \"a failed read keeps the fixed deadline (fail open)\"). A failed label read (`LABELS=\"\"` at line 4597) resets the 60 s confirmation (`CLARIFY_FIRST_SEEN=0` at lines 4632-4634). `timeout-minutes: 110` is at line 4377. Grep finds no read-credit mechanism and no reference to run 48490138596 outside the CHANGELOG entry. scripts/test_and_mark_stable_clarify_negative_wait.sh implements only `clarify_negative_wait_init`/`clarify_negative_wait_extend` (runner wait, cap 2700 s), with no slow-read credit and no past-deadline confirmation grace. CHANGELOG.md:6095 states the stable fix \"is not carried into `main` by this forward-merge\". The PR description defers nothing, and no follow-up issue is cited. Consequence: the failure mode of run 48490138596 stays live on main (a poll whose GitHub read waits out a rate-limit reset, up to 2 x 600 s per lines 4391-4392, counts against the fixed 1,500 s deadline). The next main-to-stable promote would overwrite stable's fix.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "926452d93b5404514df47b405efcbded14431245d526674bc1f6869dec9d2e90",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11136,
+    "run_id": "48836374851",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48836374851",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211174357_754aabe6c4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11136,
+    "run_id": "48836374851"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T17:43:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
