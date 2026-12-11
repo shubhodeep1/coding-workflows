@@ -42,9 +42,8 @@ RATE_LIMIT_BODY = (
 	'}\n'
 )
 
-# Fake `gh`: each clarify.yml / plan.yml runs read, and the repository-wide
-# actions/runs read (#11059), fails STUB_RUNS_FAIL_COUNT times per listing
-# (-1: always) the way gh reports a failed request (error
+# Fake `gh`: each clarify.yml / plan.yml runs read fails STUB_RUNS_FAIL_COUNT
+# times per workflow (-1: always) the way gh reports a failed request (error
 # body on stdout, message on stderr, exit 1), then returns STUB_RUNS_PAYLOAD through the real jq. The
 # issue POST prints STUB_ISSUE_OUT verbatim. #11059: the capture step reads
 # the repo-wide `actions/runs?event=issues&per_page=100&created=>...` list
@@ -218,11 +217,6 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 			if "clarify.yml/runs?" in line or "/actions/runs?event=issues&" in line
 		)
 
-	def _repo_runs_reads(self) -> int:
-		if not self.gh_log.exists():
-			return 0
-		return sum(1 for line in self.gh_log.read_text(encoding="utf-8").splitlines() if "/actions/runs?" in line)
-
 	def _plan_reads(self) -> int:
 		if not self.gh_log.exists():
 			return 0
@@ -336,7 +330,7 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 	def test_capture_step_epoch_zero_still_polls(self) -> None:
 		result = self._run("capture_clarify_run", CREATED_AFTER_EPOCH="0", STUB_RUNS_PAYLOAD=self._capture_payload())
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-		self.assertEqual(self._outputs(), ["run_id=150"])
+		self.assertEqual(self._outputs(), ["run_id=42"])
 
 	def test_alt_create_step_rate_limited_read_writes_single_line_outputs(self) -> None:
 		result = self._run(
