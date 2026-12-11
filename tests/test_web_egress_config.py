@@ -298,3 +298,100 @@ def test_validate_maps_deep_nesting_to_malformed(tmp_path, capfd):
 	_raw(PROB, "[" * 200000 + "]" * 200000)(root)
 	assert config.main(["validate", "--root", str(root)]) == 1
 	assert "WEB_EGRESS outcome=invalid file=web_egress_probation.json reason=malformed" in capfd.readouterr().err
+
+
+# --- probation entry objects (issue #11083, Refs #10805 P5) -------------------
+
+FULL_ENTRY = {
+	"host": "example.org",
+	"added_at": "2026-12-01",
+	"last_seen_at": "2026-12-09",
+	"evidence": {
+		"runs": 3,
+		"days": 2,
+		"tranco_rank": 1234,
+		"run_urls": ["https://github.com/owner/repo/actions/runs/1"],
+		"repos": ["owner/repo"],
+		"subjects": ["owner/repo#12"],
+		"registered_at": "2001-05-06",
+		"gate_version": "p5-1",
+	},
+}
+
+
+def test_probation_object_entries_validate_and_build_host_strings(tmp_path):
+	root = _copy_root(tmp_path)
+	_set(PROB, lambda d: d["hosts"].extend(["legacy.example.com", FULL_ENTRY, {"host": "bare.example.net"}]))(root)
+	assert config.main(["validate", "--root", str(root)]) == 0
+	loaded = config.load_web_egress_list(str(root / PROB), "probation")
+	assert loaded["hosts"] == ["legacy.example.com", "example.org", "bare.example.net"]
+	assert loaded["legacy_hosts"] == ["legacy.example.com"]
+	assert loaded["entries"][0] == {"host": "legacy.example.com"}
+	assert loaded["entries"][1] == FULL_ENTRY
+	out = tmp_path / "broker.json"
+	assert config.main(["build", "--root", str(root), "--out", str(out)]) == 0
+	built = json.loads(out.read_text(encoding="utf-8"))
+	assert built["tiers"]["probation"] == ["bare.example.net", "example.org", "legacy.example.com"]
+	assert all(isinstance(host, str) for host in built["tiers"]["probation"])
+	assert proxy.load_web_egress_config(str(out))["host_tiers"]["example.org"] == "probation"
+
+
+def _entry(**changes):
+	entry = json.loads(json.dumps(FULL_ENTRY))
+	evidence = changes.pop("evidence", None)
+	if isinstance(evidence, dict):
+		entry["evidence"].update(evidence)
+	elif evidence is not None:
+		entry["evidence"] = evidence
+	entry.update(changes)
+	return entry
+
+
+@pytest.mark.parametrize("item,token", [
+	(_entry(note="x"), "entry_keys_invalid"),
+	({"added_at": "2026-12-01"}, "entry_keys_invalid"),
+	(["example.org"], "entry_keys_invalid"),
+	(_entry(host="Example.org"), "host_invalid"),
+	(_entry(host="1.2.3.4"), "host_invalid"),
+	(_entry(host=7), "host_invalid"),
+	(_entry(added_at="2026-13-01"), "date_invalid"),
+	(_entry(last_seen_at="2026-12-01T00:00:00Z"), "date_invalid"),
+	(_entry(evidence={"extra": 1}), "evidence_invalid"),
+	(_entry(evidence={"runs": True}), "evidence_invalid"),
+	(_entry(evidence={"runs": -1}), "evidence_invalid"),
+	(_entry(evidence={"tranco_rank": 0}), "evidence_invalid"),
+	(_entry(evidence={"run_urls": ["https://x/" + str(i) for i in range(11)]}), "evidence_invalid"),
+	(_entry(evidence={"repos": ["a/b"] * 21}), "evidence_invalid"),
+	(_entry(evidence={"subjects": ["has space"]}), "evidence_invalid"),
+	(_entry(evidence={"gate_version": "`x`"}), "evidence_invalid"),
+	(_entry(evidence={"gate_version": "x" * 201}), "evidence_invalid"),
+	(_entry(evidence={"registered_at": "yesterday"}), "evidence_invalid"),
+	(_entry(evidence="runs=3"), "evidence_invalid"),
+])
+def test_probation_object_entries_fail_closed(tmp_path, capfd, item, token):
+	root = _copy_root(tmp_path)
+	_set(PROB, lambda d: d["hosts"].append(item))(root)
+	assert config.main(["validate", "--root", str(root)]) == 1
+	assert f"WEB_EGRESS outcome=invalid file=web_egress_probation.json reason={token}" in capfd.readouterr().err
+
+
+def test_probation_duplicate_across_string_and_object_forms(tmp_path, capfd):
+	root = _copy_root(tmp_path)
+	_set(PROB, lambda d: d["hosts"].extend(["example.org", {"host": "example.org"}]))(root)
+	assert config.main(["validate", "--root", str(root)]) == 1
+	assert "file=web_egress_probation.json reason=host_duplicate" in capfd.readouterr().err
+
+
+def test_probation_object_on_denylist_fails_validate(tmp_path, capfd):
+	root = _copy_root(tmp_path)
+	_set(PROB, lambda d: d["hosts"].append({"host": "x.pastebin.com"}))(root)
+	assert config.main(["validate", "--root", str(root)]) == 1
+	assert "file=web_egress_probation.json reason=denylisted_host" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("rel,file", [(ALLOW, "web_egress_allowlist.json"), (DENY, "web_egress_denylist.json")])
+def test_allowlist_and_denylist_still_reject_object_items(tmp_path, capfd, rel, file):
+	root = _copy_root(tmp_path)
+	_set(rel, lambda d: d["hosts"].append({"host": "example.org"}))(root)
+	assert config.main(["validate", "--root", str(root)]) == 1
+	assert f"file={file} reason=host_invalid" in capfd.readouterr().err
