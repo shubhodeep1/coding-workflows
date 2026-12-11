@@ -2449,9 +2449,11 @@ if args[0] == 'api':
 		# falls through to the generic answer exactly as before.
 		if 'itemTypes:[LABELED_EVENT]' in query and isinstance(store.get('pr_labeled_events'), dict):
 			lbl_pr = ''
-			for f in fields:
-				if f.startswith('number='):
-					lbl_pr = f.split('=', 1)[1]
+			# The poller passes the number with `-F`, which parse_api() does
+			# not collect into `fields`; read it from the raw arguments.
+			for lbl_idx, lbl_arg in enumerate(args[:-1]):
+				if lbl_arg in ('-f', '-F') and args[lbl_idx + 1].startswith('number='):
+					lbl_pr = args[lbl_idx + 1].split('=', 1)[1]
 			lbl_nodes = store['pr_labeled_events'].get(lbl_pr, [])
 			print(json.dumps({'data': {'repository': {'pullRequest': {'timelineItems': {'nodes': lbl_nodes}}}}}))
 			sys.exit(0)

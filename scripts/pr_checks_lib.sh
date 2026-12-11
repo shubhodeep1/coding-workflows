@@ -6750,6 +6750,8 @@ _merge_lease_deadlock_log()
 #      deferred after a lease-gated CI-wiring update base_sync/ci_wiring_behind 0;
 #      any other deferral none/final_ci_deferred 1;
 #      any other dispatch_failed none/final_ci_dispatch_failed 1 (no second attempt)
+#   3b. base_not_fresh whose freshness update this call was accepted
+#      base_sync/freshness_update_accepted 0, before (and without) the runs read
 #   4. final-CI runs (PR_FINAL_CI_JQ_DECISION_DEF): read_failed none/runs_unavailable 1;
 #      in flight none/final_ci_in_flight 0; success none/final_ci_run_without_status 1;
 #      failure none/final_ci_failed 1 (the final-CI hand-back owns a red head)
@@ -6864,6 +6866,15 @@ _merge_lease_deadlock_kick()
 			return 1
 			;;
 	esac
+	# base_not_fresh whose lease-gated freshness update this call accepted:
+	# the head moves, so the old head's runs cannot change the outcome and a
+	# failed runs read must not count a pass that made progress (§14: no read).
+	if [ "${mldk_refusal}" = "base_not_fresh" ] && [ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ]; then
+		MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+		MERGE_LEASE_DEADLOCK_REASON="freshness_update_accepted"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 0
+	fi
 	# A checks_incomplete refusal means the wait just read this head's runs.
 	if [ "${mldk_refusal}" = "checks_incomplete" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ]; then
 		mldk_runs="${PR_CHECKS_RUNS_RAW_JSON}"

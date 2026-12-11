@@ -640,6 +640,9 @@ def test_standalone_lapsed_lease_hold_dispatches_review():
 	)
 	output = result["stdout"] + result.get("stderr", "")
 	assert "STALL_MERGE_LEASE_HOLD_LAPSED pr=419" in output, output
+	# The age comes from the fixture's LABELED_EVENT (a number), not the
+	# unknown-age stall-clock backstop.
+	assert re.search(r"STALL_MERGE_LEASE_HOLD_LAPSED pr=419 label_age_minutes=\d+ ", output), output
 	assert not [line for line in _skip_lines(result["stdout"]) if "reason=pr_ai_hold" in line], result["stdout"]
 	assert "reason=pr_ai_hold pr=419" not in result["stdout"]
 	assert any(str(d.get("pr_number")) == "419" for d in result.get("review_dispatches", [])), result["stdout"]

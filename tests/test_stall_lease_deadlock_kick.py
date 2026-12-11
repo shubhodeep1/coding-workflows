@@ -187,10 +187,14 @@ def test_base_not_fresh_without_freshness_update_is_counted_and_never_updates(tm
 	assert not [c for c in api if c.startswith(("update ", "ensure "))]
 
 
-def test_base_sync_reuses_freshness_update(tmp_path):
-	out, api = _run(tmp_path, [(HEAD, "base_not_fresh")], {"PR_BASE_FRESH_UPDATE_OUTCOME": "accepted"})
+@pytest.mark.parametrize("runs_env", [{}, {"RUNS_FAIL": "1"}, {"RUNS_JSON": _runs("completed", "failure")}])
+def test_base_sync_reuses_freshness_update(tmp_path, runs_env):
+	# The accepted lease-gated update decides before any runs read, so a
+	# failed or red listing for the old head never counts the pass.
+	out, api = _run(tmp_path, [(HEAD, "base_not_fresh")], {"PR_BASE_FRESH_UPDATE_OUTCOME": "accepted", **runs_env})
 	assert out[-1] == "RESULT rc=0 action=base_sync reason=freshness_update_accepted"
 	assert not [c for c in api if c.startswith(("update ", "ensure "))]
+	assert not [c for c in api if "/runs?head_sha=" in c]
 
 
 def test_final_ci_dispatched_once_for_checks_incomplete(tmp_path):
@@ -373,8 +377,8 @@ def test_base_sync_is_kicked_once_per_head(tmp_path):
 		"RESULT rc=0 action=none reason=already_kicked",
 	]
 	assert not [c for c in api if c.startswith(("update ", "ensure "))]
-	# The second call makes no API call at all.
-	assert len([c for c in api if c.startswith("read ")]) == 2
+	# The first call reads only the statuses; the second makes no API call.
+	assert len([c for c in api if c.startswith("read ")]) == 1
 
 
 def test_new_head_is_kicked_again(tmp_path):
