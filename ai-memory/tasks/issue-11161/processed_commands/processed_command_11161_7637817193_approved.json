@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11161_7637817193_approved",
   "issue_number": 11161,
   "metadata": {
+    "branch": "ai/issue-11161",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-11-analyzer-run-passthrough.md",
+      "scripts/analyze_workflow_logs.py",
+      "tests/test_analyze_workflow_logs.py"
+    ],
+    "issue_number": 11161,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11161",
+    "pr_number": 11169,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11169",
+    "run_attempt": "1",
+    "run_id": "48893486619",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48893486619"
   },
   "run_attempt": 1,
   "run_id": "48893486619",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-11T22:58:59Z",
+  "status": "completed",
+  "timestamp": "2026-12-11T23:03:41Z",
   "workflow": "implement"
 }
