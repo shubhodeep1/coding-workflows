@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11097,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11097\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11114\",\"pr_number\":11114,\"branch\":\"ai/issue-11097\",\"run_id\":\"48728224203\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48728224203\",\"changed_files\":[\"agents.d/11097-live-copy-hold-no-skip-entry.md\",\"changelog.d/11097-live-copy-hold-no-skip-entry.md\",\"tests/test_review_merge_train.py\"]}",
+  "fingerprint": "5171aa01df44a0534590a5979e98d71d9451e499297021f64de48bdaf4d5703b",
+  "lineage": {
+    "issue_number": 11097,
+    "parent_ids": [],
+    "pr_number": 11114,
+    "run_id": "48728224203",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48728224203",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11114"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261211072546_1b0c7a6cae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11097,
+    "level": "run",
+    "pr_number": 11114,
+    "run_id": "48728224203"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11097: https://github.com/shubhodeep1/coding-workflows/pull/11114",
+  "timestamps": {
+    "created_at": "2026-12-11T07:25:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
