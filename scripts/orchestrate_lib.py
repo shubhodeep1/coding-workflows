@@ -5223,7 +5223,29 @@ JUDGE_SKIP_TEXT_ID_RE = re.compile(r"^(?=.{3,80}$)(?=.*[0-9._-])[A-Za-z0-9][A-Za
 JUDGE_SKIP_REPLACEMENT_CUE_RE = re.compile(
 	r"(?:\bby|\bin\s+favou?r\s+of|\breplaced\s+with|->|\u2192"
 	r"|\bmove[sd]?\s+(?:in)?to|\b(?:folded|merged|absorbed)\s+into|\bnow\s+(?:part\s+of|in)"
-	r"|\bcontinues?\s+(?:in|as)|\breplacement(?:\s+is)?:?|\bsee|\buse)[\s`*_\"'(\[]*$",
+	r"|\bcontinues?\s+(?:in|as)|\breplacement(?:\s+is)?:?"
+	# A negated "do not use <id>" / "never see <id>" names the dropped item.
+	r"|(?<!not\s)(?<!n't\s)(?<!n\u2019t\s)(?<!never\s)\b(?:see|use))[\s`*_\"'(\[]*$",
+	re.IGNORECASE,
+)
+# A nested subsection of a superseded section whose own heading or first
+# non-empty line says it is kept ("### Phase 5c (kept)") is left out of it.
+JUDGE_SKIP_KEPT_RE = re.compile(
+	r"\b(?:kept|keep|retained|unaffected|not\s+superseded"
+	r"|still\s+(?:planned|live|in\s+scope)|remains?\s+(?:planned|live|in\s+scope))\b",
+	re.IGNORECASE,
+)
+# A finding whose TITLE names a skipped item is a re-filing when the title asks
+# for the work ("Implement p5a-promo-bandit", "Add promo bandit (#11)"), unless
+# the title is about cleaning up the item's leftovers (JUDGE_SKIP_TITLE_CLEANUP_CUE_RE).
+JUDGE_SKIP_TITLE_DELIVERY_CUE_RE = re.compile(
+	r"\b(?:implement(?:s|ed|ing|ation)?|deliver(?:s|ed|y|ing)?|ship(?:s|ped|ping)?|build(?:s|ing)?"
+	r"|add(?:s|ed|ing)?|complete[sd]?|completing|finish(?:es|ed|ing)?|restore[sd]?|restoring)\b",
+	re.IGNORECASE,
+)
+JUDGE_SKIP_TITLE_CLEANUP_CUE_RE = re.compile(
+	r"\b(?:remove[sd]?|removing|removal|delete[sd]?|deleting|drop(?:s|ped|ping)?|clean(?:s|ed|ing|up)?"
+	r"|revert(?:s|ed|ing)?|dead|leftovers?|unused|regressions?|stale)\b",
 	re.IGNORECASE,
 )
 # An id directly followed by "instead" ("use p7-promo-v2 instead") is the
@@ -5338,13 +5360,14 @@ def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
 
 	A structured `<!-- orchestrator-item: id=<id> status=superseded|do-not-implement -->`
 	marker applies to its id. Fallback: a section (heading through the next
-	heading of the same or higher level) whose heading text or first non-empty
-	line starts with "Superseded" / "Do not implement" applies to every known id
-	the section names as a whole token, except an id named as the replacement
-	("by <id>", "in favour of <id>", "moves to <id>", "<id> instead") and ids
-	too generic for text matching (JUDGE_SKIP_TEXT_ID_RE). The section ends at
-	the next heading of any level, so a nested subsection (for example
-	"### Phase 5c (kept)") under a superseded heading does not count.
+	heading of the same or higher level, so its nested subsections count)
+	whose heading text or first non-empty line starts with "Superseded" /
+	"Do not implement" applies to every known id the section names as a whole
+	token, except an id named as the replacement ("by <id>", "in favour of
+	<id>", "moves to <id>", "<id> instead") and ids too generic for text
+	matching (JUDGE_SKIP_TEXT_ID_RE). A nested subsection whose own heading or
+	first non-empty line says it is kept (JUDGE_SKIP_KEPT_RE, for example
+	"### Phase 5c (kept)") is left out of the superseded section.
 	Fenced code is ignored.
 	"""
 	found: set[str] = set()
@@ -5362,21 +5385,35 @@ def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
 		if match:
 			heading_text = re.sub(r"[ \t]+#+[ \t]*$", "", match.group(2) or "").strip()
 			headings.append((index, len(match.group(1)), heading_text))
+	def _section_end(pos: int) -> int:
+		# Next heading of the same or higher level (nested subsections included).
+		for next_start, next_level, _ in headings[pos + 1:]:
+			if next_level <= headings[pos][1]:
+				return next_start
+		return len(lines)
+
+	def _first_body_line(pos: int) -> str:
+		own_end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
+		for line in lines[headings[pos][0] + 1:own_end]:
+			if line.strip():
+				return line
+		return ""
+
 	for pos, (start, _level, heading_text) in enumerate(headings):
-		# The section ends at the next heading of ANY level: a nested
-		# subsection under a superseded heading may describe a live item.
-		end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
-		superseded = _judge_skip_is_superseded_text(heading_text)
-		if not superseded:
-			for line in lines[start + 1:end]:
-				if not line.strip():
-					continue
-				if not JUDGE_SKIP_HEADING_RE.match(line):
-					superseded = _judge_skip_is_superseded_text(line)
-				break
+		superseded = _judge_skip_is_superseded_text(heading_text) or _judge_skip_is_superseded_text(_first_body_line(pos))
 		if not superseded:
 			continue
-		section = "\n".join(lines[start:end])
+		end = _section_end(pos)
+		included = [True] * (end - start)
+		for sub_pos in range(pos + 1, len(headings)):
+			sub_start = headings[sub_pos][0]
+			if sub_start >= end:
+				break
+			sub_heading = headings[sub_pos][2]
+			if JUDGE_SKIP_KEPT_RE.search(sub_heading) or JUDGE_SKIP_KEPT_RE.search(_first_body_line(sub_pos)):
+				for index in range(sub_start, min(_section_end(sub_pos), end)):
+					included[index - start] = False
+		section = "\n".join(line for offset, line in enumerate(lines[start:end]) if included[offset])
 		for item_id in known_ids:
 			if JUDGE_SKIP_TEXT_ID_RE.match(item_id) and _judge_skip_named_as_dropped(item_id, section):
 				found.add(item_id)
@@ -5547,7 +5584,10 @@ def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[di
 
 	A finding is dropped when its title or body names a skipped id or its wave
 	issue (`#N`) and the finding reads as a re-delivery request
-	(JUDGE_SKIP_REDELIVERY_CUE_RE). When every finding of a `failed` verdict
+	(JUDGE_SKIP_REDELIVERY_CUE_RE), or when its title names one and asks for
+	the work with a plain delivery verb ("Implement <id>") without being a
+	cleanup title (JUDGE_SKIP_TITLE_DELIVERY_CUE_RE /
+	JUDGE_SKIP_TITLE_CLEANUP_CUE_RE). When every finding of a `failed` verdict
 	is dropped, nothing is to be reverted and `ci_status` is not `fail`, the
 	status becomes
 	`in_progress`, so the failure fingerprint / recovery budget are not charged
@@ -5580,15 +5620,21 @@ def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[di
 			continue
 		title = entry.get("title") if isinstance(entry.get("title"), str) else ""
 		body = entry.get("body") if isinstance(entry.get("body"), str) else ""
-		# Only a re-delivery request is dropped, whether the item is named in the
-		# title or the body: a cleanup / regression finding about a skipped
-		# item's leftovers ("Remove dead p5a-promo-bandit flag") is kept.
-		if not JUDGE_SKIP_REDELIVERY_CUE_RE.search(f"{title}\n{body}"):
+		# Only a re-delivery request is dropped: a cleanup / regression finding
+		# about a skipped item's leftovers ("Remove dead p5a-promo-bandit flag")
+		# is kept. A body match needs a re-delivery cue; a title match also
+		# accepts a plain delivery verb in a title that is not about cleanup
+		# ("Implement p5a-promo-bandit"), so the filter does not hinge on wording.
+		body_cue = bool(JUDGE_SKIP_REDELIVERY_CUE_RE.search(f"{title}\n{body}"))
+		title_cue = body_cue or bool(
+			JUDGE_SKIP_TITLE_DELIVERY_CUE_RE.search(title) and not JUDGE_SKIP_TITLE_CLEANUP_CUE_RE.search(title)
+		)
+		if not title_cue:
 			kept.append(entry)
 			continue
 		hit = None
 		for item_id, number, patterns in matchers:
-			if any(pattern.search(title) or pattern.search(body) for pattern in patterns):
+			if any(pattern.search(title) or (body_cue and pattern.search(body)) for pattern in patterns):
 				hit = (item_id, number)
 				break
 		if hit is None:

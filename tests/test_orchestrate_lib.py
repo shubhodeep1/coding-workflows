@@ -4980,6 +4980,14 @@ def test_judge_skip_items_marker_fallback_and_not_planned():
 	# A nested subsection under a superseded heading is not part of its section.
 	nested = "## Phase 5\nSuperseded: p5a-old-flow is dropped.\n\n### Phase 5c (kept)\np5c-kept-flow ships.\n"
 	assert orchestrate_lib.judge_skip_superseded_ids(nested, ["p5a-old-flow", "p5c-kept-flow"]) == {"p5a-old-flow"}
+	# A superseded parent (heading or first-line note) covers its nested subsections.
+	parent_heading = "## Superseded: Phase 5\n\n### Phase 5a: p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nText.\n\n## Phase 6\np6-live-work ships.\n"
+	parent_ids = ["p5a-promo-bandit", "p5b-promo-outcomes", "p6-live-work"]
+	assert orchestrate_lib.judge_skip_superseded_ids(parent_heading, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
+	parent_note = "## Phase 5\nSuperseded (owner decision, 2026-12-08): the whole phase is dropped.\n\n### Phase 5a (p5a-promo-bandit)\nText.\n\n## Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(parent_note, parent_ids) == {"p5a-promo-bandit"}
+	# A negated "do not use <id>" names the dropped item, not a replacement.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Phase 5\nSuperseded: do not use p5a-old-flow.\n", ["p5a-old-flow"]) == {"p5a-old-flow"}
 	# Plain-word ids never match prose; a structured marker still applies.
 	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\ntests and docs\n", ["tests"]) == set()
 	assert orchestrate_lib.judge_skip_superseded_ids("<!-- orchestrator-item: id=tests status=superseded -->\n", ["tests"]) == {"tests"}
@@ -5078,6 +5086,16 @@ def test_judge_filter_skipped_drops_only_matching_findings():
 	# A red CI result is an independent failure: the status stays failed.
 	ci_failed = dict(only_skipped, ci_status="fail")
 	assert orchestrate_lib.judge_filter_skipped(ci_failed, skip)[0]["status"] == "failed"
+	# A title that asks for the skipped item with a plain verb is a re-filing even
+	# without a re-delivery phrase; a cleanup title naming it is kept.
+	plain_titles = {"status": "in_progress", "new_issues": [
+		{"id": "impl-5a", "title": "Implement p5a-promo-bandit", "body": "It is missing."},
+		{"id": "add-11", "title": "Add promo bandit (#11)", "body": "The wave issue is closed."},
+		{"id": "cleanup-11", "title": "Remove dead flag left by #11", "body": "Implement the removal."},
+	]}
+	plain_filtered, plain_dropped = orchestrate_lib.judge_filter_skipped(plain_titles, skip)
+	assert [d["finding_id"] for d in plain_dropped] == ["impl-5a", "add-11"]
+	assert [e["id"] for e in plain_filtered["new_issues"]] == ["cleanup-11"]
 	# Plain-word ids match by #N only.
 	plain = {"status": "in_progress", "new_issues": [{"id": "f", "title": "Fix tests", "body": "re-deliver tests"}]}
 	assert orchestrate_lib.judge_filter_skipped(plain, [{"id": "tests", "wave_issue": None, "reason": "superseded"}]) == (plain, [])
