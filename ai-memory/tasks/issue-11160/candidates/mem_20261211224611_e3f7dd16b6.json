@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-11.md\",\"issues\":[{\"id\":\"analyzer-run-passthrough\",\"title\":\"Carry resolver_terminal and ai_memory through _normalized_run_view in analyze_workflow_logs.py\",\"priority\":1},{\"id\":\"runner-slot-seconds\",\"title\":\"Collector: add runner_slot_seconds / job_count per run and a runner_slots_by_family summary\",\"priority\":2},{\"id\":\"validate-enforce-line\",\"title\":\"validate.yml: emit a VALIDATE_ENFORCE line with sanitized status in 'Enforce validation outcome'\",\"priority\":2},{\"id\":\"collector-validation-summary\",\"title\":\"Collector: parse VALIDATION_FAILURE_SUMMARY into runs[].validation_summary and pass it to the analysis view\",\"priority\":3},{\"id\":\"cost-audit-claude-turns-cache\",\"title\":\"cost_audit: capture Claude num_turns/duration_ms and add claude_cache_hit_rate\",\"priority\":2},{\"id\":\"cost-audit-fallback-reasons\",\"title\":\"cost_audit: aggregate Semble/Serena fallbacks by reason and add *_fallbacks_excluding_disabled\",\"priority\":3},{\"id\":\"semble-implement-gate\",\"title\":\"Gate implement repair/diagnose Semble queries with semble_should_query and add a cause= field to binary-unavailable fallbacks\",\"priority\":3},{\"id\":\"clarify-post-rate-limit-recovery\",\"title\":\"clarify.yml: recover or retry once when posting clarification questions fails (CLARIFY_POST outcome=recovered|retried|fail)\",\"priority\":2},{\"id\":\"sweep-lease-wait-counter\",\"title\":\"review_autofix_sweep.yml: count merge_lease_wait skips in AUTOFIX_SWEEP_END\",\"priority\":4},{\"id\":\"approval-credential-names\",\"title\":\"Wrapper templates: name the missing credentials when signed plan auto-approval is skipped\",\"priority\":3},{\"id\":\"final-report-and-delete\",\"title\":\"Record verdicts for workflow-optimization-2026-12-11.md in the processing report and delete the source doc\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"analyzer-run-passthrough\",\"to\":\"collector-validation-summary\"},{\"from\":\"runner-slot-seconds\",\"to\":\"collector-validation-summary\"},{\"from\":\"cost-audit-claude-turns-cache\",\"to\":\"cost-audit-fallback-reasons\"},{\"from\":\"analyzer-run-passthrough\",\"to\":\"final-report-and-delete\"},{\"from\":\"runner-slot-seconds\",\"to\":\"final-report-and-delete\"},{\"from\":\"validate-enforce-line\",\"to\":\"final-report-and-delete\"},{\"from\":\"collector-validation-summary\",\"to\":\"final-report-and-delete\"},{\"from\":\"cost-audit-claude-turns-cache\",\"to\":\"final-report-and-delete\"},{\"from\":\"cost-audit-fallback-reasons\",\"to\":\"final-report-and-delete\"},{\"from\":\"semble-implement-gate\",\"to\":\"final-report-and-delete\"},{\"from\":\"clarify-post-rate-limit-recovery\",\"to\":\"final-report-and-delete\"},{\"from\":\"sweep-lease-wait-counter\",\"to\":\"final-report-and-delete\"},{\"from\":\"approval-credential-names\",\"to\":\"final-report-and-delete\"},{\"from\":\"clarify-post-rate-limit-recovery\",\"to\":\"runner-slot-seconds\"},{\"from\":\"cost-audit-claude-turns-cache\",\"to\":\"runner-slot-seconds\"},{\"from\":\"runner-slot-seconds\",\"to\":\"validate-enforce-line\"},{\"from\":\"collector-validation-summary\",\"to\":\"cost-audit-fallback-reasons\"},{\"from\":\"validate-enforce-line\",\"to\":\"collector-validation-summary\"}]}",
+  "fingerprint": "43ce12f106dba0ceb738c4fa685e6a6c9e49fd3caca1218833c999419e48c890",
+  "lineage": {
+    "issue_number": 11160,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48890553803",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48890553803",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261211224611_e3f7dd16b6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11160,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48890553803"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-11.md' into 11 issues (tracking #11160)",
+  "timestamps": {
+    "created_at": "2026-12-11T22:46:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
