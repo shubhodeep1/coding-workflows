@@ -184,19 +184,24 @@ jobs:
               ;;
           esac
           _fmc_dir=""
+          # Unmerged paths as seen before the carry staged anything, so the
+          # conflict block still names them if the carry fails after staging.
+          _fmc_conflicts_before=""
           if [ "${_fmc_enabled}" = "true" ]; then
             # Copy main's fold helpers before the merge, so a merge that
             # changes or conflicts on a helper cannot change the carry. A
             # missing copy falls back with reason=helper_unavailable.
             if _fmc_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/forward-merge-fragment-carry.XXXXXX")"; then
+              trap 'rm -rf "${_fmc_dir}"' EXIT
               for _fmc_helper in assemble_changelog.py assemble_agents.py; do
                 if [ -f "scripts/${_fmc_helper}" ] && [ ! -L "scripts/${_fmc_helper}" ]; then
                   cp "scripts/${_fmc_helper}" "${_fmc_dir}/${_fmc_helper}" || true
                 fi
               done
             else
-              echo "::warning::Could not create a temp dir for the fragment carry; it is off for this run"
-              _fmc_enabled=false
+              # Stay enabled with no helper dir: each conflicting fragment
+              # then logs outcome=fallback reason=helper_unavailable.
+              echo "::warning::Could not create a temp dir for the fragment carry; fragments fall back with reason=helper_unavailable"
               _fmc_dir=""
             fi
           fi
@@ -214,6 +219,7 @@ jobs:
             local _fmc_base _fmc_main _fmc_file _fmc_touched=""
             local -a _fmc_fragments=()
             _fmc_unmerged="$(git diff --name-only --diff-filter=U 2>/dev/null | sort -u)" || return 1
+            _fmc_conflicts_before="$(printf '%s\n' "${_fmc_unmerged}" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')"
             while IFS= read -r _fmc_path; do
               [ -n "${_fmc_path}" ] || continue
               if [[ "${_fmc_path}" =~ ^(changelog|agents)\.d/[A-Za-z0-9._-]+\.md$ ]] && [ "${_fmc_path##*/}" != "README.md" ]; then
@@ -280,7 +286,8 @@ jobs:
               # the caller's `git merge --abort` restores a clean tree.
               for _fmc_file in CHANGELOG.md agents.md AGENTS.md; do
                 if [ -f "${_fmc_file}" ] && ! git diff --quiet -- "${_fmc_file}" 2>/dev/null; then
-                  git checkout -q -- "${_fmc_file}" 2>/dev/null || true
+                  git checkout -q -- "${_fmc_file}" 2>/dev/null \
+                    || echo "::warning::fragment carry could not restore ${_fmc_file}"
                 fi
               done
               for _fmc_path in "${_fmc_fragments[@]}"; do
@@ -346,6 +353,11 @@ jobs:
             # space-separated line so it survives the GITHUB_OUTPUT
             # single-line constraint.
             CONFLICT_FILES=$(git diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
+            # A carry that failed after staging (issue #11137) resolved the
+            # fragments in the index; use the list it saw before staging.
+            if [ -n "${_fmc_conflicts_before}" ]; then
+              CONFLICT_FILES="${_fmc_conflicts_before}"
+            fi
             echo "conflict_files=${CONFLICT_FILES}" >> "$GITHUB_OUTPUT"
             git merge --abort || true
             exit 0

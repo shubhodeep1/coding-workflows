@@ -762,6 +762,11 @@ def main(argv: list[str] | None = None) -> int:
 		if not args.carry_base or not args.carry_main:
 			print("::error::carry needs --carry-base and --carry-main.", file=sys.stderr)
 			return 1
+		# An explicit --changelog was resolved above, which hides a symlink
+		# from carry_fragment's guard; refuse it here the same way.
+		if args.changelog and Path(args.changelog).is_symlink():
+			print("reason=changelog_missing")
+			return 2
 		try:
 			carried_text, reason = carry_fragment(
 				changelog_path, Path(args.carry_base), Path(args.carry_main)
