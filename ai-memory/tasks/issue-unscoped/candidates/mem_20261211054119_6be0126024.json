@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Bound the runner wait separately\" and ensure a child that \"never gets a runner within the runner-wait cap still ends the gate as a runner wait.\"\n  expected_change_site: `scripts/dispatch_and_watch_workflow_run.sh`, runner-wait deadline handling\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At line 1011, the queued-run deadline is set to dispatch time plus the full completion timeout plus the runner-wait cap; the no-runner test at `tests/test_stable_gate_runner_wait_budgets.py:548` confirms it waits at least the completion timeout plus the cap before ending; there is no independent deadline that ends the runner wait when the cap is reached, so a child with no runner can wait beyond the specified cap (reviewer severity: MAJOR; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both said this mechanism is accurately described but did not re-emit it, because a previous editor round overrode it as a documented design choice: CONSOLIDATOR_OVERRIDDEN iss_a94aa3e6b8eba06c)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Bound the runner wait separately\" and ensure a child that \"never gets a runner within the runner-wait cap still ends the gate as a runner wait.\"\n  Expected change site: `scripts/dispatch_and_watch_workflow_run.sh`, runner-wait deadline handling.\n  Evidence of absence: At line 1011, the queued-run deadline is set to dispatch time plus the full completion timeout plus the runner-wait cap. The no-runner test at `tests/test_stable_gate_runner_wait_budgets.py:548` confirms it waits at least the completion timeout plus the cap before ending. There is no independent deadline that ends the runner wait when the cap is reached, so a child with no runner can wait beyond the specified cap.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "983d565e661e3c102226e5b8bdd12ebffd577b63310fb362bdb0ca793d7a6122",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11105,
+    "run_id": "48720614820",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48720614820",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211054119_6be0126024",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11105,
+    "run_id": "48720614820"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T05:41:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
