@@ -175,7 +175,9 @@ def marker(kind: str, subject: str) -> str:
 
 # Longest job name the job marker carries or a closed issue's job is read as (#11121).
 BUDGET_JOB_NAME_MAX_CHARS = 200
-_BUDGET_JOB_MARKER_RE = re.compile(rf"<!-- ai:ci-budget:job:v1 job=([^\r\n<>`]{{1,{BUDGET_JOB_NAME_MAX_CHARS}}}?) -->")
+# Only the line `issue_body` writes, directly after a v1 marker, is read, so a
+# job marker quoted elsewhere in an edited body cannot decide the leg.
+_BUDGET_JOB_MARKER_RE = re.compile(rf"<!-- ai:ci-budget:v1 kind=[^\r\n<>]*? -->\r?\n<!-- ai:ci-budget:job:v1 job=([^\r\n<>`]{{1,{BUDGET_JOB_NAME_MAX_CHARS}}}?) -->")
 # The job named in the text every job-duration issue body has carried since
 # before the job marker existed (ci.yml and release-gate wording).
 _BUDGET_LEGACY_JOB_RE = re.compile(rf"(?:CI job|Release gate job) `([^`\r\n]{{1,{BUDGET_JOB_NAME_MAX_CHARS}}})` in `\.github/workflows/")

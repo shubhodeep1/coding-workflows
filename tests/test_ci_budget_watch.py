@@ -1142,8 +1142,13 @@ def test_budget_job_marker_rejects_unsafe_names() -> None:
 
 
 def test_closed_issue_job_prefers_the_marker_then_the_legacy_text() -> None:
-	both = str(cbw.budget_job_marker("tests-system-python (24)")) + "\nCI job `other (1)` in `.github/workflows/ci.yml`"
+	v1 = cbw.marker("job_duration", "tests-system-python")
+	both = v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (24)")) + "\nCI job `other (1)` in `.github/workflows/ci.yml`"
 	assert cbw._closed_issue_job(both) == "tests-system-python (24)"
+	# A job marker not directly after a v1 marker (quoted in an edited body) is not read.
+	detached = v1 + "\nCI job `other (1)` in `.github/workflows/ci.yml`\n" + str(cbw.budget_job_marker("tests-system-python (24)"))
+	assert cbw._closed_issue_job(detached) == "other (1)"
+	assert cbw._closed_issue_job(str(cbw.budget_job_marker("tests-system-python (24)"))) is None
 	assert cbw._closed_issue_job("CI job `tests-system-python (24)` in `.github/workflows/ci.yml` took") == "tests-system-python (24)"
 	assert cbw._closed_issue_job("Release gate job `validate-scripts (orchestrate-poll)` in `.github/workflows/test-and-mark-stable.yml`") == "validate-scripts (orchestrate-poll)"
 	for none in ("", "no job here", "CI job `a\nb` in `.github/workflows/ci.yml`", None, 3):
