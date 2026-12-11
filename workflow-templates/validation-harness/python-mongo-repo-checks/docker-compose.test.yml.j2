@@ -1,3 +1,8 @@
+{%- set env_overrides = manifest.get('env_overrides', {}) or {} -%}
+{#- env_overrides from .ai/validate.yml reach the app container: a built-in key
+    named in env_overrides is left out and the override is emitted once by the
+    loop below (same escaping as the node families). The renderer refuses a
+    render whose overrides do not reach services.app.environment. -#}
 services:
   mongo:
     init: true
@@ -31,16 +36,39 @@ services:
     env_file:
       - validate.env
     environment:
+{%- if 'APP_SERVICE' not in env_overrides %}
       APP_SERVICE: "${APP_SERVICE:-app}"
+{%- endif %}
+{%- if 'APP_URL' not in env_overrides %}
       APP_URL: "${APP_URL:-}"
+{%- endif %}
+{%- if 'MONGO_URL' not in env_overrides %}
       MONGO_URL: "${MONGO_URL:-mongodb://mongo:27017/{{ slots.get('mongo_db_name', 'validation') }}}"
+{%- endif %}
+{%- if 'HEALTH_TIMEOUT_SECONDS' not in env_overrides %}
       HEALTH_TIMEOUT_SECONDS: "${HEALTH_TIMEOUT_SECONDS:-120}"
+{%- endif %}
+{%- if 'HEALTH_POLL_INTERVAL_SECONDS' not in env_overrides %}
       HEALTH_POLL_INTERVAL_SECONDS: "${HEALTH_POLL_INTERVAL_SECONDS:-2}"
+{%- endif %}
+{%- if 'TAIL_LINES' not in env_overrides %}
       TAIL_LINES: "${TAIL_LINES:-60}"
+{%- endif %}
+{%- if 'CUSTOM_TESTS_JSON' not in env_overrides %}
       CUSTOM_TESTS_JSON: '${CUSTOM_TESTS_JSON:-{{ manifest.get("custom_tests", []) | tojson }}}'
+{%- endif %}
+{%- if 'SKIP_TESTS_JSON' not in env_overrides %}
       SKIP_TESTS_JSON: '${SKIP_TESTS_JSON:-{{ manifest.get("skip_tests", []) | tojson }}}'
+{%- endif %}
+{%- if 'CUSTOM_TESTS' not in env_overrides %}
       CUSTOM_TESTS: "${CUSTOM_TESTS:-{{ manifest.get('custom_tests', []) | join(' && ') | replace('\\', '\\\\') | replace('"', '\\"') }}}"
+{%- endif %}
+{%- if 'SKIP_TESTS' not in env_overrides %}
       SKIP_TESTS: "${SKIP_TESTS:-{{ manifest.get('skip_tests', []) | join(' ') }}}"
+{%- endif %}
+{%- for key, value in env_overrides | dictsort %}
+      {{ key }}: "{{ value | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '$$') | replace('\r', '\\r') | replace('\n', '\\n') }}"
+{%- endfor %}
     depends_on:
       mongo:
         condition: service_healthy

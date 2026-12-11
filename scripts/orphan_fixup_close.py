@@ -16,8 +16,11 @@ scripts/orchestrate_poll_process.sh, wired into `run_unblock_scan`) fetches
 the inputs and executes the closes; this script only decides.
 
   select --issues-file PATH --trusted-login LOGIN --now ISO8601
-         [--parents-file PATH] [--max 5] [--grace-minutes 60]
-  timeline-check --timeline-file PATH
+         [--parents-file PATH] [--max 5] [--grace-minutes 60] [--pr-parents]
+  sweep-select --issues-file PATH --trusted-login LOGIN --now ISO8601
+         [--parents-file PATH] [--closed-heals-file PATH] [--grace-minutes 60]
+         [--findings-merged-hours 24]
+  timeline-check --timeline-file PATH [--require-no-linked-pr]
 
 `select` inputs:
   --issues-file    JSON array of the open issues (no pull requests): number,
@@ -67,6 +70,45 @@ shape, which has no html_url), or a cross-reference whose source could
 not be resolved (null number), or one that was closed before (it was reopened, so a
 person wants it); a timeline that is not an array fails closed.
 
+`--require-no-linked-pr` (issue #10629) also refuses any cross-referenced pull
+request, open or closed (`linked_pr`); without it the check is unchanged.
+
+Pull request parents (issue #10629, `select --pr-parents`, off by default):
+a fix-up whose item is a pull request closes when that pull request was closed
+WITHOUT merging at least --grace-minutes ago (`root_reason` `closed_unmerged`,
+`root_type` `PullRequest`). An open pull request keeps it (`parent_open`), a
+merged one keeps it (`parent_pr_merged`). Without the flag a pull request
+parent stays `parent_not_issue`. Every close row carries `root_type`.
+
+`sweep-select` (issue #10629) decides rules 2 and 3 of the issue orphan sweep
+from the same open-issue list (it also needs `title` and `id`):
+  - findings issues: title exactly `Review findings the autofix editor cannot
+    reach - PR #<n>`, a body line `Refs #<n>` and the trailing
+    `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->` marker
+    (scripts/review_apply_fixes.sh). The poller reads both from the full body
+    into `followup_pr` (marker number) and `refs_prs` (Refs line numbers),
+    because the marker sits past the 400-character `body` excerpt; without
+    `refs_prs` the Refs line is looked for in `body`.
+    PR <n> merged at least --findings-merged-hours ago and the issue carries
+    `ai:blocked` / `ai:waiting-on-dependency`: `reroute` (rule
+    `findings_parent_merged`). PR closed unmerged at least --grace-minutes ago:
+    `close_not_planned` (rule `findings_parent_closed`). `ai:engine-claude` is
+    the re-route latch (`already_rerouted`).
+  - heals: an `ai:workflow-heal` issue in `ai:awaiting-approval` or
+    `ai:blocked` is `close_duplicate` (rule `heal_superseded`) when a newer
+    open pipeline heal has the same fingerprint (`match=fingerprint`), else the
+    same workflow and branch from the `Workflow heal: <w> failed on <b>` title
+    (`match=workflow_branch`), else a newer closed heal with that key whose
+    closer is a merged pull request (`match=workflow_branch_merged_fix`, from
+    --closed-heals-file, whose rows also carry `body`). Both title matches set
+    `require_no_linked_pr`.
+    Only heals whose body starts with a `<!-- workflow-failure-heal:` marker
+    line (the pipeline's heal header) count, as candidates and as newer heals.
+  Only issues by --trusted-login count, and SWEEP_PROTECTED_LABELS are never
+  acted on. Output: `{"actions": [...], "need_parents": [n],
+  "need_closed_heals": bool, "skip": [{"number", "rule", "reason"}]}`; the
+  poller applies ISSUE_ORPHAN_SWEEP_MAX_ACTIONS.
+
 No GitHub API calls and no network (CLAUDE.md §15). Exit 0 ok, 1 bad
 arguments, 2 unreadable input.
 """
@@ -97,6 +139,42 @@ IDLE_LABELS = frozenset(
 	)
 )
 MAX_CHAIN_DEPTH = 64
+
+# Issue #10629: the issue orphan sweep (sweep-select).
+SWEEP_PROTECTED_LABELS = frozenset(
+	(
+		"ai:orchestrator-tracking",
+		"ai:orchestrator-managed",
+		"ai:operator-step",
+		"ai:security-audit",
+		"ai:retro",
+		"ai:heal-intake-queue",
+	)
+)
+REROUTE_LATCH_LABEL = "ai:engine-claude"
+FINDINGS_BLOCK_LABELS = ("ai:blocked", "ai:waiting-on-dependency")
+FINDINGS_IDLE_LABELS = frozenset(FINDINGS_BLOCK_LABELS + ("ai:needs-human", "ai:scope-blocked", "ai:unblock-closed"))
+HEAL_LABEL = "ai:workflow-heal"
+HEAL_WAIT_LABELS = ("ai:awaiting-approval", "ai:blocked")
+HEAL_IDLE_LABELS = frozenset(
+	(
+		HEAL_LABEL,
+		"ai:awaiting-approval",
+		"ai:blocked",
+		"ai:needs-human",
+		"ai:scope-blocked",
+		"ai:unblock-closed",
+		"ai:workflow-heal-escalated",
+		"ai:engine-claude",
+		"ai:codex",
+	)
+)
+FINDINGS_TITLE_RE = re.compile(r"^Review findings the autofix editor cannot reach - PR #([1-9][0-9]{0,9})$")
+REFS_LINE_RE = re.compile(r"^Refs #([1-9][0-9]{0,9})[ \t]*$")
+HEAL_FP_LINE_RE = re.compile(r"^<!-- workflow-failure-heal:fp=([0-9a-f]{64}) -->[ \t]*$")
+HEAL_TITLE_RE = re.compile(r"^Workflow heal: (?P<w>.{1,120}) failed on (?P<b>\S{1,255})$")
+SWEEP_RULE_ORDER = {"findings_parent_closed": 0, "findings_parent_merged": 1, "heal_superseded": 2}
+SWEEP_MAX_ACTIONS = 100
 
 
 class UsageError(Exception):
@@ -173,6 +251,7 @@ def select(
 	now: dt.datetime,
 	limit: int,
 	grace: dt.timedelta,
+	pr_parents: bool = False,
 ) -> dict:
 	skipped: dict[str, int] = {}
 
@@ -193,57 +272,257 @@ def select(
 		candidates[issue["number"]] = parent
 
 	need_parents: set[int] = set()
-	verdicts: dict[int, tuple[bool, str, int, str, list[int]]] = {}
-	# number -> (closeable, why-not or "", root, root_reason, chain)
+	verdicts: dict[int, tuple[bool, str, int, str, list[int], str]] = {}
+	# number -> (closeable, why-not or "", root, root_reason, chain, root_type)
 
-	def resolve(number: int, seen: tuple[int, ...]) -> tuple[bool, str, int, str, list[int]]:
+	def resolve(number: int, seen: tuple[int, ...]) -> tuple[bool, str, int, str, list[int], str]:
 		if number in verdicts:
 			return verdicts[number]
 		parent = candidates[number]
 		if len(seen) >= MAX_CHAIN_DEPTH or number in seen:
-			result = (False, "chain_too_deep_or_cyclic", 0, "", [])
+			result = (False, "chain_too_deep_or_cyclic", 0, "", [], "")
 		elif parent in open_numbers:
 			if parent in candidates:
-				ok, why, root, root_reason, chain = resolve(parent, seen + (number,))
-				result = (ok, why, root, root_reason, [parent] + chain)
+				ok, why, root, root_reason, chain, root_type = resolve(parent, seen + (number,))
+				result = (ok, why, root, root_reason, [parent] + chain, root_type)
 			else:
-				result = (False, "parent_open", 0, "", [])
+				result = (False, "parent_open", 0, "", [], "")
 		else:
 			info = parents.get(str(parent))
 			if not isinstance(info, dict):
 				need_parents.add(parent)
-				result = (False, "parent_unknown", 0, "", [])
+				result = (False, "parent_unknown", 0, "", [], "")
+			elif pr_parents and info.get("type") == "PullRequest":
+				# Issue #10629: only a pull request closed WITHOUT merging
+				# frees its fix-up; open or merged keeps it.
+				pr_state = str(info.get("state", "")).upper()
+				if pr_state == "MERGED" or info.get("merged") is True:
+					result = (False, "parent_pr_merged", 0, "", [], "")
+				elif pr_state != "CLOSED":
+					result = (False, "parent_open", 0, "", [], "")
+				else:
+					closed_at = _time(info.get("closed_at"))
+					if closed_at is None or now - closed_at < grace:
+						result = (False, "parent_closed_recently", 0, "", [], "")
+					else:
+						result = (True, "", parent, "closed_unmerged", [], "PullRequest")
 			elif info.get("type") != "Issue":
-				result = (False, "parent_not_issue", 0, "", [])
+				result = (False, "parent_not_issue", 0, "", [], "")
 			elif str(info.get("state", "")).upper() != "CLOSED":
-				result = (False, "parent_open", 0, "", [])
+				result = (False, "parent_open", 0, "", [], "")
 			else:
 				closed_at = _time(info.get("closed_at"))
 				if closed_at is None or now - closed_at < grace:
-					result = (False, "parent_closed_recently", 0, "", [])
+					result = (False, "parent_closed_recently", 0, "", [], "")
 				else:
 					reason = str(info.get("state_reason") or "").lower() or "unknown"
-					result = (True, "", parent, reason, [])
+					result = (True, "", parent, reason, [], "Issue")
 		verdicts[number] = result
 		return result
 
 	chosen = []
 	for number in sorted(candidates):
-		ok, why, root, root_reason, chain = resolve(number, ())
+		ok, why, root, root_reason, chain, root_type = resolve(number, ())
 		if ok:
-			chosen.append((len(chain) + 1, number, candidates[number], root, root_reason, chain))
+			chosen.append((len(chain) + 1, number, candidates[number], root, root_reason, chain, root_type))
 		else:
 			skip(why)
 	chosen.sort()
 	out = []
-	for depth, number, parent, root, root_reason, chain in chosen[: max(limit, 0)]:
-		out.append({"number": number, "parent": parent, "root": root, "depth": depth, "root_reason": root_reason, "chain": [number] + chain + [root]})
+	for depth, number, parent, root, root_reason, chain, root_type in chosen[: max(limit, 0)]:
+		out.append({"number": number, "parent": parent, "root": root, "depth": depth, "root_reason": root_reason, "chain": [number] + chain + [root], "root_type": root_type})
 	if len(chosen) > len(out):
 		skipped["over_cap"] = len(chosen) - len(out)
 	return {"close": out, "need_parents": sorted(need_parents), "skipped": skipped}
 
 
-def timeline_check(timeline: object) -> dict:
+def _body_lines(body: object) -> list[str]:
+	if not isinstance(body, str):
+		return []
+	return [line.rstrip("\r") for line in body.lstrip("\ufeff")[:400].split("\n")]
+
+
+def findings_pr(issue: dict) -> int | None:
+	"""The pull request a findings issue serves (exact title, matching followup marker and `Refs #<n>` line), else None."""
+	title = issue.get("title")
+	match = FINDINGS_TITLE_RE.match(title) if isinstance(title, str) else None
+	if not match:
+		return None
+	number = int(match.group(1))
+	# The pipeline's own marker (review_apply_fixes.sh), read by the poller from the full body.
+	if issue.get("followup_pr") != number or isinstance(issue.get("followup_pr"), bool):
+		return None
+	refs_prs = issue.get("refs_prs")
+	if isinstance(refs_prs, list):
+		return number if any(isinstance(n, int) and not isinstance(n, bool) and n == number for n in refs_prs) else None
+	for line in _body_lines(issue.get("body")):
+		refs = REFS_LINE_RE.match(line)
+		if refs and int(refs.group(1)) == number:
+			return number
+	return None
+
+
+def heal_fingerprint(body: object) -> str | None:
+	"""The fingerprint from the heal body's leading marker block (full-line marker), else None."""
+	for line in _body_lines(body):
+		if not line.startswith("<!--"):
+			break
+		match = HEAL_FP_LINE_RE.match(line)
+		if match:
+			return match.group(1)
+	return None
+
+
+def heal_marked(body: object) -> bool:
+	"""True when the heal body starts with a pipeline heal header marker line."""
+	lines = _body_lines(body)
+	return bool(lines) and lines[0].startswith("<!-- workflow-failure-heal:")
+
+
+def heal_workflow_branch(title: object) -> tuple[str, str] | None:
+	match = HEAL_TITLE_RE.match(title) if isinstance(title, str) else None
+	return (match.group("w"), match.group("b")) if match else None
+
+
+def _issue_id(value: object) -> int | None:
+	return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def sweep_select(
+	issues: object,
+	parents: object,
+	closed_heals: object,
+	trusted_login: str,
+	now: dt.datetime,
+	grace: dt.timedelta,
+	merged_age: dt.timedelta,
+) -> dict:
+	"""Rules 2 (findings on merged / closed pull requests) and 3 (superseded heals); see the docstring."""
+	issues = [item for item in issues if isinstance(item, dict) and isinstance(item.get("number"), int)] if isinstance(issues, list) else []
+	parents = parents if isinstance(parents, dict) else {}
+	actions: list[dict] = []
+	skips: list[dict] = []
+	need_parents: set[int] = set()
+	need_closed_heals = False
+
+	def skip(number: int, rule: str, reason: str) -> None:
+		skips.append({"number": number, "rule": rule, "reason": reason})
+
+	def action(number: int, rule: str, kind: str, **extra: object) -> None:
+		row = {"number": number, "rule": rule, "action": kind, "parent": None, "newer": None, "newer_id": None, "match": None, "require_no_linked_pr": False, "remove_labels": []}
+		row.update(extra)
+		actions.append(row)
+
+	# Rule 2: findings issues the autofix editor could not reach.
+	for issue in issues:
+		pr = findings_pr(issue)
+		if pr is None:
+			continue
+		number = issue["number"]
+		if issue.get("author_login") != trusted_login:
+			skip(number, "findings_parent_merged", "untrusted_author")
+			continue
+		labels = _label_names(issue)
+		if labels & SWEEP_PROTECTED_LABELS:
+			skip(number, "findings_parent_merged", "protected")
+			continue
+		if REROUTE_LATCH_LABEL in labels:
+			skip(number, "findings_parent_merged", "already_rerouted")
+			continue
+		if not labels <= FINDINGS_IDLE_LABELS:
+			skip(number, "findings_parent_merged", "in_flight")
+			continue
+		info = parents.get(str(pr))
+		if not isinstance(info, dict):
+			need_parents.add(pr)
+			skip(number, "findings_parent_merged", "parent_unknown")
+			continue
+		if info.get("type") != "PullRequest":
+			skip(number, "findings_parent_merged", "parent_not_pr")
+			continue
+		state = str(info.get("state", "")).upper()
+		if state == "MERGED" or info.get("merged") is True:
+			merged_at = _time(info.get("merged_at")) or _time(info.get("closed_at"))
+			if merged_at is None or now - merged_at < merged_age:
+				skip(number, "findings_parent_merged", "merged_recently")
+				continue
+			remove = [label for label in FINDINGS_BLOCK_LABELS if label in labels]
+			if not remove:
+				skip(number, "findings_parent_merged", "not_blocked")
+				continue
+			action(number, "findings_parent_merged", "reroute", parent=pr, remove_labels=remove)
+		elif state == "CLOSED":
+			closed_at = _time(info.get("closed_at"))
+			if closed_at is None or now - closed_at < grace:
+				skip(number, "findings_parent_closed", "parent_closed_recently")
+				continue
+			action(number, "findings_parent_closed", "close_not_planned", parent=pr)
+		else:
+			skip(number, "findings_parent_merged", "parent_open")
+
+	# Rule 3: heals superseded by a newer heal for the same failure.
+	heals = []
+	for issue in issues:
+		labels = _label_names(issue)
+		if HEAL_LABEL not in labels or issue.get("author_login") != trusted_login or labels & SWEEP_PROTECTED_LABELS:
+			continue
+		if not heal_marked(issue.get("body")):
+			continue
+		heals.append((issue["number"], heal_fingerprint(issue.get("body")), heal_workflow_branch(issue.get("title")), _issue_id(issue.get("id"))))
+	closed_rows = []
+	if isinstance(closed_heals, list):
+		for row in closed_heals:
+			if not isinstance(row, dict) or not isinstance(row.get("number"), int) or row.get("author_login") != trusted_login:
+				continue
+			if str(row.get("stateReason") or "").upper() != "COMPLETED":
+				continue
+			if row.get("closer_type") != "PullRequest" or row.get("closer_merged") is not True:
+				continue
+			# The newer heal must carry the pipeline heal header too (closed or open).
+			if not heal_marked(row.get("body")):
+				continue
+			key = heal_workflow_branch(row.get("title"))
+			if key is not None:
+				closed_rows.append((row["number"], key, _issue_id(row.get("databaseId"))))
+	for issue in issues:
+		labels = _label_names(issue)
+		if HEAL_LABEL not in labels or not any(label in labels for label in HEAL_WAIT_LABELS):
+			continue
+		number = issue["number"]
+		if issue.get("author_login") != trusted_login or not heal_marked(issue.get("body")):
+			continue
+		fp = heal_fingerprint(issue.get("body"))
+		key = heal_workflow_branch(issue.get("title"))
+		newer = [heal for heal in heals if heal[0] > number]
+		by_fp = [heal for heal in newer if fp is not None and heal[1] == fp]
+		by_key = [heal for heal in newer if key is not None and heal[2] == key]
+		eligible = not (labels & SWEEP_PROTECTED_LABELS) and labels <= HEAL_IDLE_LABELS
+		if not eligible:
+			# Logged only when a newer heal exists, so a plain in-flight heal stays quiet.
+			if by_fp or by_key:
+				skip(number, "heal_superseded", "protected" if labels & SWEEP_PROTECTED_LABELS else "in_flight")
+			continue
+		if by_fp:
+			best = max(by_fp)
+			action(number, "heal_superseded", "close_duplicate", newer=best[0], newer_id=best[3], match="fingerprint")
+		elif by_key:
+			best = max(by_key)
+			action(number, "heal_superseded", "close_duplicate", newer=best[0], newer_id=best[3], match="workflow_branch", require_no_linked_pr=True)
+		elif key is not None:
+			if not isinstance(closed_heals, list):
+				need_closed_heals = True
+				skip(number, "heal_superseded", "closed_heals_unknown")
+				continue
+			fixes = [row for row in closed_rows if row[0] > number and row[1] == key]
+			if fixes:
+				best = max(fixes)
+				action(number, "heal_superseded", "close_duplicate", newer=best[0], newer_id=best[2], match="workflow_branch_merged_fix", require_no_linked_pr=True)
+
+	actions.sort(key=lambda row: (SWEEP_RULE_ORDER.get(row["rule"], 9), row["number"]))
+	return {"actions": actions[:SWEEP_MAX_ACTIONS], "need_parents": sorted(need_parents), "need_closed_heals": need_closed_heals, "skip": skips}
+
+
+def timeline_check(timeline: object, require_no_linked_pr: bool = False) -> dict:
 	if not isinstance(timeline, list):
 		return {"ok": False, "reason": "timeline_invalid"}
 	for event in timeline:
@@ -251,6 +530,7 @@ def timeline_check(timeline: object) -> dict:
 			return {"ok": False, "reason": "timeline_invalid"}
 		if event.get("event") == "closed":
 			return {"ok": False, "reason": "previously_closed"}
+	saw_linked_pr = False
 	for event in timeline:
 		if event.get("event") != "cross-referenced":
 			continue
@@ -279,6 +559,9 @@ def timeline_check(timeline: object) -> dict:
 			return {"ok": False, "reason": "open_linked_pr"}
 		if state != "closed":
 			return {"ok": False, "reason": "linked_pr_state_unknown"}
+		saw_linked_pr = True
+	if require_no_linked_pr and saw_linked_pr:
+		return {"ok": False, "reason": "linked_pr"}
 	return {"ok": True, "reason": "ok"}
 
 
@@ -292,26 +575,46 @@ def build_parser() -> argparse.ArgumentParser:
 	cmd.add_argument("--now", required=True)
 	cmd.add_argument("--max", type=int, default=5)
 	cmd.add_argument("--grace-minutes", type=int, default=60)
+	cmd.add_argument("--pr-parents", action="store_true")
+	orphan = sub.add_parser("sweep-select")
+	orphan.add_argument("--issues-file", required=True)
+	orphan.add_argument("--parents-file")
+	orphan.add_argument("--closed-heals-file")
+	orphan.add_argument("--trusted-login", required=True)
+	orphan.add_argument("--now", required=True)
+	orphan.add_argument("--grace-minutes", type=int, default=60)
+	orphan.add_argument("--findings-merged-hours", type=int, default=24)
 	check = sub.add_parser("timeline-check")
 	check.add_argument("--timeline-file", required=True)
+	check.add_argument("--require-no-linked-pr", action="store_true")
 	return parser
 
 
 def run(argv: list[str] | None = None) -> dict:
 	args = build_parser().parse_args(argv)
 	if args.command == "timeline-check":
-		return timeline_check(_read_json(args.timeline_file, "--timeline-file", None))
+		return timeline_check(_read_json(args.timeline_file, "--timeline-file", None), args.require_no_linked_pr)
 	if not LOGIN_RE.match(args.trusted_login):
 		raise UsageError(f"--trusted-login is not a GitHub login: {args.trusted_login!r}")
 	now = _time(args.now)
 	if now is None:
 		raise UsageError(f"--now is not an ISO 8601 time: {args.now!r}")
-	for name in ("max", "grace_minutes"):
-		if getattr(args, name) < 0:
+	for name in ("max", "grace_minutes", "findings_merged_hours"):
+		if getattr(args, name, 0) < 0:
 			raise UsageError(f"--{name.replace('_', '-')} must not be negative")
 	issues = _read_json(args.issues_file, "--issues-file", [])
 	if not isinstance(issues, list):
 		raise InputError(f"--issues-file {args.issues_file} is not a JSON array")
+	if args.command == "sweep-select":
+		return sweep_select(
+			issues,
+			_read_json(args.parents_file, "--parents-file", {}),
+			_read_json(args.closed_heals_file, "--closed-heals-file", None) if args.closed_heals_file else None,
+			args.trusted_login,
+			now,
+			dt.timedelta(minutes=args.grace_minutes),
+			dt.timedelta(hours=args.findings_merged_hours),
+		)
 	return select(
 		issues,
 		_read_json(args.parents_file, "--parents-file", {}),
@@ -319,6 +622,7 @@ def run(argv: list[str] | None = None) -> dict:
 		now,
 		args.max,
 		dt.timedelta(minutes=args.grace_minutes),
+		args.pr_parents,
 	)
 
 

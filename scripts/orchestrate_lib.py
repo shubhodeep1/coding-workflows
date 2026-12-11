@@ -1650,6 +1650,220 @@ def stall_recovery_latch_label(labels: Any) -> str | None:
 			return latch_label
 	return None
 
+
+# Heal `already-fixed` release waits (#10835). Copied from
+# scripts/dependency_wait_resume.py (WAIT_MARKER_RE / RESUME_MARKER_RE /
+# HEAL_PARK_SOURCE), not imported: that helper runs as ``python3 -I``.
+# A parity test keeps the copies aligned.
+HEAL_RELEASE_WAIT_MARKER_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_V1\s+(\{[^<>]{1,1000}\})\s*-->")
+HEAL_RELEASE_WAIT_RESUMED_RE = re.compile(
+	r"<!--\s*AI_DEPENDENCY_WAIT_RESUMED_V1 issue=([0-9]{1,10}) target=(\S{1,200}) since=(\S{1,64}) outcome=(answer|reclarify|approved)\s*-->"
+)
+HEAL_RELEASE_WAIT_SOURCE = "heal_already_fixed"
+HEAL_RELEASE_WAIT_HEADING = "Waiting on release: fix `"
+HEAL_RELEASE_WAIT_DISABLED_TOKEN = "AI_DEPENDENCY_WAIT_DISABLED_V1"
+# A later /approved or /answer (the park and escalation comments' manual
+# hand-off), or a /reclarify (a person sent the item back to clarification),
+# ends the wait as far as stall recovery is concerned. It counts only when it
+# opens the comment at character zero, as the wrappers' startsWith triggers
+# require (used with .match, no leading whitespace, any letter case, so a plan
+# comment's "To proceed reply: /approved" footer never does) and comes from
+# the trusted login or an OWNER/MEMBER/COLLABORATOR.
+HEAL_RELEASE_WAIT_MANUAL_RE = re.compile(r"/(?:approved|answer|reclarify)\b", re.IGNORECASE)
+HEAL_RELEASE_WAIT_TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
+HEAL_RELEASE_WAIT_MAX_AGE_DAYS = 7
+
+
+def _heal_release_comment_author(comment: dict[str, Any]) -> str:
+	for key in ("user", "author"):
+		author = comment.get(key)
+		if isinstance(author, dict) and isinstance(author.get("login"), str):
+			return author["login"]
+	return ""
+
+
+def _heal_release_comment_association(comment: dict[str, Any]) -> str:
+	"""REST ``author_association`` or GraphQL ``authorAssociation``; empty when absent."""
+	value = comment.get("author_association") or comment.get("authorAssociation") or ""
+	return value.upper() if isinstance(value, str) else ""
+
+
+def _heal_release_max_age_days() -> int:
+	raw = os.environ.get("DEPENDENCY_WAIT_ESCALATE_DAYS", str(HEAL_RELEASE_WAIT_MAX_AGE_DAYS)).strip()
+	if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 9999:
+		return HEAL_RELEASE_WAIT_MAX_AGE_DAYS
+	return int(raw)
+
+
+def heal_release_wait_pending(comments: Any, trusted_login: Any, now: datetime | None = None, max_age_days: int | None = None) -> bool:
+	"""True when the newest trusted wait marker is a pending heal fix wait.
+
+	See ``heal_release_wait_pending_marker`` for the rules.
+	"""
+	return heal_release_wait_pending_marker(comments, trusted_login, now, max_age_days) is not None
+
+
+def heal_release_wait_pending_marker(comments: Any, trusted_login: Any, now: datetime | None = None, max_age_days: int | None = None) -> dict[str, Any] | None:
+	"""Payload of the newest trusted wait marker when it is a pending heal fix wait, else None.
+
+	Stall recovery's backstop for an item whose ``AI_DEPENDENCY_WAIT_V1``
+	heal fix marker posted but whose ``ai:waiting-on-dependency`` label add
+	failed: the re-approve ladder must not run while the consumer's wrapper
+	pin still lacks the fix. Accepts REST (``user.login``) and GraphQL
+	(``author.login``) comment shapes, in posting order. A marker counts only
+	from *trusted_login* and only in a comment that starts with the park
+	heading. The wait ends (None) on a later trusted
+	``AI_DEPENDENCY_WAIT_RESUMED_V1`` with the same ``since``, a later trusted
+	``AI_DEPENDENCY_WAIT_DISABLED_V1`` (switch-off), a later comment that opens
+	with ``/approved`` or ``/answer`` from the trusted login or an
+	OWNER/MEMBER/COLLABORATOR (manual hand-off), or once ``since`` is older than
+	``DEPENDENCY_WAIT_ESCALATE_DAYS`` (default 7), so the skip is bounded.
+	Malformed input returns None.
+	"""
+	if not isinstance(comments, list) or not isinstance(trusted_login, str) or not trusted_login:
+		return None
+	login = trusted_login.lower()
+	now = now or datetime.now(timezone.utc)
+	days = max_age_days if isinstance(max_age_days, int) and max_age_days > 0 else _heal_release_max_age_days()
+	entries = [
+		(
+			comment.get("body"),
+			_heal_release_comment_author(comment).lower() == login,
+			_heal_release_comment_association(comment) in HEAL_RELEASE_WAIT_TRUSTED_ASSOCIATIONS,
+		)
+		for comment in comments
+		if isinstance(comment, dict) and isinstance(comment.get("body"), str)
+	]
+	for index in range(len(entries) - 1, -1, -1):
+		body, trusted, _collaborator = entries[index]
+		if not trusted or "AI_DEPENDENCY_WAIT_V1" not in body:
+			continue
+		matches = HEAL_RELEASE_WAIT_MARKER_RE.findall(body)
+		if not matches:
+			return None
+		try:
+			payload = json.loads(matches[-1])
+		except ValueError:
+			return None
+		if isinstance(payload, dict) and payload.get("kind") == "release" and "fix_sha" in payload \
+			and not body.startswith(HEAL_RELEASE_WAIT_HEADING):
+			# A fix marker quoted inside another pipeline comment is not a wait.
+			continue
+		if not isinstance(payload, dict) or payload.get("kind") != "release" or payload.get("source") != HEAL_RELEASE_WAIT_SOURCE:
+			return None
+		fix_sha = payload.get("fix_sha")
+		since = payload.get("since")
+		if not isinstance(fix_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", fix_sha) or not isinstance(since, str) or not since:
+			return None
+		try:
+			since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+		except ValueError:
+			return None
+		if since_dt.tzinfo is None or (now - since_dt).total_seconds() > days * 86400:
+			return None
+		if since_dt > now or payload.get("phase") not in HEAL_RELEASE_WAIT_STRIP_LABELS:
+			# Same rejections as dependency_wait_resume._validate_fix_wait, so a
+			# relabel never hands the scan a marker it reports as invalid.
+			return None
+		for later, later_trusted, later_collaborator in entries[index + 1:]:
+			if (later_trusted or later_collaborator) and HEAL_RELEASE_WAIT_MANUAL_RE.match(later):
+				return None
+			if not later_trusted:
+				continue
+			if HEAL_RELEASE_WAIT_DISABLED_TOKEN in later:
+				return None
+			for match in HEAL_RELEASE_WAIT_RESUMED_RE.finditer(later):
+				if match.group(3) == since:
+					return None
+		return payload
+	return None
+
+
+HEAL_RELEASE_WAIT_LABEL = "ai:waiting-on-dependency"
+# Copy of scripts/dependency_wait_resume.py HEAL_PARK_STRIP_LABELS (parity
+# test): the stage labels a heal park takes off so a queued /approved cannot
+# run implement on the old wrapper pin.
+HEAL_RELEASE_WAIT_STRIP_LABELS: dict[str, tuple[str, ...]] = {
+	"implement": ("ai:awaiting-approval", "ai:implementing", "ai:implementation-failed"),
+	"plan": ("ai:planning", "ai:plan-failed", "ai:clarification"),
+}
+
+
+def heal_release_wait_relabel_plan(events: Any, trusted_login: Any, marker: Any, labels: Any) -> tuple[str, list[str]]:
+	"""What stall recovery's #10835 backstop does for a pending heal fix wait without its label.
+
+	Returns ``("released", [])`` when the trusted login applied
+	``ai:waiting-on-dependency`` at or after the marker's ``since`` and the
+	newest event for that label is its removal (the park succeeded and the
+	label was later removed on purpose, for example by the park comment's
+	manual hand-off: the backstop must not put it back), or when the live
+	labels hold another phase's stage label and none of the marker's phase
+	(the item moved on, as ``park_release_fix``'s ``phase_mismatch``),
+	``("unreadable", [])`` when *events* or *marker* is malformed, otherwise
+	``("relabel", [stage labels to remove])``: the park's label add failed, so
+	the backstop finishes it the way ``_repair_half_park`` does. *events* is
+	the REST ``issues/<n>/events`` list, flat or ``--slurp`` pages; an event
+	without a parseable ``created_at`` never counts as a release (same rule as
+	``_repair_half_park``). *labels* are the issue's current label names.
+	"""
+	if not isinstance(trusted_login, str) or not trusted_login or not isinstance(marker, dict):
+		return "unreadable", []
+	since = marker.get("since")
+	try:
+		since_dt = datetime.fromisoformat(since.replace("Z", "+00:00")) if isinstance(since, str) else None
+	except ValueError:
+		since_dt = None
+	if since_dt is None or since_dt.tzinfo is None or not isinstance(events, list):
+		return "unreadable", []
+	flat: list[Any] = []
+	for item in events:
+		if isinstance(item, list):
+			flat.extend(item)
+		else:
+			flat.append(item)
+	login = trusted_login.lower()
+	# Released only when the trusted login applied the wait label at or after
+	# since AND the newest wait-label event is a removal. A bare add means the
+	# park finished after the poller's label snapshot: the label is on, so
+	# relabel (an idempotent add) rather than letting the ladder run.
+	trusted_add_seen = False
+	last_wait_event = ""
+	for event in flat:
+		if not isinstance(event, dict) or event.get("event") not in ("labeled", "unlabeled"):
+			continue
+		label = event.get("label")
+		if not isinstance(label, dict) or label.get("name") != HEAL_RELEASE_WAIT_LABEL:
+			continue
+		last_wait_event = event["event"]
+		if last_wait_event != "labeled":
+			continue
+		actor = event.get("actor")
+		if not isinstance(actor, dict) or not isinstance(actor.get("login"), str) or actor["login"].lower() != login:
+			continue
+		created = event.get("created_at")
+		try:
+			created_dt = datetime.fromisoformat(created.replace("Z", "+00:00")) if isinstance(created, str) else None
+		except ValueError:
+			created_dt = None
+		if created_dt is not None and created_dt.tzinfo is not None and created_dt >= since_dt:
+			trusted_add_seen = True
+	if trusted_add_seen and last_wait_event == "unlabeled":
+		return "released", []
+	names = set()
+	for label in labels if isinstance(labels, list) else []:
+		name = label.get("name") if isinstance(label, dict) else label
+		if isinstance(name, str):
+			names.add(name)
+	phase = marker.get("phase") if isinstance(marker.get("phase"), str) else ""
+	strip = HEAL_RELEASE_WAIT_STRIP_LABELS.get(phase, ())
+	other_stage = {name for other, group in HEAL_RELEASE_WAIT_STRIP_LABELS.items() if other != phase for name in group}
+	if names & other_stage and not names & set(strip):
+		# The item moved to another phase since the park (for example a
+		# /reclarify): the wait is over, as park_release_fix's phase_mismatch.
+		return "released", []
+	return "relabel", [name for name in strip if name in names]
+
+
 # Escalating recovery actions per detected phase.
 # The poller indexes into this list using the per-issue stall_recovery_count.
 # If recovery_count exceeds the list length, the last entry is repeated.

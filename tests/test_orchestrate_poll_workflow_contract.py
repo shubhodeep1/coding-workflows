@@ -217,6 +217,12 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 	assert "ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}" in step
 	assert 'PYTHONDONTWRITEBYTECODE: "1"' in step
 	assert "run: bash scripts/orchestrate_poll_process.sh" in step
+	# Issue #10567: the poller gates only run_unblock_scan in this mode, so the
+	# step itself (latch release, post-merge verify) is never skipped.
+	assert "gh_poll_optional_step_gate" not in step[:step.index("run: bash scripts/orchestrate_poll_process.sh")]
+	assert step.index("run: bash scripts/orchestrate_poll_process.sh") < step.index(
+		"- name: Run standalone PR sweeps without active projects"
+	)
 	for name, default in (
 		("UNBLOCK_JUDGE_ENABLED", "true"),
 		("UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK", "5"),
@@ -232,9 +238,14 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		'if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then\n'
 		'  # Before the scan, so a released PR is not judged as still blocked.\n'
 		'  release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"\n'
-		'  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
 	)
 	assert unblock_head in poller
+	# Issue #10567: only the scan is optional work in this block.
+	assert (
+		"    || gh_poll_optional_step_gate unblock_scan idle; then\n"
+		'    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
+		"  fi\n"
+	) in poller[poller.index(unblock_head):]
 	# The idle-tick check after merge (#8427 P5) follows the scan, then the block exits.
 	unblock_block = poller[poller.index(unblock_head):]
 	unblock_block = unblock_block[:unblock_block.index("\nfi\n")]
@@ -428,7 +439,12 @@ def test_standalone_pr_sweeps_run_without_tracking_issues() -> None:
 	assert "::warning::Standalone PR sweep-only support is not yet staged." in step
 	assert "bash scripts/orchestrate_poll_process.sh" in step
 	assert 'if _is_truthy "${STANDALONE_PR_SWEEP_ONLY:-false}"; then' in poller
-	assert 'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery' in poller
+	# Issue #10567: full-poller recovery is gated as optional work.
+	assert (
+		'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n'
+		"  if _poll_optional_step_allowed standalone_stall_recovery; then\n"
+		"    run_standalone_stall_recovery"
+	) in poller
 	assert poller.rstrip().endswith("_standalone_sweep_alert_level_restore")
 	yaml.safe_load(wf)
 
@@ -481,6 +497,9 @@ def test_standalone_recovery_sweep_runs_without_tracking_issues() -> None:
 		+ "\n  # Queue-pause interval for the persistence budget (stuck-backlog Phase 3c)."
 		+ "\n  queue_backpressure_record_pause_interval || true"
 		+ "\n  run_standalone_stall_recovery"
+		# Issue #10458: the review runner-lost re-run pass runs right after recovery.
+		+ "\n  # Issue #10458: after recovery, re-run review runs that lost their runner."
+		+ "\n  run_review_runner_lost_rerun || true"
 		# Issue #9481: the triage-only close sweep gates stuck ai:check-triage issues.
 		+ "\n  # Issue #9481: gate stuck ai:check-triage issues (any phase) on idle ticks"
 		+ "\n  # too; this step forwards the full poller's env, so the kill switches apply."
@@ -496,10 +515,13 @@ def test_engine_and_claude_steps_run_on_idle_ticks_when_needed() -> None:
 	steps = yaml.safe_load(_workflow(ORCHESTRATE_POLL_WF))["jobs"]["poll"]["steps"]
 	by_name = {step.get("name"): step for step in steps}
 	assert "if" not in by_name["Resolve AI engine"]
+	pool_if = "(steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')"
 	for name in ("Install Claude Code CLI", "Resolve Claude credential", "Alert on Claude pool accounts at the usage gate"):
 		# Issue #7370: with a capacity tracker open the pool is probed only in
-		# the hourly window.
-		assert by_name[name]["if"] == "(steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')", name
+		# the hourly window. Issue-dedup-gate Phase 3: a held check-failure
+		# triage candidate also installs Claude for the gate (not the alert).
+		expected_if = pool_if if name.startswith("Alert") else pool_if + " || steps.dedup_gate_pending.outputs.has_pending == 'true'"
+		assert by_name[name]["if"] == expected_if, name
 
 
 VALIDATION_HARNESS_ENV_LINES = (
@@ -543,6 +565,31 @@ def test_dependency_wait_env_is_wired_into_both_poller_steps() -> None:
 	assert '[[ "${DEPENDENCY_WAIT_ESCALATE_DAYS:-7}" =~ ^[0-9]{1,4}$ ]]' in poller
 	security_dependency = (REPO_ROOT / "scripts" / "security_dependency.py").read_text(encoding="utf-8")
 	assert 'os.environ.get("DEPENDENCY_WAIT_RESUME_ENABLED", "true")' in security_dependency
+	yaml.safe_load(wf)
+
+
+REVIEW_DEAD_PR_RETRY_ENV_LINES = (
+	"REVIEW_DEAD_PR_RETRY_ENABLED: ${{ vars.REVIEW_DEAD_PR_RETRY_ENABLED || 'true' }}",
+	"REVIEW_DEAD_PR_RETRY_AFTER_MINUTES: ${{ vars.REVIEW_DEAD_PR_RETRY_AFTER_MINUTES || '60' }}",
+	"REVIEW_DEAD_PR_MAX_RETRIES: ${{ vars.REVIEW_DEAD_PR_MAX_RETRIES || '3' }}",
+)
+
+
+def test_review_dead_pr_retry_env_is_wired_into_both_poller_steps() -> None:
+	"""Refs #10739 / issue #10931: the dead-review retry switches reach every full-poller step."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	# The idle-tick PR-sweep step is the process that runs run_review_dead_pr_retry_pass;
+	# the recovery-only step exits before it but still parses the settings.
+	pr_sweep_step = "Run standalone PR sweeps without active projects"
+	assert 'STANDALONE_PR_SWEEP_ONLY: "true"' in _step_block(wf, pr_sweep_step)
+	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP, pr_sweep_step):
+		block = _step_block(wf, step_name)
+		for line in REVIEW_DEAD_PR_RETRY_ENV_LINES:
+			assert block.count(line) == 1, (step_name, line)
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'REVIEW_DEAD_PR_RETRY_AFTER_MINUTES="${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}"' in poller
+	assert 'REVIEW_DEAD_PR_MAX_RETRIES="${REVIEW_DEAD_PR_MAX_RETRIES:-3}"' in poller
+	assert '"${REVIEW_DEAD_PR_RETRY_ENABLED:-true}"' in poller
 	yaml.safe_load(wf)
 
 
@@ -869,6 +916,7 @@ def main() -> int:
 	test_engine_and_claude_steps_run_on_idle_ticks_when_needed()
 	test_validation_harness_hold_env_is_wired_into_both_poller_steps()
 	test_dependency_wait_env_is_wired_into_both_poller_steps()
+	test_review_dead_pr_retry_env_is_wired_into_both_poller_steps()
 	test_dependency_wait_resume_step_runs_before_tracking_gate()
 	test_dependency_wait_resume_log_prefix_is_registered()
 	test_harness_heal_auto_revalidate_env_is_wired_into_both_poller_steps()

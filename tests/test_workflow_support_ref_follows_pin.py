@@ -536,15 +536,24 @@ def test_memory_maintenance_checks_out_protected_promote_candidate_tip(tmp_path:
 	checkout = _step("memory_maintenance.yml", "Checkout repository")
 	assert checkout["with"]["ref"] == "${{ steps.promote_candidate_ref.outputs.ref }}"
 	exact = _ref("memory_maintenance.yml", "refs/heads/promote-candidate")
+	# The step also writes workflow_src_ref (the trusted .codex-workflow-src
+	# ref, Refs #10483): this repository's run tree, a consumer's pinned
+	# 40-hex SHA, else stable.
+	consumer_pin = "b" * 40
 	cases = (
-		(SUPPORT_REPO, exact, PC_PROTECTED, {"ref": PC_TIP}),
-		(SUPPORT_REPO, exact, PC_UNPROTECTED, {}),
-		(SUPPORT_REPO, _ref("memory_maintenance.yml", "refs/heads/promote-candidate-x"), PC_PROTECTED, {}),
-		(SUPPORT_REPO, _ref("memory_maintenance.yml", "refs/heads/main"), PC_PROTECTED, {}),
-		("shubhodeep1/binance-blessings", exact, PC_PROTECTED, {}),
+		(SUPPORT_REPO, exact, PC_PROTECTED, {"ref": PC_TIP, "workflow_src_ref": PC_TIP}),
+		(SUPPORT_REPO, exact, PC_UNPROTECTED, {"workflow_src_ref": GITHUB_SHA}),
+		(SUPPORT_REPO, _ref("memory_maintenance.yml", "refs/heads/promote-candidate-x"), PC_PROTECTED, {"workflow_src_ref": GITHUB_SHA}),
+		(SUPPORT_REPO, _ref("memory_maintenance.yml", "refs/heads/main"), PC_PROTECTED, {"workflow_src_ref": GITHUB_SHA}),
+		("shubhodeep1/binance-blessings", exact, PC_PROTECTED, {"workflow_src_ref": "stable"}),
+		("shubhodeep1/binance-blessings", _ref("memory_maintenance.yml", consumer_pin), PC_PROTECTED, {"workflow_src_ref": consumer_pin}),
 	)
 	for caller, workflow_ref, pc_json, expected in cases:
-		env = {"CALLER_REPOSITORY": caller, "SUPPORT_REF_WORKFLOW_JOB_JSON": json.dumps({"workflow_ref": workflow_ref})}
+		env = {
+			"CALLER_REPOSITORY": caller,
+			"SUPPORT_REF_WORKFLOW_JOB_JSON": json.dumps({"workflow_ref": workflow_ref}),
+			"GITHUB_SHA": GITHUB_SHA,
+		}
 		result, _values, outputs, _calls = _run_script(step["run"], tmp_path, env, pc_json=pc_json)
 		assert result.returncode == 0 and outputs == expected, (caller, workflow_ref, result.stderr)
 

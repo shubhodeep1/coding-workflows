@@ -223,10 +223,37 @@ def _run_line(*args: str) -> str:
 		("1", "", "503 Service Unavailable\n" + MALFORMED_LINE + "\n", "", "server_error"),
 		("1", "", "error: HTTP 400\n" + MALFORMED_LINE + "\n", "", "provider_request_invalid"),
 		("1", "", NO_TEXT_LINE + "\n" + MALFORMED_LINE + "\n", "", "empty_structured_output"),
+		# #10660: the memory cap wins over the rc-based timeout and stall guard.
+		("143", "memory_limit", "", "", "memory_limit"),
+		("137", "memory_limit", "", "", "memory_limit"),
+		("143", "memory_limit", NO_TEXT_LINE + "\n", "", "memory_limit"),
+		("137", "memory_limit", "", "killed", "memory_limit"),
+		("1", "memory_limit", "HTTP 429 Too Many Requests\n", "", "memory_limit"),
 	],
 )
 def test_reviewer_attempt_result_failure_class(tmp_path, rc, wd, stderr, stall, expected):
 	assert _run_class(tmp_path, rc, wd, stderr, stall) == expected
+
+
+@pytest.mark.parametrize("rc", ["0", "1", "124", "137", "143"])
+@pytest.mark.parametrize("stall", ["", "killed"])
+def test_reviewer_memory_limit_is_never_retryable(tmp_path, rc, stall) -> None:
+	fn = _extract_shell_function(_script_text(), "reviewer_classify_retryable_failure")
+	stderr_path = tmp_path / "stderr.txt"
+	stderr_path.write_text("HTTP 429 Too Many Requests\n503 Service Unavailable\n", encoding="utf-8")
+	script = (
+		f"set -uo pipefail\n{fn}\n"
+		'reviewer_classify_retryable_failure "$1" memory_limit "$2" "$3"\n'
+		'printf "rc=%s\\n" "$?"\n'
+	)
+	proc = subprocess.run(
+		["bash", "-c", script, "x", rc, str(stderr_path), stall],
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout == "rc=1\n"
 
 
 def test_reviewer_attempt_result_never_leaks_stderr(tmp_path) -> None:

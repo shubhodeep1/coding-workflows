@@ -45,20 +45,38 @@
 #       `capacity` (default) or `always`; an unknown value is `capacity`.
 #   ai_engine_fallback_class <reason>
 #       `capacity` for all_gated / all_usage_limit, else `non_capacity`.
-#   ai_engine_no_account_reason
+#   ai_engine_no_account_reason [tier]
 #       `all_gated` when the pool step gated every account
 #       (CLAUDE_POOL_REASON or CLAUDE_POOL_REASON_FILE), else `no_credential`.
+#       For tier `standard` or `utility` the tier's reason file
+#       (CLAUDE_POOL_REASON_FILE.<tier>) is read first when it exists.
+#   ai_engine_tier_fallback <role> <tier> <reason>
+#       ai_engine_fallback for a role whose tier list is empty, with the
+#       tier's reason (ai_engine_no_account_reason <tier>). While the core
+#       list still has accounts, only that tier is out of capacity, so the
+#       capacity wait is off for this call: the
+#       role takes the codex fallback (exit 75) and no wait record opens the
+#       pool-wide capacity tracker that would pause the core roles too.
+#   ai_engine_role_tier <role>
+#       The role's capacity tier (`core`, `standard` or `utility`) from
+#       claude_engine.py; anything unresolvable is `core`.
 #   ai_engine_pool_dir
 #       The account pool directory (CLAUDE_ENGINE_POOL_DIR below).
 #   ai_engine_claude_home
 #       The isolated CLI's session store ($RUNNER_TEMP/claude-isolated-home),
 #       where a resumable session's <id>.jsonl lives.
-#   ai_engine_accounts
+#   ai_engine_accounts [tier]
 #       The usable account names, best first: each line of `order` that is a
-#       valid name and has a regular, non-empty `tokens/<NAME>` file.
+#       valid name and has a regular, non-empty `tokens/<NAME>` file. For
+#       tier `standard` or `utility` it reads `order.<tier>` (the accounts
+#       under that tier's gate) and falls back to `order` when that file is
+#       missing (an older pool action). No tier, or `core`, reads `order`.
 #   claude_run <role> <prompt_file> <out_file> <workdir> [session_id]
 #       Runs `claude -p` for the role on <workdir> and writes the final
-#       result text to <out_file>, the file the codex path writes. The CLI
+#       result text to <out_file>, the file the codex path writes. It uses
+#       the accounts of the role's capacity tier and logs
+#       `AI_ENGINE_TIER role= tier= gate= accounts=` once per role per shell;
+#       an empty tier list falls back with the tier's reason. The CLI
 #       runs in the credential-free, network-isolated container of
 #       codex_isolated_exec.sh (`run --engine claude`): a `read` profile sees
 #       a read-only copy of <workdir>, a write profile edits a copy whose
@@ -79,6 +97,15 @@
 #       store (ai_engine_claude_home) or an AI_ENGINE_INCLUDE_PATHS entry (logged `CLAUDE_POOL ... reason=pool_overlap`).
 #       AI_ENGINE_LAST_RUN_DIR names the run directory afterwards; it holds
 #       transcript-<NAME>.jsonl and stderr-<NAME>.txt for each account tried.
+#       An IMPLEMENT or IMPLEMENT_REPAIR run with the write profile stages
+#       each .claude/skills/** path the trusted automation-path grant
+#       (AUTOMATION_PATH_GRANT_FILE, issue ISSUE_NUMBER) names exactly into
+#       <workdir>/.ai/claude-skill-staging/, prepends a notice to the prompt
+#       and afterwards copies back only those paths, refuses every other
+#       staged file and removes the directory on every outcome (INT/TERM
+#       included); staging needs ALLOW_WORKFLOW_EDITS=true; it logs
+#       `CLAUDE_SKILL_STAGING outcome=<copied|refused|none> paths=<n> role=`
+#       (issue #11012). The .claude/** deny rules stay in the settings.
 #   claude_run_selected <role> <prompt_file> <out_file> <workdir> [--codex-stdio] -- <codex command...>
 #       Resolves the role's engine (ai_engine_for_role). On codex it runs the
 #       caller's codex command unchanged (as given, or with
@@ -120,12 +147,20 @@
 #                           reads (default
 #                           ${RUNNER_TEMP}/ai-engine-fallback-records.tsv)
 #   CLAUDE_POOL_REASON, CLAUDE_POOL_REASON_FILE  the pool step's outcome
-#                           (file default ${RUNNER_TEMP}/claude-pool-reason)
+#                           (file default ${RUNNER_TEMP}/claude-pool-reason;
+#                           tier outcomes in <file>.standard / <file>.utility)
 #   AI_ENGINE_INCLUDE_PATHS newline-separated trusted runtime paths the prompt
 #                           names, passed to the container as --include
 #                           (default empty; the security audit's oversized-
 #                           file export)
 #   SUPPORT_INSTRUCTIONS_FILE   unattended_system_instructions.md
+#   CLAUDE_SKILL_STAGING_ENABLED  `true` (default) stages granted
+#                           .claude/skills paths for implement write runs;
+#                           `false`, `0`, `no` or `off` keeps the old behaviour
+#   AUTOMATION_PATH_GRANT_FILE, ISSUE_NUMBER  the trusted exact-path grant
+#                           snapshot (default
+#                           ${RUNTIME_DIR}/automation_path_grant.json) and the
+#                           issue it must name; read only by skill staging
 #
 # The OAuth token never reaches the CLI: scripts/claude_anthropic_relay.py
 # reads it from the pool file on the host and swaps it into each request; the
@@ -148,6 +183,9 @@ _AI_ENGINE_EXIT_WAIT=80
 # (capacity wait, fail without codex).
 AI_ENGINE_FALLBACK_EXIT="${_AI_ENGINE_EXIT_FALLBACK}"
 readonly -a _AI_ENGINE_SANDBOX_ONLY_ROLES=(REVIEW_EDITOR REVIEW_CONSOLIDATOR RB_JUDGE CONFLICT_RESOLVER)
+# Roles whose AI_ENGINE_TIER line claude_run already logged in this shell
+# (space-delimited); a call from a subshell may log again, which is harmless.
+_AI_ENGINE_TIER_LOGGED_ROLES=""
 
 _ai_engine_py()
 {
@@ -245,11 +283,20 @@ ai_engine_capacity_wait_enabled()
 
 ai_engine_no_account_reason()
 {
-	local reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}" token=""
+	local tier="${1:-core}" reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}" token=""
 	if [ "${CLAUDE_POOL_REASON:-}" = "all_gated" ]; then
 		printf 'all_gated\n'
 		return 0
 	fi
+	# A capacity tier's own outcome first (an empty tier list is `all_gated`);
+	# an older pool action wrote only the core file.
+	case "${tier}" in
+		standard|utility)
+			if [ -f "${reason_file}.${tier}" ] && [ ! -L "${reason_file}.${tier}" ]; then
+				reason_file="${reason_file}.${tier}"
+			fi
+			;;
+	esac
 	if [ -f "${reason_file}" ] && [ ! -L "${reason_file}" ]; then
 		token="$(head -c 64 -- "${reason_file}" 2>/dev/null | tr -d '[:space:]')" || token=""
 	fi
@@ -257,6 +304,21 @@ ai_engine_no_account_reason()
 		printf 'all_gated\n'
 	else
 		printf 'no_credential\n'
+	fi
+}
+
+ai_engine_tier_fallback()
+{
+	local role="${1:-unknown}" tier="${2:-core}" reason="${3:-no_credential}" core_count=0
+	case "${tier}" in
+		standard|utility)
+			core_count="$(ai_engine_accounts core 2>/dev/null | wc -l | tr -d '[:space:]')" || core_count=0
+			;;
+	esac
+	if [ "${core_count:-0}" -gt 0 ] 2>/dev/null; then
+		CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false ai_engine_fallback "${role}" "${reason}"
+	else
+		ai_engine_fallback "${role}" "${reason}"
 	fi
 }
 
@@ -336,11 +398,38 @@ ai_engine_pool_dir()
 	printf '%s\n' "${CLAUDE_ENGINE_POOL_DIR:-${RUNNER_TEMP:-/tmp}/claude-pool}"
 }
 
+ai_engine_role_tier()
+{
+	local role="${1:-}" tier=""
+	if _ai_engine_valid_role "${role}"; then
+		tier="$(_ai_engine_py resolve --role "${role}" --field tier 2>/dev/null)" || tier=""
+	fi
+	case "${tier}" in
+		core|standard|utility) printf '%s\n' "${tier}" ;;
+		*) printf 'core\n' ;;
+	esac
+}
+
 ai_engine_accounts()
 {
-	local pool_dir name token_file
+	local tier="${1:-core}" pool_dir name token_file order_file
 	pool_dir="$(ai_engine_pool_dir)"
-	[ -f "${pool_dir}/order" ] || return 0
+	order_file="${pool_dir}/order"
+	case "${tier}" in
+		core) ;;
+		standard|utility)
+			# A symlinked tier list is ignored; `order` is never wider than core.
+			if [ -f "${pool_dir}/order.${tier}" ] && [ ! -L "${pool_dir}/order.${tier}" ]; then
+				order_file="${pool_dir}/order.${tier}"
+			elif [ -f "${order_file}" ]; then
+				# Seen only with an older pool action: a current one writes
+				# every tier list or fails the whole pool.
+				echo "CLAUDE_POOL tier_list_missing tier=${tier} fallback=order" >&2
+			fi
+			;;
+		*) echo "::warning::AI engine: unknown capacity tier; using the core account list." >&2 ;;
+	esac
+	[ -f "${order_file}" ] || return 0
 	while IFS= read -r name || [ -n "${name}" ]; do
 		[[ "${name}" =~ ^[A-Z0-9_]{1,64}$ ]] || continue
 		token_file="${pool_dir}/tokens/${name}"
@@ -349,7 +438,7 @@ ai_engine_accounts()
 		else
 			echo "CLAUDE_POOL account_skipped account=${name} reason=token_missing" >&2
 		fi
-	done < "${pool_dir}/order"
+	done < "${order_file}"
 }
 
 _ai_engine_path_within()
@@ -441,6 +530,370 @@ _ai_engine_instructions_file()
 	return 1
 }
 
+# Granted .claude/skills edits (issue #11012). The .claude/** deny rules of
+# scripts/claude_settings.json.tmpl stay in place; an implement-phase write
+# run instead gets a staged copy of every .claude/skills/** path the trusted
+# automation-path grant names exactly, and _ai_engine_skill_staging_finish
+# copies back only those paths. files_touched_scope_guard.py still checks the
+# result (ALLOW_WORKFLOW_EDITS, a trusted author, an exact entry per path).
+_AI_ENGINE_SKILL_STAGING_REL=".ai/claude-skill-staging"
+_AI_ENGINE_SKILL_STAGING_MAX=50
+readonly -a _AI_ENGINE_SKILL_STAGING_ROLES=(IMPLEMENT IMPLEMENT_REPAIR)
+# Set by _ai_engine_skill_staging_prepare: the prompt file claude_run feeds,
+# the live staging directory (empty when none) and the saved signal traps.
+_AI_ENGINE_SKILL_STAGING_PROMPT_FILE=""
+_AI_ENGINE_SKILL_STAGING_ACTIVE=""
+_AI_ENGINE_SKILL_STAGING_ROLE=""
+_AI_ENGINE_SKILL_STAGING_CREATED_AI="false"
+_AI_ENGINE_SKILL_STAGING_PREV_INT=""
+_AI_ENGINE_SKILL_STAGING_PREV_TERM=""
+# Saved at prepare so the INT/TERM handler can run the normal copy-back.
+_AI_ENGINE_SKILL_STAGING_WORKDIR=""
+_AI_ENGINE_SKILL_STAGING_RUN_DIR=""
+_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+
+_ai_engine_skill_staging_enabled()
+{
+	local raw="${CLAUDE_SKILL_STAGING_ENABLED:-true}"
+	raw="${raw#"${raw%%[![:space:]]*}"}"
+	raw="${raw%"${raw##*[![:space:]]}"}"
+	case "${raw,,}" in
+		false|0|no|off) return 1 ;;
+		""|true|1|yes|on) return 0 ;;
+		*)
+			echo "::warning::AI engine: invalid CLAUDE_SKILL_STAGING_ENABLED; skill staging stays on." >&2
+			return 0
+			;;
+	esac
+}
+
+_ai_engine_skill_staging_path_ok()
+{
+	# The exact shape of a stageable path: under .claude/skills/<name>, no
+	# glob character, no empty, `.` or `..` segment, no trailing slash.
+	local rel="${1:-}" segment
+	[[ "${rel}" =~ ^\.claude/skills/[A-Za-z0-9._/-]+$ ]] || return 1
+	case "${rel}" in */) return 1 ;; esac
+	local IFS='/'
+	for segment in ${rel}; do
+		case "${segment}" in ""|.|..) return 1 ;; esac
+	done
+	return 0
+}
+
+_ai_engine_skill_staging_safe_target()
+{
+	# 0 when no existing component of <workdir>/<rel> is a symlink, every
+	# existing parent is a directory and an existing target is a regular file.
+	local workdir="${1:-}" rel="${2:-}" node part
+	local -a parts=()
+	IFS='/' read -r -a parts <<< "${rel}"
+	node="${workdir}"
+	local index last=$(( ${#parts[@]} - 1 ))
+	for index in "${!parts[@]}"; do
+		part="${parts[${index}]}"
+		node="${node}/${part}"
+		[ -L "${node}" ] && return 1
+		[ -e "${node}" ] || continue
+		if [ "${index}" -lt "${last}" ]; then
+			[ -d "${node}" ] || return 1
+		else
+			[ -f "${node}" ] || return 1
+		fi
+	done
+	return 0
+}
+
+_ai_engine_skill_staging_log_path()
+{
+	printf '%s' "${1:-}" | tr -c 'A-Za-z0-9._/-' '_' | cut -c1-200
+}
+
+_ai_engine_skill_staging_paths()
+{
+	# Prints the granted .claude/skills paths, one per line, from the trusted
+	# automation-path grant snapshot implement.yml writes
+	# (files_touched_scope_guard.py --emit-automation-grant). Anything but a
+	# valid, trusted, exact grant for ISSUE_NUMBER prints nothing.
+	local workdir="${1:-}" grant_file rel
+	grant_file="${AUTOMATION_PATH_GRANT_FILE:-${RUNTIME_DIR:-/nonexistent}/automation_path_grant.json}"
+	[ -f "${grant_file}" ] && [ ! -L "${grant_file}" ] || return 0
+	python3 -I -B -c '
+import json, re, sys
+grant_file, issue, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+	with open(grant_file, encoding="utf-8") as handle:
+		grant = json.load(handle)
+except (OSError, ValueError):
+	sys.exit(0)
+if not isinstance(grant, dict) or grant.get("schema_version") != "automation_path_grant.v1":
+	sys.exit(0)
+if grant.get("trusted") is not True or type(grant.get("open", False)) is not bool or grant.get("open", False) is True:
+	sys.exit(0)
+if not issue.isdecimal() or type(grant.get("issue_number")) is not int or grant["issue_number"] != int(issue):
+	sys.exit(0)
+paths = grant.get("paths")
+if not isinstance(paths, list):
+	sys.exit(0)
+pattern = re.compile(r"\.claude/skills/[A-Za-z0-9._/-]+")
+found = set()
+for path in paths:
+	if not isinstance(path, str) or not pattern.fullmatch(path) or path.endswith("/"):
+		continue
+	if any(segment in ("", ".", "..") for segment in path.split("/")):
+		continue
+	found.add(path)
+for path in sorted(found)[:limit]:
+	print(path)
+if len(found) > limit:
+	# A sentinel no granted path can match (paths start with .claude/).
+	print("#truncated=%d" % (len(found) - limit))
+' "${grant_file}" "${ISSUE_NUMBER:-}" "${_AI_ENGINE_SKILL_STAGING_MAX}" 2>/dev/null | while IFS= read -r rel; do
+		case "${rel}" in
+			'#truncated='*)
+				# Granted paths past the cap are not staged; say so instead of
+				# dropping them silently.
+				[[ "${rel#\#truncated=}" =~ ^[0-9]+$ ]] \
+					&& echo "::warning::CLAUDE_SKILL_STAGING truncated=${rel#\#truncated=} max=${_AI_ENGINE_SKILL_STAGING_MAX}" >&2
+				continue
+				;;
+		esac
+		if _ai_engine_skill_staging_path_ok "${rel}" && _ai_engine_skill_staging_safe_target "${workdir}" "${rel}"; then
+			printf '%s\n' "${rel}"
+		fi
+	done
+	return 0
+}
+
+_ai_engine_skill_staging_on_signal()
+{
+	# INT/TERM while staged (for example the per-attempt `timeout` of
+	# codex_thread_reuse.sh): run the normal copy-back, as the isolated
+	# runner transfers every other edit of an interrupted attempt, then
+	# restore the caller's traps and re-raise the signal.
+	local sig="${1:-TERM}" finished=false
+	if [ -n "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ]; then
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="true"
+		# finish restores the caller's traps itself and clears ACTIVE.
+		_ai_engine_skill_staging_finish "${_AI_ENGINE_SKILL_STAGING_ROLE}" "${_AI_ENGINE_SKILL_STAGING_WORKDIR}" "${_AI_ENGINE_SKILL_STAGING_RUN_DIR}" || true
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+		[ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] && finished=true
+	fi
+	if [ "${finished}" != "true" ]; then
+		# finish skipped a mismatched directory; never leave it behind.
+		[ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] \
+			|| rm -rf -- "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" 2>/dev/null || true
+		_ai_engine_skill_staging_restore_traps
+	fi
+	kill -s "${sig}" "${BASHPID}"
+}
+
+_ai_engine_skill_staging_restore_traps()
+{
+	_AI_ENGINE_SKILL_STAGING_ACTIVE=""
+	if [ -n "${_AI_ENGINE_SKILL_STAGING_PREV_INT}" ]; then
+		eval "${_AI_ENGINE_SKILL_STAGING_PREV_INT}"
+	else
+		trap - INT
+	fi
+	if [ -n "${_AI_ENGINE_SKILL_STAGING_PREV_TERM}" ]; then
+		eval "${_AI_ENGINE_SKILL_STAGING_PREV_TERM}"
+	else
+		trap - TERM
+	fi
+	_AI_ENGINE_SKILL_STAGING_PREV_INT=""
+	_AI_ENGINE_SKILL_STAGING_PREV_TERM=""
+}
+
+_ai_engine_skill_staging_prepare()
+{
+	# Sets _AI_ENGINE_SKILL_STAGING_PROMPT_FILE (the prompt claude_run feeds)
+	# and, when anything is staged, _AI_ENGINE_SKILL_STAGING_ACTIVE. Must run
+	# in the caller's shell (not $(...)): it installs INT/TERM traps there.
+	local role="${1:-}" workdir="${2:-}" run_dir="${3:-}" prompt_file="${4:-}" profile="${5:-}"
+	_AI_ENGINE_SKILL_STAGING_PROMPT_FILE="${prompt_file}"
+	_AI_ENGINE_SKILL_STAGING_ACTIVE=""
+	_ai_engine_skill_staging_enabled || return 0
+	[ "${profile}" = "write" ] || return 0
+	# files_touched_scope_guard.py rejects every .claude/ path unless
+	# ALLOW_WORKFLOW_EDITS is true; staging then would only fail late.
+	[ "${ALLOW_WORKFLOW_EDITS:-false}" = "true" ] || return 0
+	local eligible=false candidate
+	for candidate in "${_AI_ENGINE_SKILL_STAGING_ROLES[@]}"; do
+		[ "${candidate}" = "${role}" ] && eligible=true
+	done
+	[ "${eligible}" = "true" ] || return 0
+	local ai_dir="${workdir}/.ai" staging="${workdir}/${_AI_ENGINE_SKILL_STAGING_REL}"
+	if [ -L "${ai_dir}" ] || { [ -e "${ai_dir}" ] && [ ! -d "${ai_dir}" ]; }; then
+		echo "CLAUDE_SKILL_STAGING outcome=refused paths=0 role=${role} reason=unsafe_staging_root" >&2
+		return 0
+	fi
+	local created_ai=false
+	[ -d "${ai_dir}" ] || created_ai=true
+	# A leftover from a killed run is never reused or copied back.
+	rm -rf -- "${staging}" 2>/dev/null || true
+	local -a staged=()
+	local rel
+	while IFS= read -r rel; do
+		[ -n "${rel}" ] && staged+=("${rel}")
+	done < <(_ai_engine_skill_staging_paths "${workdir}")
+	if [ "${#staged[@]}" -eq 0 ]; then
+		if [ "${created_ai}" = "true" ]; then
+			rmdir -- "${ai_dir}" 2>/dev/null || true
+		fi
+		echo "CLAUDE_SKILL_STAGING outcome=none paths=0 role=${role} reason=no_granted_paths" >&2
+		return 0
+	fi
+	local list_file="${run_dir}/skill-staging.list" sums_file="${run_dir}/skill-staging.sha256"
+	local staged_prompt="${run_dir}/prompt-skill-staging.txt" dest sum
+	if ! : > "${list_file}" || ! : > "${sums_file}"; then
+		echo "CLAUDE_SKILL_STAGING outcome=refused paths=0 role=${role} reason=list_write_failed" >&2
+		return 0
+	fi
+	_AI_ENGINE_SKILL_STAGING_ROLE="${role}"
+	_AI_ENGINE_SKILL_STAGING_CREATED_AI="${created_ai}"
+	_AI_ENGINE_SKILL_STAGING_WORKDIR="${workdir}"
+	_AI_ENGINE_SKILL_STAGING_RUN_DIR="${run_dir}"
+	_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+	_AI_ENGINE_SKILL_STAGING_PREV_INT="$(trap -p INT)"
+	_AI_ENGINE_SKILL_STAGING_PREV_TERM="$(trap -p TERM)"
+	_AI_ENGINE_SKILL_STAGING_ACTIVE="${staging}"
+	trap '_ai_engine_skill_staging_on_signal INT' INT
+	trap '_ai_engine_skill_staging_on_signal TERM' TERM
+	for rel in "${staged[@]}"; do
+		# A SIGKILL between finish's mktemp and mv leaves a copy-back temp file
+		# next to the real target (the path already passed safe_target). A
+		# match the grant itself names is real content, never a leftover.
+		local stale_entry stale_rel stale_granted granted_rel
+		while IFS= read -r -d '' stale_entry; do
+			stale_rel="${stale_entry#"${workdir}/"}"
+			stale_granted=false
+			for granted_rel in "${staged[@]}"; do
+				[ "${granted_rel}" = "${stale_rel}" ] && stale_granted=true
+			done
+			# finish's mktemp leftovers are never tracked; committed content is
+			# not a leftover (git missing or no repo: best-effort removal).
+			[ "${stale_granted}" = "true" ] \
+				|| GIT_LITERAL_PATHSPECS=1 git -C "${workdir}" ls-files --error-unmatch -- "${stale_rel}" >/dev/null 2>&1 \
+				|| rm -f -- "${stale_entry}" 2>/dev/null || true
+		done < <(find "$(dirname -- "${workdir}/${rel}")" -maxdepth 1 -type f -name '.claude-skill-staging.????????' -print0 2>/dev/null)
+		dest="${staging}/${rel}"
+		mkdir -p -- "$(dirname -- "${dest}")" || continue
+		if [ -f "${workdir}/${rel}" ]; then
+			cp -p -- "${workdir}/${rel}" "${dest}" || continue
+			sum="$(sha256sum -- "${dest}" | cut -d' ' -f1)" || continue
+		else
+			sum="absent"
+		fi
+		printf '%s\n' "${rel}" >> "${list_file}"
+		printf '%s\t%s\n' "${sum}" "${rel}" >> "${sums_file}"
+	done
+	# shellcheck disable=SC2016  # the backticks are Markdown, not expansions
+	{
+		printf '## Granted .claude/skills files (staging)\n\n'
+		printf 'Edit and Write are denied under `.claude/` in this run. The issue'"'"'s files_touched grant names the files below, so each has a staged copy. Change the staged copy (left), never the real path (right); after the run only these staged copies are copied back to their real paths. To create a new granted file, write it at its staged path. Any other file under `%s/` is discarded, and deleting a staged copy does not delete the real file.\n\n' "${_AI_ENGINE_SKILL_STAGING_REL}"
+		while IFS= read -r rel; do
+			printf -- '- `%s/%s` -> `%s`\n' "${_AI_ENGINE_SKILL_STAGING_REL}" "${rel}" "${rel}"
+		done < "${list_file}"
+		printf '\n---\n\n'
+		cat -- "${prompt_file}"
+	} > "${staged_prompt}" && _AI_ENGINE_SKILL_STAGING_PROMPT_FILE="${staged_prompt}"
+	return 0
+}
+
+_ai_engine_skill_staging_finish()
+{
+	# Copies back changed staged copies of the listed paths only, refuses
+	# every other staged entry, removes the staging directory and logs one
+	# CLAUDE_SKILL_STAGING line. A no-op when prepare staged nothing.
+	local role="${1:-}" workdir="${2:-}" run_dir="${3:-}"
+	local staging="${workdir}/${_AI_ENGINE_SKILL_STAGING_REL}"
+	if [ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] || [ "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" != "${staging}" ]; then
+		return 0
+	fi
+	# Prepare checked .ai once; a symlink swapped in since then is neither
+	# read from nor removed through.
+	if [ -L "${workdir}/.ai" ]; then
+		_ai_engine_skill_staging_restore_traps
+		echo "CLAUDE_SKILL_STAGING outcome=refused paths=0 role=${role} reason=unsafe_staging_root" >&2
+		return 0
+	fi
+	local list_file="${run_dir}/skill-staging.list" sums_file="${run_dir}/skill-staging.sha256"
+	local -a granted=()
+	local line
+	if [ -f "${list_file}" ]; then
+		while IFS= read -r line; do
+			[ -n "${line}" ] && granted+=("${line}")
+		done < "${list_file}"
+	fi
+	local copied=0 refused=0 entry rel ok listed original current target target_dir tmp mode
+	if [ -d "${staging}" ] && [ ! -L "${staging}" ]; then
+		while IFS= read -r -d '' entry; do
+			rel="${entry#"${staging}/"}"
+			ok=false
+			listed=false
+			if _ai_engine_skill_staging_path_ok "${rel}"; then
+				for line in "${granted[@]}"; do
+					[ "${line}" = "${rel}" ] && listed=true
+				done
+			fi
+			if [ "${listed}" = "true" ] && [ -f "${entry}" ] && [ ! -L "${entry}" ] \
+				&& _ai_engine_skill_staging_safe_target "${workdir}" "${rel}"; then
+				ok=true
+			fi
+			if [ "${ok}" != "true" ]; then
+				refused=$((refused + 1))
+				echo "::warning::CLAUDE_SKILL_STAGING refused path=$(_ai_engine_skill_staging_log_path "${rel}")" >&2
+				continue
+			fi
+			# Unchanged since staging: leave the real file (and any edit the
+			# run made to it by other means) alone.
+			original="$(awk -F '\t' -v p="${rel}" '$2 == p { print $1; exit }' "${sums_file}" 2>/dev/null)" || original=""
+			current="$(sha256sum -- "${entry}" | cut -d' ' -f1)" || current=""
+			if [ -n "${original}" ] && [ "${original}" = "${current}" ]; then
+				continue
+			fi
+			target="${workdir}/${rel}"
+			if [ -f "${target}" ] && cmp -s -- "${entry}" "${target}"; then
+				continue
+			fi
+			target_dir="$(dirname -- "${target}")"
+			mode=644
+			if [ -f "${target}" ]; then
+				mode="$(stat -c '%a' -- "${target}" 2>/dev/null)" || mode=644
+			fi
+			[[ "${mode}" =~ ^[0-7]{3,4}$ ]] || mode=644
+			if mkdir -p -- "${target_dir}" && _ai_engine_skill_staging_safe_target "${workdir}" "${rel}" \
+				&& tmp="$(mktemp "${target_dir}/.claude-skill-staging.XXXXXXXX")"; then
+				if cp -- "${entry}" "${tmp}" && chmod "${mode}" -- "${tmp}" && mv -f -- "${tmp}" "${target}"; then
+					copied=$((copied + 1))
+					continue
+				fi
+				rm -f -- "${tmp}" 2>/dev/null || true
+			fi
+			refused=$((refused + 1))
+			echo "::warning::CLAUDE_SKILL_STAGING refused path=$(_ai_engine_skill_staging_log_path "${rel}") reason=copy_failed" >&2
+		done < <(find "${staging}" -mindepth 1 ! -type d -print0 2>/dev/null)
+	fi
+	rm -rf -- "${staging}" 2>/dev/null || true
+	if [ "${_AI_ENGINE_SKILL_STAGING_CREATED_AI}" = "true" ]; then
+		rmdir -- "${workdir}/.ai" 2>/dev/null || true
+	fi
+	_ai_engine_skill_staging_restore_traps
+	local outcome="none" suffix=""
+	[ "${copied}" -gt 0 ] && outcome="copied"
+	if [ "${refused}" -gt 0 ]; then
+		outcome="refused"
+		suffix=" refused=${refused}"
+	fi
+	if [ "${_AI_ENGINE_SKILL_STAGING_INTERRUPTED}" = "true" ]; then
+		suffix="${suffix} reason=interrupted"
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+	fi
+	echo "CLAUDE_SKILL_STAGING outcome=${outcome} paths=${copied} role=${role}${suffix}" >&2
+	return 0
+}
+
 claude_run()
 {
 	local role="${1:-}" prompt_file="${2:-}" out_file="${3:-}" workdir="${4:-}" session_id="${5:-}"
@@ -485,6 +938,19 @@ claude_run()
 	if [ "${AI_ENGINE_READ_ONLY:-false}" = "true" ]; then
 		profile="read"
 	fi
+	# The role's capacity tier picks its account list; anything unexpected is
+	# core, today's list.
+	local tier tier_gate="unknown" tier_gates_line=""
+	tier="$(_ai_engine_json_field "${resolved}" tier 2>/dev/null)" || tier="core"
+	case "${tier}" in core|standard|utility) ;; *) tier="core" ;; esac
+	# The gate only feeds the once-per-role AI_ENGINE_TIER line below.
+	case " ${_AI_ENGINE_TIER_LOGGED_ROLES} " in
+		*" ${role} "*) ;;
+		*) tier_gates_line="$(_ai_engine_py tier-gates 2>/dev/null)" || tier_gates_line="" ;;
+	esac
+	if [[ " ${tier_gates_line} " =~ \ ${tier}=([0-9.]+)\  ]]; then
+		tier_gate="${BASH_REMATCH[1]}"
+	fi
 	hide_claude_md="$(_ai_engine_py config --key hide_claude_md 2>/dev/null || echo false)"
 	# Provider-side web search (config `web_search`, default on). A failed read
 	# leaves it off: the relay then refuses the search tool as before.
@@ -513,9 +979,16 @@ claude_run()
 	local name
 	while IFS= read -r name; do
 		accounts+=("${name}")
-	done < <(ai_engine_accounts)
+	done < <(ai_engine_accounts "${tier}")
+	case " ${_AI_ENGINE_TIER_LOGGED_ROLES} " in
+		*" ${role} "*) ;;
+		*)
+			echo "AI_ENGINE_TIER role=${role} tier=${tier} gate=${tier_gate} accounts=${#accounts[@]}" >&2
+			_AI_ENGINE_TIER_LOGGED_ROLES="${_AI_ENGINE_TIER_LOGGED_ROLES} ${role}"
+			;;
+	esac
 	if [ "${#accounts[@]}" -eq 0 ]; then
-		ai_engine_fallback "${role}" "$(ai_engine_no_account_reason)"
+		ai_engine_tier_fallback "${role}" "${tier}" "$(ai_engine_no_account_reason "${tier}")"
 		return "${AI_ENGINE_FALLBACK_EXIT}"
 	fi
 	# The pool's token files must never reach the model's copy of <workdir>,
@@ -543,6 +1016,10 @@ claude_run()
 		ai_engine_fallback "${role}" policy_unavailable
 		return "${AI_ENGINE_FALLBACK_EXIT}"
 	fi
+	# Granted .claude/skills paths get staged copies (issue #11012); a no-op
+	# unless an implement write run has an exact trusted grant for them.
+	_ai_engine_skill_staging_prepare "${role}" "${workdir}" "${run_dir}" "${prompt_file}" "${profile}" || true
+	prompt_file="${_AI_ENGINE_SKILL_STAGING_PROMPT_FILE:-${prompt_file}}"
 	local tools mode isolation_mode
 	case "${profile}" in
 		read) tools="Read,Grep,Glob"; mode="dontAsk"; isolation_mode="read-only" ;;
@@ -659,13 +1136,32 @@ claude_run()
 		[ "${all_usage_limit}" = "true" ] && exit "${_AI_ENGINE_EXIT_FALLBACK}"
 		exit 78
 	) || rc=$?
+	# Copy back granted skill edits and remove the staging directory on every
+	# outcome, before a fallback hands over to codex.
+	_ai_engine_skill_staging_finish "${role}" "${workdir}" "${run_dir}" || true
 	case "${rc}" in
 		76)
 			ai_engine_fallback "${role}" isolation_unavailable
 			return "${AI_ENGINE_FALLBACK_EXIT}"
 			;;
 		75)
-			ai_engine_fallback "${role}" all_usage_limit
+			# A standard or utility list used up while the core list still has
+			# an account outside it: only that tier is out of capacity, so no
+			# wait record opens the pool-wide tracker (as ai_engine_tier_fallback).
+			local core_name core_outside=false
+			if [ "${tier}" != "core" ]; then
+				while IFS= read -r core_name; do
+					case " ${accounts[*]} " in
+						*" ${core_name} "*) ;;
+						*) core_outside=true ;;
+					esac
+				done < <(ai_engine_accounts core 2>/dev/null)
+			fi
+			if [ "${core_outside}" = "true" ]; then
+				CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false ai_engine_fallback "${role}" all_usage_limit
+			else
+				ai_engine_fallback "${role}" all_usage_limit
+			fi
 			return "${AI_ENGINE_FALLBACK_EXIT}"
 			;;
 		78)

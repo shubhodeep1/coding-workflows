@@ -100,6 +100,21 @@ def test_attestation_subject_is_the_built_manifest(workflow_path: Path) -> None:
 	assert upload["env"]["RELEASE_MANIFEST_PATH"] == "${{ steps.release_manifest.outputs.manifest_path }}"
 
 
+# Jobs that call run-soft-error-analyzer with the Claude pool and so carry
+# job-level `id-token: write` (Refs #10483).
+SOFT_ERROR_POOL_JOBS: dict[str, frozenset[str]] = {
+	"test-and-mark-stable.yml": frozenset({
+		"e2e-smoke-test",
+		"workflow-log-analysis-test",
+		"orphan-workflows-test",
+		"orchestrate-decompose-test",
+		"validate-standalone-test",
+		"clarify-rejects-unsolvable-test",
+		"e2e-alt-model-test",
+	}),
+}
+
+
 @pytest.mark.parametrize("workflow_path", WORKFLOWS, ids=lambda p: p.name)
 def test_permissions_add_exactly_attestation_scopes(workflow_path: Path) -> None:
 	workflow = _load(workflow_path)
@@ -120,12 +135,18 @@ def test_permissions_add_exactly_attestation_scopes(workflow_path: Path) -> None
 		"checks": "read",
 		"actions": "read",
 	}
+	soft_error_pool_jobs = SOFT_ERROR_POOL_JOBS.get(workflow_path.name, frozenset())
 	for job_id, job in workflow["jobs"].items():
 		if job_id == "release":
 			continue
 		perms = job.get("permissions") or {}
-		assert "id-token" not in perms, job_id
 		assert "attestations" not in perms, job_id
+		if job_id in soft_error_pool_jobs:
+			# Soft-error analyser Claude pool (Refs #10483): exactly the
+			# workflow-level scopes plus id-token for the broker exchange.
+			assert perms == {**workflow["permissions"], "id-token": "write"}, job_id
+			continue
+		assert "id-token" not in perms, job_id
 
 
 @pytest.mark.parametrize("workflow_path", WORKFLOWS, ids=lambda p: p.name)

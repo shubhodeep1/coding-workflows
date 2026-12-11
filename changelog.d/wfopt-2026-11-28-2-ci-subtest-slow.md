@@ -1,0 +1,2 @@
+<!-- changelog: added -->
+- **The security-audit contract test module now reports its slowest cases in CI.** When `python3 tests/test_security_audit_workflow_contract.py` finishes, pass or fail, it prints up to 25 `CI_SUBTEST_SLOW case=<name> elapsed_ms=<int>` lines for cases that took 1000 ms or more, slowest first, so the lane-0 cost of the "Validation self-test unit tests" step is measured instead of estimated. Case names carry only the function name and a parametrize index, never parameter values. Refs #10290.

@@ -786,3 +786,78 @@ def test_desync_under_the_cap_reads_nothing(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	assert _dispatched(tmp_path) == ["5"]
 	assert _ref_reads(tmp_path) == 0
+
+
+# ---------------------------------------------------------------------------
+# Repair-run side output (issue #10712)
+# ---------------------------------------------------------------------------
+
+
+def _run_counts_with_runs_file(tmp_path: Path, *args: str, runs_file: str | None, **kwargs: object) -> subprocess.CompletedProcess:
+	bin_dir = _setup(tmp_path, helper=False, **kwargs)
+	env = _env(tmp_path, bin_dir)
+	if runs_file is not None:
+		env["REVIEW_SWEEP_ROUND_RUNS_FILE"] = runs_file
+	script = f'source "{HELPER}"; review_sweep_round_counts "$@"'
+	return subprocess.run(["bash", "-c", script, "counts", *args], env=env,
+		capture_output=True, text=True, cwd=tmp_path, check=False)
+
+
+def test_runs_file_keeps_cancelled_runs_with_status_and_attempt(tmp_path: Path) -> None:
+	runs = [
+		_round(7, id=11, run_attempt=2, conclusion="cancelled", created_at="2026-11-17T14:00:00Z"),
+		_round(7, id=12, status="in_progress", conclusion=None, created_at="2026-11-17T15:00:00Z"),
+		_round(7, id=13),
+		# Untrusted rows are left out of the runs file as well.
+		_round(7, id=14, head_branch="feature/copy"),
+		_round(7, id=15, event="pull_request"),
+		_round(7, id=16, display_title="Internal: AI Review & Autofix [pr:7] extra"),
+	]
+	runs_file = tmp_path / "runs.json"
+	result = _run_counts_with_runs_file(tmp_path, "o/r", "main", "72", runs_file=str(runs_file), rounds=[_page(*runs)])
+	assert result.returncode == 0, result.stderr
+	# stdout is unchanged: the cancelled run still does not count.
+	assert json.loads(result.stdout) == {"7": 2}
+	side = json.loads(runs_file.read_text(encoding="utf-8"))
+	assert side["truncated"] is False
+	# The listing's created>= cutoff, so the retry helper can tell an aged-out history.
+	assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", side["window_start"])
+	assert side["prs"]["7"] == [
+		{"run": 11, "status": "completed", "conclusion": "cancelled", "created_at": "2026-11-17T14:00:00Z", "run_attempt": 2},
+		{"run": 12, "status": "in_progress", "conclusion": None, "created_at": "2026-11-17T15:00:00Z", "run_attempt": 1},
+		{"run": 13, "status": "completed", "conclusion": "success", "created_at": "2026-11-17T13:23:36Z", "run_attempt": 1},
+	]
+	call = json.loads(_lines(tmp_path, "calls.log")[0])
+	projection = call[call.index("--jq") + 1]
+	assert "status" in projection and "run_attempt" in projection
+
+
+def test_runs_file_is_head_scoped_and_flags_truncation(tmp_path: Path) -> None:
+	snapshot = json.dumps([{"number": 7, "head_committed_at": "2026-11-17T14:00:00Z"}])
+	page = {"total_count": 1040, "workflow_runs": [_round(7, id=21, created_at="2026-11-17T13:00:00Z"),
+		_round(7, id=22, created_at="2026-11-17T15:00:00Z")]}
+	runs_file = tmp_path / "runs.json"
+	result = _run_counts_with_runs_file(tmp_path, "o/r", "main", "72", snapshot, runs_file=str(runs_file), rounds=[page])
+	assert result.returncode == 0, result.stderr
+	side = json.loads(runs_file.read_text(encoding="utf-8"))
+	assert side["truncated"] is True
+	assert [run["run"] for run in side["prs"]["7"]] == [22]
+
+
+def test_runs_file_is_not_written_when_unset_failed_or_a_symlink(tmp_path: Path) -> None:
+	result = _run_counts_with_runs_file(tmp_path, "o/r", "main", "72", runs_file=None, rounds=[_page(_round(7))])
+	assert json.loads(result.stdout) == {"7": 1}
+	assert not list(tmp_path.glob("*runs*.json"))
+	failed = tmp_path / "failed"
+	failed.mkdir()
+	runs_file = failed / "runs.json"
+	result = _run_counts_with_runs_file(failed, "o/r", "main", "72", runs_file=str(runs_file), flags=("rounds_fail",))
+	assert result.stdout == "" and not runs_file.exists()
+	linked = tmp_path / "linked"
+	linked.mkdir()
+	target = linked / "target.json"
+	target.write_text("keep", encoding="utf-8")
+	(linked / "runs.json").symlink_to(target)
+	result = _run_counts_with_runs_file(linked, "o/r", "main", "72", runs_file=str(linked / "runs.json"), rounds=[_page(_round(7))])
+	assert json.loads(result.stdout) == {"7": 1}
+	assert target.read_text(encoding="utf-8") == "keep"

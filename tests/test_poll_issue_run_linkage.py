@@ -494,15 +494,57 @@ def test_wrapper_run_name_carries_issue_tag(rel_path: str, name: str) -> None:
 	assert names[0].strip().strip('"') == name
 	run_names = re.findall(r"(?m)^run-name: (.+)$", text)
 	assert run_names == [
-		"\"${{ startsWith(github.event.issue.title, '[E2E ') && github.event.issue.title"
-		f" || format('{name} [issue:{{0}}]', github.event.issue.number) }}}}\""
+		"\"${{ !startsWith(github.event.issue.title, '[E2E ') && "
+		f"format('{name} [issue:{{0}}]', github.event.issue.number) || '' }}}}\""
 	]
 
 
+# The release gate looks up its smoke runs by BOTH the run's REST `name`
+# (`select(.name | test("Clarif"|"Plan"|"Implement"; "i"))`) and
+# `display_title == <issue title>`. A custom run-name becomes `name` too, so an
+# "[E2E " issue must get an empty run-name: GitHub then keeps `name` = the
+# workflow `name:` and `display_title` = the issue title (Test & Mark Stable
+# run 46828234419 failed when the run-name was the issue title).
+GATE_NAME_FILTERS = {
+	"clarify": "Clarif",
+	"orchestrate-clarify-respond": "Clarif",
+	"plan": "Plan",
+	"implement": "Implement",
+}
+
+
+@pytest.mark.parametrize(("rel_path", "name"), sorted(WRAPPERS.items()))
+def test_release_gate_smoke_runs_keep_the_default_run_name(rel_path: str, name: str) -> None:
+	text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+	run_name = re.findall(r"(?m)^run-name: (.+)$", text)[0]
+	# The E2E branch is the empty string, and the issue title never becomes the run-name.
+	assert run_name.endswith(" || '' }}\"")
+	assert "&& github.event.issue.title" not in run_name
+	assert run_name.startswith("\"${{ !startsWith(github.event.issue.title, '[E2E ') && format(")
+	# With the default name, the gate's name filter for that phase matches.
+	stem = Path(rel_path).stem.removeprefix("internal-").removeprefix("ai-")
+	assert re.search(GATE_NAME_FILTERS[stem], name, re.IGNORECASE), (rel_path, name)
+
+
+def test_release_gate_name_filters_are_the_ones_pinned_here() -> None:
+	helper = (REPO_ROOT / "scripts" / "comprehensive_test_and_release_gh_api.sh").read_text(encoding="utf-8")
+	assert 'select(.name | test($name_re; "i"))' in helper
+	assert 'select($title == "" or .display_title == $title)' in helper
+	gate = (REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml").read_text(encoding="utf-8")
+	assert 'capture_run_id "Clarif"' in gate
+	plan_wait = (REPO_ROOT / "scripts" / "stable_e2e_step_wait_plan.sh").read_text(encoding="utf-8")
+	assert 'capture_run_id "Plan"' in plan_wait
+	assert 'select(.name | test("Plan"; "i")) | select(.display_title == $title)' in plan_wait
+	implement_wait = (REPO_ROOT / "scripts" / "stable_e2e_step_wait_implement.sh").read_text(encoding="utf-8")
+	assert 'capture_run_id "Implement"' in implement_wait
+	assert '(.name | test("Implement"; "i"))) | select(.display_title' in implement_wait
+
+
 def test_release_gate_smoke_titles_keep_legacy_run_title() -> None:
-	# The stable gate finds smoke clarify/plan/implement runs by
-	# display_title == issue title, so the wrappers keep the issue title for
-	# "[E2E " issues. Every smoke issue title the gate creates must carry it.
+	# The stable gate finds smoke clarify/plan/implement runs by workflow
+	# name and display_title == issue title, so the wrappers give "[E2E "
+	# issues an empty run-name. Every smoke issue title the gate creates must
+	# carry that prefix.
 	gate = (REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml").read_text(encoding="utf-8")
 	titles = re.findall(r'(?m)^\s*TITLE="([^"]*)"', gate)
 	assert titles

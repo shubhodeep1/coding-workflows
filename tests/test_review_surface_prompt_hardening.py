@@ -33,6 +33,14 @@ def _payload_text() -> str:
 	return PAYLOAD_FIXTURE.read_text(encoding="utf-8")
 
 
+def _rb_judge_fix_no_change_block() -> str:
+	text = REVIEW_RB_JUDGE.read_text(encoding="utf-8")
+	start = text.index("# BEGIN rb-judge fix no-change (#10738)")
+	end_marker = "# END rb-judge fix no-change (#10738)"
+	end = text.index(end_marker, start) + len(end_marker)
+	return text[start:end] + "\n"
+
+
 def _extract_shell_function(path: Path, function_name: str) -> str:
 	lines = path.read_text(encoding="utf-8").splitlines()
 	start = None
@@ -186,6 +194,8 @@ def _render_rb_judge_prompt(tmp_p: Path, payload: str) -> str:
 		+ _extract_shell_function(REVIEW_RB_JUDGE, "append_review_rb_semble_query_section")
 		+ _extract_shell_function(REVIEW_RB_JUDGE, "render_review_rb_semble_prefetch")
 		+ _extract_shell_function(REVIEW_RB_JUDGE, "emit_review_rb_untrusted_file")
+		# Issue #10738: the prompt block calls rb_judge_fix_no_change_budget_apply.
+		+ _rb_judge_fix_no_change_block()
 		+ "".join(script_lines[start:end])
 	)
 	env = os.environ.copy()

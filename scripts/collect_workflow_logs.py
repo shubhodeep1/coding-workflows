@@ -94,6 +94,9 @@ RETRY_MARKERS = (
 WORKFLOW_LOG_CACHE_SCHEMA_VERSION = "v1"
 WORKFLOW_LOG_CACHE_SEEN_SET_LIMIT = 500
 WORKFLOW_LOG_CACHE_CANCELLED_FAILURE_POINT_VERSION = 1
+# Version marker for the one-time backfill that adds failure_point.terminal_step
+# to cached failure rows whose job failed without any step concluding failure.
+WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION = 1
 STRUCTURED_COST_TELEMETRY_PATTERNS = (
     OPENROUTER_RE,
     BREAK_GLASS_RE,
@@ -136,16 +139,93 @@ ROOT_FAILURE_CLASS_RE = re.compile(r"[a-z0-9_]{1,64}")
 # Per-reviewer finding counts (scripts/review_findings_record.py, Refs #10058).
 # Anchored at both ends with bounded widths; the optional prefix is the GitHub
 # Actions log timestamp. The ::warning:: failure line never matches.
+# The unavailable form may end in optional issues=<n> empty=<n> unmatched=<n>
+# counts, all three or none (Refs #10378).
 REVIEWER_FINDINGS_PREFIX = "REVIEWER_FINDINGS "
 REVIEWER_FINDINGS_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?REVIEWER_FINDINGS "
     r"pr=([0-9]{1,10}|unknown) round=([A-Za-z0-9_.:-]{1,64}) reviewer=([A-Za-z0-9_./:-]{1,160}) "
     r"(?:raised=([0-9]{1,7}) lone=([0-9]{1,7}) lone_rejected=([0-9]{1,7}) "
     r"lone_accepted=([0-9]{1,7}) shared=([0-9]{1,7})"
-    r"|outcome=unavailable reason=([a-z_]{1,64}))$"
+    r"|outcome=unavailable reason=([a-z_]{1,64})(?: issues=([0-9]{1,5}) empty=([0-9]{1,5}) unmatched=([0-9]{1,5}))?)$"
 )
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
+# Resolver exit records (scripts/review_conflict_resolve.sh
+# _resolver_terminal_emit_record, Refs #10290). Anchored at both ends with
+# ASCII-only, bounded widths; the optional prefix is the GitHub Actions log
+# timestamp. attempt_ms accepts both `none` (current emitter) and an empty
+# value. The optional tail admits later additive key=token pairs (at most 8),
+# of which only RESOLVER_TERMINAL_TAIL_KEYS are stored.
+RESOLVER_TERMINAL_PREFIX = "RESOLVER_TERMINAL "
+RESOLVER_TERMINAL_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?RESOLVER_TERMINAL "
+    r"run_id=([0-9]{1,20}|none) run_attempt=([0-9]{1,6}|none) pr=([0-9]{1,10}|none) "
+    r"attempts=([0-9]{1,3}) attempt_ms=([0-9,]{0,200}|none) exit_class=([a-z_]{1,20}) "
+    r"rc=([0-9]{1,3}) fp_violations=([0-9]{1,7}) markers=([0-9]{1,7}|unknown)"
+    r"((?: [a-z_]{1,32}=[a-z0-9_]{1,20}){0,8})$"
+)
+RESOLVER_TERMINAL_TAIL_PAIR = re.compile(r" ([a-z_]{1,32})=([a-z0-9_]{1,20})")
+RESOLVER_TERMINAL_MAX_PER_RUN = 16
+RESOLVER_TERMINAL_TAIL_KEYS = ("fp_tier", "integration_sync")
+# Token allowlists mirror _resolver_terminal_emit_record: a line whose
+# exit_class is outside the emitter's set is dropped, and a tail value
+# outside its key's set is not stored (log text is untrusted).
+RESOLVER_TERMINAL_EXIT_CLASSES = frozenset(
+    {"ok", "timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "other"}
+)
+RESOLVER_TERMINAL_TAIL_VALUES = {
+    "fp_tier": frozenset({"strict", "ratio", "count_only", "warn_only", "unknown"}),
+    "integration_sync": frozenset({"true", "false"}),
+}
+# Integer field bounds, matching the widths RESOLVER_TERMINAL_LINE accepts.
+RESOLVER_TERMINAL_INT_BOUNDS = {
+    "pr": 10**10 - 1,
+    "attempts": 999,
+    "rc": 999,
+    "fp_violations": 10**7 - 1,
+    "markers": 10**7 - 1,
+}
+# Memory telemetry lines (scripts/ai_memory.py _emit_telemetry and
+# scripts/memory_helpers.sh, Refs #10290 / issue #10396). Anchored at both
+# ends; the optional prefix is the GitHub Actions log timestamp, so
+# `::warning::` and `echo '...'` lines never match. The JSON payload is
+# untrusted: the byte cap is applied before the regex and json.loads, only
+# whitelisted keys with strict types are read, and only the fixed
+# keyword_method tokens below can reach the report.
+AI_MEMORY_TELEMETRY_PREFIX = "AI_MEMORY_TELEMETRY: "
+AI_MEMORY_TELEMETRY_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?AI_MEMORY_TELEMETRY: (\{.*\})$"
+)
+AI_MEMORY_TELEMETRY_MAX_LINE_BYTES = 4096
+AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN = 5000
+AI_MEMORY_TELEMETRY_OP_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+AI_MEMORY_TELEMETRY_MAX_INT = 10**9
+AI_MEMORY_KEYWORD_METHODS = ("llm", "plain", "none")
+# miss_reason values emitted by scripts/ai_memory.py cmd_retrieve and
+# scripts/ai_memory_lib.py. `enabled: false` is emitted both for the kill
+# switch (miss_reason "disabled") and for retrieve read outages (the two
+# reasons below), so the outages are counted apart from `disabled`.
+AI_MEMORY_MISS_REASONS = ("disabled", "branch_unavailable", "git_error", "no_eligible_records")
+AI_MEMORY_UNAVAILABLE_MISS_REASONS = ("branch_unavailable", "git_error")
+# review/search/export in scripts/ai_memory.py report a non-missing-branch
+# read failure as enabled=true, ok=true plus one of these warnings.
+AI_MEMORY_READ_FAILED_WARNINGS = ("review_read_failed", "search_read_failed", "export_read_failed")
+AI_MEMORY_SUMMARY_INT_KEYS = (
+    "ops",
+    "retrieve",
+    "retrieve_hits",
+    "retrieve_tokens_sum",
+    "retrieve_unavailable",
+    "unavailable",
+    "fail_open",
+    "disabled",
+    "push_retries_max",
+)
+# Upper bound for a re-validated cached summary counter: a summary is a sum of
+# at most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN per-line values, each capped
+# at AI_MEMORY_TELEMETRY_MAX_INT.
+AI_MEMORY_SUMMARY_MAX_INT = AI_MEMORY_TELEMETRY_MAX_INT * AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN
 ROOT_FAILURE_CLASS_CONCLUSIONS = frozenset({"failure", "cancelled"})
 # Leading GitHub Actions log timestamp, stripped only from the parent/child
 # telemetry dedup key (never from emitted lines). In review run 36237495547
@@ -338,6 +418,76 @@ def _cached_reviewer_findings(row: dict[str, Any] | None) -> list[dict[str, Any]
     if not isinstance(entries, list):
         return None
     return [dict(entry) for entry in entries[:REVIEWER_FINDINGS_MAX_PER_RUN] if isinstance(entry, dict)]
+
+
+def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
+    """Rebuild one resolver_terminal entry from allowlisted keys, bounded ints
+    and allowlisted tokens; None when a required field fails (cached data is
+    untrusted, like ai_memory)."""
+    if not isinstance(entry, dict):
+        return None
+    exit_class = entry.get("exit_class")
+    if not isinstance(exit_class, str) or exit_class not in RESOLVER_TERMINAL_EXIT_CLASSES:
+        return None
+    cleaned: dict[str, Any] = {}
+    for key, upper in RESOLVER_TERMINAL_INT_BOUNDS.items():
+        value = entry.get(key)
+        if value is None and key in ("pr", "markers"):
+            cleaned[key] = None
+        elif type(value) is int and 0 <= value <= upper:
+            cleaned[key] = value
+        else:
+            return None
+    cleaned["exit_class"] = exit_class
+    ordered = {key: cleaned[key] for key in ("pr", "attempts", "exit_class", "rc", "fp_violations", "markers")}
+    for tail_key in RESOLVER_TERMINAL_TAIL_KEYS:
+        tail_value = entry.get(tail_key)
+        if isinstance(tail_value, str) and tail_value in RESOLVER_TERMINAL_TAIL_VALUES[tail_key]:
+            ordered[tail_key] = tail_value
+    return ordered
+
+
+def _cached_resolver_terminal(row: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    if not isinstance(row, dict):
+        return None
+    entries = row.get("resolver_terminal")
+    if not isinstance(entries, list):
+        return None
+    sanitized = (_sanitized_resolver_terminal_entry(entry) for entry in entries[:RESOLVER_TERMINAL_MAX_PER_RUN])
+    return [entry for entry in sanitized if entry is not None]
+
+
+def _copy_ai_memory(summary: dict[str, Any]) -> dict[str, Any]:
+    """Copy an ai_memory summary (top-level dict and keyword_method dict) so rows share no state."""
+    copied = dict(summary)
+    keyword_method = summary.get("keyword_method")
+    copied["keyword_method"] = dict(keyword_method) if isinstance(keyword_method, dict) else {}
+    return copied
+
+
+def _cached_ai_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's ai_memory summary (cached data is untrusted, issue #10396)."""
+    if not isinstance(row, dict):
+        return None
+    summary = row.get("ai_memory")
+    if not isinstance(summary, dict):
+        return None
+
+    def _non_negative_int(value: Any) -> int:
+        if type(value) is int and 0 <= value <= AI_MEMORY_SUMMARY_MAX_INT:
+            return value
+        return 0
+
+    cleaned: dict[str, Any] = {key: _non_negative_int(summary.get(key)) for key in AI_MEMORY_SUMMARY_INT_KEYS}
+    keyword_method = summary.get("keyword_method")
+    if not isinstance(keyword_method, dict):
+        keyword_method = {}
+    cleaned["keyword_method"] = {
+        method: _non_negative_int(keyword_method.get(method)) for method in AI_MEMORY_KEYWORD_METHODS
+    }
+    if cleaned["ops"] <= 0:
+        return None
+    return cleaned
 
 
 def _run_snapshot_for_cache(run: dict[str, Any]) -> dict[str, Any]:
@@ -642,6 +792,13 @@ def normalize_workflow_family(workflow_name: str | None, workflow_path: str | No
         if marker in normalized:
             return family
 
+    # workflow-optimization-2026-11-28-2 R3: consumer tier1-* workflows are not CI; classify by stem before the "ci" substring fallback.
+    # The ai-/internal- prefix is stripped first so prefixed tier1 files match too.
+    if workflow_path:
+        tier1_stem = re.sub(r"^(ai-|internal-)", "", Path(workflow_path).stem.lower())
+        if tier1_stem.startswith("tier1-"):
+            return tier1_stem.replace("-", "_")
+
     if "ci" in normalized:
         return "ci"
     if "workflow_log_analysis" in normalized:
@@ -860,6 +1017,39 @@ def _normalize_job_conclusions(jobs: list[dict[str, Any]]) -> list[str]:
     return sorted(conclusions)
 
 
+def _runner_wait_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int] | None:
+    """Runner queue wait per job (started_at - created_at), from the jobs payload.
+
+    Additive (workflow-optimization-2026-11-28-2, F1): reads only the jobs
+    payload the collector already fetched, so no new GitHub API call. Each
+    job's wait is clamped at 0; a job with a missing or unparsable timestamp
+    is skipped. Returns None when no job yields a wait, so the caller omits
+    the fields (fail open). Log-line refinement ("Waiting for a runner...")
+    is intentionally not used: no verified fixture of that format exists.
+    """
+    waits: list[int] = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        raw_created = job.get("created_at")
+        raw_started = job.get("started_at")
+        if not isinstance(raw_created, str) or not raw_created.strip():
+            continue
+        if not isinstance(raw_started, str) or not raw_started.strip():
+            continue
+        created = _parse_iso8601(raw_created)
+        started = _parse_iso8601(raw_started)
+        if created is None or started is None:
+            continue
+        waits.append(max(0, int((started - created).total_seconds())))
+    if not waits:
+        return None
+    return {
+        "runner_wait_seconds_max": max(waits),
+        "runner_wait_seconds_sum": sum(waits),
+    }
+
+
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     normalized_conclusion = str(run.get("conclusion") or "").lower()
     if run.get("jobs_fetch_status") not in {"success", "failure", "not_required", "cached"}:
@@ -951,7 +1141,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1098,6 +1288,38 @@ def _job_never_ran_a_step(job: dict[str, Any]) -> bool:
     return True
 
 
+def _terminal_step_of_job(job: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Return (name, lower-cased conclusion) of the step that ended the job.
+
+    Picks the last step whose conclusion is neither skipped nor success (for
+    example cancelled or timed_out). Falls back to the last step that ran (a
+    non-empty conclusion other than skipped). A null or empty conclusion means
+    the step never ran, so it is never picked. Returns (None, None) when no
+    step matches.
+    """
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return None, None
+    terminal: tuple[str | None, str | None] | None = None
+    last_ran: tuple[str | None, str | None] | None = None
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        conclusion = str(step.get("conclusion") or "").lower()
+        if not conclusion or conclusion == "skipped":
+            continue
+        name = step.get("name")
+        picked = (name if isinstance(name, str) else None, conclusion)
+        last_ran = picked
+        if conclusion != "success":
+            terminal = picked
+    if terminal is not None:
+        return terminal
+    if last_ran is not None:
+        return last_ran
+    return None, None
+
+
 def extract_failure_point(jobs: list[dict[str, Any]]) -> dict[str, str | None]:
     for job in jobs:
         for step in job.get("steps") or []:
@@ -1109,9 +1331,20 @@ def extract_failure_point(jobs: list[dict[str, Any]]) -> dict[str, str | None]:
 
     for job in jobs:
         if (job.get("conclusion") or "").lower() == "failure":
+            if _job_never_ran_a_step(job):
+                return {
+                    "job_name": job.get("name"),
+                    "step_name": PRE_RUNNER_FAILURE_STEP_NAME,
+                }
+            # Additive: the job ran steps but none concluded failure (the last
+            # one was cancelled or timed out, for example). step_name stays None
+            # for existing readers; terminal_step names the step that ended it.
+            terminal_step, terminal_step_conclusion = _terminal_step_of_job(job)
             return {
                 "job_name": job.get("name"),
-                "step_name": PRE_RUNNER_FAILURE_STEP_NAME if _job_never_ran_a_step(job) else None,
+                "step_name": None,
+                "terminal_step": terminal_step,
+                "terminal_step_conclusion": terminal_step_conclusion,
             }
 
     return {
@@ -1165,6 +1398,82 @@ def _cached_row_needs_cancelled_failure_point_backfill(
     return not has_failure_point
 
 
+def _cached_row_needs_terminal_step_backfill(
+    run: dict[str, Any],
+    cached_row: dict[str, Any] | None,
+    terminal_step_failure_point_version: int,
+) -> bool:
+    """True when a cached failure row predates failure_point.terminal_step.
+
+    Only trusted-shaped rows with a job_name, step_name None and no
+    terminal_step key qualify: pre-runner and real failed-step rows carry a
+    step_name, and untrusted rows have job_name None.
+    """
+    if terminal_step_failure_point_version >= WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION:
+        return False
+    run_id = _to_int(run.get("id"), 0)
+    if run_id <= 0 or (run.get("conclusion") or "").lower() != "failure" or not isinstance(cached_row, dict):
+        return False
+    failure_point = cached_row.get("failure_point")
+    if not isinstance(failure_point, dict):
+        return False
+    return (
+        bool(failure_point.get("job_name"))
+        and failure_point.get("step_name") is None
+        and "terminal_step" not in failure_point
+    )
+
+
+def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: dict[str, Any]) -> None:
+    """Copy a cached row's log-derived fields into a terminal-step backfill row.
+
+    The backfill only adds failure_point keys, so the cached log excerpts,
+    telemetry and log status survive (no log archive is downloaded again).
+    Cached values are re-validated the same way the cached-reuse branch does;
+    _stamp_run_origin still strips them afterwards for untrusted rows.
+    """
+    carried_excerpts = _cached_log_excerpts(cached_row)
+    carried_cost_telemetry = _cached_cost_telemetry(cached_row)
+    if carried_excerpts is not None:
+        row["log_excerpts"] = carried_excerpts
+    if carried_cost_telemetry is not None:
+        row["cost_telemetry"] = carried_cost_telemetry
+    carried_reviewer_findings = _cached_reviewer_findings(cached_row)
+    if carried_reviewer_findings:
+        row["reviewer_findings"] = carried_reviewer_findings
+    carried_resolver_terminal = _cached_resolver_terminal(cached_row)
+    if carried_resolver_terminal:
+        row["resolver_terminal"] = carried_resolver_terminal
+    carried_ai_memory = _cached_ai_memory(cached_row)
+    if carried_ai_memory is not None:
+        row["ai_memory"] = _copy_ai_memory(carried_ai_memory)
+    row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
+    if carried_excerpts is not None and carried_cost_telemetry is not None:
+        row["log_download_status"] = "cached"
+    elif cached_row.get("log_download_status") in {
+        "missing_archive", "transient_failure", "empty_archive", "failure"
+    }:
+        row["log_download_status"] = cached_row["log_download_status"]
+        cached_logs_reasons = [
+            part
+            for part in str(cached_row.get("diagnostic_failure_reason") or "").split("; ")
+            if part.startswith("logs: ")
+        ]
+        if cached_logs_reasons:
+            _set_diagnostic_failure_reason(row, "logs", cached_logs_reasons[0][len("logs: "):])
+
+
+def _symptom_step_from_failure_point(failure_point: Any) -> Any:
+    """Mirror step_name; fall back to terminal_step only when step_name is None."""
+    if not isinstance(failure_point, dict):
+        return None
+    step_name = failure_point.get("step_name")
+    if step_name is not None:
+        return step_name
+    terminal_step = failure_point.get("terminal_step")
+    return terminal_step if isinstance(terminal_step, str) else None
+
+
 def compute_run_metrics(
     repository: str,
     run: dict[str, Any],
@@ -1209,9 +1518,10 @@ def compute_run_metrics(
         "failure_point": failure_point,
         # Additive: the structured root cause comes from the run's own logs
         # (_apply_root_failure_class_from_full_logs); symptom_step mirrors
-        # failure_point.step_name, which stays unchanged.
+        # failure_point.step_name, which stays unchanged, and falls back to
+        # failure_point.terminal_step only when step_name is None.
         "root_failure_class": None,
-        "symptom_step": failure_point.get("step_name"),
+        "symptom_step": _symptom_step_from_failure_point(failure_point),
         "jobs_fetch_status": jobs_fetch_status
         or ("success" if normalized_conclusion in {"failure", "cancelled"} else "not_required"),
         "log_download_status": "not_selected",
@@ -1219,6 +1529,11 @@ def compute_run_metrics(
         "observed_job_conclusions": _normalize_job_conclusions(jobs),
         "workflow_validation_annotations_status": WORKFLOW_VALIDATION_ANNOTATIONS_STATUS,
     }
+    # Additive: runner queue wait from the already-fetched jobs payload;
+    # omitted entirely when no job carries usable timestamps.
+    runner_wait = _runner_wait_from_jobs(jobs)
+    if runner_wait is not None:
+        row.update(runner_wait)
     if diagnostic_failure_reason is not None:
         _set_diagnostic_failure_reason(row, "jobs", diagnostic_failure_reason)
     row["event"] = run.get("event")
@@ -1252,6 +1567,31 @@ def _percentile(values: list[int], percentile: int) -> float:
     rank = int(math.ceil((percentile / 100.0) * len(sorted_values)))
     index = max(0, min(len(sorted_values) - 1, rank - 1))
     return float(sorted_values[index])
+
+
+def _runner_wait_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per-family p50/p95 of runner_wait_seconds_max over runs that carry it.
+
+    Rows without the field (no jobs payload, or cached before the field
+    existed) are left out; families with no qualifying run are omitted.
+    The jobs payload is fetched only for failed and cancelled runs, so these
+    percentiles describe those runs' queue wait, not the whole family's.
+    """
+    by_family: dict[str, list[int]] = {}
+    for item in runs:
+        value = item.get("runner_wait_seconds_max")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            continue
+        family = str(item.get("workflow_family") or "other")
+        by_family.setdefault(family, []).append(value)
+    return {
+        family: {
+            "runs": len(values),
+            "p50_runner_wait_seconds": _percentile(values, 50),
+            "p95_runner_wait_seconds": _percentile(values, 95),
+        }
+        for family, values in sorted(by_family.items())
+    }
 
 
 def build_report(
@@ -1297,6 +1637,8 @@ def build_report(
             "p95_duration_seconds": _percentile(durations, 95),
             "sampled_success_runs": sampled_success_count,
             "cost_telemetry": aggregate_run_cost_telemetry(runs),
+            # Additive: per-family runner queue wait (see _runner_wait_family_stats).
+            "runner_wait_by_family": _runner_wait_family_stats(runs),
         },
         "errors": errors,
     }
@@ -1775,7 +2117,7 @@ def _root_failure_class_from_full_logs(full_logs: Any) -> str | None:
 def _symptom_step_from_row(row: dict[str, Any]) -> Any:
     failure_point = row.get("failure_point")
     if isinstance(failure_point, dict):
-        return failure_point.get("step_name")
+        return _symptom_step_from_failure_point(failure_point)
     return None
 
 
@@ -1828,6 +2170,10 @@ def _reviewer_findings_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
                 if match.group(9) is not None:
                     entry["outcome"] = "unavailable"
                     entry["reason"] = match.group(9)
+                    if match.group(10) is not None:
+                        entry["issues"] = int(match.group(10))
+                        entry["empty"] = int(match.group(11))
+                        entry["unmatched"] = int(match.group(12))
                 else:
                     entry["outcome"] = "counted"
                     for offset, count_key in enumerate(REVIEWER_FINDINGS_COUNT_KEYS):
@@ -1852,6 +2198,241 @@ def _apply_reviewer_findings_from_full_logs(run: dict[str, Any], full_logs: list
         run["reviewer_findings"] = entries
     else:
         run.pop("reviewer_findings", None)
+
+
+def _resolver_terminal_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
+    """Parse RESOLVER_TERMINAL lines (Refs #10290).
+
+    Keeps the first copy per tuple of all captured fields, so the job-level
+    and step-level copies of one line (which differ only in the timestamp)
+    count once, and caps the result at RESOLVER_TERMINAL_MAX_PER_RUN entries.
+    Stores only integers and lowercase enum tokens; run_id, run_attempt and
+    attempt_ms are matched but not stored. Fails open: a parse error drops
+    only that line, and any other error yields [].
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return []
+        entries: list[dict[str, Any]] = []
+        seen: set[tuple[str, ...]] = set()
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or RESOLVER_TERMINAL_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = RESOLVER_TERMINAL_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    continue
+                key = tuple(group or "" for group in match.groups())
+                if key in seen:
+                    continue
+                try:
+                    pr_text = match.group(3)
+                    markers_text = match.group(9)
+                    entry: dict[str, Any] = {
+                        "pr": int(pr_text) if pr_text != "none" else None,
+                        "attempts": int(match.group(4)),
+                        "exit_class": match.group(6),
+                        "rc": int(match.group(7)),
+                        "fp_violations": int(match.group(8)),
+                        "markers": int(markers_text) if markers_text != "unknown" else None,
+                    }
+                    if entry["exit_class"] not in RESOLVER_TERMINAL_EXIT_CLASSES:
+                        continue
+                    for tail_key, tail_value in RESOLVER_TERMINAL_TAIL_PAIR.findall(match.group(10) or ""):
+                        if (
+                            tail_key in RESOLVER_TERMINAL_TAIL_KEYS
+                            and tail_key not in entry
+                            and tail_value in RESOLVER_TERMINAL_TAIL_VALUES[tail_key]
+                        ):
+                            entry[tail_key] = tail_value
+                except Exception:  # noqa: BLE001
+                    continue
+                seen.add(key)
+                entries.append(entry)
+                if len(entries) >= RESOLVER_TERMINAL_MAX_PER_RUN:
+                    return entries
+        return entries
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["resolver_terminal"] for a trusted-origin run with lines; otherwise drop the key."""
+    entries: list[dict[str, Any]] = []
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        entries = _resolver_terminal_from_full_logs(full_logs)
+    if entries:
+        run["resolver_terminal"] = entries
+    else:
+        run.pop("resolver_terminal", None)
+
+
+def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
+    """Parse one AI_MEMORY_TELEMETRY line into whitelisted, strictly typed fields.
+
+    Returns None for anything that is not an anchored, size-capped line whose
+    JSON is an object with a valid `op`. A field that fails its type check is
+    dropped, so the counter that depends on it stays 0. Never raises.
+    """
+    try:
+        if not isinstance(line, str):
+            return None
+        # Measure before stripping whitespace so padding cannot evade the cap;
+        # only the line terminator is excluded from the measured size.
+        if len(line.rstrip("\r\n").encode("utf-8", errors="replace")) > AI_MEMORY_TELEMETRY_MAX_LINE_BYTES:
+            return None
+        line_text = line.rstrip()
+        match = AI_MEMORY_TELEMETRY_LINE.fullmatch(line_text)
+        if match is None:
+            return None
+        raw = json.loads(match.group(1))
+        if not isinstance(raw, dict):
+            return None
+        op = raw.get("op")
+        if not isinstance(op, str) or AI_MEMORY_TELEMETRY_OP_RE.fullmatch(op) is None:
+            return None
+        payload: dict[str, Any] = {"op": op}
+        for key in ("ok", "enabled", "fail_open", "did_push"):
+            value = raw.get(key)
+            if type(value) is bool:
+                payload[key] = value
+        for key in ("records_selected", "estimated_tokens", "push_attempts"):
+            value = raw.get(key)
+            if type(value) is int and 0 <= value <= AI_MEMORY_TELEMETRY_MAX_INT:
+                payload[key] = value
+        keyword_method = raw.get("keyword_method")
+        if isinstance(keyword_method, str) and keyword_method in AI_MEMORY_KEYWORD_METHODS:
+            payload["keyword_method"] = keyword_method
+        miss_reason = raw.get("miss_reason")
+        if isinstance(miss_reason, str) and miss_reason in AI_MEMORY_MISS_REASONS:
+            payload["miss_reason"] = miss_reason
+        # Non-retrieve ops (review, search, export, processed-command-*,
+        # clarify-loop-guard in scripts/ai_memory.py) report a read outage as
+        # enabled=false plus `warning`; only the outage tokens are kept.
+        warning = raw.get("warning")
+        if isinstance(warning, str) and (
+            warning in AI_MEMORY_UNAVAILABLE_MISS_REASONS or warning in AI_MEMORY_READ_FAILED_WARNINGS
+        ):
+            payload["warning"] = warning
+        return payload
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Summarise AI_MEMORY_TELEMETRY lines for one run (issue #10396, Refs #10290).
+
+    The job-level log repeats each step's lines, so a line in step X is
+    skipped when the same line (timestamp stripped) also appears in a
+    descendant step of X -- the parent/child rule cost telemetry uses. Two
+    identical lines in sibling steps both count, since memory lines carry no
+    unique id. At most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN matching lines
+    are read. Returns None when no line was accepted; fails open to None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        steps: list[dict[str, str]] = []
+        line_step_names: dict[str, set[str]] = {}
+        scanned = 0
+        for raw_step in full_logs:
+            if scanned >= AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN:
+                break
+            step = _normalized_full_log_step(raw_step)
+            if step is None or AI_MEMORY_TELEMETRY_PREFIX not in step["content"]:
+                continue
+            steps.append(step)
+            for line in step["content"].splitlines():
+                if AI_MEMORY_TELEMETRY_PREFIX not in line:
+                    continue
+                if scanned >= AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN:
+                    break
+                scanned += 1
+                key = _strip_structured_cost_telemetry_key_timestamp(line.rstrip())
+                line_step_names.setdefault(key, set()).add(step["step_name"])
+
+        summary: dict[str, Any] = {key: 0 for key in AI_MEMORY_SUMMARY_INT_KEYS}
+        keyword_counts = {method: 0 for method in AI_MEMORY_KEYWORD_METHODS}
+        accepted = 0
+        scanned = 0
+        for step in steps:
+            if scanned >= AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN:
+                break
+            step_name = step["step_name"]
+            for line in step["content"].splitlines():
+                if AI_MEMORY_TELEMETRY_PREFIX not in line:
+                    continue
+                if scanned >= AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN:
+                    break
+                scanned += 1
+                key = _strip_structured_cost_telemetry_key_timestamp(line.rstrip())
+                if _step_name_has_descendant_match(step_name, line_step_names.get(key, set())):
+                    continue
+                payload = _ai_memory_telemetry_payload(line)
+                if payload is None:
+                    continue
+                accepted += 1
+                summary["ops"] += 1
+                if payload["op"].startswith("retrieve"):
+                    summary["retrieve"] += 1
+                    if payload.get("records_selected", 0) > 0:
+                        summary["retrieve_hits"] += 1
+                    summary["retrieve_tokens_sum"] += payload.get("estimated_tokens", 0)
+                if payload.get("fail_open") is True:
+                    summary["fail_open"] += 1
+                if payload.get("enabled") is False:
+                    # A read outage also reports enabled=false; keep it out of
+                    # `disabled`. No miss_reason (older emitters) counts as disabled.
+                    # `unavailable` counts outages of every op; `retrieve_unavailable`
+                    # stays the retrieve (miss_reason) subset.
+                    if payload.get("miss_reason") in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
+                        summary["retrieve_unavailable"] += 1
+                        summary["unavailable"] += 1
+                    elif payload.get("warning") in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
+                        summary["unavailable"] += 1
+                    else:
+                        summary["disabled"] += 1
+                elif payload.get("ok") is False and payload.get("warning") in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
+                    # processed-command-check/-list and clarify-loop-guard
+                    # (scripts/ai_memory.py) report a git read failure as
+                    # enabled=true, ok=false, warning=git_error.
+                    summary["unavailable"] += 1
+                elif payload.get("warning") in AI_MEMORY_READ_FAILED_WARNINGS:
+                    # review/search/export read failures (enabled=true, ok=true).
+                    summary["unavailable"] += 1
+                method = payload.get("keyword_method")
+                if method in keyword_counts:
+                    keyword_counts[method] += 1
+                push_attempts = payload.get("push_attempts", 0)
+                if push_attempts >= 1:
+                    # push_attempts counts tries (scripts/ai_memory_lib.py), so retries = attempts - 1.
+                    summary["push_retries_max"] = max(summary["push_retries_max"], push_attempts - 1)
+        if accepted <= 0:
+            return None
+        summary["keyword_method"] = keyword_counts
+        return summary
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_ai_memory_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["ai_memory"] for a trusted-origin run with telemetry lines; otherwise drop the key."""
+    summary: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        summary = _ai_memory_from_full_logs(full_logs)
+    if summary is not None:
+        run["ai_memory"] = summary
+    else:
+        run.pop("ai_memory", None)
 
 
 def _sanitize_path_component(value: str, fallback: str) -> str:
@@ -2081,6 +2662,8 @@ def export_categorized_logs(
                 _apply_cost_telemetry_from_full_logs(run, full_logs)
                 _apply_root_failure_class_from_full_logs(run, full_logs)
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
+                _apply_resolver_terminal_from_full_logs(run, full_logs)
+                _apply_ai_memory_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
             _append_log_error(errors, repository, run_id, exc)
@@ -2218,6 +2801,7 @@ def main(argv: list[str] | None = None) -> int:
         jobs_seen_set = _normalize_seen_set(repo_cache.get("jobs_seen_set"))
         cancelled_jobs_seen_set = _normalize_seen_set(repo_cache.get("cancelled_jobs_seen_set"))
         cancelled_failure_point_version = _to_int(repo_cache.get("cancelled_failure_point_version"), 0)
+        terminal_step_failure_point_version = _to_int(repo_cache.get("terminal_step_failure_point_version"), 0)
         logs_seen_set = _normalize_seen_set(repo_cache.get("logs_seen_set"))
         jobs_seen_lookup = set(jobs_seen_set)
         cancelled_jobs_seen_lookup = set(cancelled_jobs_seen_set)
@@ -2342,6 +2926,11 @@ def main(argv: list[str] | None = None) -> int:
 
         collected_rows_for_repo: list[dict[str, Any]] = []
         runs_snapshot_for_repo: list[dict[str, Any]] = []
+        # True when a terminal-step backfill refetch failed in this repo; the
+        # version marker then stays unchanged so the next run retries only the
+        # rows still lacking terminal_step (the gate skips rows that have it).
+        # Retries are bounded: a row leaves rows_snapshot with its run window.
+        terminal_step_backfill_fetch_failed = False
 
         for run in runs:
             run_id = _to_int(run.get("id"), 0)
@@ -2357,7 +2946,32 @@ def main(argv: list[str] | None = None) -> int:
                 cancelled_jobs_seen_lookup,
                 cancelled_failure_point_version,
             )
-            if run_id > 0 and run_id in jobs_seen_lookup and isinstance(reused_row, dict) and not needs_cancelled_backfill:
+            # Cost: one jobs call (the same list_jobs_for_run endpoint below,
+            # no new kind of gh call) per cached failure row with step_name
+            # None, bounded by rows_snapshot. Cached rows are backfilled rather
+            # than attributing new rows only because those stale rows are the
+            # unattributed failures this change targets, and the extra calls
+            # are a bounded one-pass cost. Once the version marker is stored,
+            # only new rows are attributed. If a refetch fails, the marker is
+            # held back and the rows still lacking terminal_step are retried
+            # on later runs until they succeed or leave the lookback window.
+            needs_terminal_step_backfill = _cached_row_needs_terminal_step_backfill(
+                run,
+                reused_row,
+                terminal_step_failure_point_version,
+            )
+            if needs_terminal_step_backfill and terminal_step_backfill_fetch_failed:
+                # Per-repo breaker: after one failed backfill refetch in this
+                # run, reuse the remaining stale rows as cached (no more jobs
+                # calls). The held-back marker retries them on a later run.
+                needs_terminal_step_backfill = False
+            if (
+                run_id > 0
+                and run_id in jobs_seen_lookup
+                and isinstance(reused_row, dict)
+                and not needs_cancelled_backfill
+                and not needs_terminal_step_backfill
+            ):
                 row_copy = _ensure_run_diagnostics(dict(reused_row))
                 if (run.get("conclusion") or "").lower() in {"failure", "cancelled"}:
                     row_copy["jobs_fetch_status"] = "cached"
@@ -2367,6 +2981,18 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy.get("root_failure_class")
                 )
                 row_copy["symptom_step"] = _symptom_step_from_row(row_copy)
+                # Re-validate the cached additive telemetry keys the same way
+                # the cached-log path does; drop them when nothing survives.
+                reused_resolver_terminal = _cached_resolver_terminal(row_copy)
+                if reused_resolver_terminal:
+                    row_copy["resolver_terminal"] = reused_resolver_terminal
+                else:
+                    row_copy.pop("resolver_terminal", None)
+                reused_ai_memory = _cached_ai_memory(row_copy)
+                if reused_ai_memory is not None:
+                    row_copy["ai_memory"] = reused_ai_memory
+                else:
+                    row_copy.pop("ai_memory", None)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)
@@ -2433,6 +3059,30 @@ def main(argv: list[str] | None = None) -> int:
                 jobs_fetch_status=jobs_fetch_status,
                 diagnostic_failure_reason=jobs_failure_reason,
             )
+            if (
+                needs_terminal_step_backfill
+                and jobs_fetch_status == "failure"
+                and isinstance(reused_row, dict)
+                and isinstance(reused_row.get("failure_point"), dict)
+            ):
+                # The backfill refetch failed: keep the cached failure_point
+                # rather than wiping its job_name. _stamp_run_origin below
+                # still clears it for untrusted rows.
+                row["failure_point"] = dict(reused_row["failure_point"])
+                row["symptom_step"] = _symptom_step_from_failure_point(row["failure_point"])
+                # The failed refetch built the row from no jobs; keep the
+                # cached job-derived fields (kept for untrusted rows too).
+                cached_job_conclusions = reused_row.get("observed_job_conclusions")
+                if isinstance(cached_job_conclusions, list):
+                    row["observed_job_conclusions"] = [v for v in cached_job_conclusions if isinstance(v, str)]
+                for runner_wait_key in ("runner_wait_seconds_max", "runner_wait_seconds_sum"):
+                    cached_wait = reused_row.get(runner_wait_key)
+                    if isinstance(cached_wait, int) and not isinstance(cached_wait, bool) and cached_wait >= 0:
+                        row[runner_wait_key] = cached_wait
+                # Hold the version marker so a later run retries this row.
+                terminal_step_backfill_fetch_failed = True
+            if needs_terminal_step_backfill and isinstance(reused_row, dict):
+                _carry_cached_log_fields_into_backfill_row(row, reused_row)
             _stamp_run_origin(row, run, repo)
             run_rows.append(row)
             collected_rows_for_repo.append(dict(row))
@@ -2457,11 +3107,21 @@ def main(argv: list[str] | None = None) -> int:
                 cancelled_failure_point_version,
                 WORKFLOW_LOG_CACHE_CANCELLED_FAILURE_POINT_VERSION,
             ),
+            "terminal_step_failure_point_version": max(
+                terminal_step_failure_point_version,
+                WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION,
+            ),
             "logs_seen_set": logs_seen_set,
             "last_updated": _format_iso8601(datetime.now(timezone.utc)),
             "runs_snapshot": runs_snapshot_for_repo,
             "rows_snapshot": collected_rows_for_repo,
         }
+        if terminal_step_backfill_fetch_failed:
+            # Hold the marker back so the next run retries the failed rows. The
+            # flag is only set when the backfill gate fired, which requires the
+            # stored version to be below the constant (no valid marker stored),
+            # and the schema requires >= 1, so the key is omitted.
+            repo_cache_updated.pop("terminal_step_failure_point_version", None)
         cached_repositories[repo] = repo_cache_updated
 
     cache_payload["repositories"] = cached_repositories
@@ -2497,9 +3157,17 @@ def main(argv: list[str] | None = None) -> int:
                     run["root_failure_class"] = cached_root_failure_class
                     # Older cached rows without reviewer_findings are not
                     # fetched again (Refs #10058); they simply carry no lines.
+                    # The same holds for resolver_terminal (Refs #10290)
+                    # and ai_memory (issue #10396).
                     cached_reviewer_findings = _cached_reviewer_findings(cached_row)
                     if cached_reviewer_findings:
                         run["reviewer_findings"] = cached_reviewer_findings
+                    cached_resolver_terminal = _cached_resolver_terminal(cached_row)
+                    if cached_resolver_terminal:
+                        run["resolver_terminal"] = cached_resolver_terminal
+                    cached_ai_memory = _cached_ai_memory(cached_row)
+                    if cached_ai_memory is not None:
+                        run["ai_memory"] = _copy_ai_memory(cached_ai_memory)
                     run["log_download_status"] = "cached"
                     _set_diagnostic_failure_reason(run, "logs", None)
                     identity = (repository, run_id)
@@ -2510,6 +3178,10 @@ def main(argv: list[str] | None = None) -> int:
                         canonical["root_failure_class"] = cached_root_failure_class
                         if cached_reviewer_findings:
                             canonical["reviewer_findings"] = [dict(entry) for entry in cached_reviewer_findings]
+                        if cached_resolver_terminal:
+                            canonical["resolver_terminal"] = [dict(entry) for entry in cached_resolver_terminal]
+                        if cached_ai_memory is not None:
+                            canonical["ai_memory"] = _copy_ai_memory(cached_ai_memory)
                         canonical["log_download_status"] = "cached"
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
@@ -2522,11 +3194,15 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_cost_telemetry_from_full_logs(run, full_logs)
                 _apply_root_failure_class_from_full_logs(run, full_logs)
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
+                _apply_resolver_terminal_from_full_logs(run, full_logs)
+                _apply_ai_memory_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
                 run.pop("log_excerpts", None)
                 run.pop("cost_telemetry", None)
                 run.pop("reviewer_findings", None)
+                run.pop("resolver_terminal", None)
+                run.pop("ai_memory", None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
             if canonical is not None:
@@ -2545,6 +3221,14 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["reviewer_findings"] = [dict(entry) for entry in run["reviewer_findings"]]
                 else:
                     canonical.pop("reviewer_findings", None)
+                if "resolver_terminal" in run:
+                    canonical["resolver_terminal"] = [dict(entry) for entry in run["resolver_terminal"]]
+                else:
+                    canonical.pop("resolver_terminal", None)
+                if "ai_memory" in run:
+                    canonical["ai_memory"] = _copy_ai_memory(run["ai_memory"])
+                else:
+                    canonical.pop("ai_memory", None)
 
             if isinstance(repo_cache, dict) and run["log_download_status"] == "success":
                 logs_seen_set = _touch_seen_set(_normalize_seen_set(repo_cache.get("logs_seen_set")), run_id)
@@ -2564,6 +3248,14 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["reviewer_findings"] = [dict(entry) for entry in run["reviewer_findings"]]
                         else:
                             merged_row.pop("reviewer_findings", None)
+                        if "resolver_terminal" in run:
+                            merged_row["resolver_terminal"] = [dict(entry) for entry in run["resolver_terminal"]]
+                        else:
+                            merged_row.pop("resolver_terminal", None)
+                        if "ai_memory" in run:
+                            merged_row["ai_memory"] = _copy_ai_memory(run["ai_memory"])
+                        else:
+                            merged_row.pop("ai_memory", None)
                         updated_rows.append(merged_row)
                         replaced = True
                     else:

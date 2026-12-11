@@ -331,9 +331,17 @@ judge_interim_sandbox_cleanup()
 	judge_interim_sandbox_root=""
 }
 trap judge_interim_sandbox_cleanup EXIT
+# Engine of this call (#10699): AI_ENGINE_RESOLVED_JUDGE_INTERIM is written by
+# the trusted "Resolve AI engine" step script, only when JUDGE_INTERIM_ENABLED
+# is true. Anything other than `claude` (including unset) is codex, today's path.
+judge_interim_engine="${AI_ENGINE_RESOLVED_JUDGE_INTERIM:-codex}"
+[ "${judge_interim_engine}" = claude ] || judge_interim_engine=codex
+# Claude has no `none` effort; map it to `low`.
+judge_interim_claude_effort="${JUDGE_INTERIM_REASONING}"
+[ "${judge_interim_claude_effort}" != none ] || judge_interim_claude_effort=low
 judge_interim_isolation_refuse()
 {
-	echo "::error::REVIEW_UTILITY_ISOLATION role=JUDGE_INTERIM engine=codex outcome=refused reason=$1" >&2
+	echo "::error::REVIEW_UTILITY_ISOLATION role=JUDGE_INTERIM engine=${judge_interim_engine} outcome=refused reason=$1" >&2
 	judge_interim_log_fail "isolation_unavailable" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
 	exit 0
 }
@@ -343,6 +351,62 @@ judge_interim_isolation_refuse()
 if [ ! -f "${judge_interim_sandbox_sh}" ] || [ -L "${judge_interim_sandbox_sh}" ]; then
 	judge_interim_isolation_refuse sandbox_unavailable
 fi
+
+# Claude branch (Phase 4 of #10483, #10699): the same read-only sandbox role
+# on the Claude account pool. Exit 75 (Claude unavailable) or a failed Claude
+# sandbox prepare runs the unchanged OpenCode path below; exit 76 (the
+# capacity-only fallback policy refused) fails open as claude_refused. The
+# capacity wait is off, so an exhausted pool turns into exit 75.
+judge_interim_run_codex=true
+cmd_rc=0
+if [ "${judge_interim_engine}" = claude ]; then
+	if judge_interim_sandbox_root="$(timeout --signal=TERM --kill-after=10s -- 600s \
+		bash "${judge_interim_sandbox_sh}" prepare-ephemeral claude 2>>"${STDERR_FILE}")" \
+		&& [ -n "${judge_interim_sandbox_root}" ]; then
+		judge_interim_run_codex=false
+		if CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false REVIEW_SANDBOX_ROOT="${judge_interim_sandbox_root}" \
+			timeout --signal=TERM --kill-after=30s -- "${JUDGE_INTERIM_TIMEOUT_S}" \
+			bash "${judge_interim_sandbox_sh}" run "${PROMPT_FILE}" "${RAW_OUTPUT_FILE}" \
+			claude-sonnet-5-5 "${judge_interim_claude_effort}" /dev/null \
+			claude JUDGE_INTERIM read \
+			< "${PROMPT_FILE}" >/dev/null 2>> "${STDERR_FILE}"; then
+			cmd_rc=0
+		else
+			cmd_rc=$?
+		fi
+		judge_interim_sandbox_cleanup
+		# Forward the sandbox's engine/pool diagnostics to the job log (same
+		# pattern as summarize_reviewer_consensus.sh / review_consolidate.sh).
+		grep -E '^(AI_ENGINE_[A-Z_]+|CLAUDE_POOL) ' "${STDERR_FILE}" >&2 || true
+		case "${cmd_rc}" in
+			75)
+				echo "::notice::judge_interim: Claude unavailable (exit 75); running the OpenCode path." >&2
+				: > "${RAW_OUTPUT_FILE}"
+				# The Claude diagnostics were forwarded above; start the OpenCode
+				# run on an empty stderr so its JSON recovery sees only its own output.
+				: > "${STDERR_FILE}"
+				cmd_rc=0
+				judge_interim_engine=codex
+				judge_interim_run_codex=true
+				;;
+			76)
+				judge_interim_log_fail "claude_refused" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
+				exit 0
+				;;
+			2)
+				judge_interim_isolation_refuse sandbox_helper_outdated
+				;;
+		esac
+	else
+		judge_interim_sandbox_root=""
+		grep -E '^(AI_ENGINE_[A-Z_]+|CLAUDE_POOL) ' "${STDERR_FILE}" >&2 || true
+		echo "::warning::judge_interim: Claude sandbox unavailable; running the OpenCode path." >&2
+		: > "${STDERR_FILE}"
+		judge_interim_engine=codex
+	fi
+fi
+
+if [ "${judge_interim_run_codex}" = true ]; then
 if ! judge_interim_sandbox_root="$(timeout --signal=TERM --kill-after=10s -- 600s \
 	bash "${judge_interim_sandbox_sh}" prepare-ephemeral codex 2>>"${STDERR_FILE}")" \
 	|| [ -z "${judge_interim_sandbox_root}" ]; then
@@ -363,6 +427,7 @@ judge_interim_sandbox_cleanup
 if [ "${cmd_rc}" -eq 2 ]; then
 	judge_interim_isolation_refuse sandbox_helper_outdated
 fi
+fi
 
 judge_interim_clean_output="${RAW_OUTPUT_FILE}.ansi-clean"
 if opencode_strip_ansi < "${RAW_OUTPUT_FILE}" > "${judge_interim_clean_output}"; then
@@ -376,7 +441,7 @@ if opencode_strip_ansi < "${STDERR_FILE}" > "${judge_interim_clean_stderr}"; the
 else
 	rm -f "${judge_interim_clean_stderr}"
 fi
-if [ "${cmd_rc}" -ne 0 ]; then
+if [ "${cmd_rc}" -ne 0 ] && [ "${judge_interim_engine}" = codex ]; then
 	opencode_emit_failure_alert review_run_judge_interim reviewer "${MODEL_EDITOR:-openai/gpt-6-sol}" "${cmd_rc}" invocation_failed || true
 fi
 
@@ -399,6 +464,8 @@ if [ "${cmd_rc}" -eq 124 ]; then
 	failure_reason="timeout"
 elif [ "${cmd_rc}" -eq 137 ]; then
 	failure_reason="killed"
+elif [ "${cmd_rc}" -ne 0 ] && [ "${judge_interim_engine}" = claude ]; then
+	failure_reason="claude_failed"
 elif [ "${cmd_rc}" -ne 0 ]; then
 	failure_reason="llm_failed"
 fi

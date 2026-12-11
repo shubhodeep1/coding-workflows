@@ -25,11 +25,20 @@
 #   CI_FINAL_STATUS_DOCS_ONLY_REQUESTED  "true" in a docs-only final CI.
 #   CI_FINAL_STATUS_DOCS_ONLY_OUTCOME    outcome of the docs-only verify step.
 #   CI_FINAL_STATUS_RUN_KIND             "delta" or "full" on main push and
-#                                        scheduled runs (issue #10156); adds
+#                                        scheduled runs (issue #10156), on
+#                                        orchestrator/project-* push runs
+#                                        (issue #10927) and PR delta final
+#                                        CI; adds
 #                                        " (delta suite)" / " (full suite)" to
 #                                        the description. Any other value,
 #                                        including empty (every other run),
 #                                        leaves the description unchanged.
+#                                        "activation_log" (issue #10489, set
+#                                        only by review_head_gate.sh's
+#                                        activation-log fast path): a success
+#                                        is described as "docs/deploy-activation
+#                                        only: CI not required"; any other
+#                                        state keeps its description.
 #   GITHUB_SERVER_URL, GITHUB_RUN_ID     build the status target_url.
 #   CI_FINAL_STATUS_NEEDS_JSON           `toJSON(needs)` of `lint` (default
 #                                        empty; only `.result` is read).
@@ -177,6 +186,11 @@ ci_final_status_main()
 	case "${run_kind}" in
 		delta) description="${description} (delta suite)" ;;
 		full) description="${description} (full suite)" ;;
+		activation_log)
+			if [ "${state}" = "success" ]; then
+				description="docs/deploy-activation only: CI not required"
+			fi
+			;;
 	esac
 
 	[[ "${server}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || server="https://github.com"

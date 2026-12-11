@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -30,6 +31,14 @@ try:
 	from openrouter_prompt_cache import format_openrouter_usage_line, is_cache_disabled
 except ModuleNotFoundError:
 	from scripts.openrouter_prompt_cache import format_openrouter_usage_line, is_cache_disabled
+
+try:
+	from claude_engine import normalize_effort as _normalize_claude_effort
+except ImportError:
+	try:
+		from scripts.claude_engine import normalize_effort as _normalize_claude_effort
+	except ImportError:
+		_normalize_claude_effort = None
 
 # Per-run cap on the *filtered* log payload sent to the analyser.
 #
@@ -42,6 +51,48 @@ except ModuleNotFoundError:
 # report rather than crashing the workflow, so the operator can
 # safely opt for "no truncation" without breaking the release gate.
 PER_RUN_CHAR_BUDGET: int | None = None
+
+# Claude engine path (Phase 3 of docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md,
+# Refs #10483). AI_ENGINE_RESOLVED_SOFT_ERROR_ANALYZER=claude runs the
+# analyser through the isolated claude_run of the trusted scripts/ai_engine.sh
+# in SOFT_ERROR_ANALYZER_SUPPORT_DIR; any other value (default empty) keeps
+# the OpenRouter call unchanged. Exit 75 runs the OpenRouter call, exit 76
+# writes a `claude_refused` stub (no OpenRouter fallback, plan D6), any other
+# exit or a timeout writes a `call_failed` stub.
+CLAUDE_ROLE = "SOFT_ERROR_ANALYZER"
+CLAUDE_RUN_TIMEOUT_SECONDS = 300
+CLAUDE_EXIT_FALLBACK = 75
+CLAUDE_EXIT_REFUSED = 76
+SOFT_ERROR_CLAUDE_MODEL = "claude-sonnet-5-5"
+SOFT_ERROR_CLAUDE_MODEL_LABEL = "claude-sonnet-5-5 (claude pool)"
+# Whole-prompt budget of the Claude path (plan D8: fits Sonnet's 1M-token
+# window with the instructions). Split across the runs of one call (D2); the
+# OpenRouter path keeps PER_RUN_CHAR_BUDGET (no truncation).
+SOFT_ERROR_CLAUDE_CHAR_BUDGET_DEFAULT = 3_000_000
+# Floor keeps `half - 50` positive in filter_soft_error_lines.
+SOFT_ERROR_CLAUDE_CHAR_BUDGET_MIN = 200
+# claude_run needs none of these; they never reach its process.
+_CLAUDE_ENV_DROP = (
+	"CODEX_ISOLATED_ROOT",
+	"CODEX_ISOLATED_MODE",
+	"GH_TOKEN",
+	"GITHUB_TOKEN",
+	"OPENROUTER_API_KEY",
+	"TG_BOT_SECRET",
+	"TG_CHAT_ID",
+	"TG_ADMIN_CHAT_ID",
+)
+# The role's resolved engine (role_defaults.SOFT_ERROR_ANALYZER.engine in
+# the trusted claude_engine.json) still decides: anything but claude exits
+# 75, so the documented rollback keeps the OpenRouter call even when the
+# job's pool step reports available=true. AI_ENGINE_SOFT_ERROR_ANALYZER and
+# AI_ENGINE count only when the caller exports them; the release gate does
+# not forward those repository variables.
+_CLAUDE_RUN_SCRIPT = (
+	'source "$1/ai_engine.sh" && '
+	'{ [ "$(ai_engine_for_role SOFT_ERROR_ANALYZER)" = claude ] || exit 75; } && '
+	'claude_run SOFT_ERROR_ANALYZER "$2" "$3" "$4"'
+)
 
 # Patterns that mark soft-error candidates worth surfacing. Matched
 # case-insensitively. Everything else gets dropped from the per-run payload to
@@ -360,6 +411,160 @@ def call_openrouter(
 	return content
 
 
+def _resolved_engine() -> str:
+	"""``claude`` only for AI_ENGINE_RESOLVED_SOFT_ERROR_ANALYZER=claude; else ``codex``."""
+	value = os.environ.get("AI_ENGINE_RESOLVED_SOFT_ERROR_ANALYZER", "").strip().lower()
+	return "claude" if value == "claude" else "codex"
+
+
+def _claude_char_budget(run_count: int) -> int:
+	"""Per-run character budget of the Claude path.
+
+	SOFT_ERROR_CLAUDE_CHAR_BUDGET (default 3000000) is the whole prompt's
+	budget, split evenly across ``run_count`` runs and floored at
+	SOFT_ERROR_CLAUDE_CHAR_BUDGET_MIN. A missing value uses the default; a
+	non-integer or too-small value warns and uses the default.
+	"""
+	raw = os.environ.get("SOFT_ERROR_CLAUDE_CHAR_BUDGET", "").strip()
+	budget = SOFT_ERROR_CLAUDE_CHAR_BUDGET_DEFAULT
+	if raw:
+		try:
+			value = int(raw)
+		except ValueError:
+			value = None
+		if value is None or value < SOFT_ERROR_CLAUDE_CHAR_BUDGET_MIN:
+			print(
+				f"::warning::analyze_soft_errors: invalid SOFT_ERROR_CLAUDE_CHAR_BUDGET={raw[:40]!r}; "
+				f"using {SOFT_ERROR_CLAUDE_CHAR_BUDGET_DEFAULT}",
+				file=sys.stderr,
+			)
+		else:
+			budget = value
+	return max(SOFT_ERROR_CLAUDE_CHAR_BUDGET_MIN, budget // max(1, run_count))
+
+
+def _print_claude_usage(outcome: str, exit_label: str) -> None:
+	"""One usage line for the Claude path; never prompt or output content."""
+	print(
+		"INFO: claude usage phase=release-gate call_label=soft-error-analyzer "
+		f"engine=claude outcome={outcome} exit={exit_label}",
+		file=sys.stderr,
+	)
+
+
+def call_claude(
+	messages: list[dict],
+	support_dir: str,
+	timeout: int | None = None,
+	*,
+	effort_hint: str = "",
+) -> tuple[str, str]:
+	"""Run the analyser prompt through the isolated ``claude_run``.
+
+	Returns ``(outcome, text)``: ``("ok", reply)`` on exit 0;
+	``("fallback", "75")`` when Claude is unavailable (the caller runs the
+	OpenRouter call); ``("claude_refused", "76")``; ``("call_failed",
+	<exit>|timeout|spawn_failed|support_missing|output_unreadable)``
+	otherwise. A support dir that is not absolute or is a symlink, or whose
+	``ai_engine.sh`` is a symlink or not a regular file, fails closed without
+	running it.
+	"""
+	if timeout is None:
+		timeout = CLAUDE_RUN_TIMEOUT_SECONDS
+	support_path = Path(support_dir) if support_dir else None
+	engine_script = support_path / "ai_engine.sh" if support_path is not None else None
+	if (
+		support_path is None
+		or not support_path.is_absolute()
+		or support_path.is_symlink()
+		or engine_script is None
+		or engine_script.is_symlink()
+		or not engine_script.is_file()
+	):
+		_print_claude_usage("call_failed", "support_missing")
+		return "call_failed", "support_missing"
+
+	system_text = "\n\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "system")
+	task_text = "\n\n".join(str(m.get("content", "")) for m in messages if m.get("role") != "system")
+	with tempfile.TemporaryDirectory(prefix="soft-error-claude-") as tmp:
+		tmp_path = Path(tmp)
+		prompt_path = tmp_path / "prompt.md"
+		prompt_path.write_text(
+			"## System\n\n" + system_text + "\n\n## Task\n\n" + task_text + "\n",
+			encoding="utf-8",
+		)
+		workdir = tmp_path / "workdir"
+		workdir.mkdir()
+		output_path = tmp_path / "output.txt"
+		child_env = {key: value for key, value in os.environ.items() if key not in _CLAUDE_ENV_DROP}
+		# Capacity wait would turn the exit-75 fallback into exit 80 and never
+		# reach OpenRouter; no capacity-resume pass re-runs the release gate.
+		child_env["CLAUDE_POOL_CAPACITY_WAIT_ENABLED"] = "false"
+		child_env["AI_ENGINE_EFFORT_HINT"] = effort_hint or ""
+		command = [
+			"timeout",
+			"--kill-after=30s",
+			str(timeout),
+			"env",
+			"-u",
+			"CODEX_ISOLATED_ROOT",
+			"-u",
+			"CODEX_ISOLATED_MODE",
+			"bash",
+			"-c",
+			_CLAUDE_RUN_SCRIPT,
+			"soft-error-claude",
+			str(support_path),
+			str(prompt_path),
+			str(output_path),
+			str(workdir),
+		]
+		try:
+			result = subprocess.run(
+				command,
+				env=child_env,
+				stdin=subprocess.DEVNULL,
+				timeout=timeout + 45,
+				check=False,
+			)
+		except subprocess.TimeoutExpired:
+			_print_claude_usage("call_failed", "timeout")
+			return "call_failed", "timeout"
+		except OSError:
+			_print_claude_usage("call_failed", "spawn_failed")
+			return "call_failed", "spawn_failed"
+
+		exit_code = result.returncode
+		if exit_code == 0:
+			try:
+				text = output_path.read_text(encoding="utf-8", errors="replace")
+			except OSError:
+				_print_claude_usage("call_failed", "output_unreadable")
+				return "call_failed", "output_unreadable"
+			_print_claude_usage("ok", "0")
+			return "ok", text
+		if exit_code == CLAUDE_EXIT_FALLBACK:
+			_print_claude_usage("fallback", str(exit_code))
+			return "fallback", str(exit_code)
+		if exit_code == CLAUDE_EXIT_REFUSED:
+			_print_claude_usage("claude_refused", str(exit_code))
+			return "claude_refused", str(exit_code)
+		_print_claude_usage("call_failed", str(exit_code))
+		return "call_failed", str(exit_code)
+
+
+def _valid_run_spec(spec: str) -> tuple[str, str] | None:
+	"""``(phase, run_id)`` of a well-formed ``PHASE=RUN_ID`` spec, else ``None``."""
+	if "=" not in spec:
+		return None
+	phase, run_id = spec.split("=", 1)
+	phase = phase.strip()
+	run_id = run_id.strip()
+	if not phase or not run_id or not run_id.isdigit():
+		return None
+	return phase, run_id
+
+
 def main() -> int:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("--repo", required=True, help="owner/repo")
@@ -392,7 +597,17 @@ def main() -> int:
 	out_path = Path(args.output)
 	out_path.parent.mkdir(parents=True, exist_ok=True)
 
+	engine = _resolved_engine()
+	run_budget: int | None = PER_RUN_CHAR_BUDGET
+	if engine == "claude":
+		valid_count = sum(1 for spec in args.run if _valid_run_spec(spec) is not None)
+		run_budget = _claude_char_budget(valid_count)
+
 	runs: list[dict] = []
+	# Raw logs kept only on the Claude path so the exit-75 OpenRouter
+	# fallback can re-filter with PER_RUN_CHAR_BUDGET (untruncated, as
+	# before) without fetching the logs again.
+	claude_raw_logs: list[str] = []
 	for spec in args.run:
 		if "=" not in spec:
 			print(f"::warning::skipping malformed --run spec {spec!r}", file=sys.stderr)
@@ -404,8 +619,10 @@ def main() -> int:
 			print(f"::warning::skipping malformed --run spec {spec!r}", file=sys.stderr)
 			continue
 		raw = fetch_run_logs(args.repo, run_id)
-		filtered = filter_soft_error_lines(raw, PER_RUN_CHAR_BUDGET)
+		filtered = filter_soft_error_lines(raw, run_budget)
 		runs.append({"phase": phase, "run_id": run_id, "filtered": filtered})
+		if engine == "claude":
+			claude_raw_logs.append(raw)
 
 	# Status header is parseable: "## Soft-error analyzer (status: <code>, ...)".
 	# Codes:
@@ -418,16 +635,75 @@ def main() -> int:
 	#   - ok               : model returned content. Findings are inside;
 	#                         the body itself disambiguates "no findings"
 	#                         from "many findings".
-	def _write_report(status: str, body: str) -> None:
+	#   - claude_refused   : Claude engine path only — claude_run exited 76
+	#                         (refused); no OpenRouter fallback by policy
+	#                         (plan D6). Non-ok, like call_failed.
+	def _write_report(
+		status: str,
+		body: str,
+		*,
+		model_label: str | None = None,
+		reasoning_label: str | None = None,
+	) -> None:
+		model_text = args.model if model_label is None else model_label
+		reasoning_text = args.reasoning if reasoning_label is None else reasoning_label
 		header = (
 			f"## Soft-error analyzer (status: `{status}`, model: "
-			f"`{args.model}`, reasoning: `{args.reasoning}`)\n\n"
+			f"`{model_text}`, reasoning: `{reasoning_text}`)\n\n"
 		)
 		out_path.write_text(header + body.strip() + "\n", encoding="utf-8")
 
 	if not runs:
 		_write_report("no_runs", "No runs were supplied.")
 		return 0
+
+	if engine == "claude":
+		# The Claude path runs before the OPENROUTER_API_KEY check, so a
+		# missing key never skips Claude; only exit 75 reaches OpenRouter.
+		if _normalize_claude_effort is not None:
+			claude_effort = _normalize_claude_effort(args.reasoning, "high")
+		else:
+			claude_effort = args.reasoning
+		claude_outcome, claude_text = call_claude(
+			build_analyser_prompt(args.repo, runs),
+			os.environ.get("SOFT_ERROR_ANALYZER_SUPPORT_DIR", ""),
+			effort_hint=args.reasoning,
+		)
+		claude_labels = {"model_label": SOFT_ERROR_CLAUDE_MODEL_LABEL, "reasoning_label": claude_effort}
+		if claude_outcome == "ok":
+			if not claude_text.strip():
+				_write_report(
+					"analyser_empty",
+					"Model returned empty content. Treat as analyser failure, "
+					"not as 'no soft errors found'.",
+					**claude_labels,
+				)
+				return 0
+			_write_report("ok", claude_text, **claude_labels)
+			return 0
+		if claude_outcome == "claude_refused":
+			_write_report(
+				"claude_refused",
+				"Claude pool refused the analyser call (exit 76); no OpenRouter "
+				"fallback by policy (plan D6).",
+				**claude_labels,
+			)
+			return 0
+		if claude_outcome != "fallback":
+			_write_report(
+				"call_failed",
+				f"Claude analyser call failed (`{claude_text}`). Filtered log "
+				"excerpts retained in the workflow run artifacts.",
+				**claude_labels,
+			)
+			return 0
+		# Exit 75: Claude unavailable; run today's OpenRouter call unchanged,
+		# so drop the Claude-only truncation and re-filter with the
+		# OpenRouter budget (PER_RUN_CHAR_BUDGET).
+		runs = [
+			{**run, "filtered": filter_soft_error_lines(raw, PER_RUN_CHAR_BUDGET)}
+			for run, raw in zip(runs, claude_raw_logs)
+		]
 
 	api_key = os.environ.get("OPENROUTER_API_KEY")
 	if not api_key:

@@ -1244,6 +1244,151 @@ def test_report_refuses_symlinked_or_missing_records(tmp_path: Path) -> None:
 	assert linked.returncode == 0 and "skip reason=records_symlink" in linked.stdout
 
 
+# --- Report identity (issue #10476) ----------------------------------------------
+
+# A well-formed (unsigned) token: the reporter only forwards it; the intake's
+# verification is covered in tests/test_workflow_failure_heal.py.
+FAKE_REPORT_IDENTITY = "eyJhbGciOiJSUzI1NiJ9.eyJydW5faWQiOiI0MiJ9.c2lnbmF0dXJl"
+
+
+def _oidc_stub_server(seen: list[str]):
+	import http.server
+	import threading
+
+	class _Handler(http.server.BaseHTTPRequestHandler):
+		def do_GET(self) -> None:  # noqa: N802
+			seen.append(self.path)
+			body = json.dumps({"value": FAKE_REPORT_IDENTITY}).encode()
+			self.send_response(200)
+			self.send_header("Content-Type", "application/json")
+			self.send_header("Content-Length", str(len(body)))
+			self.end_headers()
+			self.wfile.write(body)
+
+		def log_message(self, *args) -> None:  # noqa: D401 - silence the stub
+			return
+
+	server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+	threading.Thread(target=server.serve_forever, daemon=True).start()
+	return server
+
+
+def _report_bodies(log: Path) -> list[dict]:
+	return [json.loads(line) for line in Path(f"{log}.bodies").read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_report_attaches_report_identity_when_oidc_available(tmp_path: Path) -> None:
+	records = _record("PLAN", "no_credential", "non_capacity", "refused") + _record("CLARIFY", "isolation_unavailable", "non_capacity", "refused")
+	seen: list[str] = []
+	server = _oidc_stub_server(seen)
+	try:
+		result, log = _run_report(
+			tmp_path, records,
+			ACTIONS_ID_TOKEN_REQUEST_URL=f"http://127.0.0.1:{server.server_address[1]}/token?api-version=2.0",
+			ACTIONS_ID_TOKEN_REQUEST_TOKEN="request-bearer",
+		)
+	finally:
+		server.shutdown()
+		server.server_close()
+	assert result.returncode == 0, result.stderr
+	bodies = _report_bodies(log)
+	assert len(bodies) == 2
+	# One token per run, attached to every pair's envelope.
+	assert all(body["client_payload"]["report_identity"] == FAKE_REPORT_IDENTITY for body in bodies)
+	assert all(body["client_payload"]["report"]["reporter_run_url"] == "https://github.com/owner/consumer/actions/runs/42" for body in bodies)
+	assert len(seen) == 1 and "audience=coding-workflows-heal-report" in seen[0]
+	identity_lines = [line for line in result.stdout.splitlines() if "identity=" in line]
+	assert identity_lines == ["AI_ENGINE_FALLBACK_REPORT identity=attached run=42"]
+	assert FAKE_REPORT_IDENTITY not in result.stdout + result.stderr
+	assert "AI_ENGINE_FALLBACK_REPORT outcome=reported pairs=2 dispatched=2" in result.stdout
+	# The token file is removed with the scratch dir.
+	assert not list((tmp_path / "rt-report").glob("ai-engine-fallback-report-*"))
+
+
+def test_report_without_oidc_sends_without_identity(tmp_path: Path) -> None:
+	result, log = _run_report(tmp_path, _record("PLAN", "no_credential", "non_capacity", "refused"))
+	assert result.returncode == 0, result.stderr
+	bodies = _report_bodies(log)
+	assert len(bodies) == 1 and "report_identity" not in bodies[0]["client_payload"]
+	assert "AI_ENGINE_FALLBACK_REPORT identity=absent reason=oidc_unavailable run=42" in result.stdout
+	assert "dispatched=1" in result.stdout
+
+
+@pytest.mark.parametrize("extra", [{"WORKFLOW_HEAL_ENABLED": "false"}, {"AI_ENGINE_FALLBACK_REPORT_WAITS_ONLY": "true"}])
+def test_report_requests_no_identity_off_the_dispatch_path(tmp_path: Path, extra: dict) -> None:
+	seen: list[str] = []
+	server = _oidc_stub_server(seen)
+	try:
+		result, _log = _run_report(
+			tmp_path, _record("PLAN", "no_credential", "non_capacity", "refused"),
+			ACTIONS_ID_TOKEN_REQUEST_URL=f"http://127.0.0.1:{server.server_address[1]}/token",
+			ACTIONS_ID_TOKEN_REQUEST_TOKEN="request-bearer",
+			**extra,
+		)
+	finally:
+		server.shutdown()
+		server.server_close()
+	assert result.returncode == 0, result.stderr
+	assert "identity=" not in result.stdout
+	assert seen == []
+
+
+def _workflow_job_blocks(text: str) -> dict[str, str]:
+	jobs_at = text.index("\njobs:\n")
+	blocks: dict[str, str] = {}
+	current = ""
+	for line in text[jobs_at + len("\njobs:\n"):].splitlines():
+		match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+		if match:
+			current = match.group(1)
+			blocks[current] = ""
+		elif re.match(r"^\S", line):
+			break
+		elif current:
+			blocks[current] += line + "\n"
+	return blocks
+
+
+ENGINE_FALLBACK_CALLERS = {
+	"clarify.yml": ("workflow-templates/ai-clarify.yml", ".github/workflows/internal-clarify.yml"),
+	"plan.yml": ("workflow-templates/ai-plan.yml", ".github/workflows/internal-plan.yml"),
+	"implement.yml": ("workflow-templates/ai-implement.yml", ".github/workflows/internal-implement.yml"),
+	"orchestrate.yml": ("workflow-templates/ai-orchestrate.yml", ".github/workflows/internal-orchestrate.yml"),
+	"orchestrate_clarify_respond.yml": ("workflow-templates/ai-orchestrate-clarify-respond.yml", ".github/workflows/internal-orchestrate-clarify-respond.yml"),
+	"orchestrate_poll.yml": ("workflow-templates/ai-orchestrate-poll.yml", ".github/workflows/internal-orchestrate-poll.yml"),
+	"security-audit.yml": ("workflow-templates/ai-security-audit.yml",),
+	"validate.yml": ("workflow-templates/ai-validate.yml", ".github/workflows/internal-validate.yml"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ENGINE_FALLBACK_CALLERS))
+def test_engine_fallback_report_jobs_can_mint_a_report_identity(name: str) -> None:
+	# Issue #10476 (plan D2): the job running "Report refused AI engine
+	# fallbacks" either declares no permissions (it inherits the caller's
+	# grant) or grants id-token: write itself; every caller grants it.
+	text = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+	jobs = {job: body for job, body in _workflow_job_blocks(text).items() if "- name: Report refused AI engine fallbacks\n" in body}
+	assert len(jobs) == 1, (name, sorted(jobs))
+	body = next(iter(jobs.values()))
+	if re.search(r"^    permissions:", body, re.MULTILINE):
+		assert re.search(r"^      id-token: write\b", body, re.MULTILINE), name
+	top_level = text[: text.index("\njobs:\n")]
+	if re.search(r"^permissions:", top_level, re.MULTILINE):
+		assert re.search(r"^  id-token: write\b", top_level, re.MULTILINE), name
+	for caller in ENGINE_FALLBACK_CALLERS[name]:
+		caller_text = (REPO_ROOT / caller).read_text(encoding="utf-8")
+		assert f"/.github/workflows/{name}@" in caller_text, caller
+		caller_top = caller_text[: caller_text.index("\njobs:\n")]
+		assert re.search(r"^  id-token: write\b", caller_top, re.MULTILINE), caller
+	# The intake binds this workflow's engine_fallback tokens.
+	sys.path.insert(0, str(REPO_ROOT / "scripts"))
+	try:
+		import workflow_failure_heal as heal_module
+	finally:
+		sys.path.pop(0)
+	assert name in heal_module.REPORT_IDENTITY_WORKFLOW_BY_KIND["engine_fallback"]
+
+
 # --- Claude pool step reason in the heal payload (issue #8406) -------------------
 
 POOL_LINE_PREFIX = "Claude pool step reason: "

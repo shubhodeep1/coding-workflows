@@ -1,0 +1,8 @@
+<!-- changelog: changed -->
+- **A final PR whose required check failed no longer waits forever.** Refs #10501.
+
+  - Before, the orchestrator treated a failed required check on a project's final PR like one still running and logged `Required checks not complete ... Will retry next poll` on every poll. Now, when a required check has failed and nothing is pending, it re-runs the failed jobs of that CI run once. If a test still fails, it sends the final PR back to review/autofix (the same repair standalone PRs get for a failed final CI). If the re-run of an infrastructure failure fails too, if the repair cannot be dispatched, or if the head has not moved 180 minutes after the repair, it sends one alert and counts each poll against the final-merge budget, so the project parks for a person instead of stalling silently. Each step runs once per head; a new head starts over. A failing check from an app other than GitHub Actions keeps the old wait.
+  - The check-failure triage intake now also files an issue for a failed re-run of an `orchestrator/project-*` integration branch's `push` CI, with both attempt URLs and whether the same jobs failed.
+  - Switches: `ORCH_FINAL_PR_RED_CHECK_ENABLED` (default `true`; `false` restores the plain wait) and `ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES` (default `180`).
+
+What this means for consumer repos: after the next `@stable` sync, a red required check on an orchestrator final PR is re-run, repaired, then alerted, and the updated check-failure triage wrapper files failed re-runs of integration-branch `push` CI. Set `ORCH_FINAL_PR_RED_CHECK_ENABLED=false` to keep the old wait.
