@@ -2995,7 +2995,8 @@ _resolver_marker_state_snapshot()
 # attempt left in RESOLVER_MARKER_STATE_PREV_FILE, i.e. the same files still
 # hold conflict markers with the same content. Compares only consecutive
 # validation-failed attempts (_resolver_marker_state_prev_attempt must equal
-# attempt - 1) and only when _marker_count > 0; returns 1 otherwise. On
+# attempt - 1), only when _marker_count > 0 and only when no blob in
+# <cur_file> is "unknown" (hash failed); returns 1 otherwise. On
 # detection logs one RESOLVER_NO_PROGRESS_FILE line per file (first 50,
 # then one truncated= line; unsafe paths log as "redacted") and a warning.
 _resolver_marker_no_progress_check()
@@ -3011,6 +3012,11 @@ _resolver_marker_no_progress_check()
   [ -s "${RESOLVER_MARKER_STATE_PREV_FILE:-}" ] || return 1
   [ -n "${_rmnc_cur}" ] || return 1
   [ -s "${_rmnc_cur}" ] || return 1
+  # A blob that could not be hashed is no evidence of identical content:
+  # turn the check off rather than stop on two "unknown" placeholders.
+  if grep -q $'^unknown\t' "${_rmnc_cur}" 2>/dev/null; then
+    return 1
+  fi
   cmp -s "${_rmnc_cur}" "${RESOLVER_MARKER_STATE_PREV_FILE}" || return 1
   _rmnc_total="$(wc -l < "${_rmnc_cur}" 2>/dev/null | tr -d '[:space:]' || true)"
   [[ "${_rmnc_total}" =~ ^[0-9]+$ ]] || _rmnc_total=0

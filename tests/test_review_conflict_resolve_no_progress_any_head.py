@@ -247,8 +247,8 @@ def _direct(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
 
 
 def test_zero_markers_or_empty_snapshot_never_detects(tmp_path: Path):
-	(tmp_path / "cur.tsv").write_text("unknown\tregular\ta.txt\n", encoding="utf-8")
-	(tmp_path / "prev.tsv").write_text("unknown\tregular\ta.txt\n", encoding="utf-8")
+	(tmp_path / "cur.tsv").write_text(f"{'a' * 40}\tregular\ta.txt\n", encoding="utf-8")
+	(tmp_path / "prev.tsv").write_text(f"{'a' * 40}\tregular\ta.txt\n", encoding="utf-8")
 	(tmp_path / "empty.tsv").write_text("", encoding="utf-8")
 	(tmp_path / "empty_prev.tsv").write_text("", encoding="utf-8")
 	proc = _direct(tmp_path, (
@@ -272,6 +272,21 @@ def test_zero_markers_or_empty_snapshot_never_detects(tmp_path: Path):
 	assert "first=none" in out
 	# Control: with markers and identical non-empty snapshots it does detect.
 	assert "same=detected" in out
+
+
+def test_unhashable_blob_never_detects(tmp_path: Path):
+	rows = f"{'a' * 40}\tregular\ta.txt\nunknown\tregular\tb.txt\n"
+	(tmp_path / "cur.tsv").write_text(rows, encoding="utf-8")
+	(tmp_path / "prev.tsv").write_text(rows, encoding="utf-8")
+	proc = _direct(tmp_path, (
+		'RESOLVER_MARKER_STATE_PREV_FILE="$PWD/prev.tsv"\n'
+		'_resolver_marker_state_prev_attempt=1\n'
+		'_marker_count=2\n'
+		'if _resolver_marker_no_progress_check 2 "$PWD/cur.tsv"; then echo unknown=detected; else echo unknown=none; fi\n'
+	))
+	assert proc.returncode == 0, proc.stderr
+	assert "unknown=none" in proc.stdout
+	assert _file_lines(proc.stdout) == []
 
 
 def test_snapshot_never_fails_without_marker_file(tmp_path: Path):
@@ -325,6 +340,16 @@ def test_loop_wires_check_after_fingerprint_block_and_before_exhaustion():
 	assert after_check.index('attempt="${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}"') < after_check.index("elif ")
 	assert '_resolver_marker_state_prev_attempt="${attempt}"' in after_check
 	assert '_resolver_marker_state_snapshot "${_rmnp_cur}" || true' in block
+	# The real exhaustion block must keep the early stop's no_progress class
+	# on the markers exit (the driver loop breaks before reaching it).
+	exhaust = loop[exhaust_idx:]
+	markers_idx = exhaust.index('if [ "${_marker_count}" -gt 0 ]; then')
+	markers_exit = exhaust[markers_idx:]
+	markers_exit = markers_exit[:markers_exit.index("exit 1")]
+	assert '[ "${RESOLVER_TERMINAL_EXIT_CLASS}" = "no_progress" ] || RESOLVER_TERMINAL_EXIT_CLASS="markers"' in markers_exit
+	for line in exhaust[:markers_idx + len(markers_exit)].splitlines():
+		if re.search(r"(^|[\s;|&])RESOLVER_TERMINAL_EXIT_CLASS=", line):
+			assert '[ "${RESOLVER_TERMINAL_EXIT_CLASS}" = "no_progress" ] ||' in line, line
 
 
 def test_helpers_make_no_api_or_env_writes():
