@@ -4012,8 +4012,9 @@ fi
 # (a test pins the two as equal). The exclude set covers ai:review-blocked,
 # the human gates and orchestrate_lib.STALL_RECOVERY_LATCH_LABELS.
 ISSUELESS_REVIEW_RETRY_MARKER_TAG="issueless-review-retry:v1"
-# security_pass_held (issue #11104) is never a failure-marker reason; it names
-# the clean-review / held-security-pass retry in _issueless_review_retry_decide.
+# security_pass_held (issue #11104) is listed but never accepted as a
+# failure-marker reason (the failure branch of _issueless_review_retry_decide
+# rejects it); it names the clean-review / held-security-pass retry there.
 ISSUELESS_REVIEW_RETRY_REASONS_JSON='["reviewers_failed","provider_unavailable","sandbox_prepare_failed","security_pass_held"]'
 ISSUELESS_REVIEW_RETRY_PIPELINE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:ready-to-merge","ai:review-blocked"]'
 ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON='["ai:review-blocked","ai:needs-human","ai:claude-capacity-wait","force-review","e2e-smoke-test","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated"]'
@@ -47045,7 +47046,10 @@ _issueless_review_retry_decide() {
 		| (if ($fails | length) >= 2 then $fails[-2] else null end) as $prior_fail
 		| if $newest == null or ($newest.fail | type) != "object" then "none|||"
 		else $newest.fail as $f
-		| if ($e.oid | sha | not) or $f.head != $e.oid or (($f.reason | type) != "string") or ($reasons | index($f.reason)) == null then "none|||"
+		# security_pass_held (issue #11104) names the held-pass branch below,
+		# never a failure marker: such a marker fails closed here.
+		| if ($e.oid | sha | not) or $f.head != $e.oid or (($f.reason | type) != "string") or ($reasons | index($f.reason)) == null
+			or $f.reason == "security_pass_held" then "none|||"
 		else (if ($f.support | sha) then $f.support else "" end) as $fs
 		| "|\($f.head)|\($fs)" as $tail
 		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"

@@ -686,6 +686,9 @@ def test_issueless_retry_security_pass_held_filters() -> None:
 	line = _single(run)
 	assert line["outcome"] == "waiting_for_release" and line["support"] == PINNED and line["reason"] is None
 	assert "security_pass_held" not in run["stdout"]
+	# A failure marker naming security_pass_held is not a failure-path reason: it fails closed there.
+	run = _run_cycle([_row(1)], [_node(1, [(LOGIN, _failure_body(reason="security_pass_held"))])])
+	assert run["lines"] == [] and run["dispatches"] == [] and run["posts"] == [], run["stdout"]
 	# Failure markers for this head that come after the clean marker are the failure path's (even if older-looking ones exist).
 	run = _run_cycle([_row(1)], [_node(1, clean + [(LOGIN, _failure_body(support=PINNED)), (LOGIN, "AI autofix editor summary")], gate_state="PENDING")])
 	assert run["lines"] == [] and run["dispatches"] == [], run["stdout"]
