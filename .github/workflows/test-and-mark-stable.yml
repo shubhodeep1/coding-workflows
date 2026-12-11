@@ -4585,7 +4585,13 @@ jobs:
             [ "${CLARIFY_FIRST_SEEN}" = "0" ] || [ $(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 16 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 16 ))
             [ "${PLANNING_FIRST_SEEN}" = "0" ] || [ $(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 16 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 16 ))
             [ "${CLARIFY_NEG_CEILING_NOW}" -le "${CLARIFY_NEG_STRETCH_MAX}" ] || CLARIFY_NEG_CEILING_NOW=${CLARIFY_NEG_STRETCH_MAX}
-            [ "${CLARIFY_NEG_NOW}" -lt "${CLARIFY_NEG_CEILING_NOW}" ] || break
+            if [ "${CLARIFY_NEG_NOW}" -ge "${CLARIFY_NEG_CEILING_NOW}" ]; then
+              # #10910: a slow poll can jump past the ceiling without ever
+              # reaching the deadline check below. With no confirmation
+              # pending, fall through so clarify_negative_wait_extend still
+              # decides (runner wait, started budget) before the step gives up.
+              [ "${CNW_HELPER}" = "1" ] && [ "${CLARIFY_FIRST_SEEN}" = "0" ] && [ "${PLANNING_FIRST_SEEN}" = "0" ] || break
+            fi
             CLARIFY_NEG_DEADLINE_NOW=$(( DEADLINE + CLARIFY_NEG_CREDIT_SECS ))
             if [ "${CLARIFY_NEG_NOW}" -ge "${CLARIFY_NEG_DEADLINE_NOW}" ]; then
               if { [ "${CLARIFY_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_CLARIFY_SEEN_AT}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; } \

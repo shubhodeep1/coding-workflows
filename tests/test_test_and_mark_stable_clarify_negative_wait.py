@@ -137,7 +137,7 @@ class ClarifyNegativeWaitTest(unittest.TestCase):
 		env["STUB_SLOW"] = json.dumps(slow or [])
 		return subprocess.run(
 			["bash", "-c", WAIT_FAKES + _step_script("wait")],
-			env=env, text=True, capture_output=True, timeout=120,
+			cwd=self.tmp, env=env, text=True, capture_output=True, timeout=120,
 		)
 
 	def _elapsed(self) -> int:
@@ -557,6 +557,19 @@ class ClarifyNegativeRunnerWaitTest(unittest.TestCase):
 		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=[0-9]+ cap_secs=2700$")
 		self.assertIn("runner_wait=true", self._outputs())
 		self.assertNotIn("outcome=started_budget", out)
+
+	def test_slow_poll_past_the_ceiling_still_asks_the_helper(self) -> None:
+		# The last poll before the 1500 s deadline sits in a 700 s reset wait
+		# and lands past the hard ceiling (deadline + 675 s) with no label
+		# pending. The runner-wait helper must still run, so a job that never
+		# gets a runner ends on the cap, not on the clarify timeout.
+		result = self._wait({"job_start": None}, STUB_SLOW_AT="1490", STUB_SLOW_SECS="700")
+		out = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 0, out)
+		self.assertNotIn(RW_TIMEOUT_ERROR, out)
+		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=extended reason=runner_wait queued_secs=[0-9]+$")
+		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=[0-9]+ cap_secs=2700$")
+		self.assertIn("runner_wait=true", self._outputs())
 
 	def test_read_failures_and_missing_helper_keep_the_1500s_deadline(self) -> None:
 		cases = (
