@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -110,7 +109,11 @@ def test_valid_record_is_stored_at_the_expected_path(tmp_path: Path) -> None:
 	assert json.loads(base64.b64decode(body["content"])) == record
 
 
-def test_consumer_repo_is_allowed(tmp_path: Path) -> None:
+def test_consumer_repo_record_is_skipped_not_stored(tmp_path: Path) -> None:
+	# The inbox branch lives in this public repository and every registered
+	# consumer is private, so a valid consumer record passes validation but is
+	# never written: no API call, exit 0 (no intake failure notice), and the
+	# log line names neither the repository nor the message.
 	# The script reads ../.github/ai/consumer_repos.json relative to its own
 	# directory. Run a copy against a fixture allow-list so the test does not
 	# depend on the registry file being present in this checkout; use the real
@@ -125,10 +128,47 @@ def test_consumer_repo_is_allowed(tmp_path: Path) -> None:
 	(sandbox / ".github" / "ai" / "consumer_repos.json").write_text(json.dumps([consumer]), encoding="utf-8")
 	script = sandbox / "scripts" / "alert_inbox_store.sh"
 	script.write_text((REPO_ROOT / "scripts" / "alert_inbox_store.sh").read_text(encoding="utf-8"), encoding="utf-8")
-	result, calls = _store(tmp_path, _payload(_record(source_repo=consumer)), script=script)
+	record = _record(source_repo=consumer, message="private consumer detail")
+	result, calls = _store(tmp_path, _payload(record), script=script)
 	assert result.returncode == 0, result.stderr
-	slug = consumer.replace("/", "-")
-	assert re.search(rf"/\d+-{re.escape(slug)}-777-01234567\.json$", calls[0]["url"])
+	assert calls == []
+	assert result.stderr == "ALERT_INBOX store outcome=skipped reason=source_not_self\n"
+	assert result.stdout == ""
+	assert consumer not in result.stdout + result.stderr
+	assert "private consumer detail" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("delta,reason", [
+	(timedelta(hours=-25), "captured_at_stale"),
+	(timedelta(minutes=10), "captured_at_future"),
+])
+def test_consumer_record_with_bad_timestamp_is_rejected_not_skipped(tmp_path: Path, delta: timedelta,
+		reason: str) -> None:
+	# The skip applies only to a fully valid record: a consumer record that
+	# fails the captured_at window is still rejected (exit 1), so the intake's
+	# failure notice still fires.
+	consumer = "some-owner/private-consumer"
+	sandbox = tmp_path / "sandbox"
+	(sandbox / "scripts").mkdir(parents=True)
+	(sandbox / ".github" / "ai").mkdir(parents=True)
+	(sandbox / ".github" / "ai" / "consumer_repos.json").write_text(json.dumps([consumer]), encoding="utf-8")
+	script = sandbox / "scripts" / "alert_inbox_store.sh"
+	script.write_text((REPO_ROOT / "scripts" / "alert_inbox_store.sh").read_text(encoding="utf-8"), encoding="utf-8")
+	result, calls = _store(tmp_path, _payload(_record(source_repo=consumer, captured_at=_iso(delta))), script=script)
+	assert result.returncode == 1
+	assert f"ALERT_INBOX store outcome=rejected reason={reason}\n" in result.stderr
+	assert "outcome=skipped" not in result.stderr
+	assert calls == []
+
+
+def test_unregistered_repo_is_still_rejected_before_the_skip(tmp_path: Path) -> None:
+	# The skip applies only to records that pass validation; an unknown source
+	# stays a rejection (and so still raises the intake failure notice).
+	result, calls = _store(tmp_path, _payload(_record(source_repo="evil/repo")))
+	assert result.returncode == 1
+	assert "ALERT_INBOX store outcome=rejected reason=source_repo_not_allowed\n" in result.stderr
+	assert "outcome=skipped" not in result.stderr
+	assert calls == []
 
 
 def _drop(key: str) -> dict:

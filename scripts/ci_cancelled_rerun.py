@@ -111,6 +111,13 @@ review runs of a pinned promote cycle's wave PRs that died from runner
 infrastructure loss (runner-loss annotations, or a reviewer's
 `failure_class=memory_limit` result line in the job log) and prints one JSON
 line; its API reads are listed above infra_crash_scan.
+`classify-delta-own --repo <o/r> --run-id <id> --pr <n> --changed-files <n>
+[--attempt <n>]` (issue #10916) prints `own_tests tests=<n>` when a failed
+delta final CI run failed only on tests the pull request adds or changes, or
+`not_own reason=<token>`; scripts/review_final_ci_failed.sh then hands the
+head back to review instead of dispatching the full suite. At most one jobs
+GET, DELTA_OWN_MAX_FAILED_JOBS (4) log GETs and DELTA_OWN_MAX_FILE_PAGES (3)
+`pulls/<n>/files` pages (one when the PR has 100 files or fewer).
 """
 
 from __future__ import annotations
@@ -1453,8 +1460,14 @@ def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] 
 	return failed
 
 
-def job_failing_tests(repo: str, job_id: int, heal: object) -> tuple[set[str], bool]:
-	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable."""
+def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Pattern | None = None) \
+		-> tuple[set[str], bool]:
+	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable.
+
+	`unexplained` (classify-delta-own, issue #10916): when it matches the raw
+	log, a failure the parser cannot name is present and the list is reported
+	incomplete.
+	"""
 	result = subprocess.run(
 		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
 		capture_output=True, timeout=60, check=False,
@@ -1466,6 +1479,8 @@ def job_failing_tests(repo: str, job_id: int, heal: object) -> tuple[set[str], b
 	found = heal.extract_failing_tests(kept)
 	names, pairs = list(found.get("names") or []), list(found.get("pairs") or [])
 	complete = len(names) < heal.FAILING_TEST_LIMIT and len(pairs) < heal.FAILING_TEST_LIMIT
+	if unexplained is not None and unexplained.search(text):
+		complete = False
 	return set(names) | set(pairs), complete
 
 
@@ -1567,6 +1582,201 @@ def classify_inherited_cli(argv: list[str]) -> int:
 		return 0
 	print(classify_inherited(values["--repo"], int(values["--run-id"]), values["--base"], values["--workflow"],
 		attempt=int(values["--attempt"])))
+	return 0
+
+
+# `classify-delta-own` answers one question for scripts/review_final_ci_failed.sh
+# (issue #10916): did this failed delta final CI run (`CI [pr:<n>] [delta]`)
+# fail only on tests the pull request itself adds or changes? Then the full
+# run would fail the same way, so the caller sends the head back to review at
+# once instead of dispatching the full suite.
+#
+# The answer is `own_tests tests=<n>` only when every check below holds;
+# anything unknown, unreadable or ambiguous answers `not_own reason=<token>`,
+# which keeps today's full run.
+#   1. The run has between 1 and DELTA_OWN_MAX_FAILED_JOBS failed jobs
+#      (aggregates such as `lint` are ignored) and no cancelled or timed-out
+#      job (`non_test_failure`, `failed_job_count`, `jobs_unreadable`).
+#   2. Each failed job's log names at least one failing test and fewer than
+#      the parser's cap (`no_tests`, `tests_incomplete`, `log_unreadable`); no
+#      log read starts after DELTA_OWN_READ_START_LIMIT_SECONDS (`time_budget`).
+#      A job that names no test and whose only failed step is not a test step
+#      (no `test` in its name, or ci.yml's "Select the delta tests" step)
+#      answers `non_test_failure`.
+#      A log that shows a failure the parser cannot name answers
+#      `tests_incomplete` (DELTA_OWN_UNEXPLAINED): a pytest `ERROR` summary or
+#      collection line, a pytest summary counting errors, a delta shard that
+#      ran out of time, a delta runner that also ran standalone script or
+#      shell tests (scripts/ci_main_delta.sh folds their exit codes into the
+#      job's without naming the failing test), or a pytest `INTERNALERROR>`
+#      or `Interrupted: ` line.
+#   3. The pull request's files (`pulls/<n>/files`, exactly ceil(changed/100)
+#      pages, at most DELTA_OWN_MAX_FILE_PAGES) read completely
+#      (`too_many_files`, `files_unreadable`), and every added or modified
+#      `tests/**.py` file has a patch (`patch_unavailable`).
+#   4. Every failing test is the PR's own: its bare name (after the last
+#      `::`, any `[param]` removed) is defined as `def <name>(` on a `+` line
+#      of that id's own file's patch (of any of those patches for an id
+#      without a file), or its `file::name` id names an added test file.
+#      Otherwise `foreign_test name=<first foreign id, sanitised>`.
+# API reads: one jobs GET, one log GET per failed job (at most
+# DELTA_OWN_MAX_FAILED_JOBS) and up to DELTA_OWN_MAX_FILE_PAGES
+# `pulls/<n>/files` pages (one page when the PR has 100 files or fewer).
+DELTA_OWN_MAX_FAILED_JOBS = 4
+DELTA_OWN_MAX_FILE_PAGES = 3
+DELTA_OWN_READ_START_LIMIT_SECONDS = 55
+DELTA_OWN_DEF_PATTERN = re.compile(r"^\+[ \t]*(?:async[ \t]+)?def[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(", re.MULTILINE)
+DELTA_OWN_PARAM_SUFFIX = re.compile(r"\[.*\]\Z")
+DELTA_OWN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+DELTA_OWN_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_:./\[\]-]")
+DELTA_OWN_UNEXPLAINED = re.compile(
+	r"^(?:\S+Z[ \t])?ERROR[ \t]+(?:collecting[ \t]+)?tests/"
+	r"|\b[1-9][0-9]* errors?\b[^\n]*\bin [0-9.]+s\b"
+	r"|Delta test shard \S+ ran out of time"
+	r"|CI_MAIN_DELTA mode=run_tests outcome=start [^\n]*\b(?:script=[1-9][0-9]*|shell=[1-9][0-9]*)\b"
+	r"|INTERNALERROR>"
+	r"|Interrupted: ",
+	re.MULTILINE,
+)
+
+
+def _delta_own_bare_name(test_id: str) -> str:
+	"""Test function name of a failing-test id (`file::Class::name[param]` -> `name`), or ""."""
+	bare = DELTA_OWN_PARAM_SUFFIX.sub("", test_id.rsplit("::", 1)[-1])
+	return bare if DELTA_OWN_IDENTIFIER.match(bare) else ""
+
+
+def pr_test_file_changes(repo: str, pr: int, changed_files: int) -> tuple[dict[str, set[str]], set[str]]:
+	"""({test file: function names defined on `+` lines of its patch}, test files the PR adds).
+
+	Raises ValueError("too_many_files" | "files_unreadable" | "patch_unavailable").
+	"""
+	if changed_files > DELTA_OWN_MAX_FILE_PAGES * 100:
+		raise ValueError("too_many_files")
+	defined: dict[str, set[str]] = {}
+	added: set[str] = set()
+	seen = 0
+	for page in range(1, (changed_files + 99) // 100 + 1):
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/pulls/{pr}/files", "-f", "per_page=100", "-f", f"page={page}"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+		if result.returncode != 0:
+			raise ValueError("files_unreadable")
+		try:
+			entries = json.loads(result.stdout)
+		except ValueError as exc:
+			raise ValueError("files_unreadable") from exc
+		if not isinstance(entries, list):
+			raise ValueError("files_unreadable")
+		seen += len(entries)
+		for entry in entries:
+			if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
+				raise ValueError("files_unreadable")
+			filename, status = entry["filename"], entry.get("status")
+			if not filename.startswith("tests/") or not filename.endswith(".py") or ".." in filename \
+					or status not in ("added", "modified"):
+				continue
+			patch = entry.get("patch")
+			if not isinstance(patch, str):
+				raise ValueError("patch_unavailable")
+			defined.setdefault(filename, set()).update(DELTA_OWN_DEF_PATTERN.findall(patch))
+			if status == "added":
+				added.add(filename)
+	if seen != changed_files:
+		raise ValueError("files_unreadable")
+	return defined, added
+
+
+def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, attempt: int = 1) -> str:
+	"""`own_tests tests=<n>` or `not_own reason=<token>` (see the block comment above)."""
+	started_at = time.monotonic()
+	try:
+		try:
+			failed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=("final-ci-failed",), attempt=attempt))
+		except ValueError:
+			return "not_own reason=jobs_unreadable"
+		if failed is None:
+			return "not_own reason=non_test_failure"
+		if not failed or len(failed) > DELTA_OWN_MAX_FAILED_JOBS:
+			return "not_own reason=failed_job_count"
+		heal = _heal_lib()
+		if heal is None:
+			return "not_own reason=parser_unavailable"
+		tests_by_job: list[set[str]] = []
+		for job in failed.values():
+			if time.monotonic() - started_at > DELTA_OWN_READ_START_LIMIT_SECONDS:
+				return "not_own reason=time_budget"
+			try:
+				tests, complete = job_failing_tests(repo, int(job["id"]), heal, unexplained=DELTA_OWN_UNEXPLAINED)
+			except ValueError:
+				return "not_own reason=log_unreadable"
+			if not tests:
+				# A job whose only failed step is not a test step is a non-test
+				# failure (lint, build, setup); a test step naming no test is `no_tests`.
+				# ci.yml's "Select the delta tests" step selects but runs no tests.
+				delta_own_failed_step = _single_failed_step(job).lower()
+				if "test" not in delta_own_failed_step or delta_own_failed_step.startswith("select "):
+					return "not_own reason=non_test_failure"
+				return "not_own reason=no_tests"
+			if not complete:
+				return "not_own reason=tests_incomplete"
+			tests_by_job.append(tests)
+		try:
+			defined, added = pr_test_file_changes(repo, pr, changed_files)
+		except ValueError as exc:
+			reason = str(exc)
+			if reason not in ("too_many_files", "files_unreadable", "patch_unavailable"):
+				reason = "files_unreadable"
+			return f"not_own reason={reason}"
+		defined_anywhere = set().union(*defined.values()) if defined else set()
+		total = 0
+		for tests in tests_by_job:
+			# A pytest line yields `file::name` and the bare `name`; the bare id
+			# is the PR's own when its pair is (a test in a file the PR adds).
+			own_pair_names = {_delta_own_bare_name(test) for test in tests
+				if "::" in test and test.split("::", 1)[0] in added}
+			for test in sorted(tests):
+				bare = _delta_own_bare_name(test)
+				if "::" in test:
+					# A file-qualified id is matched against its own file only.
+					test_file = test.split("::", 1)[0]
+					if test_file in added or (bare and bare in defined.get(test_file, ())):
+						continue
+				elif bare and (bare in defined_anywhere or bare in own_pair_names):
+					continue
+				name = DELTA_OWN_NAME_UNSAFE.sub("", test)[:120]
+				return f"not_own reason=foreign_test name={name}"
+			# A pytest line yields a name and a file::name pair for one test; count it once.
+			total += len({test for test in tests if "::" in test}) or len(tests)
+	except (OSError, subprocess.TimeoutExpired):
+		return "not_own reason=read_failed"
+	return f"own_tests tests={total}"
+
+
+def classify_delta_own_cli(argv: list[str]) -> int:
+	"""`classify-delta-own --repo <o/r> --run-id <id> --pr <n> --changed-files <n> [--attempt <n>]`.
+
+	Prints one line, the classify_delta_own verdict, and returns 0. Bad
+	arguments print `not_own reason=invalid_input`.
+	"""
+	values = {"--repo": "", "--run-id": "", "--pr": "", "--changed-files": "", "--attempt": "1"}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("not_own reason=invalid_input")
+			return 0
+		values[flag] = args.pop(0)
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--run-id"]) \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--pr"]) \
+			or not re.fullmatch(r"[0-9]{1,5}", values["--changed-files"]) \
+			or not re.fullmatch(r"[1-9][0-9]{0,3}", values["--attempt"]):
+		print("not_own reason=invalid_input")
+		return 0
+	print(classify_delta_own(values["--repo"], int(values["--run-id"]), int(values["--pr"]),
+		int(values["--changed-files"]), attempt=int(values["--attempt"])))
 	return 0
 
 
@@ -3076,6 +3286,8 @@ def main() -> None:
 		raise SystemExit(classify_review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-inherited"]:
 		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-delta-own"]:
+		raise SystemExit(classify_delta_own_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["review-dead-pr"]:
 		raise SystemExit(review_dead_pr_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")

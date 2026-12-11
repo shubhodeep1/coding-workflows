@@ -104,6 +104,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/sync-claude-live-copies.yml` — GitHub Actions workflow: Sync live .claude copies.
 - `.github/workflows/sync_ai_labels.yml` — GitHub Actions workflow: AI Sync Labels.
 - `.github/workflows/test-and-mark-stable.yml` — GitHub Actions workflow: Test & Mark Stable Release.
+- `.github/workflows/tg_group_pool.yml` — GitHub Actions workflow: AI Telegram Group Pool (Reusable); runs the Telegram group hourly, daily or weekly analysis read-only and returns validated proposals (issue #10889, not propagated).
 - `.github/workflows/unblock_judge.yml` — GitHub Actions workflow: AI Unblock Judge (Reusable).
 - `.github/workflows/unblock_judge_dispatch.yml` — GitHub Actions workflow: Internal: Unblock Judge Dispatch.
 - `.github/workflows/update_workflows.yml` — GitHub Actions workflow: Update Workflow Wrappers.
@@ -199,7 +200,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/consumer_health_check.py` — Daily consumer health check decisions: map per-consumer snapshots to problems to file, issues to close and inactivity-disabled wrappers to re-enable (no API calls).
 - `scripts/consumer_health_check.sh` — Daily consumer health check run by `orchestrate_poll.yml` in this repository: read each consumer's workflows, poll runs and tracking issues, then re-enable wrappers and open or close `ai:consumer-health` issues.
 - `scripts/cost_audit.py` — cost_audit.py — Per-workflow LLM token-spend audit from GitHub Actions logs.
-- `scripts/cs_bridge_query.sh` — Send one agent DB bridge request from the runner with an `agent-db-bridge` OIDC token to the fixed bridge host (run by `scripts/cs_investigate.sh`).
+- `scripts/cs_bridge_query.sh` — Send one agent DB bridge request from the runner with an `agent-db-bridge` OIDC token to the fixed bridge host (run by `scripts/cs_investigate.sh` and `scripts/tg_group_pool.sh`).
 - `scripts/cs_investigate.sh` — Run step of `cs_investigate.yml`: fetch the CS ticket and photos, run the CS_INVESTIGATE engine role with bridge query rounds, and emit the validated verdict or `invalid_verdict`.
 - `scripts/cs_verdict.py` — Stdlib helpers for the CS investigation: compose the prompt with UNTRUSTED blocks, classify replies, validate the cs_verdict v1 schema.
 - `scripts/detect_editor_changes_lost.sh` — Defense-in-depth guard for the EDITOR_CHANGES_LOST detection step in review_autofix.yml.
@@ -251,6 +252,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/implement_heal_preflight.sh` — Verify the pipeline-authored heal scope before granting an isolated editor access to an issue.
 - `scripts/implement_diagnose_post_codex_failure.sh` — validation failures in implement.yml and file fix-up issues.
 - `scripts/implement_handle_guard_block.sh` — Handle destructive-commit and scope-guard rejections after support cleanup.
+- `scripts/implement_approval_hold_preflight.sh` — Body of implement.yml "Approval automation-path hold preflight": stops an `/approved` run before the agent when a trusted automation-path plan hold still names ungranted exact paths (issue #10930; log prefix `IMPLEMENT_APPROVAL_HOLD_PREFLIGHT`).
 - `scripts/implement_staged_support_workspace.sh` — implement_staged_support_workspace.sh — give the implement editor the branch's own copies of the staged support helpers (self-repo only).
 - `scripts/implement_stale_branch_check.sh` — Tell implement.yml whether a leftover ai/issue-<N> branch has no open PR, so the push replaces it instead of rebasing onto it.
 - `scripts/install_semble.sh` — install_semble.sh — fail-soft Semble installer for GitHub Actions jobs.
@@ -270,6 +272,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/nag_reminder.sh` — Fail-open reminder injection helper for long-running unattended wrapper loops.
 - `scripts/opencode_helpers.sh` — Shared OpenCode command, output, bootstrap, and alert helpers.
 - `scripts/openrouter_prompt_cache.py` — OpenRouter prompt-cache helpers shared by workflow scripts.
+- `scripts/openrouter_spend_alert.py` — Account-wide OpenRouter spend alert: `slot` decides which checks are due this poll tick, `run` sends at most one Telegram message per UTC day for a same-day spend jump and one for models whose spend jumped yesterday (run by `orchestrate_poll.yml`, coding-workflows only, #10829).
 - `scripts/operator_step_daily_tick.sh` — Daily `workflow-log-analysis.yml` step body: tick observable `ai:operator-step` entries and close an empty tracker (#10118).
 - `scripts/operator_step_issue.py` — Keep the repository's single `ai:operator-step` issue, one keyed section per source (Q33).
 - `scripts/orchestrate_force_tick.sh` — Shell helper for orchestrate force tick.
@@ -424,8 +427,15 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/templates/serena_project.yml.j2` — Template asset for serena_project.yml.j2.
 - `scripts/templates/cs_verdict.v1.schema.json` — JSON Schema for the cs_verdict v1 output of `cs_investigate.yml`.
 - `scripts/templates/slot_manifest.schema.json` — Template asset for slot_manifest.schema.json.
+- `scripts/templates/tg_group_pool_common.md` — Shared prompt of `tg_group_pool.yml`: untrusted-data rules, the bridge request protocol and the proposals output rules.
+- `scripts/templates/tg_group_pool_daily.md` — Daily cadence prompt of `tg_group_pool.yml` (`user_profile_update`, `prize_candidates`).
+- `scripts/templates/tg_group_pool_hourly.md` — Hourly cadence prompt of `tg_group_pool.yml` (`moderation_audit`, `promo_copy`, `trivia_fact`, `activity_nudge`).
+- `scripts/templates/tg_group_pool_weekly.md` — Weekly cadence prompt of `tg_group_pool.yml` (`ambassador_shortlist`).
 - `scripts/test_and_mark_stable_alt_model_runs.sh` — alt-model wait-timeout diagnosis and repo-wide run-list title match for the test-and-mark-stable.yml `e2e-alt-model-test` job, sourced fail-open from the job's checkout by its wait and capture steps (moved out to keep the workflow at or under the 430,000-byte headroom ceiling; Refs #10303).
+- `scripts/test_and_mark_stable_clarify_negative_wait.sh` — clarify run lookup (workflow name, issue title, event `issues`, created window) and runner-wait deadline extension for the test-and-mark-stable.yml `clarify-rejects-unsolvable-test` job, sourced fail-open from the job's checkout by its capture and wait steps; queue time does not count against the 1500 s budget, capped by `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` (default 2700; Refs #10910).
 - `scripts/tg_helpers.sh` — tg_helpers.sh — Telegram message tracking & cleanup helpers.
+- `scripts/tg_group_pool.py` — Stdlib helpers for the Telegram group pool analysis: compose the prompt with UNTRUSTED blocks, classify replies, enforce the bridge target and row limit, validate proposals and assign deterministic ids.
+- `scripts/tg_group_pool.sh` — Run step of `tg_group_pool.yml`: run the TG_GROUP_POOL engine role with bridge query rounds and emit the validated proposals array or `[]`.
 - `scripts/transcript_archive.sh` — transcript_archive.sh — fail-open JSON archive helper for captured phase output.
 - `scripts/truncate_to_utf8_byte_cap.py` — Truncate stdin to a UTF-8 byte cap on a codepoint boundary.
 - `scripts/unblock_actions.py` — Turn an unblock verdict into the GitHub operations that carry it out, reusing the existing resume commands (Phase 7).

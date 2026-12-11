@@ -79,6 +79,14 @@ def test_render_creates_then_appends_with_continuing_numbers() -> None:
 	assert "**AD-2** (clarify comment 11, Q1)" in second["body"]
 
 
+def test_render_intro_keyword_replaces_the_clarify_intro() -> None:
+	decisions = auto.parse_questions(CANONICAL)
+	assert auto.render([], decisions, "c")["body"].split("\n")[3] == auto.INTRO
+	custom = auto.render([], decisions, "plan-autopilot", intro="Custom intro.")["body"]
+	assert custom.split("\n")[3] == "Custom intro." and auto.INTRO not in custom
+	assert "- **AD-1** (plan-autopilot, Q1) Which storage backend? → **A**" in custom
+
+
 def test_render_preserves_decision_scope_grant_markers() -> None:
 	# #10735: grant lines the clarify-respond workflow appended survive later
 	# cycles, and `new_entries` maps each new AD number to its question.

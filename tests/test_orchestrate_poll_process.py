@@ -16898,21 +16898,31 @@ def test_standalone_stall_state_skips_candidate_when_pipeline_login_unavailable(
 	assert comments[1]["body"] == _standalone_state_body_9718(99)
 
 
-def _standalone_state_parsers_script_9718(login: str, comments: list[dict], helper: str) -> str:
+def _standalone_state_parsers_script_9718(
+	login: str, comments: list[dict], helper: str, flag: str | None = None,
+) -> str:
 	source = POLLER_SCRIPT.read_text(encoding="utf-8")
 
 	def _fn(name: str) -> str:
 		body = source.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0]
 		return f"{name}() {{{body}\n}}\n"
 
+	# #10343: flag None leaves STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED
+	# unset (the script default, on); any string is exported verbatim.
+	flag_line = (
+		"unset STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED\n" if flag is None
+		else f"STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED={shlex.quote(flag)}\n"
+	)
 	return (
 		"set -euo pipefail\n"
 		'STANDALONE_STATE_MARKER_OPEN="<!-- AI_STANDALONE_STALL_STATE_V1"\n'
 		'STANDALONE_STATE_MARKER_CLOSE="AI_STANDALONE_STALL_STATE_V1 -->"\n'
-		f"UNBLOCK_TRUSTED_LOGIN={shlex.quote(login)}\n"
+		+ flag_line
+		+ f"UNBLOCK_TRUSTED_LOGIN={shlex.quote(login)}\n"
 		f"UNBLOCK_TRUSTED_LOGIN_STATE={'ok' if login else 'failed'}\n"
 		"unblock_trusted_login() { printf '%s' \"${UNBLOCK_TRUSTED_LOGIN}\"; }\n"
 		+ _fn("_standalone_state_trusted_login")
+		+ _fn("_standalone_state_exact_shape_selector_enabled")
 		+ _fn("_extract_standalone_state_comment_id_from_comments")
 		+ _fn("_extract_standalone_state_json_from_comments")
 		+ f"{helper} {shlex.quote(json.dumps(comments))}\n"
@@ -16956,13 +16966,15 @@ def _no_labels_state_body_10337() -> str:
 	)
 
 
-def _run_standalone_marker_enrollment_tick_10337(marker_comment: str | dict) -> dict:
+def _run_standalone_marker_enrollment_tick_10337(
+	marker_comment: str | dict, labels_830: list[str] | None = None,
+) -> dict:
 	# Issue 830 carries no pipeline label; only the marker search returns it.
 	return _run_poller(
 		state=_base_state(status="complete"),
 		enable_validation="false",
 		max_validate_cycles="3",
-		issue_labels={10: ["ai:merged"], 830: []},
+		issue_labels={10: ["ai:merged"], 830: list(labels_830 or [])},
 		issue_comments={830: [marker_comment]},
 		mock_gh_issue_list_label_filter=True,
 		enable_stall_human_terminalization="false",
@@ -17002,6 +17014,270 @@ def test_standalone_stall_marker_from_other_author_does_not_enroll_issue_10337()
 	control_log = control["stdout"] + control["stderr"]
 	assert "reason=untrusted_enrollment_marker" not in control_log, control_log
 	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+_STATE_MARKER_OPEN_10343 = "<!-- AI_STANDALONE_STALL_STATE_V1"
+
+
+def _quoted_marker_plan_body_10343() -> str:
+	# A pipeline plan comment that quotes the state marker mid-line.
+	return (
+		"Implementation Plan\n\n"
+		f"The writer posts `{_STATE_MARKER_OPEN_10343}` as the first line of the state comment.\n"
+		"<!-- ai:plan-proposal:v1 -->"
+	)
+
+
+def _exact_shape_fixture_comments_10343() -> list[dict]:
+	return [
+		{"id": 11, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _standalone_state_body_9718(2)},
+		{"id": 14, "created_at": "2026-12-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _quoted_marker_plan_body_10343()},
+		{"id": 15, "created_at": "2026-12-02T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _STATE_MARKER_OPEN_10343 + "\n{\"stall_recovery_count\": 5}\n"},
+	]
+
+
+def _run_state_parser_10343(helper: str, flag: str | None = None) -> subprocess.CompletedProcess:
+	result = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", _exact_shape_fixture_comments_10343(), helper, flag,
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	return result
+
+
+def test_standalone_state_parsers_exact_shape_ignores_quoted_marker_10343():
+	# #10343: a newer pipeline comment that quotes the marker mid-line, or
+	# opens with it but has no close line, is never the state comment.
+	id_result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments")
+	assert id_result.stdout.strip() == "11"
+	json_result = _run_state_parser_10343("_extract_standalone_state_json_from_comments")
+	assert json.loads(json_result.stdout.strip())["stall_recovery_count"] == 2
+	# CRLF line endings and a trailing blank line keep the real state comment.
+	crlf_comments = [
+		{"id": 21, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _standalone_state_body_9718(3).replace("\n", "\r\n") + "\r\n\r\n"},
+	]
+	crlf = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", crlf_comments, "_extract_standalone_state_comment_id_from_comments",
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert crlf.returncode == 0, crlf.stderr
+	assert crlf.stdout.strip() == "21"
+	# The JSON reader must read the same CRLF comment back, not the default.
+	crlf_json = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", crlf_comments, "_extract_standalone_state_json_from_comments",
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert crlf_json.returncode == 0, crlf_json.stderr
+	assert json.loads(crlf_json.stdout.strip())["stall_recovery_count"] == 3
+
+
+def test_standalone_state_exact_shape_selector_flag_off_keeps_substring_match_10343():
+	# #10343: `false` (any case) restores the substring match: the newest
+	# marker-bearing pipeline comment wins, as before the change.
+	for off_value in ("false", "FALSE"):
+		result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", off_value)
+		assert result.stdout.strip() == "15", off_value
+		assert "::warning::" not in result.stderr
+		# A newest mid-line quote proves the legacy match-anywhere behaviour.
+		midline = _exact_shape_fixture_comments_10343() + [
+			{"id": 16, "created_at": "2026-12-03T00:00:00Z", "user": {"login": "pipeline-bot"},
+				"body": _quoted_marker_plan_body_10343()},
+		]
+		mid = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718(
+				"pipeline-bot", midline, "_extract_standalone_state_comment_id_from_comments", off_value,
+			)],
+			capture_output=True, text=True, check=False,
+		)
+		assert mid.returncode == 0 and mid.stdout.strip() == "16", (off_value, mid.stderr)
+		# The JSON reader honours the switch too: the legacy pick (newest
+		# quote) reads back the default, not the older exact-shape state (2).
+		mid_json = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718(
+				"pipeline-bot", midline, "_extract_standalone_state_json_from_comments", off_value,
+			)],
+			capture_output=True, text=True, check=False,
+		)
+		assert mid_json.returncode == 0, (off_value, mid_json.stderr)
+		assert json.loads(mid_json.stdout.strip())["stall_recovery_count"] == 0, off_value
+	# Any other value is off and warns on stderr only.
+	invalid = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", "maybe")
+	assert invalid.stdout.strip() == "15"
+	assert (
+		"::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED is not true or false; "
+		"exact-shape state selector is off"
+	) in invalid.stderr
+	assert "::warning::" not in invalid.stdout
+	assert invalid.stderr.count("::warning::") == 1
+	# A trailing newline is part of the value: "false\n" is invalid and warns.
+	newline = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", "false\n")
+	assert newline.stdout.strip() == "15"
+	assert "::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED" in newline.stderr
+	invalid_json = _run_state_parser_10343("_extract_standalone_state_json_from_comments", "maybe")
+	assert "::warning::" not in invalid_json.stdout
+	assert json.loads(invalid_json.stdout.strip())["stall_recovery_count"] == 0
+	# Unset, empty or `true` (any case) keep the exact-shape selector on.
+	for on_value in (None, "", "true", "TRUE"):
+		result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", on_value)
+		assert result.stdout.strip() == "11", on_value
+		assert "::warning::" not in result.stderr
+
+
+def test_standalone_state_quoted_marker_plan_comment_not_patched_10343():
+	# #10343 / #10693: the pipeline's plan comment quoting the marker is newer
+	# than the real state comment; the state write must PATCH the real state
+	# comment and leave the plan byte-identical.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 823: ["ai:ready-to-merge"]},
+		issue_comments={823: [
+			{"id": 501, "body": _standalone_state_body_9718(0)},
+			# No explicit author: the mock makes it pipeline-authored because
+			# the body carries the marker name.
+			{"body": plan_body, "created_at": "2026-12-01T00:00:00Z"},
+		]},
+		issue_linked_prs={823: 825},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		prs=[{
+			"number": 825,
+			"body": "Closes #823",
+			"baseRefName": "main",
+			"headRefName": "ai/issue-823",
+			"headRefFromApi": "ai/issue-823",
+			"headSha": "0000000000000000000000000000000000000825",
+			"state": "open",
+			"merged": False,
+			"mergeable": True,
+			"mergeable_state": "clean",
+		}],
+	)
+	comments = result["issues"]["823"]["comments"]
+	log = result["stdout"] + result["stderr"]
+	plan_comments = [c for c in comments if "ai:plan-proposal:v1" in str(c.get("body", ""))]
+	assert len(plan_comments) == 1, log
+	assert plan_comments[0]["body"] == plan_body, log
+	# The mock makes the quoting plan pipeline-authored too, so count only
+	# comments in the writer's shape (open-marker first line).
+	pipeline_states = [
+		comment for comment in comments
+		if (comment.get("user") or {}).get("login") == "github-actions[bot]"
+		and str(comment.get("body", "")).startswith(_STATE_MARKER_OPEN_10343 + "\n")
+	]
+	state = _extract_latest_standalone_state(pipeline_states)
+	assert state is not None, log
+	assert state["stall_recovery_count"] == 1, log
+	# The update lands on the seeded state comment (PATCH), not a new POST.
+	assert [c.get("id") for c in pipeline_states] == [501], log
+	assert _extract_latest_standalone_state(pipeline_states[:1])["stall_recovery_count"] == 1, log
+	assert "Action: attempt_merge" in result["stdout"]
+
+
+def test_standalone_marker_enrollment_requires_exact_shape_10343():
+	# #10343: a pipeline-authored comment that only quotes the state marker
+	# mid-line must not enroll an unlabeled issue, nor be PATCHed.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_standalone_marker_enrollment_tick_10337(plan_body)
+	log = result["stdout"] + result["stderr"]
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	assert "Issue #830 stuck in 'no_labels'" not in log, log
+	# The pipeline's own quote is logged apart from a forged marker.
+	assert "STALL_SKIP issue=830 reason=marker_not_exact_shape action=none" in log, log
+	assert "reason=untrusted_enrollment_marker" not in log, log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == plan_body, log
+
+	# Control: an exact-shape state comment from the pipeline still enrolls.
+	control = _run_standalone_marker_enrollment_tick_10337(_no_labels_state_body_10337())
+	control_log = control["stdout"] + control["stderr"]
+	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+def test_standalone_marker_enrollment_non_pipeline_label_requires_exact_shape_10343():
+	# #10343: a non-pipeline label (e.g. `bug`) must not count as a pipeline
+	# label, so a quote-only issue the marker search returns is still skipped.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_standalone_marker_enrollment_tick_10337(plan_body, ["bug"])
+	log = result["stdout"] + result["stderr"]
+	assert "STALL_SKIP issue=830 reason=marker_not_exact_shape action=none" in log, log
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == plan_body, log
+
+
+def _run_marker_beyond_window_tick_10343(
+	old_comment: str | dict, labels_830: list[str] | None = None,
+) -> dict:
+	# Issue 830 has no pipeline label; its only marker is older than the newest
+	# 100 comments, so only the full-history re-check can see it.
+	fillers = [f"filler comment {i}" for i in range(100)]
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 830: list(labels_830 or [])},
+		issue_comments={830: [old_comment, *fillers]},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		tracking_issues_override=[],
+		env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		mock_store_extra={"standalone_marker_search_issues": [830]},
+	)
+
+
+def test_standalone_full_history_recheck_counts_only_state_marker_10343():
+	# #10343: a trusted exact-shape state comment beyond the window enrolls.
+	state = _run_marker_beyond_window_tick_10343(_no_labels_state_body_10337())
+	state_log = state["stdout"] + state["stderr"]
+	assert "Issue #830 stuck in 'no_labels'" in state_log, state_log
+	# An old trusted clarification marker beyond the window keeps its
+	# pre-#10343 outcome: not enrolled, no state comment written.
+	clar = _run_marker_beyond_window_tick_10343({
+		"body": "<!-- ai:clarification-questions -->\nQ1: ?",
+		"author_association": "OWNER",
+	})
+	clar_log = clar["stdout"] + clar["stderr"]
+	assert "Issue #830 stuck in 'no_labels'" not in clar_log, clar_log
+	assert _reclarify_bodies_10337(clar, "830") == [], clar_log
+	assert len(clar["issues"]["830"]["comments"]) == 101, clar_log
+
+
+def test_standalone_full_history_recheck_labeled_issue_keeps_clarification_10343():
+	# #10343: an issue with only a non-pipeline label (`bug`) passed the
+	# enrollment gate before #10343, so an old trusted clarification marker
+	# beyond the window must still enroll it after the full-history re-check.
+	clar = _run_marker_beyond_window_tick_10343({
+		"body": "<!-- ai:clarification-questions -->\nQ1: ?",
+		"author_association": "OWNER",
+	}, ["bug"])
+	clar_log = clar["stdout"] + clar["stderr"]
+	# Enrolled, not skipped at the gate.
+	assert "STALL_SKIP issue=830" not in clar_log, clar_log
+	# With no earlier state comment the first tick starts the stall clock
+	# (status_since_ts = now), so it writes a fresh `no_labels` state comment
+	# and stops before the threshold; no "stuck in" line is logged yet. The
+	# posted state comment is the proof of enrollment (the unlabeled case in
+	# the test above stays at 101 comments).
+	comments = clar["issues"]["830"]["comments"]
+	assert len(comments) == 102, clar_log
+	state = _extract_latest_standalone_state(comments)
+	assert state is not None, clar_log
+	assert state["last_seen_phase"] == "no_labels", clar_log
 
 
 def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
@@ -37831,6 +38107,244 @@ def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
 	assert len(_opr_dispatches(result)) == 1
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
 
+
+def _run_ensure_eager_final_pr_10865(
+	tmp_path: Path,
+	*,
+	state: dict,
+	read_body: str,
+	listed: str = "",
+	pr_state: str = "",
+	tracking_num: str = "5811",
+	repeat: int = 1,
+) -> dict:
+	"""Issue #10865 harness: run the extracted ensure_eager_final_pr under
+	``set -euo pipefail`` with stubbed gh / gh_retry / _safe_gh_jq and a
+	stubbed tracking-issue reader whose body is ``read_body``. Each call runs
+	in a command substitution, as the poller's callers do; ``repeat`` calls
+	it that many times in one process (one tick)."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	func = _extract_bash_function(script, "ensure_eager_final_pr() {")
+	state_file = tmp_path / "state.json"
+	state_file.write_text(json.dumps(state), encoding="utf-8")
+	gh_log = tmp_path / "gh.log"
+	read_log = tmp_path / "read.log"
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir()
+	gh_log.write_text("", encoding="utf-8")
+	read_log.write_text("", encoding="utf-8")
+	harness = f"""
+set -euo pipefail
+gh_retry() {{ "$@"; }}
+_safe_gh_jq() {{ echo "${{STUB_PR_STATE:-}}"; }}
+gh() {{
+  printf '%s\\n' "$*" >> "${{GH_LOG}}"
+  case "$1 $2" in
+    "pr list") if [ -n "${{STUB_LISTED:-}}" ]; then printf '%s\\n' "${{STUB_LISTED}}"; fi ;;
+    "pr create") echo "https://github.com/o/r/pull/6124" ;;
+  esac
+}}
+engine_label_create_args() {{ :; }}
+get_issue_state_labels_json() {{
+  echo READ >> "${{READ_LOG}}"
+  {read_body}
+}}
+{func}
+rc=0
+for _call in $(seq 1 {int(repeat)}); do
+  rc=0
+  out="$(ensure_eager_final_pr "orchestrator/project-5811" "main" "Project 5811")" || rc=$?
+  printf '%s\\n' "${{out}}"
+done
+exit "${{rc}}"
+"""
+	env = dict(os.environ)
+	env.update(
+		{
+			"STATE_FILE": str(state_file),
+			"TRACKING_NUM": tracking_num,
+			"GITHUB_REPOSITORY": "o/r",
+			"GITHUB_RUN_ID": "47834226313",
+			"RUNTIME_DIR": str(runtime_dir),
+			"GH_LOG": str(gh_log),
+			"READ_LOG": str(read_log),
+			"STUB_LISTED": listed,
+			"STUB_PR_STATE": pr_state,
+		}
+	)
+	proc = subprocess.run(
+		["bash", "-c", harness],
+		capture_output=True,
+		text=True,
+		env=env,
+		timeout=60,
+	)
+	return {
+		"rc": proc.returncode,
+		"stdout": proc.stdout,
+		"stderr": proc.stderr,
+		"gh_log": gh_log.read_text(encoding="utf-8"),
+		"read_log": read_log.read_text(encoding="utf-8"),
+		"state": json.loads(state_file.read_text(encoding="utf-8")),
+	}
+
+
+_EAGER_FINAL_PR_10865_CLOSED_BODY = (
+	"""echo '{"state":"closed","state_reason":"not_planned","labels":[]}'"""
+)
+
+
+def test_eager_final_pr_skips_create_when_tracking_closed_at_create_point():
+	"""Issue #10865: the tracking issue was listed open at tick start but
+	reads closed at the create point, so no final PR is created and the
+	helper returns the distinct skip code 2."""
+	with tempfile.TemporaryDirectory() as td:
+		result = _run_ensure_eager_final_pr_10865(
+			Path(td),
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+		)
+	assert result["rc"] == 2, result
+	assert result["stdout"].strip() == "", result
+	assert (
+		"EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed"
+		in result["stderr"]
+	), result
+	assert "EAGER_DRAFT_PR_CREATED" not in result["stderr"], result
+	assert "pr create" not in result["gh_log"], result
+	assert result["read_log"].count("READ") == 1, result
+	assert "final_merge_pr" not in result["state"], result
+
+
+def test_eager_final_pr_tracking_closed_verdict_kept_for_the_tick():
+	"""Issue #10865: once a call confirms the closure, later create-path
+	calls in the same poller process skip with no second read, so a failed
+	second read cannot fall open and create the orphan PR."""
+	with tempfile.TemporaryDirectory() as td:
+		result = _run_ensure_eager_final_pr_10865(
+			Path(td),
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			repeat=3,
+		)
+	assert result["rc"] == 2, result
+	assert result["read_log"].count("READ") == 1, result
+	assert result["stderr"].count("EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed") == 3, result
+	assert "pr create" not in result["gh_log"], result
+	assert "final_merge_pr" not in result["state"], result
+
+
+def test_eager_final_pr_existing_open_pr_returned_without_tracking_read():
+	"""Issue #10865: an existing open final PR is still returned, and the
+	tracking-issue re-read never runs off the create path."""
+	with tempfile.TemporaryDirectory() as td:
+		case_a = Path(td) / "a"
+		case_a.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_a,
+			state={"final_merge_pr": 6000},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			pr_state="open",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6000", result
+		assert result["read_log"] == "", result
+		assert "pr list" not in result["gh_log"], result
+		assert "pr create" not in result["gh_log"], result
+
+		case_b = Path(td) / "b"
+		case_b.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_b,
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			listed="6001",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6001", result
+		assert result["state"].get("final_merge_pr") == 6001, result
+		assert result["read_log"] == "", result
+		assert "pr create" not in result["gh_log"], result
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+
+
+def test_eager_final_pr_creates_when_tracking_open_or_read_fails():
+	"""Issue #10865: fail-open. An open tracking issue, a failed read or a
+	non-JSON / empty reply all create the PR as before."""
+	bodies = {
+		"open": """echo '{"state":"open","state_reason":"","labels":[]}'""",
+		"fail": "return 1",
+		"notjson": "echo 'not json'",
+		"empty": "echo ''",
+	}
+	with tempfile.TemporaryDirectory() as td:
+		for name, body in bodies.items():
+			case_dir = Path(td) / name
+			case_dir.mkdir()
+			result = _run_ensure_eager_final_pr_10865(case_dir, state={}, read_body=body)
+			assert result["rc"] == 0, (name, result)
+			assert result["stdout"].strip() == "6124", (name, result)
+			assert "EAGER_DRAFT_PR_CREATED pr=6124" in result["stderr"], (name, result)
+			assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], (name, result)
+			assert result["read_log"].count("READ") == 1, (name, result)
+			assert "pr create" in result["gh_log"], (name, result)
+			assert result["state"].get("final_merge_pr") == 6124, (name, result)
+
+		case_dir = Path(td) / "no-tracking"
+		case_dir.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_dir,
+			state={},
+			read_body="""echo '{"state":"closed","state_reason":"","labels":[]}'""",
+			tracking_num="",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6124", result
+		assert result["read_log"] == "", result
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+
+
+def test_eager_final_pr_tracking_read_sits_on_create_path_only():
+	"""Static guard, issue #10865: the tracking-issue re-read in
+	ensure_eager_final_pr sits inside the create branch, before gh pr create,
+	and appears exactly once."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "ensure_eager_final_pr() {")
+	read_call = 'get_issue_state_labels_json "${TRACKING_NUM}"'
+	assert body.count(read_call) == 1, body.count(read_call)
+	create_branch = body.index('if [ -z "${discovered}" ]; then')
+	read_at = body.index(read_call)
+	create_at = body.index("gh pr create")
+	assert create_branch < read_at < create_at
+	assert "EAGER_FINAL_PR_SKIPPED tracking_issue=${TRACKING_NUM} reason=tracking_closed\" >&2" in body
+
+
+def test_finalize_treats_eager_tracking_closed_skip_as_budget_ineligible():
+	"""Static guard, issue #10865: finalize_integration_merge_if_needed turns
+	the helper's skip code 2 into a budget-ineligible return before the
+	"Final merge could not start" failure arm."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "finalize_integration_merge_if_needed() {")
+	call = 'final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _eager_final_pr_rc=$?'
+	assert call in body
+	skip_at = body.index('if [ "${_eager_final_pr_rc}" -eq 2 ]; then')
+	ineligible_at = body.index('FINAL_MERGE_BUDGET_ELIGIBLE="0"', skip_at)
+	failure_arm_at = body.index("Final merge could not start")
+	assert body.index(call) < skip_at < ineligible_at < failure_arm_at
+
+
+def test_heal_conflict_treats_eager_tracking_closed_skip_as_no_op():
+	"""Static guard, issue #10865: heal_integration_branch_conflict returns
+	on the helper's skip code 2 before the "could not obtain a final PR"
+	warning and the integration_sync conflict state write."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "heal_integration_branch_conflict() {")
+	call = 'final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _heal_eager_final_pr_rc=$?'
+	assert call in body
+	skip_at = body.index('if [ "${_heal_eager_final_pr_rc}" -eq 2 ]; then')
+	return_at = body.index("return 0", skip_at)
+	warning_at = body.index("could not obtain a final PR")
+	assert body.index(call) < skip_at < return_at < warning_at
 
 if __name__ == "__main__":
 	raise SystemExit(main())

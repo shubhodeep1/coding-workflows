@@ -545,6 +545,14 @@ class ReleaseTick(unittest.TestCase):
 		self.assertIn("reason=no_named_ci_success", h.out)  # type: ignore[attr-defined]
 		self.assertNotIn("merged", h.state)
 
+	def test_no_named_ci_configured_hands_back_to_review(self) -> None:
+		"""A base with no named CI check (ci_state=disabled) never waits forever: the label is dropped."""
+		h = self._resume([self.MARK, self.GATE], ci_state="disabled")
+		self.assertIn("outcome=dropped reason=no_named_ci_configured", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("reason=no_named_ci_success", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
 	def test_lease_or_freshness_defers_the_merge(self) -> None:
 		h = self._resume([self.MARK, self.GATE], fresh_rc=1)
 		self.assertIn("outcome=deferred reason=lease_wait", h.out)  # type: ignore[attr-defined]
@@ -943,6 +951,18 @@ class LeaseRevocation(unittest.TestCase):
 	def test_final_ci_failure_revokes(self) -> None:
 		st = self._holder(extra={"check_runs": {_sha(4): [{"id": 1, "name": "tests", "status": "completed", "conclusion": "failure"}]}})
 		h, out = _p2_tick(st, env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "tests"})
+		self._assert_revoked(h, out, "revoked_final_ci_failed")
+
+	def test_red_delta_run_handed_back_without_a_full_run_revokes(self) -> None:
+		# Issue #10916: a delta run that failed only on the PR's own tests is
+		# handed back to review and no full run is dispatched, so the head's
+		# red `lint` with no run in flight releases the lease at once.
+		runs = {_sha(4): [{"id": 13, "name": "CI", "display_title": "CI [pr:4] [delta]", "status": "completed",
+			"conclusion": "failure", "event": "workflow_dispatch"}]}
+		checks = {_sha(4): [{"id": 1, "name": "lint", "status": "completed", "conclusion": "failure",
+			"details_url": "https://github.com/owner/repo/actions/runs/13/job/1"}]}
+		h, out = _p2_tick(self._holder(extra={"runs": runs, "check_runs": checks}),
+			env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint"})
 		self._assert_revoked(h, out, "revoked_final_ci_failed")
 
 	def test_missing_or_foreign_head_gate_is_held_within_the_idle_window(self) -> None:
@@ -3703,6 +3723,254 @@ class HolderRedispatch(unittest.TestCase):
 		h, out = _p2_tick(st)
 		self.assertNotIn(RD, out)
 		self.assertNotIn("dispatched", h.state)
+
+
+SEC_PATCH = "@@ -0,0 +1,2 @@\n+<!-- changelog: security -->\n+- Keep consumer alerts off the public branch."
+
+
+def _fragment(patch: str | None, *, name: str = "changelog.d/alert-guard.md", status: str = "added") -> dict:
+	entry: dict = {"filename": name, "status": status}
+	if patch is not None:
+		entry["patch"] = patch
+	return entry
+
+
+class LeaseSecurityFragmentPriority(unittest.TestCase):
+	"""Issue #10980: a PR whose diff adds or changes a changelog fragment whose
+	first line is `<!-- changelog: security -->` ranks with the `ai:security`
+	priority group for the merge lease, without a person adding the label."""
+
+	COMPARE = {"ahead_by": 2, "files": [{"filename": "unrelated.md"}], "commits": [{"sha": "e" * 40}, {"sha": "9" * 40}]}
+
+	def _state(self, files9: list, *, held: bool = False, pull9: dict | None = None, labels9: list[str] | None = None) -> dict:
+		labels = {"5": [WAIT]}
+		if labels9 is not None:
+			labels["9"] = list(labels9)
+		st = {"pulls": [_pull(5), pull9 or _pull(9)], "labels": labels, "files": {"5": ["a.py"], "9": files9},
+			"compare": self.COMPARE}
+		if held:
+			_seed_lease(st, _record(8, paths="other.py"))
+		else:
+			_seed_lease(st, _record(3, state="released", paths=""))
+		return st
+
+	def _run(self, h: _Harness, pr: int = 9, extra_env: dict[str, str] | None = None, prelude: str | None = None) -> tuple[int, str]:
+		if prelude is None:
+			prelude = f"_pr_base_freshness {pr} {HEAD} main >/dev/null"
+		res = h.lib(f'{prelude}\n_merge_lease_gate {pr} main {HEAD} update; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON blocker=$MERGE_LEASE_BLOCKER"', extra_env)
+		self.assertEqual(res.returncode, 0, res.stderr)
+		line = [ln for ln in res.stdout.splitlines() if ln.startswith("rc=")][-1]
+		return int(line.split()[0][3:]), res.stdout + res.stderr
+
+	def _security_posts(self, h: _Harness, pr: int = 9) -> int:
+		return sum(f"issues/{pr}/labels" in c and "labels[]=ai:security" in c for c in h.calls)
+
+	def test_security_fragment_is_granted_the_free_lease_ahead_of_a_lower_waiter(self) -> None:
+		h = _Harness(self._state([_fragment(SEC_PATCH), "scripts/a.sh"]))
+		rc, out = self._run(h)
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=acquired", out)
+		self.assertIn("pr=9", h.record())
+		# The files list was read once, by the freshness check.
+		self.assertEqual(sum("/pulls/9/files" in c for c in h.calls), 1, h.calls)
+
+	def test_held_lease_wait_adds_the_security_label_once(self) -> None:
+		h = _Harness(self._state([_fragment(SEC_PATCH)], held=True))
+		rc, out = self._run(h)
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=held blocker=8", out)
+		self.assertIn("MERGE_LEASE_PRIORITY pr=9 source=changelog_security outcome=labelled", out)
+		self.assertEqual(h.state["labels"]["9"], [WAIT, "ai:security"])
+		self.assertEqual(self._security_posts(h), 1)
+		# A second wait in the same process adds and logs nothing more.
+		res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n_merge_lease_gate 9 main {HEAD} update\n_merge_lease_gate 9 main {HEAD} update")
+		self.assertEqual(res.stdout.count("MERGE_LEASE_PRIORITY"), 1, res.stdout)
+		self.assertIn("outcome=labelled", res.stdout)
+		self.assertEqual(self._security_posts(h), 2)
+
+	def test_rerun_with_the_label_present_logs_already_and_posts_nothing(self) -> None:
+		pull9 = dict(_pull(9), labels=[{"name": WAIT}, {"name": "ai:security"}])
+		h = _Harness(self._state([_fragment(SEC_PATCH)], held=True, pull9=pull9, labels9=[WAIT, "ai:security"]))
+		rc, out = self._run(h)
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE_PRIORITY pr=9 source=changelog_security outcome=already", out)
+		self.assertNotIn("outcome=labelled", out)
+		self.assertEqual(self._security_posts(h), 0)
+		self.assertEqual(h.state["labels"]["9"].count("ai:security"), 1)
+
+	def test_queued_wait_reuses_the_listing_for_the_label_check(self) -> None:
+		# 9 queues behind a priority-labelled 6; the listing row already says
+		# whether 9 carries ai:security, so no pulls/9 read is made.
+		st = self._state([_fragment(SEC_PATCH)])
+		st["pulls"].append(_pull(6))
+		st["labels"]["6"] = [WAIT, "ai:workflow-heal"]
+		h = _Harness(st)
+		rc, out = self._run(h)
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=queued_behind blocker=6", out)
+		self.assertIn("MERGE_LEASE_PRIORITY pr=9 source=changelog_security outcome=labelled", out)
+		self.assertFalse(any(c.rstrip().endswith("repos/owner/repo/pulls/9") for c in h.calls), h.calls)
+
+	def test_other_fragments_keep_the_number_order(self) -> None:
+		cases = {
+			"added": [_fragment("@@ -0,0 +1,2 @@\n+<!-- changelog: added -->\n+- x")],
+			"fixed": [_fragment("@@ -0,0 +1,2 @@\n+<!-- changelog: fixed -->\n+- x")],
+			"no_fragment": ["scripts/a.sh"],
+			"marker_on_line_two": [_fragment("@@ -0,0 +1,3 @@\n+<!-- changelog: fixed -->\n+<!-- changelog: security -->\n+- x")],
+			"marker_in_code_fence": [_fragment("@@ -0,0 +1,4 @@\n+```\n+<!-- changelog: security -->\n+```\n+- x")],
+			"removed": [_fragment("@@ -1,2 +0,0 @@\n-<!-- changelog: security -->\n-- x", status="removed")],
+			"hunk_not_at_line_one": [_fragment("@@ -3,1 +3,2 @@\n+<!-- changelog: security -->\n+- x", status="modified")],
+			"nested_path": [_fragment(SEC_PATCH, name="changelog.d/sub/x.md")],
+			"not_markdown": [_fragment(SEC_PATCH, name="changelog.d/x.txt")],
+			"no_patch": [_fragment(None)],
+		}
+		for name, files in cases.items():
+			for held in (False, True):
+				with self.subTest(case=name, held=held):
+					h = _Harness(self._state(files, held=held))
+					rc, out = self._run(h)
+					self.assertEqual(rc, 1, out)
+					self.assertIn("reason=held blocker=8" if held else "reason=queued_behind blocker=5", out)
+					self.assertNotIn("MERGE_LEASE_PRIORITY", out)
+					self.assertNotIn("ai:security", h.state["labels"].get("9", []))
+
+	def test_files_read_failure_falls_back_to_number_order(self) -> None:
+		for held in (False, True):
+			with self.subTest(held=held):
+				st = self._state([_fragment(SEC_PATCH)], held=held)
+				st["fail"] = ["pulls/9/files"]
+				h = _Harness(st)
+				rc, out = self._run(h)
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=held blocker=8" if held else "reason=queued_behind blocker=5", out)
+				self.assertNotIn("MERGE_LEASE_PRIORITY", out)
+				self.assertNotIn("ai:security", h.state["labels"].get("9", []))
+
+	def test_cache_for_another_pr_gives_no_priority(self) -> None:
+		h = _Harness(self._state([_fragment(SEC_PATCH)]))
+		rc, out = self._run(h, prelude="PR_BASE_FRESHNESS_SECURITY_FRAGMENT=1; PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR=7")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=queued_behind blocker=5", out)
+
+	def test_fork_head_gets_no_priority_and_no_label(self) -> None:
+		fork9 = _pull(9)
+		fork9["head"]["repo"] = {"full_name": "other/repo"}
+		for held in (False, True):
+			with self.subTest(held=held):
+				h = _Harness(self._state([_fragment(SEC_PATCH)], held=held, pull9=json.loads(json.dumps(fork9))))
+				rc, out = self._run(h)
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=held blocker=8" if held else "reason=queued_behind blocker=5", out)
+				self.assertNotIn("MERGE_LEASE_PRIORITY", out)
+				self.assertEqual(self._security_posts(h), 0)
+
+	def test_security_not_a_priority_label_turns_it_off(self) -> None:
+		for value in ("ai:priority", "none", ""):
+			for held in (False, True):
+				with self.subTest(value=value, held=held):
+					h = _Harness(self._state([_fragment(SEC_PATCH)], held=held))
+					rc, out = self._run(h, extra_env={"MERGE_TRAIN_PRIORITY_LABELS": value})
+					self.assertEqual(rc, 1, out)
+					self.assertNotIn("MERGE_LEASE_PRIORITY", out)
+					self.assertEqual(self._security_posts(h), 0)
+
+	def test_multi_holder_gate_orders_the_security_pr_first(self) -> None:
+		def state(files9: list) -> dict:
+			st = self._state(files9)
+			st["pulls"].append(_pull(8))
+			_seed_lease(st, _record(8, paths="other.py", acquired=int(time.time()) - 60).replace(f"head={'b' * 40}", f"head={_sha(8)}"))
+			return st
+		h = _Harness(state([_fragment(SEC_PATCH)]))
+		rc, out = self._run(h, extra_env={MAXH: "2"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=acquired", out)
+		self.assertEqual(_holders(h.record()), ["8", "9"])
+		h = _Harness(state(["scripts/a.sh"]))
+		rc, out = self._run(h, extra_env={MAXH: "2"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=queued_behind blocker=5", out)
+
+	def test_up_to_date_merge_mode_wait_reads_its_files_once_and_labels(self) -> None:
+		# An up-to-date PR (ahead_by 0) returns from _pr_base_freshness before
+		# its files read; its merge-mode wait scans the files itself, once.
+		def state(files9: list) -> dict:
+			st = {"pulls": [_pull(8), _pull(9)], "labels": {}, "files": {"9": files9},
+				"compare": {"ahead_by": 0, "files": [], "commits": []}}
+			_seed_lease(st, _record(8, paths="shared.py"))
+			return st
+		gate = f"_merge_lease_gate 9 main {HEAD} merge; echo \"rc=$? reason=$MERGE_LEASE_REASON\""
+		h = _Harness(state([_fragment(SEC_PATCH), "shared.py"]))
+		res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n{gate}\n_pr_base_freshness 9 {HEAD} main >/dev/null\n{gate}")
+		out = res.stdout + res.stderr
+		self.assertEqual(res.stdout.count("rc=1 reason=holder_shares_paths"), 2, out)
+		self.assertEqual(res.stdout.count("MERGE_LEASE_PRIORITY pr=9 source=changelog_security outcome=labelled"), 1, out)
+		self.assertIn("ai:security", h.state["labels"]["9"])
+		# One files read per merge-mode gate call, shared by the paths and the
+		# security scan (no extra read for the scan).
+		self.assertEqual(sum("/pulls/9/files" in c for c in h.calls), 2, h.calls)
+		h = _Harness(state(["shared.py"]))
+		res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n{gate}")
+		self.assertIn("rc=1 reason=holder_shares_paths", res.stdout, res.stdout + res.stderr)
+		self.assertNotIn("MERGE_LEASE_PRIORITY", res.stdout)
+		self.assertNotIn("ai:security", h.state["labels"].get("9", []))
+
+	def test_up_to_date_wait_without_a_paths_read_makes_no_files_read(self) -> None:
+		# A holder with unknown paths makes the merge-mode gate wait without
+		# reading the PR's files; outside the review job's PR read cache the
+		# wait adds no files read either (§14), so the PR keeps number order.
+		st = {"pulls": [_pull(8), _pull(9)], "labels": {}, "files": {"9": [_fragment(SEC_PATCH)]},
+			"compare": {"ahead_by": 0, "files": [], "commits": []}}
+		_seed_lease(st, _record(8, paths="*"))
+		h = _Harness(st)
+		res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n"
+			f"_merge_lease_gate 9 main {HEAD} merge; echo \"rc=$? reason=$MERGE_LEASE_REASON\"")
+		self.assertIn("rc=1 reason=holder_shares_paths", res.stdout, res.stdout + res.stderr)
+		self.assertEqual(sum("/pulls/9/files" in c for c in h.calls), 0, h.calls)
+		self.assertNotIn("MERGE_LEASE_PRIORITY", res.stdout)
+
+	def test_failed_prefetch_does_not_repeat_the_files_read(self) -> None:
+		# A failed prefetch read fails the paths read too (pr_files_failed,
+		# fail open) without a second retried read: the same number of
+		# /pulls/9/files calls as with the prefetch off.
+		def run(labels: str) -> tuple[str, int]:
+			st = {"pulls": [_pull(8), _pull(9)], "labels": {}, "files": {"9": [_fragment(SEC_PATCH)]},
+				"compare": {"ahead_by": 0, "files": [], "commits": []}, "fail": ["pulls/9/files"]}
+			_seed_lease(st, _record(8, paths="shared.py"))
+			h = _Harness(st)
+			res = h.lib(f"_pr_base_freshness 9 {HEAD} main >/dev/null\n"
+				f"_merge_lease_gate 9 main {HEAD} merge; echo \"rc=$? outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON\"",
+				{"MERGE_TRAIN_PRIORITY_LABELS": labels})
+			return res.stdout + res.stderr, sum("/pulls/9/files" in c for c in h.calls)
+		out_on, reads_on = run("ai:workflow-heal,ai:security,ai:priority")
+		out_off, reads_off = run("ai:priority")
+		self.assertIn("rc=0 outcome=unavailable reason=pr_files_failed", out_on)
+		self.assertIn("rc=0 outcome=unavailable reason=pr_files_failed", out_off)
+		self.assertGreater(reads_off, 0)
+		self.assertEqual(reads_on, reads_off, (out_on, out_off))
+		self.assertNotIn("MERGE_LEASE_PRIORITY", out_on)
+
+	def _scan(self, payload: str) -> str:
+		# Unparseable input may make jq exit non-zero; the caller treats any
+		# output but `0` / `1` as unknown, so only stdout is the contract.
+		res = _Harness({}).lib('printf "%s" "$J" | _merge_lease_security_fragment_scan', {"J": payload})
+		return res.stdout.strip()
+
+	def test_scan_contract(self) -> None:
+		frag = _fragment(SEC_PATCH)
+		self.assertEqual(self._scan(json.dumps([[frag], [{"filename": "a.py"}]])), "1")
+		self.assertEqual(self._scan(json.dumps([{"filename": "a.py"}, frag])), "1")
+		self.assertEqual(self._scan(json.dumps([_fragment("@@ -0,0 +1,2 @@\n+  <!-- Changelog: SECURITY -->  \r\n+- x\r")])), "1")
+		self.assertEqual(self._scan(json.dumps([_fragment("@@ -1,2 +1,2 @@ heading\n-<!-- changelog: fixed -->\n+<!-- changelog: security -->\n - x",
+			status="modified")])), "1")
+		self.assertEqual(self._scan(json.dumps([_fragment("@@ -1,3 +1,4 @@\n <!-- changelog: security -->\n+- more\n - x",
+			status="modified")])), "1")
+		self.assertEqual(self._scan(json.dumps([_fragment("@@ -0,0 +1,3 @@\n+\n+<!-- changelog: security -->\n+- x")])), "0")
+		self.assertEqual(self._scan(json.dumps([_fragment("@@ -0,0 +1 @@\n+<!-- changelog: security --> trailing")])), "0")
+		self.assertEqual(self._scan("[]"), "0")
+		self.assertEqual(self._scan("[[]]"), "0")
+		self.assertEqual(self._scan("{}"), "")
+		self.assertEqual(self._scan("not json"), "")
 
 
 if __name__ == "__main__":
