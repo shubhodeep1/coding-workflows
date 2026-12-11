@@ -1501,8 +1501,8 @@ _pr_head_ci_runs_pending()
 # `detail=runs_json_empty|runs_json_unparseable source=caller_listing|own_read
 # bytes=<n>`, and the head_ref_unavailable line ends `detail=pr_read_empty|
 # pr_read_unparseable|head_ref_missing|head_ref_invalid|caller_ref_invalid`.
-# When the PR read gives no object it is retried once (one extra call, only
-# then); when it still names no head ref and no head repository, the optional
+# When the PR read gives no object, or one with no head ref, it is retried
+# once (one extra call, only then); when it still names no head ref and no head repository, the optional
 # PR_FINAL_CI_HEAD_REF_FALLBACK (default empty; the review-blocked judge sets
 # it from its own same-repository PR read) is used after the same ref
 # validation, with one `REVIEW_FINAL_CI pr= head= outcome=ref_fallback
@@ -1631,9 +1631,11 @@ _pr_ensure_final_ci()
 	esac
 	if [ -z "${ref}" ]; then
 		pr_json="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${pr}" 2>/dev/null || echo "")"
-		# Issue #11092: one retry, only when the first read gave no object
-		# (jq -e exits 0 on empty input, so empty is tested on its own).
-		if [ -z "${pr_json}" ] || ! printf '%s' "${pr_json}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+		# Issue #11092: one retry, only when the first read gave no object or
+		# an object that names no head ref (jq -e exits 0 on empty input, so
+		# empty is tested on its own).
+		if [ -z "${pr_json}" ] || ! printf '%s' "${pr_json}" \
+			| jq -e 'type == "object" and ((.head.ref // "") | type == "string" and length > 0)' >/dev/null 2>&1; then
 			pr_json="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${pr}" 2>/dev/null || echo "")"
 		fi
 		ref="$(printf '%s' "${pr_json}" | jq -r 'if type == "object" then (.head.ref // "") else "" end' 2>/dev/null | tail -n1)"

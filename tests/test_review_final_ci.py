@@ -3100,6 +3100,8 @@ def test_unusable_fallback_ends_head_ref_unavailable_with_the_detail(fake_gh, fa
 	assert f"outcome=dispatch_failed reason=head_ref_unavailable detail={detail}" in result.stdout, result.stdout
 	assert "outcome=ref_fallback" not in result.stdout
 	assert _dispatches(calls) == []
+	# A read with no object or no head ref is retried exactly once.
+	assert _pull_reads(calls) == 2
 
 
 def test_fallback_never_overrides_a_fork_head(fake_gh) -> None:
