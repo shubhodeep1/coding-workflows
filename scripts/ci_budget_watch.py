@@ -1080,7 +1080,7 @@ def main(argv: list[str] | None = None) -> int:
 	closed_issues: list[Any] | None = None
 	for f in findings:
 		if marker(f["kind"], f["subject"]) in existing:
-			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=exists")
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
 			continue
 		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
 		# above the 430,000-byte test ceiling, so holding one back would let
@@ -1100,9 +1100,9 @@ def main(argv: list[str] | None = None) -> int:
 				# hold this leg back (#11121).
 				other_leg_issue = cooldown_other_leg(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
 				if other_leg_issue is None:
-					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=cooldown closed_issue={recent} cooldown_days={cooldown_days} urgent_ratio={urgent_ratio}")
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown closed_issue={recent} cooldown_days={cooldown_days} urgent_ratio={urgent_ratio}")
 					continue
-				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=cooldown_bypass reason=other_leg closed_issue={other_leg_issue} job=\"{_escape_log_quoted_value(str(f.get('job')))}\"")
+				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown_bypass reason=other_leg closed_issue={other_leg_issue} job=\"{_escape_log_quoted_value(str(f.get('job')))}\"")
 		try:
 			# GitHub starts no workflow for an issue opened with the job token,
 			# so the create uses CI_BUDGET_ISSUE_TOKEN (a user PAT) when set,
@@ -1112,7 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
 				data={"title": issue_title(f), "body": issue_body(f, run_url), "labels": [LABEL]},
 				token=os.environ.get("CI_BUDGET_ISSUE_TOKEN", ""),
 			)
-			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=opened number={created.get('number')}")
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=opened number={created.get('number')}")
 			# Matrix jobs share a base-name subject, so later findings with the
 			# same marker in this run must see the issue just opened.
 			existing += "\n" + marker(f["kind"], f["subject"])
