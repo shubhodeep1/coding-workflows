@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.72,
+  "details": "PRs #10927 and #11088 changed `ci.yml` along with `ci_main_delta.sh`, `ci_final_status.sh` and the CI-related tests. Shard counts, `max-parallel` and delta logic are pinned by tests, so a workflow edit without matching test updates fails CI. This fits the runner-concurrency rule: fold work into existing jobs and bound fan-out.",
+  "fingerprint": "2e8542e3cba686d9c33657b7a51a430e725db29385c38e0d239360379d2af778",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48798666238",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48798666238",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10888",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10980",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11072",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11080",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11100",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10901",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10986",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11074",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11090",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11101"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261211142038_0146b683aa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to the CI workflow's sharding, push-delta or docs-only behavior must keep the CI contract tests in step. Those include `test_ci_job_split_contract`, `test_ci_poll_test_sharding`, `test_ci_main_delta` and `test_ci_final_status`.",
+  "timestamps": {
+    "created_at": "2026-12-11T14:20:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
