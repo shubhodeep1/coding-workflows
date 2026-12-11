@@ -220,9 +220,14 @@ def _run_prerequisites_budget(**overrides: str) -> subprocess.CompletedProcess[s
 		"PREPUSH_GATE_STEP_STALL_MINUTES",
 	):
 		env[name] = str(_integer_contract_value(job, name))
+	# The block ends with the #11080 wait deadlines, which read the step's
+	# start epoch and write to GITHUB_ENV.
+	env["E2E_JOB_STARTED_LOCAL_EPOCH"] = "1000000"
 	env.update(overrides)
 	body = "set -euo pipefail\n" + _prerequisites_budget_block(workflow)
-	return subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30)
+	with tempfile.TemporaryDirectory() as tmp:
+		env["GITHUB_ENV"] = str(Path(tmp) / "github_env")
+		return subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30)
 
 
 def test_prepush_gate_stall_minutes_is_validated_and_budgeted() -> None:
