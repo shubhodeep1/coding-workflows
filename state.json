@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-11T01:51:28Z",
+  "tick_at": "2026-12-11T02:08:51Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -35,10 +35,11 @@
       "wave_complete": false
     },
     {
-      "current_wave": 0,
+      "current_wave": 4,
+      "integration_ahead_by": "7",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
         "in_progress": 0,
         "merged": 0,
@@ -51,7 +52,7 @@
       "project_complete": false,
       "status": "in-progress",
       "title": "[Orchestrator] Agent web access with a self-learning allowlist (5 phases)",
-      "total_waves": 0,
+      "total_waves": 4,
       "wave_complete": false
     }
   ]
