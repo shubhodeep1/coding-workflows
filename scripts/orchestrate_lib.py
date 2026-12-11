@@ -5230,9 +5230,16 @@ JUDGE_SKIP_REPLACEMENT_CUE_RE = re.compile(
 )
 # A nested subsection of a superseded section whose own heading or first
 # non-empty line says it is kept ("### Phase 5c (kept)") is left out of it.
+# A bare imperative "keep" is not a marker ("Keep the old table for audit").
 JUDGE_SKIP_KEPT_RE = re.compile(
-	r"\b(?:kept|keep|retained|unaffected|not\s+superseded"
+	r"\b(?:kept|retained|unaffected|not\s+superseded"
 	r"|still\s+(?:planned|live|in\s+scope)|remains?\s+(?:planned|live|in\s+scope))\b",
+	re.IGNORECASE,
+)
+# Negated forms ("(not kept)", "no longer retained", "won't be kept") are
+# removed before JUDGE_SKIP_KEPT_RE is applied, so they stay superseded.
+JUDGE_SKIP_KEPT_NEGATED_RE = re.compile(
+	r"(?:\bnot|\bno\s+longer|\bnever|n't|n\u2019t)\s+(?:be(?:ing)?\s+|been\s+)?(?:kept|retained)\b",
 	re.IGNORECASE,
 )
 # A finding whose TITLE names a skipped item is a re-filing when the title asks
@@ -5246,6 +5253,14 @@ JUDGE_SKIP_TITLE_DELIVERY_CUE_RE = re.compile(
 JUDGE_SKIP_TITLE_CLEANUP_CUE_RE = re.compile(
 	r"\b(?:remove[sd]?|removing|removal|delete[sd]?|deleting|drop(?:s|ped|ping)?|clean(?:s|ed|ing|up)?"
 	r"|revert(?:s|ed|ing)?|dead|leftovers?|unused|regressions?|stale)\b",
+	re.IGNORECASE,
+)
+# A title that reports a defect ("CI build fails on <id> stub", "Add a guard
+# to keep <id> disabled", "Fix crash in handler shipped by #11") is not a
+# re-filing even when it carries a delivery verb: the filter keeps it.
+JUDGE_SKIP_TITLE_DEFECT_CUE_RE = re.compile(
+	r"\b(?:fix(?:es|ed|ing)?|fail(?:s|ed|ing|ures?)?|broken|break(?:s|ing|age)?|bugs?|buggy|errors?"
+	r"|crash(?:es|ed|ing)?|guard(?:s|ed|ing)?|disabl(?:e|es|ed|ing)|exceptions?|panics?)\b",
 	re.IGNORECASE,
 )
 # An id directly followed by "instead" ("use p7-promo-v2 instead") is the
@@ -5351,6 +5366,10 @@ def _judge_skip_named_as_dropped(item_id: str, section: str) -> bool:
 	return False
 
 
+def _judge_skip_is_kept_text(text: str) -> bool:
+	return bool(JUDGE_SKIP_KEPT_RE.search(JUDGE_SKIP_KEPT_NEGATED_RE.sub(" ", text or "")))
+
+
 def _judge_skip_is_superseded_text(text: str) -> bool:
 	return bool(JUDGE_SKIP_SUPERSEDED_RE.match(JUDGE_SKIP_LEAD_STRIP_RE.sub("", text or "")))
 
@@ -5367,7 +5386,9 @@ def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
 	<id>", "moves to <id>", "<id> instead") and ids too generic for text
 	matching (JUDGE_SKIP_TEXT_ID_RE). A nested subsection whose own heading or
 	first non-empty line says it is kept (JUDGE_SKIP_KEPT_RE, for example
-	"### Phase 5c (kept)") is left out of the superseded section.
+	"### Phase 5c (kept)"; not when negated, "(not kept)") is left out of the
+	superseded section. A level-1 heading whose cue is only its first body
+	line covers its own text up to the next heading, not the whole document.
 	Fenced code is ignored.
 	"""
 	found: set[str] = set()
@@ -5400,17 +5421,22 @@ def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
 		return ""
 
 	for pos, (start, _level, heading_text) in enumerate(headings):
-		superseded = _judge_skip_is_superseded_text(heading_text) or _judge_skip_is_superseded_text(_first_body_line(pos))
-		if not superseded:
+		heading_cue = _judge_skip_is_superseded_text(heading_text)
+		if not heading_cue and not _judge_skip_is_superseded_text(_first_body_line(pos)):
 			continue
 		end = _section_end(pos)
+		if not heading_cue and headings[pos][1] == 1:
+			# A document title's intro line ("Superseded sections are marked
+			# inline below.") reaches only up to the next heading, not the
+			# whole document; a "# Superseded: ..." title itself still does.
+			end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
 		included = [True] * (end - start)
 		for sub_pos in range(pos + 1, len(headings)):
 			sub_start = headings[sub_pos][0]
 			if sub_start >= end:
 				break
 			sub_heading = headings[sub_pos][2]
-			if JUDGE_SKIP_KEPT_RE.search(sub_heading) or JUDGE_SKIP_KEPT_RE.search(_first_body_line(sub_pos)):
+			if _judge_skip_is_kept_text(sub_heading) or _judge_skip_is_kept_text(_first_body_line(sub_pos)):
 				for index in range(sub_start, min(_section_end(sub_pos), end)):
 					included[index - start] = False
 		section = "\n".join(line for offset, line in enumerate(lines[start:end]) if included[offset])
@@ -5586,8 +5612,8 @@ def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[di
 	issue (`#N`) and the finding reads as a re-delivery request
 	(JUDGE_SKIP_REDELIVERY_CUE_RE), or when its title names one and asks for
 	the work with a plain delivery verb ("Implement <id>") without being a
-	cleanup title (JUDGE_SKIP_TITLE_DELIVERY_CUE_RE /
-	JUDGE_SKIP_TITLE_CLEANUP_CUE_RE). When every finding of a `failed` verdict
+	cleanup or defect title (JUDGE_SKIP_TITLE_DELIVERY_CUE_RE /
+	JUDGE_SKIP_TITLE_CLEANUP_CUE_RE / JUDGE_SKIP_TITLE_DEFECT_CUE_RE). When every finding of a `failed` verdict
 	is dropped, nothing is to be reverted and `ci_status` is not `fail`, the
 	status becomes
 	`in_progress`, so the failure fingerprint / recovery budget are not charged
@@ -5627,7 +5653,9 @@ def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[di
 		# ("Implement p5a-promo-bandit"), so the filter does not hinge on wording.
 		body_cue = bool(JUDGE_SKIP_REDELIVERY_CUE_RE.search(f"{title}\n{body}"))
 		title_cue = body_cue or bool(
-			JUDGE_SKIP_TITLE_DELIVERY_CUE_RE.search(title) and not JUDGE_SKIP_TITLE_CLEANUP_CUE_RE.search(title)
+			JUDGE_SKIP_TITLE_DELIVERY_CUE_RE.search(title)
+			and not JUDGE_SKIP_TITLE_CLEANUP_CUE_RE.search(title)
+			and not JUDGE_SKIP_TITLE_DEFECT_CUE_RE.search(title)
 		)
 		if not title_cue:
 			kept.append(entry)

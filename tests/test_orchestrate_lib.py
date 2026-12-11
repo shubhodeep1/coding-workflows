@@ -4977,7 +4977,9 @@ def test_judge_skip_items_marker_fallback_and_not_planned():
 	# Successors named with other cues stay live too.
 	moved = "## Phase 5\nSuperseded: p5a-old-flow scope moves to p7-promo-v2; see p7-promo-docs.\nUse p7-alt-v3 instead.\n"
 	assert orchestrate_lib.judge_skip_superseded_ids(moved, ["p5a-old-flow", "p7-promo-v2", "p7-promo-docs", "p7-alt-v3"]) == {"p5a-old-flow"}
-	# A nested subsection under a superseded heading is not part of its section.
+	# A nested subsection is part of its superseded parent's section (it ends at
+	# the next heading of the same or higher level); one marked kept is left out
+	# only through JUDGE_SKIP_KEPT_RE.
 	nested = "## Phase 5\nSuperseded: p5a-old-flow is dropped.\n\n### Phase 5c (kept)\np5c-kept-flow ships.\n"
 	assert orchestrate_lib.judge_skip_superseded_ids(nested, ["p5a-old-flow", "p5c-kept-flow"]) == {"p5a-old-flow"}
 	# A superseded parent (heading or first-line note) covers its nested subsections.
@@ -4986,6 +4988,15 @@ def test_judge_skip_items_marker_fallback_and_not_planned():
 	assert orchestrate_lib.judge_skip_superseded_ids(parent_heading, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
 	parent_note = "## Phase 5\nSuperseded (owner decision, 2026-12-08): the whole phase is dropped.\n\n### Phase 5a (p5a-promo-bandit)\nText.\n\n## Phase 6\np6-live-work ships.\n"
 	assert orchestrate_lib.judge_skip_superseded_ids(parent_note, parent_ids) == {"p5a-promo-bandit"}
+	# A negated kept marker does not exclude the subsection; a bare "Keep ..." line is not a marker.
+	not_kept = "## Superseded: Phase 5\n\n### Phase 5a (not kept): p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nNo longer retained.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(not_kept, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
+	keep_line = "## Superseded: Phase 5\n\n### Phase 5a: p5a-promo-bandit\nKeep the old table for audit; the bandit itself is dropped.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(keep_line, parent_ids) == {"p5a-promo-bandit"}
+	# A document title's "Superseded ..." intro line does not cover the whole document.
+	h1_intro = "# Promo plan\n\nSuperseded sections are marked inline below.\n\n## Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(h1_intro, parent_ids) == set()
+	assert orchestrate_lib.judge_skip_superseded_ids("# Superseded: promo plan\n\n## Phase 6\np6-live-work\n", parent_ids) == {"p6-live-work"}
 	# A negated "do not use <id>" names the dropped item, not a replacement.
 	assert orchestrate_lib.judge_skip_superseded_ids("## Phase 5\nSuperseded: do not use p5a-old-flow.\n", ["p5a-old-flow"]) == {"p5a-old-flow"}
 	# Plain-word ids never match prose; a structured marker still applies.
@@ -5096,6 +5107,16 @@ def test_judge_filter_skipped_drops_only_matching_findings():
 	plain_filtered, plain_dropped = orchestrate_lib.judge_filter_skipped(plain_titles, skip)
 	assert [d["finding_id"] for d in plain_dropped] == ["impl-5a", "add-11"]
 	assert [e["id"] for e in plain_filtered["new_issues"]] == ["cleanup-11"]
+	# A title that reports a defect is kept even with a delivery verb in it.
+	defect_titles = {"status": "failed", "ci_status": "pass", "issues_to_revert": [], "new_issues": [
+		{"id": "ci-build", "title": "CI build fails on p5a-promo-bandit stub", "body": "The stub import raises."},
+		{"id": "guard", "title": "Add a guard to keep p5a-promo-bandit disabled", "body": "The flag can be toggled on."},
+		{"id": "crash", "title": "Fix crash in handler shipped by #11", "body": "Null dereference."},
+		{"id": "break", "title": "Tests added in #11 break the importer", "body": "Import fails."},
+	]}
+	defect_filtered, defect_dropped = orchestrate_lib.judge_filter_skipped(defect_titles, skip)
+	assert defect_dropped == [] and defect_filtered["status"] == "failed"
+	assert [e["id"] for e in defect_filtered["new_issues"]] == ["ci-build", "guard", "crash", "break"]
 	# Plain-word ids match by #N only.
 	plain = {"status": "in_progress", "new_issues": [{"id": "f", "title": "Fix tests", "body": "re-deliver tests"}]}
 	assert orchestrate_lib.judge_filter_skipped(plain, [{"id": "tests", "wave_issue": None, "reason": "superseded"}]) == (plain, [])
