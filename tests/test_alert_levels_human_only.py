@@ -333,7 +333,7 @@ def test_conflict_alert_disabled_and_fail_open_paths():
 
 def test_conflict_sweep_reads_marker_from_existing_graphql_batch():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
-	assert "comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } }" in script
+	assert "comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId url author { login } } }" in script
 	assert '_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"' in script
 	assert 'STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS="${STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS:-3}"' in script
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")

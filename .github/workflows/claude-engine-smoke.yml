@@ -25,6 +25,14 @@ on:
           CACHE_LAYOUT_PROBE cache_read/cache_write for each.
         type: boolean
         default: false
+      issue_dedup_gate:
+        description: >-
+          Also run the issue dedup gate probe (read leg only): one
+          scripts/issue_dedup_gate.py check on the canned two-candidate fixture
+          (one duplicate, one new), with every GitHub read served from
+          tests/fixtures/issue_dedup_gate/api_responses.json.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -242,6 +250,38 @@ jobs:
           PY
             done
           done
+
+      - name: Issue dedup gate probe
+        # Opt-in (input issue_dedup_gate). Proves the ISSUE_DEDUP_GATE role
+        # gets the pool and returns a schema-valid verdict. Every GitHub read
+        # comes from the fixture, so the job needs no new permission. The
+        # verdict is not deterministic, so only the schema and the decision
+        # set are asserted.
+        if: steps.credential.outputs.available == 'true' && matrix.profile == 'read' && inputs.issue_dedup_gate
+        run: |
+          set -euo pipefail
+          gate_dir="${RUNNER_TEMP}/issue-dedup-gate"
+          mkdir -p "${gate_dir}"
+          # shellcheck disable=SC1091
+          source scripts/ai_engine.sh
+          ai_engine_stage_support "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}/issue-dedup-gate-support"
+          CLAUDE_ENGINE_SUPPORT_DIR="${RUNNER_TEMP}/issue-dedup-gate-support" python3 -B scripts/issue_dedup_gate.py check \
+            --creator auto_heal \
+            --candidates tests/fixtures/issue_dedup_gate/candidates.json \
+            --api-fixture tests/fixtures/issue_dedup_gate/api_responses.json \
+            --context-dir "${gate_dir}/context" \
+            --out "${gate_dir}/verdicts.json"
+          python3 -B scripts/issue_dedup_gate.py validate --in "${gate_dir}/context/final-reply.json"
+          decisions="$(python3 - "${gate_dir}/verdicts.json" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1], encoding="utf-8"))
+          allowed = {"create", "comment_existing", "skip_pending_deploy", "create_with_previous_fix"}
+          assert isinstance(items, list) and len(items) == 2, items
+          assert all(item["decision"] in allowed for item in items), items
+          print(",".join(item["decision"] for item in items))
+          PY
+          )"
+          echo "SMOKE issue_dedup_gate ok decisions=${decisions}"
 
       - name: Relay gate (clarify sandbox)
         if: steps.credential.outputs.available == 'true' && matrix.profile == 'read'

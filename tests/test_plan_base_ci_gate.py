@@ -45,12 +45,18 @@ GH_STUB = (
 	'    repos/owner/repo/actions/workflows/*)\n'
 	'      [ "${RUNS_FAIL:-false}" = "false" ] || return 1\n'
 	'      printf "%s" "${RUNS_RESPONSE}" ;;\n'
+	'    repos/owner/repo/pulls*|repos/shubhodeep1/coding-workflows/pulls*)\n'
+	'      [ "${PULLS_FAIL:-false}" = "false" ] || return 1\n'
+	'      printf "%s" "${PULLS_RESPONSE:-}" ;;\n'
 	'    user)\n'
 	'      printf "pipeline-bot\\n" ;;\n'
 	'    --paginate)\n'
 	'      printf "%s" "${COMMENTS_RESPONSE:-[]}" ;;\n'
 	'    -X)\n'
-	'      if [ "$3" = "GET" ] && [ "$4" = "repos/owner/repo/issues" ]; then\n'
+	'      if [ "$3" = "GET" ] && [[ "$*" == *"labels=ai:implementing"* ]]; then\n'
+	'        [ "${IMPLEMENTING_FAIL:-false}" = "false" ] || return 1\n'
+	'        printf "%s" "${IMPLEMENTING_RESPONSE:-[]}"\n'
+	'      elif [ "$3" = "GET" ] && [ "$4" = "repos/owner/repo/issues" ]; then\n'
 	'        [ "${HEAL_FAIL:-false}" = "false" ] || return 1\n'
 	'        printf "%s" "${HEAL_RESPONSE:-[]}"\n'
 	'      else\n'
@@ -134,6 +140,7 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 		for name in ("BASH_ENV", "ENV", "AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED", "ALLOW_WORKFLOW_EDITS",
 			"HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED", "HEAL_ROUTE", "PLAN_COMMENT_ID", "RED_BASE_APPROVAL_HOLD_ENABLED",
 			"RED_BASE_HOLD_WORKFLOWS", "ENFORCE_FILES_TOUCHED", "ALLOW_OUT_OF_SCOPE_FILES",
+			"PIPELINE_WIP_CAP", "PIPELINE_WIP_CAP_EXEMPT_LABELS",
 			"PLAN_FILES_TOUCHED_GATE_ENABLED", "PLAN_BASE_CI_GATE_STAGED", "PLAN_RED_BASE_BRANCH"):
 			env.pop(name, None)
 		if staged:
@@ -485,7 +492,8 @@ def _run_helper(snippet: str, *, env: dict | None = None, runs: dict | None = No
 			+ '\necho "CALLS_BEGIN"; cat "${CALL_LOG}" 2>/dev/null || true\n'
 		)
 		run_env = os.environ.copy()
-		for name in ("BASH_ENV", "ENV", "RED_BASE_APPROVAL_HOLD_ENABLED", "RED_BASE_HOLD_WORKFLOWS"):
+		for name in ("BASH_ENV", "ENV", "RED_BASE_APPROVAL_HOLD_ENABLED", "RED_BASE_HOLD_WORKFLOWS", "PIPELINE_WIP_CAP",
+			"PIPELINE_WIP_CAP_EXEMPT_LABELS"):
 			run_env.pop(name, None)
 		run_env.update({
 			"CALL_LOG": str(call_log),
@@ -627,7 +635,8 @@ def _run_poller_gate(snippet: str, *, runs: dict | None = None, heal: list | Non
 		script = ("set -euo pipefail\n" + GH_STUB + f'source "{scripts / "poller_fns.sh"}"\n' + POLLER_GATE_FN + snippet
 			+ '\necho "cache=${#RED_BASE_HEALTH_CACHE[@]}"\n')
 		run_env = os.environ.copy()
-		for name in ("BASH_ENV", "ENV", "RED_BASE_APPROVAL_HOLD_ENABLED", "RED_BASE_HOLD_WORKFLOWS", "PLAN_BASE_CI_GATE_STAGED"):
+		for name in ("BASH_ENV", "ENV", "RED_BASE_APPROVAL_HOLD_ENABLED", "RED_BASE_HOLD_WORKFLOWS", "PLAN_BASE_CI_GATE_STAGED",
+			"PIPELINE_WIP_CAP", "PIPELINE_WIP_CAP_EXEMPT_LABELS"):
 			run_env.pop(name, None)
 		run_env.update({
 			"CALL_LOG": str(call_log),
@@ -763,6 +772,241 @@ def test_poller_red_base_gate_wiring() -> None:
 	assert 'install -m 0755 "${src}" "scripts/${f}"' in loop
 	assert workflow.count("RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}") == 5
 	assert workflow.count("RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}") == 5
+
+
+# --- pipeline work-in-progress cap ------------------------------------------
+
+
+WIP_MARKER = "<!-- ai:pipeline-wip-cap-hold:v1 -->"
+RED_MAIN_HEAL_BODY = "\n".join([
+	"<!-- workflow-failure-heal:fp=abc -->",
+	"<!-- workflow-failure-heal:red-main-group=" + "a" * 64 + " -->",
+	"",
+	"Body text.",
+])
+
+
+def _pulls(*issues: int, repo: str = "owner/repo", extra: list | None = None) -> list:
+	rows = [{"number": 9000 + n, "head": {"ref": f"ai/issue-{n}", "repo": {"full_name": repo}}} for n in issues]
+	return rows + (extra or [])
+
+
+def _wip_helper(snippet: str, *, pulls: list | None = None, implementing: list | None = None,
+	env: dict | None = None) -> subprocess.CompletedProcess:
+	run_env = {"PULLS_RESPONSE": json.dumps(pulls if pulls is not None else []),
+		"IMPLEMENTING_RESPONSE": json.dumps(implementing if implementing is not None else []), "PIPELINE_WIP_CAP": "2"}
+	run_env.update(env or {})
+	return _run_helper(snippet, env=run_env)
+
+
+WIP_CHECK = ('pipeline_wip_cap_hold_check owner/repo 123 "${LABELS:-[]}" "${BODY:-}" "${ROUTE:-false}"; '
+	'echo "rc=$? reason=${PIPELINE_WIP_HOLD_REASON} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT} cap=${PIPELINE_WIP_HOLD_CAP}"')
+
+
+def _wip_calls(result: subprocess.CompletedProcess) -> list[str]:
+	return [line for line in result.stdout.split("CALLS_BEGIN")[1].splitlines() if line.strip()]
+
+
+def test_wip_cap_default_is_five_in_source_repo_and_off_elsewhere() -> None:
+	result = _run_helper('pipeline_wip_cap_value shubhodeep1/coding-workflows; pipeline_wip_cap_value owner/repo; '
+		'PIPELINE_WIP_CAP=" 07 " pipeline_wip_cap_value owner/repo; PIPELINE_WIP_CAP=0 pipeline_wip_cap_value shubhodeep1/coding-workflows; '
+		'PIPELINE_WIP_CAP=many pipeline_wip_cap_value shubhodeep1/coding-workflows')
+	assert result.stdout.split("CALLS_BEGIN")[0].split() == ["5", "0", "7", "0", "0"]
+	assert "::warning::PIPELINE_WIP_CAP has an invalid value" in result.stderr
+
+
+def test_wip_cap_off_reads_nothing() -> None:
+	result = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2, 3), env={"PIPELINE_WIP_CAP": "0"})
+	assert "rc=1 reason=disabled" in result.stdout
+	assert "PIPELINE_WIP_CAP outcome=skipped issue=123 in_flight=unknown cap=0 reason=disabled" in result.stdout
+	assert _wip_calls(result) == []
+
+
+def test_wip_cap_holds_at_the_cap_from_pulls_alone() -> None:
+	result = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2))
+	assert "rc=0 reason=cap_reached in_flight=2 cap=2" in result.stdout
+	assert "PIPELINE_WIP_CAP outcome=held issue=123 in_flight=2 cap=2 reason=cap_reached" in result.stdout
+	calls = _wip_calls(result)
+	assert calls == ["api repos/owner/repo/pulls?state=open&per_page=100"], calls
+
+
+def test_wip_cap_counts_implementing_issues_without_a_pull_request() -> None:
+	implementing = [{"number": 7}, {"number": 1}, {"number": 9002, "pull_request": {}}]
+	held = _wip_helper(WIP_CHECK, pulls=_pulls(1), implementing=implementing)
+	assert "rc=0 reason=cap_reached in_flight=2 cap=2" in held.stdout
+	assert len(_wip_calls(held)) == 2
+	free = _wip_helper(WIP_CHECK, pulls=_pulls(1), implementing=[{"number": 1}])
+	assert "rc=1 reason=slot_free in_flight=1 cap=2" in free.stdout
+
+
+def test_wip_cap_ignores_other_heads_and_forks() -> None:
+	extra = [{"number": 1, "head": {"ref": "claude/work", "repo": {"full_name": "owner/repo"}}},
+		{"number": 2, "head": {"ref": "ai/issue-55", "repo": {"full_name": "fork/repo"}}},
+		{"number": 3, "head": {"ref": "ai/issue-5x", "repo": {"full_name": "owner/repo"}}},
+		{"number": 4, "head": {"ref": "sync/main-into-stable", "repo": None}}]
+	result = _wip_helper(WIP_CHECK, pulls=_pulls(1, extra=extra))
+	assert "rc=1 reason=slot_free in_flight=1 cap=2" in result.stdout
+
+
+def test_wip_cap_never_holds_work_already_in_flight() -> None:
+	by_pull = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2, 123))
+	assert "rc=1 reason=already_in_flight in_flight=3 cap=2" in by_pull.stdout
+	by_label = _wip_helper(WIP_CHECK, pulls=_pulls(1), implementing=[{"number": 123}, {"number": 8}],
+		env={"PIPELINE_WIP_CAP": "3"})
+	assert "rc=1 reason=already_in_flight" in by_label.stdout
+
+
+def test_wip_cap_priority_classes_are_never_held() -> None:
+	full = _pulls(1, 2, 3)
+	heal = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:workflow-heal"]', "BODY": RED_MAIN_HEAL_BODY})
+	assert "rc=1 reason=priority_exempt" in heal.stdout and _wip_calls(heal) == []
+	release = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:comprehensive-test-pending"]'})
+	assert "rc=1 reason=priority_exempt" in release.stdout
+	route = _wip_helper(WIP_CHECK, pulls=full, env={"ROUTE": "true"})
+	assert "rc=1 reason=priority_exempt" in route.stdout
+	custom = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["hotfix"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": "x, hotfix"})
+	assert "rc=1 reason=priority_exempt" in custom.stdout
+	# An ordinary heal issue, a quoted marker and an unlabelled marker are held.
+	for labels, body in (('["ai:workflow-heal"]', "<!-- workflow-failure-heal:fp=abc -->\n\ntext"),
+		('["ai:workflow-heal"]', "intro\n<!-- workflow-failure-heal:red-main-group=" + "a" * 64 + " -->"),
+		('["ai:awaiting-approval"]', RED_MAIN_HEAL_BODY)):
+		held = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": labels, "BODY": body})
+		assert "rc=0 reason=cap_reached" in held.stdout, (labels, body)
+
+
+def test_wip_cap_fails_open_on_every_read_error() -> None:
+	for env, pulls, implementing in (({"PULLS_FAIL": "true"}, _pulls(1, 2), []),
+		({"IMPLEMENTING_FAIL": "true"}, _pulls(1), []),
+		({}, {"message": "bad"}, []),
+		({}, _pulls(1), {"message": "bad"}),
+		({}, _pulls(*range(1, 101)), [])):
+		result = _wip_helper(WIP_CHECK, pulls=pulls, implementing=implementing, env=env)
+		assert "rc=1 reason=in_flight_lookup_failed" in result.stdout, (env, result.stdout)
+	invalid = _wip_helper('pipeline_wip_cap_hold_check "own er/repo" 123 "[]"; echo "rc=$? reason=${PIPELINE_WIP_HOLD_REASON}"',
+		pulls=_pulls(1, 2))
+	assert "rc=1 reason=input_invalid" in invalid.stdout and _wip_calls(invalid) == []
+
+
+def test_wip_cap_one_read_per_process_and_one_slot_per_approval() -> None:
+	snippet = ('for n in 201 202 203; do if pipeline_wip_cap_hold_check owner/repo "${n}" "[]"; then echo "held[${n}]"; '
+		'else echo "pass[${n}]"; pipeline_wip_cap_note_start "${n}"; fi; done; pipeline_wip_cap_note_start 201; '
+		'echo "set=${PIPELINE_WIP_IN_FLIGHT_CACHE}"')
+	result = _wip_helper(snippet, pulls=_pulls(1), implementing=[], env={"PIPELINE_WIP_CAP": "3"})
+	assert "pass[201]" in result.stdout and "pass[202]" in result.stdout and "held[203]" in result.stdout
+	assert "set=[1,201,202]" in result.stdout
+	assert len(_wip_calls(result)) == 2
+
+
+def test_wip_cap_note_start_is_a_no_op_without_a_read() -> None:
+	result = _run_helper('pipeline_wip_cap_note_start 5; pipeline_wip_cap_note_start x; echo "set=[${PIPELINE_WIP_IN_FLIGHT_CACHE}] rc=$?"')
+	assert "set=[] rc=0" in result.stdout
+
+
+def test_wip_cap_step_holds_the_approval_and_comments_once() -> None:
+	env = {"PIPELINE_WIP_CAP": "2", "PULLS_RESPONSE": json.dumps(_pulls(1, 2))}
+	result = _run_step(extra_env=env)
+	assert result["approvals"] == [], result
+	assert "auto_approve_hold_reason=pipeline_wip_cap" in result["output"]
+	assert "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=pipeline_wip_cap outcome=defer issue=123" in result["stdout"]
+	assert "work-in-progress cap" in result["summary"]
+	holds = [entry for entry in result["posts"] if WIP_MARKER in entry]
+	assert len(holds) == 1 and "cap 2" in holds[0]
+	repeat = _run_step(extra_env=env, comments=[{"id": 5, "created_at": "2026-12-02T00:00:00Z",
+		"author_association": "OWNER", "user": {"login": "maintainer"}, "body": "held\n\n" + WIP_MARKER}])
+	assert repeat["approvals"] == [] and [entry for entry in repeat["posts"] if WIP_MARKER in entry] == []
+
+
+def test_wip_cap_step_approves_with_a_free_slot_when_off_and_without_the_staged_helper() -> None:
+	free = _run_step(extra_env={"PIPELINE_WIP_CAP": "2", "PULLS_RESPONSE": json.dumps(_pulls(1))})
+	assert len(free["approvals"]) == 1 and "reason=slot_free" in free["stdout"]
+	off = _run_step(extra_env={"PULLS_RESPONSE": json.dumps(_pulls(1, 2, 3))})
+	assert len(off["approvals"]) == 1 and "reason=disabled" in off["stdout"]
+	unstaged = _run_step(staged=False, extra_env={"PIPELINE_WIP_CAP": "2", "PULLS_RESPONSE": json.dumps(_pulls(1, 2))})
+	assert len(unstaged["approvals"]) == 1 and "PIPELINE_WIP_CAP outcome" not in unstaged["stdout"]
+
+
+def test_wip_cap_step_red_base_hold_runs_first() -> None:
+	result = _run_step(runs=RED_RUNS, heal=[_heal_issue()],
+		extra_env={"PIPELINE_WIP_CAP": "2", "PULLS_RESPONSE": json.dumps(_pulls(1, 2))})
+	assert "auto_approve_hold_reason=base_ci_red" in result["output"]
+	assert "PIPELINE_WIP_CAP outcome" not in result["stdout"]
+
+
+def _run_poller_wip_gate(snippet: str, *, pulls: list, details: dict, env: dict | None = None, helper_mode: str = "copy") -> dict:
+	poller = POLLER.read_text(encoding="utf-8")
+	functions = "\n".join(_extract_bash_function(poller, signature)
+		for signature in (*POLLER_GATE_SIGNATURES, "_plan_wip_cap_gate()\n{"))
+	with tempfile.TemporaryDirectory() as workdir:
+		tmp = Path(workdir)
+		scripts = tmp / "scripts"
+		scripts.mkdir()
+		(scripts / "poller_fns.sh").write_text('declare -gA RED_BASE_HEALTH_CACHE=()\n_RED_BASE_GATE_HELPER_STATE=""\n'
+			+ functions, encoding="utf-8")
+		if helper_mode == "copy":
+			shutil.copy(HELPER, scripts / "plan_base_ci_gate.sh")
+		elif helper_mode == "old":
+			(scripts / "plan_base_ci_gate.sh").write_text(
+				"red_base_approval_hold_check() { return 1; }\n_red_base_hold_flag_on() { return 0; }\n_red_base_hold_log() { :; }\n",
+				encoding="utf-8")
+		call_log = tmp / "calls"
+		script = ("set -euo pipefail\n" + GH_STUB + f'source "{scripts / "poller_fns.sh"}"\n'
+			+ 'gate() { if _plan_wip_cap_gate "$1" "${DETAILS}" ai:awaiting-approval; then echo "rc[$1]=0"; '
+			+ 'pipeline_wip_cap_note_start "$1" 2>/dev/null || true; else echo "rc[$1]=1"; fi; }\n' + snippet + "\n")
+		run_env = os.environ.copy()
+		for name in ("BASH_ENV", "ENV", "PIPELINE_WIP_CAP", "PIPELINE_WIP_CAP_EXEMPT_LABELS"):
+			run_env.pop(name, None)
+		run_env.update({"CALL_LOG": str(call_log), "POST_LOG": str(tmp / "posts"), "PULLS_RESPONSE": json.dumps(pulls),
+			"DETAILS": json.dumps(details), "GITHUB_REPOSITORY": "owner/repo", "PLAN_BASE_CI_GATE_STAGED": "true",
+			"PIPELINE_WIP_CAP": "2"})
+		run_env.update(env or {})
+		result = subprocess.run(["bash", "-c", script], env=run_env, text=True, capture_output=True, check=True)
+		return {"stdout": result.stdout, "calls": call_log.read_text(encoding="utf-8").splitlines() if call_log.exists() else []}
+
+
+def test_poller_wip_gate_holds_releases_in_order_and_reads_once() -> None:
+	details = {"601": {"labels": ["ai:awaiting-approval"], "body": "x"},
+		"602": {"labels": [{"name": "ai:awaiting-approval"}], "body": "y"},
+		"603": {"labels": ["ai:workflow-heal"], "body": RED_MAIN_HEAL_BODY},
+		"604": {"labels": ["ai:awaiting-approval"]}}
+	result = _run_poller_wip_gate("gate 601\ngate 602\ngate 603\ngate 604", pulls=_pulls(1), details=details)
+	out = result["stdout"]
+	assert "rc[601]=0" in out and "rc[602]=1" in out and "rc[603]=0" in out and "rc[604]=1" in out
+	assert ("AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=pipeline_wip_cap outcome=hold issue=602 "
+		"in_flight=2 cap=2") in out
+	assert "STALL_SKIP issue=602 reason=pipeline_wip_cap_hold phase=ai:awaiting-approval action=none" in out
+	assert len([call for call in result["calls"] if "/pulls?" in call]) == 1
+	assert len([call for call in result["calls"] if "labels=ai:implementing" in call]) == 1
+
+
+def test_poller_wip_gate_fails_open_without_a_usable_helper() -> None:
+	details = {"601": {"labels": ["ai:awaiting-approval"]}}
+	for mode in ("missing", "old"):
+		result = _run_poller_wip_gate("gate 601", pulls=_pulls(1, 2, 3), details=details, helper_mode=mode)
+		assert "rc[601]=0" in result["stdout"], mode
+		assert result["calls"] == []
+
+
+def test_wip_cap_wiring() -> None:
+	poller = POLLER.read_text(encoding="utf-8")
+	gate = _extract_bash_function(poller, "_plan_auto_approval_gate()\n{")
+	wip_check = ('if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}"; then\n    return 1\n  fi')
+	assert wip_check in gate
+	assert gate.index("_plan_red_base_gate \"${issue_num}\"") < gate.index(wip_check) < gate.index("unblock_trusted_login")
+	note = ('pipeline_wip_cap_note_start "${issue_num}"\n  fi\n  if [ "${gate_decision}" = "approve" ]; then\n    return 0')
+	assert gate.count(note) == 1 and gate.count("\n    return 0\n") == 1
+	assert 'PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"' in poller
+	assert 'PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending}"' in poller
+	cap_env = "PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}"
+	labels_env = "PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
+	poll_workflow = POLL_WF.read_text(encoding="utf-8")
+	assert poll_workflow.count(cap_env) == 5 and poll_workflow.count(labels_env) == 5
+	env = _step("Auto-approve clear plan")["env"]
+	assert env["PIPELINE_WIP_CAP"] == "${{ vars.PIPELINE_WIP_CAP || '' }}"
+	assert env["PIPELINE_WIP_CAP_EXEMPT_LABELS"] == "${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
+	run = _step("Auto-approve clear plan")["run"]
+	assert run.index("red_base_approval_hold_comment") < run.index("pipeline_wip_cap_hold_check") < run.index("sleep 3")
+	notify = _step("Telegram plan notification")["run"]
+	assert 'elif [ "${PLAN_AUTO_APPROVE_HOLD_REASON:-}" = "pipeline_wip_cap" ]; then' in notify
 
 if __name__ == "__main__":
 	import pytest

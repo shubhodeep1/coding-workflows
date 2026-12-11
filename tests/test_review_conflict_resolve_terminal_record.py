@@ -32,7 +32,10 @@ RECORD_KEYS = [
 	"rc",
 	"fp_violations",
 	"markers",
+	"fp_tier",
+	"integration_sync",
 ]
+FP_TIERS = ["strict", "ratio", "count_only", "warn_only"]
 CLASS_TOKENS = ["timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "other"]
 HELPERS = [
 	"_resolver_terminal_now_ms",
@@ -147,7 +150,13 @@ def _run(tmp_path: Path, body: str, env: dict | None = None) -> subprocess.Compl
 	program += "trap _resolver_exit_trap EXIT\n" + body
 	script = tmp_path / "run.sh"
 	script.write_text(program, encoding="utf-8")
-	run_env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "PR_NUMBER")}
+	run_env = {k: v for k, v in os.environ.items() if k not in (
+		"GITHUB_RUN_ID",
+		"GITHUB_RUN_ATTEMPT",
+		"PR_NUMBER",
+		"IS_INTEGRATION_SYNC",
+		"RESOLVER_FP_VERIFICATION_TIER",
+	)}
 	run_env.update(env or {})
 	return subprocess.run(["bash", str(script)], capture_output=True, text=True, env=run_env)
 
@@ -288,3 +297,69 @@ def test_attempt_begin_clears_stale_counts(tmp_path):
 	fields = _fields(_records(proc.stdout)[0])
 	assert fields["fp_violations"] == "0"
 	assert fields["markers"] == "unknown"
+
+
+# wfopt-2026-11-28-2: fp_tier and integration_sync are appended at the end.
+
+
+def test_new_fields_appended_at_end_in_order():
+	body = _function("_resolver_terminal_emit_record")
+	fmt = re.search(r"printf 'RESOLVER_TERMINAL ([^']*)\\n'", body)
+	assert fmt
+	assert fmt.group(1).endswith(" markers=%s fp_tier=%s integration_sync=%s")
+	assert '"${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}"' in body
+	assert "${RESOLVER_FP_VERIFICATION_TIER:-strict}" in body
+	assert "${IS_INTEGRATION_SYNC:-false}" in body
+
+
+def test_unset_tier_and_integration_sync_default(tmp_path):
+	proc = _run(tmp_path, "exit 1\n")
+	assert proc.returncode == 1
+	fields = _fields(_records(proc.stdout)[0])
+	assert list(fields)[-2:] == ["fp_tier", "integration_sync"]
+	assert fields["fp_tier"] == "strict"
+	assert fields["integration_sync"] == "false"
+
+
+def test_empty_tier_defaults_to_strict(tmp_path):
+	proc = _run(tmp_path, "exit 1\n", env={"RESOLVER_FP_VERIFICATION_TIER": ""})
+	assert _fields(_records(proc.stdout)[0])["fp_tier"] == "strict"
+
+
+@pytest.mark.parametrize("tier", ["bogus value", "strict exit_class=ok", "../ratio", "STRICT"])
+def test_garbage_tier_is_unknown_without_token_injection(tmp_path, tier):
+	proc = _run(tmp_path, f"RESOLVER_FP_VERIFICATION_TIER='{tier}'\nexit 1\n")
+	assert proc.returncode == 1
+	recs = _records(proc.stdout)
+	assert len(recs) == 1
+	fields = _fields(recs[0])
+	assert list(fields) == RECORD_KEYS
+	assert fields["fp_tier"] == "unknown"
+	assert fields["exit_class"] == "other"
+	assert "/" not in recs[0]
+
+
+@pytest.mark.parametrize("tier", FP_TIERS)
+def test_valid_tier_is_reported(tmp_path, tier):
+	proc = _run(tmp_path, f'RESOLVER_FP_VERIFICATION_TIER="{tier}"\nexit 1\n')
+	assert _fields(_records(proc.stdout)[0])["fp_tier"] == tier
+
+
+@pytest.mark.parametrize(("value", "expected"), [("true", "true"), ("yes", "false"), ("false", "false"), ("TRUE", "false"), ("", "false")])
+def test_integration_sync_normalised(tmp_path, value, expected):
+	proc = _run(tmp_path, "exit 1\n", env={"IS_INTEGRATION_SYNC": value})
+	assert _fields(_records(proc.stdout)[0])["integration_sync"] == expected
+
+
+def test_custom_tier_preserves_rc_and_dispatch(tmp_path):
+	proc = _run(
+		tmp_path,
+		'RESOLVER_FP_VERIFICATION_TIER="count_only"\nexit 6\n',
+		env={"IS_INTEGRATION_SYNC": "true"},
+	)
+	assert proc.returncode == 6
+	fields = _fields(_records(proc.stdout)[0])
+	assert fields["rc"] == "6"
+	assert fields["fp_tier"] == "count_only"
+	assert fields["integration_sync"] == "true"
+	assert "DISPATCH" in proc.stdout

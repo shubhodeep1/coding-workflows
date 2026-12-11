@@ -50,6 +50,11 @@ pr_mergeable=""
 pr_mergeable_state=""
 pr_head_sha_gate=""
 pr_head_repo_gate=""
+# Draft flag from the same PR read (#10489 activation-log fast path). Only
+# the JSON literal false counts as not a draft; anything else stays "true".
+# The PR-read filter keeps a boolean as is: jq's `//` would turn false into
+# null and mark every PR as a draft.
+pr_draft_gate="true"
 review_checkout_sha=""
 pr_base_ref_gate=""
 # Base commit SHA from the same PR read; feeds the clean same-head skip and
@@ -130,7 +135,7 @@ if [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   _pr_gate_rc=0
   _pr_gate_err="$(mktemp "${RUNNER_TEMP:-/tmp}/pr_gate_err.XXXXXX")"
   _pr_gate="$(gh_api_retry "repos/${REPOSITORY}/pulls/${PR_NUMBER}" \
-    --jq '{state: (.state // ""), merged: (.merged // false), head_ref: (.head.ref // ""), base_ref: (.base.ref // ""), base_sha: (.base.sha // ""), head_repo: (.head.repo.full_name // ""), head_sha: (.head.sha // ""), auto_merge_enabled: (if has("auto_merge") then (.auto_merge != null) else null end), updated_at: (.updated_at // ""), labels: ((.labels // []) | map(.name)), additions: (.additions // 0), deletions: (.deletions // 0), changed_files: .changed_files, mergeable: (if (.mergeable == null) then "" else (.mergeable | tostring) end), mergeable_state: (.mergeable_state // ""), title: (.title // ""), body: (.body // ""), author: (.user.login // "")}' 2>"${_pr_gate_err}")" || _pr_gate_rc=$?
+    --jq '{state: (.state // ""), merged: (.merged // false), head_ref: (.head.ref // ""), base_ref: (.base.ref // ""), base_sha: (.base.sha // ""), head_repo: (.head.repo.full_name // ""), draft: (.draft | if type == "boolean" then . else null end), head_sha: (.head.sha // ""), auto_merge_enabled: (if has("auto_merge") then (.auto_merge != null) else null end), updated_at: (.updated_at // ""), labels: ((.labels // []) | map(.name)), additions: (.additions // 0), deletions: (.deletions // 0), changed_files: .changed_files, mergeable: (if (.mergeable == null) then "" else (.mergeable | tostring) end), mergeable_state: (.mergeable_state // ""), title: (.title // ""), body: (.body // ""), author: (.user.login // "")}' 2>"${_pr_gate_err}")" || _pr_gate_rc=$?
   cat "${_pr_gate_err}" >&2 2>/dev/null || true
   _pr_gate_not_found=false
   if grep -q 'GH_API_RETRY outcome=permanent .*status=404 ' "${_pr_gate_err}" 2>/dev/null; then _pr_gate_not_found=true; fi
@@ -153,6 +158,7 @@ if [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
     pr_head_sha_gate="$(printf '%s' "${_pr_gate}" | jq -r '.head_sha // ""' 2>/dev/null || echo "")"
     pr_auto_merge_enabled="$(printf '%s' "${_pr_gate}" | jq -r 'if .auto_merge_enabled == null then "" else (.auto_merge_enabled | tostring) end' 2>/dev/null || echo "")"
     pr_head_repo_gate="${pr_head_repo}"
+    pr_draft_gate="$(printf '%s' "${_pr_gate}" | jq -r 'if .draft == false then "false" else "true" end' 2>/dev/null || echo "true")"
     pr_base_ref_gate="$(printf '%s' "${_pr_gate}" | jq -r '.base_ref // ""' 2>/dev/null || echo "")"
     pr_base_sha_gate="$(printf '%s' "${_pr_gate}" | jq -r '.base_sha // ""' 2>/dev/null | tr 'A-F' 'a-f' || echo "")"
     [[ "${pr_base_sha_gate}" =~ ^[0-9a-f]{40}$ ]] || pr_base_sha_gate=""
@@ -662,6 +668,65 @@ PY
   fi
 fi
 
+# ----- Clean security pass route (issue #10516) -----
+# The clean single-issue security pass
+# re-dispatches this workflow "to merge this head". When the newest trusted
+# pass marker for the head is status=clean, no trusted findings / failed
+# marker for it is newer than the clean review marker, and every other
+# invalidator of the clean same-head skip below still lets the head skip,
+# the run does not re-run the
+# panel and editor: it logs AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=skip
+# reason=security_pass_clean_same_head and goes to deterministic-skip-merge
+# (deterministic_skip=true, with the security-pass skip output on). That job's pass
+# re-reads the clean marker, returns hold=false without starting another
+# audit, posts ai-review/head-gate success and merges. A route block from
+# gate_security_pass_clean_route_block keeps today's full review. Switch
+# REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED (default true): only
+# empty or true routes; false restores the re-arm; any other value warns and
+# counts as off.
+clean_same_head_security_pass_route="false"
+gate_security_pass_clean_skip_switch="$(printf '%s' "${REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+case "${gate_security_pass_clean_skip_switch}" in
+  ''|true) gate_security_pass_clean_skip_switch="true" ;;
+  false) ;;
+  *)
+    echo "::warning::REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED has an unrecognised value; a clean security pass re-arms the review as before. Use true or false."
+    gate_security_pass_clean_skip_switch="false"
+    ;;
+esac
+# Prints the first reason the clean-security-pass route cannot take the
+# deterministic-skip merge, or nothing. Reads only variables the gate
+# already holds (no API call, CLAUDE.md §14). Same tests as
+# gate_freshness_sync_fast_path and gate_final_ci_now_green_merge_route; the
+# skip job must be able to re-run the pass, or the head keeps the review.
+gate_security_pass_clean_route_block()
+{
+  # pr_title_cached, not raw PR_TITLE: the clean security pass dispatches
+  # with only pr_number, so PR_TITLE is empty on this path (line 465 alike).
+  if printf '%s' "${pr_title_cached:-}" | grep -Fq "[force-review]" || [[ ",${pr_labels:-}," == *,force-review,* ]]; then
+    echo "force_review"
+  # claude_branch_review and conflict mirror gate_final_ci_now_green_merge_route;
+  # defensive only, the clean same-head check needs a PR number and mergeable=true.
+  elif [ "${CLAUDE_BRANCH_REVIEW:-false}" = "true" ]; then
+    echo "claude_branch_review"
+  elif [ "${pr_mergeable:-}" = "false" ] || [ "${pr_mergeable_state:-}" = "dirty" ]; then
+    echo "conflict"
+  elif [ "${pr_head_ref:-}" = "ai-sync/stable" ]; then
+    # The #7128 managed sync check is not reached on this path.
+    echo "workflow_sync_head"
+  elif ! { [ "${SINGLE_ISSUE_SECURITY_PASS_ENABLED:-false}" != "false" ] \
+    && [ -n "${DEFAULT_BRANCH:-}" ] && [ "${pr_base_ref:-}" = "${DEFAULT_BRANCH}" ] \
+    && [ "${pr_head_repo:-}" = "${REPOSITORY:-}" ] \
+    && ! [[ "${pr_head_ref:-}" =~ ${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-} ]] \
+    && [[ ",${pr_labels:-}," != *,e2e-smoke-test,* ]]; }; then
+    echo "security_pass_not_eligible"
+  elif [ "${AUTOFIX_SKIP_RUNS_SECURITY_PASS:-false}" != "true" ]; then
+    echo "skip_job_pass_off"
+  elif [[ ",${pr_labels:-}," == *,ai:security-pass-failed,* ]]; then
+    echo "security_pass_failed"
+  fi
+}
+
 # ----- Clean same-head skip (issue #8952) -----
 # A full review whose editor ended with "Change status: not-edited" and
 # committed nothing ends its "AI autofix editor summary" comment with
@@ -679,7 +744,10 @@ fi
 # SHA, mergeable != true, force_rb_judge, a post_sync_test_repair
 # dispatch, a retargeted base, a comment with no valid created_at, a
 # trusted freshness-ci-failed marker for the head, a newer trusted
-# single-issue security-pass result (clean/findings/failed) for the head,
+# single-issue security-pass result (clean/findings/failed) for the head
+# (a clean result re-arms only with
+# REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED=false, see the
+# clean security pass route above),
 # a final-CI hand-back marker for the head (pipeline login or
 # github-actions[bot]) at or after the clean marker, the review-blocked
 # judge's final-CI repair request for the head at or after it (#10063),
@@ -730,7 +798,7 @@ if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
       echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=comments_api_error pr=${PR_NUMBER} head_sha=${clean_head_log}"
     else
       clean_decision=""
-      if ! clean_decision="$(CLEAN_MARKER_COMMENTS_FILE="${gate_marker_comments_file}" GATE_HEAD_SHA="${pr_head_sha_gate}" GATE_BASE_SHA="${pr_base_sha_gate}" GATE_SUPPORT_SHA="${REVIEW_SUPPORT_SHA:-}" GATE_PR_NUMBER="${PR_NUMBER}" GATE_MARKER_AUTHOR_LOGIN="${gate_marker_author_login}" python3 - <<'PY'
+      if ! clean_decision="$(CLEAN_MARKER_COMMENTS_FILE="${gate_marker_comments_file}" GATE_HEAD_SHA="${pr_head_sha_gate}" GATE_BASE_SHA="${pr_base_sha_gate}" GATE_SUPPORT_SHA="${REVIEW_SUPPORT_SHA:-}" GATE_PR_NUMBER="${PR_NUMBER}" GATE_MARKER_AUTHOR_LOGIN="${gate_marker_author_login}" GATE_SECURITY_PASS_CLEAN_SKIP="${gate_security_pass_clean_skip_switch}" python3 - <<'PY'
 # Decide whether the newest trusted review-autofix-clean:v1 marker lets the
 # gate skip a repeat review of the current head (issue #8952).
 # Output is KEY=VALUE lines consumed by the shell below; every value is
@@ -767,9 +835,19 @@ FAILURE_TOKENS = (
 # A single-issue security-pass result for this head re-dispatches the review
 # with only pr_number (scripts/review_single_issue_security_pass.sh); that run
 # must merge or start the next cycle, so a newer result re-arms the review.
+# Exception (issue #10516, switch GATE_SECURITY_PASS_CLEAN_SKIP from
+# REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED): when the newest
+# trusted pass marker for this head is status=clean and no trusted
+# findings / failed marker for it is newer than the clean review marker, the
+# head stays a candidate with security_pass_clean=true and the shell routes
+# it to the deterministic-skip merge instead of re-running the panel.
 security_pass_re = re.compile(
     r"<!-- ai:single-issue-security-pass:v1 status=(?:clean|findings|failed) head=" + re.escape(head_sha) + r" cycle=[1-9][0-9]* -->\s*$"
 )
+security_pass_status_re = re.compile(
+    r"<!-- ai:single-issue-security-pass:v1 status=(pending|clean|findings|failed) head=" + re.escape(head_sha) + r" cycle=[1-9][0-9]* -->\s*$"
+)
+security_pass_clean_skip = (os.environ.get("GATE_SECURITY_PASS_CLEAN_SKIP") or "").strip().lower() == "true"
 TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
 freshness_re = re.compile(
     "<!-- ai:freshness-ci-failed:v1 pr=" + re.escape(pr_number) + " head=" + re.escape(head_sha) + r" -->\s*$"
@@ -834,6 +912,7 @@ for comment in records:
 
 decision = "no_skip"
 reason = ""
+security_pass_clean = False
 if latest is None:
     reason = "no_marker"
 elif latest_fields.group(2) != base_sha:
@@ -845,6 +924,23 @@ else:
     latest_key = sort_key(latest)
     trusted = [c for c in records if str(c.get("author_login") or "").strip().lower() == marker_author]
     newer = [c for c in records if c is not latest and sort_key(c) >= latest_key]
+    if security_pass_clean_skip:
+        # Trusted pass markers for this head, last line only (issue #10516).
+        pass_markers = []
+        for c in trusted:
+            body = c.get("body")
+            match = security_pass_status_re.search(body) if isinstance(body, str) else None
+            if match is not None:
+                pass_markers.append((c, match.group(1)))
+        newest_pass = max(pass_markers, key=lambda item: sort_key(item[0]), default=None)
+        newer_ids = {id(c) for c in newer}
+        newer_statuses = {status for c, status in pass_markers if id(c) in newer_ids}
+        security_pass_clean = (
+            newest_pass is not None
+            and newest_pass[1] == "clean"
+            and "clean" in newer_statuses
+            and not (newer_statuses & {"findings", "failed"})
+        )
     if not TIME_RE.match(str(latest.get("created_at") or "")) or any(
         not TIME_RE.match(str(c.get("created_at") or "")) for c in records if c is not latest
     ):
@@ -857,7 +953,7 @@ else:
         reason = "final_ci_failed"
     elif any(isinstance(c.get("body"), str) and final_ci_request_re.search(c["body"]) and final_ci_trusted(c) for c in newer):
         reason = "final_ci_repair_request"
-    elif any(
+    elif not security_pass_clean and any(
         isinstance(c.get("body"), str) and security_pass_re.search(c["body"])
         for c in newer
         if str(c.get("author_login") or "").strip().lower() == marker_author
@@ -886,6 +982,7 @@ print(f"marker_created_at={clean(latest.get('created_at') if latest else '', r'[
 print(f"matching_markers={matching}")
 print(f"untrusted_markers={untrusted}")
 print(f"malformed_markers={malformed}")
+print(f"security_pass_clean={'true' if security_pass_clean and decision == 'candidate' else 'false'}")
 PY
       )"; then
         clean_decision=""
@@ -930,6 +1027,21 @@ PY
         fi
         if [ -n "${clean_reviews_error}" ]; then
           echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=${clean_reviews_error} pr=${PR_NUMBER} head_sha=${clean_head_log}"
+        elif [ "${clean_outcome}" = "candidate" ] && [ "$(clean_field security_pass_clean)" = "true" ]; then
+          # Issue #10516: the clean security pass re-dispatched this run to
+          # merge the head; route it to deterministic-skip-merge (applied
+          # after the deterministic-skip initialisation below).
+          clean_route_block="$(gate_security_pass_clean_route_block)"
+          if [ -n "${clean_route_block}" ]; then
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=newer_security_pass_result pr=${PR_NUMBER} head_sha=${clean_head_log} ${clean_counts} route_block=${clean_route_block}"
+          else
+            SHOULD_RUN="false"
+            SKIP_REASON="security_pass_clean_same_head"
+            GATE_SKIP_RECORDED="true"
+            clean_same_head_security_pass_route="true"
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=skip reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id} ${clean_counts}"
+            echo "AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
+          fi
         elif [ "${clean_outcome}" = "candidate" ]; then
           SHOULD_RUN="false"
           SKIP_REASON="clean_same_head"
@@ -1001,8 +1113,9 @@ if [ "${SHOULD_RUN}" = "true" ] \
   && [ "${FINGERPRINT_CAP_SUPPORT_VERIFIED:-false}" = "true" ] \
   && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   # force_rb_judge runs enter even with the cap disabled: they never
-  # evaluate the cap, only the host-only conflict skip below (#6743),
-  # which has its own kill switch.
+  # evaluate the cap, only the conflict skip below. Its host-only outcome
+  # (#6743) has its own kill switch; the #10387 same-head count/reason
+  # forwarding and the provenance-park skip run whatever that switch says.
   fingerprint_cap_helper=""
   for fingerprint_cap_candidate in .codex-workflow-src/scripts/workflow_failure_heal.py; do
     if [ -f "${fingerprint_cap_candidate}" ] && grep -q 'autofix-identical-failure-count' "${fingerprint_cap_candidate}"; then
@@ -1018,9 +1131,7 @@ if [ "${SHOULD_RUN}" = "true" ] \
     # Anything unverifiable keeps the conflict steps.
     frj_skip_reason=""
     frj_marker_reason="none"
-    if [ "${REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED:-true}" = "false" ]; then
-      frj_skip_reason="disabled"
-    elif ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+    if ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
       frj_skip_reason="head_sha_unavailable"
     elif [ -z "${fingerprint_cap_helper}" ]; then
       frj_skip_reason="helper_missing"
@@ -1037,11 +1148,32 @@ if [ "${SHOULD_RUN}" = "true" ] \
         frj_count="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "count" { print $2 }' | tail -n 1)"
         frj_marker_reason="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "reason" { print $2 }' | tail -n 1)"
         frj_newest_reason="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "newest_reason" { print $2 }' | tail -n 1)"
+        # Issue #10387: the cap is bypassed here, but the resolver still
+        # reads the same-head count and reason (fingerprint_cap_count /
+        # fingerprint_cap_reason) to park a combined-resolution head whose
+        # pre-push gate is unverified a second time. Same fields the cap
+        # branch below exports; the fingerprint-cap job stays gated on
+        # fingerprint_cap, which this does not set. No extra API call.
+        if [[ "${frj_count}" =~ ^[0-9]+$ ]]; then
+          FINGERPRINT_CAP_COUNT="${frj_count}"
+          # Only a reason token reaches the gate output; malformed or empty
+          # helper output leaves it empty (the resolver's first-failure path).
+          FINGERPRINT_CAP_REASON=""
+          if [[ "${frj_marker_reason}" =~ ^[a-z][a-z0-9_]{0,80}$ ]]; then
+            FINGERPRINT_CAP_REASON="${frj_marker_reason}"
+          fi
+        fi
         [ -n "${frj_marker_reason}" ] || frj_marker_reason="none"
         if ! [[ "${frj_count}" =~ ^[0-9]+$ ]]; then
           frj_skip_reason="parse_error"
         elif [ "${frj_count}" -eq 0 ]; then
           frj_skip_reason="no_trusted_marker"
+        elif [ "${frj_marker_reason}" = "conflict_resolver_provenance_rejected" ] \
+          && [ "${frj_newest_reason}" = "conflict_resolver_provenance_rejected" ]; then
+          # Issue #10387: the resolver parked this head on a provenance
+          # failure; a stall-poller dispatch must not call its model again.
+          frj_skip_reason="provenance_rejected_marker"
+          FORCE_RB_JUDGE_CONFLICT_SKIP="true"
         elif [ "${frj_marker_reason}" != "conflict_resolver_sandbox_path_host_only" ]; then
           frj_skip_reason="reason_mismatch"
         elif [ "${frj_newest_reason}" != "conflict_resolver_sandbox_path_host_only" ]; then
@@ -1049,6 +1181,10 @@ if [ "${SHOULD_RUN}" = "true" ] \
           # the counter passes over) has another reason.
           frj_skip_reason="newest_reason_mismatch"
           frj_marker_reason="${frj_newest_reason:-none}"
+        elif [ "${REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED:-true}" = "false" ]; then
+          # Issue #10387: the #6743 switch turns off only this host-only
+          # outcome, not the lookup above that the resolver's park needs.
+          frj_skip_reason="disabled"
         else
           frj_skip_reason="host_only_marker"
           FORCE_RB_JUDGE_CONFLICT_SKIP="true"
@@ -1211,6 +1347,14 @@ DET_SKIP_REASON=""
 # Set when an eligible PR takes the skip with AUTOFIX_SKIP_RUNS_SECURITY_PASS
 # on; the skip job then runs the single-issue security pass (#8333).
 DET_SKIP_SECURITY_PASS_REQUIRED="false"
+# Issue #10516: a clean security pass on a clean-reviewed head goes to the
+# deterministic-skip merge; the skip job re-runs the pass (hold=false on the
+# clean marker, no new audit) before it posts the head gate and merges.
+if [ "${clean_same_head_security_pass_route}" = "true" ]; then
+  DETERMINISTIC_SKIP="true"
+  DET_SKIP_REASON="security_pass_clean_same_head"
+  DET_SKIP_SECURITY_PASS_REQUIRED="true"
+fi
 if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   FORCE_REVIEW="false"
   if [ "${pr_base_retargeted}" = "true" ]; then
@@ -2301,6 +2445,53 @@ if [ "${SHOULD_RUN}" = "true" ] && [ "${FINAL_CI_REPAIR}" != "true" ] && [ -z "$
 fi
 
 echo "should_run=${SHOULD_RUN}" >> "${GITHUB_OUTPUT}"
+# ----- Activation-log fast path input (#10489) -----
+# Hand the PR facts this script already holds (the PR read above and the
+# cached /files list) to review_head_gate.sh activation_log_fast_path through
+# a JSON file under RUNNER_TEMP; the helper makes every check and fails
+# closed. No API call here (CLAUDE.md §14): an uncached /files list is
+# written as null (reason=files_unavailable in the helper). Nothing is
+# written unless the verified helper runs, the PR is open, the switch
+# REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED (default true) is on, the
+# fingerprint cap did not fire, and the gate would review or skip the head.
+activation_log_input_path=""
+activation_log_switch="$(printf '%s' "${REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] && [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] \
+  && [ "${pr_state:-}" = "open" ] && [ "${activation_log_switch}" != "false" ] \
+  && [ "${FINGERPRINT_CAP:-}" != "true" ] \
+  && { [ "${SHOULD_RUN:-}" = "true" ] || [ "${DETERMINISTIC_SKIP:-}" = "true" ]; } \
+  && [ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}" ]; then
+  activation_log_files_arg="null"
+  if [ "${gate_pr_files_fetched:-}" = "true" ] && [ -n "${gate_pr_files_cache:-}" ] \
+    && printf '%s' "${gate_pr_files_cache:-}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    activation_log_files_arg="${gate_pr_files_cache:-}"
+  fi
+  activation_log_force_title="false"
+  if printf '%s' "${pr_title_cached:-}" | grep -Fq "[force-review]"; then
+    activation_log_force_title="true"
+  fi
+  activation_log_input_path="${RUNNER_TEMP}/review_gate_activation_log_${GITHUB_RUN_ID:-0}_${GITHUB_RUN_ATTEMPT:-0}.json"
+  if ! printf '%s' "${activation_log_files_arg}" | jq -c \
+    --arg pr "${PR_NUMBER:-}" --arg state "${pr_state:-}" --arg draft "${pr_draft_gate:-true}" \
+    --arg base_ref "${pr_base_ref:-}" --arg default_branch "${DEFAULT_BRANCH:-}" \
+    --arg base_retargeted "${pr_base_retargeted:-}" --arg head_repo "${pr_head_repo_gate:-}" \
+    --arg repo "${REPOSITORY:-}" --arg head_sha "${pr_head_sha_gate:-}" \
+    --arg changed_files "${pr_changed_files:-}" --arg labels "${pr_labels:-}" \
+    --arg mergeable "${pr_mergeable:-}" --arg mergeable_state "${pr_mergeable_state:-}" \
+    --arg force_title "${activation_log_force_title}" '
+      {pr: ($pr | tonumber), state: $state, draft: ($draft != "false"),
+        base_ref: $base_ref, default_branch: $default_branch, base_retargeted: $base_retargeted,
+        head_repo: $head_repo, repo: $repo, head_sha: $head_sha,
+        changed_files: (if ($changed_files | test("^[0-9]+$")) then ($changed_files | tonumber) else null end),
+        labels: ($labels | split(",") | map(select(. != ""))),
+        mergeable: $mergeable, mergeable_state: $mergeable_state,
+        force_review_title: ($force_title == "true"), files: .}' \
+    > "${activation_log_input_path}" 2>/dev/null; then
+    rm -f -- "${activation_log_input_path}" 2>/dev/null || true
+    activation_log_input_path=""
+  fi
+fi
+echo "activation_log_input_file=${activation_log_input_path}" >> "${GITHUB_OUTPUT}"
 echo "post_merge_dispatch=${POST_MERGE_DISPATCH}" >> "${GITHUB_OUTPUT}"
 echo "skip_reason=${SKIP_REASON}" >> "${GITHUB_OUTPUT}"
 echo "deterministic_skip=${DETERMINISTIC_SKIP}" >> "${GITHUB_OUTPUT}"

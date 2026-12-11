@@ -4,16 +4,68 @@
 # shim; kept byte-identical by tests/test_gh_call_counter.py.
 # Prints one line of GH_PAT_BUDGET end-line keys from the job's counter log:
 #   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>
-# Lines that do not match the shim's exact format are skipped. A missing or
+# Lines that do not match the shim's exact format are skipped; lines with or
+# without the trailing step=<id> field (issue #10567) both count. A missing or
 # unreadable log prints the three keys as `unknown`. Always exits 0.
+#
+# `--steps <job>` (issue #10567) prints one line instead:
+#   GH_PAT_STEP_CALLS job=<job> top=<step>:<n>,...
+# the top 5 steps by calls (ties by step name), lines without a step field
+# counted as `unknown`; `top=none` when no line matches, `top=unknown` for a
+# missing or unreadable log. <job> is sanitized like the shim's step field.
+# POSIX awk only (mawk has no asort). Always exits 0.
 _gcc_unknown='calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown'
 _gcc_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"
+if [ "${1:-}" = "--steps" ]; then
+	_gcc_job="${2:-}"
+	_gcc_job="${_gcc_job//[!A-Za-z0-9_-]/_}"
+	_gcc_job="${_gcc_job:0:64}"
+	[ -n "${_gcc_job}" ] || _gcc_job="unknown"
+	if [ ! -f "${_gcc_log}" ] || [ ! -r "${_gcc_log}" ]; then
+		printf 'GH_PAT_STEP_CALLS job=%s top=unknown\n' "${_gcc_job}"
+		exit 0
+	fi
+	_gcc_top="$(awk '
+		/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
+			s = "unknown"
+			if (NF >= 5) {
+				s = $5
+				sub(/^step=/, "", s)
+			}
+			n[s]++
+		}
+		END {
+			out = ""
+			for (r = 1; r <= 5; r++) {
+				best = ""
+				bc = 0
+				for (s in n) {
+					if (s in used) continue
+					if (n[s] > bc || (n[s] == bc && s < best)) {
+						best = s
+						bc = n[s]
+					}
+				}
+				if (bc == 0) break
+				used[best] = 1
+				out = out (out == "" ? "" : ",") best ":" bc
+			}
+			if (out == "") out = "none"
+			print out
+		}' "${_gcc_log}" 2>/dev/null)" || _gcc_top=""
+	case "${_gcc_top}" in
+		none|[A-Za-z0-9_-]*:[0-9]*) ;;
+		*) _gcc_top="unknown" ;;
+	esac
+	printf 'GH_PAT_STEP_CALLS job=%s top=%s\n' "${_gcc_job}" "${_gcc_top}"
+	exit 0
+fi
 if [ ! -f "${_gcc_log}" ] || [ ! -r "${_gcc_log}" ]; then
 	printf '%s\n' "${_gcc_unknown}"
 	exit 0
 fi
 _gcc_out="$(awk '
-	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)$/ {
+	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
 		calls++
 		if ($3 == "paginate=1") paginated++
 		sub(/^token=/, "", $4)

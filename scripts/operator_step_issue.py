@@ -305,6 +305,9 @@ MAX_FIELD = 2000
 MAX_UPSERT_ATTEMPTS = 3
 SOURCE_SHA_RE = re.compile(r"^<!-- ai:operator-step:source-sha=([0-9a-f]{40}) -->$")
 DONE_RE = re.compile(r"^<!-- ai:operator-step:done stable=([0-9a-f]{40}) -->$")
+# Issue #10612: an entry closed by `done` (a PR head, not a stable SHA).
+DONE_HEAD_RE = re.compile(r"^<!-- ai:operator-step:done head=([0-9a-f]{40}) reason=([a-z][a-z0-9_]{0,63}) -->$")
+DONE_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 GIT_ANCESTOR_TIMEOUT_SECS = 60
 INTRO = (
@@ -818,7 +821,7 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 		observed: tuple[str, list[str], str] | None = None
 		if key in unverified:
 			outcome = "unverified"
-		elif any(DONE_RE.match(line) or RESOLVED_RE.match(line) for line in lines):
+		elif any(DONE_RE.match(line) or DONE_HEAD_RE.match(line) or RESOLVED_RE.match(line) for line in lines):
 			outcome = "already_done"
 		elif not source_match:
 			outcome = "no_source_sha"
@@ -847,6 +850,69 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 		close_state = _close_tracker_when_done(repo, candidates[0], latest, set(result["ticked"]), login, _tick_close_log,
 			sorted(unverified))
 		result["closed"] = close_state["closed"]
+	return result
+
+
+def done(repo: str, key: str, head: str, reason: str, trusted_login: str | None = None) -> dict:
+	"""Mark one keyed entry done for a PR head (issue #10612).
+
+	`tick` and `resolve` need a source SHA that `stable` contains; a PR head is
+	never one after a squash merge, so the pre-merge `.claude` live-copy hold
+	closes its `claude-live-copy-pr-<n>` entry here. Reads the open tracker and
+	its comments once, takes the newest entry comment for <key> by the pipeline
+	login, and posts a new keyed comment with every `- [ ]` ticked plus
+	`<!-- ai:operator-step:done head=<sha> reason=<token> -->`, which `tick`,
+	`resolve` and the daily tick read as done. Outcomes: no_tracker, no_entry,
+	unverified, already_done, done. API: 1 identity read (unless
+	--trusted-login), 1 listing, 1 paginated comments read, at most 1 write.
+	"""
+	if not REPO_RE.match(repo):
+		raise UsageError(f"--repo must be OWNER/REPO, got {repo!r}")
+	if not KEY_RE.match(key):
+		raise UsageError(f"--key must be lower-case letters, digits and '-', got {key!r}")
+	if not isinstance(head, str) or not SHA_RE.match(head):
+		raise UsageError(f"--head must be 40 lower-case hex characters, got {head!r}")
+	if not isinstance(reason, str) or not DONE_REASON_RE.match(reason):
+		raise UsageError(f"--reason must be a lower-case token, got {reason!r}")
+	result: dict = {"issue": None, "key": key, "outcome": "no_tracker"}
+	login = (trusted_login or "").strip() or _gh(["api", "user", "--jq", ".login"]).strip()
+	if not login:
+		raise ApiError("operator-step done identity is unavailable")
+	listing = _gh(["api", f"repos/{repo}/issues?labels={LABEL}&state=open&per_page=30"])
+	try:
+		issues = json.loads(listing or "[]")
+	except ValueError as exc:
+		raise ApiError(f"unreadable issue list: {exc}") from exc
+	candidates = find_issues(issues)
+	if candidates:
+		number = candidates[0].get("number")
+		if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+			raise ApiError("unreadable issue list: operator-step tracker has no issue number")
+		result["issue"] = number
+		comments = load_entry_comments(repo, number)
+		latest = _authoritative_entry_comments(comments, login)
+		if key in set(_unverified_entry_keys(comments, latest)):
+			result["outcome"] = "unverified"
+		elif key not in latest:
+			result["outcome"] = "no_entry"
+		else:
+			body = str(latest[key].get("body") or "").replace("\r\n", "\n").rstrip()
+			lines = [line.strip() for line in body.split("\n")]
+			if any(DONE_RE.match(line) or DONE_HEAD_RE.match(line) or RESOLVED_RE.match(line) for line in lines):
+				result["outcome"] = "already_done"
+			else:
+				ticked = [
+					"- [x]" + line[len("- [ ]"):] if line.startswith("- [ ]") else line
+					for line in body.split("\n")
+				]
+				ticked += [
+					"",
+					f"<!-- ai:operator-step:done head={head} reason={reason} -->",
+					f"Done: the condition cleared on head `{head[:7]}` ({reason}); ticked by the pipeline.",
+				]
+				_gh(["api", f"repos/{repo}/issues/{number}/comments", "-f", "body=" + "\n".join(ticked)])
+				result["outcome"] = "done"
+	print(f"OPERATOR_STEP_DONE key={key} outcome={result['outcome']} head={head[:12]} reason={reason}", file=sys.stderr)
 	return result
 
 
@@ -1272,7 +1338,7 @@ def resolve(repo: str, trusted_login: str | None = None, max_compares: int = MAX
 		status = "-"
 		if key in unverified:
 			outcome = "unverified"
-		elif any(DONE_RE.match(line) or RESOLVED_RE.match(line) for line in lines) or not any(line.startswith("- [ ]") for line in raw_lines):
+		elif any(DONE_RE.match(line) or DONE_HEAD_RE.match(line) or RESOLVED_RE.match(line) for line in lines) or not any(line.startswith("- [ ]") for line in raw_lines):
 			outcome = "already_done"
 		elif not RELEASE_ENTRY_KEY_RE.match(key) or not _is_release_entry(body):
 			outcome = "not_release"
@@ -1932,6 +1998,12 @@ def main(argv: list[str] | None = None) -> int:
 	resolve_cmd = sub.add_parser("resolve")
 	resolve_cmd.add_argument("--repo", required=True)
 	resolve_cmd.add_argument("--trusted-login", default="")
+	done_cmd = sub.add_parser("done")
+	done_cmd.add_argument("--repo", required=True)
+	done_cmd.add_argument("--key", required=True)
+	done_cmd.add_argument("--head", required=True)
+	done_cmd.add_argument("--reason", required=True)
+	done_cmd.add_argument("--trusted-login", default="")
 	digest_cmd = sub.add_parser("needs-human")
 	digest_sub = digest_cmd.add_subparsers(dest="digest_command", required=True)
 	park_cmd = digest_sub.add_parser("park")
@@ -1968,6 +2040,8 @@ def main(argv: list[str] | None = None) -> int:
 			result = needs_human_alert_confirm(args.repo, args.item, args.parking, args.comment_id, args.message_id)
 		elif args.command == "needs-human" and args.digest_command == "prune":
 			result = needs_human_prune(args.repo, args.trusted_login or None)
+		elif args.command == "done":
+			result = done(args.repo, args.key, args.head, args.reason, args.trusted_login or None)
 		elif args.command == "resolve":
 			result = resolve(args.repo, args.trusted_login or None)
 		elif args.command == "tick":

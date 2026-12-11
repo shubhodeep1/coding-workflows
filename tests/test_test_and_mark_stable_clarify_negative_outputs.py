@@ -10,6 +10,7 @@ values reach GITHUB_OUTPUT.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -45,7 +46,9 @@ RATE_LIMIT_BODY = (
 # actions/runs read (#11059), fails STUB_RUNS_FAIL_COUNT times per listing
 # (-1: always) the way gh reports a failed request (error
 # body on stdout, message on stderr, exit 1), then returns STUB_RUNS_PAYLOAD through the real jq. The
-# issue POST prints STUB_ISSUE_OUT verbatim.
+# issue POST prints STUB_ISSUE_OUT verbatim. Issue #10910: the capture step
+# reads the repo-wide `actions/runs?event=issues` list without --jq; it is
+# served the same way (raw payload when no --jq is given).
 STUB_GH = r'''#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 args = sys.argv[1:]
@@ -66,6 +69,9 @@ if runs_match:
 		sys.stderr.write("gh: API rate limit exceeded (HTTP 403)\n")
 		sys.exit(1)
 	payload = os.environ.get("STUB_RUNS_PAYLOAD", '{"workflow_runs": []}')
+	if jq_filter is None:
+		sys.stdout.write(payload)
+		sys.exit(0)
 	result = subprocess.run(["jq", "-r", jq_filter], input=payload, text=True, capture_output=True)
 	sys.stdout.write(result.stdout)
 	sys.stderr.write(result.stderr)
@@ -97,6 +103,15 @@ STUB_FAKES = (
 )
 
 OUTPUT_LINE_RE = re.compile(r"^[a-z_]+=[0-9]+$")
+
+# Issue #10910: the capture step matches the issue's clarify run by workflow
+# name, title (GITHUB_RUN_ID=1 below) and created window.
+NEG_TITLE = "[E2E Clarify Negative Test] under-specified task (run 1)"
+CREATED_AFTER_EPOCH = "1796700000"
+
+
+def _neg_run(run_id: int, created_at: str = "2026-12-08T02:57:15Z") -> dict:
+	return {"id": run_id, "name": "Internal: AI Clarify", "display_title": NEG_TITLE, "event": "issues", "conclusion": None, "created_at": created_at}
 
 
 def _step_script_from_text(step_id: str, job: str) -> str:
@@ -175,11 +190,12 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 	def tearDown(self) -> None:
 		self._tmp.cleanup()
 
-	def _run(self, step_id: str, job: str = JOB, **extra: str) -> subprocess.CompletedProcess:
+	def _run(self, step_id: str, job: str = JOB, cwd: Path = REPO_ROOT, **extra: str) -> subprocess.CompletedProcess:
 		env = dict(self.env)
 		env.update(extra)
 		return subprocess.run(
 			["bash", "-c", STUB_FAKES + _step_script(step_id, job)],
+			cwd=cwd,
 			env=env,
 			text=True,
 			capture_output=True,
@@ -196,7 +212,11 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 	def _runs_reads(self) -> int:
 		if not self.gh_log.exists():
 			return 0
-		return sum(1 for line in self.gh_log.read_text(encoding="utf-8").splitlines() if "clarify.yml/runs?" in line)
+		return sum(
+			1
+			for line in self.gh_log.read_text(encoding="utf-8").splitlines()
+			if "clarify.yml/runs?" in line or "/actions/runs?event=issues&" in line
+		)
 
 	def _repo_runs_reads(self) -> int:
 		if not self.gh_log.exists():

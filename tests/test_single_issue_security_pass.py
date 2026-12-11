@@ -1513,7 +1513,12 @@ def test_gate_switch_off_keeps_todays_suppression_and_outputs() -> None:
 	tail = text[text.index('echo "force_rb_judge_conflict_skip='):]
 	guard = tail.index('if [ "${AUTOFIX_SKIP_RUNS_SECURITY_PASS:-false}" = "true" ]; then')
 	assert guard < tail.index('echo "det_skip_security_pass=') < tail.index("det_skip_security_pass_pr_json=")
-	assert "det_skip_security_pass" not in text[: text.index('echo "force_rb_judge_conflict_skip=')].split("DET_SKIP_SECURITY_PASS_REQUIRED")[0]
+	# Only code may not name the output before the required flag is set; a
+	# comment that names it is documentation (PR #10521 failed final CI twice
+	# on a comment alone).
+	early = text[: text.index('echo "force_rb_judge_conflict_skip=')].split("DET_SKIP_SECURITY_PASS_REQUIRED")[0]
+	early_code = "\n".join(line for line in early.splitlines() if not line.lstrip().startswith("#"))
+	assert "det_skip_security_pass" not in early_code
 
 
 def test_skip_step_holds_when_python_ignores_safe_path(tmp_path: Path) -> None:

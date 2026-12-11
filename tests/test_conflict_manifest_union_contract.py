@@ -294,7 +294,22 @@ def _no_change_commit_tail(text: str) -> str:
 	start = text.index("  if git diff --cached --quiet; then")
 	commit_line = f'  git commit -m "{MERGE_RESOLVE_COMMIT_MESSAGE}"'
 	end = text.index(commit_line, start) + len(commit_line)
+	# Issue #10387: the plain commit now sits in the else branch of the
+	# combined-resolution gate; include the branch's closing `fi`.
+	closing_fi = "\n  fi"
+	if text.startswith(closing_fi, end):
+		end += len(closing_fi)
 	return text[start:end]
+
+
+def _resolver_tail_helpers(text: str) -> str:
+	"""Functions the live commit tail calls (issue #10387).
+
+	The pre-push gate is fail-open (`|| true`) and stubbed; the real
+	combined-resolution gate is a no-op without combined regions."""
+	match = re.search(r"^_resolver_combined_resolution_gate\(\)\n\{\n.*?\n\}\n", text, re.M | re.S)
+	assert match, "_resolver_combined_resolution_gate not found"
+	return "_resolver_prepush_test_gate()\n{\n  return 0\n}\n" + match.group(0)
 
 
 def _git_in(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -342,9 +357,12 @@ def _make_conflict_resolving_to_head(repo: Path) -> str:
 
 
 def _run_no_change_commit_tail(repo: Path, github_env: Path) -> subprocess.CompletedProcess[str]:
+	resolve_text = RESOLVE.read_text(encoding="utf-8")
 	script = f"""set -euo pipefail
 GITHUB_ENV={github_env!s}
-{_no_change_commit_tail(RESOLVE.read_text(encoding="utf-8"))}
+RUNTIME_DIR={github_env.parent!s}
+{_resolver_tail_helpers(resolve_text)}
+{_no_change_commit_tail(resolve_text)}
 """
 	return subprocess.run(
 		["bash", "-c", script], cwd=repo, env=_scrubbed_git_env(), text=True, capture_output=True,

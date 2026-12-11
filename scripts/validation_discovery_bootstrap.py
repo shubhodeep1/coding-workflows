@@ -68,6 +68,25 @@ SEED_PR_TITLE_PREFIX = "chore(validation): seed .ai/validate.yml"
 # Upper bound on open PRs read per consumer by the superseded-PR sweep.
 DISCOVERY_PR_LIST_LIMIT = 100
 
+# Family override (#10742): codex may pick python-mongo-flask for a repo whose
+# app cannot pass the flask family's GET health probe. When the consumer ships
+# its own `scripts/run_validation_repo_checks.sh` (not the onboarding
+# placeholder the seed PR writes from
+# `examples/validation-fixtures/run_validation_repo_checks.sh`), discovery
+# seeds python-mongo-repo-checks instead, drops `entry` (that family never
+# reads it) and runs the repo's script as the only custom test.
+REPO_CHECKS_SCRIPT_RELATIVE_PATH = "scripts/run_validation_repo_checks.sh"
+REPO_CHECKS_SEED_CUSTOM_TESTS = ("bash scripts/run_validation_repo_checks.sh",)
+# Text the onboarding placeholder prints; a file containing it (whatever its
+# line endings or version) is still the placeholder, not the repo's own script.
+REPO_CHECKS_PLACEHOLDER_MARKER = "validation onboarding placeholder:"
+# Read cap for the placeholder-marker scan of the consumer's script.
+REPO_CHECKS_SCRIPT_READ_CAP_BYTES = 1024 * 1024
+FAMILY_OVERRIDE_FROM = "python-mongo-flask"
+FAMILY_OVERRIDE_TO = "python-mongo-repo-checks"
+# Same size limit validate_discovered_manifest_yaml applies.
+DISCOVERY_MANIFEST_MAX_CHARS = 12000
+
 
 def _wrapped_command_failure(exc: BaseException) -> bool:
 	return (
@@ -248,7 +267,7 @@ def validate_discovered_manifest_yaml(
 	if not yaml_text or not yaml_text.strip():
 		return False, None, "empty_output"
 
-	if len(yaml_text) > 12000:
+	if len(yaml_text) > DISCOVERY_MANIFEST_MAX_CHARS:
 		return False, None, "output_too_large"
 
 	stripped = yaml_text.lstrip()
@@ -302,6 +321,99 @@ def validate_discovered_manifest_yaml(
 		return False, None, f"schema_violation: {exc.message}"
 
 	return True, parsed, None
+
+
+def consumer_ships_repo_checks_script(clone_dir: Path, stub_script_path: Path | None) -> bool:
+	"""True when the clone holds its own `scripts/run_validation_repo_checks.sh`.
+
+	The file is untrusted consumer content: it is never executed, symlinks and
+	paths resolving outside the clone are refused, and at most
+	`REPO_CHECKS_SCRIPT_READ_CAP_BYTES` are read. Fails open to False (the
+	discovered family is kept) when the stub path is missing or unreadable, the
+	file is missing / not a regular file, it is larger than the read cap, it is
+	byte-identical to the stub, it contains the placeholder marker, or any
+	OSError occurs.
+	"""
+
+	if stub_script_path is None:
+		return False
+	try:
+		stub_bytes = stub_script_path.read_bytes()
+		candidate = clone_dir / REPO_CHECKS_SCRIPT_RELATIVE_PATH
+		if candidate.is_symlink() or not candidate.is_file():
+			return False
+		resolved = candidate.resolve()
+		if not resolved.is_relative_to(clone_dir.resolve()):
+			return False
+		size = resolved.stat().st_size
+		# A file past the read cap cannot be fully scanned for the marker;
+		# keep the discovered family rather than guess.
+		if size > REPO_CHECKS_SCRIPT_READ_CAP_BYTES:
+			return False
+		# O_NOFOLLOW closes the window between the symlink check above and
+		# the open: a path swapped for a symlink meanwhile raises OSError.
+		with os.fdopen(os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+			head = handle.read(REPO_CHECKS_SCRIPT_READ_CAP_BYTES)
+		if size == len(stub_bytes) and head == stub_bytes:
+			return False
+		if REPO_CHECKS_PLACEHOLDER_MARKER.encode("utf-8") in head:
+			return False
+	except OSError:
+		return False
+	return True
+
+
+def apply_repo_checks_family_override(candidate_yaml: str) -> str | None:
+	"""Rewrite a python-mongo-flask candidate as python-mongo-repo-checks.
+
+	Returns the new YAML text, or None when no override applies (candidate too
+	large before or after the rewrite, unparseable, not a mapping, PyYAML
+	unavailable, or `type` is not python-mongo-flask). Key order is kept; `entry` is dropped and
+	`custom_tests` is set to `REPO_CHECKS_SEED_CUSTOM_TESTS` (inserted right
+	after `type` when missing). Codex's YAML comments are replaced by one
+	explanatory comment line.
+	"""
+
+	if not candidate_yaml or len(candidate_yaml) > DISCOVERY_MANIFEST_MAX_CHARS:
+		return None
+	yaml, _yaml_error = _load_yaml_module()
+	if yaml is None:
+		return None
+	try:
+		parsed = yaml.safe_load(candidate_yaml)
+	except yaml.YAMLError:
+		return None
+	if not isinstance(parsed, dict) or parsed.get("type") != FAMILY_OVERRIDE_FROM:
+		return None
+
+	seed_custom_tests = list(REPO_CHECKS_SEED_CUSTOM_TESTS)
+	had_custom_tests = "custom_tests" in parsed
+	rewritten: dict[Any, Any] = {}
+	for key, value in parsed.items():
+		if key == "entry":
+			continue
+		if key == "type":
+			rewritten["type"] = FAMILY_OVERRIDE_TO
+			if not had_custom_tests:
+				rewritten["custom_tests"] = seed_custom_tests
+			continue
+		if key == "custom_tests":
+			rewritten["custom_tests"] = seed_custom_tests
+			continue
+		rewritten[key] = value
+	try:
+		body = yaml.safe_dump(rewritten, sort_keys=False, default_flow_style=False, allow_unicode=True)
+	except yaml.YAMLError:
+		return None
+	header = (
+		f"# type set to {FAMILY_OVERRIDE_TO} by discovery: the repository ships its own "
+		f"{REPO_CHECKS_SCRIPT_RELATIVE_PATH} (codex proposed {FAMILY_OVERRIDE_FROM})\n"
+	)
+	# The rewrite can be longer than the input; past the validator's limit it
+	# would fail as output_too_large, so keep the candidate unchanged instead.
+	if len(header + body) > DISCOVERY_MANIFEST_MAX_CHARS:
+		return None
+	return header + body
 
 
 # Trusted helper next to this module; never resolved from the clone.
@@ -360,6 +472,8 @@ def discover_manifest_via_codex(
 	retry_backoff_base_secs: float = 5.0,
 	sleep_fn: Callable[[float], None] = time.sleep,
 	engine_resolver: Callable[[], str] | None = None,
+	stub_entry_script_source: Path | None = None,
+	repository: str = "",
 ) -> DiscoveryResult:
 	"""Invoke `codex exec` against a consumer clone and validate output.
 
@@ -372,6 +486,13 @@ def discover_manifest_via_codex(
 	applies — preserving the standalone behaviour. The refresh runner passes
 	an explicit value so its aggregate discovery budget can reason about a
 	single repo's worst-case cost (`attempts * per_call_timeout_secs`).
+
+	`stub_entry_script_source` is the onboarding placeholder this repo ships.
+	When given and the clone holds its own repo-checks script (see
+	`consumer_ships_repo_checks_script`), a python-mongo-flask candidate is
+	rewritten as python-mongo-repo-checks before validation, and one
+	`VALIDATION_DISCOVERY_FAMILY_OVERRIDE` line is printed on success. When
+	None (default) the discovered family is never changed.
 	"""
 
 	if attempts < 1:
@@ -390,6 +511,12 @@ def discover_manifest_via_codex(
 	# unchanged `codex exec` line; on Claude the same command is the fallback
 	# claude_run_selected runs when Claude is unavailable (exit 75).
 	engine = (engine_resolver or resolve_discovery_engine)()
+	# Computed once per repo; the clone does not change between attempts.
+	ships_repo_checks = (
+		consumer_ships_repo_checks_script(clone_dir, stub_entry_script_source)
+		if stub_entry_script_source is not None
+		else False
+	)
 	engine_script = _claude_engine_script() if engine == "claude" else None
 	if engine_script is None:
 		engine = "codex"
@@ -505,10 +632,25 @@ def discover_manifest_via_codex(
 				last_failure = f"codex_rc_nonzero(rc={proc.returncode})"
 			else:
 				candidate = _extract_yaml_candidate(proc.stdout or "")
+				# The override runs before validation: a flask candidate with a
+				# command-style `entry` (e.g. "python app.py") fails the schema's
+				# flask entry rule, and the override drops `entry`.
+				overridden = False
+				if ships_repo_checks:
+					override_text = apply_repo_checks_family_override(candidate)
+					if override_text is not None:
+						candidate = override_text
+						overridden = True
 				ok, parsed, reason = validate_discovered_manifest_yaml(
 					candidate, schema_path=schema_path
 				)
 				if ok:
+					if overridden:
+						print(
+							"VALIDATION_DISCOVERY_FAMILY_OVERRIDE "
+							f"repository={repository or 'unknown'} from={FAMILY_OVERRIDE_FROM} "
+							f"to={FAMILY_OVERRIDE_TO} reason=repo_checks_script_present"
+						)
 					return DiscoveryResult(
 						outcome="success",
 						manifest_yaml=_stable_normalize_manifest_yaml(candidate),

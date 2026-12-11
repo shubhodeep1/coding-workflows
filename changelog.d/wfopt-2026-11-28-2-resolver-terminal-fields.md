@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The conflict resolver's `RESOLVER_TERMINAL` line now records the fingerprint tier and whether the PR is an integration-sync PR.** Two keys are appended at the end of the line: `fp_tier=<strict|ratio|count_only|warn_only|unknown>` and `integration_sync=<true|false>`. Existing keys and their order are unchanged, so parsers that split the line into `key=value` pairs keep working. This makes repeated resolver failures on integration-sync PRs readable from the log alone. Nothing to configure. Refs #10293.

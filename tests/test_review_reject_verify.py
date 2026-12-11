@@ -768,6 +768,44 @@ def test_out_of_scope_rejection_reverses_for_an_agents_fragment_when_agents_md_i
 		assert _load_artifact(workspace)["results"][0]["verdict"] == "does-not-support"
 
 
+def test_out_of_scope_rejection_ignores_fenced_example_files_touched() -> None:
+	"""#10689: a files_touched block quoted in a fenced example is not the scope."""
+	with tempfile.TemporaryDirectory() as td:
+		workspace = Path(td)
+		runtime = _seed_repo(workspace)
+		(runtime / "linked_issue_context.txt").write_text(
+			"\n".join([
+				"Context: another issue carried this grant.",
+				"",
+				"```",
+				"files_touched:",
+				"  - docs/other.md",
+				"```",
+				"",
+				"- files_touched:",
+				"  - src/module.py",
+				"",
+			]),
+			encoding="utf-8",
+		)
+		parse_result = _run_parser(
+			workspace,
+			runtime,
+			raw_text=_issue_block(
+				rejection_kind="out-of-scope",
+				typed_header="EVIDENCE_FILES_TOUCHED",
+				typed_body="cited_path: docs/other.md\nfiles_touched: src/module.py",
+			),
+			schema_enabled="true",
+		)
+		assert parse_result.returncode == 0, parse_result.stderr
+		verify_result = _run_verifier(workspace, runtime, schema_enabled="true")
+		assert verify_result.returncode == 0, verify_result.stderr
+		block = _extract_issue_block((runtime / "review_issues.txt").read_text(encoding="utf-8"), "001")
+		assert "CLASSIFICATION: non-actionable" in block
+		assert _load_artifact(workspace)["results"][0]["verdict"] == "support"
+
+
 def test_verifier_sanitizes_non_numeric_pr_number_for_artifact_paths() -> None:
 	with tempfile.TemporaryDirectory() as td:
 		workspace = Path(td)

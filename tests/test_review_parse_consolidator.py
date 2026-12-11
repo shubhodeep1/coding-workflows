@@ -201,6 +201,28 @@ def test_fail_closed_when_no_markers_exits_nonzero() -> None:
 		assert stats["parse_error"] == "no_issue_markers"
 
 
+def test_change_site_none_passes_through() -> None:
+	# Issue #10438: `CHANGE_SITE: none` is kept right after MERGED_FROM; any
+	# other value (wrong case, unknown word) is dropped so the output is
+	# byte-identical to a block without the field.
+	with tempfile.TemporaryDirectory() as td:
+		tmp_root = Path(td)
+		result, runtime = _run_parser(tmp_root / "marked", "consolidator_change_site.txt")
+		assert result.returncode == 0, result.stderr
+		issues = (runtime / "review_issues.txt").read_text(encoding="utf-8")
+		assert "MERGED_FROM: 004\nCHANGE_SITE: none\nEVIDENCE:\n" in issues
+		assert "UNRECOGNISED" not in issues
+
+		baseline, runtime_base = _run_parser(tmp_root / "base", "consolidator_well_formed.txt")
+		assert baseline.returncode == 0, baseline.stderr
+		expected = (runtime_base / "review_issues.txt").read_text(encoding="utf-8")
+		assert "CHANGE_SITE" not in expected
+		for name, fixture in (("case", "consolidator_change_site_wrong_case.txt"), ("word", "consolidator_change_site_unknown_value.txt")):
+			other, runtime_other = _run_parser(tmp_root / name, fixture)
+			assert other.returncode == 0, other.stderr
+			assert (runtime_other / "review_issues.txt").read_text(encoding="utf-8") == expected
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0

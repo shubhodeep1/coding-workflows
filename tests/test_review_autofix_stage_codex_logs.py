@@ -130,3 +130,34 @@ def test_symlinked_provenance_report_is_not_staged(tmp_path: Path) -> None:
 	stage_runtime = runner_temp / "codex-review-autofix-failure-logs" / "runtime"
 	assert not (stage_runtime / REPORT).exists()
 	assert "CODEX_REVIEW_AUTOFIX_FAILURE_LOG_DIR=" in github_env.read_text(encoding="utf-8")
+
+
+def test_stages_resolver_provenance_report(tmp_path: Path) -> None:
+	"""Plan acceptance (#10412): the report reaches the failure-log artifact."""
+	result, stage_runtime, github_env = _run(tmp_path)
+	assert result.returncode == 0, result.stderr
+	assert (stage_runtime / REPORT).read_bytes() == REPORT_BYTES
+	stage_dir = tmp_path / "rt" / "codex-review-autofix-failure-logs"
+	assert f"CODEX_REVIEW_AUTOFIX_FAILURE_LOG_DIR={stage_dir}" in github_env.read_text(encoding="utf-8")
+
+
+def test_missing_resolver_provenance_report_still_exits_zero(tmp_path: Path) -> None:
+	"""Plan acceptance (#10412): no report means nothing staged and exit 0."""
+	result, stage_runtime, _ = _run(tmp_path, write_report=False)
+	assert result.returncode == 0, result.stderr
+	assert not (stage_runtime / REPORT).exists()
+	assert (stage_runtime / "editor_summary.txt").is_file()
+
+
+def test_allowlist_matches_resolver_report_default_basename() -> None:
+	"""The resolver's default report name and the staged name must not drift,
+	and the resolver must still echo its per-file provenance lines (which run
+	before the terminal ::error:: line)."""
+	resolver = (REPO_ROOT / "scripts" / "review_conflict_resolve.sh").read_text(encoding="utf-8")
+	stager = SCRIPT.read_text(encoding="utf-8")
+	assert "RESOLVER_PROVENANCE_REPORT_FILE:-${RUNTIME_DIR}/" + REPORT in resolver
+	assert '"Resolver provenance: "*) printf' in resolver
+	terminal_error = "region(s) matching neither side of the conflict; aborting [ai-merge-resolve] commit."
+	assert terminal_error in resolver
+	assert resolver.index('"Resolver provenance: "*) printf') < resolver.index(terminal_error)
+	assert '"${RUNTIME_DIR}/' + REPORT + '"' in stager

@@ -69,6 +69,44 @@ guard_block_ensure_label()
 }
 
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+# Alert relay (Phase 2): send one CRITICAL Telegram message through
+# ALERT_RELAY_URL (default https://alert-relay.shubhodeep.workers.dev; only an
+# https:// value is used, "off" sends direct) with a 5 s timeout. A reply
+# carrying X-Alert-Relay: 1 is final, even a Telegram error (the header dump is
+# checked whatever curl's exit status); otherwise the
+# direct api.telegram.org call runs. Written inline because tg_helpers.sh may
+# be missing here. Returns the direct curl's status (0 when the relay answered)
+# so each site keeps its own warning. Never logs the URL or the token.
+_ihgb_tg_send()
+{
+  local tg_relay_text="$1" tg_relay_url tg_relay_hdr tg_relay_done=false
+  tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+  tg_relay_url="${tg_relay_url%/}"
+  if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+    local -a tg_relay_hdrs=(-H "X-Alert-Level: CRITICAL")
+    [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_hdrs+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+    if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+      tg_relay_hdrs+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+    fi
+    curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+      "${tg_relay_hdrs[@]}" \
+      -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+      -d "disable_web_page_preview=true" \
+      --data-urlencode "text=${tg_relay_text}" >/dev/null 2>&1 || true
+    if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+      tg_relay_done=true
+    fi
+    rm -f "${tg_relay_hdr}"
+  fi
+  if [ "${tg_relay_done}" != "true" ]; then
+    curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+      -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+      -d "disable_web_page_preview=true" \
+      --data-urlencode "text=${tg_relay_text}" >/dev/null 2>&1 || return $?
+  fi
+  return 0
+}
 GUARD_COMMENT_FILE="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/implement-guard-comment.XXXXXX")"
 trap 'rm -f "${GUARD_COMMENT_FILE}"' EXIT
 
@@ -162,10 +200,7 @@ if [ -n "${SSB_REASON:-}" ]; then
       "" \
       "${SSB_TG_LATCH_LINE}" \
       "Reconcile the editor changes with the branch versions before redispatching.")"
-    curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-      -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-      -d "disable_web_page_preview=true" \
-      --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
+    _ihgb_tg_send "${TG_MSG}" || \
       echo "::warning::Telegram alert send failed for staged-support rejection on issue #${ISSUE_NUMBER}"
   else
     echo "::warning::TG_BOT_SECRET or TG_ADMIN_CHAT_ID unset; staged-support rejection was not sent to Telegram."
@@ -220,6 +255,9 @@ if [ -n "${SVB_REASON:-}" ]; then
     SCOPE_TG_COUNT_LABEL="non-code staged paths"
     SCOPE_TG_TRAILER="The alert behind this remediation is not fixed. Decide in the issue whether it needs a code change."
   fi
+  # Issue #10935: every scope reason drops ai:implementing, so removing
+  # ai:scope-blocked leaves the issue with no phase label.
+  SCOPE_PHASE_RESTORE_HINT="Removing \`ai:scope-blocked\` leaves this issue with no phase label. Add \`ai:awaiting-approval\` back before posting \`/approved\`. A trusted \`/approved\` on an issue with no phase label restores it automatically only when a trusted implementation plan is already on the issue."
   # Builds and posts the one rejection comment; its last line is the
   # ai:guard-rejection:v1 marker.
   scope_post_guard_comment() {
@@ -246,6 +284,8 @@ if [ -n "${SVB_REASON:-}" ]; then
         echo
       fi
       echo "${SCOPE_REDISPATCH_HINT}"
+      echo
+      echo "${SCOPE_PHASE_RESTORE_HINT}"
       if [ "${SVB_REASON}" = "scope-lock-label" ]; then
         guard_rejection_marker scope-lock "${SVB_REASON}" "${SVB_FILES}" "${SVB_COUNT}" || true
       elif [ "${SVB_REASON}" = "out-of-scope" ]; then
@@ -343,10 +383,7 @@ if [ -n "${SVB_REASON:-}" ]; then
       "" \
       "${SCOPE_TG_LATCH_LINE}" \
       "${SCOPE_TG_TRAILER}")"
-    curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-      -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-      -d "disable_web_page_preview=true" \
-      --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
+    _ihgb_tg_send "${TG_MSG}" || \
       echo "::warning::Telegram alert send failed for scope rejection on issue #${ISSUE_NUMBER}"
   else
     echo "::warning::TG_BOT_SECRET or TG_ADMIN_CHAT_ID unset; scope rejection was not sent to Telegram."
@@ -515,10 +552,7 @@ if [ -n "${TG_BOT_SECRET:-}" ] && [ -n "${TG_ADMIN_CHAT_ID:-}" ]; then
     "run: ${RUN_URL}" \
     "" \
     "Issue is now ai:destructive-blocked. A human must review and remove the label before this exact issue ID can be redispatched. The orchestrator judge may still regenerate this task under a different issue number.")"
-  curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-    -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-    -d "disable_web_page_preview=true" \
-    --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
+  _ihgb_tg_send "${TG_MSG}" || \
     echo "::warning::Telegram alert send failed for destructive-commit rejection on issue #${ISSUE_NUMBER}"
 else
   echo "::warning::TG_BOT_SECRET or TG_ADMIN_CHAT_ID unset; destructive-commit rejection was not sent to Telegram."

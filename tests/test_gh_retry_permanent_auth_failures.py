@@ -7,6 +7,9 @@ HTTP 400, HTTP 401, ``Bad credentials`` and ``Requires authentication`` are
 deterministic, so retrying them only burns the attempt budget (Refs #7355,
 finding API-003 of analysis/workflow-optimization-2026-09-18.md). Generic
 HTTP 403 stays retryable, because secondary rate limits also answer 403.
+GraphQL schema/parse errors that ``gh api graphql`` prints without an HTTP
+status are permanent too (finding G1 of
+analysis/workflow-optimization-2026-11-28-2.md, Refs #10290).
 
 The harness mirrors tests/test_gh_retry_stdout_isolation.py: a fake ``gh``
 serves per-attempt stdout, stderr and exit code from files, and ``sleep`` is
@@ -44,6 +47,15 @@ exit "$(cat "${FAKE_GH_PLAN}/${i}.rc")"
 
 BAD_CREDENTIALS_BODY = '{"message":"Bad credentials"}'
 BAD_CREDENTIALS_STDERR = "gh: Bad credentials (HTTP 401)\n"
+
+GRAPHQL_SCHEMA_ERROR_SAMPLES = [
+	"GraphQL: Field must have selections (field 'repository' returns Repository but has "
+	"no selections. Did you mean 'repository { ... }'?)",
+	"GraphQL: Variable $owner is declared by anonymous query but not used",
+	'GraphQL: Parse error on "}" (RCURLY) at [3, 1]',
+	"GraphQL: Field 'pullRequestz' doesn't exist on type 'Repository' (repository.pullRequestz)",
+	"GraphQL: Field 'field2' doesn't exist on type 'Repository' (repository.field2)",
+]
 
 
 def _setup(tmp_path: Path, attempts: list[tuple[str, str, int]]) -> dict[str, str]:
@@ -126,6 +138,8 @@ def test_permanent_failure_matches_auth_and_bad_request(tmp_path: Path, sample: 
 		"API rate limit exceeded for 203.0.113.7. (But here's the good news: "
 		"Authenticated requests get a higher rate limit.)",
 		"error connecting to api.github.com",
+		"connection reset by peer",
+		"GraphQL: Something went wrong while executing your query",
 	],
 )
 def test_permanent_failure_does_not_match_rate_limits_or_server_errors(
@@ -169,5 +183,36 @@ def test_gh_retry_still_retries_502(tmp_path: Path) -> None:
 	env = _setup(tmp_path, [('{"message":"Server Error"}', "gh: HTTP 502: Bad Gateway\n", 1)])
 	env["GH_RETRY_MAX_ATTEMPTS"] = "3"
 	result = _run(tmp_path, env, "gh_retry gh api /repos/o/r")
+	assert result.returncode != 0
+	assert _calls(tmp_path) == 3
+
+
+@pytest.mark.parametrize("sample", GRAPHQL_SCHEMA_ERROR_SAMPLES)
+def test_permanent_failure_matches_graphql_schema_errors(tmp_path: Path, sample: str) -> None:
+	assert _classify(tmp_path, sample) == 0
+
+
+@pytest.mark.parametrize("sample", GRAPHQL_SCHEMA_ERROR_SAMPLES)
+def test_gh_retry_makes_one_attempt_on_graphql_schema_error(tmp_path: Path, sample: str) -> None:
+	env = _setup(tmp_path, [('{"errors":[{"message":"schema error"}]}', sample + "\n", 1)])
+	env["GH_RETRY_MAX_ATTEMPTS"] = "5"
+	result = _run(tmp_path, env, "gh_retry gh api graphql -f query=q")
+	assert result.returncode != 0
+	assert _calls(tmp_path) == 1
+	assert "non-retryable" in result.stderr
+
+
+@pytest.mark.parametrize(
+	"stderr",
+	[
+		"gh: HTTP 502: Bad Gateway\n",
+		"read tcp 10.0.0.1:443: connection reset by peer\n",
+		"GraphQL: Something went wrong while executing your query. (HTTP 502)\n",
+	],
+)
+def test_gh_retry_still_retries_transient_errors(tmp_path: Path, stderr: str) -> None:
+	env = _setup(tmp_path, [('{"message":"Server Error"}', stderr, 1)])
+	env["GH_RETRY_MAX_ATTEMPTS"] = "3"
+	result = _run(tmp_path, env, "gh_retry gh api graphql -f query=q")
 	assert result.returncode != 0
 	assert _calls(tmp_path) == 3

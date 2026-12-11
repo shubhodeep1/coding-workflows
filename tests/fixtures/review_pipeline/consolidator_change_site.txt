@@ -1,0 +1,17 @@
+=== ISSUE 001 ===
+FILE: src/module.py
+LINES: 2-3
+LENS: NAMING / BACKWARD COMPATIBILITY
+SEVERITY: med
+FLAGGED_BY: reviewer_alpha, reviewer_beta
+CLASSIFICATION: nice-to-have
+MERGED_FROM: 004
+CHANGE_SITE: none
+EVIDENCE:
+  reviewer_alpha> "saw bug"
+  reviewer_beta> "same anchor"
+CURRENT_CODE:
+  (no repository change site)
+SUGGESTED_APPROACH:
+  Add a note to the PR description.
+=== END ISSUE 001 ===
