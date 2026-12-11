@@ -330,6 +330,15 @@ def _escape_command_data(text: str) -> str:
 	return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def _escape_log_quoted_value(text: str) -> str:
+	"""Escape a value logged inside `key="..."` so a `"` cannot end the field (#11144).
+
+	`%` is encoded first (by `_escape_command_data`), so a literal `%22` in the
+	value becomes `%2522` and the encoding stays reversible.
+	"""
+	return _escape_command_data(text).replace('"', "%22")
+
+
 def _md_table_cell(text: Any) -> str:
 	"""Make a job or step name safe inside a markdown table cell (#10433).
 
@@ -1093,7 +1102,7 @@ def main(argv: list[str] | None = None) -> int:
 				if other_leg_issue is None:
 					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=cooldown closed_issue={recent} cooldown_days={cooldown_days} urgent_ratio={urgent_ratio}")
 					continue
-				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=cooldown_bypass reason=other_leg closed_issue={other_leg_issue} job=\"{_escape_command_data(str(f.get('job')))}\"")
+				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=cooldown_bypass reason=other_leg closed_issue={other_leg_issue} job=\"{_escape_log_quoted_value(str(f.get('job')))}\"")
 		try:
 			# GitHub starts no workflow for an issue opened with the job token,
 			# so the create uses CI_BUDGET_ISSUE_TOKEN (a user PAT) when set,
