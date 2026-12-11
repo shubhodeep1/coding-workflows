@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/analyze_workflow_logs.py:264-268 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A non-empty `resolver_terminal` list with no dict entries (e.g. [\"junk\", 7]) leaves `view[\"resolver_terminal\"] = []` in the view instead of omitting the key.\n  WHY: This contradicts the changelog's \"left out when missing, empty or malformed\" contract. Reviewers rated it a hardening or NIT item, and the collector's sanitizer makes the input unlikely, so there is no runtime failure. Severity is low, mapped from NIT.\n- scripts/analyze_workflow_logs.py:51-55 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `RESOLVER_TERMINAL_MAX_PER_RUN` (lines 51-54) claims the CI coverage gate \"installs only a few packages\". The collector's imports are not circular and are stdlib or local, so the claim is unsupported.\n  WHY: The comment is misleading but the behaviour is unaffected, and the parity test pins both values. Reviewers suggested rewording it to cite module-load cost.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Reuse the constant if it is importable without circular imports; otherwise add a local constant with the same value (16) and a comment that names the collector constant.\" (Issue #11161, Change section)\n  expected_change_site: scripts/analyze_workflow_logs.py, constants block at lines 51-55 (RESOLVER_TERMINAL_MAX_PER_RUN)\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR adds a local constant at line 55 instead of importing the collector's. scripts/collect_workflow_logs.py does not import the analyzer, so there is no circular import. The test_resolver_terminal_cap_matches_collector parity test in tests/test_analyze_workflow_logs.py pins both values to 16, so runtime behaviour is unchanged. Severity is NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/analyze_workflow_logs.py:264-268 | hardening suggestion\n  PROBLEM: A non-empty `resolver_terminal` list with no dict entries produces `view[\"resolver_terminal\"] = []`, which mismatches the changelog's \"left out when malformed\" wording. Fix: build the filtered list first and assign only when it is non-empty.\n- scripts/analyze_workflow_logs.py:51-54 | hardening suggestion\n  PROBLEM: The comment's claim that the coverage gate \"installs only a few packages\" is not supported by .github/workflows/ci.yml lines 2497-2502.\n- TASK_GAP:\n  Requirement: \"Reuse the constant if it is importable without circular imports; otherwise add a local constant with the same value (16) and a comment that names the collector constant.\"\n  Expected change site: scripts/analyze_workflow_logs.py, constants block at lines 51-55\n  Evidence of absence: A local constant is added and the import would not be circular. The deviation has no runtime impact.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/analyze_workflow_logs.py:264-268 | hardening suggestion\n  PROBLEM: A non-empty `resolver_terminal` list with no dict entries adds `resolver_terminal: []` to the view, although the changelog says malformed values are omitted. Fix: build the filtered, capped list first and add the key only when it is non-empty.\n- TASK_GAP:\n  Requirement: \"Reuse the constant if it is importable without circular imports; otherwise add a local constant with the same value (16) and a comment that names the collector constant.\"\n  Expected change site: scripts/analyze_workflow_logs.py, module constants at lines 51-55\n  Evidence of absence: The analyzer defines its own constant. Importing the collector's would not be circular. The parity test verifies the values match.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/analyze_workflow_logs.py:264-268 | severity=low | confidence=3\n  PROBLEM: A non-empty all-non-dict `resolver_terminal` list leaves an empty list in the view, contradicting the changelog fragment's \"left out when missing, empty or malformed\" contract. The omission test at tests/test_analyze_workflow_logs.py:675-684 does not cover this case.\n  WHY: No runtime failure, because the collector's `_sanitized_resolver_terminal_entry` makes this input unreachable from real output. The sibling `reviewer_findings` block behaves the same way. Source severity is NIT.\n- TASK_GAP:\n  Requirement: \"Reuse the constant if it is importable without circular imports; otherwise add a local constant with the same value (16) and a comment that names the collector constant.\" (Issue #11161, Change section)\n  Expected change site: scripts/analyze_workflow_logs.py, constants block at lines 51-55\n  Evidence of absence: The local constant is added, but the import would not be circular, because the collector never imports the analyzer. ai_memory_lib and its transitive imports are stdlib-only, so the comment's rationale at lines 52-54 does not hold. The parity test at tests/test_analyze_workflow_logs.py:699-705 pins both values to 16.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- scripts/analyze_workflow_logs.py:52-54 | hardening suggestion\n  PROBLEM: The comment justifies the local constant with an incorrect claim. It should name the real tradeoff, which is avoiding a 3,300-line module load at analyzer startup.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ec308be08b3b31a2d0e9ef8775de68ae07ce9efb8f6eb135921d339a84d8fbd4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11169,
+    "run_id": "48894502059",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48894502059",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211232608_9a89d885b1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11169,
+    "run_id": "48894502059"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T23:26:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
