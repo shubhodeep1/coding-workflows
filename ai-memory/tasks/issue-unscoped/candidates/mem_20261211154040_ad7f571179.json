@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/workflow_failure_heal.yml:93 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new \"Record GH_PAT budget at report start\" step is now `jobs.report.steps[0]`, ahead of \"Validate inputs\" at line 109. `test_human_needed_label_parity_across_workflows` (tests/test_workflow_failure_heal.py:344-347) reads `steps[0][\"run\"]` expecting the validation step, so it gets the `gh api rate_limit` script and `assert 'ai:needs-human' in validate_step` fails.\n  WHY: All three reviewers rated this SEVERITY: BLOCKER (mapped here to critical) because CI fails deterministically on head 2dd69cda in runs 48777446286 and 48753999963 (tests-heal-plan-and-validation, tests-system-python shards 12 and 29), and the `lint` aggregator then blocks the merge; the suggested fix is to select the step by name in the test rather than reorder the workflow, since `CheckFailureTriagePatBudgetTests._check_job` asserts the budget start step is `names[0]`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/workflow_failure_heal.yml (and tests/test_workflow_failure_heal.py):workflow_failure_heal.yml line 93 adds `- name: Record GH_PAT budget at report start` as the first step of `jobs.report.steps`, ahead of `- name: Validate inputs` at line 109. tests/test_workflow_failure_heal.py line 344 has `validate_step = reusable[\"jobs\"][\"report\"][\"steps\"][0][\"run\"]` and line 347 has `assert label in validate_step`. | severity=BLOCKER | confidence=5\n  PROBLEM: `test_human_needed_label_parity_across_workflows` assumes step 0 of the `report` job is \"Validate inputs\". The new budget step is now step 0, so `assert 'ai:needs-human' in validate_step` fails.\n  WHY: CI fails deterministically on head 2dd69cda. Runs 48777446286 and 48753999963 fail tests-heal-plan-and-validation shard 2 and tests-system-python shards 12 and 29 at tests/test_workflow_failure_heal.py:347, and `lint` then blocks the merge. Fix: look up \"Validate inputs\" by name, as line 430 already does, and do not reorder the workflow, because `CheckFailureTriagePatBudgetTests._check_job` (tests/test_check_failure_triage_workflow_security.py) asserts the budget step is `names[0]`. The reviewer checked the other `steps[0]` indexes (lines 5726 and 11510, test_workflow_failure_heal_pr_reconcile.py:348) and found none affected.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Every deliverable in issue #11106 has a matching change in the diff. The README `POLL_RELEASE_GATE_PAT_RESERVE` row matches `_gh_poll_release_gate_active` in scripts/gh_helpers.sh.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/workflow_failure_heal.yml:The new \u201cRecord GH_PAT budget at report start\u201d step is `jobs.report.steps[0]` at line 93, ahead of \u201cValidate inputs\u201d at line 109. `tests/test_workflow_failure_heal.py:344-347` reads `steps[0][\"run\"]` for the validation step. | severity=BLOCKER | confidence=5\n  PROBLEM: The new first step breaks the test's assumption that the validation step is at position 0.\n  WHY: `test_human_needed_label_parity_across_workflows` checks the budget step's script for the human-needed labels, including `ai:needs-human`, and fails. The supplied CI logs confirm the failure in `tests-heal-plan-and-validation` and `tests-system-python`, so CI stays red.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/workflow_failure_heal.yml:Line 93 (`- name: Record GH_PAT budget at report start`), the first step of `jobs.report`; interacting with tests/test_workflow_failure_heal.py:344-347 | severity=BLOCKER | confidence=5\n  PROBLEM: The new budget start step is now `steps[0]` of `report`, ahead of \"Validate inputs\" (line 109). `test_human_needed_label_parity_across_workflows` (tests/test_workflow_failure_heal.py:344) reads `validate_step = reusable[\"jobs\"][\"report\"][\"steps\"][0][\"run\"]`. Its assertion at line 347 now gets the `gh api rate_limit` script, so `assert 'ai:needs-human' in validate_step` fails on every run.\n  WHY: CI fails deterministically on head 2dd69cda. Runs 48777446286 and 48753999963 fail `tests-heal-plan-and-validation` and `tests-system-python` (shards 12 and 29) with `assert 'ai:needs-human' in 'reading=\"$(gh api rate_limit --jq ...'` at tests/test_workflow_failure_heal.py:347, and the `lint` aggregator blocks the merge. The last autofix run touched only README.md. Fix: select the step by name in the test and do not reorder the workflow, because `CheckFailureTriagePatBudgetTests._check_job` already asserts `names[0] == start_name`.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5bb81710e3519e6f160e25324132f343b97ed9167250e5f8cade90662e9ec187",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11113,
+    "run_id": "48805692860",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "48805692860",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211154040_ad7f571179",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11113,
+    "run_id": "48805692860"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T15:40:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
