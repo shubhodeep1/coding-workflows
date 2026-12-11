@@ -1117,7 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
 			# same marker in this run must see the issue just opened.
 			existing += "\n" + marker(f["kind"], f["subject"])
 		except Exception as exc:  # noqa: BLE001
-			print(f"::warning::ci_budget_watch: could not open the {f['kind']} issue for {f['subject']} ({exc}).")
+			print(f"::warning::ci_budget_watch: could not open the {f['kind']} issue for {_escape_command_data(str(f['subject']))} ({_escape_command_data(str(exc))}).")
 	return 0
 
 
