@@ -83,6 +83,22 @@ def test_prompt_writes_out_the_result_schema() -> None:
 	assert "`none`, `single` or `bundle`" in text
 
 
+def test_prompt_asks_for_recommended_options_and_human_only_tags() -> None:
+	"""Issue #10848: the plan autopilot auto-decides from these tags."""
+	text = _prompt()
+	assert "Mark exactly one option per question with `(RECOMMENDED)`" in text
+	assert "A question without a `(RECOMMENDED)` option makes the whole result invalid" in text
+	assert "`human_only`" in text
+	assert "would commit, move, seed or size funds" in text
+	assert "set or change trading parameters (budgets, sizes, edges, hedges, order placement, venue routing of orders)" in text
+	assert "touch keys, wallets or accounts" in text
+	assert '`{"path", "questions", "human_only"}`' in text
+	assert "Auto-decided by the plan autopilot" in text
+	# The validator refuses these, so the prompt states them.
+	assert "Keep each `questions` text under 4,000 characters and give each Q-ID to one question only" in text
+	assert "Start each question line with its Q-ID" in text
+
+
 def test_shared_rules_still_exist_in_the_interactive_command() -> None:
 	command = COMMAND.read_text(encoding="utf-8")
 	for phrase in ("A refresh adapts the plan, never its intent", "The conflict gate is a hard gate", "The preflight gate is a hard gate", "at most **3 plans** and at most **8 phases**"):
