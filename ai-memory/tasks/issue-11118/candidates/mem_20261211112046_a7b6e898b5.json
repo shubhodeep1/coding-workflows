@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The heal-scope marker on this issue does not allow `scripts/` files, so the planned fix cannot land as scoped. Which files may the fix edit?\nChoices:\nA) Allow these exact files on top of the marker's scope: `scripts/review_conflict_resolve.sh`, `scripts/workflow_failure_heal.py`, `scripts/unblock_ledger.py` (to keep it equal to the non-retryable set) and `scripts/workflow_failure_heal_intake.sh`, plus `tests/**` and `changelog.d/*.md` (RECOMMENDED)\nB) Same as A, but leave out `scripts/workflow_failure_heal_intake.sh`. The remediation text for the new reason then goes only in the remediation table in `scripts/workflow_failure_heal.py` (around line 6449), and the intake route stays as it is.\nC) Keep the frozen scope (workflow YAML plus tests only). The plan must then show how the reason can be recorded and routed as non-retryable without editing `scripts/`. **Note:** the non-retryable set and the resolver's exit sites both live under `scripts/`, so this will most likely come back as BLOCKED or as a partial fix.",
+  "fingerprint": "2b9eb9dc2fd80df0eb154cb892ea2dc09750de692d70dde3170d8d0c6c2403e2",
+  "lineage": {
+    "issue_number": 11118,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48771110853",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48771110853",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211112046_a7b6e898b5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11118,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48771110853"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11118 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T11:20:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
