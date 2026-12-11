@@ -2332,6 +2332,8 @@ def test_runner_wait_bound_counts_a_cancel_when_the_job_log_read_fails() -> None
 		# Pre-check and cause read each read the gate jobs once.
 		assert len(gate_reads) == 2
 		assert len(marker_reads) == (1 if rw_marker_read_fails else 0)
+		# A successful marker read falls to the stub's generic jobs route.
+		assert ("repos/owner/repo/actions/runs/552/jobs?per_page=100" in final.get("jobs_reads", [])) is (not rw_marker_read_fails)
 		assert not final.get("dispatches")
 
 
