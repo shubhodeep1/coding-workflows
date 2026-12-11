@@ -412,7 +412,8 @@ def _gate_dispatch_steps(text: str) -> list[dict]:
 	"""Every step that runs the dispatch watcher, with its cap and limits.
 
 	`cap` is the explicit DISPATCH_RATE_LIMIT_MAX_WAIT_SECS env value or the
-	script default 1500; `need` is cap + the longest watch deadline + 4 s
+	script default 1500; `need` is cap + the longest watch deadline + the
+	runner-wait cap (--max-runner-wait-secs, issue #11042; 0 when absent) + 4 s
 	pre-sleep + 60 s margin; `step_minutes` is None when the step has no
 	timeout-minutes of its own.
 	"""
@@ -439,6 +440,9 @@ def _gate_dispatch_steps(text: str) -> list[dict]:
 				int(v) for v in re.findall(r"--(?:completion|registration)-timeout-secs ([0-9]+)", chunk)
 			]
 			assert deadlines, name
+			# Issue #11042: a runner-wait cap (--max-runner-wait-secs) extends the
+			# completion deadline by up to that cap, so it counts in the budget.
+			runner_caps = [int(v) for v in re.findall(r"--max-runner-wait-secs ([0-9]+)", chunk)]
 			steps.append({
 				"job": job_id,
 				"job_minutes": int(job_budget.group(1)) if job_budget else None,
@@ -447,7 +451,8 @@ def _gate_dispatch_steps(text: str) -> list[dict]:
 				"explicit_cap": cap_match.group(1) if cap_match else None,
 				"cap": cap,
 				"step_minutes": int(budget.group(1)) if budget else None,
-				"need": cap + max(deadlines) + 64,
+				"runner_cap": max(runner_caps, default=0),
+				"need": cap + max(deadlines) + max(runner_caps, default=0) + 64,
 			})
 	return steps
 
