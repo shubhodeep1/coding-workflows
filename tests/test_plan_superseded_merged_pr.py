@@ -480,7 +480,16 @@ def test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase():
 		("Do not close this as not planned; implement the requested fix", "plan"),
 		("Implement the fix in X and do nothing else", "plan"),
 		("Build nothing more than the retry wrapper", "plan"),
+		("Build nothing except the retry wrapper", "plan"),
+		("Build nothing but the retry wrapper", "plan"),
+		("Do nothing besides adding the flag", "plan"),
+		("Implement nothing apart from the guard", "plan"),
+		("No work beyond the retry wrapper", "plan"),
+		("Build nothing except the retry wrapper, and close this issue as not planned", "plan"),
+		("Build nothing here except the guard", "plan"),
 		("Keep it. Build nothing and close this issue as not planned", "not_planned"),
+		("No work needed; close this issue as not planned", "not_planned"),
+		("Do nothing.", "not_planned"),
 	):
 		questions = NP_QUESTIONS.replace(
 			"Keep the decision. Build nothing here and close this issue as not planned", option_text, 1)
@@ -500,3 +509,17 @@ def test_not_planned_reports_the_answer_id_and_refuses_without_one():
 	thread[1] = {key: value for key, value in thread[1].items() if key != "id"}
 	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
 	assert (result["outcome"], result["reason"]) == ("plan", "answer_id_missing")
+
+
+def test_not_planned_answer_command_is_case_insensitive():
+	# Review of #11134: plan.yml's trigger gate and freshness re-read match
+	# `/answer` case-insensitively, so the classifier must too.
+	output = NP_OUTPUT.replace("option=A", "option=C")
+	for answer in ("/Answer Q1: C, Q2: A", "/ANSWER\n\nQ1: C\nQ2: A\n"):
+		result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == "not_planned", (answer, result)
+		assert result["answer_source"] == "human"
+	# A capitalised automatic answer keeps the stricter RECOMMENDED rule.
+	answer = NP_AUTO_ANSWER.replace("/answer", "/Answer", 1).replace("Q1: A\n", "Q1: C\n", 1)
+	result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "auto_not_recommended")

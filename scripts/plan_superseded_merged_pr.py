@@ -421,22 +421,34 @@ PLAN_OUTCOME_LINE_RE = re.compile(r"^\s*PLAN_OUTCOME:")
 PLAN_OUTCOME_NOT_PLANNED_RE = re.compile(
 	r"^\s*PLAN_OUTCOME:\s*not_planned\s+question=Q([1-9][0-9]{0,2})\s+option=([A-Z])\s+reason=(\S.{0,299})$"
 )
-ANSWER_COMMAND_RE = re.compile(r"^\s*/answer\b")
+# Case-insensitive, like plan.yml's trigger gate and its freshness re-read,
+# so all three agree on which comment is the latest `/answer`.
+ANSWER_COMMAND_RE = re.compile(r"^\s*/answer\b", re.IGNORECASE)
 # Any `[...]` token on the `/answer` line marks an automatic answer
 # ([auto-answered-by-orchestrator], [auto-answered-by-clarify], ...); an
 # unknown future token also counts as automatic, the stricter reading.
-AUTO_ANSWER_TOKEN_RE = re.compile(r"^\s*/answer\b[^\n]*\[[^\]\n]+\]")
+AUTO_ANSWER_TOKEN_RE = re.compile(r"^\s*/answer\b[^\n]*\[[^\]\n]+\]", re.IGNORECASE)
 # Bounded, positive no-work phrases (review of #11134): whole words only, so
-# "no workaround" or "no workers" never match, "do nothing else" (work plus
-# nothing more) never matches, and "not planned" only
-# as "close ... as not planned" in one clause, so "a v2 redesign is not
-# planned" does not match. NO_WORK_NEGATED_RE refuses a negated form such as
-# "Do not close this as not planned; implement the fix".
+# "no workaround" or "no workers" never match, and "not planned" only as
+# "close ... as not planned" in one clause, so "a v2 redesign is not planned"
+# does not match. A "build/do/implement nothing" or "no work" phrase counts
+# only at the end of its clause (optionally "needed"/"required" and "here"):
+# end of text, clause punctuation, or a following "close". Any other
+# continuation ("else", "more", "except", "but", "besides", "apart from",
+# "beyond", ...) may ask for work, so NO_WORK_QUALIFIED_RE refuses the option
+# even when another branch matches. NO_WORK_NEGATED_RE refuses a negated form
+# such as "Do not close this as not planned; implement the fix".
+_NO_WORK_PHRASE = r"(?:\b(?:build|do|implement)\s+nothing|\bno\s+work)\b"
+_NO_WORK_CLAUSE_END = (
+	r"(?:\s+(?:is\s+)?(?:needed|required))?(?:\s+here)?"
+	r"\s*(?:[.;!?)]|$|,?\s*(?:and\s+)?clos(?:e|es|ing)\b)"
+)
 NO_WORK_RE = re.compile(
-	r"\b(?:build|do|implement)\s+nothing\b(?!\s+(?:else|more|other|beyond)\b)|\bno\s+work\b(?![-\w])"
+	_NO_WORK_PHRASE + r"(?=" + _NO_WORK_CLAUSE_END + r")"
 	r"|\bclos(?:e|es|ing)\b[^.;:!?\n]{0,80}?\bas\s+not[ _]planned\b",
 	re.IGNORECASE,
 )
+NO_WORK_QUALIFIED_RE = re.compile(_NO_WORK_PHRASE + r"(?!" + _NO_WORK_CLAUSE_END + r")", re.IGNORECASE)
 NO_WORK_NEGATED_RE = re.compile(
 	r"\b(?:do\s+not|don't|don\u2019t|never|not|without|instead\s+of)\s+(?:\w+\s+){0,2}?"
 	r"(?:build\s+nothing|clos(?:e|es|ing)\b|no\s+work\b)",
@@ -599,7 +611,8 @@ def not_planned_decision(output_text: str, comments: object, meta: object, pipel
 	if auto and not option.get("recommended"):
 		return done("auto_not_recommended")
 	option_text = str(option.get("text") or "")
-	if not NO_WORK_RE.search(option_text) or NO_WORK_NEGATED_RE.search(option_text):
+	if (not NO_WORK_RE.search(option_text) or NO_WORK_NEGATED_RE.search(option_text)
+		or NO_WORK_QUALIFIED_RE.search(option_text)):
 		return done("option_not_no_work")
 	answer_id = answer.get("id")
 	if isinstance(answer_id, bool) or not isinstance(answer_id, int) or answer_id <= 0:

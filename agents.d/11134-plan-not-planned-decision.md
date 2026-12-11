@@ -2,11 +2,11 @@
 - **Answered no-work decisions close as not planned (issue #11134).** When a resolved clarification answer chose an option that builds nothing, the planner emits one line `PLAN_OUTCOME: not_planned question=Q<n> option=<L> reason=<one line>`, plus `PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned` and `STATUS: NOT_CLEAR` (rule in `prompts/mode-plan.txt`, its template and the inline task in `scripts/run_plan_codex.sh`). `plan.yml` "Close answered not-planned decision" (`id: not_planned_decision`, switch `PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED`, default `true`) runs after "Verify nothing-to-implement block", only on a blocked, non-`WAITING:` plan. It runs `scripts/plan_superseded_merged_pr.py not-planned` from the verified support checkout only. The helper makes no API calls. It reads the fence-stripped output and fails closed (outcome `plan`) unless all of these hold:
   - there is exactly one valid marker;
   - the issue is open and carries no `ai:orchestrator-tracking`, `ai:merged` or `ai:closed`;
-  - the latest `/answer` is by OWNER/MEMBER/COLLABORATOR or the pipeline login;
+  - the latest `/answer` (matched case-insensitively) is by OWNER/MEMBER/COLLABORATOR or the pipeline login;
   - the newest trusted `<!-- ai:clarification-questions -->` comment before that answer has the option;
   - the answer's pick for that question equals the marker's letter;
   - an automatic answer (any `[...]` token on its `/answer` line) picked the RECOMMENDED option;
-  - the option text has a whole-word `build nothing` / `do nothing` / `no work` (not followed by `else`/`more`/`other`/`beyond`), or `close ... as not planned` in one clause, and no negated form (`do not close ...`), so `no workaround` or `is not planned` never qualify.
+  - the option text has a whole-word `build nothing` / `do nothing` / `no work` that ends its clause (optionally `needed`/`required` and `here`, then end of text, `.;!?)` or a following `close`), or `close ... as not planned` in one clause; no such phrase anywhere is followed by a qualifier (`else`, `except`, `but`, `besides`, `apart from`, `beyond`, ...), and there is no negated form (`do not close ...`), so `no workaround` or `is not planned` never qualify.
 
   On success the step re-reads the thread once (only on this path) and refuses with `answer_superseded` when the newest `/answer` (matched case-insensitively) is not the one classified (`answer_id` plus `answer_digest`, a sha256 of its body, since an edit keeps the id), or `comments_refresh_failed` when the read fails. It then writes, in order:
   1. the label `ai:not-planned-decision`;
