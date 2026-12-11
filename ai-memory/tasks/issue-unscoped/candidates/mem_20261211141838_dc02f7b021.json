@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Several PRs (#10924, #11059, #11080, #11072) adjusted deadlines, negative-wait handling, runner-wait budgets and retry after a busy gate. Changes in this area need matching updates to the tests that cover wait deadlines, review-blocked budget and polling guards. Check the negative-deadline and timeout-cancel paths when changing any budget.",
+  "fingerprint": "1a6b5d5b6dcd5d905670e979e2db7aa4d7969c773d8800403b5b45d57add14ea",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48798666238",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48798666238",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10888",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10980",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11072",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11080",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11100",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10901",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10986",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11074",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11090",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11101"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261211141838_dc02f7b021",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Stable-gate and E2E wait steps (clarify, plan, implement, review) use explicit wait deadlines and budgets. They live in `scripts/stable_e2e_step_wait_*.sh`, `dispatch_and_watch_workflow_run.sh` and `promote_main_cycle.sh`.",
+  "timestamps": {
+    "created_at": "2026-12-11T14:18:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
