@@ -24,10 +24,18 @@
 #   PLAN_SCOPE_BLOCK_ROUTING_ENABLED  `false` disables routing (default true)
 #   SUPPORT_SCRIPTS_DIR       where files_touched_scope_guard.py lives
 #                             (default: this script's directory)
+#   PLAN_SCOPE_PATHS_RETRY    `1` after scripts/run_plan_codex.sh re-ran the
+#                             planner once for the missing SCOPE_MISSING: lines
+#                             (issue #11111); adds ` retry=1` to the log line
+#                             (default empty: log unchanged)
 #
 # Outputs ($GITHUB_OUTPUT): scope_routed=true|false, scope_marker=<line or
-# empty>, scope_paths_count=<n>.
-# Log: PLAN_SCOPE_BLOCK outcome=routed|not_routed issue=<n> paths=<n> [reason=...]
+# empty>, scope_paths_count=<n>, scope_reason=<not-routed reason, empty when
+# routed>.
+# Log: PLAN_SCOPE_BLOCK outcome=routed|not_routed issue=<n> paths=<n> [reason=...] [retry=1]
+# Issue #11111: a BLOCKED: line with no SCOPE_MISSING: lines whose reason names
+# files_touched / outside / scope reports reason=scope_block_without_paths
+# (any other block without scope lines keeps reason=no_scope_lines).
 # Makes no GitHub API calls and always exits 0 (fail open: not routed).
 set -euo pipefail
 
@@ -52,16 +60,24 @@ psbr_log_issue()
 # psbr_emit <routed> <count> <marker> [reason]
 psbr_emit()
 {
-	local routed="$1" count="$2" marker="$3" reason="${4:-}"
+	local routed="$1" count="$2" marker="$3" reason="${4:-}" retry_suffix=""
+	if [ "${PLAN_SCOPE_PATHS_RETRY:-}" = "1" ]; then
+		retry_suffix=" retry=1"
+	fi
 	{
 		printf 'scope_routed=%s\n' "${routed}"
 		printf 'scope_marker=%s\n' "${marker}"
 		printf 'scope_paths_count=%s\n' "${count}"
+		if [ "${routed}" = "true" ]; then
+			printf 'scope_reason=\n'
+		else
+			printf 'scope_reason=%s\n' "${reason}"
+		fi
 	} >> "${psbr_output}" 2>/dev/null || true
 	if [ "${routed}" = "true" ]; then
-		echo "PLAN_SCOPE_BLOCK outcome=routed issue=$(psbr_log_issue) paths=${count}"
+		echo "PLAN_SCOPE_BLOCK outcome=routed issue=$(psbr_log_issue) paths=${count}${retry_suffix}"
 	else
-		echo "PLAN_SCOPE_BLOCK outcome=not_routed issue=$(psbr_log_issue) paths=${count} reason=${reason}"
+		echo "PLAN_SCOPE_BLOCK outcome=not_routed issue=$(psbr_log_issue) paths=${count} reason=${reason}${retry_suffix}"
 	fi
 }
 
@@ -93,6 +109,10 @@ from files_touched_scope_guard import entry_matches, extract_files_touched, norm
 
 SCOPE_LINE_RE = re.compile(r"^\s*SCOPE_MISSING:")
 SCOPE_PATH_RE = re.compile(r"^\s*SCOPE_MISSING:\s*(\S+)\s*$")
+# Issue #11111: the first BLOCKED: line, read like the parse_plan step reads
+# BLOCKED_REASON, and the words that mark it as a scope block.
+BLOCKED_LINE_RE = re.compile(r"^\s*BLOCKED:\s*(.*\S)\s*$", re.I)
+SCOPE_HINT_RE = re.compile(r"files[_ ]touched|outside|scope", re.I)
 # Same closed-fence strip as the parse_plan step, so a line inside a fenced
 # block never counts even when the raw output is passed.
 FENCE_RE = re.compile(r"(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$))", re.S | re.M)
@@ -149,6 +169,23 @@ for line in text.splitlines():
 		continue
 	raw_paths.append(match.group(1))
 if not raw_paths and not malformed:
+	blocked_reason = ""
+	for line in text.splitlines():
+		blocked_match = BLOCKED_LINE_RE.match(line)
+		if blocked_match:
+			blocked_reason = blocked_match.group(1)
+			break
+	# An unclosed fence opener left after the strip keeps no_scope_lines: lines
+	# a retry appends after it would read as unclosed_fence and never route.
+	if blocked_reason and not open_fence and SCOPE_HINT_RE.search(blocked_reason):
+		# A body with no files_touched list keeps no_scope_block, as below:
+		# paths named on a retry could never route there either.
+		with open(meta_file, encoding="utf-8") as handle:
+			meta_probe = json.load(handle)
+		probe_body = meta_probe.get("body") if isinstance(meta_probe, dict) else None
+		if extract_files_touched(probe_body if isinstance(probe_body, str) else "") is None:
+			reason("no_scope_block")
+		reason("scope_block_without_paths")
 	reason("no_scope_lines")
 paths = []
 for raw in raw_paths:
