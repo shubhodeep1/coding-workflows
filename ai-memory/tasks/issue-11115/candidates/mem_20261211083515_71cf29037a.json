@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How far should the fix for the missing `reason=signal` snapshot in `test_codex_stall_guard_sigterm_emits_one_signal_snapshot` go?\nChoices:\nA) Test-only, inside the heal scope. In `tests/test_codex_stall_guard_scripts.py`, before sending SIGTERM, wait until the periodic `RUNNER_RESOURCE_SNAPSHOT:` line follows the heartbeat in `wrapper.stderr`. Keep every existing assertion and add a `changelog.d` fragment. Do not add the tight-loop \"signal during the scan\" test, because if candidate 1 is real it would leave CI red with no script fix. The plan can be approved automatically. (RECOMMENDED)\nB) A plus script changes. Record the exception class in the shared snapshot helper and print one `RUNNER_RESOURCE_SNAPSHOT_ERROR: phase=<phase> reason=signal error=<ExcClass>` line. Retry the signal snapshot once in `_forward_signal`. Make both changes byte-identical in `scripts/codex_stall_guard.sh` and `scripts/codex_heartbeat.sh`, register the new log prefix in an `agents.d/` fragment, and add the tight-loop \"signal during the scan\" test. This goes outside the heal scope, so the plan is held for human approval.\nC) No code change. Record it as a one-off timing failure (a single failure in the direct run, while the same shard's pytest run passed) and close the heal without touching any file.\n**Note:** B is the only option that would show which exception occurred if candidate 1 is real. A keeps the change inside the heal scope but takes the test off the path where SIGTERM lands during the periodic `/proc` scan.",
+  "fingerprint": "9998891081c9736cb18b48063829a969998e062d690830c538043053aa4f641b",
+  "lineage": {
+    "issue_number": 11115,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48745414595",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48745414595",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211083515_71cf29037a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11115,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48745414595"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11115 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T08:35:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
