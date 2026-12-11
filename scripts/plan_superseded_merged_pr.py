@@ -34,9 +34,22 @@ Outcomes:
 CLI:
   plan_superseded_merged_pr.py classify --issue-meta-file F --repo OWNER/NAME
       --pipeline-login LOGIN --out JSON
+  plan_superseded_merged_pr.py not-planned --output-file F --comments-file F
+      --issue-meta-file F --repo OWNER/NAME --pipeline-login LOGIN --out JSON
 Exit 0 when the JSON was written, 2 on bad arguments, 1 on internal error.
 
-GitHub API cost (candidates only): at most ftsg.ORIGIN_MAX_ISSUES issue reads,
+not-planned (issue #11134) runs after the planner, only on a blocked plan. It
+reads one `PLAN_OUTCOME: not_planned question=Q<n> option=<L> reason=...` line
+from the fence-stripped planner output and checks it against the trusted
+thread: the latest `/answer` (OWNER/MEMBER/COLLABORATOR or the pipeline login)
+must pick that option for that question in the newest trusted
+clarification-questions comment before it; an automatic answer (a `[...]`
+token on its `/answer` line) must pick the RECOMMENDED option; and the
+option's own text must say no work is built. Outcome `not_planned` carries
+the issue comment to post; anything else is outcome `plan` with a reason, and
+the workflow keeps today's blocked path (fail closed). No GitHub API calls.
+
+GitHub API cost of classify (candidates only): at most ftsg.ORIGIN_MAX_ISSUES issue reads,
 one pull request read, and one check-run read or two workflow-run reads.
 """
 
@@ -395,6 +408,224 @@ def classify(meta: dict, repo: str, pipeline_login: str, fetch=None, gh=None) ->
 	return done("plan", "check_unknown")
 
 
+# ---------------------------------------------------------------------------
+# Issue #11134: answered "build nothing, close as not planned" decisions.
+NOT_PLANNED_MARKER_PREFIX = "<!-- ai:plan-not-planned:v1"
+NOT_PLANNED_DECISION_LABEL = "ai:not-planned-decision"
+TRACKING_LABEL = "ai:orchestrator-tracking"
+NOT_PLANNED_TERMINAL_LABELS = ("ai:merged", "ai:closed")
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+CLARIFICATION_QUESTIONS_MARKER = "<!-- ai:clarification-questions -->"
+PLAN_OUTCOME_LINE_RE = re.compile(r"^\s*PLAN_OUTCOME:")
+PLAN_OUTCOME_NOT_PLANNED_RE = re.compile(
+	r"^\s*PLAN_OUTCOME:\s*not_planned\s+question=Q([1-9][0-9]{0,2})\s+option=([A-Z])\s+reason=(\S.{0,299})$"
+)
+ANSWER_COMMAND_RE = re.compile(r"^\s*/answer\b")
+# Any `[...]` token on the `/answer` line marks an automatic answer
+# ([auto-answered-by-orchestrator], [auto-answered-by-clarify], ...); an
+# unknown future token also counts as automatic, the stricter reading.
+AUTO_ANSWER_TOKEN_RE = re.compile(r"^\s*/answer\b[^\n]*\[[^\]\n]+\]")
+NO_WORK_PHRASES = ("not planned", "not_planned", "build nothing", "no work")
+
+
+def _comments_from_text(text: str) -> list[dict]:
+	"""Flatten paginated comment output (one or more JSON arrays) to comments."""
+	decoder, pos, comments = json.JSONDecoder(), 0, []
+	while True:
+		while pos < len(text) and text[pos].isspace():
+			pos += 1
+		if pos >= len(text):
+			break
+		page, pos = decoder.raw_decode(text, pos)
+		comments.extend(page if isinstance(page, list) else [])
+	return [comment for comment in comments if isinstance(comment, dict)]
+
+
+def _comment_trusted(comment: dict, pipeline_login: str) -> bool:
+	association = comment.get("author_association")
+	if isinstance(association, str) and association.upper() in TRUSTED_ASSOCIATIONS:
+		return True
+	user = comment.get("user")
+	login = user.get("login") if isinstance(user, dict) else ""
+	return bool(pipeline_login) and login == pipeline_login
+
+
+def _comment_body(comment: dict) -> str:
+	body = comment.get("body")
+	return body if isinstance(body, str) else ""
+
+
+def _answer_text(body: str) -> str:
+	"""The answer after the `/answer` command and any `[...]` tokens on its line."""
+	text = ANSWER_COMMAND_RE.sub("", body, count=1)
+	first, _, rest = text.partition("\n")
+	first = re.sub(r"\[[^\]\n]*\]", " ", first)
+	return first.strip() + "\n" + rest
+
+
+def _answer_pick(questions_text: str, answer_text: str, qid: str, auto_decisions) -> str:
+	"""The answer's pick for qid: auto_decisions' parser first, then inline `Q<n>: X`."""
+	for decision in auto_decisions.from_answers(questions_text, answer_text).get("decisions", []):
+		if decision.get("qid") == qid:
+			return str(decision.get("pick") or "")
+	# Inline answers such as `/answer Q1: A, Q2: B`: every occurrence must agree.
+	picks = sorted(set(re.findall(
+		r"(?<![A-Za-z0-9])" + re.escape(qid) + r"\s*[:=]\s*\**([A-Z])\**(?![A-Za-z0-9+])", answer_text)))
+	return "+".join(picks)
+
+
+def render_not_planned_comment(result: dict) -> str:
+	"""Issue comment for an answered no-work decision; the marker is the last line."""
+	source = (
+		"an automatic answer that picked the clarify step's RECOMMENDED option"
+		if result["answer_source"] == "auto"
+		else "a person (a trusted maintainer's `/answer`)"
+	)
+	lines = [
+		"Closed as not planned: the answered clarification decision is to build nothing for this issue.",
+		"",
+		f"- Reason: {result['reason_text'] or '(none given)'}",
+		f"- Question {result['question']}: {result['question_text'] or '(question text unavailable)'}",
+		f"- Chosen option {result['option']}: {result['option_text']}",
+		f"- Answered by: {source}",
+	]
+	if result.get("answer_url"):
+		lines.append(f"- Answer: {result['answer_url']}")
+	lines += [
+		"",
+		"The pipeline closed this issue instead of planning, because implement cannot close issues. "
+		"If this decision is wrong, reopen the issue, remove `ai:closed` and `ai:not-planned-decision`, add `ai:planning`, "
+		"and reply with `/reclarify` or a new `/answer`. Set the repository variable `PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED` "
+		"to `false` to turn this close off.",
+		"",
+		f"{NOT_PLANNED_MARKER_PREFIX} question={result['question']} option={result['option']} -->",
+	]
+	return "\n".join(lines)
+
+
+def not_planned_decision(output_text: str, comments: object, meta: object, pipeline_login: str, repo: str = "") -> dict:
+	"""Verify a planner `PLAN_OUTCOME: not_planned` line against the trusted thread."""
+	result: dict = {"outcome": "plan", "reason": "", "question": "", "option": "", "answer_source": "",
+		"question_text": "", "option_text": "", "reason_text": "", "answer_url": ""}
+
+	def done(reason: str) -> dict:
+		result["outcome"] = "plan"
+		result["reason"] = reason
+		return result
+
+	text = output_text if isinstance(output_text, str) else ""
+	outcome_lines = [line.rstrip() for line in text.splitlines() if PLAN_OUTCOME_LINE_RE.match(line)]
+	if not outcome_lines:
+		return done("no_marker")
+	if len(outcome_lines) != 1:
+		return done("marker_invalid")
+	marker = PLAN_OUTCOME_NOT_PLANNED_RE.match(outcome_lines[0])
+	if not marker:
+		return done("marker_invalid")
+	qid = f"Q{marker.group(1)}"
+	letter = marker.group(2)
+	result["question"] = qid
+	result["option"] = letter
+	result["reason_text"] = _safe_text(marker.group(3), 300)
+	if not isinstance(pipeline_login, str) or not ftsg.LOGIN_RE.fullmatch(pipeline_login):
+		return done("identity_unavailable")
+	if not isinstance(meta, dict):
+		return done("issue_not_open")
+	state = meta.get("state")
+	if not isinstance(state, str) or state.lower() != "open":
+		return done("issue_not_open")
+	labels = _labels(meta)
+	if TRACKING_LABEL in labels:
+		# CLAUDE.md section 21: closing a tracking issue stalls its project.
+		return done("tracking_issue")
+	if any(label in labels for label in NOT_PLANNED_TERMINAL_LABELS):
+		return done("terminal_label")
+	thread = [comment for comment in comments if isinstance(comment, dict)] if isinstance(comments, list) else []
+	# Stable sort: comments with equal timestamps keep their API order.
+	thread.sort(key=lambda comment: str(comment.get("created_at") or ""))
+	answer_index = None
+	for index, comment in enumerate(thread):
+		if ANSWER_COMMAND_RE.match(_comment_body(comment)):
+			answer_index = index
+	if answer_index is None:
+		return done("no_answer")
+	answer = thread[answer_index]
+	if not _comment_trusted(answer, pipeline_login):
+		return done("untrusted_answer")
+	questions_text = ""
+	for comment in reversed(thread[:answer_index]):
+		body = _comment_body(comment)
+		if CLARIFICATION_QUESTIONS_MARKER in body and _comment_trusted(comment, pipeline_login):
+			questions_text = body
+			break
+	if not questions_text:
+		return done("no_questions")
+	try:
+		# Sibling import from this file's own (trusted support) directory,
+		# loaded here so `classify` never depends on it.
+		import auto_decisions  # noqa: PLC0415
+	except ImportError:
+		return done("parser_missing")
+	answer_body = _comment_body(answer)
+	auto = bool(AUTO_ANSWER_TOKEN_RE.match(answer_body))
+	result["answer_source"] = "auto" if auto else "human"
+	pick = _answer_pick(questions_text, _answer_text(answer_body), qid, auto_decisions)
+	if pick != letter:
+		return done("pick_mismatch")
+	questions, _order = auto_decisions._question_blocks(questions_text)
+	question = questions.get(qid)
+	option = None
+	if question:
+		option = next((item for item in question["options"] if item.get("letter") == letter), None)
+	if option is None:
+		return done("option_missing")
+	if auto and not option.get("recommended"):
+		return done("auto_not_recommended")
+	option_text = str(option.get("text") or "")
+	if not any(phrase in option_text.lower() for phrase in NO_WORK_PHRASES):
+		return done("option_not_no_work")
+	result["question_text"] = _safe_text(question.get("question") or "", 300)
+	result["option_text"] = _safe_text(option_text, 300)
+	url = answer.get("html_url")
+	if isinstance(url, str) and REPO_RE.fullmatch(repo or "") and re.fullmatch(
+		r"https://github\.com/" + re.escape(repo) + r"/issues/[0-9]{1,10}#issuecomment-[0-9]{1,20}", url, re.IGNORECASE
+	):
+		result["answer_url"] = url
+	result["outcome"] = "not_planned"
+	result["reason"] = ""
+	result["comment_body"] = render_not_planned_comment(result)
+	return result
+
+
+def _main_not_planned(args: argparse.Namespace) -> int:
+	try:
+		with open(args.output_file, encoding="utf-8", errors="replace") as handle:
+			output_text = handle.read()
+	except OSError:
+		output_text = ""
+	try:
+		with open(args.comments_file, encoding="utf-8", errors="replace") as handle:
+			comments = _comments_from_text(handle.read())
+	except (OSError, ValueError):
+		comments = []
+	try:
+		with open(args.issue_meta_file, encoding="utf-8") as handle:
+			meta = json.load(handle)
+	except (OSError, ValueError):
+		meta = None
+	result = not_planned_decision(output_text, comments, meta, args.pipeline_login, args.repo)
+	with open(args.out, "w", encoding="utf-8") as handle:
+		json.dump(result, handle)
+		handle.write("\n")
+	print(
+		"PLAN_SUPERSEDED_MERGED_PR not-planned outcome={} reason={} question={} option={} source={}".format(
+			result["outcome"], result["reason"] or "-", result["question"] or "-", result["option"] or "-",
+			result["answer_source"] or "-"),
+		file=sys.stderr,
+	)
+	return 0
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	sub = parser.add_subparsers(dest="command", required=True)
@@ -403,10 +634,19 @@ def main(argv: list[str] | None = None) -> int:
 	cmd.add_argument("--repo", required=True)
 	cmd.add_argument("--pipeline-login", default="")
 	cmd.add_argument("--out", required=True)
+	not_planned_cmd = sub.add_parser("not-planned")
+	not_planned_cmd.add_argument("--output-file", required=True)
+	not_planned_cmd.add_argument("--comments-file", required=True)
+	not_planned_cmd.add_argument("--issue-meta-file", required=True)
+	not_planned_cmd.add_argument("--repo", required=True)
+	not_planned_cmd.add_argument("--pipeline-login", default="")
+	not_planned_cmd.add_argument("--out", required=True)
 	args = parser.parse_args(argv)
 	if not REPO_RE.fullmatch(args.repo):
 		print("PLAN_SUPERSEDED_MERGED_PR error=invalid_repo", file=sys.stderr)
 		return 2
+	if args.command == "not-planned":
+		return _main_not_planned(args)
 	try:
 		with open(args.issue_meta_file, encoding="utf-8") as handle:
 			meta = json.load(handle)
