@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-12-11T01:46:09Z",
+  "issue_number": 11087,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:1-1; cited_path=.github/workflows/orchestrate_poll.yml; files_touched=agents.d/11087-stall-lease-deadlock-kick.md, changelog.d/11087-stall-lease-deadlock-kick.md, scripts/orchestrate_poll_process.sh, scripts/pr_checks_lib.sh, tests/test_orchestrate_poll_process.py, tests/test_stall_lease_deadlock_kick.py, tests/test_stall_retrigger_review_skip_log.py.",
+  "phase": "review_autofix",
+  "pr_number": 11091,
+  "record_id": "lesson_20261211014609_ccfb084aa3",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/orchestrate_poll.yml",
+    "scripts/orchestrate_poll_process.sh",
+    "agents.d/11087-stall-lease-deadlock-kick.md",
+    "changelog.d/11087-stall-lease-deadlock-kick.md",
+    "scripts/pr_checks_lib.sh",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_stall_lease_deadlock_kick.py",
+    "tests/test_stall_retrigger_review_skip_log.py"
+  ]
+}
