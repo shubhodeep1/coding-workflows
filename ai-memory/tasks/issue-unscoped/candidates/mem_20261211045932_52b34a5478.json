@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dispatch_and_watch_workflow_run.sh:1138-1143 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The `WATCH_TWO_THIRDS_EPOCH` clamp moves the late-assignment threshold to `dispatch + cap` even when the credited runner wait is below the cap, so a runner assigned just before the cap whose first step starts just after it is classified `late_assigned`.\n  WHY: A later watch timeout would then stop the release gate and could use up a same-day retry for a slow child run instead of treating it as a runner wait. The source rated it SEVERITY: NIT, recorded here as low. anthropic_claude-opus-5_5 declined to report this boundary case because the window is a few seconds wide. z-ai_glm-5_3-flash says it cannot happen: a run leaves `queued` only after a job has started, so that job's `started_at` falls before dispatch + credit <= dispatch + cap, which gives ran_early (lines 1039-1047, 1142-1144, 1160).\n- README.md:501 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `DISPATCH_WATCH_RUNNER_CLOCK_ENABLED` row says \"the step then exits 0 after cancelling the child\", but the cancel is gated on `DISPATCH_WATCH_CANCEL_ON_TIMEOUT`, while the exit-0 path on a runner wait does not depend on it.\n  WHY: The README row is wrong about the documented contract, not a runtime failure. An operator who sets `DISPATCH_WATCH_CANCEL_ON_TIMEOUT=false` could wrongly expect the queued child to be cancelled. The source rated it SEVERITY: NIT, recorded here as low. anthropic_claude-opus-5_5 and openai_gpt-6-luna raised the same point only as a HARDENING_SUGGESTION, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/dispatch_and_watch_workflow_run.sh:1138-1143, especially the `WATCH_TWO_THIRDS_EPOCH` clamp | severity=NIT | confidence=4\n  PROBLEM: The clamp moves the late-assignment threshold to `dispatch + cap` even when the credited runner wait is below the cap. For validation-refresh, the 1800-second cap and 5520-second completion timeout make the clamp apply even when the runner was detected before the cap.\n  WHY: If a runner is assigned just before the cap but the first step starts just after it, a later watch timeout classifies the job as `late_assigned` and stops the release gate, which can use up a same-day retry for a slow child run instead of a runner wait.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 501, the `DISPATCH_WATCH_RUNNER_CLOCK_ENABLED` row, clause \"the step then exits 0 after cancelling the child\" | severity=NIT | confidence=4\n  PROBLEM: The documented contract says the step exits 0 \"after cancelling the child\", but the cancel is gated on `DISPATCH_WATCH_CANCEL_ON_TIMEOUT` (test-and-mark-stable.yml, each dispatch step's #9532 block). The runner-wait branch still exits 0 when that is `false` and hands the failure to the `RUNNER_WAIT_ONLY:` step.\n  WHY: No runtime failure; the documented contract is inaccurate. An operator could wrongly expect the queued child to be cancelled after setting `DISPATCH_WATCH_CANCEL_ON_TIMEOUT=false`. The adjacent row (line 500) already carries the #11042 exception wording.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e15b3276f802c2f1073840183b70565d366f41015a652c7bf039b6c1cf198777",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11105,
+    "run_id": "48715266083",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48715266083",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211045932_52b34a5478",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11105,
+    "run_id": "48715266083"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T04:59:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
