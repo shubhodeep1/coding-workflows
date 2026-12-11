@@ -163,8 +163,10 @@ def test_every_skip_is_logged_before_the_outputs():
 	# clean same-head skip (clean_same_head, #8952), which logs its own
 	# AUTOFIX_GATE_SKIP reason=clean_same_head line. The fifth is the clean
 	# security pass route (security_pass_clean_same_head, #10516), which logs its
-	# own AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head line.
-	assert script.count('GATE_SKIP_RECORDED="true"') == 5
+	# own AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head line. The sixth
+	# is the clean head with no security-pass result (security_pass_missing_same_head,
+	# #11104), which logs its own AUTOFIX_GATE_SKIP reason=security_pass_missing_same_head line.
+	assert script.count('GATE_SKIP_RECORDED="true"') == 6
 
 
 def test_the_notice_marker_is_machine_readable():
