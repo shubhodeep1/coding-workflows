@@ -2482,6 +2482,14 @@ promote_cycle_gate_in_flight_guard()
 			[[ "${gif_finish}" =~ ^[0-9]+$ ]] && [ "${gif_finish}" -eq 0 ] || return 0
 			gif_age=$(( $(date +%s) - gif_updated_epoch ))
 			[ "${gif_age}" -lt $(( PROMOTE_CYCLE_GATE_MAX_HOURS * 3600 )) ] || return 0
+			# A start run without the state artifact (an in-job wait whose gate
+			# cancel was finalised after the run ended) never gets a finish run,
+			# so it must not hold ticks. One read, only on this path; a failed
+			# read keeps the hold (fail closed).
+			if [ -z "${gif_state_count}" ] && gif_state_count="$(promote_cycle_state_artifact_count "${gif_cycle}")" && [ "${gif_state_count}" -eq 0 ]; then
+				echo "Gate run ${gif_id} has no ${PROMOTE_CYCLE_STATE_ARTIFACT} artifact on run ${gif_cycle}; no finish run can come, so it does not hold the cycle."
+				return 0
+			fi
 			skip_cycle gate_in_flight "run=${gif_id} pending=finish"
 			;;
 	esac

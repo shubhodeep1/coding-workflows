@@ -2859,9 +2859,25 @@ def test_scheduled_tick_skips_gate_in_flight() -> None:
 	done = _async_gate(id=600, display_title="Test & Mark Stable Release [cycle:776]", updated_at=_async_iso(0.5))
 	start = _async_start_run(id=776, updated_at=_async_iso(2))
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, final, _ = _run(Path(tmp), {**base, "async_gate_runs": [done], "self_runs": [start]}, env=ASYNC_ENV)
+		proc, final, _ = _run(Path(tmp), {**base, "async_gate_runs": [done], "self_runs": [start],
+			"artifacts": [{"name": "promote-cycle-state", "expired": False}]}, env=ASYNC_ENV)
 	assert "PROMOTE_CYCLE_SKIPPED reason=gate_in_flight run=600 pending=finish\n" in proc.stdout
 	assert not final.get("dispatches")
+	assert final["artifact_reads"] == ["repos/owner/repo/actions/runs/776/artifacts?name=promote-cycle-state"]
+	# A failed artifact read keeps the hold (fail closed).
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {**base, "async_gate_runs": [done], "self_runs": [start], "artifacts_error": True},
+			env={**ASYNC_ENV, "GH_RETRY_MAX_ATTEMPTS": "1"})
+	assert "PROMOTE_CYCLE_SKIPPED reason=gate_in_flight run=600 pending=finish\n" in proc.stdout
+	assert not final.get("dispatches")
+	# No state artifact on the start run (an in-job wait whose gate cancel was
+	# finalised after the run ended): no finish run can come, so no hold.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {**base, "async_gate_runs": [done], "self_runs": [start]},
+			env={**ASYNC_ENV, "PROMOTE_CYCLE_STATE_DIR": str(Path(tmp) / "s")})
+	assert "gate_in_flight" not in proc.stdout
+	assert "Gate run 600 has no promote-cycle-state artifact on run 776" in proc.stdout
+	assert "PROMOTE_CYCLE_GATE_STARTED cycle_run=777" in proc.stdout
 	# A finish run exists: the tick runs a new cycle.
 	finish = {"id": 790, "status": "completed", "conclusion": "success", "event": "workflow_dispatch", "head_sha": TIP,
 		"display_title": _finish_title(600), "created_at": _async_iso(0.4), "updated_at": _async_iso(0.3)}
