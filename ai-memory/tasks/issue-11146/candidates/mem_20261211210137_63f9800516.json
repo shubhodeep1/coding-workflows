@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan: issue #11146\n\nThe plan is to replace the contents of `tests/e2e_smoke_canary.txt` with exactly three lines. The file has two lines today: `status: ok` and `decompose-run: 41445772297`. No other file changes.\n\nPlanning ref: `main` @ `5ea13dec302ee58995260ddd19519a7c60548745`. The integration branch mismatch flag is `unknown`, not `true`, so it does not stop planning.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_smoke_alert_silencing_contract.py\nACCEPTANCE: post-merge none: data-only canary edit with no post-merge workflow dependency\n\n## Functions or modules to implement\nNone. Overwrite the file so it holds exactly:\n```\nstatus: ok\nrun_id: alt-48872277382\nupdated-by: ai-pipeline\n```\nEnd each line with LF. Keep the trailing newline after the last line, matching the file's current convention.\n\n## Data structures affected\nOnly the plain-text canary file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: Replace all of the file's content with the three specified lines, which drops the `decompose-run:` line.\n- Alternatives considered: Add the new lines after the existing ones.\n- Why: The issue requires the content to be \"exactly\" these three lines.\n\n## Security considerations\nNo trust boundary, endpoint, secret or money surface is touched. The new values are fixed literals and do not come from external input.\n\n## Potential risks or edge cases\n- About ten tests mention `e2e_smoke_canary` (for example `tests/test_review_autofix_smoke_editor_override.py`). They appear to use the path as a smoke-target name, not to check the file's content, so a content change should not break them.\n- Make sure no extra blank line is left at the end of the file and no CRLF line endings are used.\n\n## Testing considerations\nRun `diff` against the expected three lines. Optionally run one of the tests that reference the canary to confirm nothing depends on its content.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a one-file content replacement, so there is nothing to expand or reduce.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary edit with no post-merge workflow dependency\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_smoke_alert_silencing_contract.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "e0bc3aa909abe89cf353d6ee54a6290a726f736139bd61bc61265ff0ecedc86c",
+  "lineage": {
+    "issue_number": 11146,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48873936088",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48873936088",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11146"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261211210137_63f9800516",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11146,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48873936088"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11146",
+  "timestamps": {
+    "created_at": "2026-12-11T21:01:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
