@@ -13,7 +13,9 @@
   Phase 4 keeps its own `REVIEW_PHASE_DEADLINE_CEILING`, which comes later.
   Phase 2's "other active Plan run(s)" branch applies the inactivity limit
   through `fail_plan_active_wait_if_idle`. A change in the active run's id or
-  status counts as activity.
+  status counts as activity. Before that check it probes the active run
+  itself for a #10924 runner wait (`e2e_runner_wait_probe`), so a run that
+  gets no runner ends on the runner-wait cap (`runner_wait=true`).
 
 <!-- agents: section="Stable log prefixes (contractual)" -->
 - `E2E_PHASE_DEADLINE` release-gate wait deadline (#11080, the Phase 1 body in `test-and-mark-stable.yml`, `scripts/stable_e2e_step_wait_plan.sh`, `scripts/stable_e2e_step_wait_implement.sh`): `E2E_PHASE_DEADLINE phase=<clarify|plan|implement> outcome=armed deadline=<epoch> remaining_seconds=<n>` once before the wait loop when the step's `E2E_*_DEADLINE_EPOCH` is a positive integer, and `E2E_PHASE_DEADLINE phase=<...> outcome=reached waited_seconds=<n> deadline=<epoch> run=<id|unknown>` when the wait stops at it (`status=timeout`, `deadline_reached=true`).

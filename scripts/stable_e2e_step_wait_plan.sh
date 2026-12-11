@@ -158,7 +158,7 @@ if [[ "${E2E_PLAN_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then
 fi
 plan_wait_deadline_reached_exit() {
   [ -n "$PLAN_WAIT_DEADLINE_EPOCH" ] || return 0
-  local plan_deadline_now plan_deadline_run_id plan_deadline_note
+  local plan_deadline_now plan_deadline_run_id plan_deadline_note plan_deadline_missing_note
   plan_deadline_now=$(date +%s)
   [ "$plan_deadline_now" -ge "$PLAN_WAIT_DEADLINE_EPOCH" ] || return 0
   # No retrying run lookup when this poll's label read failed (gh_api_safe
@@ -169,14 +169,17 @@ plan_wait_deadline_reached_exit() {
   # PLAN_POLL_READ_FAILED does the same for this poll's comments and
   # status reads, which can fail after a successful label read.
   plan_deadline_run_id=""
+  # A skipped lookup is named as such, not as "no run found" (#11080 review).
+  plan_deadline_missing_note=" (Plan run lookup skipped: a GitHub API read failed on this poll)"
   if [ "${PLAN_LABELS_READ_FAILED:-0}" -eq 0 ] && [ "${PLAN_POLL_READ_FAILED:-0}" -eq 0 ]; then
     plan_deadline_run_id=$(capture_run_id "Plan")
+    plan_deadline_missing_note=" (no non-skipped Plan run titled '${ISSUE_TITLE}' found)"
   fi
   if [[ "$plan_deadline_run_id" =~ ^[0-9]+$ ]]; then
     plan_deadline_note=" (Plan run: https://github.com/${TEST_REPO}/actions/runs/${plan_deadline_run_id})"
   else
     plan_deadline_run_id="unknown"
-    plan_deadline_note=" (no non-skipped Plan run titled '${ISSUE_TITLE}' found)"
+    plan_deadline_note="$plan_deadline_missing_note"
   fi
   echo "::error::Plan wait reached its job-deadline ceiling after $(( (plan_deadline_now - PLAN_WAIT_STARTED_EPOCH) / 60 )) minutes; the later phases' budgets would not fit in the remaining job time${plan_deadline_note}"
   echo "E2E_PHASE_DEADLINE phase=plan outcome=reached waited_seconds=$((plan_deadline_now - PLAN_WAIT_STARTED_EPOCH)) deadline=${PLAN_WAIT_DEADLINE_EPOCH} run=${plan_deadline_run_id}"
@@ -387,6 +390,21 @@ while true; do
         PLAN_ACTIVE_RUN_SEEN="${PLAN_ACTIVE_RUN_ID}:${PLAN_ACTIVE_RUN_STATUS}"
         LAST_ACTIVITY=$(date +%s)
         echo "E2E_PLAN_WAIT_ACTIVE_RUN run=${PLAN_ACTIVE_RUN_ID} status=${PLAN_ACTIVE_RUN_STATUS} created_at=${PLAN_ACTIVE_RUN_CREATED_AT:-unknown} run_started_at=${PLAN_ACTIVE_RUN_STARTED_AT:-unknown}"
+      fi
+      # Issue #10924 carve-out for this branch (#11080 review): probe the
+      # active run itself (the newest scoped run here is the completed one),
+      # so a run waiting for a hosted runner is not counted as inactivity.
+      PLAN_ACTIVE_RW_NOW=$(date +%s)
+      if [[ "$PLAN_ACTIVE_RUN_ID" =~ ^[0-9]+$ ]] && [ $((PLAN_ACTIVE_RW_NOW - LAST_ACTIVITY)) -ge 120 ] \
+        && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$PLAN_ACTIVE_RW_NOW"; then
+        E2E_RW_PROBE_RC=0
+        e2e_runner_wait_probe "$PLAN_ACTIVE_RW_NOW" "${PLAN_ACTIVE_RUN_ID}" || E2E_RW_PROBE_RC=$?
+        if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
+          LAST_ACTIVITY=$PLAN_ACTIVE_RW_NOW
+        elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
+          e2e_runner_wait_finish plan "${PLAN_ACTIVE_RUN_ID}" runner_wait_cap
+          exit 0
+        fi
       fi
       fail_plan_active_wait_if_idle
       continue

@@ -447,7 +447,9 @@ def test_plan_deadline_skips_run_lookup_after_failed_label_read() -> None:
 	assert outputs.get("status") == "timeout", outputs
 	assert outputs.get("deadline_reached") == "true", outputs
 	assert "E2E_PHASE_DEADLINE phase=plan outcome=reached" in log and " run=unknown" in log, log
-	assert "no non-skipped Plan run titled" in log, log
+	# The lookup was skipped, so the note says so instead of "no run found".
+	assert "(Plan run lookup skipped: a GitHub API read failed on this poll)" in log, log
+	assert "no non-skipped Plan run titled" not in log, log
 	# The deadline exit runs right after the failed label read: no comments
 	# read and no runs-list read.
 	assert sum(1 for call in calls if "/actions/runs?" in call[1]) == 0, calls
@@ -466,6 +468,39 @@ def test_plan_deadline_skips_run_lookup_after_failed_status_read() -> None:
 	# Only the status read's own attempts (at most 4) touched the runs list;
 	# capture_run_id would add up to 5 more lookups.
 	assert sum(1 for call in calls if "/actions/runs?" in call[1]) <= 4, calls
+
+
+def test_active_queued_plan_run_waiting_for_a_runner_ends_on_the_runner_wait_cap() -> None:
+	# Review of #11080: the "other active Plan run(s)" branch probes the active
+	# run (#10924), so a queued run with no runner ends on the runner-wait cap
+	# (runner_wait=true, exit 0) instead of an inactivity stall.
+	with tempfile.TemporaryDirectory() as tmp:
+		clock = Path(tmp) / "clock"
+		bash_env = Path(tmp) / "fake_date.sh"
+		# Every `date +%s` moves the clock on 100 s; other forms use the real date.
+		bash_env.write_text(
+			'date() { if [ "${1:-}" != "+%s" ]; then command date "$@"; return; fi\n'
+			'local fake_n; fake_n=$(cat "$FAKE_CLOCK" 2>/dev/null || echo 0); fake_n=$((fake_n + 100))\n'
+			'echo "$fake_n" > "$FAKE_CLOCK"; echo $((1000000 + fake_n)); }\n',
+			encoding="utf-8",
+		)
+		pages = [_completed_plan_page(extra=[_run(901, conclusion=None, status="queued")])]
+		rc, outputs, calls, log = _run_wait_plan(pages, "", extra_env={
+			"BASH_ENV": str(bash_env),
+			"FAKE_CLOCK": str(clock),
+			"ZOMBIE_RUN_MAX_QUEUED_HOURS": "0",
+			"E2E_PLAN_MAX_RUNNER_WAIT_MINUTES": "1",
+			"E2E_RESERVE_FROM_PLAN_MINUTES": "0",
+			"E2E_JOB_STARTED_EPOCH": "1000000",
+			"E2E_JOB_TIMEOUT_MINUTES": "360",
+			"STUB_ACTIVE_RUN_JSON": json.dumps({"id": 901, "status": "queued"}),
+		})
+	assert rc == 0, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("runner_wait") == "true", outputs
+	assert "E2E_RUNNER_WAIT phase=plan run=901 outcome=cap" in log, log
+	assert "Plan phase stalled" not in log, log
+	assert any(call[1].endswith("/actions/runs/901") for call in calls if len(call) > 1), calls
 
 
 def test_plan_success_exit_wins_over_past_deadline() -> None:

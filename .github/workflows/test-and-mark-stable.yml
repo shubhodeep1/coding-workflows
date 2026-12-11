@@ -1145,7 +1145,7 @@ jobs:
           fi
           clarify_wait_deadline_reached_exit() {
             [ -n "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
-            local clarify_deadline_now clarify_deadline_run_id clarify_deadline_note
+            local clarify_deadline_now clarify_deadline_run_id clarify_deadline_note clarify_deadline_missing_note
             clarify_deadline_now=$(date +%s)
             [ "$clarify_deadline_now" -ge "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
             # No retrying run lookup when this poll's label read failed
@@ -1154,18 +1154,23 @@ jobs:
             # in this shell; RATE_LIMIT_BACKOFF only changes in the reads'
             # $(...) subshells. A run this poll already looked up is reused.
             clarify_deadline_run_id=""
-            if [ "${CLARIFY_LATEST_RUN_LOOKED_UP:-0}" -eq 1 ] && [[ "${CLARIFY_LATEST_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
-              clarify_deadline_run_id="$CLARIFY_LATEST_RUN_ID"
+            clarify_deadline_missing_note=" (Clarify run lookup skipped: a GitHub API read failed on this poll)"
+            # A lookup this poll already made is reused even when it found
+            # nothing, so it is never repeated (#11080 review).
+            if [ "${CLARIFY_LATEST_RUN_LOOKED_UP:-0}" -eq 1 ]; then
+              clarify_deadline_run_id="${CLARIFY_LATEST_RUN_ID:-}"
+              clarify_deadline_missing_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
             # CLARIFY_POLL_READ_FAILED does the same for this poll's comments
             # reads, which can fail after a successful label read.
             elif [ "${CLARIFY_LABELS_READ_FAILED:-0}" -eq 0 ] && [ "${CLARIFY_POLL_READ_FAILED:-0}" -eq 0 ]; then
               clarify_deadline_run_id=$(capture_run_id "Clarif")
+              clarify_deadline_missing_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
             fi
             if [[ "$clarify_deadline_run_id" =~ ^[0-9]+$ ]]; then
               clarify_deadline_note=" (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${clarify_deadline_run_id})"
             else
               clarify_deadline_run_id="unknown"
-              clarify_deadline_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
+              clarify_deadline_note="$clarify_deadline_missing_note"
             fi
             echo "::error::Clarify wait reached its job-deadline ceiling after $(( (clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH) / 60 )) minutes; the later phases' budgets would not fit in the remaining job time${clarify_deadline_note}"
             echo "E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=$((clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH)) deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} run=${clarify_deadline_run_id}"

@@ -381,6 +381,7 @@ def test_clarify_deadline_after_failed_label_read_skips_later_reads() -> None:
 	assert outputs.get("status") == "timeout", outputs
 	assert outputs.get("deadline_reached") == "true", outputs
 	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+	assert "(Clarify run lookup skipped: a GitHub API read failed on this poll)" in log, log
 	assert not any("/comments" in call[1] or "/actions/runs" in call[1] for call in calls if len(call) > 1), calls
 
 
@@ -392,6 +393,29 @@ def test_clarify_deadline_after_failed_comments_read_skips_run_lookup() -> None:
 	assert outputs.get("status") == "timeout", outputs
 	assert outputs.get("deadline_reached") == "true", outputs
 	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+
+
+def test_clarify_deadline_reuses_an_empty_same_poll_lookup() -> None:
+	# Review of #11080: the failure-comment check already looked up the newest
+	# Clarify run on this poll and found none; the deadline exit reuses that
+	# result instead of repeating the retrying lookup.
+	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+	rc, outputs, calls, log = _execute(script, {
+		"ISSUE_TITLE": ISSUE_TITLE,
+		"PHASE_TIMEOUT": "60",
+		"STUB_LABELS": "ai:clarification",
+		"STUB_COMMENTS": json.dumps([_comment(_failed_body("777"))]),
+		"STUB_RUNS": "[]",
+		"E2E_CLARIFY_DEADLINE_EPOCH": "1000",
+	})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+	assert any(f"no non-skipped Clarify run titled '{ISSUE_TITLE}' found" in e for e in _error_lines(log) if "job-deadline ceiling" in e), log
+	# One capture (5 empty pages) on this poll; the deadline exit adds none.
+	run_reads = [call for call in calls if len(call) > 1 and "/actions/runs?" in call[1]]
+	assert len(run_reads) == 5, run_reads
 
 
 def test_clarify_success_exit_wins_over_past_deadline() -> None:
