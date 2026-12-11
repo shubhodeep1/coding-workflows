@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11144 criteria 1-2: read the tests-system-python (28) and (5) job durations and their \"Promote cycle unit tests (moved part 1)\" and \"(moved part 3)\" step durations from at least 3 main CI runs after PR #11127 merged, and cite those run ids and durations in the tests-system-python header comment and in the comments above the part 1 and part 3 steps.\n  expected_change_site: .github/workflows/ci.yml: tests-system-python header comment (lines 3196-3218), comment above \"Promote cycle unit tests (moved part 1)\" (lines 5563-5574), comment above \"(moved part 3)\" (lines 5730-5739)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: No hunk cites a run id or duration measured after #11127 (the only run cited for leg 28 is still 48736637967, from before the merge), the comments say the legs \"have not yet been measured with their part\" and hand the measurement to budget-watch, MOVED_PROMOTE_10894_STEPS is unchanged, and the PR body says \"Closes\" #11144 so merging closes the issue with no follow-up (fix: \"Refs #11144\" or open a follow-up). Severity MAJOR.\n- requirement: Issue #11144 criterion 3: if either leg goes over 22m30s in any measured run, rebalance by moving modules between parts or moving a part to another measured leg, and update MOVED_PROMOTE_10894_STEPS in tests/test_ci_poll_test_sharding.py.\n  expected_change_site: step guards and module lists of the promote-cycle steps in .github/workflows/ci.yml, and MOVED_PROMOTE_10894_STEPS in tests/test_ci_poll_test_sharding.py\n  confidence=[3]\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: MOVED_PROMOTE_10894_STEPS and the step placement are unchanged. This is conditional on the criterion 1-2 data and not a separate defect (severity NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP: Issue #11144 criteria 1 and 2 (measure post-#11127 main runs and cite run ids and durations in the comments)\n  Requirement: Read the tests-system-python (28) and (5) job durations and the part 1 and part 3 step durations from at least 3 main CI runs after PR #11127 merged. Cite the run ids and durations in the tests-system-python header comment and above the part 1 and part 3 steps.\n  Expected change site: .github/workflows/ci.yml lines 3196-3218, 5563-5574, 5730-5739\n  Evidence of absence: No hunk cites a run id or duration measured after #11127. The only run cited for leg 28 is 48736637967, from before the merge. The text says the legs \"have not yet been measured with their part\". AD-1 (REFRAME) and TASK_GAP_DEFERRED explain the gap but do not meet the criterion. The PR body says \"Closes\" #11144.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP: Issue #11144 criterion 3 (rebalance if over 22m30s)\n  Requirement: If either leg goes over 22m30s in any measured run, rebalance and update MOVED_PROMOTE_10894_STEPS in tests/test_ci_poll_test_sharding.py.\n  Expected change site: the promote-cycle step guards and module lists in .github/workflows/ci.yml, and MOVED_PROMOTE_10894_STEPS in tests/test_ci_poll_test_sharding.py\n  Evidence of absence: MOVED_PROMOTE_10894_STEPS and the step placement are unchanged. This is not a separate defect, because it depends on the criterion 1-2 data.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING_SUGGESTION: scripts/ci_budget_watch.py main() line 1120 | HARDENING_RISK_SCORE: 1\n  PROBLEM: The `::warning::ci_budget_watch: could not open the {f['kind']} issue for {f['subject']} ({exc})` line still prints f['subject'] and exc unescaped. A CR, LF or % in either can split or corrupt the annotation, and exc is gh stderr text.\n  Suggested fix: wrap both in `_escape_command_data(str(...))` (1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Issue #11144 criteria 1-2 (measure post-#11127 main runs and cite them)\n  Requirement: Read the tests-system-python (28) and (5) job durations and the part 1 and part 3 step durations from at least 3 main CI runs after PR #11127 merged, then cite the run IDs and durations in the job header comment and above both steps.\n  Expected change site: .github/workflows/ci.yml, the tests-system-python header comment and the comments above the part 1 and part 3 steps\n  Evidence of absence: The comments say the legs are not yet measured on main and cite no qualifying run IDs or durations. The PR names budget-watch as a future monitoring trigger.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: Issue #11144 acceptance criteria 1-2 (measure post-#11127 main runs and cite them)\n  Requirement: Read the tests-system-python (28) and (5) job durations and the part 1 and part 3 step durations from at least 3 main CI runs after PR #11127 merged, and cite those run ids and durations in the header comment and above the part 1 and part 3 steps.\n  Expected change site: .github/workflows/ci.yml tests-system-python header comment (lines 3199-3215), the comments above part 1 (lines 5566-5572) and part 3 (lines 5733-5737); MOVED_PROMOTE_10894_STEPS in tests/test_ci_poll_test_sharding.py if criterion 3 triggers\n  Evidence of absence: No hunk cites a run id or leg duration measured after #11127. The comments say the legs \"have not yet been measured with their part\" and delegate to budget-watch. MOVED_PROMOTE_10894_STEPS is unchanged. The deferral is documented (AD-1 REFRAME, TASK_GAP_DEFERRED), but the PR says \"Closes\" #11144, so the issue auto-closes with no follow-up. Criterion 3 is correctly not attempted because it is conditional.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: NONE (HARDENING_RISK_SCORE: 0)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0fc27e3c47cb818ad1cd0811e0253f3807974487c20674f557cd967eff36768f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11145,
+    "run_id": "48880141970",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48880141970",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211215649_6c6ed9d9b4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11145,
+    "run_id": "48880141970"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T21:56:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
