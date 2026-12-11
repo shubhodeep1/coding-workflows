@@ -533,8 +533,9 @@ empty_streak=0
 empty_streak_threshold=2
 # Issue #11138: an attempt on which every Claude pool account crashed
 # before any model call (claude_run's `AI_ENGINE_FALLBACK
-# reason=all_accounts_crashed` record) is not a stuck agent, so it is
-# never counted toward empty_streak; max_attempts stays the bound.
+# reason=all_accounts_crashed` record with action=refused, so no codex
+# fallback ran either) is not a stuck agent, so it is never counted
+# toward empty_streak; max_attempts stays the bound.
 last_attempt_all_accounts_crashed=false
 implement_fallback_records_file="${AI_ENGINE_FALLBACK_RECORDS_FILE:-${RUNNER_TEMP:-/tmp}/ai-engine-fallback-records.tsv}"
 
@@ -1072,11 +1073,14 @@ RETRY_EOF
   fi
 
   # Issue #11138: did claude_run record that every pool account crashed
-  # before any model call on this attempt? Exact field match only.
+  # before any model call on this attempt? Exact field match only, and
+  # only a refused fallback (column 6 is the action): under
+  # AI_ENGINE_FALLBACK_POLICY=always the row says action=codex and codex
+  # ran on this attempt, so an empty result still counts as usual.
   attempt_all_accounts_crashed=false
   if [ "${cmd_rc}" -ne 0 ] && [ -f "${implement_fallback_records_file}" ] && [ ! -L "${implement_fallback_records_file}" ]; then
     if tail -n +"$((attempt_fallback_records_before + 1))" -- "${implement_fallback_records_file}" 2>/dev/null \
-      | awk -F '\t' '$1 == "v1" && $3 == "IMPLEMENT" && $4 == "all_accounts_crashed" { found = 1 } END { exit found ? 0 : 1 }'; then
+      | awk -F '\t' '$1 == "v1" && $3 == "IMPLEMENT" && $4 == "all_accounts_crashed" && $6 == "refused" { found = 1 } END { exit found ? 0 : 1 }'; then
       attempt_all_accounts_crashed=true
       echo "::warning::${implement_engine_name}: every Claude pool account crashed before any model call on attempt ${attempt} (reason=all_accounts_crashed); not counted toward the no-actionable-output bail."
     fi
