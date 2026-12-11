@@ -5213,6 +5213,46 @@ def test_codex_empty_output_streak_bail_and_flag() -> None:
 	)
 
 
+def test_all_accounts_crashed_attempt_is_not_counted_toward_empty_streak() -> None:
+	"""Pin issue #11138: an attempt on which every Claude pool account
+	crashed before any model call (claude_run's `AI_ENGINE_FALLBACK
+	reason=all_accounts_crashed` record) is not a stuck agent, so it must
+	not count toward the no-actionable-output bail; max_attempts stays
+	the bound and the diag reason names the distinct cause.
+	"""
+	codex_block = _step_block_text("Run Codex implementation")
+	# The records file the engine call appends to, with the same default
+	# path ai_engine_fallback writes.
+	assert 'implement_fallback_records_file="${AI_ENGINE_FALLBACK_RECORDS_FILE:-${RUNNER_TEMP:-/tmp}/ai-engine-fallback-records.tsv}"' in codex_block
+	# Its line count before the engine call, never read through a symlink.
+	assert 'attempt_fallback_records_before="$(wc -l < "${implement_fallback_records_file}"' in codex_block
+	assert '[ ! -L "${implement_fallback_records_file}" ]' in codex_block
+	before_index = codex_block.index("attempt_fallback_records_before=0")
+	assert before_index < codex_block.index('heal_isolated_implement.sh" "${PROMPT_FILE_TO_USE}"')
+	# Only rows added during the attempt, matched on exact fields.
+	assert 'tail -n +"$((attempt_fallback_records_before + 1))"' in codex_block
+	assert '$1 == "v1" && $3 == "IMPLEMENT" && $4 == "all_accounts_crashed"' in codex_block
+	assert (
+		"every Claude pool account crashed before any model call on attempt ${attempt} "
+		"(reason=all_accounts_crashed); not counted toward the no-actionable-output bail."
+	) in codex_block
+	# The increment is guarded: the crashed attempt neither counts nor resets.
+	guard_index = codex_block.index('if [ "${attempt_all_accounts_crashed}" = "true" ]; then')
+	increment_index = codex_block.index("empty_streak=$((empty_streak + 1))")
+	assert guard_index < increment_index
+	assert 'elif [ "${attempt_was_empty}" = "true" ]; then' in codex_block
+	assert "max_attempts=5" in codex_block
+	# The distinct diag reason, after the stuck-in-exploration branch.
+	diag = (
+		"implement failed: every Claude pool account crashed before any model call "
+		"(reason=all_accounts_crashed); ${attempt} attempt(s) used"
+	)
+	assert diag in codex_block
+	assert codex_block.index('elif [ "${last_attempt_all_accounts_crashed}" = "true" ]; then') > codex_block.index("agent loop stuck in exploration)")
+	# The existing bail wording is unchanged.
+	assert "no actionable output ${empty_streak} attempts in a row" in codex_block
+
+
 def _extract_announce_edit_regex() -> str:
 	"""Pull the live ANNOUNCE_EDIT_REGEX value from implement.yml.
 
