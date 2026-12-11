@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: In `.github/workflows/ci.yml`, the `orchestrate-poll` job (lines 2616-2735) has no group-pinned step left to move. Its own comment at lines 2712-2719 says \"the next job_duration warning for group 4 needs the poll slice rebalanced\", and its 22m45s slice is one step that cannot move unchanged. Option A moves about 1/6 of the module's tests into the existing `tests-system-python` legs. Those legs had 18-20 minutes of headroom in run 48865693539, so every group's slice gets shorter while the matrix, the step names, `max-parallel: 3` and `timeout-minutes: 30` stay unchanged, and no runner is added (CLAUDE.md \u00a726 \"Fold before you add\"). B adds a runner per CI run and breaks the `[0, 1, 2, 3, 4]` pin in `tests/test_ci_poll_test_sharding.py` (line 255), C's gain on a 4-vCPU runner is unproven, and D leaves the groups at about 22m.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/ci.yml: `orchestrate-poll` job, steps \"Derive orchestrate poll test subsets\" (lines 2769-2799) and \"Orchestrate poll process unit tests\" (lines 2809 onward, `NR % total == n` partition, `CI_POLL_TEST_SHARDS` default '4')\n    - .github/workflows/ci.yml: `tests-system-python` job (lines 3142-3243), a 32-leg matrix where single-leg steps use the `strategy.job-index == N` guard pattern\n    - tests/test_ci_poll_test_sharding.py: partition and pin contract tests (lines 164-180, 241-271, 365)\n    - Headroom in run 48865693539: legs 4, 10, 19 and 23 had the most (18m40s-19m53s). The slowest shard across runs was 17.0 min (#10459, comment at ci.yml 3200-3208).\n  steps:\n    - Define one deterministic offload subset of the remaining tests (the sorted list minus the fast-fail subset): every test at 0-based index i where i % 6 == 5. Compute it with one shared, repo-local selection, so the `orchestrate-poll` job and the `tests-system-python` legs derive exactly the same lists from `tests/test_orchestrate_poll_process.py`. The fast-fail subset is unchanged.\n    - In \"Derive orchestrate poll test subsets\", remove the offload subset from `/tmp/orchestrate_poll_remaining_tests.txt` before the group split. Keep the step name and the fast-fail file unchanged. The \"Orchestrate poll process unit tests\" step keeps its name, env, round-robin group split and local sharding.\n    - Add one new, uniquely named step to `tests-system-python`, for example \"Orchestrate poll process offloaded unit tests\". It runs after the shard step on 4 legs picked from the high-headroom set (4, 10, 19, 23), adjusted so no leg carries two heavy moved steps. Each leg takes the offload subset's `NR % 4 == k` share and runs it with the same sharded runner pattern, with `CI_POLL_TEST_SHARDS` defaulting to '4'. It reuses the existing judging loop (reap every shard before judging any; a missing or non-numeric rc counts as a failure).\n    - Extend `tests/test_ci_poll_test_sharding.py`: groups plus offload legs cover every remaining test exactly once (two-level partition check on the real module size); the matrix stays `[0, 1, 2, 3, 4]`; `orchestrate-poll` keeps `timeout-minutes: 30`; the new step exists only in `tests-system-python`, guarded to the chosen legs.\n    - Update the history comments above both jobs in ci.yml with this issue, run 48865693539 and the 22m45s slice. Add a changelog.d entry. Check the ci.yml size with `wc -c` (\u00a724); if it nears 480,000 bytes, move the new step body into `scripts/`.\n  replaces_acceptance_criterion: \"Move its slowest steps ... unchanged, keeping job and step names\". The slowest step is one matrix-sliced step, so it cannot move unchanged. The criterion becomes: move a fixed share of that step's tests to the legs with the most headroom, keep every existing job and step name, keep timeout-minutes at 30, and add no required job name.\n  equivalence_argument: Every test in `tests/test_orchestrate_poll_process.py` still runs exactly once per CI run, and the contract test enforces that. The estimated per-group slice drops from about 22m45s to about 19m, under the 22m30s warning line. The 4 receiving legs gain about 4-5 minutes each, so even a 17.0-minute worst-case shard ends near 22 minutes, under 30. These are estimates from one run, not measurements, and should be confirmed by the next timed run.\n  reversibility: Delete the offload step and the offload filter from the derive step, and the module goes back to the 5-group round-robin split with no other change. The job and step names were never changed, so required checks and log parsers are unaffected.",
+  "fingerprint": "7dd0862a591ee32bfee714fcefdfb0759376c8de7ffcb0a1198d022efb17e004",
+  "lineage": {
+    "issue_number": 11155,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48880857887",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48880857887",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11155"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261211214227_113b03c051",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11155,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48880857887"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11155",
+  "timestamps": {
+    "created_at": "2026-12-11T21:42:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
