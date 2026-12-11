@@ -2116,6 +2116,12 @@ if args[:1] == ["api"]:
 		if state.get("search_fail"):
 			fail("HTTP 403")
 		repo_slug = query.split()[0][len("repo:"):] if query.startswith("repo:") else ""
+		if ' is:open "' in query:
+			# The dedup gate's run-id search (#10928): raw search items per
+			# repository, filtered by the intake itself.
+			if state.get("run_id_search_fail"):
+				fail("HTTP 403")
+			out(json.dumps(state.get("run_id_search", {}).get(repo_slug, [])))
 		out(json.dumps(state.get("reissue_search", {}).get(repo_slug, [])))
 	fail("unexpected api path " + path + " args=" + " ".join(rest))
 if args[:2] == ["label", "create"]:

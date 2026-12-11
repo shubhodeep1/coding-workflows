@@ -5,6 +5,11 @@
 # script) and `lint`; the seven gated test jobs are skipped. The full suite
 # runs on main from ci.yml's `schedule` trigger every 6 hours, and in the same
 # push run whenever this script cannot vouch for its selection.
+# Issue #10927: a push to an orchestrator/project-* branch runs the same way
+# (unless INTEGRATION_PUSH_DELTA_CI_ENABLED=false in ci.yml), with
+# CI_MAIN_DELTA_BRANCH set to the pushed branch, so the base is that branch's
+# last green push run. The branch has no scheduled runs; a first push
+# (no_green_base) or a rebuilt branch (base_not_ancestor) runs the full suite.
 #
 #   ci_main_delta.sh select
 #       Run by tests-main-delta (step id main_delta_select) on a full-history
@@ -99,7 +104,10 @@
 #   GH_TOKEN                        job token (actions: read), for `select`.
 #   CI_MAIN_DELTA_REPOSITORY        owner/repo (default GITHUB_REPOSITORY).
 #   CI_MAIN_DELTA_HEAD_SHA          the pushed commit (default GITHUB_SHA).
-#   CI_MAIN_DELTA_BRANCH            default main.
+#   CI_MAIN_DELTA_BRANCH            default main; the pushed branch on an
+#                                   orchestrator/project-* push (issue
+#                                   #10927). Validated (no `..`, no leading
+#                                   `-`), `/` URL-encoded as %2F in the read.
 #   CI_MAIN_DELTA_PR_MODE           "true" for a PR delta final CI (owner
 #                                   decision Q12 A): HEAD must be a two-parent
 #                                   merge whose second parent is
@@ -300,8 +308,12 @@ ci_main_delta_select()
 		# gh's stderr goes to a private file only to name a category on the last
 		# failure (a missing `actions: read` must not look like a flaky API).
 		local read_attempt=1 read_err_file="" read_category="other"
+		# Issue #10927: `orchestrator/project-N` must reach the query string as
+		# one value; the branch was validated above, so `/` is the only
+		# character that needs encoding.
+		local branch_query="${branch//\//%2F}"
 		read_err_file="$(mktemp "${TMPDIR:-/tmp}/ci_main_delta_read.XXXXXX" 2>/dev/null || true)"
-		until runs="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=${branch}&status=completed&per_page=30" 2>"${read_err_file:-/dev/null}")"; do
+		until runs="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=${branch_query}&status=completed&per_page=30" 2>"${read_err_file:-/dev/null}")"; do
 			if [ "${read_attempt}" -ge 3 ]; then
 				if [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 40[13]|bad credentials|resource not accessible' "${read_err_file}" 2>/dev/null; then
 					read_category=auth

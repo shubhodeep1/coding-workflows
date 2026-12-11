@@ -55,6 +55,10 @@ if [ -z "${ISSUE_TITLE}" ]; then
 fi
 
 . ./scripts/comprehensive_test_and_release_gh_api.sh
+# Issue #10924: runner-wait cap and job ceiling for this phase.
+if declare -F e2e_runner_wait_init >/dev/null; then
+  e2e_runner_wait_init implement "${E2E_IMPLEMENT_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_IMPLEMENT_MINUTES:-}"
+fi
 
 # Robust workflow run-ID capture — retries on empty results to ride out
 # the brief race window where the matching run isn't yet indexed by the
@@ -417,6 +421,8 @@ while true; do
     fi
     LAST_ACTIVITY=$NOW
     IDLE=0
+    # Issue #10924 review: real activity closes any open runner-wait stretch.
+    E2E_RW_LAST_WAITING_AT=0
     PREV_STATE="$CUR_STATE"
   fi
 
@@ -476,6 +482,23 @@ while true; do
 
   e2e_note_watched_run "${SCOPED_IMPL_RUN_ID:-}" Implement
   e2e_note_watched_run "${SCOPED_IMPL_ACTIVE_ID:-}" Implement
+
+  # Issue #10924: a watched run waiting for a hosted runner is not
+  # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
+  # throttled to one probe per 60 s while idle). On the runner-wait cap the
+  # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
+  if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
+    IMPL_RW_RUN_ID="${IMPL_RUN_ID_WORKING:-${IMPL_RUN_ID_LATEST:-}}"
+    E2E_RW_PROBE_RC=0
+    e2e_runner_wait_probe "$NOW" "${IMPL_RW_RUN_ID}" || E2E_RW_PROBE_RC=$?
+    if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
+      LAST_ACTIVITY=$NOW
+      IDLE=0
+    elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
+      e2e_runner_wait_finish implement "${IMPL_RW_RUN_ID}" runner_wait_cap
+      exit 0
+    fi
+  fi
 
   # Inactivity timeout (extended while the pre-push gate step runs)
   EFFECTIVE_LIMIT=$INACTIVITY_LIMIT

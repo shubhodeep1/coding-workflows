@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The dead-review retry pass now honours its repository variables.** The orchestrator poller now forwards `REVIEW_DEAD_PR_RETRY_ENABLED` (default `true`), `REVIEW_DEAD_PR_RETRY_AFTER_MINUTES` (default `60`) and `REVIEW_DEAD_PR_MAX_RETRIES` (default `3`) from repository variables in all three poller steps, including the one that runs the pass on ticks with no active project. Before, the shell defaults always applied, so the dead-review retry pass could be neither tuned nor turned off. Consumers get this at the next `@stable` sync. Refs #10739.
