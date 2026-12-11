@@ -4905,6 +4905,147 @@ def test_heal_release_wait_relabel_plan_and_strip_label_parity():
 	assert orchestrate_lib.heal_release_wait_pending_marker([_heal_wait_comment()], "pipeline-bot", now=_HEAL_NOW)["since"] == _HEAL_SINCE
 
 
+# ---------------------------------------------------------------------------
+# Issue #11135: judge skip of plan items closed as not planned / superseded
+# ---------------------------------------------------------------------------
+
+_JUDGE_SKIP_STATE = {
+	"waves": [
+		{"wave": 12, "issues": [
+			{"id": "p5a-promo-bandit", "github_issue": 11, "status": "closed"},
+			{"id": "p5b-promo-outcomes", "github_issue": 12, "status": "closed"},
+			{"id": "p6-live-work", "github_issue": 13, "status": "merged"},
+			{"id": "p8-heading", "github_issue": "14", "status": "pending"},
+			{"id": "x", "github_issue": 15, "status": "closed"},
+		]},
+	],
+	"pending_issue_defs": {"p7-marker-only": {"title": "later"}, "p9-pending": {"title": "later"}},
+}
+
+_JUDGE_SKIP_PLAN_DOC = """# Plan
+
+## Phase 5
+Superseded (owner decision, 2026-12-08): p5b-promo-outcomes is closed as not planned.
+
+### Phase 5b
+Sub-phase text.
+
+## Phase 6
+p6-live-work stays live.
+
+```
+<!-- orchestrator-item: id=p6-live-work status=superseded -->
+## Superseded example
+p6-live-work
+```
+
+## Phase 7
+<!-- orchestrator-item: id=P7-marker-only status=do-not-implement -->
+<!-- orchestrator-item: id=unknown-item status=superseded -->
+
+## Do not implement: Phase 8
+p8-heading was dropped.
+
+## Phase 9
+Superseded by a later design (names no plan item id).
+"""
+
+
+def test_judge_skip_items_marker_fallback_and_not_planned():
+	reasons = {"11": "not_planned", "12": "completed", "15": "not_planned"}
+	result = orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, reasons, [_JUDGE_SKIP_PLAN_DOC])
+	assert result == [
+		{"id": "p5a-promo-bandit", "wave_issue": 11, "reason": "closed_not_planned"},
+		{"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "superseded"},
+		{"id": "p7-marker-only", "wave_issue": None, "reason": "superseded"},
+		{"id": "p8-heading", "wave_issue": 14, "reason": "superseded"},
+	], result
+	# An item that is both closed not planned and superseded reports the close reason.
+	both = orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, {"12": "not_planned"}, [_JUDGE_SKIP_PLAN_DOC])
+	assert {"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "closed_not_planned"} in both
+	# No docs and no reasons: nothing skipped; bad inputs never raise.
+	assert orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, {}, []) == []
+	assert orchestrate_lib.judge_skip_items(None, None, [None]) == []
+	# A superseded section that names no known id skips nothing.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\nold work\n", ["p5a-promo-bandit"]) == set()
+
+	# CLI: project body references a plan doc read from the checkout; symlinks are refused.
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		(root / "docs").mkdir()
+		(root / "docs" / "plan.md").write_text(_JUDGE_SKIP_PLAN_DOC, encoding="utf-8")
+		(root / "docs" / "link.md").symlink_to(root / "docs" / "plan.md")
+		state_file = root / "state.json"
+		state_file.write_text(json.dumps(_JUDGE_SKIP_STATE), encoding="utf-8")
+		body_file = root / "body.md"
+		body_file.write_text("Project\n- Path: docs/plan.md\n", encoding="utf-8")
+		cmd = [
+			sys.executable, str(Path(orchestrate_lib.__file__)), "judge-skip-items",
+			"--state-file", str(state_file),
+			"--state-reasons-json", json.dumps(reasons),
+			"--doc-file", str(body_file),
+			"--plan-checkout", str(root),
+		]
+		env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert json.loads(proc.stdout) == result
+		body_file.write_text("Project\n- Path: docs/link.md\n", encoding="utf-8")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert [item["id"] for item in json.loads(proc.stdout)] == ["p5a-promo-bandit"]
+		assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=doc_skipped reason=symlink path=docs/link.md" in proc.stderr
+		# Unreadable state: fail open with [].
+		cmd[cmd.index("--state-file") + 1] = str(root / "missing.json")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0
+		assert json.loads(proc.stdout) == []
+		assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=failed" in proc.stderr
+
+
+def test_judge_filter_skipped_drops_only_matching_findings():
+	skip = [
+		{"id": "p5a-promo-bandit", "wave_issue": 11, "reason": "closed_not_planned"},
+		{"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "superseded"},
+	]
+	judge = {
+		"status": "failed",
+		"justification": "j",
+		"new_issues": [
+			{"id": "redeliver-5a", "title": "Re-deliver P5A-PROMO-BANDIT", "body": "none of its code is on the branch"},
+			{"id": "redeliver-5b", "title": "Phase 5b", "body": "wave issue #12 was never delivered"},
+			{"id": "cross-repo", "title": "Cross repo", "body": "see owner/repo#11 and #110 and p5a-promo-bandit-v2"},
+			{"id": "unrelated", "title": "Fix the migration", "body": "a.py:1 is broken"},
+			{"id": "odd-types", "title": 5, "body": None},
+			"malformed scalar entry",
+		],
+		"issues_to_revert": [],
+	}
+	filtered, dropped = orchestrate_lib.judge_filter_skipped(judge, skip)
+	assert [d["finding_id"] for d in dropped] == ["redeliver-5a", "redeliver-5b"]
+	assert dropped[0] == {"item": "p5a-promo-bandit", "wave_issue": 11, "finding_id": "redeliver-5a"}
+	assert dropped[1] == {"item": "p5b-promo-outcomes", "wave_issue": 12, "finding_id": "redeliver-5b"}
+	kept_ids = [e.get("id") if isinstance(e, dict) else e for e in filtered["new_issues"]]
+	assert kept_ids == ["cross-repo", "unrelated", "odd-types", "malformed scalar entry"]
+	assert filtered["status"] == "failed" and filtered["justification"] == "j"
+	# Input is not mutated; non-array new_issues passes through unchanged.
+	assert len(judge["new_issues"]) == 6
+	odd = {"status": "failed", "new_issues": "p5a-promo-bandit"}
+	assert orchestrate_lib.judge_filter_skipped(odd, skip) == (odd, [])
+	assert orchestrate_lib.judge_filter_skipped(judge, []) == (judge, [])
+
+	# CLI round trip, and fail-open on unparseable input.
+	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+	cmd = [sys.executable, str(Path(orchestrate_lib.__file__)), "judge-filter-skipped", "--skip-json", json.dumps(skip)]
+	proc = subprocess.run(cmd, input=json.dumps(judge), capture_output=True, text=True, env=env, check=False)
+	assert proc.returncode == 0, proc.stderr
+	out = json.loads(proc.stdout)
+	assert out["judge_json"] == filtered and out["dropped"] == dropped
+	proc = subprocess.run(cmd, input="not json", capture_output=True, text=True, env=env, check=False)
+	assert proc.returncode == 0
+	assert json.loads(proc.stdout) == {"judge_json": None, "dropped": []}
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())
 

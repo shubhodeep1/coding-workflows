@@ -5200,6 +5200,308 @@ def cmd_augment_files_touched(args: argparse.Namespace) -> int:
 	return 0
 
 
+# ---------------------------------------------------------------------------
+# Issue #11135: plan items closed as not planned or marked superseded.
+#
+# The project judge compares the plan's wave schedule with the integration
+# branch and re-filed items an owner had dropped on purpose (TFMS #6428 and
+# #6429). `judge-skip-items` builds the set of items the judge must not report;
+# `judge-filter-skipped` drops judge `new_issues` entries that name one of
+# them. Both are fail-open: on any error they skip / drop nothing.
+# ---------------------------------------------------------------------------
+JUDGE_SKIP_ITEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$")
+JUDGE_SKIP_FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+JUDGE_SKIP_MARKER_RE = re.compile(
+	r"<!--\s*orchestrator-item:\s*id=([A-Za-z0-9._-]+)\s+status=(superseded|do-not-implement)\s*-->",
+	re.IGNORECASE,
+)
+JUDGE_SKIP_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+JUDGE_SKIP_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+JUDGE_SKIP_LEAD_STRIP_RE = re.compile(r"^[#>*_\s]+")
+JUDGE_SKIP_SUPERSEDED_RE = re.compile(r"^(?:superseded|do not implement)", re.IGNORECASE)
+JUDGE_SKIP_PATH_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?path\s*:\s*(.+?)\s*$", re.IGNORECASE)
+# Same plan-path rule as scripts/orchestrate_plan_reference.py (#10461).
+JUDGE_SKIP_PLAN_PATH_RE = re.compile(r"^docs/[A-Za-z0-9._/-]+\.md$")
+JUDGE_SKIP_MAX_PLAN_DOCS = 3
+JUDGE_SKIP_MAX_DOC_BYTES = 200 * 1024
+JUDGE_SKIP_REASON_NOT_PLANNED = "closed_not_planned"
+JUDGE_SKIP_REASON_SUPERSEDED = "superseded"
+
+
+def _judge_skip_log(message: str) -> None:
+	print(f"JUDGE_SKIP_NOT_PLANNED_LOOKUP {message}", file=sys.stderr)
+
+
+def _judge_skip_token_re(item_id: str) -> re.Pattern[str]:
+	return re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(item_id) + r"(?![A-Za-z0-9_-])", re.IGNORECASE)
+
+
+def _judge_skip_issue_number(value: Any) -> int | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int) and value > 0:
+		return value
+	if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,9}", value.strip()):
+		return int(value.strip())
+	return None
+
+
+def judge_skip_known_items(state: Any) -> dict[str, int | None]:
+	"""Map every valid plan item id to its wave issue number (or None)."""
+	known: dict[str, int | None] = {}
+	if not isinstance(state, dict):
+		return known
+	waves = state.get("waves")
+	for wave in waves if isinstance(waves, list) else []:
+		issues = wave.get("issues") if isinstance(wave, dict) else None
+		for issue in issues if isinstance(issues, list) else []:
+			if not isinstance(issue, dict):
+				continue
+			item_id = issue.get("id")
+			if not isinstance(item_id, str) or not JUDGE_SKIP_ITEM_ID_RE.match(item_id):
+				continue
+			number = _judge_skip_issue_number(issue.get("github_issue"))
+			if known.get(item_id) is None:
+				known[item_id] = number
+	pending = state.get("pending_issue_defs")
+	for item_id in pending.keys() if isinstance(pending, dict) else []:
+		if isinstance(item_id, str) and JUDGE_SKIP_ITEM_ID_RE.match(item_id) and item_id not in known:
+			known[item_id] = None
+	return known
+
+
+def _judge_skip_unfenced_lines(text: str) -> list[str]:
+	"""Drop fenced code blocks (``` / ~~~) so documented examples never count."""
+	lines: list[str] = []
+	fence: str | None = None
+	for line in text.splitlines():
+		match = JUDGE_SKIP_FENCE_RE.match(line)
+		if fence is not None:
+			if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+				fence = None
+			continue
+		if match:
+			fence = match.group(1)
+			continue
+		lines.append(line)
+	return lines
+
+
+def _judge_skip_is_superseded_text(text: str) -> bool:
+	return bool(JUDGE_SKIP_SUPERSEDED_RE.match(JUDGE_SKIP_LEAD_STRIP_RE.sub("", text or "")))
+
+
+def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
+	"""Return the known ids a plan doc marks superseded / do-not-implement.
+
+	A structured `<!-- orchestrator-item: id=<id> status=superseded|do-not-implement -->`
+	marker applies to its id. Fallback: a section (heading through the next
+	heading of the same or higher level) whose heading text or first non-empty
+	line starts with "Superseded" / "Do not implement" applies to every known id
+	the section names as a whole token. Fenced code is ignored.
+	"""
+	found: set[str] = set()
+	if not isinstance(text, str) or not text or not known_ids:
+		return found
+	lower_known = {item_id.lower(): item_id for item_id in known_ids}
+	lines = _judge_skip_unfenced_lines(text)
+	for match in JUDGE_SKIP_MARKER_RE.finditer("\n".join(lines)):
+		item_id = lower_known.get(match.group(1).lower())
+		if item_id is not None:
+			found.add(item_id)
+	headings: list[tuple[int, int, str]] = []
+	for index, line in enumerate(lines):
+		match = JUDGE_SKIP_HEADING_RE.match(line)
+		if match:
+			heading_text = re.sub(r"[ \t]+#+[ \t]*$", "", match.group(2) or "").strip()
+			headings.append((index, len(match.group(1)), heading_text))
+	for pos, (start, level, heading_text) in enumerate(headings):
+		end = len(lines)
+		for next_start, next_level, _ in headings[pos + 1:]:
+			if next_level <= level:
+				end = next_start
+				break
+		superseded = _judge_skip_is_superseded_text(heading_text)
+		if not superseded:
+			for line in lines[start + 1:end]:
+				if not line.strip():
+					continue
+				if not JUDGE_SKIP_HEADING_RE.match(line):
+					superseded = _judge_skip_is_superseded_text(line)
+				break
+		if not superseded:
+			continue
+		section = "\n".join(lines[start:end])
+		for item_id in known_ids:
+			if _judge_skip_token_re(item_id).search(section):
+				found.add(item_id)
+	return found
+
+
+def _judge_skip_read_plan_doc(checkout: str, path: str) -> tuple[str | None, str]:
+	"""Read <checkout>/<path>: regular, non-symlink file of at most 200 KiB."""
+	if (
+		not JUDGE_SKIP_PLAN_PATH_RE.match(path)
+		or "//" in path
+		or any(segment in ("", ".", "..") for segment in path.split("/"))
+	):
+		return None, "invalid_path"
+	try:
+		root = os.path.realpath(checkout)
+		target = os.path.join(root, path)
+		real = os.path.realpath(target)
+	except (OSError, ValueError):
+		return None, "missing"
+	if real != os.path.normpath(target) or not real.startswith(root + os.sep):
+		return None, "symlink"
+	if not os.path.isfile(real):
+		return None, "missing"
+	try:
+		if os.path.getsize(real) > JUDGE_SKIP_MAX_DOC_BYTES:
+			return None, "too_large"
+		with open(real, "rb") as handle:
+			data = handle.read(JUDGE_SKIP_MAX_DOC_BYTES + 1)
+	except OSError:
+		return None, "read_failed"
+	if len(data) > JUDGE_SKIP_MAX_DOC_BYTES:
+		return None, "too_large"
+	return data.decode("utf-8", errors="replace"), ""
+
+
+def judge_skip_plan_paths(text: str) -> list[str]:
+	"""`Path:` lines naming plan docs, de-duplicated, at most 3 (#10461 rule)."""
+	paths: list[str] = []
+	for line in _judge_skip_unfenced_lines(text or ""):
+		match = JUDGE_SKIP_PATH_LINE_RE.match(line)
+		if not match:
+			continue
+		value = match.group(1).strip().strip("`'\"").strip()
+		if value and value not in paths:
+			paths.append(value)
+	return paths[:JUDGE_SKIP_MAX_PLAN_DOCS]
+
+
+def judge_skip_items(state: Any, state_reasons: Any, docs: list[str]) -> list[dict[str, Any]]:
+	known = judge_skip_known_items(state)
+	reasons: dict[str, str] = {}
+	if isinstance(state_reasons, dict):
+		for key, value in state_reasons.items():
+			if isinstance(key, str) and isinstance(value, str):
+				reasons[key.strip()] = value.strip().lower()
+	skipped: dict[str, str] = {}
+	for item_id, number in known.items():
+		if number is not None and reasons.get(str(number)) == "not_planned":
+			skipped[item_id] = JUDGE_SKIP_REASON_NOT_PLANNED
+	known_ids = sorted(known)
+	for text in docs:
+		for item_id in judge_skip_superseded_ids(text, known_ids):
+			skipped.setdefault(item_id, JUDGE_SKIP_REASON_SUPERSEDED)
+	return [
+		{"id": item_id, "wave_issue": known[item_id], "reason": skipped[item_id]}
+		for item_id in sorted(skipped)
+	]
+
+
+def cmd_judge_skip_items(args: argparse.Namespace) -> int:
+	"""Print the JSON skip set; never raises (prints [] on bad input)."""
+	try:
+		with open(args.state_file, "r", encoding="utf-8") as handle:
+			state = json.load(handle)
+		try:
+			state_reasons = json.loads(args.state_reasons_json or "{}")
+		except ValueError:
+			_judge_skip_log("outcome=partial reason=state_reasons_unparseable")
+			state_reasons = {}
+		docs: list[str] = []
+		for doc_file in args.doc_file or []:
+			try:
+				with open(doc_file, "r", encoding="utf-8", errors="replace") as handle:
+					docs.append(handle.read(JUDGE_SKIP_MAX_DOC_BYTES + 1)[:JUDGE_SKIP_MAX_DOC_BYTES])
+			except OSError:
+				_judge_skip_log("outcome=doc_skipped reason=doc_file_unreadable")
+		if args.plan_checkout:
+			plan_paths: list[str] = []
+			for text in list(docs):
+				for path in judge_skip_plan_paths(text):
+					if path not in plan_paths:
+						plan_paths.append(path)
+			for path in plan_paths[:JUDGE_SKIP_MAX_PLAN_DOCS]:
+				text, reason = _judge_skip_read_plan_doc(args.plan_checkout, path)
+				if text is None:
+					safe_path = path if JUDGE_SKIP_PLAN_PATH_RE.match(path) else "<invalid>"
+					_judge_skip_log(f"outcome=doc_skipped reason={reason} path={safe_path}")
+					continue
+				docs.append(text)
+		result = judge_skip_items(state, state_reasons, docs)
+	except Exception as exc:  # noqa: BLE001 - fail open: no skips
+		_judge_skip_log(f"outcome=failed reason={type(exc).__name__}")
+		result = []
+	print(json.dumps(result, ensure_ascii=True))
+	return 0
+
+
+def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[dict[str, Any]]]:
+	"""Drop judge new_issues entries whose title/body names a skipped item."""
+	dropped: list[dict[str, Any]] = []
+	if not isinstance(judge_json, dict) or not isinstance(skip_items, list):
+		return judge_json, dropped
+	new_issues = judge_json.get("new_issues")
+	if not isinstance(new_issues, list):
+		return judge_json, dropped
+	matchers: list[tuple[str, int | None, list[re.Pattern[str]]]] = []
+	for item in skip_items:
+		if not isinstance(item, dict):
+			continue
+		item_id = item.get("id")
+		if not isinstance(item_id, str) or not JUDGE_SKIP_ITEM_ID_RE.match(item_id):
+			continue
+		number = _judge_skip_issue_number(item.get("wave_issue"))
+		patterns = [_judge_skip_token_re(item_id)]
+		if number is not None:
+			patterns.append(re.compile(r"(?<![A-Za-z0-9/])#" + str(number) + r"(?![0-9])"))
+		matchers.append((item_id, number, patterns))
+	if not matchers:
+		return judge_json, dropped
+	kept: list[Any] = []
+	for entry in new_issues:
+		if not isinstance(entry, dict):
+			kept.append(entry)
+			continue
+		title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+		body = entry.get("body") if isinstance(entry.get("body"), str) else ""
+		haystack = f"{title}\n{body}"
+		hit = None
+		for item_id, number, patterns in matchers:
+			if any(pattern.search(haystack) for pattern in patterns):
+				hit = (item_id, number)
+				break
+		if hit is None:
+			kept.append(entry)
+			continue
+		finding_id = entry.get("id")
+		if not isinstance(finding_id, str) or not JUDGE_SKIP_FINDING_ID_RE.match(finding_id):
+			finding_id = "<invalid>"
+		dropped.append({"item": hit[0], "wave_issue": hit[1], "finding_id": finding_id})
+	if dropped:
+		judge_json = dict(judge_json)
+		judge_json["new_issues"] = kept
+	return judge_json, dropped
+
+
+def cmd_judge_filter_skipped(args: argparse.Namespace) -> int:
+	"""Filter judge JSON from stdin; on any error return it unchanged."""
+	judge_json: Any = None
+	try:
+		judge_json = json.loads(sys.stdin.read())
+		skip_items = json.loads(args.skip_json or "[]")
+		filtered, dropped = judge_filter_skipped(judge_json, skip_items)
+	except Exception as exc:  # noqa: BLE001 - fail open: drop nothing
+		print(f"JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=filter_failed reason={type(exc).__name__}", file=sys.stderr)
+		filtered, dropped = judge_json, []
+	print(json.dumps({"judge_json": filtered, "dropped": dropped}, ensure_ascii=True))
+	return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(description="Orchestrator helper utilities")
 	parser.add_argument(
@@ -5391,6 +5693,18 @@ def build_parser() -> argparse.ArgumentParser:
 	p_expected = subparsers.add_parser("render-expected-files", help="Render the advisory Expected files section for a JSON array of paths ('-' reads stdin)")
 	p_expected.add_argument("--paths-json-file", required=True)
 	p_expected.set_defaults(func=cmd_render_expected_files)
+
+	# Issue #11135: judge skip of plan items closed as not planned / superseded.
+	p_judge_skip = subparsers.add_parser("judge-skip-items", help="Print the plan items the project judge must not report (closed as not planned or superseded); fail-open")
+	p_judge_skip.add_argument("--state-file", required=True)
+	p_judge_skip.add_argument("--state-reasons-json", default="{}", help='{"<issue>": "<lowercased stateReason>"}')
+	p_judge_skip.add_argument("--doc-file", action="append", default=[], help="Project body / plan doc to scan (repeatable)")
+	p_judge_skip.add_argument("--plan-checkout", default="", help="Checkout root; `Path: docs/*.md` references in the doc files are read from it (max 3)")
+	p_judge_skip.set_defaults(func=cmd_judge_skip_items)
+
+	p_judge_filter = subparsers.add_parser("judge-filter-skipped", help="Drop judge new_issues naming a skipped plan item (judge JSON on stdin); fail-open")
+	p_judge_filter.add_argument("--skip-json", default="[]")
+	p_judge_filter.set_defaults(func=cmd_judge_filter_skipped)
 
 	return parser
 

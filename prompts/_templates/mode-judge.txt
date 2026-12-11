@@ -61,6 +61,10 @@ Rules:
   status is `in_progress` with no new issues unless you found actual
   problems.
 - If all waves are complete and the spec is satisfied, status is `complete`.
+- Plan items listed in the `SKIPPED PLAN ITEMS` block were dropped on
+  purpose: their wave issue was closed as not planned, or the plan marks them
+  superseded / do not implement. Do not report them as missing, re-delivered
+  or incomplete, and do not add a `new_issues` entry for them.
 - Before creating any `new_issues` entry, read the relevant files and
   confirm the gap is not already addressed — do not file issues for
   problems the merged code already handles.
