@@ -571,6 +571,19 @@ class ClarifyNegativeRunnerWaitTest(unittest.TestCase):
 		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=[0-9]+ cap_secs=2700$")
 		self.assertIn("runner_wait=true", self._outputs())
 
+	def test_started_budget_is_capped_after_a_read_spanning_the_cap(self) -> None:
+		# A 1,200 s read starts just before the 2700 s runner-wait cap and the
+		# job starts during it (at +3500). The helper's started_at + 1500 is
+		# capped at issue time + 2700 + 60 + 1500, the window timeout-minutes
+		# holds, so the step still ends with its own verdict.
+		result = self._wait({"job_start": 3500}, STUB_SLOW_AT="2690", STUB_SLOW_SECS="1200")
+		out = result.stdout + result.stderr
+		self.assertEqual(result.returncode, 1, out)
+		self.assertRegex(out, r"(?m)^CLARIFY_NEGATIVE_WAIT outcome=started_budget ")
+		self.assertEqual(out.strip().splitlines()[-1], RW_TIMEOUT_ERROR)
+		self.assertGreaterEqual(self._now(), RW_BASE + 2700 + 60 + 1500)
+		self.assertLess(self._now(), RW_BASE + 2700 + 60 + 1500 + 30)
+
 	def test_read_failures_and_missing_helper_keep_the_1500s_deadline(self) -> None:
 		cases = (
 			("jobs", {"fail": ["jobs"]}, {}, "reason=jobs_read_failed"),

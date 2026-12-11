@@ -4353,7 +4353,10 @@ jobs:
     # most 2,700 s, + 60 s poll slack): 90 s + 2,700 s + 1,500 s + 60 s +
     # (3 - 1) x 600 s + 12 min + setup margin, about 107 min: 62 -> 110.
     # Forward-merge of #11059: + 735 s (see above); 90 + 2,700 + 60 + 1,500
-    # + 735 + 1,200 + 720 + 360 s other steps = 7,365 s: 110 -> 125.
+    # + 735 + 1,200 + 720 + 360 s other steps = 7,365 s: 110 -> 125. The wait
+    # step caps the helper's started_at + 1,500 s at issue time + cap + 60 s
+    # + 1,500 s, so a job that starts during a read spanning the cap stays
+    # inside this sum.
     timeout-minutes: 125
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
@@ -4610,6 +4613,14 @@ jobs:
                   exit 0
                 fi
                 [ "${CNW_RC}" = "0" ] || break
+                # A slow read that spans the runner-wait cap can return after the
+                # job started late; keep the started budget inside the window
+                # timeout-minutes holds (issue time + cap + 60 s + 1,500 s).
+                if [[ "${CREATED_AFTER_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+                  CLARIFY_NEG_DEADLINE_CAP=$(( CREATED_AFTER_EPOCH + CNW_MAX_RUNNER_WAIT + 60 + CNW_BUDGET_SECS ))
+                  [ "${DEADLINE}" -le "${CLARIFY_NEG_DEADLINE_CAP}" ] || DEADLINE=${CLARIFY_NEG_DEADLINE_CAP}
+                  [ "${CLARIFY_NEG_NOW}" -lt "${DEADLINE}" ] || break
+                fi
                 # The helper set a new DEADLINE (runner-wait step or
                 # started_at + 1500): credit earned against the old one must
                 # not extend it again (only later slow polls earn credit).
