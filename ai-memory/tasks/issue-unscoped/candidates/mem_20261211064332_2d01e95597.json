@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:369 (also scripts/review_sweep_head_gate.sh:168-169) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The last autofix changed line 301 of `scripts/review_sweep_head_gate.sh` so the lane also turns on when only `PRIORITY_LANE_HEAD_PREFIXES_JSON` is non-empty, but the README `MERGE_TRAIN_PRIORITY_LABELS` row and the script header comment were not updated and still say an empty or `none` label list disables the lane.\n  WHY: An operator who sets `MERGE_TRAIN_PRIORITY_LABELS=none` as the README says will still see forward-merge heads dispatched first, and `review_sweep_priority_lane_hold` will still defer other PRs (`PRIORITY_LANE pr=<n> outcome=deferred reason=priority_run_queued`) for up to `PRIORITY_LANE_MAX_DEFER_MINUTES`; nothing documents that turning the lane off needs `PRIORITY_LANE_ENABLED=false` or `MERGE_LEASE_PRIORITY_HEAD_PREFIXES=none`. The source rated this SEVERITY: NIT, recorded here as low. The reviewer says the behavior is correct and only the documentation is stale.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:369 (the `MERGE_TRAIN_PRIORITY_LABELS` row); scripts/review_sweep_head_gate.sh:168-169 (header comment) | severity=NIT | confidence=4\n  PROBLEM: The last autofix changed line 301 of `scripts/review_sweep_head_gate.sh` so the lane is also on when only `PRIORITY_LANE_HEAD_PREFIXES_JSON` is non-empty, which it is by default. So `MERGE_TRAIN_PRIORITY_LABELS=none` no longer turns off the review-sweep and final-CI priority lane, and neither the README row (\"An empty value, `none` or `off` disables the lane...\") nor the header comment (\"While PRIORITY_LANE_ENABLED is on and MERGE_TRAIN_PRIORITY_LABELS is not empty...\") was updated.\n  WHY: An operator following the README still sees forward-merge heads go first and other PRs deferred with `PRIORITY_LANE pr=<n> outcome=deferred reason=priority_run_queued` for up to `PRIORITY_LANE_MAX_DEFER_MINUTES`. The `labels_off` subtest of `test_forward_merge_pr_is_dispatched_first` confirms this behavior. The real off switches (`PRIORITY_LANE_ENABLED=false` or `MERGE_LEASE_PRIORITY_HEAD_PREFIXES=none`) are not documented. Suggested fix is a wording edit to both places: the hardening suggestion estimates 2-3 lines changed, with HARDENING_RISK_SCORE: 1 (2 related items).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "22c03a271117add4dc62c10ce2c32253a371a818adb6c6382d4c3b165c05b422",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11109,
+    "run_id": "48728242946",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48728242946",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211064332_2d01e95597",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11109,
+    "run_id": "48728242946"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T06:43:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
