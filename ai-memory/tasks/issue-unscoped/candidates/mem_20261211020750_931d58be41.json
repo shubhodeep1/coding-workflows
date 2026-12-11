@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cWhen a selected file is in CI_MAIN_DELTA_SHARDED_TESTS, run that file sharded inside tests-main-delta-shards\u201d using the existing round-robin sharding.\n  expected_change_site: scripts/ci_main_delta.sh selection and .github/workflows/ci.yml job tests-main-delta-shards.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: scripts/ci_main_delta.sh:569-581 removes selected sharded files from the delta selection and routes them to owner jobs instead, tests/test_ci_main_delta.py:1299-1308 confirms the selected file is absent from shard_tests and expects owner-job routing; the tests-main-delta-shards route is not implemented (anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly did not re-raise this as accepted-residual per agents.d/11094-delta-worker-and-owner-jobs.md and the approved plan's acceptance table)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: .github/workflows/ci.yml:the comment block above \"Set up Node 22 for the delta Worker tests\" (the lines starting \"Issue #11094: a selection with tools/<tool>/test/*.test.ts files runs\") | HARDENING_RISK_SCORE: 1\n  PROBLEM: The comment says a slow `npm ci` \"only shortens it, at worst into tests_timed_out and the full suite\", but with `timeout-minutes: 8` on main_delta_worker a run longer than 8 minutes fails tests-main-delta red before run-tests reaches its tests_timed_out fallback.\n  WHY: The comment no longer matches the behaviour; the runtime result is still safe because a red delta final CI goes to the classify-delta-own / full-run path. Fix: add one comment line saying a Worker step running past its 8-minute step timeout fails the job instead of falling back to the full suite (1-2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cWhen a selected file is in CI_MAIN_DELTA_SHARDED_TESTS, run that file sharded inside tests-main-delta-shards\u201d using the existing round-robin sharding.\n  Expected change site: scripts/ci_main_delta.sh selection and .github/workflows/ci.yml job tests-main-delta-shards.\n  Evidence of absence: scripts/ci_main_delta.sh:569-581 removes selected sharded files from the delta selection and routes them to owner jobs instead. tests/test_ci_main_delta.py:1299-1308 confirms the selected file is absent from shard_tests and expects owner-job routing. The requested tests-main-delta-shards route is not implemented.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION: .github/workflows/ci.yml:lines 6268-6274 | HARDENING_RISK_SCORE: 1\n  PROBLEM: The comment says a slow npm ci only shortens the run-tests window and falls back to the full suite.\n  WHY: If the Worker step exceeds its 8-minute timeout (lines 6281-6285), the step fails directly and does not reach the run-tests timeout fallback. Fix: clarify that a Worker-step timeout fails the delta job rather than setting full_required through the run-tests timeout path (1-2 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION: .github/workflows/ci.yml:comment above \"Set up Node 22 for the delta Worker tests\", lines 6268-6274 (specifically line 6272) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The comment says a slow `npm ci` \"only shortens it, at worst into tests_timed_out and the full suite\", but with `timeout-minutes: 8` on the `main_delta_worker` step (line 6285) an `npm ci` or vitest run longer than 8 minutes fails the delta job red.\n  WHY: \"Run the delta tests\" never runs on that path, so the tests_timed_out full-suite fallback cannot occur. Fix: append one comment line, e.g. \"Past the Worker step's own 8-minute timeout the job fails red instead of falling back to the full suite.\" (estimated lines changed: 2)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "317d0a9e1f1bc1e60cc0fdfe140cf05d7434d6116c6cf2410d073c5aadc9eebf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11098,
+    "run_id": "48693399154",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48693399154",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211020750_931d58be41",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11098,
+    "run_id": "48693399154"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T02:07:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
