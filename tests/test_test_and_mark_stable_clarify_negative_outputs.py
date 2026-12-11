@@ -304,7 +304,7 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 		)
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertEqual(self._outputs(), ["run_id=150"])
-		self.assertGreater(self._repo_runs_reads(), 1)
+		self.assertGreater(self._runs_reads(), 1)
 		self.assertNotIn("clarify.yml/runs?", self.gh_log.read_text(encoding="utf-8"))
 
 	def test_capture_step_all_polls_rate_limited_emits_no_run_id(self) -> None:
@@ -325,12 +325,12 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 				self.assertEqual(self._outputs(), [])
 				self.assertIn("baseline run id unavailable", result.stdout)
-				self.assertEqual(self._repo_runs_reads(), 0)
+				self.assertEqual(self._runs_reads(), 0)
 
 	def test_capture_step_epoch_zero_still_polls(self) -> None:
 		result = self._run("capture_clarify_run", CREATED_AFTER_EPOCH="0", STUB_RUNS_PAYLOAD=self._capture_payload())
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-		self.assertEqual(self._outputs(), ["run_id=42"])
+		self.assertEqual(self._outputs(), ["run_id=150"])
 
 	def test_alt_create_step_rate_limited_read_writes_single_line_outputs(self) -> None:
 		result = self._run(

@@ -734,6 +734,9 @@ class ClarifyNegativeWaitContractTest(unittest.TestCase):
 		self.assertIn("CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS: ${{ vars.CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS || '2700' }}", wait)
 		self.assertIn("source scripts/test_and_mark_stable_clarify_negative_wait.sh", wait)
 		self.assertIn("clarify_negative_wait_extend", wait)
+		# #11059 loop body: poll-time credit and the failed-read guard.
+		self.assertIn("deadline extended by", wait)
+		self.assertIn("CLARIFY_NEG_LABELS_OK=0", wait)
 		marker = "\n".join(_rw_step_text('- name: "RUNNER_WAIT_ONLY: clarify run got no runner"'))
 		self.assertIn("if: steps.wait.outputs.runner_wait == 'true'", marker)
 		# The marker step sits after the wait step and before the analyser.
