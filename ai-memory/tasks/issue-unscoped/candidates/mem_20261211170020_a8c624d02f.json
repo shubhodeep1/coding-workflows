@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_nothing_to_implement_verify.sh:281-284 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The `env_red)` branch calls `pnti_finish blocked env_red \"${pnti_count}\" \"\" \"$(pnti_note_env_red ...)\"` without checking `pnti_skipped_count`, so a run whose large file was moved to `skipped_large` ends `reason=env_red` with a note that never mentions the skipped file.\n  WHY: `unblock_nothing_to_implement_verify_failed` (scripts/unblock_judge.sh lines 1078-1095) holds only on `did not all pass on the planning ref \\((failed|timeout)[:)]`, so `unblock_nothing_to_implement_close` (line 1214) closes the issue as completed even though the large file never ran; before this PR the same run ended in `timeout` and the block was held. This breaks the changelog promise \"The issue is never closed on a partial run.\" (Source severity MAJOR; the reviewer suggested a fix of about 4 lines: when `pnti_skipped_count > 0`, write a `timeout`/`unverified_large_file` hold note.)\n- scripts/plan_nothing_to_implement_verify.sh:183 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: pnti_note_partial at line 183 appends the skipped file paths after a long fixed message, and pnti_one_line truncation at lines 117-120 then cuts the whole note to 300 characters.\n  WHY: With one long test path or several skipped paths, the cut removes part or all of the path list, so the note still holds the block but no longer says which files were skipped. (Source severity NIT.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cMake the budget a setting: PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS (default 600, outer kill = value + 300).\u201d\n  expected_change_site: .github/workflows/plan.yml, the \u201cVerify nothing-to-implement block\u201d step\u2019s environment.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The step maps PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED but not PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS, so consumers cannot set the budget on the production path. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash judged this out of scope: the issue's \"Scope (exact files, no globs)\" list excludes plan.yml, and agents.d/11045-pnti-verify-node-ids.md documents the deferral.\n- requirement: Skip whole-file targets above PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS (default 300).\n  expected_change_site: .github/workflows/plan.yml, the \u201cVerify nothing-to-implement block\u201d step\u2019s environment.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The step does not map PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS, so the production workflow always uses the script's default cap. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash judged this out of scope: plan.yml is excluded from the issue's scope list, and the deferral is documented in the agents.d fragment.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/plan_nothing_to_implement_verify.sh:281-284 | severity=MAJOR | confidence=4\n  PROBLEM: The `env_red)` branch never checks `pnti_skipped_count`, unlike the `passed)` branch (lines 275-280), so a run with a skipped large file and env_red-only results ends `reason=env_red` with a note that omits the skipped file and lacks the \"did not all pass on the planning ref (timeout:\" text.\n  WHY: The judge (scripts/unblock_judge.sh lines 1078-1095) holds only on that pattern, so `unblock_nothing_to_implement_close` (line 1214) auto-closes the issue without the large file being verified (example: `tests/test_ok.py` pre_existing-red plus an unnamed 400-test `tests/test_big.py`); before the PR, the timeout check at line 257 held the block. Suggested fix: when `[ \"${pnti_skipped_count}\" -gt 0 ]`, route to the partial path or to `pnti_note_failed \"${pnti_count}\" timeout unverified_large_file`, and add a test (the hardening suggestion repeats this; HARDENING_RISK_SCORE: 3).\n- TASK_GAP: NONE. Not forwarding the TIMEOUT_SECS and MAX_FILE_TESTS settings through plan.yml was judged out of scope: plan.yml is excluded from the issue's scope list and `files_touched`, the script defaults are 600 and 300, and the agents.d fragment records the deferral.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_nothing_to_implement_verify.sh:183 (pnti_note_partial); 117-120 (pnti_one_line truncation) | severity=NIT | confidence=4\n  PROBLEM: The partial-verification note appends the skipped file paths after a longer fixed message, then truncates the whole note to 300 characters.\n  WHY: With a long valid test path or several skipped paths, the cut removes part or all of the path list; the block stays held, but the note no longer names the skipped files.\n- TASK_GAP: Requirement: \u201cMake the budget a setting: PLAN_NOTHING_TO_IMPLEMENT_VERIFY_TIMEOUT_SECS (default 600, outer kill = value + 300).\u201d | Expected change site: .github/workflows/plan.yml, the \u201cVerify nothing-to-implement block\u201d step\u2019s environment. | Evidence of absence: The step maps PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED but not TIMEOUT_SECS, so the setting is not exposed as a repository setting. | SEVERITY: MAJOR | ISSUE_CONFIDENCE: 5\n- TASK_GAP: Requirement: Skip whole-file targets above PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS (default 300). | Expected change site: .github/workflows/plan.yml, the \u201cVerify nothing-to-implement block\u201d step\u2019s environment. | Evidence of absence: The step does not map PLAN_NOTHING_TO_IMPLEMENT_VERIFY_MAX_FILE_TESTS, so the script's default cap is always used. | SEVERITY: NIT | ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a66b3c599fd7b55361b43df1e40d197aa79ceedd978233313c9ff9503bb3ae78",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11046,
+    "run_id": "48827272753",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48827272753",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211170020_a8c624d02f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11046,
+    "run_id": "48827272753"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 4 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T17:00:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
