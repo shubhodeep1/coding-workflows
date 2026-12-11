@@ -196,7 +196,11 @@
 #                                       default 24: the runner-wait bound. Once the
 #                                       newest gate-only gate run is this old (or
 #                                       there is none in the listing) the cycle runs
-#                                       whatever the wait
+#                                       whatever the wait. Issue #10987: a gate run
+#                                       cancelled for a runner wait (at most 3 read)
+#                                       is skipped and does not restart the window
+#                                       (log field skipped_self_cancels=<n> on the
+#                                       bound_reached and runner_wait_long lines)
 #   PROMOTE_CYCLE_RETRY_CHECK_ONLY      default false. The orchestrator poller sets it
 #                                       to true: the script then only decides whether
 #                                       to re-dispatch a cycle skipped with
@@ -2381,10 +2385,78 @@ done
 if [ "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" -eq 0 ]; then
 	echo "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=disabled"
 else
-	rw_last_gate="$(printf '%s' "${gate_runs_json}" | jq -r '[.workflow_runs[]? | select((.display_title // "") | startswith("Test & Mark Stable Release [cycle:"))] | sort_by(.created_at) | last | if . == null then "" else "\(.id)\t\((.created_at // "") | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0))" end' 2>/dev/null || true)"
+	# Issues #10987 / #11120: since #10924 a cycle cancels its own gate when
+	# the gate wait runs out on a runner wait (smoke_gate_cancelled
+	# cause=runner_wait). That cancelled gate must not restart the window, or
+	# the next daily tick skips again with runner_wait_long. Walk the gate-only
+	# runs of the idle listing (no extra call) newest first and use the first
+	# one that counts:
+	#   - a run that is not cancelled counts (running, queued, any other
+	#     conclusion), as before;
+	#   - a cancelled run already at least the window old counts: every older
+	#     run is older still, so no read can change the result;
+	#   - once PROMOTE_CYCLE_RW_BOUND_MAX_CANCEL_READS cancelled runs were
+	#     read, the next one counts;
+	#   - otherwise the cancelled run is read. First the cycle's own
+	#     self-cancel evidence (gate_wait_expired_real_failures: no real
+	#     failure and runner-wait evidence, e.g. a job failed only by
+	#     RUNNER_WAIT_ONLY: steps) skips it; then gate_cancel_cause:
+	#     runner_wait skips it, other or unknown counts it.
+	# No run left means no gate (bound reached). Fail closed toward counting:
+	# a failed read never skips a run, as before. Known gap: a gate the cycle
+	# cancelled while its jobs only waited (queued or in a watched-run wait)
+	# shows no evidence once cancelled and, without the gate's own
+	# RELEASE_GATE_RUNNER_WAIT line, reads as other and still counts.
+	# API calls: none unless the newest gate run is cancelled and younger
+	# than the window; then per cancelled run (at most 3) 1 jobs read
+	# (at most 2 attempts) plus, when that does not decide, gate_cancel_cause
+	# (1 jobs read + at most 6 job-log reads). The idle listing carries no
+	# job or log data; both helpers are reused unchanged.
+	PROMOTE_CYCLE_RW_BOUND_MAX_CANCEL_READS=3
+	rw_gate_candidates="$(printf '%s' "${gate_runs_json}" | jq -r '[.workflow_runs[]? | select((.display_title // "") | startswith("Test & Mark Stable Release [cycle:"))] | sort_by(.created_at) | reverse | .[] | "\(.id)\t\((.created_at // "") | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0))\t\((.conclusion // "") | tostring | if test("^[a-z_]*$") then . else "" end)"' 2>/dev/null || true)"
 	rw_last_run_id=""
 	rw_last_created_epoch=""
-	IFS=$'\t' read -r rw_last_run_id rw_last_created_epoch <<< "${rw_last_gate}" || true
+	rw_cancel_reads=0
+	rw_skipped_self_cancels=0
+	rw_now_epoch="$(date -u +%s)"
+	while IFS=$'\t' read -r rw_cand_id rw_cand_epoch rw_cand_conclusion; do
+		# An unparseable id ends the walk with no gate (bound reached), as before.
+		[[ "${rw_cand_id:-}" =~ ^[1-9][0-9]*$ ]] || break
+		rw_cand_age_hours="unknown"
+		if [[ "${rw_cand_epoch:-}" =~ ^[1-9][0-9]*$ ]] && [ "${rw_now_epoch}" -ge "${rw_cand_epoch}" ]; then
+			rw_cand_age_hours=$(( (rw_now_epoch - rw_cand_epoch) / 3600 ))
+		fi
+		if [ "${rw_cand_conclusion:-}" != "cancelled" ] || [ "${rw_cand_age_hours}" = "unknown" ] \
+			|| [ "${rw_cand_age_hours}" -ge "${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}" ] \
+			|| [ "${rw_cancel_reads}" -ge "${PROMOTE_CYCLE_RW_BOUND_MAX_CANCEL_READS}" ]; then
+			rw_last_run_id="${rw_cand_id}"
+			rw_last_created_epoch="${rw_cand_epoch:-}"
+			break
+		fi
+		rw_cancel_reads=$((rw_cancel_reads + 1))
+		# Pre-check: the cycle's own runner-wait cancel (PROMOTE_CYCLE_GATE_WAIT_EXPIRED).
+		if rw_selfcancel_evidence="$(gate_wait_expired_real_failures "${rw_cand_id}")"; then
+			rw_selfcancel_real=""
+			rw_selfcancel_rw_count=""
+			read -r rw_selfcancel_real rw_selfcancel_rw_count _ <<< "${rw_selfcancel_evidence}" || true
+			if [ "${rw_selfcancel_real:-}" = "0" ] && [[ "${rw_selfcancel_rw_count:-}" =~ ^[0-9]+$ ]] && [ "${rw_selfcancel_rw_count}" -gt 0 ]; then
+				rw_skipped_self_cancels=$((rw_skipped_self_cancels + 1))
+				continue
+			fi
+		fi
+		rw_cand_cause="$(gate_cancel_cause "${rw_cand_id}" || echo unknown)"
+		case "${rw_cand_cause}" in
+			runner_wait|other|unknown) ;;
+			*) rw_cand_cause="unknown" ;;
+		esac
+		if [ "${rw_cand_cause}" = "runner_wait" ]; then
+			rw_skipped_self_cancels=$((rw_skipped_self_cancels + 1))
+			continue
+		fi
+		rw_last_run_id="${rw_cand_id}"
+		rw_last_created_epoch="${rw_cand_epoch:-}"
+		break
+	done <<< "${rw_gate_candidates}"
 	[[ "${rw_last_run_id:-}" =~ ^[1-9][0-9]*$ ]] || rw_last_run_id=""
 	rw_last_age_hours="unknown"
 	if [ -n "${rw_last_run_id}" ] && [[ "${rw_last_created_epoch:-}" =~ ^[1-9][0-9]*$ ]]; then
@@ -2395,7 +2467,7 @@ else
 	fi
 	if [ -z "${rw_last_run_id}" ] || [ "${rw_last_age_hours}" = "unknown" ] \
 		|| [ "${rw_last_age_hours}" -ge "${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}" ]; then
-		echo "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached last_run=${rw_last_run_id:-none} last_age_hours=${rw_last_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}"
+		echo "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached last_run=${rw_last_run_id:-none} last_age_hours=${rw_last_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS} skipped_self_cancels=${rw_skipped_self_cancels}"
 	else
 		rw_result="$(release_gate_oldest_queued_wait "${GITHUB_REPOSITORY}" "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" "${zq_cutoff}" 2>/dev/null || true)"
 		rw_outcome="$(printf '%s' "${rw_result}" | sed -n 's/^outcome=\([a-z_]*\) .*/\1/p' | head -n 1)"
@@ -2406,7 +2478,7 @@ else
 		rw_runs_unread="$(printf '%s' "${rw_result}" | sed -n 's/.* runs_unread=\([0-9]*\).*/\1/p' | head -n 1)"
 		[[ "${rw_runs_unread}" =~ ^[0-9]+$ ]] || rw_runs_unread=""
 		if [ "${rw_outcome}" = "long" ] && [[ "${rw_oldest_min}" =~ ^[0-9]+$ ]] && [ "${rw_oldest_min}" -ge "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" ]; then
-			skip_cycle runner_wait_long "oldest_queued_min=${rw_oldest_min} max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} last_run=${rw_last_run_id} last_age_hours=${rw_last_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}"
+			skip_cycle runner_wait_long "oldest_queued_min=${rw_oldest_min} max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} last_run=${rw_last_run_id} last_age_hours=${rw_last_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS} skipped_self_cancels=${rw_skipped_self_cancels}"
 		elif [ "${rw_outcome}" = "short" ] || [ "${rw_outcome}" = "long" ]; then
 			echo "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=clear max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} calls=${rw_calls:-0}${rw_runs_unread:+ runs_unread=${rw_runs_unread}}"
 		else

@@ -195,6 +195,13 @@ if args[:1] == ["api"]:
         # Release-blocker streak check: an earlier cycle run's jobs.
         state.setdefault("self_jobs_reads", []).append(path)
         respond(state["self_run_jobs"][path.split("/actions/runs/")[1].split("/")[0]])
+    if "/actions/runs/" in path and "/jobs" in path and path.split("/actions/runs/")[1].split("/")[0] in state.get("rw_gate_jobs", {}):
+        # Issue #10987: a cancelled gate run read by the runner-wait bound.
+        state.setdefault("rw_jobs_reads", []).append(path)
+        rw_entry = state["rw_gate_jobs"][path.split("/actions/runs/")[1].split("/")[0]]
+        if rw_entry == "error":
+            save(); sys.stderr.write("HTTP 503: Service Unavailable\n"); sys.exit(1)
+        respond(rw_entry)
     if "/actions/runs/" in path and "/jobs" in path and (path.split("/actions/runs/")[1].split("/")[0] in state.get("window_jobs", {})
             or any(str(r.get("id")) == path.split("/actions/runs/")[1].split("/")[0] for r in state.get("window_runs", []))):
         # Issue #10181: a runner-wait candidate run's jobs. A window run
@@ -2205,6 +2212,101 @@ def test_runner_wait_bound_reached_runs_the_cycle_without_a_read() -> None:
 		assert f"PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached last_run={last}" in proc.stdout, idle
 		assert not final.get("window_reads")
 		assert [d[0] for d in final["dispatches"]] == ["test-and-mark-stable.yml"]
+
+
+# --- Runner-wait bound skips gates cancelled for a runner wait (issue #10987) ---
+
+def _rw_gate(run_id: int, hours_ago: float, conclusion: str = "cancelled") -> dict:
+	return {"id": run_id, "status": "completed", "conclusion": conclusion, "head_branch": "main", "head_sha": "6" * 40,
+		"display_title": f"Test & Mark Stable Release [cycle:{run_id + 100}]", "created_at": _rw_minutes_ago(hours_ago * 60)}
+
+
+def _rw_watch_cancelled_jobs(job_id: int) -> dict:
+	# A gate job cancelled in a watch step (gate_cancel_cause reads its log).
+	return {"jobs": [{"id": job_id, "name": "e2e-alt-model-test", "status": "completed", "conclusion": "cancelled",
+		"steps": [{"name": "Checkout", "conclusion": "success"}, {"name": ALT_MODEL_STEP, "conclusion": "cancelled"}]}]}
+
+
+def _rw_gate_wait_log(gate: int) -> str:
+	return "2026-12-10T13:06:54.2Z \x1b[36m" + GATE_WAIT_LINE.format(gate=gate) + "\x1b[0m\r\n"
+
+
+def _rw_bound_run(idle: list, rw_gate_jobs: dict, job_logs: dict) -> tuple:
+	state = _rw_state(window_runs=[_rw_queued(1, 500)], gate_idle_sequence=[idle], rw_gate_jobs=rw_gate_jobs, job_logs=job_logs)
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), state, env={"GH_RETRY_MAX_ATTEMPTS": "1"})
+	assert proc.returncode == 0, proc.stderr + proc.stdout
+	assert "PROMOTE_CYCLE_FAILED" not in proc.stdout
+	return proc, final
+
+
+def _rw_read_ids(final: dict) -> list:
+	return sorted({p.split("/actions/runs/")[1].split("/")[0] for p in final.get("rw_jobs_reads", [])})
+
+
+def test_runner_wait_bound_skips_a_gate_self_cancel() -> None:
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(450, 30, "success")],
+		{"452": _rw_watch_cancelled_jobs(71)}, {"71": _rw_gate_wait_log(452)})
+	assert "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached last_run=450 last_age_hours=30 window_hours=24 skipped_self_cancels=1" in proc.stdout
+	assert not final.get("window_reads")
+	assert final["log_reads"] == ["repos/owner/repo/actions/jobs/71/logs"]
+	assert [d[0] for d in final["dispatches"]] == ["test-and-mark-stable.yml"]
+
+
+def test_runner_wait_bound_skips_consecutive_self_cancels() -> None:
+	# Two runner-wait cancels, then an older gate past the window.
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(451, 3), _rw_gate(450, 30, "success")],
+		{"452": _rw_watch_cancelled_jobs(71), "451": _rw_watch_cancelled_jobs(81)},
+		{"71": _rw_gate_wait_log(452), "81": _rw_gate_wait_log(451)})
+	assert "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached last_run=450 last_age_hours=30 window_hours=24 skipped_self_cancels=2" in proc.stdout
+	assert not final.get("window_reads")
+	assert [d[0] for d in final["dispatches"]] == ["test-and-mark-stable.yml"]
+	# Only runner-wait cancels: no gate is left, so the bound is reached.
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(451, 3)],
+		{"452": _rw_watch_cancelled_jobs(71), "451": _rw_watch_cancelled_jobs(81)},
+		{"71": _rw_gate_wait_log(452), "81": _rw_gate_wait_log(451)})
+	assert "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached last_run=none last_age_hours=unknown window_hours=24 skipped_self_cancels=2" in proc.stdout
+	assert not final.get("window_reads")
+	assert [d[0] for d in final["dispatches"]] == ["test-and-mark-stable.yml"]
+	# Four runner-wait cancels: at most 3 are read, the 4th counts.
+	gates = [_rw_gate(455, 1), _rw_gate(454, 2), _rw_gate(453, 4), _rw_gate(452, 7)]
+	jobs = {str(g["id"]): _rw_watch_cancelled_jobs(g["id"] - 380) for g in gates}
+	logs = {str(g["id"] - 380): _rw_gate_wait_log(g["id"]) for g in gates}
+	proc, final = _rw_bound_run(gates, jobs, logs)
+	assert _rw_read_ids(final) == ["453", "454", "455"]
+	assert "PROMOTE_CYCLE_SKIPPED reason=runner_wait_long oldest_queued_min=500 max=30 last_run=452 last_age_hours=7 window_hours=24 skipped_self_cancels=3" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_runner_wait_bound_skips_a_cycle_cancelled_gate_before_the_cause_read() -> None:
+	rw_only_jobs = {"jobs": [
+		{"id": 71, "name": "e2e-smoke-test", "status": "completed", "conclusion": "failure",
+			"steps": [{"name": "Checkout", "conclusion": "success"}, {"name": "RUNNER_WAIT_ONLY: e2e review run got no runner", "conclusion": "failure"}]},
+		{"id": 72, "name": "e2e-alt-model-test", "status": "completed", "conclusion": "cancelled",
+			"steps": [{"name": ALT_MODEL_STEP, "conclusion": "cancelled"}]},
+	]}
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(450, 30, "success")], {"452": rw_only_jobs}, {})
+	assert "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached last_run=450 last_age_hours=30 window_hours=24 skipped_self_cancels=1" in proc.stdout
+	assert not final.get("log_reads")
+	assert len(final["rw_jobs_reads"]) == 1
+	assert [d[0] for d in final["dispatches"]] == ["test-and-mark-stable.yml"]
+
+
+def test_runner_wait_bound_counts_a_cancel_with_cause_other() -> None:
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(450, 30, "success")],
+		{"452": _rw_watch_cancelled_jobs(71)}, {"71": "2026-12-10T13:06:54Z an operator cancelled this run\n"})
+	assert "PROMOTE_CYCLE_SKIPPED reason=runner_wait_long oldest_queued_min=500 max=30 last_run=452 last_age_hours=1 window_hours=24 skipped_self_cancels=0" in proc.stdout
+	assert final["log_reads"] == ["repos/owner/repo/actions/jobs/71/logs"]
+	assert not final.get("dispatches")
+
+
+def test_runner_wait_bound_counts_a_cancel_when_the_cause_read_fails() -> None:
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(450, 30, "success")], {"452": "error"}, {})
+	assert "PROMOTE_CYCLE_SKIPPED reason=runner_wait_long oldest_queued_min=500 max=30 last_run=452 last_age_hours=1 window_hours=24 skipped_self_cancels=0" in proc.stdout
+	# The pre-check and the cause read each tried the jobs once and failed.
+	assert len(final["rw_jobs_reads"]) == 2
+	assert not final.get("log_reads")
+	assert not final.get("dispatches")
 
 
 def test_failed_retry_runs_spend_the_attempt_budget() -> None:
