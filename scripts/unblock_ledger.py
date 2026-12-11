@@ -287,6 +287,15 @@ CANCEL_TAIL_RE = re.compile(
 # just before the word. Past the cap a line fails closed.
 CANCEL_WORD_HITS_MAX = 16
 CANCEL_NEGATION_WINDOW = 200
+# A hold word anywhere in the cancel word's own clause (up to the first
+# CANCEL_CLAUSE_SPLIT_RE separator) marks a pause, not a cancellation, also
+# when a continuation word comes first (`withdrawn now until further notice`,
+# `cancelled by the vendor until the contract is signed`, `superseded today
+# pending sign-off`). Later clauses are checked the same way through
+# _cancel_later_clauses_ok.
+CANCEL_HOLD_RE = re.compile(
+	r"\b(?:until|pending|for\s+now|for\s+the\s+time\s+being|temporar(?:y|ily))\b", re.IGNORECASE
+)
 CANCEL_EMPHASIS_CLOSE_RE = re.compile(r"[*_~]*")
 # Every clause of the line after the cancel word's own clause must be blank,
 # a date, or another cancel statement, so a clause that goes on with other
@@ -1959,10 +1968,14 @@ def _cancel_word_hits(text: str, prefix: str = ""):
 	for evaluated, match in enumerate(CANCEL_WORD_RE.finditer(text)):
 		if evaluated >= CANCEL_WORD_HITS_MAX:
 			return
-		if CANCEL_NEGATION_RE.search((prefix + text[: match.start()])[-CANCEL_NEGATION_WINDOW:]):
+		head = text[max(0, match.start() - CANCEL_NEGATION_WINDOW) : match.start()]
+		if CANCEL_NEGATION_RE.search((prefix[-CANCEL_NEGATION_WINDOW:] + head)[-CANCEL_NEGATION_WINDOW:]):
 			continue
 		tail_at = CANCEL_EMPHASIS_CLOSE_RE.match(text, match.end()).end()
 		if not CANCEL_TAIL_RE.match(text, tail_at):
+			continue
+		own_clause = CANCEL_CLAUSE_SPLIT_RE.split(re.sub(r"<!--.*?-->", " ", text[tail_at:]), maxsplit=1)[0]
+		if CANCEL_HOLD_RE.search(own_clause):
 			continue
 		if not _cancel_later_clauses_ok(text[tail_at:]):
 			continue

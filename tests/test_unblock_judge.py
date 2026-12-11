@@ -9747,6 +9747,11 @@ def test_cancel_target_allows_only_trusted_plan_refs() -> None:
 	(9, "Phase 5b: promo", "## Phase 5b - superseded (2026-12-08)", True),
 	(9, "Phase 5b: promo", "- Phase 5b superseded <!-- owner -->.", True),
 	(9, "Phase 5b: promo", "- Phase 5b superseded as of 2026-12-08.", True),
+	# A hold word reached through a continuation word is still a hold.
+	(9, "Phase 5b: promo", "- Phase 5b superseded today pending sign-off", False),
+	(9, "Phase 5b: promo", "- Phase 5b is withdrawn now until Phase 6 lands.", False),
+	(7, "Phase 5b: promo", "## Phase 5b (#7)\n- Cancelled by the vendor temporarily.", False),
+	(9, "Phase 5b: promo", "- Phase 5b superseded by Phase 6 on 2026-12-08.", True),
 	# A very long line of cancel words is bounded work (CANCEL_WORD_HITS_MAX).
 	(9, "Phase 5b: promo", "- Phase 5b: " + "cancelled, " * 5000, True),
 	(9, "Phase 5b: promo", "- Phase 5b: refund " + "cancelled orders " * 5000, False),
@@ -9790,6 +9795,9 @@ def test_cancel_evidence_checks_the_cited_window_first_and_cuts_the_excerpt() ->
 	(_cancel_comment(5, "#7 is cancelled for now."), "comment_no_cancel_word"),
 	(_cancel_comment(5, "This issue is withdrawn until further notice."), "comment_no_cancel_word"),
 	(_cancel_comment(5, "#7 is not planned any longer."), ""),
+	(_cancel_comment(5, "This issue is withdrawn now until further notice."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "#7 is cancelled by the vendor until the contract is signed."), "comment_no_cancel_word"),
+	(_cancel_comment(5, "#7 is cancelled already for now."), "comment_no_cancel_word"),
 ])
 def test_cancel_evidence_comment_rules(comment: dict, reason: str) -> None:
 	result = ledger.cancel_evidence({"kind": "comment", "comment_id": 5}, 7, "", [comment], BOT)
