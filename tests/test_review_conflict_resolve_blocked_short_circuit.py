@@ -192,6 +192,15 @@ def test_file_deleted_by_attempt_is_not_matched(tmp_path):
 	assert _run_helper(work, marker_count=1)[0] == 1
 
 
+def test_path_absent_in_tree_and_snapshot_is_not_matched(tmp_path):
+	# A modify/delete-style conflict path absent at snapshot time and now, next
+	# to one unchanged marked file: not every conflicted file has its markers.
+	work = _blocked_fixture(tmp_path)
+	(work / "sub" / "b.py").unlink()
+	(work / "runtime" / "resolver_attempt_base" / "sub" / "b.py").unlink()
+	assert _run_helper(work, marker_count=1)[0] == 1
+
+
 def test_markers_in_only_one_of_two_files_is_not_matched(tmp_path):
 	work = _blocked_fixture(tmp_path)
 	assert _run_helper(work, marker_count=1)[0] == 1

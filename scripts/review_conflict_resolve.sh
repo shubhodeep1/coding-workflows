@@ -2934,7 +2934,8 @@ _scan_residual_markers() {
 #   - every regular allowlisted file still has conflict markers
 #     (_marker_count > 0 and equal to that file count); and
 #   - every allowlisted path is byte-identical to its retry-base snapshot
-#     (the attempt made no edits). A missing snapshot returns 1 (retry as today).
+#     (the attempt made no edits). A missing snapshot, or an allowlisted path
+#     that is not a regular file now, returns 1 (retry as today).
 # The summary is untrusted model output: only the BLOCKED: prefix is parsed,
 # and the decision also needs the host-verified facts above. On a match a
 # sanitised excerpt (BLOCKED line + at most 40 following non-fence lines,
@@ -2958,8 +2959,11 @@ _resolver_summary_blocked() {
       _rsb_files=$((_rsb_files + 1))
       [ -f "${_rsb_snap}" ] || return 1
       cmp -s -- "${_rsb_snap}" "${_rsb_path}" || return 1
-    elif [ -e "${_rsb_snap}" ] || [ -L "${_rsb_snap}" ]; then
-      # Present at snapshot time, gone now: the attempt deleted it.
+    else
+      # Not a regular file now: either the attempt deleted it, or it was
+      # absent at snapshot time too (modify/delete, rename/delete). Such a
+      # path holds no markers, so "every conflicted file still has its
+      # markers" cannot be shown: no match, retry as today.
       return 1
     fi
   done < "${RESOLVER_ALLOWLIST_FILE}"
