@@ -545,6 +545,14 @@ class ReleaseTick(unittest.TestCase):
 		self.assertIn("reason=no_named_ci_success", h.out)  # type: ignore[attr-defined]
 		self.assertNotIn("merged", h.state)
 
+	def test_no_named_ci_configured_hands_back_to_review(self) -> None:
+		"""A base with no named CI check (ci_state=disabled) never waits forever: the label is dropped."""
+		h = self._resume([self.MARK, self.GATE], ci_state="disabled")
+		self.assertIn("outcome=dropped reason=no_named_ci_configured", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("reason=no_named_ci_success", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
 	def test_lease_or_freshness_defers_the_merge(self) -> None:
 		h = self._resume([self.MARK, self.GATE], fresh_rc=1)
 		self.assertIn("outcome=deferred reason=lease_wait", h.out)  # type: ignore[attr-defined]
@@ -943,6 +951,18 @@ class LeaseRevocation(unittest.TestCase):
 	def test_final_ci_failure_revokes(self) -> None:
 		st = self._holder(extra={"check_runs": {_sha(4): [{"id": 1, "name": "tests", "status": "completed", "conclusion": "failure"}]}})
 		h, out = _p2_tick(st, env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "tests"})
+		self._assert_revoked(h, out, "revoked_final_ci_failed")
+
+	def test_red_delta_run_handed_back_without_a_full_run_revokes(self) -> None:
+		# Issue #10916: a delta run that failed only on the PR's own tests is
+		# handed back to review and no full run is dispatched, so the head's
+		# red `lint` with no run in flight releases the lease at once.
+		runs = {_sha(4): [{"id": 13, "name": "CI", "display_title": "CI [pr:4] [delta]", "status": "completed",
+			"conclusion": "failure", "event": "workflow_dispatch"}]}
+		checks = {_sha(4): [{"id": 1, "name": "lint", "status": "completed", "conclusion": "failure",
+			"details_url": "https://github.com/owner/repo/actions/runs/13/job/1"}]}
+		h, out = _p2_tick(self._holder(extra={"runs": runs, "check_runs": checks}),
+			env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint"})
 		self._assert_revoked(h, out, "revoked_final_ci_failed")
 
 	def test_missing_or_foreign_head_gate_is_held_within_the_idle_window(self) -> None:

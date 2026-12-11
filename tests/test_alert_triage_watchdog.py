@@ -119,6 +119,9 @@ class Harness:
 			"GH_RETRY_MAX_ATTEMPTS": "1",
 			"TG_BOT_SECRET": "dummy-bot",
 			"TG_ADMIN_CHAT_ID": "123",
+			# Alert relay (Phase 2) off: these cases count direct sends;
+			# tests/test_alert_relay_senders.py covers the relay path.
+			"ALERT_RELAY_URL": "off",
 			"GIT_CONFIG_NOSYSTEM": "1",
 		}
 		for key, value in extra.items():

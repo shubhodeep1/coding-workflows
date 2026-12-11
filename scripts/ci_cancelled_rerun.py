@@ -111,6 +111,13 @@ review runs of a pinned promote cycle's wave PRs that died from runner
 infrastructure loss (runner-loss annotations, or a reviewer's
 `failure_class=memory_limit` result line in the job log) and prints one JSON
 line; its API reads are listed above infra_crash_scan.
+`classify-delta-own --repo <o/r> --run-id <id> --pr <n> --changed-files <n>
+[--attempt <n>]` (issue #10916) prints `own_tests tests=<n>` when a failed
+delta final CI run failed only on tests the pull request adds or changes, or
+`not_own reason=<token>`; scripts/review_final_ci_failed.sh then hands the
+head back to review instead of dispatching the full suite. At most one jobs
+GET, DELTA_OWN_MAX_FAILED_JOBS (4) log GETs and DELTA_OWN_MAX_FILE_PAGES (3)
+`pulls/<n>/files` pages (one when the PR has 100 files or fewer).
 """
 
 from __future__ import annotations
@@ -399,6 +406,91 @@ def job_failed_at_checkout(job: dict) -> bool:
 		return False
 	return all(step.get("conclusion") == "skipped" or step["name"].startswith("Post ")
 		or step["name"] == "Complete job" for step in steps[failed_index + 1:])
+
+
+# Issue #10739 (review-dead-pr): the review wrapper's codex-agent job
+# (.github/workflows/review_autofix.yml) names its checkout step
+# "Checkout repo" and runs these preparation steps before it, so
+# job_failed_at_checkout (built for ci.yml's layout) never matches it.
+REVIEW_CHECKOUT_STEP_NAME = "Checkout repo"
+REVIEW_CHECKOUT_PREPARATION_STEPS = (
+	"Set up job",
+	"Record GH_PAT budget at codex-agent start",
+	"Show disk usage (pre free-disk-space)",
+	"Free disk space",
+	"Show disk usage (post free-disk-space)",
+)
+# The same job's second checkout (actions/checkout of the workflow support
+# source into .codex-workflow-src) runs after "Checkout repo" and these steps,
+# still before any reviewer step, so a fetch failure there is the same
+# infrastructure class.
+REVIEW_SUPPORT_CHECKOUT_STEP_NAME = "Checkout workflow support source"
+REVIEW_SUPPORT_CHECKOUT_PREPARATION_STEPS = (
+	"Reject project OpenCode configuration before agent setup",
+	"Require safe-path Python before PR-tree helpers",
+	"Show disk usage (post checkout)",
+	"Configure git auth for memory helper clones",
+	"Resolve workflow support ref",
+)
+
+
+def job_failed_at_review_checkout(job: dict) -> bool:
+	# Issue #10739: job_failed_at_checkout for the review job's layout. True
+	# only when the first failed step is the review checkout step (or the
+	# CI checkout name / `Run actions/checkout` prefix) and every step before it
+	# is one of REVIEW_CHECKOUT_PREPARATION_STEPS and succeeded. The steps
+	# after it are not checked: the codex-agent job runs `always()`,
+	# `!cancelled()` and `failure()` bookkeeping steps ("Capture runtime
+	# context", "Log token usage", failure alerts, ...) after a failed
+	# checkout, and no review step can run without the checkout, so only
+	# those can follow it. Their generic exit-code annotations are allowed by
+	# review_checkout_fetch_annotations. Fails closed on a missing or malformed
+	# `steps` list. Used only by classify_infra_crash with
+	# job_infra_classes=True; ci.yml callers keep job_failed_at_checkout.
+	steps = job.get("steps")
+	if not isinstance(steps, list) or not steps \
+			or any(not isinstance(step, dict) or not isinstance(step.get("name"), str) for step in steps):
+		return False
+	failed_index = next((index for index, step in enumerate(steps) if step.get("conclusion") == "failure"), None)
+	if failed_index is None:
+		return False
+	name = steps[failed_index]["name"]
+	if name == REVIEW_SUPPORT_CHECKOUT_STEP_NAME:
+		# The support-source checkout: every earlier step succeeded, "Checkout
+		# repo" among them, and each is a known step that runs before it.
+		allowed = REVIEW_CHECKOUT_PREPARATION_STEPS + (REVIEW_CHECKOUT_STEP_NAME,) \
+			+ REVIEW_SUPPORT_CHECKOUT_PREPARATION_STEPS
+		return any(step["name"] == REVIEW_CHECKOUT_STEP_NAME for step in steps[:failed_index]) \
+			and not any(step["name"] not in allowed or step.get("conclusion") != "success"
+				for step in steps[:failed_index])
+	if name not in (REVIEW_CHECKOUT_STEP_NAME, CHECKOUT_STEP_NAME) and not name.startswith(CHECKOUT_STEP_PREFIX):
+		return False
+	return not any(step["name"] not in REVIEW_CHECKOUT_PREPARATION_STEPS or step.get("conclusion") != "success"
+		for step in steps[:failed_index])
+
+
+# Issue #10739: a bookkeeping step that fails after the review checkout
+# failed adds this generic annotation to the same job.
+REVIEW_CHECKOUT_TAIL_EXIT_PATTERN = re.compile(r"Process completed with exit code [0-9]{1,3}\.\Z")
+# A `!cancelled()` step-script wrapper (e.g. "Post editor summary comment")
+# that runs after a failed checkout finds no staged support bundle and emits
+# this error; it is a consequence of the checkout failure, not a new one.
+REVIEW_CHECKOUT_TAIL_STEP_SCRIPT_PATTERN = re.compile(
+	r"review_autofix_step_[a-z0-9_]+\.sh not found in the staged support bundle or "
+	r"\.codex-workflow-src/scripts \(SCRIPT_REF=[^)\n]*\); cannot run step '[^'\n]*'\.\Z")
+
+
+def review_checkout_fetch_annotations(annotations: list[dict]) -> bool:
+	# Issue #10739: checkout_fetch_annotations for the review layout. The
+	# generic exit-code annotations of later bookkeeping steps are set aside;
+	# so is the step-script wrappers' "not found in the staged support
+	# bundle" error (the bundle cannot be staged without the checkout);
+	# the rest must still prove a checkout fetch failure (at least one strong
+	# message), so a job with no fetch evidence never matches.
+	kept = [item for item in annotations
+		if not REVIEW_CHECKOUT_TAIL_EXIT_PATTERN.fullmatch(item["message"].strip())
+		and not REVIEW_CHECKOUT_TAIL_STEP_SCRIPT_PATTERN.fullmatch(item["message"].strip())]
+	return checkout_fetch_annotations(kept)
 
 
 def checkout_fetch_annotations(annotations: list[dict]) -> bool:
@@ -1368,8 +1460,14 @@ def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] 
 	return failed
 
 
-def job_failing_tests(repo: str, job_id: int, heal: object) -> tuple[set[str], bool]:
-	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable."""
+def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Pattern | None = None) \
+		-> tuple[set[str], bool]:
+	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable.
+
+	`unexplained` (classify-delta-own, issue #10916): when it matches the raw
+	log, a failure the parser cannot name is present and the list is reported
+	incomplete.
+	"""
 	result = subprocess.run(
 		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
 		capture_output=True, timeout=60, check=False,
@@ -1381,6 +1479,8 @@ def job_failing_tests(repo: str, job_id: int, heal: object) -> tuple[set[str], b
 	found = heal.extract_failing_tests(kept)
 	names, pairs = list(found.get("names") or []), list(found.get("pairs") or [])
 	complete = len(names) < heal.FAILING_TEST_LIMIT and len(pairs) < heal.FAILING_TEST_LIMIT
+	if unexplained is not None and unexplained.search(text):
+		complete = False
 	return set(names) | set(pairs), complete
 
 
@@ -1482,6 +1582,201 @@ def classify_inherited_cli(argv: list[str]) -> int:
 		return 0
 	print(classify_inherited(values["--repo"], int(values["--run-id"]), values["--base"], values["--workflow"],
 		attempt=int(values["--attempt"])))
+	return 0
+
+
+# `classify-delta-own` answers one question for scripts/review_final_ci_failed.sh
+# (issue #10916): did this failed delta final CI run (`CI [pr:<n>] [delta]`)
+# fail only on tests the pull request itself adds or changes? Then the full
+# run would fail the same way, so the caller sends the head back to review at
+# once instead of dispatching the full suite.
+#
+# The answer is `own_tests tests=<n>` only when every check below holds;
+# anything unknown, unreadable or ambiguous answers `not_own reason=<token>`,
+# which keeps today's full run.
+#   1. The run has between 1 and DELTA_OWN_MAX_FAILED_JOBS failed jobs
+#      (aggregates such as `lint` are ignored) and no cancelled or timed-out
+#      job (`non_test_failure`, `failed_job_count`, `jobs_unreadable`).
+#   2. Each failed job's log names at least one failing test and fewer than
+#      the parser's cap (`no_tests`, `tests_incomplete`, `log_unreadable`); no
+#      log read starts after DELTA_OWN_READ_START_LIMIT_SECONDS (`time_budget`).
+#      A job that names no test and whose only failed step is not a test step
+#      (no `test` in its name, or ci.yml's "Select the delta tests" step)
+#      answers `non_test_failure`.
+#      A log that shows a failure the parser cannot name answers
+#      `tests_incomplete` (DELTA_OWN_UNEXPLAINED): a pytest `ERROR` summary or
+#      collection line, a pytest summary counting errors, a delta shard that
+#      ran out of time, a delta runner that also ran standalone script or
+#      shell tests (scripts/ci_main_delta.sh folds their exit codes into the
+#      job's without naming the failing test), or a pytest `INTERNALERROR>`
+#      or `Interrupted: ` line.
+#   3. The pull request's files (`pulls/<n>/files`, exactly ceil(changed/100)
+#      pages, at most DELTA_OWN_MAX_FILE_PAGES) read completely
+#      (`too_many_files`, `files_unreadable`), and every added or modified
+#      `tests/**.py` file has a patch (`patch_unavailable`).
+#   4. Every failing test is the PR's own: its bare name (after the last
+#      `::`, any `[param]` removed) is defined as `def <name>(` on a `+` line
+#      of that id's own file's patch (of any of those patches for an id
+#      without a file), or its `file::name` id names an added test file.
+#      Otherwise `foreign_test name=<first foreign id, sanitised>`.
+# API reads: one jobs GET, one log GET per failed job (at most
+# DELTA_OWN_MAX_FAILED_JOBS) and up to DELTA_OWN_MAX_FILE_PAGES
+# `pulls/<n>/files` pages (one page when the PR has 100 files or fewer).
+DELTA_OWN_MAX_FAILED_JOBS = 4
+DELTA_OWN_MAX_FILE_PAGES = 3
+DELTA_OWN_READ_START_LIMIT_SECONDS = 55
+DELTA_OWN_DEF_PATTERN = re.compile(r"^\+[ \t]*(?:async[ \t]+)?def[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(", re.MULTILINE)
+DELTA_OWN_PARAM_SUFFIX = re.compile(r"\[.*\]\Z")
+DELTA_OWN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+DELTA_OWN_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9_:./\[\]-]")
+DELTA_OWN_UNEXPLAINED = re.compile(
+	r"^(?:\S+Z[ \t])?ERROR[ \t]+(?:collecting[ \t]+)?tests/"
+	r"|\b[1-9][0-9]* errors?\b[^\n]*\bin [0-9.]+s\b"
+	r"|Delta test shard \S+ ran out of time"
+	r"|CI_MAIN_DELTA mode=run_tests outcome=start [^\n]*\b(?:script=[1-9][0-9]*|shell=[1-9][0-9]*)\b"
+	r"|INTERNALERROR>"
+	r"|Interrupted: ",
+	re.MULTILINE,
+)
+
+
+def _delta_own_bare_name(test_id: str) -> str:
+	"""Test function name of a failing-test id (`file::Class::name[param]` -> `name`), or ""."""
+	bare = DELTA_OWN_PARAM_SUFFIX.sub("", test_id.rsplit("::", 1)[-1])
+	return bare if DELTA_OWN_IDENTIFIER.match(bare) else ""
+
+
+def pr_test_file_changes(repo: str, pr: int, changed_files: int) -> tuple[dict[str, set[str]], set[str]]:
+	"""({test file: function names defined on `+` lines of its patch}, test files the PR adds).
+
+	Raises ValueError("too_many_files" | "files_unreadable" | "patch_unavailable").
+	"""
+	if changed_files > DELTA_OWN_MAX_FILE_PAGES * 100:
+		raise ValueError("too_many_files")
+	defined: dict[str, set[str]] = {}
+	added: set[str] = set()
+	seen = 0
+	for page in range(1, (changed_files + 99) // 100 + 1):
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/pulls/{pr}/files", "-f", "per_page=100", "-f", f"page={page}"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+		if result.returncode != 0:
+			raise ValueError("files_unreadable")
+		try:
+			entries = json.loads(result.stdout)
+		except ValueError as exc:
+			raise ValueError("files_unreadable") from exc
+		if not isinstance(entries, list):
+			raise ValueError("files_unreadable")
+		seen += len(entries)
+		for entry in entries:
+			if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
+				raise ValueError("files_unreadable")
+			filename, status = entry["filename"], entry.get("status")
+			if not filename.startswith("tests/") or not filename.endswith(".py") or ".." in filename \
+					or status not in ("added", "modified"):
+				continue
+			patch = entry.get("patch")
+			if not isinstance(patch, str):
+				raise ValueError("patch_unavailable")
+			defined.setdefault(filename, set()).update(DELTA_OWN_DEF_PATTERN.findall(patch))
+			if status == "added":
+				added.add(filename)
+	if seen != changed_files:
+		raise ValueError("files_unreadable")
+	return defined, added
+
+
+def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, attempt: int = 1) -> str:
+	"""`own_tests tests=<n>` or `not_own reason=<token>` (see the block comment above)."""
+	started_at = time.monotonic()
+	try:
+		try:
+			failed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=("final-ci-failed",), attempt=attempt))
+		except ValueError:
+			return "not_own reason=jobs_unreadable"
+		if failed is None:
+			return "not_own reason=non_test_failure"
+		if not failed or len(failed) > DELTA_OWN_MAX_FAILED_JOBS:
+			return "not_own reason=failed_job_count"
+		heal = _heal_lib()
+		if heal is None:
+			return "not_own reason=parser_unavailable"
+		tests_by_job: list[set[str]] = []
+		for job in failed.values():
+			if time.monotonic() - started_at > DELTA_OWN_READ_START_LIMIT_SECONDS:
+				return "not_own reason=time_budget"
+			try:
+				tests, complete = job_failing_tests(repo, int(job["id"]), heal, unexplained=DELTA_OWN_UNEXPLAINED)
+			except ValueError:
+				return "not_own reason=log_unreadable"
+			if not tests:
+				# A job whose only failed step is not a test step is a non-test
+				# failure (lint, build, setup); a test step naming no test is `no_tests`.
+				# ci.yml's "Select the delta tests" step selects but runs no tests.
+				delta_own_failed_step = _single_failed_step(job).lower()
+				if "test" not in delta_own_failed_step or delta_own_failed_step.startswith("select "):
+					return "not_own reason=non_test_failure"
+				return "not_own reason=no_tests"
+			if not complete:
+				return "not_own reason=tests_incomplete"
+			tests_by_job.append(tests)
+		try:
+			defined, added = pr_test_file_changes(repo, pr, changed_files)
+		except ValueError as exc:
+			reason = str(exc)
+			if reason not in ("too_many_files", "files_unreadable", "patch_unavailable"):
+				reason = "files_unreadable"
+			return f"not_own reason={reason}"
+		defined_anywhere = set().union(*defined.values()) if defined else set()
+		total = 0
+		for tests in tests_by_job:
+			# A pytest line yields `file::name` and the bare `name`; the bare id
+			# is the PR's own when its pair is (a test in a file the PR adds).
+			own_pair_names = {_delta_own_bare_name(test) for test in tests
+				if "::" in test and test.split("::", 1)[0] in added}
+			for test in sorted(tests):
+				bare = _delta_own_bare_name(test)
+				if "::" in test:
+					# A file-qualified id is matched against its own file only.
+					test_file = test.split("::", 1)[0]
+					if test_file in added or (bare and bare in defined.get(test_file, ())):
+						continue
+				elif bare and (bare in defined_anywhere or bare in own_pair_names):
+					continue
+				name = DELTA_OWN_NAME_UNSAFE.sub("", test)[:120]
+				return f"not_own reason=foreign_test name={name}"
+			# A pytest line yields a name and a file::name pair for one test; count it once.
+			total += len({test for test in tests if "::" in test}) or len(tests)
+	except (OSError, subprocess.TimeoutExpired):
+		return "not_own reason=read_failed"
+	return f"own_tests tests={total}"
+
+
+def classify_delta_own_cli(argv: list[str]) -> int:
+	"""`classify-delta-own --repo <o/r> --run-id <id> --pr <n> --changed-files <n> [--attempt <n>]`.
+
+	Prints one line, the classify_delta_own verdict, and returns 0. Bad
+	arguments print `not_own reason=invalid_input`.
+	"""
+	values = {"--repo": "", "--run-id": "", "--pr": "", "--changed-files": "", "--attempt": "1"}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("not_own reason=invalid_input")
+			return 0
+		values[flag] = args.pop(0)
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--run-id"]) \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--pr"]) \
+			or not re.fullmatch(r"[0-9]{1,5}", values["--changed-files"]) \
+			or not re.fullmatch(r"[1-9][0-9]{0,3}", values["--attempt"]):
+		print("not_own reason=invalid_input")
+		return 0
+	print(classify_delta_own(values["--repo"], int(values["--run-id"]), int(values["--pr"]),
+		int(values["--changed-files"]), attempt=int(values["--attempt"])))
 	return 0
 
 
@@ -1653,7 +1948,8 @@ def review_runner_lost_decision(pr: object, head: object, run: object, outcome: 
 		f"outcome={outcome} reason={reason_text}{suffix}", flush=True)
 
 
-def list_review_runs(repo: str, wrapper: str, cutoff_iso: str) -> list[dict]:
+def list_review_runs(repo: str, wrapper: str, cutoff_iso: str, max_pages: int = REVIEW_RUNNER_LOST_MAX_PAGES,
+		truncated_out: list[str] | None = None) -> list[dict]:
 	"""Runs GETs for ``wrapper`` (runs created at or after ``cutoff_iso``).
 
 	Reads at most REVIEW_RUNNER_LOST_MAX_PAGES pages of 100 and stops at the
@@ -1664,11 +1960,15 @@ def list_review_runs(repo: str, wrapper: str, cutoff_iso: str) -> list[dict]:
 	(created_at, id). Returns [] on a 404 (the repository has no such
 	wrapper). Raises ValueError on any other failure or a malformed payload.
 	Each run returned carries REVIEW_RUNNER_LOST_LISTED_KEY = ``wrapper``.
+	``max_pages`` (default REVIEW_RUNNER_LOST_MAX_PAGES) bounds the pages
+	read. With ``truncated_out`` (issue #10739, review-dead-pr) a truncated
+	listing appends ``wrapper`` to it instead of printing the
+	REVIEW_RUNNER_LOST_RERUN line.
 	"""
 	runs: list[dict] = []
 	seen: set[int] = set()
 	total = 0
-	for page in range(1, REVIEW_RUNNER_LOST_MAX_PAGES + 1):
+	for page in range(1, max_pages + 1):
 		result = subprocess.run(
 			["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/{wrapper}/runs",
 				"-f", f"created=>={cutoff_iso}", "-f", "per_page=100", "-f", f"page={page}"],
@@ -1716,7 +2016,10 @@ def list_review_runs(repo: str, wrapper: str, cutoff_iso: str) -> list[dict]:
 		if len(page_runs) < 100 or len(runs) >= total:
 			return runs
 	if total > len(runs):
-		review_runner_lost_decision(None, None, None, "skipped", "listing_truncated", wrapper=wrapper)
+		if truncated_out is not None:
+			truncated_out.append(wrapper)
+		else:
+			review_runner_lost_decision(None, None, None, "skipped", "listing_truncated", wrapper=wrapper)
 	return runs
 
 
@@ -1801,6 +2104,28 @@ def review_runner_lost_skip_prs() -> set[int]:
 		return set()
 	text = Path(path).read_text(encoding="utf-8", errors="replace")
 	return {int(line.strip()) for line in text.splitlines() if re.fullmatch(r"[1-9][0-9]{0,9}", line.strip())}
+
+
+def review_runner_lost_record_rerun(number: int) -> None:
+	"""Append ``number`` to REVIEW_RUNNER_LOST_SKIP_PRS_FILE after an accepted rerun.
+
+	Issue #10739: the dead-review pass later in the same tick reads that
+	cycle-local tracker (review_runner_lost_skip_prs), so a review this pass
+	just restarted is not also re-dispatched or escalated
+	(dispatched_this_tick), and _dispatch_review_for_conflicts does not
+	dispatch a duplicate. Best effort: an unset or missing file, or a failed
+	write, changes nothing else.
+	"""
+	path = os.environ.get("REVIEW_RUNNER_LOST_SKIP_PRS_FILE", "").strip()
+	if not path or not positive_number(number):
+		return
+	try:
+		if not Path(path).is_file():
+			return
+		with open(path, "a", encoding="utf-8") as handle:
+			handle.write(f"{number}\n")
+	except OSError:
+		return
 
 
 def review_head_committed_at(repo: str, sha: str) -> datetime:
@@ -2080,6 +2405,7 @@ def review_runner_lost_process(repo: str, enabled: bool, dry_run: bool, now: dat
 			review_runner_lost_decision(number, log_head, run_id, "skipped", reason)
 		elif rerun_failed_jobs(repo, run_id):
 			review_runner_lost_decision(number, pr_head, run_id, "rerun", "runner_lost")
+			review_runner_lost_record_rerun(number)
 		else:
 			review_runner_lost_decision(number, pr_head, run_id, "skipped", "rerun_refused")
 
@@ -2250,7 +2576,7 @@ def infra_crash_ci_dispatch_target(run: dict, issues: set[int], final_pr: int,
 
 
 def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: int = 60,
-		require_panel_failure: bool = False) -> bool:
+		require_panel_failure: bool = False, *, missing_log_unverified: bool = False) -> bool:
 	"""True when the job's log shows a reviewer memory-cap kill.
 
 	Without ``require_panel_failure``: any reviewer `REVIEWER_ATTEMPT_RESULT
@@ -2265,7 +2591,10 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 	scanned line by line, so memory stays bounded. A log that is gone (HTTP
 	404/410) has no match; any other read failure raises ValueError (the
 	caller reports "unverified" and retries next tick). The log text is never
-	printed.
+	printed. With ``missing_log_unverified`` (issue #10739, review-dead-pr) a
+	log that is gone raises ValueError too: a missing log proves neither a
+	memory-cap kill nor a genuine failure, so it must not become a durable
+	not_infra verdict.
 	"""
 	any_memory_line = False
 	panel_failed = False
@@ -2279,6 +2608,8 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 		if result.returncode != 0:
 			stderr = result.stderr.decode("utf-8", "replace") if isinstance(result.stderr, bytes) else (result.stderr or "")
 			if re.search(r"HTTP 4(04|10)\b", stderr):
+				if missing_log_unverified:
+					raise ValueError("log_missing")
 				return False
 			raise ValueError("log_unreadable")
 		handle.seek(0)
@@ -2304,8 +2635,43 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 
 
 def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False,
-		deadline: float | None = None) -> str:
-	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711).
+		deadline: float | None = None, *, include_cancelled_jobs: bool = False,
+		job_infra_classes: bool = False, missing_log_unverified: bool = False) -> str:
+	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711),
+	or, only with ``job_infra_classes=True``, "checkout_fetch" or "action_resolution",
+	or, only with ``missing_log_unverified=True``, "log_missing".
+
+	Issue #10739 (review-dead-pr) adds three keyword flags, all off by default
+	so infra-crash-scan is unchanged:
+	- ``include_cancelled_jobs``: when no job failed, the cancelled jobs are
+		judged by the same rules (as classify_review_runner_lost does), so a run
+		that concluded `cancelled` after a runner shutdown can be infra. A
+		manual or concurrency cancel carries no runner-loss annotation and
+		stays "genuine".
+	- ``job_infra_classes``: a judged job also counts as infrastructure when
+		it failed at the checkout step with only checkout-fetch annotations
+		(job_failed_at_checkout + checkout_fetch_annotations, or for the
+		review job's layout job_failed_at_review_checkout +
+		review_checkout_fetch_annotations: verdict
+		"checkout_fetch") or ran no step and every failure annotation is the
+		ACTION_RESOLUTION_MESSAGE text (verdict "action_resolution"). Both use
+		the job and annotation data already read (no extra API read).
+	- ``missing_log_unverified``: a job log that is gone (HTTP 404/410) gives
+		"log_missing" instead of "genuine" (see infra_crash_job_log_memory_limit)
+		for a job with a signal exit (137/143) annotation: the kill is not
+		proven to be a runner death, and the caller can end the head with one
+		escalation instead of re-classifying it. A job whose only failure is the
+		panel's generic exit 1 still gives "genuine" when its log is gone, and a
+		job already proven "memory_limit", "checkout_fetch",
+		"action_resolution" or a runner loss (in any job of the run) keeps
+		that verdict. The remaining failed jobs are still
+		judged after a missing log, so any genuine failure among them still
+		gives "genuine". Callers that set this flag must handle "log_missing".
+	Precedence: "genuine" (any job) > "memory_limit" > "checkout_fetch" /
+	"action_resolution" (the first one seen) > "runner_lost" proven on a job
+	> "log_missing" > "runner_lost": a class proven on any job of the run
+	(a runner loss included) keeps its verdict when another job's log is
+	missing.
 
 	Reads one attempt of a run: one jobs GET plus at most
 	MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, with ``read_logs`` (review
@@ -2337,6 +2703,7 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 	def out_of_time() -> bool:
 		return deadline is not None and time.monotonic() > deadline
 
+	job_class = ""
 	try:
 		if out_of_time():
 			return "unverified"
@@ -2344,11 +2711,16 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
 		failed = [job for job in jobs if job["conclusion"] == "failure"]
+		if not failed and include_cancelled_jobs:
+			failed = [job for job in jobs if job["conclusion"] == "cancelled"]
 		if not failed:
 			return "clean"
 		if len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
 			return "genuine"
 		memory_limit = False
+		log_missing = False
+		runner_lost_proven = False
+		job_class = ""
 		for job in failed:
 			if out_of_time():
 				return "unverified"
@@ -2357,7 +2729,17 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			messages = [item["message"].strip() for item in annotations]
 			if any(runner_loss_message(text) for text in messages) \
 					and all(runner_loss_message(text) or text == SHUTDOWN_COMPANION_MESSAGE for text in messages):
+				runner_lost_proven = True
 				continue
+			if job_infra_classes:
+				if (job_failed_at_checkout(job) and checkout_fetch_annotations(annotations)) \
+						or (job_failed_at_review_checkout(job) and review_checkout_fetch_annotations(annotations)):
+					job_class = job_class or "checkout_fetch"
+					continue
+				if job_ran_no_steps(job) and messages \
+						and all(ACTION_RESOLUTION_MESSAGE.fullmatch(text) for text in messages):
+					job_class = job_class or "action_resolution"
+					continue
 			# The panel's exit code 1 is allowed only for review-wrapper runs, and
 			# then only with the strict log check below.
 			panel_exit = read_logs and INFRA_CRASH_PANEL_EXIT_MESSAGE in messages
@@ -2374,11 +2756,40 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			if out_of_time():
 				return "unverified"
 			remaining = int(deadline - time.monotonic()) if deadline is not None else 60
-			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining, require_panel_failure=panel_exit):
+			# A missing log is reported (log_missing) only for a job with a
+			# signal exit (137/143): that is evidence of a kill. A job whose only
+			# failure is the panel's generic exit 1 keeps the old meaning of a
+			# missing log ("genuine"), so an ordinary review failure is never
+			# escalated just because its log expired.
+			signal_exit = any(INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text) for text in messages)
+			try:
+				log_memory_limit = infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining,
+					require_panel_failure=panel_exit, missing_log_unverified=missing_log_unverified and signal_exit)
+			except ValueError as exc:
+				if not (missing_log_unverified and str(exc) == "log_missing"):
+					raise
+				# Remember the missing log and keep judging the remaining failed
+				# jobs: a later genuine failure must still return "genuine", so an
+				# earlier job's infrastructure verdict never hides it.
+				log_missing = True
+				continue
+			if not log_memory_limit:
 				return "genuine"
 			memory_limit = True
-		return "memory_limit" if memory_limit else "runner_lost"
-	except (ValueError, OSError, subprocess.TimeoutExpired):
+		# One rule for every proven infrastructure class: a memory-cap kill, a
+		# checkout_fetch / action_resolution failure or a runner loss proven on
+		# another job of the run keeps its verdict rather than becoming
+		# log_missing (a missing log proves nothing either way; the dispatch
+		# stays bounded by the caller's per-head cap). Only a run with no
+		# proven class is log_missing.
+		if memory_limit:
+			return "memory_limit"
+		if job_class:
+			return job_class
+		return "log_missing" if log_missing and not runner_lost_proven else "runner_lost"
+	except ValueError:
+		return "unverified"
+	except (OSError, subprocess.TimeoutExpired):
 		return "unverified"
 
 
@@ -2582,6 +2993,286 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 	return 0
 
 
+# --- Dead review of a PR no pipeline issue links to (issue #10739) ----------
+# The poller (scripts/orchestrate_poll_process.sh run_review_dead_pr_retry_pass)
+# calls `review-dead-pr` at most once per tick, and only when its open-PR
+# GraphQL snapshot holds a candidate: an open same-repository PR whose head's
+# ai-review/head-gate status is `pending`, with no ladder-linked pipeline issue
+# and no capped dead-review marker for that head. This helper is read-only:
+# it proves (or refuses) that the PR's newest review run for that head died on
+# runner infrastructure and returns one decision per candidate; the poller does
+# every write (marker comment, fresh dispatch, ai:needs-human, operator step).
+#
+# API reads: one list_review_runs listing per REVIEW_RUNNER_LOST_WRAPPERS entry
+# (at most REVIEW_DEAD_PR_MAX_PAGES pages of 100, created at or after the
+# oldest candidate's gate time minus REVIEW_RUNNER_LOST_LOOKBACK_MINUTES, but
+# never before now minus REVIEW_DEAD_PR_MAX_WINDOW_HOURS, so one old PR cannot
+# widen every tick's listing), one
+# repository GET for the default branch only when a PR-named dispatched run is
+# listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is empty, and per classified
+# candidate (at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK) the reads of
+# classify_infra_crash: one jobs GET for the newest attempt, at most
+# MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, for a signal or panel exit,
+# at most MAX_FAILED_JOBS_CLASSIFIED job-log GETs. Annotation and log text are
+# never printed or returned.
+REVIEW_DEAD_PR_MAX_PAGES = 10
+# Must equal REVIEW_DEAD_PR_RETRY_MAX_CANDIDATES in the poller (a test checks);
+# a surplus candidate still gets a `candidate_cap` decision.
+REVIEW_DEAD_PR_MAX_CANDIDATES = 20
+REVIEW_DEAD_PR_MAX_WINDOW_HOURS = 168
+REVIEW_DEAD_PR_RETRY_AFTER_DEFAULT_MINUTES = 60
+# The classify_infra_crash verdicts that count as a review run dying on runner
+# infrastructure. INFRA_VERDICTS' `abandoned` (ci.yml's `lint` aggregate) and
+# `budget_timeout` (ai:ci-budget issues) do not apply to review runs.
+REVIEW_DEAD_PR_INFRA_VERDICTS = ("runner_lost", "memory_limit", "checkout_fetch", "action_resolution")
+# Run conclusions that mean no review ran at all; such a run is ignored when
+# choosing the newest relevant run. A `success` run is NOT ignored: the head
+# gate only turns `success` on the merge-ready paths, so a review that
+# finished normally leaves the gate pending, and re-dispatching then would
+# loop. Such a head is skipped (`review_finished`) with no write: a visible
+# comment on every healthy head would start the comment wrappers for nothing.
+REVIEW_DEAD_PR_IGNORED_CONCLUSIONS = ("skipped", "neutral")
+
+
+def review_dead_pr_retry_after_minutes() -> int:
+	# REVIEW_DEAD_PR_RETRY_AFTER_MINUTES (default 60), re-validated here; any
+	# value other than a non-negative integer falls back to the default.
+	raw = os.environ.get("REVIEW_DEAD_PR_RETRY_AFTER_MINUTES", "").strip()
+	if re.fullmatch(r"[0-9]{1,6}", raw):
+		return int(raw)
+	return REVIEW_DEAD_PR_RETRY_AFTER_DEFAULT_MINUTES
+
+
+def _review_dead_pr_iso(value: object) -> datetime | None:
+	if not isinstance(value, str) or not INFRA_CRASH_SINCE_PATTERN.fullmatch(value):
+		return None
+	try:
+		parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	return parsed if parsed.tzinfo is not None else None
+
+
+def review_dead_pr_candidate(item: object) -> dict | None:
+	"""A validated candidate, or None when any field is malformed."""
+	if not isinstance(item, dict):
+		return None
+	pr, head, gate_run = item.get("pr"), item.get("head"), item.get("gate_run")
+	attempts, max_retries = item.get("attempts"), item.get("max_retries")
+	# recorded_run / recorded_at (optional): the run and at= epoch of the
+	# head's newest verdict= marker.
+	recorded_run, recorded_at = item.get("recorded_run"), item.get("recorded_at")
+	gate_created = _review_dead_pr_iso(item.get("gate_created_at"))
+	if not positive_number(pr) or not isinstance(head, str) or not SHA_PATTERN.fullmatch(head) \
+			or not head == head.lower() or gate_created is None \
+			or not (gate_run is None or positive_number(gate_run)) \
+			or not (recorded_run is None or positive_number(recorded_run)) \
+			or not (recorded_at is None or (type(recorded_at) is int and recorded_at > 0)) \
+			or type(attempts) is not int or attempts < 0 or type(max_retries) is not int or max_retries < 0:
+		return None
+	return {"pr": pr, "head": head, "gate_created": gate_created, "gate_run": gate_run,
+		"recorded_run": recorded_run, "recorded_at": recorded_at, "attempts": attempts, "max_retries": max_retries}
+
+
+def _review_dead_pr_out(pr: object, head: object, run: object, action: str, reason: str) -> dict:
+	return {
+		"pr": pr if positive_number(pr) else None,
+		"head": head if isinstance(head, str) and SHA_PATTERN.fullmatch(head) else None,
+		"run": run if positive_number(run) else None,
+		"action": action,
+		"reason": reason if REVIEW_RUNNER_LOST_REASON_PATTERN.fullmatch(reason) else "invalid",
+	}
+
+
+def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = None) -> list[dict]:
+	"""One decision per candidate: {pr, head, run, action, reason}.
+
+	``action`` is `dispatch` (reason = the infra verdict), `capped`
+	(reason cap_reached, or log_expired: the run's job log is needed and has
+	expired), `record` (reason not_infra: classify_infra_crash
+	judged the newest failed or cancelled run genuine or clean; the poller
+	writes a verdict marker bound to that run) or `skip` (nothing is written;
+	retried next tick).
+	"""
+	started = time.monotonic()
+	now = now or datetime.now(timezone.utc)
+	results: list[dict] = []
+	valid: list[dict] = []
+	for index, item in enumerate(candidates):
+		if index >= REVIEW_DEAD_PR_MAX_CANDIDATES:
+			pr = item.get("pr") if isinstance(item, dict) else None
+			results.append(_review_dead_pr_out(pr, item.get("head") if isinstance(item, dict) else None,
+				None, "skip", "candidate_cap"))
+			continue
+		candidate = review_dead_pr_candidate(item)
+		if candidate is None:
+			pr = item.get("pr") if isinstance(item, dict) else None
+			results.append(_review_dead_pr_out(pr, None, None, "skip", "invalid_candidate"))
+			continue
+		valid.append(candidate)
+	if not valid:
+		return results
+
+	def skip_all(reason: str) -> list[dict]:
+		return results + [_review_dead_pr_out(c["pr"], c["head"], None, "skip", reason) for c in valid]
+
+	oldest = min(candidate["gate_created"] for candidate in valid)
+	cutoff = max(oldest - timedelta(minutes=REVIEW_RUNNER_LOST_LOOKBACK_MINUTES),
+		now - timedelta(hours=REVIEW_DEAD_PR_MAX_WINDOW_HOURS))
+	cutoff_iso = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+	runs: list[dict] = []
+	truncated: list[str] = []
+	for wrapper in REVIEW_RUNNER_LOST_WRAPPERS:
+		try:
+			runs.extend(list_review_runs(repo, wrapper, cutoff_iso, max_pages=REVIEW_DEAD_PR_MAX_PAGES,
+				truncated_out=truncated))
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			# Without every listing the newest review run cannot be proven.
+			return skip_all("listing_unavailable")
+	default_branch = ""
+	if any(review_run_dispatch_title(run) is not None for run in runs):
+		default_branch = review_runner_lost_default_branch(repo)
+		if not default_branch:
+			return skip_all("default_branch_unavailable")
+	try:
+		dispatched_now = review_runner_lost_skip_prs()
+	except OSError:
+		return skip_all("skip_list_unavailable")
+	by_pr: dict[int, list[dict]] = {}
+	for run in runs:
+		number = review_run_pr(run, default_branch)
+		if number is not None:
+			by_pr.setdefault(number, []).append(run)
+	# Listings are newest first, so a run a truncated wrapper did not return is
+	# no newer than the oldest run it did return. A candidate's newest visible
+	# run proves nothing unless it is newer than every such boundary.
+	boundaries = []
+	for wrapper in truncated:
+		listed = [_review_run_order(run)[0] for run in runs if run.get(REVIEW_RUNNER_LOST_LISTED_KEY) == wrapper]
+		boundaries.append(min(listed) if listed else float("inf"))
+	retry_after = timedelta(minutes=review_dead_pr_retry_after_minutes())
+	classified = 0
+	for candidate in valid:
+		pr, head = candidate["pr"], candidate["head"]
+		if pr in dispatched_now:
+			results.append(_review_dead_pr_out(pr, head, None, "skip", "dispatched_this_tick"))
+			continue
+		pr_runs = by_pr.get(pr, [])
+		if not pr_runs and truncated:
+			results.append(_review_dead_pr_out(pr, head, None, "skip", "listing_truncated"))
+			continue
+		relevant = [run for run in pr_runs
+			if (candidate["gate_run"] is not None and run["id"] == candidate["gate_run"])
+			or (run["event"] == "workflow_dispatch"
+				and datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) >= candidate["gate_created"])
+			or (run["event"] == "pull_request" and review_run_head(run) == head)]
+		relevant = [run for run in relevant
+			if not (run["status"] == "completed" and run.get("conclusion") in REVIEW_DEAD_PR_IGNORED_CONCLUSIONS)]
+		if not relevant:
+			# No visible run is no evidence either way: nothing is written. A gate
+			# older than the window is skipped too (outside_window): a review that
+			# finished normally leaves the gate pending, so an old gate with no
+			# visible run proves no infrastructure death and must not escalate a
+			# healthy idle PR. A review that died while the pass runs is judged
+			# within the window, long before its run ages out.
+			if truncated:
+				results.append(_review_dead_pr_out(pr, head, None, "skip", "listing_truncated"))
+			elif candidate["gate_created"] < cutoff:
+				results.append(_review_dead_pr_out(pr, head, None, "skip", "outside_window"))
+			else:
+				results.append(_review_dead_pr_out(pr, head, None, "skip", "no_failed_review_run"))
+			continue
+		newest = max(relevant, key=_review_run_order)
+		run_id = newest["id"]
+		if any(_review_run_order(newest)[0] <= boundary for boundary in boundaries):
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "listing_truncated"))
+			continue
+		if candidate["recorded_run"] is not None and run_id == candidate["recorded_run"]:
+			# Already judged not infra; a newer run on the same head is judged anew,
+			# and so is a re-run attempt of this run (same id, later updated_at).
+			recorded_end = _review_dead_pr_iso(newest.get("updated_at"))
+			if candidate["recorded_at"] is None or (recorded_end is not None
+					and recorded_end.timestamp() <= candidate["recorded_at"]):
+				results.append(_review_dead_pr_out(pr, head, run_id, "skip", "not_infra_recorded"))
+				continue
+		if newest["status"] != "completed":
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "in_flight"))
+			continue
+		if newest.get("conclusion") not in ("failure", "cancelled"):
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "review_finished"))
+			continue
+		ended = _review_dead_pr_iso(newest.get("updated_at"))
+		if ended is None:
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "unverified"))
+			continue
+		if now - ended < retry_after:
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "too_recent"))
+			continue
+		if classified >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK \
+				or time.monotonic() - started > REVIEW_RUNNER_LOST_DEADLINE_SECONDS:
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "tick_cap"))
+			continue
+		classified += 1
+		verdict = classify_infra_crash(repo, run_id, attempt=newest["run_attempt"], read_logs=True,
+			deadline=started + REVIEW_RUNNER_LOST_DEADLINE_SECONDS,
+			include_cancelled_jobs=True, job_infra_classes=True, missing_log_unverified=True)
+		if verdict in REVIEW_DEAD_PR_INFRA_VERDICTS:
+			if candidate["attempts"] < candidate["max_retries"]:
+				results.append(_review_dead_pr_out(pr, head, run_id, "dispatch", verdict))
+			else:
+				results.append(_review_dead_pr_out(pr, head, run_id, "capped", "cap_reached"))
+		elif verdict in ("genuine", "clean"):
+			results.append(_review_dead_pr_out(pr, head, run_id, "record", "not_infra"))
+		elif verdict == "log_missing":
+			# The run needs its job log to be judged and the log has expired: no
+			# later tick can judge it either, and a missing log is no proof of a
+			# runner death, so the head is escalated once (never re-dispatched).
+			results.append(_review_dead_pr_out(pr, head, run_id, "capped", "log_expired"))
+		else:
+			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "unverified"))
+	return results
+
+
+def review_dead_pr_cli(argv: list[str]) -> int:
+	"""`review-dead-pr --repo <o/r> --candidates <path> --out <path>`; always returns 0.
+
+	--candidates holds a JSON array of at most REVIEW_DEAD_PR_MAX_CANDIDATES
+	items `{pr, head, gate_created_at, gate_run|null, recorded_run|null (optional),
+	recorded_at|null (optional epoch), attempts, max_retries}`; any further item gets a `candidate_cap` skip.
+	Writes the review_dead_pr_process decisions as one JSON array to --out
+	(an empty array on bad arguments or any error). REVIEW_DEAD_PR_RETRY_AFTER_MINUTES
+	(default 60), REVIEW_RUNNER_LOST_SKIP_PRS_FILE (default empty) and
+	REVIEW_RUNNER_LOST_DEFAULT_BRANCH (default empty: read once when needed)
+	come from the environment. Nothing contractual is printed: the poller owns
+	the REVIEW_DEAD_PR_RETRY log prefix.
+	"""
+	values = {"--repo": "", "--candidates": "", "--out": ""}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("::warning::review-dead-pr invalid arguments", file=sys.stderr)
+			return 0
+		values[flag] = args.pop(0)
+	if not values["--out"]:
+		print("::warning::review-dead-pr invalid arguments", file=sys.stderr)
+		return 0
+	result: list[dict] = []
+	try:
+		if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"]:
+			raise ValueError("invalid_repo")
+		candidates = json.loads(Path(values["--candidates"]).read_text(encoding="utf-8"))
+		if not isinstance(candidates, list):
+			raise ValueError("invalid_candidates")
+		result = review_dead_pr_process(values["--repo"], candidates)
+	except Exception as exc:  # noqa: BLE001 - fail open: no decision means no write this tick
+		# Class name only (never the message, which may carry API text).
+		print(f"::warning::review-dead-pr unexpected {type(exc).__name__}", file=sys.stderr)
+		result = []
+	Path(values["--out"]).write_text(json.dumps(result), encoding="utf-8")
+	return 0
+
+
 def main() -> None:
 	if sys.argv[1:2] == ["classify-run"]:
 		raise SystemExit(classify_run_cli(sys.argv[2:]))
@@ -2595,6 +3286,10 @@ def main() -> None:
 		raise SystemExit(classify_review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-inherited"]:
 		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-delta-own"]:
+		raise SystemExit(classify_delta_own_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["review-dead-pr"]:
+		raise SystemExit(review_dead_pr_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
 	try:
 		prs = json.loads(Path(path).read_text(encoding="utf-8"))

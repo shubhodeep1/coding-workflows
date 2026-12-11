@@ -207,6 +207,7 @@ case "${stage_support_phase}" in
 			emit_event.sh emit_event.py transcript_archive.sh install_semble.sh build_semble_wrapper.sh
 			semble_helpers.sh
 			attempt_journal.py acceptance_check.py evidence_pack.py gh_api_retry.py
+			implement_approval_hold_preflight.sh
 		)
 		# claude_engine.py reads the Claude settings template from its own
 		# directory; the legacy step fails without it. The Serena template and
