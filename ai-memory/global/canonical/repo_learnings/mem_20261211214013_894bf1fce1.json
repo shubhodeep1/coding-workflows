@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "PRs for promotion cycles, plan scope routing, e2e wait deadlines and heal intake put the logic in scripts, such as `promote_main_cycle.sh`, `plan_scope_block_route.sh` and `stable_e2e_step_wait_*.sh`. Workflow-contract tests then pin the wiring. This keeps workflow files under the size guard and makes the logic testable, so plans should name the script and the test file.",
+  "fingerprint": "1eef754c097ab90cdee06e69e932b33f594108240b870a6897683fb71acf8f0d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48880564701",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48880564701",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10886",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10963",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11097",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11111",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11121",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10897",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10967",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11114",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11116",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11127"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261211214013_894bf1fce1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavior changes to workflow-driven shell logic are moved into `scripts/*.sh` or `scripts/*.py` helpers. The `.github/workflows/*.yml` files are touched only for wiring, and each change comes with a matching `tests/test_*.py` contract test.",
+  "timestamps": {
+    "created_at": "2026-12-11T21:40:13Z",
+    "promoted_at": "2026-12-11T21:40:56Z",
+    "superseded_at": null
+  }
+}
