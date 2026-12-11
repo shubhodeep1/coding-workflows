@@ -205,8 +205,9 @@ pnti_close_completed()
 # line) or a followup_* token. Sets pnti_followup_pr and pnti_followup_list.
 # Only the structure scripts/review_apply_fixes.sh generates is read (first
 # line, title, marker, "### `<path>` (lines ...)" headings); reviewer text is
-# never used. An extra heading-shaped line can only add a path that must also
-# have changed (all paths are AND-ed), so it never makes closing easier.
+# never used: heading-shaped lines inside its fences are skipped. An extra
+# heading-shaped line outside a fence can only add a path that must also have
+# changed (all paths are AND-ed), so it never makes closing easier.
 pnti_followup_detail=""
 pnti_followup_list=""
 pnti_followup_pr=""
@@ -260,8 +261,25 @@ pnti_followup_check()
 	[[ "${pfc_created}" =~ ${pfc_created_re} ]] || return 1
 	pnti_followup_pr="${pfc_pr}"
 
-	# c. Cited paths (deduped, in order).
+	# c. Cited paths (deduped, in order). Reviewer text sits between a
+	# "<fence>text" line and a line that is exactly <fence>; review_apply_fixes.sh
+	# makes the fence longer than any backtick run in the text, so the text
+	# cannot close it early. Headings inside it are skipped; a fence that never
+	# closes is refused (followup_path_invalid), so a real heading is never lost.
+	local pfc_fence=""
+	# shellcheck disable=SC2016  # literal backticks in the regex
+	local pfc_fence_re='^(`{3,})text$'
 	while IFS= read -r pfc_line || [ -n "${pfc_line}" ]; do
+		if [ -n "${pfc_fence}" ]; then
+			# The text cannot hold a run as long as the fence, so the same
+			# opening line again means a closing line went missing.
+			[ "${pfc_line}" != "${pfc_fence}text" ] || pfc_invalid=1
+			[ "${pfc_line}" != "${pfc_fence}" ] || pfc_fence=""
+			continue
+		fi
+		if [[ "${pfc_line}" =~ ${pfc_fence_re} ]]; then
+			pfc_fence="${BASH_REMATCH[1]}"; continue
+		fi
 		[[ "${pfc_line}" =~ ${pfc_heading_re} ]] || continue
 		pfc_path="${BASH_REMATCH[1]}"
 		if ! [[ "${pfc_path}" =~ ${pfc_path_re} ]]; then
@@ -277,7 +295,7 @@ pnti_followup_check()
 			pfc_paths+=("${pfc_path}")
 		fi
 	done < "${pfc_body}"
-	if [ -n "${pfc_invalid}" ]; then
+	if [ -n "${pfc_invalid}" ] || [ -n "${pfc_fence}" ]; then
 		pnti_followup_detail="followup_path_invalid"; return 1
 	fi
 	if [ "${#pfc_paths[@]}" -eq 0 ]; then

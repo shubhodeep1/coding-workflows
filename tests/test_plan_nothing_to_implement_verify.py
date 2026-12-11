@@ -739,11 +739,39 @@ class FollowupCloseTests(unittest.TestCase):
 		self.assertEqual(r["gh"], "")
 
 	def test_injected_heading_can_only_add_a_path(self) -> None:
-		# A heading-shaped line inside the reviewer text is AND-ed with the rest.
+		# A heading-shaped line outside the reviewer-text fences is AND-ed with the rest.
 		self._touch_both()
-		r = self._run(body=_followup_body(reviewer_text="### `scripts/untouched.py` (lines 1-2)"))
+		body = _followup_body().replace(
+			"<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP", "### `scripts/untouched.py` (lines 1-2)\r\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP",
+		)
+		r = self._run(body=body)
 		self.assertEqual(self._log_line(r["stdout"]), NO_TESTS_LINE + " detail=followup_path_missing")
 		self.assertEqual(r["gh"], "")
+
+	def test_heading_inside_reviewer_text_is_ignored(self) -> None:
+		# Reviewer text is fenced by the review loop; heading-shaped lines in it
+		# are not cited paths (issue #10993: reviewer text stays unused).
+		sha_a, _ = self._touch_both()
+		r = self._run(body=_followup_body(reviewer_text="### `scripts/untouched.py` (lines 1-2)"))
+		self.assertIn("outcome=closed reason=findings_touched tests=0", r["stdout"])
+		self.assertIn(f"- `scripts/a.py` — {sha_a}", r["body"])
+		self.assertNotIn("untouched.py", r["body"])
+		# A longer fence holds reviewer text that itself contains a ``` line.
+		body = _followup_body(reviewer_text="### `scripts/untouched.py` (lines 1-2)").replace("```", "````")
+		body = body.replace("### `scripts/untouched.py` (lines 1-2)", "```\r\n### `scripts/untouched.py` (lines 1-2)")
+		r = self._run(body=body)
+		self.assertIn("outcome=closed reason=findings_touched tests=0", r["stdout"])
+
+	def test_unclosed_reviewer_fence_is_refused(self) -> None:
+		self._touch_both()
+		full = _followup_body()
+		for old in ("```\r\n\r\n### `docs/b.md`", "```\r\n\r\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP"):
+			with self.subTest(old=old):
+				body = full.replace(old, old[3:], 1)
+				self.assertNotEqual(body, full)
+				r = self._run(body=body)
+				self.assertEqual(self._log_line(r["stdout"]), NO_TESTS_LINE + " detail=followup_path_invalid")
+				self.assertEqual(r["gh"], "")
 
 	def test_non_squash_merge_counts_by_merge_commit(self) -> None:
 		base = self.h.git("rev-parse", "--abbrev-ref", "HEAD")
