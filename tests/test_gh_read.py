@@ -500,8 +500,9 @@ def test_no_write_verb_goes_through_a_read_helper() -> None:
 def test_polling_call_sites_use_the_read_helpers() -> None:
 	promote = (SCRIPTS / "promote_main_cycle.sh").read_text(encoding="utf-8")
 	# Issue #10101: both gate-run reads go through promote_cycle_gate_runs_read
-	# (the job token once through gh_read, then the bounded PAT loop).
-	assert promote.count('promote_cycle_gate_runs_read "repos/${GITHUB_REPOSITORY}/actions/workflows/${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}/runs?') == 2
+	# (the job token once through gh_read, then the bounded PAT loop). Issue
+	# #11043 adds the async gate listing (guard 2b, finish check, streak).
+	assert promote.count('promote_cycle_gate_runs_read "repos/${GITHUB_REPOSITORY}/actions/workflows/${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}/runs?') == 3
 	gate_runs_read = _promote_gate_runs_read_function()
 	assert 'gh_read --same-repo-only api "$1"' in gate_runs_read
 	assert 'gh_retry gh api "$1"' in gate_runs_read
@@ -618,7 +619,7 @@ RELEASE_GATE_READ_CALL_SITES = {
 	"stable_e2e_step_wait_review.sh": {"gh_api_safe_quiet_print": 14},
 	"dispatch_and_watch_workflow_run.sh": {"gh_api_safe_quiet_print_read": 4},
 	"stable_orchestrate_cancel_dispatched_run.sh": {"gh_api_safe_job_token_read": 1},
-	"promote_main_cycle.sh": {"gh_read": 1, "promote_cycle_gate_runs_read": 2},
+	"promote_main_cycle.sh": {"gh_read": 1, "promote_cycle_gate_runs_read": 3},
 }
 # Calls of the same helpers that stay on the PAT; listed so the counts above
 # can be exact.
