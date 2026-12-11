@@ -6666,7 +6666,11 @@ def main() -> int:
 	for func in test_funcs:
 		name = func.__name__
 		try:
-			if func is test_generated_manifest_staging_excludes_modifications_but_accepts_deletion:
+			# Tests that take pytest's tmp_path get a temp dir under this plain-script runner.
+			if func in (
+				test_generated_manifest_staging_excludes_modifications_but_accepts_deletion,
+				test_all_accounts_crashed_attempts_run_through_the_retry_loop,
+			):
 				with tempfile.TemporaryDirectory() as tmp_dir:
 					func(Path(tmp_dir))
 			else:
