@@ -461,8 +461,13 @@ NO_WORK_NEGATED_RE = re.compile(
 # anywhere in the option, except inside a "build/implement nothing" phrase.
 # Past forms ("already delivered") describe existing state and stay allowed;
 # "open a new one" is not a work verb, so that option still qualifies.
+# Stems drop a final "e" so "-ing" forms match ("updating"); an optional
+# "re-" prefix catches "rewrite"/"rebuild"; "ping" covers "shipping". "port"
+# takes no "re-" prefix so "report" is not refused. An over-match only keeps
+# the blocked path (fail closed).
 NO_WORK_ASKS_FOR_WORK_RE = re.compile(
-	r"\b(?:implement|build|add|fix|ship|deliver|re-?deliver|write|create|refactor)(?:s|es|ing)?\b(?!\s+nothing\b)",
+	r"\b(?:(?:re-?)?(?:implement|build|add|fix|ship|deliver|refactor|extend|edit|updat|chang|remov|delet|migrat|mov"
+	r"|renam|replac|restor|wir|writ|creat)|port)(?:e|es|s|ing|ping)?\b(?!\s+nothing\b)",
 	re.IGNORECASE,
 )
 
