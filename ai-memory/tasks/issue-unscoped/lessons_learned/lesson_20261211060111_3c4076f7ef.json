@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-11T06:01:11Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/review_autofix.yml:555; cited_path=.github/workflows/review_autofix.yml; files_touched=.github/workflows/test-and-mark-stable.yml, agents.d/11078-deep-verify-failed-error-line.md, changelog.d/11078-deep-verify-failed-error-line.md, tests/test_test_and_mark_stable_deep_verify_fail_closed.py, tests/test_test_and_mark_stable_step_scripts_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 11095,
+  "record_id": "lesson_20261211060111_3c4076f7ef",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/test-and-mark-stable.yml",
+    "agents.d/11078-deep-verify-failed-error-line.md",
+    "changelog.d/11078-deep-verify-failed-error-line.md",
+    "tests/test_test_and_mark_stable_deep_verify_fail_closed.py",
+    "tests/test_test_and_mark_stable_step_scripts_contract.py"
+  ]
+}
