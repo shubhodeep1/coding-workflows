@@ -1000,15 +1000,22 @@ def test_queue_progress_read_once_per_base_per_process():
 		r = _invoke(
 			body=f"""
 			gh() {{
-				local base="" a
-				for a in "$@"; do case "$a" in base=*) base="${{a#base=}}";; esac; done
+				# Apply the production --jq projection to the fixture, so a
+				# broken filter fails this test instead of only real reads.
+				local base="" a expr="" want_jq=0 body=""
+				for a in "$@"; do
+					if [ "$want_jq" = 1 ]; then expr="$a"; want_jq=0; continue; fi
+					case "$a" in base=*) base="${{a#base=}}";; --jq) want_jq=1;; esac
+				done
 				printf '%s\\n' "$base" >> "{calls}"
+				[ -n "$expr" ] || return 3
 				case "$base" in
 					broken) return 1 ;;
-					notarray) printf '{{"message":"x"}}' ;;
-					nomerge) printf '[{{"number":1,"merged_at":null}}]' ;;
-					*) printf '%s' {_bash_single_quote(resp)} ;;
+					notarray) body='{{"message":"x"}}' ;;
+					nomerge) body='[{{"number":1,"merged_at":null}}]' ;;
+					*) body={_bash_single_quote(resp)} ;;
 				esac
+				printf '%s' "$body" | jq -c "$expr"
 			}}
 			export _STALL_MERGE_LEASE_QUEUE_PROGRESS_CACHE_FILE="{tmp}/queue.cache"
 			: > "$_STALL_MERGE_LEASE_QUEUE_PROGRESS_CACHE_FILE"
