@@ -266,12 +266,27 @@ CANCEL_SELF_REF_RE = re.compile(r"\bthis\s+(?:issue|phase|item|ticket)\b", re.IG
 # these continuation words. Anything else fails closed. Closing emphasis
 # (`**Cancelled** orders`) is stepped over first, so it never stands in for
 # punctuation; an ISO date is the only number accepted (`superseded 2
-# scorers` describes work, not a status).
+# scorers` describes work, not a status). A date, a parenthesised date
+# (`superseded (2026-12-08)`) or an HTML comment must itself end the clause,
+# so `superseded 2026-12-08 then rebuilt` and `superseded <!-- x --> refund
+# the deposit` fail closed. Words that mark a temporary hold (`until`, `for`
+# as in `cancelled for now`, `as` other than `as of`, `any` other than `any
+# more` / `any longer`) are not continuation words, so `#7 is cancelled until
+# the contract is signed` never reads as a cancellation.
+CANCEL_TAIL_CLAUSE_END = r"(?=\s*(?:$|[.,;:!?)\]|\u2013\u2014]|-(?![\w-])))"
 CANCEL_TAIL_RE = re.compile(
-	r"\s*$|\s*(?:[.,;:!?)\]|\u2013\u2014]|<!--|-(?![\w-]))|\s+[0-9]{4}-[0-9]{2}-[0-9]{2}\b"
-	r"|\s+(?:on|by|since|as|per|for|any|now|already|effective|after|because|due|until|entirely|indefinitely|today)\b(?!-)",
+	r"\s*$|\s*(?:[.,;:!?)\]|\u2013\u2014]|-(?![\w-]))"
+	r"|\s*<!--(?:(?!-->).)*-->" + CANCEL_TAIL_CLAUSE_END
+	+ r"|\s+[0-9]{4}-[0-9]{2}-[0-9]{2}\b" + CANCEL_TAIL_CLAUSE_END
+	+ r"|\s*\(\s*[0-9]{4}-[0-9]{2}-[0-9]{2}\s*\)" + CANCEL_TAIL_CLAUSE_END
+	+ r"|\s+(?:on|by|since|as\s+of|per|any\s+(?:more|longer)|now|already|effective|after|because|due|entirely|indefinitely|today)\b(?!-)",
 	re.IGNORECASE,
 )
+# Bounds on the per-line work (issue #11082 review): at most this many cancel
+# words are evaluated per call, and the negation check looks only at the text
+# just before the word. Past the cap a line fails closed.
+CANCEL_WORD_HITS_MAX = 16
+CANCEL_NEGATION_WINDOW = 200
 CANCEL_EMPHASIS_CLOSE_RE = re.compile(r"[*_~]*")
 # Every clause of the line after the cancel word's own clause must be blank,
 # a date, or another cancel statement, so a clause that goes on with other
@@ -1941,8 +1956,10 @@ def cancel_target(claim: object, tracking_issue: object, trusted_login: str, def
 
 def _cancel_word_hits(text: str, prefix: str = ""):
 	"""Positions of non-negated cancel words in ``text`` (``prefix`` is the line text before it)."""
-	for match in CANCEL_WORD_RE.finditer(text):
-		if CANCEL_NEGATION_RE.search(prefix + text[: match.start()]):
+	for evaluated, match in enumerate(CANCEL_WORD_RE.finditer(text)):
+		if evaluated >= CANCEL_WORD_HITS_MAX:
+			return
+		if CANCEL_NEGATION_RE.search((prefix + text[: match.start()])[-CANCEL_NEGATION_WINDOW:]):
 			continue
 		tail_at = CANCEL_EMPHASIS_CLOSE_RE.match(text, match.end()).end()
 		if not CANCEL_TAIL_RE.match(text, tail_at):
