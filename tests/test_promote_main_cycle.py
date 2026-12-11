@@ -2310,6 +2310,31 @@ def test_runner_wait_bound_counts_a_cancel_when_the_cause_read_fails() -> None:
 	assert not final.get("dispatches")
 
 
+def test_runner_wait_bound_counts_a_cancel_when_the_job_log_read_fails() -> None:
+	# The gate jobs read succeeds with no runner-wait evidence, so the
+	# pre-check decides nothing and gate_cancel_cause runs; its job-log read
+	# fails, the cause is unknown, and the run still counts. The second case
+	# also fails the cycle-run marker read ([cycle:552]): still counted.
+	for rw_marker_read_fails in (False, True):
+		rw_gate_jobs = {"452": _rw_no_evidence_jobs(71)}
+		if rw_marker_read_fails:
+			rw_gate_jobs["552"] = "error"
+		state = _rw_state(window_runs=[_rw_queued(1, 500)], gate_idle_sequence=[[_rw_gate(452, 1), _rw_gate(450, 30, "success")]],
+			rw_gate_jobs=rw_gate_jobs, job_logs_error=True)
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final, _ = _run(Path(tmp), state, env={"GH_RETRY_MAX_ATTEMPTS": "1"})
+		assert proc.returncode == 0, proc.stderr + proc.stdout
+		assert "PROMOTE_CYCLE_FAILED" not in proc.stdout
+		assert "PROMOTE_CYCLE_SKIPPED reason=runner_wait_long oldest_queued_min=500 max=30 last_run=452 last_age_hours=1 window_hours=24 skipped_self_cancels=0" in proc.stdout
+		assert final["log_reads"] == ["repos/owner/repo/actions/jobs/71/logs"]
+		gate_reads = [p for p in final["rw_jobs_reads"] if "/actions/runs/452/" in p]
+		marker_reads = [p for p in final["rw_jobs_reads"] if "/actions/runs/552/" in p]
+		# Pre-check and cause read each read the gate jobs once.
+		assert len(gate_reads) == 2
+		assert len(marker_reads) == (1 if rw_marker_read_fails else 0)
+		assert not final.get("dispatches")
+
+
 def _rw_no_evidence_jobs(job_id: int) -> dict:
 	# A gate the cycle cancelled while its job sat in a watched-run wait step:
 	# once cancelled, its jobs show no runner-wait evidence and no gate line.
