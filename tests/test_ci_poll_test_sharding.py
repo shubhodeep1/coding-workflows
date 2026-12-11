@@ -9764,6 +9764,34 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		self.assertEqual(env["CI_POLL_TEST_SHARDS"], "${{ vars.CI_POLL_TEST_SHARDS || '4' }}")
 		self.assertEqual(env["CI_POLL_OFFLOAD_SHARD_INDEX"], "${{ strategy.job-index }}")
 		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "4 10 19 23")
+		self.assertEqual(env["CI_POLL_OFFLOAD_PYTHON"], "${{ steps.poll_offload_python.outputs.python-path }}")
+
+	def test_offload_step_runs_on_python_3_12_without_touching_path(self) -> None:
+		"""The offloaded tests keep orchestrate-poll's 3.12; the job keeps /usr/bin/python3 (#9233)."""
+		steps = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]["steps"]
+		names = [s.get("name") for s in steps]
+		setup = steps[names.index(POLL_OFFLOAD_11155_STEP) - 1]
+		self.assertEqual(setup.get("name"), "Setup Python 3.12 for offloaded orchestrate poll tests")
+		self.assertEqual(setup.get("id"), "poll_offload_python")
+		self.assertEqual(setup.get("if"), POLL_OFFLOAD_11155_GUARD)
+		self.assertEqual(setup.get("uses"), poll_job_step("Setup Python").get("uses"))
+		self.assertEqual(str(setup["with"]["python-version"]), str(poll_job_step("Setup Python")["with"]["python-version"]))
+		self.assertEqual(str(setup["with"]["update-environment"]).lower(), "false")
+		step_run = poll_offload_11155_step()["run"]
+		venv_path = step_run.index('export PATH="${offload_venv}/bin:${PATH}"')
+		self.assertLess(step_run.index('"${offload_python}" -m venv "${offload_venv}"'), venv_path)
+		self.assertLess(venv_path, step_run.index('[ "${offload_python_version}" != "3.12" ]'))
+		self.assertLess(step_run.index('[ "${offload_python_version}" != "3.12" ]'), step_run.index("python3 scripts/ci_poll_test_subsets.py"))
+
+	def test_offload_shard_block_is_the_poll_steps_copy(self) -> None:
+		"""The copied shard, reap and judge block must not drift from the poll step's."""
+
+		def block(run: str) -> list[str]:
+			tail = run[run.index("rm -f /tmp/poll_shard_"):]
+			return [line.strip() for line in tail.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+		offload = poll_offload_11155_step()["run"].replace("orchestrate_poll_offload_leg_tests.txt", "orchestrate_poll_group_tests.txt")
+		self.assertEqual(block(offload), block(poll_step()["run"]))
 
 	def test_offload_step_judges_like_the_poll_step(self) -> None:
 		step_run = poll_offload_11155_step()["run"]
@@ -9836,6 +9864,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 			"no_fast_fail": "def test_a():\n\tpass\n\ndef test_b():\n\tpass\n",
 			"only_fast_fail": "def test_implementation_failed_a():\n\tpass\n",
 			"no_offload": "def test_implementation_failed_a():\n\tpass\n\ndef test_b():\n\tpass\n",
+			"duplicate_name": "def test_implementation_failed_a():\n\tpass\n" + "\ndef test_b():\n\tpass\n" * 7,
 		}
 		for label, source in cases.items():
 			with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="test_poll_offload_11155_") as tmp:

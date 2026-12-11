@@ -53,6 +53,10 @@ def collect_test_names(module_path: Path | str) -> list[str]:
 		if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
 	]
 	tests.sort()
+	duplicates = sorted({name for name in tests if tests.count(name) > 1})
+	if duplicates:
+		# A shadowed definition never runs and would break every-test-once.
+		raise SystemExit(f"duplicate top-level orchestrate-poll test names: {', '.join(duplicates)}")
 	return tests
 
 

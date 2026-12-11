@@ -2724,6 +2724,8 @@ jobs:
     # legs 4, 10, 19 and 23. Group 3's slice took 22m45s of its 30 minutes in
     # run 48865693539; each group now splits 837 tests instead of 1004, an
     # estimated 19m slice (an estimate from that one run, not a measurement).
+    # Those legs run the offloaded tests on Python 3.12 too (a 3.12 venv from
+    # setup-python with update-environment: false), as this job does.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -3187,7 +3189,9 @@ jobs:
     # tests/test_orchestrate_poll_process.py (167 of 1004 post-fast-fail tests)
     # moved out of the orchestrate-poll groups, whose slice took 22m45s of 30
     # minutes in run 48865693539 (group 3). Each leg takes about 42 tests,
-    # estimated at 4-5 minutes (not measured).
+    # estimated at 4-5 minutes (not measured). They run on Python 3.12 like
+    # orchestrate-poll, from "Setup Python 3.12 for offloaded orchestrate poll
+    # tests" (update-environment: false, so PATH keeps /usr/bin/python3's venv).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -3839,15 +3843,32 @@ jobs:
       # tests (167 of 1004) run here, on legs 4, 10, 19 and 23, which had the
       # most headroom in that run (18m40s-19m53s of 30 minutes). Estimates
       # from that one run, not measurements: about 4m45s plus setup per leg,
-      # and about 19m per orchestrate-poll group slice. Job ids, job and step
-      # names, matrices and timeout-minutes are unchanged; deleting this step
-      # and the offload split in scripts/ci_poll_test_subsets.py reverts it.
+      # and about 19m per orchestrate-poll group slice. Job ids, existing job
+      # and step names, matrices and timeout-minutes are unchanged; deleting this step,
+      # the Python 3.12 setup step before it and the offload split in
+      # scripts/ci_poll_test_subsets.py reverts it.
+      # Interpreter: orchestrate-poll and the production poller
+      # (orchestrate_poll.yml) run Python 3.12, so the offloaded tests keep
+      # running on 3.12 here. The setup step below uses update-environment:
+      # false, so it leaves PATH and this job's /usr/bin/python3 venv
+      # (#9233) alone; the offload step puts a 3.12 venv first on PATH for its
+      # own shell only. The "System-Python test shard" step still runs every
+      # poll test on the system Python, as before #11155.
+      - name: Setup Python 3.12 for offloaded orchestrate poll tests
+        id: poll_offload_python
+        if: strategy.job-index == 4 || strategy.job-index == 10 || strategy.job-index == 19 || strategy.job-index == 23
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          update-environment: false
+
       - name: Orchestrate poll process offloaded unit tests
         if: strategy.job-index == 4 || strategy.job-index == 10 || strategy.job-index == 19 || strategy.job-index == 23
         env:
           CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
           CI_POLL_OFFLOAD_LEGS: "4 10 19 23"
           CI_POLL_OFFLOAD_SHARD_INDEX: ${{ strategy.job-index }}
+          CI_POLL_OFFLOAD_PYTHON: ${{ steps.poll_offload_python.outputs.python-path }}
         run: |
           set -euo pipefail
           # Issue #11155: the offload subset of tests/test_orchestrate_poll_process.py
@@ -3879,6 +3900,25 @@ jobs:
             echo "::error::Invalid orchestrate-poll offload leg '${CI_POLL_OFFLOAD_SHARD_INDEX:-}': not in CI_POLL_OFFLOAD_LEGS='${CI_POLL_OFFLOAD_LEGS:-}'."
             exit 1
           fi
+
+          # Run on Python 3.12 like orchestrate-poll (the tests and the scripts
+          # they start call python3 from PATH). The venv is first on PATH for
+          # this step only; fail rather than fall back to the system Python.
+          offload_python="${CI_POLL_OFFLOAD_PYTHON:-}"
+          if [ -z "${offload_python}" ] || [ ! -x "${offload_python}" ]; then
+            echo "::error::Python 3.12 for the offloaded orchestrate-poll tests is missing (CI_POLL_OFFLOAD_PYTHON='${offload_python}')."
+            exit 1
+          fi
+          offload_venv="${RUNNER_TEMP:-/tmp}/poll-offload-python-venv"
+          "${offload_python}" -m venv "${offload_venv}"
+          export PATH="${offload_venv}/bin:${PATH}"
+          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
+          offload_python_version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+          if [ "${offload_python_version}" != "3.12" ]; then
+            echo "::error::Offloaded orchestrate-poll tests need Python 3.12; python3 on PATH is ${offload_python_version}."
+            exit 1
+          fi
+          echo "orchestrate-poll offload python: $(command -v python3) $(python3 --version 2>&1)"
 
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
 
