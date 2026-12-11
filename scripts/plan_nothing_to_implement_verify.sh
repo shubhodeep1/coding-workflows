@@ -167,8 +167,11 @@ pnti_note_env_red()
 	printf 'Verify: %s listed test(s) also fail in the gate container on the planning ref (pre_existing); this does not show missing work; the block stays.' "$1"
 }
 # Partial pass (issue #11045): the listed tests passed but large files were
-# skipped. Contains neither the pass-but-close-failed phrase nor "did not all
-# pass on the planning ref (", so the unblock judge matches neither pattern.
+# skipped. The note carries "did not all pass on the planning ref (timeout:"
+# so scripts/unblock_judge.sh unblock_nothing_to_implement_verify_failed holds
+# the block (#10728); a note matching neither judge pattern would be closed.
+# It never contains the pass-but-close-failed phrase that
+# unblock_nothing_to_implement_verified matches.
 # The paths go last, so the 300-character cut only shortens the list.
 pnti_note_partial()
 {
@@ -177,7 +180,7 @@ pnti_note_partial()
 		pnti_partial_paths="$(tr '\n' ' ' < "$3" | tr -d '`\000-\037\177')"
 		pnti_partial_paths="${pnti_partial_paths%"${pnti_partial_paths##*[![:space:]]}"}"
 	fi
-	printf 'Verify: %s test(s) passed on the planning ref, but %s large test file(s) were not run (unverified_large_file); the block stays: %s' "$1" "$2" "${pnti_partial_paths}"
+	printf 'Verify: %s test(s) passed, but %s large test file(s) were not run, so the tests did not all pass on the planning ref (timeout: unverified_large_file); the block stays: %s' "$1" "$2" "${pnti_partial_paths}"
 }
 PNTI_NOTE_NO_TESTS="Verify: no tests found in the plan's ACCEPTANCE lines or the issue body; the block stays."
 

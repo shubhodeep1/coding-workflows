@@ -652,7 +652,9 @@ ISSUE_NODE_ID_RE = re.compile(
 	r"(\[[A-Za-z0-9_.:/-]{1,100}\])?(?![A-Za-z0-9_\[])"
 )
 # A bare test name; not part of a path, URL, dotted or `::` token.
-ISSUE_BARE_TEST_NAME_RE = re.compile(r"(?<![A-Za-z0-9_./:@~-])test_[A-Za-z0-9_]{1,150}(?![A-Za-z0-9_])")
+# A file-name token such as `test_big.py` is not a bare name (`.` followed by
+# a word character); a sentence-ending `test_a.` still is.
+ISSUE_BARE_TEST_NAME_RE = re.compile(r"(?<![A-Za-z0-9_./:@~-])test_[A-Za-z0-9_]{1,150}(?![A-Za-z0-9_]|\.[A-Za-z0-9])")
 
 
 def extract_issue_test_paths(text: Any, repo_root: str | Path, limit: int = MAX_TESTS) -> list[str]:

@@ -577,6 +577,16 @@ def test_verify_targets_bare_name_on_multi_file_line_keeps_files_whole(repo):
 	assert result["tests"] == [f"{a}::test_n1", b]
 
 
+def test_verify_targets_file_name_token_is_not_a_bare_name(repo):
+	big = _big(repo, 5, name="test_big.py", extra="def test_big():\n\tpass\n")
+	# `test_big.py` is a file name, not the function `test_big`.
+	result = ac.verify_targets(_accept(big), f"{big} (see test_big.py)", repo)
+	assert result["tests"] == [big] and result["targets"] == "file"
+	# A sentence-ending bare name still narrows.
+	result = ac.verify_targets(_accept(big), f"{big}: covered by test_big.", repo)
+	assert result["tests"] == [f"{big}::test_big"]
+
+
 def test_verify_targets_skips_large_unnamed_file(repo):
 	big = _big(repo, 400)
 	result = ac.verify_targets(_accept(big), "", repo, max_file_tests=300)

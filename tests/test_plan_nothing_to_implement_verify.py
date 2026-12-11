@@ -558,10 +558,12 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 		note = r["outputs"]["note"]
 		self.assertEqual(
 			note,
-			"Verify: 1 test(s) passed on the planning ref, but 1 large test file(s) were not run "
-			f"(unverified_large_file); the block stays: {big}",
+			"Verify: 1 test(s) passed, but 1 large test file(s) were not run, so the tests did not all pass "
+			f"on the planning ref (timeout: unverified_large_file); the block stays: {big}",
 		)
-		self.assertNotIn("did not all pass", note)
+		# The unblock judge's #10728 hold pattern must match, so the judge
+		# keeps the block instead of closing the partially verified issue.
+		self.assertRegex(note, r"^Verify: .*did not all pass on the planning ref \((failed|timeout)[:)]")
 		self.assertNotIn("passed on the planning ref, but the issue could not be closed automatically", note)
 		self.assertIn("tests/test_ok.py\n", r["repro"])
 		self.assertNotIn(big, r["repro"])
