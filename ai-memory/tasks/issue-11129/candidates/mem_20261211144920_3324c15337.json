@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've written the plan for issue #11129. It is a single-file content overwrite, and the plan is ready to implement.\n\n## Plan \u2014 Issue #11129: overwrite `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `main` @ `f640b0f0eaa4d6903fea3dcc9432ca3428f5a3a9`. The \"Integration branch mismatch\" line reads `unknown`, not `true`, so it does not block this plan.\n\nCurrent file content (2 lines):\n```\nstatus: ok\ndecompose-run: 41445772297\n```\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this updates an end-to-end smoke canary data file, and no workflow on the default branch consumes it after merge\n\n## Functions or modules to implement\n- None. Only the file's content changes.\n- Overwrite `tests/e2e_smoke_canary.txt` so that its bytes are exactly `status: ok\\nrun_id: 48787318635\\nupdated-by: ai-pipeline\\n`. That is three lines, each ending in a newline (LF), with no extra blank line and no BOM.\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None. The new content matches the template in `tests/e2e_smoke_canary_spec.txt` (`status: ok / run_id: __RUN_ID__ / updated-by: ai-pipeline`) with `__RUN_ID__` set to `48787318635`. That is the check in `test_canary_matches_issue_spec_byte_for_byte`.\n\n## Decisions\n### D1 \u2014 Write the file in full instead of editing it in place\n- Chosen: replace the whole file content with the exact 3-line byte string.\n- Alternatives considered: change only line 2 and append line 3.\n- Why: the issue asks for an exact full replacement, and checking a whole-file write byte-for-byte is simpler.\n\n## Security considerations\n- No trust boundaries, endpoints, secrets or external input are involved; the change is a static text fixture.\n- The only abuse case is extra content slipping into the file, such as a bait marker or comments. The byte-exact content rules that out.\n\n## Potential risks or edge cases\n- Open PR #11131 (for issue #11128, a different issue) touches the same file. The two may conflict depending on which merges first. That PR does not deliver this issue's work, because this issue needs a different run ID.\n- The final newline must be present, and only one: no `\\n\\n` and no CRLF line endings.\n- The `run_id` value is fixed by this issue (`48787318635`). It is not the ID of the current run.\n\n## Testing considerations\n- After the edit, `printf 'status: ok\\nrun_id: 48787318635\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt` should exit 0.\n- `git diff --stat` should list only `tests/e2e_smoke_canary.txt`.\n- `tests/test_e2e_editor_smoke_canary.py` skips unless its environment variables are set. With `E2E_CANARY_FILE=tests/e2e_smoke_canary.txt` and `E2E_EXPECTED_RUN_ID=48787318635` set, it should pass.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a one-file content replacement and forbids touching any other file. The complete version and the shortcut are the same change, so nothing is widened or deferred. Under \u00a76, correctness is the byte-exact match.\n\n## Pre-execution self-check\n- One file is listed, it exists, no new directories are needed and the content is fully specified. No clarification is needed.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this updates an end-to-end smoke canary data file, and no workflow on the default branch consumes it after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "79eaaf2cd21c6ef2a6b4bd5693a9b346d8148326fa01b37b5a38091617511f1d",
+  "lineage": {
+    "issue_number": 11129,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48804528416",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48804528416",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11129"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261211144920_3324c15337",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11129,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48804528416"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11129",
+  "timestamps": {
+    "created_at": "2026-12-11T14:49:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
