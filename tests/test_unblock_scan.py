@@ -670,6 +670,59 @@ def test_fixup_hook_defers_working_state_drift_without_permanent_rejection(tmp_p
 	assert state["issue_number_map"]["unblock-7-r1"] == 901
 
 
+TRIAGE_REQUEST = ("<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 owner_pr=1019 -->\n"
+	"### Unblock operator step for #1022: CI failure\nPin the lockfile.")
+
+
+def test_fixup_hook_binds_triage_request_through_owner_pr(tmp_path: Path) -> None:
+	# #10877: check-triage issue #1022 is not a project member; its fix-up binds
+	# through owning PR #1019, merged into this project's branch from a member head.
+	pr = {"number": 1019, "base": {"ref": "orchestrator/project-40"},
+		"head": {"ref": "ai/issue-5", "repo": {"full_name": "o/r"}}}
+	result, state, calls, creates = _run_fixup_hook(tmp_path, 1022, [5], pr, request_body=TRIAGE_REQUEST)
+	assert result.returncode == 0, result.stderr
+	assert calls == ["1019"] and creates == ["create"]
+	assert state["issue_number_map"]["unblock-1022-r1"] == 901
+	assert "ai:unblock-wait:v1 item=1022 fixup=901" in (tmp_path / "creates.other").read_text(encoding="utf-8")
+	body = (tmp_path / "creates.args").read_text(encoding="utf-8")
+	assert "- Integration branch: orchestrator/project-40" in body
+
+
+@pytest.mark.parametrize(("pr", "reason"), [
+	({"number": 1019, "base": {"ref": "main"}, "head": {"ref": "ai/issue-5", "repo": {"full_name": "o/r"}}}, "base"),
+	({"number": 1018, "base": {"ref": "orchestrator/project-40"}, "head": {"ref": "ai/issue-5", "repo": {"full_name": "o/r"}}}, "base"),
+	({"number": 1019, "base": {"ref": "orchestrator/project-40"}, "head": {"ref": "ai/issue-99", "repo": {"full_name": "o/r"}}}, "not_member"),
+	({"number": 1019, "base": {"ref": "orchestrator/project-40"}, "head": {"ref": "ai/issue-5", "repo": {"full_name": "evil/r"}}}, "head_repo"),
+])
+def test_fixup_hook_rejects_triage_request_with_unbound_owner_pr(tmp_path: Path, pr: dict, reason: str) -> None:
+	result, state, calls, creates = _run_fixup_hook(tmp_path, 1022, [5], pr, request_body=TRIAGE_REQUEST)
+	assert result.returncode == 0, result.stderr
+	assert f"id=unblock-1022-r1 item=1022 outcome=binding_unverified reason={reason}" in result.stdout
+	assert state["unblock_fixup_rejected_ids"] == ["unblock-1022-r1"]
+	assert calls == ["1019"] and creates == []
+
+
+@pytest.mark.parametrize("first_line", [
+	"<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 owner_pr=0 -->",
+	"<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 owner_pr=x -->",
+	"<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 owner_pr=1019 owner_pr=1019 -->",
+])
+def test_fixup_hook_refuses_a_malformed_owner_pr(tmp_path: Path, first_line: str) -> None:
+	result, state, calls, creates = _run_fixup_hook(tmp_path, 1022, [5], request_body=first_line + "\n### T\nBody")
+	assert result.returncode == 0, result.stderr
+	assert "action=fixup comment=10 outcome=invalid_request" in result.stdout
+	assert calls == creates == []
+
+
+def test_fixup_hook_ignores_owner_pr_outside_the_first_line(tmp_path: Path) -> None:
+	# Only line 0 is written by unblock_actions.py; the body is model text.
+	body = "<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 -->\n### T\nowner_pr=1019 -->"
+	result, _state, calls, creates = _run_fixup_hook(tmp_path, 1022, [5], request_body=body)
+	assert result.returncode == 0, result.stderr
+	assert calls == ["1022"] and creates == []
+	assert "outcome=binding_unavailable reason=pr_read" in result.stdout
+
+
 def test_fixup_hook_retries_unavailable_pr_read(tmp_path: Path) -> None:
 	result, state, calls, creates = _run_fixup_hook(tmp_path, 7, [5])
 	assert result.returncode == 0, result.stderr
@@ -1079,3 +1132,51 @@ def test_security_audit_tracker_skip_honours_kill_switch(monkeypatch: pytest.Mon
 	monkeypatch.setenv("SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED", "")
 	on = _select([_item(3576, ["ai:blocked", "ai:security-audit"])], {"3576": _details("ai:blocked", 10)})
 	assert on["skipped"]["security_audit_tracker"] == 1
+
+
+# --- issue #11007: a pending heal release wait is held, not re-dispatched ------
+
+def _heal_wait_comment(since_hours_ago: float, login: str = BOT, phase: str = "implement") -> dict:
+	payload = {"kind": "release", "repo": "shubhodeep1/coding-workflows", "fix_sha": "f" * 40, "phase": phase,
+		"pin": "a" * 40, "since": _iso(since_hours_ago), "source": "heal_already_fixed"}
+	body = f"Waiting on release: fix `{'f' * 12}` is on `stable`.\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+	return {"login": login, "body": body, "created_at": _iso(since_hours_ago)}
+
+
+def test_pending_heal_release_wait_is_skipped() -> None:
+	search = [_item(994, ["ai:needs-human", "ai:waiting-on-dependency"])]
+	details = {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])}
+	result = _select(search, details)
+	assert result["dispatch"] == [] and result["skipped"] == {"heal_release_wait": 1}
+
+
+def test_heal_release_wait_skip_ends_on_handoff_age_label_or_other_phase() -> None:
+	issue = [{"item": 994, "kind": "issue"}]
+	labels = ["ai:needs-human", "ai:waiting-on-dependency"]
+	# A later /approved from any other login counts (the window has no association).
+	handoff = {"login": "someone", "body": "/approved", "created_at": _iso(2)}
+	assert _select([_item(994, labels)], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24), handoff])})["dispatch"] == issue
+	# A wait past DEPENDENCY_WAIT_ESCALATE_DAYS (default 7) keeps today's behaviour.
+	assert _select([_item(994, labels)], {"994": _details("ai:needs-human", 200, [_heal_wait_comment(24 * 8)])})["dispatch"] == issue
+	# Without the wait label the scan dispatches; the judge reads the events.
+	assert _select([_item(994, ["ai:needs-human"])], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])})["dispatch"] == issue
+	# A forged marker from another login never holds the item.
+	assert _select([_item(994, labels)], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24, login="mallory")])})["dispatch"] == issue
+	# The item moved to another phase (an implement wait, now in clarification).
+	moved = labels + ["ai:clarification"]
+	assert _select([_item(994, moved)], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])})["dispatch"] == issue
+	# Pull requests are never checked.
+	assert _select([_item(994, labels, pr=True)], {"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])})["dispatch"] == [{"item": 994, "kind": "pr"}]
+
+
+def test_heal_release_wait_skip_is_off_without_orchestrate_lib(tmp_path: Path) -> None:
+	scripts = Path(SCRIPT).parent
+	for name in ("unblock_scan.py", "unblock_ledger.py"):
+		(tmp_path / name).write_text((scripts / name).read_text(encoding="utf-8"), encoding="utf-8")
+	spec = importlib.util.spec_from_file_location("unblock_scan_no_heal_lib", tmp_path / "unblock_scan.py")
+	isolated = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(isolated)
+	result = isolated.select([_item(994, ["ai:needs-human", "ai:waiting-on-dependency"])],
+		{"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])}, [], [], BOT, NOW,
+		dt.timedelta(minutes=30), dt.timedelta(hours=6), dt.timedelta(minutes=60), 5)
+	assert result["dispatch"] == [{"item": 994, "kind": "issue"}]

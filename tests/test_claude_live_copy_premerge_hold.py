@@ -668,6 +668,7 @@ def test_lease_gate_waits_labelled_before_reading_the_record(tmp_path: Path) -> 
 		"_merge_lease_label_wait() { echo \"labelled $1\"; }\n"
 		"_merge_lease_read() { echo READ; return 1; }\n"
 		"_merge_lease_metric() { :; }\n"
+		"_merge_lease_cas_commit() { echo CAS; return 0; }\n"
 		f"for rc in 1 2; do HOLD_RC=$rc; _merge_lease_gate 7 main {'a' * 40} update ready_first; "
 		"echo \"gate=$? outcome=${MERGE_LEASE_OUTCOME} reason=${MERGE_LEASE_REASON} blocker=${MERGE_LEASE_BLOCKER}\"; done\n"
 	)
@@ -675,7 +676,14 @@ def test_lease_gate_waits_labelled_before_reading_the_record(tmp_path: Path) -> 
 	assert "gate=1 outcome=wait reason=claude_live_copy_hold blocker=" in result["stdout"], result["stderr"]
 	assert "gate=1 outcome=wait reason=claude_live_copy_unknown blocker=" in result["stdout"]
 	assert result["stdout"].count("labelled 7") == 2
-	assert "READ" not in result["stdout"]
+	# Issue #10888: the record is read only after the label (to give back a
+	# held slot); a failed read writes nothing and the PR still waits.
+	lines = result["stdout"].splitlines()
+	labelled = [index for index, line in enumerate(lines) if line == "labelled 7"]
+	reads = [index for index, line in enumerate(lines) if line == "READ"]
+	assert len(reads) == 2 and all(label < read for label, read in zip(labelled, reads)), lines
+	assert "CAS" not in result["stdout"]
+	assert "outcome=released" not in result["stdout"]
 
 
 def test_final_ci_resume_drops_a_held_pr_and_defers_an_unknown_one() -> None:
@@ -715,3 +723,296 @@ def test_switch_is_wired_into_every_lease_and_latch_env_block() -> None:
 		assert "for helper in review_merge_train.sh label_helpers.sh pr_checks_lib.sh; do" in text
 		assert "for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do" in text
 	assert "            scripts/sync_claude_live_copies.py\n" in (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+
+
+# --- Issue #10888: a lease holder parked by the hold gives back its slot ------
+
+_FAR = 4000000000
+_HEAD7 = "a" * 40
+_HEAD8 = "b" * 40
+_HEAD9 = "9" * 40
+
+RELEASE_STUBS = (
+	"_claude_live_copy_premerge_hold() { return \"${HOLD_RC}\"; }\n"
+	"_merge_lease_label_wait() { echo \"labelled $1\"; }\n"
+	"_merge_lease_metric() { echo \"METRIC $1 $5\"; }\n"
+	"_merge_lease_read() {\n"
+	"\techo READ\n"
+	"\tMERGE_LEASE_SHA=" + "e" * 40 + "; MERGE_LEASE_TREE=" + "f" * 40 + "; MERGE_LEASE_STATE=held\n"
+	"\tMERGE_LEASE_PR=\"${REC_PR}\"; MERGE_LEASE_HEAD=\"${REC_HEAD}\"; MERGE_LEASE_EXPIRES=" + str(_FAR) + "\n"
+	"\tMERGE_LEASE_ACQUIRED=1796664250; MERGE_LEASE_UPDATED=1796664250; MERGE_LEASE_PATHS='*'\n"
+	"\tMERGE_LEASE_SKIPS=\"${REC_SKIPS:-}\"; MERGE_LEASE_REDISPATCHED=\"\"; MERGE_LEASE_HOLDER_PATHS=\"\"\n"
+	"\tMERGE_LEASE_HOLDER_ALL_ROWS=\"${REC_ROWS}\"; MERGE_LEASE_HOLDER_ROWS=\"${REC_ROWS}\"\n"
+	"\tMERGE_LEASE_HOLDER_COUNT=$(printf '%s\\n' \"${REC_ROWS}\" | grep -c .)\n"
+	"\treturn 0\n"
+	"}\n"
+	"_merge_lease_cas_commit() { echo CAS; printf '%s\\n' \"$2\" > \"${FAKE_GH_DIR}/cas.txt\"; return 0; }\n"
+	"_gate() { HOLD_RC=$1; _merge_lease_gate 7 main " + _HEAD7 + " merge; "
+	"echo \"gate=$? outcome=${MERGE_LEASE_OUTCOME} reason=${MERGE_LEASE_REASON} blocker=${MERGE_LEASE_BLOCKER:--} pr=${MERGE_LEASE_PR:--}\"; }\n"
+	"_cas_skips() { sed -n 's/^skip=//p' \"${FAKE_GH_DIR}/cas.txt\"; }\n"
+)
+
+
+def _row(pr: int, head: str) -> str:
+	return f"{pr} {head} {_FAR} 1796664250 1796664250"
+
+
+def _release_env(**extra: str) -> dict:
+	return {"MERGE_LEASE_ENABLED": "true", "MERGE_LEASE_REVOKE_ENABLED": "true", **extra}
+
+
+def _cas(tmp_path: Path) -> str:
+	path = tmp_path / "fake" / "cas.txt"
+	return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def test_lease_gate_releases_a_holder_parked_by_the_hold(tmp_path: Path) -> None:
+	for rc, reason in (("1", "claude_live_copy_hold"), ("2", "claude_live_copy_unknown")):
+		case = tmp_path / rc
+		case.mkdir()
+		body = (
+			f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS='{_row(7, _HEAD7)}'\n" + RELEASE_STUBS
+			+ f"_gate {rc}\n"
+			+ "echo \"hard=$(_merge_lease_skips_hard \"$(_cas_skips)\" | tr '\\n' ' ')\"\n"
+			+ "echo \"soft=$(_merge_lease_skips_soft \"$(_cas_skips)\" | tr '\\n' ' ')\"\n"
+		)
+		result = _run_lib(case, body, server=None, head=_HEAD7, env_extra=_release_env())
+		out = result["stdout"]
+		# The gate still waits exactly as before, and keeps the wait values.
+		assert f"gate=1 outcome=wait reason={reason} blocker=- pr=-" in out, (out, result["stderr"])
+		assert f"MERGE_LEASE pr=7 base=main mode=merge outcome=wait reason={reason}" in out
+		assert f"MERGE_LEASE pr=7 base=main mode=merge outcome=released reason={reason}" in out
+		assert f"METRIC released {reason}" in out
+		assert out.index("labelled 7") < out.index("READ") < out.index("CAS")
+		message = _cas(case)
+		assert "state=released" in message and "pr=7" in message
+		# No skip entry: the tick reaches the still-labelled PR as a waiter and
+		# its apply-mode eligibility re-runs the hold (visible hold, or a
+		# re-grant once an unknown result clears, judge_decision included).
+		assert "skip=" not in message, message
+		assert "hard=" in out.splitlines() and "soft=" in out.splitlines(), out
+
+
+def test_lease_gate_releases_one_row_of_a_multi_holder_record(tmp_path: Path) -> None:
+	body = (
+		f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS=$'{_row(7, _HEAD7)}\\n{_row(8, _HEAD8)}'\n" + RELEASE_STUBS + "_gate 1\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	assert "gate=1 outcome=wait reason=claude_live_copy_hold" in result["stdout"], result["stderr"]
+	assert "outcome=released reason=claude_live_copy_hold" in result["stdout"]
+	message = _cas(tmp_path)
+	# PR 8 stays the (now only) holder; PR 7's row is gone and its head parked.
+	assert "state=held" in message and "\npr=8\n" in message and f"\nhead={_HEAD8}\n" in message
+	assert "pr=7\n" not in message and "holder=7 " not in message
+	assert "skip=" not in message
+
+
+def test_lease_gate_hold_leaves_a_record_it_does_not_hold_untouched(tmp_path: Path) -> None:
+	for name, env in (("not_holder", _release_env()), ("revoke_off", _release_env(MERGE_LEASE_REVOKE_ENABLED="false"))):
+		case = tmp_path / name
+		case.mkdir()
+		rows = _row(9, _HEAD9) if name == "not_holder" else _row(7, _HEAD7)
+		rec_pr = "9" if name == "not_holder" else "7"
+		body = f"REC_PR={rec_pr}; REC_HEAD={_HEAD9}; REC_ROWS='{rows}'\n" + RELEASE_STUBS + "_gate 1\n_gate 2\n"
+		result = _run_lib(case, body, server=None, head=_HEAD7, env_extra=env)
+		out = result["stdout"]
+		assert "gate=1 outcome=wait reason=claude_live_copy_hold blocker=- pr=-" in out, (name, out, result["stderr"])
+		assert "gate=1 outcome=wait reason=claude_live_copy_unknown blocker=- pr=-" in out
+		assert out.count("labelled 7") == 2
+		assert "CAS" not in out and "outcome=released" not in out and _cas(case) == ""
+
+
+def test_lease_gate_release_retries_a_lost_compare_and_swap_once(tmp_path: Path) -> None:
+	body = (
+		f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS='{_row(7, _HEAD7)}'\n" + RELEASE_STUBS
+		+ "CAS_RC_FILE=\"${FAKE_GH_DIR}/cas_rc\"; echo 3 > \"${CAS_RC_FILE}\"\n"
+		+ "_merge_lease_cas_commit() { local rc; rc=\"$(cat \"${CAS_RC_FILE}\")\"; echo 0 > \"${CAS_RC_FILE}\"; echo CAS; return \"${rc}\"; }\n"
+		+ "_gate 2\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert out.count("READ") == 2 and out.count("CAS") == 2, out
+	assert out.count("outcome=released reason=claude_live_copy_unknown") == 1
+	assert "gate=1 outcome=wait reason=claude_live_copy_unknown" in out
+
+
+def test_lease_gate_release_leaves_a_row_reacquired_during_the_retry(tmp_path: Path) -> None:
+	# The compare-and-swap is lost, and the re-read shows PR 7 holding again
+	# on a newer head (another run re-acquired): that row stays.
+	body = (
+		f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS='{_row(7, _HEAD7)}'\n" + RELEASE_STUBS
+		+ "_merge_lease_cas_commit() { echo CAS; REC_ROWS='" + _row(7, _HEAD8) + "'; return 3; }\n"
+		+ "_gate 1\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert out.count("READ") == 2 and out.count("CAS") == 1, out
+	assert "outcome=released" not in out and "Could not release" not in out
+	assert "gate=1 outcome=wait reason=claude_live_copy_hold blocker=- pr=-" in out
+
+
+def test_lease_gate_head_moved_does_not_release(tmp_path: Path) -> None:
+	# A head_moved result means a newer push owns the PR: no record read.
+	body = (
+		f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS='{_row(7, _HEAD7)}'\n" + RELEASE_STUBS
+		+ "_claude_live_copy_premerge_hold() { CLAUDE_LIVE_COPY_HOLD_REASON=head_moved; return 2; }\n"
+		+ "_gate 2\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert "gate=1 outcome=wait reason=claude_live_copy_unknown blocker=- pr=-" in out, (out, result["stderr"])
+	assert "labelled 7" in out
+	assert "READ" not in out and "CAS" not in out and "outcome=released" not in out
+
+
+
+def test_lease_gate_release_drops_the_holders_own_unpark_marker(tmp_path: Path) -> None:
+	# A holder re-granted on the same head carries its hard `_unparked` marker
+	# (issue #10044). Kept, the tick would pass the still-labelled head over as
+	# skip_head_unchanged before its apply-mode re-check; other PRs' entries stay.
+	for name, rows in (("single", f"'{_row(7, _HEAD7)}'"), ("multi", f"$'{_row(7, _HEAD7)}\\n{_row(8, _HEAD8)}'")):
+		case = tmp_path / name
+		case.mkdir()
+		body = (
+			f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS={rows}\n"
+			f"REC_SKIPS=$'7:{_HEAD7}:revoked_idle_unparked\\n9:{_HEAD9}:revoked_draft'\n" + RELEASE_STUBS + "_gate 2\n"
+			+ "echo \"hard=$(_merge_lease_skips_hard \"$(_cas_skips)\" | tr '\\n' ' ')\"\n"
+		)
+		result = _run_lib(case, body, server=None, head=_HEAD7, env_extra=_release_env())
+		out = result["stdout"]
+		assert "outcome=released reason=claude_live_copy_unknown" in out, (name, out, result["stderr"])
+		message = _cas(case)
+		assert "skip=7:" not in message, (name, message)
+		assert f"skip=9:{_HEAD9}:revoked_draft" in message, (name, message)
+		assert f"hard=9:{_HEAD9}:revoked_draft " in out.splitlines(), (name, out)
+
+
+def test_lease_gate_keeps_the_slot_when_the_wait_label_fails(tmp_path: Path) -> None:
+	# Without the label the tick would see neither a holder nor a waiter: the
+	# PR keeps its row, and the tick's holder path still recovers it.
+	body = (
+		f"REC_PR=7; REC_HEAD={_HEAD7}; REC_ROWS='{_row(7, _HEAD7)}'\n" + RELEASE_STUBS
+		+ "_merge_lease_label_wait() { echo \"label_failed $1\"; return 1; }\n"
+		+ "_gate 1\n_gate 2\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert "gate=1 outcome=wait reason=claude_live_copy_hold blocker=- pr=-" in out, (out, result["stderr"])
+	assert "gate=1 outcome=wait reason=claude_live_copy_unknown blocker=- pr=-" in out
+	assert out.count("label_failed 7") == 2
+	assert "READ" not in out and "CAS" not in out and "outcome=released" not in out
+
+
+def test_label_wait_reports_a_failed_post(tmp_path: Path) -> None:
+	body = (
+		"gh_retry() { return 1; }\n"
+		"_merge_lease_label_wait 7; echo \"label_rc=$?\"\n"
+		"gh_retry() { return 0; }\n"
+		"_merge_lease_label_wait 7; echo \"label_rc=$?\"\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7)
+	out = result["stdout"]
+	assert "outcome=label_failed" in out and "label_rc=1" in out and "label_rc=0" in out, (out, result["stderr"])
+
+
+def test_lease_gate_hold_seeds_a_missing_lease_record_so_the_tick_reaches_the_waiter(tmp_path: Path) -> None:
+	# Issue #10888 step 3: the merge-train tick lists only existing lease refs,
+	# so a labelled waiter on a base with no `refs/merge-lease/<base>` would
+	# never be re-checked. The gate seeds an empty released record (no holder,
+	# no skip entry); a lost create race or a failed write changes nothing else.
+	no_ref_read = (
+		"_merge_lease_read() { echo READ; MERGE_LEASE_SHA=''; MERGE_LEASE_TREE=''; MERGE_LEASE_STATE=''; MERGE_LEASE_PR='';"
+		" MERGE_LEASE_HEAD=''; MERGE_LEASE_SKIPS=''; MERGE_LEASE_REDISPATCHED=''; MERGE_LEASE_HOLDER_ALL_ROWS='';"
+		" MERGE_LEASE_HOLDER_ROWS=''; MERGE_LEASE_HOLDER_COUNT=0; return 2; }\n"
+	)
+	for name, cas_rc, env in (("seeded", "0", _release_env()), ("lost_race", "3", _release_env()), ("failed", "1", _release_env()),
+			("revoke_off", "0", _release_env(MERGE_LEASE_REVOKE_ENABLED="false"))):
+		case = tmp_path / name
+		case.mkdir()
+		body = (
+			"REC_PR=; REC_HEAD=; REC_ROWS=''\n" + RELEASE_STUBS + no_ref_read
+			+ "_merge_lease_cas_commit() { echo CAS; printf '%s\\n' \"$2\" > \"${FAKE_GH_DIR}/cas.txt\"; return " + cas_rc + "; }\n"
+			+ "_gate 2\n"
+		)
+		result = _run_lib(case, body, server=None, head=_HEAD7, env_extra=env)
+		out = result["stdout"]
+		assert "gate=1 outcome=wait reason=claude_live_copy_unknown blocker=- pr=-" in out, (name, out, result["stderr"])
+		assert "outcome=released" not in out, (name, out)
+		if name == "revoke_off":
+			assert "READ" not in out and "CAS" not in out and "outcome=seeded" not in out, (name, out)
+			continue
+		assert out.index("labelled 7") < out.index("READ") < out.index("CAS"), (name, out)
+		message = _cas(case)
+		assert "state=released" in message and "\npr=\n" in message and "skip=" not in message, (name, message)
+		seeded = "MERGE_LEASE pr=7 base=main mode=merge outcome=seeded reason=claude_live_copy_unknown holder=- blocker=-"
+		assert (seeded in out) == (name == "seeded"), (name, out)
+		assert ("METRIC seeded claude_live_copy_unknown" in out) == (name == "seeded"), (name, out)
+		assert ("Could not create the merge lease record on main" in out) == (name == "failed"), (name, out)
+		# A failed write (not a lost race) is tried once more after a re-read.
+		assert out.count("READ") == out.count("CAS") == (2 if name == "failed" else 1), (name, out)
+		assert out.count("Could not create the merge lease record") <= 1, (name, out)
+
+
+def test_lease_gate_hold_seed_retries_a_failed_write_once(tmp_path: Path) -> None:
+	# A transient write error on the only seed attempt would leave the labelled
+	# waiter unreachable (no lease ref for the tick, the sweep skips the label).
+	body = (
+		"REC_PR=; REC_HEAD=; REC_ROWS=''\n" + RELEASE_STUBS
+		+ "_merge_lease_read() { echo READ; MERGE_LEASE_SHA=''; MERGE_LEASE_TREE=''; MERGE_LEASE_STATE=''; MERGE_LEASE_PR='';"
+		" MERGE_LEASE_HEAD=''; MERGE_LEASE_SKIPS=''; MERGE_LEASE_REDISPATCHED=''; MERGE_LEASE_HOLDER_ALL_ROWS='';"
+		" MERGE_LEASE_HOLDER_ROWS=''; MERGE_LEASE_HOLDER_COUNT=0; return 2; }\n"
+		+ "CAS_RC_FILE=\"${FAKE_GH_DIR}/cas_rc\"; echo 1 > \"${CAS_RC_FILE}\"\n"
+		+ "_merge_lease_cas_commit() { local rc; rc=\"$(cat \"${CAS_RC_FILE}\")\"; echo 0 > \"${CAS_RC_FILE}\"; echo CAS;"
+		" printf '%s\\n' \"$2\" > \"${FAKE_GH_DIR}/cas.txt\"; return \"${rc}\"; }\n"
+		+ "_gate 1\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=_HEAD7, env_extra=_release_env())
+	out = result["stdout"]
+	assert "gate=1 outcome=wait reason=claude_live_copy_hold blocker=- pr=-" in out, (out, result["stderr"])
+	assert out.count("READ") == 2 and out.count("CAS") == 2, out
+	assert out.count("outcome=seeded reason=claude_live_copy_hold") == 1, out
+	assert "Could not create the merge lease record" not in out, out
+
+
+FAKE_GIT_REMOTE_ADD_FAILS = textwrap.dedent(
+	r"""
+	#!/usr/bin/env bash
+	case " $* " in
+		*" remote add "*) echo "error: simulated remote add failure" >&2; echo "second line" >&2; exit 1 ;;
+	esac
+	exec "${REAL_GIT}" "$@"
+	"""
+).lstrip()
+
+
+def test_probe_init_failure_names_its_stage(tmp_path: Path) -> None:
+	real_git = shutil.which("git")
+	assert real_git
+	head = "c" * 40
+	case = tmp_path / "remote_add"
+	case.mkdir()
+	git_dir = case / "fakegit"
+	git_dir.mkdir()
+	(git_dir / "git").write_text(FAKE_GIT_REMOTE_ADD_FAILS, encoding="utf-8")
+	(git_dir / "git").chmod(0o755)
+	result = _run_lib(case, HOLD_CALL.format(mode="check", head=head), server=None, head=head,
+		env_extra={"PATH": f"{git_dir}:{case / 'bin'}:{os.environ['PATH']}", "REAL_GIT": real_git})
+	assert "rc=2 outcome=unknown reason=probe_init_failed" in result["stdout"], result["stderr"]
+	probe = [line for line in result["stderr"].splitlines() if line.startswith("CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE ")]
+	assert len(probe) == 1, result["stderr"]
+	assert probe[0].startswith("CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE pr=7 stage=remote_add rc=1 err=")
+	# One line: the error's newline became a space.
+	assert "error: simulated remote add failure second line" in probe[0]
+	stderr_lines = result["stderr"].splitlines()
+	main = [i for i, line in enumerate(stderr_lines) if "outcome=unknown reason=probe_init_failed" in line]
+	assert main and main[0] < stderr_lines.index(probe[0])
+	assert not list(case.glob("claude-live-copy-hold.*"))
+
+	case = tmp_path / "mktemp"
+	case.mkdir()
+	result = _run_lib(case, HOLD_CALL.format(mode="check", head=head), server=None, head=head,
+		env_extra={"RUNNER_TEMP": str(case / "missing" / "dir")})
+	assert "rc=2 outcome=unknown reason=probe_init_failed" in result["stdout"], result["stderr"]
+	assert "CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE pr=7 stage=mktemp rc=1 err=" in result["stderr"]
+	probe = next(line for line in result["stderr"].splitlines() if line.startswith("CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE "))
+	assert len(probe.split(" err=", 1)[1].encode()) <= 300

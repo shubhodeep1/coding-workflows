@@ -26,6 +26,8 @@ Issue #10098: pull_fail [PR numbers] (an exact `GET pulls/<n>` fails, while
 (actions/workflows/<file>/runs?head_sha=).
 Issue #10963: jobs {run_id: [job objects]} (actions/runs/<id>/jobs; a run
 without an entry lists no jobs).
+Issue #10980: a `files` entry may also be a dict (`filename`, `status`,
+`patch`), served as is; a plain string is served as {"filename": <path>}.
 """
 
 from __future__ import annotations
@@ -245,7 +247,7 @@ def main() -> None:
 		emit([pulls] if slurp else pulls, jq_filter)
 		return
 	if parts[3:4] == ["pulls"] and len(parts) >= 6 and parts[5] == "files":
-		files = [{"filename": f} for f in state.get("files", {}).get(parts[4], [])]
+		files = [dict(f) if isinstance(f, dict) else {"filename": f} for f in state.get("files", {}).get(parts[4], [])]
 		emit([files] if slurp else files, jq_filter)
 		return
 	if parts[3:4] == ["pulls"] and len(parts) >= 6 and parts[5] == "update-branch":
