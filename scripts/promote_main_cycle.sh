@@ -218,7 +218,22 @@
 #                                       the last 24 h on any main tip (retries run on
 #                                       the tip of their dispatch), and on the
 #                                       newest cycle run's tip at any age; 1-99,
-#                                       any other value warns and uses 3
+#                                       any other value warns and uses 3. Issue
+#                                       #10886: forward_merge_landed retries share
+#                                       this cap
+#   PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED
+#                                       default true (issue #10886). In the poller
+#                                       retry check, also re-dispatch a cycle
+#                                       skipped with base_not_ancestor on
+#                                       heads/<stable> (its "Record
+#                                       forward-merge-pending skip for the poller
+#                                       retry" marker step ran) once the
+#                                       heads/<stable> tip (resolved first, never
+#                                       the release tag of the same name) is
+#                                       behind or identical in
+#                                       compare/<main>...<branch sha> (+2 reads;
+#                                       reason=forward_merge_landed);
+#                                       false logs outcome=not_runner_wait as before
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
 #   RELEASE_BLOCKER_CYCLE_SKIP_STREAK   default 3; consecutive scheduled ticks
@@ -414,6 +429,10 @@ if ! [[ "${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" =~ ^[1-9][0-9]?$ ]]; then
 	echo "::warning::PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX must be an integer from 1 to 99; using 3."
 	PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX=3
 fi
+# Marker step for a base_not_ancestor skip on heads/<stable> (issue #10886); a
+# contract with the workflow YAML, like the two steps above.
+PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP="Record forward-merge-pending skip for the poller retry"
+PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED="${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED:-true}"
 APPLY_ANALYSIS_DISPATCHER="${APPLY_ANALYSIS_DISPATCHER:-${SCRIPT_DIR}/apply_analysis_on_main.sh}"
 PROMOTE_CYCLE_OPERATOR_STEP_HELPER="${PROMOTE_CYCLE_OPERATOR_STEP_HELPER:-${SCRIPT_DIR}/operator_step_issue.py}"
 PROMOTE_CYCLE_PIN_ENABLED="${PROMOTE_CYCLE_PIN_ENABLED:-true}"
@@ -932,6 +951,10 @@ require_stable_branch_ancestor()
 	rc=$?
 	set -e
 	if [ "${rc}" -eq 3 ] || { [ "${rc}" -eq 0 ] && [ "${CODE_CHANGES_STATUS:-}" != "ahead" ] && [ "${CODE_CHANGES_STATUS:-}" != "identical" ]; }; then
+		# Issue #10886: the workflow's forward-merge marker step reads this, so
+		# the poller can retry once the forward-merge PR lands. Only this
+		# base_not_ancestor skip (a stable BRANCH main lacks) emits it.
+		emit_output stable_branch_diverged true
 		skip_cycle base_not_ancestor "base=${branch_sha} head=${head} status=${CODE_CHANGES_STATUS:-unknown} ref=heads/${PROMOTE_CYCLE_STABLE_BRANCH}"
 	fi
 	if [ "${rc}" -ne 0 ]; then
@@ -2023,6 +2046,19 @@ release_blocker_on_skip()
 # age in that listing (per tip), so retries= is the larger of the two counts.
 # The runner_wait_long path itself is unchanged and uncapped.
 #
+# Issue #10886: a newest cycle run that skipped base_not_ancestor on
+# heads/<stable> (its "Record forward-merge-pending skip for the poller retry"
+# marker step ran) is retried with reason=forward_merge_landed once `stable`
+# is an ancestor of `main` again, so a forward-merge PR that lands after the
+# daily tick does not cost a day. It shares the gate-cancel cap above (no API
+# call), then reads git/ref/heads/<stable> and compare/<main>...<branch sha>
+# (+2 calls, only for a due, uncapped candidate with this marker; the bare
+# name `stable` would resolve to the release tag): behind or identical
+# continues to the runner-wait check and the dispatch; any other status logs
+# outcome=forward_merge_pending; a failed read logs outcome=read_failed
+# lookup=branch or lookup=compare (fail closed). PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED=false
+# skips the marker read, so the run logs outcome=not_runner_wait as before.
+#
 # Issue #11072: a newest cycle run that is itself a [cycle-retry] run and
 # skipped gate_busy (its "Record gate-busy retry skip for the poller retry"
 # marker step ran; the workflow writes it only for retry runs) is retried the
@@ -2035,6 +2071,7 @@ promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
 	local rc_head="" rc_cancel_marker="" rc_busy_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
+	local rc_fm_marker="0" rc_compare_json="" rc_compare_status="" rc_compare_raw="" rc_stable_sha=""
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
 		echo "PROMOTE_CYCLE_RETRY outcome=disabled reason=cycle_disabled"
@@ -2105,10 +2142,18 @@ promote_cycle_retry_check()
 			# from the same jobs response; no API call is added.
 			rc_busy_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_BUSY_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 			if ! [[ "${rc_busy_marker}" =~ ^[0-9]+$ ]] || [ "${rc_busy_marker}" -eq 0 ]; then
-				echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
-				return 0
+				# Issue #10886: a base_not_ancestor skip on heads/<stable>.
+				if is_truthy "${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED}"; then
+					rc_fm_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+				fi
+				if ! [[ "${rc_fm_marker}" =~ ^[0-9]+$ ]] || [ "${rc_fm_marker}" -eq 0 ]; then
+					echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
+					return 0
+				fi
+				rc_reason="forward_merge_landed"
+			else
+				rc_reason="gate_busy_retry"
 			fi
-			rc_reason="gate_busy_retry"
 		fi
 		# Counted on any head: each retry runs on main's tip at dispatch, so a
 		# head_sha filter restarts the count whenever main moves, and a pool
@@ -2142,6 +2187,43 @@ promote_cycle_retry_check()
 		if [ "${rc_tip_retries}" -ge "${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" ]; then
 			echo "PROMOTE_CYCLE_RETRY outcome=cap_reached reason=${rc_reason} after_run=${rc_id} head=${rc_head:-unknown} retries=${rc_tip_retries} max=${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}"
 			return 0
+		fi
+		if [ "${rc_reason}" = "forward_merge_landed" ]; then
+			# Issue #10886 (§14 audit): the runs listing, the jobs read and the
+			# runner-wait read this function already makes carry no branch
+			# ancestry, so these reads are needed. They run after the cap so a
+			# capped candidate spends no call. The bare name `stable` is also
+			# the release tag (an ancestor of main), so the branch tip is
+			# resolved through heads/ first (1 ref read), the same way guard 4
+			# does, and compared by SHA (1 compare read). behind or identical:
+			# the stable branch is an ancestor of main again. A failed read
+			# fails closed; the next tick or the daily schedule tries again.
+			if ! rc_stable_sha="$(resolve_stable_branch_commit)"; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=branch run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			rc_compare_status=""
+			rc_compare_raw=""
+			if rc_compare_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${PROMOTE_CYCLE_DEFAULT_BRANCH}...${rc_stable_sha}" 2>/dev/null)"; then
+				rc_compare_raw="$(printf '%s' "${rc_compare_json}" | jq -r '.status // empty' 2>/dev/null || true)"
+				# Log copy only; the gate below matches the raw value exactly,
+				# so an unexpected status fails closed. A status outside the
+				# four GitHub documents is logged as the fixed word
+				# `unexpected`, never as a trimmed look-alike (e.g. behind2).
+				case "${rc_compare_raw}" in
+					identical|ahead|behind|diverged) rc_compare_status="${rc_compare_raw}" ;;
+					"") rc_compare_status="" ;;
+					*) rc_compare_status="unexpected" ;;
+				esac
+			fi
+			if [ -z "${rc_compare_status}" ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			if [ "${rc_compare_raw}" != "behind" ] && [ "${rc_compare_raw}" != "identical" ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=${rc_id} status=${rc_compare_status}"
+				return 0
+			fi
 		fi
 	fi
 	# Retry only when the wait has dropped (G2): a retry dispatched into a
