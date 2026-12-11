@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cWhen the base is not the default branch and the merge commit is not on the default branch, add a skip ... instead of reroute.\u201d\n  expected_change_site: `scripts/orchestrate_poll_process.sh` parent PR GraphQL query and `parents.json` construction; `scripts/orphan_fixup_close.py` `sweep-select`, rule `findings_parent_merged`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The query and serialized parent data include `base_ref`, `base_ref_exists`, and `default_branch`, but not the parent PR\u2019s `mergeCommit.oid`. The sweep skips based on a live non-default base branch alone, without checking whether the project landed. It therefore continues skipping if that branch remains after landing, and reroutes if the branch is deleted without landing. The module docstring documents these cases; the test covers the live-branch skip but not the required merge-commit condition. (anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash did not re-raise it: they call it a deliberate substitution, documented in the docstring at lines 97-110 and accepted as a known residual in earlier rounds, in a file the last run did not touch.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cWhen the base is not the default branch and the merge commit is not on the default branch, add a skip ... instead of reroute.\u201d\n  Expected change site: `scripts/orchestrate_poll_process.sh` parent PR GraphQL query and `parents.json` construction; `scripts/orphan_fixup_close.py` `sweep-select`, rule `findings_parent_merged`.\n  Evidence of absence: The query and serialized parent data include `base_ref`, `base_ref_exists`, and `default_branch`, but not the parent PR\u2019s `mergeCommit.oid`. The sweep skips based on a live non-default base branch alone, without checking whether the project landed. It therefore continues skipping if that branch remains after landing, and reroutes if the branch is deleted without landing. The module docstring documents these cases; the test covers the live-branch skip but not the required merge-commit condition.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8cb19a9bb6547590069071fa77027b7b28bee114971712c0b68140f782f62c81",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11013,
+    "run_id": "48709784785",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48709784785",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211041437_522b3b82a6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11013,
+    "run_id": "48709784785"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T04:14:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
