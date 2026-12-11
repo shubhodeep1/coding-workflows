@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11137,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11137\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11141\",\"pr_number\":11141,\"branch\":\"ai/issue-11137\",\"run_id\":\"48831579427\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48831579427\",\"changed_files\":[\".github/workflows/forward-merge-stable-to-main.yml\",\"README.md\",\"agents.d/11137-forward-merge-fragment-carry.md\",\"changelog.d/11137-forward-merge-fragment-carry.md\",\"scripts/assemble_agents.py\",\"scripts/assemble_changelog.py\",\"tests/test_assemble_agents.py\",\"tests/test_assemble_changelog.py\",\"tests/test_forward_merge_fragment_carry.py\"]}",
+  "fingerprint": "10ccec8ea1fdb68f154a3057093398c72a6d1b3a08d8747279f3044fff3ea896",
+  "lineage": {
+    "issue_number": 11137,
+    "parent_ids": [],
+    "pr_number": 11141,
+    "run_id": "48831579427",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48831579427",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11141"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261211174844_d51d5b3f13",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11137,
+    "level": "run",
+    "pr_number": 11141,
+    "run_id": "48831579427"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11137: https://github.com/shubhodeep1/coding-workflows/pull/11141",
+  "timestamps": {
+    "created_at": "2026-12-11T17:48:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
