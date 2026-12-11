@@ -382,3 +382,29 @@ def test_scope_paths_retry_round_runs_after_the_evidence_round() -> None:
 	block = text[text.index(RETRY_BEGIN):text.index(RETRY_END)]
 	assert not re.search(r"(^|[\s;|&(])gh\s", block) and "curl" not in block and "api.github.com" not in block
 	assert 'echo "PLAN_SCOPE_PATHS_RETRY=1" >> "${GITHUB_ENV}"' in block
+
+
+def test_prose_scope_block_keeps_old_reasons_when_a_retry_could_not_route(tmp_path: Path) -> None:
+	# An unclosed fence opener: appended lines would read as unclosed_fence.
+	result, outputs = _run(tmp_path, PROSE_SCOPE_BLOCK + "```text\nexample\n")
+	_assert_not_routed(result, outputs, "no_scope_lines")
+	# No files_touched list in the issue body: paths could never route.
+	result, outputs = _run(tmp_path, PROSE_SCOPE_BLOCK, body="Fix the report.\n")
+	_assert_not_routed(result, outputs, "no_scope_block")
+
+
+def test_scope_paths_retry_round_falls_back_to_the_workflow_source_router(tmp_path: Path) -> None:
+	# The plan support bundle does not stage the router; the retry finds the
+	# .codex-workflow-src copy, as the "Route planning scope block" step does.
+	src_scripts = tmp_path / ".codex-workflow-src" / "scripts"
+	src_scripts.mkdir(parents=True)
+	for name in ("plan_scope_block_route.sh", "files_touched_scope_guard.py"):
+		(src_scripts / name).write_text((REPO_ROOT / "scripts" / name).read_text(encoding="utf-8"), encoding="utf-8")
+	got = _run_retry_round(tmp_path, PROSE_SCOPE_BLOCK, helper=False)
+	assert got["calls"] == ["engine"] and "helper_absent" not in got["stdout"]
+	assert f"PLAN_SCOPE_BLOCK op=retry issue={ISSUE} outcome=rerun_ok lines=2 rc=0" in got["stdout"]
+
+
+def test_scope_paths_retry_round_ignores_a_fenced_waiting_example(tmp_path: Path) -> None:
+	got = _run_retry_round(tmp_path, PROSE_SCOPE_BLOCK + "```\nWAITING: pr=o/r#5\n```\n")
+	assert got["calls"] == ["engine"] and "outcome=rerun_ok lines=2" in got["stdout"]

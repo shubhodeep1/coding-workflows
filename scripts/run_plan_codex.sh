@@ -752,7 +752,7 @@ plan_scope_paths_rerun_once()
 }
 plan_scope_paths_retry_round()
 {
-  local route_script="${RUN_PLAN_CODEX_SUPPORT_DIR}/plan_scope_block_route.sh"
+  local route_script="" route_candidate=""
   local followup_prompt="${RUNTIME_DIR}/plan_scope_followup_prompt.txt"
   local retry_output="${RUNTIME_DIR}/plan_output_scope_retry.txt"
   local before_output="${RUNTIME_DIR}/plan_output_before_scope_retry.txt"
@@ -763,10 +763,24 @@ plan_scope_paths_retry_round()
     issue_log="${ISSUE_NUMBER}"
   fi
   [ -f "${CODEX_OUTPUT_FILE:-}" ] || return 0
-  if grep -qiE '^[[:space:]]*WAITING:' "${CODEX_OUTPUT_FILE}"; then
+  # Read WAITING: from the closed-fence-stripped text, as parse_plan does, so a
+  # fenced WAITING: example does not skip the retry.
+  if perl -0777 -e '
+    $_ = do { local $/; <> } // "";
+    s{(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$))}{$1}gms;
+    exit(/^[ \t]*WAITING:/mi ? 0 : 1);
+  ' "${CODEX_OUTPUT_FILE}"; then
     return 0
   fi
-  if [ ! -f "${route_script}" ] || [ -L "${route_script}" ]; then
+  # The plan support bundle does not stage the router, so fall back to the
+  # workflow source checkout like the "Route planning scope block" step does.
+  for route_candidate in "${RUN_PLAN_CODEX_SUPPORT_DIR}/plan_scope_block_route.sh" ".codex-workflow-src/scripts/plan_scope_block_route.sh"; do
+    if [ -f "${route_candidate}" ] && [ ! -L "${route_candidate}" ]; then
+      route_script="${route_candidate}"
+      break
+    fi
+  done
+  if [ -z "${route_script}" ]; then
     echo "PLAN_SCOPE_BLOCK op=retry issue=${issue_log} outcome=skipped reason=helper_absent"
     return 0
   fi

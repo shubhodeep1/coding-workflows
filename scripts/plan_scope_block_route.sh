@@ -175,7 +175,16 @@ if not raw_paths and not malformed:
 		if blocked_match:
 			blocked_reason = blocked_match.group(1)
 			break
-	if blocked_reason and SCOPE_HINT_RE.search(blocked_reason):
+	# An unclosed fence opener left after the strip keeps no_scope_lines: lines
+	# a retry appends after it would read as unclosed_fence and never route.
+	if blocked_reason and not open_fence and SCOPE_HINT_RE.search(blocked_reason):
+		# A body with no files_touched list keeps no_scope_block, as below:
+		# paths named on a retry could never route there either.
+		with open(meta_file, encoding="utf-8") as handle:
+			meta_probe = json.load(handle)
+		probe_body = meta_probe.get("body") if isinstance(meta_probe, dict) else None
+		if extract_files_touched(probe_body if isinstance(probe_body, str) else "") is None:
+			reason("no_scope_block")
 		reason("scope_block_without_paths")
 	reason("no_scope_lines")
 paths = []
