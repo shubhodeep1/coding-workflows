@@ -13,8 +13,13 @@
 # and dispatches the PR's review workflow, which collects the failing
 # check-runs as usual so the autofix can fix them; its new head then gets its
 # own final run. A head that already carries the marker is left alone, and
-# `_pr_ensure_final_ci` never re-dispatches CI for a head whose run failed,
-# so a head review cannot fix stays red instead of looping.
+# `_pr_ensure_final_ci` never re-dispatches CI for a head whose full run
+# failed, so a head review cannot fix stays red instead of looping. A head
+# whose only failed run is a delta run (issue #10916's delta-own hand-back
+# below) is the exception: if the hand-back's review round leaves the head
+# unchanged, `_pr_ensure_final_ci` still answers `dispatch delta_failed` and
+# the head gets one full run (fail-open: a flaky own test is not left red);
+# that run's failure finds this marker and ends `already_reported`.
 #
 # Env: REPOSITORY, PR_NUMBER, PR_HEAD_SHA (the head the run tested),
 # FINAL_CI_FAILED_REDISPATCH_ENABLED (unset, empty or `true` = on; `false` =
@@ -35,6 +40,30 @@
 # same `GET pulls/<n>` read, and posts no marker. That full run is named
 # `CI [pr:<n>]` without the suffix, so if it fails too the PR goes back to
 # review as usual and the hand-off cannot loop.
+# Failure inherited from a red base. Before the hand-back, the run is
+# compared with the base branch's own CI
+# (`scripts/ci_cancelled_rerun.py classify-inherited`): when the base's newest
+# finished push or scheduled run is red and every failing test of this run is
+# failing there too, in the same job and step, the failure says nothing about
+# the pull request. This then posts no failed marker and dispatches nothing.
+# It posts
+#   <!-- ai:final-ci-inherited:v1 pr=<n> head=<40-hex sha> base_run=<id> -->
+# once per head and logs `outcome=inherited_deferred reason=base_red
+# base_run=<id> tests=<n>`. The review sweep's base-sync pass
+# (scripts/review_final_ci_sweep.sh) waits while the base is red and, once it
+# is green and the head is behind, updates the branch so the new head gets its
+# own final run; a marked head it cannot sync is handed back to review by
+# running this script with the switch off. Deferred only where that pass
+# visits the head: shubhodeep1/coding-workflows, a same-repository head, a
+# base with push CI (main, stable, orchestrator/project-*), with
+# FINAL_CI_SWEEP_BASE_SYNC_ENABLED on and FINAL_CI_SWEEP_BASE_SYNC_MAX not 0.
+# Any doubt (unreadable run, job or log; a cancelled job; a failing test the
+# base run does not name; a classifier timeout of 100 s) keeps the hand-back.
+# Switch: FINAL_CI_INHERITED_FAILURE_ENABLED (unset, empty or `true` = on;
+# `false` = off; anything else = off with a warning). Extra API budget, only
+# on a run that reached the hand-back: one base runs listing, two jobs GETs
+# and one log GET per failed job on each side (at most 8).
+
 # Infra failures (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1): before
 # the marker POST, attempt 1 of the run (FINAL_CI_FAILED_RUN_ID,
 # FINAL_CI_FAILED_RUN_ATTEMPT) is classified with
@@ -54,7 +83,7 @@
 # are read by the classifier, as in the sweep. Extra API budget: one jobs GET
 # plus at most 10 annotation GETs, only on a non-sync-quick run on the current
 # head with no marker yet.
-# Logs: REVIEW_FINAL_CI_FAILED pr=<n> head=<sha> outcome=redispatched|already_reported|superseded|disabled|invalid_input|read_failed|marker_failed|dispatch_failed|full_suite_dispatched|full_suite_dispatch_failed|infra_rerun_deferred|deferred|stale_workflow_sync_deferred [workflow=<file>] [current=<sha>] [reason=<verdict>]
+# Logs: REVIEW_FINAL_CI_FAILED pr=<n> head=<sha> outcome=redispatched|already_reported|superseded|disabled|invalid_input|read_failed|marker_failed|dispatch_failed|full_suite_dispatched|inherited_deferred|full_suite_dispatch_failed|infra_rerun_deferred|deferred|stale_workflow_sync_deferred|delta_own_tests_handback [workflow=<file>] [current=<sha>] [reason=<verdict>] [tests=<n>]
 # `outcome=deferred reason=cancelled_jobs_rerun` (issue #10023) follows the
 # `infra_rerun_deferred reason=abandoned` line: the failed attempt has no
 # failed test, only cancelled jobs the classifier reports as abandoned (no
@@ -87,6 +116,49 @@
 # stale-marker POST falls back to the hand-back.
 # `outcome=stale_workflow_sync_deferred reason=stale_workflow_timeout` is the
 # new outcome of the Logs: line above.
+# Budget timeout (issue #10440): when every job `lint` names was cut off at
+# its time limit (no failed step), the head and base ci.yml agree on that
+# job's limit, and an open `ai:ci-budget` issue (Bot or OWNER/MEMBER/
+# COLLABORATOR) carries `<!-- ai:ci-budget:v1 kind=job_duration
+# subject=<job base name> -->` for each, classify-run answers
+# `budget_timeout`. That is handled like the infra verdicts above
+# (outcome=infra_rerun_deferred reason=budget_timeout, no marker, no review
+# dispatch, the sweep re-runs the failed jobs once; a second timeout on
+# attempt 2 is handed back). The stale-workflow verdict still wins. Needs
+# the infra deferral on and CI_BUDGET_TIMEOUT_RERUN_ENABLED (unset, empty or
+# `true` = on; `false` = off; anything else = off with a warning in the
+# classifier), and a valid base ref; classify-run then also gets the
+# --stale-workflow-* values even when the stale deferral is off (a stale
+# answer is then ignored and the head handed back). The classifier's
+# `CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run=<id> jobs=<names>
+# issues=<numbers> source=classify_run` line is forwarded to stderr when it
+# matches its fixed shape. Extra API budget: one open-issues GET, only when
+# every failure is a time-limit cut-off.
+# Delta run failing only on the PR's own tests (issue #10916): a failed delta
+# final CI run (FINAL_CI_FAILED_PR_DELTA=true, the run's `pr_delta` input on a
+# run that is not sync-quick) normally dispatches the full suite like a
+# sync-quick run. When `scripts/ci_cancelled_rerun.py classify-delta-own`
+# answers `own_tests` (every failing test is defined on a `+` line of its own
+# file's patch in the PR, of any of the PR's test patches for an id without a
+# file, or lives in a test file the PR adds), the full run would fail the
+# same way, so this logs `outcome=delta_own_tests_handback tests=<n>` and
+# takes the normal hand-back path instead (trusted-marker check, failed
+# marker, review dispatch, terminal `redispatched` / `already_reported`
+# line). The inherited-from-base and
+# infra checks are skipped there (the job's 5-minute budget; a test the PR
+# adds cannot be red on the base; the verdict already needs plain test
+# failures, and the sweep never re-runs a `[delta]` run). When that hand-back
+# cannot record its marker (comments unreadable or unparseable, every marker
+# POST failed) the full run is dispatched after all. Any other answer logs
+#   REVIEW_FINAL_CI_DELTA_OWN pr=<n> head=<sha> outcome=full_run reason=<token>
+# and dispatches the full run as before (any doubt keeps the full run). The
+# reasons are the classifier's tokens plus disabled, fork_head, invalid_input,
+# pull_unreadable and classifier_failed (a 120 s timeout or no parseable
+# answer). Switch: FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED (unset, empty or
+# `true` = on; `false` = off; anything else = off with a warning).
+# `changed_files` comes from the same `GET pulls/<n>` read. Extra API budget,
+# only on a failed delta run: one jobs GET, at most 4 job-log GETs and one
+# `pulls/<n>/files` page per 100 changed files (at most 3).
 
 set -uo pipefail
 # Signed job-token comments (run-volume plan item 15): route this script's
@@ -95,6 +167,7 @@ set -uo pipefail
 
 REVIEW_FINAL_CI_FAILED_MARKER_PREFIX="<!-- ai:final-ci-failed:v1"
 REVIEW_FINAL_CI_STALE_WORKFLOW_MARKER_PREFIX="<!-- ai:final-ci-stale-workflow:v1"
+REVIEW_FINAL_CI_INHERITED_MARKER_PREFIX="<!-- ai:final-ci-inherited:v1"
 REVIEW_FINAL_CI_FAILED_SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 review_final_ci_failed_log()
@@ -127,6 +200,8 @@ review_final_ci_failed_infra_verdict()
 {
 	local final_ci_stale_base="${1:-}" final_ci_stale_head_ref="${2:-}" final_ci_stale_head_repo="${3:-}"
 	local final_ci_infra_switch final_ci_infra_verdict final_ci_infra_ok=true final_ci_stale_ok=false
+	local final_ci_budget_ok=false final_ci_budget_switch final_ci_classify_output final_ci_budget_line
+	local final_ci_budget_env=false
 	local final_ci_stale_sweep_switch final_ci_stale_sweep_max
 	local -a final_ci_stale_args=()
 	final_ci_infra_switch="$(printf '%s' "${FINAL_CI_FAILED_INFRA_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
@@ -160,6 +235,21 @@ review_final_ci_failed_infra_verdict()
 				;;
 		esac
 	fi
+	# Budget-timeout deferral (issue #10440): an infra verdict, so it needs
+	# the infra deferral on, plus its own switch and a usable base ref.
+	final_ci_budget_switch="$(printf '%s' "${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_budget_switch}" in
+		''|true|false) ;;
+		*)
+			echo "::warning::CI_BUDGET_TIMEOUT_RERUN_ENABLED has an unrecognised value; budget-timeout failures are handed back to review. Use true or false." >&2
+			;;
+	esac
+	if [ "${final_ci_infra_ok}" = "true" ] && [[ "${final_ci_stale_base}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+		&& [[ "${final_ci_stale_base}" != *..* ]] && [[ "${final_ci_stale_base}" != -* ]] \
+		&& { [ -z "${final_ci_budget_switch}" ] || [ "${final_ci_budget_switch}" = "true" ]; }; then
+		final_ci_budget_ok=true
+		final_ci_budget_env="${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}"
+	fi
 	# Both deferrals exist only in the sweep's source repository, and only
 	# for attempt 1 of the run.
 	if [ "${REPOSITORY}" != "shubhodeep1/coding-workflows" ] \
@@ -168,13 +258,25 @@ review_final_ci_failed_infra_verdict()
 		|| { [ "${final_ci_infra_ok}" != "true" ] && [ "${final_ci_stale_ok}" != "true" ]; }; then
 		return 0
 	fi
-	if [ "${final_ci_stale_ok}" = "true" ]; then
+	if [ "${final_ci_stale_ok}" = "true" ] || [ "${final_ci_budget_ok}" = "true" ]; then
 		final_ci_stale_args=(--stale-workflow-head "${PR_HEAD_SHA}" --stale-workflow-base "${final_ci_stale_base}")
 	fi
-	final_ci_infra_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-run \
+	# The classifier's budget class runs only when this deferral could use it
+	# (no issues read, no budget line on a hand-back).
+	final_ci_classify_output="$(CI_BUDGET_TIMEOUT_RERUN_ENABLED="${final_ci_budget_env}" PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-run \
 		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --ignore-job final-ci-failed \
-		${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null | tail -n 1)"
+		${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null)"
+	final_ci_infra_verdict="$(printf '%s\n' "${final_ci_classify_output}" | tail -n 1)"
+	# Forward only the fixed-shape budget line (no workflow commands).
+	while IFS= read -r final_ci_budget_line; do
+		if [ "${final_ci_budget_ok}" = "true" ] && [[ "${final_ci_budget_line}" =~ ^CI_BUDGET_TIMEOUT_RERUN\ verdict=budget_timeout\ run=[0-9]+\ jobs=[A-Za-z0-9_.,-]+\ issues=[0-9,]+\ source=classify_run$ ]]; then
+			printf '%s\n' "${final_ci_budget_line}" >&2
+		fi
+	done <<<"${final_ci_classify_output}"
 	case "${final_ci_infra_verdict}" in
+		budget_timeout)
+			[ "${final_ci_budget_ok}" = "true" ] && printf '%s' "${final_ci_infra_verdict}"
+			;;
 		shutdown|action_resolution|checkout_fetch|abandoned)
 			[ "${final_ci_infra_ok}" = "true" ] && printf '%s' "${final_ci_infra_verdict}"
 			;;
@@ -207,6 +309,155 @@ review_final_ci_failed_post_stale_marker()
 	return 1
 }
 
+# FINAL_CI_INHERITED_FAILURE_ENABLED: returns 0 when on. Unset, empty or
+# `true` (any case) = on; `false` = off; anything else = off with a warning
+# (the value is never echoed).
+review_final_ci_failed_inherited_enabled()
+{
+	local final_ci_inherited_switch
+	final_ci_inherited_switch="$(printf '%s' "${FINAL_CI_INHERITED_FAILURE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_inherited_switch}" in
+		''|true) return 0 ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::FINAL_CI_INHERITED_FAILURE_ENABLED has an unrecognised value; a failure inherited from a red base is sent back to review. Use true or false." >&2
+			return 1
+			;;
+	esac
+}
+
+# `review_final_ci_failed_inherited_verdict <base ref> <head repo>`: prints
+# `base_run=<id> tests=<n>` when the run failed only on tests the base's own
+# red CI run fails too (see the header), and nothing otherwise. Never fails.
+review_final_ci_failed_inherited_verdict()
+{
+	local final_ci_inherited_base="$1" final_ci_inherited_head_repo="$2"
+	local final_ci_inherited_sweep_switch final_ci_inherited_sweep_max final_ci_inherited_out final_ci_inherited_wf
+	review_final_ci_failed_inherited_enabled || return 0
+	# The deferral exists only where the sweep's base-sync pass picks it up.
+	[ "${REPOSITORY}" = "shubhodeep1/coding-workflows" ] || return 0
+	[ "${final_ci_inherited_head_repo}" = "${REPOSITORY}" ] || return 0
+	[[ "${FINAL_CI_FAILED_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${FINAL_CI_FAILED_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,3}$ ]] || return 0
+	[[ "${final_ci_inherited_base}" =~ ^(main|stable|orchestrator/project-[A-Za-z0-9._-]+)$ ]] || return 0
+	final_ci_inherited_sweep_switch="$(printf '%s' "${FINAL_CI_SWEEP_BASE_SYNC_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_inherited_sweep_switch}" in
+		true|1|yes|on) ;;
+		*) return 0 ;;
+	esac
+	final_ci_inherited_sweep_max="${FINAL_CI_SWEEP_BASE_SYNC_MAX:-3}"
+	{ [[ "${final_ci_inherited_sweep_max}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${final_ci_inherited_sweep_max}))" -le 20 ]; } || final_ci_inherited_sweep_max=3
+	[ "$((10#${final_ci_inherited_sweep_max}))" -gt 0 ] || return 0
+	final_ci_inherited_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
+	[[ "${final_ci_inherited_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 0
+	final_ci_inherited_out="$(PYTHONDONTWRITEBYTECODE=1 timeout 100 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-inherited \
+		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
+		--base "${final_ci_inherited_base}" --workflow "${final_ci_inherited_wf}" 2>/dev/null | tail -n 1)"
+	if [[ "${final_ci_inherited_out}" =~ ^inherited\ (base_run=[1-9][0-9]*\ tests=[1-9][0-9]*)$ ]]; then
+		printf '%s' "${BASH_REMATCH[1]}"
+	fi
+	return 0
+}
+
+# `review_final_ci_failed_post_inherited_marker <base ref> <base run id>`:
+# posts the inherited-failure marker comment the sweep reads, up to 3
+# attempts; returns 1 when every attempt failed.
+review_final_ci_failed_post_inherited_marker()
+{
+	local final_ci_inherited_body final_ci_inherited_attempt=1
+	local final_ci_inherited_sleep="${FINAL_CI_FAILED_RETRY_SLEEP_SECS:-5}"
+	{ [[ "${final_ci_inherited_sleep}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${final_ci_inherited_sleep}))" -le 60 ]; } || final_ci_inherited_sleep=5
+	# The backticks are Markdown code spans, not command substitution.
+	# shellcheck disable=SC2016
+	final_ci_inherited_body="$(printf '**The final CI run on head `%s` failed only on tests that are already failing on `%s`** (base run %s/%s/actions/runs/%s). The failure is not from this pull request, so it is not sent back to review. Once CI on `%s` is green again, the review sweep updates this branch and the new head gets its own final CI run.\n\n%s pr=%s head=%s base_run=%s -->' \
+		"${PR_HEAD_SHA:0:12}" "$1" "${GITHUB_SERVER_URL:-https://github.com}" "${REPOSITORY}" "$2" "$1" \
+		"${REVIEW_FINAL_CI_INHERITED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}" "$2")"
+	while [ "${final_ci_inherited_attempt}" -le 3 ]; do
+		if gh api -X POST "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${final_ci_inherited_body}" >/dev/null 2>&1; then
+			return 0
+		fi
+		[ "${final_ci_inherited_attempt}" -lt 3 ] && sleep "${final_ci_inherited_sleep}"
+		final_ci_inherited_attempt=$((final_ci_inherited_attempt + 1))
+	done
+	return 1
+}
+
+# FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED (issue #10916): returns 0 when on.
+# Unset, empty or `true` (any case) = on; `false` = off; anything else = off
+# with a warning (the value is never echoed).
+review_final_ci_failed_delta_own_enabled()
+{
+	local final_ci_delta_own_switch
+	final_ci_delta_own_switch="$(printf '%s' "${FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_delta_own_switch}" in
+		''|true) return 0 ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED has an unrecognised value; a failed delta final CI run gets the full run. Use true or false." >&2
+			return 1
+			;;
+	esac
+}
+
+# `review_final_ci_failed_delta_own_verdict <head repo> <changed files>`:
+# prints `tests=<n>` when the failed delta run failed only on the PR's own
+# tests (issue #10916), otherwise `reason=<token>`. Never fails.
+review_final_ci_failed_delta_own_verdict()
+{
+	local final_ci_delta_own_head_repo="$1" final_ci_delta_own_changed="$2" final_ci_delta_own_out
+	if ! review_final_ci_failed_delta_own_enabled; then
+		printf 'reason=disabled'
+		return 0
+	fi
+	if [ "${FINAL_CI_FAILED_PR_DELTA:-false}" != "true" ]; then
+		printf 'reason=not_delta'
+		return 0
+	fi
+	if [ "${final_ci_delta_own_head_repo}" != "${REPOSITORY}" ]; then
+		printf 'reason=fork_head'
+		return 0
+	fi
+	if ! [[ "${FINAL_CI_FAILED_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${FINAL_CI_FAILED_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+		printf 'reason=invalid_input'
+		return 0
+	fi
+	if ! [[ "${final_ci_delta_own_changed}" =~ ^[0-9]{1,5}$ ]]; then
+		printf 'reason=pull_unreadable'
+		return 0
+	fi
+	final_ci_delta_own_out="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-delta-own \
+		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
+		--pr "${PR_NUMBER}" --changed-files "$((10#${final_ci_delta_own_changed}))" 2>/dev/null | tail -n 1)"
+	if [[ "${final_ci_delta_own_out}" =~ ^own_tests\ tests=([1-9][0-9]*)$ ]]; then
+		printf 'tests=%s' "${BASH_REMATCH[1]}"
+	elif [[ "${final_ci_delta_own_out}" =~ ^not_own\ reason=([a-z_]+) ]]; then
+		printf 'reason=%s' "${BASH_REMATCH[1]}"
+	else
+		printf 'reason=classifier_failed'
+	fi
+	return 0
+}
+
+# `review_final_ci_failed_dispatch_full_run <head ref> <head repo>`: the
+# full-suite dispatch a failed sync-quick or delta run gets. Issue #10916: a
+# delta-own hand-back that cannot record its marker falls back to it too, so
+# the head is never left with neither a hand-back nor a full run.
+review_final_ci_failed_dispatch_full_run()
+{
+	local final_ci_failed_head_ref="$1" final_ci_failed_head_repo="$2" final_ci_failed_wf
+	final_ci_failed_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
+	if [[ "${final_ci_failed_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
+		&& [ "${final_ci_failed_head_repo}" = "${REPOSITORY}" ] \
+		&& [[ "${final_ci_failed_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_failed_head_ref}" != *..* ]] && [[ "${final_ci_failed_head_ref}" != -* ]] \
+		&& gh workflow run "${final_ci_failed_wf}" --repo "${REPOSITORY}" --ref "${final_ci_failed_head_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" >/dev/null 2>&1; then
+		review_final_ci_failed_log full_suite_dispatched "workflow=${final_ci_failed_wf}"
+		return 0
+	fi
+	echo "::warning::Could not dispatch the full final CI run for PR #${PR_NUMBER} after its quick (sync-quick or delta) run failed; the next _pr_ensure_final_ci call dispatches it (a failed quick run does not count as the head's final result)."
+	review_final_ci_failed_log full_suite_dispatch_failed "workflow=${final_ci_failed_wf}"
+	return 0
+}
+
 review_final_ci_failed_main()
 {
 	local switch body comments_json marker_seen candidate
@@ -233,10 +484,10 @@ review_final_ci_failed_main()
 
 	# The PR must still be open at the head this run tested; a newer head gets
 	# its own final run, so an old head is never sent back to review.
-	local current_head="" current_pull final_ci_failed_head_ref="" final_ci_failed_head_repo="" final_ci_failed_wf
-	local final_ci_failed_base_ref=""
-	current_pull="$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq 'if .state == "open" then "\(.head.sha // "") \(.head.ref // "-") \(.head.repo.full_name // "-") \(.base.ref // "-")" else "closed - - -" end' 2>/dev/null || echo "")"
-	read -r current_head final_ci_failed_head_ref final_ci_failed_head_repo final_ci_failed_base_ref <<<"${current_pull}"
+	local current_head="" current_pull final_ci_failed_head_ref="" final_ci_failed_head_repo=""
+	local final_ci_failed_base_ref="" final_ci_failed_changed_files="" final_ci_delta_own_handback=false final_ci_delta_own_verdict=""
+	current_pull="$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq 'if .state == "open" then "\(.head.sha // "") \(.head.ref // "-") \(.head.repo.full_name // "-") \(.base.ref // "-") \(.changed_files // "-")" else "closed - - - -" end' 2>/dev/null || echo "")"
+	read -r current_head final_ci_failed_head_ref final_ci_failed_head_repo final_ci_failed_base_ref final_ci_failed_changed_files <<<"${current_pull}"
 	if [ -z "${current_head}" ]; then
 		echo "::warning::Could not read PR #${PR_NUMBER}; not sending it back to review this run."
 		review_final_ci_failed_log read_failed
@@ -247,17 +498,20 @@ review_final_ci_failed_main()
 		return 0
 	fi
 
-	if [ "${FINAL_CI_FAILED_SYNC_QUICK:-false}" = "true" ]; then
-		final_ci_failed_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
-		if [[ "${final_ci_failed_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
-			&& [ "${final_ci_failed_head_repo}" = "${REPOSITORY}" ] \
-			&& [[ "${final_ci_failed_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_failed_head_ref}" != *..* ]] && [[ "${final_ci_failed_head_ref}" != -* ]] \
-			&& gh workflow run "${final_ci_failed_wf}" --repo "${REPOSITORY}" --ref "${final_ci_failed_head_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" >/dev/null 2>&1; then
-			review_final_ci_failed_log full_suite_dispatched "workflow=${final_ci_failed_wf}"
-			return 0
+	# Issue #10916: a failed delta run that failed only on the PR's own tests
+	# takes the normal hand-back below instead of a full run.
+	if [ "${FINAL_CI_FAILED_SYNC_QUICK:-false}" = "true" ] && [ "${FINAL_CI_FAILED_PR_DELTA:-false}" = "true" ]; then
+		final_ci_delta_own_verdict="$(review_final_ci_failed_delta_own_verdict "${final_ci_failed_head_repo}" "${final_ci_failed_changed_files}")"
+		if [[ "${final_ci_delta_own_verdict}" =~ ^tests=[1-9][0-9]*$ ]]; then
+			final_ci_delta_own_handback=true
+			review_final_ci_failed_log delta_own_tests_handback "${final_ci_delta_own_verdict}"
+		else
+			[[ "${final_ci_delta_own_verdict}" =~ ^reason=[a-z_]+$ ]] || final_ci_delta_own_verdict="reason=classifier_failed"
+			echo "REVIEW_FINAL_CI_DELTA_OWN pr=${PR_NUMBER} head=${PR_HEAD_SHA} outcome=full_run ${final_ci_delta_own_verdict}"
 		fi
-		echo "::warning::Could not dispatch the full final CI run for PR #${PR_NUMBER} after its sync-quick run failed; the next _pr_ensure_final_ci call dispatches it (a failed sync-quick run does not count as the head's final result)."
-		review_final_ci_failed_log full_suite_dispatch_failed "workflow=${final_ci_failed_wf}"
+	fi
+	if [ "${FINAL_CI_FAILED_SYNC_QUICK:-false}" = "true" ] && [ "${final_ci_delta_own_handback}" != "true" ]; then
+		review_final_ci_failed_dispatch_full_run "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}"
 		return 0
 	fi
 
@@ -266,6 +520,8 @@ review_final_ci_failed_main()
 	if ! comments_json="$(gh api --paginate "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null)"; then
 		echo "::warning::Could not read the comments of PR #${PR_NUMBER}; not sending it back to review this run."
 		review_final_ci_failed_log read_failed
+		# Issue #10916: a delta-own hand-back that cannot go ahead keeps the full run.
+		[ "${final_ci_delta_own_handback}" = "true" ] && review_final_ci_failed_dispatch_full_run "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}"
 		return 0
 	fi
 	marker_seen="$(printf '%s' "${comments_json}" | jq -rs --arg marker "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX} pr=${PR_NUMBER} head=${PR_HEAD_SHA} -->" '
@@ -280,11 +536,17 @@ review_final_ci_failed_main()
 	if [ "${marker_seen}" != "false" ]; then
 		echo "::warning::Could not parse the comments of PR #${PR_NUMBER}; not sending it back to review this run."
 		review_final_ci_failed_log read_failed
+		[ "${final_ci_delta_own_handback}" = "true" ] && review_final_ci_failed_dispatch_full_run "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}"
 		return 0
 	fi
 
-	local final_ci_infra_reason
-	final_ci_infra_reason="$(review_final_ci_failed_infra_verdict "${final_ci_failed_base_ref}" "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}")"
+	local final_ci_infra_reason=""
+	# Issue #10916: skipped on a delta-own hand-back. Its verdict already needs
+	# plain test failures only, the sweep never re-runs a `[delta]` run, and a
+	# second 120 s classifier would not fit the job's 5-minute limit.
+	if [ "${final_ci_delta_own_handback}" != "true" ]; then
+		final_ci_infra_reason="$(review_final_ci_failed_infra_verdict "${final_ci_failed_base_ref}" "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}")"
+	fi
 	if [ "${final_ci_infra_reason}" = "stale_workflow_timeout" ]; then
 		# Issue #10093: the branch's old ci.yml cut a job off; the sweep's base
 		# sync gives the head the base's workflow file instead of a review round.
@@ -295,6 +557,13 @@ review_final_ci_failed_main()
 		fi
 		echo "::warning::Could not post the stale-workflow marker on PR #${PR_NUMBER}; sending it back to review instead."
 		final_ci_infra_reason=""
+	fi
+	if [ "${final_ci_infra_reason}" = "budget_timeout" ]; then
+		# This notice is the deferral's durable record: the sweep matches its
+		# exact text on this job (BUDGET_DEFERRAL_NOTICE in ci_cancelled_rerun.py).
+		echo "::notice::The final CI run for PR #${PR_NUMBER} failed only because jobs covered by an open ai:ci-budget issue hit their time limit; the review sweep re-runs its failed jobs once instead of sending the PR back to review."
+		review_final_ci_failed_log infra_rerun_deferred "reason=budget_timeout"
+		return 0
 	fi
 	if [ -n "${final_ci_infra_reason}" ]; then
 		echo "::notice::The final CI run for PR #${PR_NUMBER} failed for an infrastructure reason (${final_ci_infra_reason}); the review sweep re-runs its failed jobs once instead of sending the PR back to review."
@@ -307,10 +576,38 @@ review_final_ci_failed_main()
 		return 0
 	fi
 
+	# Failure inherited from a red base (see the header): no review round.
+	local final_ci_inherited_verdict="" final_ci_inherited_base_run final_ci_inherited_seen
+	# Issue #10916 (D4): skipped on a delta-own hand-back (job time budget).
+	if [ "${final_ci_delta_own_handback}" != "true" ]; then
+		final_ci_inherited_verdict="$(review_final_ci_failed_inherited_verdict "${final_ci_failed_base_ref}" "${final_ci_failed_head_repo}")"
+	fi
+	if [ -n "${final_ci_inherited_verdict}" ]; then
+		final_ci_inherited_base_run="${final_ci_inherited_verdict#base_run=}"
+		final_ci_inherited_base_run="${final_ci_inherited_base_run%% *}"
+		final_ci_inherited_seen="$(printf '%s' "${comments_json}" | jq -rs --arg marker "${REVIEW_FINAL_CI_INHERITED_MARKER_PREFIX} pr=${PR_NUMBER} head=${PR_HEAD_SHA} " '
+			[ .[] | (if type == "array" then .[] else empty end)
+				| select(type == "object")
+				| select(((.user.type // "") == "Bot") or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+				| select((.body // "") | contains($marker)) ] | length > 0' 2>/dev/null | tail -n1)"
+		if [ "${final_ci_inherited_seen}" = "true" ] \
+			|| review_final_ci_failed_post_inherited_marker "${final_ci_failed_base_ref}" "${final_ci_inherited_base_run}"; then
+			echo "::notice::The final CI run for PR #${PR_NUMBER} failed only on tests already failing on ${final_ci_failed_base_ref}; it is not sent back to review, and the review sweep updates the branch once ${final_ci_failed_base_ref} is green."
+			review_final_ci_failed_log inherited_deferred "reason=base_red ${final_ci_inherited_verdict}"
+			return 0
+		fi
+		echo "::warning::Could not post the inherited-failure marker on PR #${PR_NUMBER}; sending it back to review instead."
+	fi
+
 	# The backticks are Markdown code spans, not command substitution.
 	# shellcheck disable=SC2016
 	body="$(printf '**The final CI run failed on head `%s`.** CI runs the full suite once, after review finished with this head. The PR goes back to review and autofix, which see the failing checks; the next head gets its own final run.\n\n%s pr=%s head=%s -->' \
 		"${PR_HEAD_SHA:0:12}" "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
+	if [ "${final_ci_delta_own_handback}" = "true" ]; then
+		# shellcheck disable=SC2016
+		body="$(printf '**The delta final CI run failed on head `%s`, only on tests this PR adds or changes.** No full run is started, because it would fail the same way. The PR goes back to review and autofix, which see the failing checks; the next head gets its own final run.\n\n%s pr=%s head=%s -->' \
+			"${PR_HEAD_SHA:0:12}" "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
+	fi
 	local marker_attempt=1 marker_posted=false
 	local retry_sleep="${FINAL_CI_FAILED_RETRY_SLEEP_SECS:-5}"
 	{ [[ "${retry_sleep}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${retry_sleep}))" -le 60 ]; } || retry_sleep=5
@@ -325,6 +622,7 @@ review_final_ci_failed_main()
 	if [ "${marker_posted}" != "true" ]; then
 		echo "::warning::Could not post the final CI failure marker on PR #${PR_NUMBER}; not sending it back to review."
 		review_final_ci_failed_log marker_failed
+		[ "${final_ci_delta_own_handback}" = "true" ] && review_final_ci_failed_dispatch_full_run "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}"
 		return 0
 	fi
 

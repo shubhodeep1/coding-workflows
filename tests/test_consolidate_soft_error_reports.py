@@ -357,6 +357,25 @@ def test_parse_status_call_failed():
 	assert csr.parse_status(md) == "call_failed"
 
 
+def test_parse_status_claude_refused():
+	md = (
+		"## Soft-error analyzer (status: `claude_refused`, model: "
+		"`claude-sonnet-5-5 (claude pool)`, reasoning: `medium`)\n"
+	)
+	assert csr.parse_status(md) == "claude_refused"
+
+
+def test_summary_pill_reports_claude_refused():
+	"""A `claude_refused` report is a non-ok status in the pill, like call_failed."""
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		_write_per_phase_report(root, run_id="1", phase="clarify", findings=None, status="claude_refused")
+		_write_per_phase_report(root, run_id="1", phase="plan", findings=None, status="call_failed")
+		_, summary = _run_consolidator(root, max_bytes=0)
+		assert "clarify=claude_refused" in summary, summary
+		assert "plan=call_failed" in summary, summary
+
+
 def test_parse_status_unknown_when_header_absent():
 	assert csr.parse_status("garbage") == "unknown"
 

@@ -1,0 +1,83 @@
+{
+  "_comment": "Decision rows for tests/test_check_triage_dedup_gate.py (issue-dedup-gate Phase 3). gate: the stub gate's control (decision, target_url, note, rc, garbage); env: extra environment; expect: apply exit code, the dedup_gate log fragment, the comment target (or null) and the note appended to the body (or null).",
+  "cases": [
+    {
+      "name": "create",
+      "gate": {"decision": "create"},
+      "expect": {"apply_rc": 0, "log": "decision=create outcome=ok", "comment_on": null, "note": null}
+    },
+    {
+      "name": "comment_existing",
+      "gate": {"decision": "comment_existing", "target_url": "https://github.com/owner/repo/issues/42"},
+      "expect": {"apply_rc": 10, "log": "decision=comment_existing outcome=ok", "skip": "skip reason=dedup_gate_comment_existing", "comment_on": 42, "note": null}
+    },
+    {
+      "name": "skip_pending_deploy_pull",
+      "gate": {"decision": "skip_pending_deploy", "target_url": "https://github.com/owner/repo/pull/43"},
+      "expect": {"apply_rc": 10, "log": "decision=skip_pending_deploy outcome=ok", "skip": "skip reason=dedup_gate_skip_pending_deploy", "comment_on": 43, "note": null}
+    },
+    {
+      "name": "skip_pending_deploy_commit",
+      "gate": {"decision": "skip_pending_deploy", "target_url": "https://github.com/owner/repo/commit/abcdef1234567"},
+      "expect": {"apply_rc": 10, "log": "decision=skip_pending_deploy outcome=ok", "skip": "skip reason=dedup_gate_skip_pending_deploy", "comment_on": 17, "note": null}
+    },
+    {
+      "name": "create_with_previous_fix",
+      "gate": {"decision": "create_with_previous_fix", "target_url": "https://github.com/owner/repo/pull/7", "note": "- **Previous fix did not hold:** https://github.com/owner/repo/pull/7 merged before the failing SHA."},
+      "expect": {"apply_rc": 0, "log": "decision=create_with_previous_fix outcome=ok", "comment_on": null, "note": "- **Previous fix did not hold:** https://github.com/owner/repo/pull/7 merged before the failing SHA."}
+    },
+    {
+      "name": "create_hold_expired",
+      "gate": {"decision": "create_hold_expired", "note": "- **Duplicate gate:** unavailable for 6h; opened unchecked."},
+      "expect": {"apply_rc": 0, "log": "decision=create_hold_expired outcome=ok", "comment_on": null, "note": "- **Duplicate gate:** unavailable for 6h; opened unchecked."}
+    },
+    {
+      "name": "hold",
+      "gate": {"decision": "hold"},
+      "expect": {"apply_rc": 10, "log": "decision=hold outcome=held", "comment_on": 17, "note": null}
+    },
+    {
+      "name": "gate_absent",
+      "gate": {"decision": "comment_existing", "target_url": "https://github.com/owner/repo/issues/42"},
+      "env": {"ISSUE_DEDUP_GATE_SCRIPT": "scripts/no_such_gate.py"},
+      "expect": {"apply_rc": 0, "log": "decision=create outcome=gate_absent", "comment_on": null, "note": null, "gate_calls": 0}
+    },
+    {
+      "name": "gate_failed_rc",
+      "gate": {"decision": "comment_existing", "target_url": "https://github.com/owner/repo/issues/42", "rc": 3},
+      "expect": {"apply_rc": 0, "log": "decision=create outcome=gate_failed_rc_3", "comment_on": null, "note": null}
+    },
+    {
+      "name": "gate_output_invalid",
+      "gate": {"garbage": true},
+      "expect": {"apply_rc": 0, "log": "decision=create outcome=gate_output_invalid", "comment_on": null, "note": null}
+    },
+    {
+      "name": "gate_output_bad_url",
+      "gate": {"decision": "comment_existing", "target_url": "https://evil.example/owner/repo/issues/42"},
+      "expect": {"apply_rc": 0, "log": "decision=create outcome=gate_output_invalid", "comment_on": null, "note": null}
+    },
+    {
+      "name": "commit_target_repo_mismatch",
+      "gate": {"decision": "skip_pending_deploy", "target_url": "https://github.com/other/repo/commit/abcdef1234567"},
+      "expect": {"apply_rc": 0, "log": "decision=create outcome=target_repo_mismatch", "comment_on": null, "note": null}
+    },
+    {
+      "name": "target_repo_mismatch",
+      "gate": {"decision": "comment_existing", "target_url": "https://github.com/other/repo/issues/5"},
+      "expect": {"apply_rc": 0, "log": "decision=create outcome=target_repo_mismatch", "comment_on": null, "note": null}
+    },
+    {
+      "name": "switch_global_off",
+      "gate": {"decision": "comment_existing", "target_url": "https://github.com/owner/repo/issues/42"},
+      "env": {"ISSUE_DEDUP_GATE_ENABLED": "false"},
+      "expect": {"apply_rc": 0, "log": null, "comment_on": null, "note": null, "gate_calls": 0, "decision_file": false}
+    },
+    {
+      "name": "switch_check_triage_off",
+      "gate": {"decision": "comment_existing", "target_url": "https://github.com/owner/repo/issues/42"},
+      "env": {"ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED": "FALSE"},
+      "expect": {"apply_rc": 0, "log": null, "comment_on": null, "note": null, "gate_calls": 0, "decision_file": false}
+    }
+  ]
+}

@@ -97,6 +97,12 @@ if endpoint.startswith("repos/o/r/pulls?state=open"):
 	if os.environ.get("FAKE_GH_OPEN_PRS_RAW") is not None:
 		done(os.environ["FAKE_GH_OPEN_PRS_RAW"])
 	done(json.dumps(state.get("open_prs", [])))
+if endpoint.startswith("search/issues?") and "is%3Aopen" in endpoint:
+	# The open activation-fix listing for gap dedup (issue #10640).
+	if os.environ.get("FAKE_GH_FAIL_OPEN_FIX_SEARCH") == "1":
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(json.dumps(state.get("open_fix_search", {"total_count": 0, "items": []})))
 if endpoint.startswith("search/issues?"):
 	if os.environ.get("FAKE_GH_FAIL_SEARCH") == "1":
 		sys.exit(1)
@@ -173,17 +179,18 @@ def _setup(tmp_path: Path, **state) -> tuple[dict, Path]:
 	base.update(state)
 	state_file.write_text(json.dumps(base), encoding="utf-8")
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), PYTHONDONTWRITEBYTECODE="1")
-	for name in ("ACTIVATION_VERIFY_ENABLED", "TG_BOT_SECRET"):
+	for name in ("ACTIVATION_VERIFY_ENABLED", "ACTIVATION_GAP_DEDUP_ENABLED", "TG_BOT_SECRET"):
 		env.pop(name, None)
 	env["GH_RETRY_MAX_ATTEMPTS"] = "1"
 	return env, state_file
 
 
-def _verify(tmp_path: Path, verdict: dict | str, linked: dict | None = None, env_extra: dict | None = None, mode: str = "pr", fix_search: dict | None = None, open_prs: list | None = None):
+def _verify(tmp_path: Path, verdict: dict | str, linked: dict | None = None, env_extra: dict | None = None, mode: str = "pr", fix_search: dict | None = None, open_prs: list | None = None, open_fix_search: dict | None = None):
 	target = tmp_path / "target"
 	target.mkdir(exist_ok=True)
 	env, state_file = _setup(tmp_path, linked=linked or {"number": 7, "title": "t", "body": "spec", "author_association": "OWNER"},
-		fix_search=fix_search or {"total_count": 0, "items": []}, open_prs=open_prs or [])
+		fix_search=fix_search or {"total_count": 0, "items": []}, open_prs=open_prs or [],
+		open_fix_search=open_fix_search or {"total_count": 0, "items": []})
 	env.update(
 		REPOSITORY="o/r",
 		PR_NUMBER="42",
@@ -770,7 +777,7 @@ def test_release_gap_goes_to_neither_fix_issue_nor_operator_step(tmp_path: Path)
 	result, state = _verify(tmp_path, verdict, env_extra={"MERGE_SHA": RELEASE_MERGE_SHA})
 	assert result.returncode == 0
 	assert state["created"] == []
-	assert not any(len(call) > 1 and call[1].startswith("search/issues?") for call in state["calls"])
+	assert not any(len(call) > 1 and call[1].startswith("search/issues?") and "is%3Aopen" not in call[1] for call in state["calls"])
 	assert not any("issues?labels=ai:operator-step" in " ".join(call) for call in state["calls"])
 	assert "ACTIVATION_VERIFY mode=pr item=42 op=release_pending_gaps count=1 rerouted=0 outcome=left_to_release" in result.stdout
 	assert "op=in_flight_gaps" not in result.stdout
@@ -1067,7 +1074,7 @@ def test_gap_fixed_by_an_open_pr_opens_no_fix_issue(tmp_path: Path) -> None:
 	result, state = _verify(tmp_path, _tagged(91), open_prs=[OPEN_PR_91])
 	assert result.returncode == 0
 	assert _fix_issues(state) == []
-	assert not any(call[1].startswith("search/issues?") for call in state["calls"] if len(call) > 1)
+	assert not any(call[1].startswith("search/issues?") and "is%3Aopen" not in call[1] for call in state["calls"] if len(call) > 1)
 	assert "ACTIVATION_VERIFY mode=pr item=42 op=in_flight_gaps count=1 prs=91 outcome=left_to_open_prs" in result.stdout
 	verdict_comment = state["comments"][-1]
 	assert "- [code] README lacks the new variable (fix in progress in open PR #91)" in verdict_comment["body"]
@@ -1163,7 +1170,8 @@ def _fix_creates(state: dict) -> list:
 
 
 def _fix_searches(state: dict) -> list:
-	return [call for call in state["calls"] if len(call) > 1 and call[1].startswith("search/issues?")]
+	# The per-source fix-issue searches; the gap-dedup open-fix listing (issue #10640) is counted apart.
+	return [call for call in state["calls"] if len(call) > 1 and call[1].startswith("search/issues?") and "is%3Aopen" not in call[1]]
 
 
 def test_verdict_comment_ambiguous_failure_reconciles_trusted_marker(tmp_path: Path) -> None:
@@ -1244,6 +1252,269 @@ def test_trusted_crlf_verdict_marker_reconciles(tmp_path: Path) -> None:
 	assert result.returncode == 0
 	assert "outcome=verdict_comment_reconciled" in result.stdout
 	assert len(_verdict_posts(state)) == 1 and state["comments"] == []
+
+
+# --- Gap dedup: one open activation-fix issue per gap, not per merged PR (issue #10640) ---
+
+GAP_CUTOVER = {"kind": "code", "title": "Record the opBNB cutover", "evidence": "docs/runbooks/opbnb-runbook.md:12",
+	"fix": "Replace OPBNB_BASE_CUTOVER_RECORD_UNSET_OPERATOR_STEP with the cutover record"}
+GAP_INPUT = {"kind": "code", "title": "Workflow input misnamed", "evidence": "nightly.yml:3", "fix": "Rename the input"}
+FIX_FIRST_LINE_RE = re.compile(r"^<!-- ai:activation-fix:v1 source=(pr|project)-[0-9]+ -->$")
+GAP_KEYS_LINE_RE = re.compile(r"^<!-- ai:activation-gaps:v1 keys=[tpr][0-9a-f]{12}(,[tpr][0-9a-f]{12})* -->$")
+LEGACY_CUTOVER_BODY = (
+	"<!-- ai:activation-fix:v1 source=pr-30 -->\n## Activation gaps\n\nActivation verification of PR #30 found these gaps that code "
+	"in this repository can close. Close each one with the smallest change; do not change unrelated behaviour.\n\n"
+	"- **Record the opBNB cutover**\n  Evidence: docs/runbooks/opbnb-runbook.md:12\n"
+	"  Fix: Replace OPBNB_BASE_CUTOVER_RECORD_UNSET_OPERATOR_STEP with the cutover record"
+)
+
+
+def _gap_verdict(*gaps: dict) -> dict:
+	return {"verdict": "DORMANT", "trigger": "push", "summary": "Waits on a record.", "gaps": [dict(gap) for gap in gaps]}
+
+
+def _open_fix_item(number: int, issue_body: str, **override) -> dict:
+	item = {"number": number, "state": "open", "body": issue_body, "author_association": "OWNER", "user": {"login": "owner"}}
+	item.update(override)
+	return item
+
+
+def _open_fix_search(*items: dict) -> dict:
+	return {"total_count": len(items), "items": list(items)}
+
+
+def _open_fix_searches(state: dict) -> list:
+	return [call for call in state["calls"] if len(call) > 1 and call[1].startswith("search/issues?") and "is%3Aopen" in call[1]]
+
+
+def _notes(state: dict, number: int) -> list:
+	return [comment for comment in state["comments"] if comment["endpoint"] == f"repos/o/r/issues/{number}/comments"]
+
+
+def _first_fix_body(tmp_path: Path, *gaps: dict) -> str:
+	first = tmp_path / "first"
+	first.mkdir()
+	_, state = _verify(first, _gap_verdict(*gaps))
+	return _fix_issues(state)[0]["body"]
+
+
+def test_same_gap_in_two_consecutive_prs_opens_one_issue_and_one_note(tmp_path: Path) -> None:
+	first_body = _first_fix_body(tmp_path, GAP_CUTOVER)
+	second = tmp_path / "second"
+	second.mkdir()
+	result, state = _verify(second, _gap_verdict(GAP_CUTOVER), env_extra={"PR_NUMBER": "43"},
+		open_fix_search=_open_fix_search(_open_fix_item(901, first_body)))
+	assert result.returncode == 0
+	assert _fix_issues(state) == []
+	assert _fix_searches(state) == []
+	assert len(_open_fix_searches(state)) == 1
+	assert "ACTIVATION_VERIFY mode=pr item=43 op=gap_dedup held=1 new=0 issue=901" in result.stdout
+	assert "ACTIVATION_VERIFY mode=pr item=43 outcome=fix_issue_reused reason=gap_already_open issue=901" in result.stdout
+	assert "op=gap_note issue=901 outcome=posted" in result.stdout
+	notes = _notes(state, 901)
+	assert len(notes) == 1
+	assert notes[0]["body"] == "Also found after PR #43 (merge commit unknown):\n- Record the opBNB cutover\n\n<!-- ai:activation-gap-seen:v1 source=pr-43 -->"
+	verdict_comment = state["comments"][-1]
+	assert "- [code] Record the opBNB cutover (already tracked in #901)" in verdict_comment["body"]
+	assert verdict_comment["body"].endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-43 -->")
+	assert _context(second)["open_activation_fix_gaps"] == [{"issue": 901, "titles": ["Record the opBNB cutover"]}]
+
+
+def test_held_and_new_gaps_split_between_note_and_new_issue(tmp_path: Path) -> None:
+	first_body = _first_fix_body(tmp_path, GAP_CUTOVER)
+	second = tmp_path / "second"
+	second.mkdir()
+	result, state = _verify(second, _gap_verdict(GAP_CUTOVER, GAP_INPUT), env_extra={"PR_NUMBER": "43"},
+		open_fix_search=_open_fix_search(_open_fix_item(876, first_body)))
+	fix_issue = _fix_issues(state)
+	assert len(fix_issue) == 1
+	assert fix_issue[0]["title"] == "Activation gaps after PR #43"
+	body_lines = fix_issue[0]["body"].split("\n")
+	assert body_lines[0] == "<!-- ai:activation-fix:v1 source=pr-43 -->"
+	assert GAP_KEYS_LINE_RE.match(body_lines[1])
+	assert "Workflow input misnamed" in fix_issue[0]["body"]
+	assert "Record the opBNB cutover" not in fix_issue[0]["body"]
+	assert len(_fix_searches(state)) == 1
+	assert "ACTIVATION_VERIFY mode=pr item=43 op=gap_dedup held=1 new=1 issue=901" in result.stdout
+	notes = _notes(state, 876)
+	assert len(notes) == 1 and "- Record the opBNB cutover" in notes[0]["body"] and "Workflow input misnamed" not in notes[0]["body"]
+	verdict_body = state["comments"][-1]["body"]
+	assert "- [code] Record the opBNB cutover (already tracked in #876)" in verdict_body
+	assert "- [code] Workflow input misnamed\n" in verdict_body
+
+
+def test_rerun_of_same_source_posts_no_second_note(tmp_path: Path) -> None:
+	earlier_note = [{"endpoint": "repos/o/r/issues/876/comments", "author_association": "OWNER", "user": {"login": "owner"},
+		"body": "Also found after PR #42 (merge commit unknown):\n- Record the opBNB cutover\n\n<!-- ai:activation-gap-seen:v1 source=pr-42 -->"}]
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER), env_extra={"FAKE_GH_EXTRA_COMMENTS": json.dumps(earlier_note)},
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY)))
+	assert result.returncode == 0
+	assert _notes(state, 876) == []
+	assert "op=gap_note issue=876 outcome=already_posted" in result.stdout
+	assert _fix_issues(state) == []
+	assert state["comments"][-1]["body"].endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+
+
+def test_note_listing_failure_skips_the_note_but_posts_the_verdict(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER), env_extra={"FAKE_GH_FAIL_COMMENT_LIST": "1"},
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY)))
+	assert "op=gap_note issue=876 outcome=lookup_failed" in result.stdout
+	assert _notes(state, 876) == []
+	assert "outcome=posted" in result.stdout
+
+
+@pytest.mark.parametrize("override", [
+	{"state": "closed"},
+	{"author_association": "NONE", "user": {"login": "outsider"}},
+	{"body": "Quoting " + LEGACY_CUTOVER_BODY},
+	{"pull_request": {"url": "u"}},
+])
+def test_closed_fix_issue_does_not_hold_its_gaps(tmp_path: Path, override: dict) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER),
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY, **override)))
+	fix_issue = _fix_issues(state)
+	assert len(fix_issue) == 1 and "Record the opBNB cutover" in fix_issue[0]["body"]
+	assert _notes(state, 876) == []
+	assert "already tracked" not in state["comments"][-1]["body"]
+	assert "op=gap_dedup held=0 new=1 issue=901" in result.stdout
+	assert _context(tmp_path)["open_activation_fix_gaps"] == []
+
+
+def test_gap_dedup_disabled_keeps_per_source_behaviour(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER), env_extra={"ACTIVATION_GAP_DEDUP_ENABLED": "false"},
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY)))
+	assert _open_fix_searches(state) == []
+	assert len(_fix_searches(state)) == 1
+	fix_issue = _fix_issues(state)
+	assert len(fix_issue) == 1
+	assert fix_issue[0]["body"].split("\n")[:2] == ["<!-- ai:activation-fix:v1 source=pr-42 -->", "## Activation gaps"]
+	assert _notes(state, 876) == []
+	assert "op=gap_dedup" not in result.stdout
+	assert "open_activation_fix_gaps" not in _context(tmp_path)
+	assert "already tracked" not in state["comments"][-1]["body"]
+
+
+def test_fix_issue_first_line_marker_unchanged_with_gap_keys(tmp_path: Path) -> None:
+	body = _first_fix_body(tmp_path, GAP_CUTOVER, GAP_INPUT)
+	lines = body.split("\n")
+	assert lines[0] == "<!-- ai:activation-fix:v1 source=pr-42 -->"
+	assert FIX_FIRST_LINE_RE.match(lines[0])
+	assert GAP_KEYS_LINE_RE.match(lines[1])
+	assert lines[2] == "## Activation gaps"
+	# The merge of this fix issue is still not verified again.
+	merge = tmp_path / "merge"
+	merge.mkdir()
+	result, state = _verify(merge, _gap_verdict(GAP_CUTOVER), linked={"number": 7, "title": "t", "body": body, "author_association": "OWNER"})
+	assert "outcome=skip reason=activation_fix_merge" in result.stdout
+	assert state["comments"] == [] and state["created"] == []
+
+
+def test_legacy_fix_issue_without_keys_marker_holds_its_gaps(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER),
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY.replace("\n", "\r\n"))))
+	assert _fix_issues(state) == []
+	assert "outcome=fix_issue_reused reason=gap_already_open issue=876" in result.stdout
+	assert len(_notes(state, 876)) == 1
+
+
+def test_reworded_gap_naming_the_same_placeholder_is_held(tmp_path: Path) -> None:
+	reworded = dict(GAP_CUTOVER, title="Write the opBNB to Base cutover record", evidence="issue-931 R6")
+	result, state = _verify(tmp_path, _gap_verdict(reworded),
+		open_fix_search=_open_fix_search(_open_fix_item(922, LEGACY_CUTOVER_BODY), _open_fix_item(876, LEGACY_CUTOVER_BODY.replace("pr-30", "pr-29"))))
+	assert _fix_issues(state) == []
+	# The oldest open copy holds the gap.
+	assert "op=gap_dedup held=1 new=0 issue=876" in result.stdout
+	assert len(_notes(state, 876)) == 1 and _notes(state, 922) == []
+
+
+def test_open_fix_issue_from_the_same_source_is_reused_without_notes(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER),
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY.replace("pr-30", "pr-42"))))
+	assert _fix_issues(state) == [] and _fix_searches(state) == []
+	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=fix_issue_reused" in result.stdout
+	assert _notes(state, 876) == []
+	assert "already tracked" not in state["comments"][-1]["body"]
+
+
+def test_same_source_reuse_logs_new_gaps_it_does_not_add(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER, GAP_INPUT),
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY.replace("pr-30", "pr-42"))))
+	assert _fix_issues(state) == [] and _fix_searches(state) == []
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=gap_dedup outcome=same_source_reused new=1 issue=876" in result.stdout
+
+
+def test_same_source_reuse_keeps_gaps_another_issue_holds(tmp_path: Path) -> None:
+	other_holder_body = ("<!-- ai:activation-fix:v1 source=pr-30 -->\n## Activation gaps\n\n- **Workflow input misnamed**\n"
+		"  Evidence: nightly.yml:3\n  Fix: Rename the input")
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER, GAP_INPUT),
+		open_fix_search=_open_fix_search(_open_fix_item(870, other_holder_body), _open_fix_item(876, LEGACY_CUTOVER_BODY.replace("pr-30", "pr-42"))))
+	assert _fix_issues(state) == [] and _fix_searches(state) == []
+	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=fix_issue_reused" in result.stdout
+	assert len(_notes(state, 870)) == 1 and _notes(state, 876) == []
+	verdict_body = state["comments"][-1]["body"]
+	assert "- [code] Workflow input misnamed (already tracked in #870)" in verdict_body
+	assert "- [code] Record the opBNB cutover\n" in verdict_body
+
+
+def test_failed_new_gap_issue_logs_skipped_notes(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER, GAP_INPUT), env_extra={"FAKE_GH_FAIL_CREATE": "1"},
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY)))
+	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=skip reason=fix_issue_failed" in result.stdout
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=gap_note outcome=skipped reason=fix_issue_failed held=1" in result.stdout
+	assert _notes(state, 876) == []
+
+
+@pytest.mark.parametrize(("env_extra", "open_fix_search", "reason"), [
+	({"FAKE_GH_FAIL_OPEN_FIX_SEARCH": "1"}, None, "lookup_failed"),
+	({}, {"total_count": 101, "items": []}, "truncated"),
+	({}, {"items": "x"}, "parse_failed"),
+	({}, {"total_count": 1, "incomplete_results": True, "items": [_open_fix_item(876, LEGACY_CUTOVER_BODY)]}, "truncated"),
+])
+def test_open_fix_listing_failure_falls_back_to_per_source(tmp_path: Path, env_extra: dict, open_fix_search: dict | None, reason: str) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER), env_extra=env_extra, open_fix_search=open_fix_search)
+	assert f"ACTIVATION_VERIFY open_activation_fix_gaps unavailable reason={reason}" in result.stderr
+	assert _context(tmp_path)["open_activation_fix_gaps"] == []
+	fix_issue = _fix_issues(state)
+	assert len(fix_issue) == 1
+	assert fix_issue[0]["body"].split("\n")[:2] == ["<!-- ai:activation-fix:v1 source=pr-42 -->", "## Activation gaps"]
+	assert "op=gap_dedup" not in result.stdout
+
+
+def test_shared_runbook_path_alone_does_not_hold_an_unrelated_gap(tmp_path: Path) -> None:
+	# The holder issue tracks "Runbook step 7 missing" on the same runbook path.
+	holder_body = ("<!-- ai:activation-fix:v1 source=pr-30 -->\n## Activation gaps\n\n- **Runbook step 7 missing**\n"
+		"  Evidence: docs/runbooks/ops-runbook.md:7\n  Fix: Add step 7")
+	unrelated = {"kind": "code", "title": "Runbook rollback section stale", "evidence": "docs/runbooks/ops-runbook.md:40", "fix": "Update rollback"}
+	result, state = _verify(tmp_path, _gap_verdict(unrelated), open_fix_search=_open_fix_search(_open_fix_item(876, holder_body)))
+	fix_issue = _fix_issues(state)
+	assert len(fix_issue) == 1 and "Runbook rollback section stale" in fix_issue[0]["body"]
+	assert _notes(state, 876) == []
+	assert "op=gap_dedup held=0 new=1" in result.stdout
+	assert "already tracked" not in state["comments"][-1]["body"]
+
+
+def test_holder_beyond_the_first_fifty_open_fix_issues_still_holds_its_gap(tmp_path: Path) -> None:
+	fillers = [_open_fix_item(100 + index, f"<!-- ai:activation-fix:v1 source=pr-{100 + index} -->\n## Activation gaps\n\n- **Other gap {index}**\n  Evidence: e\n  Fix: f")
+		for index in range(59)]
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER),
+		open_fix_search=_open_fix_search(*fillers, _open_fix_item(990, LEGACY_CUTOVER_BODY)))
+	assert _fix_issues(state) == []
+	assert "outcome=fix_issue_reused reason=gap_already_open issue=990" in result.stdout
+	assert len(_notes(state, 990)) == 1
+	assert len(_context(tmp_path)["open_activation_fix_gaps"]) == 50
+
+
+def test_workflows_forward_the_gap_dedup_switch() -> None:
+	line = "ACTIVATION_GAP_DEDUP_ENABLED: ${{ vars.ACTIVATION_GAP_DEDUP_ENABLED || 'true' }}"
+	assert STATUS.read_text(encoding="utf-8").count(line) == 1
+	assert POLL.read_text(encoding="utf-8").count(line) == 2
+
+
+def test_prompt_explains_open_activation_fix_gaps() -> None:
+	for rel in ("prompts/mode-activation-verify.txt", "prompts/_templates/mode-activation-verify.txt"):
+		prompt = (ROOT / rel).read_text(encoding="utf-8")
+		assert "`open_activation_fix_gaps`, when present, lists the gaps that open activation-fix issues already track" in prompt, rel
+		assert "reuse that exact title verbatim" in prompt, rel
 
 
 # Issue #8685: the poller's close_completed_tracking_issue_if_ready cases live in

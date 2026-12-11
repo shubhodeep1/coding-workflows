@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The pre-push test gate now limits how much of a stamp it reads.** Before, the hook read a stamp file whole, so a very large file at a stamp path could make it use unbounded memory. The hook now skips a stamp larger than 16 MiB, checked both before and during the read, and treats it like a missing stamp. Stamps, their paths and the hook's output are unchanged; the live `.claude/` copy follows through the existing template sync, and consumer repos get the fix on the next `@stable` sync.

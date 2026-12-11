@@ -1,0 +1,5 @@
+<!-- agents: section="Isolated Codex agents" -->
+- Solc install fallback (#10801): when `SANDBOX_SOLC_VERSIONS` is on and every `build_image` attempt fails, `scripts/codex_isolated_exec.sh` (`build_image_once`) prints the installer's `CODEX_ISOLATION solc_install ...` outcome tokens extracted from the full build output (both the `sandbox_image.sh` and plain `docker build` paths), warns `solc_install_failed`, clears the solc list and builds once more from the byte-identical default context without the `SANDBOX_SOLC_VERSIONS` build arg. It fails (codex exit 1, claude exit 75) only if that build fails too. This replaces "a mismatch fails the build" in the `SANDBOX_SOLC_VERSIONS` entry above.
+
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `CODEX_ISOLATION` also logs `::warning::CODEX_ISOLATION solc_install_failed; building the sandbox image without solc` when every opted-in image build failed and the helper builds once more without solc (`scripts/codex_isolated_exec.sh` `build_image`, #10801). The extracted `solc_install version=<v|-> outcome=<token>` lines are now printed after every failed opted-in build.

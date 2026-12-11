@@ -352,6 +352,96 @@ def test_a_later_cycle_updates_the_comment_in_place(tmp_path: Path) -> None:
 	assert "decider=RECOMMENDED_fallback" in stdout
 
 
+# --- Decision scope grant (#10735) ------------------------------------------
+
+GRANT_QUESTIONS = """<!-- ai:clarification-questions -->
+**Q1: Where may the fix change code?**
+
+Choices:
+- **A** — Also change `ft.games/streaks_quests.py`, where `get_hub_state` is slow (RECOMMENDED)
+- **B** — Only the route handler; `ft.games/rejected.py` stays untouched
+- **C** — Also change `ft.games/profile.py` and `scripts/helper.sh`
+
+**Q2: Which cache?**
+
+Choices:
+- **A** — None (RECOMMENDED)
+- **B** — `ft.games/cache.py`
+"""
+
+
+def test_auto_decisions_step_appends_decision_scope_grant_markers(tmp_path: Path) -> None:
+	_install_scripts(tmp_path, tmp_path / "sent.txt")
+	shutil.copy(ROOT / "scripts" / "files_touched_scope_guard.py", tmp_path / "scripts" / "files_touched_scope_guard.py")
+	_stub_gh(tmp_path / "bin", tmp_path / "gh.log", {})
+	env = _env(tmp_path, CLARIFICATION_COMMENT_ID="7451475092", CLARIFY_RESPOND_FALLBACK_READY="false",
+		CLARIFY_RESPOND_CACHE_HIT="false", CLARIFY_RESPOND_ENGINE="claude")
+	runtime = tmp_path / "runtime"
+	(runtime / "clarification_comment.txt").write_text(GRANT_QUESTIONS, encoding="utf-8")
+	(runtime / "issue_all_comments.json").write_text("[]", encoding="utf-8")
+	(runtime / "issue_meta.json").write_text(json.dumps({"number": 6262, "created_at": "2026-11-30T10:00:00Z",
+		"body": "Fix it.\n\nfiles_touched:\n  - api/routes.py\n"}), encoding="utf-8")
+	Path(env["CODEX_OUTPUT_FILE"]).write_text(
+		"DECISIONS:\nQ1: A+C\nQ2: A\n\nRATIONALE:\nQ1: The slow code is in `ft.games/rationale_only.py` too.\nQ2: No cache.\n",
+		encoding="utf-8")
+	script = _substitute(_steps()["Record standalone auto-decisions"]["run"])
+	result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()]
+	assert len(calls) == 1 and calls[0][:2] == ["api", "repos/owner/repo/issues/6262/comments"]
+	body = _body(calls[0])
+	assert body.startswith(auto.MARKER + "\n")
+	grant_lines = [line for line in body.splitlines() if line.startswith("<!-- ai:decision-scope-grant:v1 ")]
+	# One grant, for AD-1 (Q1), listing only the chosen options' exact,
+	# unprotected files outside files_touched: not the rejected option, the
+	# rationale or the protected script; Q2's pick names no file.
+	assert len(grant_lines) == 1, body
+	match = re.fullmatch(r"<!-- ai:decision-scope-grant:v1 issue=6262 decision=AD-1 paths=([A-Za-z0-9+/=]+) -->", grant_lines[0])
+	assert match, grant_lines
+	import base64
+	assert json.loads(base64.b64decode(match.group(1))) == ["ft.games/streaks_quests.py", "ft.games/profile.py"]
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=6262 decision=AD-1 paths=2 source=clarify_respond" in result.stdout
+	# The next cycle keeps the grant line in place.
+	again = auto.render([{"id": 9, "body": body, "author_association": "OWNER", "user": {"login": "o"},
+		"created_at": "2026-11-30T11:00:00Z"}], auto.from_answers(GRANT_QUESTIONS, "Q2: B\n"), "next")
+	assert again["body"].count(grant_lines[0]) == 1
+
+
+def test_auto_decisions_step_with_the_switch_off_posts_no_grant(tmp_path: Path) -> None:
+	_install_scripts(tmp_path, tmp_path / "sent.txt")
+	shutil.copy(ROOT / "scripts" / "files_touched_scope_guard.py", tmp_path / "scripts" / "files_touched_scope_guard.py")
+	_stub_gh(tmp_path / "bin", tmp_path / "gh.log", {})
+	env = _env(tmp_path, CLARIFICATION_COMMENT_ID="7451475092", CLARIFY_RESPOND_FALLBACK_READY="false",
+		CLARIFY_RESPOND_CACHE_HIT="false", CLARIFY_RESPOND_ENGINE="claude", PLAN_DECISION_SCOPE_GRANT_ENABLED="Off")
+	runtime = tmp_path / "runtime"
+	(runtime / "clarification_comment.txt").write_text(GRANT_QUESTIONS, encoding="utf-8")
+	(runtime / "issue_all_comments.json").write_text("[]", encoding="utf-8")
+	(runtime / "issue_meta.json").write_text(json.dumps({"number": 6262, "created_at": "2026-11-30T10:00:00Z",
+		"body": "Fix it.\n\nfiles_touched:\n  - api/routes.py\n"}), encoding="utf-8")
+	Path(env["CODEX_OUTPUT_FILE"]).write_text("DECISIONS:\nQ1: A+C\nQ2: A\n", encoding="utf-8")
+	step = _steps()["Record standalone auto-decisions"]
+	assert step["env"]["PLAN_DECISION_SCOPE_GRANT_ENABLED"] == "${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}"
+	result = subprocess.run(["bash", "-c", _substitute(step["run"])], cwd=tmp_path, env=env, capture_output=True,
+		text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()]
+	assert len(calls) == 1 and "ai:decision-scope-grant:v1" not in _body(calls[0])
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=6262 reason=disabled source=clarify_respond" in result.stdout
+
+
+def test_auto_decisions_step_without_the_guard_posts_no_grant(tmp_path: Path) -> None:
+	calls, stdout = _run_record(tmp_path, [])
+	assert len(calls) == 1 and "ai:decision-scope-grant:v1" not in _body(calls[0])
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=6262 reason=helper_unavailable source=clarify_respond" in stdout
+
+
+def test_clarify_respond_stages_the_scope_guard() -> None:
+	text = RESPOND.read_text(encoding="utf-8")
+	assert "clarify_data_provision_guard.py files_touched_scope_guard.py; do" in text
+	stage = (ROOT / "scripts" / "stage_support_for_phase.sh").read_text(encoding="utf-8")
+	assert "clarify_data_provision_guard.py files_touched_scope_guard.py\n\t\t)" in stage
+
+
 # --- auto_decisions.py from-answers ----------------------------------------
 
 

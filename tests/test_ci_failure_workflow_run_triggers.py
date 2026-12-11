@@ -56,13 +56,17 @@ def _evaluate(expression: str, event_name: str, event: dict, variables: dict | N
 	python = re.sub(r"contains\(fromJson\('(\[[^\]]*\])'\), ([\w.\[\]]+)\)", lambda m: f"contains_ci({m.group(1)}, lookup('{m.group(2)}'))", python)
 	python = re.sub(r"!startsWith\(([\w.\[\]]+), '([^']*)'\)", lambda m: f"(not str(lookup('{m.group(1)}') or '').startswith('{m.group(2)}'))", python)
 	python = re.sub(r"!contains\(([\w.\[\]]+), '([^']*)'\)", lambda m: f"(not ('{m.group(2)}' in str(lookup('{m.group(1)}') or '')))", python)
+	# Issue #10501: positive startsWith (after the negated form above).
+	python = re.sub(r"startsWith\(([\w.\[\]]+), '([^']*)'\)", lambda m: f"str(lookup('{m.group(1)}') or '').startswith('{m.group(2)}')", python)
 	python = re.sub(r"(?<!lookup\(')\b(github\.[\w.\[\]]+)", lambda m: f"lookup('{m.group(1)}')", python)
+	# Issue #10501: numeric `>` against a missing field is false, as in GitHub.
+	python = re.sub(r"(lookup\('[^']+'\)) > (\d+)", lambda m: f"(int({m.group(1)} or 0) > {m.group(2)})", python)
 	python = python.replace("&&", " and ").replace("||", " or ").replace("!= null", "is not None")
 	python = python.replace("'false'", "'false'")
 	return bool(eval(python, {"lookup": lookup, "contains_ci": contains_ci}))  # noqa: S307 - test-only evaluator over checked-in YAML
 
 
-def _run_event(name: str, *, conclusion: str = "failure", event: str = "pull_request", prs: int = 1, branch: str = "feature", path: str = ".github/workflows/test.yml") -> dict:
+def _run_event(name: str, *, conclusion: str = "failure", event: str = "pull_request", prs: int = 1, branch: str = "feature", path: str = ".github/workflows/test.yml", attempt: int = 1) -> dict:
 	return {
 		"workflow": {"path": path.split("@", 1)[0]},
 		"workflow_run": {
@@ -71,6 +75,7 @@ def _run_event(name: str, *, conclusion: str = "failure", event: str = "pull_req
 			"conclusion": conclusion,
 			"event": event,
 			"head_branch": branch,
+			"run_attempt": attempt,
 			"head_sha": "a" * 40,
 			"html_url": "https://github.com/o/r/actions/runs/1",
 			"pull_requests": [{"number": 42}] * prs,
@@ -110,6 +115,18 @@ def test_workflow_run_job_triages_one_failed_pull_request_run(path: Path, ref: s
 	assert not _evaluate(condition, "workflow_run", _run_event("CI", conclusion="success"))
 	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push"))
 	assert not _evaluate(condition, "workflow_run", _run_event("CI", prs=0))
+	# Issue #10501: a failed re-run (attempt >= 2) of the push CI on an
+	# orchestrator/project-* integration branch with an open PR is triaged;
+	# its first attempt, other branches and a PR-less run are not.
+	integration = "orchestrator/project-10290"
+	assert _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=2))
+	assert _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=3, conclusion="timed_out"))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=1))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch="feature", attempt=2))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=2, prs=0))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=2, conclusion="success"))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="schedule", branch=integration, attempt=2))
+	assert _evaluate(condition, "workflow_run", _run_event("CI", attempt=2))
 	assert not _evaluate(condition, "workflow_run", _run_event("CI"), {"CHECK_FAILURE_TRIAGE_ENABLED": "false"})
 	assert not _evaluate(condition, "check_run", {"check_run": {}})
 

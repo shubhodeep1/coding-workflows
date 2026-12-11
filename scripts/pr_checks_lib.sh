@@ -1203,6 +1203,110 @@ _pr_merge_open_guard_release_lease()
 	return 0
 }
 
+# Issue #10888: `_merge_lease_release_hold_holder <pr> <base> <head>
+# <hold_reason> <mode>`. A PR that _merge_lease_gate makes wait on the
+# `.claude` live-copy hold (hold_reason claude_live_copy_hold or
+# claude_live_copy_unknown) gives back the lease slot it already holds;
+# before, it kept the slot until the TTL (#10809 blocked four PRs for 8
+# hours). Same read / row removal / writers / one compare-and-swap retry as
+# _pr_merge_open_guard_release_lease. No skip entry is written: the PR keeps
+# its ai:merge-lease-wait label, so the merge-train tick reaches it as a
+# queued waiter and its grant-time _merge_lease_pr_eligible (apply mode)
+# re-runs the hold check, exactly as for a waiter that never held a slot. A
+# confirmed hold then gets the visible hold (latch comment, ai:needs-human,
+# auto-merge withdrawn); an unknown result is unlabelled and re-dispatched by
+# the sweep, and a cleared one is granted again (judge_decision included). A
+# skip entry would pass the head over before that check (hard) or keep a
+# judge_decision waiter parked (soft: cleared only by a confirmed head-gate).
+# The PR's own skip entries (its `_unparked` marker) are dropped, so the tick
+# does not pass the head over. A PR that holds no row is a no-op with no
+# write; on the compare-and-swap retry a row whose head or acquired time
+# changed (re-acquired meanwhile) is left alone. The caller skips a
+# head_moved result (a newer run owns the PR) and a failed wait label.
+# Only with MERGE_LEASE_REVOKE_ENABLED on. Logs `MERGE_LEASE ...
+# outcome=released reason=<hold_reason>` when it released. Fails open: a read
+# or write failure only warns (the tick or the TTL frees the slot). Always
+# returns 0. API: 1-2 reads plus at most 2 writes.
+_merge_lease_release_hold_holder()
+{
+	local rhh_pr="${1:-}" rhh_base="${2:-}" rhh_head="${3:-}" rhh_reason="${4:-}" rhh_mode="${5:-}"
+	local rhh_attempt rhh_rc rhh_rows rhh_row rhh_acquired rhh_first_key="" rhh_key
+	[[ "${rhh_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	case "${rhh_reason}" in
+		claude_live_copy_hold|claude_live_copy_unknown) ;;
+		*) return 0 ;;
+	esac
+	_merge_lease_revoke_enabled || return 0
+	_merge_lease_valid_base "${rhh_base}" || return 0
+	for rhh_attempt in 1 2; do
+		rhh_rc=0
+		_merge_lease_read "${rhh_base}" || rhh_rc=$?
+		if [ "${rhh_rc}" -eq 2 ]; then
+			# Issue #10888 step 3: no lease ref on this base, so no slot to give
+			# back. The merge-train tick lists only existing lease refs
+			# (git/matching-refs), so the labelled waiter would never be
+			# re-checked. Seed an empty released record (no holder, no skip
+			# entry; `pr=` empty parses as released) through the create path a
+			# first acquire uses: the tick then reaches the waiter like any other
+			# and its apply-mode eligibility re-runs the hold. A lost create race
+			# (3) means the ref exists now. A failed write (1) is tried once more
+			# after a re-read (the loop's second attempt): one transient API error
+			# would otherwise leave the labelled waiter where neither the tick nor
+			# the sweep reaches it. Fail-open: a second failure only warns.
+			# API: at most 3 calls per write attempt (two attempts at most), once
+			# per base (the ref then exists).
+			rhh_rc=0
+			_merge_lease_write "${rhh_base}" released "" "" "" || rhh_rc=$?
+			if [ "${rhh_rc}" -eq 0 ]; then
+				_merge_lease_log "${rhh_pr}" "${rhh_base}" "${rhh_mode}" seeded "${rhh_reason}"
+				# Holder `-`: the seeded record has none (an empty 8th argument
+				# would fall back to MERGE_LEASE_PR).
+				_merge_lease_metric seeded "${rhh_base}" "${rhh_pr}" "${rhh_mode}" "${rhh_reason}" "" "" - || true
+			elif [ "${rhh_rc}" -ne 3 ]; then
+				[ "${rhh_attempt}" -eq 2 ] || continue
+				echo "::warning::Could not create the merge lease record on ${rhh_base} for waiting PR #${rhh_pr} (${rhh_reason}); the merge-train tick reaches this base only once a lease record exists there."
+			fi
+			return 0
+		elif [ "${rhh_rc}" -ne 0 ]; then
+			echo "::warning::Could not read the merge lease on ${rhh_base} to release it for PR #${rhh_pr} at ${rhh_head:-?} (${rhh_reason}); the merge-train tick or the TTL frees it."
+			return 0
+		fi
+		[ "${MERGE_LEASE_STATE:-}" = "held" ] || return 0
+		rhh_rc=0
+		# Every holder row of the record (live or expired); a single-holder
+		# record is its one row, so this covers both record shapes.
+		rhh_rows="${MERGE_LEASE_HOLDER_ALL_ROWS:-}"
+		rhh_row="$(_merge_lease_holder_row "${rhh_pr}" "${rhh_rows}")"
+		[ -n "${rhh_row}" ] || return 0
+		# Row head and acquired time: after a lost compare-and-swap, a row
+		# that changed is a new acquisition (another run) and stays.
+		rhh_key="$(printf '%s\n' "${rhh_row}" | awk '{ print $2 " " $4 }')"
+		[ -n "${rhh_first_key}" ] || rhh_first_key="${rhh_key}"
+		[ "${rhh_key}" = "${rhh_first_key}" ] || return 0
+		rhh_acquired="$(printf '%s\n' "${rhh_row}" | awk '{ print $4 }')"
+		# Drop this PR's own skip entries: a holder carries at most its
+		# hard `_unparked` marker (issue #10044), and a kept marker makes the
+		# tick pass the still-labelled head over as skip_head_unchanged before
+		# its apply-mode re-check. This resets that head's one un-park; the
+		# re-check still gates every re-grant. Subshell-local (see the gate).
+		MERGE_LEASE_SKIPS="$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}" "${rhh_pr}")"
+		rhh_rows="$(_merge_lease_rows_without "${rhh_pr}" "${rhh_rows}")"
+		if [ -z "${rhh_rows}" ]; then
+			_merge_lease_write "${rhh_base}" released "${rhh_pr}" "${MERGE_LEASE_HEAD:-}" "" || rhh_rc=$?
+		else
+			_merge_lease_write_holders "${rhh_base}" "${rhh_rows}" || rhh_rc=$?
+		fi
+		if [ "${rhh_rc}" -eq 0 ]; then
+			_merge_lease_log "${rhh_pr}" "${rhh_base}" "${rhh_mode}" released "${rhh_reason}"
+			_merge_lease_metric released "${rhh_base}" "${rhh_pr}" "${rhh_mode}" "${rhh_reason}" "$(_merge_lease_metric_hold_seconds "${rhh_acquired:-0}" 2>/dev/null)" "" "${rhh_pr}" || true
+			return 0
+		fi
+		[ "${rhh_rc}" -eq 3 ] || break
+	done
+	echo "::warning::Could not release the merge lease on ${rhh_base} for PR #${rhh_pr} at ${rhh_head:-?} (${rhh_reason}); the merge-train tick or the TTL frees it."
+	return 0
+}
+
 # ---------------------------------------------------------------------------
 # Required-checks wait before enabling auto-merge (2026-10-09).
 #
@@ -1511,7 +1615,7 @@ _pr_head_ci_runs_pending()
 # read dispatches anyway, because a duplicate run is harmless and a missing
 # run blocks the merge (the required `lint` check never appears).
 # The final-CI decision over an `actions/.../runs` listing ($path, $sha):
-# "exists in_flight|success|failure", "dispatch sync_quick_failed|
+# "exists in_flight|success|failure", "dispatch delta_failed|sync_quick_failed|
 # only_unfinished|no_run" or "read_failed". Shared with the review sweep's
 # review_sweep_final_ci_state (scripts/review_sweep_head_gate.sh), so the two
 # cannot drift apart.
@@ -1521,14 +1625,35 @@ PR_FINAL_CI_JQ_DECISION_DEF='def _pr_final_ci_decision:
 				| select(type == "object")
 				| select(((.path // "") | split("@") | .[0]) == $path)
 				| select((.head_sha // "") == $sha)] as $runs
-			| ($runs | map(select(((.display_title // "") | endswith(" [sync-quick]")) | not))) as $full_runs
+			| ($runs | map(select(((.display_title // "") | (endswith(" [sync-quick]") or endswith(" [delta]"))) | not))) as $full_runs
 			| if any($runs[]; (.status // "") != "completed") then "exists in_flight"
 			elif any($runs[]; (.conclusion // "") == "success") then "exists success"
 			elif any($full_runs[]; (.conclusion // "") == "failure") then "exists failure"
+			elif any($runs[]; (.conclusion // "") == "failure" and ((.display_title // "") | endswith(" [delta]"))) then "dispatch delta_failed"
 			elif any($runs[]; (.conclusion // "") == "failure") then "dispatch sync_quick_failed"
 			elif ($runs | length) > 0 then "dispatch only_unfinished"
 			else "dispatch no_run" end
 		else "read_failed" end;'
+
+# `_pr_final_ci_delta_enabled <repo>`: returns 0 when a head's first final
+# run should be the delta suite (owner decision Q12 A). FINAL_CI_DELTA_ENABLED:
+# true/1/yes/on = on; false/0/no/off = off; unset or empty = on in
+# shubhodeep1/coding-workflows and off elsewhere (a consumer's ci.yml may not
+# have the pr_delta input yet); any other value = off with a warning. No API call.
+_pr_final_ci_delta_enabled()
+{
+	local final_ci_delta_switch
+	final_ci_delta_switch="$(printf '%s' "${FINAL_CI_DELTA_ENABLED:-}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_delta_switch}" in
+		true|1|yes|on) return 0 ;;
+		false|0|no|off) return 1 ;;
+		'') [ "${1:-}" = "shubhodeep1/coding-workflows" ] ;;
+		*)
+			echo "::warning::FINAL_CI_DELTA_ENABLED has an unrecognised value; the full suite runs. Use true or false."
+			return 1
+			;;
+	esac
+}
 
 _pr_ensure_final_ci()
 {
@@ -1566,7 +1691,7 @@ _pr_ensure_final_ci()
 				PR_FINAL_CI_FAILED_AT="$(printf '%s' "${runs_json}" | jq -r --arg path ".github/workflows/${wf}" --arg sha "${sha}" '
 					[.workflow_runs[]? | select(type == "object")
 						| select(((.path // "") | split("@") | .[0]) == $path and (.head_sha // "") == $sha)
-						| select((.conclusion // "") == "failure" and (((.display_title // "") | endswith(" [sync-quick]")) | not))
+						| select((.conclusion // "") == "failure" and (((.display_title // "") | (endswith(" [sync-quick]") or endswith(" [delta]"))) | not))
 						| (.updated_at // "")] | map(select(test("^[0-9]{4}-"))) | max // ""' 2>/dev/null | tail -n1)"
 			fi
 			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=exists reason=${PR_FINAL_CI_REASON}"
@@ -1671,6 +1796,22 @@ _pr_ensure_final_ci()
 			return 0
 		fi
 		echo "::warning::REVIEW_FINAL_CI_SYNC_QUICK pr=${pr} head=${sha} outcome=dispatch_refused (retrying once with the full suite)"
+	fi
+	# Delta final CI (owner decision Q12 A): a head's first final run tests only
+	# what its changes select (ci.yml input pr_delta, scripts/ci_main_delta.sh
+	# PR mode); the run itself falls back to the full suite when the selection
+	# cannot be trusted, and a failed delta run is answered with a full run
+	# (reason delta_failed, never another delta run). The full suite still
+	# runs on main's 6-hourly schedule.
+	if [ "${reason}" != "delta_failed" ] && [ "${reason}" != "sync_quick_failed" ] && _pr_final_ci_delta_enabled "${repo}"; then
+		if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f pr_delta=true >/dev/null 2>&1; then
+			PR_FINAL_CI_OUTCOME="dispatched"
+			echo "REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatched"
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+			return 0
+		fi
+		# A branch whose ci.yml predates the pr_delta input refuses it.
+		echo "::warning::REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatch_refused (retrying once with the full suite)"
 	fi
 	# Release-gate hold (issue #10266): a full run takes about 45 jobs of the
 	# account's runner pool, so while a release gate runs it waits for the
@@ -2250,6 +2391,11 @@ _pr_base_freshness()
 	# for the merge lease (_merge_lease_gate) so it never re-reads the files.
 	PR_BASE_FRESHNESS_PR_PATHS=""
 	PR_BASE_FRESHNESS_PR_PATHS_FOR=""
+	# Issue #10980: whether the same files list adds or changes a
+	# `<!-- changelog: security -->` fragment (`1`, `0`, or empty when
+	# unknown), and the PR it belongs to; read by _merge_lease_security_priority_on.
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT=""
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR=""
 	# The base-side paths of the compare (newline-separated; `__truncated__`
 	# when it lists 300+ files), kept for _pr_final_ci_wiring_behind_update
 	# (issue #9993) so it never re-reads the compare for this head.
@@ -2340,6 +2486,10 @@ _pr_base_freshness()
 	else
 		pr_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${repo}/pulls/${pr_number}/files?per_page=100" 2>/dev/null || echo "{}")"
 	fi
+	# Issue #10980: the files list was read for this PR; an unreadable list
+	# (or an early return below) leaves the scan unknown, so the lease wait
+	# does not read it again (_merge_lease_security_fragment_fill).
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${pr_number}"
 	if ! tmp_compare="$(mktemp "${TMPDIR:-/tmp}/pr_base_compare.XXXXXX" 2>/dev/null)"; then
 		PR_BASE_FRESHNESS_LAST_REASON="tmp_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
@@ -2378,6 +2528,15 @@ _pr_base_freshness()
 			| if $soft_on != "" and any(.[]; (type != "string") or test("[\n\r]")) then "*" else .[] end
 		' "${tmp_pr_files}" 2>/dev/null || true)"
 		PR_BASE_FRESHNESS_PR_PATHS_FOR="${pr_number}"
+		# Issue #10980: the security-fragment scan reuses this files list (no
+		# API call). Anything but `0` or `1` is unknown: no lease priority.
+		PR_BASE_FRESHNESS_SECURITY_FRAGMENT="$(_merge_lease_security_fragment_scan < "${tmp_pr_files}" 2>/dev/null | tail -n1)" \
+			|| PR_BASE_FRESHNESS_SECURITY_FRAGMENT=""
+		case "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT}" in
+			0|1) ;;
+			*) PR_BASE_FRESHNESS_SECURITY_FRAGMENT="" ;;
+		esac
+		PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${pr_number}"
 		# Phase 4: the real shared paths, one per line, for the soft split.
 		# The comma-joined `overlap` is display only: a path holding a comma
 		# would split into pieces that may each look soft. A path holding a
@@ -2505,6 +2664,8 @@ _pr_base_sync_for_fresh_ci()
 # check) and no such comment carries that head's
 # `<!-- ai:final-ci-failed:v1 pr=<n> head=<sha> -->` (already handed back),
 # `false` otherwise, `""` when no valid head was given or the read failed.
+# PR_BASE_SYNC_INHERITED_MARKED is set the same way for
+# `<!-- ai:final-ci-inherited:v1 pr=<n> head=<sha> base_run=<id> -->`.
 # API budget (§15): one `user` read and one paginated issue-comments read,
 # only on the overlap path. On the CI-wiring update path (issue #9993),
 # _pr_final_ci_wiring_note_seen read both once already for its hold marker;
@@ -2522,6 +2683,7 @@ _pr_base_sync_count()
 	PR_BASE_SYNC_FINAL_CI_COUNT=""
 	PR_BASE_SYNC_LOGIN=""
 	PR_BASE_SYNC_STALE_WORKFLOW_MARKED=""
+	PR_BASE_SYNC_INHERITED_MARKED=""
 	sync_login="$(gh_retry _safe_gh_jq user 2>/dev/null | jq -r 'if type == "object" then (.login // "") else "" end' 2>/dev/null | tail -n1)"
 	[[ "${sync_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || return 1
 	# Kept for the review sweep's base sync, which trusts only this login's
@@ -2560,6 +2722,18 @@ _pr_base_sync_count()
 			  | (.body // "") | select(type == "string") ] as $bodies
 			| any($bodies[]; contains($marker)) and (any($bodies[]; contains($failed)) | not)' 2>/dev/null | tail -n1)"
 		[[ "${PR_BASE_SYNC_STALE_WORKFLOW_MARKED}" =~ ^(true|false)$ ]] || PR_BASE_SYNC_STALE_WORKFLOW_MARKED="false"
+		# Inherited-failure marker for this head (a final run that failed only on
+		# tests the base's own red CI fails too; scripts/review_final_ci_failed.sh);
+		# same read, same trust rule, and a head already handed back counts as unmarked.
+		PR_BASE_SYNC_INHERITED_MARKED="$(printf '%s' "${sync_comments_json}" | jq -r \
+			--arg marker "<!-- ai:final-ci-inherited:v1 pr=${pr_number} head=${sync_stale_head} " \
+			--arg failed "<!-- ai:final-ci-failed:v1 pr=${pr_number} head=${sync_stale_head} -->" '
+			[ .[]? | if type == "array" then .[] else . end
+			  | select(type == "object")
+			  | select(((.user.type // "") == "Bot") or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+			  | (.body // "") | select(type == "string") ] as $bodies
+			| any($bodies[]; contains($marker)) and (any($bodies[]; contains($failed)) | not)' 2>/dev/null | tail -n1)"
+		[[ "${PR_BASE_SYNC_INHERITED_MARKED}" =~ ^(true|false)$ ]] || PR_BASE_SYNC_INHERITED_MARKED="false"
 	fi
 }
 
@@ -3119,7 +3293,12 @@ _pr_base_fresh_for_merge()
 					# Issue #10241 (G4): the gate unlabelled an orphan; no grant will come.
 					echo "  [merge-lease] PR #${pr_number}: its ai/issue-<n> source issue is closed as not planned, so the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}} is not granted to it; not updating the branch."
 				else
-					if [ "${MERGE_LEASE_REASON:-}" = "final_ci_pending" ]; then
+					if [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
+						# Issue #10612.
+						echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-this head}; not taking the merge lease. Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
+					elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_unknown" ]; then
+						echo "  [merge-lease] PR #${pr_number}: the .claude live-copy check could not run (${CLAUDE_LIVE_COPY_HOLD_REASON:-unknown}); not taking the merge lease this time. The next run checks again."
+					elif [ "${MERGE_LEASE_REASON:-}" = "final_ci_pending" ]; then
 						echo "  [merge-lease] PR #${pr_number}: waiting for its final CI on ${PR_BASE_FRESHNESS_HEAD_SHA:-this head} before taking the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}}; not updating the branch. This PR is labelled ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait} and is re-dispatched when the lease is granted to it."
 					else
 						echo "  [merge-lease] PR #${pr_number}: the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}} is held by or queued for PR #${MERGE_LEASE_BLOCKER:-?}; not updating the branch. This PR is labelled ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait} and is re-dispatched when the lease is granted to it."
@@ -3171,6 +3350,11 @@ _pr_base_fresh_for_merge()
 				if [ "${MERGE_LEASE_REASON:-}" = "holder_shares_paths" ] && declare -F _merge_lease_holder_row >/dev/null 2>&1 \
 					&& [ -n "$(_merge_lease_holder_row "${pr_number}")" ]; then
 					echo "  [merge-lease] PR #${pr_number}: this PR holds the merge lease but now changes a file that earlier holder PR #${MERGE_LEASE_BLOCKER:-?} changes; merging now would make its CI run stale. No wait label is added; the review sweep retries this PR."
+				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
+					# Issue #10888: no other PR holds the lease in this case.
+					echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-this head}}; not merging; a merge lease slot it held is given back unless the release is skipped (a MERGE_LEASE outcome=released line confirms it). Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
+				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_unknown" ]; then
+					echo "  [merge-lease] PR #${pr_number}: the .claude live-copy check could not run (${CLAUDE_LIVE_COPY_HOLD_REASON:-unknown}); not merging this time; a merge lease slot it held is given back unless the release is skipped (a MERGE_LEASE outcome=released line confirms it). Waiting under ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}; the merge-train tick checks again."
 				else
 					echo "  [merge-lease] PR #${pr_number}: PR #${MERGE_LEASE_BLOCKER:-?} holds the merge lease and changes a file this PR changes; merging now would make its CI run stale. Waiting under ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}."
 				fi
@@ -4055,16 +4239,13 @@ _pr_probe_repo_init()
 	return 0
 }
 
-_pr_merge_tree_probe()
+# 0 when merge-tree probes can run here (issue #10664: extracted from
+# _pr_merge_tree_probe so a caller can fetch into the probe repository
+# before probing). The first call decides once per process: a merge-tree
+# self-test in the cwd checkout, else the private probe repository outside a
+# checkout, else no.
+_pr_merge_tree_probe_ready()
 {
-	local own_sha="$1" other_sha="$2" probe_sha probe_out="" probe_rc=0
-	local -a probe_missing=() probe_depth=()
-	_PR_PROBE_RESULT="unknown"
-	_PR_PROBE_PATHS=""
-	_PR_PROBE_TREE=""
-	if ! [[ "${own_sha}" =~ ^[0-9a-f]{40}$ && "${other_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-		return 0
-	fi
 	if [ -z "${_PR_GIT_PROBE_OK}" ]; then
 		if git merge-tree --write-tree --name-only --no-messages HEAD HEAD >/dev/null 2>&1; then
 			_PR_GIT_PROBE_OK="yes"
@@ -4075,7 +4256,20 @@ _pr_merge_tree_probe()
 			_PR_GIT_PROBE_OK="no"
 		fi
 	fi
-	[ "${_PR_GIT_PROBE_OK}" = "yes" ] || return 0
+	[ "${_PR_GIT_PROBE_OK}" = "yes" ]
+}
+
+_pr_merge_tree_probe()
+{
+	local own_sha="$1" other_sha="$2" probe_sha probe_out="" probe_rc=0
+	local -a probe_missing=() probe_depth=()
+	_PR_PROBE_RESULT="unknown"
+	_PR_PROBE_PATHS=""
+	_PR_PROBE_TREE=""
+	if ! [[ "${own_sha}" =~ ^[0-9a-f]{40}$ && "${other_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		return 0
+	fi
+	_pr_merge_tree_probe_ready || return 0
 	for probe_sha in "${own_sha}" "${other_sha}"; do
 		if ! _pr_mt_git cat-file -e "${probe_sha}^{commit}" 2>/dev/null; then
 			[ "${_PR_PROBE_FETCHED_SHA[${probe_sha}]:-}" = "failed" ] && return 0
@@ -4272,7 +4466,12 @@ _merge_lease_split_soft()
 # git/refs; a concurrent create loses with "already exists").
 #
 # Order (who gets a free lease): MERGE_TRAIN_PRIORITY_LABELS on the PR first,
-# then the lowest PR number, the merge train's rule. The merge-train release
+# then the lowest PR number, the merge train's rule. Issue #10980: a
+# same-repository PR whose diff adds or changes a `changelog.d/*.md` fragment
+# whose first line is `<!-- changelog: security -->` ranks with the priority
+# group in the gate call and gets `ai:security` at its wait label (only while
+# `ai:security` is in MERGE_TRAIN_PRIORITY_LABELS; see
+# _merge_lease_security_priority_apply). The merge-train release
 # step (scripts/review_merge_train.sh, every poll tick and every PR close)
 # frees a lease whose holder closed or whose expiry passed, then reserves it
 # for the first waiter and re-dispatches that waiter's review.
@@ -4297,6 +4496,17 @@ _merge_lease_split_soft()
 # label POST. The holder's paths come from _pr_base_freshness's existing
 # files read (PR_BASE_FRESHNESS_PR_PATHS); a merge-mode check against a
 # holder reads the PR's files only when that cache is for another PR.
+# Issue #10980: the security-fragment scan reuses that same files read
+# (PR_BASE_FRESHNESS_SECURITY_FRAGMENT) and the gate's listing; a wait adds at
+# most one `pulls/<n>` read (only when the caller holds no listing row; §14
+# audit: the held and final-CI wait paths hold no labels for the PR) plus one
+# `ai:security` label POST, once per process, and only for a same-repository
+# PR whose security fragment was detected. A PR whose freshness check never
+# read its files (up to date) is scanned from the merge-mode gate's own paths
+# read (_merge_lease_security_files_prefetch, no extra call); elsewhere only
+# the review job reads it, at most once per PR per process through
+# gh_pr_cached_read (_merge_lease_security_fragment_fill; keyed without a head
+# SHA, so it can be one live files read), so a tick adds no files read.
 #
 # Log: `MERGE_LEASE pr=<n> base=<ref> mode=update|merge|tick outcome=<word>
 # reason=<token> holder=<n|-> blocker=<n|->`.
@@ -4561,6 +4771,8 @@ _merge_lease_skip_reason_is_soft()
 {
 	case "${1:-}" in
 		""|revoked_no_head_gate|revoked_no_head_gate_unparked|expired|revoked_idle) return 0 ;;
+		# Issue #10612: a failed `.claude` live-copy check never parks a head.
+		claude_live_copy_unknown|revoked_claude_live_copy_unknown) return 0 ;;
 	esac
 	return 1
 }
@@ -4579,14 +4791,14 @@ _merge_lease_skip_is_soft()
 _merge_lease_skips_hard()
 {
 	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:[0-9a-f]{40}(:[a-z][a-z_]{0,39})?$' || true; } \
-		| awk -F: 'NF == 3 && $3 != "revoked_no_head_gate" && $3 != "revoked_no_head_gate_unparked" && $3 != "expired" && $3 != "revoked_idle"'
+		| awk -F: 'NF == 3 && $3 != "revoked_no_head_gate" && $3 != "revoked_no_head_gate_unparked" && $3 != "expired" && $3 != "revoked_idle" && $3 != "claude_live_copy_unknown" && $3 != "revoked_claude_live_copy_unknown"'
 	return 0
 }
 
 _merge_lease_skips_soft()
 {
 	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:[0-9a-f]{40}(:[a-z][a-z_]{0,39})?$' || true; } \
-		| awk -F: 'NF == 2 || $3 == "revoked_no_head_gate" || $3 == "revoked_no_head_gate_unparked" || $3 == "expired" || $3 == "revoked_idle"'
+		| awk -F: 'NF == 2 || $3 == "revoked_no_head_gate" || $3 == "revoked_no_head_gate_unparked" || $3 == "expired" || $3 == "revoked_idle" || $3 == "claude_live_copy_unknown" || $3 == "revoked_claude_live_copy_unknown"'
 	return 0
 }
 
@@ -4677,6 +4889,7 @@ _merge_lease_read()
 	MERGE_LEASE_PATHS=""
 	MERGE_LEASE_UPDATED=0
 	MERGE_LEASE_SKIPS=""
+	MERGE_LEASE_REDISPATCHED=""
 	MERGE_LEASE_HOLDER_ROWS=""
 	MERGE_LEASE_HOLDER_ALL_ROWS=""
 	MERGE_LEASE_HOLDER_PATHS=""
@@ -4703,6 +4916,9 @@ _merge_lease_read()
 	# Phase 2 fields (optional; a record without them parses as before).
 	MERGE_LEASE_UPDATED="$(printf '%s\n' "${lease_message}" | sed -n 's/^updated=//p' | head -n1)"
 	MERGE_LEASE_SKIPS="$(_merge_lease_skips_normalize "$(printf '%s\n' "${lease_message}" | sed -n '/^paths:$/q; s/^skip=//p')")"
+	# Issue #10571: holder re-dispatch markers (optional; see
+	# _merge_lease_redispatch_block). Older readers ignore the line.
+	MERGE_LEASE_REDISPATCHED="$(_merge_lease_redispatched_normalize "$(printf '%s\n' "${lease_message}" | sed -n '/^paths:$/q; s/^redispatch=//p')")"
 	[[ "${MERGE_LEASE_UPDATED}" =~ ^[0-9]+$ ]] || MERGE_LEASE_UPDATED=0
 	[[ "${MERGE_LEASE_EXPIRES}" =~ ^[0-9]+$ ]] || MERGE_LEASE_EXPIRES=0
 	[[ "${MERGE_LEASE_ACQUIRED}" =~ ^[0-9]+$ ]] || MERGE_LEASE_ACQUIRED=0
@@ -4892,6 +5108,13 @@ _merge_lease_write()
 	fi
 	lease_skip_lines="$(_merge_lease_skip_block "${lease_skip_drop}")"
 	[ -z "${lease_skip_lines}" ] || lease_skip_block="${lease_skip_lines}"$'\n'
+	# Issue #10571: a held write keeps the holder's own re-dispatch markers
+	# (any head); a released write carries none.
+	if [ "${lease_state}" = "held" ] && [[ "${lease_pr}" =~ ^[1-9][0-9]*$ ]]; then
+		local lease_rd_lines=""
+		lease_rd_lines="$(_merge_lease_redispatch_block "${lease_pr}")"
+		[ -z "${lease_rd_lines}" ] || lease_skip_block+="${lease_rd_lines}"$'\n'
+	fi
 	lease_msg="merge-lease v1
 state=${lease_state}
 base=${lease_base}
@@ -4943,6 +5166,53 @@ _merge_lease_skip_block()
 		[ -z "${skip_keep}" ] || skip_lines="$(_merge_lease_skips_normalize "$(printf '%s\n%s\n' "${skip_lines}" "${skip_keep}")")"
 	done
 	[ -z "${skip_lines}" ] || printf '%s\n' "${skip_lines}" | sed 's/^/skip=/'
+}
+
+# Holder re-dispatch markers (issue #10571). The merge-lease tick
+# (_mt_merge_lease_tick_multi in scripts/review_merge_train.sh) re-dispatches
+# the review of a holder that no earlier holder blocks any more at most once
+# per (PR, head) per hold, and records that as a `redispatch=<pr>:<head>` line
+# after the `skip=` lines and before the `holder=` / `paths:` lines. Older
+# readers ignore the line (_merge_lease_parse_holders reads only `holder`
+# lines); an older writer drops it, which costs at most one extra dispatch.
+# A `redispatch=<pr>:waited` line marks a holder the tick saw share paths
+# with an earlier holder; the tick lists active runs only for such a holder
+# (or one whose blocker it released) and drops the line when it dispatches.
+# _merge_lease_redispatched_normalize <lines>: the valid `<pr>:<40-hex head>`
+# and `<pr>:waited` entries, duplicates collapsed to their last position, the
+# newest 20 kept. No API call.
+_merge_lease_redispatched_normalize()
+{
+	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:([0-9a-f]{40}|waited)$' || true; } \
+		| awk '{ line[NR] = $0; last[$0] = NR } END { for (i = 1; i <= NR; i++) if (last[line[i]] == i) print line[i] }' \
+		| tail -n 20
+	return 0
+}
+
+# _merge_lease_redispatch_block <pr|pr:head>...: the `redispatch=` lines of
+# the next write (no trailing newline; may be empty): only the
+# MERGE_LEASE_REDISPATCHED entries whose `<pr>` is a bare argument (a holder
+# row of that write; any head, because the row head is written before a
+# freshness-sync push and is not the PR head the marker names) or whose exact
+# `<pr>:<head>` is an argument. A marker lives only as long as that PR holds;
+# the dedupe stays per (PR, head) because the tick checks `<pr>:<PR head>`.
+# No API call.
+_merge_lease_redispatch_block()
+{
+	local rdb_lines rdb_line rdb_arg rdb_out=""
+	rdb_lines="$(_merge_lease_redispatched_normalize "${MERGE_LEASE_REDISPATCHED:-}")"
+	[ -n "${rdb_lines}" ] || return 0
+	while IFS= read -r rdb_line; do
+		[ -n "${rdb_line}" ] || continue
+		for rdb_arg in "$@"; do
+			if [ "${rdb_arg}" = "${rdb_line}" ] || [ "${rdb_arg}" = "${rdb_line%%:*}" ]; then
+				rdb_out+="redispatch=${rdb_line}"$'\n'
+				break
+			fi
+		done
+	done <<< "${rdb_lines}"
+	[ -z "${rdb_out}" ] || printf '%s' "${rdb_out}"
+	return 0
 }
 
 # _merge_lease_cas_commit <base> <message>: the compare-and-swap shared by
@@ -5020,7 +5290,8 @@ _merge_lease_write_holders()
 	local wh_base="$1" wh_rows wh_pr wh_head wh_exp wh_acq wh_upd wh_max_exp=0 wh_n=0 wh_max_paths wh_line
 	local wh_paths wh_union="" wh_union_star=0 wh_holder_lines="" wh_path_lines="" wh_skip_lines wh_skip_block="" wh_msg
 	local wh_p_pr="" wh_p_head="" wh_p_acq="" wh_p_upd="" wh_p_paths=""
-	local -a wh_drop=() wh_row_arr=()
+	local -a wh_drop=() wh_row_arr=() wh_rd_keep=()
+	local wh_rd_lines=""
 	wh_rows="$(printf '%s\n' "${2:-}" | sed '/^$/d')"
 	[ -n "${wh_rows}" ] || return 1
 	wh_max_paths="${MERGE_LEASE_MAX_PATHS:-200}"
@@ -5037,6 +5308,9 @@ _merge_lease_write_holders()
 		else
 			wh_drop+=("${wh_pr}")
 		fi
+		# Issue #10571: that holder's re-dispatch markers (any head: the row
+		# head predates a freshness-sync push, the marker is on the PR head).
+		wh_rd_keep+=("${wh_pr}")
 		[ "${wh_exp}" -le "${wh_max_exp}" ] || wh_max_exp="${wh_exp}"
 		wh_paths="$(_merge_lease_paths_record_form "$(_merge_lease_holder_paths "${wh_pr}")" "${wh_max_paths}")"
 		if [ "${wh_n}" -eq 1 ]; then
@@ -5059,6 +5333,9 @@ _merge_lease_write_holders()
 	done
 	wh_skip_lines="$(_merge_lease_skip_block "${wh_drop[@]}")"
 	[ -z "${wh_skip_lines}" ] || wh_skip_block="${wh_skip_lines}"$'\n'
+	# Issue #10571: the `redispatch=` lines follow the skip lines in both shapes.
+	wh_rd_lines="$(_merge_lease_redispatch_block ${wh_rd_keep[@]+"${wh_rd_keep[@]}"})"
+	[ -z "${wh_rd_lines}" ] || wh_skip_block+="${wh_rd_lines}"$'\n'
 	if [ "${wh_n}" -eq 1 ]; then
 		wh_msg="merge-lease v1
 state=held
@@ -5099,7 +5376,16 @@ _merge_lease_pr_paths()
 		printf '%s\n' "${PR_BASE_FRESHNESS_PR_PATHS}"
 		return 0
 	fi
-	lease_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lease_repo}/pulls/${lease_pr}/files?per_page=100" 2>/dev/null)" || return 1
+	# Issue #10980: the merge-mode gate may hold this PR's files JSON
+	# (_merge_lease_security_files_prefetch), read once for both the paths and
+	# the security-fragment scan; otherwise read it here as before. A prefetch
+	# whose read failed for this PR fails here too, without a second retried read.
+	[ "${_MERGE_LEASE_PR_FILES_FAILED_FOR:-}" != "${lease_pr}" ] || return 1
+	if [ -n "${_MERGE_LEASE_PR_FILES_JSON:-}" ] && [ "${_MERGE_LEASE_PR_FILES_JSON_FOR:-}" = "${lease_pr}" ]; then
+		lease_files_json="${_MERGE_LEASE_PR_FILES_JSON}"
+	else
+		lease_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lease_repo}/pulls/${lease_pr}/files?per_page=100" 2>/dev/null)" || return 1
+	fi
 	jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lease_files_json}" || return 1
 	# Phase 4 (Refs #9781): with the soft class on, a path holding CR/LF
 	# yields `*` (fail closed) instead of newline-split fragments that could
@@ -5113,6 +5399,612 @@ _merge_lease_pr_paths()
 		| if $soft_on != "" and any(.[]; (type != "string") or test("[\n\r]")) then "*" else .[] end' <<< "${lease_files_json}" 2>/dev/null
 }
 
+# ---------------------------------------------------------------------------
+# Issue #10612: pre-merge hold for a PR that leaves a `.claude/` live copy
+# behind its template.
+#
+# `_claude_live_copy_premerge_hold <check|apply> <pr> <head_sha> [<base_ref>]`
+# Returns 0 for clear, exempt, disabled or skipped; 1 for held; 2 for unknown
+# (a pull read, fetch or helper error: the caller keeps the PR off the merge
+# lease and never merges on it). `skipped` (reason paths_unavailable|
+# paths_unreadable) is the one fail-open case: the PR's file list could not be
+# read, which the lease's own path check already treats as fail-open
+# (pr_files_failed). Sets CLAUDE_LIVE_COPY_HOLD_OUTCOME (held|clear|exempt|
+# unknown|disabled|skipped), CLAUDE_LIVE_COPY_HOLD_REASON, CLAUDE_LIVE_COPY_HOLD_PATHS
+# (newline-separated paths under `.claude/`) and CLAUDE_LIVE_COPY_HOLD_INHERITED.
+# The drift and provenance rules are scripts/sync_claude_live_copies.py's
+# (`premerge-hold`: `is_pipeline_head_ref`, `is_foreign_head_repo`,
+# `pending_template_split`); only drift this PR causes holds it, drift
+# inherited from the base is only counted. In apply mode a held PR gets, once
+# per head: the trusted latch comment ending in
+# `<!-- ai:claude-live-copy-premerge-hold:v1 pr=<n> head=<sha> -->` (comment
+# first), then ai:needs-human, then auto-merge withdrawn when it is on, then
+# the operator-step entry `claude-live-copy-pr-<n>`. The poller's
+# release_head_bound_needs_human_latches removes the label once a later head
+# is clear. CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED=false|0|no|off turns the
+# hold off (no API call). Outside CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY
+# (default shubhodeep1/coding-workflows) the result is exempt with no API call.
+# API (§14): a PR's paths are read at most once per process
+# (_claude_live_copy_hold_pr_paths: the merge train's _MT_FILES_CACHE when the
+# train is loaded, else _merge_lease_pr_paths, which reuses the freshness
+# check's cache; both are reads the lease path already makes for a grant).
+# Nothing else for a PR that changes no `workflow-templates/.claude/` path;
+# otherwise one `pulls/<n>` read per PR head per process
+# (cached in _CLAUDE_LIVE_COPY_HOLD_CACHE) plus one git fetch (depth 200) into
+# a private bare repository removed after the call; the token rides through
+# _pr_mt_git_fetch's extraheader, never argv. Apply mode on a held head adds one
+# paginated comments read and up to four writes (auto-merge withdrawal first,
+# then comment, label, operator-step upsert). A head whose latch is already
+# present still withdraws auto-merge that is on and re-runs the keyed
+# operator-step upsert (1 identity read, 1 listing, 1 paginated comments read;
+# a write only when the entry is missing or differs), once per head per
+# process. Log: one
+# `CLAUDE_LIVE_COPY_PREMERGE_HOLD pr= head= mode= paths= inherited= outcome= reason=`
+# line on stderr per evaluation.
+declare -gA _CLAUDE_LIVE_COPY_HOLD_CACHE=()
+declare -gA _CLAUDE_LIVE_COPY_HOLD_APPLIED=()
+declare -gA _CLAUDE_LIVE_COPY_HOLD_PATHS_CACHE=()
+_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="${_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE:-check}"
+_CLAUDE_LIVE_COPY_HOLD_PATH_RE='^[A-Za-z0-9._/-]{1,200}$'
+
+_claude_live_copy_hold_enabled()
+{
+	case "$(printf '%s' "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+		false|0|no|off) return 1 ;;
+	esac
+	return 0
+}
+
+# `_claude_live_copy_hold_pr_paths <pr>`: the PR's changed paths into
+# _CLAUDE_LIVE_COPY_HOLD_PR_PATHS (newline-separated; `*` = unknown names);
+# returns 1 when they cannot be read. One read per PR per process.
+_claude_live_copy_hold_pr_paths()
+{
+	local cp_pr="$1" cp_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" cp_out=""
+	_CLAUDE_LIVE_COPY_HOLD_PR_PATHS=""
+	if [ -n "${_CLAUDE_LIVE_COPY_HOLD_PATHS_CACHE[${cp_pr}]+set}" ]; then
+		_CLAUDE_LIVE_COPY_HOLD_PR_PATHS="${_CLAUDE_LIVE_COPY_HOLD_PATHS_CACHE[${cp_pr}]}"
+		return 0
+	fi
+	if declare -F _mt_pr_files_into >/dev/null 2>&1 && [ -n "${MT_REPO:-}" ] && [ "${MT_REPO}" = "${cp_repo}" ]; then
+		_mt_pr_files_into cp_out "${cp_pr}" || return 1
+	else
+		cp_out="$(_merge_lease_pr_paths "${cp_pr}" 2>/dev/null)" || return 1
+	fi
+	_CLAUDE_LIVE_COPY_HOLD_PATHS_CACHE[${cp_pr}]="${cp_out}"
+	_CLAUDE_LIVE_COPY_HOLD_PR_PATHS="${cp_out}"
+	return 0
+}
+
+_claude_live_copy_hold_log()
+{
+	echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=$1 head=${2:0:12} mode=$3 paths=$4 inherited=$5 outcome=$6 reason=$7" >&2
+}
+
+# `_claude_live_copy_hold_eval <pr> <head> <base_ref> <head_ref> <head_repo>
+# [<author_login> <author_type> <author_association>]`:
+# fetch the PR head and base into a private bare repository and run the
+# premerge-hold helper. Sets the CLAUDE_LIVE_COPY_HOLD_* variables; returns
+# as _claude_live_copy_premerge_hold. The repository is removed on return.
+# When the depth-200 histories do not meet (helper reason
+# merge_base_unavailable), both refs are fetched once more at depth 2000 and
+# the helper runs a second time, so a PR far behind its base is not stuck at
+# unknown. The same re-fetch runs when the helper's provenance count reached
+# the shallow boundary (held, reason provenance_history_shallow).
+_claude_live_copy_hold_eval()
+{
+	local ce_pr="$1" ce_head="$2" ce_base="$3" ce_head_ref="$4" ce_head_repo="$5"
+	local ce_author_login="${6:-}" ce_author_type="${7:-}" ce_author_association="${8:-}" ce_title="${9:-}" ce_attempt
+	local ce_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ce_server="${GITHUB_SERVER_URL:-https://github.com}"
+	local ce_script ce_dir="" ce_fetched="" ce_base_sha="" ce_json="" ce_rc=0 ce_outcome ce_reason ce_path
+	ce_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/sync_claude_live_copies.py"
+	if [ ! -f "${ce_script}" ] || [ -L "${ce_script}" ] || ! grep -q 'premerge-hold' "${ce_script}" 2>/dev/null; then
+		CLAUDE_LIVE_COPY_HOLD_REASON="helper_unavailable"
+		return 2
+	fi
+	if ! [[ "${ce_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${ce_repo}" == *..* ]]; then
+		CLAUDE_LIVE_COPY_HOLD_REASON="invalid_repository"
+		return 2
+	fi
+	if ! git check-ref-format --branch "${ce_base}" >/dev/null 2>&1 || [[ "${ce_base}" == -* ]]; then
+		CLAUDE_LIVE_COPY_HOLD_REASON="invalid_base"
+		return 2
+	fi
+	# Issue #10888: the three init steps run one at a time so a
+	# probe_init_failed names its failing stage, exit code and error text
+	# (CLAUDE_LIVE_COPY_HOLD_PROBE_*; _claude_live_copy_premerge_hold prints
+	# them). None of the three commands takes a token.
+	local ce_init_out="" ce_init_rc=0 ce_init_stage=""
+	ce_init_out="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-hold.XXXXXX" 2>&1)" || ce_init_rc=$?
+	if [ "${ce_init_rc}" -eq 0 ] && [ -n "${ce_init_out}" ] && [ -d "${ce_init_out}" ]; then
+		ce_dir="${ce_init_out}"
+		ce_init_out="$(git init -q --bare "${ce_dir}" 2>&1 >/dev/null)" || ce_init_rc=$?
+		if [ "${ce_init_rc}" -ne 0 ]; then
+			ce_init_stage="init"
+		else
+			ce_init_out="$(git --git-dir="${ce_dir}" remote add origin "${ce_server%/}/${ce_repo}.git" 2>&1 >/dev/null)" || ce_init_rc=$?
+			[ "${ce_init_rc}" -eq 0 ] || ce_init_stage="remote_add"
+		fi
+	else
+		ce_init_stage="mktemp"
+		[ "${ce_init_rc}" -ne 0 ] || ce_init_rc=1
+	fi
+	if [ -n "${ce_init_stage}" ]; then
+		[ -n "${ce_dir}" ] && rm -rf -- "${ce_dir}"
+		CLAUDE_LIVE_COPY_HOLD_REASON="probe_init_failed"
+		CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE="${ce_init_stage}"
+		CLAUDE_LIVE_COPY_HOLD_PROBE_RC="${ce_init_rc}"
+		# One line (CR/LF become spaces), URL userinfo redacted, at most 300 bytes.
+		CLAUDE_LIVE_COPY_HOLD_PROBE_ERR="$(printf '%s' "${ce_init_out}" | tr '\r\n' '  ' | sed -E 's#://[^/@ ]*@#://***@#g' | head -c 300)" || true
+		return 2
+	fi
+	# Call-scoped: _pr_mt_git_fetch fetches into this repository only.
+	local _PR_PROBE_GIT_DIR="${ce_dir}"
+	if ! _pr_mt_git_fetch 120 --quiet --no-tags --no-write-fetch-head --depth=200 origin \
+		"+refs/pull/${ce_pr}/head:refs/claude-live-copy-hold/head" \
+		"+refs/heads/${ce_base}:refs/claude-live-copy-hold/base" >/dev/null 2>&1; then
+		rm -rf -- "${ce_dir}"
+		CLAUDE_LIVE_COPY_HOLD_REASON="fetch_failed"
+		return 2
+	fi
+	ce_fetched="$(git --git-dir="${ce_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-hold/head^{commit}' 2>/dev/null || true)"
+	ce_base_sha="$(git --git-dir="${ce_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-hold/base^{commit}' 2>/dev/null || true)"
+	if [ "${ce_fetched}" != "${ce_head}" ]; then
+		rm -rf -- "${ce_dir}"
+		CLAUDE_LIVE_COPY_HOLD_REASON="head_moved"
+		return 2
+	fi
+	if ! [[ "${ce_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		rm -rf -- "${ce_dir}"
+		CLAUDE_LIVE_COPY_HOLD_REASON="base_unavailable"
+		return 2
+	fi
+	for ce_attempt in 1 2; do
+		ce_rc=0
+		# Only stdout (the JSON line) is captured; the helper's stderr, its
+		# contractual `CLAUDE_LIVE_SYNC premerge_hold ...` line, reaches the job log.
+		ce_json="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY PYTHONDONTWRITEBYTECODE=1 \
+			timeout 120 python3 "${ce_script}" premerge-hold --git-dir "${ce_dir}" --base "${ce_base_sha}" --head "${ce_head}" \
+			--head-ref "${ce_head_ref}" --head-repo "${ce_head_repo}" --repository "${ce_repo}" \
+			--author-login "${ce_author_login}" --author-type "${ce_author_type}" --author-association "${ce_author_association}" \
+			--title="${ce_title}")" || ce_rc=$?
+		[ "${ce_attempt}" = "1" ] || break
+		# Issue #10612: also when the provenance count ran into the shallow
+		# boundary (held, reason provenance_history_shallow).
+		case "$(jq -r 'if type == "object" then (.reason // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)" in
+			merge_base_unavailable|provenance_history_shallow) ;;
+			*) break ;;
+		esac
+		# One bounded deeper fetch; a failure keeps the first result.
+		_pr_mt_git_fetch 180 --quiet --no-tags --no-write-fetch-head --depth=2000 origin \
+			"+refs/pull/${ce_pr}/head:refs/claude-live-copy-hold/head" \
+			"+refs/heads/${ce_base}:refs/claude-live-copy-hold/base" >/dev/null 2>&1 || break
+		ce_fetched="$(git --git-dir="${ce_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-hold/head^{commit}' 2>/dev/null || true)"
+		ce_base_sha="$(git --git-dir="${ce_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-hold/base^{commit}' 2>/dev/null || true)"
+		if [ "${ce_fetched}" != "${ce_head}" ]; then
+			rm -rf -- "${ce_dir}"
+			CLAUDE_LIVE_COPY_HOLD_REASON="head_moved"
+			return 2
+		fi
+		if ! [[ "${ce_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+			rm -rf -- "${ce_dir}"
+			CLAUDE_LIVE_COPY_HOLD_REASON="base_unavailable"
+			return 2
+		fi
+	done
+	rm -rf -- "${ce_dir}"
+	ce_outcome="$(jq -r 'if type == "object" then (.outcome // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)"
+	ce_reason="$(jq -r 'if type == "object" then (.reason // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)"
+	[[ "${ce_reason}" =~ ^[A-Za-z0-9_]{1,64}$ ]] || ce_reason="unparsed"
+	CLAUDE_LIVE_COPY_HOLD_INHERITED="$(jq -r 'if type == "object" and (.inherited | type) == "number" then .inherited else 0 end' <<< "${ce_json}" 2>/dev/null || echo 0)"
+	[[ "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" =~ ^[0-9]+$ ]] || CLAUDE_LIVE_COPY_HOLD_INHERITED=0
+	if [ "${ce_rc}" -ne 0 ] || [ "${ce_outcome}" = "error" ]; then
+		CLAUDE_LIVE_COPY_HOLD_REASON="helper_${ce_reason}"
+		return 2
+	fi
+	case "${ce_outcome}" in
+		clear|exempt)
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="${ce_outcome}"
+			CLAUDE_LIVE_COPY_HOLD_REASON="${ce_reason}"
+			return 0
+			;;
+		held)
+			CLAUDE_LIVE_COPY_HOLD_PATHS="$(jq -r '(.paths // []) | if type == "array" then .[] else empty end | select(type == "string")' <<< "${ce_json}" 2>/dev/null || true)"
+			if [ -z "${CLAUDE_LIVE_COPY_HOLD_PATHS}" ]; then
+				CLAUDE_LIVE_COPY_HOLD_REASON="helper_no_paths"
+				return 2
+			fi
+			# Same pattern as the helper: these paths reach comments and logs.
+			while IFS= read -r ce_path; do
+				if ! [[ "${ce_path}" =~ ${_CLAUDE_LIVE_COPY_HOLD_PATH_RE} ]] || [[ "${ce_path}" == *..* ]]; then
+					CLAUDE_LIVE_COPY_HOLD_PATHS=""
+					CLAUDE_LIVE_COPY_HOLD_REASON="unsafe_path"
+					return 2
+				fi
+			done <<< "${CLAUDE_LIVE_COPY_HOLD_PATHS}"
+			# Held paths the helper left out of its capped list (named only as a count).
+			CLAUDE_LIVE_COPY_HOLD_OMITTED="$(jq -r 'if type == "object" and (.omitted | type) == "number" then .omitted else 0 end' <<< "${ce_json}" 2>/dev/null || echo 0)"
+			[[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" =~ ^[0-9]+$ ]] || CLAUDE_LIVE_COPY_HOLD_OMITTED=0
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="held"
+			CLAUDE_LIVE_COPY_HOLD_REASON="${ce_reason}"
+			return 1
+			;;
+	esac
+	CLAUDE_LIVE_COPY_HOLD_REASON="helper_unparsed"
+	return 2
+}
+
+# `_claude_live_copy_premerge_hold_apply <pr> <head> <auto_merge> <labels_csv>`:
+# the visible hold for a held head, at most once per head (a trusted comment
+# carrying this head's marker means it is already applied). Best-effort after
+# the comment: a failed comment adds no label (comment first, so the latch
+# release can bind the label to it) and the next tick retries.
+_claude_live_copy_premerge_hold_apply()
+{
+	local ca_pr="$1" ca_head="$2" ca_auto_merge="$3" ca_labels="$4"
+	local ca_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ca_comments ca_marker ca_body ca_path ca_lines="" ca_count=0
+	local ca_lib_dir ca_steps_file ca_step_script ca_outcome="applied" ca_reason="latch_posted"
+	ca_marker="<!-- ai:claude-live-copy-premerge-hold:v1 pr=${ca_pr} head=${ca_head} -->"
+	# Auto-merge first, before any read that can fail: GitHub auto-merge never
+	# passes through the merge lease or the final-CI resume, so a tick whose
+	# comments read or comment post fails must still withdraw it (from this
+	# call's pulls/<n> read, no extra read).
+	if [ "${ca_auto_merge}" = "true" ]; then
+		gh_retry gh pr merge "${ca_pr}" --repo "${ca_repo}" --disable-auto >/dev/null 2>&1 \
+			|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=auto_merge_withdraw_failed"
+	fi
+	# The read is captured before jq: piped straight into `jq -s`, a failed
+	# read (without pipefail) would look like an empty list and post the
+	# latch comment again.
+	if ! ca_comments="$(gh_retry gh api --paginate "repos/${ca_repo}/issues/${ca_pr}/comments?per_page=100" 2>/dev/null)" \
+		|| ! ca_comments="$(jq -s 'add // []' <<< "${ca_comments}" 2>/dev/null)" \
+		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${ca_comments}"; then
+		echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply outcome=apply_skipped reason=comments_unavailable" >&2
+		return 1
+	fi
+	if jq -e --arg m "${ca_marker}" 'any(.[]; type == "object"
+		and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
+		and ((.body // "") | contains($m)))' >/dev/null 2>&1 <<< "${ca_comments}"; then
+		# The comment alone does not prove the rest landed. Auto-merge was
+		# withdrawn above, and the keyed operator-step upsert below runs again
+		# (it writes only when the entry text differs). A missing
+		# ai:needs-human is not re-added here: a label added later than 30
+		# minutes after the comment would not bind to the latch, so the poller
+		# could never release it; the lease and final-CI checks hold the PR
+		# without the label.
+		ca_outcome="already_applied"
+		ca_reason="latch_present"
+	fi
+	while IFS= read -r ca_path; do
+		[ -n "${ca_path}" ] || continue
+		ca_lines+="- copy \`workflow-templates/.claude/${ca_path}\` to \`.claude/${ca_path}\` on this PR branch after review"$'\n'
+		ca_count=$((ca_count + 1))
+	done <<< "${CLAUDE_LIVE_COPY_HOLD_PATHS}"
+	if [[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}" =~ ^[1-9][0-9]*$ ]]; then
+		ca_lines+="- and ${CLAUDE_LIVE_COPY_HOLD_OMITTED} more paths not listed here (this comment names at most ${ca_count}): copy every \`workflow-templates/.claude/\` file that differs from its \`.claude/\` live copy on this PR branch after review"$'\n'
+	fi
+	# First apply on this head: the latch comment, then the label.
+	if [ "${ca_outcome}" = "applied" ]; then
+	ca_body="**\`.claude\` live copy behind its template: merge held**
+
+This PR changes \`workflow-templates/.claude/\` files on head \`${ca_head:0:12}\` but leaves their live copies under \`.claude/\` different. The pipeline's editors cannot write \`.claude/**\`, and after a merge the post-merge sync holds this copy for a person, so \`main\` would fail \`tests/test_claude_template_live_parity.py\` until then. The merge lease is not granted and \`ai:needs-human\` is set until the live copies match on this branch:
+
+${ca_lines}
+Push the copies as a new head; once the live copies match, the poller removes \`ai:needs-human\` and the merge path resumes on its own. Repo variable \`CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED=false\` turns this hold off.
+
+${ca_marker}"
+	if ! gh_retry gh api "repos/${ca_repo}/issues/${ca_pr}/comments" -f body="${ca_body}" >/dev/null 2>&1; then
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply outcome=apply_failed reason=comment_failed (the PR stays off the merge lease; the next tick retries)"
+		return 1
+	fi
+	if ! printf ',%s,' "${ca_labels}" | grep -Fq ',ai:needs-human,'; then
+		declare -F ensure_label_exists >/dev/null 2>&1 && { ensure_label_exists "ai:needs-human" "${ca_repo}" >/dev/null 2>&1 || true; }
+		gh_retry gh issue edit "${ca_pr}" --repo "${ca_repo}" --add-label "ai:needs-human" >/dev/null 2>&1 \
+			|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=label_failed (the PR stays off the merge lease)"
+	fi
+	fi
+	ca_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+	ca_step_script="${ca_lib_dir}/operator_step_issue.py"
+	if [ -f "${ca_step_script}" ] && [ ! -L "${ca_step_script}" ] && ca_steps_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-steps.XXXXXX" 2>/dev/null)"; then
+		# One step per path; operator_step_issue.py takes at most 20 steps, so
+		# the 20th step names every further listed path and counts the held
+		# paths the helper left out of its list (CLAUDE_LIVE_COPY_HOLD_OMITTED).
+		# The count comes first: operator_step_issue.py cuts a field at 2000
+		# characters, which may shorten the path list but not the count.
+		local ca_omitted="${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}"
+		[[ "${ca_omitted}" =~ ^(0|[1-9][0-9]{0,8})$ ]] || ca_omitted=0
+		printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | jq -R -s --arg pr "${ca_pr}" --argjson omitted "${ca_omitted}" '
+			[split("\n")[] | select(length > 0)] as $p
+			| ($p[19:]) as $rest
+			| ([$p[0:19][] | {title: ("Copy .claude/" + . + " on PR #" + $pr),
+				instructions: ("copy `workflow-templates/.claude/" + . + "` to `.claude/" + . + "` on this PR branch after review")}])
+			+ (if (($p | length) + $omitted) > 19 then [{title: ("Copy " + (($rest | length) + $omitted | tostring) + " more .claude live copies on PR #" + $pr),
+				instructions: ((if $omitted > 0 then "And " + ($omitted | tostring) + " more paths the hold comment on PR #" + $pr + " counts but does not name: copy every `workflow-templates/.claude/` file that differs from its `.claude/` live copy on that branch after review." else "" end)
+					+ (if ($rest | length) > 0 then (if $omitted > 0 then " " else "" end) + "copy `workflow-templates/.claude/<path>` to `.claude/<path>` on this PR branch after review for each of: " + ($rest | map("`" + . + "`") | join(", ")) + "." else "" end))}] else [] end)' \
+			> "${ca_steps_file}" 2>/dev/null
+		if ! PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${ca_step_script}" upsert --repo "${ca_repo}" --key "claude-live-copy-pr-${ca_pr}" \
+			--source "PR #${ca_pr}: .claude live copies behind their templates" --steps-file "${ca_steps_file}" >/dev/null 2>&1; then
+			echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=operator_step_failed (the hold comment on the PR carries the same steps)"
+		fi
+		rm -f -- "${ca_steps_file}"
+	else
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=operator_step_failed reason=steps_unavailable (the hold comment on the PR carries the same steps)"
+	fi
+	echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply paths=${ca_count} outcome=${ca_outcome} reason=${ca_reason}" >&2
+	return 0
+}
+
+_claude_live_copy_premerge_hold()
+{
+	local ch_mode="${1:-check}" ch_pr="${2:-}" ch_head="${3:-}" ch_base="${4:-}"
+	local ch_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ch_key ch_paths ch_pull ch_rc=0 ch_count=0
+	local ch_head_ref="" ch_head_repo="" ch_auto_merge="false" ch_labels="" ch_cached
+	CLAUDE_LIVE_COPY_HOLD_OUTCOME=""
+	CLAUDE_LIVE_COPY_HOLD_REASON=""
+	CLAUDE_LIVE_COPY_HOLD_PATHS=""
+	CLAUDE_LIVE_COPY_HOLD_INHERITED=0
+	CLAUDE_LIVE_COPY_HOLD_OMITTED=0
+	CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE=""
+	CLAUDE_LIVE_COPY_HOLD_PROBE_RC=""
+	CLAUDE_LIVE_COPY_HOLD_PROBE_ERR=""
+	[ "${ch_mode}" = "apply" ] || ch_mode="check"
+	if ! _claude_live_copy_hold_enabled; then
+		CLAUDE_LIVE_COPY_HOLD_OUTCOME="disabled"
+		CLAUDE_LIVE_COPY_HOLD_REASON="switch_off"
+		_claude_live_copy_hold_log "${ch_pr:-?}" "${ch_head:-?}" "${ch_mode}" 0 0 disabled switch_off
+		return 0
+	fi
+	if ! [[ "${ch_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${ch_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+		CLAUDE_LIVE_COPY_HOLD_REASON="invalid_input"
+		_claude_live_copy_hold_log "${ch_pr:-?}" "${ch_head:-?}" "${ch_mode}" 0 0 unknown invalid_input
+		return 2
+	fi
+	# Only the repository whose post-merge sync (sync-claude-live-copies.yml,
+	# not shipped to consumers) holds the copy-back can go red this way, so
+	# every other repository is exempt before any API read (§14).
+	# CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY (default
+	# shubhodeep1/coding-workflows; `*` = every repository) names it.
+	if [ "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}" != "*" ] \
+		&& [ "$(printf '%s' "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${ch_repo}" | tr '[:upper:]' '[:lower:]')" ]; then
+		CLAUDE_LIVE_COPY_HOLD_OUTCOME="exempt"
+		CLAUDE_LIVE_COPY_HOLD_REASON="not_sync_repository"
+		_claude_live_copy_hold_log "${ch_pr:-?}" "${ch_head:-?}" "${ch_mode}" 0 0 exempt not_sync_repository
+		return 0
+	fi
+	ch_key="${ch_pr}:${ch_head}"
+	if [ -n "${_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]+set}" ]; then
+		ch_cached="${_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]}"
+		ch_rc="$(jq -r '.rc' <<< "${ch_cached}")"
+		CLAUDE_LIVE_COPY_HOLD_OUTCOME="$(jq -r '.outcome' <<< "${ch_cached}")"
+		CLAUDE_LIVE_COPY_HOLD_REASON="$(jq -r '.reason' <<< "${ch_cached}")"
+		CLAUDE_LIVE_COPY_HOLD_PATHS="$(jq -r '.paths' <<< "${ch_cached}")"
+		CLAUDE_LIVE_COPY_HOLD_INHERITED="$(jq -r '.inherited' <<< "${ch_cached}")"
+		CLAUDE_LIVE_COPY_HOLD_OMITTED="$(jq -r '.omitted // "0"' <<< "${ch_cached}")"
+		ch_auto_merge="$(jq -r '.auto_merge' <<< "${ch_cached}")"
+		ch_labels="$(jq -r '.labels' <<< "${ch_cached}")"
+	else
+		if ! _claude_live_copy_hold_pr_paths "${ch_pr}" || [ "${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" = "*" ]; then
+			# The file list is the lease's own read, which fails open
+			# (pr_files_failed; a `*` list of unreadable names is a shared-path
+			# wait there): without it the hold cannot tell a template PR from
+			# any other, and failing closed would hold every PR (consumer
+			# repositories included) on one API error. The post-merge sync and
+			# the next call still check it. Not cached, so the next call retries.
+			ch_rc=0
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="skipped"
+			CLAUDE_LIVE_COPY_HOLD_REASON="paths_unavailable"
+			[ "${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" = "*" ] && CLAUDE_LIVE_COPY_HOLD_REASON="paths_unreadable"
+			_claude_live_copy_hold_log "${ch_pr}" "${ch_head}" "${ch_mode}" 0 0 skipped "${CLAUDE_LIVE_COPY_HOLD_REASON}"
+			return 0
+		elif ch_paths="${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" && ! grep -q '^workflow-templates/\.claude/' <<< "${ch_paths}"; then
+			# Consumer repositories (no template tree) always stop here.
+			ch_rc=0
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="clear"
+			CLAUDE_LIVE_COPY_HOLD_REASON="no_template_change"
+		elif ! ch_pull="$(gh_retry _safe_gh_jq "repos/${ch_repo}/pulls/${ch_pr}" 2>/dev/null)" \
+			|| ! ch_pull="$(jq -c 'if type == "object" then {state: (.state // ""), head: (.head.sha // ""), ref: (.head.ref // ""),
+				head_repo: (.head.repo.full_name // ""), base: (.base.ref // ""), auto_merge: (.auto_merge != null),
+				user_login: (.user.login // ""), user_type: (.user.type // ""), author_association: (.author_association // ""),
+				title: (.title // "" | if type == "string" then . else "" end),
+				labels: ([.labels[]? | if type == "object" then (.name // "") else . end] | join(","))} else error("not an object") end' <<< "${ch_pull}" 2>/dev/null)"; then
+			ch_rc=2
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+			CLAUDE_LIVE_COPY_HOLD_REASON="pull_unavailable"
+		elif [ "$(jq -r '.state' <<< "${ch_pull}")" != "open" ]; then
+			ch_rc=2
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+			CLAUDE_LIVE_COPY_HOLD_REASON="pull_not_open"
+		elif [ "$(jq -r '.head' <<< "${ch_pull}")" != "${ch_head}" ]; then
+			ch_rc=2
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+			CLAUDE_LIVE_COPY_HOLD_REASON="head_moved"
+		else
+			ch_head_ref="$(jq -r '.ref' <<< "${ch_pull}")"
+			ch_head_repo="$(jq -r '.head_repo' <<< "${ch_pull}")"
+			ch_auto_merge="$(jq -r '.auto_merge' <<< "${ch_pull}")"
+			ch_labels="$(jq -r '.labels' <<< "${ch_pull}")"
+			# The PR's own base wins over the caller's (a retargeted PR).
+			ch_base="$(jq -r '.base' <<< "${ch_pull}")"
+			_claude_live_copy_hold_eval "${ch_pr}" "${ch_head}" "${ch_base}" "${ch_head_ref}" "${ch_head_repo}" \
+				"$(jq -r '.user_login' <<< "${ch_pull}")" "$(jq -r '.user_type' <<< "${ch_pull}")" "$(jq -r '.author_association' <<< "${ch_pull}")" \
+				"$(jq -r '.title' <<< "${ch_pull}")" || ch_rc=$?
+			[ "${ch_rc}" -eq 2 ] && CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+		fi
+		_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -cn --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
+			--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg paths "${CLAUDE_LIVE_COPY_HOLD_PATHS}" \
+			--arg inherited "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" --arg auto_merge "${ch_auto_merge}" --arg labels "${ch_labels}" \
+			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" \
+			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted}')"
+	fi
+	[ -n "${CLAUDE_LIVE_COPY_HOLD_PATHS}" ] && ch_count="$(printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | grep -c .)"
+	# paths= counts every held path, including those left out of the list.
+	[[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" =~ ^[0-9]+$ ]] && ch_count=$((ch_count + CLAUDE_LIVE_COPY_HOLD_OMITTED))
+	_claude_live_copy_hold_log "${ch_pr}" "${ch_head}" "${ch_mode}" "${ch_count}" "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" \
+		"${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" "${CLAUDE_LIVE_COPY_HOLD_REASON}"
+	# Issue #10888: a probe_init_failed names its failing stage (err= last:
+	# it may hold spaces). Set only by a fresh eval, so once per pr:head.
+	if [ -n "${CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE}" ]; then
+		echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD_PROBE pr=${ch_pr} stage=${CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE} rc=${CLAUDE_LIVE_COPY_HOLD_PROBE_RC:-?} err=${CLAUDE_LIVE_COPY_HOLD_PROBE_ERR}" >&2
+	fi
+	if [ "${ch_rc}" = "1" ] && [ "${ch_mode}" = "apply" ] && [ -z "${_CLAUDE_LIVE_COPY_HOLD_APPLIED[${ch_key}]+set}" ]; then
+		if _claude_live_copy_premerge_hold_apply "${ch_pr}" "${ch_head}" "${ch_auto_merge}" "${ch_labels}"; then
+			_CLAUDE_LIVE_COPY_HOLD_APPLIED[${ch_key}]=1
+		fi
+	fi
+	return "${ch_rc}"
+}
+
+# --- Merge-mode soft probe: holder's current head and base drift (#10664) ---
+#
+# On 2026-12-04 holder #10631 waited holder_shares_paths on #10252 for 49
+# minutes although they shared only README.md (soft): the probe merged
+# #10631's head with #10252's row head from acquisition, whose older base
+# made merge-tree combine three hard paths that `main` had changed since
+# and only #10252 edits. These helpers make the soft probe use the holder's
+# current head and drop such base-drift paths. No REST or GraphQL call:
+# each holder costs at most one git fetch of refs/pull/<n>/head per process,
+# each base one fetch of its tip, both through _pr_mt_git_fetch (token as an
+# extraheader, never argv). Scratch refs live under refs/merge-lease-probe/
+# only for the call and are deleted after reading.
+
+# Fetch depth rule of _pr_merge_tree_probe: --depth=200 in the private
+# probe repository or an already-shallow checkout, else full.
+_merge_lease_probe_depth_args()
+{
+	_MERGE_LEASE_PROBE_DEPTH_ARGS=()
+	if [ -n "${_PR_PROBE_GIT_DIR}" ] || [ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+		_MERGE_LEASE_PROBE_DEPTH_ARGS=(--depth=200)
+	fi
+}
+
+# `_merge_lease_probe_fetch_ref <src_ref> <scratch_ref>`: fetch one ref from
+# origin into a scratch ref, print nothing, set _MERGE_LEASE_PROBE_FETCHED_SHA
+# to its commit (40-hex) or empty, and delete the scratch ref.
+_merge_lease_probe_fetch_ref()
+{
+	local probe_src="$1" probe_dst="$2" probe_got=""
+	_MERGE_LEASE_PROBE_FETCHED_SHA=""
+	_merge_lease_probe_depth_args
+	if _pr_mt_git_fetch 120 --no-tags --quiet --no-write-fetch-head \
+		${_MERGE_LEASE_PROBE_DEPTH_ARGS[@]+"${_MERGE_LEASE_PROBE_DEPTH_ARGS[@]}"} \
+		origin "+${probe_src}:${probe_dst}" >/dev/null 2>&1; then
+		probe_got="$(_pr_mt_git rev-parse --verify --quiet "${probe_dst}^{commit}" 2>/dev/null || true)"
+	fi
+	_pr_mt_git update-ref -d "${probe_dst}" >/dev/null 2>&1 || true
+	[[ "${probe_got}" =~ ^[0-9a-f]{40}$ ]] && _MERGE_LEASE_PROBE_FETCHED_SHA="${probe_got}"
+	return 0
+}
+
+# `_merge_lease_holder_current_head <holder_pr> <row_head>`: sets
+# _MERGE_LEASE_HOLDER_HEAD_RESULT to the holder's current PR head
+# (refs/pull/<n>/head), or to <row_head> when the number is not a positive
+# integer, no probe can run, or the fetch fails, times out or gives no
+# 40-hex commit (fail open: today's row-head behaviour). Cached per holder
+# and row head per process, failures included, so a refreshed lease row
+# head starts a new fetch. A global, not stdout: a command
+# substitution would lose the cache and the probe repository.
+declare -gA _MERGE_LEASE_HOLDER_HEAD_CACHE=()
+_MERGE_LEASE_HOLDER_HEAD_RESULT=""
+_merge_lease_holder_current_head()
+{
+	local head_pr="${1:-}" head_row="${2:-}" head_cached head_key
+	_MERGE_LEASE_HOLDER_HEAD_RESULT="${head_row}"
+	[[ "${head_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	head_key="${head_pr}:${head_row}"
+	head_cached="${_MERGE_LEASE_HOLDER_HEAD_CACHE[${head_key}]:-}"
+	if [ -z "${head_cached}" ]; then
+		_pr_merge_tree_probe_ready || return 0
+		_merge_lease_probe_fetch_ref "refs/pull/${head_pr}/head" "refs/merge-lease-probe/holder-${head_pr}"
+		head_cached="${_MERGE_LEASE_PROBE_FETCHED_SHA:-failed}"
+		_MERGE_LEASE_HOLDER_HEAD_CACHE[${head_key}]="${head_cached}"
+	fi
+	[[ "${head_cached}" =~ ^[0-9a-f]{40}$ ]] && _MERGE_LEASE_HOLDER_HEAD_RESULT="${head_cached}"
+	return 0
+}
+
+# `_merge_lease_base_tip <base>`: sets _MERGE_LEASE_BASE_TIP_RESULT to the
+# base branch tip fetched from origin, or empty (the drift filter then
+# cannot decide and drops nothing: fail closed). Cached per base per process.
+declare -gA _MERGE_LEASE_BASE_TIP_CACHE=()
+_MERGE_LEASE_BASE_TIP_RESULT=""
+_merge_lease_base_tip()
+{
+	local tip_base="${1:-}" tip_cached
+	_MERGE_LEASE_BASE_TIP_RESULT=""
+	[ -n "${tip_base}" ] && [[ "${tip_base}" != -* ]] || return 0
+	_merge_lease_valid_base "${tip_base}" || return 0
+	git check-ref-format "refs/heads/${tip_base}" >/dev/null 2>&1 || return 0
+	tip_cached="${_MERGE_LEASE_BASE_TIP_CACHE[${tip_base}]:-}"
+	if [ -z "${tip_cached}" ]; then
+		_pr_merge_tree_probe_ready || return 0
+		_merge_lease_probe_fetch_ref "refs/heads/${tip_base}" "refs/merge-lease-probe/base/${tip_base}"
+		tip_cached="${_MERGE_LEASE_PROBE_FETCHED_SHA:-failed}"
+		_MERGE_LEASE_BASE_TIP_CACHE[${tip_base}]="${tip_cached}"
+	fi
+	[[ "${tip_cached}" =~ ^[0-9a-f]{40}$ ]] && _MERGE_LEASE_BASE_TIP_RESULT="${tip_cached}"
+	return 0
+}
+
+# `_merge_lease_drift_filter <base_sha> <holder_sha> <own_paths>`: run right
+# after _pr_soft_merge_tree_probe left `unknown` with hard combined paths.
+# A clean merge of <base_sha> with <holder_sha> that combines the same path
+# shows the combination comes from base drift, not from the caller's PR:
+# such a path is dropped unless <own_paths> (the caller's live file list)
+# lists it and its merged blob in the own-versus-holder tree equals its
+# merged blob in the base-versus-holder tree. A path only the own-versus-
+# holder merge combines (the rename guard) is never dropped; nor is one
+# whose blobs differ, because the caller's change also reached it (for
+# example a soft path the holder renamed to a hard path that `main` and the
+# caller both edited). When nothing is left the result becomes `none`. The
+# base probe failing, conflicting, or a diff-tree or blob read failing
+# drops nothing. Adds the dropped count to MERGE_LEASE_SOFT_DRIFT only when
+# the result becomes `none`, so the log counts only drops that decided the
+# outcome. Always returns 0.
+MERGE_LEASE_SOFT_DRIFT=0
+_merge_lease_drift_filter()
+{
+	local drift_base="$1" drift_holder="$2" drift_own="$3"
+	local drift_saved_result="${_PR_PROBE_RESULT}" drift_saved_paths="${_PR_PROBE_PATHS}"
+	local drift_saved_tree="${_PR_PROBE_TREE}" drift_saved_hard="${_PR_PROBE_HARD_COMBINED}"
+	local drift_from_base="" drift_from_holder="" drift_set="" drift_p drift_kept="" drift_dropped=0 drift_ok=0
+	local drift_base_tree="" drift_own_blob drift_base_blob
+	_pr_merge_tree_probe "${drift_base}" "${drift_holder}"
+	if [ "${_PR_PROBE_RESULT}" = "none" ] && [[ "${_PR_PROBE_TREE}" =~ ^[0-9a-f]{40}$ ]] \
+		&& drift_from_base="$(_pr_mt_git diff-tree -r --no-renames --name-only "${drift_base}" "${_PR_PROBE_TREE}" 2>/dev/null)" \
+		&& drift_from_holder="$(_pr_mt_git diff-tree -r --no-renames --name-only "${drift_holder}" "${_PR_PROBE_TREE}" 2>/dev/null)"; then
+		drift_ok=1
+		drift_base_tree="${_PR_PROBE_TREE}"
+		if [ -n "${drift_from_base}" ] && [ -n "${drift_from_holder}" ]; then
+			drift_set="$(grep -Fx -f <(printf '%s\n' "${drift_from_base}") <(printf '%s\n' "${drift_from_holder}") | sort -u || true)"
+		fi
+	fi
+	_PR_PROBE_RESULT="${drift_saved_result}"
+	_PR_PROBE_PATHS="${drift_saved_paths}"
+	_PR_PROBE_TREE="${drift_saved_tree}"
+	_PR_PROBE_HARD_COMBINED="${drift_saved_hard}"
+	[ "${drift_ok}" = 1 ] && [ -n "${drift_set}" ] || return 0
+	while IFS= read -r drift_p; do
+		[ -n "${drift_p}" ] || continue
+		if printf '%s\n' "${drift_set}" | grep -Fxq -e "${drift_p}" \
+			&& ! printf '%s\n' "${drift_own}" | grep -Fxq -e "${drift_p}"; then
+			drift_own_blob="$(_pr_mt_git rev-parse -q --verify "${drift_saved_tree}:${drift_p}" 2>/dev/null || true)"
+			drift_base_blob="$(_pr_mt_git rev-parse -q --verify "${drift_base_tree}:${drift_p}" 2>/dev/null || true)"
+			if [[ "${drift_own_blob}" =~ ^[0-9a-f]{40}$ ]] && [ "${drift_own_blob}" = "${drift_base_blob}" ]; then
+				drift_dropped=$((drift_dropped + 1))
+				continue
+			fi
+		fi
+		drift_kept+="${drift_p}"$'\n'
+	done <<< "${drift_saved_hard}"
+	_PR_PROBE_HARD_COMBINED="${drift_kept%$'\n'}"
+	[ -z "${_PR_PROBE_HARD_COMBINED}" ] || return 0
+	_PR_PROBE_RESULT="none"
+	[[ "${MERGE_LEASE_SOFT_DRIFT:-0}" =~ ^[0-9]+$ ]] || MERGE_LEASE_SOFT_DRIFT=0
+	MERGE_LEASE_SOFT_DRIFT=$(( ${MERGE_LEASE_SOFT_DRIFT:-0} + drift_dropped ))
+	return 0
+}
+
 # 0 when the two newline lists share a path (`*` shares every path).
 # Optional <own_head> <holder_head> (Phase 4, Refs #9781): when every shared
 # path is in the soft class (MERGE_LEASE_SOFT_PATHS) and both heads are full
@@ -5121,10 +6013,19 @@ _merge_lease_pr_paths()
 # (comma-separated). Any shared hard path, or a probe that cannot decide
 # (including a clean merge that combines content in a non-soft path, see
 # _pr_soft_merge_tree_probe), returns 0. With two arguments, or the class off, the check is as before.
+# Optional <holder_pr> <base> (issue #10664; the merge-mode lease call sites
+# only): argument 2 must then be the caller's own live file list. Only where
+# the soft probe runs, the probe uses the holder's current PR head
+# (_merge_lease_holder_current_head; the row head when it cannot be read),
+# and hard paths the probe combines only because <base> moved past the
+# holder's base are dropped (_merge_lease_drift_filter). With four
+# arguments the check is as before and fetches nothing.
 _merge_lease_paths_intersect()
 {
 	local lease_left="$1" lease_right="$2"
 	local lease_own_head="${3:-}" lease_holder_head="${4:-}" lease_shared="" lease_soft_entries=""
+	local lease_holder_pr="${5:-}" lease_drift_base="${6:-}" lease_drift_on=0
+	[ "$#" -ge 6 ] && lease_drift_on=1
 	[ "${lease_left}" = "*" ] && return 0
 	[ "${lease_right}" = "*" ] && return 0
 	[ -n "${lease_left}" ] && [ -n "${lease_right}" ] || return 1
@@ -5145,7 +6046,18 @@ _merge_lease_paths_intersect()
 	_merge_lease_split_soft "${lease_shared}"
 	[ -z "${_MERGE_LEASE_HARD_LIST}" ] || return 0
 	[[ "${lease_own_head}" =~ ^[0-9a-f]{40}$ && "${lease_holder_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	if [ "${lease_drift_on}" = 1 ]; then
+		_merge_lease_holder_current_head "${lease_holder_pr}" "${lease_holder_head}"
+		lease_holder_head="${_MERGE_LEASE_HOLDER_HEAD_RESULT}"
+	fi
 	_pr_soft_merge_tree_probe "${lease_own_head}" "${lease_holder_head}"
+	if [ "${lease_drift_on}" = 1 ] && [ "${_PR_PROBE_RESULT}" = "unknown" ] && [ -n "${_PR_PROBE_HARD_COMBINED}" ] \
+		&& [[ "${_PR_PROBE_TREE}" =~ ^[0-9a-f]{40}$ ]]; then
+		_merge_lease_base_tip "${lease_drift_base}"
+		if [[ "${_MERGE_LEASE_BASE_TIP_RESULT}" =~ ^[0-9a-f]{40}$ ]]; then
+			_merge_lease_drift_filter "${_MERGE_LEASE_BASE_TIP_RESULT}" "${lease_holder_head}" "${lease_right}"
+		fi
+	fi
 	if [ "${_PR_PROBE_RESULT}" = "none" ]; then
 		MERGE_LEASE_SOFT_SHARED="$(printf '%s' "${_MERGE_LEASE_SOFT_LIST}" | paste -sd, -)"
 		return 1
@@ -5531,10 +6443,124 @@ _merge_lease_has_hold_label()
 	printf '%s\n' "${hold_have}" | grep -Fxiq -f <(printf '%s\n' "${hold_list}") 2>/dev/null
 }
 
+# Issue #10963: release the merge lease as soon as a holder's final-CI run for
+# its current head already holds a failed job, instead of when the whole run
+# concludes (with a full runner queue the last shards can wait hours while the
+# holder blocks every waiter). Switch MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE,
+# default true (the default lives here; not wired as a repository variable);
+# only a case-insensitive `false` turns it off and keeps the old behaviour
+# (revoke only once the run concluded). No API call.
+_merge_lease_early_job_failure_release_enabled()
+{
+	case "$(printf '%s' "${MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+		false) return 1 ;;
+	esac
+	return 0
+}
+
+# Per-process verdict cache for _merge_lease_final_ci_job_failed, keyed by
+# `<run_id>:<run_attempt>`; value `failed <sanitized job>`. A `none` verdict
+# (the run is still running, so it can go stale) and a failed or unclear read
+# are never cached.
+declare -gA _MERGE_LEASE_EARLY_JOBS_CACHE=()
+
+# _merge_lease_final_ci_job_failed <pr> <head_sha> (issue #10963)
+# Returns 0 when the newest final-CI run for <head_sha> is still running and
+# already holds a completed job with conclusion `failure` (the `lint`
+# aggregate and `final-ci-failed` jobs are not counted), 1 when it holds none
+# (or there is no such running run, or final CI is off), 2 when it cannot tell
+# (invalid input, no runs listing, unreadable or malformed jobs listing).
+# Sets MERGE_LEASE_EARLY_FAIL_RUN (run id) and MERGE_LEASE_EARLY_FAIL_JOB (job
+# name reduced to [A-Za-z0-9._-], at most 80 characters: job names come from
+# the PR head's workflow file), both cleared on entry.
+# The final-CI run is the `workflow_dispatch` run of the
+# _pr_final_ci_wiring_workflow file (default ci.yml) on <head_sha> whose title
+# is exactly `CI [pr:<pr>]` or `CI [pr:<pr>] [delta]`; the highest id wins.
+# Batching contract (section 14): input is the actions/runs?head_sha listing
+# _pr_head_ci_runs_pending already read (PR_CHECKS_RUNS_RAW_JSON with
+# PR_CHECKS_RUNS_READ=true); this helper never reads actions/runs itself. At
+# most one `GET actions/runs/<id>/jobs?filter=latest&per_page=100` per holder
+# whose run is still running; a failed-job verdict is cached per process by
+# run id and attempt. The run's `path` may end in `@<ref>` (stripped before the
+# comparison, as in the sibling final-CI filters). Audit: the check-runs _pr_checks_completed reads mix every run and attempt
+# on the head and cannot be tied to the newest final-CI run without a
+# check_suite lookup, so they cannot stand in for the jobs listing.
+# Fail-open: every read or parse failure returns 2 and the caller keeps the
+# holder (today's behaviour). Only the first page of jobs is checked.
+_merge_lease_final_ci_job_failed()
+{
+	local efj_pr="$1" efj_head="$2" efj_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local efj_wf efj_run efj_id efj_attempt efj_status efj_key efj_jobs efj_found efj_job
+	MERGE_LEASE_EARLY_FAIL_RUN=""
+	MERGE_LEASE_EARLY_FAIL_JOB=""
+	[[ "${efj_pr}" =~ ^[1-9][0-9]*$ ]] || return 2
+	[[ "${efj_head}" =~ ^[0-9a-f]{40}$ ]] || return 2
+	[[ "${efj_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 2
+	efj_wf="$(_pr_final_ci_wiring_workflow 2>/dev/null)" || return 1
+	[ -n "${efj_wf}" ] || return 1
+	[ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] || return 2
+	efj_run="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON}" | jq -r --arg head "${efj_head}" \
+		--arg path ".github/workflows/${efj_wf}" --arg title_re "^CI \\[pr:${efj_pr}\\]( \\[delta\\])?$" '
+		if type == "object" and (.workflow_runs | type) == "array" then
+			([ .workflow_runs[] | select(type == "object")
+				| select((.event // "") == "workflow_dispatch" and (.head_sha // "") == $head and (((.path // "") | split("@") | .[0]) == $path))
+				| select([.display_title, .name] | any(type == "string" and test($title_re))) ]
+				| max_by(.id // 0)) as $r
+			| if $r == null then "none"
+			else "\($r.id // 0) \($r.run_attempt // 1) \($r.status // "unknown")" end
+		else "invalid" end' 2>/dev/null | tail -n1)" || return 2
+	case "${efj_run}" in
+		none) return 1 ;;
+		""|invalid) return 2 ;;
+	esac
+	read -r efj_id efj_attempt efj_status _ <<< "${efj_run}" || return 2
+	[[ "${efj_id}" =~ ^[1-9][0-9]*$ ]] || return 2
+	[[ "${efj_attempt}" =~ ^[1-9][0-9]*$ ]] || efj_attempt=1
+	# A concluded run stays with the existing final_ci_failed path (plan D3 of
+	# #10097: cancelled and startup_failure runs are not a failure).
+	[ "${efj_status}" != "completed" ] || return 1
+	# Only an `in_progress` run can already hold a completed failed job in its
+	# latest attempt; a queued, waiting, requested or pending run keeps the
+	# holder without the jobs read (issue #10963: the read is made only for a
+	# holder whose run is in progress).
+	[ "${efj_status}" = "in_progress" ] || return 1
+	efj_key="${efj_id}:${efj_attempt}"
+	if [ -z "${_MERGE_LEASE_EARLY_JOBS_CACHE[${efj_key}]+set}" ]; then
+		efj_jobs="$(gh_retry _safe_gh_jq "repos/${efj_repo}/actions/runs/${efj_id}/jobs?filter=latest&per_page=100" 2>/dev/null)" || return 2
+		efj_found="$(printf '%s' "${efj_jobs}" | jq -r --arg head "${efj_head}" '
+			if type == "object" and (.jobs | type) == "array" then
+				([ .jobs[] | select(type == "object")
+					| select((.status // "") == "completed" and (.conclusion // "") == "failure")
+					| select((.name // "") as $n | $n != "lint" and $n != "final-ci-failed")
+					| select((.head_sha // $head) == $head) ][0]) as $j
+				| if $j == null then "none" else "failed " + (($j.name // "") | tostring) end
+			else "invalid" end' 2>/dev/null | head -n1)" || return 2
+		case "${efj_found}" in
+			# A `none` verdict is not cached: the run is still running, so a
+			# later job can still fail within this process.
+			none) return 1 ;;
+			"failed "*)
+				efj_job="$(printf '%s' "${efj_found#failed }" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | head -c 80)"
+				[ -n "${efj_job}" ] || efj_job="_"
+				_MERGE_LEASE_EARLY_JOBS_CACHE["${efj_key}"]="failed ${efj_job}"
+				;;
+			*) return 2 ;;
+		esac
+	fi
+	case "${_MERGE_LEASE_EARLY_JOBS_CACHE[${efj_key}]}" in
+		"failed "*)
+			MERGE_LEASE_EARLY_FAIL_RUN="${efj_id}"
+			MERGE_LEASE_EARLY_FAIL_JOB="${_MERGE_LEASE_EARLY_JOBS_CACHE[${efj_key}]#failed }"
+			return 0
+			;;
+	esac
+	return 1
+}
+
 # _merge_lease_pr_eligible <pr> <head_sha> <title> <draft> [<base>] [<trusted_login>] [<hold_since_epoch>] [<labels_nl>]
 # Phase 2 (Refs #9781): 0 when the PR can still merge or eligibility cannot
 # be read (fail-open), 1 when it cannot (MERGE_LEASE_INELIGIBLE_REASON =
-# draft|skip_ai|hold_label|no_head_gate|final_ci_failed). Also sets MERGE_LEASE_CI_ACTIVE
+# draft|skip_ai|hold_label|no_head_gate|final_ci_failed|final_ci_job_failed). Also sets MERGE_LEASE_CI_ACTIVE
 # (true|false|unknown): whether a CI run or required check is still running.
 # Checks, cheapest first: draft, a `[skip ai]` title (fixed-string,
 # case-insensitive; the title is never logged or evaluated), a hold label in
@@ -5574,7 +6600,11 @@ _merge_lease_has_hold_label()
 # for draft, `[skip ai]` or a hold label, or without a valid login or head; +1
 # actions/runs?head_sha read for a holder past the grace with a pending
 # head-gate (that path makes no required-checks read). The judge status is
-# read from the same statuses response (no extra call).
+# read from the same statuses response (no extra call). Issue #10963: +1
+# actions/runs/<id>/jobs read (only a failed-job verdict is cached per run
+# attempt; a no-failure verdict is read again) for a holder whose
+# required checks are still pending with its newest final-CI run running
+# (_merge_lease_final_ci_job_failed; MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE).
 # Issue #10098 (merge-lease short critical section, Phase 1): the statuses
 # response is kept in MERGE_LEASE_ELIGIBLE_STATUSES_JSON, with the head it
 # belongs to in MERGE_LEASE_ELIGIBLE_STATUSES_HEAD (both empty when it was not
@@ -5608,6 +6638,25 @@ _merge_lease_pr_eligible()
 	[[ "${elig_login}" =~ ^[a-z0-9][a-z0-9-]*(\[bot\])?$ ]] || return 0
 	[[ "${elig_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
 	[[ "${elig_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	# Issue #10612: a PR whose template change left a `.claude/` live copy
+	# behind is never granted (or kept on) the lease; an unknown result fails
+	# closed for this tick (soft skip reason). The tick sets
+	# _CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE=apply, which posts the visible hold.
+	if declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
+		local elig_hold_rc=0
+		_claude_live_copy_premerge_hold "${_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE:-check}" "${elig_pr}" "${elig_head}" "${elig_base}" || elig_hold_rc=$?
+		case "${elig_hold_rc}" in
+			0) ;;
+			1)
+				MERGE_LEASE_INELIGIBLE_REASON="claude_live_copy_hold"
+				return 1
+				;;
+			*)
+				MERGE_LEASE_INELIGIBLE_REASON="claude_live_copy_unknown"
+				return 1
+				;;
+		esac
+	fi
 	elig_statuses="$(gh_retry _safe_gh_jq "repos/${elig_repo}/commits/${elig_head}/statuses?per_page=100" 2>/dev/null)" || return 0
 	jq -e 'type == "array"' >/dev/null 2>&1 <<< "${elig_statuses}" || return 0
 	MERGE_LEASE_ELIGIBLE_STATUSES_JSON="${elig_statuses}"
@@ -5700,6 +6749,21 @@ _merge_lease_pr_eligible()
 	fi
 	if [ "${elig_rc}" -ne 0 ] && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
 		MERGE_LEASE_INELIGIBLE_REASON="final_ci_failed"
+		return 1
+	fi
+	# Issue #10963: a holder whose final-CI run on this head is still running
+	# but already holds a failed job (not `lint` or `final-ci-failed`) cannot
+	# merge on this head, so free the lease now instead of when the run
+	# concludes. The run itself keeps going, so review still gets the full
+	# list of failing tests through the existing final-ci-failed job. Holders
+	# only (<hold_since_epoch> given); every unclear read keeps the holder.
+	if [ -n "${elig_since}" ] && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "timeout" ] \
+		&& [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -gt 0 ] \
+		&& _merge_lease_early_job_failure_release_enabled \
+		&& PR_CHECKS_REPOSITORY="${elig_repo}" _merge_lease_final_ci_job_failed "${elig_pr}" "${elig_head}"; then
+		MERGE_LEASE_INELIGIBLE_REASON="final_ci_job_failed"
+		MERGE_LEASE_CI_ACTIVE="true"
+		echo "MERGE_LEASE pr=${elig_pr} base=${elig_base:--} mode=tick outcome=revoked reason=final_ci_job_failed run=${MERGE_LEASE_EARLY_FAIL_RUN} job=${MERGE_LEASE_EARLY_FAIL_JOB}" >&2
 		return 1
 	fi
 	case "${PR_CHECKS_WAIT_OUTCOME:-}" in
@@ -6042,7 +7106,15 @@ _merge_lease_log()
 	if [[ "${MERGE_LEASE_HOLDER_COUNT:-0}" =~ ^[0-9]+$ ]] && [ "${MERGE_LEASE_HOLDER_COUNT:-0}" -gt 1 ]; then
 		lease_log_holders=" holders=${MERGE_LEASE_HOLDER_COUNT}"
 	fi
-	echo "MERGE_LEASE pr=${1:-?} base=${2:-?} mode=${3:-?} outcome=${4:-?} reason=${5:-?} holder=${MERGE_LEASE_PR:--} blocker=${MERGE_LEASE_BLOCKER:--}${lease_log_holders}"
+	# Issue #10664: ` soft_drift=<n>` (merge mode, n > 0 only) counts hard
+	# paths the soft probe dropped as base drift; otherwise the line is unchanged.
+	# Proceed lines only: the counter spans every holder checked in one gate
+	# call, so on a wait line it would describe an earlier holder, not the blocker.
+	local lease_log_drift=""
+	if [ "${3:-}" = "merge" ] && [ "${4:-}" = "proceed" ] && [[ "${MERGE_LEASE_SOFT_DRIFT:-0}" =~ ^[0-9]+$ ]] && [ "${MERGE_LEASE_SOFT_DRIFT:-0}" -gt 0 ]; then
+		lease_log_drift=" soft_drift=${MERGE_LEASE_SOFT_DRIFT}"
+	fi
+	echo "MERGE_LEASE pr=${1:-?} base=${2:-?} mode=${3:-?} outcome=${4:-?} reason=${5:-?} holder=${MERGE_LEASE_PR:--} blocker=${MERGE_LEASE_BLOCKER:--}${lease_log_holders}${lease_log_drift}"
 }
 
 # Metric kill switch: MERGE_LEASE_METRICS_ENABLED (default true; true/1/yes/on).
@@ -6098,12 +7170,265 @@ _merge_lease_metric()
 	return 0
 }
 
+# ---------------------------------------------------------------------------
+# Security-fragment lease priority (issue #10980). A PR into a lease-managed
+# base whose diff adds or changes a top-level `changelog.d/*.md` fragment
+# whose first line is `<!-- changelog: security -->` ranks with the
+# `ai:security` priority group for the lease, without a person adding the
+# label: the gate orders it first in the same call (the existing
+# <priority_csv> argument of _merge_lease_queue_first), and the wait path adds
+# `ai:security` once so the merge-train tick orders it first too.
+# - Switch: only while `ai:security` is an exact entry of
+#   MERGE_TRAIN_PRIORITY_LABELS (and the lease is on). No new env var.
+# - Same-repository heads only: a fork head never gets priority (as
+#   MERGE_LEASE_PRIORITY_HEAD_PREFIXES).
+# - Fail open: an unreadable files list, a cache for another PR or an
+#   unknown scan gives today's number order and no label.
+# - Order only: no pre-emption of a live holder; hold labels, eligibility,
+#   final CI and review gates are unchanged.
+# Log: `MERGE_LEASE_PRIORITY pr=<n> source=changelog_security|linked_issue
+# outcome=labelled|already` (`::warning::...outcome=label_failed` on a failed
+# POST). Prints only digits and fixed tokens; fragment text is never echoed.
+# ---------------------------------------------------------------------------
+
+# _merge_lease_security_fragment_scan: a PR files JSON on stdin (the
+# `--paginate --slurp` pages or the flat array of gh_pr_cached_read files).
+# Prints `1` when a file `changelog.d/<name>.md` (top level), not removed,
+# has a `patch` whose first hunk starts at new-side line 1 and whose first
+# new-side line is the security marker (case-insensitive, the tolerance of
+# CATEGORY_MARKER in scripts/assemble_changelog.py); `0` when none does;
+# nothing when the input is not a files array (jq may then exit non-zero).
+# Only new-side line 1 is
+# examined, so a marker further down (a code fence included) never counts.
+# A changed fragment whose first hunk does not include line 1, a file with
+# no `patch` (binary, oversized, rename-only) and a marker after a leading
+# blank line are conservative misses (number order). No API call.
+_merge_lease_security_fragment_scan()
+{
+	jq -r '
+		def first_new_line:
+			split("\n") as $l
+			| ([ range(0; $l | length) | select($l[.] | startswith("@@")) ][0]) as $h
+			| if $h == null then null
+			  elif ($l[$h] | test("^@@ -[0-9]+(,[0-9]+)? \\+1(,[0-9]+)? @@") | not) then null
+			  else
+				($l[($h + 1):]) as $rest
+				| ([ range(0; $rest | length) | select($rest[.] | startswith("@@")) ][0] // ($rest | length)) as $stop
+				| ([ $rest[0:$stop][] | select(startswith(" ") or startswith("+")) ][0])
+			  end;
+		def is_marker:
+			type == "string"
+			and (.[1:] | sub("\r$"; "") | test("^\\s*<!--\\s*changelog:\\s*security\\s*-->\\s*$"; "i"));
+		if type != "array" then empty
+		else
+			[ .[]? | if type == "array" then .[] else . end | select(type == "object") ]
+			| if any(.[];
+				((.filename | type) == "string")
+				and (.filename | test("^changelog\\.d/[^/]+\\.md$"))
+				and ((.status // "") != "removed")
+				and ((.patch | type) == "string")
+				and (.patch | first_new_line | is_marker))
+			  then "1" else "0" end
+		end
+	' 2>/dev/null
+}
+
+# _merge_lease_security_priority_on <pr>: 0 when `ai:security` is an exact
+# MERGE_TRAIN_PRIORITY_LABELS entry (parsed as _merge_lease_order_key:
+# empty, none or off mean no list) and _pr_base_freshness (or
+# _merge_lease_security_fragment_fill) found a security fragment for this PR; 1 otherwise (another PR's cache, unknown scan).
+_merge_lease_security_priority_on()
+{
+	local lsp_pr="$1"
+	[[ "${lsp_pr}" =~ ^[1-9][0-9]*$ ]] || return 1
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" = "${lsp_pr}" ] || return 1
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT:-}" = "1" ] || return 1
+	_merge_lease_security_label_listed
+}
+
+# _merge_lease_security_label_listed: 0 when `ai:security` is an exact
+# MERGE_TRAIN_PRIORITY_LABELS entry (empty, none or off mean no list).
+_merge_lease_security_label_listed()
+{
+	local lsll_raw="${MERGE_TRAIN_PRIORITY_LABELS-ai:workflow-heal,ai:security,ai:priority}"
+	case "$(printf '%s' "${lsll_raw}" | tr '[:upper:]' '[:lower:]')" in
+		""|none|off) return 1 ;;
+	esac
+	printf ',%s,' "${lsll_raw}" | grep -Fq ",ai:security,"
+}
+
+# _merge_lease_security_files_prefetch <pr>: called by the merge-mode gates
+# just before their `_merge_lease_pr_paths <pr>` read. A PR whose
+# _pr_base_freshness returned before its files read (ahead_by == 0: an
+# up-to-date PR) has no scan; read its files here instead of in
+# _merge_lease_pr_paths (the same single read, §14: no extra call), hold the
+# JSON in _MERGE_LEASE_PR_FILES_JSON for that path read (the caller clears it
+# right after) and scan it. Only while `ai:security` is a priority label and
+# the freshness check did not already read this PR's files. A failed read
+# holds nothing, sets _MERGE_LEASE_PR_FILES_FAILED_FOR (so _merge_lease_pr_paths
+# fails without re-reading; the caller clears it too) and leaves the scan
+# unknown for this PR, so the wait never reads it again. Always returns 0.
+_MERGE_LEASE_PR_FILES_JSON=""
+_MERGE_LEASE_PR_FILES_JSON_FOR=""
+_MERGE_LEASE_PR_FILES_FAILED_FOR=""
+_merge_lease_security_files_prefetch()
+{
+	local lsfp_pr="$1" lsfp_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" lsfp_json="" lsfp_scan=""
+	_MERGE_LEASE_PR_FILES_JSON=""
+	_MERGE_LEASE_PR_FILES_JSON_FOR=""
+	_MERGE_LEASE_PR_FILES_FAILED_FOR=""
+	[[ "${lsfp_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" != "${lsfp_pr}" ] || return 0
+	{ [ "${PR_BASE_FRESHNESS_PR_PATHS_FOR:-}" = "${lsfp_pr}" ] && [ -n "${PR_BASE_FRESHNESS_PR_PATHS:-}" ]; } && return 0
+	_merge_lease_security_label_listed || return 0
+	[ -n "${lsfp_repo}" ] || return 0
+	lsfp_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lsfp_repo}/pulls/${lsfp_pr}/files?per_page=100" 2>/dev/null)" || lsfp_json=""
+	if [ -n "${lsfp_json}" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lsfp_json}"; then
+		_MERGE_LEASE_PR_FILES_JSON="${lsfp_json}"
+		_MERGE_LEASE_PR_FILES_JSON_FOR="${lsfp_pr}"
+		lsfp_scan="$(_merge_lease_security_fragment_scan <<< "${lsfp_json}" 2>/dev/null | tail -n1)" || lsfp_scan=""
+	else
+		_MERGE_LEASE_PR_FILES_FAILED_FOR="${lsfp_pr}"
+	fi
+	case "${lsfp_scan}" in
+		0|1) ;;
+		*) lsfp_scan="" ;;
+	esac
+	_MERGE_LEASE_SECURITY_FILL_PR="${lsfp_pr}"
+	_MERGE_LEASE_SECURITY_FILL_VALUE="${lsfp_scan}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT="${lsfp_scan}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${lsfp_pr}"
+	return 0
+}
+
+# _merge_lease_security_fragment_fill <pr>: a PR that reached its wait with
+# no scan (its freshness check returned before its files read and no
+# merge-mode prefetch ran, e.g. a holder with unknown paths or the claude
+# live-copy hold). Only in the review job: one files read through
+# gh_pr_cached_read (§14 audit: it passes no head SHA, so it is keyed `na`
+# and does not reuse the freshness check's head-SHA entry; a miss is one live
+# paginated `pulls/<n>/files` read, memoised below). A merge-train tick or
+# other process makes no read here (no new per-tick API call) and keeps number
+# order. Only while `ai:security` is a priority label, at most once per PR per
+# process (the result is memoised); a cache already for this PR, including an
+# unreadable list, is never re-read. A failed read leaves the scan unknown
+# (number order). Always returns 0.
+_MERGE_LEASE_SECURITY_FILL_PR=""
+_MERGE_LEASE_SECURITY_FILL_VALUE=""
+_merge_lease_security_fragment_fill()
+{
+	local lsf_pr="$1" lsf_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" lsf_json="" lsf_scan=""
+	[[ "${lsf_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" != "${lsf_pr}" ] || return 0
+	_merge_lease_security_label_listed || return 0
+	if [ "${_MERGE_LEASE_SECURITY_FILL_PR}" != "${lsf_pr}" ]; then
+		[ -n "${lsf_repo}" ] || return 0
+		# Issue #10980 (§14): no files read outside the review job (there, at
+		# most one per PR per process through gh_pr_cached_read).
+		{ [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; } || return 0
+		lsf_json="$(gh_pr_cached_read files "${lsf_repo}" "${lsf_pr}" 2>/dev/null)" || lsf_json=""
+		lsf_scan="$(_merge_lease_security_fragment_scan <<< "${lsf_json}" 2>/dev/null | tail -n1)" || lsf_scan=""
+		case "${lsf_scan}" in
+			0|1) ;;
+			*) lsf_scan="" ;;
+		esac
+		_MERGE_LEASE_SECURITY_FILL_PR="${lsf_pr}"
+		_MERGE_LEASE_SECURITY_FILL_VALUE="${lsf_scan}"
+	fi
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT="${_MERGE_LEASE_SECURITY_FILL_VALUE}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${lsf_pr}"
+	return 0
+}
+
+# _merge_lease_security_priority_csv <pr> <pulls_json>: prints <pr> (the
+# <priority_csv> for _merge_lease_queue_first) when the security priority is
+# on for it and its row in the listing the gate already read has a
+# same-repository head; prints nothing otherwise. No API call.
+_merge_lease_security_priority_csv()
+{
+	local lspc_pr="$1" lspc_pulls="${2:-}" lspc_repo
+	_merge_lease_security_priority_on "${lspc_pr}" || return 0
+	lspc_repo="$(printf '%s' "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" | tr '[:upper:]' '[:lower:]')"
+	[ -n "${lspc_repo}" ] || return 0
+	jq -e --argjson n "${lspc_pr}" --arg repo "${lspc_repo}" '
+		[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n)
+		  | select(((if (.head | type) == "object" then (.head.repo.full_name // "") else (.head_repo // "") end) | tostring | ascii_downcase) == $repo) ]
+		| length > 0' >/dev/null 2>&1 <<< "${lspc_pulls}" || return 0
+	printf '%s' "${lspc_pr}"
+}
+
+# _merge_lease_security_priority_apply <pr> [<pulls_json>]: called from the
+# wait path (_merge_lease_label_wait). When the security priority is on for
+# <pr>, adds `ai:security` to it once per process (idempotent POST) and logs
+# MERGE_LEASE_PRIORITY. Labels and head repository come from <pr>'s row in
+# <pulls_json> when given, else the run-local PR read cache, else one
+# `pulls/<n>` read (§14: the PR's labels are not otherwise held on the held
+# and final-CI wait paths). A fork head or any read failure adds nothing.
+# Always returns 0.
+_MERGE_LEASE_SECURITY_PRIORITY_SEEN=""
+_merge_lease_security_priority_apply()
+{
+	local lspa_pr="$1" lspa_pulls="${2:-}" lspa_repo lspa_repo_lc lspa_row="" lspa_state=""
+	# An up-to-date PR has no scan from _pr_base_freshness; fill it here.
+	_merge_lease_security_fragment_fill "${lspa_pr}"
+	_merge_lease_security_priority_on "${lspa_pr}" || return 0
+	case ",${_MERGE_LEASE_SECURITY_PRIORITY_SEEN}," in
+		*",${lspa_pr},"*) return 0 ;;
+	esac
+	lspa_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	lspa_repo_lc="$(printf '%s' "${lspa_repo}" | tr '[:upper:]' '[:lower:]')"
+	[ -n "${lspa_repo_lc}" ] || return 0
+	if [ -n "${lspa_pulls}" ]; then
+		lspa_row="$(jq -c --argjson n "${lspa_pr}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n) ][0] // empty' \
+			<<< "${lspa_pulls}" 2>/dev/null)" || lspa_row=""
+	fi
+	if [ -z "${lspa_row}" ]; then
+		if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
+			lspa_row="$(gh_pr_cached_read pull "${lspa_repo}" "${lspa_pr}" 2>/dev/null)" || lspa_row=""
+		else
+			lspa_row="$(gh_retry _safe_gh_jq "repos/${lspa_repo}/pulls/${lspa_pr}" 2>/dev/null)" || lspa_row=""
+		fi
+	fi
+	[ -n "${lspa_row}" ] || return 0
+	lspa_state="$(jq -r --arg repo "${lspa_repo_lc}" '
+		if type != "object" or (.head | type) != "object" then "unknown"
+		elif ((.head.repo.full_name // "") | tostring | ascii_downcase) != $repo then "fork"
+		elif ([ (.labels // [])[]? | if type == "object" then .name else . end ] | index("ai:security")) != null then "already"
+		else "missing" end' <<< "${lspa_row}" 2>/dev/null | tail -n1)" || lspa_state=""
+	case "${lspa_state}" in
+		fork)
+			_MERGE_LEASE_SECURITY_PRIORITY_SEEN="${_MERGE_LEASE_SECURITY_PRIORITY_SEEN:+${_MERGE_LEASE_SECURITY_PRIORITY_SEEN},}${lspa_pr}"
+			;;
+		already)
+			_MERGE_LEASE_SECURITY_PRIORITY_SEEN="${_MERGE_LEASE_SECURITY_PRIORITY_SEEN:+${_MERGE_LEASE_SECURITY_PRIORITY_SEEN},}${lspa_pr}"
+			echo "MERGE_LEASE_PRIORITY pr=${lspa_pr} source=changelog_security outcome=already"
+			;;
+		missing)
+			if GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${lspa_repo}/issues/${lspa_pr}/labels" \
+				-f "labels[]=ai:security" >/dev/null 2>&1; then
+				_MERGE_LEASE_SECURITY_PRIORITY_SEEN="${_MERGE_LEASE_SECURITY_PRIORITY_SEEN:+${_MERGE_LEASE_SECURITY_PRIORITY_SEEN},}${lspa_pr}"
+				echo "MERGE_LEASE_PRIORITY pr=${lspa_pr} source=changelog_security outcome=labelled"
+			else
+				echo "::warning::MERGE_LEASE_PRIORITY pr=${lspa_pr} source=changelog_security outcome=label_failed"
+			fi
+			;;
+	esac
+	return 0
+}
+
+# _merge_lease_label_wait <pr> [<pulls_json>]: adds the wait label. Issue
+# #10980: then _merge_lease_security_priority_apply (the optional listing
+# the caller already read saves its PR read); never changes the result.
 _merge_lease_label_wait()
 {
 	local lease_pr="$1" lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 	GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${lease_repo}/issues/${lease_pr}/labels" \
 		-f "labels[]=${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" >/dev/null 2>&1 \
-		|| echo "::warning::MERGE_LEASE pr=${lease_pr} outcome=label_failed (the merge-train release cannot find this waiter; the review sweep still re-dispatches it)"
+		|| { echo "::warning::MERGE_LEASE pr=${lease_pr} outcome=label_failed (the merge-train release cannot find this waiter; the review sweep still re-dispatches it)"; return 1; }
+	# Issue #10888: 1 on a failed label POST (callers that ignore it are
+	# unchanged; each is followed by its own return).
+	_merge_lease_security_priority_apply "${lease_pr}" "${2:-}" 2>/dev/null || true
+	return 0
 }
 
 _merge_lease_unlabel_wait()
@@ -6112,15 +7437,16 @@ _merge_lease_unlabel_wait()
 	gh_retry _safe_gh_jq -X DELETE "repos/${lease_repo}/issues/${lease_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" >/dev/null 2>&1 || true
 }
 
-# _merge_lease_gate_multi_wait <pr> <base> <mode> <reason> [<holder>]: the
-# Phase 5 wait (log, metric, wait label); always returns 1.
+# _merge_lease_gate_multi_wait <pr> <base> <mode> <reason> [<holder>] [<pulls_json>]:
+# the Phase 5 wait (log, metric, wait label); always returns 1. The optional
+# listing is forwarded to _merge_lease_label_wait (issue #10980).
 _merge_lease_gate_multi_wait()
 {
 	MERGE_LEASE_OUTCOME="wait"
 	MERGE_LEASE_REASON="$4"
 	_merge_lease_log "$1" "$2" "$3" wait "$4"
 	_merge_lease_metric wait "$2" "$1" "$3" "$4" "" "" "${5:-}" || true
-	_merge_lease_label_wait "$1"
+	_merge_lease_label_wait "$1" "${6:-}"
 	return 1
 }
 
@@ -6149,7 +7475,7 @@ _merge_lease_gate_multi()
 	local gm_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" gm_rows="${MERGE_LEASE_HOLDER_ROWS:-}"
 	local gm_count="${MERGE_LEASE_HOLDER_COUNT:-0}" gm_own_row gm_own_paths="" gm_own_read=0 gm_line gm_h gm_h_head gm_hpaths
 	local gm_soft="" gm_now gm_rc=0 gm_keep_acq gm_new_rows gm_pulls_json gm_first gm_excluded="" gm_cand_n=0 gm_cand_paths
-	local gm_cand_head gm_overlap gm_was_waiting=0 gm_skips="" gm_ttl gm_row_head
+	local gm_cand_head gm_overlap gm_was_waiting=0 gm_skips="" gm_ttl gm_row_head gm_security_csv=""
 	local -a gm_row_arr=()
 	mapfile -t gm_row_arr < <(printf '%s\n' "${gm_rows}" | sed '/^$/d')
 	gm_own_row="$(_merge_lease_holder_row "${gm_pr}" "${gm_rows}")"
@@ -6170,7 +7496,7 @@ _merge_lease_gate_multi()
 					[ -n "${gm_own_paths}" ] || break
 				fi
 				MERGE_LEASE_SOFT_SHARED=""
-				if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${gm_h}")" "${gm_own_paths}" "${gm_head}" "${gm_h_head}"; then
+				if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${gm_h}")" "${gm_own_paths}" "${gm_head}" "${gm_h_head}" "${gm_h}" "${gm_base}"; then
 					MERGE_LEASE_BLOCKER="${gm_h}"
 					MERGE_LEASE_SOFT_SHARED=""
 					# No wait label here: this PR is still a holder, and the
@@ -6199,16 +7525,24 @@ _merge_lease_gate_multi()
 			gm_hpaths="$(_merge_lease_holder_paths "${gm_h}")"
 			if [ "${gm_hpaths}" != "*" ] && [ "${gm_own_read}" = 0 ]; then
 				gm_own_read=1
+				# Issue #10980: one files read for the paths and the security scan.
+				_merge_lease_security_files_prefetch "${gm_pr}"
 				if ! gm_own_paths="$(_merge_lease_pr_paths "${gm_pr}")"; then
+					_MERGE_LEASE_PR_FILES_JSON=""
+					_MERGE_LEASE_PR_FILES_JSON_FOR=""
+					_MERGE_LEASE_PR_FILES_FAILED_FOR=""
 					MERGE_LEASE_OUTCOME="unavailable"
 					MERGE_LEASE_REASON="pr_files_failed"
 					echo "::warning::$(_merge_lease_log "${gm_pr}" "${gm_base}" merge unavailable pr_files_failed) (fail-open)"
 					_merge_lease_metric unavailable "${gm_base}" "${gm_pr}" merge pr_files_failed || true
 					return 0
 				fi
+				_MERGE_LEASE_PR_FILES_JSON=""
+				_MERGE_LEASE_PR_FILES_JSON_FOR=""
+				_MERGE_LEASE_PR_FILES_FAILED_FOR=""
 			fi
 			MERGE_LEASE_SOFT_SHARED=""
-			if _merge_lease_paths_intersect "${gm_hpaths}" "${gm_own_paths:-*}" "${gm_head}" "${gm_h_head}"; then
+			if _merge_lease_paths_intersect "${gm_hpaths}" "${gm_own_paths:-*}" "${gm_head}" "${gm_h_head}" "${gm_h}" "${gm_base}"; then
 				MERGE_LEASE_BLOCKER="${gm_h}"
 				MERGE_LEASE_SOFT_SHARED=""
 				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" merge holder_shares_paths "${gm_h}"
@@ -6319,13 +7653,15 @@ _merge_lease_gate_multi()
 			[ "${gm_was_waiting}" = "1" ] && _merge_lease_unlabel_wait "${gm_pr}"
 			return 1
 		fi
+		# Issue #10980: the security-fragment priority, as the single-holder gate.
+		gm_security_csv="$(_merge_lease_security_priority_csv "${gm_pr}" "${gm_pulls_json}")" || gm_security_csv=""
 		while :; do
-			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}")"
+			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}" "${gm_security_csv}")"
 			[ -n "${gm_first}" ] && [ "${gm_first}" != "${gm_pr}" ] || break
 			gm_cand_n=$((gm_cand_n + 1))
 			if [ "${gm_cand_n}" -gt 10 ]; then
 				MERGE_LEASE_BLOCKER="${gm_first}"
-				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind
+				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
 				return 1
 			fi
 			gm_cand_head="$(jq -r --argjson n "${gm_first}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n)
@@ -6347,7 +7683,7 @@ _merge_lease_gate_multi()
 				continue
 			fi
 			MERGE_LEASE_BLOCKER="${gm_first}"
-			_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind
+			_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
 			return 1
 		done
 	fi
@@ -6355,7 +7691,7 @@ _merge_lease_gate_multi()
 	# (_merge_lease_direct_ready); a renewal above is never checked.
 	if [ "${gm_ready_first}" = "ready_first" ] && ! _merge_lease_direct_ready "${gm_pr}" "${gm_base}" "${gm_head}" "${gm_pulls_json:-}"; then
 		MERGE_LEASE_BLOCKER=""
-		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update final_ci_pending -
+		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update final_ci_pending - "${gm_pulls_json:-}"
 		return 1
 	fi
 	# Disjoint from every holder and first among the disjoint waiters: join.
@@ -6411,6 +7747,7 @@ _merge_lease_gate()
 	MERGE_LEASE_REASON=""
 	MERGE_LEASE_BLOCKER=""
 	MERGE_LEASE_SOFT_SHARED=""
+	MERGE_LEASE_SOFT_DRIFT=0
 	if ! _merge_lease_enabled; then
 		MERGE_LEASE_OUTCOME="disabled"
 		return 0
@@ -6422,6 +7759,41 @@ _merge_lease_gate()
 		# No record was read in this call: holder `-`, not a stale MERGE_LEASE_PR.
 		_merge_lease_metric unavailable "${lease_base}" "${lease_pr}" "${lease_mode}" invalid_input "" "" - || true
 		return 0
+	fi
+	# Issue #10612: a PR whose template change left a `.claude/` live copy
+	# behind (or whose check failed) waits, labelled like the final_ci_pending
+	# wait, in update and merge mode, before any record read: it never takes
+	# a lease slot, and a PR that already holds a slot gives it back with no
+	# skip entry (issue #10888; after the label, so the tick sees a queued
+	# waiter and re-checks it). Check mode only; the tick (apply mode) posts
+	# the visible hold. Outside the sync repository no API call; inside it, the
+	# PR's file list (reused from the freshness check or the train when they
+	# already read it, else one pulls/<n>/files read per PR per process).
+	if declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
+		local lease_hold_rc=0
+		_claude_live_copy_premerge_hold check "${lease_pr}" "${lease_head}" "${lease_base}" || lease_hold_rc=$?
+		if [ "${lease_hold_rc}" -ne 0 ]; then
+			MERGE_LEASE_BLOCKER=""
+			MERGE_LEASE_OUTCOME="wait"
+			MERGE_LEASE_REASON="claude_live_copy_hold"
+			[ "${lease_hold_rc}" -eq 1 ] || MERGE_LEASE_REASON="claude_live_copy_unknown"
+			_merge_lease_log "${lease_pr}" "${lease_base}" "${lease_mode}" wait "${MERGE_LEASE_REASON}"
+			_merge_lease_metric wait "${lease_base}" "${lease_pr}" "${lease_mode}" "${MERGE_LEASE_REASON}" || true
+			# A failed label keeps the slot: without the label the tick would
+			# see neither a holder nor a waiter, and its holder path (idle
+			# revoke, TTL) still recovers a PR that keeps its row.
+			local lease_hold_labelled=0
+			_merge_lease_label_wait "${lease_pr}" && lease_hold_labelled=1
+			# A head_moved result means a newer push (and run) owns the PR:
+			# that run's slot is not this run's to give back.
+			if [ "${lease_hold_labelled}" = 1 ] && declare -F _merge_lease_release_hold_holder >/dev/null 2>&1 \
+				&& [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" != "head_moved" ]; then
+				# Subshell: the release re-reads the record, and callers keep
+				# seeing exactly the globals of a wait that read no record.
+				( _merge_lease_release_hold_holder "${lease_pr}" "${lease_base}" "${lease_head}" "${MERGE_LEASE_REASON}" "${lease_mode}" ) || true
+			fi
+			return 1
+		fi
 	fi
 	# Phase 5 (Refs #9781): above 1, or with 2+ live holders in the record,
 	# _merge_lease_gate_multi decides; otherwise the single-holder code below
@@ -6448,16 +7820,24 @@ _merge_lease_gate()
 			MERGE_LEASE_BLOCKER="${MERGE_LEASE_PR}"
 			if [ "${lease_mode}" = "merge" ]; then
 				if [ "${MERGE_LEASE_PATHS}" != "*" ]; then
+					# Issue #10980: one files read for the paths and the security scan.
+					_merge_lease_security_files_prefetch "${lease_pr}"
 					if ! lease_own_paths="$(_merge_lease_pr_paths "${lease_pr}")"; then
+						_MERGE_LEASE_PR_FILES_JSON=""
+						_MERGE_LEASE_PR_FILES_JSON_FOR=""
+						_MERGE_LEASE_PR_FILES_FAILED_FOR=""
 						MERGE_LEASE_OUTCOME="unavailable"
 						MERGE_LEASE_REASON="pr_files_failed"
 						echo "::warning::$(_merge_lease_log "${lease_pr}" "${lease_base}" merge unavailable pr_files_failed) (fail-open)"
 						_merge_lease_metric unavailable "${lease_base}" "${lease_pr}" merge pr_files_failed || true
 						return 0
 					fi
+					_MERGE_LEASE_PR_FILES_JSON=""
+					_MERGE_LEASE_PR_FILES_JSON_FOR=""
+					_MERGE_LEASE_PR_FILES_FAILED_FOR=""
 				fi
 				MERGE_LEASE_SOFT_SHARED=""
-				if ! _merge_lease_paths_intersect "${MERGE_LEASE_PATHS}" "${lease_own_paths:-*}" "${lease_head}" "${MERGE_LEASE_HEAD:-}"; then
+				if ! _merge_lease_paths_intersect "${MERGE_LEASE_PATHS}" "${lease_own_paths:-*}" "${lease_head}" "${MERGE_LEASE_HEAD:-}" "${MERGE_LEASE_PR}" "${lease_base}"; then
 					MERGE_LEASE_OUTCOME="no_overlap"
 					MERGE_LEASE_REASON="no_shared_paths_with_holder"
 					# Phase 4 (Refs #9781): cleared only by a clean merge-tree
@@ -6490,15 +7870,19 @@ _merge_lease_gate()
 		if ! { [ "${lease_rc}" -eq 0 ] && _merge_lease_is_held && [ "${MERGE_LEASE_PR}" = "${lease_pr}" ]; }; then
 			lease_pulls_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lease_repo}/pulls?state=open&base=$(printf '%s' "${lease_base}" | jq -sRr @uri)&per_page=100" 2>/dev/null)" || lease_pulls_json=""
 			if jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lease_pulls_json}"; then
+				# Issue #10980: a same-repository PR whose diff carries a security
+				# changelog fragment ranks with the priority group in this call.
+				local lease_security_csv=""
+				lease_security_csv="$(_merge_lease_security_priority_csv "${lease_pr}" "${lease_pulls_json}")" || lease_security_csv=""
 				if _merge_lease_revoke_enabled; then
 					# Phase 2: a PR on the record's skip list (unchanged head) does
 					# not jump ahead of another waiter; with no other waiter it
 					# still acquires, and its write drops its own entry. Issue #9983
 					# G5: a soft entry whose head-gate passed no longer blocks.
 					_merge_lease_skips_effective "${MERGE_LEASE_SKIPS:-}" "${lease_pulls_json}" "${lease_pr}"
-					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "${MERGE_LEASE_SKIPS_EFFECTIVE:-}")"
+					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "${MERGE_LEASE_SKIPS_EFFECTIVE:-}" "" "${lease_security_csv}")"
 				else
-					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}")"
+					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "" "" "${lease_security_csv}")"
 				fi
 				if printf '%s' "${lease_pulls_json}" | jq -e --argjson n "${lease_pr}" --arg l "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" \
 					'[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n) | (.labels // [])[] | (if type == "object" then .name else . end) | select(. == $l) ] | length > 0' >/dev/null 2>&1; then
@@ -6523,7 +7907,7 @@ _merge_lease_gate()
 					MERGE_LEASE_REASON="queued_behind"
 					_merge_lease_log "${lease_pr}" "${lease_base}" update wait queued_behind
 					_merge_lease_metric wait "${lease_base}" "${lease_pr}" update queued_behind || true
-					_merge_lease_label_wait "${lease_pr}"
+					_merge_lease_label_wait "${lease_pr}" "${lease_pulls_json}"
 					return 1
 				fi
 			fi
@@ -6553,7 +7937,7 @@ _merge_lease_gate()
 			MERGE_LEASE_REASON="final_ci_pending"
 			_merge_lease_log "${lease_pr}" "${lease_base}" update wait final_ci_pending
 			_merge_lease_metric wait "${lease_base}" "${lease_pr}" update final_ci_pending || true
-			_merge_lease_label_wait "${lease_pr}"
+			_merge_lease_label_wait "${lease_pr}" "${lease_pulls_json}"
 			return 1
 		fi
 		[ -n "${lease_own_paths}" ] || lease_own_paths="$(_merge_lease_pr_paths "${lease_pr}" 2>/dev/null || true)"

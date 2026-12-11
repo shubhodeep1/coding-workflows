@@ -44,6 +44,7 @@ def _sync_module():
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+	"""Kept for callers of this module; the drift logic uses the sync script's `_drift_git`."""
 	return subprocess.run(
 		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
 		cwd=root, capture_output=True, check=False,
@@ -52,56 +53,23 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 def _blob_at(root: Path, commit: str, path: str) -> tuple[str, bytes] | None:
 	"""(mode, content) of path at commit, or None when it does not exist."""
-	tree = _git(root, "ls-tree", commit, "--", path)
-	if tree.returncode != 0:
-		raise RuntimeError("git ls-tree failed")
-	line = tree.stdout.decode("utf-8", "replace").strip()
-	if not line:
-		return None
-	mode = line.split(None, 1)[0]
-	show = _git(root, "show", f"{commit}:{path}")
-	if show.returncode != 0:
-		raise RuntimeError("git show failed")
-	return mode, show.stdout
+	return _sync_module()._blob_at(root, commit, path)
 
 
 def _drifted_at(root: Path, commit: str, relative: str, sync) -> bool:
-	template = _blob_at(root, commit, sync.TEMPLATE_PREFIX + relative)
-	if template is None:
-		return False
-	return template != _blob_at(root, commit, sync.LIVE_PREFIX + relative)
+	return sync._drifted_at(root, commit, relative)
 
 
 def pending_template_paths(repo_root: Path) -> set[str]:
+	# Issue #10612: the drift rule lives in scripts/sync_claude_live_copies.py
+	# (`pending_template_split`) so the pre-merge hold uses the same code; the
+	# union of its two sets is exactly what this function returned before.
 	base = os.environ.get(ENV_NAME, "").strip()
 	if not _SHA_RE.match(base):
 		return set()
 	try:
-		sync = _sync_module()
-		drift = set(sync.mismatched(repo_root))
-		if not drift:
-			return set()
-		diff = _git(repo_root, "diff", "--name-only", f"{base}...HEAD", "--", sync.TEMPLATE_PREFIX, sync.LIVE_PREFIX)
-		if diff.returncode != 0:
-			return set()
-		diff_lines = diff.stdout.decode("utf-8", "replace").splitlines()
-		changed = {
-			line[len(sync.TEMPLATE_PREFIX):]
-			for line in diff_lines
-			if line.startswith(sync.TEMPLATE_PREFIX)
-		}
-		# `.claude/` is not a prefix of `workflow-templates/.claude/`, so a line
-		# lands in at most one of the two sets.
-		live_changed = {
-			line[len(sync.LIVE_PREFIX):]
-			for line in diff_lines
-			if line.startswith(sync.LIVE_PREFIX)
-		}
-		return {
-			relative for relative in drift
-			if not (relative in changed and relative in live_changed)
-			and (relative in changed or _drifted_at(repo_root, base, relative, sync))
-		}
+		pr_caused, inherited = _sync_module().pending_template_split(repo_root, base)
+		return set(pr_caused) | set(inherited)
 	except Exception:  # noqa: BLE001 - any failure keeps parity strict
 		return set()
 

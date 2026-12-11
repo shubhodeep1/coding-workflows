@@ -150,6 +150,7 @@ FLAGGED_BY: reviewer_1, reviewer_3, reviewer_4
 CLASSIFICATION: must-fix
 REJECTION_KIND: (required only when CLASSIFICATION: non-actionable)
 MERGED_FROM: (optional; comma-separated prior issue ids on second pass)
+CHANGE_SITE: (optional; only the value none)
 EVIDENCE_DIFF_HUNK:
   (required only for REJECTION_KIND: already-fixed)
 EVIDENCE_FILES_TOUCHED:
@@ -181,6 +182,7 @@ Allowed values:
 - LENS: one of the nine lenses above. The first seven stay byte-for-byte stable; the eighth is the additive Diataxis advisory lens; the ninth covers implicit-execution and trust-boundary risks.
 - SEVERITY: blocker | high | med | low. Reviewer-side `BLOCKER` maps to `blocker`; `MAJOR` maps to `high`; `NIT` maps to `med`. `low` is reserved for advisory-only consolidator output (including `DOCS COVERAGE (DIATAXIS)`) and is never emitted by reviewers.
 - CLASSIFICATION: must-fix | nice-to-have | unclassified | duplicate-of:<issue_id> | non-actionable.
+- CHANGE_SITE: none is optional and case-sensitive. Emit it only when the finding can be resolved without changing any repository file (for example, it concerns only the PR title or description). `FILE`/`LINES` still name the nearest anchor the reviewers cited, because the parser requires a file at HEAD. Never use it for security, implicit-execution or trust-boundary findings, or for a finding that a code or doc change in the repository would fix. Any other value is ignored.
 - `non-actionable` must include a NOTES justification plus exactly one of:
   - `REJECTION_KIND: already-fixed` + `EVIDENCE_DIFF_HUNK` with `file:` and `lines:`.
   - `REJECTION_KIND: out-of-scope` + `EVIDENCE_FILES_TOUCHED` with `cited_path:` and `files_touched:`.

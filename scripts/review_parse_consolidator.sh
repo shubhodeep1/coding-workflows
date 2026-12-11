@@ -527,6 +527,7 @@ block_flagged_by=""
 block_classification=""
 block_rejection_kind=""
 block_merged_from=""
+block_change_site=""
 block_evidence_diff_hunk=""
 block_evidence_files_touched=""
 block_evidence_runtime_path=""
@@ -562,6 +563,7 @@ reset_block()
 	block_classification=""
 	block_rejection_kind=""
 	block_merged_from=""
+	block_change_site=""
 	block_evidence_diff_hunk=""
 	block_evidence_files_touched=""
 	block_evidence_runtime_path=""
@@ -580,7 +582,7 @@ process_block()
 {
 	local issue_id="$1"
 	local file_path line_spec lens severity flagged_by classification merged_from notes
-	local unknown evidence code_block suggested rejection_kind reversal_reason
+	local unknown evidence code_block suggested rejection_kind reversal_reason change_site
 	local evidence_diff_hunk evidence_files_touched evidence_runtime_path evidence_spec_quote evidence_prior_round
 	local -a parser_tags=()
 
@@ -592,6 +594,12 @@ process_block()
 	classification="$(trim "${block_classification}")"
 	rejection_kind="$(trim "${block_rejection_kind}")"
 	merged_from="$(trim "${block_merged_from}")"
+	# Issue #10438: optional, case-sensitive; only the exact value `none` is
+	# kept. Any other value is dropped silently (the pre-#10438 output).
+	change_site="$(trim "${block_change_site}")"
+	if [ "${change_site}" != "none" ]; then
+		change_site=""
+	fi
 	reversal_reason="$(trim "${block_reversal_reason}")"
 	notes="$(trim "${block_notes}")"
 	unknown="${block_unknown}"
@@ -681,6 +689,9 @@ process_block()
 		if [ -n "${merged_from}" ]; then
 			echo "MERGED_FROM: ${merged_from}"
 		fi
+		if [ -n "${change_site}" ]; then
+			echo "CHANGE_SITE: ${change_site}"
+		fi
 		if [ -n "$(trim "${evidence_diff_hunk}")" ]; then
 			echo "EVIDENCE_DIFF_HUNK:"
 			emit_indented "${evidence_diff_hunk}"
@@ -759,7 +770,7 @@ while IFS= read -r line || [ -n "${line}" ]; do
 		continue
 	fi
 
-	if [[ "${line}" =~ ^(FILE|LINES|LENS|SEVERITY|FLAGGED_BY|CLASSIFICATION|REJECTION_KIND|MERGED_FROM|EVIDENCE_DIFF_HUNK|EVIDENCE_FILES_TOUCHED|EVIDENCE_RUNTIME_PATH|EVIDENCE_SPEC_QUOTE|EVIDENCE_PRIOR_ROUND|REVERSAL_REASON|EVIDENCE|CURRENT_CODE|SUGGESTED_APPROACH|NOTES):[[:space:]]*(.*)$ ]]; then
+	if [[ "${line}" =~ ^(FILE|LINES|LENS|SEVERITY|FLAGGED_BY|CLASSIFICATION|REJECTION_KIND|MERGED_FROM|CHANGE_SITE|EVIDENCE_DIFF_HUNK|EVIDENCE_FILES_TOUCHED|EVIDENCE_RUNTIME_PATH|EVIDENCE_SPEC_QUOTE|EVIDENCE_PRIOR_ROUND|REVERSAL_REASON|EVIDENCE|CURRENT_CODE|SUGGESTED_APPROACH|NOTES):[[:space:]]*(.*)$ ]]; then
 		header="${BASH_REMATCH[1]}"
 		value="${BASH_REMATCH[2]}"
 		case "${header}" in
@@ -793,6 +804,10 @@ while IFS= read -r line || [ -n "${line}" ]; do
 				;;
 			MERGED_FROM)
 				block_merged_from="${value}"
+				current_field=""
+				;;
+			CHANGE_SITE)
+				block_change_site="${value}"
 				current_field=""
 				;;
 			EVIDENCE_DIFF_HUNK)

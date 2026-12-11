@@ -6,8 +6,9 @@
 # ai_engine_fallback_report.sh
 #
 # Runs as the last step (`if: always()`) of every phase job that can call the
-# Claude engine (clarify, plan, orchestrate, orchestrate_clarify_respond,
-# orchestrate_poll, security-audit, validate), from the trusted support
+# Claude engine (clarify, plan, implement, orchestrate,
+# orchestrate_clarify_respond, orchestrate_poll, security-audit, validate),
+# from the trusted support
 # checkout only. It reads the AI engine fallback records that
 # scripts/ai_engine.sh `ai_engine_fallback` appended during the job (plan item
 # 3e, decision D1) and, for every refused (non-capacity) fallback:
@@ -17,7 +18,15 @@
 #      the heal intake opens one issue per role and reason, deduplicated by
 #      fingerprint;
 #   2. sends one `repository_dispatch` (event type `workflow-failure-heal`)
-#      to coding-workflows per pair;
+#      to coding-workflows per pair. Before the first dispatch it requests one
+#      OIDC report identity for the run (workflow_failure_heal.py
+#      request-report-identity, issue #10476; the phase jobs inherit the
+#      caller's `id-token: write`) and attaches it to every pair's envelope,
+#      so the intake verifies it against the engine_fallback workflow list.
+#      No OIDC env, a failed request or an older staged helper logs
+#      `identity=absent reason=...` and sends without one (fail open). The
+#      token is written 0600 under the scratch dir, never printed, and
+#      removed with it;
 #   3. sends one Telegram WARNING per run listing the refused pairs.
 #
 # Capacity fallbacks (codex ran) are not reported here: ai_engine.sh already
@@ -179,6 +188,8 @@ fi
 
 WORK_DIR="${RUNTIME_DIR:-${RUNNER_TEMP:-/tmp}}"
 REPORT_DIR="$(mktemp -d "${WORK_DIR%/}/ai-engine-fallback-report-XXXXXXXX" 2>/dev/null || mktemp -d)"
+# Remove the scratch dir (and the report identity token in it, #10476) on any exit.
+trap 'rm -rf -- "${REPORT_DIR}" 2>/dev/null || true' EXIT
 
 # wait_marker_present <comments_json> <login> <regex>
 # 0 when a comment by <login> matches <regex>; 1 when none does; 2 when the
@@ -361,6 +372,11 @@ pool_reason="${report_pool_reason_token}"
 [[ "${pool_reason}" =~ ^[a-z0-9_]{1,60}$ ]] || pool_reason="unavailable"
 dispatched=0
 any_no_credential=false
+# Report identity (issue #10476): requested once, before the first dispatch,
+# only on the dispatch path (never with WORKFLOW_HEAL_ENABLED=false or when
+# context is missing). report_identity_state: pending | attached | absent.
+report_identity_state="pending"
+report_identity_file="${REPORT_DIR}/report_identity.jwt"
 for entry in "${pairs[@]}"; do
 	role="${entry%%:*}"
 	reason="${entry#*:}"
@@ -380,10 +396,27 @@ for entry in "${pairs[@]}"; do
 	payload_file="${REPORT_DIR}/payload-${role}-${reason}.json"
 	dispatch_file="${REPORT_DIR}/dispatch-${role}-${reason}.json"
 	error_file="${REPORT_DIR}/error.txt"
+	if [ "${report_identity_state}" = "pending" ]; then
+		report_identity_state="absent"
+		if grep -q 'request-report-identity' "${HEAL_PY}" 2>/dev/null; then
+			report_identity_status="$(python3 "${HEAL_PY}" request-report-identity --out "${report_identity_file}" 2>/dev/null || echo "identity=absent reason=helper_failed")"
+			report_identity_status="$(printf '%s' "${report_identity_status}" | head -1 | tr -cd 'A-Za-z0-9_=. -')"
+			if [ -s "${report_identity_file}" ] && [ ! -L "${report_identity_file}" ]; then
+				report_identity_state="attached"
+			fi
+		else
+			report_identity_status="identity=absent reason=helper_outdated"
+		fi
+		log "${report_identity_status:-identity=absent reason=unknown} run=${RUN_ID:-none}"
+	fi
+	report_identity_args=()
+	if [ "${report_identity_state}" = "attached" ]; then
+		report_identity_args=(--report-identity-file "${report_identity_file}")
+	fi
 	if ! python3 "${HEAL_PY}" build-engine-fallback-payload --repo "${REPO}" --role "${role}" --reason "${reason}" \
 		--workflow-name "${WORKFLOW_NAME}" --run-id "${RUN_ID}" --run-attempt "${GITHUB_RUN_ATTEMPT:-}" --wrapper-sha "${WRAPPER_SHA}" \
 		--reporter-run-url "${REPORTER_RUN_URL}" --records-file "${RECORDS_FILE}" ${report_pool_reason_args[@]+"${report_pool_reason_args[@]}"} > "${payload_file}" 2> "${error_file}" \
-		|| ! python3 "${HEAL_PY}" wrap-dispatch --payload-json "${payload_file}" > "${dispatch_file}" 2>> "${error_file}"; then
+		|| ! python3 "${HEAL_PY}" wrap-dispatch --payload-json "${payload_file}" ${report_identity_args[@]+"${report_identity_args[@]}"} > "${dispatch_file}" 2>> "${error_file}"; then
 		log "skip_dispatch reason=payload_build_failed role=${role} fallback_reason=${reason}${pool_reason_suffix} detail=$(head -c 200 "${error_file}" | tr '\n' ' ')"
 		continue
 	fi

@@ -4685,6 +4685,226 @@ def test_linked_pr_evidence_ignores_merge_into_non_target_base():
 	assert "linked_pr_state" in json.dumps(legacy)
 
 
+# ---------------------------------------------------------------------------
+# #10835: stall recovery skips a pending heal `already-fixed` release wait
+# ---------------------------------------------------------------------------
+
+_HEAL_FIX = "f" * 40
+_HEAL_SINCE = "2026-12-07T05:47:00Z"
+_HEAL_NOW = __import__("datetime").datetime(2026, 12, 7, 8, 0, tzinfo=__import__("datetime").timezone.utc)
+
+
+def _heal_pending(comments, login, **kwargs):
+	kwargs.setdefault("now", _HEAL_NOW)
+	return orchestrate_lib.heal_release_wait_pending(comments, login, **kwargs)
+
+
+def _heal_wait_comment(login="pipeline-bot", shape="rest", **overrides):
+	payload = {"kind": "release", "repo": "shubhodeep1/coding-workflows", "fix_sha": _HEAL_FIX, "phase": "implement", "pin": "d" * 40, "since": _HEAL_SINCE, "source": "heal_already_fixed"}
+	payload.update(overrides)
+	body = f"Waiting on release: fix `{_HEAL_FIX[:12]}` is on `stable`.\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+	return {"user": {"login": login}, "body": body} if shape == "rest" else {"author": {"login": login}, "body": body}
+
+
+def _heal_resumed_comment(login="pipeline-bot", since=_HEAL_SINCE, prefix="/approved\n"):
+	return {"user": {"login": login}, "body": f"{prefix}<!-- AI_DEPENDENCY_WAIT_RESUMED_V1 issue=986 target=release:{_HEAL_FIX} since={since} outcome=approved -->"}
+
+
+def test_heal_release_wait_pending_trusted_marker():
+	fn = _heal_pending
+	assert fn([_heal_wait_comment()], "pipeline-bot") is True
+	assert fn([_heal_wait_comment(shape="graphql")], "Pipeline-Bot") is True
+	assert fn([{"user": {"login": "x"}, "body": "hi"}, _heal_wait_comment(), {"user": {"login": "human"}, "body": "ping"}], "pipeline-bot") is True
+	# Resumed afterwards (same since) ends the wait; another since does not.
+	assert fn([_heal_wait_comment(), _heal_resumed_comment()], "pipeline-bot") is False
+	# (marker-only bodies: any later /approved or /answer line is a hand-off)
+	assert fn([_heal_wait_comment(), _heal_resumed_comment(since="2026-01-01T00:00:00Z", prefix="")], "pipeline-bot") is True
+	assert fn([_heal_wait_comment(), _heal_resumed_comment(login="mallory", prefix="")], "pipeline-bot") is True
+
+
+def test_heal_release_wait_pending_rejects_untrusted_and_malformed():
+	fn = _heal_pending
+	assert fn([_heal_wait_comment(login="mallory")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment()], "") is False
+	assert fn(None, "pipeline-bot") is False
+	assert fn("[]", "pipeline-bot") is False
+	assert fn([None, 3, {"body": None}], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(source="seed")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(fix_sha="abc")], "pipeline-bot") is False
+	assert fn([{"user": {"login": "pipeline-bot"}, "body": "<!-- AI_DEPENDENCY_WAIT_V1 {not json} -->"}], "pipeline-bot") is False
+	# A newer, non-heal wait marker supersedes the heal one.
+	pr_wait = {"user": {"login": "pipeline-bot"}, "body": '<!-- AI_DEPENDENCY_WAIT_V1 {"kind":"pr","repo":"o/r","number":7,"since":"2026-12-07T06:00:00Z"} -->'}
+	assert fn([_heal_wait_comment(), pr_wait], "pipeline-bot") is False
+
+
+def test_heal_release_wait_regex_parity_with_dependency_wait_resume():
+	import dependency_wait_resume as dwr
+
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_MARKER_RE.pattern == dwr.WAIT_MARKER_RE.pattern
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_RESUMED_RE.pattern == dwr.RESUME_MARKER_RE.pattern
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_SOURCE == dwr.HEAL_PARK_SOURCE
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_HEADING == dwr.FIX_WAIT_HEADING
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_DISABLED_TOKEN == dwr.DISABLED_MARKER
+
+
+def test_heal_release_wait_pending_is_bounded():
+	fn = _heal_pending
+	# Switch-off, a manual hand-off and the escalation age all end the skip.
+	disabled = {"user": {"login": "pipeline-bot"}, "body": "<!-- AI_DEPENDENCY_WAIT_DISABLED_V1 issue=986 -->"}
+	assert fn([_heal_wait_comment(), disabled], "pipeline-bot") is False
+	manual = {"user": {"login": "human"}, "author_association": "OWNER", "body": "/approved"}
+	assert fn([_heal_wait_comment(), manual], "pipeline-bot") is False
+	# An outsider's command, or a later plan comment's "/approved" footer, does not end it.
+	outsider = {"user": {"login": "mallory"}, "author_association": "NONE", "body": "/answer"}
+	assert fn([_heal_wait_comment(), outsider], "pipeline-bot") is True
+	plan = {"user": {"login": "pipeline-bot"}, "body": "Implementation Plan\n\nv2\n\nTo proceed reply:\n\n/approved\n"}
+	assert fn([_heal_wait_comment(), plan], "pipeline-bot") is True
+	late = __import__("datetime").datetime(2026, 12, 15, 6, 0, tzinfo=__import__("datetime").timezone.utc)
+	assert fn([_heal_wait_comment()], "pipeline-bot", now=late) is False
+	assert fn([_heal_wait_comment()], "pipeline-bot", now=late, max_age_days=30) is True
+	# A fix marker quoted inside another pipeline comment is not a wait.
+	quoted = _heal_wait_comment()
+	quoted["body"] = "<!-- workflow-failure-heal:outcome -->\n" + quoted["body"]
+	assert fn([quoted], "pipeline-bot") is False
+
+
+def test_heal_release_wait_pending_matches_the_wrapper_triggers():
+	fn = _heal_pending
+	# An indented command starts no wrapper run (startsWith does not trim), so it does not end the skip.
+	indented = {"user": {"login": "human"}, "author_association": "OWNER", "body": "  /approved"}
+	assert fn([_heal_wait_comment(), indented], "pipeline-bot") is True
+	# Letter case does not matter to startsWith, so "/Approved" is a hand-off.
+	capital = dict(indented, body="/Approved")
+	assert fn([_heal_wait_comment(), capital], "pipeline-bot") is False
+	# A collaborator's /reclarify sends the item back to clarification: the wait is over.
+	reclarify = {"user": {"login": "human"}, "author_association": "COLLABORATOR", "body": "/reclarify"}
+	assert fn([_heal_wait_comment(), reclarify], "pipeline-bot") is False
+	# Markers the resume helper rejects (unsupported phase, future since) are not pending waits.
+	assert fn([_heal_wait_comment(phase="clarify")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(since="2026-12-07T09:00:00Z")], "pipeline-bot") is False
+
+
+def test_standalone_stall_recovery_skips_pending_heal_release_wait():
+	text = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	start = text.index("run_standalone_stall_recovery() {")
+	body = text[start:text.index("\n}\n", start)]
+	assert "from orchestrate_lib import heal_release_wait_pending" in body
+	assert 'echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"' in body
+	# The guard runs after the trusted login is resolved and before any recovery action.
+	assert body.index("STANDALONE_STATE_AUTHOR_FILTER") < body.index("reason=heal_release_wait_pending") < body.index("_extract_standalone_state_comment_id_from_comments")
+
+
+def _run_standalone_heal_guard(comments, events="[[]]", labels=("ai:awaiting-approval",), resume_enabled="true"):
+	"""Run the real guard block of run_standalone_stall_recovery inside a one-item loop."""
+	text = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	start = text.index("run_standalone_stall_recovery() {")
+	body = text[start:text.index("\n}\n", start)]
+	snippet = body[body.index('    _std_heal_release_wait="false"\n    _std_heal_release_marker=""'):body.index('    state_comment_id="$(_extract_standalone_state_comment_id_from_comments')]
+	script = (
+		"set -u\nUNBLOCK_TRUSTED_LOGIN=pipeline-bot\nGITHUB_REPOSITORY=o/r\n"
+		"_security_dependency_resume_enabled=\"${RESUME_ENABLED}\"\n"
+		"gh_retry() { printf 'GH %s\\n' \"$*\" >> \"${GH_CALL_LOG}\"; if [ \"$2\" = api ]; then printf '%s' \"${EVENTS_JSON}\"; fi; }\n"
+		"for issue_num in 986; do\n  phase=ai:awaiting-approval\n  comments_json=\"${COMMENTS_JSON}\"\n  labels_json=\"${LABELS_JSON}\"\n"
+		+ snippet
+		+ "  echo \"RECOVERY_ACTION issue=${issue_num} comment=/approved\"\ndone\n"
+	)
+	with tempfile.TemporaryDirectory() as tmp:
+		log = Path(tmp) / "gh_calls.log"
+		log.write_text("", encoding="utf-8")
+		env = dict(
+			os.environ, COMMENTS_JSON=json.dumps(comments), PYTHONDONTWRITEBYTECODE="1", GH_CALL_LOG=str(log),
+			EVENTS_JSON=events, LABELS_JSON=json.dumps(list(labels)), RESUME_ENABLED=resume_enabled,
+		)
+		result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60)
+		return result, log.read_text(encoding="utf-8")
+
+
+def test_standalone_stall_recovery_does_not_reapprove_a_parked_item():
+	from datetime import datetime, timedelta, timezone
+
+	since = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	result, gh_calls = _run_standalone_heal_guard([_heal_wait_comment(since=since)])
+	assert result.returncode == 0, result.stderr
+	assert "STALL_SKIP issue=986 reason=heal_release_wait_pending phase=ai:awaiting-approval action=none" in result.stdout
+	# The missing wait label is put back, and the park's stage-label strip is
+	# finished in the same write, so the resume scan takes the item over.
+	assert "issue edit 986 --repo o/r --add-label ai:waiting-on-dependency --remove-label ai:awaiting-approval" in gh_calls
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=labelled" in result.stdout
+	assert "RECOVERY_ACTION" not in result.stdout
+	# Without a pending heal wait the ladder runs as before.
+	result, gh_calls = _run_standalone_heal_guard([{"user": {"login": "pipeline-bot"}, "body": "hello"}])
+	assert gh_calls == ""
+	assert result.returncode == 0, result.stderr
+	assert "RECOVERY_ACTION issue=986" in result.stdout and "STALL_SKIP" not in result.stdout
+
+
+def test_standalone_stall_recovery_honours_a_deliberate_wait_release_and_the_switch():
+	from datetime import datetime, timedelta, timezone
+
+	now = datetime.now(timezone.utc)
+	since = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	labelled = (now - timedelta(minutes=59)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	comments = [_heal_wait_comment(since=since)]
+	# The pipeline labelled this wait after its since and a person removed the
+	# label (the park comment's manual hand-off): never put it back.
+	events = json.dumps([[
+		{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "pipeline-bot"}, "created_at": labelled},
+		{"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "human"}, "created_at": labelled},
+	]])
+	result, gh_calls = _run_standalone_heal_guard(comments, events=events)
+	assert result.returncode == 0, result.stderr
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=released" in result.stdout
+	assert "issue edit" not in gh_calls and "STALL_SKIP" not in result.stdout
+	assert "RECOVERY_ACTION issue=986" in result.stdout
+	# The park finished after the poller's label snapshot (add, no removal):
+	# the label is on, so the skip stands and the ladder never runs.
+	added_only = json.dumps([json.loads(events)[0][:1]])
+	result, gh_calls = _run_standalone_heal_guard(comments, events=added_only)
+	assert "STALL_SKIP issue=986 reason=heal_release_wait_pending" in result.stdout
+	assert "RECOVERY_ACTION" not in result.stdout
+	# The item moved to another phase (a /reclarify after a failed implement park): no relabel.
+	result, gh_calls = _run_standalone_heal_guard(comments, labels=("ai:clarification",))
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=released" in result.stdout
+	assert "issue edit" not in gh_calls
+	# An earlier, finished wait's label event is not a release of this one.
+	old = json.dumps([[{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "pipeline-bot"}, "created_at": "2026-01-01T00:00:00Z"}]])
+	result, gh_calls = _run_standalone_heal_guard(comments, events=old, labels=())
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=labelled" in result.stdout
+	assert "--remove-label" not in gh_calls
+	# Unreadable events: the skip stands and nothing is written.
+	result, gh_calls = _run_standalone_heal_guard(comments, events="")
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=events_unreadable" in result.stdout
+	assert "issue edit" not in gh_calls and "RECOVERY_ACTION" not in result.stdout
+	# DEPENDENCY_WAIT_RESUME_ENABLED=false: no wait is pending, today's recovery runs.
+	result, gh_calls = _run_standalone_heal_guard(comments, resume_enabled="false")
+	assert gh_calls == "" and "STALL_SKIP" not in result.stdout
+	assert "RECOVERY_ACTION issue=986" in result.stdout
+
+
+def test_heal_release_wait_relabel_plan_and_strip_label_parity():
+	import dependency_wait_resume as dwr
+
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_STRIP_LABELS == dwr.HEAL_PARK_STRIP_LABELS
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_LABEL == dwr.WAIT_LABEL
+	plan = orchestrate_lib.heal_release_wait_relabel_plan
+	marker = {"phase": "plan", "since": _HEAL_SINCE}
+	assert plan([], "pipeline-bot", marker, [{"name": "ai:clarification"}, "ai:planning", "x"]) == ("relabel", ["ai:planning", "ai:clarification"])
+	assert plan(None, "pipeline-bot", marker, []) == ("unreadable", [])
+	assert plan([], "pipeline-bot", {"phase": "plan"}, []) == ("unreadable", [])
+	# A release counts only from the trusted login, and only at or after since.
+	event = {"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "mallory"}, "created_at": _HEAL_SINCE}
+	assert plan([event], "pipeline-bot", marker, [])[0] == "relabel"
+	assert plan([dict(event, actor={"login": "Pipeline-Bot"})], "pipeline-bot", marker, [])[0] == "relabel"
+	removed = {"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "human"}, "created_at": _HEAL_SINCE}
+	assert plan([dict(event, actor={"login": "Pipeline-Bot"}), removed], "pipeline-bot", marker, [])[0] == "released"
+	# Removed, then labelled again: the label is on, so no release.
+	assert plan([dict(event, actor={"login": "pipeline-bot"}), removed, event], "pipeline-bot", marker, [])[0] == "relabel"
+	# Another phase's stage label and none of the marker's: the wait is over.
+	assert plan([], "pipeline-bot", marker, ["ai:awaiting-approval"]) == ("released", [])
+	assert plan([dict(event, actor={"login": "pipeline-bot"}, created_at=None), removed], "pipeline-bot", marker, [])[0] == "relabel"
+	assert orchestrate_lib.heal_release_wait_pending_marker([_heal_wait_comment()], "pipeline-bot", now=_HEAL_NOW)["since"] == _HEAL_SINCE
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())
 

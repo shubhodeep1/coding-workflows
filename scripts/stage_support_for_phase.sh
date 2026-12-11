@@ -169,7 +169,7 @@ case "${stage_support_phase}" in
 			clarify_isolated_run.sh clarify_base_image_preseed.sh sandbox_image.sh
 			clarify_openrouter_broker.py ai_engine.sh claude_engine.py claude_anthropic_relay.py
 			claude_settings.json.tmpl auto_decisions.py clarify_github_facts.py
-			clarify_data_provision_guard.py
+			clarify_data_provision_guard.py files_touched_scope_guard.py
 		)
 		# gh_helpers.sh sources emit_event.sh from its own directory first.
 		stage_support_optional_scripts=(emit_event.sh)
@@ -207,6 +207,7 @@ case "${stage_support_phase}" in
 			emit_event.sh emit_event.py transcript_archive.sh install_semble.sh build_semble_wrapper.sh
 			semble_helpers.sh
 			attempt_journal.py acceptance_check.py evidence_pack.py gh_api_retry.py
+			implement_approval_hold_preflight.sh
 		)
 		# claude_engine.py reads the Claude settings template from its own
 		# directory; the legacy step fails without it. The Serena template and
