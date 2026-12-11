@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-10T09:48:34Z",
+  "tick_at": "2026-12-11T21:15:56Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -11,7 +11,7 @@
       "output": 0,
       "total": 0
     },
-    "tracking_issues": 3
+    "tracking_issues": 2
   },
   "tracking_issues": [
     {
@@ -35,27 +35,6 @@
       "wave_complete": false
     },
     {
-      "current_wave": 3,
-      "integration_ahead_by": "6",
-      "issue_counts": {
-        "closed": 0,
-        "done": 1,
-        "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 1,
-        "not_created": 0,
-        "ready_to_merge": 0,
-        "review_blocked": 0,
-        "skipped": 0
-      },
-      "number": 10892,
-      "project_complete": false,
-      "status": "in-progress",
-      "title": "[Orchestrator] Agent web access with a self-learning allowlist (5 phases)",
-      "total_waves": 4,
-      "wave_complete": false
-    },
-    {
       "current_wave": 0,
       "issue_counts": {
         "closed": 0,
@@ -68,10 +47,10 @@
         "review_blocked": 0,
         "skipped": 0
       },
-      "number": 10895,
+      "number": 10892,
       "project_complete": false,
       "status": "in-progress",
-      "title": "[Orchestrator] Telegram alert relay and private alert inbox",
+      "title": "[Orchestrator] Agent web access with a self-learning allowlist (5 phases)",
       "total_waves": 0,
       "wave_complete": false
     }
