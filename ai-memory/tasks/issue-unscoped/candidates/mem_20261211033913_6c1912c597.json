@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11092 step 1: \"When `ref` is still empty after the PR read, retry the PR read once.\"\n  expected_change_site: scripts/pr_checks_lib.sh, _pr_ensure_final_ci PR-read retry block (lines 1632-1638)\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The retry at lines 1633\u20131637 runs only when `pr_json` is empty or not an object. When a valid object has an empty `.head.ref`, lines 1651\u20131653 classify it as `head_ref_missing` without retrying the read. The retry at scripts/pr_checks_lib.sh:1636-1637 fires only when `pr_json` is empty or fails `jq -e 'type == \"object\"'`. A well-formed PR object whose `.head.ref` is absent is classified `head_ref_missing` at lines 1651-1652 with no retry. Because `head_repo` is then non-empty, the caller fallback gate at line 1660 (`[ -z \"${head_repo}\" ]`) does not apply either, so the read ends `dispatch_failed reason=head_ref_unavailable detail=head_ref_missing`. No other hunk in the PR diff implements a retry keyed on an empty ref. Both reviewers rated it SEVERITY: NIT. anthropic_claude-opus-5_5 explicitly declined to raise this gap. It argued that the GitHub pulls API does not return a parsed PR object without head.ref, and that the requirement is met in substance.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- NOTE: Declined to re-raise the pass-1 TASK_GAP about retrying the PR read when the ref is empty. In scripts/pr_checks_lib.sh, _pr_ensure_final_ci (lines 1633-1637) retries when the read returns empty or something that is not an object. Those are the read failures in the incident (E2BIG, an empty response). PR_FINAL_CI_HEAD_REF_FALLBACK still applies after the retry. The requirement is met in substance.\n- VERIFIED: rb_judge_head_ref_fallback (scripts/review_rb_judge.sh, about lines 4570-4581) checks the ref the same way as pr_checks_lib.sh line 1668. The PR_FINAL_CI_OUTCOME/PR_FINAL_CI_REASON resets (lines 4643-4644 and 4820-4821) are placed correctly. The local rb_hrf_ref clashes with no other name.\n- HARDENING: scripts/review_rb_judge.sh rb_judge_mark_final_ci_wait, just before the line `[ -n \"${PR_FINAL_CI_HEAD_REF_FALLBACK:-}\" ] || return 0` (about line 4545)\n  PROBLEM: The function never checks REVIEW_FINAL_CI_WORKFLOW. In consumer repos, review_autofix.yml line 145 sets it to '' by default, so _pr_ensure_final_ci is never called (pr_checks_lib.sh line 2084). A timed-out wait then still posts the \"waiting for final CI\" mark under reason checks_wait_timeout.\n  WHY: The sweep hard-codes REVIEW_FINAL_CI_WORKFLOW: ci.yml (review_autofix_sweep.yml line 1304). Take a consumer whose ci.yml never ran on the head and has no workflow_dispatch trigger: every sweep tick skips the review, the dispatch is refused, and the round cap does not label the head. Only the verdict-wait alert reports it.\n  FIX: Add `[ -n \"${REVIEW_FINAL_CI_WORKFLOW:-}\" ] || return 0` next to the other early returns. Add the test case `{\"REVIEW_FINAL_CI_WORKFLOW\": \"\"}` and set `\"REVIEW_FINAL_CI_WORKFLOW\": \"ci.yml\"` in WAIT_ENV. Estimated lines changed: 3. HARDENING_RISK_SCORE: 2.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cWhen ref is still empty after the PR read, retry the PR read once.\u201d\n  Expected change site: `scripts/pr_checks_lib.sh`, `_pr_ensure_final_ci` PR-read retry block.\n  Evidence of absence: The retry at lines 1633\u20131637 runs only when `pr_json` is empty or not an object. When a valid object has an empty `.head.ref`, lines 1651\u20131653 classify it as `head_ref_missing` without retrying the read.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #11092 step 1: \"When `ref` is still empty after the PR read, retry the PR read once.\"\n  Expected change site: scripts/pr_checks_lib.sh, _pr_ensure_final_ci PR-read retry block (lines 1632-1638).\n  Evidence of absence: The retry at scripts/pr_checks_lib.sh:1636-1637 fires only when `pr_json` is empty or fails `jq -e 'type == \"object\"'`. A well-formed PR object whose `.head.ref` is absent is classified `head_ref_missing` at lines 1651-1652 with no retry. Because `head_repo` is then non-empty, the caller fallback gate at line 1660 (`[ -z \"${head_repo}\" ]`) does not apply either, so the read ends `dispatch_failed reason=head_ref_unavailable detail=head_ref_missing` without the single retry the issue asked for. No other hunk in the PR diff implements a retry keyed on an empty ref.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- VERIFIED (5 related items):\n  - rb_judge_head_ref_fallback (scripts/review_rb_judge.sh:4570-4580) checks refs the same way as scripts/pr_checks_lib.sh:1669.\n  - review_sweep_round_cap_applies (scripts/review_sweep_round_cap.sh:543-546) excludes judge_merge_pending_state == \"success\" heads.\n  - The resets sit at scripts/review_rb_judge.sh:4641-4644 and 4818-4821, before the checks wait.\n  - review_sweep_final_ci_state is defined in scripts/review_sweep_head_gate.sh:402.\n  - The ensure step (.github/workflows/review_autofix_sweep.yml:1296, REVIEW_FINAL_CI_WORKFLOW: ci.yml at :1304) runs outside the enumerate loop.\n- NOTE: Rejected the pass-1 hardening suggestion to post no mark when REVIEW_FINAL_CI_WORKFLOW is empty. The sweep's ensure step pins ci.yml regardless of the judge-side variable, so the mark head still receives final CI and there is no dead end.\n- HARDENING: scripts/pr_checks_lib.sh _pr_ensure_final_ci, retry condition (lines 1634-1638)\n  PROBLEM: The one-retry guard does not cover the `head_ref_missing` case named in the issue's own retry requirement.\n  FIX: Change the retry condition to also fire when the parsed `ref` is empty after the first read. Either move the ref extraction before the retry, or add `|| [ -z \"$ref\" ]` evaluated after the first parse. Estimated lines changed: 3. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1e686e549ab0447614a0b9c1dfdf1493d2ef2ebacf3a07c61bcbdefb23b2284e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11099,
+    "run_id": "48699830823",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48699830823",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211033913_6c1912c597",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11099,
+    "run_id": "48699830823"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T03:39:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
