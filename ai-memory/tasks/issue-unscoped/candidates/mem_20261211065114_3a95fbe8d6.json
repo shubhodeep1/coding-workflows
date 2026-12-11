@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:2429-2576 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The 3600 s `PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS` cutoff starts when the async start run ends. After it passes, a fast gate (startup_failure or cancelled right after dispatch) is treated as `detail=in_job` in promote_cycle_finish_check (lines 2572-2576), or released by guard 2b in promote_cycle_gate_in_flight_guard (line 2474), without its state artifact ever being read. No `[cycle-finish]` run is dispatched for that gate.\n  WHY: The finish check runs only on orchestrate_poll ticks, which runner-queue delay (#11043, \u00a726) can hold back by hours. When that happens, `smoke_gate_failed`/`smoke_gate_cancelled` and the #10266 retry marker are never emitted, guard 5 never charges PROMOTE_CYCLE_MAX_ATTEMPTS, and in pinned mode the `promote-cycle-frozen` tag stays until the stale-tag cleanup (lines 1215-1230). The test `test_async_finish_check_fast_gate_before_start_ended_uses_the_artifact` locks in the `detail=in_job` outcome. All reviewers rated it MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_main_cycle.sh:promote_cycle_finish_check, lines 2572-2576; guard 2b promote_cycle_gate_in_flight_guard, line 2474 | severity=MAJOR | confidence=4\n  PROBLEM: A fast gate can complete before its async start run ends. Its artifact is now checked only while `now - start_run.updated_at < 3600`. After that, the finish check logs `detail=in_job` without reading the artifact and never dispatches `[cycle-finish]`, and guard 2b stops holding at the same moment. The comment at lines 2426-2428 holds only if a read happens within the hour.\n  WHY: Ticks can be delayed by hours (#11043, \u00a726). When they are, `smoke_gate_failed`/`smoke_gate_cancelled` and the #10266 retry marker are never emitted, and guard 5 never charges the attempt, so a gate that keeps failing at startup escapes the PROMOTE_CYCLE_MAX_ATTEMPTS hold. In pinned mode the `promote-cycle-frozen` tag stays until the next daily `pin_freeze` deletes it as stale (lines 1215-1230). Before the last run this lookup had no time limit.\n  HARDENING: Measure the start-run age against `PROMOTE_CYCLE_GATE_MAX_HOURS * 3600` and keep the 3600 s gate-duration check (lines 2473/2573). Update the comment at lines 2426-2428 and the \"older fast gate\" test case. Est. 4-6 lines; HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:2571-2576; matching guard at 2471-2475 | severity=MAJOR | confidence=5\n  PROBLEM: Once the start run ended more than an hour ago, the one-hour cutoff classifies a fast gate as `in_job` without checking its state artifact.\n  WHY: A poller that reaches the finish check after the cutoff returns `detail=in_job` and dispatches no finish run, even when the artifact exists and the async gate completed before the start run ended. The cycle misses the gate result and does not dispatch the proving run.\n  HARDENING: NONE; HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:promote_cycle_finish_check lines 2572-2574; promote_cycle_gate_in_flight_guard line 2474; constant at line 2429 | severity=MAJOR | confidence=4\n  PROBLEM: The fast-gate artifact lookup is bounded to 3600 s from the end of the async start run. After that, a gate that completed before the start run ended is classified `detail=in_job` (finish check) or released for a fresh cycle (guard 2b) without the artifact being read, so no finish run is dispatched. The artifact stays unambiguous for 7 days, and the inline comment itself says a later read cannot change the answer.\n  WHY: The finish check runs only from orchestrate_poll on the queued runner pool. If no tick arrives within an hour (about 4+ ticks of delay), `PROMOTE_CYCLE_FINISH outcome=none detail=in_job` repeats forever for that gate. `smoke_gate_failed`/`smoke_gate_cancelled` and the #10266 retry marker are never recorded, guard 5 never charges `PROMOTE_CYCLE_MAX_ATTEMPTS`, and in pinned mode the `promote-cycle-frozen` tag is released only by the stale-tag path (line 1230). The harm is bounded, but the failure accounting is silently skipped. `tests/test_promote_main_cycle.py::test_async_finish_check_fast_gate_before_start_ended_uses_the_artifact` locks in this behavior.\n  HARDENING: Compare the start-run age against a bound that covers queue delay (e.g. `PROMOTE_CYCLE_GATE_MAX_HOURS * 3600`, or the 7-day artifact retention) and keep the 3600 s gate-duration check (lines 2473/2573). Update the constant comment and the `old` test case. Tradeoff: a wider window costs one artifact read per tick for zero-artifact in-job fast gates. Est. 4 lines + 2 test lines; HARDENING_RISK_SCORE: 2.\n  NOTE: The reviewer reports that all issue deliverables are present in the PR diff, so there are no task gaps.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "866a5572b4b3e7a6074297c3bb0eb572b3d96d52d0df80e58e4a76f758f30886",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11107,
+    "run_id": "48728920368",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48728920368",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211065114_3a95fbe8d6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11107,
+    "run_id": "48728920368"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T06:51:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
