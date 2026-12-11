@@ -33,7 +33,8 @@ GITHUB_OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 # counting queue time; it does not lengthen the run-time watch, and no watch
 # ends earlier than it did before. A child that never gets a runner still ends
 # at completion + cap as runner_wait (never_assigned), with the same
-# DISPATCH_WATCH_RESULT / RELEASE_GATE_RUNNER_WAIT lines. Values above 10800
+# DISPATCH_WATCH_RESULT / RELEASE_GATE_RUNNER_WAIT lines; a job that got its
+# runner at or after the cap counts as late_assigned. Values above 10800
 # are clamped with a warning. Uses the status read each poll already makes (no
 # extra API call). One log line when the clock is on:
 #   DISPATCH_WATCH_RUNNER_CLOCK outcome=started|cap_reached run=<id> waited_secs=<n> [credit_secs=<n>] cap_secs=<n>
@@ -1135,6 +1136,12 @@ WATCH_JOBS_QUEUED_NO_RUNNER="-"
 # Issue #11042: the window starts after the credited runner wait (0 when the
 # runner-aware clock is off, which keeps the old window).
 WATCH_TWO_THIRDS_EPOCH=$(( DISPATCH_STARTED_AT + WATCH_RUNNER_CREDIT_SECS + COMPLETION_TIMEOUT_SECS * 2 / 3 ))
+# With the clock on, a job whose first step started at or after the runner-wait
+# cap also counts as late: the credit is clamped to the cap, so without this a
+# runner that came past the cap and then overran would read as ran_early.
+if [ "${WATCH_RUNNER_CLOCK_ON}" = "1" ] && [ $(( DISPATCH_STARTED_AT + WATCH_RUNNER_CAP_SECS )) -lt "${WATCH_TWO_THIRDS_EPOCH}" ]; then
+	WATCH_TWO_THIRDS_EPOCH=$(( DISPATCH_STARTED_AT + WATCH_RUNNER_CAP_SECS ))
+fi
 WATCH_JOBS_SUMMARY=""
 # Resolve the #10541 switch in this shell before the read below runs in $( ).
 dispatch_watch_final_read_enabled || true

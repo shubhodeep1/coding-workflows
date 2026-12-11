@@ -3242,7 +3242,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -3269,7 +3271,11 @@ jobs:
             fi
             # Issue #11042: a runner wait (child cancelled above) leaves the job's
             # failure to the RUNNER_WAIT_ONLY: step that follows this one.
-            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}"; then
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
               echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
               rm -f "${DW_TIMEOUT_LOG}"
               exit 0
@@ -3374,7 +3380,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -3401,7 +3409,11 @@ jobs:
             fi
             # Issue #11042: a runner wait (child cancelled above) leaves the job's
             # failure to the RUNNER_WAIT_ONLY: step that follows this one.
-            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}"; then
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
               echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
               rm -f "${DW_TIMEOUT_LOG}"
               exit 0
@@ -3480,7 +3492,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -3507,7 +3521,11 @@ jobs:
             fi
             # Issue #11042: a runner wait (child cancelled above) leaves the job's
             # failure to the RUNNER_WAIT_ONLY: step that follows this one.
-            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}"; then
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
               echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
               rm -f "${DW_TIMEOUT_LOG}"
               exit 0
@@ -3745,7 +3763,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -3772,7 +3792,11 @@ jobs:
             fi
             # Issue #11042: a runner wait (child cancelled above) leaves the job's
             # failure to the RUNNER_WAIT_ONLY: step that follows this one.
-            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}"; then
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
               echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
               rm -f "${DW_TIMEOUT_LOG}"
               exit 0
@@ -4251,7 +4275,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -4278,7 +4304,11 @@ jobs:
             fi
             # Issue #11042: a runner wait (child cancelled above) leaves the job's
             # failure to the RUNNER_WAIT_ONLY: step that follows this one.
-            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}"; then
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
               echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
               rm -f "${DW_TIMEOUT_LOG}"
               exit 0

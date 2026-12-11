@@ -557,6 +557,18 @@ def test_runner_after_the_cap_keeps_the_capped_credit() -> None:
 	assert "workflow_conclusion=success" in output.splitlines(), output
 
 
+def test_runner_after_the_cap_that_overruns_is_still_a_runner_wait() -> None:
+	# Runner at 4000 s (past the 3600 s cap), still running at 1800 + 3600: the
+	# queue wait beyond the cap caused the overrun, so it is a runner wait, not ran_early.
+	rc, out, output, calls, _ = _watch(4000, 2000, poll=60)
+	assert rc == 1, out
+	assert "DISPATCH_WATCH_RESULT outcome=runner_wait run=4242 reason=late_assigned" in out, out
+	assert "reason=ran_early" not in out, out
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999 watched_run=4242 reason=late_assigned display_name=validate" in out, out
+	assert "watch_result=runner_wait" in output.splitlines(), output
+	assert "api -X POST repos/owner/repo/actions/runs/4242/cancel" in calls, calls
+
+
 def test_runner_clock_flag_validation() -> None:
 	rc, out, _, calls, _ = _watch(0, 60, extra_args=["--max-runner-wait-secs", "abc"])
 	assert rc == 2 and "max runner wait must be an integer" in out, out
