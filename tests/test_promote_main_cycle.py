@@ -2941,13 +2941,13 @@ def test_async_finish_check_gate_overdue_dispatches_timeout_finish() -> None:
 	assert not final.get("dispatches")
 	# A bad bound warns and uses 24.
 	proc, final = _finish_check(state, {"PROMOTE_CYCLE_GATE_MAX_HOURS": "024"})
-	assert "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS must be an integer from 1 to 168 (the promote-cycle-state artifact is kept 7 days); using 24." in proc.stdout
+	assert "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS must be an integer from 1 to 160 (the promote-cycle-state artifact is kept 7 days); using 24." in proc.stdout
 	assert "PROMOTE_CYCLE_FINISH outcome=gate_overdue gate_run=500" in proc.stdout
-	# Above the 7-day artifact retention: warns and uses 24.
-	proc, final = _finish_check(state, {"PROMOTE_CYCLE_GATE_MAX_HOURS": "169"})
-	assert "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS must be an integer from 1 to 168" in proc.stdout
+	# Too close to the 7-day artifact retention: warns and uses 24.
+	proc, final = _finish_check(state, {"PROMOTE_CYCLE_GATE_MAX_HOURS": "161"})
+	assert "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS must be an integer from 1 to 160" in proc.stdout
 	assert "PROMOTE_CYCLE_FINISH outcome=gate_overdue gate_run=500" in proc.stdout
-	proc, final = _finish_check(state, {"PROMOTE_CYCLE_GATE_MAX_HOURS": "168"})
+	proc, final = _finish_check(state, {"PROMOTE_CYCLE_GATE_MAX_HOURS": "160"})
 	assert "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS" not in proc.stdout
 	assert "PROMOTE_CYCLE_FINISH outcome=not_due gate_run=500" in proc.stdout
 
@@ -2955,8 +2955,8 @@ def test_async_finish_check_gate_overdue_dispatches_timeout_finish() -> None:
 def test_async_finish_check_fast_gate_before_start_ended_uses_the_artifact() -> None:
 	# A gate that failed at once (startup_failure) completed before its
 	# asynchronous start run finished its upload and teardown.
-	fast = _async_gate(conclusion="startup_failure", created_at=_async_iso(3.0), updated_at=_async_iso(2.99))
-	start = _async_start_run(updated_at=_async_iso(2.98))
+	fast = _async_gate(conclusion="startup_failure", created_at=_async_iso(0.3), updated_at=_async_iso(0.29))
+	start = _async_start_run(updated_at=_async_iso(0.28))
 	state = {"self_runs": [start], "async_gate_runs": [fast], "artifacts": [{"name": "promote-cycle-state", "expired": False}]}
 	proc, final = _finish_check(state)
 	assert "PROMOTE_CYCLE_FINISH outcome=dispatched gate_run=500 cycle_run=777\n" in proc.stdout
@@ -2965,6 +2965,12 @@ def test_async_finish_check_fast_gate_before_start_ended_uses_the_artifact() -> 
 	proc, final = _finish_check({**state, "artifacts": []})
 	assert "PROMOTE_CYCLE_FINISH outcome=none gate_run=500 cycle_run=777 detail=in_job\n" in proc.stdout
 	assert not final.get("dispatches")
+	# An hour after the start run ended the artifact read stops (bounded reads).
+	old = {**state, "self_runs": [_async_start_run(updated_at=_async_iso(2.98))],
+		"async_gate_runs": [_async_gate(conclusion="startup_failure", created_at=_async_iso(3.0), updated_at=_async_iso(2.99))]}
+	proc, final = _finish_check(old)
+	assert "PROMOTE_CYCLE_FINISH outcome=none gate_run=500 cycle_run=777 detail=in_job\n" in proc.stdout
+	assert not final.get("dispatches") and not final.get("artifact_reads")
 	# Guard 2b holds a scheduled tick for the same fast gate.
 	with tempfile.TemporaryDirectory() as tmp:
 		proc, final, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "pin_branch": "protected", **state}, env=ASYNC_ENV)

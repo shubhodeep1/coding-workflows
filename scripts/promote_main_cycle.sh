@@ -242,8 +242,10 @@
 #                                       running this long after its creation gets a
 #                                       finish run that ends the cycle with
 #                                       smoke_gate_timeout detail=gate_overdue (the gate
-#                                       is not cancelled); 1-168 (the state artifact is
-#                                       kept 7 days), any other value warns and uses 24
+#                                       is not cancelled); 1-160 (the state artifact is
+#                                       kept 7 days; 8 hours stay for the poller tick,
+#                                       the finish run's queue and its download), any
+#                                       other value warns and uses 24
 #   PROMOTE_CYCLE_FINISH_CHECK_ONLY     default false. The orchestrator poller sets it to
 #                                       true: the script only decides whether to
 #                                       dispatch a finish run for the newest started
@@ -465,12 +467,13 @@ fi
 # Asynchronous smoke gate (issue #11043). The start run dispatches the gate and
 # ends; the poller's finish check dispatches a `[cycle-finish] [gate:<id>]` run
 # that runs the post-gate steps. A bad bound warns and falls back to 24 (no
-# leading zero). The ceiling is 168 hours: the promote-cycle-state artifact is
-# kept 7 days, and a finish run needs it, so a longer bound could never finish.
+# leading zero). The ceiling is 160 hours: the promote-cycle-state artifact is
+# kept 7 days (168 hours), and an overdue finish run needs it, so the bound
+# leaves 8 hours for the poller tick, the finish run's queue and its download.
 PROMOTE_CYCLE_ASYNC_GATE_ENABLED="${PROMOTE_CYCLE_ASYNC_GATE_ENABLED:-true}"
 PROMOTE_CYCLE_GATE_MAX_HOURS="${PROMOTE_CYCLE_GATE_MAX_HOURS:-24}"
-if ! [[ "${PROMOTE_CYCLE_GATE_MAX_HOURS}" =~ ^[1-9][0-9]{0,2}$ ]] || [ "${PROMOTE_CYCLE_GATE_MAX_HOURS}" -gt 168 ]; then
-	echo "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS must be an integer from 1 to 168 (the promote-cycle-state artifact is kept 7 days); using 24."
+if ! [[ "${PROMOTE_CYCLE_GATE_MAX_HOURS}" =~ ^[1-9][0-9]{0,2}$ ]] || [ "${PROMOTE_CYCLE_GATE_MAX_HOURS}" -gt 160 ]; then
+	echo "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS must be an integer from 1 to 160 (the promote-cycle-state artifact is kept 7 days); using 24."
 	PROMOTE_CYCLE_GATE_MAX_HOURS=24
 fi
 PROMOTE_CYCLE_FINISH_CHECK_ONLY="${PROMOTE_CYCLE_FINISH_CHECK_ONLY:-false}"
@@ -2419,7 +2422,10 @@ promote_cycle_state_artifact_count()
 # start run ended (artifact upload, skipped marker steps, teardown). A gate
 # that completed at or before its start run ended and ran longer than this was
 # waited for in the job; a shorter one is ambiguous (a startup_failure or an
-# immediate cancel of an asynchronous start), so the state artifact decides.
+# immediate cancel of an asynchronous start), so the state artifact decides,
+# and only while the start run ended less than this long ago: an asynchronous
+# start uploads its artifact before it ends, so a later read cannot change the
+# answer, and the read stays bounded to a few poller ticks per gate (§14).
 PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS=3600
 
 # promote_cycle_gate_in_flight_guard (guard 2b, switch on only): skips with
@@ -2465,6 +2471,7 @@ promote_cycle_gate_in_flight_guard()
 				gif_created_epoch="$(release_blocker_epoch_from_iso "${gif_created}")"
 				[[ "${gif_created_epoch}" =~ ^[0-9]+$ ]] || return 0
 				[ $(( gif_updated_epoch - gif_created_epoch )) -lt "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ] || return 0
+				[ $(( $(date +%s) - gif_start_epoch )) -lt "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ] || return 0
 				gif_state_count="$(promote_cycle_state_artifact_count "${gif_cycle}")" || return 0
 				[ "${gif_state_count}" -gt 0 ] || return 0
 			fi
@@ -2559,10 +2566,12 @@ promote_cycle_finish_check()
 			# The start run ended after its gate. A long gate was waited for in
 			# the job: nothing to finish. A fast one (startup_failure, an
 			# immediate cancel) may have completed before an asynchronous start
-			# run's upload and teardown, so the state artifact decides below.
+			# run's upload and teardown, so the state artifact decides below,
+			# while the start run ended less than an hour ago (bounded reads).
 			fc_gate_created_epoch="$(release_blocker_epoch_from_iso "${fc_gate_created}")"
 			if ! [[ "${fc_gate_created_epoch}" =~ ^[0-9]+$ ]] \
-				|| [ $(( fc_gate_updated_epoch - fc_gate_created_epoch )) -ge "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ]; then
+				|| [ $(( fc_gate_updated_epoch - fc_gate_created_epoch )) -ge "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ] \
+				|| [ $(( $(date +%s) - fc_start_epoch )) -ge "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ]; then
 				echo "PROMOTE_CYCLE_FINISH outcome=none gate_run=${fc_gate_id} cycle_run=${fc_cycle} detail=in_job"
 				return 0
 			fi
