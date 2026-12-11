@@ -248,19 +248,31 @@ def test_wait_wiring_update_is_a_base_sync_without_second_call(tmp_path):
 	assert not [c for c in api if c.startswith(("ensure ", "update "))]
 
 
-@pytest.mark.parametrize("refused_update", ["updated", "requested"])
-def test_wait_refused_dispatch_base_update_is_a_base_sync(tmp_path, refused_update):
+@pytest.mark.parametrize("refused_update,outcome,reason", [
+	# On `updated`, _pr_base_sync_dispatch_final_ci ran _pr_ensure_final_ci on
+	# the update head, which overwrote the wait's outcome and reason.
+	("updated", "exists", "in_flight"),
+	("updated", "dispatched", "no_run"),
+	("updated", "dispatch_failed", "read_failed"),
+	("updated", "deferred", "release_gate_active"),
+	("requested", "dispatch_failed", "dispatch_refused"),
+])
+def test_wait_refused_dispatch_base_update_is_a_base_sync(tmp_path, refused_update, outcome, reason):
 	# The wait's dispatch was refused and _pr_final_ci_refused_base_update
 	# updated the branch from its base: a base sync, not counted, and no
-	# second dispatch or update from the kick.
+	# second dispatch or update from the kick, whatever outcome the update
+	# head's own final-CI call left behind.
 	out, api = _run(tmp_path, [(HEAD, "checks_incomplete")], {
-		"PR_FINAL_CI_OUTCOME": "dispatch_failed",
-		"PR_FINAL_CI_REASON": "dispatch_refused",
+		"PR_FINAL_CI_OUTCOME": outcome,
+		"PR_FINAL_CI_REASON": reason,
 		"PR_FINAL_CI_REFUSED_UPDATE_OUTCOME": refused_update,
+		"PR_CHECKS_RUNS_READ": "true",
+		"PR_CHECKS_RUNS_RAW_JSON": NO_RUNS,
 	})
 	assert _lines(out, PREFIX) == [f"STALL_LEASE_DEADLOCK pr=416 head={HEAD} action=base_sync reason=dispatch_refused_base_update"]
 	assert out[-1] == "RESULT rc=0 action=base_sync reason=dispatch_refused_base_update"
 	assert not [c for c in api if c.startswith(("ensure ", "update "))]
+	assert not [c for c in api if "/runs?head_sha=" in c]
 	assert (tmp_path / "seen").read_text(encoding="utf-8").splitlines() == [f"416:{HEAD}"]
 
 

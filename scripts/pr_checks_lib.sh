@@ -6742,11 +6742,13 @@ _merge_lease_deadlock_log()
 #      newest ci/final not absent                none/final_ci_status_<state> 1
 #   3. checks_incomplete only, the arm's wait already ran _pr_ensure_final_ci
 #      on this head (the arm resets PR_FINAL_CI_OUTCOME before that wait):
+#      first, a refused dispatch the wait answered with a base update
+#      (PR_FINAL_CI_REFUSED_UPDATE_OUTCOME updated|requested, whatever
+#      PR_FINAL_CI_OUTCOME the update head's own ensure left)
+#      base_sync/dispatch_refused_base_update 0;
 #      dispatched none/final_ci_in_flight 0 (never a second dispatch);
 #      deferred after a lease-gated CI-wiring update base_sync/ci_wiring_behind 0;
 #      any other deferral none/final_ci_deferred 1;
-#      dispatch_refused answered by the wait's base update (updated|requested)
-#      base_sync/dispatch_refused_base_update 0;
 #      any other dispatch_failed none/final_ci_dispatch_failed 1 (no second attempt)
 #   4. final-CI runs (PR_FINAL_CI_JQ_DECISION_DEF): read_failed none/runs_unavailable 1;
 #      in flight none/final_ci_in_flight 0; success none/final_ci_run_without_status 1;
@@ -6819,6 +6821,18 @@ _merge_lease_deadlock_kick()
 		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
 		return 1
 	fi
+	# The wait's refused dispatch was answered with a base update
+	# (_pr_final_ci_refused_base_update; read for checks_incomplete only, and
+	# reset by the arm and by that helper, so it belongs to this head). On
+	# `updated` that helper already ran _pr_ensure_final_ci on the update
+	# head, which overwrote PR_FINAL_CI_OUTCOME / _REASON, so this side
+	# channel alone decides: a base sync, never a second dispatch.
+	if [ "${mldk_wait_refused_update}" = "updated" ] || [ "${mldk_wait_refused_update}" = "requested" ]; then
+		MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+		MERGE_LEASE_DEADLOCK_REASON="dispatch_refused_base_update"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 0
+	fi
 	# The 0-minute wait can dispatch final CI and still return failed (the
 	# arm marks in flight only for a timeout), and its runs listing predates
 	# that dispatch: never dispatch a second time from that listing.
@@ -6842,15 +6856,9 @@ _merge_lease_deadlock_kick()
 		dispatch_failed)
 			# The wait already tried this head; a lost success response may
 			# have started a run, so never try again this pass ("One
-			# attempt" in _pr_ensure_final_ci). A refused dispatch the wait
-			# answered with a base update (_pr_final_ci_refused_base_update)
-			# is a base sync; any other failure is counted, as before.
-			if [ "${mldk_wait_reason}" = "dispatch_refused" ] && { [ "${mldk_wait_refused_update}" = "updated" ] || [ "${mldk_wait_refused_update}" = "requested" ]; }; then
-				MERGE_LEASE_DEADLOCK_ACTION="base_sync"
-				MERGE_LEASE_DEADLOCK_REASON="dispatch_refused_base_update"
-				_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
-				return 0
-			fi
+			# attempt" in _pr_ensure_final_ci). A refused dispatch answered
+			# with a base update returned above; any other failure is
+			# counted, as before.
 			MERGE_LEASE_DEADLOCK_REASON="final_ci_dispatch_failed"
 			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
 			return 1

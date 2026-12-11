@@ -84,6 +84,8 @@ STANDALONE_GUARD_REASONS = {
 	"queue_linkage_truncated",
 	"phase_capped",
 	"queue_backpressure",
+	# Issue #11087: the merged-linked-PR guard too.
+	"linked_pr_merged",
 }
 MANAGED_GUARD_REASONS = {"active_workflow", "merge_train", "capacity_wait", "pr_ai_hold"}
 
@@ -225,9 +227,10 @@ def test_standalone_pre_dispatch_guards_log():
 	reasons = set(re.findall(r'_stall_retrigger_review_skip_log standalone "[^"]*" (?:"[^"]*"|"\$\(.*?\)") ([a-z_]+) ', pre))
 	assert reasons == STANDALONE_GUARD_REASONS
 	# The active-workflow, ai:done merge-train / capacity, owner-hold,
-	# fresh-push, truncated-queue-page, phase-cap and queue-backpressure
-	# guards fire for any action; they log only for retrigger_review.
-	assert pre.count('if [ "${action}" = "retrigger_review" ]; then\n        _stall_retrigger_review_skip_log standalone') == 8
+	# fresh-push, merged-linked-PR, truncated-queue-page, phase-cap and
+	# queue-backpressure guards fire for any action; they log only for
+	# retrigger_review.
+	assert pre.count('if [ "${action}" = "retrigger_review" ]; then\n        _stall_retrigger_review_skip_log standalone') == 9
 
 
 def test_managed_pre_executor_guards_log_only_for_retrigger_review():

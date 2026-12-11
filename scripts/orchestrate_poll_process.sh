@@ -34580,6 +34580,10 @@ PY
       if [ "${_STALL_STANDALONE_NT_SKIP_LOGGED}" != "true" ]; then
         echo "STALL_SKIP issue=${issue_num} reason=linked_pr_merged pr=${STALL_MERGED_PR_NUM} phase=${phase} action=${action}"
       fi
+      # Issue #11087: detail names the non-target-base reconcile's own reason.
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "${STALL_MERGED_PR_NUM}" linked_pr_merged "$([ "${_STALL_STANDALONE_NT_SKIP_LOGGED}" = "true" ] && echo merged_non_target_base || echo none)" "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
