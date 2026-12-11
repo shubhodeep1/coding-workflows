@@ -1031,3 +1031,13 @@ def test_review_job_git_dir_and_work_tree_do_not_break_the_probe(tmp_path: Path)
 		env_extra={"GIT_DIR": str(tmp_path / "repo" / ".git"), "GIT_WORK_TREE": str(checkout)})
 	assert "rc=0 outcome=clear reason=no_pr_caused_drift" in result["stdout"], result["stderr"]
 	assert "probe_init_failed" not in result["stdout"] + result["stderr"]
+
+
+def test_every_probe_bare_init_drops_the_review_job_git_env() -> None:
+	# _pr_probe_repo_init and _mt_probe_repo_init have no end-to-end test with
+	# GIT_DIR/GIT_WORK_TREE exported; keep the env -u prefix on every bare init.
+	for script in (LIB, MERGE_TRAIN):
+		lines = [line for line in script.read_text().splitlines() if "git init -q --bare" in line]
+		assert lines, script
+		for line in lines:
+			assert "env -u GIT_DIR -u GIT_WORK_TREE " in line, (script.name, line.strip())
