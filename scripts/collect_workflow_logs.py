@@ -2851,6 +2851,14 @@ def main(argv: list[str] | None = None) -> int:
                                 max_pages=args.max_pages, max_runs=args.max_runs, token=token,
                             )
                         except Exception as exc:  # noqa: BLE001
+                            if "(HTTP 404)" in str(exc):
+                                # Issue #11106: a workflow file this repository
+                                # does not have (the ai-* consumer wrappers in
+                                # the source repo, the internal-* ones in a
+                                # consumer) has no runs; not an incomplete
+                                # listing. It is not a success either, so a repo
+                                # where every listing 404s still fails below.
+                                continue
                             pat_budget_listing_incomplete = True
                             budget_repo_incomplete = True
                             errors.append({"repository": repo, "scope": "runs", "message": str(exc)})

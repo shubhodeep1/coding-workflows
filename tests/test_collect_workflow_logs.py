@@ -4736,32 +4736,6 @@ def test_main_reuses_failure_row_at_current_terminal_step_version():
 	assert persisted_repo["terminal_step_failure_point_version"] == 1
 
 
-def main() -> int:
-	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-	passed = 0
-	failed = 0
-	for func in test_funcs:
-		name = func.__name__
-		try:
-			if func is test_pat_budget_daily_main_collects_wrapper_runs_without_duplicate_archives:
-				with tempfile.TemporaryDirectory() as test_dir:
-					func(Path(test_dir))
-			else:
-				func()
-			print(f"  PASS  {name}")
-			passed += 1
-		except Exception as exc:  # noqa: BLE001
-			print(f"  FAIL  {name}: {exc}")
-			failed += 1
-
-	print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
-	return 1 if failed > 0 else 0
-
-
-if __name__ == "__main__":
-	raise SystemExit(main())
-
-
 def test_pat_budget_line_parses_paginated_pages_and_triage_heal_workflows():
 	"""Issue #11106: the optional paginated_pages= key parses (group 8) and
 	the triage / failure-heal report workflows are budget workflows."""
@@ -4806,3 +4780,67 @@ def test_pat_budget_line_parses_paginated_pages_and_triage_heal_workflows():
 	assert "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages |" in report
 	assert "| 1 | check_failure_triage / triage | 24 | 4 | 20 | 2 | 2 | 2 | 11 |" in report
 	assert "| 2 | workflow_failure_heal / report | 4 | 0 | 4 | 0 | 0 | 1 | 0 |" in report
+
+
+def test_main_coverage_pat_budget_missing_workflow_file_is_not_truncated() -> None:
+	"""Issue #11106: a 404 for a workflow file the repository lacks is an empty listing."""
+	with tempfile.TemporaryDirectory() as td:
+		budget_output = Path(td) / "daily.md"
+
+		def listing(repo: str, **kwargs):
+			if kwargs.get("workflow_file", "").startswith("ai-"):
+				raise RuntimeError("listing failed (exit=1): gh: Not Found (HTTP 404)")
+			return [], False, {}
+
+		rc, report = _run_collector_main_for_coverage(
+			["--repo", "owner/repo", "--since", "2026-10-04T00:00:00Z",
+				"--pat-budget-day", "2026-10-05", "--pat-budget-output", str(budget_output)],
+			listing,
+		)
+	assert rc == 0
+	assert report["coverage"]["repositories_failed"] == []
+	assert report["coverage"]["repositories_truncated"] == []
+
+
+def test_main_coverage_pat_budget_all_listings_missing_still_fails() -> None:
+	"""Issue #11106: a repository where every budget listing 404s is still a failed listing."""
+	with tempfile.TemporaryDirectory() as td:
+		budget_output = Path(td) / "daily.md"
+
+		def listing(repo: str, **kwargs):
+			if kwargs.get("workflow_file"):
+				raise RuntimeError("listing failed (exit=1): gh: Not Found (HTTP 404)")
+			return [], False, {}
+
+		rc, report = _run_collector_main_for_coverage(
+			["--repo", "owner/repo", "--since", "2026-10-04T00:00:00Z",
+				"--pat-budget-day", "2026-10-05", "--pat-budget-output", str(budget_output)],
+			listing,
+		)
+	assert [item["repository"] for item in report["coverage"]["repositories_failed"]] == ["owner/repo"]
+
+
+def main() -> int:
+	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+	passed = 0
+	failed = 0
+	for func in test_funcs:
+		name = func.__name__
+		try:
+			if func is test_pat_budget_daily_main_collects_wrapper_runs_without_duplicate_archives:
+				with tempfile.TemporaryDirectory() as test_dir:
+					func(Path(test_dir))
+			else:
+				func()
+			print(f"  PASS  {name}")
+			passed += 1
+		except Exception as exc:  # noqa: BLE001
+			print(f"  FAIL  {name}: {exc}")
+			failed += 1
+
+	print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
+	return 1 if failed > 0 else 0
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

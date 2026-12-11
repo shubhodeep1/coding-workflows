@@ -12,6 +12,7 @@ Text-based on purpose: no PyYAML needed.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -625,7 +626,38 @@ def test_reserve_band_runs_when_the_gate_is_idle_or_unknown(tmp_path: Path, runs
 	result = _gate_band(tmp_path, remaining="2000", runs_out=runs_out, runs_rc=runs_rc)
 	assert "rc=0" in result.stdout, result.stderr
 	assert "POLL_BUDGET_DEFER step=unblock_scan remaining=2000 floor=1500 outcome=run" in result.stdout
-	assert (tmp_path / "runner_temp" / "poll_release_gate_state").read_text() == f"{state}\n"
+	state_file = tmp_path / "runner_temp" / "poll_release_gate_state"
+	if state == "unknown":
+		# A failed read is never cached, so the next in-band call retries it.
+		assert not state_file.exists()
+	else:
+		assert state_file.read_text() == f"{state}\n"
+
+
+def test_failed_release_gate_read_is_retried_by_the_next_call(tmp_path: Path) -> None:
+	result = _gate_band(tmp_path, remaining="2000", runs_out="", runs_rc=1, times=2)
+	assert result.stdout.count("outcome=run") == 2, result.stderr
+	assert len(_release_gate_reads(tmp_path)) == 2
+
+
+def test_fresh_idle_state_is_reused(tmp_path: Path) -> None:
+	result = _gate_band(tmp_path, remaining="2000", runs_out="0", times=3)
+	assert result.stdout.count("outcome=run") == 3, result.stderr
+	assert len(_release_gate_reads(tmp_path)) == 1
+
+
+def test_stale_idle_state_is_read_again(tmp_path: Path) -> None:
+	"""A release gate that starts after an `idle` answer older than 300s is seen."""
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	state_file = runner_temp / "poll_release_gate_state"
+	state_file.write_text("idle\n")
+	old = time.time() - 600
+	os.utime(state_file, (old, old))
+	result = _gate_band(tmp_path, remaining="2000", runs_out="1")
+	assert "remaining=2000 floor=2500 outcome=deferred reason=release_gate" in result.stdout, result.stderr
+	assert len(_release_gate_reads(tmp_path)) == 1
+	assert state_file.read_text() == "active\n"
 
 
 def test_reserve_band_reads_the_gate_state_once_per_job(tmp_path: Path) -> None:

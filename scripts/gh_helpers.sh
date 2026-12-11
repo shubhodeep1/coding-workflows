@@ -1420,8 +1420,9 @@ gh_pat_budget()
 #    so the release gate keeps budget on the shared PAT. idle/unknown run the
 #    step (fail open).
 # API calls (§14): at most one rate_limit read per call, no REST core cost;
-# plus, only inside the reserve band, at most one REST read per job for the
-# release-gate state (cached in ${RUNNER_TEMP}/poll_release_gate_state).
+# plus, only inside the reserve band, at most one REST read per call for the
+# release-gate state (cached in ${RUNNER_TEMP}/poll_release_gate_state:
+# `active` for the job, `idle` for 300 seconds, `unknown` never).
 # Audited existing calls: gh_pat_budget reads rate_limit only at job start
 # and end, so no cached value is fresh enough for a mid-job step decision.
 # Log lines go to stdout.
@@ -1513,27 +1514,41 @@ gh_poll_optional_step_gate()
 }
 # Issue #11106: print active|idle|unknown for the release gate
 # (test-and-mark-stable.yml in the workflow source repository; repo and
-# workflow are constants, never input). The answer is read at most once per
-# job and cached in the job-scoped ${RUNNER_TEMP}/poll_release_gate_state
-# (non-symlink guards as for poll_idle_tick; not exported to later steps' environment).
-# API calls (§14): one REST read per job at most, and only when the caller is
-# inside the reserve band (above the band the gate makes no call). Audited:
+# workflow are constants, never input). The answer is cached in the
+# job-scoped ${RUNNER_TEMP}/poll_release_gate_state (non-symlink guards as for
+# poll_idle_tick; not exported to later steps' environment). `active` is kept
+# for the rest of the job (conservative: optional work keeps deferring inside
+# the band). `idle` is trusted for 300 seconds by the file's mtime, so a
+# release gate that starts later in an 8-23 minute poll job is still seen.
+# `unknown` (a failed read) is never cached, so the next in-band call retries.
+# API calls (§14): one REST read per gate call at most, only when the caller
+# is inside the reserve band (above the band the gate makes no call), and at
+# most one per 300 seconds while the gate stays idle. Audited:
 # the poller's _load_actions_runs_cached is local to the
 # orchestrate_poll_process.sh process and lists this repository's runs, so it
 # is not available to workflow-step gate calls or to consumer repositories.
-# A failed read caches and prints `unknown` (the caller then runs the step).
+# A failed read prints `unknown` (the caller then runs the step).
 _gh_poll_release_gate_active()
 {
-	local _gpra_file="" _gpra_state="" _gpra_count=""
+	local _gpra_file="" _gpra_state="" _gpra_count="" _gpra_mtime="" _gpra_now=""
 	if [ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}" ] && [ ! -L "${RUNNER_TEMP}" ]; then
 		_gpra_file="${RUNNER_TEMP}/poll_release_gate_state"
 	fi
 	if [ -n "${_gpra_file}" ] && [ -f "${_gpra_file}" ] && [ ! -L "${_gpra_file}" ]; then
 		_gpra_state="$(head -c 16 "${_gpra_file}" 2>/dev/null | tr -d '\n' || true)"
 		case "${_gpra_state}" in
-			active|idle|unknown)
+			active)
 				printf '%s\n' "${_gpra_state}"
 				return 0
+				;;
+			idle)
+				_gpra_mtime="$(stat -c %Y "${_gpra_file}" 2>/dev/null || stat -f %m "${_gpra_file}" 2>/dev/null || true)"
+				_gpra_now="$(date +%s 2>/dev/null || true)"
+				if [[ "${_gpra_mtime}" =~ ^[0-9]{1,12}$ ]] && [[ "${_gpra_now}" =~ ^[0-9]{1,12}$ ]] \
+					&& [ "$(( _gpra_now - _gpra_mtime ))" -ge 0 ] && [ "$(( _gpra_now - _gpra_mtime ))" -lt 300 ]; then
+					printf '%s\n' "${_gpra_state}"
+					return 0
+				fi
 				;;
 		esac
 	fi
@@ -1552,7 +1567,7 @@ _gh_poll_release_gate_active()
 			_gpra_state="idle"
 		fi
 	fi
-	if [ -n "${_gpra_file}" ] && [ ! -L "${_gpra_file}" ]; then
+	if [ "${_gpra_state}" != "unknown" ] && [ -n "${_gpra_file}" ] && [ ! -L "${_gpra_file}" ]; then
 		printf '%s\n' "${_gpra_state}" > "${_gpra_file}" 2>/dev/null || true
 	fi
 	printf '%s\n' "${_gpra_state}"
