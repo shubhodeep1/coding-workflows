@@ -3,5 +3,6 @@
 - `scripts/ci_budget_watch.py`: the `CI_BUDGET_ISSUE ... action=cooldown_bypass` log line now encodes a `"` in its `job="..."` value as `%22`, so a job name cannot end the field early.
 - `scripts/ci_budget_watch.py`: the `subject=` value of every `CI_BUDGET_ISSUE` log line is now escaped like the `::warning::CI_BUDGET` line (`%`, CR, LF), so a job name cannot split the line.
 - `scripts/ci_budget_watch.py`: the `::warning::` line logged when opening an `ai:ci-budget` issue fails now escapes its subject and the error text the same way, so a line break in either cannot split the annotation.
+- `scripts/ci_budget_watch.py`: the other five fail-open `::warning::ci_budget_watch:` lines in `main()` (reading this run's jobs, reading `ci.yml` job timeouts, listing open and closed `ai:ci-budget` issues, and ensuring the label) now escape the error text the same way.
 
 Refs #11144

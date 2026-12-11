@@ -1035,7 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
 		try:
 			jobs = _gh([f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?per_page=100"]).get("jobs", [])
 		except Exception as exc:  # noqa: BLE001 - fail-open by contract
-			print(f"::warning::ci_budget_watch: could not read this run's jobs ({exc}); job durations not checked.")
+			print(f"::warning::ci_budget_watch: could not read this run's jobs ({_escape_command_data(str(exc))}); job durations not checked.")
 		if jobs is not None:
 			# Separate from the jobs read so a missing PyYAML or a malformed
 			# ci.yml is not reported as an API failure.
@@ -1046,7 +1046,7 @@ def main(argv: list[str] | None = None) -> int:
 				_attach_planning_figures(ci_duration_findings, jobs, ci_job_timeouts)
 				findings += ci_duration_findings
 			except Exception as exc:  # noqa: BLE001 - fail-open by contract
-				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({exc}); job durations not checked.")
+				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({_escape_command_data(str(exc))}); job durations not checked.")
 	if args.repo:
 		# Independent of --run-id: the latest completed release-gate run.
 		findings += gate_job_findings(args.repo, root, ratio)
@@ -1063,7 +1063,7 @@ def main(argv: list[str] | None = None) -> int:
 	try:
 		open_issues = _gh([f"repos/{args.repo}/issues?state=open&labels={LABEL}&per_page=100"]) or []
 	except Exception as exc:  # noqa: BLE001
-		print(f"::warning::ci_budget_watch: could not list open {LABEL} issues ({exc}); not opening any.")
+		print(f"::warning::ci_budget_watch: could not list open {LABEL} issues ({_escape_command_data(str(exc))}); not opening any.")
 		return 0
 	existing = "\n".join(str(issue.get("body") or "") for issue in open_issues)
 	if any(marker(f["kind"], f["subject"]) not in existing for f in findings):
@@ -1075,7 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
 			print(f"CI_BUDGET_LABEL name={LABEL} action=created")
 		except Exception as exc:  # noqa: BLE001 - fail-open; 422 means it exists
 			if "already_exists" not in str(exc) and "422" not in str(exc):
-				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({exc}).")
+				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({_escape_command_data(str(exc))}).")
 	# Read at most once, and only when a finding has no open issue.
 	closed_issues: list[Any] | None = None
 	for f in findings:
@@ -1090,7 +1090,7 @@ def main(argv: list[str] | None = None) -> int:
 				try:
 					closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
 				except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
-					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({exc}); re-file cooldown not applied.")
+					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied.")
 					closed_issues = []
 			cooldown_now = datetime.now(timezone.utc)
 			cooldown_closed = closed_issues if isinstance(closed_issues, list) else []
