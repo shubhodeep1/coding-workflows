@@ -2231,8 +2231,9 @@ def _rw_gate_wait_log(gate: int) -> str:
 	return "2026-12-10T13:06:54.2Z \x1b[36m" + GATE_WAIT_LINE.format(gate=gate) + "\x1b[0m\r\n"
 
 
-def _rw_bound_run(idle: list, rw_gate_jobs: dict, job_logs: dict) -> tuple:
-	state = _rw_state(window_runs=[_rw_queued(1, 500)], gate_idle_sequence=[idle], rw_gate_jobs=rw_gate_jobs, job_logs=job_logs)
+def _rw_bound_run(idle: list, rw_gate_jobs: dict, job_logs: dict, self_run_jobs: dict | None = None, window_runs: list | None = None) -> tuple:
+	state = _rw_state(window_runs=window_runs if window_runs is not None else [_rw_queued(1, 500)], gate_idle_sequence=[idle],
+		rw_gate_jobs=rw_gate_jobs, job_logs=job_logs, self_run_jobs=self_run_jobs or {})
 	with tempfile.TemporaryDirectory() as tmp:
 		proc, final, _ = _run(Path(tmp), state, env={"GH_RETRY_MAX_ATTEMPTS": "1"})
 	assert proc.returncode == 0, proc.stderr + proc.stdout
@@ -2303,10 +2304,52 @@ def test_runner_wait_bound_counts_a_cancel_with_cause_other() -> None:
 def test_runner_wait_bound_counts_a_cancel_when_the_cause_read_fails() -> None:
 	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(450, 30, "success")], {"452": "error"}, {})
 	assert "PROMOTE_CYCLE_SKIPPED reason=runner_wait_long oldest_queued_min=500 max=30 last_run=452 last_age_hours=1 window_hours=24 skipped_self_cancels=0" in proc.stdout
-	# The pre-check and the cause read each tried the jobs once and failed.
-	assert len(final["rw_jobs_reads"]) == 2
+	# The pre-check's jobs read failed once; the cause read does not repeat it.
+	assert len(final["rw_jobs_reads"]) == 1
 	assert not final.get("log_reads")
 	assert not final.get("dispatches")
+
+
+def _rw_no_evidence_jobs(job_id: int) -> dict:
+	# A gate the cycle cancelled while its job sat in a watched-run wait step:
+	# once cancelled, its jobs show no runner-wait evidence and no gate line.
+	return {"jobs": [{"id": job_id, "name": "e2e-smoke-test", "status": "completed", "conclusion": "cancelled",
+		"steps": [{"name": "Checkout", "conclusion": "success"}, {"name": "Phase 4: Wait for review & autofix to complete", "conclusion": "cancelled"}]}]}
+
+
+def test_runner_wait_bound_skips_a_gate_whose_cycle_recorded_the_cancel_marker() -> None:
+	# The gate's [cycle:552] run skipped smoke_gate_cancelled cause=runner_wait
+	# (its marker step succeeded): the gate is skipped with one cycle-run read
+	# and no gate jobs or log read.
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(450, 30, "success")],
+		{"452": _rw_no_evidence_jobs(71)}, {"71": "2026-12-10T13:06:54Z nothing here\n"}, self_run_jobs={"552": _cancel_marker_jobs()})
+	assert "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached last_run=450 last_age_hours=30 window_hours=24 skipped_self_cancels=1" in proc.stdout
+	assert final["self_jobs_reads"] == ["repos/owner/repo/actions/runs/552/jobs?per_page=100"]
+	assert not final.get("rw_jobs_reads")
+	assert not final.get("log_reads")
+	assert [d[0] for d in final["dispatches"]] == ["test-and-mark-stable.yml"]
+
+
+def test_runner_wait_bound_counts_a_gate_whose_cycle_has_no_cancel_marker() -> None:
+	# Same gate, but its cycle run's marker step was skipped (a cancel by a
+	# person or another run): the gate is read and counted as before.
+	no_marker = {"jobs": [{"id": 1, "name": "cycle", "steps": [{"name": "Run the promote cycle", "conclusion": "success"},
+		{"name": GATE_CANCEL_MARKER_STEP, "conclusion": "skipped"}]}]}
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(450, 30, "success")],
+		{"452": _rw_no_evidence_jobs(71)}, {"71": "2026-12-10T13:06:54Z nothing here\n"}, self_run_jobs={"552": no_marker})
+	assert "PROMOTE_CYCLE_SKIPPED reason=runner_wait_long oldest_queued_min=500 max=30 last_run=452 last_age_hours=1 window_hours=24 skipped_self_cancels=0" in proc.stdout
+	assert final["self_jobs_reads"] == ["repos/owner/repo/actions/runs/552/jobs?per_page=100"]
+	assert final["log_reads"] == ["repos/owner/repo/actions/jobs/71/logs"]
+	assert not final.get("dispatches")
+
+
+def test_runner_wait_clear_line_carries_the_skip_count() -> None:
+	# One runner-wait cancel skipped, then a gate inside the window and a short
+	# queue: the clear line still shows the skip.
+	proc, final = _rw_bound_run([_rw_gate(452, 1), _rw_gate(450, 3, "success")],
+		{}, {}, self_run_jobs={"552": _cancel_marker_jobs()}, window_runs=[_rw_queued(1, 5)])
+	assert "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=clear max=30 calls=1 skipped_self_cancels=1" in proc.stdout
+	assert [d[0] for d in final["dispatches"]] == ["test-and-mark-stable.yml"]
 
 
 def test_failed_retry_runs_spend_the_attempt_budget() -> None:

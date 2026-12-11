@@ -200,7 +200,8 @@
 #                                       cancelled for a runner wait (at most 3 read)
 #                                       is skipped and does not restart the window
 #                                       (log field skipped_self_cancels=<n> on the
-#                                       bound_reached and runner_wait_long lines)
+#                                       bound_reached, clear, read_failed and
+#                                       runner_wait_long lines)
 #   PROMOTE_CYCLE_RETRY_CHECK_ONLY      default false. The orchestrator poller sets it
 #                                       to true: the script then only decides whether
 #                                       to re-dispatch a cycle skipped with
@@ -2397,29 +2398,37 @@ else
 	#     run is older still, so no read can change the result;
 	#   - once PROMOTE_CYCLE_RW_BOUND_MAX_CANCEL_READS cancelled runs were
 	#     read, the next one counts;
-	#   - otherwise the cancelled run is read. First the cycle's own
-	#     self-cancel evidence (gate_wait_expired_real_failures: no real
-	#     failure and runner-wait evidence, e.g. a job failed only by
-	#     RUNNER_WAIT_ONLY: steps) skips it; then gate_cancel_cause:
-	#     runner_wait skips it, other or unknown counts it.
+	#   - otherwise the cancelled run is read. First the cycle run named by
+	#     the gate's [cycle:<id>] title: its PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP
+	#     ended success exactly when that cycle skipped with
+	#     smoke_gate_cancelled cause=runner_wait (as promote_cycle_retry_check
+	#     reads it), whatever the gate's jobs showed when it was cancelled
+	#     (queued, in a watched-run wait, or RUNNER_WAIT_ONLY:), so it skips
+	#     the run. Then the cycle's own self-cancel evidence
+	#     (gate_wait_expired_real_failures: no real failure and runner-wait
+	#     evidence, e.g. a job failed only by RUNNER_WAIT_ONLY: steps) skips
+	#     it; an unreadable jobs list counts it without a second read of the
+	#     same endpoint. Then gate_cancel_cause: runner_wait skips it, other
+	#     or unknown counts it.
 	# No run left means no gate (bound reached). Fail closed toward counting:
-	# a failed read never skips a run, as before. Known gap: a gate the cycle
-	# cancelled while its jobs only waited (queued or in a watched-run wait)
-	# shows no evidence once cancelled and, without the gate's own
-	# RELEASE_GATE_RUNNER_WAIT line, reads as other and still counts.
+	# a failed read never skips a run, as before.
 	# API calls: none unless the newest gate run is cancelled and younger
-	# than the window; then per cancelled run (at most 3) 1 jobs read
-	# (at most 2 attempts) plus, when that does not decide, gate_cancel_cause
-	# (1 jobs read + at most 6 job-log reads). The idle listing carries no
-	# job or log data; both helpers are reused unchanged.
+	# than the window; then per cancelled run (at most 3) 1 cycle-run jobs
+	# read (single attempt), plus, when that does not decide, 1 gate jobs read
+	# (at most 2 attempts), plus, when that does not decide, gate_cancel_cause
+	# (1 jobs read + at most 6 job-log reads). Audited: the idle listing and
+	# the cycle-runs listing (self_runs_json) carry no job, step or log data;
+	# both gate helpers are reused unchanged.
 	PROMOTE_CYCLE_RW_BOUND_MAX_CANCEL_READS=3
-	rw_gate_candidates="$(printf '%s' "${gate_runs_json}" | jq -r '[.workflow_runs[]? | select((.display_title // "") | startswith("Test & Mark Stable Release [cycle:"))] | sort_by(.created_at) | reverse | .[] | "\(.id)\t\((.created_at // "") | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0))\t\((.conclusion // "") | tostring | if test("^[a-z_]*$") then . else "" end)"' 2>/dev/null || true)"
+	rw_gate_candidates="$(printf '%s' "${gate_runs_json}" | jq -r '[.workflow_runs[]? | select((.display_title // "") | startswith("Test & Mark Stable Release [cycle:"))] | sort_by(.created_at) | reverse | .[] | "\(.id)\t\((.created_at // "") | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0))\t\((.conclusion // "") | tostring | if test("^[a-z_]+$") then . else "none" end)\t\((.display_title // "") | tostring | (try capture("\\[cycle:(?<c>[1-9][0-9]{0,19})\\]").c catch "none") // "none")"' 2>/dev/null || true)"
 	rw_last_run_id=""
 	rw_last_created_epoch=""
 	rw_cancel_reads=0
 	rw_skipped_self_cancels=0
 	rw_now_epoch="$(date -u +%s)"
-	while IFS=$'\t' read -r rw_cand_id rw_cand_epoch rw_cand_conclusion; do
+	# Every field is non-empty ("none" placeholders): IFS tab is whitespace,
+	# so an empty field would shift the ones after it.
+	while IFS=$'\t' read -r rw_cand_id rw_cand_epoch rw_cand_conclusion rw_cand_cycle_id; do
 		# An unparseable id ends the walk with no gate (bound reached), as before.
 		[[ "${rw_cand_id:-}" =~ ^[1-9][0-9]*$ ]] || break
 		rw_cand_age_hours="unknown"
@@ -2434,6 +2443,16 @@ else
 			break
 		fi
 		rw_cancel_reads=$((rw_cancel_reads + 1))
+		# Ownership check: the gate's cycle run recorded the runner-wait cancel
+		# marker. A failed or unparseable read decides nothing (fail closed).
+		if [[ "${rw_cand_cycle_id:-}" =~ ^[1-9][0-9]{0,19}$ ]] \
+			&& rw_cycle_jobs_json="$(timeout 20 gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rw_cand_cycle_id}/jobs?per_page=100" 2>/dev/null)"; then
+			rw_cycle_marker="$(printf '%s' "${rw_cycle_jobs_json}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+			if [[ "${rw_cycle_marker}" =~ ^[0-9]+$ ]] && [ "${rw_cycle_marker}" -gt 0 ]; then
+				rw_skipped_self_cancels=$((rw_skipped_self_cancels + 1))
+				continue
+			fi
+		fi
 		# Pre-check: the cycle's own runner-wait cancel (PROMOTE_CYCLE_GATE_WAIT_EXPIRED).
 		if rw_selfcancel_evidence="$(gate_wait_expired_real_failures "${rw_cand_id}")"; then
 			rw_selfcancel_real=""
@@ -2443,6 +2462,12 @@ else
 				rw_skipped_self_cancels=$((rw_skipped_self_cancels + 1))
 				continue
 			fi
+		else
+			# Jobs unreadable: count the run (cause unknown) without reading the
+			# same jobs endpoint again in gate_cancel_cause.
+			rw_last_run_id="${rw_cand_id}"
+			rw_last_created_epoch="${rw_cand_epoch:-}"
+			break
 		fi
 		rw_cand_cause="$(gate_cancel_cause "${rw_cand_id}" || echo unknown)"
 		case "${rw_cand_cause}" in
@@ -2480,9 +2505,9 @@ else
 		if [ "${rw_outcome}" = "long" ] && [[ "${rw_oldest_min}" =~ ^[0-9]+$ ]] && [ "${rw_oldest_min}" -ge "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" ]; then
 			skip_cycle runner_wait_long "oldest_queued_min=${rw_oldest_min} max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} last_run=${rw_last_run_id} last_age_hours=${rw_last_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS} skipped_self_cancels=${rw_skipped_self_cancels}"
 		elif [ "${rw_outcome}" = "short" ] || [ "${rw_outcome}" = "long" ]; then
-			echo "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=clear max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} calls=${rw_calls:-0}${rw_runs_unread:+ runs_unread=${rw_runs_unread}}"
+			echo "PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=clear max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} calls=${rw_calls:-0}${rw_runs_unread:+ runs_unread=${rw_runs_unread}} skipped_self_cancels=${rw_skipped_self_cancels}"
 		else
-			echo "::warning::PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=read_failed calls=${rw_calls:-0} — running the cycle without the runner-wait check."
+			echo "::warning::PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=read_failed calls=${rw_calls:-0} skipped_self_cancels=${rw_skipped_self_cancels} — running the cycle without the runner-wait check."
 		fi
 	fi
 fi
