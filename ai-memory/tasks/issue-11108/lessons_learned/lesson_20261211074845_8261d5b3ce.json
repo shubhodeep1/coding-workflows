@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-11T07:48:45Z",
+  "issue_number": 11108,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/review_final_ci_sweep.sh:108-111; cited_path=scripts/review_final_ci_sweep.sh; files_touched=README.md, agents.d/11108-forward-merge-priority-lane.md, changelog.d/11108-forward-merge-priority-lane.md, scripts/pr_checks_lib.sh, scripts/review_sweep_head_gate.sh, tests/test_review_priority_lane.py.",
+  "phase": "review_autofix",
+  "pr_number": 11109,
+  "record_id": "lesson_20261211074845_8261d5b3ce",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/review_final_ci_sweep.sh",
+    "README.md",
+    "agents.d/11108-forward-merge-priority-lane.md",
+    "changelog.d/11108-forward-merge-priority-lane.md",
+    "scripts/pr_checks_lib.sh",
+    "scripts/review_sweep_head_gate.sh",
+    "tests/test_review_priority_lane.py"
+  ]
+}
