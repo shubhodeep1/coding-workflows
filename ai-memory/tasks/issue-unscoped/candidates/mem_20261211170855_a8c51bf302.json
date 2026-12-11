@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:555 | severity=critical | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The current `review / gate` check failed before review ran because `gh_api_retry repos/shubhodeep1/coding-workflows/branches/main` got HTTP 403 from GitHub's core API rate limit (`GH_API_RETRY outcome=gave_up`, exit code 75).\n  WHY: The source severity is BLOCKER, mapped here to critical. The reviewer itself says this is \"an observed gate failure, not a defect introduced by the PR diff\". anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash mentioned the same 403 failure only in their notes, not as findings: they called it an infrastructure residual that no file in this PR causes and that an earlier round already accepted.\n- tests/test_stall_recovery_pr_lookup.py:1002-1012 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `gh()` stub in `test_queue_progress_read_once_per_base_per_process` parses only `base=*` and returns the raw fixture. It never applies the `--jq 'if type == \"array\" then [.[] | select(type == \"object\") | {merged_at}] else . end'` projection added at scripts/orchestrate_poll_process.sh:29439, so no test covers that projection.\n  WHY: The source severity is NIT, mapped here to low. A typo in the filter could turn every real read into rc 1 (the hold lapses) or rc 2, and no test would catch it. The reviewer also notes that the last editor summary marked this FIXED while the stub at HEAD is unchanged. openai_gpt-6-luna raised the same issue (lines 1002-1010) only as a hardening suggestion with HARDENING_RISK_SCORE 1. anthropic_claude-opus-5_5 explicitly declined to re-flag it, calling it a low-risk, non-blocking hardening note.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:555 | severity=BLOCKER | confidence=5\n  PROBLEM: The current `review / gate` check failed before review ran because the `gh_api_retry repos/shubhodeep1/coding-workflows/branches/main` lookup got HTTP 403 from GitHub's core API rate limit.\n  WHY: The check log records `GH_API_RETRY outcome=gave_up` and the step exits with code 75. This is an observed gate failure, not a defect introduced by the PR diff.\n- HARDENING: tests/test_stall_recovery_pr_lookup.py:1002-1010 (the `gh()` stub in `test_queue_progress_read_once_per_base_per_process`)\n  PROBLEM: The stub ignores `--jq`, so the test does not exercise the projection the latest diff added to the API call.\n  WHY: Suggested fix: have the stub apply the captured `--jq` expression to its fixture, or assert the projected output directly (about 5 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_stall_recovery_pr_lookup.py:1002-1012 | severity=NIT | confidence=4\n  PROBLEM: The `gh()` stub in `test_queue_progress_read_once_per_base_per_process` parses only `base=*` arguments and returns the raw fixture. It never applies the `--jq` projection added at scripts/orchestrate_poll_process.sh:29439, so the projection ships with no automated coverage. The reviewer also notes that the editor summary (PR comment entry[6]) recorded this FIXED, but the stub at HEAD is unchanged.\n  WHY: This is not a product runtime failure but a test-coverage gap on a filter that is critical to the error path: a false rc 1 lapses the hold on a moving queue, which is the regression issue #11057 exists to prevent. Suggested fix: apply the filter in the stub, or assert the projection directly (about 5 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8930a09c4fce58471f2c9e59ec5c2efc6856b712c3fade6d82c756c7fadf68a9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11062,
+    "run_id": "48828160531",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48828160531",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211170855_a8c51bf302",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11062,
+    "run_id": "48828160531"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T17:08:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
