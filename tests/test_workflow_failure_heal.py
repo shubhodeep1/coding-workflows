@@ -341,7 +341,10 @@ def test_human_needed_label_parity_across_workflows() -> None:
 	assert heal.HEAL_LABEL in contract
 	assert heal.ESCALATED_LABEL in contract
 	# The validate step of the reusable workflow carries the same allow-list.
-	validate_step = reusable["jobs"]["report"]["steps"][0]["run"]
+	# Issue #11106: looked up by name; the GH_PAT budget start step runs first.
+	validate_step = next(
+		step for step in reusable["jobs"]["report"]["steps"] if step.get("name") == "Validate inputs"
+	)["run"]
 	report_script = REPORT_SCRIPT.read_text(encoding="utf-8")
 	for label in expected:
 		assert label in validate_step
