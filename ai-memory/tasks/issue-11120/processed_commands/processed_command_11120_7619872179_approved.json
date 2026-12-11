@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11120_7619872179_approved",
   "issue_number": 11120,
   "metadata": {
+    "branch": "ai/issue-11120",
+    "changed_files": [
+      "changelog.d/10987-promote-runner-wait-bound-skips-self-cancelled-gates.md",
+      "scripts/promote_main_cycle.sh",
+      "tests/test_promote_main_cycle.py"
+    ],
+    "issue_number": 11120,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+    "pr_number": 11122,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11122",
+    "run_attempt": "1",
+    "run_id": "48779127846",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48779127846"
   },
   "run_attempt": 1,
   "run_id": "48779127846",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-11T12:12:17Z",
+  "status": "completed",
+  "timestamp": "2026-12-11T12:49:18Z",
   "workflow": "implement"
 }
