@@ -2391,6 +2391,11 @@ _pr_base_freshness()
 	# for the merge lease (_merge_lease_gate) so it never re-reads the files.
 	PR_BASE_FRESHNESS_PR_PATHS=""
 	PR_BASE_FRESHNESS_PR_PATHS_FOR=""
+	# Issue #10980: whether the same files list adds or changes a
+	# `<!-- changelog: security -->` fragment (`1`, `0`, or empty when
+	# unknown), and the PR it belongs to; read by _merge_lease_security_priority_on.
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT=""
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR=""
 	# The base-side paths of the compare (newline-separated; `__truncated__`
 	# when it lists 300+ files), kept for _pr_final_ci_wiring_behind_update
 	# (issue #9993) so it never re-reads the compare for this head.
@@ -2481,6 +2486,10 @@ _pr_base_freshness()
 	else
 		pr_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${repo}/pulls/${pr_number}/files?per_page=100" 2>/dev/null || echo "{}")"
 	fi
+	# Issue #10980: the files list was read for this PR; an unreadable list
+	# (or an early return below) leaves the scan unknown, so the lease wait
+	# does not read it again (_merge_lease_security_fragment_fill).
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${pr_number}"
 	if ! tmp_compare="$(mktemp "${TMPDIR:-/tmp}/pr_base_compare.XXXXXX" 2>/dev/null)"; then
 		PR_BASE_FRESHNESS_LAST_REASON="tmp_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
@@ -2519,6 +2528,15 @@ _pr_base_freshness()
 			| if $soft_on != "" and any(.[]; (type != "string") or test("[\n\r]")) then "*" else .[] end
 		' "${tmp_pr_files}" 2>/dev/null || true)"
 		PR_BASE_FRESHNESS_PR_PATHS_FOR="${pr_number}"
+		# Issue #10980: the security-fragment scan reuses this files list (no
+		# API call). Anything but `0` or `1` is unknown: no lease priority.
+		PR_BASE_FRESHNESS_SECURITY_FRAGMENT="$(_merge_lease_security_fragment_scan < "${tmp_pr_files}" 2>/dev/null | tail -n1)" \
+			|| PR_BASE_FRESHNESS_SECURITY_FRAGMENT=""
+		case "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT}" in
+			0|1) ;;
+			*) PR_BASE_FRESHNESS_SECURITY_FRAGMENT="" ;;
+		esac
+		PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${pr_number}"
 		# Phase 4: the real shared paths, one per line, for the soft split.
 		# The comma-joined `overlap` is display only: a path holding a comma
 		# would split into pieces that may each look soft. A path holding a
@@ -4448,7 +4466,12 @@ _merge_lease_split_soft()
 # git/refs; a concurrent create loses with "already exists").
 #
 # Order (who gets a free lease): MERGE_TRAIN_PRIORITY_LABELS on the PR first,
-# then the lowest PR number, the merge train's rule. The merge-train release
+# then the lowest PR number, the merge train's rule. Issue #10980: a
+# same-repository PR whose diff adds or changes a `changelog.d/*.md` fragment
+# whose first line is `<!-- changelog: security -->` ranks with the priority
+# group in the gate call and gets `ai:security` at its wait label (only while
+# `ai:security` is in MERGE_TRAIN_PRIORITY_LABELS; see
+# _merge_lease_security_priority_apply). The merge-train release
 # step (scripts/review_merge_train.sh, every poll tick and every PR close)
 # frees a lease whose holder closed or whose expiry passed, then reserves it
 # for the first waiter and re-dispatches that waiter's review.
@@ -4473,6 +4496,17 @@ _merge_lease_split_soft()
 # label POST. The holder's paths come from _pr_base_freshness's existing
 # files read (PR_BASE_FRESHNESS_PR_PATHS); a merge-mode check against a
 # holder reads the PR's files only when that cache is for another PR.
+# Issue #10980: the security-fragment scan reuses that same files read
+# (PR_BASE_FRESHNESS_SECURITY_FRAGMENT) and the gate's listing; a wait adds at
+# most one `pulls/<n>` read (only when the caller holds no listing row; §14
+# audit: the held and final-CI wait paths hold no labels for the PR) plus one
+# `ai:security` label POST, once per process, and only for a same-repository
+# PR whose security fragment was detected. A PR whose freshness check never
+# read its files (up to date) is scanned from the merge-mode gate's own paths
+# read (_merge_lease_security_files_prefetch, no extra call); elsewhere only
+# the review job reads it, at most once per PR per process through
+# gh_pr_cached_read (_merge_lease_security_fragment_fill; keyed without a head
+# SHA, so it can be one live files read), so a tick adds no files read.
 #
 # Log: `MERGE_LEASE pr=<n> base=<ref> mode=update|merge|tick outcome=<word>
 # reason=<token> holder=<n|-> blocker=<n|->`.
@@ -5342,7 +5376,16 @@ _merge_lease_pr_paths()
 		printf '%s\n' "${PR_BASE_FRESHNESS_PR_PATHS}"
 		return 0
 	fi
-	lease_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lease_repo}/pulls/${lease_pr}/files?per_page=100" 2>/dev/null)" || return 1
+	# Issue #10980: the merge-mode gate may hold this PR's files JSON
+	# (_merge_lease_security_files_prefetch), read once for both the paths and
+	# the security-fragment scan; otherwise read it here as before. A prefetch
+	# whose read failed for this PR fails here too, without a second retried read.
+	[ "${_MERGE_LEASE_PR_FILES_FAILED_FOR:-}" != "${lease_pr}" ] || return 1
+	if [ -n "${_MERGE_LEASE_PR_FILES_JSON:-}" ] && [ "${_MERGE_LEASE_PR_FILES_JSON_FOR:-}" = "${lease_pr}" ]; then
+		lease_files_json="${_MERGE_LEASE_PR_FILES_JSON}"
+	else
+		lease_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lease_repo}/pulls/${lease_pr}/files?per_page=100" 2>/dev/null)" || return 1
+	fi
 	jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lease_files_json}" || return 1
 	# Phase 4 (Refs #9781): with the soft class on, a path holding CR/LF
 	# yields `*` (fail closed) instead of newline-split fragments that could
@@ -6994,6 +7037,255 @@ _merge_lease_metric()
 	return 0
 }
 
+# ---------------------------------------------------------------------------
+# Security-fragment lease priority (issue #10980). A PR into a lease-managed
+# base whose diff adds or changes a top-level `changelog.d/*.md` fragment
+# whose first line is `<!-- changelog: security -->` ranks with the
+# `ai:security` priority group for the lease, without a person adding the
+# label: the gate orders it first in the same call (the existing
+# <priority_csv> argument of _merge_lease_queue_first), and the wait path adds
+# `ai:security` once so the merge-train tick orders it first too.
+# - Switch: only while `ai:security` is an exact entry of
+#   MERGE_TRAIN_PRIORITY_LABELS (and the lease is on). No new env var.
+# - Same-repository heads only: a fork head never gets priority (as
+#   MERGE_LEASE_PRIORITY_HEAD_PREFIXES).
+# - Fail open: an unreadable files list, a cache for another PR or an
+#   unknown scan gives today's number order and no label.
+# - Order only: no pre-emption of a live holder; hold labels, eligibility,
+#   final CI and review gates are unchanged.
+# Log: `MERGE_LEASE_PRIORITY pr=<n> source=changelog_security|linked_issue
+# outcome=labelled|already` (`::warning::...outcome=label_failed` on a failed
+# POST). Prints only digits and fixed tokens; fragment text is never echoed.
+# ---------------------------------------------------------------------------
+
+# _merge_lease_security_fragment_scan: a PR files JSON on stdin (the
+# `--paginate --slurp` pages or the flat array of gh_pr_cached_read files).
+# Prints `1` when a file `changelog.d/<name>.md` (top level), not removed,
+# has a `patch` whose first hunk starts at new-side line 1 and whose first
+# new-side line is the security marker (case-insensitive, the tolerance of
+# CATEGORY_MARKER in scripts/assemble_changelog.py); `0` when none does;
+# nothing when the input is not a files array (jq may then exit non-zero).
+# Only new-side line 1 is
+# examined, so a marker further down (a code fence included) never counts.
+# A changed fragment whose first hunk does not include line 1, a file with
+# no `patch` (binary, oversized, rename-only) and a marker after a leading
+# blank line are conservative misses (number order). No API call.
+_merge_lease_security_fragment_scan()
+{
+	jq -r '
+		def first_new_line:
+			split("\n") as $l
+			| ([ range(0; $l | length) | select($l[.] | startswith("@@")) ][0]) as $h
+			| if $h == null then null
+			  elif ($l[$h] | test("^@@ -[0-9]+(,[0-9]+)? \\+1(,[0-9]+)? @@") | not) then null
+			  else
+				($l[($h + 1):]) as $rest
+				| ([ range(0; $rest | length) | select($rest[.] | startswith("@@")) ][0] // ($rest | length)) as $stop
+				| ([ $rest[0:$stop][] | select(startswith(" ") or startswith("+")) ][0])
+			  end;
+		def is_marker:
+			type == "string"
+			and (.[1:] | sub("\r$"; "") | test("^\\s*<!--\\s*changelog:\\s*security\\s*-->\\s*$"; "i"));
+		if type != "array" then empty
+		else
+			[ .[]? | if type == "array" then .[] else . end | select(type == "object") ]
+			| if any(.[];
+				((.filename | type) == "string")
+				and (.filename | test("^changelog\\.d/[^/]+\\.md$"))
+				and ((.status // "") != "removed")
+				and ((.patch | type) == "string")
+				and (.patch | first_new_line | is_marker))
+			  then "1" else "0" end
+		end
+	' 2>/dev/null
+}
+
+# _merge_lease_security_priority_on <pr>: 0 when `ai:security` is an exact
+# MERGE_TRAIN_PRIORITY_LABELS entry (parsed as _merge_lease_order_key:
+# empty, none or off mean no list) and _pr_base_freshness (or
+# _merge_lease_security_fragment_fill) found a security fragment for this PR; 1 otherwise (another PR's cache, unknown scan).
+_merge_lease_security_priority_on()
+{
+	local lsp_pr="$1"
+	[[ "${lsp_pr}" =~ ^[1-9][0-9]*$ ]] || return 1
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" = "${lsp_pr}" ] || return 1
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT:-}" = "1" ] || return 1
+	_merge_lease_security_label_listed
+}
+
+# _merge_lease_security_label_listed: 0 when `ai:security` is an exact
+# MERGE_TRAIN_PRIORITY_LABELS entry (empty, none or off mean no list).
+_merge_lease_security_label_listed()
+{
+	local lsll_raw="${MERGE_TRAIN_PRIORITY_LABELS-ai:workflow-heal,ai:security,ai:priority}"
+	case "$(printf '%s' "${lsll_raw}" | tr '[:upper:]' '[:lower:]')" in
+		""|none|off) return 1 ;;
+	esac
+	printf ',%s,' "${lsll_raw}" | grep -Fq ",ai:security,"
+}
+
+# _merge_lease_security_files_prefetch <pr>: called by the merge-mode gates
+# just before their `_merge_lease_pr_paths <pr>` read. A PR whose
+# _pr_base_freshness returned before its files read (ahead_by == 0: an
+# up-to-date PR) has no scan; read its files here instead of in
+# _merge_lease_pr_paths (the same single read, §14: no extra call), hold the
+# JSON in _MERGE_LEASE_PR_FILES_JSON for that path read (the caller clears it
+# right after) and scan it. Only while `ai:security` is a priority label and
+# the freshness check did not already read this PR's files. A failed read
+# holds nothing, sets _MERGE_LEASE_PR_FILES_FAILED_FOR (so _merge_lease_pr_paths
+# fails without re-reading; the caller clears it too) and leaves the scan
+# unknown for this PR, so the wait never reads it again. Always returns 0.
+_MERGE_LEASE_PR_FILES_JSON=""
+_MERGE_LEASE_PR_FILES_JSON_FOR=""
+_MERGE_LEASE_PR_FILES_FAILED_FOR=""
+_merge_lease_security_files_prefetch()
+{
+	local lsfp_pr="$1" lsfp_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" lsfp_json="" lsfp_scan=""
+	_MERGE_LEASE_PR_FILES_JSON=""
+	_MERGE_LEASE_PR_FILES_JSON_FOR=""
+	_MERGE_LEASE_PR_FILES_FAILED_FOR=""
+	[[ "${lsfp_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" != "${lsfp_pr}" ] || return 0
+	{ [ "${PR_BASE_FRESHNESS_PR_PATHS_FOR:-}" = "${lsfp_pr}" ] && [ -n "${PR_BASE_FRESHNESS_PR_PATHS:-}" ]; } && return 0
+	_merge_lease_security_label_listed || return 0
+	[ -n "${lsfp_repo}" ] || return 0
+	lsfp_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lsfp_repo}/pulls/${lsfp_pr}/files?per_page=100" 2>/dev/null)" || lsfp_json=""
+	if [ -n "${lsfp_json}" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lsfp_json}"; then
+		_MERGE_LEASE_PR_FILES_JSON="${lsfp_json}"
+		_MERGE_LEASE_PR_FILES_JSON_FOR="${lsfp_pr}"
+		lsfp_scan="$(_merge_lease_security_fragment_scan <<< "${lsfp_json}" 2>/dev/null | tail -n1)" || lsfp_scan=""
+	else
+		_MERGE_LEASE_PR_FILES_FAILED_FOR="${lsfp_pr}"
+	fi
+	case "${lsfp_scan}" in
+		0|1) ;;
+		*) lsfp_scan="" ;;
+	esac
+	_MERGE_LEASE_SECURITY_FILL_PR="${lsfp_pr}"
+	_MERGE_LEASE_SECURITY_FILL_VALUE="${lsfp_scan}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT="${lsfp_scan}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${lsfp_pr}"
+	return 0
+}
+
+# _merge_lease_security_fragment_fill <pr>: a PR that reached its wait with
+# no scan (its freshness check returned before its files read and no
+# merge-mode prefetch ran, e.g. a holder with unknown paths or the claude
+# live-copy hold). Only in the review job: one files read through
+# gh_pr_cached_read (§14 audit: it passes no head SHA, so it is keyed `na`
+# and does not reuse the freshness check's head-SHA entry; a miss is one live
+# paginated `pulls/<n>/files` read, memoised below). A merge-train tick or
+# other process makes no read here (no new per-tick API call) and keeps number
+# order. Only while `ai:security` is a priority label, at most once per PR per
+# process (the result is memoised); a cache already for this PR, including an
+# unreadable list, is never re-read. A failed read leaves the scan unknown
+# (number order). Always returns 0.
+_MERGE_LEASE_SECURITY_FILL_PR=""
+_MERGE_LEASE_SECURITY_FILL_VALUE=""
+_merge_lease_security_fragment_fill()
+{
+	local lsf_pr="$1" lsf_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" lsf_json="" lsf_scan=""
+	[[ "${lsf_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[ "${PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR:-}" != "${lsf_pr}" ] || return 0
+	_merge_lease_security_label_listed || return 0
+	if [ "${_MERGE_LEASE_SECURITY_FILL_PR}" != "${lsf_pr}" ]; then
+		[ -n "${lsf_repo}" ] || return 0
+		# Issue #10980 (§14): no files read outside the review job (there, at
+		# most one per PR per process through gh_pr_cached_read).
+		{ [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; } || return 0
+		lsf_json="$(gh_pr_cached_read files "${lsf_repo}" "${lsf_pr}" 2>/dev/null)" || lsf_json=""
+		lsf_scan="$(_merge_lease_security_fragment_scan <<< "${lsf_json}" 2>/dev/null | tail -n1)" || lsf_scan=""
+		case "${lsf_scan}" in
+			0|1) ;;
+			*) lsf_scan="" ;;
+		esac
+		_MERGE_LEASE_SECURITY_FILL_PR="${lsf_pr}"
+		_MERGE_LEASE_SECURITY_FILL_VALUE="${lsf_scan}"
+	fi
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT="${_MERGE_LEASE_SECURITY_FILL_VALUE}"
+	PR_BASE_FRESHNESS_SECURITY_FRAGMENT_FOR="${lsf_pr}"
+	return 0
+}
+
+# _merge_lease_security_priority_csv <pr> <pulls_json>: prints <pr> (the
+# <priority_csv> for _merge_lease_queue_first) when the security priority is
+# on for it and its row in the listing the gate already read has a
+# same-repository head; prints nothing otherwise. No API call.
+_merge_lease_security_priority_csv()
+{
+	local lspc_pr="$1" lspc_pulls="${2:-}" lspc_repo
+	_merge_lease_security_priority_on "${lspc_pr}" || return 0
+	lspc_repo="$(printf '%s' "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" | tr '[:upper:]' '[:lower:]')"
+	[ -n "${lspc_repo}" ] || return 0
+	jq -e --argjson n "${lspc_pr}" --arg repo "${lspc_repo}" '
+		[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n)
+		  | select(((if (.head | type) == "object" then (.head.repo.full_name // "") else (.head_repo // "") end) | tostring | ascii_downcase) == $repo) ]
+		| length > 0' >/dev/null 2>&1 <<< "${lspc_pulls}" || return 0
+	printf '%s' "${lspc_pr}"
+}
+
+# _merge_lease_security_priority_apply <pr> [<pulls_json>]: called from the
+# wait path (_merge_lease_label_wait). When the security priority is on for
+# <pr>, adds `ai:security` to it once per process (idempotent POST) and logs
+# MERGE_LEASE_PRIORITY. Labels and head repository come from <pr>'s row in
+# <pulls_json> when given, else the run-local PR read cache, else one
+# `pulls/<n>` read (§14: the PR's labels are not otherwise held on the held
+# and final-CI wait paths). A fork head or any read failure adds nothing.
+# Always returns 0.
+_MERGE_LEASE_SECURITY_PRIORITY_SEEN=""
+_merge_lease_security_priority_apply()
+{
+	local lspa_pr="$1" lspa_pulls="${2:-}" lspa_repo lspa_repo_lc lspa_row="" lspa_state=""
+	# An up-to-date PR has no scan from _pr_base_freshness; fill it here.
+	_merge_lease_security_fragment_fill "${lspa_pr}"
+	_merge_lease_security_priority_on "${lspa_pr}" || return 0
+	case ",${_MERGE_LEASE_SECURITY_PRIORITY_SEEN}," in
+		*",${lspa_pr},"*) return 0 ;;
+	esac
+	lspa_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	lspa_repo_lc="$(printf '%s' "${lspa_repo}" | tr '[:upper:]' '[:lower:]')"
+	[ -n "${lspa_repo_lc}" ] || return 0
+	if [ -n "${lspa_pulls}" ]; then
+		lspa_row="$(jq -c --argjson n "${lspa_pr}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n) ][0] // empty' \
+			<<< "${lspa_pulls}" 2>/dev/null)" || lspa_row=""
+	fi
+	if [ -z "${lspa_row}" ]; then
+		if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
+			lspa_row="$(gh_pr_cached_read pull "${lspa_repo}" "${lspa_pr}" 2>/dev/null)" || lspa_row=""
+		else
+			lspa_row="$(gh_retry _safe_gh_jq "repos/${lspa_repo}/pulls/${lspa_pr}" 2>/dev/null)" || lspa_row=""
+		fi
+	fi
+	[ -n "${lspa_row}" ] || return 0
+	lspa_state="$(jq -r --arg repo "${lspa_repo_lc}" '
+		if type != "object" or (.head | type) != "object" then "unknown"
+		elif ((.head.repo.full_name // "") | tostring | ascii_downcase) != $repo then "fork"
+		elif ([ (.labels // [])[]? | if type == "object" then .name else . end ] | index("ai:security")) != null then "already"
+		else "missing" end' <<< "${lspa_row}" 2>/dev/null | tail -n1)" || lspa_state=""
+	case "${lspa_state}" in
+		fork)
+			_MERGE_LEASE_SECURITY_PRIORITY_SEEN="${_MERGE_LEASE_SECURITY_PRIORITY_SEEN:+${_MERGE_LEASE_SECURITY_PRIORITY_SEEN},}${lspa_pr}"
+			;;
+		already)
+			_MERGE_LEASE_SECURITY_PRIORITY_SEEN="${_MERGE_LEASE_SECURITY_PRIORITY_SEEN:+${_MERGE_LEASE_SECURITY_PRIORITY_SEEN},}${lspa_pr}"
+			echo "MERGE_LEASE_PRIORITY pr=${lspa_pr} source=changelog_security outcome=already"
+			;;
+		missing)
+			if GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${lspa_repo}/issues/${lspa_pr}/labels" \
+				-f "labels[]=ai:security" >/dev/null 2>&1; then
+				_MERGE_LEASE_SECURITY_PRIORITY_SEEN="${_MERGE_LEASE_SECURITY_PRIORITY_SEEN:+${_MERGE_LEASE_SECURITY_PRIORITY_SEEN},}${lspa_pr}"
+				echo "MERGE_LEASE_PRIORITY pr=${lspa_pr} source=changelog_security outcome=labelled"
+			else
+				echo "::warning::MERGE_LEASE_PRIORITY pr=${lspa_pr} source=changelog_security outcome=label_failed"
+			fi
+			;;
+	esac
+	return 0
+}
+
+# _merge_lease_label_wait <pr> [<pulls_json>]: adds the wait label. Issue
+# #10980: then _merge_lease_security_priority_apply (the optional listing
+# the caller already read saves its PR read); never changes the result.
 _merge_lease_label_wait()
 {
 	local lease_pr="$1" lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
@@ -7002,6 +7294,7 @@ _merge_lease_label_wait()
 		|| { echo "::warning::MERGE_LEASE pr=${lease_pr} outcome=label_failed (the merge-train release cannot find this waiter; the review sweep still re-dispatches it)"; return 1; }
 	# Issue #10888: 1 on a failed label POST (callers that ignore it are
 	# unchanged; each is followed by its own return).
+	_merge_lease_security_priority_apply "${lease_pr}" "${2:-}" 2>/dev/null || true
 	return 0
 }
 
@@ -7011,15 +7304,16 @@ _merge_lease_unlabel_wait()
 	gh_retry _safe_gh_jq -X DELETE "repos/${lease_repo}/issues/${lease_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" >/dev/null 2>&1 || true
 }
 
-# _merge_lease_gate_multi_wait <pr> <base> <mode> <reason> [<holder>]: the
-# Phase 5 wait (log, metric, wait label); always returns 1.
+# _merge_lease_gate_multi_wait <pr> <base> <mode> <reason> [<holder>] [<pulls_json>]:
+# the Phase 5 wait (log, metric, wait label); always returns 1. The optional
+# listing is forwarded to _merge_lease_label_wait (issue #10980).
 _merge_lease_gate_multi_wait()
 {
 	MERGE_LEASE_OUTCOME="wait"
 	MERGE_LEASE_REASON="$4"
 	_merge_lease_log "$1" "$2" "$3" wait "$4"
 	_merge_lease_metric wait "$2" "$1" "$3" "$4" "" "" "${5:-}" || true
-	_merge_lease_label_wait "$1"
+	_merge_lease_label_wait "$1" "${6:-}"
 	return 1
 }
 
@@ -7048,7 +7342,7 @@ _merge_lease_gate_multi()
 	local gm_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" gm_rows="${MERGE_LEASE_HOLDER_ROWS:-}"
 	local gm_count="${MERGE_LEASE_HOLDER_COUNT:-0}" gm_own_row gm_own_paths="" gm_own_read=0 gm_line gm_h gm_h_head gm_hpaths
 	local gm_soft="" gm_now gm_rc=0 gm_keep_acq gm_new_rows gm_pulls_json gm_first gm_excluded="" gm_cand_n=0 gm_cand_paths
-	local gm_cand_head gm_overlap gm_was_waiting=0 gm_skips="" gm_ttl gm_row_head
+	local gm_cand_head gm_overlap gm_was_waiting=0 gm_skips="" gm_ttl gm_row_head gm_security_csv=""
 	local -a gm_row_arr=()
 	mapfile -t gm_row_arr < <(printf '%s\n' "${gm_rows}" | sed '/^$/d')
 	gm_own_row="$(_merge_lease_holder_row "${gm_pr}" "${gm_rows}")"
@@ -7098,13 +7392,21 @@ _merge_lease_gate_multi()
 			gm_hpaths="$(_merge_lease_holder_paths "${gm_h}")"
 			if [ "${gm_hpaths}" != "*" ] && [ "${gm_own_read}" = 0 ]; then
 				gm_own_read=1
+				# Issue #10980: one files read for the paths and the security scan.
+				_merge_lease_security_files_prefetch "${gm_pr}"
 				if ! gm_own_paths="$(_merge_lease_pr_paths "${gm_pr}")"; then
+					_MERGE_LEASE_PR_FILES_JSON=""
+					_MERGE_LEASE_PR_FILES_JSON_FOR=""
+					_MERGE_LEASE_PR_FILES_FAILED_FOR=""
 					MERGE_LEASE_OUTCOME="unavailable"
 					MERGE_LEASE_REASON="pr_files_failed"
 					echo "::warning::$(_merge_lease_log "${gm_pr}" "${gm_base}" merge unavailable pr_files_failed) (fail-open)"
 					_merge_lease_metric unavailable "${gm_base}" "${gm_pr}" merge pr_files_failed || true
 					return 0
 				fi
+				_MERGE_LEASE_PR_FILES_JSON=""
+				_MERGE_LEASE_PR_FILES_JSON_FOR=""
+				_MERGE_LEASE_PR_FILES_FAILED_FOR=""
 			fi
 			MERGE_LEASE_SOFT_SHARED=""
 			if _merge_lease_paths_intersect "${gm_hpaths}" "${gm_own_paths:-*}" "${gm_head}" "${gm_h_head}" "${gm_h}" "${gm_base}"; then
@@ -7218,13 +7520,15 @@ _merge_lease_gate_multi()
 			[ "${gm_was_waiting}" = "1" ] && _merge_lease_unlabel_wait "${gm_pr}"
 			return 1
 		fi
+		# Issue #10980: the security-fragment priority, as the single-holder gate.
+		gm_security_csv="$(_merge_lease_security_priority_csv "${gm_pr}" "${gm_pulls_json}")" || gm_security_csv=""
 		while :; do
-			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}")"
+			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}" "${gm_security_csv}")"
 			[ -n "${gm_first}" ] && [ "${gm_first}" != "${gm_pr}" ] || break
 			gm_cand_n=$((gm_cand_n + 1))
 			if [ "${gm_cand_n}" -gt 10 ]; then
 				MERGE_LEASE_BLOCKER="${gm_first}"
-				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind
+				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
 				return 1
 			fi
 			gm_cand_head="$(jq -r --argjson n "${gm_first}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n)
@@ -7246,7 +7550,7 @@ _merge_lease_gate_multi()
 				continue
 			fi
 			MERGE_LEASE_BLOCKER="${gm_first}"
-			_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind
+			_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
 			return 1
 		done
 	fi
@@ -7254,7 +7558,7 @@ _merge_lease_gate_multi()
 	# (_merge_lease_direct_ready); a renewal above is never checked.
 	if [ "${gm_ready_first}" = "ready_first" ] && ! _merge_lease_direct_ready "${gm_pr}" "${gm_base}" "${gm_head}" "${gm_pulls_json:-}"; then
 		MERGE_LEASE_BLOCKER=""
-		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update final_ci_pending -
+		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update final_ci_pending - "${gm_pulls_json:-}"
 		return 1
 	fi
 	# Disjoint from every holder and first among the disjoint waiters: join.
@@ -7383,13 +7687,21 @@ _merge_lease_gate()
 			MERGE_LEASE_BLOCKER="${MERGE_LEASE_PR}"
 			if [ "${lease_mode}" = "merge" ]; then
 				if [ "${MERGE_LEASE_PATHS}" != "*" ]; then
+					# Issue #10980: one files read for the paths and the security scan.
+					_merge_lease_security_files_prefetch "${lease_pr}"
 					if ! lease_own_paths="$(_merge_lease_pr_paths "${lease_pr}")"; then
+						_MERGE_LEASE_PR_FILES_JSON=""
+						_MERGE_LEASE_PR_FILES_JSON_FOR=""
+						_MERGE_LEASE_PR_FILES_FAILED_FOR=""
 						MERGE_LEASE_OUTCOME="unavailable"
 						MERGE_LEASE_REASON="pr_files_failed"
 						echo "::warning::$(_merge_lease_log "${lease_pr}" "${lease_base}" merge unavailable pr_files_failed) (fail-open)"
 						_merge_lease_metric unavailable "${lease_base}" "${lease_pr}" merge pr_files_failed || true
 						return 0
 					fi
+					_MERGE_LEASE_PR_FILES_JSON=""
+					_MERGE_LEASE_PR_FILES_JSON_FOR=""
+					_MERGE_LEASE_PR_FILES_FAILED_FOR=""
 				fi
 				MERGE_LEASE_SOFT_SHARED=""
 				if ! _merge_lease_paths_intersect "${MERGE_LEASE_PATHS}" "${lease_own_paths:-*}" "${lease_head}" "${MERGE_LEASE_HEAD:-}" "${MERGE_LEASE_PR}" "${lease_base}"; then
@@ -7425,15 +7737,19 @@ _merge_lease_gate()
 		if ! { [ "${lease_rc}" -eq 0 ] && _merge_lease_is_held && [ "${MERGE_LEASE_PR}" = "${lease_pr}" ]; }; then
 			lease_pulls_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${lease_repo}/pulls?state=open&base=$(printf '%s' "${lease_base}" | jq -sRr @uri)&per_page=100" 2>/dev/null)" || lease_pulls_json=""
 			if jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lease_pulls_json}"; then
+				# Issue #10980: a same-repository PR whose diff carries a security
+				# changelog fragment ranks with the priority group in this call.
+				local lease_security_csv=""
+				lease_security_csv="$(_merge_lease_security_priority_csv "${lease_pr}" "${lease_pulls_json}")" || lease_security_csv=""
 				if _merge_lease_revoke_enabled; then
 					# Phase 2: a PR on the record's skip list (unchanged head) does
 					# not jump ahead of another waiter; with no other waiter it
 					# still acquires, and its write drops its own entry. Issue #9983
 					# G5: a soft entry whose head-gate passed no longer blocks.
 					_merge_lease_skips_effective "${MERGE_LEASE_SKIPS:-}" "${lease_pulls_json}" "${lease_pr}"
-					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "${MERGE_LEASE_SKIPS_EFFECTIVE:-}")"
+					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "${MERGE_LEASE_SKIPS_EFFECTIVE:-}" "" "${lease_security_csv}")"
 				else
-					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}")"
+					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "" "" "${lease_security_csv}")"
 				fi
 				if printf '%s' "${lease_pulls_json}" | jq -e --argjson n "${lease_pr}" --arg l "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" \
 					'[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n) | (.labels // [])[] | (if type == "object" then .name else . end) | select(. == $l) ] | length > 0' >/dev/null 2>&1; then
@@ -7458,7 +7774,7 @@ _merge_lease_gate()
 					MERGE_LEASE_REASON="queued_behind"
 					_merge_lease_log "${lease_pr}" "${lease_base}" update wait queued_behind
 					_merge_lease_metric wait "${lease_base}" "${lease_pr}" update queued_behind || true
-					_merge_lease_label_wait "${lease_pr}"
+					_merge_lease_label_wait "${lease_pr}" "${lease_pulls_json}"
 					return 1
 				fi
 			fi
@@ -7488,7 +7804,7 @@ _merge_lease_gate()
 			MERGE_LEASE_REASON="final_ci_pending"
 			_merge_lease_log "${lease_pr}" "${lease_base}" update wait final_ci_pending
 			_merge_lease_metric wait "${lease_base}" "${lease_pr}" update final_ci_pending || true
-			_merge_lease_label_wait "${lease_pr}"
+			_merge_lease_label_wait "${lease_pr}" "${lease_pulls_json}"
 			return 1
 		fi
 		[ -n "${lease_own_paths}" ] || lease_own_paths="$(_merge_lease_pr_paths "${lease_pr}" 2>/dev/null || true)"
