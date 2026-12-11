@@ -4760,3 +4760,49 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+def test_pat_budget_line_parses_paginated_pages_and_triage_heal_workflows():
+	"""Issue #11106: the optional paginated_pages= key parses (group 8) and
+	the triage / failure-heal report workflows are budget workflows."""
+	base = ("GH_PAT_BUDGET phase=end workflow=check_failure_triage job=triage remaining=10 reset=500 used_in_job=4"
+		" calls_in_job=12 paginated_in_job=2 calls_by_token=pat:10,github_token:1,other:1")
+	match = collector.PAT_BUDGET_LINE.fullmatch(base + " paginated_pages=9")
+	assert match is not None
+	assert match.group(5, 6, 7, 8) == ("12", "2", "pat:10,github_token:1,other:1", "9")
+	assert collector.PAT_BUDGET_LINE.fullmatch(base).group(8) is None
+	assert collector.PAT_BUDGET_LINE.fullmatch(base + " paginated_pages=unknown").group(8) == "unknown"
+	assert collector.PAT_BUDGET_LINE.fullmatch(base + " paginated_pages=9 extra=1") is None
+	for filename in ("check_failure_triage.yml", "internal-check-failure-triage.yml", "ai-check-failure-triage.yml"):
+		assert collector.PAT_BUDGET_WORKFLOWS[filename] == "check_failure_triage"
+	for filename in ("workflow_failure_heal.yml", "internal-workflow-failure-heal.yml", "ai-workflow-failure-heal.yml"):
+		assert collector.PAT_BUDGET_WORKFLOWS[filename] == "workflow_failure_heal"
+
+	day = datetime(2026, 12, 11, tzinfo=timezone.utc)
+	texts = {
+		1: "2026-12-11T01:20:00Z " + base + " paginated_pages=9\n",
+		# An older line without the key counts one page per paginated call.
+		2: "2026-12-11T01:30:00Z " + base + "\n",
+		3: ("2026-12-11T01:40:00Z GH_PAT_BUDGET phase=end workflow=workflow_failure_heal job=report remaining=8 "
+			"reset=500 used_in_job=3 calls_in_job=4 paginated_in_job=0 calls_by_token=pat:4,github_token:0,other:0 "
+			"paginated_pages=0\n"),
+	}
+	paths = {1: "ai-check-failure-triage.yml", 2: "ai-check-failure-triage.yml", 3: "ai-workflow-failure-heal.yml"}
+	runs = [
+		{"repository": "owner/repo", "run_id": run_id, "run_attempt": 1,
+			"workflow_path": f".github/workflows/{paths[run_id]}",
+			"created_at": "2026-12-11T01:00:00Z", "updated_at": "2026-12-11T01:49:00Z"}
+		for run_id in texts
+	]
+
+	def archive_for(run_id: int) -> bytes:
+		buffer = io.BytesIO()
+		with zipfile.ZipFile(buffer, mode="w") as zipped:
+			zipped.writestr("job/step.log", texts[run_id])
+		return buffer.getvalue()
+
+	with patch.object(collector, "_fetch_run_log_archive", side_effect=lambda repo, run_id, **kwargs: archive_for(run_id)):
+		report = collector.build_pat_budget_report(runs, day, "test-token", None)
+	assert "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages |" in report
+	assert "| 1 | check_failure_triage / triage | 24 | 4 | 20 | 2 | 2 | 2 | 11 |" in report
+	assert "| 2 | workflow_failure_heal / report | 4 | 0 | 4 | 0 | 0 | 1 | 0 |" in report
