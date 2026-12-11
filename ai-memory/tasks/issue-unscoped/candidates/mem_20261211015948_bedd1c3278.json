@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stable_e2e_step_wait_plan.sh:160-168, 264 (also .github/workflows/test-and-mark-stable.yml:1139-1140, 1264) | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The deadline exit skips the retrying run-ID lookup (`capture_run_id`) only when this poll's label read failed, so a successful label read followed by a rate-limited later read still triggers the retrying lookup.\n  WHY: The lookup can delay the timeout exit by about 17 minutes on a throttled token. Severity disagreement: luna and glm said MAJOR; opus listed it only as a hardening suggestion (risk score 1, said it does not threaten the job timeout). Opus's suggested fix is a per-poll status/comments read-failed flag in the deadline guard. The highest severity is used.\n- .github/workflows/test-and-mark-stable.yml:1167-1168 (comment-derived checks at 1212-1218, 1228-1257) | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The new early deadline exit after a failed label read happens before the comments check for `clarification_needed` or a failed Clarify run.\n  WHY: The step may report `status=timeout` instead of the status the later checks would have produced. Opus examined the related claim and did not raise it, saying the step fails with exit 1 either way and only the comment wording is affected.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11080: \"Split the job's longest steps into parallel legs (a small matrix, keeping the job id and every step name) or move them, unchanged, to the gate job with the most headroom. Do not raise `timeout-minutes`.\"\n  expected_change_site: .github/workflows/test-and-mark-stable.yml, job `e2e-smoke-test` (strategy/matrix split, or moving steps to a job with headroom)\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, anthropic_claude-opus-5_5]\n  EVIDENCE: No hunk adds a `strategy:`/matrix block to `e2e-smoke-test` or moves a step to another job, `e2e-smoke-test` stays a single job with `timeout-minutes: 360`, and the PR adds inactivity handling and deadlines instead. Opus rated it NIT (confidence 2) as a deliberate plan-approved deviation. Luna rated it MAJOR (confidence 5). Glm treated it as not a gap because the approved plan replaced the remedy.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/stable_e2e_step_wait_plan.sh:219, 165-168 (HARDENING_SUGGESTION) | confidence=not stated\n  PROBLEM: When the label read succeeds but the one-page status read in the same poll fails, the deadline exit at line 264 still calls the retrying `capture_run_id \"Plan\"`.\n  WHY: The exit can be delayed by up to about 17 minutes and adds calls on a throttled token. Suggested fix: add `PLAN_STATUS_READ_FAILED` and extend the line-166 guard (about 4 lines).\n- .github/workflows/test-and-mark-stable.yml:1139 (HARDENING_SUGGESTION)\n  PROBLEM: The comments reads at lines 1177 and 1212 can fail after a successful label read, and the deadline exit at line 1264 then runs the retrying `capture_run_id \"Clarif\"`.\n  WHY: This is the same exposure as in the plan wait. Suggested fix: add a `CLARIFY_COMMENTS_READ_FAILED` flag and add it to the line-1139 guard (about 4 lines).\n- TASK_GAP: Requirement: Issue #11080 \"Split the job's longest steps into parallel legs ... or move them, unchanged, to the gate job with the most headroom. Do not raise timeout-minutes.\" | Expected change site: .github/workflows/test-and-mark-stable.yml, job `e2e-smoke-test` | Evidence of absence: no matrix or step move in either diff, and the plan-approved alternative is implemented instead | severity=NIT | confidence=2\n- Other categories: NONE. Pass-1 findings from luna and opus were checked and not raised. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/stable_e2e_step_wait_plan.sh:160-168, 104-122; .github/workflows/test-and-mark-stable.yml:1131-1140, 1065-1079; scripts/comprehensive_test_and_release_gh_api.sh:134-147 | severity=MAJOR | confidence=4\n  PROBLEM: The deadline handler skips the run-ID lookup only when the label read failed. If labels succeed but a later poll read is rate-limited, it still calls `capture_run_id`, which retries five times with 30/60/120 s backoff per failed API read.\n  WHY: A rate-limited lookup at a reached deadline can delay the timeout exit by about 17 minutes, consuming time reserved for later phases. The logged `waited_seconds` is captured before the lookup, so it understates the wait.\n- .github/workflows/test-and-mark-stable.yml:1167-1168 (comment-derived checks at 1212-1218 and 1228-1257) | severity=NIT | confidence=4\n  PROBLEM: The new early deadline check exits immediately after a failed label read, before checking comments for `clarification_needed` or a failed Clarify run.\n  WHY: The step reports `status=timeout` instead of the status the later checks would have produced, which changes the result classification on that poll.\n- TASK_GAP: Requirement: \"Split the job's longest steps into parallel legs (a small matrix, keeping the job id and every step name) or move them, unchanged, to the gate job with the most headroom. Do not raise `timeout-minutes`.\" | Expected change site: .github/workflows/test-and-mark-stable.yml, `e2e-smoke-test` job | Evidence of absence: the PR adds inactivity handling and deadlines but does not split the job or move steps, and `e2e-smoke-test` remains a single job with `timeout-minutes: 360` | severity=MAJOR | confidence=5\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stable_e2e_step_wait_plan.sh:166-168, 264 (same pattern in .github/workflows/test-and-mark-stable.yml:1139-1140 and 1264) | severity=MAJOR | confidence=3\n  PROBLEM: The deadline exit gates its retrying run lookup only on this poll's label read failing (`PLAN_LABELS_READ_FAILED` / `CLARIFY_LABELS_READ_FAILED`). When the label read succeeds but the token is then rate-limited, the exit still calls `capture_run_id`, so `status=timeout` and `deadline_reached=true` can land many minutes past the deadline.\n  WHY: During a sustained rate-limit storm the Phase 2/Phase 1 timeout fires well after the planned deadline, consuming the serial budget reserved for Phases 3b/4/6/7 and the finalization reserve, which is the failure mode the deadline was added to prevent (issue #11080). The implement exit already reuses the cached `IMPL_RUN_ID_LATEST` (scripts/stable_e2e_step_wait_implement.sh:309-316).\n- Other categories: NONE. The task-completeness section was skipped as not a gap, because the approved plan replaced the issue's suggested remedy.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ff125294ddc021ccb4a493d1e3ab112b41954a1f18e0290586811b2c25fbc692",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11090,
+    "run_id": "48691539003",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48691539003",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211015948_bedd1c3278",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11090,
+    "run_id": "48691539003"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T01:59:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
