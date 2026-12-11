@@ -328,6 +328,19 @@ def test_lease_switch_off_ignores_a_held_record_without_api_calls() -> None:
 		assert harness.calls() == []
 
 
+def test_lease_switch_off_without_the_library_logs_disabled() -> None:
+	# Only the script is sourced, so _merge_lease_enabled is undefined and the
+	# fallback switch parse in forward_merge_lease_decide must give `disabled`.
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_lease_") as td:
+		harness = Harness(Path(td), _setup(Path(td)))
+		script = 'source scripts/forward_merge_lease_check.sh; declare -F _merge_lease_enabled >/dev/null && exit 9; forward_merge_lease_decide main origin/main origin/stable; echo "decision=${FORWARD_MERGE_LEASE_DECISION}"'
+		env = dict(harness.env, MERGE_LEASE_ENABLED="false", GH_STUB_REFS=_refs())
+		proc = subprocess.run(["bash", "-c", script], cwd=harness.checkout, env=env, text=True, capture_output=True, timeout=60, check=False)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert _log(proc)[:3] == ("disabled", 0, 0)
+		assert "decision=push_direct" in proc.stdout and harness.calls() == []
+
+
 def test_conflicting_merge_keeps_the_conflict_path() -> None:
 	with tempfile.TemporaryDirectory(prefix="fwd_merge_lease_") as td:
 		tmp = Path(td)
