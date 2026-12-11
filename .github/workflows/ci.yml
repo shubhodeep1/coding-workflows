@@ -1962,7 +1962,8 @@ jobs:
     # Since #10884 the self-test step runs on leg 14 and leg 7 runs leg 14's
     # two moved steps, so the moved steps run on legs 0-13 and 15-31.
     # Since #11156 the self-test step runs on leg 4 and leg 14 runs leg 4's
-    # two moved steps, so the moved steps run on legs 0-3 and 5-31.
+    # two moved steps (plus leg 4's #10956 harness step from orchestrate-poll),
+    # so the moved steps run on legs 0-3 and 5-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -5552,7 +5553,8 @@ jobs:
       # #10662 conflict-resolve sandbox-only step, so this makes three guarded
       # steps, the #10662 cap. Leg 30 (10m27s) would have reached about
       # 22m33s, past the 22m30s warning line. Leg 14 is still the validation
-      # self-test leg. Name and body are unchanged; only the guard changed.
+      # self-test leg (leg 4 since #11156). Name and body are unchanged; only
+      # the guard changed.
       # #11121 took part 1 off leg 25, which used 20.5 to 25 of its 30 minutes
       # on main: 22m07s (run 48736637967), 20m33s (48714765102), 25m01s
       # (48710358399) and 21m01s (48696137490), 9-11 minutes of it in this
@@ -5730,7 +5732,8 @@ jobs:
       # test_orchestrate_poll_promote_cycle.py and
       # test_promote_candidate_follow.py (88 test functions) once, after leg
       # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
-      # steps, the #10662 cap; leg 14 is the validation self-test leg. The body
+      # steps, the #10662 cap; leg 4 is the validation self-test leg (leg 14
+      # until #11156). The body
       # is part 2's body with its own module list, /tmp stem and "part 3" label.
       - name: Promote cycle unit tests (moved part 3)
         if: strategy.job-index == 5
@@ -5819,8 +5822,8 @@ jobs:
       # Legs 30, 13, 2 and 25 had more headroom but are at their #10587 or
       # #10662 guarded-step cap, leg 17 belongs to #10703, leg 7 took two
       # steps in the #10884 swap, and leg 28 failed in that run, so its timing
-      # is not reliable. The harness step keeps the literal guard
-      # "strategy.job-index == 4", but it now means leg 4 of this job, not
+      # is not reliable. Until #11156 the harness step kept the literal guard
+      # "strategy.job-index == 4", but it meant leg 4 of this job, not
       # poll group 4. Names and bodies unchanged; only the guards changed.
       # Since #11156 the harness step runs on leg 14: leg 4 took the
       # validation self-test step.
