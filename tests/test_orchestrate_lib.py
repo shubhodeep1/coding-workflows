@@ -4959,6 +4959,8 @@ def test_judge_skip_items_marker_fallback_and_not_planned():
 		{"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "superseded"},
 		{"id": "p7-marker-only", "wave_issue": None, "reason": "superseded"},
 		{"id": "p8-heading", "wave_issue": 14, "reason": "superseded"},
+		# Short (schema-legal) ids are kept and skipped by their wave issue.
+		{"id": "x", "wave_issue": 15, "reason": "closed_not_planned"},
 	], result
 	# An item that is both closed not planned and superseded reports the close reason.
 	both = orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, {"12": "not_planned"}, [_JUDGE_SKIP_PLAN_DOC])
@@ -4968,6 +4970,13 @@ def test_judge_skip_items_marker_fallback_and_not_planned():
 	assert orchestrate_lib.judge_skip_items(None, None, [None]) == []
 	# A superseded section that names no known id skips nothing.
 	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\nold work\n", ["p5a-promo-bandit"]) == set()
+	# The replacement named in "Superseded by <id>" stays live.
+	replaced = "## Phase 6\nSuperseded by p6-new-flow: p6-old-flow is dropped.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(replaced, ["p6-new-flow", "p6-old-flow"]) == {"p6-old-flow"}
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\nin favour of `p6-new-flow`\n", ["p6-new-flow"]) == set()
+	# Plain-word ids never match prose; a structured marker still applies.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\ntests and docs\n", ["tests"]) == set()
+	assert orchestrate_lib.judge_skip_superseded_ids("<!-- orchestrator-item: id=tests status=superseded -->\n", ["tests"]) == {"tests"}
 
 	# CLI: project body references a plan doc read from the checkout; symlinks are refused.
 	with tempfile.TemporaryDirectory() as td:
@@ -4993,8 +5002,26 @@ def test_judge_skip_items_marker_fallback_and_not_planned():
 		body_file.write_text("Project\n- Path: docs/link.md\n", encoding="utf-8")
 		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
 		assert proc.returncode == 0, proc.stderr
-		assert [item["id"] for item in json.loads(proc.stdout)] == ["p5a-promo-bandit"]
+		assert [item["id"] for item in json.loads(proc.stdout)] == ["p5a-promo-bandit", "x"]
 		assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=doc_skipped reason=symlink path=docs/link.md" in proc.stderr
+		# --plan-ref: docs come from the committed ref, not the working tree.
+		git_env = dict(
+			env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+			GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+			GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+		)
+		for git_args in (["init", "-q"], ["add", "docs/plan.md"], ["commit", "-q", "-m", "plan"]):
+			subprocess.run(["git", "-C", str(root)] + git_args, env=git_env, check=True, capture_output=True)
+		(root / "docs" / "plan.md").write_text("# Plan\n<!-- orchestrator-item: id=p6-live-work status=superseded -->\n", encoding="utf-8")
+		body_file.write_text("Project\n- Path: docs/plan.md\n", encoding="utf-8")
+		ref_cmd = cmd + ["--plan-ref", "HEAD"]
+		proc = subprocess.run(ref_cmd, capture_output=True, text=True, env=git_env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert json.loads(proc.stdout) == result
+		ref_cmd[-1] = "no-such-ref"
+		proc = subprocess.run(ref_cmd, capture_output=True, text=True, env=git_env, check=False)
+		assert [item["id"] for item in json.loads(proc.stdout)] == ["p5a-promo-bandit", "x"]
+		assert "outcome=doc_skipped reason=read_failed path=docs/plan.md" in proc.stderr
 		# Unreadable state: fail open with [].
 		cmd[cmd.index("--state-file") + 1] = str(root / "missing.json")
 		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
@@ -5016,6 +5043,8 @@ def test_judge_filter_skipped_drops_only_matching_findings():
 			{"id": "redeliver-5b", "title": "Phase 5b", "body": "wave issue #12 was never delivered"},
 			{"id": "cross-repo", "title": "Cross repo", "body": "see owner/repo#11 and #110 and p5a-promo-bandit-v2"},
 			{"id": "unrelated", "title": "Fix the migration", "body": "a.py:1 is broken"},
+			# Cites the skipped item for context only: kept.
+			{"id": "cleanup-5a", "title": "Remove dead code", "body": "Remove the dead code left by #11 and p5a-promo-bandit."},
 			{"id": "odd-types", "title": 5, "body": None},
 			"malformed scalar entry",
 		],
@@ -5026,10 +5055,21 @@ def test_judge_filter_skipped_drops_only_matching_findings():
 	assert dropped[0] == {"item": "p5a-promo-bandit", "wave_issue": 11, "finding_id": "redeliver-5a"}
 	assert dropped[1] == {"item": "p5b-promo-outcomes", "wave_issue": 12, "finding_id": "redeliver-5b"}
 	kept_ids = [e.get("id") if isinstance(e, dict) else e for e in filtered["new_issues"]]
-	assert kept_ids == ["cross-repo", "unrelated", "odd-types", "malformed scalar entry"]
+	assert kept_ids == ["cross-repo", "unrelated", "cleanup-5a", "odd-types", "malformed scalar entry"]
 	assert filtered["status"] == "failed" and filtered["justification"] == "j"
 	# Input is not mutated; non-array new_issues passes through unchanged.
-	assert len(judge["new_issues"]) == 6
+	assert len(judge["new_issues"]) == 7
+	# A failed verdict whose every finding was dropped is not a failure any more,
+	# unless it still asks for a revert.
+	only_skipped = {"status": "failed", "justification": "j", "new_issues": [judge["new_issues"][0]], "issues_to_revert": []}
+	downgraded, dropped_all = orchestrate_lib.judge_filter_skipped(only_skipped, skip)
+	assert downgraded["status"] == "in_progress" and downgraded["new_issues"] == [] and len(dropped_all) == 1
+	assert only_skipped["status"] == "failed"
+	with_revert = dict(only_skipped, issues_to_revert=[{"pr": 5}])
+	assert orchestrate_lib.judge_filter_skipped(with_revert, skip)[0]["status"] == "failed"
+	# Plain-word ids match by #N only.
+	plain = {"status": "in_progress", "new_issues": [{"id": "f", "title": "Fix tests", "body": "re-deliver tests"}]}
+	assert orchestrate_lib.judge_filter_skipped(plain, [{"id": "tests", "wave_issue": None, "reason": "superseded"}]) == (plain, [])
 	odd = {"status": "failed", "new_issues": "p5a-promo-bandit"}
 	assert orchestrate_lib.judge_filter_skipped(odd, skip) == (odd, [])
 	assert orchestrate_lib.judge_filter_skipped(judge, []) == (judge, [])

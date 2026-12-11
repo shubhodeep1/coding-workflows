@@ -38346,9 +38346,6 @@ def test_heal_conflict_treats_eager_tracking_closed_skip_as_no_op():
 	warning_at = body.index("could not obtain a final PR")
 	assert body.index(call) < skip_at < return_at < warning_at
 
-if __name__ == "__main__":
-	raise SystemExit(main())
-
 
 # ---------------------------------------------------------------------------
 # Issue #11135: the project judge skips plan items closed as not planned or
@@ -38441,3 +38438,7 @@ def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
 	assert "=== SKIPPED PLAN ITEMS" not in result["judge_prompt"]
 	filed = _judge_skip_not_planned_filed_ids(result)
 	assert {"redeliver-5a", "redeliver-5b", "fixup-unrelated"} <= filed, filed
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())
