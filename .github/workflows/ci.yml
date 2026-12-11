@@ -6270,7 +6270,9 @@ jobs:
       # tests-release-and-log-analysis, which a delta run skips). Before
       # run-tests on purpose: its window counts from the job start (#10737),
       # so a slow `npm ci` only shortens it, at worst into tests_timed_out
-      # and the full suite. No token reaches these steps; the tool names come
+      # and the full suite. A Worker step that runs past its own 8-minute
+      # timeout-minutes fails tests-main-delta red instead (run-tests never
+      # starts, so no full-suite fallback). No token reaches these steps; the tool names come
       # only through env and are re-checked against the script's allowlist.
       - name: Set up Node 22 for the delta Worker tests
         if: steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.worker_tests == 'true'
