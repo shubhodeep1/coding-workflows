@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Lease priority (security fragments) and the lease-holder live-copy premerge hold were both changed in these shared scripts, and the tests use the fake gh helper instead of the real GitHub API. Changes to merge ordering or holds should extend the fake gh and the lease and priority-lane tests. This also avoids adding new API calls.",
+  "fingerprint": "08fab4521213d9e46de393d76f421f11da55769d850294eae571bd838f56d008",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48798666238",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48798666238",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10888",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10980",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11072",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11080",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11100",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10901",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10986",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11074",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11090",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11101"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261211141940_cdcde410ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Merge-lease and live-copy hold logic is in `scripts/pr_checks_lib.sh` and `scripts/review_merge_train.sh`. It is tested with `tests/merge_lease_fake_gh.py`, a fake gh harness.",
+  "timestamps": {
+    "created_at": "2026-12-11T14:19:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
