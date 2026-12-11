@@ -1707,8 +1707,12 @@ PY
 # not_planned while it re-issues the work through an
 # `<!-- ai:unblock-fixup-request:v1 item=<n> ... -->` tracking comment, so that
 # work is still owed. Items named by such a marker in the already-fetched
-# COMMENTS are never skipped as closed_not_planned (this only removes skips,
-# so the comment author does not matter).
+# COMMENTS are never skipped as closed_not_planned. Only markers posted by the
+# pipeline login (UNBLOCK_TRUSTED_LOGIN, as the unblock handler checks) count,
+# so a commenter cannot keep a deliberately dropped item from being skipped.
+# The login is resolved (at most one cached `user` read per tick) only when a
+# marker is present; if it cannot be resolved every marker counts, which only
+# removes skips (the pre-#11135 behaviour).
 #
 # Plan docs referenced by the project body are read at the default-branch ref
 # (git, no API call), never from the integration-branch working tree that agent
@@ -1720,6 +1724,7 @@ _judge_skip_not_planned_collect()
 	local reasons_json candidates_json details_json fetched_count
 	local total=0 outcome="ok" body_file out_file err_file skipped=0
 	local reissued_json='[]' reissued_count=0 plan_ref="" states_json
+	local reissue_marker_login="" judge_skip_lib_py
 	local -a plan_doc_args=()
 
 	JUDGE_SKIP_NOT_PLANNED_JSON='[]'
@@ -1729,7 +1734,12 @@ _judge_skip_not_planned_collect()
 	fi
 	reasons_json="${ISSUE_STATE_REASONS_JSON:-}"
 	printf '%s' "${reasons_json}" | jq -e 'type == "object"' >/dev/null 2>&1 || reasons_json='{}'
-	reissued_json="$(printf '%s' "${COMMENTS:-[]}" | jq -c '[.[]? | select(type == "object")
+	if printf '%s' "${COMMENTS:-[]}" | jq -e 'any(.[]?; type == "object" and ((.body // "") | tostring | contains("<!-- ai:unblock-fixup-request:v1 ")))' >/dev/null 2>&1; then
+		unblock_trusted_login >/dev/null 2>&1 || true
+		reissue_marker_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+	fi
+	reissued_json="$(printf '%s' "${COMMENTS:-[]}" | jq -c --arg login "${reissue_marker_login}" '[.[]? | select(type == "object")
+		| select($login == "" or (.user.login // "") == $login)
 		| (.body // "") | tostring
 		| scan("<!-- ai:unblock-fixup-request:v1 item=([1-9][0-9]{0,9}) ")[0]] | unique' 2>/dev/null || echo '[]')"
 	printf '%s' "${reissued_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || reissued_json='[]'
@@ -1752,7 +1762,7 @@ _judge_skip_not_planned_collect()
 		 | select(($known | has($num)) | not)
 		 | select(($states[$num] // "") != "open")
 		 | select(($reissued | index($num)) == null)]
-		| unique | map(tonumber)' "${state_file}" 2>/dev/null || echo '[]')"
+		| map(tonumber) | unique' "${state_file}" 2>/dev/null || echo '[]')"
 	printf '%s' "${candidates_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || candidates_json='[]'
 	total="$(printf '%s' "${candidates_json}" | jq 'length' 2>/dev/null || echo 0)"
 	[[ "${total}" =~ ^[0-9]+$ ]] || total=0
@@ -1787,7 +1797,12 @@ _judge_skip_not_planned_collect()
 	else
 		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=doc_skipped reason=default_ref_unavailable"
 	fi
-	if PYTHONDONTWRITEBYTECODE=1 python3 scripts/orchestrate_lib.py judge-skip-items \
+	# Run the helper shipped next to this script (the trusted support copy),
+	# not the integration-branch checkout's copy (same pattern as
+	# unrouted-blocked-comments); fall back to the relative path.
+	judge_skip_lib_py="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/orchestrate_lib.py"
+	[ -f "${judge_skip_lib_py}" ] || judge_skip_lib_py="scripts/orchestrate_lib.py"
+	if PYTHONDONTWRITEBYTECODE=1 python3 "${judge_skip_lib_py}" judge-skip-items \
 		--state-file "${state_file}" \
 		--state-reasons-json "${reasons_json}" \
 		--doc-file "${body_file}" \
@@ -1819,11 +1834,13 @@ _judge_skip_not_planned_collect()
 # dropped finding. On any failure JUDGE_JSON stays unchanged. No API calls.
 _judge_skip_not_planned_filter()
 {
-	local filtered_json new_json status_before status_after
+	local filtered_json new_json status_before status_after judge_filter_lib_py
 
 	[ "${JUDGE_SKIP_NOT_PLANNED_ENABLED:-true}" = "true" ] || return 0
 	printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON:-[]}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || return 0
-	filtered_json="$(printf '%s' "${JUDGE_JSON}" | PYTHONDONTWRITEBYTECODE=1 python3 scripts/orchestrate_lib.py judge-filter-skipped \
+	judge_filter_lib_py="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/orchestrate_lib.py"
+	[ -f "${judge_filter_lib_py}" ] || judge_filter_lib_py="scripts/orchestrate_lib.py"
+	filtered_json="$(printf '%s' "${JUDGE_JSON}" | PYTHONDONTWRITEBYTECODE=1 python3 "${judge_filter_lib_py}" judge-filter-skipped \
 		--skip-json "${JUDGE_SKIP_NOT_PLANNED_JSON}" 2>/dev/null || true)"
 	if ! printf '%s' "${filtered_json}" | jq -e '(.judge_json | type) == "object" and (.dropped | type) == "array"' >/dev/null 2>&1; then
 		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=filter_failed"

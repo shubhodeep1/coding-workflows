@@ -4974,6 +4974,12 @@ def test_judge_skip_items_marker_fallback_and_not_planned():
 	replaced = "## Phase 6\nSuperseded by p6-new-flow: p6-old-flow is dropped.\n"
 	assert orchestrate_lib.judge_skip_superseded_ids(replaced, ["p6-new-flow", "p6-old-flow"]) == {"p6-old-flow"}
 	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\nin favour of `p6-new-flow`\n", ["p6-new-flow"]) == set()
+	# Successors named with other cues stay live too.
+	moved = "## Phase 5\nSuperseded: p5a-old-flow scope moves to p7-promo-v2; see p7-promo-docs.\nUse p7-alt-v3 instead.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(moved, ["p5a-old-flow", "p7-promo-v2", "p7-promo-docs", "p7-alt-v3"]) == {"p5a-old-flow"}
+	# A nested subsection under a superseded heading is not part of its section.
+	nested = "## Phase 5\nSuperseded: p5a-old-flow is dropped.\n\n### Phase 5c (kept)\np5c-kept-flow ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(nested, ["p5a-old-flow", "p5c-kept-flow"]) == {"p5a-old-flow"}
 	# Plain-word ids never match prose; a structured marker still applies.
 	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\ntests and docs\n", ["tests"]) == set()
 	assert orchestrate_lib.judge_skip_superseded_ids("<!-- orchestrator-item: id=tests status=superseded -->\n", ["tests"]) == {"tests"}
@@ -5045,6 +5051,8 @@ def test_judge_filter_skipped_drops_only_matching_findings():
 			{"id": "unrelated", "title": "Fix the migration", "body": "a.py:1 is broken"},
 			# Cites the skipped item for context only: kept.
 			{"id": "cleanup-5a", "title": "Remove dead code", "body": "Remove the dead code left by #11 and p5a-promo-bandit."},
+			# Names the skipped item in the title without asking for re-delivery: kept.
+			{"id": "cleanup-title", "title": "Remove dead p5a-promo-bandit feature flag", "body": "The flag is unused."},
 			{"id": "odd-types", "title": 5, "body": None},
 			"malformed scalar entry",
 		],
@@ -5055,10 +5063,10 @@ def test_judge_filter_skipped_drops_only_matching_findings():
 	assert dropped[0] == {"item": "p5a-promo-bandit", "wave_issue": 11, "finding_id": "redeliver-5a"}
 	assert dropped[1] == {"item": "p5b-promo-outcomes", "wave_issue": 12, "finding_id": "redeliver-5b"}
 	kept_ids = [e.get("id") if isinstance(e, dict) else e for e in filtered["new_issues"]]
-	assert kept_ids == ["cross-repo", "unrelated", "cleanup-5a", "odd-types", "malformed scalar entry"]
+	assert kept_ids == ["cross-repo", "unrelated", "cleanup-5a", "cleanup-title", "odd-types", "malformed scalar entry"]
 	assert filtered["status"] == "failed" and filtered["justification"] == "j"
 	# Input is not mutated; non-array new_issues passes through unchanged.
-	assert len(judge["new_issues"]) == 7
+	assert len(judge["new_issues"]) == 8
 	# A failed verdict whose every finding was dropped is not a failure any more,
 	# unless it still asks for a revert.
 	only_skipped = {"status": "failed", "justification": "j", "new_issues": [judge["new_issues"][0]], "issues_to_revert": []}
@@ -5067,6 +5075,9 @@ def test_judge_filter_skipped_drops_only_matching_findings():
 	assert only_skipped["status"] == "failed"
 	with_revert = dict(only_skipped, issues_to_revert=[{"pr": 5}])
 	assert orchestrate_lib.judge_filter_skipped(with_revert, skip)[0]["status"] == "failed"
+	# A red CI result is an independent failure: the status stays failed.
+	ci_failed = dict(only_skipped, ci_status="fail")
+	assert orchestrate_lib.judge_filter_skipped(ci_failed, skip)[0]["status"] == "failed"
 	# Plain-word ids match by #N only.
 	plain = {"status": "in_progress", "new_issues": [{"id": "f", "title": "Fix tests", "body": "re-deliver tests"}]}
 	assert orchestrate_lib.judge_filter_skipped(plain, [{"id": "tests", "wave_issue": None, "reason": "superseded"}]) == (plain, [])

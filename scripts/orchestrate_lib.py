@@ -5218,11 +5218,17 @@ JUDGE_SKIP_ITEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 # `migration` would match ordinary prose. Such ids still match by marker / #N.
 JUDGE_SKIP_TEXT_ID_RE = re.compile(r"^(?=.{3,80}$)(?=.*[0-9._-])[A-Za-z0-9][A-Za-z0-9._-]*$")
 # An id that directly follows one of these on its line is named as the
-# replacement ("Superseded by p6-new-flow"), not as the dropped item.
+# replacement ("Superseded by p6-new-flow", "scope moves to p7-promo-v2",
+# "see p7-promo-v2"), not as the dropped item.
 JUDGE_SKIP_REPLACEMENT_CUE_RE = re.compile(
-	r"(?:\bby|\bin\s+favou?r\s+of|\breplaced\s+with|->|\u2192)[\s`*_\"'(\[]*$",
+	r"(?:\bby|\bin\s+favou?r\s+of|\breplaced\s+with|->|\u2192"
+	r"|\bmove[sd]?\s+(?:in)?to|\b(?:folded|merged|absorbed)\s+into|\bnow\s+(?:part\s+of|in)"
+	r"|\bcontinues?\s+(?:in|as)|\breplacement(?:\s+is)?:?|\bsee|\buse)[\s`*_\"'(\[]*$",
 	re.IGNORECASE,
 )
+# An id directly followed by "instead" ("use p7-promo-v2 instead") is the
+# replacement too.
+JUDGE_SKIP_REPLACEMENT_TRAIL_RE = re.compile(r"^[\s`*_\"')\]]*instead\b", re.IGNORECASE)
 # A judge finding whose body (not title) names a skipped item is dropped only
 # when it also reads as a re-delivery request; a finding that merely cites the
 # item for context (cleanup of its leftovers, an unrelated bug) is kept.
@@ -5315,8 +5321,11 @@ def _judge_skip_named_as_dropped(item_id: str, section: str) -> bool:
 	"""True when the section names item_id other than as a replacement."""
 	for match in _judge_skip_token_re(item_id).finditer(section):
 		line_start = section.rfind("\n", 0, match.start()) + 1
-		if not JUDGE_SKIP_REPLACEMENT_CUE_RE.search(section[line_start:match.start()]):
-			return True
+		if JUDGE_SKIP_REPLACEMENT_CUE_RE.search(section[line_start:match.start()]):
+			continue
+		if JUDGE_SKIP_REPLACEMENT_TRAIL_RE.match(section[match.end():]):
+			continue
+		return True
 	return False
 
 
@@ -5332,8 +5341,11 @@ def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
 	heading of the same or higher level) whose heading text or first non-empty
 	line starts with "Superseded" / "Do not implement" applies to every known id
 	the section names as a whole token, except an id named as the replacement
-	("by <id>", "in favour of <id>") and ids too generic for text matching
-	(JUDGE_SKIP_TEXT_ID_RE). Fenced code is ignored.
+	("by <id>", "in favour of <id>", "moves to <id>", "<id> instead") and ids
+	too generic for text matching (JUDGE_SKIP_TEXT_ID_RE). The section ends at
+	the next heading of any level, so a nested subsection (for example
+	"### Phase 5c (kept)") under a superseded heading does not count.
+	Fenced code is ignored.
 	"""
 	found: set[str] = set()
 	if not isinstance(text, str) or not text or not known_ids:
@@ -5350,12 +5362,10 @@ def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
 		if match:
 			heading_text = re.sub(r"[ \t]+#+[ \t]*$", "", match.group(2) or "").strip()
 			headings.append((index, len(match.group(1)), heading_text))
-	for pos, (start, level, heading_text) in enumerate(headings):
-		end = len(lines)
-		for next_start, next_level, _ in headings[pos + 1:]:
-			if next_level <= level:
-				end = next_start
-				break
+	for pos, (start, _level, heading_text) in enumerate(headings):
+		# The section ends at the next heading of ANY level: a nested
+		# subsection under a superseded heading may describe a live item.
+		end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
 		superseded = _judge_skip_is_superseded_text(heading_text)
 		if not superseded:
 			for line in lines[start + 1:end]:
@@ -5535,10 +5545,11 @@ def cmd_judge_skip_items(args: argparse.Namespace) -> int:
 def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[dict[str, Any]]]:
 	"""Drop judge new_issues entries that re-file a skipped item.
 
-	A finding is dropped when its title names a skipped id or its wave issue
-	(`#N`), or when its body does and the finding reads as a re-delivery
-	request (JUDGE_SKIP_REDELIVERY_CUE_RE). When every finding of a `failed`
-	verdict is dropped and nothing is to be reverted, the status becomes
+	A finding is dropped when its title or body names a skipped id or its wave
+	issue (`#N`) and the finding reads as a re-delivery request
+	(JUDGE_SKIP_REDELIVERY_CUE_RE). When every finding of a `failed` verdict
+	is dropped, nothing is to be reverted and `ci_status` is not `fail`, the
+	status becomes
 	`in_progress`, so the failure fingerprint / recovery budget are not charged
 	for findings the host discarded.
 	"""
@@ -5569,10 +5580,15 @@ def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[di
 			continue
 		title = entry.get("title") if isinstance(entry.get("title"), str) else ""
 		body = entry.get("body") if isinstance(entry.get("body"), str) else ""
-		redelivery = bool(JUDGE_SKIP_REDELIVERY_CUE_RE.search(f"{title}\n{body}"))
+		# Only a re-delivery request is dropped, whether the item is named in the
+		# title or the body: a cleanup / regression finding about a skipped
+		# item's leftovers ("Remove dead p5a-promo-bandit flag") is kept.
+		if not JUDGE_SKIP_REDELIVERY_CUE_RE.search(f"{title}\n{body}"):
+			kept.append(entry)
+			continue
 		hit = None
 		for item_id, number, patterns in matchers:
-			if any(pattern.search(title) or (redelivery and pattern.search(body)) for pattern in patterns):
+			if any(pattern.search(title) or pattern.search(body) for pattern in patterns):
 				hit = (item_id, number)
 				break
 		if hit is None:
@@ -5586,9 +5602,11 @@ def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[di
 		judge_json = dict(judge_json)
 		judge_json["new_issues"] = kept
 		reverts = judge_json.get("issues_to_revert")
+		# A red CI result is an independent reason to fail: keep `failed`.
 		if (
 			not kept
 			and judge_json.get("status") == "failed"
+			and judge_json.get("ci_status") != "fail"
 			and (reverts is None or (isinstance(reverts, list) and not reverts))
 		):
 			judge_json["status"] = "in_progress"
