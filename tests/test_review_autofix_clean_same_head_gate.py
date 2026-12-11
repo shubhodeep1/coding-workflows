@@ -1503,7 +1503,10 @@ def test_gate_security_pass_missing_keeps_the_skip_when_not_needed(tmp_path: Pat
 	for fixture, env in ((_gate_fixture(), {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "false"}),
 			(_gate_fixture(pr={"base": {"ref": "release", "sha": BASE}}), {}),
 			(_gate_fixture(pr={"labels": [{"name": "force-review"}], "base": {"ref": "release", "sha": BASE}}), {}),
-			(_gate_fixture(), {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "", "DEFAULT_BRANCH": ""})):
+			(_gate_fixture(), {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "", "DEFAULT_BRANCH": ""}),
+			# An exhausted pass never posts a marker: re-arming would re-run the review on every dispatch.
+			(_gate_fixture(pr={"labels": [{"name": "ai:security-pass-failed"}]}), {}),
+			(_gate_fixture(pr={"labels": [{"name": "force-review"}, {"name": "ai:security-pass-failed"}]}), {})):
 		result, outputs, calls = _run_gate(tmp_path, fixture, **{**_CLEAN_PASS_ROUTE_ENV, **env})
 		_assert_plain_clean_skip(result, outputs)
 		assert _statuses_calls(calls) == 0

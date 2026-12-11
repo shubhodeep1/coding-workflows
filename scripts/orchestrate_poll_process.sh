@@ -47071,12 +47071,19 @@ _issueless_review_retry_decide() {
 	# names the head, and no trusted security-pass or failure marker for the
 	# head follows it. One dispatch per head (retry marker reason=
 	# security_pass_held). Same snapshot, no extra read (CLAUDE.md §14).
-	# CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED=false turns it off.
-	local held_after="${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}"
+	# The plan's "newest review run for the head ended success" condition is
+	# stood in for by a stale PENDING head gate posted by the trusted login:
+	# the snapshot has no run conclusion (gate_status.run is only the run
+	# URL), and a run still active is caught by _dispatch_review_for_conflicts
+	# (rc 2, outcome=in_flight), so no per-PR run read is added.
+	# CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: only empty or true
+	# (case-insensitive) turns it on, as in the gate; any other value is off.
+	# The poller reads it only when its environment sets it.
+	local held_after="${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}" held_switch
 	[[ "${held_after}" =~ ^[0-9]{1,6}$ ]] || held_after=60
 	held_after="$((10#${held_after}))"
-	if [ "${result}" = "none|||" ] \
-		&& [ "$(printf '%s' "${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" != "false" ]; then
+	held_switch="$(printf '%s' "${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+	if [ "${result}" = "none|||" ] && { [ -z "${held_switch}" ] || [ "${held_switch}" = "true" ]; }; then
 		result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --argjson now "${now}" --argjson max_age "${max_age}" \
 			--argjson after "${held_after}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
 			--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" '

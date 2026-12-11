@@ -662,7 +662,7 @@ def test_issueless_retry_security_pass_held_filters() -> None:
 		assert run["rc"] == 0, (name, run["stderr"])
 		assert run["lines"] == [] and run["dispatches"] == [] and run["posts"] == [], (name, run["stdout"])
 	# Switch off.
-	for value in ("false", "FALSE"):
+	for value in ("false", "FALSE", "maybe", "1"):
 		run = _run_cycle([_row(1)], [_node(1, clean, gate_state="PENDING")], held_switch=value)
 		assert run["lines"] == [] and run["dispatches"] == [], (value, run["stdout"])
 	# Skips logged with the trigger.

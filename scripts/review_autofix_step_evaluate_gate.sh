@@ -735,6 +735,13 @@ gate_security_pass_head_eligible()
     && ! [[ "${pr_head_ref:-}" =~ ${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-} ]] \
     && [[ ",${pr_labels:-}," != *,e2e-smoke-test,* ]]
 }
+# Issue #11104: succeeds when the PR has ai:security-pass-failed (the head's
+# pass is exhausted and holds without posting a marker). Kept outside the
+# clean same-head block, whose code reads no labels (#8952).
+gate_security_pass_exhausted_label()
+{
+  [[ ",${pr_labels:-}," == *,ai:security-pass-failed,* ]]
+}
 gate_security_pass_clean_route_block()
 {
   # pr_title_cached, not raw PR_TITLE: the clean security pass dispatches
@@ -1098,7 +1105,11 @@ PY
           clean_missing_head_gate=""
           clean_missing_route_block=""
           if [ "${gate_clean_security_pass_required_switch}" = "true" ] && [ "$(clean_field security_pass_newer_any)" != "true" ]; then
-            if gate_security_pass_head_eligible; then
+            # An exhausted pass (ai:security-pass-failed) holds without ever
+            # posting a marker, so re-arming it would run the full review on
+            # every dispatch (the #8952 loop): it keeps the plain clean skip,
+            # with no read, as the poller skips it (security_pass_failed_label).
+            if gate_security_pass_head_eligible && ! gate_security_pass_exhausted_label; then
               clean_missing_route_block="$(gate_security_pass_clean_route_block)"
               # The gate has no other statuses read on this path (the final-CI
               # statuses read runs later and only for a hand-back marker). It
