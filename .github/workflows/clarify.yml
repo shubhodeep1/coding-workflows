@@ -2357,7 +2357,9 @@ jobs:
               DEP_WAIT_PARK_MSG+="Issue: ${ISSUE_URL:-}"
               DEP_WAIT_PARK_MSG+=$'\n'
               DEP_WAIT_PARK_MSG+="Run: ${DEP_WAIT_PARK_RUN_URL}"
-              tg_send_tracked "${ISSUE_NUMBER}" "${DEP_WAIT_PARK_MSG}" "CRITICAL"
+              # DEBUG: the poller resumes the item itself and adds ai:needs-human after
+              # DEPENDENCY_WAIT_ESCALATE_DAYS, so a park needs no person (tg_helpers.sh convention).
+              tg_send_tracked "${ISSUE_NUMBER}" "${DEP_WAIT_PARK_MSG}" "DEBUG"
               exit 0
             fi
             BLOCKED_REASON="${BLOCKED_REASON} (dependency wait not parked: ${DEP_WAIT_PARK_STATUS:-error})"
@@ -2591,11 +2593,19 @@ jobs:
           gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
             --add-label 'ai:planning' --remove-label 'ai:clarification' >/dev/null 2>&1 || true
 
-          gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
-            -f body=$'The task appears clear.\n\nNo clarification questions were needed, so the workflow auto-posted /answer to continue automatically.'
-
+          # Issue #10957: post /answer first, so a failed post never leaves a
+          # false "auto-posted /answer" claim on the issue. Once /answer exists
+          # the phase has moved on, so a failed note only warns (failing the
+          # step would post a false "AI clarification workflow failed" comment
+          # and file a clarify_failed heal report although planning already
+          # started from /answer).
           gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
             -f body=$'/answer [auto-answered-by-clarify]\n\nAuto answer was posted because no human clarification was required.'
+
+          if ! gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
+            -f body=$'The task appears clear.\n\nNo clarification questions were needed, so the workflow auto-posted /answer to continue automatically.'; then
+            echo "::warning::clarify: /answer [auto-answered-by-clarify] was posted but the follow-up 'The task appears clear.' note failed; planning continues from the /answer comment."
+          fi
 
       - name: Record clarification candidate (clear)
         if: steps.refctx.outputs.label_missing_hold != 'true' && (env.CLAUDE_CAPACITY_WAIT != 'true' && (steps.clarify_route.outputs.skip_codex != 'true' && steps.parse_codex.outputs.blocked != 'true' && steps.parse_codex.outputs.needs_clarification != 'true'))
