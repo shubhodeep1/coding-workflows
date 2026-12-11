@@ -165,8 +165,10 @@
 #       annotated=<n> success=<n> priority=<n>` on stderr (the step prints it).
 #
 # Priority lane (issue #10048; helpers and env in scripts/pr_checks_lib.sh).
-# While PRIORITY_LANE_ENABLED is on and MERGE_TRAIN_PRIORITY_LABELS is not
-# empty, review_sweep_annotate_head_gate sends
+# While PRIORITY_LANE_ENABLED is on and MERGE_TRAIN_PRIORITY_LABELS or
+# (issue #11108) MERGE_LEASE_PRIORITY_HEAD_PREFIXES is not empty, so
+# MERGE_TRAIN_PRIORITY_LABELS=none alone does not turn the lane off (use
+# PRIORITY_LANE_ENABLED=false), review_sweep_annotate_head_gate sends
 # REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY instead: the same query plus each
 # PR's headRefName, isCrossRepository and closingIssuesReferences (with the
 # limits of the merge train's _mt_pr_meta_prefetch) and the repository's
