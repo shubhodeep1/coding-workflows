@@ -46,9 +46,9 @@ RATE_LIMIT_BODY = (
 # actions/runs read (#11059), fails STUB_RUNS_FAIL_COUNT times per listing
 # (-1: always) the way gh reports a failed request (error
 # body on stdout, message on stderr, exit 1), then returns STUB_RUNS_PAYLOAD through the real jq. The
-# issue POST prints STUB_ISSUE_OUT verbatim. Issue #10910: the capture step
-# reads the repo-wide `actions/runs?event=issues` list without --jq; it is
-# served the same way (raw payload when no --jq is given).
+# issue POST prints STUB_ISSUE_OUT verbatim. #11059: the capture step reads
+# the repo-wide `actions/runs?event=issues&per_page=100&created=>...` list
+# with --jq; a read without --jq gets the raw payload.
 STUB_GH = r'''#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 args = sys.argv[1:]
@@ -296,7 +296,6 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 	CAPTURE_TITLE = "[E2E Clarify Negative Test] under-specified task (run 1)"
 
 	def _capture_payload(self) -> str:
-		import json
 		return json.dumps({"workflow_runs": [
 			{"id": 90, "event": "issues", "path": ".github/workflows/internal-clarify.yml", "display_title": "other", "conclusion": None, "created_at": "2026-11-19T09:00:00Z"},
 			{"id": 150, "event": "issues", "path": ".github/workflows/internal-clarify.yml", "display_title": self.CAPTURE_TITLE, "conclusion": None, "created_at": "2026-11-19T09:16:00Z"},
@@ -312,7 +311,7 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertEqual(self._outputs(), ["run_id=150"])
 		self.assertGreater(self._repo_runs_reads(), 1)
-		self.assertEqual(self._runs_reads(), 0)
+		self.assertNotIn("clarify.yml/runs?", self.gh_log.read_text(encoding="utf-8"))
 
 	def test_capture_step_all_polls_rate_limited_emits_no_run_id(self) -> None:
 		result = self._run("capture_clarify_run", CREATED_AFTER_EPOCH="1000", STUB_RUNS_FAIL_COUNT="-1")

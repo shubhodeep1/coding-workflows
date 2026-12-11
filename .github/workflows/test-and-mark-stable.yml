@@ -4342,17 +4342,19 @@ jobs:
     runs-on: ubuntu-26.04
     # Issue #10225: 30 + 20; in-step deadlines are 90 s + 1,500 s and one
     # read may wait out a rate-limit reset ((3 - 1) x 600 s).
-    # #11059: 90 s capture + 1,500 s wait + up to 600 s credited rate-limit
-    # wait + 75 s confirmation + 60 s stretch for a sighting read + 360 s
-    # other steps + one uncredited reset wait (2 x 600 s) = 3,885 s, rounded
-    # up to 65 min.
+    # #11059 (on stable, 50 -> 65): up to 600 s credited rate-limit wait +
+    # 75 s confirmation + 60 s stretch for a sighting read past the current
+    # deadline; the credit is dropped whenever the #10910 helper moves the
+    # deadline, so it adds 735 s once to the budget below.
     # Refs #10483: + 12 for the two 3-minute soft-error Claude pool steps
     # and the Claude analyser call (300 s + 30 s kill-after): 50 -> 62.
     # Issue #10910: + 48 for the clarify runner wait the wait step no longer
     # counts against its 1,500 s (CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS, at
     # most 2,700 s, + 60 s poll slack): 90 s + 2,700 s + 1,500 s + 60 s +
     # (3 - 1) x 600 s + 12 min + setup margin, about 107 min: 62 -> 110.
-    timeout-minutes: 110
+    # Forward-merge of #11059: + 735 s (see above); 90 + 2,700 + 60 + 1,500
+    # + 735 + 1,200 + 720 + 360 s other steps = 7,365 s: 110 -> 125.
+    timeout-minutes: 125
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -4492,7 +4494,7 @@ jobs:
           DEADLINE=$(( $(date +%s) + 90 ))
           NEW_ID=""
           while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-            NEW_ID=$(gh_api_retry "repos/${TEST_REPO}/actions/runs?per_page=100&created=>${CAPTURE_CREATED_AFTER}" \
+            NEW_ID=$(gh_api_retry "repos/${TEST_REPO}/actions/runs?event=issues&per_page=100&created=>${CAPTURE_CREATED_AFTER}" \
               --jq '[.workflow_runs[] | select(.event == "issues") | select(((.path // "") | sub("@.*$"; "")) | endswith("clarify.yml")) | select(.display_title == env.CAPTURE_ISSUE_TITLE) | select(.conclusion != "skipped")] | sort_by(.created_at) | last | .id // empty' 2>/dev/null) || NEW_ID=""
             [[ "${NEW_ID}" =~ ^[0-9]+$ ]] || NEW_ID=""
             [ -n "${NEW_ID}" ] && break
@@ -4602,6 +4604,10 @@ jobs:
                   exit 0
                 fi
                 [ "${CNW_RC}" = "0" ] || break
+                # The helper set a new DEADLINE (runner-wait step or
+                # started_at + 1500): credit earned against the old one must
+                # not extend it again (only later slow polls earn credit).
+                CLARIFY_NEG_CREDIT_SECS=0
               fi
             fi
             # A failed label read (retries exhausted) leaves the confirmation
