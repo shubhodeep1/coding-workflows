@@ -176,7 +176,8 @@ def marker(kind: str, subject: str) -> str:
 # Longest job name the job marker carries or a closed issue's job is read as (#11121).
 BUDGET_JOB_NAME_MAX_CHARS = 200
 # Only the line `issue_body` writes, directly after a v1 marker, is read, so a
-# job marker quoted elsewhere in an edited body cannot decide the leg.
+# job marker quoted on its own elsewhere in an edited body is ignored;
+# `cooldown_other_leg` also anchors the pair at the finding's own v1 marker.
 _BUDGET_JOB_MARKER_RE = re.compile(rf"<!-- ai:ci-budget:v1 kind=[^\r\n<>]*? -->\r?\n<!-- ai:ci-budget:job:v1 job=([^\r\n<>`]{{1,{BUDGET_JOB_NAME_MAX_CHARS}}}?) -->")
 # The job named in the text every job-duration issue body has carried since
 # before the job marker existed (ci.yml and release-gate wording).
@@ -678,9 +679,13 @@ def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, coo
 		if (now - when).total_seconds() > cooldown_days * 86400:
 			continue
 		# Read from this finding's own marker on, so a marker pair for another
-		# finding quoted earlier in an edited body cannot decide the leg.
+		# finding quoted earlier in an edited body cannot decide the leg. The
+		# job marker counts only directly after that marker (`.match` on the
+		# tail), so a pair quoted later cannot override the legacy text either.
 		closed_body = str(issue.get("body") or "")
-		closed_job = _closed_issue_job(closed_body[closed_body.find(wanted):])
+		closed_tail = closed_body[closed_body.find(wanted):]
+		tail_match = _BUDGET_JOB_MARKER_RE.match(closed_tail) or _BUDGET_LEGACY_JOB_RE.search(closed_tail)
+		closed_job = tail_match.group(1) if tail_match else None
 		if closed_job is None or closed_job == job:
 			return None
 		if newest is None or when > newest[0]:

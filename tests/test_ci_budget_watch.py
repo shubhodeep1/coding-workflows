@@ -1184,3 +1184,7 @@ def test_cooldown_other_leg_reads_the_job_after_the_findings_own_marker() -> Non
 	quoted_same = cbw.marker("job_duration", "tests-other") + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))
 	other_leg = {"number": 11089, "closed_at": "2026-12-11T01:53:00Z", "body": quoted_same + "\n\n" + other}
 	assert cbw.cooldown_other_leg([other_leg], finding, cooldown_days=7, now=now) == 11089
+	# A legacy same-leg body with another finding's pair quoted after its text keeps the cooldown.
+	legacy_own = cbw.marker("job_duration", "tests-system-python") + "\nCI job `tests-system-python (25)` in `.github/workflows/ci.yml` took 23m00s"
+	legacy_same = {"number": 11090, "closed_at": "2026-12-11T01:53:00Z", "body": legacy_own + "\n\n" + quoted}
+	assert cbw.cooldown_other_leg([legacy_same], finding, cooldown_days=7, now=now) is None
