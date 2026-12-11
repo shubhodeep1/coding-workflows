@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:535 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: README.md:535 and changelog.d/11111-plan-scope-paths-retry.md:2 say the `no_scope_block` exception applies only when the issue body has no `files_touched` list, but `extract_files_touched` also returns `None` when a block is present but empty (`return entries or None`, files_touched_scope_guard.py:337) or when its entries fail to parse (lines 327-337), and all three cases take `reason(\"no_scope_block\")` at plan_scope_block_route.sh:186-187.\n  WHY: This causes no runtime failure; it is a documentation-accuracy defect. The source severity was NIT, mapped here to low. anthropic_claude-opus-5_5 checked the same claim, agreed it is correct, and chose not to raise it as a wording-only tweak.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md (also changelog.d/11111-plan-scope-paths-retry.md:2):535 \u2014 \"(... and an issue body with no `files_touched` list keeps `no_scope_block` ...)\"; verified against scripts/plan_scope_block_route.sh:186-187 and scripts/files_touched_scope_guard.py:337 | severity=NIT | confidence=4\n  PROBLEM: The docs name only the \"no block present\" case, but `extract_files_touched` returns `None` in two more cases: a block present but empty (`return entries or None`, files_touched_scope_guard.py:337) and a block whose entries fail to parse (break before any entry, lines 327-337). All three take the `reason(\"no_scope_block\")` branch at plan_scope_block_route.sh:186-187.\n  WHY: There is no runtime failure; this is a documentation-accuracy defect from the last run's doc edit. An operator reading README.md:535 would expect a prose scope block whose `files_touched:` block is empty or malformed to get the planner retry and the \"did not name the files\" note, but it silently keeps `no_scope_block`. The same wording is in agents.d/11111-plan-scope-paths-retry.md:1, which the last run did not touch.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2a4633b8d7c70d5d52dcebdfca52f9640a67e208f143392ed84af25dfb3aabd9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11116,
+    "run_id": "48771341277",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48771341277",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211113102_7420df76db",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11116,
+    "run_id": "48771341277"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T11:31:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
