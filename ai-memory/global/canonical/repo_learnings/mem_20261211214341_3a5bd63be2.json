@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Fixes to `workflow_failure_heal_intake.sh` and `review_conflict_resolve.sh` (with `prompts/conflict-resolver.txt`) were about stopping repeated or looping automation, not adding capability. New automation loops should include a durable dedup key and a no-progress bound, each with a dedicated test.",
+  "fingerprint": "b2f78aa39247d45f417cbd6f54bfceb40633406c40f1863872516e4d6e94284a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48880564701",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48880564701",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10886",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10963",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11097",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11111",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11121",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10897",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10967",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11114",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11116",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11127"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261211214341_3a5bd63be2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Self-healing and resolver automation needs dedup and no-progress guards. Heal intake dedups on a run-id search, and the conflict resolver treats no-progress as a stop condition on any head.",
+  "timestamps": {
+    "created_at": "2026-12-11T21:43:41Z",
+    "promoted_at": "2026-12-11T21:44:16Z",
+    "superseded_at": null
+  }
+}
