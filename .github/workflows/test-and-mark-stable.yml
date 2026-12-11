@@ -1159,8 +1159,14 @@ jobs:
             # Same LABELS value as the former `|| echo ""`, plus a read-failed
             # flag for the deadline exit (#11080).
             CLARIFY_LABELS_READ_FAILED=0
+            CLARIFY_LATEST_RUN_LOOKED_UP=0
             LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
               --jq '[.labels[].name] | join(",")') || CLARIFY_LABELS_READ_FAILED=1
+            # A failed label read shows no status this poll, so a reached
+            # deadline ends the wait before the retrying reads below.
+            if [ "$CLARIFY_LABELS_READ_FAILED" -eq 1 ]; then
+              clarify_wait_deadline_reached_exit
+            fi
 
             # If rate-limited, skip this cycle (don't corrupt state)
             if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then

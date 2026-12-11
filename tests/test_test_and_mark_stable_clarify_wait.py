@@ -46,6 +46,9 @@ if not args or args[0] != "api":
 path = args[1]
 jq_filter = args[args.index("--jq") + 1] if "--jq" in args else None
 issue_path = "repos/" + os.environ["TEST_REPO"] + "/issues/" + os.environ["ISSUE_NUMBER"]
+if path == issue_path and os.environ.get("STUB_LABELS_FAIL"):
+	# A failed label read (gh_api_safe gave up), no stderr: not transient.
+	sys.exit(1)
 if path == issue_path:
 	payload = {"labels": [{"name": n} for n in os.environ.get("STUB_LABELS", "").split(",") if n]}
 elif path.startswith(issue_path + "/comments"):
@@ -356,6 +359,26 @@ def test_clarify_wait_stops_at_job_deadline() -> None:
 	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=901", log), log
 	assert any("Clarify wait reached its job-deadline ceiling" in e and "https://github.com/owner/repo/actions/runs/901" in e for e in _error_lines(log)), log
 	assert "Clarify phase stalled" not in log, log
+
+
+def test_clarify_deadline_after_failed_label_read_skips_later_reads() -> None:
+	# Review of #11080: a failed label read reaches the deadline exit before
+	# the poll's retrying reads, with no run lookup on that throttled token.
+	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+	rc, outputs, calls, log = _execute(script, {
+		"ISSUE_TITLE": ISSUE_TITLE,
+		"PHASE_TIMEOUT": "60",
+		"STUB_LABELS": "",
+		"STUB_LABELS_FAIL": "1",
+		"STUB_COMMENTS": "[]",
+		"STUB_RUNS": json.dumps([_run(901, conclusion=None, status="in_progress")]),
+		"E2E_CLARIFY_DEADLINE_EPOCH": "1000",
+	})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+	assert not any("/comments" in call[1] or "/actions/runs" in call[1] for call in calls if len(call) > 1), calls
 
 
 def test_clarify_success_exit_wins_over_past_deadline() -> None:

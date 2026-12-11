@@ -448,8 +448,10 @@ def test_plan_deadline_skips_run_lookup_after_failed_label_read() -> None:
 	assert outputs.get("deadline_reached") == "true", outputs
 	assert "E2E_PHASE_DEADLINE phase=plan outcome=reached" in log and " run=unknown" in log, log
 	assert "no non-skipped Plan run titled" in log, log
-	# Only the loop's one-page status read touched the runs list.
-	assert sum(1 for call in calls if "/actions/runs?" in call[1]) == 1, calls
+	# The deadline exit runs right after the failed label read: no comments
+	# read and no runs-list read.
+	assert sum(1 for call in calls if "/actions/runs?" in call[1]) == 0, calls
+	assert not any("/comments" in call[1] for call in calls), calls
 
 
 def test_plan_success_exit_wins_over_past_deadline() -> None:

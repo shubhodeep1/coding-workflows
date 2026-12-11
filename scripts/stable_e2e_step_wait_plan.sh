@@ -188,6 +188,11 @@ while true; do
   PLAN_LABELS_READ_FAILED=0
   LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
     --jq '[.labels[].name] | join(",")') || PLAN_LABELS_READ_FAILED=1
+  # A failed label read shows no status this poll, so a reached deadline
+  # ends the wait before the retrying reads below.
+  if [ "$PLAN_LABELS_READ_FAILED" -eq 1 ]; then
+    plan_wait_deadline_reached_exit
+  fi
 
   # If rate-limited, skip this cycle (don't corrupt state)
   if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then
