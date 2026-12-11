@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:2855-2859 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Guard 2b (`promote_cycle_gate_in_flight_guard`) runs only while `PROMOTE_CYCLE_ASYNC_GATE_ENABLED` is truthy, but the poller's finish check and the `[cycle-finish]` run ignore that switch. If the switch is turned off while an async gate is in flight or has completed without its finish run, the next scheduled or `[cycle-retry]` tick can start a second cycle for the same baseline.\n  WHY: Guards 1-2 and the idle wait do not hold a completed or out-of-workflow gate. `pin_freeze` (lines 1212-1230) deletes the earlier cycle's freeze tag as stale, and two gates or proving runs then race. A failed finish run can delete the new cycle's tag (`fp_tag == fp_cand`), and the finish run's `fp_last = fp_baseline` idempotency check does not yet match. All reviewers rated it MAJOR (mapped to high).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_main_cycle.sh:lines 2855-2859, `if is_truthy \"${PROMOTE_CYCLE_ASYNC_GATE_ENABLED}\"; then promote_cycle_gate_in_flight_guard; fi`. Related code: `pin_freeze` (lines 1212-1230), whose comment says \"Guards 1-2 showed no other cycle job ... so a tag that still exists is stale\". Also the idle-wait loop at lines 3011-3028. | severity=MAJOR | confidence=3\n  PROBLEM: Guard 2b, the only check that holds a tick while an async cycle waits for its finish run, runs only while the switch is on. The README says switching it off mid-cycle is supported (\"the poller's finish check still runs, so a cycle started before the switch went off still finishes\").\n  WHY: With the switch off, a tick that arrives after the gate completes but before `[cycle-finish]` dispatches the proving run passes Guards 1-2, skips 2b and gets through the idle wait. `pin_freeze` then deletes the prior `promote-cycle-frozen` tag as stale and dispatches a second gate, giving two cycles for one baseline. If the finish run fails, its trap can delete the new cycle's tag (`fp_tag == fp_cand`). The same happens when a live gate completes inside the 1800 s idle wait. Suggested fix: run the guard unconditionally and update `test_async_switch_off_keeps_in_job_wait`, or document that the switch is flipped only with no gate in flight.\n- HARDENING: agents.d/11043-promote-cycle-async-gate.md, \"Guard 2b\" bullet (and the `PROMOTE_CYCLE_ASYNC_GATE_ENABLED` row in README.md)\n  PROBLEM: Neither place says that the `pending=finish` hold depends on the start run having an unexpired `promote-cycle-state` artifact.\n  WHY: Suggested fix: add \"and only when the start run has a `promote-cycle-state` artifact (none lets the cycle run; a failed read keeps the hold)\" to both places. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:2857-2859 | severity=MAJOR | confidence=4\n  PROBLEM: The in-flight gate guard runs only while PROMOTE_CYCLE_ASYNC_GATE_ENABLED is truthy.\n  WHY: If the switch is turned off while an async gate is still active, a scheduled or retry cycle skips the guard. The active-cycle check covers only promote-workflow runs, so the tick can head toward a second gate while the poller's finish check processes the earlier cycle. This breaks the requirement that a tick finding a live gate must not start a second gate.\n- HARDENING: agents.d/11043-promote-cycle-async-gate.md, Guard 2b bullet\n  PROBLEM: The bullet omits that a completed gate holds ticks only when its start run has a promote-cycle-state artifact.\n  WHY: Suggested fix: state the artifact prerequisite and that a failed artifact read keeps the hold. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:2857-2859 (guard 2b call site) interacting with promote_cycle_finish_check (~2620) and the finish phase (~2780) | severity=MAJOR | confidence=3\n  PROBLEM: The gate-in-flight guard runs only while `PROMOTE_CYCLE_ASYNC_GATE_ENABLED` is truthy, while the finish check and the `[cycle-finish]` run ignore the switch and honour only `PROMOTE_CYCLE_ENABLED`. A switch flip mid-gate lets the next tick pass the earlier guards and start a second cycle.\n  WHY: The old finish run's `fp_last = fp_baseline` idempotency check does not yet match, so it dispatches a proving run for the old baseline while the new cycle dispatches another. Two concurrent proving runs and tracking issues then race, and `cycle_in_flight` handling starts only after both exist.\n- HARDENING: scripts/promote_main_cycle.sh lines 2855-2859 (guard 2b call site)\n  PROBLEM: Guard 2b is skipped entirely when `PROMOTE_CYCLE_ASYNC_GATE_ENABLED=false` even though the finish check still runs.\n  WHY: Suggested fix: `if is_truthy \"${PROMOTE_CYCLE_ASYNC_GATE_ENABLED}\" || [ -n \"${PROMOTE_CYCLE_FINISH_GATE_RUN}\" ]; then promote_cycle_gate_in_flight_guard; fi`, or run the guard unconditionally. Estimated lines changed: 1-3. HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d09782306919e6e689602ad9a9a906b0034fc0de76361aa53bfa712292e70efc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11107,
+    "run_id": "48744770225",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48744770225",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211084803_1716492698",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11107,
+    "run_id": "48744770225"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T08:48:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
