@@ -9715,10 +9715,13 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		self.assertEqual(fast_fail, [name for name in names if name not in set(post)])
 		collected: list[str] = []
 		groups = poll_group_count()
+		# Each helper re-parses ci.yml, so read both expressions once.
+		poll_group_expression = group_awk_expression()
+		poll_shard_expression = shard_awk_expression()
 		for group in range(groups):
-			group_lines = poll_offload_11155_awk(remaining, groups, group, group_awk_expression())
+			group_lines = poll_offload_11155_awk(remaining, groups, group, poll_group_expression)
 			for shard in range(4):
-				collected.extend(poll_offload_11155_awk(group_lines, 4, shard, shard_awk_expression()))
+				collected.extend(poll_offload_11155_awk(group_lines, 4, shard, poll_shard_expression))
 		legs = len(POLL_OFFLOAD_11155_LEGS)
 		for leg in range(legs):
 			leg_lines = poll_offload_11155_awk(offload, legs, leg, leg_expression)
