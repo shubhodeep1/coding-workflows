@@ -2965,9 +2965,16 @@ def test_async_finish_check_fast_gate_before_start_ended_uses_the_artifact() -> 
 	proc, final = _finish_check({**state, "artifacts": []})
 	assert "PROMOTE_CYCLE_FINISH outcome=none gate_run=500 cycle_run=777 detail=in_job\n" in proc.stdout
 	assert not final.get("dispatches")
-	# An hour after the start run ended the artifact read stops (bounded reads).
-	old = {**state, "self_runs": [_async_start_run(updated_at=_async_iso(2.98))],
+	# A poller delayed for hours (start run ended 3 h ago) still reads the
+	# artifact and finishes the cycle, inside PROMOTE_CYCLE_GATE_MAX_HOURS.
+	delayed = {**state, "self_runs": [_async_start_run(updated_at=_async_iso(2.98))],
 		"async_gate_runs": [_async_gate(conclusion="startup_failure", created_at=_async_iso(3.0), updated_at=_async_iso(2.99))]}
+	proc, final = _finish_check(delayed)
+	assert "PROMOTE_CYCLE_FINISH outcome=dispatched gate_run=500 cycle_run=777\n" in proc.stdout
+	assert final["artifact_reads"] == ["repos/owner/repo/actions/runs/777/artifacts?name=promote-cycle-state"]
+	# Past the max-hours window the artifact read stops (bounded reads).
+	old = {**state, "self_runs": [_async_start_run(created_at=_async_iso(25.2), updated_at=_async_iso(24.98))],
+		"async_gate_runs": [_async_gate(conclusion="startup_failure", created_at=_async_iso(25.0), updated_at=_async_iso(24.99))]}
 	proc, final = _finish_check(old)
 	assert "PROMOTE_CYCLE_FINISH outcome=none gate_run=500 cycle_run=777 detail=in_job\n" in proc.stdout
 	assert not final.get("dispatches") and not final.get("artifact_reads")

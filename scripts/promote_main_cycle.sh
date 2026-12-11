@@ -2423,9 +2423,12 @@ promote_cycle_state_artifact_count()
 # that completed at or before its start run ended and ran longer than this was
 # waited for in the job; a shorter one is ambiguous (a startup_failure or an
 # immediate cancel of an asynchronous start), so the state artifact decides,
-# and only while the start run ended less than this long ago: an asynchronous
-# start uploads its artifact before it ends, so a later read cannot change the
-# answer, and the read stays bounded to a few poller ticks per gate (§14).
+# and only while the start run ended less than PROMOTE_CYCLE_GATE_MAX_HOURS
+# ago: an asynchronous start uploads its artifact before it ends, so a later
+# read cannot change the answer, and the window outlasts hours of poller queue
+# delay (#11043). Reads stay bounded (§14): at most one a tick, only for such a
+# fast gate, only inside that window; an in-job fast gate without an artifact
+# costs that read each tick until the window ends.
 PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS=3600
 
 # promote_cycle_gate_in_flight_guard (guard 2b, switch on only): skips with
@@ -2471,7 +2474,7 @@ promote_cycle_gate_in_flight_guard()
 				gif_created_epoch="$(release_blocker_epoch_from_iso "${gif_created}")"
 				[[ "${gif_created_epoch}" =~ ^[0-9]+$ ]] || return 0
 				[ $(( gif_updated_epoch - gif_created_epoch )) -lt "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ] || return 0
-				[ $(( $(date +%s) - gif_start_epoch )) -lt "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ] || return 0
+				[ $(( $(date +%s) - gif_start_epoch )) -lt $(( PROMOTE_CYCLE_GATE_MAX_HOURS * 3600 )) ] || return 0
 				gif_state_count="$(promote_cycle_state_artifact_count "${gif_cycle}")" || return 0
 				[ "${gif_state_count}" -gt 0 ] || return 0
 			fi
@@ -2567,11 +2570,12 @@ promote_cycle_finish_check()
 			# the job: nothing to finish. A fast one (startup_failure, an
 			# immediate cancel) may have completed before an asynchronous start
 			# run's upload and teardown, so the state artifact decides below,
-			# while the start run ended less than an hour ago (bounded reads).
+			# while the start run ended less than PROMOTE_CYCLE_GATE_MAX_HOURS
+			# ago (bounded reads; a delayed poller still finds it).
 			fc_gate_created_epoch="$(release_blocker_epoch_from_iso "${fc_gate_created}")"
 			if ! [[ "${fc_gate_created_epoch}" =~ ^[0-9]+$ ]] \
 				|| [ $(( fc_gate_updated_epoch - fc_gate_created_epoch )) -ge "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ] \
-				|| [ $(( $(date +%s) - fc_start_epoch )) -ge "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ]; then
+				|| [ $(( $(date +%s) - fc_start_epoch )) -ge $(( PROMOTE_CYCLE_GATE_MAX_HOURS * 3600 )) ]; then
 				echo "PROMOTE_CYCLE_FINISH outcome=none gate_run=${fc_gate_id} cycle_run=${fc_cycle} detail=in_job"
 				return 0
 			fi
