@@ -5,13 +5,30 @@
   "entry_id": "processed_command_11137_7628064610_approved",
   "issue_number": 11137,
   "metadata": {
+    "branch": "ai/issue-11137",
+    "changed_files": [
+      ".github/workflows/forward-merge-stable-to-main.yml",
+      "README.md",
+      "agents.d/11137-forward-merge-fragment-carry.md",
+      "changelog.d/11137-forward-merge-fragment-carry.md",
+      "scripts/assemble_agents.py",
+      "scripts/assemble_changelog.py",
+      "tests/test_assemble_agents.py",
+      "tests/test_assemble_changelog.py",
+      "tests/test_forward_merge_fragment_carry.py"
+    ],
+    "issue_number": 11137,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11137",
+    "pr_number": 11141,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11141",
+    "run_attempt": "1",
+    "run_id": "48831579427",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48831579427"
   },
   "run_attempt": 1,
   "run_id": "48831579427",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-11T17:11:26Z",
+  "status": "completed",
+  "timestamp": "2026-12-11T17:49:20Z",
   "workflow": "implement"
 }
