@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-10T17:42:14Z",
+  "tick_at": "2026-12-12T02:58:41Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -56,23 +56,23 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "0",
+      "integration_ahead_by": "4",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 2,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 4,
         "not_created": 0,
         "ready_to_merge": 0,
-        "review_blocked": 1,
+        "review_blocked": 0,
         "skipped": 0
       },
-      "number": 11077,
+      "number": 11160,
       "project_complete": false,
       "status": "in-progress",
-      "title": "[E2E Smoke Test] Review-Blocked Simulation (run 48548732123)",
-      "total_waves": 1,
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-11.md",
+      "total_waves": 6,
       "wave_complete": false
     }
   ]
