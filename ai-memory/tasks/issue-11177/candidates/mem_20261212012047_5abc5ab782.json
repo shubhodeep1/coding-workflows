@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The issue's fallback (\"inline only the sections build_static_context.sh marks as core\") refers to something that doesn't exist. When the heal route is over `STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES` and an agents file has no path the editor can read, what should be inlined (logged `reason=heal_route_trimmed`)?\nChoices:\nA) Inline the agents text cut off at the last `## ` heading that fits under the budget, then the heading index for the rest (RECOMMENDED)\nB) Add a fixed list of \"core\" `## ` headings to `scripts/build_static_context.sh` and inline only those sections\nC) Inline only the heading index and no section text\nD) Inline nothing: stop before any engine call and log the line plus `IMPLEMENT_PROMPT_TOO_LONG`\nQ2: How should an over-budget heal run make the agents files readable to the heal editor?\nChoices:\nA) Index the repo's own agents file against `/source`, which the editor already reads. For the canonical file, change nothing that the editor can read and use the Q1 fallback when it is over budget. Files touched stay as listed in the issue. (RECOMMENDED)\nB) Do the same for the repo's agents file, and also mount the canonical file read-only into both heal editor containers (codex and Claude) at `/support/static-context/`. This adds `scripts/heal_isolated_implement.sh` and possibly `scripts/codex_isolated_exec.sh`, and changes the heal sandbox's mounts.\nC) Copy the canonical file into the heal snapshot's `/source` tree as a non-transferable file. This risks tripping the scoped transfer and scope guards.",
+  "fingerprint": "1c1aa6f6f902e21643bc43b4db72d2317537ecc2152ea8c8c2c0a1d5ae2fbb8b",
+  "lineage": {
+    "issue_number": 11177,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48911135287",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48911135287",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261212012047_5abc5ab782",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11177,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48911135287"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11177 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-12T01:20:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
