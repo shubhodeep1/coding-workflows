@@ -679,8 +679,13 @@ unblock_integration_cap_files()
 # `<!-- ai:unblock-wait:v1 item=<n> reason=integration_cap_parked -->`, has no
 # `hold=`, so the hold parsers ignore it, and the scan throttles on it, so the
 # item is re-checked once per --marker-hours; a later run rewrites the same
-# note rather than posting another, and only a new note sends the WARNING. The
-# ledger's 24-hour and round caps still end the block as before.
+# note rather than posting another, and only a new note sends the WARNING. A
+# park records no round, so the ledger's 24-hour and round caps end the block
+# only when it already has rounds; a block parked before its first round
+# (UNBLOCK_JUDGE_WAIT_ENABLED=false on a dirty merge) stays parked, re-checked
+# once per --marker-hours, until a person posts `/judge_resume --reset-recovery`
+# or the project leaves the failed state. The file list is re-read on each
+# re-check, so the note follows the default branch as it moves.
 # $1 route (clean|dirty), $2 reason token, $3 pr, $4 integration branch, $5 default branch.
 unblock_integration_cap_park()
 {
@@ -1125,9 +1130,13 @@ unblock_hold_condition()
 			# a failed read is unknown; closed without a merge cannot be met.
 			# The same read re-checks the base: a pull request retargeted away
 			# from the default branch while the hold is open cannot be met (the
-			# poller refuses it as final_pr_wrong_base), so its merge or
-			# mergeability elsewhere never posts the resume. GitHub does not let
-			# a pull request's head branch change, so the head needs no re-check.
+			# poller refuses it as final_pr_wrong_base), so the hold never posts
+			# the resume for its merge or mergeability elsewhere. Once the hold
+			# expires, unblock_integration_cap_verdict sees the base mismatch and
+			# asks the model as before #11203; that verdict (retry_budget
+			# included) is not this hold's and stays bounded by the round caps.
+			# GitHub does not let a pull request's head branch change, so the
+			# head needs no re-check.
 			[[ "${ref}" =~ ^[1-9][0-9]{0,8}$ ]] || { echo unknown; return 0; }
 			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${ref}" --jq '{state, merged, mergeable,
 				base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // "")}' 2>/dev/null)" || { echo unknown; return 0; }
