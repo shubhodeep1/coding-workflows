@@ -1153,6 +1153,11 @@ jobs:
             fi
           fi
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+
       - name: Record GH_PAT budget at triage end
         # Issue #11106. Holds GH_PAT, so it sources only the trusted
         # RUNNER_TEMP copy of the support helpers, never the workspace.
@@ -1169,7 +1174,3 @@ jobs:
             counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown paginated_pages=unknown')"
             echo "GH_PAT_BUDGET phase=end workflow=check_failure_triage job=triage remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
           fi
-      - name: Upload web egress records
-        if: always()
-        continue-on-error: true
-        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
