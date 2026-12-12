@@ -110,6 +110,7 @@ case "${stage_support_phase}" in
 		stage_support_optional_scripts=(
 			emit_event.sh clarify_blocked_verify.sh dependency_wait_resume.py
 			attempt_journal.py gh_api_retry.py evidence_pack.py targeted_file_context.py
+			web_egress_config.py
 		)
 		# History: P9b (#8873) shipped this list as
 		# stage_support_optional_scripts=(emit_event.sh clarify_blocked_verify.sh);
@@ -154,6 +155,7 @@ case "${stage_support_phase}" in
 			emit_event.sh dependency_wait_resume.py
 			acceptance_check.py targeted_file_context.py evidence_pack.py evidence_broker.py
 			attempt_journal.py gh_api_retry.py plan_base_ci_gate.sh
+			attempt_journal.py gh_api_retry.py web_egress_config.py
 		)
 		# clarify_isolated_run.sh (called by run_plan_codex.sh for PLAN) reads
 		# the Claude settings template and the sandbox Dockerfile from its own
@@ -175,7 +177,8 @@ case "${stage_support_phase}" in
 			clarify_data_provision_guard.py files_touched_scope_guard.py
 		)
 		# gh_helpers.sh sources emit_event.sh from its own directory first.
-		stage_support_optional_scripts=(emit_event.sh)
+		# web_egress_config.py: agent web egress lists (Refs #10805, P1).
+		stage_support_optional_scripts=(emit_event.sh web_egress_config.py)
 		# clarify_isolated_run.sh reads its sandbox Dockerfile from its own
 		# directory or CLARIFY_ISOLATION_SUPPORT_DIR, not the checkout.
 		stage_support_data_files=(clarify_sandbox/Dockerfile)
@@ -210,6 +213,8 @@ case "${stage_support_phase}" in
 			emit_event.sh emit_event.py transcript_archive.sh install_semble.sh build_semble_wrapper.sh
 			semble_helpers.sh
 			attempt_journal.py acceptance_check.py evidence_pack.py gh_api_retry.py
+			web_egress_config.py
+			implement_approval_hold_preflight.sh
 		)
 		# claude_engine.py reads the Claude settings template from its own
 		# directory; the legacy step fails without it. The Serena template and

@@ -26,9 +26,12 @@ stdout, diagnostics to stderr):
   * ``tier-gates [--config F]`` — ``core=<g> standard=<g> utility=<g>``, the
     capacity tier gates the pool step applies.
   * ``settings --checkout DIR --out FILE [--profile P] [--allow-workflow-edits]
-    [--web-search]`` — render ``scripts/claude_settings.json.tmpl`` (the P5
-    permission policy) for one run; ``--web-search`` allows WebSearch in the
-    ``read`` profile.
+    [--web-search] [--web-fetch]`` — render ``scripts/claude_settings.json.tmpl``
+    (the P5 permission policy) for one run; ``--web-search`` allows WebSearch
+    and ``--web-fetch`` allows WebFetch in the ``read`` profile.
+  * ``web-fetch-allowed --role R`` — ``true`` when role R may use WebFetch
+    through the web-broker (Refs #10805, P2), else ``false`` (security roles,
+    unknown roles); always exit 0, fails closed.
   * ``trust --workdir DIR [--home H]`` — mark DIR trusted in ``~/.claude.json``
     (spike S10: until then the CLI ignores ``permissions.allow``).
   * ``support-file --name config|template|guard-hook`` — the path of a trusted
@@ -123,6 +126,8 @@ ROLES: tuple[str, ...] = (
 	"SOFT_ERROR_ANALYZER",
 	# Interim review judge (Phase 4, Refs #10483, #10699); read profile, OpenCode fallback.
 	"JUDGE_INTERIM",
+	# Telegram group pool analysis (tg_group_pool.yml, #10889); read profile, codex fallback.
+	"TG_GROUP_POOL",
 )
 UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE")
 # Roles whose codex call runs `--sandbox read-only` today keep a read-only
@@ -133,6 +138,8 @@ READ_ROLES += ("ISSUE_DEDUP_GATE",)
 READ_ROLES += ("MEMORY_LEARNINGS",)
 READ_ROLES += ("SOFT_ERROR_ANALYZER",)
 READ_ROLES += ("JUDGE_INTERIM",)
+# Telegram group pool analysis (#10889): read-only checkout, bridge reads run on the runner.
+READ_ROLES += ("TG_GROUP_POOL",)
 
 # Capacity tiers (docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md,
 # Phase 1). Each role uses the pool accounts below its tier's gate; core keeps
@@ -239,6 +246,15 @@ PROFILE_TOOLS: dict[str, str] = {
 # which the host relay admits with --allow-web-search
 # (scripts/claude_anthropic_relay.py); the container itself keeps no network.
 CLAUDE_WEB_SEARCH_TOOL = "WebSearch"
+# Agent web fetch (Refs #10805, P2): WebFetch reaches the web only through the
+# host web-broker of dependency_registry_proxy.py (allowlisted hosts). The
+# security roles never get it, whatever the switch says.
+CLAUDE_WEB_FETCH_TOOL = "WebFetch"
+# TG_GROUP_POOL analyses untrusted Telegram group content and its workflow's
+# trust model (.github/workflows/tg_group_pool.yml) promises an agent with no
+# network; that workflow forwards no WEB_EGRESS_FETCH_ENABLED switch and
+# uploads no records, so it is denied here rather than left on by default.
+WEB_FETCH_DENIED_ROLES: tuple[str, ...] = ("SECURITY_JUDGE", "SECURITY_AUDIT", "ALERT_BREAK_GLASS_REVIEWER", "TG_GROUP_POOL")
 PROFILE_MODES: dict[str, str] = {
 	"write": "bypassPermissions",
 	"read": "dontAsk",
@@ -706,12 +722,15 @@ def render_settings(
 	profile: str = "write",
 	allow_workflow_edits: bool = False,
 	web_search: bool = False,
+	web_fetch: bool = False,
 ) -> dict[str, Any]:
 	"""Render the P5 permission policy for one run.
 
 	With ``web_search`` the ``read`` profile's allow list also names
 	CLAUDE_WEB_SEARCH_TOOL, since its ``dontAsk`` mode refuses any tool not
 	allowed; ``write`` runs in ``bypassPermissions`` and needs no rule.
+	``web_fetch`` does the same for CLAUDE_WEB_FETCH_TOOL (after the search
+	rule); the caller decides it with ``web_fetch_allowed``.
 
 	``checkout`` and ``guard_hook`` must be absolute paths. The template's
 	``__CHECKOUT__`` and ``__GUARD_HOOK__`` placeholders are replaced inside
@@ -752,6 +771,8 @@ def render_settings(
 	permissions["allow"] = list(READ_PROFILE_ALLOW) if profile == "read" else []
 	if web_search and profile == "read":
 		permissions["allow"].append(CLAUDE_WEB_SEARCH_TOOL)
+	if web_fetch and profile == "read":
+		permissions["allow"].append(CLAUDE_WEB_FETCH_TOOL)
 	env = settings.get("env")
 	if isinstance(env, dict):
 		for key in list(env):
@@ -1595,11 +1616,25 @@ def cmd_settings(args: argparse.Namespace) -> int:
 		profile=args.profile,
 		allow_workflow_edits=args.allow_workflow_edits,
 		web_search=args.web_search,
+		web_fetch=args.web_fetch,
 	)
 	out = Path(args.out)
 	out.parent.mkdir(parents=True, exist_ok=True)
 	out.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 	os.chmod(out, 0o600)
+	return 0
+
+
+def web_fetch_allowed(role: str) -> bool:
+	"""Whether ``role`` may use WebFetch: a known Claude role outside WEB_FETCH_DENIED_ROLES.
+
+	Fails closed: an unknown role (the ChatGPT slot role included) is ``False``.
+	"""
+	return role in ROLES and role not in WEB_FETCH_DENIED_ROLES
+
+
+def cmd_web_fetch_allowed(args: argparse.Namespace) -> int:
+	print("true" if web_fetch_allowed(args.role) else "false")
 	return 0
 
 
@@ -1784,9 +1819,14 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--profile", choices=PROFILES, default="write")
 	p.add_argument("--allow-workflow-edits", action="store_true")
 	p.add_argument("--web-search", action="store_true")
+	p.add_argument("--web-fetch", action="store_true")
 	p.add_argument("--template", default="")
 	p.add_argument("--guard-hook", default="")
 	p.set_defaults(func=cmd_settings)
+
+	p = sub.add_parser("web-fetch-allowed")
+	p.add_argument("--role", default="")
+	p.set_defaults(func=cmd_web_fetch_allowed)
 
 	p = sub.add_parser("trust")
 	p.add_argument("--workdir", required=True)
