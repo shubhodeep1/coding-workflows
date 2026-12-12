@@ -5,13 +5,25 @@
   "entry_id": "processed_command_11212_7660195890_approved",
   "issue_number": 11212,
   "metadata": {
+    "branch": "ai/issue-11212",
+    "changed_files": [
+      "agents.d/ipa-2026-12-12-judge-resume-sync-counter.md",
+      "changelog.d/ipa-2026-12-12-judge-resume-sync-counter.md",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_orchestrate_poll_process.py"
+    ],
+    "issue_number": 11212,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11212",
+    "pr_number": 11217,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11217",
+    "run_attempt": "1",
+    "run_id": "49028031438",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/49028031438"
   },
   "run_attempt": 1,
   "run_id": "49028031438",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-12T21:27:41Z",
+  "status": "completed",
+  "timestamp": "2026-12-12T22:07:40Z",
   "workflow": "implement"
 }
