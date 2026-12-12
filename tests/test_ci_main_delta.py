@@ -58,14 +58,18 @@ GATED_JOBS = (
 )
 GATED_IF = (
 	"!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'"
-	" && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false')"
+	" && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false')))"
 	" && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true'))"
 	" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
 )
 # The delta job runs for a push to main and for a PR delta final CI (Q12 A).
 PR_DELTA_DISPATCH = ("(github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true'"
 	" && inputs.docs_only != 'true' && inputs.sync_quick != 'true')")
+# Issue #10927: a push to an orchestrator/project-* branch runs it too.
+INTEGRATION_PUSH_ARM = ("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')"
+	" && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false')")
 DELTA_IF = ("inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false')"
+	f" || {INTEGRATION_PUSH_ARM}"
 	" || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))")
 
 # Maps a changed `src/<name>.sh` to `tests/test_<name>.py` and passes changed
@@ -269,6 +273,51 @@ def test_green_base_selects_every_change_since_it(repo: Repo) -> None:
 	assert line == f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={repo.base[:12]} head={head[:12]} changed=2 tests=2"
 	calls = repo.gh_log.read_text(encoding="utf-8").splitlines()
 	assert calls == [f"api repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30"]
+
+
+
+def test_integration_branch_push_reads_its_own_branch_runs(repo: Repo) -> None:
+	"""Issue #10927: an orchestrator/project-* push diffs against that branch's last green push run."""
+	branch = "orchestrator/project-42"
+	repo.git("checkout", "-q", "-b", branch)
+	integration_base = repo.commit("integration push 1", files={"src/a.sh": "echo 1\n"})
+	head = repo.commit("integration push 2", files={"src/b.sh": "echo 2\n"})
+	repo.runs(
+		_run(integration_base, head_branch=branch, created="2026-11-26T01:00:00Z",
+			path=f".github/workflows/ci.yml@refs/heads/{branch}"),
+		# A red main run that finished later is another branch's result: ignored.
+		_run(repo.base, conclusion="failure", created="2026-11-26T02:00:00Z"),
+	)
+	proc, outputs = repo.run("select", CI_MAIN_DELTA_BRANCH=branch)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == UNSHARDED
+	# Only src/b.sh changed since the integration branch's own green base.
+	assert repo.listed() == ["tests/test_b.py", "tests/test_ci_job_split_contract.py"]
+	assert _terminal(proc) == (
+		f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={integration_base[:12]} head={head[:12]} changed=1 tests=1"
+	)
+	calls = repo.gh_log.read_text(encoding="utf-8").splitlines()
+	assert calls == [f"api repos/{REPO}/actions/workflows/ci.yml/runs?branch=orchestrator%2Fproject-42&status=completed&per_page=30"]
+
+
+def test_integration_branch_first_push_runs_the_full_suite(repo: Repo) -> None:
+	"""Issue #10927: no green run on the branch yet, so the selection cannot be trusted."""
+	branch = "orchestrator/project-43"
+	repo.git("checkout", "-q", "-b", branch)
+	repo.commit("integration push 1", files={"src/a.sh": "echo 1\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", CI_MAIN_DELTA_BRANCH=branch)
+	assert outputs == {"full_required": "true"}
+	assert "reason=no_green_base" in _terminal(proc)
+
+
+@pytest.mark.parametrize("branch", ["orchestrator/a..b", "-orchestrator/project-1", "orchestrator/project 1", "orchestrator/project-1&x=y"])
+def test_invalid_branch_runs_the_full_suite_without_a_read(repo: Repo, branch: str) -> None:
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", CI_MAIN_DELTA_BRANCH=branch)
+	assert outputs == {"full_required": "true"}
+	assert "reason=invalid_input" in _terminal(proc)
+	assert repo.gh_log.read_text(encoding="utf-8") == ""
 
 
 def _pr_merge(repo: Repo) -> tuple[str, str]:
@@ -913,7 +962,8 @@ def test_delta_job_wiring() -> None:
 	assert select["env"]["MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES"] == "${{ vars.MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES || '240' }}"
 	assert select["env"]["MAIN_PUSH_DELTA_SHARD_TEST_FILES"] == "${{ vars.MAIN_PUSH_DELTA_SHARD_TEST_FILES || '30' }}"
 	assert select["env"]["CI_MAIN_DELTA_HEAD_SHA"] == "${{ github.sha }}"
-	assert select["env"]["CI_MAIN_DELTA_BRANCH"] == "main"
+	# Issue #10927: the pushed branch on a push (main or orchestrator/project-*).
+	assert select["env"]["CI_MAIN_DELTA_BRANCH"] == "${{ github.event_name == 'push' && github.ref_name || 'main' }}"
 	assert select["env"]["CI_MAIN_DELTA_PR_MODE"] == "${{ github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' }}"
 	run = steps["Run the delta tests"]
 	assert run["id"] == "main_delta_run"
@@ -976,10 +1026,12 @@ def test_lint_env_and_status_run_kind() -> None:
 	steps = {step.get("name"): step for step in _ci()["jobs"]["lint"]["steps"]}
 	env = steps["Require every CI job to succeed"]["env"]
 	assert env["CI_MAIN_DELTA_REQUESTED"] == ("${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false')"
-		f" || {PR_DELTA_DISPATCH} }}}}")
+		f" || {INTEGRATION_PUSH_ARM} || {PR_DELTA_DISPATCH} }}}}")
 	assert env["CI_MAIN_DELTA_JOB"] == DELTA_JOB
 	assert env["CI_MAIN_DELTA_SHARDS_JOB"] == SHARDS_JOB
-	assert "CI_FINAL_STATUS_RUN_KIND" in steps["Report the final CI result as a commit status"]["env"]
+	run_kind = steps["Report the final CI result as a commit status"]["env"]["CI_FINAL_STATUS_RUN_KIND"]
+	# Issue #10927: an integration push run is labelled delta or full too.
+	assert "(startsWith(github.ref, 'refs/heads/orchestrator/project-') && github.event_name == 'push')" in run_kind
 
 
 def test_workflow_text_carries_the_switch_without_yaml() -> None:
@@ -987,6 +1039,9 @@ def test_workflow_text_carries_the_switch_without_yaml() -> None:
 	assert text.count("needs.tests-main-delta.outputs.full_required == 'true'))\"") == len(GATED_JOBS)
 	assert "bash scripts/ci_main_delta.sh select" in text
 	assert 'cron: "30 4,10,16,22 * * *"' in text
+	# Issue #10927: the integration-branch switch, read as "not false" (default on).
+	assert text.count("vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'") == len(GATED_JOBS)
+	assert text.count("vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false'") == 2
 
 
 # --- lint aggregate -----------------------------------------------------------

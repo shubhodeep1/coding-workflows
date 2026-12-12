@@ -79,7 +79,25 @@
 #                                                           workflow's marker step lets the poller
 #                                                           retry within the hour (issue #10266)
 #   PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=<id> conclusion=<c> failed_job=<name|unknown> failed_step=<name|unknown>
-#   PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout
+#   PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout [detail=jobs_unreadable|real_failure_present|no_runner_wait_evidence|cancel_failed]
+#   PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=<id> outcome=<cancel_requested|completed_meanwhile|cancel_failed|real_failure_present|no_runner_wait_evidence|jobs_unreadable> waited_secs=<n>
+#                                                           issue #10924: the gate wait ran out with
+#                                                           the gate still running. The cycle cancels
+#                                                           the gate and skips with smoke_gate_cancelled
+#                                                           cause=runner_wait (the #10266 same-day
+#                                                           retry) only when its jobs show no real
+#                                                           failure (failed steps that all start with
+#                                                           RUNNER_WAIT_ONLY:, and jobs named in
+#                                                           DISPATCH_WATCH_STOP_IGNORE_JOBS, do not
+#                                                           count) and there is runner-wait evidence:
+#                                                           a gate job queued without a runner, a job
+#                                                           failed only by RUNNER_WAIT_ONLY: steps, or
+#                                                           a gate job still in a "Wait for" step
+#                                                           while the repository has queued runs.
+#                                                           Otherwise (no evidence: a slow gate; a
+#                                                           real failure; unreadable jobs; a failed
+#                                                           cancel) it fails with smoke_gate_timeout
+#                                                           and detail=<outcome>
 #   PROMOTE_CYCLE_FAILED reason=smoke_head_checkout_failed  main advanced during the gate and
 #                                                           the smoke-tested commit could not
 #                                                           be checked out for the dispatch
@@ -126,7 +144,21 @@
 #                                       candidate, #7888)
 #   PROMOTE_CYCLE_WORKFLOW_FILE         default promote-main-to-stable.yml (self)
 #   PROMOTE_CYCLE_GATE_WORKFLOW_FILE    default test-and-mark-stable.yml
-#   PROMOTE_CYCLE_GATE_WAIT_SECS        default 18000
+#   PROMOTE_CYCLE_GATE_WAIT_SECS        default 20700 (issue #10924: was 18000; the
+#                                       gate's waits no longer count runner wait, so
+#                                       the gate can run longer)
+#   PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS default 20700: the gate wait also ends at
+#                                       script start + this, so the idle wait plus
+#                                       the gate wait fit the cycle job's 360 minutes.
+#                                       Job environment only, not a repository
+#                                       variable: it is tied to the job's
+#                                       timeout-minutes, and a larger value would let
+#                                       GitHub kill the job mid-wait with no result
+#   PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS default 300 (issue #10924): at
+#                                       gate wait expiry, a repository run queued
+#                                       since the gate dispatch counts as
+#                                       runner-wait evidence only once queued this
+#                                       long; 0 turns the age check off
 #   PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS   default 1800
 #   PROMOTE_CYCLE_GATE_POLL_SECS        default 60
 #   PROMOTE_CYCLE_MIN_DOCS              default 2 (proving + verifying)
@@ -175,13 +207,33 @@
 #                                       skipped with smoke_gate_cancelled
 #                                       cause=runner_wait (reason=gate_runner_wait_cancel)
 #                                       and when a release-blocker report is not delivered
+#                                       Issue #11072: it also re-dispatches a
+#                                       [cycle-retry] run that skipped gate_busy
+#                                       (reason=gate_busy_retry)
 #   PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX default 3 (issue #10266): at most this many
 #                                       poller retries after a gate runner-wait
-#                                       self-cancel: [cycle-retry] runs created in
+#                                       self-cancel or (issue #11072) a gate_busy
+#                                       skip of a [cycle-retry] run:
+#                                       [cycle-retry] runs created in
 #                                       the last 24 h on any main tip (retries run on
 #                                       the tip of their dispatch), and on the
 #                                       newest cycle run's tip at any age; 1-99,
-#                                       any other value warns and uses 3
+#                                       any other value warns and uses 3. Issue
+#                                       #10886: forward_merge_landed retries share
+#                                       this cap
+#   PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED
+#                                       default true (issue #10886). In the poller
+#                                       retry check, also re-dispatch a cycle
+#                                       skipped with base_not_ancestor on
+#                                       heads/<stable> (its "Record
+#                                       forward-merge-pending skip for the poller
+#                                       retry" marker step ran) once the
+#                                       heads/<stable> tip (resolved first, never
+#                                       the release tag of the same name) is
+#                                       behind or identical in
+#                                       compare/<main>...<branch sha> (+2 reads;
+#                                       reason=forward_merge_landed);
+#                                       false logs outcome=not_runner_wait as before
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
 #   RELEASE_BLOCKER_CYCLE_SKIP_STREAK   default 3; consecutive scheduled ticks
@@ -341,7 +393,11 @@ PROMOTE_CYCLE_STABLE_TAG="${PROMOTE_CYCLE_STABLE_TAG:-stable}"
 PROMOTE_CYCLE_STABLE_BRANCH="${PROMOTE_CYCLE_STABLE_BRANCH:-stable}"
 PROMOTE_CYCLE_WORKFLOW_FILE="${PROMOTE_CYCLE_WORKFLOW_FILE:-promote-main-to-stable.yml}"
 PROMOTE_CYCLE_GATE_WORKFLOW_FILE="${PROMOTE_CYCLE_GATE_WORKFLOW_FILE:-test-and-mark-stable.yml}"
-PROMOTE_CYCLE_GATE_WAIT_SECS="${PROMOTE_CYCLE_GATE_WAIT_SECS:-18000}"
+PROMOTE_CYCLE_GATE_WAIT_SECS="${PROMOTE_CYCLE_GATE_WAIT_SECS:-20700}"
+# Issue #10924: the gate wait never runs past script start + this horizon, so
+# a long idle wait cannot push the cycle job past its 360-minute limit.
+PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS="${PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS:-20700}"
+PROMOTE_CYCLE_SCRIPT_STARTED_AT="$(date +%s)"
 PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS="${PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS:-1800}"
 PROMOTE_CYCLE_GATE_POLL_SECS="${PROMOTE_CYCLE_GATE_POLL_SECS:-60}"
 PROMOTE_CYCLE_MIN_DOCS="${PROMOTE_CYCLE_MIN_DOCS:-2}"
@@ -369,11 +425,18 @@ PROMOTE_CYCLE_RETRY_MARKER_STEP="Record runner-wait skip for the poller retry"
 # Marker step for a gate that cancelled itself for a long runner wait (issue
 # #10266); a contract with the workflow YAML, like the step above.
 PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP="Record runner-wait gate cancel for the poller retry"
+# Marker step for a [cycle-retry] run that skipped gate_busy (issue #11072); a
+# contract with the workflow YAML, like the steps above.
+PROMOTE_CYCLE_GATE_BUSY_MARKER_STEP="Record gate-busy retry skip for the poller retry"
 PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX="${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX:-3}"
 if ! [[ "${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" =~ ^[1-9][0-9]?$ ]]; then
 	echo "::warning::PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX must be an integer from 1 to 99; using 3."
 	PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX=3
 fi
+# Marker step for a base_not_ancestor skip on heads/<stable> (issue #10886); a
+# contract with the workflow YAML, like the two steps above.
+PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP="Record forward-merge-pending skip for the poller retry"
+PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED="${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED:-true}"
 APPLY_ANALYSIS_DISPATCHER="${APPLY_ANALYSIS_DISPATCHER:-${SCRIPT_DIR}/apply_analysis_on_main.sh}"
 PROMOTE_CYCLE_OPERATOR_STEP_HELPER="${PROMOTE_CYCLE_OPERATOR_STEP_HELPER:-${SCRIPT_DIR}/operator_step_issue.py}"
 PROMOTE_CYCLE_PIN_ENABLED="${PROMOTE_CYCLE_PIN_ENABLED:-true}"
@@ -436,7 +499,7 @@ for required_env in GITHUB_REPOSITORY GH_TOKEN; do
 		exit 1
 	fi
 done
-for numeric_env in PROMOTE_CYCLE_GATE_WAIT_SECS PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS PROMOTE_CYCLE_GATE_POLL_SECS PROMOTE_CYCLE_MIN_DOCS PROMOTE_CYCLE_MAX_ATTEMPTS; do
+for numeric_env in PROMOTE_CYCLE_GATE_WAIT_SECS PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS PROMOTE_CYCLE_GATE_POLL_SECS PROMOTE_CYCLE_MIN_DOCS PROMOTE_CYCLE_MAX_ATTEMPTS; do
 	if ! [[ "${!numeric_env}" =~ ^[0-9]+$ ]] || [ "${!numeric_env}" -lt 1 ]; then
 		echo "::error::${numeric_env} must be a positive integer (got '${!numeric_env}')."
 		exit 1
@@ -524,6 +587,86 @@ gate_failure_location()
 		step_name="${located#*$'\t'}"
 	fi
 	printf 'failed_job=%s failed_step=%s\n' "$(sanitize_gate_name "${job_name}")" "$(sanitize_gate_name "${step_name}")"
+}
+
+# Issue #10924: same prefix as DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX in
+# scripts/dispatch_and_watch_workflow_run.sh (tests/test_promote_main_cycle.py
+# checks they match). A gate job that fails only through steps named with it
+# ended on its own runner wait and is not a real failure.
+PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX="RUNNER_WAIT_ONLY:"
+
+# gate_wait_expired_real_failures <run_id> (issue #10924): prints two
+# numbers, "<real> <runner_wait_evidence>". real: gate jobs with a real
+# failure: a job that ended failure or timed_out, or has a failed step, unless
+# every failed step starts with PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX and the
+# job is not timed_out (the rw_only rule of dispatch_watch_stop_release_gate,
+# copied), or its exact name is in DISPATCH_WATCH_STOP_IGNORE_JOBS (default
+# `workflow-log-analysis-test`, the same non-blocking list the gate's own
+# runner-wait stop leaves out). runner_wait_evidence: jobs queued without a
+# runner plus rw_only jobs. A third number, watch_waits, counts in_progress
+# jobs whose in_progress step is a watched-run wait ("Wait for ..." in its
+# name): the gate's waits no longer count their watched run's runner wait, so
+# a gate stretched by queued child runs shows its own job in_progress with a
+# runner (issue #10924 review); the caller pairs it with
+# gate_wait_expired_repo_queued. Prints "<real> <runner_wait_evidence>
+# <watch_waits>". Returns 1 when the jobs cannot be read. API calls: 1 jobs
+# read (at most 2 attempts), only when the gate wait ran out with the gate
+# still running; no listing this script already reads carries job data.
+gate_wait_expired_real_failures()
+{
+	local run_id="$1" jobs_json="" real_count=""
+	local jobs_attempts="${GH_RETRY_MAX_ATTEMPTS:-2}"
+	local expired_ignore="${DISPATCH_WATCH_STOP_IGNORE_JOBS-workflow-log-analysis-test}"
+	if ! [[ "${jobs_attempts}" =~ ^[0-9]+$ ]] || [ "${jobs_attempts}" -gt 2 ] || [ "${jobs_attempts}" -lt 1 ]; then
+		jobs_attempts=2
+	fi
+	[[ "${run_id}" =~ ^[0-9]{1,20}$ ]] || return 1
+	jobs_json="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null)" || return 1
+	real_count="$(printf '%s' "${jobs_json}" | jq -er --arg stop_ignore "${expired_ignore}" --arg rw_prefix "${PROMOTE_CYCLE_RUNNER_WAIT_STEP_PREFIX}" '
+		def rw_only: [.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out")] as $fs | (.conclusion != "timed_out") and ($fs | length) > 0 and all($fs[]; (.name // "") | tostring | startswith($rw_prefix));
+		def failed: .conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out");
+		([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig
+		| .jobs | if type == "array" then
+			[.[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not)] as $counted
+			| "\([$counted[] | select(failed) | select(rw_only | not)] | length) \(([$counted[] | select((.status // "") == "queued" and ((.runner_name // "") == ""))] | length) + ([$counted[] | select(failed) | select(rw_only)] | length)) \([$counted[] | select((.status // "") == "in_progress" and any(.steps[]?; (.status // "") == "in_progress" and ((.name // "") | tostring | test("wait for"; "i"))))] | length)"
+		else error("no jobs") end' 2>/dev/null)" || return 1
+	[[ "${real_count}" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] || return 1
+	printf '%s\n' "${real_count}"
+}
+
+# gate_wait_expired_repo_queued <watch_waits> <since_epoch> (issue #10924
+# review): returns 0 when a gate job is still in a watched-run wait step
+# (watch_waits > 0) and this repository, where the gate's watched runs live
+# (the cycle dispatches the gate without test_repo), has at least one queued
+# run created at or after since_epoch (the gate dispatch): the hosted-runner
+# queue, not the gate, is what is still pending. Runs queued before the gate
+# started never count, wedged (zombie) runs included: the gate wait is far
+# shorter than ZOMBIE_RUN_MAX_QUEUED_HOURS. A run must also have been queued
+# for at least PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS (default 300; 0
+# turns the age check off), so a run queued only for a moment in a busy
+# repository is not evidence (issue #10924 review). Prints the count on success.
+# Fail closed: a missing since_epoch, or a failed or malformed read, returns
+# 1 (no evidence). API calls: 1 queued-runs read (created>= filter,
+# per_page=100, counted again client-side on created_at), only at gate wait
+# expiry with no real failure and no other evidence. Audited: the
+# runner-wait check before the gate (release_gate_oldest_queued_wait) reads
+# queued runs hours earlier, and the jobs read above carries no repo queue.
+gate_wait_expired_repo_queued()
+{
+	local watch_waits="${1:-0}" since_epoch="${2:-}" since_iso="" queued_json="" queued_count=""
+	local queued_min_age="${PROMOTE_CYCLE_GATE_REPO_QUEUED_MIN_AGE_SECS:-300}" queued_upto=0
+	[[ "${watch_waits}" =~ ^[0-9]+$ ]] && [ "${watch_waits}" -gt 0 ] || return 1
+	[[ "${since_epoch}" =~ ^[0-9]{1,12}$ ]] || return 1
+	[[ "${queued_min_age}" =~ ^[0-9]{1,6}$ ]] || queued_min_age=300
+	queued_min_age=$(( 10#${queued_min_age} ))
+	# -1 disables the upper bound (min age 0); else the newest created_at that counts.
+	queued_upto=-1
+	[ "${queued_min_age}" -eq 0 ] || queued_upto=$(( $(date +%s) - queued_min_age ))
+	since_iso="$(date -u -d "@${since_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || return 1
+	queued_json="$(timeout 20 gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" -f status=queued -f "created=>=${since_iso}" -f per_page=100 2>/dev/null)" || return 1
+	queued_count="$(printf '%s' "${queued_json}" | jq -r --argjson since "${since_epoch}" --argjson upto "${queued_upto}" 'if type == "object" and (.workflow_runs | type) == "array" then [.workflow_runs[] | select(type == "object") | (((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z")) | (try fromdateiso8601 catch 0)) | select(. >= $since and ($upto < 0 or . <= $upto))] | length else empty end' 2>/dev/null || true)"
+	[[ "${queued_count}" =~ ^[0-9]+$ ]] && [ "${queued_count}" -gt 0 ] || return 1
+	printf '%s\n' "${queued_count}"
 }
 
 # gate_cancel_cause <run_id> (issue #10266): prints why a cancelled gate run
@@ -812,6 +955,10 @@ require_stable_branch_ancestor()
 	rc=$?
 	set -e
 	if [ "${rc}" -eq 3 ] || { [ "${rc}" -eq 0 ] && [ "${CODE_CHANGES_STATUS:-}" != "ahead" ] && [ "${CODE_CHANGES_STATUS:-}" != "identical" ]; }; then
+		# Issue #10886: the workflow's forward-merge marker step reads this, so
+		# the poller can retry once the forward-merge PR lands. Only this
+		# base_not_ancestor skip (a stable BRANCH main lacks) emits it.
+		emit_output stable_branch_diverged true
 		skip_cycle base_not_ancestor "base=${branch_sha} head=${head} status=${CODE_CHANGES_STATUS:-unknown} ref=heads/${PROMOTE_CYCLE_STABLE_BRANCH}"
 	fi
 	if [ "${rc}" -ne 0 ]; then
@@ -1950,10 +2097,33 @@ release_blocker_on_skip()
 # also applies to the [cycle-retry] runs of the newest cycle run's head, of any
 # age in that listing (per tip), so retries= is the larger of the two counts.
 # The runner_wait_long path itself is unchanged and uncapped.
+#
+# Issue #10886: a newest cycle run that skipped base_not_ancestor on
+# heads/<stable> (its "Record forward-merge-pending skip for the poller retry"
+# marker step ran) is retried with reason=forward_merge_landed once `stable`
+# is an ancestor of `main` again, so a forward-merge PR that lands after the
+# daily tick does not cost a day. It shares the gate-cancel cap above (no API
+# call), then reads git/ref/heads/<stable> and compare/<main>...<branch sha>
+# (+2 calls, only for a due, uncapped candidate with this marker; the bare
+# name `stable` would resolve to the release tag): behind or identical
+# continues to the runner-wait check and the dispatch; any other status logs
+# outcome=forward_merge_pending; a failed read logs outcome=read_failed
+# lookup=branch or lookup=compare (fail closed). PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED=false
+# skips the marker read, so the run logs outcome=not_runner_wait as before.
+#
+# Issue #11072: a newest cycle run that is itself a [cycle-retry] run and
+# skipped gate_busy (its "Record gate-busy retry skip for the poller retry"
+# marker step ran; the workflow writes it only for retry runs) is retried the
+# same way, logged with reason=gate_busy_retry, under the same cap block and
+# PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX. That run counts toward retries= itself,
+# so the first gate-busy retry shows at least retries=1 and, under the default
+# cap of 3, a busy gate gets at most 2 more retries. Scheduled and plain manual
+# gate_busy skips carry no marker (outcome=not_runner_wait, unchanged).
 promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
-	local rc_head="" rc_cancel_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
+	local rc_head="" rc_cancel_marker="" rc_busy_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
+	local rc_fm_marker="0" rc_compare_json="" rc_compare_status="" rc_compare_raw="" rc_stable_sha=""
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
 		echo "PROMOTE_CYCLE_RETRY outcome=disabled reason=cycle_disabled"
@@ -2017,11 +2187,26 @@ promote_cycle_retry_check()
 	if ! [[ "${rc_marker}" =~ ^[0-9]+$ ]] || [ "${rc_marker}" -eq 0 ]; then
 		# Issue #10266: a gate that cancelled itself for a long runner wait.
 		rc_cancel_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
-		if ! [[ "${rc_cancel_marker}" =~ ^[0-9]+$ ]] || [ "${rc_cancel_marker}" -eq 0 ]; then
-			echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
-			return 0
+		if [[ "${rc_cancel_marker}" =~ ^[0-9]+$ ]] && [ "${rc_cancel_marker}" -gt 0 ]; then
+			rc_reason="gate_runner_wait_cancel"
+		else
+			# Issue #11072: a [cycle-retry] run that skipped gate_busy. Read
+			# from the same jobs response; no API call is added.
+			rc_busy_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_BUSY_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+			if ! [[ "${rc_busy_marker}" =~ ^[0-9]+$ ]] || [ "${rc_busy_marker}" -eq 0 ]; then
+				# Issue #10886: a base_not_ancestor skip on heads/<stable>.
+				if is_truthy "${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED}"; then
+					rc_fm_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+				fi
+				if ! [[ "${rc_fm_marker}" =~ ^[0-9]+$ ]] || [ "${rc_fm_marker}" -eq 0 ]; then
+					echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
+					return 0
+				fi
+				rc_reason="forward_merge_landed"
+			else
+				rc_reason="gate_busy_retry"
+			fi
 		fi
-		rc_reason="gate_runner_wait_cancel"
 		# Counted on any head: each retry runs on main's tip at dispatch, so a
 		# head_sha filter restarts the count whenever main moves, and a pool
 		# that never clears could start a gate every hour. Every [cycle-retry]
@@ -2054,6 +2239,43 @@ promote_cycle_retry_check()
 		if [ "${rc_tip_retries}" -ge "${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" ]; then
 			echo "PROMOTE_CYCLE_RETRY outcome=cap_reached reason=${rc_reason} after_run=${rc_id} head=${rc_head:-unknown} retries=${rc_tip_retries} max=${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}"
 			return 0
+		fi
+		if [ "${rc_reason}" = "forward_merge_landed" ]; then
+			# Issue #10886 (§14 audit): the runs listing, the jobs read and the
+			# runner-wait read this function already makes carry no branch
+			# ancestry, so these reads are needed. They run after the cap so a
+			# capped candidate spends no call. The bare name `stable` is also
+			# the release tag (an ancestor of main), so the branch tip is
+			# resolved through heads/ first (1 ref read), the same way guard 4
+			# does, and compared by SHA (1 compare read). behind or identical:
+			# the stable branch is an ancestor of main again. A failed read
+			# fails closed; the next tick or the daily schedule tries again.
+			if ! rc_stable_sha="$(resolve_stable_branch_commit)"; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=branch run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			rc_compare_status=""
+			rc_compare_raw=""
+			if rc_compare_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${PROMOTE_CYCLE_DEFAULT_BRANCH}...${rc_stable_sha}" 2>/dev/null)"; then
+				rc_compare_raw="$(printf '%s' "${rc_compare_json}" | jq -r '.status // empty' 2>/dev/null || true)"
+				# Log copy only; the gate below matches the raw value exactly,
+				# so an unexpected status fails closed. A status outside the
+				# four GitHub documents is logged as the fixed word
+				# `unexpected`, never as a trimmed look-alike (e.g. behind2).
+				case "${rc_compare_raw}" in
+					identical|ahead|behind|diverged) rc_compare_status="${rc_compare_raw}" ;;
+					"") rc_compare_status="" ;;
+					*) rc_compare_status="unexpected" ;;
+				esac
+			fi
+			if [ -z "${rc_compare_status}" ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			if [ "${rc_compare_raw}" != "behind" ] && [ "${rc_compare_raw}" != "identical" ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=${rc_id} status=${rc_compare_status}"
+				return 0
+			fi
 		fi
 	fi
 	# Retry only when the wait has dropped (G2): a retry dispatched into a
@@ -2357,7 +2579,14 @@ gh_retry gh workflow run "${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}" \
 	-f "gate_cycle_id=${GITHUB_RUN_ID}"
 smoke_sha="${cycle_baseline_sha}"
 
-deadline=$(( $(date +%s) + PROMOTE_CYCLE_GATE_WAIT_SECS ))
+gate_dispatched_at="$(date +%s)"
+deadline=$(( gate_dispatched_at + PROMOTE_CYCLE_GATE_WAIT_SECS ))
+# Issue #10924: never past script start + the horizon (the job time limit).
+gate_wait_horizon=$(( PROMOTE_CYCLE_SCRIPT_STARTED_AT + PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS ))
+if [ "${gate_wait_horizon}" -lt "${deadline}" ]; then
+	echo "Gate wait clamped to the ${PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS}s horizon from script start ($(( gate_wait_horizon - gate_dispatched_at ))s left of ${PROMOTE_CYCLE_GATE_WAIT_SECS}s)."
+	deadline="${gate_wait_horizon}"
+fi
 gate_run_id=""
 gate_conclusion=""
 gate_head_sha=""
@@ -2383,7 +2612,76 @@ if [ -z "${gate_run_id}" ]; then
 fi
 emit_output smoke_run_id "${gate_run_id}"
 if [ -z "${gate_conclusion}" ]; then
-	fail_cycle smoke_gate_timeout "run=${gate_run_id} still running after ${PROMOTE_CYCLE_GATE_WAIT_SECS}s"
+	# Issue #10924: the gate's waits no longer count runner wait, so a gate
+	# still running here may be held up by the runner queue. The issue's
+	# options (a wait of ~30000 s, or a wait that skips the gate's queued time)
+	# both outlast this job's own 360-minute limit, GitHub's maximum, so the
+	# job would be killed mid-wait with no result. Instead, at expiry: with no
+	# real failure in the gate's jobs and positive runner-wait evidence (a job
+	# queued without a runner, a job failed only by RUNNER_WAIT_ONLY: steps, or
+	# a job still in a watched-run wait step while the repository has queued
+	# runs), cancel the gate and skip as smoke_gate_cancelled
+	# cause=runner_wait (the #10266 same-day retry). A real failure, no
+	# runner-wait evidence (a slow gate), an unreadable jobs list or a failed
+	# cancel keeps the old smoke_gate_timeout failure (fail closed). A cancel
+	# that fails because the gate just completed reads the run once and uses
+	# its conclusion.
+	gate_waited_secs=$(( $(date +%s) - gate_dispatched_at ))
+	gate_expired_detail=""
+	gate_expired_rw_evidence=""
+	gate_expired_watch_waits=""
+	gate_expired_repo_queued=""
+	if ! gate_expired_real="$(gate_wait_expired_real_failures "${gate_run_id}")"; then
+		gate_expired_detail="jobs_unreadable"
+	else
+		read -r gate_expired_real gate_expired_rw_evidence gate_expired_watch_waits <<< "${gate_expired_real}"
+	fi
+	# Issue #10924 review: a gate stretched by its watched runs' runner wait
+	# shows its own job in_progress in a "Wait for" step; with runs queued in
+	# the repository since the gate dispatch, that is runner-wait evidence too
+	# (the incident shape of promote run 47965141027).
+	if [ -z "${gate_expired_detail}" ] && [ "${gate_expired_real}" = "0" ] && [ "${gate_expired_rw_evidence:-0}" = "0" ] \
+		&& gate_expired_repo_queued="$(gate_wait_expired_repo_queued "${gate_expired_watch_waits:-0}" "${gate_dispatched_at}")"; then
+		echo "Gate run ${gate_run_id} has ${gate_expired_watch_waits} job(s) in a watched-run wait step and the repository has ${gate_expired_repo_queued} queued run(s): runner-wait evidence."
+		gate_expired_rw_evidence="${gate_expired_watch_waits}"
+	fi
+	if [ -n "${gate_expired_detail}" ]; then
+		:
+	elif [ "${gate_expired_real}" != "0" ]; then
+		gate_expired_detail="real_failure_present"
+	elif [ "${gate_expired_rw_evidence:-0}" = "0" ]; then
+		gate_expired_detail="no_runner_wait_evidence"
+	else
+		gate_cancel_landed="false"
+		# Cancel is idempotent, so one retry is safe.
+		for gate_cancel_attempt in 1 2; do
+			if timeout 20 gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${gate_run_id}/cancel" >/dev/null 2>&1; then
+				gate_cancel_landed="true"
+				break
+			fi
+			[ "${gate_cancel_attempt}" = "2" ] || sleep 5
+		done
+		if [ "${gate_cancel_landed}" = "true" ]; then
+			echo "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=${gate_run_id} outcome=cancel_requested waited_secs=${gate_waited_secs}"
+			emit_output gate_cancel_cause runner_wait
+			skip_cycle smoke_gate_cancelled "run=${gate_run_id} cause=runner_wait"
+		fi
+		gate_expired_detail="cancel_failed"
+		# The cancel is refused for a run that completed meanwhile (HTTP 409):
+		# one run read, only on this path.
+		gate_reread_state="$(timeout 20 gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${gate_run_id}" 2>/dev/null \
+			| jq -r --argjson id "${gate_run_id}" 'if type == "object" and .id == $id and .status == "completed" and ((.conclusion // "") | test("^[a-z_]+$")) and ((.head_sha // "") | test("^[0-9a-f]{40}$")) then .conclusion + " " + .head_sha else empty end' 2>/dev/null || true)"
+		if [ -n "${gate_reread_state}" ]; then
+			gate_conclusion="$(printf '%s' "${gate_reread_state}" | cut -d' ' -f1)"
+			gate_head_sha="$(printf '%s' "${gate_reread_state}" | cut -d' ' -f2)"
+			echo "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=${gate_run_id} outcome=completed_meanwhile waited_secs=${gate_waited_secs} conclusion=${gate_conclusion}"
+			gate_expired_detail=""
+		fi
+	fi
+	if [ -n "${gate_expired_detail}" ]; then
+		echo "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=${gate_run_id} outcome=${gate_expired_detail} waited_secs=${gate_waited_secs}"
+		fail_cycle smoke_gate_timeout "run=${gate_run_id} still running after ${gate_waited_secs}s detail=${gate_expired_detail}"
+	fi
 fi
 if [ "${gate_conclusion}" = "cancelled" ]; then
 	# A cancelled gate proved nothing either way (concurrency, a runner loss,

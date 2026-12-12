@@ -1883,7 +1883,11 @@ def test_check_heal_already_fixed_claim_requires_a_cited_commit_after_the_failin
 	summary = heal.summarize_branch_progress(_compare(2, [(SHA_FIX, "fix"), (SHA_C, "merge")]), failed_sha=SHA_A, branch="main")
 	good = f"## Classification\nalready-fixed\n\n## Fixed by\n- `{SHA_FIX[:12]}` adopts the active run (test-and-mark-stable.yml:2341)\n"
 	verdict = heal.check_heal_already_fixed_claim(good, summary)
-	assert verdict == {"ok": True, "reason": "fixed_by_commit_verified", "commits": [SHA_FIX]}
+	assert verdict == {"ok": True, "reason": "fixed_by_commit_verified", "commits": [SHA_FIX], "newest_commit": SHA_FIX}
+	# #10835: the newest cited commit follows the compare order, not the citation order.
+	both = f"## Fixed by\n- `{SHA_C[:12]}` merge\n- `{SHA_FIX[:12]}` fix\n"
+	assert heal.check_heal_already_fixed_claim(both, summary)["newest_commit"] == SHA_C
+	assert heal.check_heal_already_fixed_claim(good.replace("## Fixed by", "## Evidence"), summary)["newest_commit"] == ""
 	assert heal.check_heal_already_fixed_claim(good.replace("## Fixed by", "## Evidence"), summary)["reason"] == "fixed_by_section_missing"
 	assert heal.check_heal_already_fixed_claim(good.replace(SHA_FIX[:12], "deadbeef1234"), summary)["reason"] == "fixed_by_commit_not_after_failing_sha"
 	# A SHA cited outside the Fixed by section does not count.
@@ -2112,6 +2116,12 @@ if args[:1] == ["api"]:
 		if state.get("search_fail"):
 			fail("HTTP 403")
 		repo_slug = query.split()[0][len("repo:"):] if query.startswith("repo:") else ""
+		if ' is:open "' in query:
+			# The dedup gate's run-id search (#10928): raw search items per
+			# repository, filtered by the intake itself.
+			if state.get("run_id_search_fail"):
+				fail("HTTP 403")
+			out(json.dumps(state.get("run_id_search", {}).get(repo_slug, [])))
 		out(json.dumps(state.get("reissue_search", {}).get(repo_slug, [])))
 	fail("unexpected api path " + path + " args=" + " ".join(rest))
 if args[:2] == ["label", "create"]:
@@ -3096,6 +3106,53 @@ def test_intake_already_fixed_consumer_report_comments_with_the_sync_hint() -> N
 	comment = [c for c in state_after["comments_posted"] if c["path"] == f"repos/{CONSUMER_REPO}/issues/42/comments"][0]
 	assert "`already-fixed`" in comment["body"] and SHA_FIX[:12] in comment["body"]
 	assert "next wrapper sync to `stable`" in comment["body"]
+
+
+def _stub_park_helper(record: Path, status: str = "parked"):
+	"""setup_git hook: a stub dependency_wait_resume.py that records its argv (#10835)."""
+	def _setup(_tmp: Path, work: Path) -> None:
+		(work / "scripts" / "dependency_wait_resume.py").write_text(
+			"import json, sys\n"
+			f"open({str(record)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+			"print('DEPENDENCY_WAIT_PARK op=park issue=42 target=release:x phase=implement outcome=" + status + "', file=sys.stderr)\n"
+			f"print(json.dumps({{'status': {status!r}}}))\n",
+			encoding="utf-8",
+		)
+	return _setup
+
+
+def test_intake_already_fixed_consumer_report_parks_the_item(tmp_path: Path) -> None:
+	compare = _compare(1, [(SHA_FIX, "AI implementation for issue #4350 (#4351)")])
+	record = tmp_path / "park_args.json"
+	result, state_after, _ = _run_intake(_consumer_payload(), _intake_state(compare=compare), diagnosis=DIAG_ALREADY_FIXED, setup_git=_stub_park_helper(record))
+	assert result.returncode == 0, result.stderr + result.stdout
+	args = json.loads(record.read_text(encoding="utf-8"))
+	assert args[:7] == ["park-release-fix", "--repo", CONSUMER_REPO, "--issue-number", "42", "--fix-sha", SHA_FIX]
+	assert args[7] == "--run-url" and args[8].endswith("/actions/runs/777")
+	assert f"WORKFLOW_HEAL already_fixed_park status=parked fix={SHA_FIX[:12]}" in result.stdout
+	assert "DEPENDENCY_WAIT_PARK op=park issue=42" in result.stdout
+	assert "WORKFLOW_HEAL no_issue classification=already-fixed" in result.stdout
+	assert "issues_created" not in state_after
+
+
+def test_intake_already_fixed_park_fails_open(tmp_path: Path) -> None:
+	compare = _compare(1, [(SHA_FIX, "AI implementation for issue #4350 (#4351)")])
+	# Helper absent (the staged scripts do not include it): skipped, outcome unchanged.
+	result, state_after, _ = _run_intake(_consumer_payload(), _intake_state(compare=compare), diagnosis=DIAG_ALREADY_FIXED)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL already_fixed_park status=skipped reason=helper_missing" in result.stdout
+	assert any(c["path"] == f"repos/{CONSUMER_REPO}/issues/42/comments" for c in state_after["comments_posted"])
+	# A helper that prints garbage is logged as an error, never fatal.
+	record = tmp_path / "park_args.json"
+	result, _, _ = _run_intake(_consumer_payload(), _intake_state(compare=compare), diagnosis=DIAG_ALREADY_FIXED, setup_git=_stub_park_helper(record, "Bad Status!"))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL already_fixed_park status=error" in result.stdout
+	# Self-repo gate failures never park.
+	record.unlink()
+	result, _, _ = _run_intake(_gate_run_payload(), _gate_state(), diagnosis=DIAG_ALREADY_FIXED, setup_git=_stub_park_helper(record))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL already_fixed_park status=skipped reason=self_repo" in result.stdout
+	assert not record.exists()
 
 
 def test_intake_downgrades_an_unverifiable_already_fixed_claim() -> None:
@@ -16318,3 +16375,92 @@ def test_render_gate_run_evidence_caps_jobs_and_computes_queue_delay() -> None:
 		"steps": [{"name": f"s{index}", "conclusion": "failure"} for index in range(13)]}]},
 		gate_run_id=GATE_RUN_ID, gate_run_key="run", repo=SELF_REPO)
 	assert "failed_steps=s0;s1;s2;s3;s4;s5;s6;s7;s8;s9;+3more" in many
+
+
+# --- issue #10796: the pipeline watchdog's `pipeline_stall` report ---------------
+
+def _stall_payload(**overrides):
+	args = dict(repo="shubhodeep1/fun-token-multi-chain", item=909, item_kind="pr", stall_kind=3, reason="automerge_behind",
+		phase="none", fp="0123456789ab", attempts=2, route_history=[{"route": "update_branch", "ts": "2026-12-06T10:00:00Z"},
+		{"route": "bogus", "ts": "2026-12-06T10:00:00Z"}], poller_lines=["PIPELINE_WATCHDOG_ROUTE item=909 kind=3", "secret text"],
+		reporter_run={"run_id": "123", "run_attempt": "1"})
+	args.update(overrides)
+	return heal.build_stall_payload(**args)
+
+
+def test_pipeline_stall_kind_and_reporter_allowlist() -> None:
+	assert "pipeline_stall" in heal.SOURCE_KINDS
+	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["pipeline_stall"] == ("orchestrate_poll.yml",)
+
+
+def test_pipeline_stall_payload_validates_with_tokens_only() -> None:
+	normalized = heal.validate_payload(_stall_payload())
+	assert normalized["source_kind"] == "pipeline_stall" and normalized["issue_number"] == 909
+	assert normalized["failure_reason"] == "pipeline_stall" and normalized["failure_streak"] == 2
+	assert normalized["route_history"] == [{"route": "update_branch", "ts": "2026-12-06T10:00:00Z"}]
+	assert normalized["poller_lines"] == ["PIPELINE_WATCHDOG_ROUTE item=909 kind=3"]
+	assert "secret text" not in json.dumps(normalized)
+	assert normalized["issue_excerpt"] == "" and normalized["labels"] == []
+	assert heal.compose_issue_title(normalized, workflow_name=None).startswith("Workflow heal: Pipeline stall: watchdog kind 3 automerge_behind")
+	# Re-validating the normalised payload (compose-issue / compose-occurrence) is stable.
+	assert heal.validate_payload(normalized) == normalized
+
+
+def test_pipeline_stall_fingerprint_ignores_item_and_repository() -> None:
+	first = heal.validate_payload(_stall_payload())
+	second = heal.validate_payload(_stall_payload(item=12, repo="shubhodeep1/other"))
+	third = heal.validate_payload(_stall_payload(reason="required_check_missing"))
+	assert first["pipeline_stall_fingerprint"] == second["pipeline_stall_fingerprint"] != third["pipeline_stall_fingerprint"]
+	assert re.fullmatch(r"[0-9a-f]{64}", first["pipeline_stall_fingerprint"])
+
+
+@pytest.mark.parametrize("key,value", [
+	("issue_number", None),
+	("item_kind", "project"),
+	("stall_kind", 8),
+	("stall_kind", "3"),
+	("stall_reason", "Has Spaces"),
+	("stall_phase", ""),
+	("stall_fp", "XYZ"),
+	("stall_attempts", -1),
+	("route_history", [{"route": "update_branch", "ts": "yesterday"}]),
+])
+def test_pipeline_stall_rejects_malformed_fields(key: str, value) -> None:
+	payload = _stall_payload()
+	payload[key] = value
+	with pytest.raises(ValueError):
+		heal.validate_payload(payload)
+
+
+def test_build_stall_payload_cli(tmp_path) -> None:
+	history = tmp_path / "history.json"
+	history.write_text(json.dumps([{"route": "unblock_route", "ts": "2026-12-06T10:00:00Z"}]), encoding="utf-8")
+	result = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
+		"--stall-kind", "2", "--reason", "phase_budget_exceeded", "--phase", "ai:validating", "--fp", "0123456789ab",
+		"--attempts", "2", "--route-history-file", str(history)], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	payload = json.loads(result.stdout)
+	assert payload["source_kind"] == "pipeline_stall" and payload["route_history"][0]["route"] == "unblock_route"
+	bad = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
+		"--stall-kind", "9", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
+	assert bad.returncode != 0
+
+
+def test_pipeline_stall_context_names_the_item_kind_and_stall_tokens() -> None:
+	normalized = heal.validate_payload(_stall_payload())
+	lines = "\n".join(heal._context_lines(normalized, run_summaries=[]))
+	assert "Source pull request" in lines and "Escalation label" not in lines
+	assert "kind `3`, reason `automerge_behind`, phase `none`" in lines
+
+
+def test_pipeline_stall_binding_requires_a_verified_reporter() -> None:
+	# #10796: no label proof exists, so an unauthenticated stall report is refused.
+	normalized = heal.validate_payload(_stall_payload())
+	refused = heal.bind_report_claims(normalized)
+	assert (refused["ok"], refused["reason"]) == (False, "pipeline_stall_identity_required")
+	assert heal.bind_report_claims(normalized, trusted_excerpts=True)["ok"] is True
+	# A fetched item must match the claimed number and kind.
+	pr_item = {"number": 909, "pull_request": {"url": "x"}}
+	assert heal.bind_report_claims(normalized, issue_json=pr_item, trusted_excerpts=True)["ok"] is True
+	assert heal.bind_report_claims(normalized, issue_json={"number": 909}, trusted_excerpts=True)["reason"] == "kind_mismatch"
+	assert heal.bind_report_claims(normalized, issue_json={"number": 12}, trusted_excerpts=True)["reason"] == "issue_not_found"
