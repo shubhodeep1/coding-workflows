@@ -114,9 +114,14 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_freshness_ci_fa
 # REVIEW_CLAUDE_TWIN_PARITY outcome=skipped reason=helper_absent and pushes as before.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} sync_claude_live_copies.py"
 # web_egress_config.py: agent web egress list validator and broker config
-# builder (Refs #10805, plan P1). Optional: no launcher uses it yet, so a
-# staging miss changes nothing.
+# builder (Refs #10805, plan P1). Optional: without it the launchers log
+# WEB_EGRESS outcome=skipped reason=config_missing and run without web fetch.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_config.py"
+# web_egress_launch.sh: the web-broker launch helper that review_untrusted_sandbox.sh,
+# clarify_isolated_run.sh and codex_isolated_exec.sh source from this directory
+# (Refs #10805, P2/P3; stage_support_for_phase.sh reuses this bundle). Optional:
+# without it they log reason=launcher_missing and run without web fetch.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_launch.sh"
 for f in ${REQUIRED_BOOTSTRAP_SCRIPTS}; do
   src=".codex-workflow-src/scripts/${f}"
   if [ ! -f "${src}" ]; then
@@ -248,7 +253,8 @@ fi
 # Agent web egress list files (Refs #10805, plan P1): copied fail-open next to
 # the support scripts' .github/ai/ so web_egress_config.py --root
 # "${SUPPORT_ROOT_DIR}" finds them. Only a regular, non-symlink file is
-# copied; a miss logs a notice and skips (no launcher uses them yet).
+# copied; a miss logs a notice and skips (the launchers then log
+# reason=lists_invalid and run without web fetch).
 for web_egress_list_name in web_egress_allowlist.json web_egress_probation.json web_egress_denylist.json; do
   web_egress_list_src=".codex-workflow-src/.github/ai/${web_egress_list_name}"
   if [ -L "${web_egress_list_src}" ] || [ ! -f "${web_egress_list_src}" ]; then

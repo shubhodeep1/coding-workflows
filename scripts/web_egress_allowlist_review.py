@@ -220,7 +220,14 @@ def review_repos(root: str, counters: "dict | None" = None) -> list:
 		log("outcome=collecting reason=consumer_registry_unreadable")
 	if isinstance(consumers, list):
 		for repo in consumers:
-			if isinstance(repo, str) and REPO_RE.fullmatch(repo) and ".." not in repo and repo not in repos:
+			if not isinstance(repo, str) or not REPO_RE.fullmatch(repo) or ".." in repo:
+				# A consumer that cannot be read is usage of unknown extent:
+				# hold expiry (incomplete_reads), as for an unreadable registry.
+				if counters is not None:
+					counters["incomplete_reads"] += 1
+					log("outcome=collecting reason=consumer_entry_invalid")
+				continue
+			if repo not in repos:
 				repos.append(repo)
 	return repos
 
@@ -566,7 +573,7 @@ def update_probation(probation: dict, records: list, additions: list, today: dat
 	"""Refresh, expire and append. Legacy string entries are never touched.
 
 	expire=False keeps entries past expiry: used when usage evidence is
-	incomplete (skipped_repos, bad_artifacts or incomplete_reads > 0), so
+	incomplete (skipped_repos, bad_artifacts, incomplete_reads or malformed > 0), so
 	absence of use is not confirmed.
 	"""
 	legacy = set(probation["legacy_hosts"])
@@ -697,12 +704,15 @@ def cmd_review(root: str, workdir: str) -> int:
 		log(f"host=invalid outcome=rejected reason=host_invalid count={counters['invalid_host']}")
 	# Expiry is a removal: it needs complete usage evidence, so a failed
 	# listing, an unread artifact (download, zip, size or count cap), a
-	# page-capped listing or an unreadable consumer registry never counts as
-	# "not used".
-	expire = counters["skipped_repos"] == 0 and counters["bad_artifacts"] == 0 and counters["incomplete_reads"] == 0
+	# page-capped listing, an unreadable consumer registry or entry, or a
+	# discarded malformed record line (it may have been a probation use)
+	# never counts as "not used".
+	expire = (counters["skipped_repos"] == 0 and counters["bad_artifacts"] == 0 and counters["incomplete_reads"] == 0
+		and counters["malformed"] == 0)
 	if not expire:
 		log(f"outcome=collecting reason=expiry_held skipped_repos={counters['skipped_repos']} "
-			f"bad_artifacts={counters['bad_artifacts']} incomplete_reads={counters['incomplete_reads']}")
+			f"bad_artifacts={counters['bad_artifacts']} incomplete_reads={counters['incomplete_reads']} "
+			f"malformed={counters['malformed']}")
 	# An empty window still runs the expiry pass when an entry is due to expire.
 	if not records and not (enabled and update_probation(probation, [], [], today, expiry_days, expire)["expired"]):
 		log(f"outcome=no_records artifacts={counters['artifacts']} skipped_repos={counters['skipped_repos']}")

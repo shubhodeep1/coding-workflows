@@ -324,11 +324,12 @@ def test_expiry_is_held_when_an_artifact_listing_failed(env, capsys):
 	assert outputs["changed"] == "false"
 
 
-@pytest.mark.parametrize("case", ["artifact_cap", "unreadable_zip", "too_large", "page_cap", "registry_unreadable"])
+@pytest.mark.parametrize("case", ["artifact_cap", "unreadable_zip", "too_large", "page_cap", "registry_unreadable",
+	"registry_entry_invalid", "malformed_line"])
 def test_expiry_is_held_when_usage_evidence_is_incomplete(env, capsys, case):
 	old = (TODAY - datetime.timedelta(days=100)).isoformat()
 	probation = {"version": 1, "hosts": [{"host": "old.org", "added_at": old, "last_seen_at": old}]}
-	registry = "{not json\n" if case == "registry_unreadable" else "[]\n"
+	registry = {"registry_unreadable": "{not json\n", "registry_entry_invalid": '["bad repo"]\n'}.get(case, "[]\n")
 	(env["root"] / ".github" / "ai" / "consumer_repos.json").write_text(registry, encoding="utf-8")
 	used = [_record("old.org", outcome="allowed", reason="ok", tier="probation")]
 	other = [_record("seen.org", outcome="allowed", reason="ok", tier="probation")]
@@ -344,6 +345,9 @@ def test_expiry_is_held_when_usage_evidence_is_incomplete(env, capsys, case):
 		artifacts.append((used, {"size_in_bytes": review.MAX_ARTIFACT_BYTES + 1}))
 	elif case == "page_cap":
 		env["monkeypatch"].setattr(review, "MAX_LIST_PAGES", 0)
+	elif case == "malformed_line":
+		# A discarded line may have been old.org's only probation use.
+		artifacts.append((_zip({"records-c2.jsonl": "{not json\n"}), {}))
 	outputs = _run(env, Fake(artifacts), probation=probation, **settings)
 	out = capsys.readouterr().out
 	assert "reason=expiry_held" in out, case

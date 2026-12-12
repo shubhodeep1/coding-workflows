@@ -811,7 +811,9 @@ TEMPLATE = REPO_ROOT / "scripts" / "claude_settings.json.tmpl"
 
 def test_web_fetch_constants_name_the_three_security_roles() -> None:
 	assert ce.CLAUDE_WEB_FETCH_TOOL == "WebFetch"
-	assert set(ce.WEB_FETCH_DENIED_ROLES) == {"SECURITY_JUDGE", "SECURITY_AUDIT", "ALERT_BREAK_GLASS_REVIEWER"}
+	# The three security roles plus TG_GROUP_POOL (untrusted Telegram content,
+	# a workflow whose trust model promises no network).
+	assert set(ce.WEB_FETCH_DENIED_ROLES) == {"SECURITY_JUDGE", "SECURITY_AUDIT", "ALERT_BREAK_GLASS_REVIEWER", "TG_GROUP_POOL"}
 	assert all(role in ce.ROLES for role in ce.WEB_FETCH_DENIED_ROLES)
 
 
@@ -846,6 +848,7 @@ def test_settings_cli_web_fetch_flag(tmp_path: Path, profile: str, flag: bool, e
 	("SECURITY_JUDGE", "false"),
 	("SECURITY_AUDIT", "false"),
 	("ALERT_BREAK_GLASS_REVIEWER", "false"),
+	("TG_GROUP_POOL", "false"),
 	("PANEL_REVIEWER_CHATGPT", "false"),
 	("NOT_A_ROLE", "false"),
 	("", "false"),

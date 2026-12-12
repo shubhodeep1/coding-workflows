@@ -218,6 +218,10 @@ def test_ai_engine_stages_files_as_optional():
 def test_review_support_staging_gets_files():
 	text = (REPO_ROOT / "scripts" / "stage_workflow_support.sh").read_text(encoding="utf-8")
 	assert re.search(r'(?m)^OPTIONAL_BOOTSTRAP_SCRIPTS="\$\{OPTIONAL_BOOTSTRAP_SCRIPTS\} web_egress_config\.py"$', text)
+	# The launchers source web_egress_launch.sh from the staged support
+	# directory (stage_support_for_phase.sh reuses this bundle); without it
+	# every staged run logs reason=launcher_missing.
+	assert re.search(r'(?m)^OPTIONAL_BOOTSTRAP_SCRIPTS="\$\{OPTIONAL_BOOTSTRAP_SCRIPTS\} web_egress_launch\.sh"$', text)
 	assert "for web_egress_list_name in web_egress_allowlist.json web_egress_probation.json web_egress_denylist.json; do" in text
 	assert 'install -D -m 0644 "${web_egress_list_src}" "${SUPPORT_ROOT_DIR}/.github/ai/${web_egress_list_name}"' in text
 	assert "REQUIRED_BOOTSTRAP_SCRIPTS=" in text

@@ -250,7 +250,11 @@ CLAUDE_WEB_SEARCH_TOOL = "WebSearch"
 # host web-broker of dependency_registry_proxy.py (allowlisted hosts). The
 # security roles never get it, whatever the switch says.
 CLAUDE_WEB_FETCH_TOOL = "WebFetch"
-WEB_FETCH_DENIED_ROLES: tuple[str, ...] = ("SECURITY_JUDGE", "SECURITY_AUDIT", "ALERT_BREAK_GLASS_REVIEWER")
+# TG_GROUP_POOL analyses untrusted Telegram group content and its workflow's
+# trust model (.github/workflows/tg_group_pool.yml) promises an agent with no
+# network; that workflow forwards no WEB_EGRESS_FETCH_ENABLED switch and
+# uploads no records, so it is denied here rather than left on by default.
+WEB_FETCH_DENIED_ROLES: tuple[str, ...] = ("SECURITY_JUDGE", "SECURITY_AUDIT", "ALERT_BREAK_GLASS_REVIEWER", "TG_GROUP_POOL")
 PROFILE_MODES: dict[str, str] = {
 	"write": "bypassPermissions",
 	"read": "dontAsk",
