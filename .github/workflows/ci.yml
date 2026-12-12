@@ -2715,8 +2715,17 @@ jobs:
     # unblock 4m17s, judges 0m11s, harness 0m10s). Group 4 now runs only its
     # poll slice: about 22m28s in that run (27m06s minus the 4m38s moved),
     # seconds under budget-watch's 22m30s warning line (0.75 x 30 minutes,
-    # scripts/ci_budget_watch.py). No pinned step is left to move, so the
-    # next job_duration warning for group 4 needs the poll slice rebalanced.
+    # scripts/ci_budget_watch.py). No pinned step was left to move, so the
+    # next job_duration warning needed the poll slice rebalanced; #11155 did
+    # that (below).
+    # Since #11155, 1/6 of the post-fast-fail tests (167 of 1004, every test
+    # at sorted index i with i % 6 == 5, scripts/ci_poll_test_subsets.py) run
+    # in "Orchestrate poll process offloaded unit tests" on tests-system-python
+    # legs 4, 10, 19 and 23. Group 3's slice took 22m45s of its 30 minutes in
+    # run 48865693539; each group now splits 837 tests instead of 1004, an
+    # estimated 19m slice (an estimate from that one run, not a measurement).
+    # Those legs run the offloaded tests on Python 3.12 too (a 3.12 venv from
+    # setup-python with update-environment: false), as this job does.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2767,36 +2776,14 @@ jobs:
           python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
 
       - name: Derive orchestrate poll test subsets
+        # Since #11155 the selection lives in scripts/ci_poll_test_subsets.py,
+        # which tests-system-python's "Orchestrate poll process offloaded unit
+        # tests" step also runs, so both jobs derive identical lists. The
+        # remaining file no longer holds the offload subset (about 1/6 of the
+        # post-fast-fail tests); the fast-fail file is unchanged.
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
-          import ast
-          from pathlib import Path
-
-          module = ast.parse(
-              Path("tests/test_orchestrate_poll_process.py").read_text(encoding="utf-8")
-          )
-          tests = [
-              node.name
-              for node in module.body
-              if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
-          ]
-          tests.sort()
-
-          fast_fail = [name for name in tests if name.startswith("test_implementation_failed_")]
-          if not fast_fail:
-              raise SystemExit("No implementation-failed orchestrate-poll regression tests found")
-
-          fast_fail_set = set(fast_fail)
-          remaining = [name for name in tests if name not in fast_fail_set]
-          if not remaining:
-              raise SystemExit(
-                  "Fast-fail selection unexpectedly captured the entire orchestrate-poll test module"
-              )
-
-          Path("/tmp/orchestrate_poll_fast_fail_tests.txt").write_text("\n".join(fast_fail) + "\n")
-          Path("/tmp/orchestrate_poll_remaining_tests.txt").write_text("\n".join(remaining) + "\n")
-          PY
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
 
       - name: Orchestrate poll implementation-failed regression fast-fail
         # The fast-fail subset is not part of the group split; run it once.
@@ -3196,7 +3183,31 @@ jobs:
     # (48710358399) and 21m01s (48696137490) on main, 9-11 minutes of it in
     # part 1; PR #10808's final CI run 48740129328 ran its shard for 906s and
     # was cancelled at the 30-minute limit inside part 1. Leg 28 took 11-12
-    # minutes in run 48736637967; leg 5's main-branch time was not read.
+    # minutes in run 48736637967. No main run after #11127 had finished when
+    # #11144 was planned, so legs 28 and 5 have not yet been measured with
+    # their part. budget-watch (scripts/ci_budget_watch.py) times both only
+    # on main runs where this job runs: scheduled runs, pushes where
+    # tests-main-delta sets full_required, and pushes with
+    # MAIN_PUSH_DELTA_CI_ENABLED=false; on other main pushes the legs are
+    # skipped and not timed. A leg at 22m30s (0.75 of 30 minutes) always
+    # logs a ::warning::CI_BUDGET line. It opens an ai:ci-budget issue for
+    # that leg, even while another leg's issue is in its re-file cooldown
+    # (#11121), but not while any tests-system-python issue is open (all
+    # legs share the base-name marker; logged action=exists), and not below
+    # 27 minutes (0.9) within 7 days of that same leg's closed issue
+    # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
+    # is the trigger to move single modules between the promote-cycle parts, or
+    # to move a part to another measured leg under the #10432, #10628,
+    # #10662, #10703 and #10956 per-leg caps. Leg 14 stays the validation
+    # self-test leg, and no part goes on leg 25.
+    # Since #11155, legs 4, 10, 19 and 23 also run "Orchestrate poll process
+    # offloaded unit tests" after their shard: 1/6 of
+    # tests/test_orchestrate_poll_process.py (167 of 1004 post-fast-fail tests)
+    # moved out of the orchestrate-poll groups, whose slice took 22m45s of 30
+    # minutes in run 48865693539 (group 3). Each leg takes about 42 tests,
+    # estimated at 4-5 minutes (not measured). They run on Python 3.12 like
+    # orchestrate-poll, from "Setup Python 3.12 for offloaded orchestrate poll
+    # tests" (update-environment: false, so PATH keeps /usr/bin/python3's venv).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -3838,6 +3849,225 @@ jobs:
           done
           if [ "${#vst_failed[@]}" -gt 0 ]; then
             echo "::error::validation self-test modules failed: ${vst_failed[*]}"
+            exit 1
+          fi
+
+      # Issue #11155 (budget-watch, run 48865693539): orchestrate-poll (3)'s
+      # "Orchestrate poll process unit tests" slice took 22m45s of its 30
+      # minutes, and no group-pinned step was left to move. That step is one
+      # matrix-sliced step, so it cannot move unchanged; instead 1/6 of its
+      # tests (167 of 1004) run here, on legs 4, 10, 19 and 23, which had the
+      # most headroom in that run (18m40s-19m53s of 30 minutes). Estimates
+      # from that one run, not measurements: about 4m45s plus setup per leg,
+      # and about 19m per orchestrate-poll group slice. Job ids, existing job
+      # and step names, matrices and timeout-minutes are unchanged; deleting this step,
+      # the Python 3.12 setup step before it and the offload split in
+      # scripts/ci_poll_test_subsets.py reverts it.
+      # Interpreter: orchestrate-poll and the production poller
+      # (orchestrate_poll.yml) run Python 3.12, so the offloaded tests keep
+      # running on 3.12 here. The setup step below uses update-environment:
+      # false, so it leaves PATH and this job's /usr/bin/python3 venv
+      # (#9233) alone; the offload step puts a 3.12 venv first on PATH for its
+      # own shell only. The "System-Python test shard" step still runs every
+      # poll test on the system Python, as before #11155.
+      - name: Setup Python 3.12 for offloaded orchestrate poll tests
+        id: poll_offload_python
+        if: strategy.job-index == 4 || strategy.job-index == 10 || strategy.job-index == 19 || strategy.job-index == 23
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          update-environment: false
+
+      - name: Orchestrate poll process offloaded unit tests
+        if: strategy.job-index == 4 || strategy.job-index == 10 || strategy.job-index == 19 || strategy.job-index == 23
+        env:
+          CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
+          CI_POLL_OFFLOAD_LEGS: "4 10 19 23"
+          CI_POLL_OFFLOAD_SHARD_INDEX: ${{ strategy.job-index }}
+          CI_POLL_OFFLOAD_PYTHON: ${{ steps.poll_offload_python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          # Issue #11155: the offload subset of tests/test_orchestrate_poll_process.py
+          # (every post-fast-fail test at sorted index i with i % 6 == 5,
+          # scripts/ci_poll_test_subsets.py) runs here instead of in orchestrate-poll.
+          # The legs in CI_POLL_OFFLOAD_LEGS each take the `NR % total == n` share at
+          # their position in that list, then shard it locally exactly as "Orchestrate
+          # poll process unit tests" does; the shard, reap and judge block below is a
+          # copy of that step's. orchestrate-poll's Derive step runs the same script,
+          # so the groups and these legs together run every test exactly once.
+          shards="${CI_POLL_TEST_SHARDS:-4}"
+          if ! [ "${shards}" -ge 1 ] 2>/dev/null; then
+            echo "::warning::CI_POLL_TEST_SHARDS='${shards}' is not a positive integer; falling back to 1 (sequential)."
+            shards=1
+          fi
+
+          # The leg's position in CI_POLL_OFFLOAD_LEGS picks its share. A leg the
+          # step's `if:` runs but the list does not name would drop a share of the
+          # offload subset, so fail instead of falling back.
+          read -r -a offload_leg_list <<< "${CI_POLL_OFFLOAD_LEGS:-}"
+          offload_legs="${#offload_leg_list[@]}"
+          offload_leg=""
+          for offload_leg_position in "${!offload_leg_list[@]}"; do
+            if [ "${offload_leg_list[${offload_leg_position}]}" = "${CI_POLL_OFFLOAD_SHARD_INDEX:-}" ]; then
+              offload_leg="${offload_leg_position}"
+            fi
+          done
+          if [ -z "${offload_leg}" ] || ! [ "${offload_legs}" -ge 1 ] 2>/dev/null; then
+            echo "::error::Invalid orchestrate-poll offload leg '${CI_POLL_OFFLOAD_SHARD_INDEX:-}': not in CI_POLL_OFFLOAD_LEGS='${CI_POLL_OFFLOAD_LEGS:-}'."
+            exit 1
+          fi
+
+          # Run on Python 3.12 like orchestrate-poll (the tests and the scripts
+          # they start call python3 from PATH). The venv is first on PATH for
+          # this step only; fail rather than fall back to the system Python.
+          offload_python="${CI_POLL_OFFLOAD_PYTHON:-}"
+          if [ -z "${offload_python}" ] || [ ! -x "${offload_python}" ]; then
+            echo "::error::Python 3.12 for the offloaded orchestrate-poll tests is missing (CI_POLL_OFFLOAD_PYTHON='${offload_python}')."
+            exit 1
+          fi
+          offload_venv="${RUNNER_TEMP:-/tmp}/poll-offload-python-venv"
+          "${offload_python}" -m venv "${offload_venv}"
+          export PATH="${offload_venv}/bin:${PATH}"
+          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
+          offload_python_version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+          if [ "${offload_python_version}" != "3.12" ]; then
+            echo "::error::Offloaded orchestrate-poll tests need Python 3.12; python3 on PATH is ${offload_python_version}."
+            exit 1
+          fi
+          echo "orchestrate-poll offload python: $(command -v python3) $(python3 --version 2>&1)"
+
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
+
+          awk -v n="${offload_leg}" -v total="${offload_legs}" 'NR % total == n' \
+            /tmp/orchestrate_poll_offload_tests.txt > /tmp/orchestrate_poll_offload_leg_tests.txt
+          if ! [ -s /tmp/orchestrate_poll_offload_leg_tests.txt ]; then
+            echo "::error::orchestrate-poll offload leg ${offload_leg} of ${offload_legs} has no tests."
+            exit 1
+          fi
+          echo "orchestrate-poll offload leg ${offload_leg} of ${offload_legs} (tests-system-python leg ${CI_POLL_OFFLOAD_SHARD_INDEX}): $(wc -l < /tmp/orchestrate_poll_offload_leg_tests.txt | tr -d '[:space:]') tests"
+
+          # Copied from "Orchestrate poll process unit tests" (its comments explain
+          # each check); tests/test_ci_poll_test_sharding.py runs both judges.
+          rm -f /tmp/poll_shard_*.txt /tmp/poll_shard_*.log /tmp/poll_shard_*.rc
+          shard_pids=()
+          for shard in $(seq 0 "$((shards - 1))"); do
+            awk -v n="${shard}" -v total="${shards}" 'NR % total == n' \
+              /tmp/orchestrate_poll_offload_leg_tests.txt > "/tmp/poll_shard_${shard}.txt"
+            [ -s "/tmp/poll_shard_${shard}.txt" ] || continue
+            (
+              mapfile -t shard_tests < "/tmp/poll_shard_${shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py \
+                "${shard_tests[@]}" > "/tmp/poll_shard_${shard}.log" 2>&1
+              echo "$?" > "/tmp/poll_shard_${shard}.rc"
+            ) &
+            shard_pids+=("$!")
+          done
+
+          for shard_pid in "${shard_pids[@]}"; do
+            wait "${shard_pid}" || true
+          done
+
+          shard_failures=0
+          shard_failure_lines=()
+          shard_failure_summaries=()
+          failed_shard_ids=()
+          for shard in $(seq 0 "$((shards - 1))"); do
+            [ -s "/tmp/poll_shard_${shard}.txt" ] || continue
+            if [ ! -f "/tmp/poll_shard_${shard}.log" ]; then
+              echo "::error::orchestrate-poll shard ${shard} produced no log; its tests did not run"
+              shard_failures=$((shard_failures + 1))
+              shard_failure_lines+=("shard ${shard}: no log recorded, its tests did not run")
+              shard_failure_summaries+=("orchestrate-poll shard ${shard} exit none failed tests: no log (tests did not run)")
+              failed_shard_ids+=("${shard}")
+              continue
+            fi
+            echo "::group::orchestrate-poll shard ${shard} ($(wc -l < "/tmp/poll_shard_${shard}.txt" | tr -d '[:space:]') tests)"
+            cat "/tmp/poll_shard_${shard}.log"
+            echo "::endgroup::"
+            shard_rc="$(cat "/tmp/poll_shard_${shard}.rc" 2>/dev/null || echo 1)"
+            case "${shard_rc}" in
+              ''|*[!0-9]*) shard_rc=1 ;;
+            esac
+            if [ "${shard_rc}" -ne 0 ]; then
+              echo "::error::orchestrate-poll shard ${shard} failed (exit ${shard_rc})"
+              mapfile -t shard_fail_lines < <(grep -a -E '^  FAIL  ' "/tmp/poll_shard_${shard}.log" | head -n 20 || true)
+              if [ "${#shard_fail_lines[@]}" -gt 0 ]; then
+                for shard_fail_line in "${shard_fail_lines[@]}"; do
+                  shard_fail_line="${shard_fail_line//%/%25}"
+                  shard_fail_line="${shard_fail_line//$'\r'/%0D}"
+                  shard_fail_line="${shard_fail_line//$'\n'/%0A}"
+                  echo "::error::orchestrate-poll shard ${shard}: ${shard_fail_line#  }"
+                done
+              else
+                echo "::error::orchestrate-poll shard ${shard} had no FAIL line; last log lines follow"
+                while IFS= read -r shard_tail_line || [ -n "${shard_tail_line}" ]; do
+                  echo "orchestrate-poll shard ${shard} | ${shard_tail_line}"
+                done < <(tail -n 20 "/tmp/poll_shard_${shard}.log" || true)
+              fi
+              shard_failures=$((shard_failures + 1))
+              mapfile -t shard_fail_matches < <(grep -a -E '^[[:space:]]*FAIL[[:space:]]' "/tmp/poll_shard_${shard}.log" 2>/dev/null || true)
+              if [ "${#shard_fail_matches[@]}" -eq 0 ]; then
+                mapfile -t shard_fail_matches < <(grep -a -E '^TEST_CASE_EVENT: .*"event":"complete"' "/tmp/poll_shard_${shard}.log" 2>/dev/null | grep -a -F '"status":"fail"' || true)
+              fi
+              if [ "${#shard_fail_matches[@]}" -eq 0 ]; then
+                shard_failure_lines+=("shard ${shard}: exit ${shard_rc}, no FAIL line recorded (runner likely died)")
+              else
+                for shard_fail_match in "${shard_fail_matches[@]}"; do
+                  shard_failure_lines+=("shard ${shard}: ${shard_fail_match#"${shard_fail_match%%[![:space:]]*}"}")
+                done
+              fi
+              shard_failed_names="$(grep -a -E '^  FAIL  [A-Za-z0-9_]+:' "/tmp/poll_shard_${shard}.log" \
+                | sed -E 's/^  FAIL  ([A-Za-z0-9_]+):.*/\1/' | awk '!seen[$0]++' || true)"
+              if [ -z "${shard_failed_names}" ]; then
+                shard_failed_list="no FAIL lines (process failure)"
+              else
+                shard_failed_count="$(printf '%s\n' "${shard_failed_names}" | wc -l | tr -d '[:space:]')"
+                shard_failed_list="$(printf '%s\n' "${shard_failed_names}" | head -n 20 | paste -sd ',' - | sed 's/,/, /g')"
+                if [ "${shard_failed_count}" -gt 20 ]; then
+                  shard_failed_list="${shard_failed_list} (+$((shard_failed_count - 20)) more)"
+                fi
+              fi
+              shard_failure_summaries+=("orchestrate-poll shard ${shard} exit ${shard_rc} failed tests: ${shard_failed_list}")
+              failed_shard_ids+=("${shard}")
+            fi
+          done
+          if [ "${shard_failures}" -ne 0 ]; then
+            echo "orchestrate-poll failed-shard summary (full shard logs are in the groups above):"
+            for failed_shard in "${failed_shard_ids[@]}"; do
+              failed_shard_log="/tmp/poll_shard_${failed_shard}.log"
+              if [ ! -f "${failed_shard_log}" ]; then
+                echo "  shard ${failed_shard}: no log; its tests did not run"
+                continue
+              fi
+              failed_test_names="$({ grep -a -m 10 -E '^  FAIL  [A-Za-z0-9_]+:' "${failed_shard_log}" || true; } \
+                | sed -E 's/^  FAIL  ([A-Za-z0-9_]+):.*/\1/' | tr '\n' ' ')"
+              if [ -n "${failed_test_names// /}" ]; then
+                echo "::error::orchestrate-poll shard ${failed_shard} failing tests: ${failed_test_names% }"
+              fi
+              echo "  shard ${failed_shard}: FAIL lines (first 50):"
+              { grep -a -m 50 -E '^  FAIL  ' "${failed_shard_log}" || true; } | sed 's/^/    | /'
+              echo "  shard ${failed_shard}: last 20 log lines:"
+              tail -n 20 "${failed_shard_log}" | sed 's/^/    | /'
+            done
+            shard_failure_shown=0
+            for shard_failure_line in "${shard_failure_lines[@]}"; do
+              if [ "${shard_failure_shown}" -ge 20 ]; then
+                break
+              fi
+              shard_failure_line="${shard_failure_line//$'\r'/}"
+              shard_failure_line="${shard_failure_line:0:400}"
+              shard_failure_line="${shard_failure_line//\%/%25}"
+              echo "::error::orchestrate-poll failing test: ${shard_failure_line}"
+              shard_failure_shown=$((shard_failure_shown + 1))
+            done
+            if [ "${#shard_failure_lines[@]}" -gt 20 ]; then
+              echo "::error::orchestrate-poll failing test: ... and $(( ${#shard_failure_lines[@]} - 20 )) more (see the shard groups above)"
+            fi
+            for shard_failure_summary in "${shard_failure_summaries[@]}"; do
+              echo "::error::${shard_failure_summary}"
+            done
+            echo "::error::${shard_failures} orchestrate-poll shard(s) failed."
             exit 1
           fi
 
@@ -5547,9 +5777,12 @@ jobs:
       # 28; "Promote cycle unit tests (moved part 3)" below runs the other two
       # (88) on leg 5. Each half is projected at about 4.5-5.6 minutes, so
       # leg 28 at about 16.5-17.5 minutes and leg 25 at about 11-14 minutes.
-      # Leg 5's main-branch time was not read; it carries only two light
-      # #10432 steps, and since #11121 budget-watch files an issue for it
-      # even while another leg's issue is in its re-file cooldown.
+      # #11144: these projections are not yet measured on main. Leg 5
+      # carries only two light #10432 steps. budget-watch times legs 28 and 5
+      # on the main runs where this job is not skipped and warns at 22m30s;
+      # that warning or its ai:ci-budget issue is the trigger to rebalance.
+      # The job header comment lists when the job is skipped and when the
+      # issue is held back (an open issue for any leg, same-leg cooldown).
       - name: Promote cycle unit tests (moved part 1)
         if: strategy.job-index == 28
         run: |
@@ -5711,6 +5944,10 @@ jobs:
       # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
       # steps, the #10662 cap; leg 14 is the validation self-test leg. The body
       # is part 2's body with its own module list, /tmp stem and "part 3" label.
+      # #11144: leg 5 with this step has not yet been measured on main;
+      # budget-watch warns at 22m30s for leg 5 when this job runs, and that
+      # warning or its ai:ci-budget issue (held back in the cases the job
+      # header comment lists) is the trigger to move a module or this part.
       - name: Promote cycle unit tests (moved part 3)
         if: strategy.job-index == 5
         run: |
