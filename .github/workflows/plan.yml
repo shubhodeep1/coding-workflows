@@ -797,6 +797,23 @@ jobs:
             _fetched_scripts+=("${f}")
           done
 
+          # Plan CI evidence helper (issue #11001): optional, so a support ref
+          # without it never fails planning; the fetch step then logs helper_absent.
+          for f in plan_ci_evidence.sh; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional plan CI evidence helper ${f} unavailable on ${SCRIPT_REF}; the planner gets no CI evidence."
+              # The GH_PAT-bearing fetch step must never run a caller's checkout copy.
+              rm -f "scripts/${f}"
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
           # Red-base approval hold helper (Refs #9421): optional, so a support ref
           # without it never fails planning; the auto_approve step then skips the
           # hold. The pipeline copy always replaces a checkout file of that name,
@@ -2356,6 +2373,30 @@ jobs:
         uses: ./.codex-workflow-src/.github/actions/claude-pool-token
         with:
           config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      # Issue #11001 (ftmc#1069): give the planner the failing CI evidence the
+      # issue body names (a same-repo run/job URL, or a workflow file plus
+      # branch), so a fact that only a job log or a report artifact holds is no
+      # reason to block for a human. Fail open: the helper always exits 0 and
+      # logs one PLAN_CI_EVIDENCE line; only `attached` exports
+      # PLAN_CI_EVIDENCE_FILE, which scripts/run_plan_codex.sh appends.
+      - name: Fetch planning CI evidence
+        if: env.SKIP_PLAN != 'true' && env.CHECK_TRIAGE_BRANCH_GUARD_BLOCKED != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PLAN_CI_EVIDENCE_ENABLED: ${{ vars.PLAN_CI_EVIDENCE_ENABLED || 'true' }}
+        run: |
+          plan_ci_evidence_helper="${SUPPORT_SCRIPTS_DIR:-scripts}/plan_ci_evidence.sh"
+          if [ ! -f "${plan_ci_evidence_helper}" ] || [ -L "${plan_ci_evidence_helper}" ]; then
+            echo "PLAN_CI_EVIDENCE issue=${ISSUE_NUMBER:-} outcome=unavailable reason=helper_absent run_id=- jobs=0"
+            exit 0
+          fi
+          # timeout 270 ends a hung helper before the 5-minute step timeout, so the
+          # fallback below still logs the one PLAN_CI_EVIDENCE line (exit 124).
+          WORKFLOW_HEAL_PY="${SUPPORT_SCRIPTS_DIR:-scripts}/workflow_failure_heal.py" timeout 270 bash "${plan_ci_evidence_helper}" \
+            || echo "PLAN_CI_EVIDENCE issue=${ISSUE_NUMBER:-} outcome=unavailable reason=helper_failed run_id=- jobs=0"
 
       - name: Run Codex planning
         if: env.SKIP_PLAN != 'true' && env.CHECK_TRIAGE_BRANCH_GUARD_BLOCKED != 'true'
