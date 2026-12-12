@@ -15841,7 +15841,9 @@ integration_conflict_reset_on_progress() {
 # filter; markers count only from UNBLOCK_TRUSTED_LOGIN, with an integer id, as
 # the full last non-empty line. A missing or forged marker, a bad comment id,
 # malformed state or any jq / write failure fails closed (refused_ambiguous) and
-# leaves the counters unchanged.
+# leaves the counters unchanged. The one exception is the c<id> fallback above:
+# a pipeline-login resume from a non-Bot OWNER / MEMBER / COLLABORATOR with an
+# integer comment id and no trusted marker for this item resets with round=c<id>.
 judge_resume_reset_integration_sync_counter() {
   local jrisc_prev_total="" jrisc_prev_round="" jrisc_lookup="" jrisc_token="" jrisc_reason=""
   JRISC_SUMMARY=""
@@ -15884,8 +15886,8 @@ judge_resume_reset_integration_sync_counter() {
           | ($resume.value.id) as $pcid
           | if $round != "" then "r\($round)|"
             elif (($resume.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
-              and (($resume.value.user.type // "") != "Bot") and ((($resume.value.user.login // "") | endswith("[bot]")) | not)
-              and ($pcid | type) == "number" and $pcid > 0 and $pcid == ($pcid | floor) then "c\($pcid)|"
+              and (($resume.value.user.type // "") != "Bot") and ((($resume.value.user.login // "") | endswith("[bot]")) | not) then
+              (if ($pcid | type) == "number" and $pcid > 0 and $pcid == ($pcid | floor) then "c\($pcid)|" else "|bad_comment_id" end)
             else "|no_round_marker" end
         elif (($resume.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
           and (($resume.value.user.type // "") != "Bot") and ((($resume.value.user.login // "") | endswith("[bot]")) | not) then

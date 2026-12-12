@@ -25005,6 +25005,13 @@ def test_judge_resume_counter_reset_human_on_pipeline_login_falls_back_to_commen
 	assert state["integration_conflict_total_dispatches"] == 10
 	assert "integration_sync_counter_reset_round" not in state
 
+	# A human pipeline-login resume whose comment id is not an integer reports bad_comment_id.
+	bad_id_resume = {**resume, "id": "41"}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [bad_id_resume])
+	assert "outcome=refused_ambiguous reason=bad_comment_id previous_total=10" in out, out
+	assert state["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in state
+
 
 def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
 	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
