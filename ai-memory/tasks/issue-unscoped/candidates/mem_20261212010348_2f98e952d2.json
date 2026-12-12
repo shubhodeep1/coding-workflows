@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/clarify.yml:2504 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: CLARIFY_POST_RETRY_WAIT_SECS is read at line 2504 but never mapped from `vars.*` in the step env (2401-2405), job env (62-83) or workflow env, so the documented knob cannot be set in production.\n  WHY: A caller's env does not cross the workflow_call boundary, so every retry waits 60 s. All three reviewers rated this NIT, which is mapped to low here.\n- .github/workflows/clarify.yml:2496-2520 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_clarify_post_find_existing` runs only once, before the wait, so a POST that landed late is missed and the retry POST creates a duplicate questions comment.\n  WHY: This breaks the rule \"never post a second comment when a matching one was found\". Re-running the lookup after the sleep closes the window (about 8 lines). Reviewers rated it NIT, and two of them listed it only under hardening suggestions.\n- .github/workflows/clarify.yml:2505-2514 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `${#_cpq_wait} -gt 3` clamp runs before leading zeros are stripped, so values such as 0001, 0010 or 0000 become 300.\n  WHY: The configured wait is replaced by 300 s and the log reports `wait_secs=300`. The test covers only \"045\". Reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/clarify.yml:2504 (env at 2401-2405, 62) | severity=NIT | confidence=4\n  PROBLEM: CLARIFY_POST_RETRY_WAIT_SECS is documented as a tunable but is not mapped from `vars.*` in any env block.\n  WHY: The caller's env does not cross workflow_call, so repository variables are ignored and the wait is always 60 s.\n- .github/workflows/clarify.yml:2496-2518 | severity=NIT | confidence=3\n  PROBLEM: The only existing-comment lookup runs before the bounded wait, and the retry POST has no second lookup.\n  WHY: A late-landing comment is missed and a duplicate questions comment is posted, which triggers clarify-respond twice.\n- .github/workflows/clarify.yml:2505-2514 | severity=NIT | confidence=5\n  PROBLEM: The length check clamps the raw string before leading zeros are stripped, so \"0001\" or \"0060\" becomes 300 while \"045\" parses to 45.\n  WHY: A value such as 0010 gives a 300 s wait instead of 10 s.\n- HARDENING_SUGGESTIONS (3 items): re-run the lookup after the sleep (~8 lines); add a job-env mapping `CLARIFY_POST_RETRY_WAIT_SECS: ${{ vars.CLARIFY_POST_RETRY_WAIT_SECS || '60' }}` (1 line); strip leading zeros before the length check (~2 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/clarify.yml:62-83, 2401-2405, 2504 | severity=NIT | confidence=5\n  PROBLEM: CLARIFY_POST_RETRY_WAIT_SECS is read by the script but not mapped from the `vars` context into the job or step env.\n  WHY: Production runs cannot receive the setting, so the retry always uses the 60-second fallback.\n- HARDENING_SUGGESTIONS (1 item): lines 2515-2518, repeat the lookup after the wait and skip the retry POST if a matching comment is found (~8 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/clarify.yml:2507-2508 | severity=NIT | confidence=5\n  PROBLEM: The clamp discards any digit string longer than three characters before parsing, so `0001` and `0000` become 300.\n  WHY: The configured wait is replaced by 300 s, and the test at tests/test_clarify_post_questions_recovery.py:262-270 does not cover this case.\n- .github/workflows/clarify.yml:2504 (step env 2401-2405, job env 62-82) | severity=NIT | confidence=4\n  PROBLEM: The env var is not bound from the repository `vars` context, unlike the other tunables in this workflow.\n  WHY: The documented operator knob has no effect, the clamp is dead code in production, and the retry always waits 60 s.\n- .github/workflows/clarify.yml:2497, 2515, 2518-2520 | severity=NIT | confidence=3\n  PROBLEM: The comment lookup runs once before the wait and the retry POST is unconditional.\n  WHY: A late-landing comment causes a duplicate questions comment and two clarify-respond runs.\n- Security (2460-2486), error-path return contract (2446-2496, 2526-2532), naming/backward compat (2398-2405, 2538) and implicit-execution (2493-2533) sections: no defects found, each with ISSUE_CONFIDENCE 5.\n- TASK COMPLETENESS: four requirements were checked and none has a gap, so none is filed as a TASK_GAP. They were the env var default and clamp, the tests file cases, the changelog.d and agents.d fragments, and the 480,000-byte workflow size guard.\n- HARDENING_SUGGESTIONS (3 items): re-run the lookup after the sleep (~8 lines); add a step-env mapping `CLARIFY_POST_RETRY_WAIT_SECS: ${{ vars.CLARIFY_POST_RETRY_WAIT_SECS || '' }}` and extend the env assertion at tests/test_clarify_post_questions_recovery.py:107-112 (~2 lines); strip leading zeros before the length check (~2 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dfb2790e08e89ce4647e72bc3367b52bc2a21a645e5d8df1d24fe8e40021dc82",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11176,
+    "run_id": "48906518308",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48906518308",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212010348_2f98e952d2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11176,
+    "run_id": "48906518308"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T01:03:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
