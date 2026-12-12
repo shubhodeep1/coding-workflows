@@ -4455,8 +4455,12 @@ fi
 # orchestrator gives up and flips status to "failed".  Unlike the
 # per-burst INTEGRATION_*_CONFLICT_MAX_RETRIES counters (which reset to
 # 0 after each judge escalation), this counter is additive across all
-# dispatch episodes for the lifetime of the tracking-issue state and
-# is only zeroed when the tracking-issue state itself is rebuilt.
+# dispatch episodes for the lifetime of the tracking-issue state. It is
+# zeroed only by: an integration-branch rebuild, integration progress
+# (integration_conflict_reset_on_progress), a failed project's mergeable
+# recovery (recover_failed_integration_if_mergeable), and an explicit
+# `/judge_resume --reset-recovery` (or `--force`, issue #11203), which the
+# unblock judge posts once the final PR merges cleanly again.
 # Prevents the multi-hour alternating resolver-judge loop observed on
 # orchestrator/project-1479 (PR #1533) where every judge invocation
 # reset unresolved_ticks but the merge stayed dirty as main moved.
@@ -40575,6 +40579,10 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
   # a /judge_resume comment posted AFTER the latest state comment resumes
   # the project. Counters are preserved by default and can be reset
   # explicitly via flags: --reset-recovery, --reset-stall, or --force.
+  # --reset-recovery (and --force) also zero the per-integration-branch
+  # conflict counters (integration_conflict_total_dispatches,
+  # _dispatch_count, _unresolved_ticks, _dispatch_ts), so the lifetime cap
+  # does not fire again on the next tick without a resolver run (#11203).
   if [ "${PROJECT_STATUS}" = "failed" ] \
     && ! has_label "${TRACKING_LABELS}" "ai:validation-failed" \
     && ! has_label "${TRACKING_LABELS}" "ai:validate-failed"; then
@@ -40625,6 +40633,7 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       RESUME_SUMMARY="judge_stall_cycles: ${STALL_ACTION}; recovery_count: ${RECOVERY_ACTION}"
       if [ "${RESET_RECOVERY}" = "true" ]; then
         RESUME_SUMMARY+="; judge_failed_fingerprints: cleared"
+        RESUME_SUMMARY+="; integration_conflicts: cleared"
       fi
       echo "  /judge_resume requested for project #${TRACKING_NUM}. ${RESUME_SUMMARY}. Status failed -> in_progress."
 
@@ -40636,7 +40645,13 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
          .judge_stall_cycles = $new_judge_stall |
          .recovery_count = $new_recovery |
          .final_merge_failure_kind = null |
-         (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end)' \
+         (if $reset_recovery == "true" then
+            .judge_failed_fingerprints = [] |
+            .integration_conflict_total_dispatches = 0 |
+            .integration_conflict_dispatch_count = 0 |
+            .integration_conflict_unresolved_ticks = 0 |
+            .integration_conflict_dispatch_ts = 0
+          else . end)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       post_state_comment || true
       post_tracking_comment "## ▶️ Project resumed via /judge_resume

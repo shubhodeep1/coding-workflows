@@ -172,6 +172,14 @@ the network; the shell only executes.
       `ai:operator-step` issue, a comment ending in
       `<!-- ai:unblock-fixup-escalated:v1 item=<n> -->`, and one WARNING. The
       judge never files a fix-up for a fix-up.
+  integration-cap-step --context-file PATH --pr N --integration-branch B
+                       --default-branch B [--files-file PATH]
+      For a project failed on the integration lifetime cap whose final PR N
+      still conflicts (#11203): one `ai:operator-step` entry (no
+      `dormant_until`, no placeholder) naming the conflicting files from
+      --files-file (a JSON array; unsafe names dropped, at most 20 shown) and
+      the exact merge, then one WARNING. The judge posts a `pr_mergeable` hold
+      beside it; the project resumes once the pull request is mergeable.
 
 Output: one JSON line `{"ops": [...]}`. Operations:
   {"op": "comment", "issue": n, "body": s}
@@ -2144,7 +2152,74 @@ def hold_description(kind: str, ref: str) -> str:
 		pr, _, check = ref.partition("@")
 		check_name = unquote(check).replace("`", "'")
 		return f"the `{check_name}` check passing on pull request #{pr}'s current head"
+	if kind == "pr_mergeable":
+		return f"pull request #{ref} mergeable into its base branch"
 	raise UsageError(f"unknown hold kind {kind!r}")
+
+
+# Issue #11203: conflicting file names come from `git merge-tree` output, so
+# only plain path characters pass into comments, digest text and Telegram:
+# no leading `-`, no empty, `.` or `..` segment, no segment starting with `@`.
+INTEGRATION_CAP_MAX_FILES = 20
+INTEGRATION_CAP_FILE_RE = re.compile(r"^[A-Za-z0-9._/@+-]{1,200}$")
+
+
+def integration_cap_files(files: object) -> list[str]:
+	"""Safe, de-duplicated conflicting file names; unsafe entries are dropped, never echoed."""
+	kept: list[str] = []
+	for name in files if isinstance(files, list) else []:
+		if not isinstance(name, str) or not INTEGRATION_CAP_FILE_RE.fullmatch(name) or name.startswith("-"):
+			continue
+		# A segment starting with `@` would read as a mention in a comment.
+		if any(part in ("", ".", "..") or part.startswith("@") for part in name.split("/")) or name in kept:
+			continue
+		kept.append(name)
+	return kept
+
+
+def integration_cap_step_ops(ctx: dict, pr: int, integration_branch: str, default_branch: str, files: object) -> list[dict]:
+	"""Operator step for a project failed on the integration lifetime cap whose final PR conflicts (#11203).
+
+	No placeholder and no `dormant_until`: the judge's `pr_mergeable` hold,
+	not a repository variable, ends the wait and resumes the project.
+	"""
+	if ctx["kind"] != "project":
+		raise UsageError("integration-cap-step is only for a project")
+	if type(pr) is not int or pr < 1:
+		raise UsageError("--pr must be a pull request number")
+	for flag, branch in (("--integration-branch", integration_branch), ("--default-branch", default_branch)):
+		if not isinstance(branch, str) or not _safe_branch_ref(branch):
+			raise UsageError(f"{flag} is not a plain branch name")
+	item = ctx["item"]
+	safe = integration_cap_files(files)
+	shown = safe[:INTEGRATION_CAP_MAX_FILES]
+	more = len(safe) - len(shown)
+	if shown:
+		files_line = "Conflicting files: " + ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+	else:
+		files_line = "Conflicting files: the conflicting files could not be listed."
+	step = {
+		"title": f"Merge `{default_branch}` into `{integration_branch}` for #{item}",
+		"instructions": "\n".join(
+			[
+				f"Final pull request #{pr} conflicts with `{default_branch}` and the integration conflict lifetime cap stopped automatic resolution.",
+				files_line,
+				f"Run: git fetch origin && git checkout {integration_branch} && git merge origin/{default_branch}",
+				f"Resolve the listed files, commit the merge, then run: git push origin {integration_branch}",
+				f"The unblock judge resumes project #{item} (`/judge_resume --reset-recovery`) once pull request #{pr} is mergeable.",
+			]
+		),
+	}
+	return [
+		{"op": "operator_step", "key": f"unblock-{item}", "source": f"Unblock judge, #{item}", "steps": [step]},
+		{
+			"op": "telegram", "level": "WARNING",
+			"text": (
+				f"Integration merge needed for #{item}: final PR #{pr} conflicts with {default_branch} "
+				f"({len(safe)} file(s)); held until it is mergeable"
+			),
+		},
+	]
 
 
 def plan(verdict: dict, ctx: dict) -> list[dict]:
@@ -2519,6 +2594,13 @@ def build_parser() -> argparse.ArgumentParser:
 	escalate_cmd = sub.add_parser("fixup-escalate")
 	escalate_cmd.add_argument("--context-file", required=True)
 	escalate_cmd.add_argument("--origin", required=True, type=int)
+	# #11203: the operator step for a conflicting integration lifetime cap.
+	cap_step_cmd = sub.add_parser("integration-cap-step")
+	cap_step_cmd.add_argument("--context-file", required=True)
+	cap_step_cmd.add_argument("--pr", required=True, type=int)
+	cap_step_cmd.add_argument("--integration-branch", required=True)
+	cap_step_cmd.add_argument("--default-branch", required=True)
+	cap_step_cmd.add_argument("--files-file")
 	return parser
 
 
@@ -2573,6 +2655,14 @@ def run(argv: list[str] | None = None) -> dict:
 		return {"ops": regrant_ops(ctx, rejection.get("run", ""), rejection.get("paths") or [])}
 	if args.command == "fixup-escalate":
 		return {"ops": fixup_escalate_ops(ctx, args.origin)}
+	if args.command == "integration-cap-step":
+		cap_files: object = []
+		if args.files_file:
+			try:
+				cap_files = _read_json(args.files_file, "--files-file")
+			except InputError:
+				cap_files = []
+		return {"ops": integration_cap_step_ops(ctx, args.pr, args.integration_branch, args.default_branch, cap_files)}
 	if args.command == "fixup-route":
 		route_verdict = _read_json(args.verdict_file, "--verdict-file")
 		if not isinstance(route_verdict, dict):

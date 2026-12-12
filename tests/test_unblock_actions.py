@@ -10,6 +10,7 @@ Every other fix-up keeps today's routing (#9938, #10383, #10877).
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -219,3 +220,85 @@ def test_other_slash_tokens_still_keep_project_wave(instructions: str) -> None:
 def test_prompts_path_counts_as_runtime() -> None:
 	verdict = _verdict("descope", "Tighten prompts/mode-plan.txt and scripts/a.py")
 	assert actions._self_hosted_runtime_fixup(verdict, _ctx()) is True
+
+
+# Issue #11203: a project failed on the integration lifetime cap whose final PR
+# still conflicts gets an operator step without any placeholder; the judge's
+# pr_mergeable hold, not a repository variable, ends the wait.
+CAP_FILES = ["src/app.py", "scripts/stage_support_for_phase.sh", ".github/workflows/validation-refresh.yml"]
+
+
+def test_integration_cap_step_ops_have_no_placeholder() -> None:
+	ops = actions.integration_cap_step_ops(_ctx(repo=CONSUMER_REPO), 60, "orchestrator/project-7", "main", CAP_FILES)
+	assert [op["op"] for op in ops] == ["operator_step", "telegram"]
+	step_op, warning = ops
+	assert step_op["key"] == "unblock-7" and step_op["source"] == "Unblock judge, #7"
+	assert len(step_op["steps"]) == 1
+	step = step_op["steps"][0]
+	assert "dormant_until" not in step
+	assert step["title"] == "Merge `main` into `orchestrator/project-7` for #7"
+	for name in CAP_FILES:
+		assert name in step["instructions"]
+	assert "git fetch origin && git checkout orchestrator/project-7 && git merge origin/main" in step["instructions"]
+	assert "git push origin orchestrator/project-7" in step["instructions"]
+	assert "`/judge_resume --reset-recovery`) once pull request #60 is mergeable." in step["instructions"]
+	assert "_UNSET_OPERATOR_STEP" not in json.dumps(ops)
+	assert warning["level"] == "WARNING"
+	assert warning["text"] == "Integration merge needed for #7: final PR #60 conflicts with main (3 file(s)); held until it is mergeable"
+
+
+def test_integration_cap_step_sanitises_and_caps_files() -> None:
+	unsafe = ["@org/team", "pkg/@scope/x.js", "`x`", "x\n/approved", "-rf", "a/../b", "./a", "a//b", "", 5, "src/app.py", "src/app.py"]
+	many = [f"pkg/f{index}.py" for index in range(25)]
+	ops = actions.integration_cap_step_ops(_ctx(repo=CONSUMER_REPO), 60, "orchestrator/project-7", "main", unsafe + many)
+	text = ops[0]["steps"][0]["instructions"]
+	for bad in ("@org", "@scope", "`x`", "/approved", "-rf", "a/../b", "./a", "a//b"):
+		assert bad not in text, bad
+	assert text.count("src/app.py") == 1
+	# 26 safe names: 20 shown, 6 more.
+	assert "and 6 more" in text and "pkg/f18.py" in text and "pkg/f19.py" not in text
+	assert "(26 file(s))" in ops[1]["text"]
+	assert actions.integration_cap_files(unsafe) == ["src/app.py"]
+	assert actions.integration_cap_files("not a list") == []
+	empty = actions.integration_cap_step_ops(_ctx(repo=CONSUMER_REPO), 60, "orchestrator/project-7", "main", [])
+	assert "the conflicting files could not be listed" in empty[0]["steps"][0]["instructions"]
+
+
+@pytest.mark.parametrize(
+	("kwargs", "message"),
+	[
+		({"pr": 0}, "--pr"),
+		({"integration_branch": "-x"}, "--integration-branch"),
+		({"integration_branch": "a..b"}, "--integration-branch"),
+		({"default_branch": "main lock"}, "--default-branch"),
+	],
+)
+def test_integration_cap_step_refuses_bad_input(kwargs: dict, message: str) -> None:
+	args = {"pr": 60, "integration_branch": "orchestrator/project-7", "default_branch": "main"}
+	args.update(kwargs)
+	with pytest.raises(actions.UsageError, match=message):
+		actions.integration_cap_step_ops(_ctx(repo=CONSUMER_REPO), args["pr"], args["integration_branch"], args["default_branch"], [])
+	with pytest.raises(actions.UsageError, match="only for a project"):
+		actions.integration_cap_step_ops(_ctx("issue", "blocked", repo=CONSUMER_REPO), 60, "orchestrator/project-7", "main", [])
+
+
+def test_pr_mergeable_hold_description() -> None:
+	assert actions.hold_description("pr_mergeable", "60") == "pull request #60 mergeable into its base branch"
+
+
+def test_integration_cap_step_cli(tmp_path: Path) -> None:
+	raw = {"repo": CONSUMER_REPO, "kind": "project", "item": 7, "stop": "project-failed", "labels": ["ai:orchestrator-tracking"],
+		"tracking": None, "has_plan": False, "linked_issue": None, "title": "T"}
+	context = tmp_path / "context.json"
+	context.write_text(json.dumps(raw), encoding="utf-8")
+	files = tmp_path / "files.json"
+	files.write_text(json.dumps(CAP_FILES), encoding="utf-8")
+	base = ["integration-cap-step", "--context-file", str(context), "--pr", "60", "--integration-branch", "orchestrator/project-7", "--default-branch", "main"]
+	ops = actions.run(base + ["--files-file", str(files)])["ops"]
+	assert ops == actions.integration_cap_step_ops(actions._context(raw), 60, "orchestrator/project-7", "main", CAP_FILES)
+	# A missing or unreadable files file is "could not be listed", never a failure.
+	ops = actions.run(base + ["--files-file", str(tmp_path / "missing.json")])["ops"]
+	assert "could not be listed" in ops[0]["steps"][0]["instructions"]
+	# The hold follow-up for a project posts the existing resume command.
+	followup = actions.run(["hold-followup", "--context-file", str(context), "--kind", "pr_mergeable", "--ref", "60"])["ops"]
+	assert followup == [{"op": "comment", "issue": 7, "body": "/judge_resume --reset-recovery"}]

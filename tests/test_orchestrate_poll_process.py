@@ -24785,6 +24785,56 @@ def test_judge_resume_force_resets_both_counters():
 	assert "judge_stall_cycles: reset (9 -> 0); recovery_count: reset (6 -> 0)" in result["stdout"]
 
 
+# Issue #11203: the integration lifetime cap read these counters again on the
+# tick after a --reset-recovery resume and failed the project without a
+# resolver run. --reset-recovery (and --force) now zero them; a plain resume
+# keeps them.
+_INTEGRATION_CONFLICT_COUNTERS_11203 = {
+	"integration_conflict_total_dispatches": 10,
+	"integration_conflict_dispatch_count": 1,
+	"integration_conflict_unresolved_ticks": 2,
+	"integration_conflict_dispatch_ts": 123,
+}
+
+
+def _judge_resume_integration_counters_result(command):
+	state = _base_state(status="failed")
+	state["judge_stall_cycles"] = 3
+	state["recovery_count"] = 2
+	state.update(_INTEGRATION_CONFLICT_COUNTERS_11203)
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]},
+		tracking_comments=[command],
+	)
+
+
+def test_judge_resume_reset_recovery_clears_integration_conflict_counters():
+	for command in ("/judge_resume --reset-recovery", "/judge_resume --force"):
+		result = _judge_resume_integration_counters_result(command)
+		ls = result["latest_state"]
+		assert ls["status"] == "in_progress", command
+		for key in _INTEGRATION_CONFLICT_COUNTERS_11203:
+			assert ls[key] == 0, (command, key, ls.get(key))
+		assert "integration_conflicts: cleared" in result["stdout"], command
+		tracking_comments = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+		assert any(
+			"Counter handling:" in body and "integration_conflicts: cleared" in body for body in tracking_comments
+		), command
+
+
+def test_judge_resume_plain_preserves_integration_conflict_counters():
+	for command in ("/judge_resume", "/judge_resume --reset-stall"):
+		result = _judge_resume_integration_counters_result(command)
+		ls = result["latest_state"]
+		assert ls["status"] == "in_progress", command
+		for key, value in _INTEGRATION_CONFLICT_COUNTERS_11203.items():
+			assert ls[key] == value, (command, key, ls.get(key))
+		assert "integration_conflicts" not in result["stdout"], command
+
+
 def test_judge_resume_unknown_flags_preserve_counters():
 	state = _base_state(status="failed")
 	state["judge_stall_cycles"] = 5
