@@ -21,6 +21,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -3674,3 +3675,136 @@ def test_multi_tick_redispatches_kept_holders_before_the_slot_check() -> None:
 	for token in ("already_dispatched", "head_gate_not_success", "runs_active", "still_blocked",
 			"dispatch_failed", "blocker_left"):
 		assert token in helper, token
+
+
+# --- Issue #11097: the live-copy hold release writes no skip entry ----------
+#
+# Follow-up to #10888 / PR #10901. When the `.claude` live-copy hold makes a
+# lease holder wait, _merge_lease_release_hold_holder (scripts/pr_checks_lib.sh)
+# frees its slot and writes no skip entry (superseding AD-1 of #10888, which
+# asked for revoked_claude_live_copy_* entries). The PR keeps
+# ai:merge-lease-wait, so the merge-train tick must reach it as a waiter and
+# run the apply-mode _merge_lease_pr_eligible (which re-runs the hold) instead
+# of passing it over as skip_head_unchanged. These tests drive the shipped
+# tick through the stateful fake `gh` of tests/test_merge_lease.py, imported
+# as a module (the tests/test_merge_lease_ready_grant.py precedent) so its
+# TestCase classes are not collected here a second time.
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_merge_lease as _ml  # noqa: E402
+
+# Ready-first grant and conflict release off (as `OFF` in
+# tests/test_merge_lease_ready_grant.py): the grant line is then decided by the
+# head-gate / judge-decision status alone.
+_LCH_OFF = {"MERGE_LEASE_READY_GRANT_ENABLED": "false", "MERGE_LEASE_CONFLICT_RELEASE_ENABLED": "false"}
+# _mt_release sets apply mode around the tick (scripts/review_merge_train.sh);
+# a direct tick call sets it itself. The stub records every call and holds
+# only PR 7 (holder 8 of the multi-holder record must stay eligible).
+_LCH_TICK_PRELUDE = (
+	'_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE=apply\n'
+	'_claude_live_copy_premerge_hold() { echo "HOLD_CALL mode=$1 pr=$2 head=$3" >&2; '
+	'if [ "$2" = 7 ]; then return "${HOLD_STUB_RC:-0}"; fi; return 0; }\n'
+	'_mt_merge_lease_tick "${PRS_JSONL}" ""'
+)
+
+
+def _lch_tick(h: "_ml._Harness", hold_rc: int, env: dict[str, str] | None = None) -> str:
+	st = h.state
+	res = h.train_fn(_LCH_TICK_PRELUDE, {"PRS_JSONL": _ml._p2_jsonl(st.get("pulls", []), st.get("labels", {})),
+		"HOLD_STUB_RC": str(hold_rc), **_LCH_OFF, **(env or {})})
+	return res.stdout + res.stderr
+
+
+def _lch_waiter_gate(st: dict, waiter_kind: str) -> None:
+	if waiter_kind == "normal":
+		_ml._head_gate(st, _ml._sha(7), "success")
+	else:
+		_ml._head_gate(st, _ml._sha(7), "pending")
+		_ml._judge_status(st, _ml._sha(7))
+
+
+def _lch_assert_reached(out: str) -> None:
+	assert f"HOLD_CALL mode=apply pr=7 head={_ml._sha(7)}" in out, out
+	assert "pr=7 base=main mode=tick outcome=skipped reason=skip_head_unchanged" not in out, out
+	assert not [m for m in _ml._metrics(out) if m.get("pr") == "7" and m.get("event") == "skipped"
+		and m.get("reason") == "skip_head_unchanged"], out
+
+
+def _lch_grant_line(out: str) -> str:
+	lines = [ln for ln in out.splitlines()
+		if ln.startswith("MERGE_LEASE pr=7 base=main mode=tick outcome=granted reason=first_in_queue")]
+	assert len(lines) == 1, out
+	return lines[0]
+
+
+@pytest.mark.parametrize("hold_rc", [0, 1, 2])
+@pytest.mark.parametrize("waiter_kind", ["normal", "judge_decision"])
+@pytest.mark.parametrize("record_shape", ["released", "multi_without_row"])
+def test_tick_reaches_a_waiter_released_by_the_live_copy_hold(record_shape: str, waiter_kind: str, hold_rc: int) -> None:
+	st: dict = {"pulls": [_ml._pull(7)], "labels": {"7": [_ml.WAIT]}, "files": {"7": ["f7.py"]}}
+	env: dict[str, str] = {}
+	if record_shape == "released":
+		# What `_merge_lease_write released <pr> <head>` leaves: PR 7's own skip
+		# entries dropped, another PR's entry kept.
+		record = _ml._record(7, state="released", paths="", skips=[f"9:{_ml._sha(9)}:revoked_draft"])
+		_ml._seed_lease(st, record.replace(f"head={'b' * 40}", f"head={_ml._sha(7)}"))
+	else:
+		# What `_merge_lease_write_holders` leaves: holder 8 stays, no row and
+		# no skip entry for PR 7.
+		st["pulls"].append(_ml._pull(8))
+		st["files"]["8"] = ["b.py"]
+		_ml._seed_lease(st, _ml._multi_record([_ml._row(8, ["b.py"])]))
+		_ml._gates_ok(st, 8)
+		env = {_ml.MAXH: "2", "MERGE_LEASE_HOLDER_REDISPATCH_ENABLED": "false"}
+	_lch_waiter_gate(st, waiter_kind)
+	h = _ml._Harness(st)
+	out = _lch_tick(h, hold_rc, env)
+	_lch_assert_reached(out)
+	record = h.record()
+	if hold_rc == 0:
+		line = _lch_grant_line(out)
+		assert line.endswith(" gate=judge_decision") == (waiter_kind == "judge_decision"), line
+		if record_shape == "released":
+			assert "state=held" in record and "\npr=7\n" in record, record
+		else:
+			assert "7" in _ml._holders(record) and "8" in _ml._holders(record), record
+		dispatches = [d for d in h.state.get("dispatched", []) if "pr_number=7" in d]
+		assert dispatches, h.state.get("dispatched")
+		assert any("force_rb_judge=true" in d for d in dispatches) == (waiter_kind == "judge_decision"), dispatches
+	else:
+		reason = "claude_live_copy_hold" if hold_rc == 1 else "claude_live_copy_unknown"
+		assert f"MERGE_LEASE pr=7 base=main mode=tick outcome=skipped reason={reason}" in out, out
+		assert "pr=7 base=main mode=tick outcome=granted" not in out, out
+		# The existing ineligible path: the label goes, the sweep takes the PR.
+		assert _ml.WAIT not in h.state["labels"].get("7", []), h.state["labels"]
+		assert "7" not in _ml._holders(record), record
+		if record_shape == "released":
+			assert "state=released" in record, record
+		else:
+			assert "8" in _ml._holders(record), record
+
+
+def test_tick_reaches_a_waiter_released_by_the_live_copy_hold_end_to_end() -> None:
+	st: dict = {"pulls": [_ml._pull(7)], "labels": {"7": []}, "files": {"7": ["f7.py"]}}
+	now = int(_ml.time.time())
+	record = _ml._record(7, acquired=now - 60, updated=now - 60, skips=[f"7:{_ml._sha(7)}:revoked_idle_unparked"])
+	_ml._seed_lease(st, record.replace(f"head={'b' * 40}", f"head={_ml._sha(7)}"))
+	_ml._head_gate(st, _ml._sha(7), "success")
+	h = _ml._Harness(st)
+	# Release: the real gate, with the hold confirmed for PR 7.
+	res = h.lib(
+		'_claude_live_copy_premerge_hold() { return 1; }\n'
+		f'_merge_lease_gate 7 main {_ml._sha(7)} merge; echo "rc=$? outcome=${{MERGE_LEASE_OUTCOME}} reason=${{MERGE_LEASE_REASON}}"',
+		{"MERGE_LEASE_ENABLED": "true", "MERGE_LEASE_REVOKE_ENABLED": "true"})
+	out = res.stdout + res.stderr
+	assert "rc=1 outcome=wait reason=claude_live_copy_hold" in out, out
+	assert "MERGE_LEASE pr=7 base=main mode=merge outcome=released reason=claude_live_copy_hold" in out, out
+	released = h.record()
+	assert "state=released" in released, released
+	assert not [s for s in _ml._skips(released) if s.startswith("7:")], released
+	assert _ml.WAIT in h.state["labels"]["7"], h.state["labels"]
+	# Tick: the hold has cleared; the labelled PR is reached and granted again.
+	out = _lch_tick(h, 0)
+	_lch_assert_reached(out)
+	assert not _lch_grant_line(out).endswith(" gate=judge_decision")
+	assert "state=held" in h.record() and "\npr=7\n" in h.record(), h.record()

@@ -2116,6 +2116,12 @@ if args[:1] == ["api"]:
 		if state.get("search_fail"):
 			fail("HTTP 403")
 		repo_slug = query.split()[0][len("repo:"):] if query.startswith("repo:") else ""
+		if ' is:open "' in query:
+			# The dedup gate's run-id search (#10928): raw search items per
+			# repository, filtered by the intake itself.
+			if state.get("run_id_search_fail"):
+				fail("HTTP 403")
+			out(json.dumps(state.get("run_id_search", {}).get(repo_slug, [])))
 		out(json.dumps(state.get("reissue_search", {}).get(repo_slug, [])))
 	fail("unexpected api path " + path + " args=" + " ".join(rest))
 if args[:2] == ["label", "create"]:
@@ -16128,3 +16134,92 @@ def test_build_issue_payload_redacts_the_unblock_harness_change() -> None:
 	payload = _unblock_harness_payload(change=f"Rotate the token {secret} in the harness hook")
 	assert secret not in payload["harness_change"]
 	assert payload["harness_change"] == heal.validate_payload(payload)["harness_change"]
+
+
+# --- issue #10796: the pipeline watchdog's `pipeline_stall` report ---------------
+
+def _stall_payload(**overrides):
+	args = dict(repo="shubhodeep1/fun-token-multi-chain", item=909, item_kind="pr", stall_kind=3, reason="automerge_behind",
+		phase="none", fp="0123456789ab", attempts=2, route_history=[{"route": "update_branch", "ts": "2026-12-06T10:00:00Z"},
+		{"route": "bogus", "ts": "2026-12-06T10:00:00Z"}], poller_lines=["PIPELINE_WATCHDOG_ROUTE item=909 kind=3", "secret text"],
+		reporter_run={"run_id": "123", "run_attempt": "1"})
+	args.update(overrides)
+	return heal.build_stall_payload(**args)
+
+
+def test_pipeline_stall_kind_and_reporter_allowlist() -> None:
+	assert "pipeline_stall" in heal.SOURCE_KINDS
+	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["pipeline_stall"] == ("orchestrate_poll.yml",)
+
+
+def test_pipeline_stall_payload_validates_with_tokens_only() -> None:
+	normalized = heal.validate_payload(_stall_payload())
+	assert normalized["source_kind"] == "pipeline_stall" and normalized["issue_number"] == 909
+	assert normalized["failure_reason"] == "pipeline_stall" and normalized["failure_streak"] == 2
+	assert normalized["route_history"] == [{"route": "update_branch", "ts": "2026-12-06T10:00:00Z"}]
+	assert normalized["poller_lines"] == ["PIPELINE_WATCHDOG_ROUTE item=909 kind=3"]
+	assert "secret text" not in json.dumps(normalized)
+	assert normalized["issue_excerpt"] == "" and normalized["labels"] == []
+	assert heal.compose_issue_title(normalized, workflow_name=None).startswith("Workflow heal: Pipeline stall: watchdog kind 3 automerge_behind")
+	# Re-validating the normalised payload (compose-issue / compose-occurrence) is stable.
+	assert heal.validate_payload(normalized) == normalized
+
+
+def test_pipeline_stall_fingerprint_ignores_item_and_repository() -> None:
+	first = heal.validate_payload(_stall_payload())
+	second = heal.validate_payload(_stall_payload(item=12, repo="shubhodeep1/other"))
+	third = heal.validate_payload(_stall_payload(reason="required_check_missing"))
+	assert first["pipeline_stall_fingerprint"] == second["pipeline_stall_fingerprint"] != third["pipeline_stall_fingerprint"]
+	assert re.fullmatch(r"[0-9a-f]{64}", first["pipeline_stall_fingerprint"])
+
+
+@pytest.mark.parametrize("key,value", [
+	("issue_number", None),
+	("item_kind", "project"),
+	("stall_kind", 8),
+	("stall_kind", "3"),
+	("stall_reason", "Has Spaces"),
+	("stall_phase", ""),
+	("stall_fp", "XYZ"),
+	("stall_attempts", -1),
+	("route_history", [{"route": "update_branch", "ts": "yesterday"}]),
+])
+def test_pipeline_stall_rejects_malformed_fields(key: str, value) -> None:
+	payload = _stall_payload()
+	payload[key] = value
+	with pytest.raises(ValueError):
+		heal.validate_payload(payload)
+
+
+def test_build_stall_payload_cli(tmp_path) -> None:
+	history = tmp_path / "history.json"
+	history.write_text(json.dumps([{"route": "unblock_route", "ts": "2026-12-06T10:00:00Z"}]), encoding="utf-8")
+	result = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
+		"--stall-kind", "2", "--reason", "phase_budget_exceeded", "--phase", "ai:validating", "--fp", "0123456789ab",
+		"--attempts", "2", "--route-history-file", str(history)], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	payload = json.loads(result.stdout)
+	assert payload["source_kind"] == "pipeline_stall" and payload["route_history"][0]["route"] == "unblock_route"
+	bad = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
+		"--stall-kind", "9", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
+	assert bad.returncode != 0
+
+
+def test_pipeline_stall_context_names_the_item_kind_and_stall_tokens() -> None:
+	normalized = heal.validate_payload(_stall_payload())
+	lines = "\n".join(heal._context_lines(normalized, run_summaries=[]))
+	assert "Source pull request" in lines and "Escalation label" not in lines
+	assert "kind `3`, reason `automerge_behind`, phase `none`" in lines
+
+
+def test_pipeline_stall_binding_requires_a_verified_reporter() -> None:
+	# #10796: no label proof exists, so an unauthenticated stall report is refused.
+	normalized = heal.validate_payload(_stall_payload())
+	refused = heal.bind_report_claims(normalized)
+	assert (refused["ok"], refused["reason"]) == (False, "pipeline_stall_identity_required")
+	assert heal.bind_report_claims(normalized, trusted_excerpts=True)["ok"] is True
+	# A fetched item must match the claimed number and kind.
+	pr_item = {"number": 909, "pull_request": {"url": "x"}}
+	assert heal.bind_report_claims(normalized, issue_json=pr_item, trusted_excerpts=True)["ok"] is True
+	assert heal.bind_report_claims(normalized, issue_json={"number": 909}, trusted_excerpts=True)["reason"] == "kind_mismatch"
+	assert heal.bind_report_claims(normalized, issue_json={"number": 12}, trusted_excerpts=True)["reason"] == "issue_not_found"
