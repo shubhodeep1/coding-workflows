@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:4057-4077 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The moved fast-fail step (\"Orchestrate poll implementation-failed regression fast-fail\", `if: strategy.job-index == 4`) has no status function and runs after the offload step that exits 1 (line 4043). It is skipped whenever an earlier step on leg 4 fails, so it is no longer fail-fast.\n  WHY: The implementation-failed regression subset result is lost on already-red runs. All three reviewers rated it NIT with no disagreement. Opus notes that `!cancelled()` is not a safe fix because the fail-closed prelude would emit a misleading \"venv is missing\" error and the exact-string guard tests would break. It recommends recording the tradeoff in the step comment.\n- scripts/ci_poll_test_subsets.py:7-8 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The docstring still says the fast-fail subset runs once in `orchestrate-poll (0)`, and agents.md:6722 says \"fast-fail subset runs in group 0 only\". The subset now runs in tests-system-python leg 4.\n  WHY: This is documentation drift with no runtime failure, and it misleads maintainers. Both files are outside the plan grant, so the fix can be deferred. Reviewers differ on the agents.md fix: Opus says an agents.d fragment or a direct correction, GLM says an append-only fragment cannot fix it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  expected_change_site: `.github/workflows/ci.yml`, `jobs.orchestrate-poll.steps[\"Orchestrate poll process unit tests\"]`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The 21m05s \"Orchestrate poll process unit tests\" step remains in `orchestrate-poll`, the diff moves only the 2m01s fast-fail step, and the moved step adds venv checks and subset re-derivation instead of staying unchanged. (Opus and GLM examined this gap and rejected it, since the matrix-sliced step cannot move unchanged.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:4057-4058 | severity=NIT | confidence=3\n  PROBLEM: The step's `if:` has no status function, so it is skipped when any earlier step on leg 4 fails. Before the PR it ran first in group 0. The reviewer treats this as an accepted tradeoff, preferably recorded in the step comment.\n  WHY: The Python 3.12 result for the test_implementation_failed_* subset is missing from red runs, and the step is no longer fast (it reports about 14-16 minutes in). The system-Python shards still cover the module.\n- scripts/ci_poll_test_subsets.py:7-8 | severity=NIT | confidence=4\n  PROBLEM: The docstring and agents.md line 6722 still place the fast-fail subset in orchestrate-poll group 0. The only reader of orchestrate_poll_fast_fail_tests.txt is now tests-system-python leg 4 (ci.yml 4057-4077).\n  WHY: This is documentation drift with no runtime failure. Both files are outside the plan grant.\n- HARDENING_SUGGESTION: .github/workflows/ci.yml, after line 4073. Add `echo \"orchestrate-poll fast-fail python: $(command -v python3) $(python3 --version 2>&1)\"`, because the moved step does not log which interpreter it used. Estimated change is 1 line. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:4057-4077 | severity=NIT | confidence=4\n  PROBLEM: Moving the fast-fail step after the offloaded tests (exit 1 at line 4043) removes its fail-fast behavior, and the step has no `if: always()`.\n  WHY: Actions skips later steps after a failure, so a failing offloaded test prevents the implementation-failed subset from running.\n- TASK_GAP: Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  Expected change site: `.github/workflows/ci.yml`, `jobs.orchestrate-poll.steps[\"Orchestrate poll process unit tests\"]`.\n  Evidence of absence: The 21m05s step remains in `orchestrate-poll`, the diff moves only the 2m01s fast-fail step, and the moved step adds venv checks and subset re-derivation rather than staying unchanged.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:4057-4058 | severity=NIT | confidence=4\n  PROBLEM: The fast-fail step now runs after the offload step, which exits 1 on any shard failure. The step has no status check, so the 10 `test_implementation_failed_*` tests do not run when the leg-4 offload step is red.\n  WHY: The regression signal is lost on exactly the red runs where poll tests fail. Coverage drops to zero for those runs instead of failing loudly.\n- .github/workflows/ci.yml:4063-4073 | severity=NIT | confidence=1\n  PROBLEM: NONE. The fail-closed venv/version prelude is correct hardening, and the prelude-cut test (tests/test_ci_poll_test_sharding.py:10258-10274) exercises that path. No qualifying issue.\n  WHY: No qualifying issue found under this lens.\n- scripts/ci_poll_test_subsets.py:7-8 | severity=NIT | confidence=4\n  PROBLEM: Documentation drift. The docstring says \"once, in `orchestrate-poll (0)`\" and agents.md:6722 says \"The fast-fail subset runs in group 0 only\", but the subset now runs in tests-system-python leg 4 (ci.yml:4057-4058).\n  WHY: There is no runtime failure, only misleading guidance. Both files are outside the plan grant, so the editor may defer, and the agents.md clause cannot be fixed by an append-only agents.d fragment.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fec39df7cf86b475ae692b241c67f11aef26af25006295817436c9f0d88a7ca7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11199,
+    "run_id": "48975372940",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48975372940",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212125547_efe0a3c28f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11199,
+    "run_id": "48975372940"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T12:55:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
