@@ -99,6 +99,35 @@
 #       keeps the per-step deadline (CI_MAIN_DELTA_TEST_TIMEOUT_SECS from the
 #       step start, no job anchor): anchoring would turn a slow checkout into
 #       a red leg instead of a full-suite fallback.
+#   ci_main_delta.sh run-worker-tests
+#       Step id main_delta_worker of tests-main-delta (issue #11094), only
+#       after `select` wrote full_required=false and worker_tests=true. Reads
+#       CI_MAIN_DELTA_WORKER_TOOLS (comma list), re-checks every name against
+#       CI_MAIN_DELTA_WORKER_TOOL_ALLOWLIST and requires
+#       tools/<tool>/package.json to be a regular file (else exit 1, reason
+#       worker_input_invalid), then runs `npm ci --no-audit --no-fund` and
+#       `npx vitest run` in each tool folder, the same commands as the
+#       Worker steps of tests-release-and-log-analysis. A failure exits 1
+#       (reason worker_tests_failed).
+#
+# Issue #11094 (lease-holder delta CI fell back to the full suite every time):
+#   - A selected `tools/<tool>/test/*.test.ts` path whose <tool> is on
+#     CI_MAIN_DELTA_WORKER_TOOL_ALLOWLIST is a Worker test, not
+#     selection_invalid: `select` writes worker_tests=true and
+#     worker_tools=<comma list> (else false / none) and the delta job runs
+#     those vitest suites. Any other path outside tests/ (including a tool
+#     not on the allowlist) is still selection_invalid (fail closed).
+#   - A selected file of CI_MAIN_DELTA_SHARDED_TESTS leaves the delta list and
+#     its owner job (CI_MAIN_DELTA_SHARDED_TEST_JOBS, the ci.yml job that
+#     already splits that file) runs instead: `select` writes
+#     delta_owner_jobs=,<job>,<job>, (commas at both ends, so ci.yml's
+#     contains() matches whole job ids) or `none`. `lint` requires every
+#     listed owner job to succeed. MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED=false
+#     restores the sharded_test_selected fallback. The three new outputs are
+#     written before full_required, which stays last.
+#   - Every full-suite decision and every held selection also logs
+#     `CI_MAIN_DELTA_SUMMARY outcome=delta|full reason=<token>` to stdout and
+#     to GITHUB_STEP_SUMMARY (a failed summary write is ignored).
 #
 # Env (every one has a default):
 #   GH_TOKEN                        job token (actions: read), for `select`.
@@ -131,6 +160,20 @@
 #   CI_MAIN_DELTA_SHARD_INDEX / CI_MAIN_DELTA_SHARD_COUNT /
 #   CI_MAIN_DELTA_SHARD_TESTS_JSON  run-shard inputs (no defaults needed:
 #                                   empty or invalid fails the leg).
+#   MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED
+#                                   default true; only the literal `false`
+#                                   makes a selected sharded file run the full
+#                                   suite (sharded_test_selected) again
+#                                   instead of routing it to its owner job.
+#   CI_MAIN_DELTA_ROUTING_SUPPORTED default false; ci.yml's select step sets
+#                                   the literal `true`. Anything else keeps the
+#                                   selection_invalid (Worker test) and
+#                                   sharded_test_selected fallbacks, for a
+#                                   ci.yml without the issue #11094 wiring.
+#   CI_MAIN_DELTA_WORKER_TOOLS      run-worker-tests input (comma list; empty
+#                                   or invalid fails the step).
+#   GITHUB_STEP_SUMMARY             job summary for CI_MAIN_DELTA_SUMMARY
+#                                   (default /dev/null).
 #   CI_MAIN_DELTA_TESTS_FILE        list file (default
 #                                   ${RUNNER_TEMP:-/tmp}/ci-main-delta-tests.txt).
 #   CI_MAIN_DELTA_TEST_TIMEOUT_SECS run-tests deadline (default 600, 60-1080).
@@ -149,6 +192,11 @@
 #     `mode=run_tests outcome=fail reason=shard_timed_out`)
 #   CI_MAIN_DELTA mode=output outcome=fail reason=output_write_failed base=... head=... changed=<n> tests=<n>
 #     (a failed GITHUB_OUTPUT write; the step exits 1)
+#   A held `select` line (outcome=ok) ends with ` worker_tests=<n> owner_jobs=<n>`
+#     (issue #11094; after ` shards=<n>` when sharded).
+#   CI_MAIN_DELTA mode=run_worker_tests outcome=ok|fail reason=worker_tests_passed|worker_tests_failed|worker_input_invalid base=... head=... changed=<n> tests=<n> [tools=<n>]
+#   CI_MAIN_DELTA_SUMMARY outcome=delta|full reason=<token>
+#     (issue #11094; also appended to GITHUB_STEP_SUMMARY)
 # Notes (not terminal): `mode=select outcome=note reason=cap_invalid_default cap=60`,
 #   `mode=select outcome=note reason=shard_cap_invalid_default shard_cap=240`,
 #   `mode=select outcome=note reason=shard_files_invalid_default shard_files=30`,
@@ -180,6 +228,24 @@ CI_MAIN_DELTA_SHARDED_TESTS=(
 	"tests/test_orchestrate_poll_process.py"
 	"tests/test_workflow_failure_heal.py"
 	"tests/test_review_merge_train.py"
+)
+# Issue #11094: the ci.yml job that already splits each file above, in the
+# same order. A selected sharded file runs there instead of the full suite
+# (MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED, default true).
+# tests/test_ci_main_delta.py pins that each job names its file.
+CI_MAIN_DELTA_SHARDED_TEST_JOBS=(
+	"orchestrate-poll"
+	"tests-heal-plan-and-validation"
+	"tests-system-python"
+)
+# Issue #11094: tool folders whose vitest suites tests-release-and-log-analysis
+# runs ("<tool> Worker tests (vitest)", working-directory tools/<tool>). A
+# selected tools/<tool>/test/*.test.ts of these runs in tests-main-delta; any
+# other tool stays selection_invalid. A different name from the
+# CI_MAIN_DELTA_WORKER_TOOLS env input of run-worker-tests on purpose.
+CI_MAIN_DELTA_WORKER_TOOL_ALLOWLIST=(
+	"claude-pool-broker"
+	"alert-relay"
 )
 
 # Same list as tests-sync-quick: the tests that pin ci.yml's structure. The
@@ -218,8 +284,52 @@ ci_main_delta_full()
 {
 	ci_main_delta_output full_required true
 	ci_main_delta_log "$1" full_required "$2"
+	ci_main_delta_summary full "$2"
 	echo "::notice::Delta suite not used ($2); the full test suite runs in this run."
 	return 0
+}
+
+# `ci_main_delta_summary <delta|full> <reason>` (issue #11094): one countable
+# line per decision, in the log and in the job summary. Visibility only, so a
+# failed summary write is ignored (fail open).
+ci_main_delta_summary()
+{
+	local summary_line="CI_MAIN_DELTA_SUMMARY outcome=$1 reason=$2"
+	echo "${summary_line}"
+	printf '%s\n' "${summary_line}" 2>/dev/null >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+	return 0
+}
+
+# `ci_main_delta_worker_tool <path>`: prints <tool> for an allowlisted
+# `tools/<tool>/test/<name>.test.ts` path with no `..` segment; else 1.
+ci_main_delta_worker_tool()
+{
+	local candidate="$1" worker_tool_name="" listed
+	[[ "${candidate}" =~ ^tools/([A-Za-z0-9_-]+)/test/[A-Za-z0-9_./-]+\.test\.ts$ ]] || return 1
+	worker_tool_name="${BASH_REMATCH[1]}"
+	[[ "${candidate}" == *..* ]] && return 1
+	for listed in "${CI_MAIN_DELTA_WORKER_TOOL_ALLOWLIST[@]}"; do
+		if [ "${worker_tool_name}" = "${listed}" ]; then
+			printf '%s' "${worker_tool_name}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# `ci_main_delta_sharded_job <path>`: prints the owner job of a
+# CI_MAIN_DELTA_SHARDED_TESTS entry; 1 for any other path or a missing job.
+ci_main_delta_sharded_job()
+{
+	local candidate="$1" sharded_idx
+	for sharded_idx in "${!CI_MAIN_DELTA_SHARDED_TESTS[@]}"; do
+		if [ "${candidate}" = "${CI_MAIN_DELTA_SHARDED_TESTS[${sharded_idx}]}" ]; then
+			[ -n "${CI_MAIN_DELTA_SHARDED_TEST_JOBS[${sharded_idx}]:-}" ] || return 1
+			printf '%s' "${CI_MAIN_DELTA_SHARDED_TEST_JOBS[${sharded_idx}]}"
+			return 0
+		fi
+	done
+	return 1
 }
 
 ci_main_delta_tests_file()
@@ -257,8 +367,18 @@ ci_main_delta_select()
 	local shard_count=0 shard_indexes="[]" shard_tests="[]"
 	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head="" merge_second="" merge_extra=""
 	local changed_file selection_file selected_file list_file selected_path
-	local -a selected=()
-	local -A seen=()
+	# Issue #11094: Worker tests and owner jobs of sharded files.
+	local sharded_files_enabled="${MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED:-true}"
+	# Capability marker: only a ci.yml whose select step sets it to the
+	# literal `true` has the main_delta_worker step, the owner-job `if:` arms
+	# and lint's delta_owner_jobs check. PR-delta final CI runs the head
+	# branch's ci.yml with the merge ref's script, so an older ci.yml (no
+	# marker) keeps the selection_invalid / sharded_test_selected fallbacks
+	# instead of dropping tests that it would then run nowhere (fail closed).
+	local routing_supported="${CI_MAIN_DELTA_ROUTING_SUPPORTED:-false}"
+	local worker_tool="" worker_test_count=0 worker_tools_value="none" owner_job="" owner_jobs_value="none"
+	local -a selected=() worker_tools=() owner_jobs=() unsharded_selected=()
+	local -A seen=() worker_tool_seen=() owner_job_seen=()
 
 	if ! [[ "${cap}" =~ ^[0-9]{1,5}$ ]] || [ "$((10#${cap}))" -lt 1 ] || [ "$((10#${cap}))" -gt 10000 ]; then
 		echo "CI_MAIN_DELTA mode=select outcome=note reason=cap_invalid_default cap=60"
@@ -419,9 +539,21 @@ ci_main_delta_select()
 		while IFS= read -r selected_path; do
 			[ -n "${selected_path}" ] || continue
 			if ! ci_main_delta_path_ok "${selected_path}"; then
-				rm -rf "${work_dir}"
-				ci_main_delta_full select selection_invalid
-				return 0
+				# Issue #11094: an allowlisted Worker vitest file runs in this
+				# job (run-worker-tests); anything else stays fail closed.
+				if [ "${routing_supported}" != "true" ] || ! worker_tool="$(ci_main_delta_worker_tool "${selected_path}")"; then
+					rm -rf "${work_dir}"
+					ci_main_delta_full select selection_invalid
+					return 0
+				fi
+				[ -f "${selected_path}" ] && [ ! -L "${selected_path}" ] || continue
+				[ -z "${seen[${selected_path}]:-}" ] || continue
+				seen["${selected_path}"]=1
+				worker_test_count=$((worker_test_count + 1))
+				[ -z "${worker_tool_seen[${worker_tool}]:-}" ] || continue
+				worker_tool_seen["${worker_tool}"]=1
+				worker_tools+=("${worker_tool}")
+				continue
 			fi
 			# A test the range deleted no longer exists: nothing to run.
 			[ -f "${selected_path}" ] && [ ! -L "${selected_path}" ] || continue
@@ -431,6 +563,23 @@ ci_main_delta_select()
 		done < "${selected_file}"
 	fi
 	rm -rf "${work_dir}"
+	# Issue #11094: a sharded file leaves the list and its owner job runs it,
+	# split the way the full suite splits it. Switched off (literal `false`)
+	# the file stays and the sharded_test_selected check below applies.
+	if [ "${sharded_files_enabled}" != "false" ] && [ "${routing_supported}" = "true" ]; then
+		unsharded_selected=()
+		for selected_path in "${selected[@]}"; do
+			if owner_job="$(ci_main_delta_sharded_job "${selected_path}")"; then
+				if [ -z "${owner_job_seen[${owner_job}]:-}" ]; then
+					owner_job_seen["${owner_job}"]=1
+					owner_jobs+=("${owner_job}")
+				fi
+				continue
+			fi
+			unsharded_selected+=("${selected_path}")
+		done
+		selected=("${unsharded_selected[@]}")
+	fi
 	CI_MAIN_DELTA_TESTS="${#selected[@]}"
 	if [ "${CI_MAIN_DELTA_TESTS}" -gt "${cap}" ]; then
 		# Issue #10316: between the cap and the shard upper bound the
@@ -476,18 +625,34 @@ ci_main_delta_select()
 			return 0
 		fi
 	fi
+	if [ "${#worker_tools[@]}" -gt 0 ]; then
+		worker_tools_value="$(IFS=','; printf '%s' "${worker_tools[*]}")"
+	fi
+	if [ "${#owner_jobs[@]}" -gt 0 ]; then
+		owner_jobs_value=",$(IFS=','; printf '%s' "${owner_jobs[*]}"),"
+	fi
 	ci_main_delta_output shard_count "${shard_count}"
 	ci_main_delta_output shard_indexes "${shard_indexes}"
 	ci_main_delta_output shard_tests "${shard_tests}"
+	ci_main_delta_output worker_tests "$([ "${#worker_tools[@]}" -gt 0 ] && echo true || echo false)"
+	ci_main_delta_output worker_tools "${worker_tools_value}"
+	ci_main_delta_output delta_owner_jobs "${owner_jobs_value}"
 	ci_main_delta_output full_required false
+	local select_suffix="worker_tests=${worker_test_count} owner_jobs=${#owner_jobs[@]}" select_reason="selected"
 	if [ "${shard_count}" -gt 0 ]; then
-		ci_main_delta_log select ok selected_sharded "shards=${shard_count}"
+		select_reason="selected_sharded"
+		ci_main_delta_log select ok selected_sharded "shards=${shard_count} ${select_suffix}"
 		echo "::notice::Delta selection of ${CI_MAIN_DELTA_TESTS} test files runs as ${shard_count} shards."
 	elif [ "${CI_MAIN_DELTA_CHANGED}" -eq 0 ]; then
-		ci_main_delta_log select ok no_changes
+		select_reason="no_changes"
+		ci_main_delta_log select ok no_changes "${select_suffix}"
 	else
-		ci_main_delta_log select ok selected
+		ci_main_delta_log select ok selected "${select_suffix}"
 	fi
+	if [ "${#owner_jobs[@]}" -gt 0 ]; then
+		echo "::notice::Delta selection routes its sharded test files to ${owner_jobs[*]} (the jobs that already split them)."
+	fi
+	ci_main_delta_summary delta "${select_reason}"
 	return 0
 }
 
@@ -667,6 +832,7 @@ ci_main_delta_run_tests()
 	if [ "${timed_out}" = "true" ]; then
 		ci_main_delta_output full_required true
 		ci_main_delta_log run_tests full_required tests_timed_out
+		ci_main_delta_summary full tests_timed_out
 		echo "::notice::The delta tests ran out of time; the full test suite runs in this run."
 		return 0
 	fi
@@ -726,13 +892,65 @@ ci_main_delta_run_shard()
 	ci_main_delta_run_tests "${shard_index}/${shard_count}"
 }
 
+ci_main_delta_worker_invalid()
+{
+	ci_main_delta_log run_worker_tests fail worker_input_invalid
+	echo "::error::Delta Worker test input is invalid; failing the delta job."
+	return 1
+}
+
+# `run-worker-tests` (issue #11094): the vitest suites of the allowlisted
+# tools `select` named. Only allowlisted folder names reach a command; the
+# commands are the ones tests-release-and-log-analysis runs.
+ci_main_delta_run_worker_tests()
+{
+	local worker_tools_raw="${CI_MAIN_DELTA_WORKER_TOOLS:-}" worker_name listed worker_listed worker_rc=0
+	local -a worker_tokens=() worker_run_tools=()
+	local -A worker_run_seen=()
+	CI_MAIN_DELTA_HEAD="${CI_MAIN_DELTA_HEAD_SHA:-${GITHUB_SHA:-none}}"
+	[[ "${CI_MAIN_DELTA_HEAD}" =~ ^[0-9a-f]{40}$ ]] || CI_MAIN_DELTA_HEAD="none"
+	if ! [[ "${worker_tools_raw}" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]]; then
+		ci_main_delta_worker_invalid
+		return 1
+	fi
+	IFS=',' read -r -a worker_tokens <<< "${worker_tools_raw}"
+	for worker_name in "${worker_tokens[@]}"; do
+		worker_listed=false
+		for listed in "${CI_MAIN_DELTA_WORKER_TOOL_ALLOWLIST[@]}"; do
+			[ "${worker_name}" = "${listed}" ] && worker_listed=true
+		done
+		if [ "${worker_listed}" != "true" ] || [ ! -f "tools/${worker_name}/package.json" ] || [ -L "tools/${worker_name}/package.json" ]; then
+			ci_main_delta_worker_invalid
+			return 1
+		fi
+		[ -z "${worker_run_seen[${worker_name}]:-}" ] || continue
+		worker_run_seen["${worker_name}"]=1
+		worker_run_tools+=("${worker_name}")
+	done
+	CI_MAIN_DELTA_TESTS="${#worker_run_tools[@]}"
+	for worker_name in "${worker_run_tools[@]}"; do
+		echo "CI_MAIN_DELTA mode=run_worker_tests outcome=start reason=selected tool=${worker_name}"
+		if ! ( cd -- "tools/${worker_name}" && npm ci --no-audit --no-fund && npx vitest run ); then
+			echo "::error::Delta Worker tests failed for tools/${worker_name}."
+			worker_rc=1
+		fi
+	done
+	if [ "${worker_rc}" -ne 0 ]; then
+		ci_main_delta_log run_worker_tests fail worker_tests_failed
+		return 1
+	fi
+	ci_main_delta_log run_worker_tests ok worker_tests_passed "tools=${#worker_run_tools[@]}"
+	return 0
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	case "${1:-}" in
 		select) ci_main_delta_select ;;
 		run-tests) ci_main_delta_run_tests ;;
 		run-shard) ci_main_delta_run_shard ;;
+		run-worker-tests) ci_main_delta_run_worker_tests ;;
 		*)
-			echo "usage: ci_main_delta.sh select | run-tests | run-shard" >&2
+			echo "usage: ci_main_delta.sh select | run-tests | run-shard | run-worker-tests" >&2
 			exit 2
 			;;
 	esac

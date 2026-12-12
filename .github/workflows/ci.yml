@@ -1668,8 +1668,10 @@ jobs:
     # it, no leg has room under the 22m30s warning line.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
+    # Issue #11094: also runs in a held delta run whose selection named this
+    # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-heal-plan-and-validation,')))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
@@ -2740,8 +2742,10 @@ jobs:
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
+    # Issue #11094: also runs in a held delta run whose selection named this
+    # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
@@ -3194,8 +3198,10 @@ jobs:
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
+    # Issue #11094: also runs in a held delta run whose selection named this
+    # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
@@ -6584,12 +6590,15 @@ jobs:
     # (workflow-templates/.claude/hooks/prepush_affected_tests.py select);
     # `run-tests` runs them plus the CI-structure tests. When the selection
     # cannot be trusted (read failure, red base, selector error, over
-    # MAIN_PUSH_DELTA_MAX_TEST_FILES, a sharded test, a timeout) the job sets
+    # MAIN_PUSH_DELTA_MAX_TEST_FILES, a sharded test with
+    # MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED=false, a timeout) the job sets
     # full_required=true and the seven jobs run in this same run. Issue
     # #10316: a selection above MAIN_PUSH_DELTA_MAX_TEST_FILES but not above
     # MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES is not run here; `select` writes
     # shard_count/shard_indexes/shard_tests and tests-main-delta-shards runs
-    # it. A job of its
+    # it. Issue #11094: a selected sharded test file runs in the gated job that
+    # already splits it (delta_owner_jobs), and allowlisted Worker vitest
+    # files run in this job (main_delta_worker). A job of its
     # own, not steps in static-checks: static-checks has hit its 15-minute
     # limit on main (14m21s, 15m18s), and this work needs `actions: read` and
     # the full history. Skipped in every other run (`lint` accepts that skip),
@@ -6613,6 +6622,12 @@ jobs:
       shard_count: ${{ steps.main_delta_select.outputs.shard_count }}
       shard_indexes: ${{ steps.main_delta_select.outputs.shard_indexes }}
       shard_tests: ${{ steps.main_delta_select.outputs.shard_tests }}
+      # Issue #11094: "true" when the selection holds Worker vitest files
+      # (run here by main_delta_worker); `,<job>,<job>,` or `none`: the gated
+      # jobs that run a selected sharded test file (their `if:` matches
+      # `,<own id>,`), which `lint` then requires to succeed.
+      worker_tests: ${{ steps.main_delta_select.outputs.worker_tests }}
+      delta_owner_jobs: ${{ steps.main_delta_select.outputs.delta_owner_jobs }}
     steps:
       # Full history: the range runs from the last green base to this push.
       # The ref expression is empty here (push only); every worker job carries it.
@@ -6663,7 +6678,40 @@ jobs:
           MAIN_PUSH_DELTA_MAX_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_MAX_TEST_FILES || '60' }}
           MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES || '240' }}
           MAIN_PUSH_DELTA_SHARD_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_SHARD_TEST_FILES || '30' }}
+          # Issue #11094: a selected sharded test file runs in the gated job
+          # that already splits it (delta_owner_jobs); `false` runs the full
+          # suite for it instead (sharded_test_selected), as before.
+          MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED: ${{ vars.MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED || 'true' }}
+          # Issue #11094: tells the script this ci.yml runs Worker tests and
+          # owner jobs; without it (an older head-branch ci.yml in PR-delta
+          # final CI) select keeps the full-suite fallbacks.
+          CI_MAIN_DELTA_ROUTING_SUPPORTED: "true"
         run: bash scripts/ci_main_delta.sh select
+
+      # Issue #11094: a selection with tools/<tool>/test/*.test.ts files runs
+      # those Worker vitest suites here (the commands of the Worker steps in
+      # tests-release-and-log-analysis, which a delta run skips). Before
+      # run-tests on purpose: its window counts from the job start (#10737),
+      # so a slow `npm ci` only shortens it, at worst into tests_timed_out
+      # and the full suite. A Worker step that runs past its own 8-minute
+      # timeout-minutes fails tests-main-delta red instead (run-tests never
+      # starts, so no full-suite fallback). No token reaches these steps; the tool names come
+      # only through env and are re-checked against the script's allowlist.
+      - name: Set up Node 22 for the delta Worker tests
+        if: steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.worker_tests == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Run the delta Worker tests (vitest)
+        id: main_delta_worker
+        if: steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.worker_tests == 'true'
+        # A hung `npm ci` or vitest run fails here, not at the job timeout.
+        timeout-minutes: 8
+        env:
+          CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
+          CI_MAIN_DELTA_WORKER_TOOLS: ${{ steps.main_delta_select.outputs.worker_tools }}
+        run: bash scripts/ci_main_delta.sh run-worker-tests
 
       - name: Run the delta tests
         id: main_delta_run
@@ -6884,6 +6932,8 @@ jobs:
           CI_MAIN_DELTA_JOB: tests-main-delta
           # Issue #10316: must succeed when tests-main-delta's held selection
           # has shard_count 2-8; its skip is accepted in every other case.
+          # Issue #11094: in a held selection, the gated jobs named in
+          # tests-main-delta's delta_owner_jobs must succeed too.
           CI_MAIN_DELTA_SHARDS_JOB: tests-main-delta-shards
         run: |
           set -euo pipefail
@@ -6931,8 +6981,37 @@ jobs:
                   exit 1
                   ;;
               esac
-              ci_skip_allowed_jobs="$(jq -cn --argjson have "${ci_skip_allowed_jobs}" --arg names "${CI_DOCS_ONLY_GATED_JOBS:-}" '$have + ($names | split(" ") | map(select(length > 0))) | unique')"
-              echo "Delta run on main: ${ci_main_delta_job} passed its selection; skipped is accepted for ${CI_DOCS_ONLY_GATED_JOBS:-}."
+              # Issue #11094: owner jobs run a selected sharded test file and
+              # must succeed; a missing, malformed or unknown value fails closed.
+              ci_main_delta_skip_names="${CI_DOCS_ONLY_GATED_JOBS:-}"
+              ci_main_delta_owner_jobs="$(printf '%s' "${CI_NEEDS_JSON}" | jq -r --arg job "${ci_main_delta_job}" '.[$job].outputs.delta_owner_jobs // "missing" | tostring')"
+              case "${ci_main_delta_owner_jobs}" in
+                none) ;;
+                missing|"")
+                  echo "::error::${ci_main_delta_job} wrote no delta_owner_jobs output; the delta result cannot be trusted."
+                  exit 1
+                  ;;
+                *)
+                  if ! [[ "${ci_main_delta_owner_jobs}" =~ ^,([a-z0-9-]+,)+$ ]]; then
+                    echo "::error::${ci_main_delta_job} wrote an invalid delta_owner_jobs (${ci_main_delta_owner_jobs}); the delta result cannot be trusted."
+                    exit 1
+                  fi
+                  ci_main_delta_owner_list="$(printf '%s' "${ci_main_delta_owner_jobs}" | tr ',' ' ')"
+                  for ci_main_delta_owner in ${ci_main_delta_owner_list}; do
+                    case " ${CI_DOCS_ONLY_GATED_JOBS:-} " in
+                      *" ${ci_main_delta_owner} "*) ;;
+                      *)
+                        echo "::error::${ci_main_delta_job} named an unknown owner job (${ci_main_delta_owner}); the delta result cannot be trusted."
+                        exit 1
+                        ;;
+                    esac
+                  done
+                  ci_main_delta_skip_names="$(jq -rn --arg names "${CI_DOCS_ONLY_GATED_JOBS:-}" --arg owners "${ci_main_delta_owner_jobs}" '($owners | split(",") | map(select(length > 0))) as $o | $names | split(" ") | map(select(length > 0)) | map(select(. as $n | $o | any(. == $n) | not)) | join(" ")')"
+                  echo "Delta run: owner jobs ${ci_main_delta_owner_list} must succeed."
+                  ;;
+              esac
+              ci_skip_allowed_jobs="$(jq -cn --argjson have "${ci_skip_allowed_jobs}" --arg names "${ci_main_delta_skip_names}" '$have + ($names | split(" ") | map(select(length > 0))) | unique')"
+              echo "Delta run on main: ${ci_main_delta_job} passed its selection; skipped is accepted for ${ci_main_delta_skip_names}."
             elif [ "${ci_main_delta_result}" = "success" ]; then
               echo "Delta run on main: ${ci_main_delta_job} asked for the full suite (full_required=${ci_main_delta_full}); every gated job must succeed."
             fi

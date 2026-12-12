@@ -83,6 +83,18 @@ MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_onl
 # tests-main-delta's selection, and run only when it sharded the list.
 MAIN_DELTA_SHARDS_JOB_ID = "tests-main-delta-shards"
 MAIN_DELTA_SHARDS_JOB_IF = "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
+# Issue #11094: the gated jobs that also run a selected sharded test file in a
+# held delta run (delta_owner_jobs); their `if:` adds one arm naming their id.
+MAIN_DELTA_OWNER_JOBS = frozenset({"orchestrate-poll", "tests-heal-plan-and-validation", "tests-system-python"})
+
+
+def _main_delta_gated_if(job_id: str) -> str:
+	if job_id not in MAIN_DELTA_OWNER_JOBS:
+		return MAIN_DELTA_GATED_IF
+	return MAIN_DELTA_GATED_IF[:-1] + (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+		f" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',{job_id},')))")
+
+
 MAIN_DELTA_GATED_JOBS = frozenset({
 	"tests-hooks-and-orchestrator",
 	"tests-heal-plan-and-validation",
@@ -176,7 +188,7 @@ class AggregateJobWiringTest(unittest.TestCase):
 			with self.subTest(job=job_id):
 				if job_id in MAIN_DELTA_GATED_JOBS:
 					self.assertEqual(jobs[job_id]["needs"], MAIN_DELTA_JOB_ID)
-					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_GATED_IF)
+					self.assertEqual(jobs[job_id]["if"], _main_delta_gated_if(job_id))
 				elif job_id == MAIN_DELTA_SHARDS_JOB_ID:
 					self.assertEqual(jobs[job_id]["needs"], MAIN_DELTA_JOB_ID)
 					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_SHARDS_JOB_IF)
@@ -238,7 +250,7 @@ class FinalCiFailedJobTest(unittest.TestCase):
 					# Docs-only and sync-quick final CI also skip them;
 					# tests/test_ci_docs_only_final_ci.py and
 					# tests/test_ci_sync_quick.py pin those gates.
-					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_GATED_IF)
+					self.assertEqual(jobs[job_id]["if"], _main_delta_gated_if(job_id))
 
 
 class SystemPythonJobTest(unittest.TestCase):
