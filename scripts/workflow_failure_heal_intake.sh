@@ -796,6 +796,24 @@ fi
 if [ "${SOURCE_KIND}" = "unblock_harness" ] && [ "${REPORT_AUTH}" != "verified" ]; then
 	_report_auth_reject "unblock_harness_identity_required"
 fi
+# A pipeline_stall report (#10796 kind 7, #11201) names no escalation label and
+# no failed run either, so binding has no label or run proof for it: it needs a
+# verified identity (bound to the consumer's orchestrate_poll.yml run)
+# whatever WORKFLOW_HEAL_REQUIRE_REPORT_AUTH says. `reconstructed` is accepted
+# to match bind_report_claims in scripts/workflow_failure_heal.py; the recovery
+# scan reconstructs only autofix_failure reports today, so it does not occur.
+# The verified reporter run id scopes the heal below; a malformed one is not a
+# rejection here, the scope step skips with a logged reason instead.
+PIPELINE_STALL_REPORTER_RUN_ID=""
+if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+	if [ "${REPORT_AUTH}" != "verified" ] && [ "${REPORT_AUTH}" != "reconstructed" ]; then
+		_report_auth_reject "pipeline_stall_identity_required"
+	fi
+	if [ "${REPORT_AUTH}" = "verified" ]; then
+		PIPELINE_STALL_REPORTER_RUN_ID="$(jq -r '.claims.run_id // ""' "${VERIFY_FILE}" 2>/dev/null || echo "")"
+		[[ "${PIPELINE_STALL_REPORTER_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]] || PIPELINE_STALL_REPORTER_RUN_ID=""
+	fi
+fi
 # An alert_triage report (#9394 phase 2) comes only from this repository's own
 # alert-triage.yml run: the source must be this repository and the report must
 # carry a verified OIDC identity (verify-report-identity binds it to
@@ -1146,6 +1164,7 @@ _heal_report_claimed_no_runs()
 		&& [ -z "${ENGINE_REPORTER_RUN_REF:-}" ] \
 		&& [ -z "${RELEASE_BLOCKER_REPORTER_RUN_REF:-}" ] \
 		&& [ -z "${ALERT_TRIAGE_SCOPE_PATH:-}" ] \
+		&& [ -z "${PIPELINE_STALL_SCOPE_RUN_REF:-}" ] \
 		&& [ "${HEAL_SCOPE_RECOVERY_ACTIVE:-}" != "true" ] \
 		&& [ "$(jq -r '(.run_refs // []) | if type == "array" then length else -1 end' "${PAYLOAD_FILE}" 2>/dev/null || echo unknown)" = "0" ] \
 		&& [ "$(jq -r '(.run_refs // []) | if type == "array" then length else -1 end' "${PAYLOAD_RAW_FILE}" 2>/dev/null || echo unknown)" = "0" ]
@@ -2423,6 +2442,14 @@ elif [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 	FIRST_WORKFLOW_NAME="unblock-harness"
 	FIRST_FAILING_STEP="item:${SOURCE_REPO}#${ISSUE_NUMBER:-none}"
 	SIGNATURE="unblock-harness:${UNBLOCK_HARNESS_CHANGE_SHA}"
+elif [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+	# A pipeline watchdog stall report (#10796 kind 7, #11201): one heal issue
+	# per watchdog kind, reason and phase, across every repository and item.
+	# The values were validated by validate-payload (tokens only); the FP is
+	# replaced below by the payload's pipeline_stall_fingerprint.
+	FIRST_WORKFLOW_NAME="pipeline-watchdog"
+	FIRST_FAILING_STEP="stall:$(_pf '.stall_kind // ""'):$(_pf '.stall_reason // ""'):$(_pf '.stall_phase // ""')"
+	SIGNATURE="pipeline-stall:$(_pf '.pipeline_stall_fingerprint // ""')"
 elif [ "${SOURCE_KIND}" = "release_blocker" ] && [ "${READ_JOB_LOG_COUNT}" -eq 0 ]; then
 	# A release-health blocker without a readable failed gate log (D2 of the
 	# stuck-states P4 plan): key on the producer and the validated reason only.
@@ -2505,6 +2532,18 @@ if [ "${SOURCE_KIND}" = "validation_failure" ]; then
 		FP="${VALIDATION_ROUTE_FP}"
 	else
 		VALIDATION_ROUTE_FP="${FP}"
+	fi
+fi
+if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+	# #11201: dedup on the normalised payload's pipeline_stall_fingerprint
+	# (sha256 over kind, reason and phase; no repository, no item), so one
+	# root cause maps to one heal issue across all consumers.
+	PIPELINE_STALL_PAYLOAD_FP="$(_pf '.pipeline_stall_fingerprint // ""')"
+	if [[ "${PIPELINE_STALL_PAYLOAD_FP}" =~ ^[0-9a-f]{64}$ ]]; then
+		FP="${PIPELINE_STALL_PAYLOAD_FP}"
+		log "pipeline_stall_fp outcome=payload fp=${FP}"
+	else
+		log "warn pipeline_stall_fp_missing generic=${FP}"
 	fi
 fi
 log "fingerprint fp=${FP} workflow=${FIRST_WORKFLOW_NAME} step=${FIRST_FAILING_STEP:-none} runs=${SUMMARY_COUNT}"
@@ -3474,6 +3513,26 @@ if [ "${SOURCE_KIND}" = "alert_triage" ]; then
 	fi
 fi
 
+# A pipeline_stall report (#10796 kind 7, #11201) names no failed run either.
+# Its scope is the verified reporting run of the consumer's orchestrate_poll.yml
+# (from the OIDC claims, never from the payload) plus a fixed list of the
+# watchdog-owned paths; neither the report nor the diagnosis can widen it.
+# Without a verified run id the report stays run-less and is skipped before
+# the diagnosis below.
+PIPELINE_STALL_SCOPE_RUN_REF=""
+PIPELINE_STALL_SCOPE_PATHS_JSON='["scripts/orchestrate_poll_process.sh","scripts/pipeline_watchdog.py",".github/workflows/orchestrate_poll.yml","scripts/unblock_judge.sh","scripts/unblock_ledger.py",".github/workflows/unblock_judge.yml"]'
+if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+	if [[ "${PIPELINE_STALL_REPORTER_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		PIPELINE_STALL_SCOPE_RUN_REF="${SOURCE_REPO}:${PIPELINE_STALL_REPORTER_RUN_ID}"
+		# Same freeze inputs as alert_triage above, so the freeze program is unchanged.
+		ENGINE_SCOPE_RUNS_JSON="$(jq -cn --arg r "${PIPELINE_STALL_SCOPE_RUN_REF}" '[$r]')"
+		ENGINE_SCOPE_PATHS_JSON="${PIPELINE_STALL_SCOPE_PATHS_JSON}"
+		log "pipeline_stall_scope outcome=resolved run=${PIPELINE_STALL_SCOPE_RUN_REF} fp=${FP}"
+	else
+		log "pipeline_stall_scope outcome=unresolved fp=${FP}"
+	fi
+fi
+
 # An engine_fallback report whose reporting run is absent or did not bind
 # names no run, so it can never get a heal scope. With the creation gate on,
 # every classification then ends without an issue: the scope guards skip it
@@ -3489,6 +3548,12 @@ fi
 # Same pre-diagnosis skip for an alert_triage report without a resolvable
 # workflow path (#9394 phase 2): it can never get a heal scope either.
 if [ "${SOURCE_KIND}" = "alert_triage" ] && _heal_intake_scope_guard_is_on && _heal_report_claimed_no_runs; then
+	CLASSIFICATION="none"
+	_heal_skip_scope_unavailable pre_diagnosis
+fi
+# Same pre-diagnosis skip for a pipeline_stall report without a verified
+# reporting run (#11201): it can never get a heal scope either.
+if [ "${SOURCE_KIND}" = "pipeline_stall" ] && _heal_intake_scope_guard_is_on && _heal_report_claimed_no_runs; then
 	CLASSIFICATION="none"
 	_heal_skip_scope_unavailable pre_diagnosis
 fi
@@ -4699,6 +4764,11 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "URL: ${ISSUE_URL}"
 		echo "The consumer's unblock judge found this item's block harness-owned; the item has no escalation label."
 		echo "Other labels: $(_pf '.labels | join(", ")')"
+	elif [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+		# #11201: tokens only (validated by validate-payload); no item title or label.
+		echo "Pipeline watchdog stall report: $(_pf '.item_kind // "item"') #${ISSUE_NUMBER:-none} in ${SOURCE_REPO}"
+		echo "Watchdog kind $(_pf '.stall_kind // ""'), reason $(_pf '.stall_reason // ""'), phase $(_pf '.stall_phase // ""'), route attempts $(_pf '.stall_attempts // 0')"
+		[ -z "${PIPELINE_STALL_SCOPE_RUN_REF}" ] || echo "Reporting run (verified): https://github.com/${SOURCE_REPO}/actions/runs/${PIPELINE_STALL_REPORTER_RUN_ID}"
 	elif [ -n "${ISSUE_NUMBER}" ]; then
 		echo "Escalated ${SOURCE_KIND}: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
 		echo "URL: ${ISSUE_URL}"
@@ -4726,7 +4796,7 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo
 	fi
 	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ] \
-		|| [ "${SOURCE_KIND}" = "unblock_harness" ]; then
+		|| [ "${SOURCE_KIND}" = "unblock_harness" ] || [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
 		echo "--- Failure evidence from the reporting run (UNTRUSTED) ---"
 		cat "${FAILURE_EVIDENCE_FILE}" 2>/dev/null || true
 		echo
@@ -4861,6 +4931,22 @@ fi
 
 CLASSIFICATION="$(python3 "${HEAL_PY}" parse-classification --diagnosis-file "${DIAG_FILE}" 2>/dev/null || echo "inconclusive")"
 log "classification=${CLASSIFICATION} source=${SOURCE_LABEL} fp=${FP} gen=${GEN}"
+
+# A pipeline watchdog stall report (#10796 kind 7, #11201) is always filed as
+# `inconclusive`: the watchdog saw an item stop moving after its routes ran out,
+# not a failed run, so the cause is unknown until someone reads the history.
+# This runs before the already-fixed and transient handling, so neither can
+# suppress the issue; the diagnosis text is kept for the follow-up.
+if [ "${SOURCE_KIND}" = "pipeline_stall" ] && [ "${CLASSIFICATION}" != "inconclusive" ]; then
+	log "classification_remapped from=${CLASSIFICATION} to=inconclusive reason=pipeline_stall source=${SOURCE_LABEL} fp=${FP} gen=${GEN}"
+	PIPELINE_STALL_DIAG_CLASSIFICATION="${CLASSIFICATION}"
+	CLASSIFICATION="inconclusive"
+	{
+		echo "> **Heal intake note:** the diagnosis below classified this pipeline watchdog stall as \`${PIPELINE_STALL_DIAG_CLASSIFICATION}\`. A stall report carries no failed run, so it is always filed as \`inconclusive\`. Confirm the cause from the route history and the watchdog lines before planning a fix."
+		echo
+		cat "${DIAG_FILE}"
+	} > "${DIAG_FILE}.tmp" && mv "${DIAG_FILE}.tmp" "${DIAG_FILE}"
+fi
 
 # An `already-fixed` answer suppresses the issue, so it has to be checkable:
 # the `## Fixed by` section must cite a commit that landed on the branch after

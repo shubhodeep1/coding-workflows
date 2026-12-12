@@ -3747,9 +3747,9 @@ def test_intake_report_without_runs_skips_quietly_instead_of_paging(tmp_path: Pa
 		assert "skip reason=scope_marker_unresolved" not in result.stdout
 	# A report that named a run still pages: there the unresolved scope is a fault.
 	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
-	# Five call sites: the engine_fallback, alert_triage and release_blocker
-	# pre-diagnosis skips, the marker guard and the creation gate.
-	assert intake.count("_heal_report_claimed_no_runs; then") == 5
+	# Six call sites: the engine_fallback, alert_triage, pipeline_stall (#11201)
+	# and release_blocker pre-diagnosis skips, the marker guard and the creation gate.
+	assert intake.count("_heal_report_claimed_no_runs; then") == 6
 	# Claimed runs that validate-payload drops (here a foreign repository) still
 	# page: the raw report named runs, so the missing scope is a fault.
 	tg_log = tmp_path / "tg-dropped.log"
@@ -9860,7 +9860,11 @@ def test_heal_scope_recovery_scan_workflow_wiring() -> None:
 	assert any(step.get("run", "").strip().endswith("bash scripts/workflow_failure_heal_recovery_scan.sh") for step in scan["steps"])
 	intake_script = INTAKE_SCRIPT.read_text(encoding="utf-8")
 	# reconstructed is accepted only by recovery and needs a schedule event.
-	assert intake_script.count('"${REPORT_AUTH}" != "reconstructed"') == 1
+	# The second site is the pipeline_stall identity gate (#11201), which only
+	# lets a reconstructed report through to match bind_report_claims.
+	assert intake_script.count('"${REPORT_AUTH}" != "reconstructed"') == 2
+	assert intake_script.count('if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then\n\tif [ "${REPORT_AUTH}" != "verified" ] && [ "${REPORT_AUTH}" != "reconstructed" ]; then') == 1
+	assert intake_script.count('log "heal_scope_recovery outcome=skip reason=report_unauthenticated') == 1
 	assert '[ "${GITHUB_EVENT_NAME:-}" != "schedule" ]' in intake_script
 
 
@@ -16223,3 +16227,69 @@ def test_pipeline_stall_binding_requires_a_verified_reporter() -> None:
 	assert heal.bind_report_claims(normalized, issue_json=pr_item, trusted_excerpts=True)["ok"] is True
 	assert heal.bind_report_claims(normalized, issue_json={"number": 909}, trusted_excerpts=True)["reason"] == "kind_mismatch"
 	assert heal.bind_report_claims(normalized, issue_json={"number": 12}, trusted_excerpts=True)["reason"] == "issue_not_found"
+
+
+# --- issue #11201: the heal intake's `pipeline_stall` arm -------------------------
+
+def _stall_intake_identity(tmp: Path, repository: str = CONSUMER_REPO) -> dict[str, str]:
+	# The intake files this kind only with a verified orchestrate_poll.yml identity.
+	token_file, jwks_file, _ = _fresh_identity(tmp, repository=repository, job_workflow_ref=f"{SELF_REPO}/.github/workflows/orchestrate_poll.yml@refs/heads/stable")
+	return _identity_env(token_file, jwks_file)
+
+
+def _stall_intake_payload(repo: str = CONSUMER_REPO, item: int = 909) -> dict:
+	return _stall_payload(repo=repo, item=item, reporter_run={"run_id": _ID_RUN_ID, "run_attempt": "1"})
+
+
+def test_intake_pipeline_stall_files_once_and_dedups_across_repositories() -> None:
+	fp = heal.pipeline_stall_fingerprint(3, "automerge_behind", "none")
+	with tempfile.TemporaryDirectory(prefix="heal-stall-") as tmp_name:
+		result, state_after, prompt = _run_intake(_stall_intake_payload(), _intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=_stall_intake_identity(Path(tmp_name)))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"report_auth=verified reason=bound source={CONSUMER_REPO}" in result.stdout
+	assert f"pipeline_stall_fp outcome=payload fp={fp}" in result.stdout
+	assert f"fingerprint fp={fp} workflow=pipeline-watchdog step=stall:3:automerge_behind:none" in result.stdout
+	assert f"pipeline_stall_scope outcome=resolved run={CONSUMER_REPO}:{_ID_RUN_ID} fp={fp}" in result.stdout
+	assert f"classification_remapped from=workflow-defect to=inconclusive reason=pipeline_stall source={CONSUMER_REPO}#909 fp={fp}" in result.stdout
+	# The model sees the stall tokens, never an escalation label line.
+	assert f"Pipeline watchdog stall report: pr #909 in {CONSUMER_REPO}" in prompt
+	assert "Escalation label:" not in prompt and "PIPELINE_WATCHDOG_ROUTE item=909 kind=3" in prompt
+	# Exactly one issue is composed (this fixture's scope guard creates none), filed as inconclusive.
+	composed = _composed_issues(state_after)
+	assert len(composed) == 1
+	assert "inconclusive" in composed[0]["body"] and "always filed as `inconclusive`" in composed[0]["body"]
+	# Another repository's stall with the same kind, reason and phase, on another
+	# item, lands on that issue as an occurrence.
+	state = _intake_state(heal_issues=[_heal_issue(31, state="open", fp=fp)])
+	with tempfile.TemporaryDirectory(prefix="heal-stall-dup-") as tmp_name:
+		result, state_after, _ = _run_intake(_stall_intake_payload(repo=SELF_REPO, item=12), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+			extra_env=_stall_intake_identity(Path(tmp_name), repository=SELF_REPO))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"fingerprint fp={fp} workflow=pipeline-watchdog" in result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	assert "issues_created" not in state_after
+	occurrence = [c for c in state_after["comments_posted"] if c["path"] == f"repos/{SELF_REPO}/issues/31/comments"]
+	assert occurrence and f"{heal.MARKER_PREFIX}occurrence" in occurrence[0]["body"]
+
+
+def test_intake_pipeline_stall_requires_a_verified_identity() -> None:
+	# No label or run proof binds this kind, so an unauthenticated report is
+	# refused before binding, even with WORKFLOW_HEAL_REQUIRE_REPORT_AUTH off.
+	result, state_after, _ = _run_intake(_stall_intake_payload(), _intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "report_auth=rejected reason=pipeline_stall_identity_required" in result.stdout
+	assert "reason=bound" not in result.stdout
+	assert _api_writes(state_after) == []
+
+
+def test_intake_pipeline_stall_arm_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	gate = text.index('if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then\n\tif [ "${REPORT_AUTH}" != "verified" ] && [ "${REPORT_AUTH}" != "reconstructed" ]; then')
+	assert gate < text.index('_report_auth_reject "pipeline_stall_identity_required"', gate) < text.index("# --- Claim binding (issue #6559)")
+	assert '&& [ -z "${PIPELINE_STALL_SCOPE_RUN_REF:-}" ] \\' in text
+	assert 'if [ "${SOURCE_KIND}" = "pipeline_stall" ] && _heal_intake_scope_guard_is_on && _heal_report_claimed_no_runs; then' in text
+	remap = text.index("reason=pipeline_stall source=")
+	assert text.index("parse-classification --diagnosis-file") < remap < text.index('if [ "${CLASSIFICATION}" = "already-fixed" ]; then')
+	for path in ("scripts/orchestrate_poll_process.sh", "scripts/pipeline_watchdog.py", ".github/workflows/orchestrate_poll.yml",
+			"scripts/unblock_judge.sh", "scripts/unblock_ledger.py", ".github/workflows/unblock_judge.yml"):
+		assert f'"{path}"' in text and (REPO_ROOT / path).is_file()

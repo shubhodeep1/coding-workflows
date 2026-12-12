@@ -9728,3 +9728,22 @@ def test_heal_release_wait_ended_or_untrusted_keeps_todays_judge(tmp_path: Path,
 	assert "op=heal_release_wait" not in result.stdout
 	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
 	assert state.get("event_reads", []) == []
+
+
+def test_unblock_workflow_forwards_the_pipeline_watchdog_switches() -> None:
+	# #11201: the judge's watchdog-stall marker check (op=watchdog_marker) reads
+	# these switches, so the repository's values must reach scripts/unblock_judge.sh.
+	import yaml
+
+	text = (ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8")
+	reusable = yaml.safe_load(text)
+	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
+	env = steps["Judge the blocked item"]["env"]
+	assert env["PIPELINE_WATCHDOG_ENABLED"] == "${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}"
+	assert env["PIPELINE_WATCHDOG_DRY_RUN"] == "${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}"
+	assert env["PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS"] == "${{ vars.PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS || '24' }}"
+	# The workflow defaults match the script defaults.
+	script = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	for default in ("${PIPELINE_WATCHDOG_ENABLED:-true}", "${PIPELINE_WATCHDOG_DRY_RUN:-false}", "${PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS:-24}"):
+		assert default in script
+	assert len(text.encode("utf-8")) < 480_000

@@ -675,7 +675,7 @@ def test_poller_round3_guards() -> None:
 	assert "comments(last: 30) { totalCount nodes" in body and "comments_total: (.value.comments.totalCount // 0)" in body
 	assert "UNLABELED_EVENT" in body and 'removed: ((.__typename // "") == "UnlabeledEvent")' in body
 	assert 'pw_record_outcome="deferred"' in body and 'skip reason=phase_moved' in body
-	assert body.index('"repos/${GITHUB_REPOSITORY}/issues/${item}/labels"') < body.index('--add-label "${label}"')
+	assert body.index('"repos/${GITHUB_REPOSITORY}/issues/${item}" --jq') < body.index('--add-label "${label}"')
 	assert '((.value.outcome // "") != "abandoned")' in body and '"${retry_count:-0}"' in body
 	assert 'unblock_trusted_login >/dev/null 2>&1 || true' in body
 	ladder = _function(text, "pipeline_watchdog_ladder_heal")
@@ -890,3 +890,36 @@ def test_detail_slots_rotate_across_ticks() -> None:
 	again = json.loads(subprocess.run(["jq", "-c", "--argjson", "max", "10", "--arg", "since", "", program],
 		input=json.dumps(shuffled + [items[0], items[0]]), capture_output=True, text=True, check=True).stdout)
 	assert len(again) == 10 == len(set(again)) and again[:5] == [1, 2, 3, 4, 5]
+
+
+# --- follow-up cleanups (#11201) ------------------------------------------------------
+
+def test_watchdog_followup_cleanups(tmp_path: Path) -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	# The enrolled-since lookup carries no `{m,n}` interval, which mawk lacks.
+	since = _function(text, "_pipeline_watchdog_enrolled_since")
+	assert "{1,12}" not in since and "$2 ~ /^[0-9]+$/ && length($2) <= 12" in since
+	# Same accepted set under every awk on the runner: 1-12 digits only.
+	program = "$1 == n && $2 ~ /^[0-9]+$/ && length($2) <= 12 { print $2; exit }"
+	rows = tmp_path / "since.txt"
+	rows.write_text("5 123456789012\n6 1234567890123\n7 12a\n8 1797084483\n", encoding="utf-8")
+	for awk in ("awk", "mawk", "gawk"):
+		if subprocess.run(["sh", "-c", f"command -v {awk}"], capture_output=True, check=False).returncode != 0:
+			continue
+		found = {n: subprocess.run([awk, "-v", f"n={n}", program, str(rows)], capture_output=True, text=True, check=True).stdout.strip()
+			for n in ("5", "6", "7", "8")}
+		assert found == {"5": "123456789012", "6": "", "7": "", "8": "1797084483"}, awk
+	# The ladder's abandoned branch no longer names the (transient) missing helper.
+	ladder = _function(text, "pipeline_watchdog_ladder_heal")
+	assert "Heal off, helper missing" not in ladder and "# Heal off or a refused destination" in ladder
+	body = _function(text, "run_pipeline_watchdog")
+	# The add_failure_label pre-write read carries the item state and skips a closed item.
+	label_arm = body[body.index("      add_failure_label)"):body.index("      heal_report)")]
+	assert label_arm.count('state: (.state // "")') == 2
+	assert "/issues/${item}/labels" not in label_arm
+	closed = label_arm.index('outcome="skip reason=item_closed"')
+	assert label_arm.index("reason=labels_unreadable") < closed < label_arm.index('--add-label "${label}"')
+	# The update-branch (BEHIND) route passes the stall age, so the merge-lease hold applies.
+	update_arm = body[body.index("      update_branch)"):body.index("      add_failure_label)")]
+	assert '_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)"' in update_arm
+	assert '_stall_pr_ai_hold_reason "${pr_json}" ""' not in update_arm
