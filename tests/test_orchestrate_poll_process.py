@@ -24895,7 +24895,11 @@ def test_judge_resume_reset_recovery_resets_capped_integration_counter():
 
 
 def test_judge_resume_reset_recovery_refuses_second_counter_reset_same_round():
-	state = _integration_failed_state(recovery_count=2, integration_sync_counter_reset_round="r1")
+	# Seed a different last error so the cap assertion below can only pass when
+	# the lifetime cap actually fires again after the refused reset.
+	state = _integration_failed_state(
+		recovery_count=2, integration_sync_counter_reset_round="r1", integration_sync_last_error="seeded prior error",
+	)
 	result = _run_jrisc_tick(state, [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
 	output = result["stdout"] + result["stderr"]
 	latest = result["latest_state"]
@@ -24954,6 +24958,52 @@ def test_judge_resume_counter_reset_refuses_forged_round_marker():
 	garbled_output = garbled["stdout"] + garbled["stderr"]
 	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=none outcome=refused_ambiguous reason=bad_state" in garbled_output
 	assert garbled["latest_state"]["integration_conflict_total_dispatches"] == 10
+
+
+def _run_jrisc_helper(state: dict, comments: list, *, login: str = "workflow-owner") -> tuple[str, dict]:
+	"""Run judge_resume_reset_integration_sync_counter alone against stub inputs."""
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	with tempfile.TemporaryDirectory() as tmp:
+		state_path = Path(tmp) / "state.json"
+		state_path.write_text(json.dumps(state), encoding="utf-8")
+		script = (
+			"set -euo pipefail\n"
+			"judge_resume_reset_integration_sync_counter() {" + body + "\n}\n"
+			"judge_resume_reset_integration_sync_counter\n"
+			"printf 'SUMMARY=%s\\n' \"${JRISC_SUMMARY}\"\n"
+		)
+		env = {
+			**os.environ, "STATE_FILE": str(state_path), "COMMENTS": json.dumps(comments),
+			"UNBLOCK_TRUSTED_LOGIN": login, "TRACKING_NUM": "192",
+		}
+		proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+		assert proc.returncode == 0, proc.stderr
+		return proc.stdout, json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def test_judge_resume_counter_reset_human_on_pipeline_login_falls_back_to_comment_id():
+	# A human OWNER whose personal PAT is the pipeline login resumes by hand with
+	# no unblock round marker on the issue: the reset is keyed by the comment id.
+	resume = {"id": 41, "body": "/judge_resume --reset-recovery", "user": {"login": "workflow-owner", "type": "User"}, "author_association": "OWNER"}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [resume])
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c41 outcome=reset previous_total=10" in out, out
+	assert state["integration_conflict_total_dispatches"] == 0
+	assert state["integration_sync_counter_reset_round"] == "c41"
+
+	# With a trusted round marker before it, the round marker still wins.
+	marker = {**_jrisc_round_marker(3, login="workflow-owner"), "id": 40}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [marker, resume])
+	assert "round=r3 outcome=reset" in out, out
+	assert state["integration_sync_counter_reset_round"] == "r3"
+
+	# A bot-typed resume from the pipeline login without a marker still fails closed.
+	bot_resume = {**resume, "user": {"login": "workflow-owner", "type": "Bot"}}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [bot_resume])
+	assert "outcome=refused_ambiguous reason=no_round_marker previous_total=10" in out, out
+	assert "SUMMARY=integration sync counter: refused (ambiguous round; no_round_marker)" in out
+	assert state["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in state
 
 
 def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
