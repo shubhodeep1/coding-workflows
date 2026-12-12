@@ -24803,6 +24803,162 @@ def test_judge_resume_unknown_flags_preserve_counters():
 	assert "judge_stall_cycles: preserved (5); recovery_count: preserved (4)" in result["stdout"]
 
 
+
+# ---------------------------------------------------------------------------
+# Issue #10912 (project #10453): /judge_resume --reset-recovery / --force also
+# reset the integration resolver's lifetime dispatch cap when the project
+# failed on it, behind the JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED off
+# switch. CI calls every test as func(), so cases loop inside the tests.
+# ---------------------------------------------------------------------------
+_JR_CAP_RESET_TEXT = "integration_conflict_total_dispatches: reset (10 -> 0)"
+
+
+def _judge_resume_cap_state(last_error: str = "lifetime dispatch cap (10) reached") -> dict:
+	state = _base_state(status="failed")
+	state.update(
+		judge_stall_cycles=4,
+		recovery_count=2,
+		integration_sync_status="failed",
+		integration_sync_last_error=last_error,
+		integration_conflict_total_dispatches=10,
+		integration_conflict_unresolved_ticks=3,
+		integration_conflict_dispatch_count=4,
+		integration_conflict_dispatch_ts=1796700000,
+	)
+	return state
+
+
+def _judge_resume_state_after_resume(result: dict) -> dict:
+	# The first state the resume posted (the seeded state is still "failed");
+	# later processing in the same tick may move the integration fields.
+	tracking_comments = result["issues"]["192"]["comments"]
+	for raw in _extract_state_payloads(tracking_comments):
+		try:
+			payload = json.loads(raw)
+		except json.JSONDecodeError:
+			continue
+		if payload.get("status") == "in_progress":
+			return payload
+	raise AssertionError("no state comment posted by /judge_resume")
+
+
+def _run_judge_resume_cap(command: str, env_overrides: dict | None = None, last_error: str | None = None) -> dict:
+	state = _judge_resume_cap_state() if last_error is None else _judge_resume_cap_state(last_error)
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]},
+		tracking_comments=[command],
+		env_overrides=env_overrides,
+	)
+
+
+def _assert_judge_resume_cap_reset(result: dict, case_id: str) -> None:
+	resumed = _judge_resume_state_after_resume(result)
+	assert resumed["integration_conflict_total_dispatches"] == 0, case_id
+	assert resumed["integration_conflict_unresolved_ticks"] == 0, case_id
+	assert resumed["integration_sync_status"] == "conflict", case_id
+	# The capped episode's resolver cooldown is cleared; the backoff
+	# multiplier (dispatch_count) is kept.
+	assert resumed["integration_conflict_dispatch_ts"] == 0, case_id
+	assert resumed["integration_conflict_dispatch_count"] == 4, case_id
+	assert resumed["recovery_count"] == 0, case_id
+	# The cap and its record are left alone; the cap still applies.
+	assert resumed["integration_sync_last_error"] == "lifetime dispatch cap (10) reached", case_id
+	assert _JR_CAP_RESET_TEXT in result["stdout"], case_id
+	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" in result["stdout"], case_id
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any(
+		"Counter handling: " in body and _JR_CAP_RESET_TEXT in body for body in tracking_bodies
+	), case_id
+
+
+def _assert_judge_resume_cap_kept(result: dict, case_id: str) -> dict:
+	resumed = _judge_resume_state_after_resume(result)
+	assert resumed["integration_conflict_total_dispatches"] == 10, case_id
+	assert resumed["integration_conflict_unresolved_ticks"] == 3, case_id
+	assert resumed["integration_sync_status"] == "failed", case_id
+	assert resumed["integration_conflict_dispatch_ts"] == 1796700000, case_id
+	assert "integration_conflict_total_dispatches: reset" not in result["stdout"], case_id
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert not any("integration_conflict_total_dispatches: reset" in body for body in tracking_bodies), case_id
+	return resumed
+
+
+def test_judge_resume_reset_recovery_clears_integration_lifetime_cap():
+	for case_id, env_overrides in (
+		("unset", None),
+		("empty", {"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": ""}),
+		("upper_true", {"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": "TRUE"}),
+	):
+		result = _run_judge_resume_cap("/judge_resume --reset-recovery", env_overrides)
+		_assert_judge_resume_cap_reset(result, case_id)
+		resumed = _judge_resume_state_after_resume(result)
+		assert resumed["judge_stall_cycles"] == 4, case_id
+
+
+def test_judge_resume_force_clears_integration_lifetime_cap():
+	result = _run_judge_resume_cap("/judge_resume --force")
+	_assert_judge_resume_cap_reset(result, "force")
+	assert _judge_resume_state_after_resume(result)["judge_stall_cycles"] == 0
+
+
+def test_judge_resume_integration_cap_reset_disabled_keeps_counters():
+	invalid_values = ("bogus", "tr ue", "   ")
+	for value in ("false", "FALSE") + invalid_values:
+		result = _run_judge_resume_cap(
+			"/judge_resume --reset-recovery",
+			{"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": value},
+		)
+		resumed = _assert_judge_resume_cap_kept(result, value)
+		# Existing --reset-recovery behaviour is unchanged.
+		assert resumed["recovery_count"] == 0, value
+		assert "recovery_count: reset (2 -> 0)" in result["stdout"], value
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=disabled" in result["stdout"], value
+		warning = f"::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='{value}' is not true or false; treating it as off."
+		combined_log = result["stdout"] + result["stderr"]
+		if value in invalid_values:
+			assert warning in combined_log, value
+		else:
+			assert "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED" not in combined_log, value
+
+
+def test_judge_resume_without_reset_flag_keeps_integration_cap():
+	for command in ("/judge_resume", "/judge_resume --reset-stall"):
+		result = _run_judge_resume_cap(command)
+		_assert_judge_resume_cap_kept(result, command)
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"], command
+	# A failure that is not the lifetime cap is not touched by --reset-recovery.
+	result = _run_judge_resume_cap(
+		"/judge_resume --reset-recovery", last_error="judge escalation failed: no verdict",
+	)
+	resumed = _assert_judge_resume_cap_kept(result, "no_cap")
+	assert resumed["recovery_count"] == 0
+	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"]
+
+
+def test_judge_resume_integration_cap_reset_switch_wired():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert 'JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"' in poller
+	assert "_judge_resume_integration_cap_reset_enabled() {" in poller
+	assert 'startswith("lifetime dispatch cap (")' in poller
+	# A failed local state write ends the tick with the project still failed:
+	# no state comment, no in_progress fall-through (only the success branch).
+	handler = poller.split('if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then', 1)[1]
+	failed_branch, success_branch = handler.split("\n      else\n", 1)
+	assert "continue" in failed_branch and "post_state_comment" not in failed_branch
+	assert "PROJECT_STATUS=" not in failed_branch
+	assert 'PROJECT_STATUS="in_progress"\n      fi\n    fi\n  fi\n' in success_branch
+	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	line = "JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}"
+	park_line = "INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}"
+	assert workflow.count(line) == workflow.count(park_line) == 2
+	# Each switch line sits in the same env block as the park switch.
+	for block in workflow.split(park_line)[1:]:
+		assert line in block.split("run:", 1)[0]
+
+
 def test_judge_resume_ignored_for_validation_failed_project():
 	state = _base_state(status="failed")
 	state["judge_stall_cycles"] = 10
