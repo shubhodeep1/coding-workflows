@@ -81,7 +81,13 @@ printf '%s\\n' "$1" >> "${SLEEP_LOG}"
 """
 
 
-def _comment(cid: int, login: str, created_at: str, body: str = MARKER + "\nClarification required\n") -> dict:
+QUESTIONS_TEXT = "**Q1: x**\n- **A** -- y (RECOMMENDED)\n"
+# The body this step posts for QUESTIONS_TEXT (GitHub returns it without the
+# trailing newline that `$(cat ...)` strips).
+OWN_BODY = MARKER + "\nClarification required\n\n" + QUESTIONS_TEXT + "\nReply with:\n/answer"
+
+
+def _comment(cid: int, login: str, created_at: str, body: str = OWN_BODY) -> dict:
 	return {"id": cid, "body": body, "created_at": created_at, "updated_at": created_at, "user": {"login": login}}
 
 
@@ -108,7 +114,7 @@ def _run(
 	runtime = tmp_path / "runtime"
 	runtime.mkdir()
 	questions = tmp_path / "questions.txt"
-	questions.write_text("**Q1: x**\n- **A** -- y (RECOMMENDED)\n")
+	questions.write_text(QUESTIONS_TEXT)
 	list_file = tmp_path / "comments.json"
 	list_file.write_text(json.dumps(comments or []))
 	list_file_after = tmp_path / "comments_after.json"
@@ -215,6 +221,27 @@ def test_marker_comment_by_another_login_is_not_recovered(tmp_path: Path) -> Non
 	assert len(res["lists"]) == 2 and len(res["users"]) == 1
 	assert _clarify_post_lines(res["stdout"]) == ["CLARIFY_POST outcome=retried wait_secs=0 comment_id=505"]
 	assert res["output"] == "comment_id=505\n"
+
+
+def test_our_marker_comment_with_other_questions_is_not_recovered(tmp_path: Path) -> None:
+	# An overlapping clarify run's comment (same login, other questions) is not ours.
+	other = OWN_BODY.replace("**Q1: x**", "**Q1: something else**")
+	comments = [_comment(12, OUR_LOGIN, IN_WINDOW, body=other)]
+	res = _run(tmp_path, post_results="fail,616", comments=comments)
+	assert res["rc"] == 0, res["log"]
+	assert len(res["posts"]) == 2
+	assert res["users"] == [], "no /user call without a matching candidate"
+	assert _clarify_post_lines(res["stdout"]) == ["CLARIFY_POST outcome=retried wait_secs=0 comment_id=616"]
+	assert res["output"] == "comment_id=616\n"
+
+
+def test_our_comment_with_crlf_and_trailing_text_is_recovered(tmp_path: Path) -> None:
+	body = OWN_BODY.replace("\n", "\r\n") + "\r\n\r\n<!-- trailer -->"
+	comments = [_comment(13, OUR_LOGIN, IN_WINDOW, body=body)]
+	res = _run(tmp_path, post_results="fail,626", comments=comments)
+	assert res["rc"] == 0, res["log"]
+	assert len(res["posts"]) == 1
+	assert _clarify_post_lines(res["stdout"]) == ["CLARIFY_POST outcome=recovered comment_id=13"]
 
 
 def test_our_marker_comment_before_window_is_not_recovered(tmp_path: Path) -> None:

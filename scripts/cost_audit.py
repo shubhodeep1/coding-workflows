@@ -1001,7 +1001,10 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
                 out["semble_targets"][target]["runtime_fallbacks"] += 1
             semble_reason_class = _fallback_reason_class(line)
             _bump_fallback_reason(out["semble_fallback_reasons"], semble_reason_class)
-            if semble_reason_class != "disabled":
+            # semble_query_block reports a switched-off Semble as
+            # `reason=binary-unavailable cause=disabled` (scripts/semble_helpers.sh,
+            # issue #11163), so the additive cause= field also marks it disabled.
+            if semble_reason_class != "disabled" and _extract_log_field(line, "cause") != "disabled":
                 out["semble_fallbacks_excluding_disabled"] += 1
         elif validated_mcp_event == ("SERENA", "query"):
             target = _extract_log_field(line, "target") or "unknown"

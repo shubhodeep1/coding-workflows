@@ -2411,7 +2411,10 @@ jobs:
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
           # Issue #11164: the step start bounds the post-failure comment lookup below.
-          CLARIFY_POST_STEP_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # Started 10 s early so runner-vs-GitHub clock skew cannot push a
+          # comment that landed outside the window (the body match below still
+          # excludes other comments).
+          CLARIFY_POST_STEP_STARTED_AT="$(date -u -d '-10 seconds' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
           # Labels already set by "Set clarification phase label" step above.
           # After a human /reclarify the human answers: the trailing marker
           # keeps orchestrate_clarify_respond.yml's standalone worker away.
@@ -2450,11 +2453,15 @@ jobs:
               echo "lookup_failed"
               return 2
             fi
-            # Candidates: marker-prefixed bodies created at or after the step start.
+            # Candidates: marker-prefixed bodies created inside the window whose
+            # text starts with this run's own comment (CRLF and trailing
+            # whitespace normalised), so an overlapping clarify run's comment
+            # with other questions is never adopted.
             if ! _cpq_candidates="$(printf '%s' "${_cpq_list}" | jq -c \
               --arg marker '<!-- ai:clarification-questions -->' \
               --arg since "${CLARIFY_POST_STEP_STARTED_AT}" \
-              'if type != "array" then error("not an array") else [.[] | select(((.body // "") | tostring) | startswith($marker)) | select(((.created_at // "") | tostring) >= $since) | {id: .id, login: ((.user.login // "") | tostring)}] end' 2>/dev/null)"; then
+              --rawfile own "${RUNTIME_DIR}/clarification_comment.md" \
+              '($own | gsub("\r\n"; "\n") | sub("\\s+\\z"; "")) as $own_text | if type != "array" then error("not an array") else [.[] | select(((.body // "") | tostring) | startswith($marker)) | select(((.body // "") | tostring | gsub("\r\n"; "\n")) | startswith($own_text)) | select(((.created_at // "") | tostring) >= $since) | {id: .id, login: ((.user.login // "") | tostring)}] end' 2>/dev/null)"; then
               echo "lookup_failed"
               return 2
             fi

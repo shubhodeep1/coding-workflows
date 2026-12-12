@@ -800,6 +800,23 @@ def test_parse_log_buckets_semble_fallback_reasons() -> None:
 	assert parse_log("tokens used\n1")["semble_fallbacks_excluding_disabled"] == 0
 
 
+def test_parse_log_semble_cause_disabled_is_excluded() -> None:
+	# scripts/semble_helpers.sh emits a switched-off Semble as
+	# reason=binary-unavailable cause=disabled (issue #11163).
+	log = "\n".join([
+		"SEMBLE_FALLBACK target=validate reason=binary-unavailable cause=disabled sources=0",
+		"SEMBLE_FALLBACK target=validate reason=binary-unavailable cause=eager_not_ready sources=0",
+		"SEMBLE_FALLBACK target=validate reason=binary-unavailable cause=prior_bootstrap_failed sources=0",
+		"SEMBLE_FALLBACK target=validate reason=binary-unavailable sources=0",
+	])
+
+	parsed = parse_log(log)
+
+	assert parsed["semble_fallbacks"] == 4
+	assert parsed["semble_fallback_reasons"] == {"binary-unavailable": 4}
+	assert parsed["semble_fallbacks_excluding_disabled"] == 3
+
+
 def test_parse_log_caps_semble_fallback_reason_keys() -> None:
 	log = "\n".join(
 		f"SEMBLE_FALLBACK target=overflow reason=reason-{i:02d}" for i in range(40)
