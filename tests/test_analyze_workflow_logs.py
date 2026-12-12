@@ -705,6 +705,27 @@ def test_resolver_terminal_cap_matches_collector():
 	assert int(match.group(1)) == analyzer.RESOLVER_TERMINAL_MAX_PER_RUN
 
 
+# ---------- validation_summary passthrough (Refs #11197) -------------------
+
+
+def test_normalized_run_view_passes_through_validation_summary():
+	summary = {"status": "failed", "raw_status": "failed_checks", "cycle": 3, "self_heal_attempt": "1/2", "fix_issues": 2}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "validation_summary": summary})
+	assert view["validation_summary"] == summary
+	assert view["validation_summary"] is not summary
+	view["validation_summary"]["status"] = "mutated"
+	assert summary["status"] == "failed"
+	for bad in ({}, [summary], "failed", None, 5):
+		view = analyzer._normalized_run_view({"run_id": 1, "validation_summary": bad})
+		assert "validation_summary" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "validation_summary" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "validation_summary": summary}]}}
+	)
+	assert context["failing_runs"][0]["validation_summary"] == summary
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py

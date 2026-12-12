@@ -273,6 +273,19 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 	ai_memory_summary = run.get("ai_memory")
 	if isinstance(ai_memory_summary, dict) and ai_memory_summary:
 		view["ai_memory"] = dict(ai_memory_summary)
+	# Refs #11197: the collector rebuilds validation_summary from allowlisted
+	# tokens only (_sanitized_validation_summary); pass a fresh copy through,
+	# keeping only the collector's five keys so a hand-edited or stale
+	# collector_report cannot carry extra free text into the view.
+	validation_summary = run.get("validation_summary")
+	if isinstance(validation_summary, dict) and validation_summary:
+		validation_summary_view = {
+			key: validation_summary[key]
+			for key in ("status", "raw_status", "cycle", "self_heal_attempt", "fix_issues")
+			if key in validation_summary
+		}
+		if validation_summary_view:
+			view["validation_summary"] = validation_summary_view
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:

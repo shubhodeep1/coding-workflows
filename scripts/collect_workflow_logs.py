@@ -186,6 +186,24 @@ RESOLVER_TERMINAL_INT_BOUNDS = {
     "fp_violations": 10**7 - 1,
     "markers": 10**7 - 1,
 }
+# Validation failure summary lines (scripts/validate_process.sh, the three
+# VALIDATION_FAILURE_SUMMARY emitters, Refs #11197). Used with .match, so it
+# is anchored at the start only: the fields up to `summary=` are matched in
+# order, and the free-text summary= / failure_summary= payload after them
+# (which may hold spaces and untrusted text) is ignored. repository,
+# tracking_issue, run_id and run_attempt are matched but never stored.
+VALIDATION_SUMMARY_PREFIX = "VALIDATION_FAILURE_SUMMARY "
+VALIDATION_SUMMARY_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?VALIDATION_FAILURE_SUMMARY "
+    r'repository="[A-Za-z0-9_.\-/]{0,200}" tracking_issue=[^ ]{0,32} '
+    r"status=([a-z_]{1,32}) raw_status=([a-z_]{1,32}) cycle=([0-9]{1,6}) "
+    r"run_id=[0-9]{0,20} run_attempt=[0-9]{0,6} "
+    r"self_heal_attempt=([0-9]{1,4})/([0-9]{1,4}) fix_issues=([0-9]{1,6}) summary="
+)
+VALIDATION_SUMMARY_INT_BOUNDS = {"cycle": 10**6 - 1, "fix_issues": 10**6 - 1}
+VALIDATION_SUMMARY_TOKEN = re.compile(r"[a-z_]{1,32}")
+VALIDATION_SUMMARY_ATTEMPT = re.compile(r"([0-9]{1,4})/([0-9]{1,4})")
+VALIDATION_SUMMARY_KEYS = ("status", "raw_status", "cycle", "self_heal_attempt", "fix_issues")
 # Memory telemetry lines (scripts/ai_memory.py _emit_telemetry and
 # scripts/memory_helpers.sh, Refs #10290 / issue #10396). Anchored at both
 # ends; the optional prefix is the GitHub Actions log timestamp, so
@@ -455,6 +473,38 @@ def _cached_resolver_terminal(row: dict[str, Any] | None) -> list[dict[str, Any]
         return None
     sanitized = (_sanitized_resolver_terminal_entry(entry) for entry in entries[:RESOLVER_TERMINAL_MAX_PER_RUN])
     return [entry for entry in sanitized if entry is not None]
+
+
+def _sanitized_validation_summary(value: Any) -> dict[str, Any] | None:
+    """Rebuild a validation_summary dict from VALIDATION_SUMMARY_KEYS only
+    (allowlisted tokens, bounded ints, an <int>/<int> attempt string); None
+    when any field fails. Shared by the log parser and every cache path
+    (cached data is untrusted, Refs #11197)."""
+    if not isinstance(value, dict):
+        return None
+    cleaned: dict[str, Any] = {}
+    for key in ("status", "raw_status"):
+        token = value.get(key)
+        if not isinstance(token, str) or VALIDATION_SUMMARY_TOKEN.fullmatch(token) is None:
+            return None
+        cleaned[key] = token
+    for key, upper in VALIDATION_SUMMARY_INT_BOUNDS.items():
+        number = value.get(key)
+        if type(number) is not int or not 0 <= number <= upper:
+            return None
+        cleaned[key] = number
+    attempt = value.get("self_heal_attempt")
+    if not isinstance(attempt, str) or VALIDATION_SUMMARY_ATTEMPT.fullmatch(attempt) is None:
+        return None
+    cleaned["self_heal_attempt"] = attempt
+    return {key: cleaned[key] for key in VALIDATION_SUMMARY_KEYS}
+
+
+def _cached_validation_summary(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's validation_summary (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_validation_summary(row.get("validation_summary"))
 
 
 def _copy_ai_memory(summary: dict[str, Any]) -> dict[str, Any]:
@@ -1176,7 +1226,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1482,6 +1532,9 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_ai_memory = _cached_ai_memory(cached_row)
     if carried_ai_memory is not None:
         row["ai_memory"] = _copy_ai_memory(carried_ai_memory)
+    carried_validation_summary = _cached_validation_summary(cached_row)
+    if carried_validation_summary is not None:
+        row["validation_summary"] = carried_validation_summary
     row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
     if carried_excerpts is not None and carried_cost_telemetry is not None:
         row["log_download_status"] = "cached"
@@ -2339,6 +2392,62 @@ def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list
         run.pop("resolver_terminal", None)
 
 
+def _validation_summary_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse VALIDATION_FAILURE_SUMMARY lines (Refs #11197).
+
+    Returns the last valid line's allowlisted fields (status, raw_status,
+    cycle, self_heal_attempt, fix_issues) as a fresh dict, or None when no
+    line is valid. repository=, summary= and failure_summary= are never
+    stored. Fails open: a malformed line is skipped, and any other error
+    yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        result: dict[str, Any] | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or VALIDATION_SUMMARY_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = VALIDATION_SUMMARY_LINE.match(line.rstrip())
+                if match is None:
+                    continue
+                try:
+                    candidate = _sanitized_validation_summary(
+                        {
+                            "status": match.group(1),
+                            "raw_status": match.group(2),
+                            "cycle": int(match.group(3)),
+                            "self_heal_attempt": f"{int(match.group(4))}/{int(match.group(5))}",
+                            "fix_issues": int(match.group(6)),
+                        }
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                if candidate is not None:
+                    result = candidate
+        return result
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_validation_summary_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["validation_summary"] for a trusted-origin run with a valid line; otherwise drop the key."""
+    summary: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        summary = _validation_summary_from_full_logs(full_logs)
+    if summary is not None:
+        run["validation_summary"] = summary
+    else:
+        run.pop("validation_summary", None)
+
+
 def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
     """Parse one AI_MEMORY_TELEMETRY line into whitelisted, strictly typed fields.
 
@@ -2730,6 +2839,7 @@ def export_categorized_logs(
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
+                _apply_validation_summary_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
             _append_log_error(errors, repository, run_id, exc)
@@ -3059,6 +3169,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["ai_memory"] = reused_ai_memory
                 else:
                     row_copy.pop("ai_memory", None)
+                reused_validation_summary = _cached_validation_summary(row_copy)
+                if reused_validation_summary is not None:
+                    row_copy["validation_summary"] = reused_validation_summary
+                else:
+                    row_copy.pop("validation_summary", None)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)
@@ -3238,6 +3353,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_ai_memory = _cached_ai_memory(cached_row)
                     if cached_ai_memory is not None:
                         run["ai_memory"] = _copy_ai_memory(cached_ai_memory)
+                    cached_validation_summary = _cached_validation_summary(cached_row)
+                    if cached_validation_summary is not None:
+                        run["validation_summary"] = dict(cached_validation_summary)
                     run["log_download_status"] = "cached"
                     _set_diagnostic_failure_reason(run, "logs", None)
                     identity = (repository, run_id)
@@ -3252,6 +3370,8 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["resolver_terminal"] = [dict(entry) for entry in cached_resolver_terminal]
                         if cached_ai_memory is not None:
                             canonical["ai_memory"] = _copy_ai_memory(cached_ai_memory)
+                        if cached_validation_summary is not None:
+                            canonical["validation_summary"] = dict(cached_validation_summary)
                         canonical["log_download_status"] = "cached"
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
@@ -3266,6 +3386,7 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
+                _apply_validation_summary_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
                 run.pop("log_excerpts", None)
@@ -3273,6 +3394,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("reviewer_findings", None)
                 run.pop("resolver_terminal", None)
                 run.pop("ai_memory", None)
+                run.pop("validation_summary", None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
             if canonical is not None:
@@ -3299,6 +3421,10 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["ai_memory"] = _copy_ai_memory(run["ai_memory"])
                 else:
                     canonical.pop("ai_memory", None)
+                if "validation_summary" in run:
+                    canonical["validation_summary"] = dict(run["validation_summary"])
+                else:
+                    canonical.pop("validation_summary", None)
 
             if isinstance(repo_cache, dict) and run["log_download_status"] == "success":
                 logs_seen_set = _touch_seen_set(_normalize_seen_set(repo_cache.get("logs_seen_set")), run_id)
@@ -3326,6 +3452,10 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["ai_memory"] = _copy_ai_memory(run["ai_memory"])
                         else:
                             merged_row.pop("ai_memory", None)
+                        if "validation_summary" in run:
+                            merged_row["validation_summary"] = dict(run["validation_summary"])
+                        else:
+                            merged_row.pop("validation_summary", None)
                         updated_rows.append(merged_row)
                         replaced = True
                     else:
