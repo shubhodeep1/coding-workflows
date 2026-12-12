@@ -483,7 +483,8 @@ gh_call_counter_summary
 	result = subprocess.run(["bash", "-c", counted], env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
 		# The runner sets GITHUB_ACTION; clear it so the step reads `unknown` here as it does locally.
 		"RUNNER_TEMP": str(tmp_path / "runner"), "GH_CALL_COUNTER_LOG": str(tmp_path / "counter.log"),
-		"GH_TOKEN": "fake", "GITHUB_ACTION": "", "FAKE_BUDGET": json.dumps({"resources": {"core": {"remaining": 80, "reset": 1000}}})},
+		# Clear GITHUB_PATH too, so the install never appends this tmp dir to the CI job's PATH (issue #11182).
+		"GH_TOKEN": "fake", "GITHUB_ACTION": "", "GITHUB_PATH": "", "FAKE_BUDGET": json.dumps({"resources": {"core": {"remaining": 80, "reset": 1000}}})},
 		capture_output=True, text=True)
 	assert result.returncode == 0, result.stderr
 	lines = result.stdout.splitlines()

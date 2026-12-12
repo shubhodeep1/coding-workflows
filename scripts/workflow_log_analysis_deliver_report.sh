@@ -43,8 +43,17 @@
 #   WLA_DELIVER_EXTRA_FILES        space-separated analysis/<name>.json files
 #                                  the run branch may add or modify as regular
 #                                  files, never delete (default empty)
+#   WLA_DELIVER_CONFIG_FILES       space-separated config files the run branch
+#                                  may modify as regular files, never delete
+#                                  (issue #11083; default empty). The only
+#                                  accepted value is the exact path
+#                                  .github/ai/web_egress_probation.json; it
+#                                  cannot be combined with the default stream
+#                                  or with sections-only mode. While another
+#                                  open PR of the same stream exists, the run
+#                                  fails with reason=earlier_config_pr_open.
 #
-# A bad value of any of the three fails closed with
+# A bad value of any of these fails closed with
 # reason=delivery_config_invalid. The defaults keep the workflow-log-analysis
 # delivery unchanged; the daily issue/PR audit (scripts/issue_pr_audit_run.sh)
 # passes its own prefix, pattern and cursor file.
@@ -85,6 +94,9 @@ WLA_DELIVER_DEFAULT_DOC_RE='^analysis/workflow-optimization-[0-9]{4}-[0-9]{2}-[0
 WLA_DELIVER_BRANCH_PREFIX="${WLA_DELIVER_BRANCH_PREFIX:-${WLA_DELIVER_DEFAULT_BRANCH_PREFIX}}"
 WLA_DELIVER_DOC_PATTERN="${WLA_DELIVER_DOC_PATTERN:-${WLA_DELIVER_DEFAULT_DOC_RE}}"
 WLA_DELIVER_EXTRA_FILES="${WLA_DELIVER_EXTRA_FILES:-}"
+WLA_DELIVER_CONFIG_FILES="${WLA_DELIVER_CONFIG_FILES:-}"
+# Exact path, compared by string equality (no pattern): issue #11083.
+WLA_DELIVER_CONFIG_FILE_ALLOWED=".github/ai/web_egress_probation.json"
 # Derived from the inputs above; validated in section 1 before any use.
 WLA_DELIVER_BRANCH_RE="^${WLA_DELIVER_BRANCH_PREFIX}-[0-9]+-[0-9]+\$"
 WLA_DELIVER_DOC_RE="${WLA_DELIVER_DOC_PATTERN}"
@@ -131,6 +143,25 @@ wla_default_stream="false"
 if [ "${WLA_DELIVER_BRANCH_PREFIX}" = "${WLA_DELIVER_DEFAULT_BRANCH_PREFIX}" ]; then
 	wla_default_stream="true"
 fi
+wla_config_files=()
+for wla_config_file in ${WLA_DELIVER_CONFIG_FILES}; do
+	if [ "${wla_config_file}" != "${WLA_DELIVER_CONFIG_FILE_ALLOWED}" ]; then
+		wla_deliver_fail delivery_config_invalid
+	fi
+	wla_config_files+=("${wla_config_file}")
+done
+if [ "${#wla_config_files[@]}" -gt 0 ] && { [ "${wla_default_stream}" = "true" ] || [ "${WLA_DELIVER_SECTIONS_ONLY}" = "true" ]; }; then
+	# A config file never rides on the workflow-log-analysis report stream.
+	wla_deliver_fail delivery_config_invalid
+fi
+wla_deliver_is_config_file()
+{
+	local wla_candidate
+	for wla_candidate in ${wla_config_files[@]+"${wla_config_files[@]}"}; do
+		[ "${wla_candidate}" = "$1" ] && return 0
+	done
+	return 1
+}
 wla_deliver_is_extra_file()
 {
 	local wla_candidate
@@ -233,6 +264,11 @@ elif "${gh_list_cmd[@]}" api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=
 		"${pr_list_json}")
 else
 	wla_deliver_redact "${work_tmp}/open-prs.err"
+	if [ "${#wla_config_files[@]}" -gt 0 ]; then
+		# The config stream fails closed: without the listing the
+		# earlier_config_pr_open guard cannot run (issue #11083).
+		wla_deliver_fail pr_list_failed "branch=${REPORT_BRANCH}"
+	fi
 	echo "::warning::${WLA_DELIVER_PREFIX} outcome=degraded reason=pr_list_failed"
 fi
 if [ "${wla_sections_only}" != "true" ]; then
@@ -240,6 +276,11 @@ if [ "${wla_sections_only}" != "true" ]; then
 	if [ "${#other_branches[@]}" -gt 0 ]; then
 		# An earlier run's report PR of this stream is still open (#10153 D10).
 		echo "INFO: earlier_report_open=true"
+		if [ "${#wla_config_files[@]}" -gt 0 ]; then
+			# Two open PRs editing the same config file conflict, and the
+			# later one would be built on a stale base (issue #11083).
+			wla_deliver_fail earlier_config_pr_open "branch=${REPORT_BRANCH}"
+		fi
 	fi
 fi
 
@@ -333,6 +374,16 @@ if [ "${wla_sections_only}" = "true" ] && ! [ -s "${changed_paths_file}" ]; then
 	wla_deliver_fail no_section_changes "branch=${REPORT_BRANCH}"
 fi
 while IFS= read -r changed_path; do
+	if [ "${wla_sections_only}" != "true" ] && wla_deliver_is_config_file "${changed_path}"; then
+		# A config file (issue #11083) may only be modified or added as a
+		# regular file, never deleted or turned into a link or gitlink.
+		changed_mode="$(git ls-tree --full-tree "${run_ref}" -- "${changed_path}" | awk '{print $1}')" || changed_mode="unreadable"
+		if [ "${changed_mode}" != "100644" ]; then
+			echo "Run branch changes config file '${changed_path}' to a deletion or non-regular file (mode ${changed_mode:-none})."
+			wla_deliver_fail unexpected_paths "branch=${REPORT_BRANCH}"
+		fi
+		continue
+	fi
 	if [ "${wla_sections_only}" != "true" ] && wla_deliver_is_extra_file "${changed_path}"; then
 		# An extra file (e.g. the audit cursor) may only be added or
 		# modified as a regular file, never deleted or turned into a link.
@@ -500,6 +551,22 @@ if [ "${wla_default_stream}" != "true" ]; then
 		echo "The default branch requires status checks and has no bypass actors, so the workflow opens this pull request instead of pushing the report directly. CI and the review workflow merge it."
 	} >"${body_file}"
 fi
+if [ "${#wla_config_files[@]}" -gt 0 ]; then
+	# Config stream (issue #11083): the web egress allowlist review.
+	{
+		echo "Web egress allowlist review from run ${run_url}."
+		echo ""
+		echo "- Report: \`${REPORT_FILE}\`"
+		if [ -n "${renamed_from}" ]; then
+			echo "- Renamed from \`${renamed_from}\`, which is already taken on \`${TARGET_BRANCH}\` or another open report branch."
+		fi
+		for wla_config_file in "${wla_config_files[@]}"; do
+			echo "- Config: \`${wla_config_file}\`"
+		done
+		echo ""
+		echo "The default branch requires status checks and has no bypass actors, so the workflow opens this pull request instead of pushing the change directly. CI and the review workflow merge it."
+	} >"${body_file}"
+fi
 if [ "${wla_sections_only}" = "true" ]; then
 	# The purge landed with the report (push mode) or did not run (PR mode).
 	{
@@ -546,6 +613,8 @@ fi
 pr_title="chore: add workflow log analysis report ($(basename "${REPORT_FILE}"))"
 if [ "${wla_sections_only}" = "true" ]; then
 	pr_title="chore: add workflow log analysis report sections ($(basename "${REPORT_FILE}"))"
+elif [ "${#wla_config_files[@]}" -gt 0 ]; then
+	pr_title="chore(web-egress): probation review ($(basename "${REPORT_FILE}"))"
 elif [ "${wla_default_stream}" != "true" ]; then
 	pr_title="chore: add issue/PR audit report ($(basename "${REPORT_FILE}"))"
 fi
