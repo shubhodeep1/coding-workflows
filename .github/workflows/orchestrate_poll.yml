@@ -2756,6 +2756,32 @@ jobs:
           install -m 0755 "${src}" scripts/promote_main_cycle.sh
           bash scripts/promote_main_cycle.sh
 
+      # Issue #11043: the daily cycle starts its smoke gate and ends
+      # (outcome=gate_started); this check dispatches one short
+      # `[cycle-finish] [gate:<id>]` run of promote-main-to-stable.yml once
+      # the gate completes, or once it has run PROMOTE_CYCLE_GATE_MAX_HOURS
+      # (log prefix PROMOTE_CYCLE_FINISH). Two runs listings per tick, plus one
+      # artifacts read and one dispatch once per gate. Always exits 0.
+      - name: Finish a promote cycle whose smoke gate completed
+        if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PROMOTE_CYCLE_FINISH_CHECK_ONLY: "true"
+          PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
+          PROMOTE_CYCLE_GATE_MAX_HOURS: ${{ vars.PROMOTE_CYCLE_GATE_MAX_HOURS || '24' }}
+          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          src=".codex-workflow-src/scripts/promote_main_cycle.sh"
+          if [ ! -f "${src}" ] || ! grep -q 'PROMOTE_CYCLE_FINISH_CHECK_ONLY' "${src}"; then
+            echo "::warning::Promote cycle finish support is not yet staged; the finish check is skipped."
+            exit 0
+          fi
+          install -m 0755 "${src}" scripts/promote_main_cycle.sh
+          bash scripts/promote_main_cycle.sh
+
       # Daily consumer health check (scripts/consumer_health_check.sh), this
       # repository only. The cache entry keyed on the UTC date records that
       # today's check succeeded, so later ticks skip it without an API call;
