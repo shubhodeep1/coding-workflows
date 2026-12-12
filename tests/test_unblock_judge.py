@@ -9850,6 +9850,51 @@ def test_integration_cap_mergeable_unknown_skips_without_writes(tmp_path: Path) 
 	assert state["comments"] == [] and state["patched"] == []
 
 
+# The fake gh ignores --jq, so the hold read comes back in the projected shape.
+_ON_MAIN_11203 = {"number": 60, "base_ref": "main", "default_branch": "main"}
+PARK_MARKER_11203 = "<!-- ai:unblock-wait:v1 item=7 reason=integration_cap_parked -->"
+
+
+def _assert_parked_11203(tmp_path: Path, result, state: dict, reason: str) -> list[str]:
+	assert result.returncode == 0, result.stderr
+	assert f"op=integration_cap outcome=park reason={reason} pr=60" in result.stdout, result.stdout
+	bodies = _bodies_11203(state)
+	# The model is never asked, so no placeholder operator step is filed.
+	assert not (tmp_path / "rt" / "prompt.txt").exists()
+	assert not any("_UNSET_OPERATOR_STEP" in body for body in bodies)
+	assert not any("verdict=operator_step" in body for body in bodies)
+	assert not any(body.lstrip().startswith("/judge_resume") for body in bodies)
+	return bodies
+
+
+@pytest.mark.parametrize(
+	("comments", "env"),
+	[
+		(None, {"UNBLOCK_JUDGE_WAIT_ENABLED": "false"}),
+		([_cap_state_comment_11203(), _hold_comment("pr_mergeable", "60", state="done")], {}),
+	],
+	ids=["wait_disabled", "condition_already_met"],
+)
+def test_integration_cap_dirty_merge_without_wait_parks_without_model(tmp_path: Path, comments, env: dict) -> None:
+	result, state = _judge_cap_11203(tmp_path, _cap_pr_11203(False), comments=comments, **env)
+	bodies = _assert_parked_11203(tmp_path, result, state, "wait_unavailable")
+	notes = [body for body in bodies if body.rstrip().endswith(PARK_MARKER_11203)]
+	assert len(notes) == 1, bodies
+	assert "git merge origin/main" in notes[0] and "git push origin orchestrator/project-7" in notes[0]
+	assert "post `/judge_resume --reset-recovery` on this issue" in notes[0]
+	assert not any("hold=pr_mergeable ref=60 -->" in body for body in bodies)
+
+
+def test_integration_cap_park_note_is_rewritten_not_reposted(tmp_path: Path) -> None:
+	note = _comment("Old note.\n\n" + PARK_MARKER_11203, created_at="2026-10-04T10:30:00Z")
+	note["id"] = 555
+	result, state = _judge_cap_11203(tmp_path, _cap_pr_11203(False), comments=[_cap_state_comment_11203(), note],
+		UNBLOCK_JUDGE_WAIT_ENABLED="false")
+	_assert_parked_11203(tmp_path, result, state, "wait_unavailable")
+	assert state["comments"] == [], state["comments"]
+	assert state["patched"] and state["patched"][-1][1]["body"].rstrip().endswith(PARK_MARKER_11203)
+
+
 @pytest.mark.parametrize(
 	("pr", "comments", "env", "expected"),
 	[
@@ -9875,13 +9920,17 @@ def test_integration_cap_falls_back_to_the_model(tmp_path: Path, pr, comments, e
 @pytest.mark.parametrize(
 	("pr", "expected"),
 	[
-		({"number": 60, "state": "open", "merged": False, "mergeable": True}, "outcome=met"),
-		({"number": 60, "state": "closed", "merged": True, "mergeable": None}, "outcome=met"),
-		({"number": 60, "state": "open", "merged": False, "mergeable": False}, "outcome=holding"),
-		({"number": 60, "state": "open", "merged": False, "mergeable": None}, "outcome=skip reason=hold_check_unavailable"),
-		({"number": 60, "state": "closed", "merged": False, "mergeable": None}, "outcome=expired reason=cannot_be_met"),
+		({**_ON_MAIN_11203, "state": "open", "merged": False, "mergeable": True}, "outcome=met"),
+		({**_ON_MAIN_11203, "state": "closed", "merged": True, "mergeable": None}, "outcome=met"),
+		({**_ON_MAIN_11203, "state": "open", "merged": False, "mergeable": False}, "outcome=holding"),
+		({**_ON_MAIN_11203, "state": "open", "merged": False, "mergeable": None}, "outcome=skip reason=hold_check_unavailable"),
+		({**_ON_MAIN_11203, "state": "closed", "merged": False, "mergeable": None}, "outcome=expired reason=cannot_be_met"),
+		# A PR retargeted away from the default branch never resumes the project.
+		({**_ON_MAIN_11203, "base_ref": "release", "state": "open", "merged": False, "mergeable": True}, "outcome=expired reason=cannot_be_met"),
+		({**_ON_MAIN_11203, "base_ref": "release", "state": "closed", "merged": True, "mergeable": None}, "outcome=expired reason=cannot_be_met"),
+		({"number": 60, "state": "open", "merged": False, "mergeable": True}, "outcome=skip reason=hold_check_unavailable"),
 	],
-	ids=["open_mergeable", "merged", "open_conflicting", "open_unknown", "closed"],
+	ids=["open_mergeable", "merged", "open_conflicting", "open_unknown", "closed", "retargeted_open", "retargeted_merged", "base_unread"],
 )
 def test_pr_mergeable_hold_condition(tmp_path: Path, pr: dict, expected: str) -> None:
 	hold = _hold_comment("pr_mergeable", "60")

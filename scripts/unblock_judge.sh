@@ -216,8 +216,9 @@
 # make one attempt.
 # Log: UNBLOCK_JUDGE item= kind= stop= fingerprint= verdict= round= outcome= reason=
 #      UNBLOCK_JUDGE item= op=hold hold= ref= outcome=held|holding|met|expired|skip reason=
-#      UNBLOCK_JUDGE item= kind=project stop=project-failed op=integration_cap outcome=resume|hold|judge|skip|warn reason= pr= files=
-#        (#11203; hold=pr_mergeable holds; switch UNBLOCK_INTEGRATION_CAP_ROUTE_ENABLED, default true, only `false` turns it off)
+#      UNBLOCK_JUDGE item= kind=project stop=project-failed op=integration_cap outcome=resume|hold|park|judge|skip|warn reason= pr= files=
+#        (#11203; hold=pr_mergeable holds; switch UNBLOCK_INTEGRATION_CAP_ROUTE_ENABLED, default true, only `false` turns it off;
+#        read from the job environment only, not forwarded from a repository variable)
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=pr_on_branch ref= outcome=met reason=patch_equivalent
 #      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=closed reason=delivered
 #      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=skip|warn reason=comment_failed|label_failed|close_failed|hold_refresh_failed
@@ -670,6 +671,64 @@ unblock_integration_cap_files()
 	jq -e 'length > 0' "${out_file}" >/dev/null 2>&1
 }
 
+# Issue #11203: the integration-cap route's end when the ledger leaves it
+# neither a resume (`retry_budget` spent on this block) nor a hold. The model
+# is not asked, so this block never gets a placeholder operator step. One note
+# on the project names the final PR, the conflicting files (dirty route) and
+# the exact merge, and the resume command a person posts. Its last line,
+# `<!-- ai:unblock-wait:v1 item=<n> reason=integration_cap_parked -->`, has no
+# `hold=`, so the hold parsers ignore it, and the scan throttles on it, so the
+# item is re-checked once per --marker-hours; a later run rewrites the same
+# note rather than posting another, and only a new note sends the WARNING. The
+# ledger's 24-hour and round caps still end the block as before.
+# $1 route (clean|dirty), $2 reason token, $3 pr, $4 integration branch, $5 default branch.
+unblock_integration_cap_park()
+{
+	local route="$1" reason="$2" pr="$3" integration_branch="$4" default_branch="$5"
+	local park_prefix="item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=integration_cap"
+	local marker files_count=0 files_text="" pr_line action_line body note_id=""
+	marker="<!-- ai:unblock-wait:v1 item=${ITEM} reason=integration_cap_parked -->"
+	if [ "${route}" = "dirty" ]; then
+		if unblock_integration_cap_files "${integration_branch}" "${default_branch}"; then
+			files_count="$(jq -r 'length' "${RUNTIME_DIR}/integration_cap_files.json" 2>/dev/null || echo 0)"
+			files_text=" in ${files_count} file(s): $(jq -r '(.[0:20] | join(", ")) + (if length > 20 then " and \(length - 20) more" else "" end)' "${RUNTIME_DIR}/integration_cap_files.json" 2>/dev/null || true)"
+		else
+			files_text=" in files that could not be listed"
+		fi
+		pr_line="Final pull request #${pr} still conflicts with \`${default_branch}\`${files_text}."
+		action_line="Run: git fetch origin && git checkout ${integration_branch} && git merge origin/${default_branch}
+Resolve the conflicting files, commit the merge, then run: git push origin ${integration_branch}
+Once pull request #${pr} is mergeable, post \`/judge_resume --reset-recovery\` on this issue to resume the project with its integration conflict counters reset."
+	else
+		pr_line="Final pull request #${pr} merges cleanly into \`${default_branch}\` now, but this block already used its resume."
+		action_line="Check why the integration conflict came back, then post \`/judge_resume --reset-recovery\` on this issue to resume the project with its integration conflict counters reset."
+	fi
+	body="## Unblock judge: integration merge needed
+
+Project #${ITEM} failed on the integration conflict lifetime cap. ${pr_line} The unblock judge has no resume or hold left for this block (${reason}), so it does not resume the project by itself.
+
+${action_line}
+
+Last checked $(unblock_now).
+
+${marker}"
+	note_id="$(jq -r --arg login "${UNBLOCK_LOGIN:-}" --arg marker "${marker}" '[.[] | select((.user.login // "") == $login)
+		| select(((.body // "") | split("\n") | map(select(test("\\S"))) | last // "" | rtrimstr("\r")) == $marker) | .id]
+		| last // empty' "${RUNTIME_DIR}/item_comments.json" 2>/dev/null | head -n 1 || true)"
+	if [[ "${note_id}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		if ! unblock_patch_comment "${note_id}" "${body}"; then
+			unblock_log "${park_prefix} outcome=skip reason=park_note_failed pr=${pr} files=${files_count}"
+			return 0
+		fi
+	elif gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="${body}" >/dev/null 2>&1; then
+		unblock_tg WARNING "Integration merge needed for #${ITEM}: final PR #${pr} hit the integration lifetime cap and the unblock judge has no resume or hold left (${reason}); a person must post /judge_resume --reset-recovery (${REPOSITORY})."
+	else
+		unblock_log "${park_prefix} outcome=skip reason=park_note_failed pr=${pr} files=${files_count}"
+		return 0
+	fi
+	unblock_log "${park_prefix} outcome=park reason=${reason} pr=${pr} files=${files_count}"
+}
+
 # Issue #11203: a project failed on the integration conflict lifetime cap
 # (trusted state: integration_sync_status `failed`, integration_sync_last_error
 # `lifetime dispatch cap (N) reached`) gets a deterministic verdict in place of
@@ -677,14 +736,20 @@ unblock_integration_cap_files()
 # repository variable can complete. One read of the final PR decides:
 #   clean (merged, or open and mergeable): `retry_budget`, whose reset posts
 #     `/judge_resume --reset-recovery` (which also zeroes the poller's
-#     integration conflict counters); a `pr_mergeable` wait when retry_budget
-#     is spent on this block;
+#     integration conflict counters); when retry_budget is spent on this
+#     block, the park note below (no hold, no round-free resume);
 #   dirty (open, not mergeable): a `pr_mergeable` wait; the wait branch adds an
-#     operator step naming the conflicting files and the exact merge;
+#     operator step naming the conflicting files and the exact merge; when no
+#     wait is left (switched off, MAX_HOLDS_PER_ITEM spent, or
+#     `pr_mergeable:<pr>` already met), the park note below;
 #   unknown (`mergeable` not computed yet): this run stops; the next scan retries.
+# A recognised cap never falls back to the model, so it never gets a
+# placeholder operator step (the #10892 path); unblock_integration_cap_park
+# tells a person the merge and the resume command instead.
 # The verdict still goes through `validate`, so rounds and hold caps apply.
 # Returns 0 after writing verdict_raw.json and RUNTIME_DIR/integration_cap.json,
-# 1 to ask the model as before, 2 to stop this run with nothing written.
+# 1 to ask the model as before (cap not recognised, PR unreadable, mismatched
+# or closed), 2 to stop this run (mergeable unknown, or parked).
 # UNBLOCK_INTEGRATION_CAP_ROUTE_ENABLED (default true; only `false` turns it off).
 unblock_integration_cap_verdict()
 {
@@ -750,19 +815,16 @@ unblock_integration_cap_verdict()
 				reason: ("Final PR #" + $pr + " now merges cleanly into " + $default + "; the integration lifetime cap fired on a conflict that has since cleared."),
 				instructions: "Resume the project with its integration conflict counters reset."}' > "${RUNTIME_DIR}/verdict_raw.json" || return 1
 			unblock_log "${log_prefix} outcome=resume reason=merge_clean pr=${final_pr} files=0"
-		elif [ "${wait_ok}" = "true" ]; then
-			jq -n --arg pr "${final_pr}" --arg default "${default_branch}" '{verdict: "wait",
-				reason: ("Final PR #" + $pr + " now merges cleanly into " + $default + "; the project resumes on the next run of the unblock judge."),
-				wait_for: {kind: "pr_mergeable", pr: ($pr | tonumber)}}' > "${RUNTIME_DIR}/verdict_raw.json" || return 1
-			unblock_log "${log_prefix} outcome=hold reason=resume_unavailable pr=${final_pr} files=0"
 		else
-			unblock_log "${log_prefix} outcome=judge reason=resume_unavailable pr=${final_pr} files=0"
-			return 1
+			# Not a `pr_mergeable` hold on a condition already seen true: its
+			# met check would post a round-free --reset-recovery past the caps.
+			unblock_integration_cap_park clean resume_unavailable "${final_pr}" "${integration_branch}" "${default_branch}"
+			return 2
 		fi
 	else
 		if [ "${wait_ok}" != "true" ]; then
-			unblock_log "${log_prefix} outcome=judge reason=wait_unavailable pr=${final_pr} files=0"
-			return 1
+			unblock_integration_cap_park dirty wait_unavailable "${final_pr}" "${integration_branch}" "${default_branch}"
+			return 2
 		fi
 		if unblock_integration_cap_files "${integration_branch}" "${default_branch}"; then
 			files_count="$(jq -r 'length' "${RUNTIME_DIR}/integration_cap_files.json" 2>/dev/null || echo 0)"
@@ -1061,12 +1123,24 @@ unblock_hold_condition()
 			# Issue #11203: met once the pull request merged, or is open and
 			# GitHub reports it mergeable; `mergeable` null (still computing) or
 			# a failed read is unknown; closed without a merge cannot be met.
+			# The same read re-checks the base: a pull request retargeted away
+			# from the default branch while the hold is open cannot be met (the
+			# poller refuses it as final_pr_wrong_base), so its merge or
+			# mergeability elsewhere never posts the resume. GitHub does not let
+			# a pull request's head branch change, so the head needs no re-check.
 			[[ "${ref}" =~ ^[1-9][0-9]{0,8}$ ]] || { echo unknown; return 0; }
-			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${ref}" --jq '{state, merged, mergeable}' 2>/dev/null)" || { echo unknown; return 0; }
+			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${ref}" --jq '{state, merged, mergeable,
+				base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // "")}' 2>/dev/null)" || { echo unknown; return 0; }
 			state="$(jq -r '.state // "" | strings' <<< "${pr_json}" 2>/dev/null | head -n 1 || true)"
 			merged="$(jq -r 'if .merged == true then "true" else "false" end' <<< "${pr_json}" 2>/dev/null || true)"
 			status="$(jq -r 'if .mergeable == true then "true" elif .mergeable == false then "false" else "null" end' <<< "${pr_json}" 2>/dev/null || true)"
-			if [ "${merged}" = "true" ]; then
+			branch="$(jq -r '[(.base_ref // "" | strings), (.default_branch // "" | strings)]
+				| if .[0] == "" or .[1] == "" then "unknown" elif .[0] == .[1] then "default" else "other" end' <<< "${pr_json}" 2>/dev/null || true)"
+			if [ "${branch}" = "other" ]; then
+				echo impossible
+			elif [ "${branch}" != "default" ]; then
+				echo unknown
+			elif [ "${merged}" = "true" ]; then
 				echo met
 			elif [ "${state}" = "open" ]; then
 				case "${status}" in
@@ -4725,20 +4799,6 @@ ${met_hold_line}" >/dev/null 2>&1; then
 			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=marker_failed"
 			return 0
 		fi
-		# Issue #11203: the integration-cap route's hold on a conflicting final
-		# PR also files an operator step naming the files and the merge. A
-		# failure only warns: the hold below is what resumes the project.
-		if [ "${hold_kind}" = "pr_mergeable" ] \
-			&& jq -e --arg pr "${hold_ref}" '.route == "dirty" and (.pr | tostring) == $pr' "${RUNTIME_DIR}/integration_cap.json" >/dev/null 2>&1; then
-			local cap_ops_file="${RUNTIME_DIR}/integration_cap_ops.json"
-			if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" integration-cap-step --context-file "${RUNTIME_DIR}/context.json" \
-				--pr "${hold_ref}" --integration-branch "$(jq -r '.integration_branch' "${RUNTIME_DIR}/integration_cap.json")" \
-				--default-branch "$(jq -r '.default_branch' "${RUNTIME_DIR}/integration_cap.json")" \
-				--files-file "${RUNTIME_DIR}/integration_cap_files.json" > "${cap_ops_file}" 2>/dev/null \
-				|| ! unblock_run_ops "${cap_ops_file}"; then
-				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=integration_cap outcome=warn reason=operator_step_failed pr=${hold_ref}"
-			fi
-		fi
 		hold_desc="$(unblock_hold_description "${hold_kind}" "${hold_ref}")"
 		comment_body="$(jq -r --arg desc "${hold_desc}" --arg days "$(( $(unblock_wait_max_hours) / 24 ))" --arg marker "${hold_line}" '
 			"## Unblock judge: `wait`\n\nReason: " + .reason + "\n\n"
@@ -4751,6 +4811,23 @@ ${met_hold_line}" >/dev/null 2>&1; then
 			return 0
 		fi
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait op=hold hold=${hold_kind} ref=${hold_ref} outcome=held"
+		# Issue #11203: the integration-cap route's hold on a conflicting final
+		# PR also files an operator step naming the files and the merge. It runs
+		# only once the hold is recorded, so a failed hold post neither files the
+		# step nor repeats the WARNING on the next run. A failure only warns: the
+		# hold is what resumes the project, and its comment already names the
+		# files and the merge (the verdict reason).
+		if [ "${hold_kind}" = "pr_mergeable" ] \
+			&& jq -e --arg pr "${hold_ref}" '.route == "dirty" and (.pr | tostring) == $pr' "${RUNTIME_DIR}/integration_cap.json" >/dev/null 2>&1; then
+			local cap_ops_file="${RUNTIME_DIR}/integration_cap_ops.json"
+			if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" integration-cap-step --context-file "${RUNTIME_DIR}/context.json" \
+				--pr "${hold_ref}" --integration-branch "$(jq -r '.integration_branch' "${RUNTIME_DIR}/integration_cap.json")" \
+				--default-branch "$(jq -r '.default_branch' "${RUNTIME_DIR}/integration_cap.json")" \
+				--files-file "${RUNTIME_DIR}/integration_cap_files.json" > "${cap_ops_file}" 2>/dev/null \
+				|| ! unblock_run_ops "${cap_ops_file}"; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=integration_cap outcome=warn reason=operator_step_failed pr=${hold_ref}"
+			fi
+		fi
 		# Issue #10754: a hold on a non-retryable capped PR head changes nothing
 		# the review gate sees, so the stall is never silent: warn once per hold.
 		if [ "${head_cap_non_retryable:-false}" = "true" ]; then
