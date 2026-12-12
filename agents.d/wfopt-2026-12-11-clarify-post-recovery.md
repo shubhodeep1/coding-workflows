@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `CLARIFY_POST` (`.github/workflows/clarify.yml` step `Post clarification questions` (`id: post_questions`), issue #11164: printed only when the first questions POST fails; one line per run, `outcome=recovered comment_id=<digits>` when a marker comment created at or after the step start by the `GH_TOKEN` login already exists (no second POST), `outcome=retried wait_secs=<0-300> comment_id=<digits>` when the single retry POST after `CLARIFY_POST_RETRY_WAIT_SECS` (default 60, clamped 0-300) succeeds, or `outcome=fail reason=lookup_failed|login_unverified|retry_failed` before the step exits non-zero; never carries the comment body or the login).
+LOG_PREFIX.name=CLARIFY_POST
