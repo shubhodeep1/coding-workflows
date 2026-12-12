@@ -84,9 +84,9 @@ Daily observable tick (pipeline-human-wait-elimination plan, Phase 9, #10118):
 with GH_PAT, so the trusted login is the PAT login read from `/user`.
 Without `--observable` (the promote cycle) `tick` behaves exactly as above.
 With it, an entry that has no source-sha line and at least one unticked step,
-or a sourced entry that holds a human step (outcome `human_steps` above, every
-`- [ ]` row parsed), is also ticked when every unticked step names a condition
-the pipeline can observe and every condition holds:
+or a sourced entry that holds a human step (outcome `human_steps` above), in
+both cases with every `- [ ]` row parsed, is also ticked when every unticked
+step names a condition the pipeline can observe and every condition holds:
 
 - `conditional_not_a_gate`: "only when/if ... run `/cmd`"; not a gate, always met.
 - `stable_release`: "stable ... contains/includes #N"; every `#N` in the step
@@ -832,7 +832,9 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 			outcome = "already_done"
 		elif not source_match:
 			outcome = "no_source_sha"
-			if observable and _unticked_step_blocks(body):
+			# Observed only when every `- [ ]` row is a parsed step: _render_ticked
+			# flips every row, so an unparsed human row would be ticked too.
+			if observable and _unticked_step_blocks(body) and _count_unticked(body) == len(_unticked_step_blocks(body)):
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
 		elif _count_unticked(body) and (_count_unticked(body) != len(_unticked_steps(body))
@@ -1242,9 +1244,15 @@ def _unticked_step_blocks(body: str) -> list[tuple[str, list[str]]]:
 
 
 def _is_release_entry(body: str) -> bool:
-	"""True when at least one step is unticked and every unticked step is a release step."""
+	"""True when at least one step is unticked and every unticked step is a release step.
+
+	Every `- [ ]` row must be a step the parser reads: _render_resolved and
+	_render_ticked flip every `- [ ]` row, so a row the parser cannot read
+	(e.g. a title broken over two lines) counts as a human step, for `resolve`
+	and `tick` alike.
+	"""
 	steps = _unticked_steps(body)
-	return bool(steps) and all(
+	return bool(steps) and len(steps) == _count_unticked(body) and all(
 		# The step's own dormant line decides; a release-verb title counts only
 		# for a step that has no dormant line, so a human step such as "Sync the
 		# DEPLOY_TOKEN secret to the stable environment" (dormant `DEPLOY_TOKEN`)

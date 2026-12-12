@@ -648,6 +648,38 @@ def test_operator_step_tick_keeps_an_entry_with_an_unparsed_unticked_row_open(
 	assert f"OPERATOR_STEP_TICK key=pr-1 outcome=human_steps stable={stable[:7]}" in capsys.readouterr().err
 
 
+def test_operator_step_daily_tick_never_observes_an_entry_with_an_unparsed_unticked_row(
+		daily: FakeGitHub, tmp_path: Path) -> None:
+	# The daily tick observes only parsed steps, but _render_ticked flips every
+	# `- [ ]` row: an entry with an unparsed row stays open, sourced or not.
+	fake = daily
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	unparsed = "\n- [ ] **Set the\nDEPLOY_TOKEN secret**"
+	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "sourced", [AUTO_MERGE_STEP], base) + unparsed)
+	_entry_comment(fake, number, 11, writer.render_entry("unblock-1", "unsourced", [AUTO_MERGE_STEP]) + unparsed)
+	_entry_comment(fake, number, 12, writer.render_entry("unblock-2", "observable", [AUTO_MERGE_STEP]))
+	fake.repo_settings = {"allow_auto_merge": True}
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == ["unblock-2"] and result["skipped"] == {"human_steps": 1, "no_source_sha": 1}
+	assert [args[-1].split("\n", 1)[0] for args in _posts(fake, number)] == ["body=<!-- ai:operator-step:entry key=unblock-2 -->"]
+	assert result["closed"] is False and fake.closed == []
+
+
+def test_operator_step_resolve_never_ticks_an_entry_with_an_unparsed_unticked_row(fake: FakeGitHub) -> None:
+	# resolve shares tick's release-only rule: _render_resolved flips every
+	# `- [ ]` row, so an unparsed (human) row keeps the entry open.
+	number = _tracker(fake)
+	mixed = writer.render_entry("pr-1", "mixed", RELEASE_STEPS, RELEASE_SHA) + "\n- [ ] **Set the\nDEPLOY_TOKEN secret**"
+	assert not writer._is_release_entry(mixed)
+	_entry_comment(fake, number, 10, mixed)
+	_release_entry(fake, number, 11, "pr-2")
+	fake.compare_status[RELEASE_SHA] = "ahead"
+	result = writer.resolve(REPO, BOT)
+	assert result["ticked"] == ["pr-2"] and result["skipped"] == {"not_release": 1}
+	assert result["unticked"] == 2 and result["closed"] is False and fake.closed == []
+
+
 # --- at most one persisted alert attempt per parking (stuck-states P6b) -------
 
 STAMP = "2026-10-08T00:00:00Z"
