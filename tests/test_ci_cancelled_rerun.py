@@ -2196,3 +2196,97 @@ def test_classify_review_runner_lost_poller_default_ignores_cancelled_jobs():
 	with mock.patch.object(HELPER.subprocess, "run", side_effect=_review_cancelled_fake(calls, shutdown)):
 		assert HELPER.classify_review_runner_lost("o/r", 77) == "unverified"
 	assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# failing-test-files (issue #11000): the review-blocked judge's base sync
+# names the test files that failed on a red head.
+# ---------------------------------------------------------------------------
+
+
+FTF_LOG = (
+	b"2026-12-09T06:30:00.1Z FAILED tests/test_heal_isolated_editor.py::test_implement_workflow_maps_exit_43_to_repro_not_fixed"
+	b" - AssertionError\n"
+	b"2026-12-09T06:30:00.2Z FAILED tests/test_b.py::test_two - x\n"
+	b"2026-12-09T06:30:00.3Z FAILED ../tests/evil.py::test_x - x\n"
+	b"2026-12-09T06:30:00.4Z ##[error]Process completed with exit code 1.\n"
+)
+
+
+def _ftf(argv, logs=None, jobs=None, log_rc=0):
+	"""Runs failing_test_files_cli with gh mocked; returns (stdout lines, stderr, gh calls)."""
+	logs = logs or {}
+	calls = []
+
+	def fake_run(cmd, **_kwargs):
+		calls.append(cmd)
+		if cmd[:3] == ["gh", "api", "-X"]:
+			run_id = cmd[4].split("/actions/runs/")[1].split("/")[0]
+			return mock.Mock(returncode=0, stdout=json.dumps({"jobs": (jobs or {}).get(run_id, [])}), stderr="")
+		job_id = cmd[2].split("/actions/jobs/")[1].split("/")[0]
+		return mock.Mock(returncode=log_rc, stdout=logs.get(job_id, b""), stderr=b"")
+
+	out, err = io.StringIO(), io.StringIO()
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake_run), \
+			contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+		assert HELPER.failing_test_files_cli(argv) == 0
+	return [line for line in out.getvalue().splitlines() if line], err.getvalue(), calls
+
+
+def test_failing_test_files_reads_the_given_job_logs():
+	lines, err, calls = _ftf(["--repo", "o/r", "--job-id", "901", "--job-id", "902"], logs={"901": FTF_LOG})
+	assert lines == ["tests/test_b.py", "tests/test_heal_isolated_editor.py"]
+	assert [call[2] for call in calls] == ["repos/o/r/actions/jobs/901/logs", "repos/o/r/actions/jobs/902/logs"]
+	assert "FAILING_TEST_FILES jobs=2 unreadable=0 files=2" in err
+
+
+def test_failing_test_files_reads_at_most_three_logs():
+	argv = ["--repo", "o/r"] + [arg for job in range(1, 6) for arg in ("--job-id", str(job))]
+	_, err, calls = _ftf(argv)
+	assert len(calls) == 3 and "jobs=3" in err
+
+
+def test_failing_test_files_run_fallback_drops_aggregates_and_caps_runs():
+	jobs = {
+		"500": [
+			{"id": 1, "name": "lint", "conclusion": "failure"},
+			{"id": 2, "name": "tests (1)", "conclusion": "failure"},
+			{"id": 3, "name": "tests (2)", "conclusion": "success"},
+		],
+		"501": [{"id": 4, "name": "tests (3)", "conclusion": "failure"}],
+	}
+	lines, err, calls = _ftf(["--repo", "o/r", "--run-id", "500", "--run-id", "501", "--run-id", "502"],
+		logs={"2": FTF_LOG}, jobs=jobs)
+	listings = [call for call in calls if call[:3] == ["gh", "api", "-X"]]
+	assert [call[4] for call in listings] == ["repos/o/r/actions/runs/500/jobs", "repos/o/r/actions/runs/501/jobs"]
+	reads = [call[2] for call in calls if call[:3] != ["gh", "api", "-X"]]
+	assert reads == ["repos/o/r/actions/jobs/2/logs", "repos/o/r/actions/jobs/4/logs"]
+	assert "tests/test_heal_isolated_editor.py" in lines and "jobs=2" in err
+
+
+def test_failing_test_files_unreadable_or_oversized_log_prints_nothing():
+	lines, err, _ = _ftf(["--repo", "o/r", "--job-id", "901"], logs={"901": FTF_LOG}, log_rc=1)
+	assert lines == [] and "unreadable=1 files=0" in err
+	with mock.patch.object(HELPER, "INHERITED_MAX_LOG_BYTES", 10):
+		lines, err, _ = _ftf(["--repo", "o/r", "--job-id", "901"], logs={"901": FTF_LOG})
+	assert lines == [] and "unreadable=1" in err
+
+
+def test_failing_test_files_rejects_invalid_input_without_api_calls():
+	for argv in (["--repo", "o/r/x", "--job-id", "1"], ["--repo", "../r", "--job-id", "1"],
+			["--repo", "o/r", "--job-id", "0"], ["--repo", "o/r", "--job-id", "1x"], ["--repo", "o/r", "--bogus", "1"],
+			["--repo"]):
+		lines, err, calls = _ftf(argv)
+		assert lines == [] and calls == [] and "reason=invalid_input" in err, argv
+
+
+def test_job_failing_tests_keeps_its_results():
+	heal = HELPER._heal_lib()
+	assert heal is not None
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=FTF_LOG)):
+		tests, complete = HELPER.job_failing_tests("o/r", 901, heal)
+	assert complete is True
+	assert "tests/test_b.py::test_two" in tests and "test_two" in tests
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=1, stdout=b"")):
+		with pytest.raises(ValueError):
+			HELPER.job_failing_tests("o/r", 901, heal)

@@ -2380,6 +2380,12 @@ fi
 # gate's final-CI repair decision. A trusted request younger than
 # RB_JUDGE_RED_CHECK_INFLIGHT_MINUTES (a fixed 180, not a repo variable) with
 # no repair marker for the head is an in-flight repair (no post, no hand-over).
+# Base sync (issue #11000): before a head_cap / head_requested / pr_cap
+# hand-over, rb_judge_red_check_base_sync updates a branch that is behind its
+# base when the base changed a test file that failed on the head (marker
+# `ai:rb-judge-base-sync:v1`, at most once per head and
+# RB_JUDGE_BASE_SYNC_MAX_PER_PR per PR; switch RB_JUDGE_BASE_SYNC_ENABLED,
+# default true). Log: RB_JUDGE_RED_CHECK ... outcome=base_synced|base_sync_skipped.
 RB_JUDGE_CI_FAILURES_FILE="${RUNTIME_DIR}/rb_judge_ci_failures.txt"
 RB_JUDGE_CI_FAILURE_NAMES_FILE="${RUNTIME_DIR}/rb_judge_ci_failure_names.txt"
 RB_JUDGE_RED_CHECK_COMMENTS_FILE="${RUNTIME_DIR}/rb_judge_red_check_comments.json"
@@ -2387,6 +2393,11 @@ RB_JUDGE_CI_FAILURE_SUMMARY=""
 # Reuses the GET /user result of the fix no-change budget scan (#10738), if any.
 RB_JUDGE_RED_CHECK_PIPELINE_LOGIN="${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}"
 RB_JUDGE_RED_CHECK_INFLIGHT_MINUTES=180
+# Issue #11000: fixed, not a repo variable.
+RB_JUDGE_BASE_SYNC_MAX_PER_PR=2
+# The roll-up jobs whose logs name no failing test; keep equal to
+# INHERITED_AGGREGATE_JOBS in scripts/ci_cancelled_rerun.py.
+RB_JUDGE_BASE_SYNC_AGGREGATE_JOBS="lint final-ci-failed budget-watch"
 
 rb_judge_red_check_switch()
 {
@@ -2608,13 +2619,16 @@ PY
 
 # Prints `handover_trusted=<n> handover_untrusted=<n> request=<n>
 # request_unverified=<n> request_age_min=<n> tried=<0|1> repaired=<n>
-# repair_unverified=<n>` for the judged head from PR_COMMENTS
+# repair_unverified=<n> base_sync_head=<0|1> base_sync_pr=<n>
+# base_sync_unverified=<n>` for the judged head from PR_COMMENTS
 # ([{author, body, created_at}]). Hand-over and request markers count only
 # from the Actions bot or <login>; repair markers only from <login> (the
 # gate's rule). With <login> empty, markers by other non-bot authors are
 # reported as *_unverified so the caller can authenticate them with one
 # GET /user. request_age_min is the age of the newest trusted request
-# (999999 when its time is unknown).
+# (999999 when its time is unknown). Base-sync markers (issue #11000) count
+# from the Actions bot or <login>: base_sync_head says one names the judged
+# head, base_sync_pr counts the distinct heads they name on this PR.
 rb_judge_red_check_scan()
 {
   local login="${1:-}"
@@ -2638,6 +2652,7 @@ if not isinstance(comments, list):
 handover_re = re.compile("<!-- ai:final-ci-handover:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" -->\s*$")
 request_re = re.compile("<!-- ai:final-ci-repair-request:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" -->\s*$")
 repair_re = re.compile(r"<!-- ai:final-ci-repair:v1 pr=" + re.escape(pr) + r" from=([0-9a-f]{40}) repair=([0-9a-f]{40}|none) attempt=([1-9][0-9]*) -->\s*$")
+base_sync_re = re.compile(r"<!-- ai:rb-judge-base-sync:v1 pr=" + re.escape(pr) + r" head=([0-9a-f]{40}) -->\s*$")
 # The Actions bot reads back as `github-actions` through GraphQL
 # (gh_pr_with_all_comments) and as `github-actions[bot]` through REST.
 BOT_AUTHORS = ("github-actions[bot]", "github-actions", "app/github-actions")
@@ -2646,6 +2661,8 @@ request_at = None
 request_time_unknown = False
 tried = set()
 repaired = set()
+base_synced = set()
+base_sync_unverified = 0
 for comment in comments:
     if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
         continue
@@ -2681,12 +2698,19 @@ for comment in comments:
                 repaired.add(match.group(1))
         elif not login and author and not is_bot:
             repair_unverified += 1
+    match = base_sync_re.search(body)
+    if match:
+        if is_bot or is_login:
+            base_synced.add(match.group(1))
+        elif not login and author:
+            base_sync_unverified += 1
 if request and request_at is not None and not request_time_unknown:
     age = max(0, int((datetime.now(timezone.utc) - request_at).total_seconds() // 60))
 else:
     age = 999999
 print(f"handover_trusted={trusted} handover_untrusted={untrusted} request={request} request_unverified={request_unverified} "
-      f"request_age_min={age} tried={1 if head in tried else 0} repaired={len(repaired)} repair_unverified={repair_unverified}")
+      f"request_age_min={age} tried={1 if head in tried else 0} repaired={len(repaired)} repair_unverified={repair_unverified} "
+      f"base_sync_head={1 if head in base_synced else 0} base_sync_pr={len(base_synced)} base_sync_unverified={base_sync_unverified}")
 PY
 }
 
@@ -2754,9 +2778,214 @@ rb_judge_red_check_fill_names()
   return 0
 }
 
+rb_judge_base_sync_switch()
+{
+  local value
+  value="$(printf '%s' "${RB_JUDGE_BASE_SYNC_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+  case "${value}" in
+    ''|true) printf 'true' ;;
+    false) printf 'false' ;;
+    *)
+      echo "::warning::RB_JUDGE_BASE_SYNC_ENABLED has an unrecognised value; the review-blocked judge's base sync is off. Use true or false." >&2
+      printf 'false'
+      ;;
+  esac
+}
+
+# rb_judge_base_sync_test_files: reads text on stdin, prints each distinct
+# `tests/...py` file it names (the part before `::`), one per line. Untrusted
+# text: only whole tokens matching the strict path shape (no `..`) survive.
+rb_judge_base_sync_test_files()
+{
+  tr -s ' \t,;' '\n\n\n\n' | sed 's/::.*$//' \
+    | grep -xE 'tests/[A-Za-z0-9_./-]+\.py' | grep -vF '..' | LC_ALL=C sort -u || true
+}
+
+# rb_judge_red_check_base_sync <mode> <reason> <scan> (issue #11000; PR #10850:
+# its final CI failed on a test main had already fixed in #10942, the branch
+# was 14 commits behind, and the hand-over asked a person to press "update
+# branch"). Called by rb_judge_route_red_checks only for the head_cap,
+# head_requested and pr_cap hand-overs. Returns 0 after GitHub accepted a
+# head-bound update-branch (marker comment posted, RB_MERGE_STATUS=base_synced,
+# no ai:needs-human, no hand-over); returns 1 (the caller hands over as
+# before) when:
+#   disabled          RB_JUDGE_BASE_SYNC_ENABLED is not true,
+#                     MERGE_BASE_FRESHNESS_ENABLED is off, or pr_checks_lib.sh
+#                     is not loaded (detail=library_unavailable);
+#   cap               a trusted marker already names this head, or
+#                     RB_JUDGE_BASE_SYNC_MAX_PER_PR heads were synced;
+#   freshness_unknown the compare or the PR files read failed;
+#   not_behind        the branch has every base commit;
+#   no_base_overlap   no failing test file (tests_found=<n>) is among the
+#                     base-side paths (a truncated base list, 300+ files,
+#                     counts as overlap);
+#   sync_refused      GitHub refused the update (conflict, moved head, ...).
+# Failing test files: tier 0 is the names file the snapshot renderer wrote
+# (no API call); tier 1 runs only when tier 0 finds no overlap and main changed
+# a tests/ file: `ci_cancelled_rerun.py failing-test-files` reads at most 3
+# failed non-aggregate job logs, by PR_CHECKS_LAST_BLOCKING_JOB_IDS (filled by
+# the _pr_checks_completed read of the judged head that set checks_failed;
+# that read resets it on entry, so it never names another head), else from at
+# most 2 jobs listings of PR_CHECKS_LAST_BLOCKING_RUN_IDS.
+# API budget (§14), only on this hand-over path: 0-1 compare + 0-1 paginated
+# pulls/{n}/files (inside _pr_base_freshness; none when the merge gate already
+# computed fresh/clean for this head), at most 2 jobs listings (fallback only),
+# at most 3 job-log reads, at most 1 PUT update-branch and 2 comment-post
+# helper calls (the marker post is retried once when the first attempt fails;
+# each call can POST twice when the job token is refused, so at most 4 POST
+# requests).
+# Log text is untrusted: a path counts only when it equals a base-side path
+# from GitHub's compare, and only base-side paths appear in the comment.
+rb_judge_red_check_base_sync()
+{
+  local mode="${1:-merge}" reason="${2:-}" scan="${3:-}" synced_head="" synced_pr="" behind_by=""
+  local base_paths="" base_tests="" failing="" log_failing="" overlap="" tests_found=0 listed="" body=""
+  local marker="posted" base_label="" idx="" job_entry="" job_id="" job_name="" run_entry="" run_id=""
+  local -a job_names=() job_entries=() run_entries=() file_args=()
+  local skip_tail="handover_reason=${reason}"
+  if [ "$(rb_judge_base_sync_switch)" != "true" ]; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=disabled ${skip_tail}"
+    return 1
+  fi
+  case "$(printf '%s' "${MERGE_BASE_FRESHNESS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes|on) ;;
+    *)
+      rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=disabled detail=freshness_off ${skip_tail}"
+      return 1
+      ;;
+  esac
+  if ! type _pr_base_freshness >/dev/null 2>&1 || ! type _pr_base_sync_for_fresh_ci >/dev/null 2>&1; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=disabled detail=library_unavailable ${skip_tail}"
+    return 1
+  fi
+  synced_head="$(rb_judge_red_check_field "${scan}" base_sync_head)"
+  synced_pr="$(rb_judge_red_check_field "${scan}" base_sync_pr)"
+  if [ "${synced_head:-0}" != "0" ] || [ "${synced_pr:-0}" -ge "${RB_JUDGE_BASE_SYNC_MAX_PER_PR}" ] 2>/dev/null; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=cap base_syncs=${synced_pr:-0} this_head=${synced_head:-0} ${skip_tail}"
+    return 1
+  fi
+  # Reuse the merge gate's result for this head when it proved fresh/clean
+  # and no required-checks wait ran since (the wait can take minutes and the
+  # base may have gained the fix meanwhile, as the merge paths' post-wait
+  # re-check assumes); otherwise one _pr_base_freshness (not in $(...): its
+  # globals are needed).
+  if [ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" != "${RB_JUDGED_HEAD_SHA}" ] \
+    || [ "${PR_CHECKS_WAIT_WAITED_S:-0}" != "0" ] \
+    || { [ "${PR_BASE_FRESHNESS_OUTCOME:-}" != "fresh" ] && [ "${PR_BASE_FRESHNESS_OUTCOME:-}" != "clean" ]; }; then
+    PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_freshness "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" >/dev/null 2>&1 || true
+  fi
+  case "${PR_BASE_FRESHNESS_OUTCOME:-}" in
+    fresh|clean|overlap) ;;
+    disabled)
+      rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=disabled detail=freshness_off ${skip_tail}"
+      return 1
+      ;;
+    *)
+      rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=freshness_unknown detail=${PR_BASE_FRESHNESS_LAST_REASON:-unknown} ${skip_tail}"
+      return 1
+      ;;
+  esac
+  behind_by="${PR_BASE_FRESHNESS_BEHIND_BY:-}"
+  if ! [[ "${behind_by}" =~ ^[0-9]+$ ]] || [ "${behind_by}" -eq 0 ]; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=not_behind behind_by=${behind_by:-0} ${skip_tail}"
+    return 1
+  fi
+  base_paths="${PR_BASE_FRESHNESS_BASE_PATHS:-}"
+  if [ "${base_paths}" = "__truncated__" ]; then
+    # The base side lists 300+ files: the extent is unknown, so it counts as
+    # overlap (the rule _pr_base_freshness uses), with or without test files.
+    overlap="__truncated__"
+  else
+    base_tests="$(printf '%s\n' "${base_paths}" | grep -xE 'tests/[A-Za-z0-9_./-]+\.py' | grep -vF '..' | LC_ALL=C sort -u || true)"
+    if [ -z "${base_tests}" ]; then
+      rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=no_base_overlap tests_found=0 behind_by=${behind_by} ${skip_tail}"
+      return 1
+    fi
+    # Tier 0: the failing test ids the snapshot renderer already parsed.
+    if [ -s "${RB_JUDGE_CI_FAILURE_NAMES_FILE}" ]; then
+      failing="$(rb_judge_base_sync_test_files < "${RB_JUDGE_CI_FAILURE_NAMES_FILE}")"
+    fi
+    if [ -n "${failing}" ]; then
+      overlap="$(LC_ALL=C comm -12 <(printf '%s\n' "${failing}") <(printf '%s\n' "${base_tests}") | sed '/^$/d')"
+    fi
+    if [ -z "${overlap}" ]; then
+      # Tier 1: the failed jobs' logs.
+      mapfile -t job_names <<< "${PR_CHECKS_LAST_BLOCKING_NAMES:-}"
+      mapfile -t job_entries <<< "${PR_CHECKS_LAST_BLOCKING_JOB_IDS:-}"
+      for idx in "${!job_entries[@]}"; do
+        job_entry="${job_entries[${idx}]}"
+        job_id="${job_entry%%:*}"
+        [ "${job_entry#*:}" = "failure" ] || continue
+        [[ "${job_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
+        job_name="${job_names[${idx}]:-}"
+        job_name="${job_name%:*}"
+        case " ${RB_JUDGE_BASE_SYNC_AGGREGATE_JOBS} " in
+          *" ${job_name} "*|*" ${job_name%% / *} "*) continue ;;
+        esac
+        file_args+=(--job-id "${job_id}")
+        [ "${#file_args[@]}" -lt 6 ] || break
+      done
+      if [ "${#file_args[@]}" -eq 0 ]; then
+        mapfile -t run_entries <<< "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}"
+        for run_entry in "${run_entries[@]}"; do
+          run_id="${run_entry%%:*}"
+          [[ "${run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
+          case " ${file_args[*]:-} " in *" ${run_id} "*) continue ;; esac
+          file_args+=(--run-id "${run_id}")
+          [ "${#file_args[@]}" -lt 4 ] || break
+        done
+      fi
+      if [ "${#file_args[@]}" -gt 0 ] && [ -f "${SUPPORT_SCRIPTS_DIR:-}/ci_cancelled_rerun.py" ] \
+        && [[ "${REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        # 260 s covers the subcommand's worst case (2 jobs listings x 30 s +
+        # 3 log reads x 60 s = 240 s); it prints only after every read.
+        log_failing="$(PYTHONDONTWRITEBYTECODE=1 timeout 260 python3 "${SUPPORT_SCRIPTS_DIR}/ci_cancelled_rerun.py" \
+          failing-test-files --repo "${REPOSITORY}" "${file_args[@]}" | rb_judge_base_sync_test_files)" || log_failing=""
+      fi
+      failing="$(printf '%s\n%s\n' "${failing}" "${log_failing}" | sed '/^$/d' | LC_ALL=C sort -u)"
+      if [ -n "${failing}" ]; then
+        overlap="$(LC_ALL=C comm -12 <(printf '%s\n' "${failing}") <(printf '%s\n' "${base_tests}") | sed '/^$/d')"
+      fi
+    fi
+  fi
+  if [ -n "${failing}" ]; then
+    tests_found="$(printf '%s\n' "${failing}" | grep -c .)"
+  fi
+  if [ -z "${overlap}" ]; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=no_base_overlap tests_found=${tests_found} behind_by=${behind_by} ${skip_tail}"
+    return 1
+  fi
+  if ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_sync_for_fresh_ci "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}"; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=sync_refused tests_found=${tests_found} behind_by=${behind_by} ${skip_tail}"
+    return 1
+  fi
+  base_label="${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}"
+  [[ "${base_label}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || base_label="the base branch"
+  if [ "${overlap}" = "__truncated__" ]; then
+    listed="300+ files (the compare list is truncated, so the failing tests may be among them)"
+  else
+    listed="$(printf '%s\n' "${overlap}" | head -n 10 | sed 's/^/`/; s/$/`/' | paste -sd, - | sed 's/,/, /g')"
+  fi
+  body="$(printf '**Final CI is red on head `%s`, but the branch was %s commit(s) behind `%s`, which changed the failing test file(s), so the branch was updated instead of handing this PR to a person.**\n\nThe review-blocked judge chose `%s`; the final-CI repair for this head cannot run again (%s). `%s` changed: %s\n\nThe branch update creates a new head. CI and review run again on it, and it gets its own final-CI repair. This happens at most once per head and %s times per PR; after that a red head is handed over as before.\n\n<!-- ai:rb-judge-base-sync:v1 pr=%s head=%s -->' \
+    "${RB_JUDGED_HEAD_SHA:0:12}" "${behind_by}" "${base_label}" "${decision:-merge}" \
+    "${reason}" "${base_label}" "${listed}" "${RB_JUDGE_BASE_SYNC_MAX_PER_PR}" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}")"
+  # One retry: gh_retry makes a single attempt for a POST create (#6634), and
+  # an unposted marker leaves this sync out of the per-PR cap. A duplicate
+  # names the same head, which rb_judge_red_check_scan counts once.
+  if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1 \
+    && { sleep 2; ! rb_judge_post_issue_comment -f body="${body}" >/dev/null; }; then
+    echo "::warning::Review-blocked judge updated the branch of PR #${PR_NUMBER} but could not post the base-sync marker; the per-PR cap may undercount."
+    marker="failed"
+  fi
+  RB_MERGE_STATUS="base_synced"
+  rb_judge_red_check_log base_synced "mode=${mode} behind_by=${behind_by} reason=${reason} tests_found=${tests_found} marker=${marker}"
+  return 0
+}
+
 # rb_judge_route_red_checks <merge|terminal>: called right after the merge
 # path set RB_MERGE_STATUS=checks_failed. Sets RB_MERGE_STATUS to
-# final_ci_repair_requested, final_ci_handover or final_ci_handover_posted,
+# final_ci_repair_requested, final_ci_handover, final_ci_handover_posted or
+# base_synced (issue #11000: the branch was updated instead of a hand-over),
 # or leaves checks_failed (switch off, comments incomplete, a failed post or
 # dispatch: the existing page). Never returns non-zero.
 rb_judge_route_red_checks()
@@ -2780,7 +3009,8 @@ rb_judge_route_red_checks()
     return 0
   fi
   if [ "$(rb_judge_red_check_field "${scan}" request_unverified)" != "0" ] \
-    || [ "$(rb_judge_red_check_field "${scan}" repair_unverified)" != "0" ]; then
+    || [ "$(rb_judge_red_check_field "${scan}" repair_unverified)" != "0" ] \
+    || [ "$(rb_judge_red_check_field "${scan}" base_sync_unverified)" != "0" ]; then
     # Markers by a non-bot author count only when it is the GH_PAT login.
     if [ -z "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN}" ]; then
       RB_JUDGE_RED_CHECK_PIPELINE_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
@@ -2847,6 +3077,15 @@ rb_judge_route_red_checks()
     fi
     return 0
   fi
+  # Issue #11000: a branch behind a base that changed a failing test file is
+  # updated instead of handed over (repair_disabled never base-syncs).
+  case "${reason}" in
+    head_cap|head_requested|pr_cap)
+      if rb_judge_red_check_base_sync "${mode}" "${reason}" "${scan}"; then
+        return 0
+      fi
+      ;;
+  esac
   body="$(printf '**Final CI is red on head `%s` and the final-CI repair cannot run again (%s), so this PR is handed to a person.**\n\nThe review-blocked judge chose `%s`, but required check-runs failed on this head, so no merge was made. Failed check-runs on this head (required and advisory):\n%s\n\nA new push to the branch starts the pipeline again.\n\n<!-- ai:final-ci-handover:v1 pr=%s head=%s -->' \
     "${short_head}" "${reason}" "${decision}" "$(rb_judge_red_check_failure_list)" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}")"
   if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1; then
@@ -5469,7 +5708,7 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
                 RB_MERGE_STATUS="checks_failed"
                 rb_judge_route_red_checks merge_with_followup || true
                 case "${RB_MERGE_STATUS}" in
-                  final_ci_repair_requested|final_ci_handover|final_ci_handover_posted) _rb_mwf_red_status="${RB_MERGE_STATUS}" ;;
+                  final_ci_repair_requested|final_ci_handover|final_ci_handover_posted|base_synced) _rb_mwf_red_status="${RB_MERGE_STATUS}" ;;
                 esac
               fi
               if [ -n "${_rb_mwf_red_status}" ]; then
