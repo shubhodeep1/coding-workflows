@@ -31721,7 +31721,7 @@ close_orphan_fixup_chains_sweep() {
 				ofc_fragment+=$'\n'"    p${ofc_n}: issueOrPullRequest(number: ${ofc_n}) {
       __typename
       ... on Issue { state stateReason closedAt }
-      ... on PullRequest { state merged mergedAt closedAt }
+      ... on PullRequest { state merged mergedAt closedAt baseRefName baseRef { name } baseRepository { defaultBranchRef { name } } }
     }"
 			done
 			[ -n "${ofc_fragment}" ] || continue
@@ -31743,7 +31743,7 @@ close_orphan_fixup_chains_sweep() {
 			fi
 			if ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/parents.json" '
 				$prev[0] + ((.data.repository // {}) | to_entries
-				| map(select(.value != null) | {key: (.key | ltrimstr("p")), value: {type: .value.__typename, state: (.value.state // null), state_reason: (.value.stateReason // null), closed_at: (.value.closedAt // null), merged: (.value.merged // null), merged_at: (.value.mergedAt // null)}})
+				| map(select(.value != null) | {key: (.key | ltrimstr("p")), value: {type: .value.__typename, state: (.value.state // null), state_reason: (.value.stateReason // null), closed_at: (.value.closedAt // null), merged: (.value.merged // null), merged_at: (.value.mergedAt // null), base_ref: (.value.baseRefName // null), base_ref_exists: (if .value.__typename == "PullRequest" then (.value.baseRef != null) else null end), default_branch: (.value.baseRepository.defaultBranchRef.name // null)}})
 				| from_entries)' > "${ofc_dir}/parents.next.json" 2>/dev/null; then
 				echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=parent_lookup_invalid"
 				return 0
