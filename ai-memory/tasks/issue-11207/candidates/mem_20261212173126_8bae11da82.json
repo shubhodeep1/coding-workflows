@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix needs files outside this issue's heal scope (`paths=.github/workflows/review_autofix.yml,.github/workflows/review_rb_judge_dispatch.yml,tests/**,changelog.d/*.md`). How should planning handle the scope?\nChoices:\n- A: Plan the full fix the issue suggests: trim large changed test files in `workflow-templates/.claude/hooks/prepush_affected_tests.py` plus its live-copy sync, widen the container wall in `scripts/prepush_test_gate_run.sh` and the matching gate scripts, and bound `proc.communicate()` after `killpg`, with regression tests. You will need to approve the plan by hand when the heal-scope gate holds it for listing paths outside the scope. (RECOMMENDED)\n- B: Plan only the primary root cause (the rule 6 trim in `prepush_affected_tests.py` plus its live copy, with tests). Leave the wall and `communicate()` changes for a follow-up. This still needs the same manual approval for paths outside the scope.\n- C: Stay inside the current heal scope (workflow YAML, `tests/**` and the changelog only). That cannot change the test selection, so the plan would only add tests or workflow env tweaks and would probably not stop PRs like #11086 from parking.\n- D: Close this heal issue as needing a human, and open a normal (non-heal) issue for the fix so it gets ordinary plan scope.",
+  "fingerprint": "6b8b205d86a9b863b78a800c5b183481d6136a0f1998b796a9f9df80d177af87",
+  "lineage": {
+    "issue_number": 11207,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49003597556",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49003597556",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261212173126_8bae11da82",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11207,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49003597556"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11207 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-12T17:31:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
