@@ -224,6 +224,10 @@ def find_dependencies(run: Run, repo: str, target_dir: Path, files: list[str]) -
 			continue
 		text = _read_caller(target_dir, rel)
 		if text is None:
+			# A deleted workflow has nothing to scan; one that exists but is a
+			# symlink, unreadable or oversized was never scanned, so say so.
+			if (target_dir / rel).is_symlink() or (target_dir / rel).exists():
+				run.partial("caller_unreadable")
 			continue
 		doc = None
 		parsed = False
@@ -322,8 +326,13 @@ def fetch_callee(run: Run, callee: dict) -> dict:
 		sha = json.loads(out)[0]["sha"] if ok else None
 	except (ValueError, LookupError, TypeError):
 		sha = None
+	# The contents read succeeded, so the callee was read; a failed commits
+	# read only leaves `default_sha` unknown (reported as its own reason).
+	result.update(fetch="too_large" if too_large else "ok")
 	if isinstance(sha, str) and SHA_RE.match(sha):
-		result.update(default_sha=sha, fetch="too_large" if too_large else "ok")
+		result.update(default_sha=sha)
+	else:
+		result["default_sha_failed"] = True
 	return result
 
 
@@ -573,6 +582,7 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 	gates = load_registry(run, support_dir)
 	fetched: dict = {}
 	tracker_cache: dict = {}
+	steps_cache: dict = {}
 	output = []
 	for dep in deps:
 		callee = dep["callee"]
@@ -589,6 +599,8 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 				if fetched[callee_key]["fetch"] != "too_large":
 					# A present but oversized callee was read; it is no read failure.
 					run.failed_callees.append(f"{callee['repo']}/{callee['file']}@{callee['ref']}")
+			if fetched[callee_key].get("default_sha_failed"):
+				run.partial("default_sha_unavailable")
 		result = fetched[callee_key]
 		item["callee"].update({key: result[key] for key in ("present_at_ref", "present_on_default", "default_sha", "fetch")})
 		interface = parse_interface(result["text"])
@@ -599,20 +611,24 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 		item["interface"] = None if interface is None else {key: interface[key] for key in ("workflow_call", "inputs", "outputs", "secrets", "uploads")}
 		item["checks"] = interface_checks(dep, interface) if interface is not None and dep["_structured"] else {}
 		item["external_gates"] = external_gates(gates, support_dir, callee, result["text"], dep["_caller_text"])
-		steps: list[dict] = []
-		if module is not None and result["fetch"] in ("ok", "too_large") and (result["present_at_ref"] or result["present_on_default"]):
-			repo_key = callee["repo"].lower()
-			if repo_key not in tracker_cache:
-				tracker_cache[repo_key] = tracker_entries(run, module, callee["repo"])
-			count = 0
-			for entry in tracker_cache[repo_key] or []:
-				# A trailing `.` ends a sentence unless a name character follows it.
-				if count >= MAX_STEPS_PER_CALLEE or not re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(callee['file'])}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])", entry["_body"]):
-					continue
-				kept = entry["steps"][:MAX_STEPS_PER_CALLEE - count]
-				count += len(kept)
-				steps.append({key: value for key, value in entry.items() if key != "_body"} | {"steps": kept})
-		item["callee_operator_steps"] = steps
+		# Built once per distinct callee, so the step cap holds per callee; every
+		# dependency on the same callee carries that same capped list.
+		if callee_key not in steps_cache:
+			steps: list[dict] = []
+			if module is not None and result["fetch"] in ("ok", "too_large") and (result["present_at_ref"] or result["present_on_default"]):
+				repo_key = callee["repo"].lower()
+				if repo_key not in tracker_cache:
+					tracker_cache[repo_key] = tracker_entries(run, module, callee["repo"])
+				count = 0
+				for entry in tracker_cache[repo_key] or []:
+					# A trailing `.` ends a sentence unless a name character follows it.
+					if count >= MAX_STEPS_PER_CALLEE or not re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(callee['file'])}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])", entry["_body"]):
+						continue
+					kept = entry["steps"][:MAX_STEPS_PER_CALLEE - count]
+					count += len(kept)
+					steps.append({key: value for key, value in entry.items() if key != "_body"} | {"steps": kept})
+			steps_cache[callee_key] = steps
+		item["callee_operator_steps"] = steps_cache[callee_key]
 		output.append(item)
 	status = "partial" if run.reasons else "ok"
 	return {"cross_repo_dependencies": output, "cross_repo_dependencies_status": status}, run

@@ -379,6 +379,51 @@ def test_oversized_callee_absent_at_ref_keeps_default_sha_and_steps(tmp_path: Pa
 	assert "failed_callees=" not in result.stderr
 
 
+def test_failed_commits_read_keeps_the_read_callee_and_its_steps(tmp_path: Path) -> None:
+	comments = [{"id": 1, "user": {"login": "pipeline-bot"}, "body": _entry("pr-8", [{"title": "Allow tg_group_pool.yml in the bridge"}])}]
+	tracker = {"number": 5, "body": writer.MARKER + "\n", "author_association": "OWNER", "user": {"login": "o"}}
+	responses = {
+		CALLEE_PATH: {"body": CALLEE_6092},
+		f"repos/{CALLEE_REPO}/commits?path=.github%2Fworkflows%2F{CALLEE_FILE}&per_page=1": {"status": 502, "body": ""},
+	}
+	responses.update(_tracker_listing(CALLEE_REPO, [tracker]))
+	responses.update(_tracker_comments(comments))
+	payload, _state, result = _run(tmp_path, {".github/workflows/c.yml": CALLER_6092}, responses)
+	dep = payload["cross_repo_dependencies"][0]
+	assert dep["callee"]["present_on_default"] is True and dep["callee"]["default_sha"] is None
+	assert dep["callee"]["fetch"] == "ok"
+	assert [entry["key"] for entry in dep["callee_operator_steps"]] == ["pr-8"]
+	assert payload["cross_repo_dependencies_status"] == "partial"
+	assert "reason=default_sha_unavailable" in result.stderr
+	assert "callee_fetch_failed" not in result.stderr and "failed_callees=" not in result.stderr
+
+
+def test_oversized_caller_is_partial_and_deleted_caller_is_not(tmp_path: Path) -> None:
+	big = CALLER_6092 + "#" * (256 * 1024)
+	payload, state, result = _run(tmp_path, {".github/workflows/c.yml": big})
+	assert payload == {"cross_repo_dependencies": [], "cross_repo_dependencies_status": "partial"}
+	assert state["calls"] == [] and "reason=caller_unreadable" in result.stderr
+	(tmp_path / "deleted").mkdir()
+	payload, state, _result = _run(tmp_path / "deleted", {}, changed=[".github/workflows/gone.yml"])
+	assert payload["cross_repo_dependencies_status"] == "none" and state["calls"] == []
+
+
+def test_step_cap_is_per_callee_across_dependencies(tmp_path: Path) -> None:
+	steps = [{"title": f"Step {n} tg_group_pool.yml"} for n in range(12)]
+	comments = [{"id": 1, "user": {"login": "pipeline-bot"}, "body": _entry("pr-9", steps)}]
+	tracker = {"number": 5, "body": writer.MARKER + "\n", "author_association": "OWNER", "user": {"login": "o"}}
+	responses = {f"{CALLEE_PATH}?ref=stable": {"body": CALLEE_6092}}
+	responses.update(_tracker_listing(CALLEE_REPO, [tracker]))
+	responses.update(_tracker_comments(comments))
+	caller = CALLER_6092.replace("  local:\n", "  pool2:\n    uses: shubhodeep1/coding-workflows/.github/workflows/tg_group_pool.yml@stable\n  local:\n")
+	payload, _state, _result = _run(tmp_path, {".github/workflows/c.yml": caller}, responses)
+	deps = payload["cross_repo_dependencies"]
+	assert [dep["caller_job"] for dep in deps] == ["pool", "pool2"]
+	first, second = (dep["callee_operator_steps"] for dep in deps)
+	assert first == second
+	assert sum(len(entry["steps"]) for entry in first) == 10
+
+
 def test_no_cross_repo_uses_makes_no_calls(tmp_path: Path) -> None:
 	caller = "on: push\njobs:\n  a:\n    uses: ./.github/workflows/x.yml\n  b:\n    uses: O/R/.github/workflows/y.yml@main\n"
 	payload, state, result = _run(tmp_path, {".github/workflows/c.yml": caller, "README.md": "x"})
