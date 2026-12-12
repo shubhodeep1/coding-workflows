@@ -479,6 +479,23 @@ def test_unblock_judge_prompt_and_template_require_dropped_scope() -> None:
 		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"dropped_scope":')]
 		assert len(schema_lines) == 1, path
 
+def test_unblock_judge_prompt_and_template_describe_no_code_change() -> None:
+	# Issue #11213 (AUD-005): an operator step that needs no repository file
+	# change sets `no_code_change` so the pipeline files no fix-up issue.
+	sentence = (
+		" Set `no_code_change` to `true` only when the operator step needs no repository file change "
+		"(a person must act and no fix-up code is needed); then leave `placeholder` out, give the person's exact steps "
+		"in `operator_instructions`, and the pipeline records the operator step without filing a fix-up issue. "
+		"Otherwise leave it out or `false`."
+	)
+	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
+		text = path.read_text(encoding="utf-8")
+		operator_lines = [line for line in text.splitlines() if line.startswith("- `operator_step`:")]
+		assert len(operator_lines) == 1 and operator_lines[0].endswith(sentence), path
+		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"no_code_change":')]
+		assert len(schema_lines) == 1, path
+
+
 def main() -> int:
 	tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 	for test_fn in tests:

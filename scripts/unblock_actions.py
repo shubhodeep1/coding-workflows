@@ -186,6 +186,8 @@ Output: one JSON line `{"ops": [...]}`. Operations:
       on item n)
   {"op": "edit_files_touched", "issue": n, "paths": [s]}
   {"op": "operator_step", "key": s, "source": s, "steps": [...]}
+      (issue #11213: an `operator_step` verdict with `no_code_change: true`
+      and no placeholder gives only this op and a WARNING, no fix-up)
   {"op": "auto_decision", "issue": n, "decision": {...}}
   {"op": "close", "issue": n, "reason": "not_planned", "pr": bool}
   {"op": "dispatch_review", "pr": n}
@@ -2220,6 +2222,31 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 		# #10772: a project descope files a follow-up for the scope it drops
 		# (fail open when `dropped_scope` is missing); appended at the end.
 		descope_followup = _descope_followup_ops(ctx, verdict)
+	elif name == "operator_step" and verdict.get("no_code_change") is True and not verdict.get("placeholder"):
+		# Issue #11213 (AUD-005, #11119): the operator step needs no repository
+		# file change, so only the operator handoff is recorded; no fix-up issue
+		# or request comment is filed, and the item stays blocked.
+		print(f"UNBLOCK_OPERATOR_HANDOFF item={item} reason=no_code_change", file=sys.stderr)
+		ops.append(
+			{
+				"op": "operator_step",
+				"key": f"unblock-{item}",
+				"source": f"Unblock judge, #{item}",
+				"steps": [
+					{
+						"title": f"Clear the block on #{item}",
+						"instructions": _one_line(verdict.get("operator_instructions") or verdict.get("instructions") or ""),
+					}
+				],
+			}
+		)
+		ops.append(
+			{
+				"op": "telegram",
+				"level": "WARNING",
+				"text": f"Operator step needed for #{item}: no code change; no fix-up created, the item stays blocked",
+			}
+		)
 	elif name == "operator_step":
 		ops += _fixup_ops(ctx, verdict, "operator step")
 		if _placeholder_needs_person(verdict["placeholder"]):
