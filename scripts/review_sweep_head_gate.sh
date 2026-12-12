@@ -165,14 +165,18 @@
 #       annotated=<n> success=<n> priority=<n>` on stderr (the step prints it).
 #
 # Priority lane (issue #10048; helpers and env in scripts/pr_checks_lib.sh).
-# While PRIORITY_LANE_ENABLED is on and MERGE_TRAIN_PRIORITY_LABELS is not
-# empty, review_sweep_annotate_head_gate sends
+# While PRIORITY_LANE_ENABLED is on and MERGE_TRAIN_PRIORITY_LABELS or
+# (issue #11108) MERGE_LEASE_PRIORITY_HEAD_PREFIXES is not empty, so
+# MERGE_TRAIN_PRIORITY_LABELS=none alone does not turn the lane off (use
+# PRIORITY_LANE_ENABLED=false), review_sweep_annotate_head_gate sends
 # REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY instead: the same query plus each
 # PR's headRefName, isCrossRepository and closingIssuesReferences (with the
 # limits of the merge train's _mt_pr_meta_prefetch) and the repository's
 # `ai:priority` label. Same number of calls. Each annotated row gains
-# `priority_lane` (true only for a verified linked-issue label,
-# pr_priority_lane_verified), and the array is reordered priority-first (a
+# `priority_lane` (true only for a verified linked-issue label, or, issue
+# #11108, a same-repository head matching MERGE_LEASE_PRIORITY_HEAD_PREFIXES
+# such as a forward merge from stable, the heads the merge-lease queue ranks
+# first; pr_priority_lane_verified), and the array is reordered priority-first (a
 # stable partition). When that label does not exist yet it is created once
 # (ensure_label_exists from scripts/label_helpers.sh, in a subshell). With the
 # lane off, the query and the output are as before.
@@ -279,11 +283,11 @@ REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY='query($owner: String!, $name: String!, $e
 review_sweep_annotate_head_gate()
 {
 	local gate_repo="${1:-}" gate_input gate_pages gate_output gate_summary
-	local gate_query="${REVIEW_SWEEP_HEAD_GATE_QUERY}" gate_prio=false gate_prio_labels='[]'
+	local gate_query="${REVIEW_SWEEP_HEAD_GATE_QUERY}" gate_prio=false gate_prio_labels='[]' gate_head_prefixes='[]'
 	# Without scripts/pr_checks_lib.sh the lane stays off; this stub keeps the
 	# jq program compiling so the head-gate annotation works as before.
 	local gate_jq_def="${PR_PRIORITY_LANE_JQ_DEF:-}"
-	[ -n "${gate_jq_def}" ] || gate_jq_def='def pr_priority_lane_verified($p; $w): null;'
+	[ -n "${gate_jq_def}" ] || gate_jq_def='def pr_priority_lane_verified($p; $w): null; def pr_priority_lane_verified($p; $w; $hp): null;'
 	gate_input="$(cat)"
 	if ! [[ "${gate_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${gate_repo}" == *..* ]] \
 		|| ! printf '%s' "${gate_input}" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -294,10 +298,16 @@ review_sweep_annotate_head_gate()
 	if [ -n "${PR_PRIORITY_LANE_JQ_DEF:-}" ] && declare -F _pr_priority_lane_enabled >/dev/null 2>&1 \
 		&& _pr_priority_lane_enabled && declare -F _pr_priority_lane_settings >/dev/null 2>&1; then
 		_pr_priority_lane_settings
-		if [ "${PRIORITY_LANE_LABELS_JSON:-[]}" != "[]" ]; then
+		# Head prefixes alone also turn the lane on (issue #11108), as
+		# _merge_lease_order_key ranks them with MERGE_TRAIN_PRIORITY_LABELS off.
+		if [ "${PRIORITY_LANE_LABELS_JSON:-[]}" != "[]" ] || [ "${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}" != "[]" ]; then
 			gate_prio=true
 			gate_prio_labels="${PRIORITY_LANE_LABELS_JSON}"
 			gate_query="${REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY}"
+			# Head prefixes (issue #11108); anything but a JSON array gives [].
+			if printf '%s' "${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+				gate_head_prefixes="${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}"
+			fi
 		fi
 	fi
 	gate_pages="$(gh api graphql --paginate -f query="${gate_query}" \
@@ -319,7 +329,7 @@ review_sweep_annotate_head_gate()
 		fi
 	fi
 	gate_output="$(printf '%s' "${gate_input}" | jq -c --argjson pages "${gate_pages}" --argjson prio_on "${gate_prio}" \
-		--argjson wanted "${gate_prio_labels}" --arg prefix "${MERGE_TRAIN_HEAD_REF_PREFIX:-ai/issue-}" "${gate_jq_def}"'
+		--argjson wanted "${gate_prio_labels}" --argjson head_prefixes "${gate_head_prefixes}" --arg prefix "${MERGE_TRAIN_HEAD_REF_PREFIX:-ai/issue-}" "${gate_jq_def}"'
 		# committedDate is a GitTimestamp: ISO-8601 in the committer offset,
 		# not UTC. Normalise it so it compares with run created_at.
 		def gate_utc_ts:
@@ -357,7 +367,7 @@ review_sweep_annotate_head_gate()
 				+ ($gate[(.number | tostring)].vw // {})
 				+ (if $prio_on then
 					{priority_lane: ((($gate[(.number | tostring)].pl + {head_ref: (.head_ref // "")})
-						| pr_priority_lane_verified($prefix; $wanted)) == true)}
+						| pr_priority_lane_verified($prefix; $wanted; $head_prefixes)) == true)}
 					else {} end)
 			else . end)
 		| if $prio_on then (map(select(type == "object" and .priority_lane == true)) + map(select((type == "object" and .priority_lane == true) | not))) else . end' 2>/dev/null || true)"

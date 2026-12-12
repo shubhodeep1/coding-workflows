@@ -6083,7 +6083,7 @@ _merge_lease_paths_intersect()
 _merge_lease_order_key()
 {
 	local lease_pr="$1" lease_labels="$2" lease_prio_raw lease_label lease_prio=1
-	local lease_head_ref="${3:-}" lease_head_prefixes_raw lease_head_prefix
+	local lease_head_ref="${3:-}" lease_head_prefix
 	lease_prio_raw="${MERGE_TRAIN_PRIORITY_LABELS-ai:workflow-heal,ai:security,ai:priority}"
 	case "$(printf '%s' "${lease_prio_raw}" | tr '[:upper:]' '[:lower:]')" in
 		""|none|off) lease_prio_raw="" ;;
@@ -6096,23 +6096,40 @@ _merge_lease_order_key()
 		fi
 	done < <(printf '%s\n' "${lease_labels}" | tr ',' '\n')
 	if [ "${lease_prio}" = 1 ] && [ -n "${lease_head_ref}" ]; then
-		lease_head_prefixes_raw="${MERGE_LEASE_PRIORITY_HEAD_PREFIXES-auto/forward-merge-stable-}"
-		case "$(printf '%s' "${lease_head_prefixes_raw}" | tr '[:upper:]' '[:lower:]')" in
-			""|none|off) lease_head_prefixes_raw="" ;;
-		esac
 		while IFS= read -r lease_head_prefix; do
-			lease_head_prefix="${lease_head_prefix#"${lease_head_prefix%%[![:space:]]*}"}"
-			lease_head_prefix="${lease_head_prefix%"${lease_head_prefix##*[![:space:]]}"}"
 			[ -n "${lease_head_prefix}" ] || continue
 			# Quoted pattern: the prefix is literal, `*`, `?` and `[` never glob.
 			if [[ "${lease_head_ref}" == "${lease_head_prefix}"* ]]; then
 				lease_prio=0
 				break
 			fi
-		done < <(printf '%s\n' "${lease_head_prefixes_raw}" | tr ',' '\n')
+		done < <(_merge_lease_priority_head_prefixes)
 	fi
 	[ "${4:-}" = "1" ] && lease_prio=0
 	printf '%s%012d' "${lease_prio}" "${lease_pr}"
+}
+
+# _merge_lease_priority_head_prefixes: prints the priority head-branch
+# prefixes, one per line, trimmed, empty entries dropped. The one source for
+# _merge_lease_order_key (lease queue) and _pr_priority_lane_settings (review
+# sweep and final-CI priority lane, issue #11108), so the two cannot drift.
+# Env: MERGE_LEASE_PRIORITY_HEAD_PREFIXES (default auto/forward-merge-stable-;
+# comma-separated literal prefixes; empty, none or off print nothing). No API
+# call.
+_merge_lease_priority_head_prefixes()
+{
+	local lease_head_prefixes_raw lease_head_prefix
+	lease_head_prefixes_raw="${MERGE_LEASE_PRIORITY_HEAD_PREFIXES-auto/forward-merge-stable-}"
+	case "$(printf '%s' "${lease_head_prefixes_raw}" | tr '[:upper:]' '[:lower:]')" in
+		""|none|off) return 0 ;;
+	esac
+	while IFS= read -r lease_head_prefix; do
+		lease_head_prefix="${lease_head_prefix#"${lease_head_prefix%%[![:space:]]*}"}"
+		lease_head_prefix="${lease_head_prefix%"${lease_head_prefix##*[![:space:]]}"}"
+		[ -n "${lease_head_prefix}" ] || continue
+		printf '%s\n' "${lease_head_prefix}"
+	done < <(printf '%s\n' "${lease_head_prefixes_raw}" | tr ',' '\n')
+	return 0
 }
 
 # First waiter for <base> from a `pulls` listing (array of PR objects, the
@@ -6243,13 +6260,15 @@ _pr_priority_lane_enabled()
 }
 
 # _pr_priority_lane_settings: sets PRIORITY_LANE_WAIT_S,
-# PRIORITY_LANE_MAX_DEFER_S and PRIORITY_LANE_LABELS_JSON (the
+# PRIORITY_LANE_MAX_DEFER_S, PRIORITY_LANE_LABELS_JSON (the
 # MERGE_TRAIN_PRIORITY_LABELS list parsed as scripts/review_merge_train.sh
-# parses it; empty, none or off give []). An invalid number warns on stderr
-# (the value is not echoed) and uses the default.
+# parses it; empty, none or off give []) and PRIORITY_LANE_HEAD_PREFIXES_JSON
+# (issue #11108: the _merge_lease_priority_head_prefixes list as a JSON array;
+# any failure gives [], i.e. no head-prefix priority). An invalid number warns
+# on stderr (the value is not echoed) and uses the default.
 _pr_priority_lane_settings()
 {
-	local pl_wait="${PRIORITY_LANE_WAIT_MINUTES:-15}" pl_cap="${PRIORITY_LANE_MAX_DEFER_MINUTES:-120}" pl_raw pl_json
+	local pl_wait="${PRIORITY_LANE_WAIT_MINUTES:-15}" pl_cap="${PRIORITY_LANE_MAX_DEFER_MINUTES:-120}" pl_raw pl_json pl_head_json
 	if ! [[ "${pl_wait}" =~ ^[0-9]{1,4}$ ]] || [ "$((10#${pl_wait}))" -lt 1 ] || [ "$((10#${pl_wait}))" -gt 1440 ]; then
 		echo "::warning::PRIORITY_LANE_WAIT_MINUTES is not a whole number from 1 to 1440; using 15" >&2
 		pl_wait=15
@@ -6272,6 +6291,12 @@ _pr_priority_lane_settings()
 			fi
 			;;
 	esac
+	if pl_head_json="$(_merge_lease_priority_head_prefixes | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null)" \
+		&& [[ "${pl_head_json}" == \[* ]]; then
+		PRIORITY_LANE_HEAD_PREFIXES_JSON="${pl_head_json}"
+	else
+		PRIORITY_LANE_HEAD_PREFIXES_JSON='[]'
+	fi
 	return 0
 }
 
@@ -6283,6 +6308,15 @@ _pr_priority_lane_settings()
 #   equal to it, not a cross-repository (fork) head, M among GitHub's
 #   closingIssuesReferences, and issue M carrying a label from $wanted. A PR
 #   title, body or branch name alone never gives priority.
+#   pr_priority_lane_verified($prefix; $wanted; $head_prefixes) (issue
+#   #11108) also gives true, with no closing issue, for a head that starts
+#   with a non-empty string entry of $head_prefixes (literal startswith),
+#   when it is not a fork head (cross_repo false) and GitHub's headRefName
+#   equals it; a fork head gives false, an unknown cross_repo or headRefName
+#   null. $head_prefixes is PRIORITY_LANE_HEAD_PREFIXES_JSON, taken from
+#   _merge_lease_priority_head_prefixes, the source _merge_lease_order_key
+#   reads, so the lane and the lease queue rank the same heads. Any other
+#   head uses the linked-issue rules above. The 2-arity form passes [].
 #   pr_priority_lane_run_pr($default_branch) maps a workflow run to the PR its
 #   `workflow_dispatch` title names, or "": `Internal: AI Review & Autofix
 #   [pr:N]` / `AI Review [pr:N]` (only from the default branch or with no
@@ -6301,6 +6335,17 @@ PR_PRIORITY_LANE_JQ_DEF='
 			else any(.closing[]; type == "object" and .number == ($m | tonumber)
 				and any((.labels // [])[]; . as $l | any($wanted[]; . == $l)))
 			end
+		end;
+	def pr_priority_lane_verified($prefix; $wanted; $head_prefixes):
+		if type != "object" then null
+		else ((.head_ref // "") | tostring) as $h
+			| if ($h != "" and ($head_prefixes | type) == "array"
+					and any($head_prefixes[]; . as $hp_entry | type == "string" and $hp_entry != "" and ($h | startswith($hp_entry)))) then
+				(if .cross_repo == true then false
+				elif .cross_repo != false then null
+				elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null
+				else true end)
+			else pr_priority_lane_verified($prefix; $wanted) end
 		end;
 	def pr_priority_lane_title_pr:
 		if type != "string" then ""
