@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11201,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11201\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11205\",\"pr_number\":11205,\"branch\":\"ai/issue-11201\",\"run_id\":\"48984641462\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48984641462\",\"changed_files\":[\".github/workflows/unblock_judge.yml\",\"agents.d/11201-pipeline-stall-heal-intake.md\",\"changelog.d/11201-pipeline-stall-heal-intake.md\",\"scripts/orchestrate_poll_process.sh\",\"scripts/workflow_failure_heal_intake.sh\",\"tests/test_pipeline_watchdog.py\",\"tests/test_unblock_judge.py\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "c41bd5dc3e33f29f36dc71987442e34207faf6761d9c48858906815817786f9c",
+  "lineage": {
+    "issue_number": 11201,
+    "parent_ids": [],
+    "pr_number": 11205,
+    "run_id": "48984641462",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48984641462",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11205"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261212160311_def5b0574a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11201,
+    "level": "run",
+    "pr_number": 11205,
+    "run_id": "48984641462"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11201: https://github.com/shubhodeep1/coding-workflows/pull/11205",
+  "timestamps": {
+    "created_at": "2026-12-12T16:03:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
