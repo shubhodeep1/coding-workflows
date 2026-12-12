@@ -131,6 +131,8 @@ CLAUDE_COUNT_KEYS = (
     "claude_output_tokens",
     "claude_cache_write_tokens",
     "claude_cache_read_tokens",
+    "claude_num_turns",
+    "claude_duration_ms",
 )
 
 
@@ -160,6 +162,19 @@ def _claude_cost(value: Any) -> float:
     """A non-negative, finite USD cost; anything else counts as 0."""
     cost = _to_float(value, 0.0)
     return cost if cost == cost and 0.0 <= cost < float("inf") else 0.0
+
+
+def _claude_count(value: Any) -> int:
+    """A non-negative integer count from a stream-json `result` event.
+
+    Missing, non-numeric and negative values count as 0. `json.loads` accepts
+    `Infinity`, and `int(float("inf"))` raises OverflowError (which `_to_int`
+    does not catch), so that also counts as 0 instead of crashing the parser.
+    """
+    try:
+        return max(_to_int(value, 0), 0)
+    except OverflowError:
+        return 0
 
 
 SEMBLE_QUERY_RE = re.compile(r"(?:^|\s)SEMBLE_QUERY(?:\s|$)")
@@ -239,7 +254,12 @@ RUN_COST_TELEMETRY_FIELDS = (
     "serena_probe_skipped",
     "break_glass_count",
     "context_budget_warn_count",
+    # Inserted before wall_clock_p99_ms: tests pin the order of every entry
+    # from wall_clock_p99_ms to the end of this tuple.
+    "claude_num_turns",
+    "claude_duration_ms",
     "cache_hit_rate",
+    "claude_cache_hit_rate",
     "wall_clock_p50_ms",
     "wall_clock_p99_ms",
     "claude_calls",
@@ -295,6 +315,8 @@ AGGREGATABLE_COST_FIELDS = (
     "or_usage_available_prompt_tokens",
     "or_usage_available_cache_write_tokens",
     "or_usage_available_cache_read_tokens",
+    "claude_num_turns",
+    "claude_duration_ms",
 )
 
 
@@ -518,6 +540,24 @@ def compute_cache_hit_rate_coverage(values: dict[str, Any]) -> Optional[float]:
     return round(ratio, 6)
 
 
+def compute_claude_cache_hit_rate(values: dict[str, Any]) -> Optional[float]:
+    """Token-ratio cache hit rate over Claude stream-json `result` usage.
+
+    read / (claude_input_tokens + claude_cache_write_tokens + read), clamped
+    to [0, 1] and rounded to 6 places; None when the denominator is 0. This
+    covers Claude only; `cache_hit_rate` stays OpenRouter-only.
+    """
+    input_tokens = _to_int(values.get("claude_input_tokens"), 0)
+    cache_write_tokens = _to_int(values.get("claude_cache_write_tokens"), 0)
+    cache_read_tokens = _to_int(values.get("claude_cache_read_tokens"), 0)
+    denominator = input_tokens + cache_write_tokens + cache_read_tokens
+    if denominator <= 0:
+        return None
+    ratio = cache_read_tokens / denominator
+    ratio = max(0.0, min(1.0, ratio))
+    return round(ratio, 6)
+
+
 @lru_cache(maxsize=4)
 def _load_model_catalog(catalog_path: str) -> dict[str, dict[str, Any]]:
     path = Path(catalog_path)
@@ -671,6 +711,7 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "runs_with_log_telemetry": 0,
         "wall_clock_sample_count": 0,
         "cache_hit_rate": None,
+        "claude_cache_hit_rate": None,
         "cache_hit_rate_usage_available": None,
         "cache_hit_rate_coverage": None,
         "wall_clock_p50_ms": None,
@@ -710,6 +751,7 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
     aggregate["cache_hit_rate"] = compute_cache_hit_rate(aggregate)
     aggregate["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(aggregate)
     aggregate["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(aggregate)
+    aggregate["claude_cache_hit_rate"] = compute_claude_cache_hit_rate(aggregate)
     aggregate["wall_clock_sample_count"] = len(aggregate["wall_clock_samples_ms"])
     aggregate["wall_clock_p50_ms"] = _percentile_int(aggregate["wall_clock_samples_ms"], 50)
     aggregate["wall_clock_p99_ms"] = _percentile_int(aggregate["wall_clock_samples_ms"], 99)
@@ -762,6 +804,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "claude_output_tokens": 0,
         "claude_cache_write_tokens": 0,
         "claude_cache_read_tokens": 0,
+        "claude_num_turns": 0,
+        "claude_duration_ms": 0,
         "claude_cost_usd": 0.0,
         "claude_models": defaultdict(lambda: defaultdict(float)),
         "or_prompt_tokens": 0,
@@ -803,6 +847,7 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "break_glass_count": 0,
         "context_budget_warn_count": 0,
         "cache_hit_rate": None,
+        "claude_cache_hit_rate": None,
         "cache_hit_rate_usage_available": None,
         "cache_hit_rate_coverage": None,
         "wall_clock_p50_ms": None,
@@ -860,6 +905,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             out["claude_calls"] += 1
             for field, key in CLAUDE_USAGE_FIELDS:
                 out[key] += _to_int(usage.get(field), 0)
+            out["claude_num_turns"] += _claude_count(claude_event.get("num_turns"))
+            out["claude_duration_ms"] += _claude_count(claude_event.get("duration_ms"))
             out["claude_cost_usd"] += _claude_cost(claude_event.get("total_cost_usd"))
             model_usage = claude_event.get("modelUsage")
             if isinstance(model_usage, dict):
@@ -961,6 +1008,7 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
     out["cache_hit_rate"] = compute_cache_hit_rate(out)
     out["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(out)
     out["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(out)
+    out["claude_cache_hit_rate"] = compute_claude_cache_hit_rate(out)
     out["wall_clock_p50_ms"] = _percentile_int(wall_clock_samples_ms, 50)
     out["wall_clock_p99_ms"] = _percentile_int(wall_clock_samples_ms, 99)
 
@@ -1028,6 +1076,8 @@ def main() -> int:
             "claude_output_tokens": 0,
             "claude_cache_write_tokens": 0,
             "claude_cache_read_tokens": 0,
+            "claude_num_turns": 0,
+            "claude_duration_ms": 0,
             "claude_cost_usd": 0.0,
             "claude_models": defaultdict(lambda: defaultdict(float)),
             "or_prompt_tokens": 0,
@@ -1069,6 +1119,7 @@ def main() -> int:
             "break_glass_count": 0,
             "context_budget_warn_count": 0,
             "cache_hit_rate": None,
+            "claude_cache_hit_rate": None,
             "cache_hit_rate_usage_available": None,
             "cache_hit_rate_coverage": None,
             "wall_clock_p50_ms": None,
@@ -1174,6 +1225,7 @@ def main() -> int:
                     "serena_probe_failed", "serena_probe_skipped",
                     "break_glass_count", "context_budget_warn_count",
                     "cache_hit_rate", "wall_clock_p50_ms", "wall_clock_p99_ms",
+                    "claude_cache_hit_rate",
                     "cache_hit_rate_usage_available", "cache_hit_rate_coverage",
                     "or_usage_available_prompt_tokens",
                     "or_usage_available_cache_write_tokens",
@@ -1209,6 +1261,7 @@ def main() -> int:
         agg["cache_hit_rate"] = compute_cache_hit_rate(agg)
         agg["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(agg)
         agg["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(agg)
+        agg["claude_cache_hit_rate"] = compute_claude_cache_hit_rate(agg)
         agg["wall_clock_p50_ms"] = _percentile_int(agg["wall_clock_samples_ms"], 50)
         agg["wall_clock_p99_ms"] = _percentile_int(agg["wall_clock_samples_ms"], 99)
         agg.pop("wall_clock_samples_ms", None)
@@ -1231,8 +1284,8 @@ def main() -> int:
           "or_prompt | or_completion | or_total | or_cache_write | "
           "or_cache_read | or_calls | cache_hit_rate | wall_clock_p50_ms | "
           "usage_available | usage_unavailable | wall_clock_p99_ms | break_glass | context_budget_warn | "
-          "cache_hit_rate_usage_available | cache_hit_rate_coverage |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+          "cache_hit_rate_usage_available | cache_hit_rate_coverage | claude_cache_hit_rate |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for wf, a in per_wf.items():
         print(
             f"| {wf} | {a['run_count']} | {a['runs_with_data']} | "
@@ -1246,7 +1299,8 @@ def main() -> int:
             f"{fmt_ms(a['wall_clock_p99_ms'])} | {fmt(a['break_glass_count'])} | "
             f"{fmt(a['context_budget_warn_count'])} | "
             f"{fmt_rate(a['cache_hit_rate_usage_available'])} | "
-            f"{fmt_rate(a['cache_hit_rate_coverage'])} |"
+            f"{fmt_rate(a['cache_hit_rate_coverage'])} | "
+            f"{fmt_rate(a['claude_cache_hit_rate'])} |"
         )
 
     claude_workflows = [wf for wf, a in per_wf.items() if a["claude_calls"]]
