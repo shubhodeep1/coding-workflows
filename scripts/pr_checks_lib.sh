@@ -1502,7 +1502,8 @@ _pr_head_ci_runs_pending()
 # bytes=<n>`, and the head_ref_unavailable line ends `detail=pr_read_empty|
 # pr_read_unparseable|head_ref_missing|head_ref_invalid|caller_ref_invalid`.
 # When the PR read gives no object, or one with no head ref, it is retried
-# once (one extra call, only then); when it still names no head ref and no head repository, the optional
+# once (one extra call, only then); when it still names no head ref and no
+# head repository other than this one, the optional
 # PR_FINAL_CI_HEAD_REF_FALLBACK (default empty; the review-blocked judge sets
 # it from its own same-repository PR read) is used after the same ref
 # validation, with one `REVIEW_FINAL_CI pr= head= outcome=ref_fallback
@@ -1656,10 +1657,11 @@ _pr_ensure_final_ci()
 			final_ci_ref_detail="head_ref_invalid"
 		fi
 		# Issue #11092: the caller's own PR read (PR_FINAL_CI_HEAD_REF_FALLBACK,
-		# default empty) is used only when this read named no head repository,
-		# so a fork found by a successful read still ends `fork_head` above.
+		# default empty) is used only when this read named no head repository
+		# or this repository; a fork found by a successful read has already
+		# ended `fork_head` above.
 		final_ci_ref_fallback="${PR_FINAL_CI_HEAD_REF_FALLBACK:-}"
-		if [ -z "${ref}" ] && [ -z "${head_repo}" ] && [ -n "${final_ci_ref_fallback}" ] \
+		if [ -z "${ref}" ] && { [ -z "${head_repo}" ] || [ "${head_repo}" = "${repo}" ]; } && [ -n "${final_ci_ref_fallback}" ] \
 			&& [[ "${final_ci_ref_fallback}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_ref_fallback}" != *..* ]] \
 			&& [[ "${final_ci_ref_fallback}" != -* ]]; then
 			ref="${final_ci_ref_fallback}"

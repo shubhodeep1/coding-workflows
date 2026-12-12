@@ -3077,6 +3077,17 @@ def test_failed_pr_read_is_retried_once_then_uses_the_caller_fallback(fake_gh) -
 	assert _pull_reads(calls) == 2
 
 
+def test_same_repo_pr_read_without_a_head_ref_uses_the_caller_fallback(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"repo": {"full_name": REPO}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=ref_fallback source=caller detail=head_ref_missing" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-1"]
+	assert _pull_reads(calls) == 2
+
+
 def test_a_successful_pr_read_makes_no_retry(fake_gh) -> None:
 	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
 		f"repos/{REPO}/pulls/7": {"body": {"head": {"ref": "claude/x", "repo": {"full_name": REPO}}}}}
