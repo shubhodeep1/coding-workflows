@@ -9612,6 +9612,24 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
+	def test_promote_11144_timing_comments_name_the_monitor(self) -> None:
+		"""Parts 1 and 3 cite budget-watch as the timing check for legs 28 and 5 (#11144)."""
+		text = CI_WF.read_text(encoding="utf-8")
+		self.assertNotIn("main-branch time was not read", text)
+		lines = text.splitlines()
+		for name in ("Promote cycle unit tests (moved part 1)", "Promote cycle unit tests (moved part 3)"):
+			with self.subTest(step=name):
+				self.assertIn(name, MOVED_PROMOTE_10894_STEPS)
+				index = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {name}")
+				comment: list[str] = []
+				for line in reversed(lines[:index]):
+					if not line.strip().startswith("#"):
+						break
+					comment.append(line)
+				block = " ".join(comment)
+				self.assertIn("#11144", block)
+				self.assertIn("budget-watch", block)
+
 
 # Budget-watch issue #11155: orchestrate-poll (3)'s "Orchestrate poll process
 # unit tests" slice took 22m45s of its 30 minutes (run 48865693539) and no
