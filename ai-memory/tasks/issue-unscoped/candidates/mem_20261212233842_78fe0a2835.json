@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_actions.py:2232-2262 | severity=major | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In the no_code_change branch, `_one_line()` cuts `operator_instructions` to MAX_COMMAND_TEXT (300 chars). The cut text goes into the tracker step instructions (line 2241) and the hold comment (line 2262), although the ledger allows 1200 chars.\n  WHY: For a no-code verdict these are the only places the person sees the steps, so steps past 300 characters are lost. The verdict comment omits operator_instructions when placeholder is empty (scripts/unblock_judge.sh:4697-4701).\n- scripts/unblock_actions.py:2273-2280 (executor scripts/unblock_judge.sh:2328-2364) | severity=major | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: For pull-request or project items, a failed operator_step or hold-comment write sends no page. The executor's operator-handoff failure alert is gated on `ITEM_KIND = \"issue\"` (scripts/unblock_judge.sh:2339), so the appended WARNING telegram op is skipped.\n  WHY: The handoff is neither recorded nor escalated, and nobody is paged. Severity disagreement: opus rated it NIT (a known residual, and the fix is outside files_touched); luna and glm rated it MAJOR. The highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_actions.py:2232 (used at 2241, 2262) | severity=major | confidence=5\n  PROBLEM: `_one_line` cuts operator_instructions to 300 chars (MAX_COMMAND_TEXT), while the ledger caps it at 1200. The tracker entry and hold comment are cut off.\n  WHY: The person is paged but never sees the rest of the steps. Suggested fix: `handoff_steps_text = verdict.get(\"operator_instructions\") or _one_line(verdict.get(\"instructions\") or \"\")`.\n- scripts/unblock_actions.py:2273-2280 / scripts/unblock_judge.sh:2339,2365 | severity=nit | confidence=4\n  PROBLEM: For PR or project items, a failed operator_step upsert sets ops_failed, the hold comment is skipped (line 2026), and the WARNING is dropped. The executor alert only fires for ITEM_KIND \"issue\".\n  WHY: The item is re-judged next round and uses up another round. This is a known residual, and the fix is in unblock_judge.sh, outside files_touched.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_actions.py:2232,2241,2262 | severity=major | confidence=5\n  PROBLEM: `_one_line()` cuts operator_instructions to 300 chars in the operator-step entry and hold comment. The ledger accepts 1200, and the verdict comment omits operator instructions when placeholder is empty (scripts/unblock_judge.sh:4697-4701).\n  WHY: A valid no-code verdict with a long instruction produces a handoff missing the remaining steps.\n- scripts/unblock_actions.py:2275-2280 (executor scripts/unblock_judge.sh:2328-2348) | severity=major | confidence=5\n  PROBLEM: The generated WARNING does not page on failed writes for PR or project items. The executor's operator-handoff failure alert is restricted to ITEM_KIND=issue, and operator_step remains allowed for PRs and projects (scripts/unblock_ledger.py:1208-1211).\n  WHY: If the operator-step or hold-comment write fails for a PR or project item, no handoff is recorded and no WARNING reaches a person.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_actions.py:2232 (consumed at 2241, 2262) | severity=major | confidence=4\n  PROBLEM: The no-code handoff cuts operator steps to MAX_COMMAND_TEXT (300, defined at unblock_actions.py:298, applied by `_one_line` at :402). validate() in scripts/unblock_ledger.py admits 1200 (MAX_TEXT at :286, cut at :1319).\n  WHY: There is no fix-up issue for no_code_change, so the hold comment and tracker entry are the only copies of the steps. The person paged by the WARNING cannot read the full instruction.\n- scripts/unblock_judge.sh:2339 (new ops shape at scripts/unblock_actions.py:2227-2281) | severity=major | confidence=4\n  PROBLEM: For PR or project items on the new no_code_change operator_step branch, a failed tracker or hold-comment write sets ops_failed. The failure-alert chain at 2328-2364 has no matching branch (operator-handoff requires ITEM_KIND = \"issue\"), so no page is sent.\n  WHY: No tracker entry, hold marker or alert is left, and the handoff is lost until a later scan re-dispatch. The fix belongs in unblock_judge.sh, outside the PR's files_touched grant.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9ff579167bea1d5b3f4a1369e7dd87802c8ee78e7835c3865a64fb0c10733500",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11218,
+    "run_id": "49039206124",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49039206124",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212233842_78fe0a2835",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11218,
+    "run_id": "49039206124"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T23:38:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
