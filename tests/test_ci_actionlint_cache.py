@@ -38,6 +38,10 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 JOB_ID = "static-checks"
 INSTALL_STEP_NAME = "Install actionlint"
 CACHE_STEP_ID = "actionlint-cache"
+# #11186: the install body moved out of ci.yml into this script; the step runs
+# it with a one-line `run:`.
+INSTALL_SCRIPT = REPO_ROOT / "scripts" / "ci_install_actionlint.sh"
+INSTALL_STEP_RUN = "bash scripts/ci_install_actionlint.sh"
 
 
 _FALLBACK_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+):(?:\s+(.*))?$")
@@ -206,7 +210,7 @@ class ActionlintTarballCacheContract(unittest.TestCase):
 		)
 		self.assertGreaterEqual(self.install_index, 0, f"{INSTALL_STEP_NAME!r} step missing")
 		self.install = self.steps[self.install_index]
-		self.lines = _logical_lines(str(self.install.get("run") or ""))
+		self.lines = _logical_lines(INSTALL_SCRIPT.read_text(encoding="utf-8"))
 
 	def _curl_index(self) -> int:
 		return _single_index(
@@ -214,6 +218,9 @@ class ActionlintTarballCacheContract(unittest.TestCase):
 			lambda line: line.startswith("curl ") and "actionlint/releases/download" in line,
 			"actionlint curl",
 		)
+
+	def test_install_step_runs_the_script(self) -> None:
+		self.assertEqual(str(self.install.get("run") or "").strip(), INSTALL_STEP_RUN)
 
 	def test_cache_step_uses_actions_cache_v5(self) -> None:
 		cache_index = _step_index(self.steps, lambda step: step.get("id") == CACHE_STEP_ID)
