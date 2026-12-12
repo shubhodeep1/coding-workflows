@@ -110,8 +110,12 @@ case "${stage_support_phase}" in
 		stage_support_optional_scripts=(
 			emit_event.sh clarify_blocked_verify.sh dependency_wait_resume.py
 			attempt_journal.py gh_api_retry.py evidence_pack.py targeted_file_context.py
+			files_touched_scope_guard.py
 			web_egress_config.py
 		)
+		# files_touched_scope_guard.py runs the advisory --lint-grant check in
+		# Fetch issue comments (#10996); optional so an older support ref that
+		# lacks the mode never fails clarify (the step skips without it).
 		# History: P9b (#8873) shipped this list as
 		# stage_support_optional_scripts=(emit_event.sh clarify_blocked_verify.sh);
 		# P8a-2 and the persistence helpers extended it above.

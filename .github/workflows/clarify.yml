@@ -570,6 +570,21 @@ jobs:
             install -m 0755 "${src}" "scripts/${f}"
             _fetched_scripts+=("${f}")
           done
+          # files_touched glob-grant lint helper (#10996): optional, so a support
+          # ref without --lint-grant never fails clarification; Fetch issue
+          # comments skips the advisory when it is absent.
+          for f in files_touched_scope_guard.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional helper ${f} unavailable on ${SCRIPT_REF}; clarify posts no files_touched glob advisory."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
 
           # Agent web egress list helper (Refs #10805, plan P1): optional, so a
           # support ref without it never fails this step; no launcher uses it yet.
@@ -1186,6 +1201,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           SEMANTIC_CACHE_BACKEND: ${{ vars.SEMANTIC_CACHE_BACKEND || 'none' }}
           SEMANTIC_CACHE_MAX_CANONICAL_CHARS: ${{ vars.SEMANTIC_CACHE_MAX_CANONICAL_CHARS || '50000' }}
+          # #10996: advisory files_touched glob-grant lint (default on).
+          FILES_TOUCHED_GLOB_LINT_ENABLED: ${{ vars.FILES_TOUCHED_GLOB_LINT_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -1216,6 +1233,86 @@ jobs:
           else
             : > "${THREAD_HISTORY_FILE}"
           fi
+
+          # #10996: files_touched glob-grant advisory. A glob never counts as a
+          # trusted exact grant for an automation path, so a plan touching files
+          # under one is held with path_not_granted at the end of planning. Warn
+          # the author now instead. `Fetch issue metadata` wrote the body to
+          # issue_body.txt; the comment snapshot above dedupes the advisory with
+          # no extra API call. The marker carries the body hash, so it posts
+          # once per body revision, and only a trusted comment (bot login or
+          # OWNER/MEMBER/COLLABORATOR) counts as already posted. Fail open:
+          # nothing here can fail the step, and the lint widens no grant.
+          # Accepted residual risk: a poller release-marker run has its own
+          # concurrency group, so it and another clarify run for the same body
+          # can both miss the marker and post twice. That only duplicates a
+          # comment that blocks nothing, so no re-fetch (extra API call) or lock.
+          glob_lint_dedupe_filter='any(.[]?; (((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))) and ((.body // "") | contains($marker)))'
+          glob_lint_switch="$(printf '%s' "${FILES_TOUCHED_GLOB_LINT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" || glob_lint_switch="true"
+          case "${glob_lint_switch}" in
+            false|0|no|off)
+              echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=disabled entries=0"
+              ;;
+            *)
+              (
+                glob_lint_guard="${SUPPORT_SCRIPTS_DIR:-scripts}/files_touched_scope_guard.py"
+                glob_lint_body_file="${RUNTIME_DIR}/issue_body.txt"
+                if [ ! -f "${glob_lint_guard}" ]; then
+                  echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=skipped reason=helper_absent"
+                  exit 0
+                fi
+                if [ ! -f "${glob_lint_body_file}" ]; then
+                  echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=skipped reason=body_absent"
+                  exit 0
+                fi
+                # A guard that exits non-zero (an older support ref without
+                # --lint-grant exits 2 in argparse) did not lint: never log clean.
+                if ! glob_lint_raw="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${glob_lint_guard}" --lint-grant --issue-body-file "${glob_lint_body_file}" 2>/dev/null)"; then
+                  echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=skipped reason=helper_failed"
+                  exit 0
+                fi
+                glob_lint_lines="$(printf '%s\n' "${glob_lint_raw}" | grep -E '^SCOPE_GRANT_GLOB path=[^ ]+ prefix=[^ ]+$' || true)"
+                if [ -z "${glob_lint_lines}" ]; then
+                  echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=clean entries=0"
+                  exit 0
+                fi
+                glob_lint_count="$(printf '%s\n' "${glob_lint_lines}" | wc -l | tr -d ' ')" || glob_lint_count=0
+                glob_lint_sha="$(sha256sum "${glob_lint_body_file}" 2>/dev/null | cut -c1-16)" || glob_lint_sha=""
+                if [[ ! "${glob_lint_sha}" =~ ^[0-9a-f]{16}$ ]]; then
+                  echo "::warning::FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=error reason=hash_failed"
+                  exit 0
+                fi
+                glob_lint_marker="<!-- ai:files-touched-glob-lint:v1 issue=${ISSUE_NUMBER} body=${glob_lint_sha} -->"
+                if jq -e --arg marker "${glob_lint_marker}" "${glob_lint_dedupe_filter}" "${ISSUE_ALL_COMMENTS_FILE}" >/dev/null 2>&1; then
+                  echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=duplicate entries=${glob_lint_count} body=${glob_lint_sha}"
+                  exit 0
+                fi
+                if ! glob_lint_comment="$(printf '%s\n' "${glob_lint_lines}" | jq -R -s -r --arg marker "${glob_lint_marker}" '
+                    [split("\n")[] | capture("^SCOPE_GRANT_GLOB path=(?<path>[^ ]+) prefix=(?<prefix>[^ ]+)$")] as $found
+                    | [
+                        "**Advisory: `files_touched` grants automation paths through globs**",
+                        "",
+                        "These `files_touched` entries are globs over automation paths:",
+                        "",
+                        ($found[:50][] | "- `" + (.path | gsub("[^A-Za-z0-9._/*?\\[\\]-]"; "")) + "` (prefix `" + (.prefix | gsub("[^A-Za-z0-9._,-]"; "")) + "`)"),
+                        "",
+                        "A glob never grants an automation path (`.github`, `.claude`, `scripts`, `prompts`, `workflow-templates`). A plan that changes files under these entries needs those exact paths in `files_touched`, or a maintainer `/approved`, before it can be auto-approved.",
+                        "",
+                        "Clarification continues as normal; this comment blocks nothing.",
+                        "",
+                        $marker
+                      ] | join("\n")' 2>/dev/null)" || [ -z "${glob_lint_comment}" ]; then
+                  echo "::warning::FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=error reason=render_failed"
+                  exit 0
+                fi
+                if gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" -f body="${glob_lint_comment}" >/dev/null 2>&1; then
+                  echo "FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=posted entries=${glob_lint_count} body=${glob_lint_sha}"
+                else
+                  echo "::warning::FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=post_failed entries=${glob_lint_count} body=${glob_lint_sha}"
+                fi
+              ) || echo "::warning::FILES_TOUCHED_GLOB_LINT phase=clarify issue=${ISSUE_NUMBER} outcome=error"
+              ;;
+          esac
 
       - name: Set clarification phase label
         if: steps.refctx.outputs.label_missing_hold != 'true' && (steps.clarify_route.outputs.is_closed != 'true' && (steps.clarify_route.outputs.skip_codex != 'true' || steps.clarify_route.outputs.orchestrator_fast_path == 'true'))

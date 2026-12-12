@@ -3248,6 +3248,62 @@ def test_decision_scope_grant_markers_use_only_chosen_option_paths() -> None:
 		assert run.returncode == 0 and json.loads(run.stdout) == {"markers": [], "grants": [], "error": True}
 
 
+
+# --- #10996: --lint-grant flags files_touched globs over automation paths ---
+
+def _lint_body(*entries: str) -> str:
+	return "## Scope\n\nfiles_touched:\n" + "".join(f"  - {entry}\n" for entry in entries)
+
+
+def test_lint_grant_flags_automation_globs() -> None:
+	body = _lint_body("scripts/**", ".github/workflows/*", ".claude/**", "**", "./prompts/*.txt")
+	assert guard.files_touched_glob_grant_findings(body) == [
+		("scripts/**", "scripts"),
+		(".github/workflows/*", ".github"),
+		(".claude/**", ".claude"),
+		("**", ".github,.claude,scripts,prompts,workflow-templates"),
+		("prompts/*.txt", "prompts"),
+	]
+	# A wildcard first segment is flagged with the prefixes it matches.
+	assert guard.files_touched_glob_grant_findings(_lint_body(".git*/**")) == [(".git*/**", ".github")]
+	# The plan-grant marker block wins over an earlier block, as in the guard.
+	marker_body = _lint_body("tests/**") + "\n<!-- ai:pipeline-plan-grant:v1 -->\n" + _lint_body("scripts/*.sh")
+	assert guard.files_touched_glob_grant_findings(marker_body) == [("scripts/*.sh", "scripts")]
+
+
+def test_lint_grant_ignores_exact_and_non_automation_entries() -> None:
+	body = _lint_body("scripts/foo.sh", ".github/workflows/ci.yml", "tests/**", "changelog.d/*", "docs/*.md", "scripts/")
+	assert guard.files_touched_glob_grant_findings(body) == []
+	fenced = "Example:\n```yaml\nfiles_touched:\n  - scripts/**\n```\n" + _lint_body("tests/**")
+	assert guard.files_touched_glob_grant_findings(fenced) == []
+	assert guard.files_touched_glob_grant_findings("") == []
+	assert guard.files_touched_glob_grant_findings("no scope block here") == []
+	many = _lint_body(*[f"scripts/d{i}/**" for i in range(80)])
+	assert len(guard.files_touched_glob_grant_findings(many)) == guard.FILES_TOUCHED_GLOB_LINT_MAX_ENTRIES
+
+
+def test_lint_grant_cli_output_format() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		body_file = Path(td) / "body.txt"
+		body_file.write_text(_lint_body("scripts/**", "tests/**", "scripts/<b>x`*", ".github/workflows/*"), encoding="utf-8")
+		run = subprocess.run([sys.executable, str(GUARD_SCRIPT), "--lint-grant", "--issue-body-file", str(body_file)],
+			capture_output=True, text=True, check=False)
+		assert run.returncode == 0, run.stderr
+		assert run.stdout.splitlines() == [
+			"SCOPE_GRANT_GLOB path=scripts/** prefix=scripts",
+			"SCOPE_GRANT_GLOB path=scripts/bx* prefix=scripts",
+			"SCOPE_GRANT_GLOB path=.github/workflows/* prefix=.github",
+		]
+		clean_file = Path(td) / "clean.txt"
+		clean_file.write_text(_lint_body("scripts/foo.sh", "tests/**"), encoding="utf-8")
+		clean = subprocess.run([sys.executable, str(GUARD_SCRIPT), "--lint-grant", "--issue-body-file", str(clean_file)],
+			capture_output=True, text=True, check=False)
+		assert clean.returncode == 0 and clean.stdout == ""
+		missing = subprocess.run([sys.executable, str(GUARD_SCRIPT), "--lint-grant", "--issue-body-file", str(Path(td) / "nope.txt")],
+			capture_output=True, text=True, check=False)
+		assert missing.returncode == 0 and missing.stdout == ""
+
+
 def _run_all() -> int:
 	funcs = [obj for name, obj in sorted(globals().items()) if name.startswith("test_") and callable(obj)]
 	failures = 0

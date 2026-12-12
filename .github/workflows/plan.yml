@@ -3686,6 +3686,8 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           PLAN_SPLIT_TO_PROJECT_ENABLED: ${{ vars.PLAN_SPLIT_TO_PROJECT_ENABLED || 'true' }}
+          # #10996: name the issue's files_touched glob grants in a path_not_granted hold.
+          FILES_TOUCHED_GLOB_LINT_ENABLED: ${{ vars.FILES_TOUCHED_GLOB_LINT_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
           # Read by partial_delivery.py heal-counterfactual (REPRODUCIBLE line, #8512).
           WORKFLOW_HEAL_REPRODUCE_ENABLED: ${{ vars.WORKFLOW_HEAL_REPRODUCE_ENABLED || 'false' }}
@@ -3761,6 +3763,7 @@ jobs:
           # turns into an approval.
           automation_path_plan_hold() {
             local paths_json="[]" paths_b64="" path_count=0 comments_json="" duplicate="false" hold_body=""
+            local glob_lint_json="[]" glob_lint_switch="" glob_lint_outcome="" glob_lint_body_file="" glob_lint_count=0 glob_lint_raw=""
             paths_json="$(jq -R -s -c 'split("\n") | map(select(length > 0)) | sort | unique' "${AUTOMATION_PATH_GATE_PATHS_FILE}" 2>/dev/null)" || paths_json="[]"
             [ -n "${paths_json}" ] || paths_json="[]"
             path_count="$(printf '%s' "${paths_json}" | jq 'length' 2>/dev/null)" || path_count=0
@@ -3783,9 +3786,43 @@ jobs:
               echo "Automation-path hold already reported for issue #${ISSUE_NUMBER}; not posting another comment."
               return 0
             fi
+            # #10996: on a path_not_granted hold, name the issue's files_touched
+            # glob grants over automation paths (scope guard --lint-grant), so the
+            # cause is visible at the hold. The body comes from the live issue
+            # read above (CURRENT_ISSUE_JSON; no new API call). Fail open: any
+            # error leaves glob_lint_json as [] and the comment as before. The
+            # lint never widens what a glob grants.
+            if [ "${AUTOMATION_PATH_GATE_REASON}" = "path_not_granted" ]; then
+              glob_lint_switch="$(printf '%s' "${FILES_TOUCHED_GLOB_LINT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" || glob_lint_switch="true"
+              case "${glob_lint_switch}" in
+                false|0|no|off)
+                  glob_lint_outcome="disabled"
+                  ;;
+                *)
+                  glob_lint_outcome="skipped"
+                  if [ -f "${SUPPORT_SCRIPTS_DIR:-scripts}/files_touched_scope_guard.py" ] \
+                    && glob_lint_body_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_glob_lint_body.XXXXXX" 2>/dev/null)"; then
+                    if printf '%s' "${CURRENT_ISSUE_JSON:-}" | jq -r '.body // ""' > "${glob_lint_body_file}" 2>/dev/null; then
+                      # A guard that exits non-zero (an older support ref without
+                      # --lint-grant exits 2) did not lint: the outcome stays skipped.
+                      if glob_lint_raw="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${SUPPORT_SCRIPTS_DIR:-scripts}/files_touched_scope_guard.py" \
+                        --lint-grant --issue-body-file "${glob_lint_body_file}" 2>/dev/null)"; then
+                        glob_lint_json="$(printf '%s\n' "${glob_lint_raw}" \
+                          | jq -R -s -c '[split("\n")[] | capture("^SCOPE_GRANT_GLOB path=(?<path>[^ ]+) prefix=[^ ]+$") | .path]' 2>/dev/null)" || glob_lint_json="[]"
+                        printf '%s' "${glob_lint_json}" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1 || glob_lint_json="[]"
+                        glob_lint_count="$(printf '%s' "${glob_lint_json}" | jq 'length' 2>/dev/null)" || glob_lint_count=0
+                        if [ "${glob_lint_count:-0}" -gt 0 ] 2>/dev/null; then glob_lint_outcome="annotated"; else glob_lint_outcome="clean"; fi
+                      fi
+                    fi
+                    rm -f -- "${glob_lint_body_file}" 2>/dev/null || true
+                  fi
+                  ;;
+              esac
+              echo "FILES_TOUCHED_GLOB_LINT phase=plan issue=${ISSUE_NUMBER} outcome=${glob_lint_outcome} entries=${glob_lint_count:-0}"
+            fi
             if ! hold_body="$(jq -rn --argjson paths "${paths_json}" --arg issue "${ISSUE_NUMBER}" \
               --arg reason "${AUTOMATION_PATH_GATE_REASON}" --arg detail "${AUTOMATION_PATH_GATE_DETAIL}" \
-              --arg source "plan" --arg b64 "${paths_b64}" --arg heal "${plan_gate_heal:-false}" '
+              --arg source "plan" --arg b64 "${paths_b64}" --arg heal "${plan_gate_heal:-false}" --argjson glob "${glob_lint_json}" '
                 ($paths | map(gsub("[^A-Za-z0-9._/*?\\[\\]-]"; ""))) as $safe
                 | ([range(0; $paths | length) | ($paths[.] | length) - ($safe[.] | length)] | add // 0) as $dropped
                 | [
@@ -3800,6 +3837,7 @@ jobs:
                       else "**Automatic approval withheld: the plan lists automation paths without a trusted exact grant.**" end),
                     "",
                     "Reason: `\($detail | gsub("[^a-z0-9_]"; ""))`",
+                    (if $reason == "path_not_granted" and ($glob | length) > 0 then "", "Issue was filed with glob grants: " + ($glob[:20] | map("`" + gsub("[^A-Za-z0-9._/*?\\[\\]-]"; "") + "`") | join(", ")) + (if ($glob | length) > 20 then " (and \(($glob | length) - 20) more)" else "" end) + ". A glob never grants an automation path; list the exact paths in `files_touched`." else empty end),
                     "",
                     (if ($safe | length) > 0 then ($safe[:50] | map("- `" + . + "`") | join("\n")) else "_(no plan paths could be read)_" end),
                     (if ($paths | length) > 50 then "- ... and \(($paths | length) - 50) more" else empty end),
