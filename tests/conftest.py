@@ -83,7 +83,9 @@ system-Python shard 31, and five ``tests/test_comment_signature.py`` tests in
 the next step of the same job then found a fake ``gh`` first on their
 ``PATH`` and failed; ``test_python_helpers_put_the_shim_on_path`` leaked the
 same way. That red main also held PR #10808's final CI. The session fixture
-strips both variables, so a test only writes to command files it sets itself.
+strips both variables, so a test only writes to command files it sets itself,
+and drops any ``/gh_call_counter.`` entry already on ``PATH``, so a counter
+directory inherited from an earlier step cannot shadow a test's fake ``gh``.
 
 Rate-limit breaker isolation
 ----------------------------
@@ -171,7 +173,13 @@ def _isolate_repo_pinning_git_environment():
 		if variable_name in os.environ:
 			saved_values[variable_name] = os.environ.pop(variable_name)
 	path_entries = os.environ.get("PATH", "").split(os.pathsep)
-	kept_entries = [entry for entry in path_entries if "/ai_comment_sig_shim." not in entry]
+	# Issue #11182: also drop a gh_call_counter dir an earlier CI step left on
+	# PATH; _gh_call_counter_refront would move it back in front of a fake gh.
+	kept_entries = [
+		entry
+		for entry in path_entries
+		if "/ai_comment_sig_shim." not in entry and "/gh_call_counter." not in entry
+	]
 	if kept_entries != path_entries:
 		saved_values["PATH"] = os.environ["PATH"]
 		os.environ["PATH"] = os.pathsep.join(kept_entries)
