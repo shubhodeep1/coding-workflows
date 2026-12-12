@@ -2733,6 +2733,10 @@ jobs:
     # tracking comment cap steps run in tests-system-python legs 12, 0 and 24
     # (moved from group 2, which took 23m53s of its 30 minutes, run
     # 48923888257; slice 23m05s). Group 2 now pins no step.
+    # Since #11196, "Orchestrate poll implementation-failed regression
+    # fast-fail" runs in tests-system-python leg 4, after the offloaded poll
+    # tests (group 0 took 23m19s of its 30 minutes, run 48963765188: slice
+    # 21m05s, fast-fail 2m01s). Group 0 now pins no step.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2791,14 +2795,6 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
-
-      - name: Orchestrate poll implementation-failed regression fast-fail
-        # The fast-fail subset is not part of the group split; run it once.
-        if: strategy.job-index == 0
-        run: |
-          set -euo pipefail
-          mapfile -t selected_tests < /tmp/orchestrate_poll_fast_fail_tests.txt
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py "${selected_tests[@]}"
 
       - name: Orchestrate poll process unit tests
         env:
@@ -3180,6 +3176,10 @@ jobs:
     # taken a moved step, so these share three #10662 legs (12, 0 and 24). In
     # that run legs 0 and 24 had the most headroom (19m55s and 19m41s) and
     # leg 12 had 18m05s.
+    # Since #11196, leg 4 also runs "Orchestrate poll implementation-failed
+    # regression fast-fail" after its offloaded poll tests, from the same
+    # Python 3.12 venv, moved from orchestrate-poll group 0 (23m19s of its 30
+    # minutes, run 48963765188; slice 21m05s, fast-fail 2m01s).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -4042,6 +4042,45 @@ jobs:
             echo "::error::${shard_failures} orchestrate-poll shard(s) failed."
             exit 1
           fi
+
+      # Issue #11196 (budget-watch, run 48963765188): orchestrate-poll (0) took
+      # 23m19s of its 30 minutes (poll slice 21m05s, this step 2m01s). The
+      # slice is matrix-split and cannot move unchanged, so this step, the only
+      # one pinned to group 0, moved here with its name and test command
+      # unchanged. Leg 4 runs the #11155 offloaded poll tests, so it already
+      # has the Python 3.12 venv this step needs, and it had the most headroom
+      # of the four offload legs in that run (16m12s of 30 minutes). The step
+      # re-derives the subset lists itself instead of reading another step's
+      # /tmp output (#9214), and fails if the venv is missing rather than
+      # falling back to the system Python. Deleting this step and restoring
+      # the `strategy.job-index == 0` step in orchestrate-poll reverts it.
+      # Accepted tradeoff: the step now runs after the leg's shard and offload
+      # steps, so it is skipped when either fails. `always()`/`!cancelled()`
+      # is not used: a skipped offload step leaves no venv, and the prelude
+      # would then report a misleading "venv is missing" error. The
+      # system-Python shards still run the whole module on every run.
+      - name: Orchestrate poll implementation-failed regression fast-fail
+        if: strategy.job-index == 4
+        run: |
+          set -euo pipefail
+          # Issue #11196: run on Python 3.12 like orchestrate-poll, from the venv
+          # "Orchestrate poll process offloaded unit tests" builds on this leg.
+          poll_fast_fail_venv="${RUNNER_TEMP:-/tmp}/poll-offload-python-venv"
+          if [ ! -x "${poll_fast_fail_venv}/bin/python3" ]; then
+            echo "::error::Python 3.12 venv for the orchestrate-poll fast-fail subset is missing (${poll_fast_fail_venv})."
+            exit 1
+          fi
+          export PATH="${poll_fast_fail_venv}/bin:${PATH}"
+          poll_fast_fail_python_version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+          if [ "${poll_fast_fail_python_version}" != "3.12" ]; then
+            echo "::error::The orchestrate-poll fast-fail subset needs Python 3.12; python3 on PATH is ${poll_fast_fail_python_version}."
+            exit 1
+          fi
+          echo "orchestrate-poll fast-fail python: $(command -v python3) $(python3 --version 2>&1)"
+          # Re-derive the lists, so this step does not depend on another step's /tmp output (#9214).
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
+          mapfile -t selected_tests < /tmp/orchestrate_poll_fast_fail_tests.txt
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py "${selected_tests[@]}"
 
       # Moved from tests-promote-stall-and-review, which took 19m08s of its 20
       # minutes on main (run 46245730399, budget-watch issue #10432, re-issued

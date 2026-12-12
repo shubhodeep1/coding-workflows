@@ -3536,6 +3536,78 @@ if [ "${SOURCE_KIND}" = "release_blocker" ]; then
 	fi
 fi
 
+# _heal_release_blocker_gate_run_evidence (issue #10992)
+#   A promote-cycle release blocker (cycle_stale, cycle_gate_unavailable,
+#   cycle_held_untrusted_marker) whose producer evidence carries a whole
+#   `gate_run=<id> gate_run_key=<last_run|run>` line gets the named gate run's
+#   name, status, conclusion and times, plus each failed or cancelled job's
+#   failed steps and queue delay (at most 20 jobs), in
+#   RELEASE_BLOCKER_GATE_RUN_FILE. The diagnosis prompt and the issue body
+#   show it, so the heal plan can verify or refute the cause instead of
+#   answering UNVERIFIED (logs_unavailable). Every other report kind and
+#   reason leaves the file empty and makes no call.
+#   Fail open: a missing id or a failed read writes
+#   `gate_run_evidence=unavailable reason=<token>` and the issue is filed as
+#   today. Logs exactly one `release_blocker_gate_run outcome=<fetched|
+#   unavailable> run=<id|none> reason=<token|none>` line when it applies.
+#   Always returns 0.
+RELEASE_BLOCKER_GATE_RUN_FILE="${RUNTIME_DIR}/release_blocker_gate_run.txt"
+: > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
+_heal_release_blocker_gate_run_evidence()
+{
+	local gate_sel="" gate_id="" gate_key="" gate_reason=""
+	local gate_run_json="${RUNTIME_DIR}/release_blocker_gate_run.json"
+	local gate_jobs_json="${RUNTIME_DIR}/release_blocker_gate_run_jobs.json"
+	[ "${SOURCE_KIND}" = "release_blocker" ] || return 0
+	gate_sel="$(python3 "${HEAL_PY}" release-blocker-gate-run --payload-json "${PAYLOAD_FILE}" 2>/dev/null | head -n 1 || true)"
+	# Empty: not a promote-cycle reason, so the issue is unchanged.
+	[ -n "${gate_sel}" ] || return 0
+	read -r gate_id gate_key _ <<< "${gate_sel}" || true
+	if ! [[ "${gate_id}" =~ ^[1-9][0-9]{0,19}$ ]] || ! [[ "${gate_key}" =~ ^(last_run|run)$ ]]; then
+		gate_reason="no_gate_run_id"
+	else
+		# §14 (unattended instructions) / CLAUDE.md §15 audit: at most 2 GETs per
+		# release-blocker filing (the gate run, then its jobs), a single attempt
+		# each, and none for any other heal kind or reason. No earlier intake call
+		# reads this run: the reporter-run GET above reads the reporting run, and
+		# the claim binding reads only run_refs, which promote-cycle reports leave
+		# empty. This point is reached only on the `open` decision.
+		if ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${gate_run_json}" gh api --method GET "repos/${SOURCE_REPO}/actions/runs/${gate_id}" 2>/dev/null; then
+			gate_reason="run_unreadable"
+		elif ! jq -e --arg id "${gate_id}" 'type == "object" and ((.id | tostring) == $id) and (.repository.full_name | type == "string")' "${gate_run_json}" >/dev/null 2>&1; then
+			# Identity before the jobs read.
+			gate_reason="run_malformed"
+		elif ! jq -e --arg repo "${SOURCE_REPO}" '(.repository.full_name | ascii_downcase) == ($repo | ascii_downcase)' "${gate_run_json}" >/dev/null 2>&1; then
+			gate_reason="other_repository"
+		elif ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${gate_jobs_json}" gh api --method GET "repos/${SOURCE_REPO}/actions/runs/${gate_id}/jobs" -F per_page=100 2>/dev/null; then
+			gate_reason="jobs_unreadable"
+		fi
+	fi
+	if [ -n "${gate_reason}" ]; then
+		python3 "${HEAL_PY}" render-gate-run-evidence --gate-run-id "${gate_id:-none}" --repo "${SOURCE_REPO}" \
+			--unavailable-reason "${gate_reason}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null \
+			|| printf 'gate_run_evidence=unavailable reason=%s\n' "${gate_reason}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" || true
+		[[ "${gate_id}" =~ ^[1-9][0-9]{0,19}$ ]] || gate_id="none"
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=${gate_reason} fp=${FP} source=${SOURCE_LABEL}"
+		return 0
+	fi
+	if ! python3 "${HEAL_PY}" render-gate-run-evidence --gate-run-id "${gate_id}" --gate-run-key "${gate_key}" --repo "${SOURCE_REPO}" \
+		--run-json "${gate_run_json}" --jobs-json "${gate_jobs_json}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null \
+		|| ! [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE}" ]; then
+		printf 'gate_run_evidence=unavailable reason=render_failed\n' > "${RELEASE_BLOCKER_GATE_RUN_FILE}" || true
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=render_failed fp=${FP} source=${SOURCE_LABEL}"
+		return 0
+	fi
+	if grep -q '^gate_run_evidence=ok ' "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null; then
+		log "release_blocker_gate_run outcome=fetched run=${gate_id} reason=none fp=${FP} source=${SOURCE_LABEL}"
+	else
+		gate_reason="$(sed -n 's/^gate_run_evidence=unavailable reason=\([A-Za-z0-9_.-]*\).*/\1/p' "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null | head -n 1 || true)"
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=${gate_reason:-render_failed} fp=${FP} source=${SOURCE_LABEL}"
+	fi
+	return 0
+}
+_heal_release_blocker_gate_run_evidence || log "warn release_blocker_gate_run_failed"
+
 # Freeze the heal-scope inputs before the diagnosis prompt assembles any
 # untrusted evidence (#6463): only validated report fields, authenticated run metadata
 # and the ownership facts computed above. _open_issue reads this snapshot,
@@ -4735,6 +4807,17 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "--- Release blocker evidence (UNTRUSTED) ---"
 		_pf '.blocker_evidence // ""'
 		echo
+		if [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE:-}" ]; then
+			echo "--- Release blocker gate run (UNTRUSTED names) ---"
+			# Capped so a run with many failed steps cannot inflate the prompt;
+			# the issue-body copy is capped by sanitize_text (#10992).
+			head -c 8000 "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
+			# Tell the diagnosis the block was cut; an unreadable size prints nothing.
+			if [ "$(wc -c < "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || echo 0)" -gt 8000 ] 2>/dev/null; then
+				printf '\n[... gate run evidence truncated ...]\n'
+			fi
+			echo
+		fi
 	fi
 	echo "=== BRANCH PROGRESS SINCE THE FAILING SHA ==="
 	python3 "${HEAL_PY}" render-branch-progress --summary-json "${PROGRESS_FILE}" 2>/dev/null || echo "(branch progress unavailable)"
@@ -5662,6 +5745,12 @@ _open_issue()
 	if [ "${TREND_ENABLED}" = true ] && [ -s "${SUSPECT_COMMITS_FILE:-}" ]; then
 		suspect_commits_args=(--suspect-commits-file "${SUSPECT_COMMITS_FILE}")
 	fi
+	# Gate-run evidence (#10992): only when the intake wrote a block, so every
+	# other kind's body is byte-identical.
+	local -a gate_run_args=()
+	if [ "${SOURCE_KIND}" = "release_blocker" ] && [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE:-}" ]; then
+		gate_run_args=(--gate-run-evidence-file "${RELEASE_BLOCKER_GATE_RUN_FILE}")
+	fi
 	# Cause grouping (P5 / D3): the sixth header line, only with the switch on
 	# and a computed key, so a switch-off body is byte-identical.
 	local -a cause_args=()
@@ -5694,7 +5783,7 @@ _open_issue()
 		--max-depth "${MAX_DEPTH}" \
 		--intake-run-url "${RUN_URL}" \
 		--title-out "${title_file}" \
-		--body-out "${body_file}" "${cause_args[@]}" "${code_ref_args[@]}" "${evidence_pack_args[@]}" "${reproduction_args[@]}" "${trend_args[@]}" "${suspect_commits_args[@]}"; then
+		--body-out "${body_file}" "${gate_run_args[@]}" "${cause_args[@]}" "${code_ref_args[@]}" "${evidence_pack_args[@]}" "${reproduction_args[@]}" "${trend_args[@]}" "${suspect_commits_args[@]}"; then
 		log "error issue_compose_failed repo=${repo} fp=${FP} source=${SOURCE_LABEL}"
 		tg_send_msg "Workflow failure heal FAILED to compose a safe issue in ${repo} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
 		return 1

@@ -1855,6 +1855,34 @@ def test_smoke_gate_cancelled_streak_reports() -> None:
 	assert "reason=smoke_gate_cancelled detail=run=500" in reports[0]["blocker_evidence"]
 
 
+def test_cycle_gate_unavailable_evidence_names_the_cancelled_gate_run() -> None:
+	# Issue #10992: the evidence carries a whole `gate_run=` line naming the
+	# cancelled gate run (key run=), placed before the earlier ticks.
+	seq = [
+		[],
+		[{"id": 500, "status": "completed", "conclusion": "cancelled", "head_branch": "main", "head_sha": TIP, "display_title": "Test & Mark Stable Release [cycle:777]", "created_at": "2026-09-19T00:00:01Z"}],
+	]
+	state = _streak_state(_prior_tick(701, 11, 24, skip="smoke_gate_cancelled"), _prior_tick(700, 10, 48), gate_runs_sequence=seq, gate_idle_sequence=[])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), state)
+	assert proc.returncode == 0, proc.stderr
+	reports = _reports(final)
+	assert [r["blocker_reason"] for r in reports] == ["cycle_gate_unavailable"]
+	lines = reports[0]["blocker_evidence"].splitlines()
+	assert "gate_run=500 gate_run_key=run" in lines
+	gate_idx = lines.index("gate_run=500 gate_run_key=run")
+	assert "reason=smoke_gate_cancelled detail=run=500" in lines[gate_idx - 1]
+	assert all("actions/runs/70" not in line for line in lines[:gate_idx])
+	# A gate_busy streak names no gate run.
+	busy = _streak_state(_prior_tick(701, 11, 24), _prior_tick(700, 10, 48, skip="smoke_gate_cancelled"))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), busy, env=GATE_BUSY_ENV)
+	assert proc.returncode == 0, proc.stderr
+	reports = _reports(final)
+	assert [r["blocker_reason"] for r in reports] == ["cycle_gate_unavailable"]
+	assert "gate_run=none gate_run_key=none" in reports[0]["blocker_evidence"].splitlines()
+
+
 def test_log_read_error_is_guard_unavailable_and_keeps_the_tick() -> None:
 	state = _streak_state(_prior_tick(701, 11, 24), _prior_tick(700, 10, 48), job_logs_error=True)
 	with tempfile.TemporaryDirectory() as tmp:
@@ -1945,6 +1973,9 @@ def test_cycle_stale_reports_when_the_later_clock_is_past_the_threshold() -> Non
 	evidence = reports[0]["blocker_evidence"]
 	assert evidence.splitlines()[0] == "reason=cycle_stale"
 	assert "skip_reason=no_code_changes_since_last_cycle" in evidence
+	# Issue #10992: the masked skip detail is carried; it names no gate run.
+	assert any(line.startswith("skip_detail=base=") for line in evidence.splitlines()), evidence
+	assert "gate_run=none gate_run_key=none" in evidence.splitlines()
 
 
 def test_cycle_stale_not_reported_under_the_threshold_or_for_excluded_skips() -> None:
@@ -2141,6 +2172,23 @@ def test_runner_wait_long_skips_before_the_smoke_gate_and_the_freeze() -> None:
 	assert not final.get("tag_objects_created") and not final.get("ref_creates")
 	assert "PROMOTE_CYCLE_PIN outcome=frozen" not in proc.stdout
 	assert len(final["window_reads"]) == 1
+
+
+def test_cycle_stale_evidence_carries_the_runner_wait_gate_run() -> None:
+	# Issue #10992: a runner_wait_long skip with main ahead and a stale clock
+	# reports cycle_stale with the masked skip detail and the gate run id.
+	state = _rw_state(window_runs=[_rw_queued(1, 70)], compares={TAG_COMMIT: _stale_compare(200)})
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), state)
+	assert proc.returncode == 0, proc.stderr + proc.stdout
+	assert "PROMOTE_CYCLE_SKIPPED reason=runner_wait_long" in proc.stdout
+	reports = _reports(final)
+	assert [r["blocker_reason"] for r in reports] == ["cycle_stale"]
+	lines = reports[0]["blocker_evidence"].splitlines()
+	assert lines[0] == "reason=cycle_stale"
+	assert "skip_reason=runner_wait_long" in lines
+	assert "gate_run=450 gate_run_key=last_run" in lines
+	assert any(line.startswith("skip_detail=oldest_queued_min=70_max=30_last_run=450") for line in lines), lines
 
 
 def test_runner_wait_held_run_replay_runs_the_cycle() -> None:
