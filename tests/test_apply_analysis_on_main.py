@@ -397,16 +397,19 @@ def test_promote_workflow_cycle_job_runs_the_cycle_script_daily() -> None:
 	cycle = wf["jobs"]["cycle"]
 	# Issue #10037: a poller retry (cycle_retry=true) runs the cycle job too.
 	assert cycle["if"] == "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true)"
-	assert cycle["timeout-minutes"] == 340
+	# Issue #10924: 340 -> 360 (GitHub's hosted-runner job maximum).
+	assert cycle["timeout-minutes"] == 360
 	assert "concurrency" not in cycle, "job-level concurrency would queue a later scheduled tick"
 	run_step = next(s for s in cycle["steps"] if "run" in s)
 	assert "bash scripts/promote_main_cycle.sh" in run_step["run"]
 	assert run_step["env"]["PROMOTE_CYCLE_ENABLED"] == "${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}"
-	assert run_step["env"]["PROMOTE_CYCLE_GATE_WAIT_SECS"] == "${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '18000' }}"
+	assert run_step["env"]["PROMOTE_CYCLE_GATE_WAIT_SECS"] == "${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '20700' }}"
 	assert run_step["env"]["PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS"] == "${{ vars.PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS || '1800' }}"
 	assert run_step["env"]["PROMOTE_CYCLE_GATE_POLL_SECS"] == "${{ vars.PROMOTE_CYCLE_GATE_POLL_SECS || '60' }}"
 	assert run_step["env"]["PROMOTE_CYCLE_MAX_ATTEMPTS"] == "${{ vars.PROMOTE_CYCLE_MAX_ATTEMPTS || '3' }}"
-	assert 18000 + 1800 < cycle["timeout-minutes"] * 60
+	# Issue #10924: the idle wait plus the gate wait end by script start +
+	# PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS (20700), under the job cap.
+	assert 20700 < cycle["timeout-minutes"] * 60
 	assert run_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT || github.token }}"
 	promote = wf["jobs"]["promote"]
 	assert promote["if"] == "github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true"
