@@ -59,28 +59,6 @@ def test_every_workflow_file_is_below_size_guard() -> None:
 	)
 
 
-def test_ci_workflow_is_under_contract_test_ceiling() -> None:
-	# The budget-watch job (scripts/ci_budget_watch.py) tells the fixer that
-	# contract tests fail at WORKFLOW_TEST_CEILING_BYTES; this makes that true
-	# for ci.yml too (#11186). Shared constant, so the two cannot drift. This
-	# adds a check below the 480,000-byte guard; it does not raise the guard.
-	import sys
-
-	scripts_dir = str(REPO_ROOT / "scripts")
-	if scripts_dir not in sys.path:
-		sys.path.insert(0, scripts_dir)
-	from ci_budget_watch import WORKFLOW_TEST_CEILING_BYTES
-
-	assert WORKFLOW_TEST_CEILING_BYTES < WORKFLOW_FILE_SIZE_GUARD_BYTES
-	ci_workflow = WORKFLOWS_DIR / "ci.yml"
-	size = ci_workflow.stat().st_size
-	assert size < WORKFLOW_TEST_CEILING_BYTES, (
-		f".github/workflows/ci.yml is {size:,} bytes, at or above the "
-		f"{WORKFLOW_TEST_CEILING_BYTES:,}-byte contract-test ceiling. Move the largest inline run: "
-		"bodies into scripts/ (agents.md, 'Workflow file size limit'); do not raise the ceiling."
-	)
-
-
 def test_threshold_leaves_headroom_below_expression_limit() -> None:
 	assert RUN_EXPRESSION_GUARD_CHARS < GITHUB_RUN_EXPRESSION_LIMIT_CHARS
 

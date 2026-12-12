@@ -11,6 +11,7 @@ set -euo pipefail
 # `uses:` targets, etc.). Pinned to a specific upstream release
 # with sha256 verification for supply-chain safety and reproducible
 # CI (no `bash <(curl ...)` or moving-target `latest` refs).
+: "${ACTIONLINT_CACHE_DIR:?}" "${ACTIONLINT_VERSION:?}" "${ACTIONLINT_SHA256:?}"
 mkdir -p "${ACTIONLINT_CACHE_DIR}"
 cd "${ACTIONLINT_CACHE_DIR}"
 tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"

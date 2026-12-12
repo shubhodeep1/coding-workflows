@@ -12,6 +12,6 @@
   `continue-on-error:`; `${{ }}` values reach the script only through
   `env:`. Each script sets `set -euo pipefail` itself, since `bash <file>`
   does not inherit the step shell's `-e`. Tests read the script file and pin
-  the step's one-line `run:`. `tests/test_workflow_file_size_limit.py` also
+  the step's one-line `run:`. `tests/test_ci_budget_watch.py` also
   fails when `ci.yml` reaches `WORKFLOW_TEST_CEILING_BYTES` (430,000, from
   `scripts/ci_budget_watch.py`).
