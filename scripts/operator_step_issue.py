@@ -41,14 +41,20 @@ The nightly promote cycle (scripts/promote_main_cycle.sh) runs it with the
 commit the `stable` tag points at. For each key, the highest-id entry comment
 written by the pipeline login is authoritative; comments by any other account
 are ignored. An entry is ticked when that comment has a source-sha line, has
-no `<!-- ai:operator-step:done stable=<sha> -->` line yet, and
-`git -C DIR merge-base --is-ancestor <source> <stable>` succeeds. Ticking
+no `<!-- ai:operator-step:done stable=<sha> -->` line yet, every unticked
+step is a release step (`_is_release_entry`, the same rule `resolve` uses),
+and `git -C DIR merge-base --is-ancestor <source> <stable>` succeeds. An
+entry that holds a human step (a secret, a setting, a deploy, a go-live
+switch) is never ticked by the release reaching `stable`: its outcome is
+`human_steps`. Before this guard (dormant-work audit of 2026-12-12, Refs
+#11183) the promote cycle ticked 29 such entries in this repository, among
+them GitHub App, ruleset and go-live steps, and so hid them from operators. Ticking
 appends one new comment for the key (every `- [ ]` becomes `- [x]`, plus the
 done marker); older comments are never edited. A commit git cannot find is
 not ticked, and `tick` never creates a tracker. Output is one JSON
 line: `issue`, `stable`, `ticked` (keys), `skipped` (`{reason: count}`).
 Each key logs `OPERATOR_STEP_TICK key= outcome=ticked|already_done|
-no_source_sha|not_ancestor|unknown_commit|unverified stable=` on stderr. The
+no_source_sha|human_steps|not_ancestor|unknown_commit|unverified stable=` on stderr. The
 needs-human digest (below) is a different issue and is never touched.
 
 Signed job-token comments (scripts/comment_signature.py, PR #9643). Every
@@ -826,6 +832,14 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 		elif not source_match:
 			outcome = "no_source_sha"
 			if observable and _unticked_step_blocks(body):
+				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
+				outcome = observed[0]
+		elif _unticked_steps(body) and not _is_release_entry(body):
+			# A human step is never done because the release shipped: leave the
+			# entry open. The daily tick may still observe its conditions
+			# (fail-closed, same as an unsourced entry).
+			outcome = "human_steps"
+			if observable:
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
 		else:
