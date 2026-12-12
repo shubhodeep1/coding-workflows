@@ -160,6 +160,14 @@ TEST_AND_MARK_STABLE_STEP_SCRIPTS: dict[str, str] = {
 	"Phase 3c: Inject editor bait commit on PR branch": "stable_e2e_step_inject_bait.sh",
 	# #10410: moved with Phase 3b.
 	"Phase 6: Simulate review-blocked and verify poller handles it": "stable_e2e_step_review_blocked_sim.sh",
+	# #11167: moved to keep the workflow 50,000+ bytes under the 430,000-byte
+	# ceiling. "Validate prerequisites" names several jobs' steps; this
+	# registry covers only the e2e-smoke-test job's one.
+	"Validate prerequisites": "stable_e2e_step_validate_prerequisites.sh",
+	"Phase 0a: Hot orchestrate-poll regression guard": "stable_e2e_step_hot_poller_guard.sh",
+	"Create E2E test issue": "stable_e2e_step_create_issue.sh",
+	"Phase 1: Wait for clarify to complete": "stable_e2e_step_wait_clarify.sh",
+	"Phase 5: Orchestrator script integration test": "stable_e2e_step_orchestrator_scripts.sh",
 }
 
 # implement.yml step name -> script under scripts/ (#9678; the editor step

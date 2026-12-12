@@ -321,6 +321,17 @@ def _workflow() -> str:
 	return WORKFLOW.read_text(encoding="utf-8")
 
 
+def _expanded_workflow() -> str:
+	"""The workflow with its moved e2e-smoke-test step bodies inlined (#11167:
+	Validate prerequisites and Phase 1 live in scripts/stable_e2e_step_*.sh)."""
+	import sys
+
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_test_and_mark_stable_text
+
+	return expanded_test_and_mark_stable_text()
+
+
 def _job(text: str, name: str) -> str:
 	start = text.index(f"\n  {name}:\n")
 	nxt = re.search(r"^  [a-z0-9-]+:$", text[start + 3:], re.M)
@@ -354,7 +365,7 @@ def test_each_wait_step_is_followed_by_its_runner_wait_marker() -> None:
 
 
 def test_job_timeouts_defaults_and_reserves() -> None:
-	text = _workflow()
+	text = _expanded_workflow()
 	alt = _job(text, "e2e-alt-model-test")
 	timeout = int(re.search(r"^    timeout-minutes: (\d+)$", alt, re.M).group(1))
 	assert timeout == 230 and timeout <= 360
@@ -401,5 +412,5 @@ def test_step_scripts_wire_the_probe() -> None:
 	assert 'echo "status=timeout" >> "$GITHUB_OUTPUT"' in cap
 	assert "-X PATCH -f state=closed -f state_reason=not_planned" in cap
 	assert cap.rstrip().endswith("exit 0")
-	clarify = _job(_workflow(), "e2e-smoke-test")
+	clarify = _job(_expanded_workflow(), "e2e-smoke-test")
 	assert 'e2e_runner_wait_finish clarify "${CLARIFY_RW_RUN_ID}" runner_wait_cap' in clarify

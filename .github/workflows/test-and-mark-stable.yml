@@ -772,6 +772,11 @@ jobs:
             scripts/stable_e2e_step_wait_implement.sh
             scripts/stable_e2e_step_inject_bait.sh
             scripts/stable_e2e_step_review_blocked_sim.sh
+            scripts/stable_e2e_step_validate_prerequisites.sh
+            scripts/stable_e2e_step_hot_poller_guard.sh
+            scripts/stable_e2e_step_create_issue.sh
+            scripts/stable_e2e_step_wait_clarify.sh
+            scripts/stable_e2e_step_orchestrator_scripts.sh
 
       - name: Verify release-gate step scripts
         id: stable_e2e_step_scripts
@@ -795,7 +800,7 @@ jobs:
             exit 1
           fi
           install -d -m 0700 "${DEST_DIR}"
-          for script in stable_e2e_step_wait_plan.sh stable_e2e_step_wait_review.sh stable_e2e_step_verify_bait_removed.sh stable_e2e_step_deep_verify.sh stable_e2e_step_verify_cancel_on_close.sh stable_e2e_step_wait_implement.sh stable_e2e_step_inject_bait.sh stable_e2e_step_review_blocked_sim.sh; do
+          for script in stable_e2e_step_wait_plan.sh stable_e2e_step_wait_review.sh stable_e2e_step_verify_bait_removed.sh stable_e2e_step_deep_verify.sh stable_e2e_step_verify_cancel_on_close.sh stable_e2e_step_wait_implement.sh stable_e2e_step_inject_bait.sh stable_e2e_step_review_blocked_sim.sh stable_e2e_step_validate_prerequisites.sh stable_e2e_step_hot_poller_guard.sh stable_e2e_step_create_issue.sh stable_e2e_step_wait_clarify.sh stable_e2e_step_orchestrator_scripts.sh; do
             src="${SRC_DIR}/scripts/${script}"
             if [ -L "${SRC_DIR}" ] || [ -L "${SRC_DIR}/scripts" ] || [ -L "${src}" ] || [ ! -f "${src}" ]; then
               echo "::error::Release gate step script ${script} is missing, not a regular file, or a symlink."
@@ -807,116 +812,12 @@ jobs:
 
       - name: Validate prerequisites
         run: |
-          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
-          set -euo pipefail
-          # Phase 4 (#8004) and Phase 4b cap their deadline extensions
-          # against the job's start, so the serial budget below still holds.
-          # Kept in a local too: GITHUB_ENV is not visible in this step (#11080).
-          E2E_JOB_STARTED_LOCAL_EPOCH=$(date +%s)
-          echo "E2E_JOB_STARTED_EPOCH=${E2E_JOB_STARTED_LOCAL_EPOCH}" >> "$GITHUB_ENV"
-          if [ -z "${GH_TOKEN}" ]; then
-            echo "::error::GH_PAT secret is required for E2E tests (GITHUB_TOKEN cannot trigger downstream workflows)"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_validate_prerequisites.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_validate_prerequisites.sh is missing or unverified."
             exit 1
           fi
-          if ! [[ "${TEST_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "::error::test_repo must match owner/repo."
-            exit 1
-          fi
-          for timeout_value in \
-            "${PHASE_TIMEOUT}" \
-            "${PLAN_PHASE_TIMEOUT}" \
-            "${REVIEW_TIMEOUT}" \
-            "${REVIEW_STEP_TIMEOUT}" \
-            "${E2E_JOB_TIMEOUT_MINUTES}" \
-            "${REVIEW_PHASE_HANDOFF_BUDGET_MINUTES}" \
-            "${EDITOR_RETRY_BUDGET_MINUTES}" \
-            "${PHASE7_WAIT_BUDGET_MINUTES}" \
-            "${PHASE7_QUEUE_WAIT_CAP_MINUTES}" \
-            "${E2E_FINALIZATION_RESERVE_MINUTES}" \
-            "${PREPUSH_GATE_STEP_STALL_MINUTES}"; do
-            if ! [[ "${timeout_value}" =~ ^[0-9]+$ ]] || [ "${timeout_value}" -lt 1 ]; then
-              echo "::error::E2E timeout budgets must be positive integers."
-              exit 1
-            fi
-          done
-          # Extra time Phase 3b may wait on the pre-push gate step (#8244).
-          PREPUSH_GATE_EXTRA_BUDGET_MINUTES=$((PREPUSH_GATE_STEP_STALL_MINUTES - PHASE_TIMEOUT))
-          if [ "${PREPUSH_GATE_EXTRA_BUDGET_MINUTES}" -lt 0 ]; then
-            PREPUSH_GATE_EXTRA_BUDGET_MINUTES=0
-          fi
-          REVIEW_EFFECTIVE_BUDGET_MINUTES="${REVIEW_STEP_TIMEOUT}"
-          if [ "${REVIEW_EFFECTIVE_BUDGET_MINUTES}" -gt 90 ]; then
-            REVIEW_EFFECTIVE_BUDGET_MINUTES=90
-          fi
-          REVIEW_EFFECTIVE_BUDGET_MINUTES=$((REVIEW_EFFECTIVE_BUDGET_MINUTES + REVIEW_PHASE_HANDOFF_BUDGET_MINUTES))
-          if [ "${REVIEW_TIMEOUT}" -gt "${REVIEW_EFFECTIVE_BUDGET_MINUTES}" ]; then
-            REVIEW_EFFECTIVE_BUDGET_MINUTES="${REVIEW_TIMEOUT}"
-          fi
-          E2E_SERIAL_BUDGET_MINUTES=$((
-            (2 * PHASE_TIMEOUT) +
-            PLAN_PHASE_TIMEOUT +
-            REVIEW_EFFECTIVE_BUDGET_MINUTES +
-            EDITOR_RETRY_BUDGET_MINUTES +
-            PHASE_TIMEOUT +
-            PHASE7_WAIT_BUDGET_MINUTES +
-            E2E_FINALIZATION_RESERVE_MINUTES +
-            PREPUSH_GATE_EXTRA_BUDGET_MINUTES
-          ))
-          echo "E2E conservative serial budget: ${E2E_SERIAL_BUDGET_MINUTES}/${E2E_JOB_TIMEOUT_MINUTES} minutes"
-          if [ "${E2E_SERIAL_BUDGET_MINUTES}" -gt "${E2E_JOB_TIMEOUT_MINUTES}" ]; then
-            echo "::error::Configured E2E phase budgets require ${E2E_SERIAL_BUDGET_MINUTES}m, exceeding the ${E2E_JOB_TIMEOUT_MINUTES}m job timeout."
-            echo "::error::Budget = 2*phase(${PHASE_TIMEOUT}) + plan(${PLAN_PHASE_TIMEOUT}) + max(review=${REVIEW_TIMEOUT}, min(review-step=${REVIEW_STEP_TIMEOUT}, cap=90) + handoff=${REVIEW_PHASE_HANDOFF_BUDGET_MINUTES}) + editor-retry(${EDITOR_RETRY_BUDGET_MINUTES}) + phase-6(${PHASE_TIMEOUT}) + phase-7(${PHASE7_WAIT_BUDGET_MINUTES}) + finalization(${E2E_FINALIZATION_RESERVE_MINUTES}) + prepush-gate-extra(${PREPUSH_GATE_EXTRA_BUDGET_MINUTES})."
-            exit 1
-          fi
-          # BEGIN e2e wait deadlines (#11080)
-          # Latest end time of the Phase 1, 2 and 3b waits: each leaves the
-          # serial budget of every later phase plus the finalization reserve,
-          # so a slow wait fails by name instead of the job hitting
-          # timeout-minutes. The check above keeps every value positive.
-          E2E_IMPLEMENT_WAIT_BUDGET_MINUTES=$((PHASE_TIMEOUT + PREPUSH_GATE_EXTRA_BUDGET_MINUTES))
-          E2E_AFTER_IMPLEMENT_BUDGET_MINUTES=$((REVIEW_EFFECTIVE_BUDGET_MINUTES + EDITOR_RETRY_BUDGET_MINUTES + PHASE_TIMEOUT + PHASE7_WAIT_BUDGET_MINUTES + E2E_FINALIZATION_RESERVE_MINUTES))
-          E2E_IMPLEMENT_DEADLINE_MINUTES=$((E2E_JOB_TIMEOUT_MINUTES - E2E_AFTER_IMPLEMENT_BUDGET_MINUTES))
-          E2E_PLAN_DEADLINE_MINUTES=$((E2E_IMPLEMENT_DEADLINE_MINUTES - E2E_IMPLEMENT_WAIT_BUDGET_MINUTES))
-          E2E_CLARIFY_DEADLINE_MINUTES=$((E2E_PLAN_DEADLINE_MINUTES - PLAN_PHASE_TIMEOUT))
-          {
-            echo "E2E_CLARIFY_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_CLARIFY_DEADLINE_MINUTES * 60))"
-            echo "E2E_PLAN_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_PLAN_DEADLINE_MINUTES * 60))"
-            echo "E2E_IMPLEMENT_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_IMPLEMENT_DEADLINE_MINUTES * 60))"
-          } >> "$GITHUB_ENV"
-          echo "E2E phase deadlines (minutes after start): clarify=${E2E_CLARIFY_DEADLINE_MINUTES} plan=${E2E_PLAN_DEADLINE_MINUTES} implement=${E2E_IMPLEMENT_DEADLINE_MINUTES}"
-          # END e2e wait deadlines (#11080)
-          # Issue #10924: job time each runner-wait extension must leave for
-          # its own phase and every later one (e2e_runner_wait_init).
-          {
-            echo "E2E_RESERVE_FROM_CLARIFY_MINUTES=${E2E_SERIAL_BUDGET_MINUTES}"
-            echo "E2E_RESERVE_FROM_PLAN_MINUTES=$(( E2E_SERIAL_BUDGET_MINUTES - PHASE_TIMEOUT ))"
-            echo "E2E_RESERVE_FROM_IMPLEMENT_MINUTES=$(( E2E_SERIAL_BUDGET_MINUTES - PHASE_TIMEOUT - PLAN_PHASE_TIMEOUT ))"
-            echo "E2E_RESERVE_FROM_ORCHESTRATE_MINUTES=$(( PHASE_TIMEOUT + PHASE7_WAIT_BUDGET_MINUTES + E2E_FINALIZATION_RESERVE_MINUTES ))"
-          } >> "${GITHUB_ENV:-/dev/null}"
-          echo "Target repo: ${TEST_REPO}"
-          echo "Phase timeout: ${PHASE_TIMEOUT} minutes"
-          echo "Review workflow file: ${REVIEW_WORKFLOW_FILE}"
-          # Validate REVIEW_WORKFLOW_FILE before it gets passed to
-          # `gh workflow run` / Actions API as a positional. If the
-          # value starts with `-` (e.g. `--help`), gh would treat it
-          # as a flag; if it contains `/` or other unexpected chars,
-          # the API path can break. Require a leading alphanumeric
-          # character so degenerate basenames like `.yml`, `..yml`,
-          # `-x.yml` are rejected at validation time instead of
-          # later at dispatch.
-          #
-          # Use bash's `[[ =~ ]]` rather than `printf | grep -qE` so
-          # the match anchors against the WHOLE variable value
-          # (including any embedded newlines), not just the first
-          # line. The hyphen sits at the end of the character class
-          # so it's literal under POSIX ERE.
-          if ! [[ "${REVIEW_WORKFLOW_FILE}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.yml$ ]]; then
-            echo "::error::REVIEW_WORKFLOW_FILE='${REVIEW_WORKFLOW_FILE}' is not a safe basename matching ^[A-Za-z0-9][A-Za-z0-9_.-]*\\.yml\$ — refusing to proceed"
-            exit 1
-          fi
-          # Verify we can access the repo
-          gh_api_retry "repos/${TEST_REPO}" --jq '.full_name' \
-            || { echo "::error::Cannot access ${TEST_REPO}. Check GH_PAT permissions."; exit 1; }
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Fast-fail the hottest orchestrate-poll regression before the
       # workflow creates live smoke-test resources or waits on long
@@ -924,112 +825,23 @@ jobs:
       - name: "Phase 0a: Hot orchestrate-poll regression guard"
         id: hot-poller-guard
         run: |
-          set -euo pipefail
-          # The guard's test module imports pytest, and nothing earlier in
-          # this job installs it (run 37624152181 failed with
-          # ModuleNotFoundError: No module named 'pytest'). Install and
-          # verify it here, failing closed, with the same pip + apt
-          # sequence Phase 4b uses.
-          PYTEST_INSTALL_LOG="${RUNNER_TEMP:-/tmp}/hot_poller_pytest_install.log"
-          : > "${PYTEST_INSTALL_LOG}"
-          python3 -m pip install --quiet pytest >>"${PYTEST_INSTALL_LOG}" 2>&1 || {
-            echo "::warning::pip install pytest failed; trying apt fallback"
-            sudo apt-get update -qq >>"${PYTEST_INSTALL_LOG}" 2>&1 || true
-            sudo apt-get install -y --no-install-recommends python3-pytest >>"${PYTEST_INSTALL_LOG}" 2>&1 || true
-          }
-          if ! python3 -c "import pytest" 2>/dev/null; then
-            echo "::error::pytest is not importable after pip + apt install attempts; cannot run hot orchestrate-poll guard"
-            echo "::group::pytest install diagnostics"
-            cat "${PYTEST_INSTALL_LOG}" || true
-            echo "::endgroup::"
-            echo "status=pytest_unavailable" >> "$GITHUB_OUTPUT"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_hot_poller_guard.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_hot_poller_guard.sh is missing or unverified."
             exit 1
           fi
-          echo "Running hot orchestrate-poll regression guard..."
-          if PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py test_implementation_failed_reissue_preserves_dependency_gates_and_pending_defs; then
-            echo "status=success" >> "$GITHUB_OUTPUT"
-          else
-            HOT_POLLER_RC=$?
-            echo "status=exit_code=${HOT_POLLER_RC}" >> "$GITHUB_OUTPUT"
-            exit "${HOT_POLLER_RC}"
-          fi
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # ── Phase 0: Create the test issue ───────────────────────────
       - name: Create E2E test issue
         id: create-issue
         run: |
-          set -euo pipefail
-          RUN_ID="${GITHUB_RUN_ID}"
-          TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          echo "created_after=${TIMESTAMP}" >> "$GITHUB_OUTPUT"
-
-          TITLE="[E2E Smoke Test] Update smoke-test canary (run ${RUN_ID})"
-          # Expose TITLE as a step output so Phase 2's plan-poller can scope its
-          # workflow_runs query to this specific issue (via display_title — which
-          # equals the issue title for issue_comment events). Without this scoping,
-          # the poller picks "the latest non-skipped Plan run globally" and is
-          # vulnerable to API per_page truncation when many parallel test workflows
-          # generate >100 workflow runs in the same window.
-          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
-
-          # Single source of truth for the canary spec lives in
-          # tests/e2e_smoke_canary_spec.txt with `__RUN_ID__` as the
-          # placeholder. Phase 4b's pytest reads the same file and
-          # substitutes the same way, so the issue body and the
-          # downstream byte-for-byte assertion can never drift.
-          SPEC_TEMPLATE_PATH="tests/e2e_smoke_canary_spec.txt"
-          if [ ! -f "${SPEC_TEMPLATE_PATH}" ]; then
-            echo "::error::Canary spec template missing at ${SPEC_TEMPLATE_PATH}"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_create_issue.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_create_issue.sh is missing or unverified."
             exit 1
           fi
-          # Substitute RUN_ID. Use the trailing-newline-preserving
-          # sentinel trick around `$(...)` because command substitution
-          # otherwise strips ALL trailing newlines, which would render
-          # the issue body's fenced code block one line shorter than
-          # the byte-for-byte spec the pytest verifier asserts. The
-          # `; echo X` appends a sentinel char so the trailing `\n`
-          # from the spec template survives, and `${var%X}` strips it
-          # back off — net result: SPEC_BLOCK ends in `\n` exactly as
-          # the template does.
-          SPEC_BLOCK=$(sed "s|__RUN_ID__|${RUN_ID}|g" "${SPEC_TEMPLATE_PATH}"; echo X)
-          SPEC_BLOCK="${SPEC_BLOCK%X}"
-          # Build a single-line printf-quoted form for the example shell
-          # command later in the body (newlines as literal `\n`).
-          SPEC_PRINTF=$(printf '%s' "${SPEC_BLOCK}" | awk 'BEGIN{ORS="\\n"}1' | sed 's/\\n$//')
-
-          BODY="## Task
-
-          The file \`tests/e2e_smoke_canary.txt\` already exists in the repository. Update its content so it is **exactly** these three lines (no more, no less, with a trailing newline after the final line per POSIX file convention):
-
-          \`\`\`text
-          ${SPEC_BLOCK}\`\`\`
-
-          ## How to do it
-
-          Overwrite the entire file. For example, the equivalent shell command would be:
-
-          \`\`\`bash
-          printf '${SPEC_PRINTF}\n' > tests/e2e_smoke_canary.txt
-          \`\`\`
-
-          ## Constraints
-
-          - **Only** modify \`tests/e2e_smoke_canary.txt\` — do not touch any other file.
-          - The file already exists — do **not** create any new directories.
-          - Replace the file content completely with the three lines above.
-          - Do **not** add comments, headers, or any extra content.
-          - This is a fully-specified task — **no clarification is needed**."
-
-          # Create the issue and reuse the returned issue object for both
-          # the number and URL instead of immediately re-reading the issue.
-          ISSUE_CREATE_RESP="$(gh api "repos/${TEST_REPO}/issues" \
-            -f title="${TITLE}" \
-            -f body="${BODY}")"
-          ISSUE_NUMBER="$(printf '%s' "${ISSUE_CREATE_RESP}" | jq -r '.number')"
-          ISSUE_URL="$(printf '%s' "${ISSUE_CREATE_RESP}" | jq -r '.html_url')"
-
-          echo "issue_number=${ISSUE_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "Created test issue #${ISSUE_NUMBER}: ${ISSUE_URL}"
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # ── Phase 1: Wait for Clarify → Plan transition ─────────────
       - name: "Phase 1: Wait for clarify to complete"
@@ -1040,296 +852,17 @@ jobs:
           # display_title (the issue title for issues / issue_comment runs).
           # Release run 36374918973 recorded another issue's Clarify run without it.
           ISSUE_TITLE: ${{ steps.create-issue.outputs.title }}
+          # Promoted to env so the step body, which lives in
+          # scripts/stable_e2e_step_wait_clarify.sh, holds no ${{ }} expression
+          # (GitHub does not substitute expressions inside a script file).
+          CLARIFY_WAIT_CREATED_AFTER: ${{ steps.create-issue.outputs.created_after }}
         run: |
-          set -euo pipefail
-          echo "Waiting for clarify to finish on issue #${ISSUE_NUMBER}..."
-          echo "Inactivity timeout: ${PHASE_TIMEOUT} minutes"
-          INACTIVITY_LIMIT=$((PHASE_TIMEOUT * 60))
-          LAST_ACTIVITY=$(date +%s)
-          PREV_STATE=""
-          RATE_LIMIT_BACKOFF=0
-
-          # The run-ID capture below matches runs by display_title, so an
-          # empty title is a missing input: fail before polling, as wait-plan
-          # does (PR #5035 review). An empty title would also turn off the
-          # lookup's title filter and bring back the unscoped lookup of run
-          # 36374918973.
-          if [ -z "${ISSUE_TITLE}" ]; then
-            echo "::error::Missing issue title for Clarify run scoping"
-            echo "status=run_id_missing" >> "$GITHUB_OUTPUT"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_wait_clarify.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_wait_clarify.sh is missing or unverified."
             exit 1
           fi
-
-          . ./scripts/comprehensive_test_and_release_gh_api.sh
-          # Issue #10924: runner-wait cap and job ceiling for this phase.
-          if declare -F e2e_runner_wait_init >/dev/null; then
-            e2e_runner_wait_init clarify "${E2E_CLARIFY_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_CLARIFY_MINUTES:-}"
-          fi
-
-          # Robust workflow run-ID capture — retries on empty results to ride out
-          # the brief race window where the matching run isn't yet indexed by the
-          # API. Returns the run id on stdout (empty string if all attempts fail).
-          # Same rules as wait-plan's latest_scoped_run_field (issue #4723): only
-          # runs whose display_title is OUR issue title count, so a parallel smoke
-          # job's run is never taken, and the lookup walks pages of the created=>
-          # window (at most SCOPED_RUN_LOOKUP_MAX_PAGES, GitHub's 1,000-result
-          # ceiling), stopping at the first page with a match or a short page,
-          # because skipped issue_comment runs can push our run past page 1.
-          # A walk that read every page up to the cap is not retried.
-          SCOPED_RUN_LOOKUP_MAX_PAGES=10
-          capture_run_id() {
-            local name_re="$1"
-            local result=""
-            local _attempt
-            local scoped_lookup_rc=0
-            for _attempt in 1 2 3 4 5; do
-              scoped_lookup_rc=0
-              result=$(find_latest_scoped_run_field "${TEST_REPO}" "${{ steps.create-issue.outputs.created_after }}" "${name_re}" "${ISSUE_TITLE:-}" "id" "${SCOPED_RUN_LOOKUP_MAX_PAGES}") || scoped_lookup_rc=$?
-              if [ -n "$result" ] && [ "$result" != "null" ]; then
-                printf '%s' "$result"
-                return 0
-              fi
-              # Exit 2: every page up to the cap was full and none held our
-              # run, so a retry would repeat the same reads. A short or
-              # unreadable window (exit 0 or 1) is retried.
-              if [ "$scoped_lookup_rc" -eq 2 ]; then
-                break
-              fi
-              sleep 2
-            done
-            printf ''
-            return 0
-          }
-
-          # Success needs the issue-scoped run ID: without it the soft-error
-          # analyser is skipped and deep verification fails the release later
-          # with zero failed steps (issue #4723). Fail here instead.
-          require_scoped_run_id() {
-            local captured_scoped_run_id="$1"
-            local scoped_phase_name="$2"
-            if [[ "$captured_scoped_run_id" =~ ^[0-9]+$ ]]; then
-              return 0
-            fi
-            echo "::error::Issue #${ISSUE_NUMBER} completed ${scoped_phase_name} but no non-skipped ${scoped_phase_name} run titled '${ISSUE_TITLE}' was found in the first ${SCOPED_RUN_LOOKUP_MAX_PAGES} pages of runs — failing at ${scoped_phase_name} capture instead of reporting success without a run ID"
-            echo "status=run_id_missing" >> "$GITHUB_OUTPUT"
-            exit 1
-          }
-
-          CLARIFY_ISSUE_URL="${GITHUB_SERVER_URL:-https://github.com}/${TEST_REPO}/issues/${ISSUE_NUMBER}"
-          # Prints the run ID of the last trusted comment (owner, member,
-          # collaborator or github-actions[bot]) starting with $1 whose Run: URL
-          # is in this repo; empty otherwise (#9223).
-          clarify_failure_comment_run_id() {
-            printf '%s' "${CLARIFY_COMMENTS_JSON}" | jq -r --arg repo "${TEST_REPO}" --arg prefix "$1" '[.[]? | objects
-              | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or .user.login? == "github-actions[bot]")
-              | (.body // "") | strings | select(startswith($prefix))
-              | capture("Run: https://github\\.com/(?<r>[^/ ]+/[^/ ]+)/actions/runs/(?<id>[0-9]{1,20})")
-              | select((.r | ascii_downcase) == ($repo | ascii_downcase)) | .id] | last // ""' 2>/dev/null || echo ""
-          }
-          CLARIFY_COMMENTS_JSON=""
-          # Space-separated run IDs whose failure comment was already compared
-          # with the newest scoped Clarify run.
-          CLARIFY_FAILURE_CHECKED_ID=""
-          CLARIFY_CANCELLED_RUN_ID=""
-          # Empty newest-run lookups per comment run ID, so each comment gets
-          # its own 3 tries and one comment cannot use up another's.
-          declare -A CLARIFY_FAILURE_LOOKUP_MISSES=()
-
-          # Job-deadline ceiling (#11080): E2E_CLARIFY_DEADLINE_EPOCH comes from
-          # Validate prerequisites; missing or not a number leaves it off.
-          CLARIFY_WAIT_STARTED_EPOCH=$(date +%s)
-          CLARIFY_WAIT_DEADLINE_EPOCH=""
-          if [[ "${E2E_CLARIFY_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then
-            CLARIFY_WAIT_DEADLINE_EPOCH="${E2E_CLARIFY_DEADLINE_EPOCH}"
-            echo "E2E_PHASE_DEADLINE phase=clarify outcome=armed deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} remaining_seconds=$((CLARIFY_WAIT_DEADLINE_EPOCH - CLARIFY_WAIT_STARTED_EPOCH))"
-          fi
-          clarify_wait_deadline_reached_exit() {
-            [ -n "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
-            local clarify_deadline_now clarify_deadline_run_id clarify_deadline_note clarify_deadline_missing_note
-            clarify_deadline_now=$(date +%s)
-            [ "$clarify_deadline_now" -ge "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
-            # No retrying run lookup when this poll's label read failed
-            # (gh_api_safe gave up, e.g. on a rate limit): it would delay the
-            # timeout and add calls on the throttled token. The flag is set
-            # in this shell; RATE_LIMIT_BACKOFF only changes in the reads'
-            # $(...) subshells. A run this poll already looked up is reused.
-            clarify_deadline_run_id=""
-            clarify_deadline_missing_note=" (Clarify run lookup skipped: a GitHub API read failed on this poll)"
-            # A lookup this poll already made is reused even when it found
-            # nothing, so it is never repeated (#11080 review).
-            if [ "${CLARIFY_LATEST_RUN_LOOKED_UP:-0}" -eq 1 ]; then
-              clarify_deadline_run_id="${CLARIFY_LATEST_RUN_ID:-}"
-              clarify_deadline_missing_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
-            # CLARIFY_POLL_READ_FAILED does the same for this poll's comments
-            # reads, which can fail after a successful label read.
-            elif [ "${CLARIFY_LABELS_READ_FAILED:-0}" -eq 0 ] && [ "${CLARIFY_POLL_READ_FAILED:-0}" -eq 0 ]; then
-              clarify_deadline_run_id=$(capture_run_id "Clarif")
-              clarify_deadline_missing_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
-            fi
-            if [[ "$clarify_deadline_run_id" =~ ^[0-9]+$ ]]; then
-              clarify_deadline_note=" (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${clarify_deadline_run_id})"
-            else
-              clarify_deadline_run_id="unknown"
-              clarify_deadline_note="$clarify_deadline_missing_note"
-            fi
-            echo "::error::Clarify wait reached its job-deadline ceiling after $(( (clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH) / 60 )) minutes; the later phases' budgets would not fit in the remaining job time${clarify_deadline_note}"
-            echo "E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=$((clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH)) deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} run=${clarify_deadline_run_id}"
-            echo "status=timeout" >> "$GITHUB_OUTPUT"
-            echo "deadline_reached=true" >> "$GITHUB_OUTPUT"
-            exit 1
-          }
-
-          while true; do
-            NOW=$(date +%s)
-            IDLE=$((NOW - LAST_ACTIVITY))
-
-            # Same LABELS value as the former `|| echo ""`, plus a read-failed
-            # flag for the deadline exit (#11080).
-            CLARIFY_LABELS_READ_FAILED=0
-            CLARIFY_LATEST_RUN_LOOKED_UP=0
-            LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")') || CLARIFY_LABELS_READ_FAILED=1
-            # A failed label read shows no status this poll, so a reached
-            # deadline ends the wait before the retrying reads below.
-            if [ "$CLARIFY_LABELS_READ_FAILED" -eq 1 ]; then
-              clarify_wait_deadline_reached_exit
-            fi
-
-            # If rate-limited, skip this cycle (don't corrupt state)
-            if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then
-              clarify_wait_deadline_reached_exit
-              continue
-            fi
-
-            # Same values as before; a failed read also sets CLARIFY_POLL_READ_FAILED.
-            CLARIFY_POLL_READ_FAILED=0
-            COMMENT_COUNT=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments" \
-              --jq 'length' || { echo "0"; exit 1; }) || CLARIFY_POLL_READ_FAILED=1
-
-            CUR_STATE="labels=${LABELS};comments=${COMMENT_COUNT}"
-
-            # Reset inactivity timer on any state change
-            if [ "$CUR_STATE" != "$PREV_STATE" ]; then
-              if [ -n "$PREV_STATE" ]; then
-                echo "  ↻ Activity detected (state changed) — resetting inactivity timer"
-              fi
-              LAST_ACTIVITY=$NOW
-              IDLE=0
-              PREV_STATE="$CUR_STATE"
-            fi
-
-            # Clarify succeeded if we see planning or awaiting-approval
-            if echo "$LABELS" | grep -qE 'ai:planning|ai:awaiting-approval'; then
-              echo "✓ Clarify phase completed — issue moved to planning"
-              CLARIFY_RUN_ID=$(capture_run_id "Clarif")
-              require_scoped_run_id "$CLARIFY_RUN_ID" "Clarify"
-              echo "run_id=${CLARIFY_RUN_ID}" >> "$GITHUB_OUTPUT"
-              echo "status=success" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            # Claude pool at capacity: the phase paused (#7370); fail fast with its own status (#8217).
-            if [[ ",${LABELS}," == *",ai:claude-capacity-wait,"* ]]; then
-              echo "::error::Clarify phase paused — Claude pool at capacity (ai:claude-capacity-wait); release gate cannot complete until capacity returns"
-              echo "status=claude_capacity" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-
-            # Check for failure: look for error comments from bot. The list is
-            # oldest first, so read 100 to see clarify's own failure comment and
-            # take the last (newest) bot comment (#9223).
-            CLARIFY_COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" || { echo ""; exit 1; }) || CLARIFY_POLL_READ_FAILED=1
-            LAST_BOT_COMMENT=$(printf '%s' "$CLARIFY_COMMENTS_JSON" | jq -r '[.[]? | objects | select(.user.login? == "github-actions[bot]")] | .[-1].body // ""' 2>/dev/null || echo "")
-            if echo "$LAST_BOT_COMMENT" | grep -qi "failed\|error\|clarification.*needed"; then
-              if echo "$LAST_BOT_COMMENT" | grep -qi "clarification.*needed\|NEEDS_CLARIFICATION"; then
-                echo "::error::Clarify phase requested human clarification — test issue may not be clear enough"
-                echo "status=clarification_needed" >> "$GITHUB_OUTPUT"
-                exit 1
-              fi
-            fi
-
-            # Clarify's own failed or cancelled/timed-out comment (posted with
-            # GH_PAT): fail fast only when it names the newest scoped Clarify run
-            # (#9223). Bodies are untrusted: only a numeric run ID of this repo is
-            # read, never echoed. An empty run lookup is retried on later polls,
-            # up to 3 times per comment run ID, before that comment counts as
-            # checked.
-            CLARIFY_FAILURE_RUN_ID=$(clarify_failure_comment_run_id "AI clarification workflow failed for ")
-            CLARIFY_CANCELLED_RUN_ID=$(clarify_failure_comment_run_id "AI clarification workflow was cancelled/timed out for ")
-            # The newest Clarify run is looked up at most once per poll and
-            # shared by both comments.
-            CLARIFY_LATEST_RUN_ID=""
-            CLARIFY_LATEST_RUN_LOOKED_UP=0
-            # Both comments naming one run ID count once per poll, so that ID
-            # keeps its full 3 tries; CLARIFY_CANCELLED_RUN_ID stays set for the
-            # timeout note.
-            CLARIFY_CANCELLED_LOOP_RUN_ID="$CLARIFY_CANCELLED_RUN_ID"
-            [ "$CLARIFY_CANCELLED_LOOP_RUN_ID" != "$CLARIFY_FAILURE_RUN_ID" ] || CLARIFY_CANCELLED_LOOP_RUN_ID=""
-            for CLARIFY_COMMENT_RUN_ID in "$CLARIFY_FAILURE_RUN_ID" "$CLARIFY_CANCELLED_LOOP_RUN_ID"; do
-              [[ "$CLARIFY_COMMENT_RUN_ID" =~ ^[0-9]+$ ]] || continue
-              [[ " ${CLARIFY_FAILURE_CHECKED_ID} " == *" ${CLARIFY_COMMENT_RUN_ID} "* ]] && continue
-              if [ "$CLARIFY_LATEST_RUN_LOOKED_UP" -eq 0 ]; then
-                CLARIFY_LATEST_RUN_ID=$(capture_run_id "Clarif")
-                CLARIFY_LATEST_RUN_LOOKED_UP=1
-              fi
-              if ! [[ "$CLARIFY_LATEST_RUN_ID" =~ ^[0-9]+$ ]]; then
-                CLARIFY_FAILURE_LOOKUP_MISSES[$CLARIFY_COMMENT_RUN_ID]=$(( ${CLARIFY_FAILURE_LOOKUP_MISSES[$CLARIFY_COMMENT_RUN_ID]:-0} + 1 ))
-                [ "${CLARIFY_FAILURE_LOOKUP_MISSES[$CLARIFY_COMMENT_RUN_ID]}" -lt 3 ] || CLARIFY_FAILURE_CHECKED_ID+=" ${CLARIFY_COMMENT_RUN_ID}"
-                echo "  ⚠ Clarify failure comment names run ${CLARIFY_COMMENT_RUN_ID}; no non-skipped Clarify run titled '${ISSUE_TITLE}' found to compare it with — still waiting"
-                continue
-              fi
-              CLARIFY_FAILURE_CHECKED_ID+=" ${CLARIFY_COMMENT_RUN_ID}"
-              if [ "$CLARIFY_LATEST_RUN_ID" = "$CLARIFY_COMMENT_RUN_ID" ]; then
-                echo "::error::Clarify phase failed — pipeline failure comment on issue #${ISSUE_NUMBER} (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${CLARIFY_LATEST_RUN_ID})"
-                echo "status=clarify_failed" >> "$GITHUB_OUTPUT"
-                exit 1
-              fi
-              echo "  ⚠ Clarify failure comment names run ${CLARIFY_COMMENT_RUN_ID}; newer Clarify run ${CLARIFY_LATEST_RUN_ID} exists — still waiting"
-            done
-
-            # Checked after the success, capacity, clarification-needed and
-            # failure exits, so a status first seen on the deadline's poll
-            # keeps its own value (#11080).
-            clarify_wait_deadline_reached_exit
-
-            # Inactivity timeout
-            # Issue #10924: a watched run waiting for a hosted runner is not
-            # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
-            # throttled to one probe per 60 s while idle). On the runner-wait cap the
-            # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
-            if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
-              CLARIFY_RW_RUN_ID=$(capture_run_id "Clarif")
-              E2E_RW_PROBE_RC=0
-              e2e_runner_wait_probe "$NOW" "${CLARIFY_RW_RUN_ID}" || E2E_RW_PROBE_RC=$?
-              if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
-                LAST_ACTIVITY=$NOW
-                IDLE=0
-              elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
-                e2e_runner_wait_finish clarify "${CLARIFY_RW_RUN_ID}" runner_wait_cap
-                exit 0
-              fi
-            fi
-            if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]; then
-              CLARIFY_STALL_RUN_ID=$(capture_run_id "Clarif")
-              # At most one run URL: the cancelled run only when no newest run is found.
-              if [[ "$CLARIFY_STALL_RUN_ID" =~ ^[0-9]+$ ]]; then
-                CLARIFY_STALL_NOTE=" (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${CLARIFY_STALL_RUN_ID})"
-              else
-                CLARIFY_STALL_NOTE=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
-                if [[ "$CLARIFY_CANCELLED_RUN_ID" =~ ^[0-9]+$ ]]; then
-                  CLARIFY_STALL_NOTE+=" (cancelled Clarify run: https://github.com/${TEST_REPO}/actions/runs/${CLARIFY_CANCELLED_RUN_ID})"
-                fi
-              fi
-              echo "::error::Clarify phase stalled — no activity for ${PHASE_TIMEOUT} minutes${CLARIFY_STALL_NOTE}"
-              echo "status=timeout" >> "$GITHUB_OUTPUT"
-              echo "  Issue: ${CLARIFY_ISSUE_URL}"
-              exit 1
-            fi
-
-            REMAINING=$(( (INACTIVITY_LIMIT - IDLE + 59) / 60 ))
-            echo "  ... idle ${IDLE}s (timeout in ~${REMAINING}m) — labels: ${LABELS:-none}"
-            sleep "$POLL_INTERVAL"
-          done
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Issue #10924: the wait step above ended on its runner-wait cap. This
       # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
@@ -1799,127 +1332,12 @@ jobs:
       - name: "Phase 5: Orchestrator script integration test"
         id: orchestrator-scripts
         run: |
-          set -euo pipefail
-          echo "Running orchestrator script integration tests..."
-
-          # 5a: Python unit tests
-          echo "── Unit tests ──"
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_lib.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_blocker_check.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_stall_guard_poller.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_force_tick.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrator_concurrency_caps.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_integration_ahead_by_gate.py
-
-          # 5b: CLI integration — validate a synthetic decomposition
-          echo ""
-          echo "── CLI: validate decomposition ──"
-          SYNTH_FILE="$(mktemp --suffix=.json)"
-          cat > "${SYNTH_FILE}" <<'SYNTH'
-          {
-            "schema_version": "orchestrate_decomposition.v1",
-            "project_title": "E2E Orchestrator Validation",
-            "project_summary": "Synthetic project for integration testing",
-            "issues": [
-              {"id": "setup", "title": "Setup", "body": "Setup task", "priority": 1},
-              {"id": "impl", "title": "Implement", "body": "Implementation", "priority": 2},
-              {"id": "test", "title": "Test", "body": "Testing", "priority": 3}
-            ],
-            "dependency_edges": [
-              {"from": "setup", "to": "impl"},
-              {"from": "impl", "to": "test"}
-            ]
-          }
-          SYNTH
-          python3 scripts/orchestrate_lib.py validate --input-file "${SYNTH_FILE}"
-
-          echo ""
-          echo "── CLI: compute waves ──"
-          WAVE_OUTPUT="$(python3 scripts/orchestrate_lib.py compute-waves --input-file "${SYNTH_FILE}")"
-          WAVE_COUNT="$(echo "${WAVE_OUTPUT}" | jq '.total_waves')"
-          echo "Waves: ${WAVE_COUNT}"
-          if [ "${WAVE_COUNT}" -ne 3 ]; then
-            echo "::error::Expected 3 waves for linear dependency chain, got ${WAVE_COUNT}"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_orchestrator_scripts.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_orchestrator_scripts.sh is missing or unverified."
             exit 1
           fi
-
-          # 5c: CLI integration — check-wave-status with review-blocked labels
-          echo ""
-          echo "── CLI: check-wave-status with review-blocked ──"
-          STATE_FILE="$(mktemp --suffix=.json)"
-          cat > "${STATE_FILE}" <<'STATE'
-          {
-            "schema_version": "orchestrate_state.v1",
-            "project_title": "Test",
-            "total_issues": 2,
-            "total_waves": 1,
-            "current_wave": 1,
-            "judge_cycle": 0,
-            "recovery_attempted": false,
-            "review_blocked_retries": {},
-            "status": "in_progress",
-            "waves": [{"wave": 1, "issues": [
-              {"id": "a", "github_issue": 100, "status": "pending"},
-              {"id": "b", "github_issue": 101, "status": "pending"}
-            ]}],
-            "dependency_edges": [],
-            "issue_number_map": {},
-            "pending_issue_defs": {}
-          }
-          STATE
-          LABELS_JSON='{"100": ["ai:review-blocked"], "101": ["ai:merged"]}'
-          STATUS_OUTPUT="$(python3 scripts/orchestrate_lib.py check-wave-status \
-            --state-file "${STATE_FILE}" \
-            --labels-json "${LABELS_JSON}")"
-          echo "${STATUS_OUTPUT}" | jq '.'
-
-          RB_FLAG="$(echo "${STATUS_OUTPUT}" | jq '.any_review_blocked')"
-          if [ "${RB_FLAG}" != "true" ]; then
-            echo "::error::Expected any_review_blocked=true, got ${RB_FLAG}"
-            exit 1
-          fi
-          WAVE_DONE="$(echo "${STATUS_OUTPUT}" | jq '.wave_complete')"
-          if [ "${WAVE_DONE}" != "false" ]; then
-            echo "::error::Expected wave_complete=false (review-blocked issue), got ${WAVE_DONE}"
-            exit 1
-          fi
-
-          # 5d: Validate prompt files exist and are non-empty
-          echo ""
-          echo "── Prompt files validation ──"
-          for pf in prompts/mode-judge.txt prompts/mode-judge-review-blocked.txt prompts/mode-judge-stall-recovery.txt; do
-            if [ ! -s "${pf}" ]; then
-              echo "::error::Prompt file ${pf} is missing or empty"
-              exit 1
-            fi
-            echo "OK: ${pf} ($(wc -c < "${pf}") bytes)"
-          done
-
-          # 5e: Shell script syntax
-          echo ""
-          echo "── Shell script syntax ──"
-          bash -n scripts/orchestrate_poll_process.sh
-          echo "OK: orchestrate_poll_process.sh"
-          bash -n scripts/pr_checks_lib.sh
-          echo "OK: pr_checks_lib.sh"
-
-          # 5f: Label contract validation
-          echo ""
-          echo "── Label contract ──"
-          python3 scripts/ai_labels.py contract-validate \
-            --contract-file .github/ai/label_contract.v1.json
-
-          # 5g: Judge integration-ref context regression guard
-          echo ""
-          echo "── Judge integration-ref context regression guard ──"
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py test_wave_judge_uses_integration_branch_context_when_available
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py test_wave_judge_uses_default_branch_context_without_integration_metadata
-
-          echo ""
-          echo "✓ All orchestrator script integration tests passed"
-          echo "status=success" >> "$GITHUB_OUTPUT"
-
-          rm -f "${SYNTH_FILE}" "${STATE_FILE}"
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # ── Phase 6: Review-blocked simulation test ────────────────
       - name: "Phase 6: Simulate review-blocked and verify poller handles it"
