@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which approach should fix `orchestrate-poll (2)`, given that the 23m05s poll slice cannot be moved whole and #11155 may already have shortened it?\nChoices:\n- A: Assume the run came before #11155. The 23m05s matches the slices measured before the offload (21m55s to 22m45s). Move only group 2's three pinned steps, unchanged, to a `tests-system-python` leg with headroom. Keep the step names; the steps are \"Prebuilt sandbox image tests\", \"Review sandbox image build retry tests\" and \"Tracking issue comment cap tests\". Leave the poll split as #11155 set it (`OFFLOAD_MODULUS = 6` in `scripts/ci_poll_test_subsets.py`). If the next main run still shows the slice above 22m30s, budget-watch will open a new issue. (RECOMMENDED)\n- B: Do A, and also move more of the slice off now. Raise the offload share in `scripts/ci_poll_test_subsets.py`, for example `OFFLOAD_MODULUS` from 6 to 5, which offloads about 1/5. Spread it over the existing offload legs, or over more `tests-system-python` legs, with no new job names and no `timeout-minutes` change. This also covers the case where the run already included #11155, but it adds load to the receiving legs, whose post-#11155 times have not been measured.\n- C: Make no change to `.github/workflows/ci.yml`. Treat the issue as superseded by #11155 and close it, relying on the next measured main run.",
+  "fingerprint": "10eec2aade9cdeb4c8df2298e5076955e18f0ce597594810a6c6ad16a426f217",
+  "lineage": {
+    "issue_number": 11181,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48935894562",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48935894562",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261212052646_432bfb3fdf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11181,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48935894562"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11181 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-12T05:26:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
