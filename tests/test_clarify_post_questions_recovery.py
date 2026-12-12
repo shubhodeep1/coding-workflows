@@ -211,8 +211,8 @@ def test_marker_comment_by_another_login_is_not_recovered(tmp_path: Path) -> Non
 	res = _run(tmp_path, post_results="fail,505", comments=comments)
 	assert res["rc"] == 0, res["log"]
 	assert len(res["posts"]) == 2
-	# One /user call per lookup: before and after the wait.
-	assert len(res["lists"]) == 2 and len(res["users"]) == 2
+	# Two lookups (before and after the wait) but one /user call: the login is cached.
+	assert len(res["lists"]) == 2 and len(res["users"]) == 1
 	assert _clarify_post_lines(res["stdout"]) == ["CLARIFY_POST outcome=retried wait_secs=0 comment_id=505"]
 	assert res["output"] == "comment_id=505\n"
 
