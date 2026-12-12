@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11185-operator-step-tick-human-steps.md:4 (and scripts/operator_step_issue.py:134-144, 1246-1255) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_is_release_entry` now also requires `len(steps) == _count_unticked(body)`, so `resolve` changed too (skips as `not_release` when a `- [ ]` row is unparsed), but the changelog says `resolve` \"already used\" the rule and the resolve docstring (scripts/operator_step_issue.py:134-144) does not mention the requirement.\n  WHY: Nothing fails at runtime and the behaviour is fail-closed. Operators seeing `OPERATOR_STEP_RESOLVE outcome=not_release` have no documented cause. All three reviewers rated this NIT, which is mapped to low, with confidence 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11185-operator-step-tick-human-steps.md:4 (rule at scripts/operator_step_issue.py:1255; resolve docstring at scripts/operator_step_issue.py:134-144) | severity=NIT | confidence=3\n  PROBLEM: The autofix changed `_is_release_entry`, so `resolve` changed as well. It now skips a `pr-<n>` or `project-<n>` entry as `not_release` when the entry has release steps plus an unreadable `- [ ]` row. The changelog still says `resolve` \"already used\" the rule, and the docstring and PR description do not mention it.\n  WHY: Nothing crashes and the new behaviour is the safer direction. The `not_release` log line has no documented cause, and the fix is two sentences, one in the changelog and one in the resolve docstring at line 144.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/operator_step_issue.py:1246-1255 (resolve docs at 134-144; changelog.d/11185-operator-step-tick-human-steps.md:4) | severity=NIT | confidence=4\n  PROBLEM: The new parser-completeness check also changes `resolve`: an unparsed `- [ ]` row makes the entry non-release even when every parsed step is a release step. The resolve documentation and changelog do not describe this.\n  WHY: The poller leaves such an entry open as `not_release` with no documented reason, so operators may misread the result for an entry with a malformed or multiline step.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11185-operator-step-tick-human-steps.md:4 (with scripts/operator_step_issue.py:1246-1255 and 133-150) | severity=NIT | confidence=4\n  PROBLEM: `_is_release_entry` now also requires `len(steps) == _count_unticked(body)` (scripts/operator_step_issue.py:1255). So `resolve` now skips as `not_release` an entry with release steps plus an unreadable `- [ ]` row, as pinned by tests/test_operator_step_issue.py:684-697. The changelog implies `resolve` is unchanged, and the resolve docstring (scripts/operator_step_issue.py:133-150) omits the requirement.\n  WHY: The code is correct and fail-closed. This is documentation drift on a shared behavioural contract, and operators get no documented reason for the `not_release` outcome.\n- TASK_GAP check: all stated deliverables (docstring, promote_main_cycle.sh comment, `OPERATOR_STEP_TICK` agents.md outcome list, new tests, changelog fragment) were verified as delivered, and no gaps were reported.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "12f0d6932c8613a224f23f8e30fa0c7fddfb8d692d45c249277a088eb8859e60",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11185,
+    "run_id": "48951130807",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48951130807",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212082757_6e8f5066f6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11185,
+    "run_id": "48951130807"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T08:27:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
