@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The code shows the defect is outside the heal scope. The scope only allows workflow YAML, `tests/**` and `changelog.d/*.md`. The cause is in `workflow-templates/.claude/hooks/prepush_affected_tests.py:533`, where rule 6 never trims a large test file if its reasons include `changed_test`. The same `* 60 + 120` container wall appears in five places: `scripts/prepush_test_gate_run.sh:428`, `scripts/review_conflict_resolve.sh:1343`, `scripts/review_autofix_step_prepush_test_gate.sh:1143/1367/1614` and `scripts/implement_step_prepush_test_gate.sh:799/927`. So option C cannot stop the repeated parking, and option D asks the pipeline to close an issue, which it cannot do. The decision-scope-grant path (agents.d/10735) also refuses heal routes (`decision_scope_grant_hold=heal_route`), so this decision cannot widen the scope. A manual plan approval is unavoidable for both A and B. Given that, A is the better choice: one approval covers the primary trim fix and the secondary fixes (the wall margin and the bounded `communicate()` after `killpg`). Those secondary fixes turn the opaque `container_rc_124` into a structured `unverified` result with per-unit detail. None of it relaxes the combined-resolution rule that requires `pass`.\n\nThe planner must follow these constraints:\n- Keep every existing identifier, env var and log prefix.\n- Never trim a file to an empty list; fall back to the whole file.\n- Do not use file basenames as the only trim needle.\n- Sync the live `.claude/hooks/prepush_affected_tests.py` copy through the existing template-to-live sync.\n- Derive the wall the same way in all five call sites, as `timeout*60 + BASELINE_MIN_SECS (90) + margin \u2265 180 s`.\n- Re-check the step-budget guards that assume `timeout + 120 s`, such as the 55-minute budget comment at `scripts/implement_step_prepush_test_gate.sh:234` and the `+ 630` checks in `review_conflict_resolve.sh`, so they stay consistent.\n- Add the regression tests the issue names to `tests/test_prepush_affected_tests.py`. They must fail on 46107d92 and pass with the fix.\n- Add a changelog fragment.\n\nFor PR #11086 itself, the planner adds no steps. It waits for its own manual conflict merge.",
+  "fingerprint": "9f3189c20b7d2a620d182f03827e40ba529b6558d90baee4e2787a52830db67f",
+  "lineage": {
+    "issue_number": 11207,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49004268420",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49004268420",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11207"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261212173719_935393d455",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11207,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49004268420"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11207",
+  "timestamps": {
+    "created_at": "2026-12-12T17:37:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
