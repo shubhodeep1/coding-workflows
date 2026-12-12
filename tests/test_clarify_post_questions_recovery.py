@@ -51,6 +51,14 @@ case "$2" in
     if [ "${GH_LIST_FAIL:-false}" = "true" ]; then
       exit 1
     fi
+    n="$(grep -c -- '/comments?' "${GH_CALL_LOG}")"
+    if [ "${n}" -ge 2 ] && [ "${GH_LIST_FAIL_AFTER:-false}" = "true" ]; then
+      exit 1
+    fi
+    if [ "${n}" -ge 2 ] && [ -n "${GH_LIST_FILE_AFTER:-}" ]; then
+      cat "${GH_LIST_FILE_AFTER}"
+      exit 0
+    fi
     cat "${GH_LIST_FILE}"
     exit 0
     ;;
@@ -85,6 +93,8 @@ def _run(
 	list_fail: bool = False,
 	user_fail: bool = False,
 	wait_secs: str | None = "0",
+	comments_after: list[dict] | None = None,
+	list_fail_after: bool = False,
 ) -> dict:
 	support = tmp_path / "support"
 	support.mkdir()
@@ -101,6 +111,8 @@ def _run(
 	questions.write_text("**Q1: x**\n- **A** -- y (RECOMMENDED)\n")
 	list_file = tmp_path / "comments.json"
 	list_file.write_text(json.dumps(comments or []))
+	list_file_after = tmp_path / "comments_after.json"
+	list_file_after.write_text(json.dumps(comments_after or []))
 	output = tmp_path / "github_output"
 	output.write_text("")
 	call_log = tmp_path / "gh_calls.log"
@@ -119,6 +131,8 @@ def _run(
 		"GH_POST_RESULTS": post_results,
 		"GH_LIST_FILE": str(list_file),
 		"GH_LIST_FAIL": "true" if list_fail else "false",
+		"GH_LIST_FAIL_AFTER": "true" if list_fail_after else "false",
+		"GH_LIST_FILE_AFTER": str(list_file_after) if comments_after is not None else "",
 		"GH_USER_FAIL": "true" if user_fail else "false",
 		"GH_USER_LOGIN": OUR_LOGIN,
 		"SLEEP_LOG": str(sleep_log),
@@ -197,7 +211,8 @@ def test_marker_comment_by_another_login_is_not_recovered(tmp_path: Path) -> Non
 	res = _run(tmp_path, post_results="fail,505", comments=comments)
 	assert res["rc"] == 0, res["log"]
 	assert len(res["posts"]) == 2
-	assert len(res["users"]) == 1
+	# One /user call per lookup: before and after the wait.
+	assert len(res["lists"]) == 2 and len(res["users"]) == 2
 	assert _clarify_post_lines(res["stdout"]) == ["CLARIFY_POST outcome=retried wait_secs=0 comment_id=505"]
 	assert res["output"] == "comment_id=505\n"
 
@@ -261,10 +276,40 @@ def test_unverified_login_fails_closed_without_retry(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
 	("wait_secs", "expected"),
-	[("999", "300"), ("12345", "300"), ("abc", "60"), ("", "60"), (None, "60"), ("0", "0"), ("045", "45")],
+	[
+		("999", "300"),
+		("12345", "300"),
+		("abc", "60"),
+		("", "60"),
+		(None, "60"),
+		("0", "0"),
+		("045", "45"),
+		("0010", "10"),
+		("0000", "0"),
+		("000301", "300"),
+	],
 )
 def test_retry_wait_is_clamped(tmp_path: Path, wait_secs: str | None, expected: str) -> None:
 	res = _run(tmp_path, post_results="fail,121", comments=[], wait_secs=wait_secs)
 	assert res["rc"] == 0, res["log"]
 	assert res["sleeps"] == [expected]
 	assert f"CLARIFY_POST outcome=retried wait_secs={expected} comment_id=121" in res["stdout"]
+
+
+def test_comment_landing_during_wait_is_recovered_without_second_post(tmp_path: Path) -> None:
+	res = _run(tmp_path, post_results="fail,131", comments=[], comments_after=[_comment(141, OUR_LOGIN, IN_WINDOW)])
+	assert res["rc"] == 0, res["log"]
+	assert len(res["posts"]) == 1, "no retry POST when our comment landed during the wait"
+	assert len(res["lists"]) == 2 and len(res["users"]) == 1
+	assert res["sleeps"] == ["0"]
+	assert _clarify_post_lines(res["stdout"]) == ["CLARIFY_POST outcome=recovered comment_id=141"]
+	assert res["output"] == "comment_id=141\n"
+
+
+def test_lookup_failure_after_wait_fails_closed_without_retry(tmp_path: Path) -> None:
+	res = _run(tmp_path, post_results="fail,151", comments=[], list_fail_after=True)
+	assert res["rc"] != 0
+	assert len(res["posts"]) == 1
+	assert len(res["lists"]) == 2
+	assert _clarify_post_lines(res["stdout"]) == ["CLARIFY_POST outcome=fail reason=lookup_failed"]
+	assert res["output"] == ""

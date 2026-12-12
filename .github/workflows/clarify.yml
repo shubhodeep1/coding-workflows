@@ -80,6 +80,9 @@ jobs:
       THINKING_LEVEL_CLARIFY_ORCHESTRATOR: ${{ vars.THINKING_LEVEL_CLARIFY_ORCHESTRATOR || 'high' }}
       OPENROUTER_PROMPT_CACHE_DISABLED: ${{ vars.OPENROUTER_PROMPT_CACHE_DISABLED || 'false' }}
       MEMORY_INJECTION_SCAN_ENABLED: ${{ vars.MEMORY_INJECTION_SCAN_ENABLED || 'true' }}
+      # Issue #11164: wait before the single retry of a failed questions POST
+      # (the step body keeps its own default of 60 and clamps to 0-300).
+      CLARIFY_POST_RETRY_WAIT_SECS: ${{ vars.CLARIFY_POST_RETRY_WAIT_SECS || '60' }}
 
     steps:
       - name: Log trigger context
@@ -2502,6 +2505,11 @@ jobs:
             elif [ "${_cpq_rc}" -eq 1 ]; then
               # §8: default 60, clamped to 0-300.
               _cpq_wait="${CLARIFY_POST_RETRY_WAIT_SECS:-60}"
+              if [[ "${_cpq_wait}" =~ ^[0-9]+$ ]]; then
+                # Strip leading zeros so 0010 means 10, not the length clamp.
+                _cpq_wait="${_cpq_wait#"${_cpq_wait%%[!0]*}"}"
+                _cpq_wait="${_cpq_wait:-0}"
+              fi
               if ! [[ "${_cpq_wait}" =~ ^[0-9]+$ ]]; then
                 _cpq_wait=60
               elif [ "${#_cpq_wait}" -gt 3 ]; then
@@ -2513,8 +2521,18 @@ jobs:
                 fi
               fi
               sleep "${_cpq_wait}"
+              # Look again after the wait: the failed POST may have landed late.
+              _cpq_rc=0
+              _cpq_found="$(_clarify_post_find_existing)" || _cpq_rc=$?
+              if [ "${_cpq_rc}" -eq 0 ] && [[ "${_cpq_found}" =~ ^[0-9]+$ ]]; then
+                CLARIFICATION_POST_RESPONSE="$(jq -cn --argjson id "${_cpq_found}" '{id: $id}')"
+                echo "CLARIFY_POST outcome=recovered comment_id=${_cpq_found}"
+              elif [ "${_cpq_rc}" -ne 1 ]; then
+                [ "${_cpq_found}" = "login_unverified" ] || _cpq_found="lookup_failed"
+                echo "CLARIFY_POST outcome=fail reason=${_cpq_found}"
+                exit 1
               # One more single attempt; an unsafe POST is never marked idempotent.
-              if CLARIFICATION_POST_RESPONSE="$(gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
+              elif CLARIFICATION_POST_RESPONSE="$(gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
                 -f body="$(cat "${RUNTIME_DIR}/clarification_comment.md")")"; then
                 _cpq_retry_id="$(printf '%s' "${CLARIFICATION_POST_RESPONSE}" | jq -r '.id // 0' 2>/dev/null || echo 0)"
                 [[ "${_cpq_retry_id}" =~ ^[0-9]+$ ]] || _cpq_retry_id=0
