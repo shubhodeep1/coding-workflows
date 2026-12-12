@@ -654,6 +654,78 @@ def test_reviewer_findings_aggregate():
 	assert empty["reviewer_findings"] == {"review_runs": 0, "runs_with_lines": 0, "unavailable_runs": 0, "unavailable_lines": 0, "reviewers": []}
 
 
+# ---------- resolver_terminal + ai_memory passthrough (Refs #11161) --------
+
+
+def test_normalized_run_view_passes_through_resolver_terminal_and_ai_memory():
+	resolver_entry = {"exit_class": "conflict", "fp_tier": "strict", "pr": 11089}
+	ai_memory = {"op_count": 3, "fail_open": 0, "keyword_method": {"llm": 2}}
+	run = {"repository": "o/r", "run_id": 1, "resolver_terminal": [resolver_entry], "ai_memory": ai_memory}
+	view = analyzer._normalized_run_view(run)
+	assert view["resolver_terminal"] == [resolver_entry]
+	assert view["resolver_terminal"][0] is not resolver_entry
+	assert view["ai_memory"] == ai_memory
+	assert view["ai_memory"] is not ai_memory
+	view["resolver_terminal"][0]["exit_class"] = "mutated"
+	view["ai_memory"]["op_count"] = 99
+	assert resolver_entry["exit_class"] == "conflict"
+	assert ai_memory["op_count"] == 3
+
+
+def test_normalized_run_view_omits_empty_or_wrong_type_resolver_terminal_and_ai_memory():
+	for bad in ([], "str", None, {"a": 1}, 5, ["junk", 7, None]):
+		view = analyzer._normalized_run_view({"run_id": 1, "resolver_terminal": bad})
+		assert "resolver_terminal" not in view, bad
+	for bad in ({}, [{"a": 1}], "x", None, 5):
+		view = analyzer._normalized_run_view({"run_id": 1, "ai_memory": bad})
+		assert "ai_memory" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "resolver_terminal" not in plain
+	assert "ai_memory" not in plain
+
+
+def test_normalized_run_view_caps_resolver_terminal():
+	cap = analyzer.RESOLVER_TERMINAL_MAX_PER_RUN
+	entries = [{"exit_class": "conflict", "idx": i} for i in range(cap + 5)]
+	view = analyzer._normalized_run_view({"run_id": 1, "resolver_terminal": entries})
+	assert len(view["resolver_terminal"]) == cap
+	assert [entry["idx"] for entry in view["resolver_terminal"]] == list(range(cap))
+	mixed = analyzer._normalized_run_view(
+		{"run_id": 2, "resolver_terminal": ["junk", {"idx": 0}, 7, None, {"idx": 1}]}
+	)
+	assert mixed["resolver_terminal"] == [{"idx": 0}, {"idx": 1}]
+
+
+def test_resolver_terminal_cap_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	match = re.search(r"^RESOLVER_TERMINAL_MAX_PER_RUN = (\d+)$", collector_text, re.MULTILINE)
+	assert match is not None
+	assert int(match.group(1)) == analyzer.RESOLVER_TERMINAL_MAX_PER_RUN
+
+
+# ---------- validation_summary passthrough (Refs #11197) -------------------
+
+
+def test_normalized_run_view_passes_through_validation_summary():
+	summary = {"status": "failed", "raw_status": "failed_checks", "cycle": 3, "self_heal_attempt": "1/2", "fix_issues": 2}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "validation_summary": summary})
+	assert view["validation_summary"] == summary
+	assert view["validation_summary"] is not summary
+	view["validation_summary"]["status"] = "mutated"
+	assert summary["status"] == "failed"
+	for bad in ({}, [summary], "failed", None, 5):
+		view = analyzer._normalized_run_view({"run_id": 1, "validation_summary": bad})
+		assert "validation_summary" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "validation_summary" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "validation_summary": summary}]}}
+	)
+	assert context["failing_runs"][0]["validation_summary"] == summary
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py
