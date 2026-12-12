@@ -779,6 +779,107 @@ def test_union_backstop_prevents_the_direct_edit_conflict() -> None:
 		assert text.count("## 2026-08-07") == 1
 
 
+
+# ──────────────────────────────────────────────────────────────────
+# carry (issue #11137): swap a folded fragment body for main's version
+# ──────────────────────────────────────────────────────────────────
+
+
+def _carry_setup(root: Path, changelog: str, base: str, edited: str) -> tuple[Path, Path]:
+	(root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+	base_path = root / "base.md"
+	main_path = root / "main.md"
+	base_path.write_text(base, encoding="utf-8")
+	main_path.write_text(edited, encoding="utf-8")
+	return base_path, main_path
+
+
+def _carry(root: Path, base_path: Path, main_path: Path) -> subprocess.CompletedProcess[str]:
+	return _run("--repo-root", str(root), "--carry-base", str(base_path), "--carry-main", str(main_path), "carry")
+
+
+def test_carry_replaces_a_folded_body_found_once() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		root = Path(raw)
+		base = "<!-- changelog: fixed -->\n- First version.\n  continued.\n"
+		_fragment(root, "1-a.md", base)
+		(root / "CHANGELOG.md").write_text(KAC_CHANGELOG, encoding="utf-8")
+		assert _run("--repo-root", str(root), "assemble").returncode == 0
+		folded = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+		base_path, main_path = root / "base.md", root / "main.md"
+		base_path.write_text(base, encoding="utf-8")
+		main_path.write_text("<!-- changelog: fixed -->\n- Second version.\n", encoding="utf-8")
+		result = _carry(root, base_path, main_path)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert result.stdout.strip() == "carried"
+		text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+		assert text == folded.replace("- First version.\n  continued.\n", "- Second version.\n")
+		assert text.endswith("\n")
+
+
+def test_carry_falls_back_when_the_body_is_not_found() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		root = Path(raw)
+		base_path, main_path = _carry_setup(root, KAC_CHANGELOG, "- Not folded.\n", "- Edited.\n")
+		result = _carry(root, base_path, main_path)
+		assert result.returncode == 2
+		assert result.stdout.strip() == "reason=body_not_found"
+		assert (root / "CHANGELOG.md").read_text(encoding="utf-8") == KAC_CHANGELOG
+
+
+def test_carry_falls_back_when_the_body_is_ambiguous() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		root = Path(raw)
+		changelog = KAC_CHANGELOG + "\n- Existing added entry.\n"
+		base_path, main_path = _carry_setup(root, changelog, "- Existing added entry.\n", "- Edited.\n")
+		result = _carry(root, base_path, main_path)
+		assert result.returncode == 2
+		assert result.stdout.strip() == "reason=body_ambiguous"
+		assert (root / "CHANGELOG.md").read_text(encoding="utf-8") == changelog
+
+
+def test_carry_refuses_an_empty_main_body() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		root = Path(raw)
+		base_path, main_path = _carry_setup(root, KAC_CHANGELOG, "- Existing fixed entry.\n", "<!-- changelog: fixed -->\n\n")
+		result = _carry(root, base_path, main_path)
+		assert result.returncode == 2
+		assert result.stdout.strip() == "reason=main_body_empty"
+		assert (root / "CHANGELOG.md").read_text(encoding="utf-8") == KAC_CHANGELOG
+
+
+def test_carry_category_only_change_keeps_the_entry_in_place() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		root = Path(raw)
+		base_path, main_path = _carry_setup(
+			root,
+			KAC_CHANGELOG,
+			"<!-- changelog: fixed -->\n- Existing fixed entry.\n",
+			"<!-- changelog: security -->\n- Existing fixed entry.\n",
+		)
+		result = _carry(root, base_path, main_path)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert (root / "CHANGELOG.md").read_text(encoding="utf-8") == KAC_CHANGELOG
+
+
+def test_carry_cli_needs_both_fragments_and_a_real_changelog() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		root = Path(raw)
+		base_path, main_path = _carry_setup(root, KAC_CHANGELOG, "- Existing fixed entry.\n", "- Edited.\n")
+		missing = _run("--repo-root", str(root), "--carry-base", str(base_path), "carry")
+		assert missing.returncode == 1
+		(root / "CHANGELOG.md").unlink()
+		absent = _carry(root, base_path, main_path)
+		assert absent.returncode == 2
+		assert absent.stdout.strip() == "reason=changelog_missing"
+		(root / "real.md").write_text(KAC_CHANGELOG, encoding="utf-8")
+		(root / "CHANGELOG.md").symlink_to(root / "real.md")
+		linked = _carry(root, base_path, main_path)
+		assert linked.returncode == 2
+		assert linked.stdout.strip() == "reason=changelog_missing"
+		assert (root / "real.md").read_text(encoding="utf-8") == KAC_CHANGELOG
+
+
 def main() -> int:
 	tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
 	for test in tests:

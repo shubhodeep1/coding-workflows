@@ -36,6 +36,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
   PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
   # Signed job-token comments (run-volume plan item 15, D16; see
@@ -190,6 +192,10 @@ jobs:
           # failure did not come back closes it; `false` restores today's holds. The
           # thresholds match the poller's heal stale close.
           UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED: ${{ vars.UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED || 'true' }}
+          # #10881: a met pr_on_branch hold marked delivers=true closes a standalone
+          # issue whose pull request merged into the default branch, instead of
+          # resuming it; `false` restores the resume and today's judge context.
+          UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED: ${{ vars.UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED || 'true' }}
           UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED: ${{ vars.UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED || 'true' }}
           HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
           HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
@@ -235,3 +241,8 @@ jobs:
           TARGET_DIR="${GITHUB_WORKSPACE}/target" \
           RUNTIME_DIR="${RUNNER_TEMP}/unblock-judge" \
             bash "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/unblock_judge.sh"
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

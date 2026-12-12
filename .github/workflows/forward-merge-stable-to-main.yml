@@ -160,6 +160,9 @@ jobs:
         if: steps.check.outputs.ahead != '0'
         env:
           FORWARD_MERGE_LEASE_DECISION: ${{ steps.lease_check.outputs.decision }}
+          # Issue #11137: carry main's edit to a fragment stable already
+          # folded and deleted. Default on; 'false' restores the old path.
+          FORWARD_MERGE_FRAGMENT_CARRY_ENABLED: ${{ vars.FORWARD_MERGE_FRAGMENT_CARRY_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           # Reset local main to origin/main right before merging.
@@ -192,6 +195,177 @@ jobs:
           done
           git checkout -B main origin/main
 
+          # Fragment carry (issue #11137). A release folds every
+          # changelog.d/ and agents.d/ fragment on stable and deletes it. If
+          # main edited one of them after stable's tip, this merge stops on a
+          # modify/delete conflict (stages 1 and 2: main is "ours" here) and
+          # the next promote cycle skips with base_not_ancestor until a person
+          # or the resolver fixes the fallback PR. The resolution is
+          # deterministic: keep the deletion and swap the folded body (the
+          # merge-base version) for main's version in CHANGELOG.md or the
+          # agents file. Only when every unmerged path is such a fragment and
+          # every fragment carries is the merge committed; otherwise nothing
+          # changes and the conflict path below runs exactly as before.
+          # Log: FORWARD_MERGE_FRAGMENT_CARRY fragment=<path>
+          #      outcome=carried|fallback [reason=<token>]
+          _fmc_enabled="$(printf '%s' "${FORWARD_MERGE_FRAGMENT_CARRY_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+          case "${_fmc_enabled}" in
+            ""|true) _fmc_enabled=true ;;
+            false) _fmc_enabled=false ;;
+            *)
+              echo "::warning::FORWARD_MERGE_FRAGMENT_CARRY_ENABLED is neither true nor false; fragment carry is off for this run"
+              _fmc_enabled=false
+              ;;
+          esac
+          _fmc_dir=""
+          # Unmerged paths as seen before the carry staged anything, so the
+          # conflict block still names them if the carry fails after staging.
+          _fmc_conflicts_before=""
+          if [ "${_fmc_enabled}" = "true" ]; then
+            # Copy main's fold helpers before the merge, so a merge that
+            # changes or conflicts on a helper cannot change the carry. A
+            # missing copy falls back with reason=helper_unavailable.
+            if _fmc_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/forward-merge-fragment-carry.XXXXXX")"; then
+              trap 'rm -rf "${_fmc_dir}"' EXIT
+              for _fmc_helper in assemble_changelog.py assemble_agents.py; do
+                if [ -f "scripts/${_fmc_helper}" ] && [ ! -L "scripts/${_fmc_helper}" ]; then
+                  cp "scripts/${_fmc_helper}" "${_fmc_dir}/${_fmc_helper}" || true
+                fi
+              done
+            else
+              # Stay enabled with no helper dir: each conflicting fragment
+              # then logs outcome=fallback reason=helper_unavailable.
+              echo "::warning::Could not create a temp dir for the fragment carry; fragments fall back with reason=helper_unavailable"
+              _fmc_dir=""
+            fi
+          fi
+
+          _fmc_log() {
+            echo "FORWARD_MERGE_FRAGMENT_CARRY fragment=$1 outcome=$2${3:+ reason=$3}"
+          }
+
+          # Returns 0 only after it has committed the merge. Runs in a
+          # conditional context, so errexit is off inside: every failure is
+          # handled explicitly and leaves the merge for `git merge --abort`.
+          _fmc_try_carry() {
+            local _fmc_unmerged _fmc_path _fmc_other=0 _fmc_stages _fmc_helper
+            local _fmc_out _fmc_rc _fmc_reason="" _fmc_failed="" _fmc_index=0
+            local _fmc_base _fmc_main _fmc_file _fmc_touched=""
+            local -a _fmc_fragments=()
+            _fmc_unmerged="$(git diff --name-only --diff-filter=U 2>/dev/null | sort -u)" || return 1
+            _fmc_conflicts_before="$(printf '%s\n' "${_fmc_unmerged}" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')"
+            while IFS= read -r _fmc_path; do
+              [ -n "${_fmc_path}" ] || continue
+              if [[ "${_fmc_path}" =~ ^(changelog|agents)\.d/[A-Za-z0-9._-]+\.md$ ]] && [ "${_fmc_path##*/}" != "README.md" ]; then
+                _fmc_fragments+=("${_fmc_path}")
+              else
+                _fmc_other=1
+              fi
+            done <<< "${_fmc_unmerged}"
+            [ "${#_fmc_fragments[@]}" -gt 0 ] || return 1
+            if [ "${_fmc_other}" -eq 1 ]; then
+              for _fmc_path in "${_fmc_fragments[@]}"; do
+                _fmc_log "${_fmc_path}" fallback other_conflicts
+              done
+              return 1
+            fi
+            for _fmc_path in "${_fmc_fragments[@]}"; do
+              _fmc_index=$((_fmc_index + 1))
+              # stable deleted the fragment (no stage 3), main modified it;
+              # regular files only (no symlink or gitlink stages).
+              _fmc_stages="$(git ls-files -u -- "${_fmc_path}" | awk '{print $1 " " $3}' | sort | tr '\n' ' ')"
+              if [ "${_fmc_stages}" != "100644 1 100644 2 " ]; then
+                _fmc_failed="${_fmc_path}"
+                _fmc_reason=unsupported_stage
+                break
+              fi
+              case "${_fmc_path}" in
+                changelog.d/*) _fmc_helper=assemble_changelog.py ;;
+                *) _fmc_helper=assemble_agents.py ;;
+              esac
+              if [ -z "${_fmc_dir}" ] || [ ! -f "${_fmc_dir}/${_fmc_helper}" ]; then
+                _fmc_failed="${_fmc_path}"
+                _fmc_reason=helper_unavailable
+                break
+              fi
+              _fmc_base="${_fmc_dir}/base-${_fmc_index}.md"
+              _fmc_main="${_fmc_dir}/main-${_fmc_index}.md"
+              if ! git show ":1:${_fmc_path}" > "${_fmc_base}" 2>/dev/null \
+                || ! git show ":2:${_fmc_path}" > "${_fmc_main}" 2>/dev/null; then
+                _fmc_failed="${_fmc_path}"
+                _fmc_reason=unreadable
+                break
+              fi
+              _fmc_rc=0
+              if [ "${_fmc_helper}" = "assemble_changelog.py" ]; then
+                _fmc_out="$(PYTHONDONTWRITEBYTECODE=1 python3 "${_fmc_dir}/${_fmc_helper}" --repo-root . \
+                  --carry-base "${_fmc_base}" --carry-main "${_fmc_main}" carry)" || _fmc_rc=$?
+              else
+                _fmc_out="$(PYTHONDONTWRITEBYTECODE=1 python3 "${_fmc_dir}/${_fmc_helper}" carry --repo-root . \
+                  --base-fragment "${_fmc_base}" --main-fragment "${_fmc_main}")" || _fmc_rc=$?
+              fi
+              if [ "${_fmc_rc}" -ne 0 ]; then
+                _fmc_reason="$(printf '%s\n' "${_fmc_out}" | grep -E '^reason=[a-z_]+$' | tail -n1 | cut -d= -f2 || true)"
+                _fmc_failed="${_fmc_path}"
+                _fmc_reason="${_fmc_reason:-helper_failed}"
+                break
+              fi
+              case "${_fmc_helper}" in
+                assemble_changelog.py) _fmc_touched="${_fmc_touched} CHANGELOG.md" ;;
+                *) _fmc_touched="${_fmc_touched} agents.md AGENTS.md" ;;
+              esac
+            done
+            if [ -n "${_fmc_failed}" ]; then
+              # Undo helper writes to the (cleanly merged) target files, so
+              # the caller's `git merge --abort` restores a clean tree.
+              for _fmc_file in CHANGELOG.md agents.md AGENTS.md; do
+                if [ -f "${_fmc_file}" ] && ! git diff --quiet -- "${_fmc_file}" 2>/dev/null; then
+                  git checkout -q -- "${_fmc_file}" 2>/dev/null \
+                    || echo "::warning::fragment carry could not restore ${_fmc_file}"
+                fi
+              done
+              for _fmc_path in "${_fmc_fragments[@]}"; do
+                if [ "${_fmc_path}" = "${_fmc_failed}" ]; then
+                  _fmc_log "${_fmc_path}" fallback "${_fmc_reason}"
+                else
+                  _fmc_log "${_fmc_path}" fallback sibling_fallback
+                fi
+              done
+              return 1
+            fi
+            # Keep stable's deletion and stage the carried text.
+            for _fmc_path in "${_fmc_fragments[@]}"; do
+              git rm -q -f -- "${_fmc_path}" >/dev/null 2>&1 || true
+            done
+            for _fmc_file in ${_fmc_touched}; do
+              if [ -f "${_fmc_file}" ] && [ ! -L "${_fmc_file}" ]; then
+                git add -- "${_fmc_file}" || true
+              fi
+            done
+            _fmc_reason=""
+            if [ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]; then
+              _fmc_reason=still_unmerged
+            elif ! git commit -q -m "${MSG}" -m "Carried folded fragment edits from main: ${_fmc_fragments[*]}"; then
+              _fmc_reason=commit_failed
+            fi
+            if [ -n "${_fmc_reason}" ]; then
+              for _fmc_path in "${_fmc_fragments[@]}"; do
+                _fmc_log "${_fmc_path}" fallback "${_fmc_reason}"
+              done
+              return 1
+            fi
+            for _fmc_path in "${_fmc_fragments[@]}"; do
+              _fmc_log "${_fmc_path}" carried
+            done
+            echo "fragment_carry=carried" >> "$GITHUB_OUTPUT"
+            echo "carried_fragments=${_fmc_fragments[*]}" >> "$GITHUB_OUTPUT"
+            return 0
+          }
+
+          _fmc_carry_if_enabled() {
+            [ "${_fmc_enabled}" = "true" ] && _fmc_try_carry
+          }
+
           # Source SHA is the stable commit being merged (issue #10363): the
           # auto-release retry dispatches this workflow on main, where
           # GITHUB_SHA is main's tip, not the forwarded stable commit.
@@ -202,7 +376,9 @@ jobs:
           Source SHA: $(git rev-parse origin/stable)
           Triggered at: ${GITHUB_SHA}"
 
-          if ! git merge --no-ff origin/stable -m "${MSG}"; then
+          # A merge conflict that _fmc_carry_if_enabled resolves and commits
+          # (issue #11137) skips the conflict block and goes on to the push.
+          if ! git merge --no-ff origin/stable -m "${MSG}" && ! _fmc_carry_if_enabled; then
             echo "merge_status=conflict" >> "$GITHUB_OUTPUT"
             # Capture the conflicting file list BEFORE aborting so the
             # fallback PR body can surface which files need manual
@@ -211,6 +387,11 @@ jobs:
             # space-separated line so it survives the GITHUB_OUTPUT
             # single-line constraint.
             CONFLICT_FILES=$(git diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
+            # A carry that failed after staging (issue #11137) resolved the
+            # fragments in the index; use the list it saw before staging.
+            if [ -n "${_fmc_conflicts_before}" ]; then
+              CONFLICT_FILES="${_fmc_conflicts_before}"
+            fi
             echo "conflict_files=${CONFLICT_FILES}" >> "$GITHUB_OUTPUT"
             git merge --abort || true
             exit 0
