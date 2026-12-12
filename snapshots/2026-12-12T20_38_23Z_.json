@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-11T13:31:44Z",
+  "tick_at": "2026-12-12T20:38:23Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -47,10 +47,10 @@
         "review_blocked": 0,
         "skipped": 0
       },
-      "number": 10892,
+      "number": 11160,
       "project_complete": false,
       "status": "in-progress",
-      "title": "[Orchestrator] Agent web access with a self-learning allowlist (5 phases)",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-11.md",
       "total_waves": 0,
       "wave_complete": false
     }
