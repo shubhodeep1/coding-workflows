@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11214,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11214\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11215\",\"pr_number\":11215,\"branch\":\"ai/issue-11214\",\"run_id\":\"49028158119\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49028158119\",\"changed_files\":[\"changelog.d/ipa-2026-12-12-audit-duplicate-title-templates.md\",\"scripts/issue_pr_audit.py\",\"tests/test_issue_pr_audit.py\"]}",
+  "fingerprint": "b572f4cc328a69af077e590504460808e504f4af88ce764aa410512857e23164",
+  "lineage": {
+    "issue_number": 11214,
+    "parent_ids": [],
+    "pr_number": 11215,
+    "run_id": "49028158119",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49028158119",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11215"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261212213411_575e59e2bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11214,
+    "level": "run",
+    "pr_number": 11215,
+    "run_id": "49028158119"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11214: https://github.com/shubhodeep1/coding-workflows/pull/11215",
+  "timestamps": {
+    "created_at": "2026-12-12T21:34:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
