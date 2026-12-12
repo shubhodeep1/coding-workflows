@@ -1167,10 +1167,11 @@ jobs:
             mkdir -p "$(dirname -- "${activation_asset}")"
             install -m 0644 "${asset_src}" "${activation_asset}"
           done
-          # Unblock scan (replace-claude-sessions plan Phase 7) and the orphan
-          # fix-up close that rides its tick (orphan_fixup_close.py). Optional:
+          # Unblock scan (replace-claude-sessions plan Phase 7), the orphan
+          # fix-up close that rides its tick (orphan_fixup_close.py) and the
+          # pipeline watchdog (pipeline_watchdog.py, #10796). Optional:
           # a missing file only skips that step, never the poll.
-          for unblock_asset in scripts/unblock_scan.py scripts/unblock_ledger.py scripts/orphan_fixup_close.py; do
+          for unblock_asset in scripts/unblock_scan.py scripts/unblock_ledger.py scripts/orphan_fixup_close.py scripts/pipeline_watchdog.py; do
             asset_src=".codex-workflow-src/${unblock_asset}"
             if [ ! -f "${asset_src}" ] && [ -f ".codex-workflow-src-main/${unblock_asset}" ]; then
               asset_src=".codex-workflow-src-main/${unblock_asset}"
@@ -1888,6 +1889,26 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
+          # Pipeline watchdog (#10796); defaults also live in the poller.
+          PIPELINE_WATCHDOG_ENABLED: ${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}
+          PIPELINE_WATCHDOG_DRY_RUN: ${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}
+          PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK: ${{ vars.PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK || '5' }}
+          PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX: ${{ vars.PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX || '2' }}
+          PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS: ${{ vars.PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS || '72' }}
+          PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES: ${{ vars.PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES: ${{ vars.PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES: ${{ vars.PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES || '30' }}
+          PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES || vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
+          PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES || '0' }}
+          PIPELINE_WATCHDOG_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_MAX_PAGES || '5' }}
+          PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
+          PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
+          PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           MAX_SECURITY_PASS_JUDGE_ROUNDS: ${{ vars.MAX_SECURITY_PASS_JUDGE_ROUNDS || '0' }}
           MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS: ${{ vars.MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS || '2' }}
           SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED: ${{ vars.SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED || 'true' }}
@@ -2232,6 +2253,26 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
+          # Pipeline watchdog (#10796); defaults also live in the poller.
+          PIPELINE_WATCHDOG_ENABLED: ${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}
+          PIPELINE_WATCHDOG_DRY_RUN: ${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}
+          PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK: ${{ vars.PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK || '5' }}
+          PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX: ${{ vars.PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX || '2' }}
+          PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS: ${{ vars.PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS || '72' }}
+          PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES: ${{ vars.PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES: ${{ vars.PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES: ${{ vars.PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES || '30' }}
+          PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES || vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
+          PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES || '0' }}
+          PIPELINE_WATCHDOG_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_MAX_PAGES || '5' }}
+          PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
+          PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
+          PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           MAX_SECURITY_PASS_JUDGE_ROUNDS: ${{ vars.MAX_SECURITY_PASS_JUDGE_ROUNDS || '0' }}
           MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS: ${{ vars.MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS || '2' }}
           SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED: ${{ vars.SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED || 'true' }}
@@ -2503,6 +2544,26 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
+          # Pipeline watchdog (#10796); defaults also live in the poller.
+          PIPELINE_WATCHDOG_ENABLED: ${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}
+          PIPELINE_WATCHDOG_DRY_RUN: ${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}
+          PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK: ${{ vars.PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK || '5' }}
+          PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX: ${{ vars.PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX || '2' }}
+          PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS: ${{ vars.PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS || '72' }}
+          PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES: ${{ vars.PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES: ${{ vars.PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES: ${{ vars.PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES || '30' }}
+          PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES || vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
+          PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES || '0' }}
+          PIPELINE_WATCHDOG_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_MAX_PAGES || '5' }}
+          PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
+          PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
+          PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           UNBLOCK_SCAN_SWEEP_ONLY: "true"
           # The idle-tick check after merge (#8427 P5) primes the phase caps here.
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
@@ -2530,6 +2591,11 @@ jobs:
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
           PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
+          # Issue #10796: the idle watchdog fallback runs only when standalone
+          # recovery (which runs the watchdog first) is off, and kind 1 reads the
+          # no-label threshold.
+          ENABLE_STANDALONE_STALL_RECOVERY: ${{ vars.ENABLE_STANDALONE_STALL_RECOVERY || 'true' }}
+          STALL_THRESHOLD_NO_LABELS_MINUTES: ${{ vars.STALL_THRESHOLD_NO_LABELS_MINUTES || '' }}
           PYTHONDONTWRITEBYTECODE: "1"
         # Issue #10567: the poller gates only run_unblock_scan in this mode; the
         # head-bound latch release and the post-merge verify run every idle tick.
