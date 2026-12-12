@@ -327,6 +327,37 @@ def test_tracker_steps_keep_only_authoritative_unticked_entries(tmp_path: Path) 
 	assert len(state["calls"]) == 4
 
 
+def test_tracker_entry_naming_the_callee_at_a_sentence_end_is_kept(tmp_path: Path) -> None:
+	comments = [
+		{"id": 1, "user": {"login": "pipeline-bot"}, "body": _entry("pr-5", [{"title": "Redeploy the Worker so it allows tg_group_pool.yml."}])},
+		{"id": 2, "user": {"login": "pipeline-bot"}, "body": _entry("pr-6", [{"title": "Remove tg_group_pool.yml.bak"}])},
+	]
+	tracker = {"number": 5, "body": writer.MARKER + "\n", "author_association": "OWNER", "user": {"login": "o"}}
+	responses = {f"{CALLEE_PATH}?ref=stable": {"body": CALLEE_6092}}
+	responses.update(_tracker_listing(CALLEE_REPO, [tracker]))
+	responses.update(_tracker_comments(comments))
+	payload, _state, _result = _run(tmp_path, {".github/workflows/c.yml": CALLER_6092}, responses)
+	entries = payload["cross_repo_dependencies"][0]["callee_operator_steps"]
+	assert [entry["key"] for entry in entries] == ["pr-5"]
+
+
+def test_failed_repository_read_is_not_unreachable(tmp_path: Path) -> None:
+	# Only a 404 on the repository read means the token cannot see it.
+	payload, _state, result = _run(tmp_path, {".github/workflows/c.yml": CALLER_6092}, {f"repos/{CALLEE_REPO}": {"status": 502, "body": ""}})
+	callee = payload["cross_repo_dependencies"][0]["callee"]
+	assert callee["fetch"] == "failed" and callee["present_at_ref"] is None and callee["present_on_default"] is None
+	assert "reason=callee_fetch_failed" in result.stderr
+
+
+def test_oversized_callee_keeps_its_presence(tmp_path: Path) -> None:
+	big = CALLEE_6092 + "#" * (256 * 1024)
+	payload, _state, result = _run(tmp_path, {".github/workflows/c.yml": CALLER_6092}, _ok_callee(big))
+	dep = payload["cross_repo_dependencies"][0]
+	assert dep["callee"]["fetch"] == "too_large" and dep["callee"]["present_at_ref"] is True
+	assert dep["interface"] is None and payload["cross_repo_dependencies_status"] == "partial"
+	assert "reason=callee_too_large" in result.stderr
+
+
 def test_no_cross_repo_uses_makes_no_calls(tmp_path: Path) -> None:
 	caller = "on: push\njobs:\n  a:\n    uses: ./.github/workflows/x.yml\n  b:\n    uses: O/R/.github/workflows/y.yml@main\n"
 	payload, state, result = _run(tmp_path, {".github/workflows/c.yml": caller, "README.md": "x"})

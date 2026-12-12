@@ -40,7 +40,7 @@ branch and then one commits read (file present there) or one repository read
 cannot read) only when the file is absent at the pinned ref; per distinct
 callee repository one `ai:operator-step` tracker listing and one paginated
 comment read of its oldest trusted tracker (one call per 100-comment page;
-`api_calls` counts every page). At most 26 calls with the default cap, plus
+`api_calls` counts every page, a lower bound). At most 26 calls with the default cap, plus
 one per tracker page beyond the first. No existing verifier call returns another repository's
 files or tracker, so none can be reused.
 
@@ -288,6 +288,8 @@ def fetch_callee(run: Run, callee: dict) -> dict:
 	ok, out, err = _gh(run, ["api", "-H", "Accept: application/vnd.github.raw", f"{path}?ref={_quote(callee['ref'])}"])
 	if ok:
 		if len(out.encode("utf-8")) > MAX_FILE_BYTES:
+			# The file exists at the ref; only its text is left out.
+			result.update(present_at_ref=True, fetch="too_large")
 			return result
 		result.update(present_at_ref=True, fetch="ok", text=out)
 		return result
@@ -299,13 +301,17 @@ def fetch_callee(run: Run, callee: dict) -> dict:
 		if "HTTP 404" in err:
 			# GitHub answers 404 for a repository the token cannot read too; only a
 			# readable repository makes the double 404 a confirmed absence.
-			repo_ok, _out, _err = _gh(run, ["api", f"repos/{callee['repo']}", "--jq", ".full_name"])
+			repo_ok, _out, repo_err = _gh(run, ["api", f"repos/{callee['repo']}", "--jq", ".full_name"])
 			if repo_ok:
 				result.update(present_on_default=False, fetch="ok")
-			else:
+			elif "HTTP 404" in repo_err:
 				result.update(present_at_ref=None, fetch="unreachable")
+			else:
+				# A 5xx, rate limit or timeout proves nothing about access.
+				result.update(present_at_ref=None)
 		return result
 	if len(out.encode("utf-8")) > MAX_FILE_BYTES:
+		result.update(present_on_default=True, fetch="too_large")
 		return result
 	result.update(present_on_default=True, text=out)
 	ok, out, _err = _gh(run, ["api", f"repos/{callee['repo']}/commits?path={_quote('.github/workflows/' + callee['file'])}&per_page=1"])
@@ -504,6 +510,7 @@ def tracker_entries(run: Run, module, callee_repo: str) -> list[dict] | None:
 	try:
 		comments = module.load_entry_comments(callee_repo, tracker["number"])
 		# `--paginate` reads one page per 100 comments; count each extra page.
+		# A lower bound: pages whose comments the loader drops are not counted.
 		run.api_calls += max(0, (len(comments) - 1) // 100)
 		latest = module._authoritative_entry_comments(comments, run.login)
 		unverified = set(module._unverified_entry_keys(comments, latest))
@@ -575,7 +582,7 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 		if callee_key not in fetched:
 			fetched[callee_key] = fetch_callee(run, callee)
 			if fetched[callee_key]["fetch"] != "ok":
-				run.partial("callee_unreachable" if fetched[callee_key]["fetch"] == "unreachable" else "callee_fetch_failed")
+				run.partial({"unreachable": "callee_unreachable", "too_large": "callee_too_large"}.get(fetched[callee_key]["fetch"], "callee_fetch_failed"))
 				run.failed_callees.append(f"{callee['repo']}/{callee['file']}@{callee['ref']}")
 		result = fetched[callee_key]
 		item["callee"].update({key: result[key] for key in ("present_at_ref", "present_on_default", "default_sha", "fetch")})
@@ -594,7 +601,8 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 				tracker_cache[repo_key] = tracker_entries(run, module, callee["repo"])
 			count = 0
 			for entry in tracker_cache[repo_key] or []:
-				if count >= MAX_STEPS_PER_CALLEE or not re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(callee['file'])}(?![A-Za-z0-9_.-])", entry["_body"]):
+				# A trailing `.` ends a sentence unless a name character follows it.
+				if count >= MAX_STEPS_PER_CALLEE or not re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(callee['file'])}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])", entry["_body"]):
 					continue
 				kept = entry["steps"][:MAX_STEPS_PER_CALLEE - count]
 				count += len(kept)

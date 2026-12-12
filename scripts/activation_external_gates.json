@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "External allowlists a workflow must be added to before it can run (issue #11183). Read by scripts/activation_cross_repo.py from the trusted support checkout. match: literal substrings searched in the called workflow's text and the changed caller workflow's text. entry_template placeholders: {repo}, {file}, {ref} (the callee's), {git_ref} (refs/tags/stable for stable, a 40-hex ref as is, else refs/heads/<ref>). Deployed state is never read; it stays an operator check.",
+  "description": "External allowlists a workflow must be added to before it can run (issue #11183). Read by scripts/activation_cross_repo.py from the trusted support checkout. match: literal substrings searched in the called workflow's text and the changed caller workflow's text. entry_template placeholders: {repo}, {file}, {ref} (the callee's), {git_ref} (refs/tags/stable for stable, a 40-hex ref as is, vN[.N...] as refs/tags/<ref>, else refs/heads/<ref>). Deployed state is never read; it stays an operator check.",
   "gates": [
     {
       "id": "agent-db-bridge-oidc",

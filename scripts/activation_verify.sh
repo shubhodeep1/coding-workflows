@@ -172,8 +172,9 @@
 # ACTIVATION_CROSS_REPO_TIMEOUT_SECS (default 180). A release-pending gap whose
 # `dormant_until` is `@stable contains <owner>/<repo>@<40hex>` keeps it only
 # when that pair is a `@stable`-pinned callee's repository and default-branch
-# commit in this context (normalised field release_repo); any other is rewritten to this
-# run's commit. Logs: ACTIVATION_VERIFY op=cross_repo callees= api_calls=
+# commit in this context (normalised field release_repo); the pair of a callee
+# pinned to a SHA, tag or branch makes a normal `code` gap with no condition
+# (move the pin); any other is rewritten to this run's commit. Logs: ACTIVATION_VERIFY op=cross_repo callees= api_calls=
 # outcome=ok|none|partial|unavailable reason= [failed_callees=] (from the helper),
 # op=cross_repo outcome=skip reason=disabled|helper_missing, and
 # cross_repo_dependencies unavailable reason=helper_output_invalid|context_merge_failed.
@@ -233,6 +234,10 @@ if len(sys.argv) > 2 and sys.argv[2]:
 	except (OSError, ValueError, AttributeError, TypeError):
 		open_pr_numbers = set()
 trusted_release_repos = {}
+# Callees absent at a SHA, tag or branch pin: a release never moves that pin,
+# so a `@stable contains <repo>@<sha>` condition naming one is a normal `code`
+# gap (move the pin), never release-pending.
+pin_bump_pairs = set()
 if len(sys.argv) > 2 and sys.argv[2]:
 	try:
 		cross_context = json.load(open(sys.argv[2], encoding="utf-8"))
@@ -240,13 +245,17 @@ if len(sys.argv) > 2 and sys.argv[2]:
 			callee = dependency.get("callee") if isinstance(dependency, dict) else None
 			# Only a `@stable` pin waits for a release: a SHA, tag or branch pin
 			# never moves when the callee's `stable` tag does, so it needs a pin bump.
-			if (isinstance(callee, dict) and callee.get("ref") == "stable"
+			if (isinstance(callee, dict)
 					and callee.get("present_at_ref") is False and callee.get("present_on_default") is True
 					and isinstance(callee.get("repo"), str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", callee["repo"])
 					and isinstance(callee.get("default_sha"), str) and re.fullmatch(r"[0-9a-f]{40}", callee["default_sha"])):
-				trusted_release_repos[(callee["repo"].lower(), callee["default_sha"])] = callee["repo"]
+				if callee.get("ref") == "stable":
+					trusted_release_repos[(callee["repo"].lower(), callee["default_sha"])] = callee["repo"]
+				else:
+					pin_bump_pairs.add((callee["repo"].lower(), callee["default_sha"]))
 	except (OSError, ValueError, AttributeError, TypeError):
 		trusted_release_repos = {}
+		pin_bump_pairs = set()
 match = None
 for candidate in re.finditer(r"\{", raw):
 	try:
@@ -287,14 +296,20 @@ for gap in match["gaps"]:
 	# `@stable contains` path, the gap stays release-pending (verdict only).
 	cross_release = CROSS_RELEASE_CONDITION_RE.match(dormant_until) if release_pending else None
 	release_repo = trusted_release_repos.get((cross_release.group(1).lower(), cross_release.group(2)), "") if cross_release else ""
-	if release_repo:
+	pin_bump = bool(cross_release) and not release_repo and (cross_release.group(1).lower(), cross_release.group(2)) in pin_bump_pairs
+	if pin_bump:
+		# A callee absent at a SHA, tag or branch pin (issue #11183): only moving
+		# the pin fixes it, so it is a normal `code` gap with no condition.
+		release_pending = False
+		dormant_until = ""
+	elif release_repo:
 		# A trusted callee release (issue #11183): the condition names the
 		# callee repository's commit, never this run's merge commit.
 		dormant_until = "@stable contains " + release_repo + "@" + cross_release.group(2)
 	elif release_pending and source_sha:
 		dormant_until = "@stable contains " + source_sha
 	gaps.append({
-		"kind": "code" if release_pending else gap["kind"],
+		"kind": "code" if release_pending or pin_bump else gap["kind"],
 		"title": title,
 		"evidence": clean(gap.get("evidence"), 600),
 		"fix": clean(gap.get("fix"), 1500),

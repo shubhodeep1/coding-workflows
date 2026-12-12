@@ -1686,10 +1686,14 @@ def test_cross_repo_release_condition_needs_a_stable_pin(tmp_path: Path, ref: st
 	dependency["callee"]["ref"] = ref
 	stdout = json.dumps({"cross_repo_dependencies": [dependency], "cross_repo_dependencies_status": "ok"})
 	verdict = _cross_release_gap(f"@stable contains shubhodeep1/coding-workflows@{CROSS_SHA}")
-	_cross_verify(tmp_path, stdout, verdict=verdict, env_extra={"MERGE_SHA": RELEASE_MERGE_SHA})
+	_result, state = _cross_verify(tmp_path, stdout, verdict=verdict, env_extra={"MERGE_SHA": RELEASE_MERGE_SHA})
 	gap = _normalised_verdict(tmp_path)["gaps"][0]
-	assert gap["dormant_until"] == f"@stable contains {RELEASE_MERGE_SHA}"
+	# A release never moves a SHA, tag or branch pin: a normal `code` gap (move the pin).
+	assert gap["kind"] == "code" and gap["release_pending"] is False
+	assert gap["dormant_until"] == ""
 	assert gap["release_repo"] == ""
+	assert len(state["created"]) == 1
+	assert "ships with the next `@stable` release" not in state["comments"][-1]["body"]
 
 
 def test_prompt_explains_cross_repo_dependencies() -> None:
