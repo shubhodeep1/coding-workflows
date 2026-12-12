@@ -1346,10 +1346,13 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		repo_signal_settings = {**signal_settings, "release_gate_fixture_issues": release_gate_fixture_issue_numbers(peers, signal_settings)}
 		# Listed peers' head refs from the already-read GraphQL details (AUD-007).
 		repo_signal_settings["peer_head_refs"] = {
-			peer["number"]: (details.get(item_key(peer["repo"], peer["number"])) or {}).get("head_ref")
-			for peer in peers
-			if "title" in peer and isinstance(peer.get("number"), int) and isinstance(peer.get("repo"), str)
-			and isinstance(details.get(item_key(peer["repo"], peer["number"])), dict) and details[item_key(peer["repo"], peer["number"])].get("head_ref")
+			peer["number"]: peer_detail["head_ref"]
+			for peer, peer_detail in (
+				(peer, details.get(item_key(peer["repo"], peer["number"])))
+				for peer in peers
+				if "title" in peer and isinstance(peer.get("number"), int) and isinstance(peer.get("repo"), str)
+			)
+			if isinstance(peer_detail, dict) and peer_detail.get("head_ref")
 		}
 		if not redacted:
 			recent = next_recent_titles(state_peers, window + (record.get("open") or []), now)
