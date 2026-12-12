@@ -329,6 +329,33 @@ def test_issue_target_closed(labels: tuple, prefix: str) -> None:
 	assert len(gh.posted) == 1 and gh.posted[0][1].startswith(prefix)
 
 
+@pytest.mark.parametrize(
+	("reason", "closed_at", "expected"),
+	(
+		# Closed by its PR's merge minutes ago, ai:merged not added yet: keep waiting (#10924).
+		("COMPLETED", "2026-11-05T11:55:00Z", None),
+		# Still no ai:merged an hour later: it was closed without merging.
+		("COMPLETED", "2026-11-05T10:59:00Z", "/reclarify"),
+		# Closed as not planned: no settle window.
+		("NOT_PLANNED", "2026-11-05T11:55:00Z", "/reclarify"),
+	),
+)
+def test_issue_target_closed_completed_waits_for_merged_label(reason: str, closed_at: str, expected: str | None, capsys: pytest.CaptureFixture) -> None:
+	gh = FakeGitHub()
+	gh.add_issue(10, {dwr.WAIT_LABEL}, [_c(_wait_body(kind="issue", number=4))])
+	node = _issue("CLOSED")
+	node.update({"stateReason": reason, "closedAt": closed_at})
+	gh.targets[(REPO, 4)] = node
+	out = _scan(gh, capsys)
+	if expected is None:
+		assert gh.posted == [] and "outcome=waiting" in out
+		node["labels"] = {"nodes": [{"name": dwr.MERGED_LABEL}]}
+		_scan(gh)
+		assert len(gh.posted) == 1 and gh.posted[0][1].startswith("/answer")
+	else:
+		assert len(gh.posted) == 1 and gh.posted[0][1].startswith(expected)
+
+
 def test_open_issue_waits_then_escalates_once_and_keeps_wait_label(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
 	gh = FakeGitHub()
 	gh.add_issue(10, {dwr.WAIT_LABEL}, [_c(_wait_body(kind="issue", number=4, since=SINCE))])
@@ -689,6 +716,19 @@ def test_park_already_resolved_writes_nothing(kind: str, node: dict, compare: st
 		gh.compares[SHA] = compare
 	assert _park(gh, kind, target_repo, 7) == "already_resolved"
 	assert gh.posted == [] and gh.label_ops == []
+
+
+@pytest.mark.parametrize(
+	("closed_at", "expected"),
+	(("2026-11-05T11:55:00Z", "parked"), ("2026-11-05T10:59:00Z", "already_resolved")),
+)
+def test_park_issue_closed_completed_without_merged_label(closed_at: str, expected: str) -> None:
+	# Inside the settle window park() parks the target; after it, already_resolved (#10924).
+	gh = FakeGitHub()
+	node = _issue("CLOSED")
+	node.update({"stateReason": "COMPLETED", "closedAt": closed_at})
+	gh.targets[(REPO, 7)] = node
+	assert _park(gh, "issue") == expected
 
 
 def test_park_invalid_or_unreadable_target_writes_nothing() -> None:

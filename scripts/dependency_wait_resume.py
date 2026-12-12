@@ -113,6 +113,12 @@ SEED_HUMAN_LATCH_LABELS: frozenset[str] = frozenset((
 	"ai:workflow-heal-escalated",
 ))
 MERGED_LABEL = "ai:merged"
+# A pipeline issue is closed by its PR's merge a few minutes before the
+# post-merge step adds ai:merged (#10924: closed 03:23:59, labelled 03:30:41,
+# resumed as "closed without merging" at 03:24:07). A target closed as
+# completed without ai:merged keeps waiting this long before it counts as
+# closed without merging.
+MERGED_LABEL_SETTLE_MINUTES = 60
 SECURITY_LABEL = "ai:security"
 ORCHESTRATOR_MANAGED_LABEL = "ai:orchestrator-managed"
 UPSTREAM_REPO = "shubhodeep1/coding-workflows"
@@ -261,7 +267,7 @@ WAITING_PAGE_QUERY = (
 ) % (WAIT_LABEL, PAGE_SIZE, _ISSUE_FIELDS)
 _TARGET_FIELDS = (
 	"__typename ... on PullRequest { state merged mergeCommit { oid } } "
-	"... on Issue { state labels(first: 50) { nodes { name } } }"
+	"... on Issue { state stateReason closedAt labels(first: 50) { nodes { name } } }"
 )
 
 
@@ -866,7 +872,16 @@ def decide(wait: dict[str, Any], node: dict[str, Any] | None, released: Callable
 		labels = ((node.get("labels") or {}).get("nodes")) or []
 		names = {label.get("name") for label in labels if isinstance(label, dict)}
 		if state == "CLOSED":
-			return "resume_answer" if MERGED_LABEL in names else "resume_reclarify"
+			if MERGED_LABEL in names:
+				return "resume_answer"
+			closed_at = _parse_ts(node.get("closedAt"))
+			if (
+				node.get("stateReason") == "COMPLETED"
+				and closed_at is not None
+				and now - closed_at < dt.timedelta(minutes=MERGED_LABEL_SETTLE_MINUTES)
+			):
+				return "waiting"
+			return "resume_reclarify"
 		if state != "OPEN":
 			return "read_failed"
 	else:
