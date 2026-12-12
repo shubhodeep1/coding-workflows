@@ -11650,6 +11650,176 @@ def test_review_convergence_log_prefix_registered() -> None:
 	assert "- `REVIEW_CONVERGENCE`" in text
 
 
+# ── Review convergence: NIT-only findings and pass-1 support (issue #10856) ──
+
+
+def _conv_pass1_builder_fn() -> str:
+	source = APPLY_FIXES.read_text(encoding="utf-8")
+	match = re.search(r"^build_reviewer_bundle_pass1\(\) \{\n.*?^\}\n", source, re.S | re.M)
+	assert match, "build_reviewer_bundle_pass1 not found"
+	return match.group(0)
+
+
+def _conv_run_pass1_builder(tmp_path: Path, extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], Path]:
+	reviews = tmp_path / "previous_reviews"
+	reviews.mkdir(exist_ok=True)
+	files = {
+		"pass1_alpha.txt": "File: a.py\nSEVERITY: NIT\n",
+		"pass1_beta.txt": "No findings.\n",
+		"review_alpha.txt": "pass two\n",
+		"status_pass1_alpha.txt": "success\n",
+		"rejected_pass1_beta.txt": "rejected\n",
+		"consensus_pass1.txt": "ledger\n",
+	}
+	for name, content in files.items():
+		(reviews / name).write_text(content, encoding="utf-8")
+	(tmp_path / "outside.txt").write_text("outside\n", encoding="utf-8")
+	(reviews / "pass1_link.txt").symlink_to(tmp_path / "outside.txt")
+	out = tmp_path / "reviewer_bundle_pass1.txt"
+	env = {
+		k: v
+		for k, v in os.environ.items()
+		if k not in ("ENABLE_REVIEWER_TWO_PASS", "REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED", "REVIEW_CONVERGENCE_ENABLED")
+	}
+	env["PREVIOUS_REVIEWS_DIR"] = str(reviews)
+	env.update(extra_env or {})
+	script = "set -euo pipefail\n" + _conv_pass1_builder_fn() + f'build_reviewer_bundle_pass1 "{out}"\n'
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30, check=False)
+	return result, out
+
+
+def test_review_convergence_pass1_bundle_lists_only_pass1_outputs(tmp_path: Path) -> None:
+	result, out = _conv_run_pass1_builder(tmp_path)
+	assert result.returncode == 0, result.stderr
+	text = out.read_text(encoding="utf-8")
+	paths = re.findall(r"^FILE_PATH: (.+)$", text, re.M)
+	assert [Path(p).name for p in paths] == ["pass1_alpha.txt", "pass1_beta.txt"]
+	raw = "File: a.py\nSEVERITY: NIT\n"
+	assert f"FILE_PATH: {paths[0]}\nBYTES: {len(raw.encode())}\nSHA256: {hashlib.sha256(raw.encode()).hexdigest()}\nCONTENT_START\n{raw}\nCONTENT_END\n" in text
+	assert not (tmp_path / "reviewer_bundle_pass1.txt.tmp").exists()
+
+
+def test_review_convergence_pass1_bundle_gated_and_stale_copy_removed(tmp_path: Path) -> None:
+	for env in (
+		{"ENABLE_REVIEWER_TWO_PASS": "false"},
+		{"ENABLE_REVIEWER_TWO_PASS": "OFF"},
+		{"REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED": "false"},
+		{"REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED": "0"},
+		{"REVIEW_CONVERGENCE_ENABLED": "false"},
+	):
+		case_dir = tmp_path / str(len(list(tmp_path.iterdir())))
+		case_dir.mkdir()
+		(case_dir / "reviewer_bundle_pass1.txt").write_text("stale\n", encoding="utf-8")
+		result, out = _conv_run_pass1_builder(case_dir, env)
+		assert result.returncode == 0, result.stderr
+		assert not out.exists(), env
+	# No pass1_*.txt at all: nothing is written.
+	empty_dir = tmp_path / "empty"
+	(empty_dir / "previous_reviews").mkdir(parents=True)
+	script = "set -euo pipefail\n" + _conv_pass1_builder_fn() + f'build_reviewer_bundle_pass1 "{empty_dir / "b.txt"}"\n'
+	env = dict(os.environ, PREVIOUS_REVIEWS_DIR=str(empty_dir / "previous_reviews"))
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	assert not (empty_dir / "b.txt").exists()
+
+
+def test_review_convergence_pass1_bundle_wired_after_reviewer_bundle() -> None:
+	source = APPLY_FIXES.read_text(encoding="utf-8")
+	bundle_loop = source.index('done < "${REVIEWER_MANIFEST_FILE}"\n')
+	call = source.index('if ! build_reviewer_bundle_pass1 "${REVIEWER_BUNDLE_PASS1_FILE}"; then\n')
+	floor_rules = source.index('bash "${floor_rules_script}" "${REVIEWER_BUNDLE_FILE}" "${FLOOR_TAGS_FILE}"')
+	assert bundle_loop < call < floor_rules
+	assert 'REVIEWER_BUNDLE_PASS1_FILE="${RUNTIME_DIR}/reviewer_bundle_pass1.txt"\nexport REVIEWER_BUNDLE_PASS1_FILE\n' in source
+	# Never embedded in a prompt or passed to floor rules.
+	assert "_embed_input_file \"${RUNTIME_DIR}/reviewer_bundle_pass1.txt\"" not in source
+	ledger = (REPO_ROOT / "scripts" / "review_issue_ledger.sh").read_text(encoding="utf-8")
+	assert 'REVIEWER_BUNDLE_PASS1_FILE="${REVIEWER_BUNDLE_PASS1_FILE:-${RUNTIME_DIR}/reviewer_bundle_pass1.txt}"' in ledger
+
+
+def test_review_convergence_nit_and_pass1_workflow_env_defaults() -> None:
+	text = WORKFLOW.read_text(encoding="utf-8")
+	docs = "      REVIEW_CONVERGENCE_DOCS_ENABLED: ${{ vars.REVIEW_CONVERGENCE_DOCS_ENABLED || 'true' }}\n"
+	nit = "      REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED: ${{ vars.REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED || 'true' }}\n"
+	pass1 = "      REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED: ${{ vars.REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED || 'true' }}\n"
+	assert text.count(nit) == 1 and text.count(pass1) == 1
+	assert text.index(docs) < text.index(nit) < text.index(pass1)
+
+
+def test_review_convergence_editor_prompt_mentions_nit_findings(tmp_path: Path) -> None:
+	rendered = _conv_render_editor_fragment(
+		tmp_path, "001\tsrc/a.py:2\tCORRECTNESS & LOGIC\thigh\talpha\t3\tsummary\n"
+	)
+	assert "(not blocking this round; one reviewer) ===" in rendered
+	assert "`not blocking: one reviewer (convergence round 3)`" in rendered
+	assert (
+		"even when the only finding that covers it is listed above. A finding listed there may also be one that every "
+		"reviewer who raised it rated NIT (issue #10856), so several reviewers may have raised it; treat it the same way "
+		"and use the same fixed reason. For every listed finding this also overrides the non-skippable wording for a "
+		"FLOOR_MULTI_REVIEWER row at the same place; a finding with a FLOOR_CRITICAL_KEYWORD row at its place is never "
+		"listed there, and that row still has to be addressed."
+	) in rendered
+
+
+def _conv_run_floor_stage(tmp_path: Path, *, reuse: bool, cached: str | None, extra_env: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], Path]:
+	source = APPLY_FIXES.read_text(encoding="utf-8")
+	start = source.index('floor_rules_script=""\n')
+	end = source.index('consolidate_script=""\n', start)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	bundle = runtime / "reviewer_bundle.txt"
+	bundle.write_text("FILE_PATH: /tmp/review_a.txt\nBYTES: 3\nSHA256: 0\nCONTENT_START\nok\n\nCONTENT_END\n", encoding="utf-8")
+	floor = runtime / "floor_tags.txt"
+	if cached is not None:
+		floor.write_text(cached, encoding="utf-8")
+	helper = REPO_ROOT / "scripts" / "review_floor_rules.sh"
+	script = (
+		"set -euo pipefail\n"
+		f'REVIEWER_BUNDLE_FILE="{bundle}"\nFLOOR_TAGS_FILE="{floor}"\n'
+		f"autofix_resume_can_reuse_stage() {{ {'return 0' if reuse else 'return 1'}; }}\n"
+		f'resolve_support_script() {{ printf "%s" "{helper}"; }}\n'
+		+ source[start:end]
+	)
+	env = {k: v for k, v in os.environ.items() if k != "REVIEW_FLOOR_RULES_ENABLED"}
+	env.update(extra_env)
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60, check=False)
+	return result, floor
+
+
+def test_review_convergence_floor_fail_open_writes_failed_marker(tmp_path: Path) -> None:
+	# The real helper fails open (mktemp -d fails), truncates its output and
+	# exits 0; the floor stage still writes the .failed marker.
+	result, floor = _conv_run_floor_stage(tmp_path, reuse=False, cached=None, extra_env={"TMPDIR": str(tmp_path / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "event=fail_open" in result.stderr
+	assert floor.read_text(encoding="utf-8") == ""
+	assert (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+	assert not (tmp_path / "runtime" / "floor_tags.txt.stderr").exists()
+
+
+def test_review_convergence_floor_clean_scan_has_no_marker(tmp_path: Path) -> None:
+	result, _floor = _conv_run_floor_stage(tmp_path, reuse=False, cached=None, extra_env={})
+	assert result.returncode == 0, result.stderr
+	assert "event=fail_open" not in result.stderr
+	assert not (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+
+
+def test_review_convergence_floor_resume_reruns_empty_cache(tmp_path: Path) -> None:
+	# Same-head resume: an empty cached floor_tags.txt is not reused, so a
+	# failed scan is marked again; a non-empty cache is reused.
+	result, _floor = _conv_run_floor_stage(tmp_path, reuse=True, cached="", extra_env={"TMPDIR": str(tmp_path / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "reusing cached floor_tags.txt" not in result.stdout
+	assert (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+	other = tmp_path / "other"
+	other.mkdir()
+	cached = "src/a.py:2\tFLOOR_HIGH_CONFIDENCE\treview_a\tx\n"
+	result, floor = _conv_run_floor_stage(other, reuse=True, cached=cached, extra_env={"TMPDIR": str(other / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "reusing cached floor_tags.txt" in result.stdout
+	assert floor.read_text(encoding="utf-8") == cached
+	assert not (other / "runtime" / "floor_tags.txt.failed").exists()
+
+
 # --- deterministic-skip final CI on the no-wait paths (issue #10151) ---------
 
 _DET_SKIP_MERGE_STEP = "Mark PR review-skipped, mark linked issues ready-to-merge, enable auto-merge"
