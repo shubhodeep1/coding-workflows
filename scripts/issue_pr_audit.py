@@ -108,6 +108,14 @@ FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
+# Heal issue header lines (AUD-007, #11214), copied from scripts/workflow_failure_heal.py
+# (MARKER_PREFIX, _HEAL_RED_MAIN_GROUP_MARKER_LINE_RE, parse_red_main_group_marker)
+# rather than imported. Matched with fullmatch on the leading header lines only.
+AUDIT_HEAL_HEADER_PREFIX = "<!-- workflow-failure-heal:"
+AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}) -->")
+AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
+# Forward-merge PR heads (AUD-007): one fixed title by design.
+FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
 # by .github/workflows/test-and-mark-stable.yml and closed by its cleanup.
 # The label is set on the orchestrate fixture's tracking issue
@@ -770,6 +778,52 @@ def release_gate_fixture_issue_numbers(peers: list[dict[str, Any]], settings: di
 	return marked | frozenset(children)
 
 
+def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str, str] | None:
+	"""``(fp, red_main_group_or_empty)`` of a trusted heal issue; ``None`` otherwise (AUD-007).
+
+	State peers (no ``title`` key) and untrusted authors never count; the
+	trust check is the one ``nonactionable_followup`` uses. Only the leading
+	run of ``<!-- workflow-failure-heal:`` header lines is read, with exact
+	full-line matches, so a marker quoted later in the body never counts
+	(same rule as workflow_failure_heal.parse_red_main_group_marker, #9823).
+	"""
+	if not isinstance(entry, dict) or "title" not in entry:
+		return None
+	if not is_trusted_author(entry.get("author", ""), entry.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return None
+	fingerprint = ""
+	group = ""
+	for line in str(entry.get("body") or "").split("\n"):
+		line = line.rstrip("\r")
+		if not line.startswith(AUDIT_HEAL_HEADER_PREFIX):
+			break
+		fp_match = AUDIT_HEAL_FP_LINE_RE.fullmatch(line)
+		if fp_match and not fingerprint:
+			fingerprint = fp_match.group(1)
+			continue
+		group_match = AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE.fullmatch(line)
+		if group_match and not group:
+			group = group_match.group(1)
+	if not fingerprint:
+		return None
+	return fingerprint, group
+
+
+def _forward_merge_overlap(item: dict[str, Any], peer: dict[str, Any]) -> bool:
+	"""Whether two PRs' open intervals ``[created, merged or closed)`` overlap (AUD-007).
+
+	A missing end means still open (an infinite end, the same as "now" since
+	every start is in the past). An unparsable start keeps the flag.
+	"""
+	starts = (parse_time(item.get("created_at")), parse_time(peer.get("created_at")))
+	if starts[0] is None or starts[1] is None:
+		return True
+	ends = [parse_time(entry.get("merged_at")) or parse_time(entry.get("closed_at")) for entry in (item, peer)]
+	a_before_b_ends = ends[1] is None or starts[0] < ends[1]
+	b_before_a_ends = ends[0] is None or starts[1] < ends[0]
+	return a_before_b_ends and b_before_a_ends
+
+
 def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: list[dict[str, Any]], settings: dict[str, Any]) -> list[str]:
 	"""Tier-1 waste signals of one in-window item (see the issue's list)."""
 	signals: list[str] = []
@@ -796,14 +850,35 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	title_key = normalize_title(item.get("title", ""))
 	if title_key and created is not None and not generated_chore:
 		key_hash = title_hash(title_key)
+		# AUD-007 (#11214): heal issues and forward-merge PRs share a title by
+		# design. Trusted heal issues compare their fingerprint (or red-main
+		# group); forward-merge PRs are duplicates only while both were open.
+		item_heal = _heal_identity(item, settings)
+		item_head = detail.get("head_ref") or item.get("head_ref") or ""
+		item_forward_merge = bool(item["is_pr"]) and bool(FORWARD_MERGE_REF_RE.match(item_head))
+		peer_head_refs = settings.get("peer_head_refs") or {}
 		for peer in peers:
 			if peer is item or peer.get("number") == item.get("number"):
 				continue
 			peer_created = parse_time(peer.get("created_at"))
 			if peer_created is None or abs((peer_created - created).total_seconds()) > RECENT_TITLE_DAYS * 86400:
 				continue
-			# State peers (recent_title_peers) carry only a title hash.
-			same = peer.get("title_hash") == key_hash if "title_hash" in peer else normalize_title(peer.get("title", "")) == title_key
+			peer_heal = _heal_identity(peer, settings) if item_heal is not None else None
+			if "title_hash" in peer:
+				# State peers (recent_title_peers) carry only a title hash.
+				same = peer.get("title_hash") == key_hash
+			elif item_heal is not None and peer_heal is not None:
+				same = item_heal[0] == peer_heal[0] or (bool(item_heal[1]) and item_heal[1] == peer_heal[1])
+			else:
+				same = normalize_title(peer.get("title", "")) == title_key
+				# Listed peers from /issues carry no head ref; the GraphQL detail's
+				# head ref comes in through peer_head_refs (classify). A peer cut by
+				# the detail cap has none, so title equality decides (coverage
+				# limit). A spoofed forked head can at most drop one advisory flag;
+				# concurrent PRs are still flagged.
+				peer_head = peer.get("head_ref") or peer_head_refs.get(peer.get("number"), "")
+				if same and item_forward_merge and peer.get("is_pr") and FORWARD_MERGE_REF_RE.match(peer_head or ""):
+					same = _forward_merge_overlap(item, peer)
 			if same:
 				signals.append("duplicate_title")
 				break
@@ -1269,6 +1344,16 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		peers += [peer for peer in state_peers if peer["number"] not in listed_numbers]
 		# Per-repository fixture issues for release_gate_fixture (AUD-005).
 		repo_signal_settings = {**signal_settings, "release_gate_fixture_issues": release_gate_fixture_issue_numbers(peers, signal_settings)}
+		# Listed peers' head refs from the already-read GraphQL details (AUD-007).
+		repo_signal_settings["peer_head_refs"] = {
+			peer["number"]: peer_detail["head_ref"]
+			for peer, peer_detail in (
+				(peer, details.get(item_key(peer["repo"], peer["number"])))
+				for peer in peers
+				if "title" in peer and isinstance(peer.get("number"), int) and isinstance(peer.get("repo"), str)
+			)
+			if isinstance(peer_detail, dict) and peer_detail.get("head_ref")
+		}
 		if not redacted:
 			recent = next_recent_titles(state_peers, window + (record.get("open") or []), now)
 			if recent:
