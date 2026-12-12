@@ -7246,7 +7246,129 @@ def is_deterministic_failure(payload: dict[str, Any], gen: int) -> bool:
 		return False
 
 
-def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any]]) -> list[str]:
+# Gate-run evidence for promote-cycle release blockers (issue #10992). The
+# producer (scripts/promote_main_cycle.sh) writes a whole evidence line
+# `gate_run=<id|none> gate_run_key=<last_run|run|none>`; the intake reads the
+# named run and its jobs (2 GETs) and renders them here so the heal plan can
+# verify or refute the cause. Only the three promote-cycle reasons apply.
+GATE_RUN_EVIDENCE_REASONS = frozenset({"cycle_stale", "cycle_gate_unavailable", "cycle_held_untrusted_marker"})
+GATE_RUN_EVIDENCE_MAX_JOBS = 20
+GATE_RUN_EVIDENCE_MAX_STEPS = 10
+_GATE_RUN_LINE_RE = re.compile(r"gate_run=([1-9][0-9]{0,19}) gate_run_key=(last_run|run)")
+_GATE_RUN_FAILED_JOB_CONCLUSIONS = ("failure", "cancelled", "timed_out", "startup_failure")
+_GATE_RUN_FAILED_STEP_CONCLUSIONS = ("failure", "cancelled", "timed_out")
+_GATE_RUN_ISO_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
+
+
+def gate_run_evidence_applies(payload: Any) -> bool:
+	"""True for a release_blocker payload whose reason is a promote-cycle reason."""
+	if not isinstance(payload, dict):
+		return False
+	return payload.get("source_kind") == "release_blocker" and str(payload.get("blocker_reason") or "") in GATE_RUN_EVIDENCE_REASONS
+
+
+def release_blocker_gate_run_id(payload: Any) -> tuple[str, str] | None:
+	"""Return ``(run_id, key)`` from the first whole ``gate_run=`` evidence line.
+
+	Only a promote-cycle release blocker qualifies, and only a whole line
+	matching :data:`_GATE_RUN_LINE_RE`; ``run=<url>`` lines never match.
+	"""
+	if not gate_run_evidence_applies(payload):
+		return None
+	evidence = payload.get("blocker_evidence")
+	if not isinstance(evidence, str):
+		return None
+	for line in evidence.splitlines():
+		match = _GATE_RUN_LINE_RE.fullmatch(line.strip())
+		if match:
+			return match.group(1), match.group(2)
+	return None
+
+
+def gate_run_evidence_unavailable(reason: Any) -> str:
+	return f"gate_run_evidence=unavailable reason={safe_token(reason, 40) or 'unknown'}"
+
+
+def _gate_run_name(value: Any) -> str:
+	text = neutralize_untrusted_routing(single_line(value, 120))[0].replace("`", "'")
+	return text or "unknown"
+
+
+def _gate_run_word(value: Any) -> str:
+	return safe_token(value, 40) or "none"
+
+
+def _gate_run_time(value: Any) -> str:
+	if isinstance(value, str) and _GATE_RUN_ISO_RE.fullmatch(value.strip()) and _parse_iso(value) is not None:
+		return value.strip()
+	return "unknown"
+
+
+def render_gate_run_evidence(
+	run: Any,
+	jobs: Any,
+	*,
+	gate_run_id: str,
+	gate_run_key: str,
+	repo: str,
+	max_jobs: int = GATE_RUN_EVIDENCE_MAX_JOBS,
+) -> str:
+	"""Render the gate run's conclusion and failed jobs as plain text lines.
+
+	Checks the run's identity (id, repository) and the jobs listing shape
+	first; any mismatch renders the ``unavailable`` line instead.
+	"""
+	if not isinstance(run, dict) or str(run.get("id")) != str(gate_run_id):
+		return gate_run_evidence_unavailable("run_malformed")
+	repository = run.get("repository")
+	full_name = repository.get("full_name") if isinstance(repository, dict) else None
+	if not isinstance(full_name, str) or full_name.lower() != str(repo or "").lower():
+		return gate_run_evidence_unavailable("other_repository")
+	job_list = jobs.get("jobs") if isinstance(jobs, dict) else None
+	if not isinstance(job_list, list):
+		return gate_run_evidence_unavailable("jobs_malformed")
+	key = gate_run_key if gate_run_key in ("last_run", "run") else "none"
+	lines = [
+		f"gate_run_evidence=ok gate_run={safe_token(gate_run_id, 20)} gate_run_key={key}",
+		(
+			f"run_name={_gate_run_name(run.get('name'))} status={_gate_run_word(run.get('status'))} "
+			f"conclusion={_gate_run_word(run.get('conclusion'))} created_at={_gate_run_time(run.get('created_at'))} "
+			f"updated_at={_gate_run_time(run.get('updated_at'))} run_attempt={_gate_run_word(run.get('run_attempt'))} "
+			f"run_started_at={_gate_run_time(run.get('run_started_at'))}"
+		),
+	]
+	# The jobs listing (default filter=latest) holds the latest attempt's jobs,
+	# so measure the queue delay from that attempt's start, falling back to
+	# created_at as _trend_run_duration does; equal on a first attempt.
+	created = _parse_iso(_gate_run_time(run.get("run_started_at"))) or _parse_iso(_gate_run_time(run.get("created_at")))
+	failed = [job for job in job_list if isinstance(job, dict) and job.get("conclusion") in _GATE_RUN_FAILED_JOB_CONCLUSIONS]
+	limit = max(0, int(max_jobs))
+	for job in failed[:limit]:
+		started = _parse_iso(_gate_run_time(job.get("started_at")))
+		if created is not None and started is not None:
+			queue_delay = str(max(0, int((started - created).total_seconds())))
+		else:
+			queue_delay = "unknown"
+		steps = job.get("steps") if isinstance(job.get("steps"), list) else []
+		failed_steps = [
+			_gate_run_name(step.get("name")).replace(";", ",")
+			for step in steps
+			if isinstance(step, dict) and step.get("conclusion") in _GATE_RUN_FAILED_STEP_CONCLUSIONS
+		]
+		if len(failed_steps) > GATE_RUN_EVIDENCE_MAX_STEPS:
+			failed_steps = failed_steps[:GATE_RUN_EVIDENCE_MAX_STEPS] + [f"+{len(failed_steps) - GATE_RUN_EVIDENCE_MAX_STEPS}more"]
+		lines.append(
+			f"job={_gate_run_name(job.get('name'))} conclusion={_gate_run_word(job.get('conclusion'))} "
+			f"queue_delay_secs={queue_delay} failed_steps={';'.join(failed_steps) or 'none'}"
+		)
+	if len(failed) > limit:
+		lines.append(f"jobs_truncated={len(failed) - limit}")
+	if not failed:
+		lines.append("failed_jobs=0")
+	return "\n".join(lines)
+
+
+def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any]], gate_run_evidence: str | None = None) -> list[str]:
 	lines = [f"- **Source repository:** `{payload['source_repo']}`"]
 	kind = payload.get("source_kind")
 	if payload.get("issue_number"):
@@ -7300,6 +7422,15 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 			lines.append("")
 			lines.append("```")
 			lines.extend(neutralize_untrusted_routing(blocker_evidence)[0].replace("```", "` ` `").splitlines())
+			lines.append("```")
+			lines.append("")
+		# Issue #10992: the gate run named in the evidence, read by the intake.
+		gate_run_text = _neutralize_heal_routing_text(sanitize_text(gate_run_evidence, BLOCKER_EVIDENCE_LIMIT)).strip() if gate_run_evidence else ""
+		if gate_run_text:
+			lines.append("- **Gate run (read from the Actions API by the intake; names UNTRUSTED):**")
+			lines.append("")
+			lines.append("```")
+			lines.extend(neutralize_untrusted_routing(gate_run_text)[0].replace("```", "` ` `").splitlines())
 			lines.append("```")
 			lines.append("")
 	if kind == "release_blocker":
@@ -8909,6 +9040,7 @@ def compose_issue_body(
 	cause: str | None = None,
 	code_ran_from: str | None = None,
 	red_main_group: str | None = None,
+	gate_run_evidence: str | None = None,
 ) -> str:
 	"""Compose the heal issue body (upstream or consumer-side).
 
@@ -9055,7 +9187,7 @@ def compose_issue_body(
 			"issue was filed here for the normal clarify -> plan -> implement -> review pipeline."
 		)
 	parts.append("")
-	context_lines = _context_lines(payload, run_summaries=run_summaries)
+	context_lines = _context_lines(payload, run_summaries=run_summaries, gate_run_evidence=gate_run_evidence)
 	code_ran_from_line = render_code_ran_from(code_ran_from) if code_ran_from else None
 	if code_ran_from_line:
 		anchor = next((index for index, line in enumerate(context_lines) if line.startswith("- **Head SHA:**")), None)
@@ -12533,6 +12665,46 @@ def _cmd_linked_run_timeline(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_release_blocker_gate_run(args: argparse.Namespace) -> int:
+	# Always exits 0. Prints `<id> <key>`, `none` (applies, no numeric id) or
+	# nothing (not a promote-cycle release blocker) -- issue #10992.
+	try:
+		payload = json.loads(Path(args.payload_json).read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return 0
+	if not gate_run_evidence_applies(payload):
+		return 0
+	selected = release_blocker_gate_run_id(payload)
+	if selected is None:
+		sys.stdout.write("none\n")
+	else:
+		sys.stdout.write(f"{selected[0]} {selected[1]}\n")
+	return 0
+
+
+def _cmd_render_gate_run_evidence(args: argparse.Namespace) -> int:
+	# Always exits 0; the intake files the issue whatever this prints.
+	if args.unavailable_reason:
+		sys.stdout.write(gate_run_evidence_unavailable(args.unavailable_reason) + "\n")
+		return 0
+	try:
+		run = json.loads(Path(args.run_json).read_text(encoding="utf-8"))
+	except (OSError, ValueError, TypeError):
+		sys.stdout.write(gate_run_evidence_unavailable("run_malformed") + "\n")
+		return 0
+	try:
+		jobs = json.loads(Path(args.jobs_json).read_text(encoding="utf-8"))
+	except (OSError, ValueError, TypeError):
+		sys.stdout.write(gate_run_evidence_unavailable("jobs_malformed") + "\n")
+		return 0
+	try:
+		text = render_gate_run_evidence(run, jobs, gate_run_id=args.gate_run_id, gate_run_key=args.gate_run_key, repo=args.repo)
+	except Exception:  # noqa: BLE001 - fail open, evidence only
+		text = gate_run_evidence_unavailable("render_failed")
+	sys.stdout.write(text + "\n")
+	return 0
+
+
 def _load_evidence_json(path: str) -> Any:
 	try:
 		return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -13022,6 +13194,14 @@ def _cmd_compose_issue(args: argparse.Namespace) -> int:
 		except OSError:
 			print("WORKFLOW_HEAL warn suspect_commits_unreadable", file=sys.stderr)
 			suspect_commits_text = ""
+	# Gate-run evidence (issue #10992): release blockers only; unreadable = none.
+	gate_run_evidence = None
+	if getattr(args, "gate_run_evidence_file", "") and payload.get("source_kind") == "release_blocker":
+		try:
+			gate_run_evidence = Path(args.gate_run_evidence_file).read_text(encoding="utf-8", errors="replace")
+		except OSError:
+			print("WORKFLOW_HEAL warn gate_run_evidence_unreadable", file=sys.stderr)
+			gate_run_evidence = None
 	body = compose_issue_body(
 		payload=payload,
 		diagnosis=diagnosis,
@@ -13042,6 +13222,7 @@ def _cmd_compose_issue(args: argparse.Namespace) -> int:
 		cause=getattr(args, "cause", "") or None,
 		code_ran_from=getattr(args, "code_ran_from", "") or None,
 		red_main_group=getattr(args, "red_main_group", "") or None,
+		gate_run_evidence=gate_run_evidence or None,
 	)
 	reason = validate_heal_issue_body_routing(body, target_branch=args.target_branch or None, integration_branch=args.integration_branch or None)
 	if reason:
@@ -13893,6 +14074,19 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--stall-hint-files", nargs="*", default=[])
 	p.set_defaults(func=_cmd_linked_run_timeline)
 
+	p = sub.add_parser("release-blocker-gate-run", help="Gate run id named by a promote-cycle release blocker's evidence (always exits 0)")
+	p.add_argument("--payload-json", required=True)
+	p.set_defaults(func=_cmd_release_blocker_gate_run)
+
+	p = sub.add_parser("render-gate-run-evidence", help="Render a release blocker's gate run and failed jobs (always exits 0)")
+	p.add_argument("--gate-run-id", required=True)
+	p.add_argument("--gate-run-key", default="none")
+	p.add_argument("--repo", required=True)
+	p.add_argument("--run-json", default="")
+	p.add_argument("--jobs-json", default="")
+	p.add_argument("--unavailable-reason", default="")
+	p.set_defaults(func=_cmd_render_gate_run_evidence)
+
 	p = sub.add_parser("evidence-pack", help="Render the heal issue's evidence pack from saved run/jobs JSON (always exits 0)")
 	p.add_argument("--failed-run", nargs=2, action="append", default=[], metavar=("RUN_JSON", "JOBS_JSON"))
 	p.add_argument("--linked-run", nargs=2, action="append", default=[], metavar=("RUN_JSON", "JOBS_JSON"))
@@ -14032,6 +14226,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--cause", default="", help="cause grouping key for the sixth header line (P5 / D3)")
 	p.add_argument("--red-main-group", default="", help="red-main grouping key header line (#9823)")
 	p.add_argument("--code-ran-from", default="", help="<branch>@<sha> for the `Code ran from` line (code-ref routing P6); invalid values add nothing")
+	p.add_argument("--gate-run-evidence-file", default="", help="release_blocker: the intake's gate-run evidence block (#10992)")
 	p.add_argument("--max-depth", type=int, default=DEFAULT_MAX_LINEAGE_DEPTH)
 	p.add_argument("--intake-run-url", required=True)
 	p.add_argument("--title-out", required=True)
