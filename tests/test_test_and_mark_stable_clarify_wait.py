@@ -22,6 +22,10 @@ try:
 except ModuleNotFoundError:  # PyYAML is optional: tests/test_release_smoke_run_lookup.py
 	yaml = None  # collects these cases and must still import where PyYAML is absent.
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from review_autofix_step_scripts import expanded_test_and_mark_stable_text  # noqa: E402
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
@@ -31,6 +35,9 @@ ISSUE_NUMBER = "9206"
 ISSUE_TITLE = "[E2E Smoke Test] Update smoke-test canary (run 1)"
 ALT_TITLE = "[E2E Smoke Test alt-model] update canary (run 1)"
 CREATED_AFTER = "2026-11-11T00:26:00Z"
+# Issue #11167: the Phase 1 body lives in scripts/stable_e2e_step_wait_clarify.sh
+# and reads the created-after bound from the step's env; tests substitute it.
+CLARIFY_CREATED_AFTER_REF = "${CLARIFY_WAIT_CREATED_AFTER:-}"
 REAL_DATE = shutil.which("date") or "/bin/date"
 
 # Stub gh: serves issue labels (STUB_LABELS), the comment list (STUB_COMMENTS)
@@ -69,7 +76,8 @@ sys.stdout.write(text)
 
 
 def _doc() -> dict:
-	return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	# Expanded: moved step bodies are inlined again (#11167).
+	return yaml.safe_load(expanded_test_and_mark_stable_text())
 
 
 def _scalar(value: str) -> str:
@@ -121,7 +129,7 @@ def _parse_step_lines(item: list[str], key_indent: int) -> dict:
 
 
 def _steps_without_yaml(job: str) -> list[dict]:
-	lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+	lines = expanded_test_and_mark_stable_text().splitlines()
 	start = lines.index(f"  {job}:")
 	end = next((n for n in range(start + 1, len(lines)) if re.match(r"^  [^ #]", lines[n])), len(lines))
 	job_lines = lines[start + 1:end]
@@ -201,7 +209,7 @@ def _execute(script: str, env_extra: dict[str, str], fake_date: bool = False) ->
 
 
 def _run_wait_clarify(comments: list[dict], runs: list[dict], phase_timeout: str = "0", labels: str = "ai:clarification", extra_env: dict[str, str] | None = None) -> tuple[int, dict[str, str], str]:
-	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace(CLARIFY_CREATED_AFTER_REF, CREATED_AFTER)
 	rc, outputs, _calls, log = _execute(script, {
 		"ISSUE_TITLE": ISSUE_TITLE,
 		"PHASE_TIMEOUT": phase_timeout,
@@ -279,7 +287,7 @@ def test_failure_and_cancelled_comments_share_one_run_lookup_per_poll() -> None:
 	# own wait line, and only one capture (5 empty pages) runs before the
 	# timeout's own capture (5 more).
 	cancelled = f"AI clarification workflow was cancelled/timed out for https://github.com/{TEST_REPO}/issues/{ISSUE_NUMBER}. Run: https://github.com/{TEST_REPO}/actions/runs/555"
-	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace(CLARIFY_CREATED_AFTER_REF, CREATED_AFTER)
 	rc, outputs, calls, log = _execute(script, {
 		"ISSUE_TITLE": ISSUE_TITLE,
 		"PHASE_TIMEOUT": "0",
@@ -367,7 +375,7 @@ def test_clarify_wait_stops_at_job_deadline() -> None:
 def test_clarify_deadline_after_failed_label_read_skips_later_reads() -> None:
 	# Review of #11080: a failed label read reaches the deadline exit before
 	# the poll's retrying reads, with no run lookup on that throttled token.
-	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace(CLARIFY_CREATED_AFTER_REF, CREATED_AFTER)
 	rc, outputs, calls, log = _execute(script, {
 		"ISSUE_TITLE": ISSUE_TITLE,
 		"PHASE_TIMEOUT": "60",
@@ -399,7 +407,7 @@ def test_clarify_deadline_reuses_an_empty_same_poll_lookup() -> None:
 	# Review of #11080: the failure-comment check already looked up the newest
 	# Clarify run on this poll and found none; the deadline exit reuses that
 	# result instead of repeating the retrying lookup.
-	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace(CLARIFY_CREATED_AFTER_REF, CREATED_AFTER)
 	rc, outputs, calls, log = _execute(script, {
 		"ISSUE_TITLE": ISSUE_TITLE,
 		"PHASE_TIMEOUT": "60",
