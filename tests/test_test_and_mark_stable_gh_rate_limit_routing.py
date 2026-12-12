@@ -47,6 +47,13 @@ STEP_SCRIPTS = (
 	"scripts/test_and_mark_stable_alt_model_runs.sh",
 	# Clarify negative-test run lookup and runner-wait deadline (issue #10910).
 	"scripts/test_and_mark_stable_clarify_negative_wait.sh",
+	# Validate prerequisites, Phase 0a, create-issue, Phase 1 and Phase 5
+	# bodies moved out of the workflow (Refs #11167).
+	"scripts/stable_e2e_step_validate_prerequisites.sh",
+	"scripts/stable_e2e_step_hot_poller_guard.sh",
+	"scripts/stable_e2e_step_create_issue.sh",
+	"scripts/stable_e2e_step_wait_clarify.sh",
+	"scripts/stable_e2e_step_orchestrator_scripts.sh",
 )
 
 # Jobs that hold secrets.GH_PAT as GH_TOKEN. `validate` holds no PAT by
@@ -540,6 +547,13 @@ def test_allowlist_covers_each_read_not_the_whole_line() -> None:
 
 
 def test_gate_reads_go_through_rate_limit_aware_helpers() -> None:
+	# Every moved release-gate step body is scanned (#11167): a later move
+	# that skips STEP_SCRIPTS would otherwise drop it from the scan.
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import TEST_AND_MARK_STABLE_STEP_SCRIPTS
+
+	unscanned = sorted(f"scripts/{name}" for name in TEST_AND_MARK_STABLE_STEP_SCRIPTS.values() if f"scripts/{name}" not in STEP_SCRIPTS)
+	assert not unscanned, f"moved step scripts missing from STEP_SCRIPTS: {unscanned}"
 	for path, needle, reason in ALLOWLIST:
 		assert reason.strip(), (path, needle)
 	unlisted: list[str] = []
