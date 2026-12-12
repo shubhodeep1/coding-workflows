@@ -17,6 +17,10 @@ name: CI
   # check-failure triage has a base-branch result to compare a failing PR
   # against (a green base means the failure is the PR's own and is left to
   # its autofix). Heal intake and budget-watch act on main pushes only.
+  # Issue #10927: with INTEGRATION_PUSH_DELTA_CI_ENABLED on (the default), a
+  # push to an orchestrator/project-* branch runs the delta suite against
+  # that branch's last green push run, like a push to main; the seven gated
+  # test jobs run only when tests-main-delta asks for the full suite.
   push:
     branches: [main, stable, "orchestrator/project-*"]
   # Full suite on main every 6 hours (issue #10156). With
@@ -761,7 +765,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -1136,7 +1140,7 @@ jobs:
       - name: CS investigate workflow tests
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_cs_investigate.py tests/test_cs_bridge_query.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_cs_investigate.py tests/test_cs_bridge_query.py tests/test_tg_group_pool.py
 
       # "Issue dedup gate tests" moved to tests-system-python leg 8 by #10776
       # (this job took 16m24s of its 20 minutes, run 47639015007).
@@ -1639,6 +1643,8 @@ jobs:
     # left is the sharded heal step. If budget-watch flags this job again,
     # moving the remaining small steps will not help: read the step timings
     # first.
+    # Since #11181, `Tracking issue comment cap tests` runs on
+    # tests-system-python leg 24 (moved on from orchestrate-poll group 2).
     # Budget-watch issue #10400: this job took 18m08s of its 20 minutes on
     # main (run 46343350862). Most of that is the sharded heal step, which
     # cannot move whole (#7387), and #10200's five moved steps saved only
@@ -1663,7 +1669,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
@@ -1892,6 +1898,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_lint_test_script_prologue.py
 
       # `Tracking issue comment cap tests` moved on to orchestrate-poll group 2 in #10200.
+      # #11181 moved it on again, to tests-system-python leg 24.
 
       # `Alert inbox capture and store tests` moved on to tests-system-python
       # leg 29 in #10628.
@@ -1952,13 +1959,15 @@ jobs:
     # Since #10432 only the sharded promote-cycle step runs here; the other
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
+    # Since #10894 the step runs 3 of its 9 modules; the rest run on
+    # tests-system-python legs 28, 15 and 5 (#11121).
     # Since #10884 the self-test step runs on leg 14 and leg 7 runs leg 14's
     # two moved steps, so the moved steps run on legs 0-13 and 15-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -2016,20 +2025,32 @@ jobs:
       # cases together). Every test seeds its own temp dirs and subprocesses,
       # and each shard is a separate pytest process. The savings are an
       # estimate; the step timings of run 39257527801 were not readable.
+      # Budget-watch issue #10894: tests-promote-stall-and-review took 16m34s
+      # of its 20 minutes on main (run 47935199474), 16m23s of it in this
+      # step. Moving the whole step would put any target job past the 22m30s
+      # warning line, so it was split by module: this step keeps three
+      # modules; test_orchestrate_poll_promote_cycle.py,
+      # test_apply_analysis_on_main.py, test_promote_cycle_infra_crash_escape.py
+      # and test_promote_candidate_follow.py ran in "Promote cycle unit tests
+      # (moved part 1)" on tests-system-python leg 25, and
+      # test_auto_release_stable.py and test_rollback_stable.py in "Promote
+      # cycle unit tests (moved part 2)" on leg 15. The split balances test
+      # function counts (169/180/152), not measured times: that run's step
+      # timings were not read. Since #11121 part 1 runs
+      # test_apply_analysis_on_main.py and
+      # test_promote_cycle_infra_crash_escape.py on leg 28, and "Promote cycle
+      # unit tests (moved part 3)" runs test_orchestrate_poll_promote_cycle.py
+      # and test_promote_candidate_follow.py on leg 5. If budget-watch flags
+      # leg 28, 15 or 5, read that run's step timings and move single modules
+      # between the groups. Name, sharding and failure handling unchanged.
       - name: Promote cycle and blocked-verdict unit tests
         run: |
           set -euo pipefail
           pc_shards=4
           pc_modules=(
             tests/test_promote_main_cycle.py
-            tests/test_apply_analysis_on_main.py
-            tests/test_auto_release_stable.py
             tests/test_stable_hold.py
-            tests/test_rollback_stable.py
-            tests/test_orchestrate_poll_promote_cycle.py
             tests/test_implement_blocked_verdict_terminalizes.py
-            tests/test_promote_candidate_follow.py
-            tests/test_promote_cycle_infra_crash_escape.py
           )
           rm -f /tmp/promote_cycle_collect.log /tmp/promote_cycle_tests.txt \
             /tmp/promote_cycle_shard_*.txt /tmp/promote_cycle_shard_*.log /tmp/promote_cycle_shard_*.rc
@@ -2107,7 +2128,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -2556,6 +2577,16 @@ jobs:
           npm ci --no-audit --no-fund
           npx vitest run
 
+      # alert-relay Worker (#10896, telegram-alert-relay-private-inbox plan
+      # Phase 1). Reuses the Node 22 setup above; a separate step only because
+      # the broker step pins its working-directory. No new job (§26).
+      - name: alert-relay Worker tests (vitest)
+        working-directory: tools/alert-relay
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx vitest run
+
       # Moved from tests-heal-plan-and-validation, which took 16m08s of its 20
       # minutes on main (run 42373283876, budget-watch issue #8993). Step
       # timings could not be read; picked as that job's next slowest unsplit
@@ -2687,17 +2718,34 @@ jobs:
     # unblock 4m17s, judges 0m11s, harness 0m10s). Group 4 now runs only its
     # poll slice: about 22m28s in that run (27m06s minus the 4m38s moved),
     # seconds under budget-watch's 22m30s warning line (0.75 x 30 minutes,
-    # scripts/ci_budget_watch.py). No pinned step is left to move, so the
-    # next job_duration warning for group 4 needs the poll slice rebalanced.
+    # scripts/ci_budget_watch.py). No pinned step was left to move, so the
+    # next job_duration warning needed the poll slice rebalanced; #11155 did
+    # that (below).
+    # Since #11155, 1/6 of the post-fast-fail tests (167 of 1004, every test
+    # at sorted index i with i % 6 == 5, scripts/ci_poll_test_subsets.py) run
+    # in "Orchestrate poll process offloaded unit tests" on tests-system-python
+    # legs 4, 10, 19 and 23. Group 3's slice took 22m45s of its 30 minutes in
+    # run 48865693539; each group now splits 837 tests instead of 1004, an
+    # estimated 19m slice (an estimate from that one run, not a measurement).
+    # Those legs run the offloaded tests on Python 3.12 too (a 3.12 venv from
+    # setup-python with update-environment: false), as this job does.
+    # Since #11181, the prebuilt sandbox image, review sandbox build retry and
+    # tracking comment cap steps run in tests-system-python legs 12, 0 and 24
+    # (moved from group 2, which took 23m53s of its 30 minutes, run
+    # 48923888257; slice 23m05s). Group 2 now pins no step.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
       fail-fast: false
+      # Issue #10927 (§26 "Bound fan-out"): at most 3 of the 5 groups hold a
+      # runner at once, so one CI run leaves slots for merge-lease final CI.
+      # timeout-minutes is per leg and unchanged.
+      max-parallel: 3
       matrix:
         poll-group: [0, 1, 2, 3, 4]
     timeout-minutes: 30
@@ -2735,36 +2783,14 @@ jobs:
           python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
 
       - name: Derive orchestrate poll test subsets
+        # Since #11155 the selection lives in scripts/ci_poll_test_subsets.py,
+        # which tests-system-python's "Orchestrate poll process offloaded unit
+        # tests" step also runs, so both jobs derive identical lists. The
+        # remaining file no longer holds the offload subset (about 1/6 of the
+        # post-fast-fail tests); the fast-fail file is unchanged.
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
-          import ast
-          from pathlib import Path
-
-          module = ast.parse(
-              Path("tests/test_orchestrate_poll_process.py").read_text(encoding="utf-8")
-          )
-          tests = [
-              node.name
-              for node in module.body
-              if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
-          ]
-          tests.sort()
-
-          fast_fail = [name for name in tests if name.startswith("test_implementation_failed_")]
-          if not fast_fail:
-              raise SystemExit("No implementation-failed orchestrate-poll regression tests found")
-
-          fast_fail_set = set(fast_fail)
-          remaining = [name for name in tests if name not in fast_fail_set]
-          if not remaining:
-              raise SystemExit(
-                  "Fast-fail selection unexpectedly captured the entire orchestrate-poll test module"
-              )
-
-          Path("/tmp/orchestrate_poll_fast_fail_tests.txt").write_text("\n".join(fast_fail) + "\n")
-          Path("/tmp/orchestrate_poll_remaining_tests.txt").write_text("\n".join(remaining) + "\n")
-          PY
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
 
       - name: Orchestrate poll implementation-failed regression fast-fail
         # The fast-fail subset is not part of the group split; run it once.
@@ -2981,18 +3007,6 @@ jobs:
             exit 1
           fi
 
-      - name: Prebuilt sandbox image tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sandbox_image.py
-
-      - name: Review sandbox image build retry tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_sandbox_build_retry.py
-
       # Moved on from tests-release-and-log-analysis, which took 19m01s of its
       # 20 minutes on main (run 45035315687, budget-watch issue #9966), to
       # group 1. The run's step timings were not readable, so the pick is an
@@ -3077,36 +3091,6 @@ jobs:
           # The fake docker lives in a temp dir, so TMPDIR must allow executables.
           TMPDIR="${RUNNER_TEMP}" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_clarify_sandbox_base_image_preseed.py
 
-      # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
-      # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
-      # group 2. The run's step timings were not readable, so the pick is an
-      # estimate from test and subprocess counts (about 65 tests and 45
-      # subprocess sites), not timings. This job has the only 30-minute
-      # budget. Group choice: groups 3 and 2 pinned the least load when this
-      # was planned (group 3 only the single-file module step, group 2 four
-      # steps); the three review steps of the same move went to group 3, so
-      # this one and the workflow log analysis step went to group 2. Name and
-      # body unchanged; only the group guard is new. This job also checks out
-      # at depth 1, like the heal job.
-      # In the older text below, "the hooks job" is tests-hooks-and-orchestrator
-      # and "this job" is tests-heal-plan-and-validation.
-      # Moved from tests-hooks-and-orchestrator, which took 15m09s of its 20
-      # minutes on main (run 38508333607, budget-watch issue #7366). Step
-      # timings were not readable when this was planned; these are the hooks
-      # job's heaviest subprocess-driven steps. None needs git history, the
-      # prepared .claude/ live copies or Node, which only the hooks job has.
-      # Three of those six steps (the Claude-engine judges, the validation
-      # harness sandbox and the check-failure triage security tests) moved on
-      # to tests-release-and-log-analysis after this job took 15m19s of its
-      # 20 minutes on main (run 38564033998, budget-watch issue #7383).
-      # The activation verification step moved on to
-      # tests-release-and-log-analysis in #8279.
-      - name: Tracking issue comment cap tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tracking_comment_cap.py tests/test_tg_helpers_cleanup.py tests/test_tg_tracking_write_status.py
-
   tests-system-python:
     # The whole pytest-collected tests/ suite on the runner's own
     # /usr/bin/python3 (#9233). The unattended pipelines (plan, clarify,
@@ -3154,6 +3138,48 @@ jobs:
     # Anthropic relay steps after their shard (moved from
     # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
     # one step per leg.
+    # Since #10894, legs 24 and 15 also ran parts 1 and 2 of the promote-cycle
+    # step after their shard (moved from tests-promote-stall-and-review,
+    # 16m34s of 20 minutes, run 47935199474); since #11088 part 1 runs on
+    # leg 25 instead of leg 24.
+    # Since #11121 part 1 is split in two and leaves leg 25: part 1 runs two of
+    # its modules on leg 28, and a new part 3 runs the other two on leg 5.
+    # Leg 25 took 22m07s (48736637967), 20m33s (48714765102), 25m01s
+    # (48710358399) and 21m01s (48696137490) on main, 9-11 minutes of it in
+    # part 1; PR #10808's final CI run 48740129328 ran its shard for 906s and
+    # was cancelled at the 30-minute limit inside part 1. Leg 28 took 11-12
+    # minutes in run 48736637967. No main run after #11127 had finished when
+    # #11144 was planned, so legs 28 and 5 have not yet been measured with
+    # their part. budget-watch (scripts/ci_budget_watch.py) times both only
+    # on main runs where this job runs: scheduled runs, pushes where
+    # tests-main-delta sets full_required, and pushes with
+    # MAIN_PUSH_DELTA_CI_ENABLED=false; on other main pushes the legs are
+    # skipped and not timed. A leg at 22m30s (0.75 of 30 minutes) always
+    # logs a ::warning::CI_BUDGET line. It opens an ai:ci-budget issue for
+    # that leg, even while another leg's issue is in its re-file cooldown
+    # (#11121), but not while any tests-system-python issue is open (all
+    # legs share the base-name marker; logged action=exists), and not below
+    # 27 minutes (0.9) within 7 days of that same leg's closed issue
+    # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
+    # is the trigger to move single modules between the promote-cycle parts, or
+    # to move a part to another measured leg under the #10432, #10628,
+    # #10662, #10703 and #10956 per-leg caps. Leg 14 stays the validation
+    # self-test leg, and no part goes on leg 25.
+    # Since #11155, legs 4, 10, 19 and 23 also run "Orchestrate poll process
+    # offloaded unit tests" after their shard: 1/6 of
+    # tests/test_orchestrate_poll_process.py (167 of 1004 post-fast-fail tests)
+    # moved out of the orchestrate-poll groups, whose slice took 22m45s of 30
+    # minutes in run 48865693539 (group 3). Each leg takes about 42 tests,
+    # estimated at 4-5 minutes (not measured). They run on Python 3.12 like
+    # orchestrate-poll, from "Setup Python 3.12 for offloaded orchestrate poll
+    # tests" (update-environment: false, so PATH keeps /usr/bin/python3's venv).
+    # Since #11181, legs 12, 0 and 24 also run "Prebuilt sandbox image tests",
+    # "Review sandbox image build retry tests" and "Tracking issue comment cap
+    # tests", one step per leg, moved from orchestrate-poll group 2 (23m53s of
+    # its 30 minutes, run 48923888257; slice 23m05s). Every leg had already
+    # taken a moved step, so these share three #10662 legs (12, 0 and 24). In
+    # that run legs 0 and 24 had the most headroom (19m55s and 19m41s) and
+    # leg 12 had 18m05s.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -3169,7 +3195,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
@@ -3798,6 +3824,225 @@ jobs:
             exit 1
           fi
 
+      # Issue #11155 (budget-watch, run 48865693539): orchestrate-poll (3)'s
+      # "Orchestrate poll process unit tests" slice took 22m45s of its 30
+      # minutes, and no group-pinned step was left to move. That step is one
+      # matrix-sliced step, so it cannot move unchanged; instead 1/6 of its
+      # tests (167 of 1004) run here, on legs 4, 10, 19 and 23, which had the
+      # most headroom in that run (18m40s-19m53s of 30 minutes). Estimates
+      # from that one run, not measurements: about 4m45s plus setup per leg,
+      # and about 19m per orchestrate-poll group slice. Job ids, existing job
+      # and step names, matrices and timeout-minutes are unchanged; deleting this step,
+      # the Python 3.12 setup step before it and the offload split in
+      # scripts/ci_poll_test_subsets.py reverts it.
+      # Interpreter: orchestrate-poll and the production poller
+      # (orchestrate_poll.yml) run Python 3.12, so the offloaded tests keep
+      # running on 3.12 here. The setup step below uses update-environment:
+      # false, so it leaves PATH and this job's /usr/bin/python3 venv
+      # (#9233) alone; the offload step puts a 3.12 venv first on PATH for its
+      # own shell only. The "System-Python test shard" step still runs every
+      # poll test on the system Python, as before #11155.
+      - name: Setup Python 3.12 for offloaded orchestrate poll tests
+        id: poll_offload_python
+        if: strategy.job-index == 4 || strategy.job-index == 10 || strategy.job-index == 19 || strategy.job-index == 23
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          update-environment: false
+
+      - name: Orchestrate poll process offloaded unit tests
+        if: strategy.job-index == 4 || strategy.job-index == 10 || strategy.job-index == 19 || strategy.job-index == 23
+        env:
+          CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
+          CI_POLL_OFFLOAD_LEGS: "4 10 19 23"
+          CI_POLL_OFFLOAD_SHARD_INDEX: ${{ strategy.job-index }}
+          CI_POLL_OFFLOAD_PYTHON: ${{ steps.poll_offload_python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          # Issue #11155: the offload subset of tests/test_orchestrate_poll_process.py
+          # (every post-fast-fail test at sorted index i with i % 6 == 5,
+          # scripts/ci_poll_test_subsets.py) runs here instead of in orchestrate-poll.
+          # The legs in CI_POLL_OFFLOAD_LEGS each take the `NR % total == n` share at
+          # their position in that list, then shard it locally exactly as "Orchestrate
+          # poll process unit tests" does; the shard, reap and judge block below is a
+          # copy of that step's. orchestrate-poll's Derive step runs the same script,
+          # so the groups and these legs together run every test exactly once.
+          shards="${CI_POLL_TEST_SHARDS:-4}"
+          if ! [ "${shards}" -ge 1 ] 2>/dev/null; then
+            echo "::warning::CI_POLL_TEST_SHARDS='${shards}' is not a positive integer; falling back to 1 (sequential)."
+            shards=1
+          fi
+
+          # The leg's position in CI_POLL_OFFLOAD_LEGS picks its share. A leg the
+          # step's `if:` runs but the list does not name would drop a share of the
+          # offload subset, so fail instead of falling back.
+          read -r -a offload_leg_list <<< "${CI_POLL_OFFLOAD_LEGS:-}"
+          offload_legs="${#offload_leg_list[@]}"
+          offload_leg=""
+          for offload_leg_position in "${!offload_leg_list[@]}"; do
+            if [ "${offload_leg_list[${offload_leg_position}]}" = "${CI_POLL_OFFLOAD_SHARD_INDEX:-}" ]; then
+              offload_leg="${offload_leg_position}"
+            fi
+          done
+          if [ -z "${offload_leg}" ] || ! [ "${offload_legs}" -ge 1 ] 2>/dev/null; then
+            echo "::error::Invalid orchestrate-poll offload leg '${CI_POLL_OFFLOAD_SHARD_INDEX:-}': not in CI_POLL_OFFLOAD_LEGS='${CI_POLL_OFFLOAD_LEGS:-}'."
+            exit 1
+          fi
+
+          # Run on Python 3.12 like orchestrate-poll (the tests and the scripts
+          # they start call python3 from PATH). The venv is first on PATH for
+          # this step only; fail rather than fall back to the system Python.
+          offload_python="${CI_POLL_OFFLOAD_PYTHON:-}"
+          if [ -z "${offload_python}" ] || [ ! -x "${offload_python}" ]; then
+            echo "::error::Python 3.12 for the offloaded orchestrate-poll tests is missing (CI_POLL_OFFLOAD_PYTHON='${offload_python}')."
+            exit 1
+          fi
+          offload_venv="${RUNNER_TEMP:-/tmp}/poll-offload-python-venv"
+          "${offload_python}" -m venv "${offload_venv}"
+          export PATH="${offload_venv}/bin:${PATH}"
+          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
+          offload_python_version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+          if [ "${offload_python_version}" != "3.12" ]; then
+            echo "::error::Offloaded orchestrate-poll tests need Python 3.12; python3 on PATH is ${offload_python_version}."
+            exit 1
+          fi
+          echo "orchestrate-poll offload python: $(command -v python3) $(python3 --version 2>&1)"
+
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
+
+          awk -v n="${offload_leg}" -v total="${offload_legs}" 'NR % total == n' \
+            /tmp/orchestrate_poll_offload_tests.txt > /tmp/orchestrate_poll_offload_leg_tests.txt
+          if ! [ -s /tmp/orchestrate_poll_offload_leg_tests.txt ]; then
+            echo "::error::orchestrate-poll offload leg ${offload_leg} of ${offload_legs} has no tests."
+            exit 1
+          fi
+          echo "orchestrate-poll offload leg ${offload_leg} of ${offload_legs} (tests-system-python leg ${CI_POLL_OFFLOAD_SHARD_INDEX}): $(wc -l < /tmp/orchestrate_poll_offload_leg_tests.txt | tr -d '[:space:]') tests"
+
+          # Copied from "Orchestrate poll process unit tests" (its comments explain
+          # each check); tests/test_ci_poll_test_sharding.py runs both judges.
+          rm -f /tmp/poll_shard_*.txt /tmp/poll_shard_*.log /tmp/poll_shard_*.rc
+          shard_pids=()
+          for shard in $(seq 0 "$((shards - 1))"); do
+            awk -v n="${shard}" -v total="${shards}" 'NR % total == n' \
+              /tmp/orchestrate_poll_offload_leg_tests.txt > "/tmp/poll_shard_${shard}.txt"
+            [ -s "/tmp/poll_shard_${shard}.txt" ] || continue
+            (
+              mapfile -t shard_tests < "/tmp/poll_shard_${shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py \
+                "${shard_tests[@]}" > "/tmp/poll_shard_${shard}.log" 2>&1
+              echo "$?" > "/tmp/poll_shard_${shard}.rc"
+            ) &
+            shard_pids+=("$!")
+          done
+
+          for shard_pid in "${shard_pids[@]}"; do
+            wait "${shard_pid}" || true
+          done
+
+          shard_failures=0
+          shard_failure_lines=()
+          shard_failure_summaries=()
+          failed_shard_ids=()
+          for shard in $(seq 0 "$((shards - 1))"); do
+            [ -s "/tmp/poll_shard_${shard}.txt" ] || continue
+            if [ ! -f "/tmp/poll_shard_${shard}.log" ]; then
+              echo "::error::orchestrate-poll shard ${shard} produced no log; its tests did not run"
+              shard_failures=$((shard_failures + 1))
+              shard_failure_lines+=("shard ${shard}: no log recorded, its tests did not run")
+              shard_failure_summaries+=("orchestrate-poll shard ${shard} exit none failed tests: no log (tests did not run)")
+              failed_shard_ids+=("${shard}")
+              continue
+            fi
+            echo "::group::orchestrate-poll shard ${shard} ($(wc -l < "/tmp/poll_shard_${shard}.txt" | tr -d '[:space:]') tests)"
+            cat "/tmp/poll_shard_${shard}.log"
+            echo "::endgroup::"
+            shard_rc="$(cat "/tmp/poll_shard_${shard}.rc" 2>/dev/null || echo 1)"
+            case "${shard_rc}" in
+              ''|*[!0-9]*) shard_rc=1 ;;
+            esac
+            if [ "${shard_rc}" -ne 0 ]; then
+              echo "::error::orchestrate-poll shard ${shard} failed (exit ${shard_rc})"
+              mapfile -t shard_fail_lines < <(grep -a -E '^  FAIL  ' "/tmp/poll_shard_${shard}.log" | head -n 20 || true)
+              if [ "${#shard_fail_lines[@]}" -gt 0 ]; then
+                for shard_fail_line in "${shard_fail_lines[@]}"; do
+                  shard_fail_line="${shard_fail_line//%/%25}"
+                  shard_fail_line="${shard_fail_line//$'\r'/%0D}"
+                  shard_fail_line="${shard_fail_line//$'\n'/%0A}"
+                  echo "::error::orchestrate-poll shard ${shard}: ${shard_fail_line#  }"
+                done
+              else
+                echo "::error::orchestrate-poll shard ${shard} had no FAIL line; last log lines follow"
+                while IFS= read -r shard_tail_line || [ -n "${shard_tail_line}" ]; do
+                  echo "orchestrate-poll shard ${shard} | ${shard_tail_line}"
+                done < <(tail -n 20 "/tmp/poll_shard_${shard}.log" || true)
+              fi
+              shard_failures=$((shard_failures + 1))
+              mapfile -t shard_fail_matches < <(grep -a -E '^[[:space:]]*FAIL[[:space:]]' "/tmp/poll_shard_${shard}.log" 2>/dev/null || true)
+              if [ "${#shard_fail_matches[@]}" -eq 0 ]; then
+                mapfile -t shard_fail_matches < <(grep -a -E '^TEST_CASE_EVENT: .*"event":"complete"' "/tmp/poll_shard_${shard}.log" 2>/dev/null | grep -a -F '"status":"fail"' || true)
+              fi
+              if [ "${#shard_fail_matches[@]}" -eq 0 ]; then
+                shard_failure_lines+=("shard ${shard}: exit ${shard_rc}, no FAIL line recorded (runner likely died)")
+              else
+                for shard_fail_match in "${shard_fail_matches[@]}"; do
+                  shard_failure_lines+=("shard ${shard}: ${shard_fail_match#"${shard_fail_match%%[![:space:]]*}"}")
+                done
+              fi
+              shard_failed_names="$(grep -a -E '^  FAIL  [A-Za-z0-9_]+:' "/tmp/poll_shard_${shard}.log" \
+                | sed -E 's/^  FAIL  ([A-Za-z0-9_]+):.*/\1/' | awk '!seen[$0]++' || true)"
+              if [ -z "${shard_failed_names}" ]; then
+                shard_failed_list="no FAIL lines (process failure)"
+              else
+                shard_failed_count="$(printf '%s\n' "${shard_failed_names}" | wc -l | tr -d '[:space:]')"
+                shard_failed_list="$(printf '%s\n' "${shard_failed_names}" | head -n 20 | paste -sd ',' - | sed 's/,/, /g')"
+                if [ "${shard_failed_count}" -gt 20 ]; then
+                  shard_failed_list="${shard_failed_list} (+$((shard_failed_count - 20)) more)"
+                fi
+              fi
+              shard_failure_summaries+=("orchestrate-poll shard ${shard} exit ${shard_rc} failed tests: ${shard_failed_list}")
+              failed_shard_ids+=("${shard}")
+            fi
+          done
+          if [ "${shard_failures}" -ne 0 ]; then
+            echo "orchestrate-poll failed-shard summary (full shard logs are in the groups above):"
+            for failed_shard in "${failed_shard_ids[@]}"; do
+              failed_shard_log="/tmp/poll_shard_${failed_shard}.log"
+              if [ ! -f "${failed_shard_log}" ]; then
+                echo "  shard ${failed_shard}: no log; its tests did not run"
+                continue
+              fi
+              failed_test_names="$({ grep -a -m 10 -E '^  FAIL  [A-Za-z0-9_]+:' "${failed_shard_log}" || true; } \
+                | sed -E 's/^  FAIL  ([A-Za-z0-9_]+):.*/\1/' | tr '\n' ' ')"
+              if [ -n "${failed_test_names// /}" ]; then
+                echo "::error::orchestrate-poll shard ${failed_shard} failing tests: ${failed_test_names% }"
+              fi
+              echo "  shard ${failed_shard}: FAIL lines (first 50):"
+              { grep -a -m 50 -E '^  FAIL  ' "${failed_shard_log}" || true; } | sed 's/^/    | /'
+              echo "  shard ${failed_shard}: last 20 log lines:"
+              tail -n 20 "${failed_shard_log}" | sed 's/^/    | /'
+            done
+            shard_failure_shown=0
+            for shard_failure_line in "${shard_failure_lines[@]}"; do
+              if [ "${shard_failure_shown}" -ge 20 ]; then
+                break
+              fi
+              shard_failure_line="${shard_failure_line//$'\r'/}"
+              shard_failure_line="${shard_failure_line:0:400}"
+              shard_failure_line="${shard_failure_line//\%/%25}"
+              echo "::error::orchestrate-poll failing test: ${shard_failure_line}"
+              shard_failure_shown=$((shard_failure_shown + 1))
+            done
+            if [ "${#shard_failure_lines[@]}" -gt 20 ]; then
+              echo "::error::orchestrate-poll failing test: ... and $(( ${#shard_failure_lines[@]} - 20 )) more (see the shard groups above)"
+            fi
+            for shard_failure_summary in "${shard_failure_summaries[@]}"; do
+              echo "::error::${shard_failure_summary}"
+            done
+            echo "::error::${shard_failures} orchestrate-poll shard(s) failed."
+            exit 1
+          fi
+
       # Moved from tests-promote-stall-and-review, which took 19m08s of its 20
       # minutes on main (run 46245730399, budget-watch issue #10432, re-issued
       # from #10355). The run's step timings could not be read, so the pick is
@@ -4163,6 +4408,8 @@ jobs:
       # is "Tracking issue comment cap tests", which stays in orchestrate-poll
       # group 2, and "the two steps below" in the post-Codex paragraph stay
       # in tests-release-and-log-analysis.
+      # (#11181 later moved "Tracking issue comment cap tests" on to
+      # tests-system-python leg 24.)
       # Moved again from tests-promote-stall-and-review, which took 15m33s of
       # its 20 minutes on main (run 41042353484, budget-watch issue #8466).
       # Picked by test and subprocess counts because the run's step timings
@@ -4795,6 +5042,58 @@ jobs:
             tests/test_codex_isolated_workspace.py tests/test_codex_isolated_exec_docker_e2e.py \
             tests/test_heal_reproduce_docker_e2e.py \
             tests/test_integration_judge_scope_guard.py tests/test_clarify_sandbox_base_image_preseed.py
+
+      # Moved from orchestrate-poll group 2 (23m53s of 30 minutes, run
+      # 48923888257, budget-watch issue #11181) to leg 12. Name and body
+      # unchanged; only the guard changed.
+      - name: Prebuilt sandbox image tests
+        if: strategy.job-index == 12
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sandbox_image.py
+
+      # Moved from orchestrate-poll group 2 (23m53s of 30 minutes, run
+      # 48923888257, budget-watch issue #11181) to leg 0. Name and body
+      # unchanged; only the guard changed.
+      - name: Review sandbox image build retry tests
+        if: strategy.job-index == 0
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_sandbox_build_retry.py
+
+      # Moved from orchestrate-poll group 2 (23m53s of 30 minutes, run
+      # 48923888257, budget-watch issue #11181) to leg 24. Name and body
+      # unchanged; only the guard changed. In the older text below, "this
+      # job" and "group 2" mean orchestrate-poll and its group 2.
+      # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
+      # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
+      # group 2. The run's step timings were not readable, so the pick is an
+      # estimate from test and subprocess counts (about 65 tests and 45
+      # subprocess sites), not timings. This job has the only 30-minute
+      # budget. Group choice: groups 3 and 2 pinned the least load when this
+      # was planned (group 3 only the single-file module step, group 2 four
+      # steps); the three review steps of the same move went to group 3, so
+      # this one and the workflow log analysis step went to group 2. Name and
+      # body unchanged; only the group guard is new. This job also checks out
+      # at depth 1, like the heal job.
+      # In the older text below, "the hooks job" is tests-hooks-and-orchestrator
+      # and "this job" is tests-heal-plan-and-validation.
+      # Moved from tests-hooks-and-orchestrator, which took 15m09s of its 20
+      # minutes on main (run 38508333607, budget-watch issue #7366). Step
+      # timings were not readable when this was planned; these are the hooks
+      # job's heaviest subprocess-driven steps. None needs git history, the
+      # prepared .claude/ live copies or Node, which only the hooks job has.
+      # Three of those six steps (the Claude-engine judges, the validation
+      # harness sandbox and the check-failure triage security tests) moved on
+      # to tests-release-and-log-analysis after this job took 15m19s of its
+      # 20 minutes on main (run 38564033998, budget-watch issue #7383).
+      # The activation verification step moved on to
+      # tests-release-and-log-analysis in #8279.
+      - name: Tracking issue comment cap tests
+        if: strategy.job-index == 24
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tracking_comment_cap.py tests/test_tg_helpers_cleanup.py tests/test_tg_tracking_write_status.py
 
       # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
       # minutes, run 47316818387) to leg 3. Name and body unchanged; only
@@ -5462,6 +5761,296 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_anthropic_relay.py
 
+      # Moved from tests-promote-stall-and-review, which took 16m34s of its 20
+      # minutes on main (run 47935199474, budget-watch issue #10894), 16m23s
+      # of it in "Promote cycle and blocked-verdict unit tests". The whole
+      # step would have put any leg past the 22m30s warning line, so its nine
+      # modules were split into three groups by test function count (169, 180
+      # and 152), not by measured time: that run's step timings were not read.
+      # Part 1 (180 tests) ran once, after leg 24's shard (8m09s in that run,
+      # the most headroom; leg 25 since #11088, below); part 2 (152 tests)
+      # after leg 15's (12m50s). Leg 14 (9m29s in that run) is not used:
+      # since #10884 it runs the ~7.5 minute validation self-test step and
+      # takes no other guarded step.
+      # Leg 29 is not used either: it carries a #10628 step, whose cap is two
+      # guarded steps per leg. Each leg then carries three guarded steps, the
+      # #10662 cap. If budget-watch flags leg 25 or leg 15, read that run's
+      # step timings and move single modules between the three groups. Each
+      # body is the kept step's body with its own module list, a pcm_ variable
+      # prefix, its own /tmp stem and a "part N" label; sharding and failure
+      # handling are unchanged.
+      # This job runs them on /usr/bin/python3 instead of the pinned 3.12.
+      # #11088 moved part 1 again, from leg 24 to leg 25: leg 24 took 28m44s
+      # of its 30 minutes (run 48617668976), the shard step 16m07s and this
+      # step 12m06s, timings read from that run. Leg 25 took 9m29s, the most
+      # headroom in that run; it carries the #10432 force-tick step and the
+      # #10662 conflict-resolve sandbox-only step, so this makes three guarded
+      # steps, the #10662 cap. Leg 30 (10m27s) would have reached about
+      # 22m33s, past the 22m30s warning line. Leg 14 is still the validation
+      # self-test leg. Name and body are unchanged; only the guard changed.
+      # #11121 took part 1 off leg 25, which used 20.5 to 25 of its 30 minutes
+      # on main: 22m07s (run 48736637967), 20m33s (48714765102), 25m01s
+      # (48710358399) and 21m01s (48696137490), 9-11 minutes of it in this
+      # step. PR #10808 added tests to shard 25; its final CI run 48740129328
+      # ran the shard for 906s and was cancelled at the job timeout inside
+      # this step, with no test failure. The whole step on leg 28 (11-12
+      # minutes in run 48736637967) would reach 20-23 minutes, past the 22m30s
+      # warning line, and legs 22, 17, 26, 2 and 6 (also 11-12 minutes) are at
+      # the #10703, #10628, #10662 and #10956 per-leg caps. So the step is
+      # split by module: this step keeps its name and runs
+      # test_apply_analysis_on_main.py and
+      # test_promote_cycle_infra_crash_escape.py (92 test functions) on leg
+      # 28; "Promote cycle unit tests (moved part 3)" below runs the other two
+      # (88) on leg 5. Each half is projected at about 4.5-5.6 minutes, so
+      # leg 28 at about 16.5-17.5 minutes and leg 25 at about 11-14 minutes.
+      # #11144: these projections are not yet measured on main. Leg 5
+      # carries only two light #10432 steps. budget-watch times legs 28 and 5
+      # on the main runs where this job is not skipped and warns at 22m30s;
+      # that warning or its ai:ci-budget issue is the trigger to rebalance.
+      # The job header comment lists when the job is skipped and when the
+      # issue is held back (an open issue for any leg, same-leg cooldown).
+      - name: Promote cycle unit tests (moved part 1)
+        if: strategy.job-index == 28
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_apply_analysis_on_main.py
+            tests/test_promote_cycle_infra_crash_escape.py
+          )
+          rm -f /tmp/promote_cycle_part1_collect.log /tmp/promote_cycle_part1_tests.txt \
+            /tmp/promote_cycle_part1_shard_*.txt /tmp/promote_cycle_part1_shard_*.log /tmp/promote_cycle_part1_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part1_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part1_collect.log; echo "::error::Test collection failed for the promote-cycle part 1 modules."; exit 1; }
+          : > /tmp/promote_cycle_part1_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part1_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part1_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part1_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 1 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 1 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part1_tests.txt > "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part1_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part1_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part1_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part1_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 1 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 1 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part1_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 1 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
+
+      - name: Promote cycle unit tests (moved part 2)
+        if: strategy.job-index == 15
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_auto_release_stable.py
+            tests/test_rollback_stable.py
+          )
+          rm -f /tmp/promote_cycle_part2_collect.log /tmp/promote_cycle_part2_tests.txt \
+            /tmp/promote_cycle_part2_shard_*.txt /tmp/promote_cycle_part2_shard_*.log /tmp/promote_cycle_part2_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part2_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part2_collect.log; echo "::error::Test collection failed for the promote-cycle part 2 modules."; exit 1; }
+          : > /tmp/promote_cycle_part2_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part2_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part2_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part2_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 2 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 2 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part2_tests.txt > "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part2_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part2_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part2_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part2_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 2 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 2 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part2_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 2 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
+
+      # #11121: the other half of "Promote cycle unit tests (moved part 1)",
+      # which ran on leg 25 (see the comment above that step). This step runs
+      # test_orchestrate_poll_promote_cycle.py and
+      # test_promote_candidate_follow.py (88 test functions) once, after leg
+      # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
+      # steps, the #10662 cap; leg 14 is the validation self-test leg. The body
+      # is part 2's body with its own module list, /tmp stem and "part 3" label.
+      # #11144: leg 5 with this step has not yet been measured on main;
+      # budget-watch warns at 22m30s for leg 5 when this job runs, and that
+      # warning or its ai:ci-budget issue (held back in the cases the job
+      # header comment lists) is the trigger to move a module or this part.
+      - name: Promote cycle unit tests (moved part 3)
+        if: strategy.job-index == 5
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_orchestrate_poll_promote_cycle.py
+            tests/test_promote_candidate_follow.py
+          )
+          rm -f /tmp/promote_cycle_part3_collect.log /tmp/promote_cycle_part3_tests.txt \
+            /tmp/promote_cycle_part3_shard_*.txt /tmp/promote_cycle_part3_shard_*.log /tmp/promote_cycle_part3_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part3_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part3_collect.log; echo "::error::Test collection failed for the promote-cycle part 3 modules."; exit 1; }
+          : > /tmp/promote_cycle_part3_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part3_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part3_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part3_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 3 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 3 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part3_tests.txt > "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part3_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part3_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part3_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 3 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 3 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part3_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 3 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
+
       # Moved from orchestrate-poll group 4 to tests-system-python in #10956.
       # orchestrate-poll (4) took 27m06s of its 30 minutes (run 48049661388).
       # That run's step timings were read: poll slice 22m16s, the unblock
@@ -5663,11 +6252,13 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # Issue #10927 (§26 "Bound fan-out"): at most 2 of the 3 legs at once.
+      max-parallel: 2
       matrix:
         sandbox-family: [clarify, review, codex-isolated-codex]
     permissions:
@@ -5964,7 +6555,11 @@ jobs:
     # limit on main (14m21s, 15m18s), and this work needs `actions: read` and
     # the full history. Skipped in every other run (`lint` accepts that skip),
     # and with MAIN_PUSH_DELTA_CI_ENABLED=false.
-    if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
+    # Issue #10927: a push to an orchestrator/project-* branch runs it too,
+    # against that branch's own push runs (CI_MAIN_DELTA_BRANCH is the pushed
+    # branch), unless INTEGRATION_PUSH_DELTA_CI_ENABLED=false. A first push, a
+    # rebuilt branch (base_not_ancestor) or a red base runs the full suite.
+    if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
@@ -6019,7 +6614,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_MAIN_DELTA_REPOSITORY: ${{ github.repository }}
           CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
-          CI_MAIN_DELTA_BRANCH: main
+          # Issue #10927: a push to an orchestrator/project-* branch reads
+          # that branch's own runs; PR mode reads no runs.
+          CI_MAIN_DELTA_BRANCH: ${{ github.event_name == 'push' && github.ref_name || 'main' }}
           # PR delta final CI (Q12 A): the checkout is refs/pull/<n>/merge;
           # select diffs its base parent against it and requires its second
           # parent to be the head this run certifies (github.sha).
@@ -6142,6 +6739,13 @@ jobs:
           CI_BUDGET_JOB_WARN_RATIO: ${{ vars.CI_BUDGET_JOB_WARN_RATIO || '0.75' }}
           CI_BUDGET_REFILE_COOLDOWN_DAYS: ${{ vars.CI_BUDGET_REFILE_COOLDOWN_DAYS || '7' }}
           CI_BUDGET_REFILE_URGENT_RATIO: ${{ vars.CI_BUDGET_REFILE_URGENT_RATIO || '0.9' }}
+          # Issue #10927: once a day (the scheduled run created in the 6 hours
+          # from CI_RUNNER_LOAD_REPORT_HOUR_UTC) log one CI_RUNNER_LOAD line:
+          # queued and in-progress runs now, and the longest runner wait of
+          # the merge-lease holders' final-CI runs in the last 24 hours.
+          CI_RUNNER_LOAD_ENABLED: ${{ vars.CI_RUNNER_LOAD_ENABLED || 'true' }}
+          CI_RUNNER_LOAD_REPORT_HOUR_UTC: ${{ vars.CI_RUNNER_LOAD_REPORT_HOUR_UTC || '4' }}
+          CI_RUNNER_LOAD_WARN_WAIT_MINUTES: ${{ vars.CI_RUNNER_LOAD_WARN_WAIT_MINUTES || '60' }}
         run: |
           set -uo pipefail
           python3 -m pip install --quiet pyyaml || true
@@ -6237,7 +6841,7 @@ jobs:
           # #10156). Then the gated jobs' `skipped` counts like `success` only
           # when tests-main-delta succeeded with full_required exactly "false";
           # in every other run tests-main-delta's `skipped` is accepted instead.
-          CI_MAIN_DELTA_REQUESTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true') }}
+          CI_MAIN_DELTA_REQUESTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true') }}
           CI_MAIN_DELTA_JOB: tests-main-delta
           # Issue #10316: must succeed when tests-main-delta's held selection
           # has shard_count 2-8; its skip is accepted in every other case.
@@ -6349,7 +6953,7 @@ jobs:
           # Run kind on main (issue #10156): `delta` for a push run whose
           # tests-main-delta selection held, `full` for a scheduled run or a
           # push run that ran the full suite; empty everywhere else.
-          CI_FINAL_STATUS_RUN_KIND: ${{ ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true')) && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}
+          CI_FINAL_STATUS_RUN_KIND: ${{ ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')) || (startsWith(github.ref, 'refs/heads/orchestrator/project-') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true')) && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}
           CI_FINAL_STATUS_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED: ${{ vars.CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED || 'true' }}
         run: bash .ci-final-status/scripts/ci_final_status.sh
@@ -6397,6 +7001,9 @@ jobs:
           # A failed sync-quick run gets the full suite instead of a hand-back.
           # A failed delta run (Q12 A) gets the full suite the same way.
           FINAL_CI_FAILED_SYNC_QUICK: ${{ inputs.sync_quick == 'true' || inputs.pr_delta == 'true' }}
+          # A failed delta run whose failing tests are all the PR's own goes back to review, not to a full run (issue #10916).
+          FINAL_CI_FAILED_PR_DELTA: ${{ inputs.pr_delta == 'true' && inputs.sync_quick != 'true' }}
+          FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED: ${{ vars.FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED || 'true' }}
           # Infra failures are left to the sweep's failed-jobs re-run
           # (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1); the
           # classifier switches match the sweep's step.

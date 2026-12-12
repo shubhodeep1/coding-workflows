@@ -12731,6 +12731,9 @@ PY
 # existing conflict-resolution pipeline has a concrete PR to target.
 # Prints the PR number on stdout, empty string on failure.
 # Also updates final_merge_pr in state when a new PR is created.
+# Returns 0 with a PR number, 1 on failure, and 2 (empty stdout) when no PR
+# was created because the tracking issue is closed (issue #10865), so
+# callers can tell that intentional skip apart from a create failure.
 ensure_eager_final_pr() {
   local integration_branch="$1"
   local default_branch="$2"
@@ -12760,6 +12763,38 @@ ensure_eager_final_pr() {
     --jq '.[0].number // empty' 2>/dev/null || true)"
 
   if [ -z "${discovered}" ]; then
+    # Issue #10865: the tick's tracking-issue listing is read at tick start
+    # and can be stale by the time we get here. A project closed mid-tick
+    # (tele-funtoken-msg-scoring#5811, closed 14:00:02; run 47834226313
+    # then opened PR #6124 at 14:03:51) must not get a new final PR that no
+    # later tick will ever process. Re-read the tracking issue state, only
+    # on this create path: one issue read (through gh_retry's usual
+    # retries) per call that would create a PR; the reuse/discovery paths
+    # above add no call. A confirmed closure is kept for the rest of this
+    # poller process in a memo file keyed by run, process and tracking
+    # issue (callers run this helper in a command substitution, so a shell
+    # variable would not survive), so later create-path calls in the same
+    # tick skip with no read and cannot fall open on a failed second read.
+    # Fail-open like judge_tracking_issue_closed_skip (#8953): a read error
+    # or non-JSON reply creates the PR as before. Returns 2 on this skip.
+    if [[ "${TRACKING_NUM:-}" =~ ^[1-9][0-9]*$ ]]; then
+      local eager_tracking_json="" eager_tracking_state=""
+      local eager_tracking_memo="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/eager_final_pr_tracking_closed.${GITHUB_RUN_ID:-0}.$$.${TRACKING_NUM}"
+      if [ -f "${eager_tracking_memo}" ] && [ ! -L "${eager_tracking_memo}" ]; then
+        eager_tracking_state="closed"
+      else
+        eager_tracking_json="$(get_issue_state_labels_json "${TRACKING_NUM}" 2>/dev/null || true)"
+        eager_tracking_state="$(printf '%s' "${eager_tracking_json}" | jq -r '.state // ""' 2>/dev/null || true)"
+        if [ "${eager_tracking_state}" = "closed" ] && [ ! -L "${eager_tracking_memo}" ]; then
+          { : > "${eager_tracking_memo}"; } 2>/dev/null || true
+        fi
+      fi
+      if [ "${eager_tracking_state}" = "closed" ]; then
+        echo "EAGER_FINAL_PR_SKIPPED tracking_issue=${TRACKING_NUM} reason=tracking_closed" >&2
+        echo ""
+        return 2
+      fi
+    fi
     local pr_url
     mapfile -t _engine_label_args < <(engine_label_create_args)
     pr_url="$(gh_retry gh pr create "${_engine_label_args[@]}" \
@@ -16044,8 +16079,14 @@ heal_integration_branch_conflict() {
 
   ensure_integration_conflict_state_fields
 
-  local final_pr
-  final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}" || true)"
+  local final_pr _heal_eager_final_pr_rc=0
+  final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _heal_eager_final_pr_rc=$?
+  if [ "${_heal_eager_final_pr_rc}" -eq 2 ]; then
+    # Issue #10865: the tracking issue was closed after this tick listed it
+    # and no final PR was created on purpose. Not a heal failure: no warning
+    # and no integration_sync conflict state for a closed project.
+    return 0
+  fi
   if [ -z "${final_pr}" ]; then
     echo "::warning::heal_integration_branch_conflict could not obtain a final PR for ${integration_branch}." >&2
     jq --arg err "${error_msg}" \
@@ -17410,7 +17451,15 @@ finalize_integration_merge_if_needed() {
 	fi
 
   if [ -z "${final_pr}" ] || [ "${final_pr}" = "null" ]; then
-    final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")"
+    local _eager_final_pr_rc=0
+    final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _eager_final_pr_rc=$?
+    if [ "${_eager_final_pr_rc}" -eq 2 ]; then
+      # Issue #10865: the tracking issue was closed after this tick listed
+      # it, so no final PR was created on purpose. Not a failed attempt: no
+      # final_merge_error, no "could not start" comment, no retry budget.
+      FINAL_MERGE_BUDGET_ELIGIBLE="0"
+      return 1
+    fi
   fi
 
   if [ -z "${final_pr}" ]; then
@@ -23037,13 +23086,50 @@ _standalone_state_trusted_login() {
   printf '%s' "${UNBLOCK_TRUSTED_LOGIN:-}"
 }
 
+# #10343: off switch; unset/empty/true on, false off, other off with warning.
+# When on, a state comment counts only in the exact shape
+# write_standalone_state_json posts: the first line is exactly
+# STANDALONE_STATE_MARKER_OPEN and the last non-empty line is exactly
+# STANDALONE_STATE_MARKER_CLOSE (a trailing \r per line is tolerated). A
+# pipeline comment (plan, journal) that quotes the marker mid-line is then
+# never selected, never PATCHed and never enrolls an issue. When off, the
+# pre-#10343 substring match runs. The warning goes to stderr because the
+# extractors run inside $(...) and their stdout is the selected id or JSON.
+_standalone_state_exact_shape_selector_enabled() {
+  # Lowercase the whole value in place: a $(...) round-trip would strip
+  # trailing newlines and hide an invalid value from the check below.
+  local _sses_value="${STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED-true}"
+  _sses_value="${_sses_value,,}"
+  case "${_sses_value}" in
+    ""|true) return 0 ;;
+    false) return 1 ;;
+  esac
+  # Warn once per shell: the enrollment check calls this in the parent shell
+  # before the extractors' $(...) subshells, which inherit the marker.
+  if [ -z "${_STANDALONE_STATE_EXACT_SHAPE_WARNED:-}" ]; then
+    echo "::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED is not true or false; exact-shape state selector is off" >&2
+    _STANDALONE_STATE_EXACT_SHAPE_WARNED=1
+  fi
+  return 1
+}
+# #10343: evaluate once in the parent shell at load so an invalid value warns
+# once per run; every later $(...) extractor call inherits the marker.
+_standalone_state_exact_shape_selector_enabled || true
+
 _extract_standalone_state_comment_id_from_comments() {
   local comments_json="$1"
   local _std_state_login
   _std_state_login="$(_standalone_state_trusted_login)"
   [ -n "${_std_state_login}" ] || return 0
+  # #10343: exact-shape predicate; keep identical to
+  # _extract_standalone_state_json_from_comments so the id and JSON come from
+  # the same comment.
+  local _std_exact="false"
+  if _standalone_state_exact_shape_selector_enabled; then
+    _std_exact="true"
+  fi
   printf '%s' "${comments_json:-[]}" \
-    | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") | contains($marker)))] | max_by(.created_at // "") | .id // ""' \
+    | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg close "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_exact}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") as $b | if $exact == "true" then (($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $marker) and (([$l[] | select(length > 0)] | last) == $close)) else ($b | contains($marker)) end))] | max_by(.created_at // "") | .id // ""' \
     2>/dev/null || true
 }
 
@@ -23056,8 +23142,15 @@ _extract_standalone_state_json_from_comments() {
   _std_state_login="$(_standalone_state_trusted_login)"
   state_raw=""
   if [ -n "${_std_state_login}" ]; then
+    # #10343: this predicate must stay identical to the one in
+    # _extract_standalone_state_comment_id_from_comments, so the selected id
+    # and the selected JSON always come from the same comment.
+    local _std_exact="false"
+    if _standalone_state_exact_shape_selector_enabled; then
+      _std_exact="true"
+    fi
     state_raw="$(printf '%s' "${comments_json:-[]}" \
-      | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") | contains($marker)))] | max_by(.created_at // "") | .body // ""' \
+      | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg close "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_exact}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") as $b | if $exact == "true" then (($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $marker) and (([$l[] | select(length > 0)] | last) == $close)) else ($b | contains($marker)) end))] | max_by(.created_at // "") | .body // ""' \
       2>/dev/null || echo "")"
   fi
 
@@ -23066,6 +23159,12 @@ _extract_standalone_state_json_from_comments() {
     return
   fi
 
+  # #10343: the exact-shape selector tolerates a trailing \r per line, so
+  # strip CRs before the anchored sed range or a selected CRLF state comment
+  # would read back as the default state. Flag off: unchanged extraction.
+  if [ "${_std_exact:-false}" = "true" ]; then
+    state_raw="$(printf '%s' "${state_raw}" | tr -d '\r')"
+  fi
   local extracted
   extracted="$(printf '%s' "${state_raw}" | sed -n "/^${STANDALONE_STATE_MARKER_OPEN}$/,/^${STANDALONE_STATE_MARKER_CLOSE}$/p" | sed '1d;$d')"
   if [ -z "${extracted}" ]; then
@@ -30994,6 +31093,9 @@ VALIDATION_HARNESS_HOLD_UNBLOCK_SKIP_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/unbloc
 # PROJECT_STATUS. Project/issue items need no extra API call; other items
 # require at most one pulls/<n> GET per pending request per tick to verify a
 # same-repository ai/issue-<n> head whose issue is in the project state.
+# A request whose line 0 ends ` owner_pr=<p> -->` (#10877: a check-triage
+# issue's fix-up routed to the project its PR merged into) reads pulls/<p>
+# instead of pulls/<n>, under the same base/head/member checks.
 # Membership for both issue and PR items uses already-fetched, author-filtered
 # tracking comments, never the potentially forged working STATE_FILE.
 # Definitive rejections are recorded so they are not read again. No batched
@@ -31003,6 +31105,7 @@ handle_unblock_judge_project_hooks() {
   local login requests count idx request req_item req_id req_title req_body full_body wave_idx new_url new_num
   local req_reissue filed_num reissue_retarget repair_resume
   local binding_pr_json binding_head_issue binding_reason binding_trusted_state_json="" binding_trusted_state_status="unset"
+  local req_owner_pr binding_pr_num
   local close_reason close_marker close_stop
   local -a unblock_fixup_security_label_args=()
   if has_label "${TRACKING_LABELS}" "ai:unblock-closed"; then
@@ -31070,8 +31173,9 @@ handle_unblock_judge_project_hooks() {
     [.[]? | select((.user.login // "") == $login) | . as $comment
       | (.body // "" | split("\n") | map(rtrimstr("\r"))) as $lines
       | select(($lines[0] // "") | startswith("<!-- ai:unblock-fixup-request:v1 "))
-      | (($lines[0] | capture("^<!-- ai:unblock-fixup-request:v1 item=(?<item>[1-9][0-9]*) id=(?<id>unblock-[0-9]+-r[0-9]+) -->$")?) // {}) as $m
-      | {comment_id: $comment.id, item: $m.item, id: $m.id,
+      | (($lines[0] | capture(" owner_pr=(?<owner_pr>[1-9][0-9]*) -->$")?) // {}) as $o
+      | (($lines[0] | sub(" owner_pr=[1-9][0-9]* -->$"; " -->") | capture("^<!-- ai:unblock-fixup-request:v1 item=(?<item>[1-9][0-9]*) id=(?<id>unblock-[0-9]+-r[0-9]+) -->$")?) // {}) as $m
+      | {comment_id: $comment.id, item: $m.item, id: $m.id, owner_pr: (if $m.item then $o.owner_pr else null end),
          title: (($lines[1] // "") | sub("^###\\s*"; "")),
          body: ($lines[2:] | join("\n"))}]' 2>/dev/null)"; then
     echo "UNBLOCK_PROJECT tracking_issue=${TRACKING_NUM} action=fixup outcome=request_parse_failed"
@@ -31084,7 +31188,12 @@ handle_unblock_judge_project_hooks() {
     req_id="$(jq -r '.id // ""' <<< "${request}" 2>/dev/null || true)"
     req_title="$(jq -r '.title // ""' <<< "${request}" 2>/dev/null || true)"
     req_body="$(jq -r '.body // ""' <<< "${request}" 2>/dev/null || true)"
-    if [[ ! "${req_item}" =~ ^[1-9][0-9]*$ ]] || [ -z "${req_id}" ]; then
+    # #10877: a check-triage issue's fix-up names its owning PR on line 0
+    # (written by unblock_actions.py, never model text); binding below reads
+    # that PR instead of the item.
+    req_owner_pr="$(jq -r '.owner_pr // ""' <<< "${request}" 2>/dev/null || true)"
+    if [[ ! "${req_item}" =~ ^[1-9][0-9]*$ ]] || [ -z "${req_id}" ] \
+      || { [ -n "${req_owner_pr}" ] && [[ ! "${req_owner_pr}" =~ ^[1-9][0-9]*$ ]]; }; then
       echo "UNBLOCK_PROJECT tracking_issue=${TRACKING_NUM} action=fixup comment=$(jq -r 'if (.comment_id | type) == "number" then .comment_id else "unknown" end' <<< "${request}") outcome=invalid_request"
       continue
     fi
@@ -31159,13 +31268,14 @@ handle_unblock_judge_project_hooks() {
     fi
     if [ "${req_item}" != "${TRACKING_NUM}" ] \
       && ! jq -e --argjson issue "${req_item}" 'any((.issue_number_map // {})[]; . == $issue) or any(.waves[]?.issues[]?; .github_issue == $issue) or any(.security_pass_active_fix_issues[]?; . == $issue) or any(.validation_active_fix_issues[]?; . == $issue)' <<< "${binding_trusted_state_json}" >/dev/null 2>&1; then
-      binding_pr_json="$(_fetch_pr_json "${req_item}")"
+      binding_pr_num="${req_owner_pr:-${req_item}}"
+      binding_pr_json="$(_fetch_pr_json "${binding_pr_num}")"
       if ! jq -e '.number | type == "number"' <<< "${binding_pr_json}" >/dev/null 2>&1; then
         echo "UNBLOCK_PROJECT tracking_issue=${TRACKING_NUM} action=fixup id=${req_id} item=${req_item} outcome=binding_unavailable reason=pr_read"
         continue
       fi
       binding_reason=""
-      if ! jq -e --argjson issue "${req_item}" --arg base "orchestrator/project-${TRACKING_NUM}" \
+      if ! jq -e --argjson issue "${binding_pr_num}" --arg base "orchestrator/project-${TRACKING_NUM}" \
         --argjson trusted_state "${binding_trusted_state_json}" \
         '.number == $issue and .base.ref == $base and .base.ref == ($trusted_state.integration_branch // "")' <<< "${binding_pr_json}" >/dev/null 2>&1; then
         binding_reason="base"
@@ -33553,6 +33663,7 @@ run_standalone_stall_recovery() {
   local _std_marker_trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
   local _std_issue_author_trusted="false"
   local _std_marker_any=0
+  local _std_marker_untrusted=0
   # #10835 heal release-wait backstop result for the current candidate.
   local _std_heal_release_wait="false"
   local _std_heal_release_marker=""
@@ -33615,20 +33726,87 @@ run_standalone_stall_recovery() {
     if _security_audit_tracker_stall_guard "${issue_num}" "${labels_json}" "${pipeline_labels}"; then
       continue
     fi
-    has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[] | select($wanted | index(.))] | length')"
+    # #10343: the state marker counts only in the exact shape the writer
+    # posts (see _standalone_state_exact_shape_selector_enabled); with the
+    # flag off the pre-#10343 substring match runs.
+    local _std_marker_exact="false"
+    if _standalone_state_exact_shape_selector_enabled; then
+      _std_marker_exact="true"
+    fi
+    if [ "${_std_marker_exact}" = "true" ]; then
+      # #10343: count only labels that are in pipeline_labels. The legacy
+      # filter's `$wanted | index(.)` searches $wanted for itself (always 0,
+      # truthy), so any label (e.g. `bug`) skipped the enrollment gate below
+      # for an issue the marker search returned because a comment quoted the
+      # marker. Labels may be names or {name} objects; a jq failure counts 0
+      # (fail closed: the issue then needs a trusted marker to enroll).
+      has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[]? | (if type == "object" then .name else . end) as $n | select($n != null and ($wanted | any(. == $n)))] | length' 2>/dev/null || echo 0)"
+      [[ "${has_pipeline_label}" =~ ^[0-9]+$ ]] || has_pipeline_label=0
+    else
+      has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[] | select($wanted | index(.))] | length')"
+    fi
     # Security (#10337): any commenter can post an enrollment marker, so a
     # comment enrolls the issue only when it is trusted: the state marker must
     # come from the pipeline login (the same filter the #9718 state parsers
     # use; an empty login trusts none), and the clarification marker from the
     # pipeline login or an OWNER/MEMBER/COLLABORATOR author.
-    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" '[.[] | select(
-        (((.body // "") | contains("<!-- AI_STANDALONE_STALL_STATE_V1"))
+    local _std_marker_jq='[.[] | select(
+        (((.body // "") as $b | if $exact == "true" then (($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $smarker) and (([$l[] | select(length > 0)] | last) == $sclose)) else ($b | contains($smarker)) end)
           and ($login != "") and ((.user.login // "") == $login))
         or (((.body // "") | contains("<!-- ai:clarification-questions -->"))
           and ((($login != "") and ((.user.login // "") == $login))
             or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-      )] | length' 2>/dev/null || echo 0)"
+      )] | length'
+    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "${_std_marker_exact}" "${_std_marker_jq}" 2>/dev/null || echo 0)"
     [[ "${has_marker}" =~ ^[0-9]+$ ]] || has_marker=0
+    # #10343: with only pipeline labels counting, a marker-search candidate
+    # with a non-pipeline label (e.g. `bug`) relies on its trusted marker,
+    # which can sit outside the batch's comments(last: 100) window. Before
+    # skipping, read the complete history once with the existing
+    # _security_dependency_complete_comments helper (no API call when the
+    # cached window is complete or under 100 comments) and re-apply the same
+    # trust + exact-shape filter. API audit (§14): the candidate batch is the
+    # only earlier comment read and cannot prove a marker absent beyond 100
+    # comments. A failed read keeps the skip (fail closed). Flag off: unchanged.
+    # For a fully unlabeled issue the re-check counts only the trusted
+    # exact-shape STATE marker: an old clarification marker beyond the window
+    # keeps its pre-#10343 outcome (skip). An issue carrying any label (e.g.
+    # `bug`) passed the gate before #10343 (the legacy label filter counted
+    # every label), so its re-check uses the same combined trusted filter as
+    # the window check and an old trusted clarification marker still enrolls
+    # it. The state-only filter needs the pipeline login, so an unlabeled issue
+    # skips the read when the login is empty (it could only count 0). The full
+    # history replaces comments_json only when it enrolls the issue, so the
+    # skip log below still reads the cached window as before.
+    local _std_marker_any_label=0
+    if [ "${_std_marker_exact}" = "true" ]; then
+      _std_marker_any_label="$(echo "${labels_json}" | jq -r '[.[]? | select(. != null)] | length' 2>/dev/null || echo 0)"
+      [[ "${_std_marker_any_label}" =~ ^[0-9]+$ ]] || _std_marker_any_label=0
+    fi
+    if [ "${_std_marker_exact}" = "true" ] && [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ] \
+      && [ "${_standalone_staged_support_cache_available}" != "complete" ] \
+      && [ "${_standalone_staged_support_comments_unavailable}" != "true" ] \
+      && { [ "${_std_marker_any_label}" -gt 0 ] || [ -n "${_std_marker_trusted_login}" ]; }; then
+      local _std_marker_full_comments=""
+      local _std_marker_full_count=0
+      local _std_state_marker_only_jq='[.[] | select(((.body // "") as $b | ($b | split("\n") | map(rtrimstr("\r"))) as $l | ($l[0] == $smarker) and (([$l[] | select(length > 0)] | last) == $sclose))
+          and ($login != "") and ((.user.login // "") == $login))] | length'
+      local _std_marker_recheck_jq="${_std_state_marker_only_jq}"
+      if [ "${_std_marker_any_label}" -gt 0 ]; then
+        _std_marker_recheck_jq="${_std_marker_jq}"
+      fi
+      if _std_marker_full_comments="$(_security_dependency_complete_comments "${issue_num}" "${comments_json}" "${_standalone_staged_support_cache_available}")"; then
+        _std_marker_full_count="$(echo "${_std_marker_full_comments}" | jq -r --arg login "${_std_marker_trusted_login}" --arg smarker "${STANDALONE_STATE_MARKER_OPEN}" --arg sclose "${STANDALONE_STATE_MARKER_CLOSE}" --arg exact "true" "${_std_marker_recheck_jq}" 2>/dev/null || echo 0)"
+        [[ "${_std_marker_full_count}" =~ ^[0-9]+$ ]] || _std_marker_full_count=0
+        if [ "${_std_marker_full_count}" -gt 0 ]; then
+          comments_json="${_std_marker_full_comments}"
+          _standalone_staged_support_cache_available="complete"
+          has_marker="${_std_marker_full_count}"
+        fi
+      else
+        echo "::warning::[standalone-stall] complete comment history unavailable for issue #${issue_num}; enrollment check uses the cached window." >&2
+      fi
+    fi
 
     # Issue #10739: a marker-search hit whose comments could not be read is
     # unproven either way, so the dead-review pass holds the PRs closing it
@@ -33643,7 +33821,14 @@ run_standalone_stall_recovery() {
     if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then
       _std_marker_any="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length' 2>/dev/null || echo 0)"
       if [[ "${_std_marker_any}" =~ ^[0-9]+$ ]] && [ "${_std_marker_any}" -gt 0 ]; then
-        echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
+        # #10343: a pipeline-login comment that only quotes the state marker
+        # (not the exact writer shape) is not a forgery; log it apart.
+        _std_marker_untrusted="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" '[.[] | select(((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->")) and (($login == "") or ((.user.login // "") != $login)))] | length' 2>/dev/null || echo 1)"
+        if [ "${_std_marker_exact}" = "true" ] && [ "${_std_marker_untrusted}" = "0" ]; then
+          echo "STALL_SKIP issue=${issue_num} reason=marker_not_exact_shape action=none"
+        else
+          echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
+        fi
       fi
       continue
     fi
@@ -33755,7 +33940,10 @@ ${_security_dependency_release_marker}" >/dev/null; then
     elif [ "${_security_dependency_status}" = "ready" ]; then
       # An unavailable or full comment window cannot prove the release
       # marker absent. Fetch complete history only on that rare path.
-      if [ "${_standalone_staged_support_cache_available}" != "true" ] || [ "$(printf '%s' "${comments_json}" | jq 'length' 2>/dev/null || echo 100)" -ge 100 ]; then
+      # #10343: "complete" already holds the full history (a paginated read
+      # earlier this tick); do not read it a second time.
+      if [ "${_standalone_staged_support_cache_available}" != "complete" ] \
+        && { [ "${_standalone_staged_support_cache_available}" != "true" ] || [ "$(printf '%s' "${comments_json}" | jq 'length' 2>/dev/null || echo 100)" -ge 100 ]; }; then
         if ! comments_json="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments?per_page=100" 2>/dev/null | jq -s 'add // []' 2>/dev/null)"; then
           echo "STALL_SKIP issue=${issue_num} reason=security_dependency_comments_unavailable action=none"
           continue
@@ -33820,7 +34008,10 @@ ${_security_dependency_release_marker}" >/dev/null; then
           continue
         fi
         _pr_dependency_comments_complete="false"
-        if [ "${_standalone_staged_support_cache_available}" = "true" ] && [ "$(printf '%s' "${comments_json}" | jq 'length' 2>/dev/null || echo 100)" -lt 100 ]; then
+        if [ "${_standalone_staged_support_cache_available}" = "complete" ]; then
+          # #10343: already the full history from a paginated read this tick.
+          _pr_dependency_comments_complete="true"
+        elif [ "${_standalone_staged_support_cache_available}" = "true" ] && [ "$(printf '%s' "${comments_json}" | jq 'length' 2>/dev/null || echo 100)" -lt 100 ]; then
           _pr_dependency_comments_complete="true"
         fi
         if [ "${_pr_dependency_comments_complete}" != "true" ]; then

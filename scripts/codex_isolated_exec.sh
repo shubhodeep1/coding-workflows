@@ -80,6 +80,13 @@
 #       CODEX_ISOLATED_GIT_BASE_REF (default empty) names a ref or commit in
 #       the work directory's repository; the sandbox git then also has its
 #       filtered tree as branch `isolated-base`, the parent of HEAD.
+#       CODEX_ISOLATED_DOTFILE_SCOPE_FILE (default empty: no exception) names
+#       a host file listing the run's files_touched scope, and
+#       CODEX_PROJECT_DOTFILE_WRITE_ENABLED (default `true`) switches the
+#       exception on (#10863): an exact in-scope `.npmrc` enters the workspace
+#       copy and is written back only while its content passes the
+#       deny-by-default check in codex_isolated_workspace.py. Both are read
+#       on the host only and never passed into the container.
 #       CODEX_ISOLATED_STATIC_CONTEXT_FILES (default empty; issue #8262) is a
 #       newline-separated list of trusted host files, each named
 #       agents_canonical.md or agents.rendered.md, copied for every run to

@@ -71,6 +71,7 @@ env:
   WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
+  ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
 
 jobs:
   derive_check_name_key:
@@ -301,6 +302,7 @@ jobs:
       # tg_helpers.sh, so scripts/check_failure_triage.sh and the
       # failure-notify step below both go quiet.
       ALERT_MSG_LEVEL: ${{ needs.derive_check_name_key.outputs.smoke_pr == 'true' && 'SILENT' || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+      ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
     steps:
       - name: Log trigger context
         env:
@@ -1085,9 +1087,33 @@ jobs:
             type tg_send_msg >/dev/null 2>&1 && tg_send_msg "${notification}"$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
           elif [[ "${ALERT_MSG_LEVEL:-WARNING}" != [sS][iI][lL][eE][nN][tT] ]] && [ -n "${TG_BOT_SECRET:-}" ] && [ -n "${TG_ADMIN_CHAT_ID:-${TG_CHAT_ID:-}}" ]; then
             # No PR-checkout helper may run when trusted support staging failed.
-            curl -fsS -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-              -d "chat_id=${TG_ADMIN_CHAT_ID:-${TG_CHAT_ID:-}}" -d 'disable_web_page_preview=true' \
-              --data-urlencode "text=CRITICAL: ${notification}"$'\n'"Run: ${RUN_URL}" >/dev/null 2>&1 || true
+            # Alert relay (Phase 2): try ALERT_RELAY_URL first (https only; "off"
+            # sends direct), 5 s timeout. A reply with X-Alert-Relay: 1 is final;
+            # otherwise the direct api.telegram.org call below runs unchanged.
+            tg_relay_done=false
+            tg_relay_code=""
+            tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+            tg_relay_url="${tg_relay_url%/}"
+            if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+              tg_relay_run=(-H "X-Alert-Level: CRITICAL")
+              [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_run+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+              if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+                tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+              fi
+              tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+                "${tg_relay_run[@]}" \
+                -d "chat_id=${TG_ADMIN_CHAT_ID:-${TG_CHAT_ID:-}}" -d 'disable_web_page_preview=true' \
+                --data-urlencode "text=CRITICAL: ${notification}"$'\n'"Run: ${RUN_URL}" 2>/dev/null)" || true
+              if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+                tg_relay_done=true
+              fi
+              rm -f "${tg_relay_hdr}"
+            fi
+            if [ "${tg_relay_done}" != "true" ]; then
+              curl -fsS -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+                -d "chat_id=${TG_ADMIN_CHAT_ID:-${TG_CHAT_ID:-}}" -d 'disable_web_page_preview=true' \
+                --data-urlencode "text=CRITICAL: ${notification}"$'\n'"Run: ${RUN_URL}" >/dev/null 2>&1 || true
+            fi
           fi
 
       - name: Upload web egress records

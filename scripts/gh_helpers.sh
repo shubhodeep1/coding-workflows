@@ -2646,12 +2646,36 @@ _gh_ratelimit_tg_alert()
 <!-- gh_rl_ts:${_now} -->"
 
 	# --- Send the alert message ---
-	local _send_resp _new_msg_id
+	# Alert relay (Phase 2): sendMessage only tries ALERT_RELAY_URL first
+	# (https only; "off" sends direct) with a 5 s timeout. A reply carrying
+	# X-Alert-Relay: 1 is final (checked whatever curl's exit status, so a body
+	# cut off after the headers is not resent); anything else falls back to the direct call
+	# below. getChat, pin and delete stay direct. Never logs the URL/token.
+	local _send_resp _new_msg_id _rl_relay_done=false _rl_relay_url _rl_relay_hdr
+	_rl_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+	_rl_relay_url="${_rl_relay_url%/}"
+	if [[ "${_rl_relay_url}" == https://* ]] && _rl_relay_hdr="$(mktemp 2>/dev/null)"; then
+		local -a _rl_relay_hdrs=(-H "X-Alert-Level: WARNING")
+		[ -z "${GITHUB_REPOSITORY:-}" ] || _rl_relay_hdrs+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+		[ -z "${_run_url}" ] || _rl_relay_hdrs+=(-H "X-Alert-Run-Url: ${_run_url}")
+		_send_resp=$(curl -s --max-time 5 -D "${_rl_relay_hdr}" -X POST \
+			"${_rl_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+			"${_rl_relay_hdrs[@]}" \
+			-d "chat_id=${_chat_id}" \
+			-d "disable_web_page_preview=true" \
+			--data-urlencode "text=${_body}" 2>/dev/null) || true
+		if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${_rl_relay_hdr}" 2>/dev/null; then
+			_rl_relay_done=true
+		fi
+		rm -f "${_rl_relay_hdr}"
+	fi
+	if [ "${_rl_relay_done}" != "true" ]; then
 	_send_resp=$(curl -sS --max-time 10 -X POST \
 		"${_tg_base}/sendMessage" \
 		-d "chat_id=${_chat_id}" \
 		-d "disable_web_page_preview=true" \
 		--data-urlencode "text=${_body}" 2>/dev/null) || return 0
+	fi
 	[ -n "${_send_resp}" ] || return 0
 	if ! printf '%s' "${_send_resp}" | jq -e '.ok == true' >/dev/null 2>&1; then
 		return 0

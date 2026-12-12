@@ -210,6 +210,7 @@ case "${stage_support_phase}" in
 			semble_helpers.sh
 			attempt_journal.py acceptance_check.py evidence_pack.py gh_api_retry.py
 			web_egress_config.py
+			implement_approval_hold_preflight.sh
 		)
 		# claude_engine.py reads the Claude settings template from its own
 		# directory; the legacy step fails without it. The Serena template and
