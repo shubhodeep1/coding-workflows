@@ -4664,9 +4664,12 @@ def cmd_retired_conflict_check(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # The poller's sweep-only tick flags an open ai:blocked issue whose newest
 # trusted human comment never resumed the pipeline: a /reclarify the intake
-# skipped, or an answer posted without any command. Classification goes by
+# skipped, a resume command (/answer, /approved) whose run never moved the
+# issue on, or an answer posted without any command. Classification goes by
 # comment content, never by login: automation and the operator can share the
-# GH_PAT account.
+# GH_PAT account. Issue #11041: a resume command gets reason command_unrouted
+# and its `command` field names it, so the poller's advice names the command it
+# saw; the poller also skips an issue whose `[issue:<n>]` run is still queued.
 
 UNROUTED_TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 UNROUTED_ROUTED_LABELS = frozenset({"ai:clarification", "ai:planning", "ai:awaiting-approval", "ai:implementing"})
@@ -4750,6 +4753,23 @@ def is_reclarify_command_body(body: Any) -> bool:
 		and "<!-- ai:" not in text
 		and "to restart clarification reply:" not in text
 	)
+
+
+# Resume commands the pipeline accepts on a blocked issue (issue #11041).
+# Lower-case; matched at the very start of the body like the wrappers'
+# startsWith(github.event.comment.body, '/answer') (case-insensitive there
+# too). The `/answer [auto-` and `/approved [auto-` automation openings are
+# excluded earlier as non-human, so they never reach this check.
+UNROUTED_RESUME_COMMANDS = ("/answer", "/approved")
+
+
+def _unrouted_resume_command(body: Any) -> str:
+	"""Return the resume command the body starts with, or ""."""
+	text = (body if isinstance(body, str) else "").lower()
+	for command in UNROUTED_RESUME_COMMANDS:
+		if text.startswith(command):
+			return command
+	return ""
 
 
 def _is_unrouted_automation_body(body: Any) -> bool:
@@ -4862,11 +4882,22 @@ def classify_unrouted_blocked_issues(
 			continue
 		if any(created > human_ts and name in UNROUTED_ROUTED_LABELS for created, name in label_events):
 			continue
+		human_body = human_comment.get("body")
+		# `command` is never empty ("none" without a command): the poller
+		# reads the fields as TSV, where an empty field would shift the next.
+		if is_reclarify_command_body(human_body):
+			reason, command = "command_unrouted", "/reclarify"
+		else:
+			command = _unrouted_resume_command(human_body)
+			reason = "command_unrouted" if command else "no_command"
+			command = command or "none"
 		flagged.append({
 			"issue": number,
 			"comment_id": comment_id,
-			"reason": "command_unrouted" if is_reclarify_command_body(human_comment.get("body")) else "no_command",
+			"reason": reason,
 			"age_minutes": int(age_seconds // 60),
+			"command": command,
+			"created_at": human_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
 		})
 	flagged.sort(key=lambda item: item["issue"])
 	return flagged
