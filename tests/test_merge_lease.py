@@ -4077,5 +4077,192 @@ class LeaseSecurityFragmentPriority(unittest.TestCase):
 		self.assertEqual(self._scan("not json"), "")
 
 
+
+# Lease scan rotation (AUD-001 of the 2026-12-12 issue/PR audit; Refs #11209).
+# The tick inspects at most 10 waiters per base and dispatches at most one
+# final CI per base per tick; the last candidate slot now rotates over the
+# waiters past the 9th by GITHUB_RUN_NUMBER, so a waiter past the cap gets the
+# dispatch within |R| ticks. MERGE_LEASE_QUEUE_STARVED names starved waiters.
+_ROT_FCI = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"}
+_STARVED_RE = re.compile(r"^MERGE_LEASE_QUEUE_STARVED pr=\d+ base=main label_age_min=(\d+|unknown) "
+	r"final_ci=(none|pending|success|failure|unknown) skip=[a-z_]+$")
+
+
+def _rot_ci_final(st: dict, num: int, state: str) -> None:
+	st.setdefault("statuses", {}).setdefault(_sha(num), []).insert(0,
+		{"context": "ci/final", "state": state, "creator": {"login": "github-actions[bot]"}})
+
+
+def _rot_free(pulls: list[dict]) -> dict:
+	"""Free lease updated now (no idle ready_fallback); every PR waits and has a head gate."""
+	st = {"pulls": pulls, "labels": {str(p["number"]): [WAIT] for p in pulls},
+		"files": {str(p["number"]): [f"f{p['number']}.py"] for p in pulls}}
+	_seed_lease(st, _record(3, state="released", paths="", updated=int(time.time())))
+	_gates_ok(st, *[p["number"] for p in pulls])
+	return st
+
+
+def _rot_tick(st: dict, env: dict[str, str] | None = None, updated_at: dict[int, str] | None = None) -> tuple[_Harness, str]:
+	rows = []
+	for line in _p2_jsonl(st["pulls"], st["labels"]).splitlines():
+		row = json.loads(line)
+		if updated_at and row["number"] in updated_at:
+			row["updated_at"] = updated_at[row["number"]]
+		rows.append(json.dumps(row))
+	h = _Harness(st)
+	res = h.train_fn('_mt_merge_lease_tick "${PRS_JSONL}" ""', {"PRS_JSONL": "\n".join(rows), **_ROT_FCI, **(env or {})})
+	return h, res.stdout + res.stderr
+
+
+def _rot_dispatched_prs(h: _Harness) -> list[int]:
+	out = []
+	for d in h.state.get("dispatched", []):
+		if "ci.yml" not in d:
+			continue
+		m = re.search(r"pr_number=(\d+)", " ".join(d))
+		if m:
+			out.append(int(m.group(1)))
+	return out
+
+
+def _rot_skipped(out: str) -> list[int]:
+	return [int(m) for m in re.findall(r"^MERGE_LEASE pr=(\d+) base=main mode=tick outcome=skipped reason=final_ci_pending$", out, re.M)]
+
+
+def _rot_api_calls(h: _Harness) -> int:
+	return sum(1 for c in h.calls if c.split()[:2] == ["gh", "api"])
+
+
+def _rot_iso(age_s: int) -> str:
+	return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(time.time()) - age_s))
+
+
+class LeaseScanRotation(unittest.TestCase):
+	NUMS = list(range(101, 113))
+
+	def _tail_absent(self) -> dict:
+		st = _rot_free([_pull(n) for n in self.NUMS])
+		for n in self.NUMS[:-1]:
+			_rot_ci_final(st, n, "pending")
+		return st
+
+	def _waiter_past_cap(self, extra: dict[str, str]) -> None:
+		hits = []
+		for run in ("1", "2", "3"):
+			h, out = _rot_tick(self._tail_absent(), {**extra, "GITHUB_RUN_NUMBER": run})
+			self.assertLessEqual(len(_rot_dispatched_prs(h)), 1, out)
+			skipped = _rot_skipped(out)
+			self.assertEqual(len(skipped), 10, out)
+			self.assertEqual(skipped[:9], self.NUMS[:9], out)
+			hits += _rot_dispatched_prs(h)
+		self.assertIn(112, hits, "the 12th waiter gets a final-CI dispatch within |R| = 3 ticks")
+		for run in ("1", "2", "3"):
+			h, out = _rot_tick(self._tail_absent(), {**extra, "GITHUB_RUN_NUMBER": run, "MERGE_LEASE_SCAN_ROTATION_ENABLED": "false"})
+			self.assertEqual(_rot_dispatched_prs(h), [], out)
+			self.assertEqual(_rot_skipped(out), self.NUMS[:10], out)
+
+	def test_waiter_past_the_cap_gets_final_ci_dispatch_within_n_ticks(self) -> None:
+		self._waiter_past_cap({})
+
+	def test_multi_holder_waiter_past_the_cap_gets_final_ci_dispatch(self) -> None:
+		self._waiter_past_cap({"MERGE_LEASE_MAX_HOLDERS": "2"})
+
+	def test_one_final_ci_dispatch_per_base_per_tick(self) -> None:
+		for holders in ("1", "2"):
+			counts: dict[str, dict[str, int]] = {}
+			for switch in ("true", "false"):
+				for run in ("1", "2"):
+					st = _rot_free([_pull(n) for n in self.NUMS])
+					h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": run,
+						"MERGE_LEASE_SCAN_ROTATION_ENABLED": switch})
+					self.assertEqual(_rot_dispatched_prs(h), [101], out)
+					self.assertEqual(len(_rot_skipped(out)), 10, out)
+					counts.setdefault(run, {})[switch] = _rot_api_calls(h)
+			for run, by_switch in counts.items():
+				self.assertEqual(by_switch["true"], by_switch["false"], (holders, run, by_switch))
+
+	def test_first_ready_grant_and_priority_lane_unchanged(self) -> None:
+		for holders in ("1", "2"):
+			for run in ("1", "2"):
+				pulls = [dict(_pull(n), mergeable=True, mergeable_state="clean") if n == 102 else _pull(n) for n in self.NUMS]
+				st = _rot_free(pulls)
+				_rot_ci_final(st, 101, "pending")
+				_rot_ci_final(st, 102, "success")
+				h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": run})
+				granted = re.findall(r"^MERGE_LEASE pr=(\d+) base=main mode=tick outcome=granted reason=(\S+)", out, re.M)
+				self.assertTrue(granted, out)
+				self.assertEqual(granted[0], ("102", "first_in_queue"), (holders, run, out))
+			# Ten priority heads (forward-merge prefix) order before three plain
+			# waiters with lower numbers; the rotated slot never displaces them.
+			prio = list(range(201, 211))
+			for run in ("1", "2"):
+				pulls = [_pull(n) for n in (101, 102, 103)] + [_pull(n, head_ref=f"auto/forward-merge-stable-{n}") for n in prio]
+				st = _rot_free(pulls)
+				for p in pulls:
+					_rot_ci_final(st, p["number"], "pending")
+				h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": run})
+				self.assertEqual(_rot_skipped(out), prio, (holders, run, out))
+
+	def test_switch_false_restores_queue_order(self) -> None:
+		for holders in ("1", "2"):
+			outs = []
+			for env in ({"GITHUB_RUN_NUMBER": "2", "MERGE_LEASE_SCAN_ROTATION_ENABLED": "false"}, {}):
+				st = _rot_free([_pull(n) for n in self.NUMS])
+				for n in self.NUMS:
+					_rot_ci_final(st, n, "pending")
+				h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, **env})
+				self.assertEqual(_rot_skipped(out), self.NUMS[:10], out)
+				outs.append([ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE pr=")])
+			self.assertEqual(outs[0], outs[1])
+			# Rotation on, same run number: the 10th slot moves to the tail.
+			st = _rot_free([_pull(n) for n in self.NUMS])
+			for n in self.NUMS:
+				_rot_ci_final(st, n, "pending")
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": "2"})
+			self.assertEqual(_rot_skipped(out), self.NUMS[:9] + [112], out)
+
+	def test_queue_starved_line_format(self) -> None:
+		old = _rot_iso(13 * 3600)
+		for holders in ("1", "2"):
+			st = _rot_free([_pull(n) for n in self.NUMS])
+			for n in self.NUMS[1:]:
+				_rot_ci_final(st, n, "pending")
+			ages = {n: old for n in self.NUMS}
+			ages[105] = _rot_iso(60)
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders}, updated_at=ages)
+			lines = [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")]
+			for ln in lines:
+				self.assertRegex(ln, _STARVED_RE)
+			by_pr = {int(re.search(r"pr=(\d+)", ln).group(1)): ln for ln in lines}
+			self.assertRegex(by_pr[101], r"^MERGE_LEASE_QUEUE_STARVED pr=101 base=main label_age_min=7[78]\d final_ci=none skip=final_ci_pending$")
+			self.assertRegex(by_pr[102], r"^MERGE_LEASE_QUEUE_STARVED pr=102 base=main label_age_min=\d+ final_ci=pending skip=final_ci_pending$")
+			self.assertRegex(by_pr[111], r"^MERGE_LEASE_QUEUE_STARVED pr=111 base=main label_age_min=\d+ final_ci=unknown skip=scan_cap$")
+			self.assertRegex(by_pr[112], r" final_ci=unknown skip=scan_cap$")
+			self.assertNotIn(105, by_pr, "a fresh waiter is not starved")
+			self.assertEqual(sorted(by_pr), [n for n in self.NUMS if n != 105])
+			# Without updated_at: only waiters the cap passed over, with unknown age.
+			st = _rot_free([_pull(n) for n in self.NUMS])
+			for n in self.NUMS:
+				_rot_ci_final(st, n, "pending")
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders})
+			lines = [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")]
+			self.assertEqual(lines, [
+				"MERGE_LEASE_QUEUE_STARVED pr=111 base=main label_age_min=unknown final_ci=unknown skip=scan_cap",
+				"MERGE_LEASE_QUEUE_STARVED pr=112 base=main label_age_min=unknown final_ci=unknown skip=scan_cap",
+			], out)
+			# The granted PR never gets a line; waiters after the grant are not_scanned.
+			pulls = [dict(_pull(101), mergeable=True, mergeable_state="clean"), _pull(102), _pull(103)]
+			st = _rot_free(pulls)
+			_rot_ci_final(st, 101, "success")
+			for n in (102, 103):
+				_rot_ci_final(st, n, "pending")
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders}, updated_at={101: old, 102: old, 103: old})
+			self.assertIn("pr=101 base=main mode=tick outcome=granted", out)
+			lines = [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")]
+			self.assertFalse(any(" pr=101 " in f" {ln} " for ln in lines), out)
+			self.assertTrue(lines, out)
+			for ln in lines:
+				self.assertRegex(ln, _STARVED_RE)
+
 if __name__ == "__main__":
 	unittest.main()

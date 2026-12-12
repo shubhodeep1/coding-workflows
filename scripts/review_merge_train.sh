@@ -1776,6 +1776,177 @@ _mt_merge_lease_queue_log()
 	return 0
 }
 
+# Lease scan rotation (AUD-001 of the 2026-12-12 issue/PR audit; Refs #11209).
+# Both tick loops (_mt_merge_lease_tick, _mt_merge_lease_tick_multi) inspect at
+# most 10 waiters per base per tick in queue order and dispatch at most one
+# final CI per base per tick. With ~38 waiters, waiters past the 10th went
+# days with no final-CI run. The first cap-1 candidates stay in strict queue
+# order; only the last candidate slot rotates over the waiters not yet
+# visited: R[GITHUB_RUN_NUMBER mod |R|], where R is the remaining queue
+# (_merge_lease_queue_order with the same filters, so R[0] is the old pick).
+# Stateless: no lease-record field, no API call. The visit order stays
+# ascending in order key, so the earliest ready waiter among those inspected
+# is still granted first. No rotation (R[0], the old pick) when R[0] is a
+# priority waiter (order key 0: priority label, priority head prefix or
+# verified linked-issue priority), when GITHUB_RUN_NUMBER is unset or not
+# 1-18 digits, when |R| <= 1, or when the staged library lacks the helpers.
+# Switch: MERGE_LEASE_SCAN_ROTATION_ENABLED (default true here, §8); only the
+# literal `false` restores the old queue-order pick.
+# _MT_LEASE_SCAN_SEEN: newline-separated `pr reason final_ci` notes of the
+# waiters the current base scan visited (_mt_merge_lease_scan_note), read by
+# _mt_merge_lease_starved_log; reset before each base scan.
+_MT_LEASE_SCAN_SEEN=""
+
+_mt_merge_lease_scan_rotation_on()
+{
+	[ "${MERGE_LEASE_SCAN_ROTATION_ENABLED:-true}" != "false" ] || return 1
+	return 0
+}
+
+# _mt_merge_lease_scan_is_priority <pr> <base rows (JSON array)> <priority_csv>:
+# 0 when <pr> orders as priority (key starting with 0) by the same rule as
+# _merge_lease_queue_first; also 0 (no rotation) when the row cannot be read.
+# No API call.
+_mt_merge_lease_scan_is_priority()
+{
+	local lsp_pr="${1:-}" lsp_prs="${2:-[]}" lsp_prio="${3:-}" lsp_repo lsp_row lsp_ref lsp_labels lsp_key
+	[[ "${lsp_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${lsp_prio}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || lsp_prio=""
+	if [ -n "${lsp_prio}" ] && printf ',%s,' "${lsp_prio}" | grep -Fq ",${lsp_pr},"; then
+		return 0
+	fi
+	declare -F _merge_lease_order_key >/dev/null 2>&1 || return 0
+	lsp_repo="$(printf '%s' "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" | tr '[:upper:]' '[:lower:]')"
+	lsp_row="$(jq -r --argjson n "${lsp_pr}" --arg repo "${lsp_repo}" '[ .[]? | if type == "array" then .[] else . end
+		| select(type == "object" and .number == $n) ][0] // empty
+		| "\((if $repo == "" then ""
+			elif (.head | type) == "object" then (if ((.head.repo.full_name // "") | tostring | ascii_downcase) == $repo then (.head.ref // "") else "" end)
+			elif (.head | type) == "string" then (if ((.head_repo // "") | tostring | ascii_downcase) == $repo then .head else "" end)
+			else "" end) | tostring | gsub("[\t\n\r]"; ""))\t\([ (.labels // [])[] | if type == "object" then .name else . end ] | join(","))"' <<< "${lsp_prs}" 2>/dev/null)" || return 0
+	[ -n "${lsp_row}" ] || return 0
+	lsp_ref="${lsp_row%%$'\t'*}"
+	lsp_labels="${lsp_row#*$'\t'}"
+	lsp_key="$(_merge_lease_order_key "${lsp_pr}" "${lsp_labels}" "${lsp_ref}" 2>/dev/null)" || return 0
+	[[ "${lsp_key}" == 1* ]] && return 1
+	return 0
+}
+
+# _mt_merge_lease_scan_first <cand_n> <cap> <base rows> <skips> <exclude_csv>
+# <priority_csv>: the next candidate. Before the last slot (cand_n < cap-1),
+# with rotation off, or on any fallback above, exactly
+# `_merge_lease_queue_first <base rows> "" <skips> <exclude_csv> <priority_csv>`.
+_mt_merge_lease_scan_first()
+{
+	local lsf_n="${1:-0}" lsf_cap="${2:-0}" lsf_prs="${3:-[]}" lsf_skips="${4:-}" lsf_excl="${5:-}" lsf_prio="${6:-}"
+	local lsf_run="${GITHUB_RUN_NUMBER:-}" lsf_order="" lsf_len=0
+	local -a lsf_items=()
+	if [[ "${lsf_n}" =~ ^[0-9]{1,6}$ ]] && [[ "${lsf_cap}" =~ ^[1-9][0-9]{0,5}$ ]] && [ "${lsf_n}" -ge $((lsf_cap - 1)) ] \
+		&& _mt_merge_lease_scan_rotation_on && [[ "${lsf_run}" =~ ^[0-9]{1,18}$ ]] \
+		&& declare -F _merge_lease_queue_order >/dev/null 2>&1 && declare -F _merge_lease_order_key >/dev/null 2>&1; then
+		lsf_order="$(_merge_lease_queue_order "${lsf_prs}" "${lsf_skips}" "${lsf_excl}" "${lsf_prio}" 2>/dev/null)" || lsf_order=""
+		if [[ "${lsf_order}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]]; then
+			IFS=',' read -r -a lsf_items <<< "${lsf_order}"
+			lsf_len="${#lsf_items[@]}"
+			if [ "${lsf_len}" -gt 1 ] && ! _mt_merge_lease_scan_is_priority "${lsf_items[0]}" "${lsf_prs}" "${lsf_prio}"; then
+				printf '%s' "${lsf_items[$(( 10#${lsf_run} % lsf_len ))]}"
+				return 0
+			fi
+		fi
+	fi
+	_merge_lease_queue_first "${lsf_prs}" "" "${lsf_skips}" "${lsf_excl}" "${lsf_prio}"
+}
+
+# _mt_merge_lease_scan_note <pr> <skip_reason> <final_ci_state|->: records a
+# visited waiter for _mt_merge_lease_starved_log. The state maps absent->none,
+# pending, success, failure|error->failure, anything else->unknown.
+_mt_merge_lease_scan_note()
+{
+	local lsn_pr="${1:-}" lsn_why lsn_state
+	[[ "${lsn_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	lsn_why="$(printf '%s' "${2:-}" | LC_ALL=C tr -cd 'a-z_')"
+	[ -n "${lsn_why}" ] || lsn_why="unknown"
+	case "${3:-}" in
+		absent) lsn_state="none" ;;
+		pending|success) lsn_state="${3}" ;;
+		failure|error) lsn_state="failure" ;;
+		*) lsn_state="unknown" ;;
+	esac
+	_MT_LEASE_SCAN_SEEN="${_MT_LEASE_SCAN_SEEN}${lsn_pr} ${lsn_why} ${lsn_state}"$'\n'
+	return 0
+}
+
+# _mt_merge_lease_starved_log <base> <base rows> <exclude_csv> <cap_hit 0|1>
+# <defer_csv> <skip_held_prs (space-separated)> <priority_csv>: one
+# `MERGE_LEASE_QUEUE_STARVED pr=<n> base=<b> label_age_min=<m|unknown>
+# final_ci=<none|pending|success|failure|unknown> skip=<reason>` line per
+# labelled non-draft waiter (holders and this tick's grants excluded) whose
+# age is above MERGE_LEASE_MAX_HOLD_MINUTES (_merge_lease_max_hold_seconds),
+# or whose age is unknown and that the 10-candidate cap passed over.
+# label_age_min is now minus the row's updated_at (a lower bound: adding the
+# wait label bumps updated_at; no label timestamp is in the rows the tick
+# holds); unknown when absent or unparsable. final_ci is the ci/final state
+# this tick read, unknown for a waiter it did not read. skip: the visited
+# reason, else skip_head_unchanged, priority_lane_deferred, scan_cap (not
+# visited, cap reached) or not_scanned. jq plus one `date` per base; no API
+# call; logging only, returns 0 on every path.
+_mt_merge_lease_starved_log()
+{
+	local lsl_base="${1:-}" lsl_prs="${2:-[]}" lsl_excl="${3:-}" lsl_cap_hit="${4:-0}" lsl_defer="${5:-}" lsl_held="${6:-}" lsl_prio="${7:-}"
+	local lsl_order="" lsl_limit_s="" lsl_limit_min lsl_now lsl_ages="" lsl_pr lsl_age lsl_why lsl_fci lsl_seen
+	local -a lsl_items=()
+	declare -F _merge_lease_queue_order >/dev/null 2>&1 || return 0
+	[[ "${lsl_prio}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || lsl_prio=""
+	lsl_excl="$(printf '%s' "${lsl_excl}" | tr -cd '0-9,')"
+	lsl_order="$(_merge_lease_queue_order "${lsl_prs}" "" "${lsl_excl}" "${lsl_prio}" 2>/dev/null)" || lsl_order=""
+	[[ "${lsl_order}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || return 0
+	if declare -F _merge_lease_max_hold_seconds >/dev/null 2>&1; then
+		lsl_limit_s="$(_merge_lease_max_hold_seconds 2>/dev/null)" || lsl_limit_s=""
+	fi
+	if ! [[ "${lsl_limit_s}" =~ ^[0-9]{1,9}$ ]]; then
+		lsl_limit_min="${MERGE_LEASE_MAX_HOLD_MINUTES:-720}"
+		[[ "${lsl_limit_min}" =~ ^[0-9]{1,6}$ ]] || lsl_limit_min=720
+		lsl_limit_s=$(( 10#${lsl_limit_min} * 60 ))
+	fi
+	lsl_limit_min=$(( 10#${lsl_limit_s} / 60 ))
+	lsl_now="$(date -u +%s 2>/dev/null)" || lsl_now=""
+	if [[ "${lsl_now}" =~ ^[0-9]{1,12}$ ]]; then
+		lsl_ages="$(jq -r --argjson now "${lsl_now}" '.[]? | if type == "array" then .[] else . end | select(type == "object")
+			| "\(.number) \(try ((($now - ((.updated_at // "") | fromdateiso8601)) / 60) | floor | if . < 0 then 0 else . end | tostring) catch "unknown")"' <<< "${lsl_prs}" 2>/dev/null)" || lsl_ages=""
+	fi
+	IFS=',' read -r -a lsl_items <<< "${lsl_order}"
+	for lsl_pr in "${lsl_items[@]}"; do
+		[[ "${lsl_pr}" =~ ^[1-9][0-9]*$ ]] || continue
+		lsl_age="$(awk -v p="${lsl_pr}" '$1 == p { print $2; exit }' <<< "${lsl_ages}" 2>/dev/null)" || lsl_age=""
+		[[ "${lsl_age}" =~ ^[0-9]{1,12}$ ]] || lsl_age="unknown"
+		lsl_seen="$(awk -v p="${lsl_pr}" '$1 == p { print $2 " " $3; exit }' <<< "${_MT_LEASE_SCAN_SEEN:-}" 2>/dev/null)" || lsl_seen=""
+		lsl_why=""
+		lsl_fci="unknown"
+		if [ -n "${lsl_seen}" ]; then
+			read -r lsl_why lsl_fci <<< "${lsl_seen}"
+		elif [[ " ${lsl_held} " == *" ${lsl_pr} "* ]]; then
+			lsl_why="skip_head_unchanged"
+		elif [ -n "${lsl_defer}" ] && printf ',%s,' "${lsl_defer}" | grep -Fq ",${lsl_pr},"; then
+			lsl_why="priority_lane_deferred"
+		elif [ "${lsl_cap_hit}" = 1 ]; then
+			lsl_why="scan_cap"
+		else
+			lsl_why="not_scanned"
+		fi
+		case "${lsl_fci}" in
+			none|pending|success|failure) ;;
+			*) lsl_fci="unknown" ;;
+		esac
+		[[ "${lsl_why}" =~ ^[a-z_]+$ ]] || lsl_why="unknown"
+		if [ "${lsl_age}" = "unknown" ]; then
+			[ "${lsl_why}" = "scan_cap" ] || continue
+		elif [ "${lsl_age}" -le "${lsl_limit_min}" ]; then
+			continue
+		fi
+		_mt_log "MERGE_LEASE_QUEUE_STARVED pr=${lsl_pr} base=${lsl_base} label_age_min=${lsl_age} final_ci=${lsl_fci} skip=${lsl_why}"
+	done
+	return 0
+}
+
 # Priority lane at the lease grant (issue #10048; helpers and env in
 # scripts/pr_checks_lib.sh). Before this, the lease queue ranked only by the
 # PR's own labels and MERGE_LEASE_PRIORITY_HEAD_PREFIXES; a priority label on
@@ -2446,11 +2617,13 @@ _mt_merge_lease_tick()
 				| select([ (.labels // [])[] | if type == "object" then .name else . end ] | index($l) != null)
 				| .number as $n | (.head_sha // "") as $hs | select(($sk | index("\($n):\($hs)")) != null) | $n' <<< "${tick_base_prs}" 2>/dev/null)
 		fi
+		# Lease scan rotation (Refs #11209): visited-waiter notes for this base.
+		_MT_LEASE_SCAN_SEEN=""
 		while :; do
 			if [ "${tick_p2}" = 1 ]; then
 				tick_lane_exclude="${tick_excluded}"
 				[ -z "${_MT_PRIORITY_LANE_DEFER_CSV}" ] || tick_lane_exclude="${tick_excluded:+${tick_excluded},}${_MT_PRIORITY_LANE_DEFER_CSV}"
-				tick_first="$(_merge_lease_queue_first "${tick_base_prs}" "" "${tick_queue_skips}" "${tick_lane_exclude}" "${_MT_PRIORITY_LANE_PRS}")"
+				tick_first="$(_mt_merge_lease_scan_first "${tick_cand_n}" "${tick_max_candidates}" "${tick_base_prs}" "${tick_queue_skips}" "${tick_lane_exclude}" "${_MT_PRIORITY_LANE_PRS}")"
 				# Empty: every waiter in the queue was checked or skip-held (not
 				# the 10-candidate cap). Empty only because of priority-lane
 				# deferrals (issue #10048): the lease stays free, the waiters
@@ -2514,6 +2687,7 @@ _mt_merge_lease_tick()
 					tick_skipped_any=1
 					_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=skipped reason=${tick_skip_why}"
 					[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tick_base}" "${tick_first}" tick "${tick_skip_why}" "" "${tick_waiters}" - || true
+					_mt_merge_lease_scan_note "${tick_first}" "${tick_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}"
 					if [ -z "${tick_fb_pr}" ]; then
 						tick_fb_pr="${tick_first}"
 						tick_fb_gate="${tick_first_gate}"
@@ -2548,6 +2722,7 @@ _mt_merge_lease_tick()
 				tick_skip_held_prs="${tick_skip_held_prs:+${tick_skip_held_prs} }${tick_first}"
 				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=skipped reason=skip_head_unchanged"
 				[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tick_base}" "${tick_first}" tick skip_head_unchanged "" "${tick_waiters}" - || true
+				_mt_merge_lease_scan_note "${tick_first}" skip_head_unchanged -
 				tick_excluded="${tick_excluded:+${tick_excluded},}${tick_first}"
 				tick_first=""
 				[ "${tick_cand_n}" -lt "${tick_max_candidates}" ] || break
@@ -2556,6 +2731,7 @@ _mt_merge_lease_tick()
 			_merge_lease_unlabel_wait "${tick_first}"
 			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=skipped reason=${tick_skip_why}"
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tick_base}" "${tick_first}" tick "${tick_skip_why}" "" "${tick_waiters}" - || true
+			_mt_merge_lease_scan_note "${tick_first}" "${tick_skip_why}" -
 			tick_excluded="${tick_excluded:+${tick_excluded},}${tick_first}"
 			tick_first=""
 			[ "${tick_cand_n}" -lt "${tick_max_candidates}" ] || break
@@ -2573,6 +2749,12 @@ _mt_merge_lease_tick()
 				tick_grant_reason="ready_fallback"
 				tick_excluded="$(printf '%s\n' "${tick_excluded}" | tr ',' '\n' | { grep -vxF -- "${tick_fb_pr}" || true; } | sed '/^$/d' | paste -sd, -)"
 			fi
+		fi
+		# Lease scan rotation (Refs #11209): starved-waiter lines; logging only.
+		if [ "${tick_p2}" = 1 ]; then
+			_mt_merge_lease_starved_log "${tick_base}" "${tick_base_prs}" "${tick_first}" \
+				"$([ "${tick_cand_n}" -ge "${tick_max_candidates}" ] && echo 1 || echo 0)" \
+				"${_MT_PRIORITY_LANE_DEFER_CSV:-}" "${tick_skip_held_prs}" "${_MT_PRIORITY_LANE_PRS:-}" || true
 		fi
 		if [ -z "${tick_first}" ] && [ "${tick_priority_deferred}" = 1 ]; then
 			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" - 0 "${tick_excluded}${tick_q_gone}" || true
@@ -3188,6 +3370,8 @@ _mt_merge_lease_tick_multi()
 	_mt_priority_lane_prepare "${tm_prs_json}"
 	_MT_PRIORITY_LANE_DEFER_CSV=""
 	[ "${tm_p2}" = 1 ] && _mt_priority_lane_defer_for_base "${tm_base_prs}"
+	# Lease scan rotation (Refs #11209): visited-waiter notes for this base.
+	_MT_LEASE_SCAN_SEEN=""
 	while [ "${tm_count}" -lt "${tm_max}" ]; do
 		# Issue #10098: the candidate cap is checked here so an empty queue or
 		# the cap can still take the ready_fallback pick once (tm_fb_take).
@@ -3197,7 +3381,7 @@ _mt_merge_lease_tick_multi()
 		if [ "${tm_cand_n}" -lt "${tm_max_candidates}" ]; then
 			tm_lane_exclude="${tm_excluded}"
 			[ -z "${_MT_PRIORITY_LANE_DEFER_CSV}" ] || tm_lane_exclude="${tm_excluded:+${tm_excluded},}${_MT_PRIORITY_LANE_DEFER_CSV}"
-			tm_first="$(_merge_lease_queue_first "${tm_base_prs}" "" "${tm_queue_skips}" "${tm_lane_exclude}" "${_MT_PRIORITY_LANE_PRS}")"
+			tm_first="$(_mt_merge_lease_scan_first "${tm_cand_n}" "${tm_max_candidates}" "${tm_base_prs}" "${tm_queue_skips}" "${tm_lane_exclude}" "${_MT_PRIORITY_LANE_PRS}")"
 			if [ -z "${tm_first}" ]; then
 				# Empty only because of priority-lane deferrals: no queue-empty handling.
 				if [ -n "${_MT_PRIORITY_LANE_DEFER_CSV}" ] \
@@ -3253,6 +3437,7 @@ _mt_merge_lease_tick_multi()
 			_MT_LEASE_QUEUE_GONE="${_MT_LEASE_QUEUE_GONE},${tm_first}"
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=source_issue_not_planned"
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick source_issue_not_planned "" "${tm_waiters}" - || true
+			_mt_merge_lease_scan_note "${tm_first}" source_issue_not_planned -
 			continue
 		fi
 		# #9983 G5: a soft entry clears only on a confirmed head-gate success.
@@ -3270,12 +3455,14 @@ _mt_merge_lease_tick_multi()
 				tm_skip_held_prs="${tm_skip_held_prs:+${tm_skip_held_prs} }${tm_first}"
 				_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=skip_head_unchanged"
 				[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick skip_head_unchanged "" "${tm_waiters}" - || true
+				_mt_merge_lease_scan_note "${tm_first}" skip_head_unchanged -
 				continue
 			fi
 			_merge_lease_unlabel_wait "${tm_first}"
 			_MT_LEASE_QUEUE_GONE="${_MT_LEASE_QUEUE_GONE},${tm_first}"
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=${tm_skip_why}"
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick "${tm_skip_why}" "" "${tm_waiters}" - || true
+			_mt_merge_lease_scan_note "${tm_first}" "${tm_skip_why}" -
 			continue
 		fi
 		tm_first_confirmed="false"
@@ -3304,6 +3491,7 @@ _mt_merge_lease_tick_multi()
 			tm_skipped_any=1
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=holder_shares_paths blocker=${tm_blocker}"
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick holder_shares_paths "" "${tm_waiters}" "${tm_blocker}" || true
+			_mt_merge_lease_scan_note "${tm_first}" holder_shares_paths -
 			continue
 		fi
 		# Issue #10098: readiness last, so pulls/<pr> is read only for a
@@ -3314,6 +3502,7 @@ _mt_merge_lease_tick_multi()
 			tm_skipped_any=1
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=${tm_skip_why}"
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick "${tm_skip_why}" "" "${tm_waiters}" - || true
+			_mt_merge_lease_scan_note "${tm_first}" "${tm_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}"
 			if [ -z "${tm_fb_pr}" ]; then
 				tm_fb_pr="${tm_first}"
 				tm_fb_gate="${tm_first_gate}"
@@ -3379,6 +3568,12 @@ _mt_merge_lease_tick_multi()
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric granted "${tm_base}" "${tm_first}" tick dispatch_failed_sweep_retries 0 "${tm_waiters}" "${tm_first}" "${tm_grant_ts}" || true
 		fi
 	done
+	# Lease scan rotation (Refs #11209): starved-waiter lines; logging only.
+	if [ "${tm_p2}" = 1 ]; then
+		_mt_merge_lease_starved_log "${tm_base}" "${tm_base_prs}" "$(printf '%s\n' "${tm_rows}" | awk 'NF { print $1 }' | paste -sd, -)" \
+			"$([ "${tm_cand_n}" -ge "${tm_max_candidates}" ] && echo 1 || echo 0)" \
+			"${_MT_PRIORITY_LANE_DEFER_CSV:-}" "${tm_skip_held_prs}" "${_MT_PRIORITY_LANE_PRS:-}" || true
+	fi
 	[ "${tm_granted}" -eq 0 ] || return 0
 	if [ "${tm_p2}" = 1 ] && [ "${tm_queue_empty}" = 1 ] && [ "${tm_skip_held}" = 1 ] && [ -z "${tm_fb_pr}" ]; then
 		# D4, as the single-holder tick: hand skip-held waiters back to the sweep
