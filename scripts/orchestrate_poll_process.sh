@@ -1685,6 +1685,185 @@ PY
 	return 1
 }
 
+# _judge_skip_not_planned_collect — Issue #11135. Build the set of plan items
+# the project judge must not report: wave issues closed with
+# state_reason=not_planned, and items a plan doc marks superseded /
+# do-not-implement (`<!-- orchestrator-item: id=<id> status=... -->` marker,
+# or a "Superseded" / "Do not implement" section that names the item id).
+# Input: state file path, project body text. Sets JUDGE_SKIP_NOT_PLANNED_JSON
+# (JSON array of {id, wave_issue, reason}; '[]' on any failure) and logs one
+# JUDGE_SKIP_NOT_PLANNED line per item plus one JUDGE_SKIP_NOT_PLANNED_LOOKUP
+# summary. Fail-open: never blocks the judge.
+#
+# §14 audit: ISSUE_STATE_REASONS_JSON (issue #10059) is read from the
+# current-wave GraphQL batch only; no existing call reads the close reasons of
+# earlier-wave issues (the incident item was in wave 12, judged in wave 20).
+# So one extra _fetch_candidate_issue_details_graphql call runs (it batches 25
+# issues per GraphQL request; at most 100 candidates, so <= 4 requests), and
+# only for unmerged numbered issues the cache does not cover and that are not
+# known to be open (ISSUE_STATES_JSON) or re-issued by the unblock judge.
+#
+# Re-issued items: scripts/unblock_actions.py closes a wave item as
+# not_planned while it re-issues the work through an
+# `<!-- ai:unblock-fixup-request:v1 item=<n> ... -->` tracking comment, so that
+# work is still owed. Items named by such a marker in the already-fetched
+# COMMENTS are never skipped as closed_not_planned. Only markers posted by the
+# pipeline login (UNBLOCK_TRUSTED_LOGIN, as the unblock handler checks) count,
+# so a commenter cannot keep a deliberately dropped item from being skipped.
+# The login is resolved (at most one cached `user` read per tick) only when a
+# marker is present; if it cannot be resolved every marker counts, which only
+# removes skips (the pre-#11135 behaviour).
+#
+# Plan docs referenced by the project body are read at the default-branch ref
+# (git, no API call), never from the integration-branch working tree that agent
+# PRs write to; if that ref cannot be resolved, only the project body is used.
+_judge_skip_not_planned_collect()
+{
+	local state_file="$1"
+	local project_body="$2"
+	local reasons_json candidates_json details_json fetched_count
+	local total=0 outcome="ok" body_file out_file err_file skipped=0
+	local reissued_json='[]' reissued_count=0 plan_ref="" states_json
+	local reissue_marker_login="" judge_skip_lib_py
+	local -a plan_doc_args=()
+
+	JUDGE_SKIP_NOT_PLANNED_JSON='[]'
+	if [ "${JUDGE_SKIP_NOT_PLANNED_ENABLED:-true}" != "true" ]; then
+		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=disabled candidates=0 skipped=0"
+		return 0
+	fi
+	reasons_json="${ISSUE_STATE_REASONS_JSON:-}"
+	printf '%s' "${reasons_json}" | jq -e 'type == "object"' >/dev/null 2>&1 || reasons_json='{}'
+	if printf '%s' "${COMMENTS:-[]}" | jq -e 'any(.[]?; type == "object" and ((.body // "") | tostring | contains("<!-- ai:unblock-fixup-request:v1 ")))' >/dev/null 2>&1; then
+		unblock_trusted_login >/dev/null 2>&1 || true
+		reissue_marker_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+	fi
+	reissued_json="$(printf '%s' "${COMMENTS:-[]}" | jq -c --arg login "${reissue_marker_login}" '[.[]? | select(type == "object")
+		| select($login == "" or (.user.login // "") == $login)
+		| (.body // "") | tostring
+		| scan("<!-- ai:unblock-fixup-request:v1 item=([1-9][0-9]{0,9}) ")[0]] | unique' 2>/dev/null || echo '[]')"
+	printf '%s' "${reissued_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || reissued_json='[]'
+	reissued_count="$(printf '%s' "${reissued_json}" | jq 'length' 2>/dev/null || echo 0)"
+	[[ "${reissued_count}" =~ ^[0-9]+$ ]] || reissued_count=0
+	if [ "${reissued_count}" -gt 0 ]; then
+		reasons_json="$(printf '%s' "${reasons_json}" | jq -c --argjson r "${reissued_json}" 'with_entries(select(.key as $k | ($r | index($k)) == null))' 2>/dev/null || echo '{}')"
+		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=reissued_kept count=${reissued_count}"
+	fi
+	states_json="${ISSUE_STATES_JSON:-}"
+	printf '%s' "${states_json}" | jq -e 'type == "object"' >/dev/null 2>&1 || states_json='{}'
+	candidates_json="$(jq -c --argjson known "${reasons_json}" --argjson states "${states_json}" --argjson reissued "${reissued_json}" '
+		[.waves[]?.issues[]?
+		 | select(type == "object" and ((.status // "") != "merged"))
+		 | .github_issue
+		 | if type == "number" and . > 0 and . == floor then tostring
+		   elif type == "string" and test("^[1-9][0-9]{0,9}$") then .
+		   else empty end
+		 | . as $num
+		 | select(($known | has($num)) | not)
+		 | select(($states[$num] // "") != "open")
+		 | select(($reissued | index($num)) == null)]
+		| map(tonumber) | unique' "${state_file}" 2>/dev/null || echo '[]')"
+	printf '%s' "${candidates_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || candidates_json='[]'
+	total="$(printf '%s' "${candidates_json}" | jq 'length' 2>/dev/null || echo 0)"
+	[[ "${total}" =~ ^[0-9]+$ ]] || total=0
+	if [ "${total}" -gt 100 ]; then
+		# Keep the newest (highest-numbered) issues: later waves are the
+		# likeliest to be re-judged against an outdated schedule.
+		candidates_json="$(printf '%s' "${candidates_json}" | jq -c '.[-100:]' 2>/dev/null || echo '[]')"
+		outcome="truncated"
+	fi
+	if [ "${total}" -gt 0 ]; then
+		details_json="$(_fetch_candidate_issue_details_graphql "${candidates_json}" 2>/dev/null || echo '{}')"
+		printf '%s' "${details_json}" | jq -e 'type == "object"' >/dev/null 2>&1 || details_json='{}'
+		fetched_count="$(printf '%s' "${details_json}" | jq 'length' 2>/dev/null || echo 0)"
+		if ! [[ "${fetched_count}" =~ ^[0-9]+$ ]] || [ "${fetched_count}" -eq 0 ]; then
+			# Lookup failed: keep today's behaviour for these issues (no
+			# close-reason skips); doc-derived skips still apply.
+			outcome="failed"
+		else
+			reasons_json="$(printf '%s' "${reasons_json}" | jq -c --argjson d "${details_json}" '
+				. + ($d
+				     | with_entries(select((.value | type) == "object" and (.value.state // "") == "closed")
+				                    | .value = ((.value.state_reason // "") | tostring | ascii_downcase))
+				     | with_entries(select(.value | test("^[a-z_]{1,32}$"))))' 2>/dev/null || printf '%s' "${reasons_json}")"
+		fi
+	fi
+	body_file="$(mktemp)"
+	out_file="$(mktemp)"
+	err_file="$(mktemp)"
+	printf '%s\n' "${project_body}" > "${body_file}" 2>/dev/null || true
+	if plan_ref="$(resolve_branch_analysis_ref "${DEFAULT_BRANCH_TRACKING:-${DEFAULT_BRANCH:-main}}" 2>/dev/null)" && [ -n "${plan_ref}" ]; then
+		plan_doc_args=(--plan-checkout "${PWD}" --plan-ref "${plan_ref}")
+	else
+		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=doc_skipped reason=default_ref_unavailable"
+	fi
+	# Run the helper shipped next to this script (the trusted support copy),
+	# not the integration-branch checkout's copy (same pattern as
+	# unrouted-blocked-comments); fall back to the relative path.
+	judge_skip_lib_py="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/orchestrate_lib.py"
+	[ -f "${judge_skip_lib_py}" ] || judge_skip_lib_py="scripts/orchestrate_lib.py"
+	if PYTHONDONTWRITEBYTECODE=1 python3 "${judge_skip_lib_py}" judge-skip-items \
+		--state-file "${state_file}" \
+		--state-reasons-json "${reasons_json}" \
+		--doc-file "${body_file}" \
+		${plan_doc_args[@]+"${plan_doc_args[@]}"} > "${out_file}" 2> "${err_file}" \
+		&& jq -e 'type == "array"' "${out_file}" >/dev/null 2>&1; then
+		JUDGE_SKIP_NOT_PLANNED_JSON="$(jq -c '[.[] | select(type == "object"
+			and ((.id // "") | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"))
+			and ((.reason // "") | IN("closed_not_planned", "superseded")))
+			| {id, wave_issue: (if (.wave_issue | type) == "number" then .wave_issue else null end), reason}]' "${out_file}" 2>/dev/null || echo '[]')"
+	else
+		outcome="failed"
+		JUDGE_SKIP_NOT_PLANNED_JSON='[]'
+	fi
+	grep -E '^JUDGE_SKIP_NOT_PLANNED_LOOKUP ' "${err_file}" 2>/dev/null | head -n 20 || true
+	rm -f "${body_file}" "${out_file}" "${err_file}"
+	printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON}" | jq -r '.[] | "JUDGE_SKIP_NOT_PLANNED item=\(.id) wave_issue=\(.wave_issue // "-") reason=\(.reason)"' 2>/dev/null || true
+	skipped="$(printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON}" | jq 'length' 2>/dev/null || echo 0)"
+	[[ "${skipped}" =~ ^[0-9]+$ ]] || skipped=0
+	if [ "${outcome}" = "ok" ] && [ "${skipped}" -eq 0 ]; then
+		outcome="none"
+	fi
+	echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=${outcome} candidates=${total} skipped=${skipped}"
+	return 0
+}
+
+# _judge_skip_not_planned_filter — Issue #11135. Drop judge new_issues entries
+# whose title or body names a skipped plan item id or its wave issue (#N).
+# Reads/writes JUDGE_JSON; logs JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED per
+# dropped finding. On any failure JUDGE_JSON stays unchanged. No API calls.
+_judge_skip_not_planned_filter()
+{
+	local filtered_json new_json status_before status_after judge_filter_lib_py
+
+	[ "${JUDGE_SKIP_NOT_PLANNED_ENABLED:-true}" = "true" ] || return 0
+	printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON:-[]}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || return 0
+	judge_filter_lib_py="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/orchestrate_lib.py"
+	[ -f "${judge_filter_lib_py}" ] || judge_filter_lib_py="scripts/orchestrate_lib.py"
+	filtered_json="$(printf '%s' "${JUDGE_JSON}" | PYTHONDONTWRITEBYTECODE=1 python3 "${judge_filter_lib_py}" judge-filter-skipped \
+		--skip-json "${JUDGE_SKIP_NOT_PLANNED_JSON}" 2>/dev/null || true)"
+	if ! printf '%s' "${filtered_json}" | jq -e '(.judge_json | type) == "object" and (.dropped | type) == "array"' >/dev/null 2>&1; then
+		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=filter_failed"
+		return 0
+	fi
+	printf '%s' "${filtered_json}" | jq -r '.dropped[]
+		| "JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED item=\((.item // "") | tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$") then . else "<invalid>" end) wave_issue=\(if (.wave_issue | type) == "number" then .wave_issue else "-" end) finding=\((.finding_id // "") | tostring | if test("^[A-Za-z0-9._-]{1,80}$") then . else "<invalid>" end)"' 2>/dev/null || true
+	if printf '%s' "${filtered_json}" | jq -e '(.dropped | length) > 0' >/dev/null 2>&1; then
+		new_json="$(printf '%s' "${filtered_json}" | jq -c '.judge_json' 2>/dev/null || true)"
+		if [ -n "${new_json}" ]; then
+			status_before="$(printf '%s' "${JUDGE_JSON}" | jq -r '.status // ""' 2>/dev/null || true)"
+			status_after="$(printf '%s' "${new_json}" | jq -r '.status // ""' 2>/dev/null || true)"
+			JUDGE_JSON="${new_json}"
+			# Every finding of a failed verdict was dropped: the failure rests on
+			# skipped items only, so do not charge the failure fingerprint.
+			if [ "${status_before}" != "${status_after}" ]; then
+				echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=status_downgraded from=${status_before//[^a-z_]/} to=${status_after//[^a-z_]/}"
+			fi
+		fi
+	fi
+	return 0
+}
+
 extract_judge_json_with_status() {
   local output_file="$1"
   local parsed_json=""
@@ -4120,6 +4299,15 @@ if is_truthy "${ENABLE_CLEAN_WAVE_JUDGE_SKIP}"; then
   ENABLE_CLEAN_WAVE_JUDGE_SKIP="true"
 else
   ENABLE_CLEAN_WAVE_JUDGE_SKIP="false"
+fi
+
+# Issue #11135: skip plan items closed as not planned or marked superseded in
+# the project judge (prompt block + new_issues filter). Kill switch.
+JUDGE_SKIP_NOT_PLANNED_ENABLED="${JUDGE_SKIP_NOT_PLANNED_ENABLED:-true}"
+if is_truthy "${JUDGE_SKIP_NOT_PLANNED_ENABLED}"; then
+  JUDGE_SKIP_NOT_PLANNED_ENABLED="true"
+else
+  JUDGE_SKIP_NOT_PLANNED_ENABLED="false"
 fi
 
 ENABLE_STANDALONE_STALL_RECOVERY="${ENABLE_STANDALONE_STALL_RECOVERY:-true}"
@@ -44185,6 +44373,9 @@ ${PR_DIFF}
     PROJECT_BODY="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${TRACKING_NUM}" --jq '.body' || echo "")"
   fi
 
+  # Issue #11135: plan items closed as not planned / superseded (fail-open).
+  _judge_skip_not_planned_collect "${STATE_FILE}" "${PROJECT_BODY}" || JUDGE_SKIP_NOT_PLANNED_JSON='[]'
+
   JUDGE_VALIDATION_RAW_STATUS="$(jq -r '.validation_last_raw_status // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
   JUDGE_VALIDATION_FAILURE_CLASS="$(jq -r '.validation_failure_class // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
   JUDGE_VALIDATION_FAILURE_REASON="$(jq -r '.validation_failure_reason // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
@@ -44283,6 +44474,13 @@ ${PR_DIFF}
       echo
       echo "=== REMAINING WAVES (issues not yet created) ==="
       jq -r '.pending_issue_defs | to_entries[] | "- \(.key): \(.value.title)"' "${STATE_FILE}"
+    fi
+    # Issue #11135: host-derived ids / issue numbers only (never doc text);
+    # omitted when empty so the prompt stays byte-identical.
+    if printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON:-[]}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
+      echo
+      echo "=== SKIPPED PLAN ITEMS (closed as not planned or superseded; do not report) ==="
+      printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON}" | jq -r '.[] | "- \(.id) (\(if (.wave_issue | type) == "number" then "wave issue #\(.wave_issue)" else "no wave issue" end)): \(.reason)"' 2>/dev/null || true
     fi
     if [ "${ANY_FAILED}" = "true" ]; then
       echo "WARNING: Some issues in this wave were closed without merge."
@@ -44424,6 +44622,10 @@ ${PR_DIFF}
     jq '.judge_output_failures = 0' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   fi
 
+  # Issue #11135: drop findings that re-file skipped plan items (fail-open).
+  # Runs before the lessons-learned records so dropped findings are not fed
+  # back into later prompts.
+  _judge_skip_not_planned_filter || true
   emit_judge_lessons_learned_records "orchestrate_judge" "${TRACKING_NUM}" "" "${JUDGE_JSON}"
 
   JUDGE_STATUS="$(echo "${JUDGE_JSON}" | jq -r '.status')"

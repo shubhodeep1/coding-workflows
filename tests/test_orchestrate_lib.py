@@ -4905,6 +4905,249 @@ def test_heal_release_wait_relabel_plan_and_strip_label_parity():
 	assert orchestrate_lib.heal_release_wait_pending_marker([_heal_wait_comment()], "pipeline-bot", now=_HEAL_NOW)["since"] == _HEAL_SINCE
 
 
+# ---------------------------------------------------------------------------
+# Issue #11135: judge skip of plan items closed as not planned / superseded
+# ---------------------------------------------------------------------------
+
+_JUDGE_SKIP_STATE = {
+	"waves": [
+		{"wave": 12, "issues": [
+			{"id": "p5a-promo-bandit", "github_issue": 11, "status": "closed"},
+			{"id": "p5b-promo-outcomes", "github_issue": 12, "status": "closed"},
+			{"id": "p6-live-work", "github_issue": 13, "status": "merged"},
+			{"id": "p8-heading", "github_issue": "14", "status": "pending"},
+			{"id": "x", "github_issue": 15, "status": "closed"},
+		]},
+	],
+	"pending_issue_defs": {"p7-marker-only": {"title": "later"}, "p9-pending": {"title": "later"}},
+}
+
+_JUDGE_SKIP_PLAN_DOC = """# Plan
+
+## Phase 5
+Superseded (owner decision, 2026-12-08): p5b-promo-outcomes is closed as not planned.
+
+### Phase 5b
+Sub-phase text.
+
+## Phase 6
+p6-live-work stays live.
+
+```
+<!-- orchestrator-item: id=p6-live-work status=superseded -->
+## Superseded example
+p6-live-work
+```
+
+## Phase 7
+<!-- orchestrator-item: id=P7-marker-only status=do-not-implement -->
+<!-- orchestrator-item: id=unknown-item status=superseded -->
+
+## Do not implement: Phase 8
+p8-heading was dropped.
+
+## Phase 9
+Superseded by a later design (names no plan item id).
+"""
+
+
+def test_judge_skip_items_marker_fallback_and_not_planned():
+	reasons = {"11": "not_planned", "12": "completed", "15": "not_planned"}
+	result = orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, reasons, [_JUDGE_SKIP_PLAN_DOC])
+	assert result == [
+		{"id": "p5a-promo-bandit", "wave_issue": 11, "reason": "closed_not_planned"},
+		{"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "superseded"},
+		{"id": "p7-marker-only", "wave_issue": None, "reason": "superseded"},
+		{"id": "p8-heading", "wave_issue": 14, "reason": "superseded"},
+		# Short (schema-legal) ids are kept and skipped by their wave issue.
+		{"id": "x", "wave_issue": 15, "reason": "closed_not_planned"},
+	], result
+	# An item that is both closed not planned and superseded reports the close reason.
+	both = orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, {"12": "not_planned"}, [_JUDGE_SKIP_PLAN_DOC])
+	assert {"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "closed_not_planned"} in both
+	# No docs and no reasons: nothing skipped; bad inputs never raise.
+	assert orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, {}, []) == []
+	assert orchestrate_lib.judge_skip_items(None, None, [None]) == []
+	# A superseded section that names no known id skips nothing.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\nold work\n", ["p5a-promo-bandit"]) == set()
+	# The replacement named in "Superseded by <id>" stays live.
+	replaced = "## Phase 6\nSuperseded by p6-new-flow: p6-old-flow is dropped.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(replaced, ["p6-new-flow", "p6-old-flow"]) == {"p6-old-flow"}
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\nin favour of `p6-new-flow`\n", ["p6-new-flow"]) == set()
+	# Successors named with other cues stay live too.
+	moved = "## Phase 5\nSuperseded: p5a-old-flow scope moves to p7-promo-v2; see p7-promo-docs.\nUse p7-alt-v3 instead.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(moved, ["p5a-old-flow", "p7-promo-v2", "p7-promo-docs", "p7-alt-v3"]) == {"p5a-old-flow"}
+	# A nested subsection is part of its superseded parent's section (it ends at
+	# the next heading of the same or higher level); one marked kept is left out
+	# only through JUDGE_SKIP_KEPT_RE.
+	nested = "## Phase 5\nSuperseded: p5a-old-flow is dropped.\n\n### Phase 5c (kept)\np5c-kept-flow ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(nested, ["p5a-old-flow", "p5c-kept-flow"]) == {"p5a-old-flow"}
+	# A superseded parent (heading or first-line note) covers its nested subsections.
+	parent_heading = "## Superseded: Phase 5\n\n### Phase 5a: p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nText.\n\n## Phase 6\np6-live-work ships.\n"
+	parent_ids = ["p5a-promo-bandit", "p5b-promo-outcomes", "p6-live-work"]
+	assert orchestrate_lib.judge_skip_superseded_ids(parent_heading, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
+	parent_note = "## Phase 5\nSuperseded (owner decision, 2026-12-08): the whole phase is dropped.\n\n### Phase 5a (p5a-promo-bandit)\nText.\n\n## Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(parent_note, parent_ids) == {"p5a-promo-bandit"}
+	# A negated kept marker does not exclude the subsection; a bare "Keep ..." line is not a marker.
+	not_kept = "## Superseded: Phase 5\n\n### Phase 5a (not kept): p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nNo longer retained.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(not_kept, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
+	keep_line = "## Superseded: Phase 5\n\n### Phase 5a: p5a-promo-bandit\nKeep the old table for audit; the bandit itself is dropped.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(keep_line, parent_ids) == {"p5a-promo-bandit"}
+	# A document title's "Superseded ..." intro line does not cover the whole document.
+	h1_intro = "# Promo plan\n\nSuperseded sections are marked inline below.\n\n## Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(h1_intro, parent_ids) == set()
+	assert orchestrate_lib.judge_skip_superseded_ids("# Superseded: promo plan\n\n## Phase 6\np6-live-work\n", parent_ids) == {"p6-live-work"}
+	# A doc with several H1s uses them for phases: a phase's first-line cue covers its "##" sub-phases.
+	h1_phases = "# Phase 5\nSuperseded (owner decision): the whole phase is dropped.\n\n## Phase 5a: p5a-promo-bandit\nText.\n\n# Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(h1_phases, parent_ids) == {"p5a-promo-bandit"}
+	# Negations with an intervening "going to" / "planned to" stay superseded.
+	going = "## Superseded: Phase 5\n\n### Phase 5a (not going to be kept): p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nNot planned to be retained.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(going, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
+	# A negated "do not use <id>" names the dropped item, not a replacement.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Phase 5\nSuperseded: do not use p5a-old-flow.\n", ["p5a-old-flow"]) == {"p5a-old-flow"}
+	# Plain-word ids never match prose; a structured marker still applies.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\ntests and docs\n", ["tests"]) == set()
+	assert orchestrate_lib.judge_skip_superseded_ids("<!-- orchestrator-item: id=tests status=superseded -->\n", ["tests"]) == {"tests"}
+
+	# CLI: project body references a plan doc read from the checkout; symlinks are refused.
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		(root / "docs").mkdir()
+		(root / "docs" / "plan.md").write_text(_JUDGE_SKIP_PLAN_DOC, encoding="utf-8")
+		(root / "docs" / "link.md").symlink_to(root / "docs" / "plan.md")
+		state_file = root / "state.json"
+		state_file.write_text(json.dumps(_JUDGE_SKIP_STATE), encoding="utf-8")
+		body_file = root / "body.md"
+		body_file.write_text("Project\n- Path: docs/plan.md\n", encoding="utf-8")
+		cmd = [
+			sys.executable, str(Path(orchestrate_lib.__file__)), "judge-skip-items",
+			"--state-file", str(state_file),
+			"--state-reasons-json", json.dumps(reasons),
+			"--doc-file", str(body_file),
+			"--plan-checkout", str(root),
+		]
+		env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert json.loads(proc.stdout) == result
+		body_file.write_text("Project\n- Path: docs/link.md\n", encoding="utf-8")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert [item["id"] for item in json.loads(proc.stdout)] == ["p5a-promo-bandit", "x"]
+		assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=doc_skipped reason=symlink path=docs/link.md" in proc.stderr
+		# --plan-ref: docs come from the committed ref, not the working tree.
+		git_env = dict(
+			env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+			GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+			GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+		)
+		for git_args in (["init", "-q"], ["add", "docs/plan.md"], ["commit", "-q", "-m", "plan"]):
+			subprocess.run(["git", "-C", str(root)] + git_args, env=git_env, check=True, capture_output=True)
+		(root / "docs" / "plan.md").write_text("# Plan\n<!-- orchestrator-item: id=p6-live-work status=superseded -->\n", encoding="utf-8")
+		body_file.write_text("Project\n- Path: docs/plan.md\n", encoding="utf-8")
+		ref_cmd = cmd + ["--plan-ref", "HEAD"]
+		proc = subprocess.run(ref_cmd, capture_output=True, text=True, env=git_env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert json.loads(proc.stdout) == result
+		ref_cmd[-1] = "no-such-ref"
+		proc = subprocess.run(ref_cmd, capture_output=True, text=True, env=git_env, check=False)
+		assert [item["id"] for item in json.loads(proc.stdout)] == ["p5a-promo-bandit", "x"]
+		assert "outcome=doc_skipped reason=read_failed path=docs/plan.md" in proc.stderr
+		# Unreadable state: fail open with [].
+		cmd[cmd.index("--state-file") + 1] = str(root / "missing.json")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0
+		assert json.loads(proc.stdout) == []
+		assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=failed" in proc.stderr
+
+
+def test_judge_filter_skipped_drops_only_matching_findings():
+	skip = [
+		{"id": "p5a-promo-bandit", "wave_issue": 11, "reason": "closed_not_planned"},
+		{"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "superseded"},
+	]
+	judge = {
+		"status": "failed",
+		"justification": "j",
+		"new_issues": [
+			{"id": "redeliver-5a", "title": "Re-deliver P5A-PROMO-BANDIT", "body": "none of its code is on the branch"},
+			{"id": "redeliver-5b", "title": "Phase 5b", "body": "wave issue #12 was never delivered"},
+			{"id": "cross-repo", "title": "Cross repo", "body": "see owner/repo#11 and #110 and p5a-promo-bandit-v2"},
+			{"id": "unrelated", "title": "Fix the migration", "body": "a.py:1 is broken"},
+			# Cites the skipped item for context only: kept.
+			{"id": "cleanup-5a", "title": "Remove dead code", "body": "Remove the dead code left by #11 and p5a-promo-bandit."},
+			# Names the skipped item in the title without asking for re-delivery: kept.
+			{"id": "cleanup-title", "title": "Remove dead p5a-promo-bandit feature flag", "body": "The flag is unused."},
+			{"id": "odd-types", "title": 5, "body": None},
+			"malformed scalar entry",
+		],
+		"issues_to_revert": [],
+	}
+	filtered, dropped = orchestrate_lib.judge_filter_skipped(judge, skip)
+	assert [d["finding_id"] for d in dropped] == ["redeliver-5a", "redeliver-5b"]
+	assert dropped[0] == {"item": "p5a-promo-bandit", "wave_issue": 11, "finding_id": "redeliver-5a"}
+	assert dropped[1] == {"item": "p5b-promo-outcomes", "wave_issue": 12, "finding_id": "redeliver-5b"}
+	kept_ids = [e.get("id") if isinstance(e, dict) else e for e in filtered["new_issues"]]
+	assert kept_ids == ["cross-repo", "unrelated", "cleanup-5a", "cleanup-title", "odd-types", "malformed scalar entry"]
+	assert filtered["status"] == "failed" and filtered["justification"] == "j"
+	# Input is not mutated; non-array new_issues passes through unchanged.
+	assert len(judge["new_issues"]) == 8
+	# A failed verdict whose every finding was dropped is not a failure any more,
+	# unless it still asks for a revert.
+	only_skipped = {"status": "failed", "justification": "j", "new_issues": [judge["new_issues"][0]], "issues_to_revert": []}
+	downgraded, dropped_all = orchestrate_lib.judge_filter_skipped(only_skipped, skip)
+	assert downgraded["status"] == "in_progress" and downgraded["new_issues"] == [] and len(dropped_all) == 1
+	assert only_skipped["status"] == "failed"
+	with_revert = dict(only_skipped, issues_to_revert=[{"pr": 5}])
+	assert orchestrate_lib.judge_filter_skipped(with_revert, skip)[0]["status"] == "failed"
+	# A red CI result is an independent failure: the status stays failed.
+	ci_failed = dict(only_skipped, ci_status="fail")
+	assert orchestrate_lib.judge_filter_skipped(ci_failed, skip)[0]["status"] == "failed"
+	# A title that asks for the skipped item with a plain verb is a re-filing even
+	# without a re-delivery phrase; a cleanup title naming it is kept.
+	plain_titles = {"status": "in_progress", "new_issues": [
+		{"id": "impl-5a", "title": "Implement p5a-promo-bandit", "body": "It is missing."},
+		{"id": "add-11", "title": "Add promo bandit (#11)", "body": "The wave issue is closed."},
+		{"id": "cleanup-11", "title": "Remove dead flag left by #11", "body": "Implement the removal."},
+	]}
+	plain_filtered, plain_dropped = orchestrate_lib.judge_filter_skipped(plain_titles, skip)
+	assert [d["finding_id"] for d in plain_dropped] == ["impl-5a", "add-11"]
+	assert [e["id"] for e in plain_filtered["new_issues"]] == ["cleanup-11"]
+	# A title that reports a defect is kept even with a delivery verb in it.
+	defect_titles = {"status": "failed", "ci_status": "pass", "issues_to_revert": [], "new_issues": [
+		{"id": "ci-build", "title": "CI build fails on p5a-promo-bandit stub", "body": "The stub import raises."},
+		{"id": "guard", "title": "Add a guard to keep p5a-promo-bandit disabled", "body": "The flag can be toggled on."},
+		{"id": "crash", "title": "Fix crash in handler shipped by #11", "body": "Null dereference."},
+		{"id": "break", "title": "Tests added in #11 break the importer", "body": "Import fails."},
+		# A re-delivery phrase in the body does not override a defect / cleanup title.
+		{"id": "ci-body", "title": "CI build fails on p5a-promo-bandit stub", "body": "The stub was never implemented and the import raises."},
+		{"id": "cleanup-body", "title": "Remove dead p5a-promo-bandit feature flag", "body": "The bandit was not implemented, so the flag is dead."},
+	]}
+	defect_filtered, defect_dropped = orchestrate_lib.judge_filter_skipped(defect_titles, skip)
+	assert defect_dropped == [] and defect_filtered["status"] == "failed"
+	assert [e["id"] for e in defect_filtered["new_issues"]] == ["ci-build", "guard", "crash", "break", "ci-body", "cleanup-body"]
+	# A defect title that itself asks for re-delivery is still a re-filing.
+	redo = {"status": "in_progress", "new_issues": [{"id": "redo", "title": "Re-implement p5a-promo-bandit: stub errors", "body": "x"}]}
+	assert [d["finding_id"] for d in orchestrate_lib.judge_filter_skipped(redo, skip)[1]] == ["redo"]
+	# Plain-word ids match by #N only.
+	plain = {"status": "in_progress", "new_issues": [{"id": "f", "title": "Fix tests", "body": "re-deliver tests"}]}
+	assert orchestrate_lib.judge_filter_skipped(plain, [{"id": "tests", "wave_issue": None, "reason": "superseded"}]) == (plain, [])
+	odd = {"status": "failed", "new_issues": "p5a-promo-bandit"}
+	assert orchestrate_lib.judge_filter_skipped(odd, skip) == (odd, [])
+	assert orchestrate_lib.judge_filter_skipped(judge, []) == (judge, [])
+
+	# CLI round trip, and fail-open on unparseable input.
+	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+	cmd = [sys.executable, str(Path(orchestrate_lib.__file__)), "judge-filter-skipped", "--skip-json", json.dumps(skip)]
+	proc = subprocess.run(cmd, input=json.dumps(judge), capture_output=True, text=True, env=env, check=False)
+	assert proc.returncode == 0, proc.stderr
+	out = json.loads(proc.stdout)
+	assert out["judge_json"] == filtered and out["dropped"] == dropped
+	proc = subprocess.run(cmd, input="not json", capture_output=True, text=True, env=env, check=False)
+	assert proc.returncode == 0
+	assert json.loads(proc.stdout) == {"judge_json": None, "dropped": []}
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())
 

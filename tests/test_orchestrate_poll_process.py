@@ -38346,5 +38346,99 @@ def test_heal_conflict_treats_eager_tracking_closed_skip_as_no_op():
 	warning_at = body.index("could not obtain a final PR")
 	assert body.index(call) < skip_at < return_at < warning_at
 
+
+# ---------------------------------------------------------------------------
+# Issue #11135: the project judge skips plan items closed as not planned or
+# marked superseded (prompt block + new_issues filter).
+# ---------------------------------------------------------------------------
+
+
+def _judge_skip_not_planned_state() -> dict:
+	state = _base_state(status="in_progress")
+	state["total_waves"] = 2
+	state["current_wave"] = 2
+	state["waves"] = [
+		{"wave": 1, "issues": [
+			{"id": "p5a-promo-bandit", "github_issue": 11, "status": "failed"},
+			{"id": "p5b-promo-outcomes", "github_issue": 12, "status": "failed"},
+		]},
+		{"wave": 2, "issues": [
+			{"id": "issue-1", "github_issue": 10, "status": "pending"},
+		]},
+	]
+	state["issue_number_map"] = {"p5a-promo-bandit": 11, "p5b-promo-outcomes": 12, "issue-1": 10}
+	state["project_body_snapshot"] = (
+		"Project spec\n\n"
+		"## Phase 5b\n"
+		"Superseded (owner decision, 2026-12-08): p5b-promo-outcomes is closed as not planned.\n\n"
+		"## Phase 6\n"
+		"issue-1 ships the live work.\n"
+	)
+	return state
+
+
+def _judge_skip_not_planned_verdict() -> dict:
+	return {
+		"status": "in_progress",
+		"justification": "plan items missing from the integration branch",
+		"assessment": "two scheduled phases have no code",
+		"new_issues": [
+			{"id": "redeliver-5a", "title": "Re-deliver Phase 5a", "body": "Scheduled as wave 1 (#11), but none of its code is on the integration branch."},
+			{"id": "redeliver-5b", "title": "Re-deliver p5b-promo-outcomes", "body": "None of its code is on the integration branch."},
+			{"id": "fixup-unrelated", "title": "Fix the migration", "body": "a.py:1 drops a column."},
+		],
+		"issues_to_revert": [],
+	}
+
+
+def _judge_skip_not_planned_run(enabled: str) -> dict:
+	return _run_poller(
+		state=_judge_skip_not_planned_state(),
+		enable_validation="false",
+		max_validate_cycles="3",
+		enable_clean_wave_judge_skip="false",
+		issue_labels={10: ["ai:merged"], 11: [], 12: []},
+		issue_closed={11: True, 12: True},
+		mock_store_extra={"issue_extra_fields": {"11": {"state_reason": "not_planned"}, "12": {"state_reason": "completed"}}},
+		codex_json=_judge_skip_not_planned_verdict(),
+		env_overrides={"JUDGE_SKIP_NOT_PLANNED_ENABLED": enabled},
+	)
+
+
+def _judge_skip_not_planned_filed_ids(result: dict) -> set[str]:
+	latest = result["latest_state"]
+	ids = {issue["id"] for wave in latest["waves"] for issue in wave["issues"]}
+	ids |= set((latest.get("pending_issue_defs") or {}).keys())
+	return ids
+
+
+def test_judge_skip_not_planned_drops_findings_for_skipped_items():
+	result = _judge_skip_not_planned_run("true")
+	stdout = result["stdout"]
+	assert "JUDGE_SKIP_NOT_PLANNED item=p5a-promo-bandit wave_issue=11 reason=closed_not_planned" in stdout, stdout[-4000:]
+	assert "JUDGE_SKIP_NOT_PLANNED item=p5b-promo-outcomes wave_issue=12 reason=superseded" in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=ok candidates=2 skipped=2" in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED item=p5a-promo-bandit wave_issue=11 finding=redeliver-5a" in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED item=p5b-promo-outcomes wave_issue=12 finding=redeliver-5b" in stdout
+	prompt = result["judge_prompt"]
+	assert "=== SKIPPED PLAN ITEMS (closed as not planned or superseded; do not report) ===" in prompt
+	assert "- p5a-promo-bandit (wave issue #11): closed_not_planned" in prompt
+	assert "- p5b-promo-outcomes (wave issue #12): superseded" in prompt
+	filed = _judge_skip_not_planned_filed_ids(result)
+	assert "fixup-unrelated" in filed, filed
+	assert "redeliver-5a" not in filed and "redeliver-5b" not in filed, filed
+
+
+def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
+	result = _judge_skip_not_planned_run("false")
+	stdout = result["stdout"]
+	assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=disabled candidates=0 skipped=0" in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED item=" not in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED" not in stdout
+	assert "=== SKIPPED PLAN ITEMS" not in result["judge_prompt"]
+	filed = _judge_skip_not_planned_filed_ids(result)
+	assert {"redeliver-5a", "redeliver-5b", "fixup-unrelated"} <= filed, filed
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())

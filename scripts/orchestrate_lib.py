@@ -5200,6 +5200,521 @@ def cmd_augment_files_touched(args: argparse.Namespace) -> int:
 	return 0
 
 
+# ---------------------------------------------------------------------------
+# Issue #11135: plan items closed as not planned or marked superseded.
+#
+# The project judge compares the plan's wave schedule with the integration
+# branch and re-filed items an owner had dropped on purpose (TFMS #6428 and
+# #6429). `judge-skip-items` builds the set of items the judge must not report;
+# `judge-filter-skipped` drops judge `new_issues` entries that name one of
+# them. Both are fail-open: on any error they skip / drop nothing.
+# ---------------------------------------------------------------------------
+# Plan item ids: every schema-legal id (.github/ai/orchestrate_schema.v1.json
+# allows 1-64 chars) is kept, so a short-id item closed as not planned is still
+# skipped by its wave issue number.
+JUDGE_SKIP_ITEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+# Text matching (superseded fallback, finding filter) only for ids of 3+ chars
+# that contain a digit or a separator: plain words such as `tests`, `docs` or
+# `migration` would match ordinary prose. Such ids still match by marker / #N.
+JUDGE_SKIP_TEXT_ID_RE = re.compile(r"^(?=.{3,80}$)(?=.*[0-9._-])[A-Za-z0-9][A-Za-z0-9._-]*$")
+# An id that directly follows one of these on its line is named as the
+# replacement ("Superseded by p6-new-flow", "scope moves to p7-promo-v2",
+# "see p7-promo-v2"), not as the dropped item.
+JUDGE_SKIP_REPLACEMENT_CUE_RE = re.compile(
+	r"(?:\bby|\bin\s+favou?r\s+of|\breplaced\s+with|->|\u2192"
+	r"|\bmove[sd]?\s+(?:in)?to|\b(?:folded|merged|absorbed)\s+into|\bnow\s+(?:part\s+of|in)"
+	r"|\bcontinues?\s+(?:in|as)|\breplacement(?:\s+is)?:?"
+	# A negated "do not use <id>" / "never see <id>" names the dropped item.
+	r"|(?<!not\s)(?<!n't\s)(?<!n\u2019t\s)(?<!never\s)\b(?:see|use))[\s`*_\"'(\[]*$",
+	re.IGNORECASE,
+)
+# A nested subsection of a superseded section whose own heading or first
+# non-empty line says it is kept ("### Phase 5c (kept)") is left out of it.
+# A bare imperative "keep" is not a marker ("Keep the old table for audit").
+JUDGE_SKIP_KEPT_RE = re.compile(
+	r"\b(?:kept|retained|unaffected|not\s+superseded"
+	r"|still\s+(?:planned|live|in\s+scope)|remains?\s+(?:planned|live|in\s+scope))\b",
+	re.IGNORECASE,
+)
+# Negated forms ("(not kept)", "no longer retained", "won't be kept", "not
+# going to be kept") are removed before JUDGE_SKIP_KEPT_RE is applied, so they
+# stay superseded.
+JUDGE_SKIP_KEPT_NEGATED_RE = re.compile(
+	r"(?:\bnot|\bno\s+longer|\bnever|n't|n\u2019t)\s+(?:(?:going|planned|meant|expected)\s+to\s+)?"
+	r"(?:be(?:ing)?\s+|been\s+)?(?:kept|retained)\b",
+	re.IGNORECASE,
+)
+# A finding whose TITLE names a skipped item is a re-filing when the title asks
+# for the work ("Implement p5a-promo-bandit", "Add promo bandit (#11)"), unless
+# the title is about cleaning up the item's leftovers (JUDGE_SKIP_TITLE_CLEANUP_CUE_RE).
+JUDGE_SKIP_TITLE_DELIVERY_CUE_RE = re.compile(
+	r"\b(?:implement(?:s|ed|ing|ation)?|deliver(?:s|ed|y|ing)?|ship(?:s|ped|ping)?|build(?:s|ing)?"
+	r"|add(?:s|ed|ing)?|complete[sd]?|completing|finish(?:es|ed|ing)?|restore[sd]?|restoring)\b",
+	re.IGNORECASE,
+)
+JUDGE_SKIP_TITLE_CLEANUP_CUE_RE = re.compile(
+	r"\b(?:remove[sd]?|removing|removal|delete[sd]?|deleting|drop(?:s|ped|ping)?|clean(?:s|ed|ing|up)?"
+	r"|revert(?:s|ed|ing)?|dead|leftovers?|unused|regressions?|stale)\b",
+	re.IGNORECASE,
+)
+# A title that reports a defect ("CI build fails on <id> stub", "Add a guard
+# to keep <id> disabled", "Fix crash in handler shipped by #11") is not a
+# re-filing even when it carries a delivery verb: the filter keeps it.
+JUDGE_SKIP_TITLE_DEFECT_CUE_RE = re.compile(
+	r"\b(?:fix(?:es|ed|ing)?|fail(?:s|ed|ing|ures?)?|broken|break(?:s|ing|age)?|bugs?|buggy|errors?"
+	r"|crash(?:es|ed|ing)?|guard(?:s|ed|ing)?|disabl(?:e|es|ed|ing)|exceptions?|panics?)\b",
+	re.IGNORECASE,
+)
+# An id directly followed by "instead" ("use p7-promo-v2 instead") is the
+# replacement too.
+JUDGE_SKIP_REPLACEMENT_TRAIL_RE = re.compile(r"^[\s`*_\"')\]]*instead\b", re.IGNORECASE)
+# A judge finding whose body (not title) names a skipped item is dropped only
+# when it also reads as a re-delivery request; a finding that merely cites the
+# item for context (cleanup of its leftovers, an unrelated bug) is kept.
+JUDGE_SKIP_REDELIVERY_CUE_RE = re.compile(
+	r"re-?deliver|\bundelivered\b|\bnever\s+(?:been\s+)?(?:delivered|implemented|shipped)"
+	r"|\bnot\s+(?:been\s+|yet\s+)?(?:delivered|implemented|shipped)\b|\bnone\s+of\s+(?:its|the(?:ir)?)\s+code"
+	r"|(?:missing|absent)\s+from\s+the\s+integration\s+branch|\bnot\s+(?:present\s+)?on\s+the\s+integration\s+branch"
+	r"|\bscheduled\s+(?:as|in|for)\s+wave|\bre-?implement",
+	re.IGNORECASE,
+)
+JUDGE_SKIP_GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+JUDGE_SKIP_FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+JUDGE_SKIP_MARKER_RE = re.compile(
+	r"<!--\s*orchestrator-item:\s*id=([A-Za-z0-9._-]+)\s+status=(superseded|do-not-implement)\s*-->",
+	re.IGNORECASE,
+)
+JUDGE_SKIP_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+JUDGE_SKIP_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+JUDGE_SKIP_LEAD_STRIP_RE = re.compile(r"^[#>*_\s]+")
+JUDGE_SKIP_SUPERSEDED_RE = re.compile(r"^(?:superseded|do not implement)", re.IGNORECASE)
+JUDGE_SKIP_PATH_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?path\s*:\s*(.+?)\s*$", re.IGNORECASE)
+# Same plan-path rule as scripts/orchestrate_plan_reference.py (#10461).
+JUDGE_SKIP_PLAN_PATH_RE = re.compile(r"^docs/[A-Za-z0-9._/-]+\.md$")
+JUDGE_SKIP_MAX_PLAN_DOCS = 3
+JUDGE_SKIP_MAX_DOC_BYTES = 200 * 1024
+JUDGE_SKIP_REASON_NOT_PLANNED = "closed_not_planned"
+JUDGE_SKIP_REASON_SUPERSEDED = "superseded"
+
+
+def _judge_skip_log(message: str) -> None:
+	print(f"JUDGE_SKIP_NOT_PLANNED_LOOKUP {message}", file=sys.stderr)
+
+
+def _judge_skip_token_re(item_id: str) -> re.Pattern[str]:
+	return re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(item_id) + r"(?![A-Za-z0-9_-])", re.IGNORECASE)
+
+
+def _judge_skip_issue_number(value: Any) -> int | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int) and value > 0:
+		return value
+	if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,9}", value.strip()):
+		return int(value.strip())
+	return None
+
+
+def judge_skip_known_items(state: Any) -> dict[str, int | None]:
+	"""Map every valid plan item id to its wave issue number (or None)."""
+	known: dict[str, int | None] = {}
+	if not isinstance(state, dict):
+		return known
+	waves = state.get("waves")
+	for wave in waves if isinstance(waves, list) else []:
+		issues = wave.get("issues") if isinstance(wave, dict) else None
+		for issue in issues if isinstance(issues, list) else []:
+			if not isinstance(issue, dict):
+				continue
+			item_id = issue.get("id")
+			if not isinstance(item_id, str) or not JUDGE_SKIP_ITEM_ID_RE.match(item_id):
+				continue
+			number = _judge_skip_issue_number(issue.get("github_issue"))
+			if known.get(item_id) is None:
+				known[item_id] = number
+	pending = state.get("pending_issue_defs")
+	for item_id in pending.keys() if isinstance(pending, dict) else []:
+		if isinstance(item_id, str) and JUDGE_SKIP_ITEM_ID_RE.match(item_id) and item_id not in known:
+			known[item_id] = None
+	return known
+
+
+def _judge_skip_unfenced_lines(text: str) -> list[str]:
+	"""Drop fenced code blocks (``` / ~~~) so documented examples never count."""
+	lines: list[str] = []
+	fence: str | None = None
+	for line in text.splitlines():
+		match = JUDGE_SKIP_FENCE_RE.match(line)
+		if fence is not None:
+			if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+				fence = None
+			continue
+		if match:
+			fence = match.group(1)
+			continue
+		lines.append(line)
+	return lines
+
+
+def _judge_skip_named_as_dropped(item_id: str, section: str) -> bool:
+	"""True when the section names item_id other than as a replacement."""
+	for match in _judge_skip_token_re(item_id).finditer(section):
+		line_start = section.rfind("\n", 0, match.start()) + 1
+		if JUDGE_SKIP_REPLACEMENT_CUE_RE.search(section[line_start:match.start()]):
+			continue
+		if JUDGE_SKIP_REPLACEMENT_TRAIL_RE.match(section[match.end():]):
+			continue
+		return True
+	return False
+
+
+def _judge_skip_is_kept_text(text: str) -> bool:
+	return bool(JUDGE_SKIP_KEPT_RE.search(JUDGE_SKIP_KEPT_NEGATED_RE.sub(" ", text or "")))
+
+
+def _judge_skip_is_superseded_text(text: str) -> bool:
+	return bool(JUDGE_SKIP_SUPERSEDED_RE.match(JUDGE_SKIP_LEAD_STRIP_RE.sub("", text or "")))
+
+
+def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
+	"""Return the known ids a plan doc marks superseded / do-not-implement.
+
+	A structured `<!-- orchestrator-item: id=<id> status=superseded|do-not-implement -->`
+	marker applies to its id. Fallback: a section (heading through the next
+	heading of the same or higher level, so its nested subsections count)
+	whose heading text or first non-empty line starts with "Superseded" /
+	"Do not implement" applies to every known id the section names as a whole
+	token, except an id named as the replacement ("by <id>", "in favour of
+	<id>", "moves to <id>", "<id> instead") and ids too generic for text
+	matching (JUDGE_SKIP_TEXT_ID_RE). A nested subsection whose own heading or
+	first non-empty line says it is kept (JUDGE_SKIP_KEPT_RE, for example
+	"### Phase 5c (kept)"; not when negated, "(not kept)") is left out of the
+	superseded section. In a document with a single level-1 heading (its
+	title), that heading's first-body-line cue covers only its own text up to
+	the next heading, not the whole document.
+	Fenced code is ignored.
+	"""
+	found: set[str] = set()
+	if not isinstance(text, str) or not text or not known_ids:
+		return found
+	lower_known = {item_id.lower(): item_id for item_id in known_ids}
+	lines = _judge_skip_unfenced_lines(text)
+	for match in JUDGE_SKIP_MARKER_RE.finditer("\n".join(lines)):
+		item_id = lower_known.get(match.group(1).lower())
+		if item_id is not None:
+			found.add(item_id)
+	headings: list[tuple[int, int, str]] = []
+	for index, line in enumerate(lines):
+		match = JUDGE_SKIP_HEADING_RE.match(line)
+		if match:
+			heading_text = re.sub(r"[ \t]+#+[ \t]*$", "", match.group(2) or "").strip()
+			headings.append((index, len(match.group(1)), heading_text))
+	def _section_end(pos: int) -> int:
+		# Next heading of the same or higher level (nested subsections included).
+		for next_start, next_level, _ in headings[pos + 1:]:
+			if next_level <= headings[pos][1]:
+				return next_start
+		return len(lines)
+
+	def _first_body_line(pos: int) -> str:
+		own_end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
+		for line in lines[headings[pos][0] + 1:own_end]:
+			if line.strip():
+				return line
+		return ""
+
+	single_h1 = sum(1 for _, level, _ in headings if level == 1) == 1
+	for pos, (start, _level, heading_text) in enumerate(headings):
+		heading_cue = _judge_skip_is_superseded_text(heading_text)
+		if not heading_cue and not _judge_skip_is_superseded_text(_first_body_line(pos)):
+			continue
+		end = _section_end(pos)
+		if not heading_cue and headings[pos][1] == 1 and single_h1:
+			# A document title's intro line ("Superseded sections are marked
+			# inline below.") reaches only up to the next heading, not the
+			# whole document; a "# Superseded: ..." title itself still does.
+			# A doc with several H1s uses them for phases: a phase's first-line
+			# cue still covers its nested "##" sub-phases.
+			end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
+		included = [True] * (end - start)
+		for sub_pos in range(pos + 1, len(headings)):
+			sub_start = headings[sub_pos][0]
+			if sub_start >= end:
+				break
+			sub_heading = headings[sub_pos][2]
+			if _judge_skip_is_kept_text(sub_heading) or _judge_skip_is_kept_text(_first_body_line(sub_pos)):
+				for index in range(sub_start, min(_section_end(sub_pos), end)):
+					included[index - start] = False
+		section = "\n".join(line for offset, line in enumerate(lines[start:end]) if included[offset])
+		for item_id in known_ids:
+			if JUDGE_SKIP_TEXT_ID_RE.match(item_id) and _judge_skip_named_as_dropped(item_id, section):
+				found.add(item_id)
+	return found
+
+
+def _judge_skip_read_plan_doc(checkout: str, path: str) -> tuple[str | None, str]:
+	"""Read <checkout>/<path>: regular, non-symlink file of at most 200 KiB."""
+	if (
+		not JUDGE_SKIP_PLAN_PATH_RE.match(path)
+		or "//" in path
+		or any(segment in ("", ".", "..") for segment in path.split("/"))
+	):
+		return None, "invalid_path"
+	try:
+		root = os.path.realpath(checkout)
+		target = os.path.join(root, path)
+		real = os.path.realpath(target)
+	except (OSError, ValueError):
+		return None, "missing"
+	if real != os.path.normpath(target) or not real.startswith(root + os.sep):
+		return None, "symlink"
+	if not os.path.isfile(real):
+		return None, "missing"
+	try:
+		if os.path.getsize(real) > JUDGE_SKIP_MAX_DOC_BYTES:
+			return None, "too_large"
+		with open(real, "rb") as handle:
+			data = handle.read(JUDGE_SKIP_MAX_DOC_BYTES + 1)
+	except OSError:
+		return None, "read_failed"
+	if len(data) > JUDGE_SKIP_MAX_DOC_BYTES:
+		return None, "too_large"
+	return data.decode("utf-8", errors="replace"), ""
+
+
+def _judge_skip_read_plan_doc_at_ref(checkout: str, ref: str, path: str) -> tuple[str | None, str]:
+	"""Read <path> at git <ref> in <checkout>: a regular blob of at most 200 KiB.
+
+	Used so superseded markers come from an owner-controlled ref (the default
+	branch), never from the integration-branch working tree agent PRs write to.
+	"""
+	if (
+		not JUDGE_SKIP_PLAN_PATH_RE.match(path)
+		or "//" in path
+		or any(segment in ("", ".", "..") for segment in path.split("/"))
+	):
+		return None, "invalid_path"
+	if not JUDGE_SKIP_GIT_REF_RE.match(ref) or ".." in ref:
+		return None, "invalid_ref"
+	git_base = ["git", "-C", checkout]
+	try:
+		listing = subprocess.run(
+			git_base + ["ls-tree", "-z", ref, "--", path],
+			capture_output=True, timeout=30, check=False,
+		)
+		if listing.returncode != 0:
+			return None, "read_failed"
+		entry = listing.stdout.split(b"\0", 1)[0]
+		if not entry:
+			return None, "missing"
+		meta, _, name = entry.partition(b"\t")
+		parts = meta.split()
+		if name.decode("utf-8", errors="replace") != path or len(parts) != 3:
+			return None, "missing"
+		mode, obj_type, oid = (part.decode("ascii", errors="replace") for part in parts)
+		if mode == "120000":
+			return None, "symlink"
+		if obj_type != "blob" or not re.fullmatch(r"[0-9a-f]{40,64}", oid):
+			return None, "missing"
+		size = subprocess.run(
+			git_base + ["cat-file", "-s", oid], capture_output=True, timeout=30, check=False,
+		)
+		size_text = size.stdout.decode("ascii", errors="replace").strip()
+		if size.returncode != 0 or not size_text.isdigit():
+			return None, "read_failed"
+		if int(size_text) > JUDGE_SKIP_MAX_DOC_BYTES:
+			return None, "too_large"
+		blob = subprocess.run(
+			git_base + ["cat-file", "blob", oid], capture_output=True, timeout=30, check=False,
+		)
+	except (OSError, subprocess.SubprocessError, ValueError):
+		return None, "read_failed"
+	if blob.returncode != 0:
+		return None, "read_failed"
+	if len(blob.stdout) > JUDGE_SKIP_MAX_DOC_BYTES:
+		return None, "too_large"
+	return blob.stdout.decode("utf-8", errors="replace"), ""
+
+
+def judge_skip_plan_paths(text: str) -> list[str]:
+	"""`Path:` lines naming plan docs, de-duplicated, at most 3 (#10461 rule)."""
+	paths: list[str] = []
+	for line in _judge_skip_unfenced_lines(text or ""):
+		match = JUDGE_SKIP_PATH_LINE_RE.match(line)
+		if not match:
+			continue
+		value = match.group(1).strip().strip("`'\"").strip()
+		if value and value not in paths:
+			paths.append(value)
+	return paths[:JUDGE_SKIP_MAX_PLAN_DOCS]
+
+
+def judge_skip_items(state: Any, state_reasons: Any, docs: list[str]) -> list[dict[str, Any]]:
+	known = judge_skip_known_items(state)
+	reasons: dict[str, str] = {}
+	if isinstance(state_reasons, dict):
+		for key, value in state_reasons.items():
+			if isinstance(key, str) and isinstance(value, str):
+				reasons[key.strip()] = value.strip().lower()
+	skipped: dict[str, str] = {}
+	for item_id, number in known.items():
+		if number is not None and reasons.get(str(number)) == "not_planned":
+			skipped[item_id] = JUDGE_SKIP_REASON_NOT_PLANNED
+	known_ids = sorted(known)
+	for text in docs:
+		for item_id in judge_skip_superseded_ids(text, known_ids):
+			skipped.setdefault(item_id, JUDGE_SKIP_REASON_SUPERSEDED)
+	return [
+		{"id": item_id, "wave_issue": known[item_id], "reason": skipped[item_id]}
+		for item_id in sorted(skipped)
+	]
+
+
+def cmd_judge_skip_items(args: argparse.Namespace) -> int:
+	"""Print the JSON skip set; never raises (prints [] on bad input)."""
+	try:
+		with open(args.state_file, "r", encoding="utf-8") as handle:
+			state = json.load(handle)
+		try:
+			state_reasons = json.loads(args.state_reasons_json or "{}")
+		except ValueError:
+			_judge_skip_log("outcome=partial reason=state_reasons_unparseable")
+			state_reasons = {}
+		docs: list[str] = []
+		for doc_file in args.doc_file or []:
+			try:
+				with open(doc_file, "r", encoding="utf-8", errors="replace") as handle:
+					docs.append(handle.read(JUDGE_SKIP_MAX_DOC_BYTES + 1)[:JUDGE_SKIP_MAX_DOC_BYTES])
+			except OSError:
+				_judge_skip_log("outcome=doc_skipped reason=doc_file_unreadable")
+		if args.plan_checkout:
+			plan_paths: list[str] = []
+			for text in list(docs):
+				for path in judge_skip_plan_paths(text):
+					if path not in plan_paths:
+						plan_paths.append(path)
+			for path in plan_paths[:JUDGE_SKIP_MAX_PLAN_DOCS]:
+				if args.plan_ref:
+					text, reason = _judge_skip_read_plan_doc_at_ref(args.plan_checkout, args.plan_ref, path)
+				else:
+					text, reason = _judge_skip_read_plan_doc(args.plan_checkout, path)
+				if text is None:
+					safe_path = path if JUDGE_SKIP_PLAN_PATH_RE.match(path) else "<invalid>"
+					_judge_skip_log(f"outcome=doc_skipped reason={reason} path={safe_path}")
+					continue
+				docs.append(text)
+		result = judge_skip_items(state, state_reasons, docs)
+	except Exception as exc:  # noqa: BLE001 - fail open: no skips
+		_judge_skip_log(f"outcome=failed reason={type(exc).__name__}")
+		result = []
+	print(json.dumps(result, ensure_ascii=True))
+	return 0
+
+
+def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[dict[str, Any]]]:
+	"""Drop judge new_issues entries that re-file a skipped item.
+
+	A finding is dropped when its title or body names a skipped id or its wave
+	issue (`#N`) and the finding reads as a re-delivery request
+	(JUDGE_SKIP_REDELIVERY_CUE_RE), or when its title names one and asks for
+	the work with a plain delivery verb ("Implement <id>") without being a
+	cleanup or defect title (JUDGE_SKIP_TITLE_DELIVERY_CUE_RE /
+	JUDGE_SKIP_TITLE_CLEANUP_CUE_RE / JUDGE_SKIP_TITLE_DEFECT_CUE_RE). When every finding of a `failed` verdict
+	is dropped, nothing is to be reverted and `ci_status` is not `fail`, the
+	status becomes
+	`in_progress`, so the failure fingerprint / recovery budget are not charged
+	for findings the host discarded.
+	"""
+	dropped: list[dict[str, Any]] = []
+	if not isinstance(judge_json, dict) or not isinstance(skip_items, list):
+		return judge_json, dropped
+	new_issues = judge_json.get("new_issues")
+	if not isinstance(new_issues, list):
+		return judge_json, dropped
+	matchers: list[tuple[str, int | None, list[re.Pattern[str]]]] = []
+	for item in skip_items:
+		if not isinstance(item, dict):
+			continue
+		item_id = item.get("id")
+		if not isinstance(item_id, str) or not JUDGE_SKIP_ITEM_ID_RE.match(item_id):
+			continue
+		number = _judge_skip_issue_number(item.get("wave_issue"))
+		patterns = [_judge_skip_token_re(item_id)] if JUDGE_SKIP_TEXT_ID_RE.match(item_id) else []
+		if number is not None:
+			patterns.append(re.compile(r"(?<![A-Za-z0-9/])#" + str(number) + r"(?![0-9])"))
+		matchers.append((item_id, number, patterns))
+	if not matchers:
+		return judge_json, dropped
+	kept: list[Any] = []
+	for entry in new_issues:
+		if not isinstance(entry, dict):
+			kept.append(entry)
+			continue
+		title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+		body = entry.get("body") if isinstance(entry.get("body"), str) else ""
+		# Only a re-delivery request is dropped: a cleanup / regression finding
+		# about a skipped item's leftovers ("Remove dead p5a-promo-bandit flag")
+		# is kept. A body match needs a re-delivery cue; a title match also
+		# accepts a plain delivery verb in a title that is not about cleanup
+		# ("Implement p5a-promo-bandit"), so the filter does not hinge on wording.
+		# A cleanup or defect title is kept even when its body explains the
+		# leftover with "never implemented" / "not implemented", unless the
+		# title itself asks for re-delivery ("Re-implement <id>: stub errors").
+		if (
+			JUDGE_SKIP_TITLE_CLEANUP_CUE_RE.search(title) or JUDGE_SKIP_TITLE_DEFECT_CUE_RE.search(title)
+		) and not JUDGE_SKIP_REDELIVERY_CUE_RE.search(title):
+			kept.append(entry)
+			continue
+		body_cue = bool(JUDGE_SKIP_REDELIVERY_CUE_RE.search(f"{title}\n{body}"))
+		title_cue = body_cue or bool(
+			JUDGE_SKIP_TITLE_DELIVERY_CUE_RE.search(title)
+			and not JUDGE_SKIP_TITLE_CLEANUP_CUE_RE.search(title)
+			and not JUDGE_SKIP_TITLE_DEFECT_CUE_RE.search(title)
+		)
+		if not title_cue:
+			kept.append(entry)
+			continue
+		hit = None
+		for item_id, number, patterns in matchers:
+			if any(pattern.search(title) or (body_cue and pattern.search(body)) for pattern in patterns):
+				hit = (item_id, number)
+				break
+		if hit is None:
+			kept.append(entry)
+			continue
+		finding_id = entry.get("id")
+		if not isinstance(finding_id, str) or not JUDGE_SKIP_FINDING_ID_RE.match(finding_id):
+			finding_id = "<invalid>"
+		dropped.append({"item": hit[0], "wave_issue": hit[1], "finding_id": finding_id})
+	if dropped:
+		judge_json = dict(judge_json)
+		judge_json["new_issues"] = kept
+		reverts = judge_json.get("issues_to_revert")
+		# A red CI result is an independent reason to fail: keep `failed`.
+		if (
+			not kept
+			and judge_json.get("status") == "failed"
+			and judge_json.get("ci_status") != "fail"
+			and (reverts is None or (isinstance(reverts, list) and not reverts))
+		):
+			judge_json["status"] = "in_progress"
+	return judge_json, dropped
+
+
+def cmd_judge_filter_skipped(args: argparse.Namespace) -> int:
+	"""Filter judge JSON from stdin; on any error return it unchanged."""
+	judge_json: Any = None
+	try:
+		judge_json = json.loads(sys.stdin.read())
+		skip_items = json.loads(args.skip_json or "[]")
+		filtered, dropped = judge_filter_skipped(judge_json, skip_items)
+	except Exception as exc:  # noqa: BLE001 - fail open: drop nothing
+		print(f"JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=filter_failed reason={type(exc).__name__}", file=sys.stderr)
+		filtered, dropped = judge_json, []
+	print(json.dumps({"judge_json": filtered, "dropped": dropped}, ensure_ascii=True))
+	return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(description="Orchestrator helper utilities")
 	parser.add_argument(
@@ -5391,6 +5906,19 @@ def build_parser() -> argparse.ArgumentParser:
 	p_expected = subparsers.add_parser("render-expected-files", help="Render the advisory Expected files section for a JSON array of paths ('-' reads stdin)")
 	p_expected.add_argument("--paths-json-file", required=True)
 	p_expected.set_defaults(func=cmd_render_expected_files)
+
+	# Issue #11135: judge skip of plan items closed as not planned / superseded.
+	p_judge_skip = subparsers.add_parser("judge-skip-items", help="Print the plan items the project judge must not report (closed as not planned or superseded); fail-open")
+	p_judge_skip.add_argument("--state-file", required=True)
+	p_judge_skip.add_argument("--state-reasons-json", default="{}", help='{"<issue>": "<lowercased stateReason>"}')
+	p_judge_skip.add_argument("--doc-file", action="append", default=[], help="Project body / plan doc to scan (repeatable)")
+	p_judge_skip.add_argument("--plan-checkout", default="", help="Checkout root; `Path: docs/*.md` references in the doc files are read from it (max 3)")
+	p_judge_skip.add_argument("--plan-ref", default="", help="Read the referenced plan docs from this git ref in --plan-checkout (e.g. the default branch) instead of the working tree")
+	p_judge_skip.set_defaults(func=cmd_judge_skip_items)
+
+	p_judge_filter = subparsers.add_parser("judge-filter-skipped", help="Drop judge new_issues naming a skipped plan item (judge JSON on stdin); fail-open")
+	p_judge_filter.add_argument("--skip-json", default="[]")
+	p_judge_filter.set_defaults(func=cmd_judge_filter_skipped)
 
 	return parser
 
