@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3176-3181 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The tests-system-python header comment implies leg 24 is not a #10662 leg, but it is (tests/test_ci_poll_test_sharding.py:8540-8541). Its \"most headroom\" clause also wrongly covers leg 12, which had 18m05s against more on legs 15 (19m14s) and 6 (18m55s).\n  WHY: Budget-watch follow-ups read these header histories to pick target legs, so the wrong history misleads them. Nothing breaks at runtime. Both reviewers rated it NIT.\n- .github/workflows/ci.yml:5063-5089 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The #10200 history comment, copied verbatim above \"Tracking issue comment cap tests\", still says \"this job\" when it means orchestrate-poll. \"The only 30-minute budget\" and \"checks out at depth 1\" are now false for tests-system-python, which also has a 30-minute timeout (SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459).\n  WHY: The comment has no note that \"this job\" means orchestrate-poll, unlike lines 5005-5006. That misleads budget-watch readers. Nothing breaks at runtime. Both reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:3179-3181 | severity=NIT | confidence=4\n  PROBLEM: The header says leg 24 is not a #10662 leg, but it is (tests/test_ci_poll_test_sharding.py:8540-8541). The \"most headroom\" clause also reads as covering leg 12.\n  WHY: Budget-watch follow-ups read these histories to choose the next target leg. Nothing breaks at runtime.\n- .github/workflows/ci.yml:5066-5076 | severity=NIT | confidence=4\n  PROBLEM: The history comment moved from orchestrate-poll says \"this job\" and \"the only 30-minute budget\" without noting that it means orchestrate-poll.\n  WHY: It is misleading in its new host job, which also has a 30-minute limit. Nothing breaks at runtime. Suggested fix: add a one-line note after line 5065.\n- HARDENING_SUGGESTIONS: add the comment \"In the older text below, 'this job' and 'group 2' mean orchestrate-poll and its group 2\" after line 5065 of .github/workflows/ci.yml (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3176-3181 | severity=NIT | confidence=4\n  PROBLEM: The header comment has two factual errors. Leg 24 is a #10662 leg, and \"most headroom\" is false for leg 12 (18m05s against more on legs 15, 6, 13, 4, 16, 27 and 28).\n  WHY: Budget-watch follow-ups use these histories to pick target legs. It is a comment-only defect.\n- .github/workflows/ci.yml:5063-5089 | severity=NIT | confidence=4\n  PROBLEM: The copied #10200 comment says \"the only 30-minute budget\" and \"checks out at depth 1, like the heal job\". Both were true of orchestrate-poll but are false in tests-system-python.\n  WHY: The sentence contradicts the host job's own header, and the comment lacks the contextualising note used elsewhere (ci.yml:4410). It is comment-only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2af4c6b0e8324997fd0d0534ac041fa042c29eb5a1739cad6cfa5679d64b4fbe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11187,
+    "run_id": "48940947344",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48940947344",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212064009_a816c06385",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11187,
+    "run_id": "48940947344"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T06:40:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
