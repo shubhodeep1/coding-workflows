@@ -5084,6 +5084,23 @@ and resolver chains, a failed project) now goes to the unblock judge
   checks the full paginated comment history for one rotating candidate per tick
   before dispatching; a failed or partial history read defers that candidate
   to another tick. This adds one conditional paginated REST read to the scan.
+  An item waiting on an unblock fix-up does not wait out
+  `UNBLOCK_JUDGE_RETRY_HOURS` once the fix-up is closed (issue #10984). When
+  the item's newest trusted marker is an open fix-up wait
+  (`<!-- ai:unblock-wait:v1 item=<n> fixup=<m> -->`, without ` done`) and
+  fix-up `<m>` closed after that marker, the retry gate does not hold it, and
+  it goes ahead of the oldest-first queue (its dispatch line carries
+  `fixup_closed=<m>`). The bypass covers one judge run per closed fix-up: once
+  a judge run started after the fix-up closed, the retry gate applies again.
+  The other gates (minimum blocked time, a running or
+  recent judge run, one dispatch per tick) still apply. The fix-up states come
+  from one more batched GraphQL query (25 fix-ups per page), made only when a
+  candidate carries such a marker and rebuilt after a full-history read; a
+  failed read logs `outcome=fixup_states_unavailable reason=<token>` and keeps
+  the retry gate. An invalid switch value turns the bypass off and logs
+  `UNBLOCK_SCAN warning=invalid_flag`. `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` (default `true`;
+  `false` restores the plain retry gate) is read from the poll job's
+  environment; it is not yet forwarded from a repository variable.
 - **Judge.** `unblock_judge_dispatch.yml` (from `workflow-templates/` in a
   consumer) calls `.github/workflows/unblock_judge.yml`, which runs
   `scripts/unblock_judge.sh` with the UNBLOCK_JUDGE role
