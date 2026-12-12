@@ -1101,7 +1101,9 @@ RETRY_EOF
     if delta_is_substantive "${implement_prompt_too_long_delta}"; then
       echo "::warning::${implement_engine_name} implement attempt ${attempt} ran out of context after producing file changes; keeping them through the partial-work salvage."
       implement_prompt_too_long_terminal=false
-    elif [ "${attempt}" -gt 1 ] && [ "${implement_prev_attempt_rc}" -eq 0 ] && [ "${HEAL_ROUTE:-false}" != true ]; then
+    elif [ "${attempt}" -gt 1 ] && [ "${attempt}" -lt "${max_attempts}" ] && [ "${implement_prev_attempt_rc}" -eq 0 ] && [ "${HEAL_ROUTE:-false}" != true ]; then
+      # Only while another attempt remains: on the last one there is no
+      # fresh session left, so the overflow is reported as too long.
       echo "::warning::${implement_engine_name} implement attempt ${attempt} ran out of context in a resumed session; the next attempt starts a fresh session."
       implement_prompt_too_long_terminal=false
     fi

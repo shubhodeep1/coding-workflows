@@ -6557,6 +6557,9 @@ def test_implement_loop_stops_on_prompt_too_long() -> None:
 	# salvage check and the fresh-session retry come before the terminal stop.
 	salvage_first = text.index('if delta_is_substantive "${implement_prompt_too_long_delta}"; then', marker_check)
 	resumed = text.index('[ "${implement_prev_attempt_rc}" -eq 0 ]', marker_check)
+	# The resumed-session retry applies only while another attempt remains.
+	resumed_line = text[text.rindex("\n", 0, resumed):text.index("\n", resumed)]
+	assert '[ "${attempt}" -lt "${max_attempts}" ]' in resumed_line
 	terminal = text.index('if [ "${implement_prompt_too_long_terminal}" = true ]; then', marker_check)
 	assert marker_check < salvage_first < resumed < terminal < engine_line
 	assert 'implement_prev_attempt_rc="${cmd_rc:-0}"' in loop_head + text[loop:loop + 1200]
