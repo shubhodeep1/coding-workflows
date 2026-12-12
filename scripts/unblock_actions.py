@@ -172,6 +172,16 @@ the network; the shell only executes.
       `ai:operator-step` issue, a comment ending in
       `<!-- ai:unblock-fixup-escalated:v1 item=<n> -->`, and one WARNING. The
       judge never files a fix-up for a fix-up.
+  cancel-fixups --issues-file PATH --item N --trusted-login LOGIN
+      Issue #11082: `{"fixups": [n]}`, the open issues in the file that are
+      unblock fix-ups of item N (pipeline-authored, first non-blank body line
+      exactly `<!-- ai:unblock-fixup:v1 item=N round=<k> -->`), at most 10.
+      The judge writes them to the context as `cancel_fixups`; `plan` for a
+      verified `cancelled` verdict (`cancel_evidence.status == "verified"`)
+      closes the item `not_planned` with `ai:unblock-closed`, comments on and
+      closes each of them `not_planned` (comment ending in
+      `<!-- ai:unblock-cancelled:v1 item=N fixup=<f> -->`), and sends one
+      DEBUG message (no WARNING or CRITICAL page).
 
 Output: one JSON line `{"ops": [...]}`. Operations:
   {"op": "comment", "issue": n, "body": s}
@@ -730,7 +740,57 @@ def _context(raw: object) -> dict:
 		"pr_default_branch": pr_default_branch,
 		"pr_head_protected": pr_head_protected,
 		"own_prs": _own_prs(raw.get("own_prs"), kind, item) if "own_prs" in raw else None,
+		# Issue #11082: open fix-ups of this item a verified `cancelled` closes.
+		"cancel_fixups": _cancel_fixup_numbers(raw.get("cancel_fixups"), item),
 	}
+
+
+CANCEL_FIXUPS_MAX = 10
+_CANCEL_FIXUP_FIRST_LINE_RE = re.compile(r"^<!-- ai:unblock-fixup:v1 item=(?P<item>[1-9][0-9]*) round=[1-9][0-9]* -->$")
+
+
+def _cancel_fixup_numbers(raw: object, item: int) -> list[int]:
+	if not isinstance(raw, list):
+		return []
+	numbers = sorted({number for number in raw if type(number) is int and number > 0 and number != item})
+	return numbers[:CANCEL_FIXUPS_MAX]
+
+
+def cancel_fixups(issues: object, item: int, trusted_login: str) -> list[int]:
+	"""Open unblock fix-ups of ``item`` (issue #11082): the `unblock_fixup_origin` rule.
+
+	An open issue (not a pull request) authored by the pipeline login whose
+	first non-blank body line is exactly `<!-- ai:unblock-fixup:v1 item=<item>
+	round=<k> -->`. At most CANCEL_FIXUPS_MAX, sorted.
+	"""
+	found = set()
+	for issue in issues if isinstance(issues, list) else []:
+		if not isinstance(issue, dict) or "pull_request" in issue or issue.get("state") != "open":
+			continue
+		number = issue.get("number")
+		user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+		if type(number) is not int or number < 1 or number == item or user.get("login") != trusted_login:
+			continue
+		body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+		first = next((line.rstrip("\r") for line in body.split("\n") if line.strip()), "")
+		match = _CANCEL_FIXUP_FIRST_LINE_RE.match(first)
+		if match and int(match.group("item")) == item:
+			found.add(number)
+	return sorted(found)[:CANCEL_FIXUPS_MAX]
+
+
+def _cancel_evidence_text(evidence: dict) -> str:
+	"""One line naming the verified evidence; model text only after fixed labels."""
+	def clean(value: object, limit: int) -> str:
+		text = _one_line(str(value or "")).replace("`", "'").replace("<!--", "").replace("-->", "")
+		return text[:limit]
+
+	if evidence.get("kind") == "plan":
+		return (
+			f"`{clean(evidence.get('path'), 200)}` at `{clean(evidence.get('ref'), 120)}`, lines "
+			f"{int(evidence.get('line_start') or 0)}-{int(evidence.get('line_end') or 0)}: \"{clean(evidence.get('excerpt'), 300)}\""
+		)
+	return f"comment {clean(evidence.get('html_url'), 200) or '#' + str(int(evidence.get('comment_id') or 0))} by @{clean(evidence.get('author'), 60)}"
 
 
 def _own_prs(raw: object, kind: str, item: int) -> dict | None:
@@ -2372,6 +2432,37 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			}
 		)
 		ops += reset_ops(ctx, f"accepted with a follow-up issue: {verdict['reason']}")
+	elif name == "cancelled":
+		# Issue #11082: only a verdict whose evidence the judge re-checked itself.
+		evidence = verdict.get("cancel_evidence")
+		if not isinstance(evidence, dict) or evidence.get("status") != "verified" or evidence.get("kind") not in ("plan", "comment"):
+			raise UsageError("cancelled needs verified cancel_evidence")
+		if ctx["kind"] != "issue" or _is_security_issue(ctx):
+			raise UsageError("cancelled applies only to an issue that is not a security finding")
+		evidence_text = _cancel_evidence_text(evidence)
+		# The fix-ups go first: a failed op skips every later one, and the item
+		# stays open (and `cancelled` stays on the menu) only while it is not
+		# closed, so a failure must never leave a closed item with open fix-ups.
+		for fixup in ctx["cancel_fixups"]:
+			ops.append({
+				"op": "comment",
+				"issue": fixup,
+				"body": "\n".join([
+					f"Closed as not planned: #{item} was cancelled by its owner, so this unblock fix-up for it has nothing left to do.",
+					"",
+					f"Evidence: {evidence_text}",
+					"",
+					f"<!-- ai:unblock-cancelled:v1 item={item} fixup={fixup} -->",
+				]),
+			})
+			ops.append({"op": "close", "issue": fixup, "reason": "not_planned", "pr": False})
+		ops.append({"op": "close", "issue": item, "reason": "not_planned", "pr": False})
+		ops.append({"op": "add_labels", "issue": item, "labels": [CLOSED_LABEL]})
+		ops.append({
+			"op": "telegram",
+			"level": "DEBUG",
+			"text": f"Unblock judge closed #{item} as not planned: cancelled by its owner ({evidence['kind']} evidence); {len(ctx['cancel_fixups'])} fix-up(s) closed.",
+		})
 	elif name == "close":
 		terminal_reason = verdict.get("terminal_reason")
 		if isinstance(terminal_reason, str) and terminal_reason and ctx["needs_human_digest"]:
@@ -2516,6 +2607,11 @@ def build_parser() -> argparse.ArgumentParser:
 	regrant_cmd = sub.add_parser("regrant")
 	regrant_cmd.add_argument("--context-file", required=True)
 	regrant_cmd.add_argument("--rejection-file", required=True)
+	# Issue #11082: the open fix-ups a verified `cancelled` closes.
+	cancel_fixups_cmd = sub.add_parser("cancel-fixups")
+	cancel_fixups_cmd.add_argument("--issues-file", required=True)
+	cancel_fixups_cmd.add_argument("--item", required=True, type=int)
+	cancel_fixups_cmd.add_argument("--trusted-login", required=True)
 	escalate_cmd = sub.add_parser("fixup-escalate")
 	escalate_cmd.add_argument("--context-file", required=True)
 	escalate_cmd.add_argument("--origin", required=True, type=int)
@@ -2553,6 +2649,10 @@ def run(argv: list[str] | None = None) -> dict:
 		except InputError:
 			return {"status": "unreadable", "prs": []}
 		return cross_referenced_prs(raw, args.item, args.repo, args.pipeline_login)
+	if args.command == "cancel-fixups":
+		if args.item < 1:
+			raise UsageError("--item must be an issue number")
+		return {"fixups": cancel_fixups(_read_json(args.issues_file, "--issues-file"), args.item, args.trusted_login)}
 	if args.command == "fixup-delivered-body":
 		return fixup_delivered_body(_read_json(args.item_file, "--item-file"), args.repo, args.pipeline_login)
 	ctx = _context(_read_json(args.context_file, "--context-file"))

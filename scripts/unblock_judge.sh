@@ -153,6 +153,24 @@
 # completed with `ai:closed` instead of resumed. Only `false` (any case)
 # restores today's resume and a byte-identical judge context. Forwarded by
 # unblock_judge.yml.
+# UNBLOCK_JUDGE_CANCELLED_ENABLED (default true; #11082; only `false` turns it
+# off): an issue that is not an ai:security finding and not under a no-waiver
+# stop may get the `cancelled` verdict, for work its owner cancelled. The
+# verdict cites a plan line (a `Path:` of the trusted tracking issue at its
+# `Branch:`, or that path on the default branch; a tracking issue naming no
+# plan allows none) naming the item or its phase with only status words
+# before the cancel word, or a trusted owner/collaborator comment on the item
+# naming it (`#<n>`, its phase or `this issue`) the same way; the judge
+# re-reads and re-checks it (unblock_ledger.py
+# cancel-target / cancel-evidence) before it closes the item and its open
+# unblock fix-ups `not_planned`. Evidence that does not verify is a refused
+# answer (counted invalid_verdict wait marker, never a fallback verdict); a
+# failed read posts the uncounted marker. Read from the script's environment
+# only; unblock_judge.yml does not forward it, so a repository variable has
+# no effect yet. Logs:
+# UNBLOCK_JUDGE_CANCELLED item=<n> evidence=<plan|comment> outcome=closed fixups=<k>,
+# UNBLOCK_JUDGE_CANCELLED item=<n> evidence=<plan|comment> outcome=failed reason=actuation_failed,
+# UNBLOCK_JUDGE_CANCELLED item=<n> evidence=<plan|comment|none> outcome=wait reason=cancel_evidence_missing detail=<token>.
 #
 # Both engines run in a network-isolated container with a host-side provider relay;
 # its output is data, and verdicts containing literal or encoded credentials
@@ -263,6 +281,8 @@ UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED="${UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:-true}"
 UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED="${UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED:-true}"
 # Issue #10754: refuse a no-op retry_budget on a capped PR head (see above).
 UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED="${UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED:-true}"
+# Issue #11082: `cancelled` on the menu (see above); only `false` turns it off.
+UNBLOCK_JUDGE_CANCELLED_ENABLED="${UNBLOCK_JUDGE_CANCELLED_ENABLED:-true}"
 # Spliced into the re-ask prompt, so it is never taken from the environment.
 UNBLOCK_JUDGE_REASK_NOTE=""
 # Set by unblock_ask_model when the model gave no answer; never from the environment.
@@ -2677,6 +2697,181 @@ unblock_try_regrant()
 	return 0
 }
 
+# Issue #11082: default on; only `false` (any case) takes `cancelled` off the menu.
+unblock_cancel_enabled()
+{
+	[ "$(printf '%s' "${UNBLOCK_JUDGE_CANCELLED_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]
+}
+
+# Issue #11082: for an orchestrator child issue whose menu offers `cancelled`,
+# read the tracking issue once (before the model) so the judge context lists
+# its plan references (cancel_plan_refs, no plan text) and the evidence check
+# can use the same body. A failed read gives no references and never fails
+# the run; a plan claim made after it is treated as a failed read.
+# API calls (§14): one issue read, only on this path. Audited:
+# project_state_comments.json holds the tracking issue's comments, not its
+# body, and context.json carries only its number.
+UNBLOCK_CANCEL_TRACKING_READ="skipped"
+unblock_cancel_context()
+{
+	local cancel_tracking="$1"
+	UNBLOCK_CANCEL_TRACKING_READ="skipped"
+	rm -f "${RUNTIME_DIR}/cancel_plan_refs.json"
+	echo '{}' > "${RUNTIME_DIR}/tracking_issue.json"
+	if [ "${ITEM_KIND}" != "issue" ] || ! [[ "${cancel_tracking}" =~ ^[1-9][0-9]*$ ]] || [ "${cancel_tracking}" = "${ITEM}" ]; then
+		return 0
+	fi
+	jq -e '(.allowed // []) | index("cancelled") != null' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1 || return 0
+	if ! gh api "repos/${REPOSITORY}/issues/${cancel_tracking}" > "${RUNTIME_DIR}/tracking_issue.json" 2>/dev/null \
+		|| ! jq -e '(.number | type) == "number"' "${RUNTIME_DIR}/tracking_issue.json" >/dev/null 2>&1; then
+		echo '{}' > "${RUNTIME_DIR}/tracking_issue.json"
+		echo '{"refs": []}' > "${RUNTIME_DIR}/cancel_plan_refs.json"
+		UNBLOCK_CANCEL_TRACKING_READ="failed"
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=cancel_tracking_read outcome=failed tracking=${cancel_tracking}"
+		return 0
+	fi
+	UNBLOCK_CANCEL_TRACKING_READ="ok"
+	unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" cancel-plan-refs --tracking-file "${RUNTIME_DIR}/tracking_issue.json" \
+		--trusted-login "${UNBLOCK_LOGIN}" > "${RUNTIME_DIR}/cancel_plan_refs.json" 2>/dev/null \
+		|| echo '{"refs": []}' > "${RUNTIME_DIR}/cancel_plan_refs.json"
+	return 0
+}
+
+# Issue #11082: re-check a validated `cancelled` verdict's evidence from reads
+# the pipeline makes itself, and find the item's open unblock fix-ups.
+# Returns 0 when verified (verdict.json gains `cancel_evidence`, context.json
+# `cancel_fixups`), 1 when the evidence does not hold (UNBLOCK_CANCEL_DETAIL
+# names why), 2 when a read failed (UNBLOCK_CANCEL_DETAIL=read_failed).
+# API calls (§14), only on this path: at most one default-branch read, two
+# plan contents reads and one issue read per fix-up named by the item's
+# trusted wait markers (at most 10). Audited: item_comments.json already holds
+# the comment evidence and the fix-up numbers, tracking_issue.json the plan
+# references; no existing read returns file contents or fix-up bodies.
+UNBLOCK_CANCEL_DETAIL=""
+UNBLOCK_CANCEL_KIND="none"
+unblock_verify_cancel_evidence()
+{
+	local cancel_tracking="$1" kind default_branch="" target_json status path ref read_rc read_any="false" any_read_failed="false"
+	local evidence_file="${RUNTIME_DIR}/cancel_evidence.json" plan_file="${RUNTIME_DIR}/cancel_plan.md" err_file="${RUNTIME_DIR}/cancel_read_err.txt"
+	local fixup_issues="${RUNTIME_DIR}/cancel_fixup_issues.json" fixup fixups_json
+	local -a refs=() fixups=() evidence_args=() target_args=()
+	UNBLOCK_CANCEL_DETAIL=""
+	kind="$(jq -r '.cancel_evidence_claim.kind // "none"' "${RUNTIME_DIR}/verdict.json" 2>/dev/null | tr -cd 'a-z' | cut -c1-20)"
+	UNBLOCK_CANCEL_KIND="${kind:-none}"
+	evidence_args=(cancel-evidence --verdict-file "${RUNTIME_DIR}/verdict.json" --item "${ITEM}"
+		"--title=$(jq -r '.title // "" | tostring' "${RUNTIME_DIR}/item.json" 2>/dev/null | head -n 1 || true)"
+		--comments-file "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN}")
+	echo '{"status": "missing", "reason": "no_claim"}' > "${evidence_file}"
+	if [ "${kind}" = "plan" ]; then
+		if [ "${UNBLOCK_CANCEL_TRACKING_READ}" = "failed" ]; then
+			UNBLOCK_CANCEL_DETAIL="read_failed"
+			return 2
+		fi
+		default_branch="$(git -C "${TARGET_DIR:-${SUPPORT_DIR}}" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+		if [ -z "${default_branch}" ]; then
+			default_branch="$(gh api "repos/${REPOSITORY}" --jq '.default_branch // ""' 2>/dev/null || true)"
+		fi
+		if ! [[ "${default_branch}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]]; then
+			UNBLOCK_CANCEL_DETAIL="read_failed"
+			return 2
+		fi
+		[ -s "${RUNTIME_DIR}/tracking_issue.json" ] || echo '{}' > "${RUNTIME_DIR}/tracking_issue.json"
+		target_args=(cancel-target --verdict-file "${RUNTIME_DIR}/verdict.json" --tracking-file "${RUNTIME_DIR}/tracking_issue.json"
+			--trusted-login "${UNBLOCK_LOGIN}" --default-branch "${default_branch}")
+		if [[ "${cancel_tracking}" =~ ^[1-9][0-9]*$ ]] && [ "${cancel_tracking}" != "${ITEM}" ]; then
+			target_args+=(--has-tracking)
+		fi
+		target_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${target_args[@]}" 2>/dev/null || true)"
+		status="$(jq -r '.status // ""' <<< "${target_json}" 2>/dev/null || true)"
+		if [ "${status}" != "fetch" ]; then
+			UNBLOCK_CANCEL_DETAIL="$(jq -r '.reason // ""' <<< "${target_json}" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40 || true)"
+			[ -n "${UNBLOCK_CANCEL_DETAIL}" ] || UNBLOCK_CANCEL_DETAIL="target_failed"
+			return 1
+		fi
+		path="$(jq -r '.path // ""' <<< "${target_json}")"
+		mapfile -t refs < <(jq -r '.refs[]? | strings' <<< "${target_json}" 2>/dev/null | head -n 2)
+		UNBLOCK_CANCEL_DETAIL="plan_not_found"
+		for ref in "${refs[@]}"; do
+			read_rc=0
+			# Path and ref passed the plan-reference patterns; each is URL-encoded.
+			gh api -H "Accept: application/vnd.github.raw" \
+				"repos/${REPOSITORY}/contents/$(jq -rn --arg p "${path}" '$p | split("/") | map(@uri) | join("/")')?ref=$(jq -rn --arg r "${ref}" '$r | @uri')" \
+				> "${plan_file}.full" 2> "${err_file}" || read_rc=$?
+			if [ "${read_rc}" -ne 0 ]; then
+				grep -q 'HTTP 404' "${err_file}" 2>/dev/null || any_read_failed="true"
+				continue
+			fi
+			read_any="true"
+			head -c 204800 "${plan_file}.full" > "${plan_file}"
+			unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${evidence_args[@]}" --plan-file "${plan_file}" --path "${path}" --ref "${ref}" \
+				> "${evidence_file}" 2>/dev/null || echo '{"status": "missing", "reason": "evidence_check_failed"}' > "${evidence_file}"
+			jq -e '.status == "verified"' "${evidence_file}" >/dev/null 2>&1 && break
+		done
+		rm -f "${plan_file}.full"
+		if ! jq -e '.status == "verified"' "${evidence_file}" >/dev/null 2>&1; then
+			if [ "${any_read_failed}" = "true" ]; then
+				UNBLOCK_CANCEL_DETAIL="read_failed"
+				return 2
+			fi
+			if [ "${read_any}" = "true" ]; then
+				UNBLOCK_CANCEL_DETAIL="$(jq -r '.reason // ""' "${evidence_file}" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40 || true)"
+				[ -n "${UNBLOCK_CANCEL_DETAIL}" ] || UNBLOCK_CANCEL_DETAIL="no_matching_line"
+			fi
+			return 1
+		fi
+	elif [ "${kind}" = "comment" ]; then
+		unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${evidence_args[@]}" > "${evidence_file}" 2>/dev/null \
+			|| echo '{"status": "missing", "reason": "evidence_check_failed"}' > "${evidence_file}"
+		if ! jq -e '.status == "verified"' "${evidence_file}" >/dev/null 2>&1; then
+			UNBLOCK_CANCEL_DETAIL="$(jq -r '.reason // ""' "${evidence_file}" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40 || true)"
+			[ -n "${UNBLOCK_CANCEL_DETAIL}" ] || UNBLOCK_CANCEL_DETAIL="evidence_check_failed"
+			return 1
+		fi
+	else
+		UNBLOCK_CANCEL_DETAIL="no_claim"
+		return 1
+	fi
+	# The fix-ups the item's own trusted wait markers name (open or done), the
+	# same parse as unblock_latest_wait, de-duplicated, at most 10.
+	mapfile -t fixups < <(jq -r --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
+		[.[] | select((.user.login // "") == $login)
+			| ((.body // "") | split("\n") | map(select(test("\\S"))) | last // "" | rtrimstr("\r"))
+			| capture("^<!-- ai:unblock-wait:v1 item=(?<item>[0-9]+) fixup=(?<fixup>[0-9]+)(?: done)? -->$")?
+			| select(.item == $item) | .fixup] | unique | .[:10][]
+	' "${RUNTIME_DIR}/item_comments.json" 2>/dev/null || true)
+	echo '[]' > "${fixup_issues}"
+	for fixup in "${fixups[@]}"; do
+		[[ "${fixup}" =~ ^[1-9][0-9]*$ ]] && [ "${fixup}" != "${ITEM}" ] || continue
+		read_rc=0
+		gh api "repos/${REPOSITORY}/issues/${fixup}" > "${RUNTIME_DIR}/cancel_fixup_issue.json" 2> "${err_file}" || read_rc=$?
+		if [ "${read_rc}" -ne 0 ]; then
+			# A deleted or transferred fix-up has nothing left to close.
+			grep -q 'HTTP 404' "${err_file}" 2>/dev/null && continue
+			UNBLOCK_CANCEL_DETAIL="read_failed"
+			return 2
+		fi
+		if ! jq -s '.[0] + [.[1]]' "${fixup_issues}" "${RUNTIME_DIR}/cancel_fixup_issue.json" > "${fixup_issues}.tmp" 2>/dev/null; then
+			rm -f "${fixup_issues}.tmp"
+			UNBLOCK_CANCEL_DETAIL="read_failed"
+			return 2
+		fi
+		mv -f "${fixup_issues}.tmp" "${fixup_issues}"
+	done
+	if ! fixups_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" cancel-fixups --issues-file "${fixup_issues}" \
+		--item "${ITEM}" --trusted-login "${UNBLOCK_LOGIN}" 2>/dev/null)" \
+		|| ! jq --argjson fixups "$(jq -c '.fixups // []' <<< "${fixups_json}")" '. + {cancel_fixups: $fixups}' \
+			"${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context.json.tmp" 2>/dev/null \
+		|| ! jq --slurpfile evidence "${evidence_file}" '. + {cancel_evidence: $evidence[0]}' \
+			"${RUNTIME_DIR}/verdict.json" > "${RUNTIME_DIR}/verdict.json.tmp" 2>/dev/null; then
+		rm -f "${RUNTIME_DIR}/context.json.tmp" "${RUNTIME_DIR}/verdict.json.tmp"
+		UNBLOCK_CANCEL_DETAIL="read_failed"
+		return 2
+	fi
+	mv -f "${RUNTIME_DIR}/context.json.tmp" "${RUNTIME_DIR}/context.json"
+	mv -f "${RUNTIME_DIR}/verdict.json.tmp" "${RUNTIME_DIR}/verdict.json"
+	return 0
+}
+
 # A blocked fix-up the judge filed for another item (Q56): the trusted fix-up
 # marker on the first non-blank line of an issue the pipeline login authored
 # (a project fix-up the poller files from a request comment starts with a
@@ -4226,6 +4421,7 @@ Still waiting for an operator; last checked ${now}.
 		--trusted-login "${UNBLOCK_LOGIN}" --now "${now}" --kind "${ITEM_KIND}" --rejection-file "${RUNTIME_DIR}/rejection.json")
 	[ -n "${last_activity}" ] && decide_args+=(--last-activity "${last_activity}")
 	unblock_wait_enabled || decide_args+=(--wait-disabled)
+	unblock_cancel_enabled || decide_args+=(--cancel-disabled)
 	# #10383: a hold on an escalated fix-up is a terminal host fact.
 	[ -n "${unblock_host_terminal}" ] && decide_args+=(--host-terminal "${unblock_host_terminal}")
 	# Chain depth cap (unblock_ledger.py MAX_CHAIN_DEPTH): the depth is read
@@ -4303,6 +4499,7 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		jq -n --arg reason "$(jq -r '"Terminal: " + .terminal_reason + " (" + (.item_rounds | tostring) + " round(s) on this item)."' "${RUNTIME_DIR}/decision.json")" \
 			'{verdict: "close", reason: ($reason + " The unblock judge has no verdict left that could clear this block.")}' > "${RUNTIME_DIR}/verdict_raw.json"
 	else
+		unblock_cancel_context "${tracking}"
 		unblock_ask_model || return 0
 	fi
 	# Issue #10754: a PR head with a trusted non-retryable review failure cap
@@ -4425,6 +4622,26 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 			return 0
 		fi
 	done
+	# Issue #11082: a `cancelled` verdict acts only on evidence the pipeline
+	# re-checked itself. Evidence that does not hold is a refused answer (the
+	# counted invalid_verdict marker below, no re-ask, so never a fallback
+	# verdict such as operator_step); a failed read posts the uncounted marker.
+	local cancel_wait_detail="" cancel_rc=0
+	if [ "${validate_ok}" = "true" ] && [ "$(jq -r '.verdict // ""' "${RUNTIME_DIR}/verdict.json" 2>/dev/null)" = "cancelled" ]; then
+		unblock_verify_cancel_evidence "${tracking}" || cancel_rc=$?
+		if [ "${cancel_rc}" -ne 0 ]; then
+			validate_ok="false"
+			cancel_wait_detail="$(printf '%s' "${UNBLOCK_CANCEL_DETAIL:-unknown}" | tr -cd 'a-z_' | cut -c1-40)"
+			jq -n --arg error "cancel_evidence_missing:${cancel_wait_detail}" '{error: $error}' > "${RUNTIME_DIR}/verdict.json"
+			[ "${cancel_rc}" -eq 2 ] && UNBLOCK_JUDGE_MODEL_NO_ANSWER="true"
+		fi
+	elif [ "${validate_ok}" != "true" ] && [[ "${validate_err:-}" == cancel_evidence_missing:* ]]; then
+		cancel_wait_detail="$(printf '%s' "${validate_err#cancel_evidence_missing:}" | tr -cd 'a-z_' | cut -c1-40)"
+		UNBLOCK_CANCEL_KIND="$(jq -r '(.evidence.kind? // "none") | if . == "plan" or . == "comment" then . else "none" end' "${RUNTIME_DIR}/verdict_raw.json" 2>/dev/null || echo none)"
+	fi
+	if [ -n "${cancel_wait_detail}" ]; then
+		echo "UNBLOCK_JUDGE_CANCELLED item=${ITEM} evidence=${UNBLOCK_CANCEL_KIND:-none} outcome=wait reason=cancel_evidence_missing detail=${cancel_wait_detail}"
+	fi
 	if [ "${validate_ok}" != "true" ]; then
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} outcome=skip reason=invalid_verdict detail=$(jq -r '.error // ""' "${RUNTIME_DIR}/verdict.json" | tr ' ' '_' | cut -c1-120)"
 		# A refused answer is not a round, so no other terminal condition can
@@ -4444,6 +4661,9 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		fi
 		invalid_text="The unblock judge could not reach a valid verdict this time and will try again later."
 		[ "${invalid_park}" = "true" ] && invalid_text="The unblock judge could not reach a valid verdict on this block again."
+		if [ -n "${cancel_wait_detail}" ] && [ "${invalid_park}" != "true" ]; then
+			invalid_text="The unblock judge's \`cancelled\` verdict was not applied: its evidence could not be verified (${cancel_wait_detail}). The item keeps its block and uses no round; the judge decides again later."
+		fi
 		# One attempt only: the streak counts each posted marker, so retrying a
 		# create whose response was lost could post two and park after one refusal.
 		# A failed write is logged and paged instead.
@@ -4635,7 +4855,7 @@ ${met_hold_line}" >/dev/null 2>&1; then
 	fi
 	# #10796: a watchdog-stall item was rechecked before the verdict's first
 	# side effect (unblock_watchdog_stall_recheck above).
-	if [ "${verdict_name}" = "close" ] && [ "${watchdog_stall_substituted}" != "true" ]; then
+	if { [ "${verdict_name}" = "close" ] || [ "${verdict_name}" = "cancelled" ]; } && [ "${watchdog_stall_substituted}" != "true" ]; then
 		# Issue #6557: the decision and the model run can be minutes old, so a
 		# close is recorded and acted on only against a fresh, verified block
 		# state: the item must still be open and still carry the same stop.
@@ -4699,6 +4919,11 @@ ${met_hold_line}" >/dev/null 2>&1; then
 				+ "Operator step kind: `" + ((.operator_step_kind // "") | if . == "" then "other" else . end) + "`.\n\n"
 				+ (if (.operator_instructions // "") != "" then "Operator instructions: " + .operator_instructions + "\n\n" else "" end)
 			else "Ships on by default; `" + .placeholder + "=false` turns it off.\n\n" end)
+		+ (if (.cancel_evidence.status // "") != "verified" then ""
+			elif .cancel_evidence.kind == "plan" then "Evidence: `" + .cancel_evidence.path + "` at `" + .cancel_evidence.ref + "`, lines "
+				+ (.cancel_evidence.line_start | tostring) + "-" + (.cancel_evidence.line_end | tostring) + ": \"" + (.cancel_evidence.excerpt // "") + "\"\n\n"
+			else "Evidence: comment " + (if (.cancel_evidence.html_url // "") != "" then .cancel_evidence.html_url else "#" + (.cancel_evidence.comment_id | tostring) end)
+				+ " by @" + (.cancel_evidence.author // "") + "\n\n" end)
 		+ $marker
 	' "${RUNTIME_DIR}/verdict.json")"
 	UNBLOCK_CI_OWNER_STATE=""
@@ -4759,6 +4984,13 @@ ${met_hold_line}" >/dev/null 2>&1; then
 	if ! unblock_run_ops "${ops_file}" "${project_failed_substituted}"; then
 		actuation_failed="true"
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=actuation_failed"
+	fi
+	if [ "${verdict_name}" = "cancelled" ]; then
+		if [ "${actuation_failed}" = "true" ]; then
+			echo "UNBLOCK_JUDGE_CANCELLED item=${ITEM} evidence=${UNBLOCK_CANCEL_KIND} outcome=failed reason=actuation_failed"
+		else
+			echo "UNBLOCK_JUDGE_CANCELLED item=${ITEM} evidence=${UNBLOCK_CANCEL_KIND} outcome=closed fixups=$(jq -r '(.cancel_fixups // []) | length' "${RUNTIME_DIR}/context.json" 2>/dev/null || echo 0)"
+		fi
 	fi
 	if [[ "${tracking}" =~ ^[0-9]+$ ]] && [ "${tracking}" != "${ITEM}" ]; then
 		if ! gh api "repos/${REPOSITORY}/issues/${tracking}/comments" -f body="Unblock judge verdict on #${ITEM}: \`${verdict_name}\`.
@@ -4955,6 +5187,17 @@ unblock_ask_model()
 	if [ -s "${RUNTIME_DIR}/cross_ref_prs.json" ] && jq -e '.status == "ok"' "${RUNTIME_DIR}/cross_ref_prs.json" >/dev/null 2>&1; then
 		if jq --slurpfile cross "${RUNTIME_DIR}/cross_ref_prs.json" '. + {cross_referenced_prs: $cross[0].prs}
 			+ (if ($cross[0].default_branch | type) == "string" then {repository_default_branch: $cross[0].default_branch} else {} end)' \
+			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
+			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
+		else
+			rm -f "${RUNTIME_DIR}/judge_context.json.tmp"
+		fi
+	fi
+	# Issue #11082: the trusted tracking issue's plan references, only when
+	# unblock_cancel_context wrote them (an orchestrator child issue whose menu
+	# offers `cancelled`); otherwise the context is byte-identical.
+	if [ -s "${RUNTIME_DIR}/cancel_plan_refs.json" ]; then
+		if jq --slurpfile refs "${RUNTIME_DIR}/cancel_plan_refs.json" '. + {cancel_plan_refs: (($refs[0].refs // []) | if type == "array" then . else [] end)}' \
 			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
 			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
 		else
