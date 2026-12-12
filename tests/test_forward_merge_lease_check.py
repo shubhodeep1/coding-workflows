@@ -346,11 +346,73 @@ def test_conflicting_merge_keeps_the_conflict_path() -> None:
 		tmp = Path(td)
 		checkout = _setup(tmp, conflict=True)
 		harness, proc, outputs = _run_case(tmp, checkout=checkout, refs=_refs(), record=_record(paths=[OVERLAP_PATH]))
-		assert _log(proc)[:3] == ("push_direct", 1, 0)
+		# The overlap is still computed for a conflicting merge (the fragment
+		# carry can resolve some conflicts and push), but a real conflict
+		# takes the conflict path before the deferral check.
+		assert _log(proc)[:3] == ("deferred_to_pr", 1, 1)
 		dproc, doutputs = harness.direct(outputs["decision"])
 		assert dproc.returncode == 0, dproc.stdout + dproc.stderr
 		assert doutputs.get("merge_status") == "conflict"
+		assert "lease_deferred" not in doutputs
 		assert OVERLAP_PATH in doutputs.get("conflict_files", "")
+
+
+FRAGMENT_PATH = "changelog.d/10527-broker-retry.md"
+FRAGMENT_CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- Older entry.\n\n## [v1.0.0] - 2026-01-01\n\n- Released.\n"
+
+
+def _setup_fragment_conflict(tmp: Path) -> Path:
+	"""stable folds and deletes a fragment main edited (issue #11137) and changes OVERLAP_PATH."""
+	origin = tmp / "origin.git"
+	subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], env=_env(), check=True)
+	work = tmp / "work"
+	work.mkdir()
+	_git(work, "init", "-q", "-b", "main")
+	_write(work, "CHANGELOG.md", FRAGMENT_CHANGELOG)
+	_write(work, FRAGMENT_PATH, "<!-- changelog: fixed -->\n- **Broker retry.** The first version of this entry.\n")
+	_write(work, OVERLAP_PATH, "name: implement\n")
+	_git(work, "add", "-A")
+	_git(work, "commit", "-qm", "base")
+	_git(work, "checkout", "-qb", "stable")
+	subprocess.run(
+		["python3", str(REPO_ROOT / "scripts" / "assemble_changelog.py"), "assemble", "--repo-root", str(work)],
+		cwd=work, env=dict(_env(), PYTHONDONTWRITEBYTECODE="1"), check=True, capture_output=True, text=True,
+	)
+	assert not (work / FRAGMENT_PATH).exists()
+	_write(work, OVERLAP_PATH, "stable fix\n")
+	_git(work, "add", "-A")
+	_git(work, "commit", "-qm", "release: fold fragments")
+	_git(work, "checkout", "-q", "main")
+	_write(work, FRAGMENT_PATH, "<!-- changelog: fixed -->\n- **Broker retry.** The corrected version of this entry.\n")
+	_git(work, "add", "-A")
+	_git(work, "commit", "-qm", "main: edit fragment")
+	_git(work, "push", "-q", str(origin), "main", "stable")
+	checkout = tmp / "checkout"
+	subprocess.run(["git", "clone", "-q", "-b", "main", str(origin), str(checkout)], env=_env(), check=True)
+	_git(checkout, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/stable:refs/remotes/origin/stable")
+	(checkout / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
+	with (checkout / ".git" / "info" / "exclude").open("a", encoding="utf-8") as fh:
+		fh.write("/scripts\n")
+	return checkout
+
+
+def test_fragment_carry_conflict_still_defers_to_an_overlapping_holder() -> None:
+	# Review finding: a merge-tree conflict skipped the overlap check, and the
+	# fragment carry then resolved the conflict and pushed past the holder.
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_lease_") as td:
+		tmp = Path(td)
+		checkout = _setup_fragment_conflict(tmp)
+		harness, proc, outputs = _run_case(tmp, checkout=checkout, refs=_refs(), record=_record(paths=[OVERLAP_PATH]))
+		assert _log(proc)[:3] == ("deferred_to_pr", 1, 1)
+		assert outputs["decision"] == "deferred_to_pr" and outputs["overlap_prs"] == "10867"
+		before = harness.origin_main()
+		dproc, doutputs = harness.direct(outputs["decision"])
+		assert dproc.returncode == 0, dproc.stdout + dproc.stderr
+		assert f"FORWARD_MERGE_FRAGMENT_CARRY fragment={FRAGMENT_PATH} outcome=carried" in dproc.stdout
+		assert doutputs.get("merge_status") == "push_rejected"
+		assert doutputs.get("lease_deferred") == "true"
+		assert harness.origin_main() == before, "the deferred forward-merge must not reach origin main"
+		assert len(_git(harness.checkout, "rev-list", "--parents", "-n1", "HEAD").split()) == 3
 
 
 def test_empty_decision_pushes_directly() -> None:

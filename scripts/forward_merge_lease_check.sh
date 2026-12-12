@@ -48,18 +48,17 @@ forward_merge_lease_aware()
 
 # forward_merge_lease_changed_files <base_ref> <stable_ref>: prints the files
 # merging <stable_ref> into <base_ref> would change against <base_ref>, one per
-# line. Returns 3 (and prints nothing) when the merge conflicts: the direct
-# step then opens the conflict PR, so the lease decision does not matter. Any
-# other failure falls back to the three-dot diff (never fewer files), then
+# line. A conflicting merge (merge-tree rc 1) uses the three-dot diff: the
+# direct step's fragment carry (issue #11137) can resolve a fragment-only
+# conflict and push, so the overlap must still be checked, and the three-dot
+# diff lists every file stable changed, conflicted ones included. Any other
+# failure also falls back to the three-dot diff (never fewer files), then
 # to `*`.
 forward_merge_lease_changed_files()
 {
 	local fml_base_ref="$1" fml_stable_ref="$2" fml_mt_out fml_mt_rc fml_tree fml_files
 	fml_mt_rc=0
 	fml_mt_out="$(git merge-tree --write-tree --no-messages "${fml_base_ref}" "${fml_stable_ref}" 2>/dev/null)" || fml_mt_rc=$?
-	if [ "${fml_mt_rc}" -eq 1 ]; then
-		return 3
-	fi
 	if [ "${fml_mt_rc}" -eq 0 ]; then
 		fml_tree="$(printf '%s\n' "${fml_mt_out}" | head -n1)"
 		if [[ "${fml_tree}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] \
@@ -120,8 +119,8 @@ forward_merge_lease_decide()
 		elif [ "${fml_read_rc}" -eq 0 ] && [ -n "${MERGE_LEASE_HOLDER_ROWS:-}" ]; then
 			FORWARD_MERGE_LEASE_HOLDERS="$(printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS}" | grep -c .)" || FORWARD_MERGE_LEASE_HOLDERS=0
 			fml_changed="$(forward_merge_lease_changed_files "${fml_base_ref}" "${fml_stable_ref}")" || fml_changed_rc=$?
-			# A conflicting merge (rc 3) or an empty change list cannot
-			# overlap: the direct step opens the conflict PR or pushes nothing.
+			# An empty change list cannot overlap: the direct step pushes
+			# nothing. A real conflict still opens the conflict PR first.
 			if [ "${fml_changed_rc}" -eq 0 ] && [ -n "${fml_changed}" ]; then
 				while IFS= read -r fml_row; do
 					[ -n "${fml_row}" ] || continue
