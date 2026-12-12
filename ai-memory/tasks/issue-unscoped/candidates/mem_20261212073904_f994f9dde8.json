@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIn the implement retry loop, stop on the first `prompt_too_long`.\u201d\n  expected_change_site: `scripts/implement_step_run_codex_implementation.sh`, the `prompt_too_long` handling in the implement attempt loop.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At lines 1106-1110, a `prompt_too_long` result from a resumed session with another attempt remaining sets `implement_prompt_too_long_terminal=false`, allowing the loop to continue without logging `IMPLEMENT_PROMPT_TOO_LONG` for that result. The test at `tests/test_implement_post_codex_recovery.py:6560-6562` explicitly asserts this retry exception. (anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash did not raise this gap again: they treat it as a residual accepted in earlier rounds, because a resumed-session retry sends a fresh request rather than the identical prompt.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIn the implement retry loop, stop on the first `prompt_too_long`.\u201d\n  Expected change site: `scripts/implement_step_run_codex_implementation.sh`, the `prompt_too_long` handling in the implement attempt loop.\n  Evidence of absence: At lines 1106-1110, a `prompt_too_long` result from a resumed session with another attempt remaining sets `implement_prompt_too_long_terminal=false`, allowing the loop to continue without logging `IMPLEMENT_PROMPT_TOO_LONG` for that result. The test at `tests/test_implement_post_codex_recovery.py:6560-6562` explicitly asserts this retry exception.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e90098f329688d0b2077608054210cbafcf527c88ca521870cc0300012162374",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11178,
+    "run_id": "48946519086",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48946519086",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212073904_f994f9dde8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11178,
+    "run_id": "48946519086"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-12T07:39:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
