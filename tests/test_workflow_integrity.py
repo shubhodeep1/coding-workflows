@@ -7,6 +7,7 @@ git repositories.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -362,6 +363,127 @@ def test_extract_rejects_non_sha_input(checker, consumer, tmp_path) -> None:
 	assert re.fullmatch(r"[0-9a-f]{40}", _git(consumer, "rev-parse", "HEAD"))
 
 
+
+# ── Pull request mode compares with the merge base (#10791) ──────────────
+
+
+def _compare_payload(tmp_path: Path, name: str, payload: object) -> Path:
+	path = tmp_path / name
+	path.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
+	return path
+
+
+def test_merge_base_subcommand_reads_compare_json(checker, tmp_path) -> None:
+	good = _compare_payload(tmp_path, "good.json", {"merge_base_commit": {"sha": RELEASE_SHA}, "status": "behind"})
+	result = _run(checker, "merge-base", str(good))
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert result.stdout.strip() == RELEASE_SHA
+	bad_payloads = [
+		{},
+		[],
+		{"merge_base_commit": None},
+		{"merge_base_commit": {}},
+		{"merge_base_commit": {"sha": "A" * 40}},
+		{"merge_base_commit": {"sha": "a" * 39}},
+		{"merge_base_commit": {"sha": "g" * 40}},
+		{"merge_base_commit": {"sha": RELEASE_SHA + "\n" + OTHER_SHA}},
+		"not json",
+	]
+	for idx, payload in enumerate(bad_payloads):
+		result = _run(checker, "merge-base", str(_compare_payload(tmp_path, f"bad{idx}.json", payload)))
+		assert result.returncode == 1, payload
+		assert result.stdout.strip() == "merge_base_invalid", payload
+	assert _run(checker, "merge-base", str(tmp_path / "missing.json")).returncode == 1
+
+
+def _branch_behind_wrapper_sync(consumer: Path) -> tuple[str, str]:
+	"""Commit A (wrappers at an old release), then main syncs them (B)."""
+	old = _commit(consumer, _pristine(OTHER_SHA), "wrappers at the old release")
+	synced = _commit(consumer, _pristine(RELEASE_SHA), "wrapper sync")
+	_git(consumer, "checkout", "-q", "--detach", old)
+	return old, synced
+
+
+def test_docs_only_pr_behind_wrapper_sync_passes_against_merge_base(checker, consumer, tmp_path) -> None:
+	old, synced = _branch_behind_wrapper_sync(consumer)
+	(consumer / "docs").mkdir()
+	(consumer / "docs" / "plan.md").write_text("# plan\n", encoding="utf-8")
+	head = _commit(consumer, {}, "docs only")
+	assert _git(consumer, "merge-base", synced, head) == old
+	compare_json = _compare_payload(tmp_path, "compare.json", {"merge_base_commit": {"sha": old}})
+	merge_base = _run(checker, "merge-base", str(compare_json))
+	assert merge_base.returncode == 0 and merge_base.stdout.strip() == old
+	head_dir = _extract(checker, consumer, head, tmp_path / "h")
+	against_merge_base = _run(checker, "detect", str(_extract(checker, consumer, old, tmp_path / "mb")), str(head_dir))
+	assert against_merge_base.returncode == 0
+	assert against_merge_base.stdout.strip() == ""
+	# The old comparison with the base tip reports every wrapper the sync touched.
+	against_tip = _run(checker, "detect", str(_extract(checker, consumer, synced, tmp_path / "tip")), str(head_dir))
+	assert set(against_tip.stdout.strip().split(",")) == set(PRISTINE)
+
+
+def test_pr_editing_a_wrapper_is_still_checked_against_merge_base(checker, consumer, tmp_path) -> None:
+	old, _synced = _branch_behind_wrapper_sync(consumer)
+	tampered = _render("ai-plan.yml", OTHER_SHA) + "# local tweak\n"
+	head = _commit(consumer, {"ai-plan.yml": tampered}, "edit a wrapper")
+	base_dir = _extract(checker, consumer, old, tmp_path / "mb")
+	head_dir = _extract(checker, consumer, head, tmp_path / "h")
+	detected = _run(checker, "detect", str(base_dir), str(head_dir))
+	assert detected.stdout.strip() == "ai-plan.yml"
+	# The changed wrapper then goes through the release comparison and fails.
+	result = _run(checker, "compare", str(base_dir), str(head_dir), str(_rendered_dir(tmp_path, OTHER_SHA)), str(_profile(tmp_path, ["ai-clarify.yml", "ai-plan.yml"])), OTHER_SHA)
+	assert result.returncode == 1
+	assert "modified file=ai-plan.yml" in result.stdout.splitlines()
+
+
+def test_wrapper_managed_only_on_the_base_tip_is_still_a_candidate(checker, consumer, tmp_path) -> None:
+	"""The base made local.yml a managed wrapper after the branch was cut."""
+	local = "name: local\non: push\njobs: {}\n"
+	files = _pristine(OTHER_SHA)
+	files["local.yml"] = local
+	old = _commit(consumer, files, "local workflow")
+	tip = _commit(consumer, {"local.yml": _render("ai-plan.yml", RELEASE_SHA)}, "local.yml becomes managed")
+	_git(consumer, "checkout", "-q", "--detach", old)
+	head = _commit(consumer, {"local.yml": local + "# pr edit\n"}, "edit local.yml")
+	base_dir = _extract(checker, consumer, old, tmp_path / "mb")
+	head_dir = _extract(checker, consumer, head, tmp_path / "h")
+	tip_dir = _extract(checker, consumer, tip, tmp_path / "tip")
+	# Merge base and head alone do not see local.yml as managed ...
+	assert _run(checker, "detect", str(base_dir), str(head_dir)).stdout.strip() == ""
+	# ... the base tip does, so the PR's edit to it is checked.
+	assert _run(checker, "detect", str(base_dir), str(head_dir), str(tip_dir)).stdout.strip() == "local.yml"
+	# A tip-managed file the PR leaves alone is not reported.
+	untouched = _run(checker, "detect", str(base_dir), str(base_dir), str(tip_dir))
+	assert untouched.returncode == 0 and untouched.stdout.strip() == ""
+
+
+def test_pull_request_mode_resolves_the_merge_base_before_detect() -> None:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	trees = next(step for step in workflow["jobs"]["integrity"]["steps"] if step.get("id") == "trees")
+	assert trees["env"]["MODE"] == "${{ steps.inputs.outputs.mode }}"
+	assert trees["env"]["GH_TOKEN"] == "${{ github.token }}"
+	run = trees["run"]
+	head_extract = run.index('extract "${REPO_DIR}" "${HEAD_SHA}" "${WORK}/head"')
+	mode_gate = run.index('if [ "${MODE}" = "pull_request" ]; then')
+	compare_call = run.index('gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=1" > "${WORK}/compare.json"')
+	parse = run.index('python3 -I "${INTEGRITY_PY}" merge-base "${WORK}/compare.json"')
+	fetch = run.index('consumer_fetch "${MERGE_BASE_SHA}"')
+	adopt = run.index('BASE_SHA="${MERGE_BASE_SHA}"')
+	log = run.index("WORKFLOW_INTEGRITY outcome=compare_base source=${COMPARE_SOURCE} base=${BASE_SHA:-none} reason=${COMPARE_REASON}")
+	base_extract = run.index('extract "${REPO_DIR}" "${BASE_SHA}" "${WORK}/base"')
+	detect = run.index('"${INTEGRITY_PY}" detect')
+	assert head_extract < mode_gate < compare_call < parse < fetch < adopt < log < base_extract < detect
+	# The base tip still decides which files are managed (#10791 review).
+	assert 'extract "${REPO_DIR}" "${BASE_SHA}" "${WORK}/base_tip"' in run and "COMPARE_REASON=base_tip_fetch_failed" in run
+	assert 'DETECT_TIP_ARGS=("${WORK}/base_tip")' in run
+	# Failures keep the base tip; the push-mode fallback block is unchanged.
+	assert "COMPARE_SOURCE=base_tip" in run and "COMPARE_REASON=compare_failed" in run
+	assert "COMPARE_REASON=merge_base_invalid" in run and "COMPARE_REASON=merge_base_fetch_failed" in run
+	assert 'if [ -z "${BASE_SHA}" ] || ! consumer_fetch "${BASE_SHA}"; then' in run
+	resolve = next(step for step in workflow["jobs"]["integrity"]["steps"] if step.get("id") == "inputs")["run"]
+	assert 'MODE=push' in resolve and 'BASE_SHA="${PUSH_BEFORE}"' in resolve
+
+
 # ── Sync side: ALLOW_WORKFLOW_EDITS no longer stops wrapper updates ───────
 
 ASSET_STEPS = (
@@ -400,3 +522,138 @@ def test_templates_no_longer_advertise_the_wrapper_opt_out() -> None:
 		text = template.read_text(encoding="utf-8")
 		assert "To opt out of auto-updates" not in text, template.name
 		assert "# IMPORTANT: This file is managed by coding-workflows and will be overwritten\n# by the update process." in text, template.name
+
+
+# Agent web egress records (agent web egress plan Phase 4, Refs #10805): every
+# job that runs a Claude or OpenCode agent uploads ${RUNNER_TEMP}/web-egress/
+# as its last step (before a GH_PAT budget end step a contract test pins last).
+WEB_EGRESS_UPLOAD_ACTION = "upload-web-egress-records"
+WEB_EGRESS_UPLOAD_ACTION_FILE = REPO_ROOT / ".github" / "actions" / WEB_EGRESS_UPLOAD_ACTION / "action.yml"
+WEB_EGRESS_UPLOAD_JOBS = {
+	"alert-self-fix.yml": {"self-fix", "break-glass"},
+	"alert-triage.yml": {"triage"},
+	"check_failure_triage.yml": {"triage"},
+	"clarify.yml": {"clarify"},
+	"cs_investigate.yml": {"investigate"},
+	"implement.yml": {"implement"},
+	"issue_dedup_gate.yml": {"gate"},
+	"issue_pr_status.yml": {"activation-verify"},
+	"memory_maintenance.yml": {"memory_maintenance"},
+	"orchestrate.yml": {"orchestrate"},
+	"orchestrate_clarify_respond.yml": {"respond"},
+	"orchestrate_poll.yml": {"poll", "claude_pool_daily_usage", "plan_autopilot"},
+	"plan.yml": {"plan"},
+	"review_autofix.yml": {"codex-agent"},
+	"security-audit.yml": {"security-audit"},
+	"sync-claude-live-copies.yml": {"sync"},
+	"unblock_judge.yml": {"unblock-judge"},
+	"validate.yml": {"validate"},
+	"validation-refresh.yml": {"refresh"},
+	"workflow-failure-heal-intake.yml": {"intake", "recovery-scan"},
+	"workflow-log-analysis.yml": {"collect-logs", "weekly-retro", "analyze-commit-notify", "deep-audit", "api-redundancy"},
+}
+WEB_EGRESS_AGENT_ACTIONS = ("install-claude", "install-opencode", "claude-pool-token")
+# A job whose every later step waits for its own gate keeps that gate on the
+# upload step (tests/test_clarify_respond_standalone.py): when the gate says
+# no, the support checkout holding the action never happens. Clarify and plan
+# skip their support checkout on the label-missing hold (plan also on the
+# rate-limited deferral), and validate stages the action in its own step.
+WEB_EGRESS_UPLOAD_IF_OVERRIDES = {
+	("orchestrate_clarify_respond.yml", "respond"): "always() && steps.check_orchestrator.outputs.respond == 'true'",
+	("clarify.yml", "clarify"): "always() && steps.refctx.outputs.label_missing_hold != 'true'",
+	("plan.yml", "plan"): "always() && steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true'",
+	("validate.yml", "validate"): "always() && steps.web_egress_upload_action.outcome == 'success'",
+}
+
+
+def _web_egress_workflow_jobs(workflow_name: str) -> dict:
+	text = (REPO_ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+	return yaml.safe_load(text)["jobs"]
+
+
+def _web_egress_action_prefix(uses: str, action: str) -> str | None:
+	suffix = f"/.github/actions/{action}"
+	return uses[: -len(suffix)] if uses.endswith(suffix) else None
+
+
+def test_agent_jobs_upload_web_egress_records() -> None:
+	assert sum(len(jobs) for jobs in WEB_EGRESS_UPLOAD_JOBS.values()) == 29
+	for workflow_name, job_ids in sorted(WEB_EGRESS_UPLOAD_JOBS.items()):
+		jobs = _web_egress_workflow_jobs(workflow_name)
+		for job_id in sorted(job_ids):
+			steps = jobs[job_id]["steps"]
+			uploads = [
+				index for index, step in enumerate(steps)
+				if _web_egress_action_prefix(step.get("uses") or "", WEB_EGRESS_UPLOAD_ACTION) is not None
+			]
+			assert len(uploads) == 1, (workflow_name, job_id)
+			upload = steps[uploads[0]]
+			assert upload["name"] == "Upload web egress records", (workflow_name, job_id)
+			assert upload["if"] == WEB_EGRESS_UPLOAD_IF_OVERRIDES.get((workflow_name, job_id), "always()"), (workflow_name, job_id)
+			assert upload["continue-on-error"] is True, (workflow_name, job_id)
+			assert set(upload) == {"name", "if", "continue-on-error", "uses"}, (workflow_name, job_id)
+			install_prefixes = {
+				prefix for step in steps
+				if (prefix := _web_egress_action_prefix(step.get("uses") or "", "install-claude")) is not None
+			}
+			expected_prefix = install_prefixes.pop() if install_prefixes else "."
+			assert not install_prefixes, (workflow_name, job_id)
+			assert _web_egress_action_prefix(upload["uses"], WEB_EGRESS_UPLOAD_ACTION) == expected_prefix, (workflow_name, job_id)
+			if expected_prefix == "./.codex-workflow-src":
+				# The action must actually be under that path: a full support
+				# checkout there, or a step that stages the action by name.
+				assert any(
+					(step.get("with") or {}).get("path") == ".codex-workflow-src"
+					and "sparse-checkout" not in (step.get("with") or {})
+					or WEB_EGRESS_UPLOAD_ACTION in (step.get("run") or "")
+					for step in steps[:uploads[0]]
+				), (workflow_name, job_id)
+			for later in steps[uploads[0] + 1:]:
+				assert re.fullmatch(r"Record GH_PAT budget at .+ end", later.get("name") or ""), (workflow_name, job_id, later.get("name"))
+
+
+def test_agent_job_registry_covers_every_agent_job() -> None:
+	for workflow_name, job_ids in sorted(WEB_EGRESS_UPLOAD_JOBS.items()):
+		jobs = _web_egress_workflow_jobs(workflow_name)
+		assert job_ids <= set(jobs), workflow_name
+		for job_id, job in jobs.items():
+			steps = job.get("steps") or []
+			runs_agent = any(
+				_web_egress_action_prefix(step.get("uses") or "", action) is not None
+				for step in steps for action in WEB_EGRESS_AGENT_ACTIONS
+			)
+			if runs_agent:
+				assert job_id in job_ids, f"{workflow_name} job {job_id} runs an agent but does not upload web egress records"
+			if job_id not in job_ids:
+				assert not any(
+					_web_egress_action_prefix(step.get("uses") or "", WEB_EGRESS_UPLOAD_ACTION) is not None for step in steps
+				), (workflow_name, job_id)
+
+
+def test_upload_web_egress_records_action_contract() -> None:
+	action = yaml.safe_load(WEB_EGRESS_UPLOAD_ACTION_FILE.read_text(encoding="utf-8"))
+	assert "inputs" not in action and "outputs" not in action
+	assert action["runs"]["using"] == "composite"
+	steps = action["runs"]["steps"]
+	assert len(steps) == 1
+	pins = set()
+	for workflow in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
+		pins.update(int(found) for found in re.findall(r"actions/upload-artifact@v(\d+)\b", workflow.read_text(encoding="utf-8")))
+	assert pins
+	assert steps[0]["uses"] == f"actions/upload-artifact@v{max(pins)}"
+	assert steps[0]["if"] == "always()"
+	assert steps[0]["with"] == {
+		"name": "web-egress-${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}",
+		"path": "${{ runner.temp }}/web-egress/",
+		"if-no-files-found": "ignore",
+		"retention-days": 7,
+	}
+	assert "env" not in steps[0] and "secrets." not in WEB_EGRESS_UPLOAD_ACTION_FILE.read_text(encoding="utf-8")
+
+
+def test_check_failure_triage_trim_keeps_upload_action() -> None:
+	text = (REPO_ROOT / ".github" / "workflows" / "check_failure_triage.yml").read_text(encoding="utf-8")
+	trim = text.split("# The Claude credential step's post action", 1)[1].split("\n      - name: ", 1)[0]
+	assert "! -name claude-pool-token ! -name upload-web-egress-records -exec rm -rf {} +" in trim
+	assert "! -name upload-web-egress-records -exec rm -rf {} +" in trim.split("elif ", 1)[1]
+	assert "[ ! -L .codex-workflow-src/.github/actions/upload-web-egress-records ]" in trim

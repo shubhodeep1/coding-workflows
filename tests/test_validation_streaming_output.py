@@ -16,7 +16,13 @@ These tests pin that:
   runs and keep the test's exit status;
 - the rendered 40_repo_checks.sh of python-mongo-repo-checks and node-runtime
   echo each command's output as TAP comments while it runs, keep its exit
-  status, and never let a line from the command count as a TAP result.
+  status, and never let a line from the command count as a TAP result;
+- skip_tests entries are matched after the same leading/trailing whitespace
+  trimming as custom_tests commands (issue #10859);
+- plain CUSTOM_TESTS / SKIP_TESTS values reach the decoder as one env string,
+  not spliced into JSON, so tab, quote and backslash padding survive (#10864);
+- a plain value holding CR/LF is refused, and the rendered plain CUSTOM_TESTS
+  default reaches the runner byte-exact through load_env_file (#10871).
 """
 
 from __future__ import annotations
@@ -112,11 +118,21 @@ def test_driver_pipeline_streams_and_keeps_the_exit_status(source: Path) -> None
 
 
 def _render(family: str, out: Path) -> Path:
+	return _render_manifest(FIXTURES / f"{family}.yml", out)
+
+
+def _render_manifest(manifest: Path, out: Path) -> Path:
+	# The renderer needs PyYAML, jinja2 and jsonschema. CI installs them
+	# (ci.yml); the credential-free pre-push gate container does not. Skip per
+	# test there, the same pattern as test_render_validation_templates_env_overrides.py.
+	pytest.importorskip("jsonschema", reason="jsonschema is required to run the renderer CLI")
+	pytest.importorskip("jinja2", reason="jinja2 is required to render templates")
+	pytest.importorskip("yaml", reason="PyYAML is required to run the renderer CLI")
 	env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 	result = subprocess.run(
 		[
 			"python3", str(RENDERER),
-			"--manifest", str(FIXTURES / f"{family}.yml"),
+			"--manifest", str(manifest),
 			"--schema", str(SCHEMA),
 			"--templates-root", str(TEMPLATES_ROOT),
 			"--output-root", str(out),
@@ -202,6 +218,186 @@ def test_repo_checks_keep_a_failing_command_status(family: str) -> None:
 	assert "# repo check command failed (exit=3)" in lines
 	assert "# boom" in lines
 	assert any(line.startswith("# repo check 1 finished ") and line.endswith("(exit=3)") for line in lines)
+
+
+def _run_repo_checks_with_env(family: str, root: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+	script = _render(family, root / "out")
+	env = {
+		"PATH": _fake_docker_path(root),
+		"HOME": str(root),
+		"LOG_DIR": str(root / "logs"),
+		**extra_env,
+	}
+	return subprocess.run(
+		["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False,
+	)
+
+
+def _assert_command_was_skipped(result: subprocess.CompletedProcess[str], root: Path) -> None:
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "ok 1 - all custom tests explicitly skipped" in lines, lines
+	assert "# ran-skipped-cmd" not in lines, lines
+	assert not (root / "logs" / "repo_check_1.log").exists()
+
+
+@pytest.mark.parametrize("family", ["python-mongo-repo-checks", "node-runtime"])
+def test_repo_checks_skip_matches_command_with_surrounding_spaces(family: str) -> None:
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env(family, root, {
+			"CUSTOM_TESTS_JSON": '["echo ran-skipped-cmd "]',
+			"SKIP_TESTS_JSON": '["  echo ran-skipped-cmd  "]',
+		})
+		_assert_command_was_skipped(result, root)
+
+
+@pytest.mark.parametrize(
+	("custom_tests", "skip_tests"),
+	[
+		# Different padding on each side: both values must be trimmed to match.
+		("echo ran-skipped-cmd ", " echo ran-skipped-cmd"),
+		# The same value, padded on both ends, in both variables.
+		("  echo ran-skipped-cmd  ", "  echo ran-skipped-cmd  "),
+	],
+)
+def test_repo_checks_plain_skip_var_matches_command_with_surrounding_spaces(custom_tests: str, skip_tests: str) -> None:
+	# Only python-mongo-repo-checks has the plain CUSTOM_TESTS/SKIP_TESTS fallback.
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": "",
+			"SKIP_TESTS_JSON": "",
+			"CUSTOM_TESTS": custom_tests,
+			"SKIP_TESTS": skip_tests,
+		})
+		_assert_command_was_skipped(result, root)
+
+
+@pytest.mark.parametrize(
+	("custom_tests", "skip_tests"),
+	[
+		("echo ran-skipped-cmd", "\techo ran-skipped-cmd\t"),
+		("\techo ran-skipped-cmd ", " echo ran-skipped-cmd\t"),
+		('echo "ran-skipped-cmd"', ' echo "ran-skipped-cmd" '),
+		# A literal backslash was an invalid JSON escape in the old splice.
+		("echo ran-skipped-cmd\\x", " echo ran-skipped-cmd\\x\t"),
+	],
+)
+def test_repo_checks_plain_vars_survive_tab_and_quote_padding(custom_tests: str, skip_tests: str) -> None:
+	# Plain values used to be spliced into a JSON literal, so a tab or a quote
+	# made json.loads fail and aborted the run (issue #10864).
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": "",
+			"SKIP_TESTS_JSON": "",
+			"CUSTOM_TESTS": custom_tests,
+			"SKIP_TESTS": skip_tests,
+		})
+		_assert_command_was_skipped(result, root)
+
+
+def test_repo_checks_plain_custom_var_with_quotes_runs() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": "",
+			"SKIP_TESTS_JSON": "",
+			"CUSTOM_TESTS": 'echo "ran-plain-cmd"',
+			"SKIP_TESTS": "",
+		})
+		script_text = (root / "out" / "tests" / "40_repo_checks.sh").read_text(encoding="utf-8")
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "# ran-plain-cmd" in lines, lines
+	assert 'ok 1 - repo check command: echo "ran-plain-cmd"' in lines, lines
+	# The plain values travel as env vars, never spliced into a JSON literal.
+	assert '[\\"${SKIP_TESTS}\\"]' not in script_text
+	assert '[\\"${CUSTOM_TESTS}\\"]' not in script_text
+	assert '-e REPO_CHECKS_PLAIN_SKIP="${SKIP_TESTS}"' in script_text
+	assert '-e REPO_CHECKS_PLAIN_CUSTOM="${CUSTOM_TESTS}"' in script_text
+
+
+def test_repo_checks_json_var_wins_over_plain_var() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": '["echo ran-skipped-cmd"]',
+			"SKIP_TESTS_JSON": "[]",
+			"CUSTOM_TESTS": "echo plain-must-not-run",
+			"SKIP_TESTS": "echo ran-skipped-cmd",
+		})
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	# A non-empty SKIP_TESTS_JSON wins, so the plain SKIP_TESTS is ignored.
+	assert "ok 1 - repo check command: echo ran-skipped-cmd" in lines, lines
+	assert "# ran-skipped-cmd" in lines, lines
+	# A non-empty CUSTOM_TESTS_JSON wins, so the plain CUSTOM_TESTS never runs.
+	assert "# plain-must-not-run" not in lines, lines
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r"], ids=["lf", "cr"])
+@pytest.mark.parametrize("plain_var", ["CUSTOM_TESTS", "SKIP_TESTS"])
+def test_repo_checks_plain_vars_refuse_line_breaks(plain_var: str, separator: str) -> None:
+	# A line break in a plain value would be split into several commands or skip
+	# entries by the newline-delimited read; it is refused instead (issue #10871).
+	plain_values = {"CUSTOM_TESTS": "echo ran-plain-cmd", "SKIP_TESTS": ""}
+	plain_values[plain_var] = f"echo ran-split-a{separator}echo ran-split-b"
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result = _run_repo_checks_with_env("python-mongo-repo-checks", root, {
+			"CUSTOM_TESTS_JSON": "",
+			"SKIP_TESTS_JSON": "",
+			**plain_values,
+		})
+		ran_any = (root / "logs" / "repo_check_1.log").exists()
+	assert result.returncode != 0, result.stdout + result.stderr
+	assert f"invalid {plain_var}" in result.stderr, result.stderr
+	assert "ran-split" not in result.stdout, result.stdout
+	assert "ran-plain-cmd" not in result.stdout, result.stdout
+	assert "repo check 1 started" not in result.stdout, result.stdout
+	assert not ran_any
+
+
+def _driver_load_env_file_for_streaming_test() -> str:
+	driver_text = DRIVER.read_text(encoding="utf-8")
+	start = driver_text.index("load_env_file()\n{")
+	end = driver_text.index("\n}\n", start)
+	return driver_text[start : end + 3]
+
+
+def test_repo_checks_rendered_plain_default_reaches_runner_byte_exact() -> None:
+	# With CUSTOM_TESTS_JSON overridden to "", the runner falls back to the
+	# generated plain CUSTOM_TESTS default from validate.env. load_env_file never
+	# unescapes, so that default must be written byte-exact (issue #10871).
+	yaml = pytest.importorskip("yaml", reason="PyYAML is required to write the manifest")
+	manifest = yaml.safe_load((FIXTURES / "python-mongo-repo-checks.yml").read_text(encoding="utf-8"))
+	manifest["custom_tests"] = ['echo "ran-plain-cmd"']
+	manifest["env_overrides"] = {"CUSTOM_TESTS_JSON": "", "SKIP_TESTS_JSON": ""}
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		manifest_path = root / "validate.yml"
+		manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+		script = _render_manifest(manifest_path, root / "out")
+		harness = (
+			"set -euo pipefail\n"
+			+ _driver_load_env_file_for_streaming_test()
+			+ 'load_env_file "$1"\nexec bash "$2"\n'
+		)
+		env = {
+			"PATH": _fake_docker_path(root),
+			"HOME": str(root),
+			"LOG_DIR": str(root / "logs"),
+		}
+		result = subprocess.run(
+			["bash", "-c", harness, "harness", str(root / "out" / "validate.env"), str(script)],
+			cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False,
+		)
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "# ran-plain-cmd" in lines, lines
+	assert 'ok 1 - repo check command: echo "ran-plain-cmd"' in lines, lines
 
 
 def main() -> int:

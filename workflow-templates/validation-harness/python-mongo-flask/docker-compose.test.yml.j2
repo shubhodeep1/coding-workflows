@@ -4,6 +4,11 @@
 {% set mongo_db_name = slots.get("mongo_db_name", "app") -%}
 {% set mongo_image = slots.get("mongo_image", "mongo:7") -%}
 {%- set env_overrides = manifest.get('env_overrides', {}) or {} -%}
+{#- One resolved listen port (issue #10774): an env_overrides FLASK_RUN_PORT, else
+    APP_PORT, else the manifest port. It drives the listen port, the published
+    port, the healthcheck and the APP_PORT / APP_URL defaults. The renderer
+    restricts both overrides to 1..65535 and refuses two different values. -#}
+{%- set _listen_port = env_overrides.get('FLASK_RUN_PORT') or env_overrides.get('APP_PORT') or app_port -%}
 {#- env_overrides from .ai/validate.yml reach the app container: a built-in key
     named in env_overrides is left out and the override is emitted once by the
     loop below (same escaping as the node families). The renderer refuses a
@@ -23,13 +28,13 @@ services:
       FLASK_RUN_HOST: "0.0.0.0"
 {%- endif %}
 {%- if 'FLASK_RUN_PORT' not in env_overrides %}
-      FLASK_RUN_PORT: "{{ app_port }}"
+      FLASK_RUN_PORT: "{{ _listen_port }}"
 {%- endif %}
 {%- if 'APP_PORT' not in env_overrides %}
-      APP_PORT: "{{ app_port }}"
+      APP_PORT: "{{ _listen_port }}"
 {%- endif %}
 {%- if 'APP_URL' not in env_overrides %}
-      APP_URL: "http://127.0.0.1:{{ app_port }}{{ health_path }}"
+      APP_URL: "http://127.0.0.1:{{ _listen_port }}{{ health_path }}"
 {%- endif %}
 {%- if 'TEST_HOST_HEADER' not in env_overrides %}
       TEST_HOST_HEADER: "${TEST_HOST_HEADER:-app.local.test}"
@@ -41,11 +46,11 @@ services:
       {{ key }}: "{{ value | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '$$') | replace('\r', '\\r') | replace('\n', '\\n') }}"
 {%- endfor %}
     ports:
-      - "{{ app_port }}:{{ app_port }}"
+      - "{{ _listen_port }}:{{ _listen_port }}"
     healthcheck:
       test:
         - "CMD-SHELL"
-        - '/bin/sh -c "curl -fsS -H \"Host: ${TEST_HOST_HEADER:-app.local.test}\" \"http://127.0.0.1:{{ app_port }}{{ health_path }}\" >/dev/null"'
+        - '/bin/sh -c "curl -fsS -H \"Host: ${TEST_HOST_HEADER:-app.local.test}\" \"http://127.0.0.1:{{ _listen_port }}{{ health_path }}\" >/dev/null"'
       interval: 5s
       timeout: 3s
       retries: 20

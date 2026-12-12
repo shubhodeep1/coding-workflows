@@ -223,10 +223,13 @@ def test_decide_cli_reads_the_item_cap_variable(tmp_path: Path) -> None:
 
 def test_workflows_forward_the_item_cap_variable() -> None:
 	line = "UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}"
-	for name, expected in (("orchestrate_poll.yml", 3), ("unblock_judge.yml", 1)):
+	# orchestrate_poll.yml forwards the digest switch to one more step than the
+	# item cap: the idle standalone_pr_sweeps step, whose stuck auto-merge pass
+	# parks PRs in the needs-human digest (#10791).
+	for name, expected, digest_expected in (("orchestrate_poll.yml", 3, 4), ("unblock_judge.yml", 1, 1)):
 		text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 		assert text.count(line) == expected, name
-		assert text.count("NEEDS_HUMAN_DIGEST_ENABLED: ${{") == expected, name
+		assert text.count("NEEDS_HUMAN_DIGEST_ENABLED: ${{") == digest_expected, name
 
 
 def test_project_cap_leaves_only_close() -> None:
@@ -1090,6 +1093,218 @@ def test_descope_files_a_standalone_fixup_or_asks_the_poller_for_a_project() -> 
 	assert project_child[0]["body"].startswith("<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 -->")
 
 
+
+# --- #10772: a project descope files a follow-up for the scope it drops ------
+
+_DESCOPE_AUTO_CLOSE_CHECK_RE = re.compile(
+	r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*(?:(?:[\w.-]+/[\w.-]+)?#\d+|https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+)",
+	re.I,
+)
+
+
+def _descope_followups(ops: list[dict]) -> list[dict]:
+	return [op for op in ops if op["op"] == "create_issue" and op["title"].startswith("Follow-up to #")]
+
+
+def test_project_descope_with_dropped_scope_files_one_followup(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	scope = "Phase 4 (#12) JUDGE_INTERIM on the Claude pool"
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx(tracking=40))
+	assert ops[0]["op"] == "comment" and ops[0]["issue"] == 40
+	assert ops[0]["body"].startswith("<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 -->")
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1 and len(ops) == 2
+	followup = created[0]
+	assert followup["title"] == "Follow-up to #7: T"
+	assert followup["wait_on"] is None and followup["labels"] == []
+	assert "Refs #40" in followup["body"] and scope in followup["body"]
+	# #10772 review: the source item is named in a line the scope guard's origin walk reads.
+	assert "\n- Source issue: #7\n" in followup["body"]
+	ftsg_spec = importlib.util.spec_from_file_location("ftsg_10772_origin", ROOT / "scripts" / "files_touched_scope_guard.py")
+	ftsg = importlib.util.module_from_spec(ftsg_spec)
+	ftsg_spec.loader.exec_module(ftsg)
+	assert ftsg.origin_references(followup["body"])[0] == [7]
+	assert "Descope reason: because" in followup["body"]
+	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(followup["body"])
+	assert "UNBLOCK_DESCOPE_FOLLOWUP item=7 tracking=40 outcome=filed reason=none" in capsys.readouterr().err
+	project = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx("project", "project-failed"))
+	project_followups = _descope_followups(project)
+	assert len(project_followups) == 1 and project_followups[0]["body"].splitlines()[-1] == "Refs #7"
+	pr = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx("pr", tracking=40))
+	pr_followups = _descope_followups(pr)
+	assert len(pr_followups) == 1
+	assert "Refs #40" in pr_followups[0]["body"] and "<!-- ai:unblock-provenance:v1 source_pr=7 " in pr_followups[0]["body"]
+
+
+def test_project_descope_followup_neutralises_auto_close_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	verdict = _verdict("descope", instructions="drop it", dropped_scope="fixes #40 and closed #12, Resolves: acme/app#9", reason="fix #40 now")
+	body = _descope_followups(actions.plan(verdict, _ctx(tracking=40)))[0]["body"]
+	assert "#40 and #12, acme/app#9" in body and "Descope reason: #40 now" in body
+	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(body)
+	assert actions._strip_descope_auto_close("Fixes fix #1#2") == "#1#2"
+	assert actions._descope_followup_text("a <!<!---- b --> c") == "a b c"
+	assert "<!--" not in actions._descope_followup_text("<!fix --/r#1 rest")
+	# #10772 review: a keyword that ends a repository name stays part of the reference.
+	assert actions._strip_descope_auto_close("acme/build-fix#42, acme/fix#7, x.fix#3 and fixes #5") == (
+		"acme/build-fix#42, acme/fix#7, x.fix#3 and #5")
+	# A keyword that starts an owner or repository name stays part of the reference.
+	assert actions._strip_descope_auto_close("fix-tools/widget#42, fix.io/x#1 and Fixes: #6") == (
+		"fix-tools/widget#42, fix.io/x#1 and #6")
+
+
+def test_standalone_descope_ops_unchanged_by_dropped_scope(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	baseline = actions.plan(_verdict("descope", instructions="drop it"), _ctx())
+	with_scope = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), _ctx())
+	assert with_scope == baseline and len(baseline) == 1 and baseline[0]["wait_on"] == 7
+	assert "UNBLOCK_DESCOPE_FOLLOWUP" not in capsys.readouterr().err
+
+
+def test_project_descope_without_dropped_scope_keeps_ops_and_warns(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	expected = actions._fixup_ops(_ctx(tracking=40), _verdict("descope", instructions="drop it"), "descope")
+	for extra in ({}, {"dropped_scope": ""}, {"dropped_scope": "   "}, {"dropped_scope": ["#12"]}, {"dropped_scope": 12}):
+		ops = actions.plan(_verdict("descope", instructions="drop it", **extra), _ctx(tracking=40))
+		assert ops == expected and [op["op"] for op in ops] == ["comment"]
+		assert "UNBLOCK_DESCOPE_FOLLOWUP item=7 tracking=40 outcome=skipped reason=dropped_scope_missing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", " False "])
+def test_descope_followup_switch_off_keeps_ops(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, value: str) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	baseline = actions.plan(_verdict("descope", instructions="drop it"), _ctx(tracking=40))
+	capsys.readouterr()
+	monkeypatch.setenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", value)
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), _ctx(tracking=40))
+	assert ops == baseline
+	assert "outcome=disabled reason=switch_off" in capsys.readouterr().err
+	assert actions._descope_followup_enabled({}) and actions._descope_followup_enabled({"UNBLOCK_DESCOPE_FOLLOWUP_ENABLED": "yes"})
+
+
+def test_security_issue_project_descope_files_no_followup(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	ctx = _ctx(tracking=40, labels=["ai:blocked", "ai:security"])
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), ctx)
+	assert not _descope_followups(ops)
+	assert "reason=security_issue" in capsys.readouterr().err
+
+
+def test_project_descope_followup_keeps_long_scope_and_never_splits_a_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Review of #10772: the follow-up kept only 300 characters, so `#10585` could become `#10`.
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	scope = ("x" * 295) + " #10585 phase 4 and #10586 phase 5"
+	body = _descope_followups(actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx(tracking=40)))[0]["body"]
+	assert f"Dropped scope: {scope}" in body
+	long_scope = ("word " * 239) + "#10585"
+	cut = actions._descope_followup_text(long_scope)
+	assert len(cut) <= actions.DESCOPE_FOLLOWUP_TEXT_MAX and not cut.endswith("#10") and "#10585" not in cut
+	assert actions._descope_followup_text("a" * 5000) == "a" * actions.DESCOPE_FOLLOWUP_TEXT_MAX
+
+
+def test_validated_project_descope_followup_never_splits_a_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Review of #10772: the ledger's plain 1200-character slice ran before the
+	# planner's word-boundary cut, so `#10585` reached the follow-up as `#1058`.
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	long_text = ("word " * 239) + "#10585"
+	assert len(long_text) == ledger.MAX_TEXT + 1
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	validated = ledger.validate({"verdict": "descope", "reason": long_text, "instructions": "i", "dropped_scope": long_text}, decision, "o/r")
+	assert len(validated["reason"]) <= ledger.MAX_TEXT and validated["reason"].endswith("word") and "#1058" not in validated["reason"]
+	# #10772 review: the cut keeps every child reference of dropped_scope, whole.
+	assert len(validated["dropped_scope"]) <= ledger.MAX_TEXT and validated["dropped_scope"].endswith("word (also: #10585)")
+	body = _descope_followups(actions.plan(validated, _ctx(tracking=40)))[0]["body"]
+	assert "(also: #10585)" in body and "Refs #40" in body
+	# References that survive the full cut keep the plain word cut.
+	early = "#12 " + ("word " * 300)
+	assert ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": early}, decision, "o/r")["dropped_scope"] == (
+		ledger._clean_text_word_cut(early))
+	many = " ".join(["word"] * 300 + [f"#{n}" for n in range(10000, 10400)])
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": many}, decision, "o/r")["dropped_scope"]
+	assert len(kept) <= ledger.MAX_TEXT and kept.endswith(")") and "#10000" in kept
+	assert all(len(ref) == 6 for ref in re.findall(r"#[0-9]+", kept))
+	other = ledger.validate({"verdict": "reissue", "reason": long_text, "instructions": "i"}, decision, "o/r")
+	assert other["reason"] == long_text[: ledger.MAX_TEXT]
+
+
+def test_mixed_project_descope_files_followup_after_heal_report(harness_env) -> None:
+	# Review of #10772: a failed follow-up create must not skip the heal report.
+	harness_env.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	ctx = _ctx(stop="validation-failed", labels=["ai:validation-failed", "ai:harness-broken"], tracking=40)
+	verdict = _verdict("descope", stop="validation-failed", target_repo="consumer", instructions="Drop the check in src/app.py and fix validation/x.sh", dropped_scope="#12 phase 4")
+	ops = actions.plan(verdict, ctx)
+	heal_index = next(index for index, op in enumerate(ops) if op["op"] == "heal_report")
+	assert ops[-1]["op"] == "create_issue" and ops[-1]["title"].startswith("Follow-up to #7")
+	assert heal_index < len(ops) - 1
+
+
+def test_sandbox_check_covers_descope_dropped_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	# #10772 review: dropped_scope is the follow-up's specification, but it is
+	# optional and fail open: a sandbox match keeps the descope (also with
+	# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED off) and keeps only the child issue
+	# references in a fixed text, so the follow-up is still filed.
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "Remove the check.", "dropped_scope": "#12 added Yarn lockfile validation, acme/app#9 too"}
+	kept = ledger.validate(verdict, SANDBOX_DECISION, "o/r", sandbox_check=True)
+	assert kept["instructions"] == "Remove the check."
+	assert kept["dropped_scope"] == ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12 acme/app#9"
+	body = _descope_followups(actions.plan(kept, _ctx(tracking=40)))[0]["body"]
+	assert "#12 acme/app#9" in body and "Refs #40" in body
+	# Without any reference the field is dropped (the planner logs dropped_scope_missing).
+	no_refs = ledger.validate(dict(verdict, dropped_scope="phase 4: run pip install requests"), SANDBOX_DECISION, "o/r", sandbox_check=True)
+	assert "dropped_scope" not in no_refs
+	ok = dict(verdict, dropped_scope="#12 phase 4 (JUDGE_INTERIM on the Claude pool)")
+	assert ledger.validate(ok, SANDBOX_DECISION, "o/r", sandbox_check=True)["dropped_scope"] == ok["dropped_scope"]
+	# The instructions check still refuses the verdict.
+	with pytest.raises(ledger.UsageError, match="^sandbox_incompatible:package_install$"):
+		ledger.validate(dict(ok, instructions="run pip install requests"), SANDBOX_DECISION, "o/r", sandbox_check=True)
+
+
+def test_dropped_scope_references_end_at_a_token_boundary() -> None:
+	# A hex colour such as `#2563eb` is not an issue reference.
+	assert ledger._DROPPED_SCOPE_REF_RE.findall("#12 theme color #2563eb, https://github.com/o/r/issues/7x") == ["#12"]
+	# One reference whose repository name matches a sandbox pattern is left out alone.
+	assert ledger._dropped_scope_refs_only("#12 phase 4; see yarnpkg/yarn#9 and acme/app#3") == (
+		ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12 acme/app#3")
+	# A plain slice that cuts a reference's digits never yields another issue number.
+	assert ledger._trim_cut_reference("see #105", "85 more") == "see #"
+	assert ledger._trim_cut_reference("see #105", " more") == "see #105"
+	# `$` would also match before a trailing newline; a complete reference stays.
+	assert ledger._trim_cut_reference("see #105\n", "85 more") == "see #105\n"
+	# The MAX_TEXT * 8 input bound cuts inside the digits of `#10585` (head ends `#105`).
+	straddling = "#12 " + ("x" * 9591) + " #10585"
+	assert straddling[: ledger.MAX_TEXT * 8].endswith(" #105")
+	assert ledger._dropped_scope_refs_only(straddling) == ledger.DROPPED_SCOPE_REFS_ONLY_PREFIX + " #12"
+	assert ledger._clean_dropped_scope(straddling) == "#12"
+	# #10772 review: a Markdown link's `#N` label is not a second, local reference.
+	assert ledger._DROPPED_SCOPE_REF_RE.findall("[#42](https://github.com/acme/other/issues/42) and #12") == [
+		"https://github.com/acme/other/issues/42", "#12"]
+
+
+def test_dropped_scope_cut_keeps_cross_repo_references_whole() -> None:
+	# #10772 review: a lost `owner/repo#N` or issue URL is kept whole, never as a bare local `#N`.
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	text = ("word " * 240) + "acme/app#42 https://github.com/o/r/issues/7"
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": text}, decision, "o/r")["dropped_scope"]
+	assert len(kept) <= ledger.MAX_TEXT and kept.endswith("(also: acme/app#42 https://github.com/o/r/issues/7)")
+	local = "acme/app#42 " + ("word " * 240) + "#42"
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": local}, decision, "o/r")["dropped_scope"]
+	assert kept.startswith("acme/app#42 ") and kept.endswith("(also: #42)")
+
+
+def test_validate_keeps_dropped_scope_for_descope_only() -> None:
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": " <!-- x -->  Phase\n4 (#12) "}, decision, "o/r")
+	assert kept["dropped_scope"] == "x Phase 4 (#12)"
+	capped = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": "a" * 5000}, decision, "o/r")
+	assert len(capped["dropped_scope"]) == ledger.MAX_TEXT
+	for bad in ("", "   ", None, 12, ["#12"], {"a": 1}):
+		result = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": bad}, decision, "o/r")
+		assert "dropped_scope" not in result
+	for name in ("reissue", "accept_with_followup", "retry_budget"):
+		result = ledger.validate({"verdict": name, "reason": "r", "instructions": "i", "dropped_scope": "#12"}, decision, "o/r")
+		assert "dropped_scope" not in result
+
 @pytest.mark.parametrize("name", ["descope", "operator_step"])
 def test_trusted_pr_fixup_targets_an_ai_issue_head_branch(name: str) -> None:
 	"""#9938: a PR fix-up is planned on the PR head, where its changes live."""
@@ -1334,12 +1549,143 @@ def test_security_and_tracked_issues_ignore_ci_owner() -> None:
 		assert actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=_owner("superseded"), **extra)) == baseline
 
 
+# --- #10877: a check-triage fix-up follows its owning PR ---------------------
+
+TRIAGE_OPERATOR = {"instructions": "pin the lockfile", "placeholder": "NIGHTLY_ENABLED", "operator_instructions": "none"}
+
+
+def _triage_owner(lifecycle: str = "merged", base_ref: str = "orchestrator/project-40", base_exists: object = True, **extra) -> dict:
+	state = extra.pop("state", "open" if lifecycle == "open" else "verified")
+	owner = _owner(state, head_ref="ai/issue-6789" if state == "open" else None, base_ref=base_ref, lifecycle=lifecycle, base_exists=base_exists)
+	if lifecycle != "open":
+		owner.update(closed_head_ref="ai/issue-6789", tracking_open=True)
+	owner.update(extra)
+	return owner
+
+
+def _route_lines(err: str) -> list[str]:
+	return [line for line in err.splitlines() if line.startswith("UNBLOCK_FIXUP_ROUTE ")]
+
+
+@pytest.mark.parametrize("verdict_name", ["operator_step", "descope"])
+def test_triage_fixup_merged_into_project_branch_goes_to_tracking_request(verdict_name: str, capsys: pytest.CaptureFixture[str]) -> None:
+	verdict = _verdict(verdict_name, **TRIAGE_OPERATOR)
+	ops = actions.plan(verdict, _ctx(ci_owner=_triage_owner()))
+	assert not any(op["op"] == "create_issue" for op in ops)
+	requests = [op for op in ops if op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ")]
+	assert len(requests) == 1 and requests[0]["issue"] == 40
+	lines = requests[0]["body"].splitlines()
+	assert lines[0] == "<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 owner_pr=6786 -->"
+	assert lines[1].startswith("### Unblock ")
+	# A project head is never named: the poller's metadata block adds the branch.
+	assert "Integration branch" not in requests[0]["body"]
+	assert list(actions.INTEGRATION_BRANCH_LINE_RE.finditer(requests[0]["body"])) == []
+	assert _route_lines(capsys.readouterr().err) == [
+		"UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=project reason=triage_pr_project_base tracking=40"]
+	# A closed (unmerged) PR into a live project branch routes the same way.
+	closed = actions.plan(verdict, _ctx(ci_owner=_triage_owner(lifecycle="closed")))
+	assert [op["issue"] for op in closed if op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ")] == [40]
+
+
+def test_triage_fixup_open_owner_with_writable_head_gets_head_line(capsys: pytest.CaptureFixture[str]) -> None:
+	ops = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=_triage_owner(lifecycle="open", base_exists=None)))
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1 and created[0]["wait_on"] == 7
+	assert [m.group(1) for m in actions.INTEGRATION_BRANCH_LINE_RE.finditer(created[0]["body"])] == ["ai/issue-6789"]
+	assert "\n- Integration branch: `ai/issue-6789`" in created[0]["body"]
+	assert not any(op["op"] == "comment" and op["body"].startswith("<!-- ai:unblock-fixup-request:v1 ") for op in ops)
+	assert _route_lines(capsys.readouterr().err) == ["UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=head reason=triage_pr_open_head"]
+	# An open PR whose head is not an `ai/issue-<n>` branch (here a project
+	# branch) gets no line: project heads stay refused.
+	for head in ("orchestrator/project-40", "feature/x"):
+		baseline = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx())
+		owner = _triage_owner(lifecycle="open", base_exists=None, head_ref=head)
+		assert actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=owner)) == baseline, head
+		assert "reason=triage_pr_head_unroutable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("owner", [
+	_triage_owner(base_ref="main"),
+	_triage_owner(base_ref="release/1"),
+	_triage_owner(base_exists=None),
+	_triage_owner(base_exists="true"),
+	_triage_owner(lifecycle="gone"),
+	_triage_owner(lifecycle=None),
+	_triage_owner(base_ref="orchestrator/project-0"),
+	_triage_owner(base_ref="orchestrator/project-4..0"),
+])
+def test_triage_fixup_merged_into_default_branch_is_unchanged(owner: dict, capsys: pytest.CaptureFixture[str]) -> None:
+	baseline = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx())
+	assert _route_lines(capsys.readouterr().err) == []
+	assert actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=owner)) == baseline
+	assert _route_lines(capsys.readouterr().err) == ["UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=none reason=triage_pr_base_unroutable"]
+
+
+@pytest.mark.parametrize(("owner", "reason"), [
+	# The poller binds a project request only through an `ai/issue-<n>` head.
+	(_triage_owner(closed_head_ref=None), "triage_pr_project_head_unroutable"),
+	(_triage_owner(closed_head_ref="feature/x"), "triage_pr_project_head_unroutable"),
+	# The poller reads requests only from open tracking issues.
+	(_triage_owner(tracking_open=None), "triage_pr_tracking_closed"),
+	# A failed (not 404) tracker read is named, not reported as a closed tracker.
+	(_triage_owner(tracking_open=None, tracking_read_failed=True), "triage_pr_tracking_read_failed"),
+	# A failed (not 404) base read is named, not reported as a gone branch.
+	(_triage_owner(base_exists=None, base_read_failed=True), "triage_pr_base_read_failed"),
+	# An open PR whose head read failed is a head problem, not a base one.
+	(_triage_owner(lifecycle="open", state="verified", head_ref=None, base_exists=None), "triage_pr_head_unroutable"),
+])
+def test_triage_fixup_unbindable_project_route_keeps_todays_fixup(owner: dict, reason: str, capsys: pytest.CaptureFixture[str]) -> None:
+	baseline = actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx())
+	capsys.readouterr()
+	assert actions.plan(_verdict("operator_step", **TRIAGE_OPERATOR), _ctx(ci_owner=owner)) == baseline
+	assert _route_lines(capsys.readouterr().err) == [f"UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=none reason={reason}"]
+
+
+def test_triage_fixup_route_switch_tracked_security_and_unverified_keep_todays_fixup(monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str]) -> None:
+	verdict = _verdict("operator_step", **TRIAGE_OPERATOR)
+	for extra in ({"labels": ["ai:blocked", "ai:security"], "security_finding_id": "abc-1"}, {"tracking": 12}, {}):
+		baseline = actions.plan(verdict, _ctx(**extra))
+		owner = _triage_owner() if extra else {"state": "unverified", "number": 6786}
+		assert actions.plan(verdict, _ctx(ci_owner=owner, **extra)) == baseline, extra
+	assert _route_lines(capsys.readouterr().err) == []
+	monkeypatch.setenv("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED", "false")
+	baseline = actions.plan(verdict, _ctx())
+	assert actions.plan(verdict, _ctx(ci_owner=_triage_owner())) == baseline
+	assert actions.plan(verdict, _ctx(ci_owner=_triage_owner(lifecycle="open", base_exists=None))) == baseline
+	assert "route=none reason=disabled" in capsys.readouterr().err
+
+
+def test_triage_route_fields_never_change_the_reissue() -> None:
+	for state in ("superseded", "open", "verified"):
+		plain = _owner(state, head_ref=None) if state == "verified" else _owner(state)
+		routed = dict(plain, lifecycle="merged", base_ref="orchestrator/project-40", base_exists=True)
+		assert actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=routed)) == \
+			actions.plan(_verdict("reissue", instructions="spec"), _ctx(ci_owner=plain)), state
+
+
 def test_ci_owner_cli_reports_the_pr_and_declared_branch(tmp_path: Path) -> None:
 	item = tmp_path / "item.json"
 	item.write_text(json.dumps({"body": "<!-- check-failure-triage:pr=6786 -->\n- Integration branch: `orchestrator/project-9`", "labels": [{"name": "ai:blocked"}]}), encoding="utf-8")
 	result = subprocess.run([sys.executable, str(ACTIONS), "ci-owner", "--item-file", str(item), "--repo", "o/r"], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	assert json.loads(result.stdout) == {"pr": 6786, "reason": "marker", "declared_branch": "orchestrator/project-9"}
+
+
+def test_ci_owner_cli_outside_fences_ignores_quoted_markers(tmp_path: Path) -> None:
+	# #10877: fix-up routing reads markers outside fenced code blocks only.
+	item = tmp_path / "item.json"
+	body = "Example:\n```\n<!-- check-failure-triage:pr=6786 -->\n```\n"
+	item.write_text(json.dumps({"body": body, "labels": [{"name": "ai:blocked"}]}), encoding="utf-8")
+	cmd = [sys.executable, str(ACTIONS), "ci-owner", "--item-file", str(item), "--repo", "o/r"]
+	plain = subprocess.run(cmd, capture_output=True, text=True, check=False)
+	assert json.loads(plain.stdout)["pr"] == 6786
+	fenced = subprocess.run([*cmd, "--outside-fences"], capture_output=True, text=True, check=False)
+	assert fenced.returncode == 0, fenced.stderr
+	assert json.loads(fenced.stdout) == {"pr": None, "reason": "not_ci_failure", "declared_branch": None}
+	item.write_text(json.dumps({"body": body + "<!-- check-failure-triage:pr=6787 -->", "labels": []}), encoding="utf-8")
+	both = subprocess.run([*cmd, "--outside-fences"], capture_output=True, text=True, check=False)
+	assert json.loads(both.stdout)["pr"] == 6787 and json.loads(both.stdout)["reason"] == "marker"
 
 
 def test_ci_owner_cli_reports_base_keyed(tmp_path: Path) -> None:
@@ -1535,6 +1881,10 @@ if method == "POST" and endpoint.endswith("/comments"):
 		json.dump(state, open(state_path, "w"))
 		print("gh: Bad Gateway (HTTP 502)", file=sys.stderr)
 		sys.exit(1)
+	# #10881: the same-run check of a new delivers hold needs its comment id.
+	if " delivers=true -->" in f.get("body", ""):
+		state["comments"].append({"endpoint": endpoint, "body": f.get("body", ""), "id": 4321})
+		done(json.dumps({"id": 4321}))
 	state["comments"].append({"endpoint": endpoint, "body": f.get("body", "")})
 	done("{}")
 if method == "POST" and endpoint.endswith("/labels"):
@@ -1636,6 +1986,8 @@ owner_pr = json.loads(os.environ.get("FAKE_GH_OWNER_PR", "null"))
 if owner_pr is not None and endpoint == "repos/o/r/pulls/" + str(owner_pr.get("number")):
 	if os.environ.get("FAKE_GH_FAIL_OWNER_PR"):
 		json.dump(state, open(state_path, "w"))
+		# #10877: FAKE_GH_OWNER_PR_ERROR sets the failed read's stderr (e.g. a 404).
+		print(os.environ.get("FAKE_GH_OWNER_PR_ERROR", ""), file=sys.stderr)
 		sys.exit(1)
 	done(json.dumps(owner_pr))
 if endpoint.startswith("repos/o/r/commits/") and "/check-runs" in endpoint and "--slurp" in args:
@@ -1656,6 +2008,8 @@ if endpoint.startswith("repos/o/r/actions/runs?head_sha="):
 if endpoint.startswith("repos/o/r/git/ref/heads/"):
 	if not os.environ.get("FAKE_GH_OWNER_REF"):
 		json.dump(state, open(state_path, "w"))
+		# #10877: a missing ref is a 404; FAKE_GH_OWNER_REF_ERROR fakes a server error.
+		print(os.environ.get("FAKE_GH_OWNER_REF_ERROR", "gh: Not Found (HTTP 404)"), file=sys.stderr)
 		sys.exit(1)
 	done(json.dumps({"ref": "refs/heads/" + endpoint[len("repos/o/r/git/ref/heads/"):]}))
 hold_pr = json.loads(os.environ.get("FAKE_GH_HOLD_PR", "null"))
@@ -1714,6 +2068,18 @@ if method == "GET" and endpoint == "repos/o/r/issues/7" and not jq:
 			sys.exit(1)
 		if os.environ.get("FAKE_GH_ITEM_RECHECK"):
 			done(os.environ["FAKE_GH_ITEM_RECHECK"])
+if endpoint == "repos/o/r/issues/40" and os.environ.get("FAKE_GH_TRACKER_ERROR"):
+	# #10877: a failed project tracker read.
+	json.dump(state, open(state_path, "w"))
+	print(os.environ["FAKE_GH_TRACKER_ERROR"], file=sys.stderr)
+	sys.exit(1)
+# #11007: the heal release wait's events read (one page, --paginate piped to jq -s).
+if method == "GET" and endpoint.startswith("repos/o/r/issues/") and "/events?" in endpoint:
+	state.setdefault("event_reads", []).append(endpoint)
+	if os.environ.get("FAKE_GH_FAIL_EVENTS"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(os.environ.get("FAKE_GH_ITEM_EVENTS", "[]"))
 if endpoint.startswith("repos/o/r/issues/"):
 	number = endpoint.rsplit("/", 1)[1]
 	issue = state["issues"].get(number, {})
@@ -1839,25 +2205,34 @@ def test_comment_post_stays_single_attempt_on_a_transient_error(tmp_path: Path) 
 
 
 def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
-	"""CONSIST-001: the helper source, the pass-through fallback and the seven wrapped reads."""
+	"""CONSIST-001: the helper source, the pass-through fallback and the listed wrapped reads."""
 	text = JUDGE.read_text(encoding="utf-8")
 	assert 'if [ -f "${SUPPORT_DIR}/scripts/gh_helpers.sh" ]; then' in text
 	assert 'source "${SUPPORT_DIR}/scripts/gh_helpers.sh" >/dev/null 2>&1 || true' in text
 	assert 'type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }' in text
-	for read in (
+	wrapped_reads = (
 		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${number}/comments?per_page=100" 2>/dev/null | jq -s \'add // []\'',
 		'gh_retry gh api user --jq \'.login\'',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item.json"',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_recheck.json"',
+		# #10881: the same-run re-check of a new delivers hold.
+		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_delivered_recheck.json"',
 		'gh_retry gh api "repos/${REPOSITORY}/actions/runs/${candidate_id}"',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${BASH_REMATCH[1]}" --jq \'(.title // "") | .[0:400]\'',
 		# #10383: the fix-up head's branch protection.
 		'gh_retry gh api "repos/${REPOSITORY}/branches/${head_uri}" --jq \'.protected\'',
-	):
+		# #10796: the watchdog-stall re-check's item and PR-head reads.
+		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_watchdog_recheck.json"',
+		'gh_retry gh api "repos/${REPOSITORY}/pulls/${ITEM}" --jq \'.head.sha // ""\'',
+		# #11007: the heal release wait's events, only with a pending marker and no wait label.
+		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s \'add // []\'',
+	)
+	for read in wrapped_reads:
 		assert text.count(read) == 1, read
-	# The list above is exhaustive: an eighth wrapped read must be added to it
-	# and to the CONSIST-001 header comments.
-	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == 7
+	# The list above is exhaustive: a new wrapped read must be added to it
+	# and to the CONSIST-001 header comments. The count follows the list, so
+	# two branches that each add a read cannot leave a stale literal behind.
+	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == len(wrapped_reads)
 	for line in text.splitlines():
 		if "gh_retry" in line:
 			for write in ("-X POST", "-X PATCH", "-X DELETE", "/dispatches", "-f body="):
@@ -3776,6 +4151,188 @@ def _owner_pr_reads(state: dict) -> list[list[str]]:
 	return [call for call in state["calls"] if "repos/o/r/pulls/6786" in call]
 
 
+TRIAGE_OPERATOR_VERDICT = {"verdict": "operator_step", "reason": "r", "instructions": "pin the lockfile",
+	"placeholder": "NIGHTLY_ENABLED", "operator_instructions": "none"}
+
+
+def _ref_reads(state: dict, branch: str) -> list[list[str]]:
+	return [call for call in state["calls"] if f"repos/o/r/git/ref/heads/{branch}" in call]
+
+
+OPEN_TRACKER = {"40": {"number": 40, "state": "open", "labels": [{"name": "ai:orchestrator-tracking"}]}}
+
+
+def _tracker_reads(state: dict) -> list[list[str]]:
+	return [call for call in state["calls"] if "repos/o/r/issues/40" in call]
+
+
+def test_judge_resolves_ci_owner_for_triage_operator_step(tmp_path: Path) -> None:
+	# #10877 (fun-token-multi-chain#1022): the owning PR merged into a project
+	# branch, so the fix-up request goes to that project's tracking issue.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1")
+	out = result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, out
+	assert "UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=project reason=triage_pr_project_base tracking=40" in result.stderr, out
+	assert len(_owner_pr_reads(state)) == 1
+	assert len(_ref_reads(state, "orchestrator/project-40")) == 1
+	assert len(_tracker_reads(state)) == 1
+	# The reissue-only required-checks gate is not run for a fix-up.
+	assert not any("check-runs" in " ".join(call) for call in state["calls"])
+	assert state["created"] == []
+	requests = [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+	assert len(requests) == 1
+	assert requests[0]["body"].splitlines()[0] == "<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 owner_pr=6786 -->"
+	assert "Integration branch" not in requests[0]["body"]
+
+	# The project branch is gone: today's standalone fix-up, logged.
+	gone_dir = tmp_path / "gone"
+	gone_dir.mkdir()
+	result, state = _judge(gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(merged))
+	assert "route=none reason=triage_pr_base_unroutable" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+
+	# The tracking issue is closed (an abandoned project keeps its branch):
+	# the poller would never read the request, so today's fix-up is filed.
+	closed_dir = tmp_path / "closed"
+	closed_dir.mkdir()
+	closed_tracker = {"40": dict(OPEN_TRACKER["40"], state="closed")}
+	result, state = _judge(closed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=closed_tracker, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1")
+	assert "route=none reason=triage_pr_tracking_closed" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/40/comments"]
+
+	# A server error on the tracker read defers the item: no verdict is
+	# recorded and no fix-up is filed on the default branch, so a later pass
+	# routes it once the read succeeds.
+	tracker_failed_dir = tmp_path / "tracker_failed"
+	tracker_failed_dir.mkdir()
+	result, state = _judge(tracker_failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1",
+		FAKE_GH_TRACKER_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=tracking_read_failed" in result.stdout, result.stdout + result.stderr
+	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
+	assert len(_tracker_reads(state)) == 1
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] in ("repos/o/r/issues/7/comments", "repos/o/r/issues/40/comments")]
+
+	# A server error on the base read defers the item the same way.
+	failed_dir = tmp_path / "failed"
+	failed_dir.mkdir()
+	result, state = _judge(failed_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
+		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=base_read_failed" in result.stdout, result.stdout + result.stderr
+	assert _tracker_reads(state) == []
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"]
+
+	# A marker quoted only inside a fenced block names no owner in fix-up mode.
+	fenced_dir = tmp_path / "fenced"
+	fenced_dir.mkdir()
+	fenced = dict(CI_ISSUE, body="Example:\n```\n<!-- check-failure-triage:pr=6786 -->\n```\nRe-issued by the unblock judge from #6801.")
+	result, state = _judge(fenced_dir, fenced, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1")
+	assert _owner_pr_reads(state) == [] and _ref_reads(state, "orchestrator/project-40") == []
+	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
+	assert len(state["created"]) == 1
+
+	# A merged PR from a head the poller cannot bind keeps today's fix-up and
+	# reads neither the project ref nor its tracking issue.
+	human_dir = tmp_path / "human"
+	human_dir.mkdir()
+	human = dict(merged, head={"sha": "c" * 40, "ref": "feature/x", "repo": {"full_name": "o/r"}})
+	result, state = _judge(human_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(human), FAKE_GH_OWNER_REF="1")
+	assert "route=none reason=triage_pr_project_head_unroutable" in result.stderr, result.stdout + result.stderr
+	assert _ref_reads(state, "orchestrator/project-40") == [] and _tracker_reads(state) == []
+	assert len(state["created"]) == 1
+
+	# The routing switch off: the owning PR is not read at all.
+	off_dir = tmp_path / "off"
+	off_dir.mkdir()
+	result, state = _judge(off_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF="1",
+		UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED="false")
+	assert _owner_pr_reads(state) == [] and _ref_reads(state, "orchestrator/project-40") == []
+	assert "UNBLOCK_FIXUP_ROUTE" not in result.stderr
+	assert len(state["created"]) == 1
+
+	# Merged into the default branch: no ref read, today's fix-up.
+	main_dir = tmp_path / "main"
+	main_dir.mkdir()
+	result, state = _judge(main_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(_owner_pr()), FAKE_GH_OWNER_REF="1")
+	assert "route=none reason=triage_pr_base_unroutable" in result.stderr, result.stdout + result.stderr
+	assert len(_owner_pr_reads(state)) == 1
+	assert not any(any("git/ref/heads/" in arg for arg in call) for call in state["calls"])
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+
+def test_judge_triage_operator_step_with_open_owner_names_its_head(tmp_path: Path) -> None:
+	open_pr = _owner_pr(state="open", merged=False)
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr), FAKE_GH_OWNER_REF="1")
+	assert "UNBLOCK_FIXUP_ROUTE item=7 pr=6786 route=head reason=triage_pr_open_head" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert [m.group(1) for m in actions.INTEGRATION_BRANCH_LINE_RE.finditer(state["created"][0]["body"])] == ["ai/issue-6789"]
+
+
+def test_judge_triage_fixup_defers_on_failed_owner_pr_or_head_read(tmp_path: Path) -> None:
+	# #10877: a failed (not 404) owning-PR read defers the fix-up before the
+	# verdict is recorded, like the project-ref and tracker reads.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	result, state = _judge(tmp_path, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
+		FAKE_GH_FAIL_OWNER_PR="1", FAKE_GH_OWNER_PR_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=pr_read_failed" in result.stdout, result.stdout + result.stderr
+	assert state["created"] == []
+	assert not [c for c in state["comments"] if c["endpoint"] in ("repos/o/r/issues/7/comments", "repos/o/r/issues/40/comments")]
+
+	# A 404 on the owning PR is definitive: today's standalone fix-up.
+	gone_dir = tmp_path / "pr_gone"
+	gone_dir.mkdir()
+	result, state = _judge(gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, issues=OPEN_TRACKER, FAKE_GH_OWNER_PR=json.dumps(merged),
+		FAKE_GH_FAIL_OWNER_PR="1", FAKE_GH_OWNER_PR_ERROR="gh: Not Found (HTTP 404)")
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+
+	# A failed (not 404) head-ref read on an open owner defers too.
+	head_dir = tmp_path / "head_failed"
+	head_dir.mkdir()
+	open_pr = _owner_pr(state="open", merged=False)
+	result, state = _judge(head_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr),
+		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
+	assert "verdict=operator_step round=1 outcome=skip reason=fixup_route_read_failed pr=6786 failed_read=head_read_failed" in result.stdout, result.stdout + result.stderr
+	assert state["created"] == []
+
+	# A missing open head (404) keeps today's fix-up, without a branch line.
+	head_gone_dir = tmp_path / "head_gone"
+	head_gone_dir.mkdir()
+	result, state = _judge(head_gone_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(open_pr))
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+	# A failed (not 404) read of an open head the route can never use (not
+	# `ai/issue-<n>`) does not defer: today's fix-up is filed at once.
+	feature_dir = tmp_path / "feature_head_failed"
+	feature_dir.mkdir()
+	feature_pr = dict(open_pr, head={"sha": "c" * 40, "ref": "feature/x", "repo": {"full_name": "o/r"}})
+	result, state = _judge(feature_dir, CI_ISSUE, verdict=TRIAGE_OPERATOR_VERDICT, FAKE_GH_OWNER_PR=json.dumps(feature_pr),
+		FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)")
+	assert "reason=fixup_route_read_failed" not in result.stdout, result.stdout + result.stderr
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert "route=none reason=triage_pr_head_unroutable" in result.stderr, result.stdout + result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+
+
+def test_judge_triage_protected_handoff_is_not_deferred_by_a_failed_route_read(tmp_path: Path) -> None:
+	# #10877: a protected-path operator handoff files no fix-up, so a failed
+	# route read does not hold it back.
+	merged = _owner_pr(base={"ref": "orchestrator/project-40", "repo": {"full_name": "o/r", "default_branch": "main"}})
+	item = _scope_blocked_issue(body=CI_ISSUE["body"])
+	result, state = _judge(tmp_path, item, [_handoff_rejection()], verdict=HANDOFF_VERDICT, issues=OPEN_TRACKER,
+		FAKE_GH_OWNER_PR=json.dumps(merged), FAKE_GH_OWNER_REF_ERROR="gh: Server Error (HTTP 502)",
+		UNBLOCK_PROTECTED_HANDOFF_ENABLED="true", UNBLOCK_JUDGE_REGRANT_ENABLED="false")
+	assert "reason=fixup_route_read_failed" not in result.stdout, result.stdout + result.stderr
+	# The verdict is recorded (not deferred) and no fix-up is filed.
+	assert [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments" and c["body"].startswith("## Unblock judge: `operator_step`")]
+	assert _fixups(state) == []
+
+
 def test_base_keyed_ci_issue_reissue_stays_on_the_default_branch(tmp_path: Path) -> None:
 	# #10040: the example PR is open, but a base-keyed issue's fix belongs on
 	# the default branch; the re-issue carries no owner marker or branch line.
@@ -4607,10 +5164,12 @@ def test_unblock_judge_workflow_forwards_the_hold_reevaluation_switches() -> Non
 		"UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED: ${{ vars.UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED || 'true' }}",
 		"HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}",
 		"HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}",
+		"UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED: ${{ vars.UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED || 'true' }}",
 	):
 		assert line in text
 	script = JUDGE.read_text(encoding="utf-8")
 	assert '"${UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED:-true}"' in script
+	assert '"${UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED:-true}"' in script
 	assert '"${UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED:-true}"' in script
 
 
@@ -6387,7 +6946,8 @@ def _assert_no_wait_nothing_to_implement_closed(result, state) -> None:
 
 
 @pytest.mark.parametrize("case", ["verify_false_padded", "verify_off", "close_disabled", "untrusted_marker", "other_issue",
-	"marker_not_last", "stale_marker", "single_block_failed_verify", "single_block_no_note", "note_in_reason_only", "newer_plan", "project_item", "no_marker"])
+	"marker_not_last", "stale_marker", "single_block_failed_verify", "single_block_no_note", "note_in_reason_only", "newer_plan", "project_item", "no_marker",
+	"single_block_env_red_verify", "single_block_failed_detail_verify"])
 def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) -> None:
 	item, env, comments = ISSUE, {}, _verified_noop_comments()
 	if case == "verify_false_padded":
@@ -6422,6 +6982,20 @@ def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) ->
 	elif case == "project_item":
 		item = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
 		env["FAKE_GH_PROJECT_COMMENTS"] = _project_comments_for_item(7)
+	elif case in ("single_block_env_red_verify", "single_block_failed_detail_verify"):
+		# #10720 (AUD-001): the env_red note and the failed note with a detail never carry the
+		# pass phrase, so an older trusted marker does not vouch for that block either.
+		if case == "single_block_env_red_verify":
+			note = (
+				"\n\nVerify: 1 listed test(s) also fail in the gate container on the planning ref (pre_existing);"
+				" this does not show missing work; the block stays."
+			)
+		else:
+			note = "\n\nVerify: 1 listed test(s) did not all pass on the planning ref (failed: regression); the block stays."
+		comments = [
+			_comment("Already implemented.\n\n" + VERIFIED_NOOP_MARKER, BOT, "2026-09-01T08:00:00Z"),
+			_comment(NOTHING_TO_IMPLEMENT_BLOCK + note, BOT, "2026-10-04T09:00:00Z"),
+		]
 	else:
 		comments = [_comment(NOTHING_TO_IMPLEMENT_BLOCK, BOT, "2026-10-04T09:00:00Z")]
 	result, state = _verified_judge(tmp_path, item, comments, **env)
@@ -6437,6 +7011,14 @@ def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) ->
 		assert "op=nothing_to_implement" not in result.stdout, result.stdout
 		assert not _closed_completed(state)
 		# Today's flow: the model verdict is recorded as usual.
+		assert any("verdict=retry_budget" in comment["body"] for comment in state["comments"]), result.stdout + result.stderr
+	elif case in ("single_block_failed_verify", "single_block_failed_detail_verify"):
+		# #10728 (AUD-001 part 2): the no-wait close holds a block whose verify
+		# failed, so the item gets a normal judge round instead of a blind close.
+		assert "fixup=none op=nothing_to_implement outcome=skip reason=verify_failed" in result.stdout, result.stdout + result.stderr
+		assert "op=nothing_to_implement outcome=closed" not in result.stdout, result.stdout
+		assert not any(comment["body"].endswith(NO_WAIT_NOTHING_TO_IMPLEMENT_MARKER) for comment in state["comments"])
+		assert not _closed_completed(state)
 		assert any("verdict=retry_budget" in comment["body"] for comment in state["comments"]), result.stdout + result.stderr
 	else:
 		# No fix-up wait exists, so the #9946 no-wait close (which does not read
@@ -6505,6 +7087,122 @@ def test_done_wait_before_nothing_to_implement_block_still_closes(tmp_path: Path
 	result, state = _judge(tmp_path, ISSUE, comments=comments, verdict=RETRY_VERDICT)
 	_assert_no_wait_nothing_to_implement_closed(result, state)
 	assert "fixup=50 op=nothing_to_implement" not in result.stdout
+
+
+# #10728 (AUD-001 part 2): the #9946 no-wait close reads the `Verify: ` note of
+# the newest trusted block (scripts/plan_nothing_to_implement_verify.sh writes
+# it). A failed or timeout note is judged, not closed; env_red, no_tests, the
+# pass note and no note keep today's close.
+NTI_VERIFY_NOTE_FAILED_REGRESSION = "Verify: 2 listed test(s) did not all pass on the planning ref (failed: regression); the block stays."
+NTI_VERIFY_NOTE_FAILED_BARE = "Verify: 2 listed test(s) did not all pass on the planning ref (failed); the block stays."
+NTI_VERIFY_NOTE_TIMEOUT = "Verify: 2 listed test(s) did not all pass on the planning ref (timeout); the block stays."
+NTI_VERIFY_NOTE_TIMEOUT_DETAIL = "Verify: 2 listed test(s) did not all pass on the planning ref (timeout: gate_timeout); the block stays."
+NTI_VERIFY_NOTE_ENV_RED = (
+	"Verify: 2 listed test(s) also fail in the gate container on the planning ref (pre_existing);"
+	" this does not show missing work; the block stays."
+)
+NTI_VERIFY_NOTE_NO_TESTS = "Verify: no tests found in the plan's ACCEPTANCE lines or the issue body; the block stays."
+NTI_VERIFY_HOLD_LOG = "UNBLOCK_JUDGE item=7 kind=issue stop=blocked fixup=none op=nothing_to_implement outcome=skip reason=verify_failed"
+
+
+def _nti_block_with_note(note: str, login: str = BOT, created_at: str = "2026-10-04T09:00:00Z") -> dict:
+	return _comment(NOTHING_TO_IMPLEMENT_BLOCK + ("\n\n" + note if note else ""), login, created_at)
+
+
+def _assert_failed_verify_judged(result, state) -> None:
+	assert NTI_VERIFY_HOLD_LOG in result.stdout, result.stdout + result.stderr
+	assert "verdict=retry_budget" in result.stdout, result.stdout + result.stderr
+	assert "op=nothing_to_implement outcome=closed" not in result.stdout, result.stdout
+	assert not any(comment["body"].endswith(NO_WAIT_NOTHING_TO_IMPLEMENT_MARKER) for comment in state["comments"])
+	assert not _closed_completed(state)
+
+
+@pytest.mark.parametrize("note", [NTI_VERIFY_NOTE_FAILED_REGRESSION, NTI_VERIFY_NOTE_FAILED_BARE, NTI_VERIFY_NOTE_TIMEOUT, NTI_VERIFY_NOTE_TIMEOUT_DETAIL],
+	ids=["failed_regression", "failed_bare", "timeout", "timeout_detail"])
+def test_no_wait_nothing_to_implement_failed_verify_is_judged_not_closed(tmp_path: Path, note: str) -> None:
+	result, state = _judge(tmp_path, ISSUE, comments=[_nti_block_with_note(note)], verdict=RETRY_VERDICT)
+	_assert_failed_verify_judged(result, state)
+
+
+@pytest.mark.parametrize("case", ["env_red", "no_tests", "no_verify_line", "pass_note_without_marker", "older_failed_newer_env_red", "untrusted_failed_note", "failed_phrase_off_verify_line"])
+def test_no_wait_nothing_to_implement_close_keeps_closing_without_a_failed_verify(tmp_path: Path, case: str) -> None:
+	if case == "env_red":
+		comments = [_nti_block_with_note(NTI_VERIFY_NOTE_ENV_RED)]
+	elif case == "no_tests":
+		comments = [_nti_block_with_note(NTI_VERIFY_NOTE_NO_TESTS)]
+	elif case == "no_verify_line":
+		comments = [_nti_block_with_note("")]
+	elif case == "pass_note_without_marker":
+		comments = [_nti_block_with_note(VERIFIED_PASS_NOTE)]
+	elif case == "older_failed_newer_env_red":
+		# Only the newest trusted block counts.
+		comments = [
+			_nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION, created_at="2026-10-04T08:00:00Z"),
+			_nti_block_with_note(NTI_VERIFY_NOTE_ENV_RED, created_at="2026-10-04T09:00:00Z"),
+		]
+	elif case == "untrusted_failed_note":
+		# A block with a failed note from another login is ignored.
+		comments = [
+			_nti_block_with_note(NTI_VERIFY_NOTE_NO_TESTS, created_at="2026-10-04T09:00:00Z"),
+			_nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION, login="someone-else", created_at="2026-10-04T10:00:00Z"),
+		]
+	else:
+		# The failed phrase not on its own `Verify: ` line (model-derived text) does not hold.
+		comments = [_nti_block_with_note("Note: 2 listed test(s) did not all pass on the planning ref (failed: regression).")]
+	result, state = _judge(tmp_path, ISSUE, comments=comments, verdict=RETRY_VERDICT)
+	assert "reason=verify_failed" not in result.stdout, result.stdout
+	_assert_no_wait_nothing_to_implement_closed(result, state)
+
+
+@pytest.mark.parametrize("value", [" False ", "false", "FALSE", "nope", ""])
+def test_no_wait_nothing_to_implement_failed_verify_hold_switch_off_closes(tmp_path: Path, value: str) -> None:
+	comments = [_nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION)]
+	result, state = _judge(tmp_path, ISSUE, comments=comments, verdict=RETRY_VERDICT,
+		UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED=value)
+	if value.strip().lower() == "false":
+		# Off keeps today's blind close exactly.
+		assert "reason=verify_failed" not in result.stdout, result.stdout
+		_assert_no_wait_nothing_to_implement_closed(result, state)
+	else:
+		# Anything else (including an invalid or empty value) keeps the hold on.
+		_assert_failed_verify_judged(result, state)
+
+
+def test_done_wait_before_failed_verify_nothing_to_implement_block_is_judged(tmp_path: Path) -> None:
+	wait = _comment("Fix-up #50 merged; the unblock judge posted a resume command.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->", BOT, "2026-10-04T03:49:00Z")
+	wait["id"] = 123
+	comments = [wait, _nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION, created_at="2026-10-04T07:46:00Z")]
+	result, state = _judge(tmp_path, ISSUE, comments=comments, verdict=RETRY_VERDICT)
+	_assert_failed_verify_judged(result, state)
+	assert "fixup=50 op=nothing_to_implement" not in result.stdout
+
+
+def test_failed_verify_hold_leaves_fixup_verified_and_orchestrator_closes_unchanged(tmp_path: Path) -> None:
+	for sub in ("fixup", "verified", "orchestrator"):
+		(tmp_path / sub).mkdir()
+	# Fix-up wait call: a merged fix-up still closes, whatever the block's Verify note says.
+	block = NOTHING_TO_IMPLEMENT_BLOCK + "\n\n" + NTI_VERIFY_NOTE_FAILED_REGRESSION
+	result, state = _judge(tmp_path / "fixup", ISSUE, comments=_nothing_to_implement_comments(block), issues=MERGED_FIXUP)
+	assert "fixup=50 op=nothing_to_implement outcome=closed" in result.stdout, result.stdout + result.stderr
+	assert "reason=verify_failed" not in result.stdout
+	assert _closed_completed(state)
+	# Verified mode: the pass note plus the trusted marker still closes as verified_noop.
+	result, state = _verified_judge(tmp_path / "verified")
+	assert "fixup=none op=nothing_to_implement outcome=closed reason=verified_noop" in result.stdout, result.stdout + result.stderr
+	assert "reason=verify_failed" not in result.stdout
+	assert _closed_completed(state)
+	# Orchestrator close: a tracked item with a failed note still closes through its own helper.
+	result, state = _judge(tmp_path / "orchestrator", ORCHESTRATOR_NOTHING_TO_IMPLEMENT_ITEM, comments=[_nti_block_with_note(NTI_VERIFY_NOTE_FAILED_REGRESSION)],
+		verdict=RETRY_VERDICT, **_orchestrator_nothing_to_implement_env())
+	assert "fixup=none tracking=40 op=nothing_to_implement_orchestrator outcome=closed" in result.stdout, result.stdout + result.stderr
+	assert "reason=verify_failed" not in result.stdout
+	assert _closed_completed(state)
+
+
+def test_failed_verify_hold_switch_and_log_contract_are_in_the_script() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	assert '"${UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED:-true}"' in text
+	assert "#      UNBLOCK_JUDGE item= kind= stop= fixup=none op=nothing_to_implement outcome=skip reason=verify_failed\n" in text
 
 
 @pytest.mark.parametrize("case", ["other_reason", "untrusted_block", "newer_other_block", "newer_plan", "disabled", "project_item", "managed_no_tracking_line", "open_wait", "done_wait_after_block"])
@@ -8490,3 +9188,543 @@ def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
 def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
 	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
 	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow
+
+
+# --- issue #10796: the `watchdog-stall` stop for label-less items the pipeline watchdog routed ---
+
+def _load_10796(name: str, path: str):
+	spec = importlib.util.spec_from_file_location(name, ROOT / path)
+	module = importlib.util.module_from_spec(spec)
+	sys.modules[name] = module
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_watchdog_stall_stop_applies_only_without_a_block_label() -> None:
+	ledger = _load_10796("unblock_ledger_10796", "scripts/unblock_ledger.py")
+	assert "watchdog-stall" in ledger.STOP_IDS
+	assert ledger.stop_for_labels([], False, True) == "watchdog-stall"
+	assert ledger.stop_for_labels(["ai:blocked"], False, True) == "blocked"
+	with pytest.raises(ledger.UsageError):
+		ledger.stop_for_labels([], False)
+	run = subprocess.run([sys.executable, str(ROOT / "scripts/unblock_ledger.py"), "stop", "--labels-json", "[]", "--watchdog-stall"],
+		capture_output=True, text=True, check=False)
+	assert run.returncode == 0 and json.loads(run.stdout) == {"stop": "watchdog-stall"}
+	# The verdict marker grammar accepts the new stop.
+	assert ledger.fingerprint("watchdog-stall", {}) and re.fullmatch(r"[0-9a-f]{12}", ledger.fingerprint("watchdog-stall", {}))
+
+
+def test_watchdog_stall_removes_no_label() -> None:
+	actions = _load_10796("unblock_actions_10796", "scripts/unblock_actions.py")
+	assert actions._stop_label("watchdog-stall") == ""
+	assert actions._stop_label("project-failed") == "" and actions._stop_label("blocked") == "ai:blocked"
+
+
+def _marker_status(tmp_path: Path, comments: list[dict], item: str, head: str = "", max_hours: str = "24") -> str:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	start = text.index("unblock_watchdog_marker_status()\n{")
+	func = text[start:text.index("\n}\n", start) + 3]
+	path = tmp_path / "comments.json"
+	path.write_text(json.dumps(comments), encoding="utf-8")
+	env = dict(os.environ, PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS=max_hours)
+	result = subprocess.run(["bash", "-c", func + f'\nunblock_watchdog_marker_status "{path}" "{item}" pipeline-bot "{head}"\n'],
+		env=env, capture_output=True, text=True, check=False)
+	return result.stdout.strip()
+
+
+def test_judge_trusts_only_a_fresh_pipeline_marker_bound_to_the_head(tmp_path: Path) -> None:
+	now = dt.datetime.now(dt.timezone.utc)
+	recent = (now - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	old = (now - dt.timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	head = "a" * 40
+	marker = f"Handed to the judge.\n<!-- ai:pipeline-watchdog-route:v1 item=7 kind=3 reason=required_check_missing fp=0123456789ab head={head} -->\n"
+	trusted = {"user": {"login": "pipeline-bot"}, "created_at": recent, "body": marker}
+	assert _marker_status(tmp_path, [trusted], "7", head) == "ok"
+	assert _marker_status(tmp_path, [trusted], "7", "b" * 40) == "wrong_head"
+	assert _marker_status(tmp_path, [dict(trusted, user={"login": "mallory"})], "7", head) == "untrusted"
+	assert _marker_status(tmp_path, [dict(trusted, created_at=old)], "7", head) == "stale"
+	assert _marker_status(tmp_path, [dict(trusted, body=marker + "quoted after")], "7", head) == "none"
+	assert _marker_status(tmp_path, [trusted], "8", head) == "none"
+	issue_marker = {"user": {"login": "pipeline-bot"}, "created_at": recent,
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=9 kind=2 reason=phase_budget_exceeded fp=0123456789ab -->"}
+	assert _marker_status(tmp_path, [issue_marker], "9") == "ok"
+
+
+def test_judge_substitutes_watchdog_stall_only_from_the_marker() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	not_blocked = main.index('outcome=skip reason=not_blocked"')
+	assert main.index('watchdog_marker_state="$(unblock_watchdog_marker_status') < not_blocked
+	assert 'stop --labels-json "$(cat "${RUNTIME_DIR}/labels.json")" --watchdog-stall)"' in main
+	assert 'outcome=watchdog_stop' in main and 'reason=watchdog_marker_${watchdog_marker_state}' in main
+	# The pre-action recheck keeps a watchdog item a watchdog item only while it has no block label.
+	recheck = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	assert "local -a recheck_watchdog_args=(--watchdog-stall)" in recheck
+	# The kill switch and dry-run stop the substitution from posted markers.
+	assert 'reason=watchdog_disabled' in main and '${PIPELINE_WATCHDOG_ENABLED:-true}' in main and '${PIPELINE_WATCHDOG_DRY_RUN:-false}' in main
+
+
+def test_watchdog_stall_issue_resumes_and_close_recheck_revalidates_the_marker() -> None:
+	actions = _load_10796("unblock_actions_10796b", "scripts/unblock_actions.py")
+	base = {"kind": "issue", "item": 5, "stop": "watchdog-stall", "labels": ["ai:validating"], "has_plan": True}
+	ctx = dict(base)
+	actions._existing_pr_route_ops = lambda ctx, text: []
+	ops = actions.reset_ops(ctx, "retry")
+	assert {"op": "comment", "issue": 5, "body": "/approved"} in ops
+	assert not any(op.get("op") == "remove_label" for op in ops)
+	assert actions.reset_ops(dict(base, has_plan=False), "retry") == [{"op": "comment", "issue": 5, "body": "/reclarify"}]
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	recheck = body.index('item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}"')
+	assert body.index("detail=stop_changed") < recheck < body.index("detail=watchdog_marker_")
+
+
+def test_watchdog_stall_issue_with_an_open_pr_is_routed_through_the_pr(monkeypatch: pytest.MonkeyPatch) -> None:
+	# A kind-2 issue (ai:validating) has an open implementation PR: `/approved`
+	# would do nothing there, so the reset goes to the PR's review instead.
+	monkeypatch.delenv("UNBLOCK_EXISTING_PR_ROUTING_ENABLED", raising=False)
+	actions = _load_10796("unblock_actions_10796c", "scripts/unblock_actions.py")
+	assert "watchdog-stall" in actions.EXISTING_PR_ROUTED_STOPS
+	ctx = {"kind": "issue", "item": 5, "stop": "watchdog-stall", "labels": ["ai:validating"], "has_plan": True, "implementation_pr": 42}
+	ops = actions.reset_ops(ctx, "retry")
+	assert {"op": "dispatch_review", "pr": 42} in ops
+	assert not any(op.get("body") == "/approved" for op in ops)
+	assert not any(op.get("op") == "remove_label" for op in ops)
+
+
+def test_watchdog_close_recheck_requires_the_kind2_phase_label() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	marker_check = body.index("detail=watchdog_marker_")
+	phase_check = body.index("detail=watchdog_phase_moved")
+	assert marker_check < phase_check
+	assert 'if [ "${recheck_marker_kind}" = "2" ]' in body and '"ai:validating"' in body[marker_check:phase_check]
+
+
+def test_implementation_pr_lookup_covers_watchdog_stall() -> None:
+	# The shell lookup must match unblock_actions.EXISTING_PR_ROUTED_STOPS, or a
+	# watchdog-stall issue with an open PR never gets `implementation_pr`.
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	start = text.index("unblock_resolve_implementation_pr()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	case_line = next(line for line in body.splitlines() if "needs-human|blocked|" in line)
+	actions = _load_10796("unblock_actions_10796d", "scripts/unblock_actions.py")
+	for stop in actions.EXISTING_PR_ROUTED_STOPS:
+		assert stop in case_line.split(")")[0].strip().split("|")
+
+
+def test_watchdog_kind2_recheck_compares_the_marker_phase_fingerprint() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	assert "printf '2|phase_budget_exceeded|%s' \"${recheck_label}\" | sha1sum | cut -c1-12" in body
+	assert 'read -r recheck_marker_kind recheck_marker_fp _ <<< "${recheck_ref}"' in body
+
+
+def test_watchdog_stall_recheck_runs_for_every_verdict() -> None:
+	# #10796: a retry verdict on a watchdog-stall item gets the same fresh
+	# marker / head / phase recheck as a close before any action runs.
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	call = 'if [ "${watchdog_stall_substituted}" = "true" ] && ! unblock_watchdog_stall_recheck; then'
+	# Before the first side effect: the `wait` hold, the reissue guard and the round marker.
+	assert main.index(call) < main.index('if [ "${verdict_name}" = "wait" ]; then')
+	assert main.index(call) < main.index('if [ "${verdict_name}" = "reissue" ]')
+	assert main.index(call) < main.index('marker_line="$(unblock_py')
+	# The recheck is bound to the marker the verdict was based on.
+	assert 'watchdog_marker_ref="$(unblock_watchdog_marker_ref "${RUNTIME_DIR}/item_comments.json"' in main
+	assert "detail=watchdog_marker_changed" in _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+
+
+def _judge_function_10796(text: str, name: str) -> str:
+	start = text.index(f"{name}()\n{{")
+	return text[start:text.index("\n}\n", start)]
+
+
+def _marker_ref(tmp_path: Path, comments: list[dict], item: str) -> str:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	func = _judge_function_10796(text, "unblock_watchdog_marker_ref") + "\n}\n"
+	path = tmp_path / "ref_comments.json"
+	path.write_text(json.dumps(comments), encoding="utf-8")
+	result = subprocess.run(["bash", "-c", func + f'\nunblock_watchdog_marker_ref "{path}" "{item}" pipeline-bot\n'],
+		capture_output=True, text=True, check=False)
+	return result.stdout.rstrip("\n")
+
+
+def test_watchdog_marker_ref_names_the_newest_trusted_marker(tmp_path: Path) -> None:
+	head = "a" * 40
+	older = {"user": {"login": "pipeline-bot"}, "created_at": "2026-12-07T01:00:00Z",
+		"body": f"x\n<!-- ai:pipeline-watchdog-route:v1 item=7 kind=3 reason=required_check_missing fp=0123456789ab head={head} -->"}
+	newer = {"user": {"login": "pipeline-bot"}, "created_at": "2026-12-07T02:00:00Z",
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=7 kind=2 reason=phase_budget_exceeded fp=bbbbbbbbbbbb -->"}
+	forged = {"user": {"login": "mallory"}, "created_at": "2026-12-07T03:00:00Z",
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=7 kind=4 reason=x fp=cccccccccccc -->"}
+	assert _marker_ref(tmp_path, [older], "7") == f"3 0123456789ab {head}"
+	assert _marker_ref(tmp_path, [older, newer, forged], "7") == "2 bbbbbbbbbbbb "
+	assert _marker_ref(tmp_path, [older], "8") == ""
+
+
+# --- #10881: a pull request that delivers the item closes it ------------------
+
+DELIVERED_SHA = "c" * 40
+
+
+def _delivers_hold(ref: str = "66@main", state: str = "", comment_id: int = 321) -> dict:
+	comment = _comment("Waiting.\n\n" + ledger.hold_marker(7, "pr_on_branch", ref, state, True), BOT, "2026-10-04T11:00:00Z")
+	comment["id"] = comment_id
+	return comment
+
+
+def _delivered_pr(base: str = "main", default: str = "main", merged: bool = True) -> str:
+	# The fake gh ignores --jq, so the pull request comes already flattened.
+	return json.dumps({"number": 66, "state": "closed" if merged else "open", "merged": merged,
+		"merge_commit_sha": DELIVERED_SHA if merged else None, "merged_at": "2026-10-04T09:00:00Z" if merged else None,
+		"base_ref": base, "default_branch": default})
+
+
+def _cross_ref_source(number: int = 66, *, state: str = "MERGED", assoc: str = "OWNER", login: str = "alice",
+		head: str = "o/r", base_repo: str = "o/r", base_ref: str = "main") -> dict:
+	merged = state == "MERGED"
+	return {"number": number, "state": state, "body": "Refs #7", "merged": merged,
+		"mergedAt": "2026-10-04T09:00:00Z" if merged else None, "baseRefName": base_ref,
+		"mergeCommit": {"oid": DELIVERED_SHA} if merged else None,
+		"repository": {"nameWithOwner": base_repo}, "headRepository": {"nameWithOwner": head},
+		"author": {"login": login}, "authorAssociation": assoc}
+
+
+def _subdir(tmp_path: Path, name: str) -> Path:
+	path = tmp_path / name
+	path.mkdir(parents=True, exist_ok=True)
+	return path
+
+
+def _assert_delivered_close(result, state, hold_id: int = 321) -> None:
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=closed reason=delivered" in result.stdout, result.stdout
+	closes = [c["body"] for c in state["comments"] if "ai:unblock-hold-delivered:v1" in c["body"]]
+	assert len(closes) == 1 and DELIVERED_SHA in closes[0]
+	assert closes[0].rstrip().endswith("<!-- ai:unblock-hold-delivered:v1 item=7 pr=66 -->")
+	assert ["repos/o/r/issues/7/labels", "ai:closed"] in state["labels_added"]
+	assert any(p[0] == "repos/o/r/issues/7" and p[1].get("state") == "closed" and p[1].get("state_reason") == "completed"
+		for p in state["patched"])
+	assert not any(c["body"].startswith(("/answer", "/approved", "/reclarify")) for c in state["comments"])
+	assert state["patched"][-1][0] == f"repos/o/r/issues/comments/{hold_id}"
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true done -->")
+
+
+def test_hold_marker_round_trips_the_delivers_flag(tmp_path: Path) -> None:
+	line = ledger.hold_marker(7, "pr_on_branch", "66@main", "", True)
+	assert line == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->"
+	done = ledger.hold_marker(7, "pr_on_branch", "66@main", "done", True)
+	assert done == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true done -->"
+	holds = ledger.parse_holds([_comment(line), _comment(ledger.hold_marker(7, "item_closed", "50"))], BOT, 7)
+	assert [(h["kind"], h["state"], h["delivers"]) for h in holds] == [("pr_on_branch", "open", True), ("item_closed", "open", False)]
+	assert ledger.parse_holds([_comment(done)], BOT, 7)[0]["state"] == "done"
+	# A marker without the token keeps today's meaning.
+	assert ledger.parse_holds([_comment("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main expired -->")], BOT, 7)[0]["delivers"] is False
+	with pytest.raises(ledger.UsageError):
+		ledger.hold_marker(7, "item_closed", "50", "", True)
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	base = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main"}}
+	assert "hold_delivers" not in ledger.validate(base, decision, "o/r")
+	assert "hold_delivers" not in ledger.validate(dict(base, wait_for=dict(base["wait_for"], delivers=False)), decision, "o/r")
+	assert ledger.validate(dict(base, wait_for=dict(base["wait_for"], delivers=True)), decision, "o/r")["hold_delivers"] is True
+	for bad in ("true", 1):
+		with pytest.raises(ledger.UsageError):
+			ledger.validate(dict(base, wait_for=dict(base["wait_for"], delivers=bad)), decision, "o/r")
+	with pytest.raises(ledger.UsageError, match="only for pr_on_branch"):
+		ledger.validate({"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "item": 50, "delivers": True}}, decision, "o/r")
+	result = subprocess.run([sys.executable, str(ROOT / "scripts" / "unblock_ledger.py"), "hold-marker", "--item", "7",
+		"--kind", "pr_on_branch", "--ref", "66@main", "--delivers"], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stdout
+	assert json.loads(result.stdout)["marker"] == line
+
+
+def test_cross_referenced_prs_keeps_only_trusted_same_repository_prs(tmp_path: Path) -> None:
+	sources = [
+		_cross_ref_source(66),
+		_cross_ref_source(66),  # duplicate
+		_cross_ref_source(67, state="OPEN"),
+		_cross_ref_source(68, head="evil/r"),
+		_cross_ref_source(69, base_repo="other/r"),
+		_cross_ref_source(70, assoc="NONE"),
+		_cross_ref_source(71, assoc="NONE", login="pipeline-bot"),
+		_cross_ref_source(7),
+		_cross_ref_source(72, base_ref="bad..ref"),
+		_cross_ref_source(73, state="WEIRD"),
+	]
+	result = actions.cross_referenced_prs(_impl_pr_payload([], sources), 7, "o/r", "pipeline-bot")
+	assert result["status"] == "ok"
+	assert [pr["number"] for pr in result["prs"]] == [66, 67, 71]
+	assert result["prs"][0] == {"number": 66, "state": "MERGED", "merged": True, "merged_at": "2026-10-04T09:00:00Z",
+		"base_ref": "main", "merge_commit": DELIVERED_SHA}
+	assert result["prs"][1]["merged"] is False and result["prs"][1]["merge_commit"] is None
+	many = actions.cross_referenced_prs(_impl_pr_payload([], [_cross_ref_source(100 + n) for n in range(30)]), 7, "o/r", "")
+	assert len(many["prs"]) == actions.CROSS_REF_PRS_MAX
+	for raw in (None, {}, {"data": {"repository": {"issue": {"timelineItems": {"nodes": "x"}}}}}):
+		assert actions.cross_referenced_prs(raw, 7, "o/r", "pipeline-bot") == {"status": "unreadable", "prs": []}
+	path = tmp_path / "graphql.json"
+	path.write_text("not json", encoding="utf-8")
+	assert actions.run(["cross-ref-prs", "--graphql-file", str(path), "--item", "7", "--repo", "o/r", "--pipeline-login", "pipeline-bot"]) \
+		== {"status": "unreadable", "prs": []}
+
+
+def test_judge_context_lists_cross_referenced_prs(tmp_path: Path) -> None:
+	raw = _impl_pr_payload([], [_cross_ref_source(66), _cross_ref_source(68, head="evil/r"), _cross_ref_source(70, assoc="NONE")])
+	raw["data"]["repository"]["defaultBranchRef"] = {"name": "trunk"}
+	payload = json.dumps(raw)
+	verdict = {"verdict": "retry_budget", "reason": "r", "instructions": "i"}
+	result, state = _judge(_subdir(tmp_path, "on"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload)
+	assert result.returncode == 0, result.stderr
+	assert "op=cross_ref_prs outcome=ok count=1" in result.stdout, result.stdout
+	assert len(state["graphql"]) == 1
+	context = json.loads((tmp_path / "on" / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["cross_referenced_prs"] == [{"number": 66, "state": "MERGED", "merged": True, "merged_at": "2026-10-04T09:00:00Z",
+		"base_ref": "main", "merge_commit": DELIVERED_SHA}]
+	assert context["repository_default_branch"] == "trunk"
+	# The switch off keeps today's context.
+	result, state = _judge(_subdir(tmp_path, "off"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	context = json.loads((tmp_path / "off" / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert "cross_referenced_prs" not in context and "op=cross_ref_prs" not in result.stdout
+	assert "repository_default_branch" not in context
+
+
+def test_met_pr_on_branch_hold_that_delivers_closes_the_issue(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, comments=[_delivers_hold()], FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert result.returncode == 0, result.stderr
+	_assert_delivered_close(result, state)
+	assert "outcome=met" not in result.stdout
+
+
+@pytest.mark.parametrize("case", ["no_token", "disabled", "tracking", "managed_no_tracking", "pr_item", "base_not_default", "hold_branch_stable"])
+def test_delivered_hold_keeps_the_resume_otherwise(tmp_path: Path, case: str) -> None:
+	item, env, ref = ISSUE, {}, "66@main"
+	hold = _delivers_hold()
+	pr = _delivered_pr()
+	if case == "no_token":
+		hold = _hold_comment("pr_on_branch", "66@main")
+	elif case == "disabled":
+		env["UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED"] = "false"
+	elif case == "tracking":
+		item = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+		env["FAKE_GH_PROJECT_COMMENTS"] = _project_comments_for_item(7)
+	elif case == "managed_no_tracking":
+		# #10881 review: a managed sub-issue without a parseable tracking line
+		# still closes only by its orchestrator path.
+		item = dict(ISSUE, labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	elif case == "pr_item":
+		item = dict(ISSUE, pull_request={"url": "u"})
+	elif case == "base_not_default":
+		pr = _delivered_pr(base="develop")
+	elif case == "hold_branch_stable":
+		ref = "66@stable"
+		hold = _delivers_hold(ref)
+	result, state = _judge(tmp_path, item, comments=[hold], FAKE_GH_HOLD_PR=pr, FAKE_GH_COMPARE_STATUS="behind", **env)
+	assert result.returncode == 0, result.stderr
+	assert f"op=hold hold=pr_on_branch ref={ref} outcome=met" in result.stdout, result.stdout
+	assert "reason=delivered" not in result.stdout
+	# The resume ran: a slash command on an issue, a dispatch for a pull request.
+	assert any(c["body"].startswith("/") for c in state["comments"]) or state["dispatched"], state
+	assert not any("ai:unblock-hold-delivered:v1" in c["body"] for c in state["comments"])
+	assert not any(p[1].get("state") == "closed" for p in state["patched"])
+	# With the switch off no delivered close was tried, so the done marker
+	# drops the token and does not use up the delivers attempt.
+	token = "" if case in ("no_token", "disabled") else " delivers=true"
+	assert state["patched"][-1][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref={ref}{token} done -->")
+
+
+def test_delivers_hold_keeps_its_token_while_unmet(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, comments=[_delivers_hold()], FAKE_GH_HOLD_PR=_delivered_pr(merged=False))
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
+	assert state["patched"][0][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
+
+
+def test_delivered_close_failure_keeps_the_hold_open_and_does_not_resume(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, comments=[_delivers_hold()], FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind",
+		FAKE_GH_FAIL_CLOSE="1")
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=skip reason=close_failed" in result.stdout, result.stdout
+	assert not any(c["body"].startswith("/") for c in state["comments"])
+	assert state["patched"] == []
+	# The next run finds the trusted close comment and does not post it again.
+	posted = [c for c in state["comments"] if "ai:unblock-hold-delivered:v1" in c["body"]]
+	assert len(posted) == 1
+	again, state = _judge(_subdir(tmp_path, "again"), ISSUE, comments=[_delivers_hold(), _comment(posted[0]["body"], BOT, "2026-10-04T11:30:00Z")],
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert "outcome=closed reason=delivered" in again.stdout, again.stdout
+	assert not any("ai:unblock-hold-delivered:v1" in c["body"] for c in state["comments"])
+
+
+def test_wait_on_an_already_merged_delivering_pr_closes_on_the_same_run(tmp_path: Path) -> None:
+	verdict = {"verdict": "wait", "reason": "#66 delivered the whole plan",
+		"wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66)]))
+	result, state = _judge(_subdir(tmp_path, "trusted"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload,
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert result.returncode == 0, result.stderr
+	assert "verdict=wait op=hold hold=pr_on_branch ref=66@main outcome=held" in result.stdout, result.stdout
+	hold = state["comments"][0]["body"]
+	assert hold.rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->"
+	assert "That pull request delivers this item" in hold
+	_assert_delivered_close(result, state, hold_id=4321)
+	# A pull request that is not on the trusted cross-reference list drops the flag.
+	untrusted = json.dumps(_impl_pr_payload([], [_cross_ref_source(66, assoc="NONE")]))
+	result, state = _judge(_subdir(tmp_path, "untrusted"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=untrusted,
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert "op=hold_delivered outcome=dropped reason=pr_not_cross_referenced pr=66" in result.stdout, result.stdout
+	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main -->"
+	assert "reason=delivered" not in result.stdout
+	assert not any(p[1].get("state") == "closed" for p in state["patched"]) and state["labels_added"] == []
+	# An unmet delivers hold stays open on the posting run.
+	result, state = _judge(_subdir(tmp_path, "unmerged"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload,
+		FAKE_GH_HOLD_PR=_delivered_pr(merged=False))
+	assert "outcome=held" in result.stdout and "reason=delivered" not in result.stdout, result.stdout
+	assert state["patched"] == [] and state["labels_added"] == []
+
+
+def test_delivers_wait_reuses_a_condition_an_ordinary_hold_met() -> None:
+	# #10881 review: an ordinary hold on #66 met and resumed the item, which
+	# blocked again; a delivers wait on the same condition is still valid once.
+	ordinary_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done"), BOT, "2026-10-04T10:00:00Z")
+	holds = ledger.parse_holds([ordinary_done], BOT, 7)
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, holds=holds)
+	assert decision["holds_met"] == ["pr_on_branch:66@main"] and "holds_met_delivers" not in decision
+	wait = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main"}}
+	with pytest.raises(ledger.UsageError, match="already met"):
+		ledger.validate(wait, decision, "o/r")
+	delivers = dict(wait, wait_for=dict(wait["wait_for"], delivers=True))
+	assert ledger.validate(delivers, decision, "o/r")["hold_delivers"] is True
+	# A delivers hold that already met the condition is not offered again.
+	delivered_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done", True), BOT, "2026-10-04T11:00:00Z")
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, holds=ledger.parse_holds([ordinary_done, delivered_done], BOT, 7))
+	assert decision["holds_met_delivers"] == ["pr_on_branch:66@main"]
+	with pytest.raises(ledger.UsageError, match="already met"):
+		ledger.validate(delivers, decision, "o/r")
+
+
+def test_delivers_drop_names_the_cause_when_there_is_no_list(tmp_path: Path) -> None:
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66)]))
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(merged=False),
+		UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED="false")
+	assert "op=hold_delivered outcome=dropped reason=disabled pr=66" in result.stdout, result.stdout
+	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main -->"
+
+
+def test_dropped_delivers_on_an_already_met_condition_posts_no_hold(tmp_path: Path) -> None:
+	# #10881 review: validate() lets a delivers wait reuse a condition an
+	# ordinary hold met; when the shell drops the flag, an ordinary hold on that
+	# met condition would resume the item again, so the hold is posted already
+	# expired: its marker throttles the scan and counts toward the hold cap.
+	ordinary_done = _comment(ledger.hold_marker(7, "pr_on_branch", "66@main", "done"), BOT, "2026-10-04T10:00:00Z")
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	untrusted = json.dumps(_impl_pr_payload([], [_cross_ref_source(66, assoc="NONE")]))
+	result, state = _judge(tmp_path, ISSUE, comments=[ordinary_done], verdict=verdict, FAKE_GH_GRAPHQL=untrusted,
+		FAKE_GH_HOLD_PR=_delivered_pr(), FAKE_GH_COMPARE_STATUS="behind")
+	assert result.returncode == 0, result.stderr
+	assert "op=hold_delivered outcome=dropped reason=pr_not_cross_referenced pr=66" in result.stdout, result.stdout
+	assert "op=hold_delivered ref=66@main outcome=skip reason=condition_already_met" in result.stdout, result.stdout
+	holds = [c["body"] for c in state["comments"] if "ai:unblock-wait:v1" in c["body"]]
+	assert len(holds) == 1, state["comments"]
+	assert holds[0].rstrip().splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main expired -->"
+	assert ledger.parse_holds([_comment(holds[0])], BOT, 7)[0]["state"] == "expired"
+	assert not any(c["body"].startswith("/") for c in state["comments"])
+	assert "reason=record_failed" not in result.stdout
+
+
+def test_same_run_delivers_hold_expires_when_the_item_changed(tmp_path: Path) -> None:
+	# #10881 review: a fresh read that shows the block gone ends the new hold,
+	# so a later run cannot close the item on a verdict given for the old state.
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_on_branch", "pr": 66, "branch": "main", "delivers": True}}
+	payload = json.dumps(_impl_pr_payload([], [_cross_ref_source(66)]))
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(),
+		FAKE_GH_COMPARE_STATUS="behind", FAKE_GH_ITEM_RECHECK=json.dumps(dict(ISSUE, labels=[])))
+	assert result.returncode == 0, result.stderr
+	assert "outcome=skip reason=block_state_changed_or_unavailable" in result.stdout, result.stdout
+	assert "reason=delivered" not in result.stdout
+	assert state["labels_added"] == [] and not any(p[1].get("state") == "closed" for p in state["patched"])
+	assert state["patched"][-1][0] == "repos/o/r/issues/comments/4321"
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true expired -->")
+	# A failed read keeps the hold open for the next run.
+	result, state = _judge(_subdir(tmp_path, "failed"), ISSUE, verdict=verdict, FAKE_GH_GRAPHQL=payload, FAKE_GH_HOLD_PR=_delivered_pr(),
+		FAKE_GH_COMPARE_STATUS="behind", FAKE_GH_FAIL_ITEM_RECHECK="1")
+	assert "outcome=skip reason=block_state_changed_or_unavailable" in result.stdout, result.stdout
+	assert state["patched"] == []
+
+
+# --- issue #11007: a pending heal release wait is not judged -----------------
+
+HEAL_WAIT_OPERATOR_VERDICT = {"verdict": "operator_step", "reason": "r", "instructions": "gate it",
+	"placeholder": "NIGHTLY_TOKEN_UNSET_OPERATOR_STEP", "operator_instructions": "set the secret"}
+
+
+def _heal_wait_marker(since: str = "2026-10-03T12:00:00Z", login: str = BOT, phase: str = "implement") -> dict:
+	payload = {"kind": "release", "repo": "shubhodeep1/coding-workflows", "fix_sha": "f" * 40, "phase": phase,
+		"pin": "a" * 40, "since": since, "source": "heal_already_fixed"}
+	body = f"Waiting on release: fix `{'f' * 12}` is on `stable`.\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+	return _comment(body, login, since)
+
+
+def _heal_wait_item(*labels: str) -> dict:
+	return dict(ISSUE, labels=[{"name": name} for name in labels])
+
+
+def _assert_nothing_written(state: dict) -> None:
+	assert state["created"] == [] and state["comments"] == []
+	assert state["labels_added"] == [] and state["labels_removed"] == [] and state["patched"] == []
+
+
+def test_pending_heal_release_wait_gets_no_operator_step(tmp_path: Path) -> None:
+	# fun-token-multi-chain #994-#996: ai:needs-human on a heal park whose pin lacks the fix.
+	item = _heal_wait_item("ai:needs-human", "ai:waiting-on-dependency")
+	result, state = _judge(tmp_path, item, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "UNBLOCK_JUDGE item=7 op=heal_release_wait outcome=skip reason=pending phase=implement" in result.stdout
+	assert "verdict=operator_step" not in result.stdout
+	_assert_nothing_written(state)
+	# The wait label is on: no events read.
+	assert state.get("event_reads", []) == []
+
+
+def test_heal_release_wait_released_label_keeps_todays_judge(tmp_path: Path) -> None:
+	events = [
+		{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": BOT}, "created_at": "2026-10-03T12:00:05Z"},
+		{"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "alice"}, "created_at": "2026-10-04T08:00:00Z"},
+	]
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT,
+		FAKE_GH_ITEM_EVENTS=json.dumps(events))
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=judge reason=released" in result.stdout
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
+	assert state["event_reads"] == ["repos/o/r/issues/7/events?per_page=100"]
+
+
+def test_heal_release_wait_without_label_or_removal_is_skipped(tmp_path: Path) -> None:
+	# The park's label add failed: no removal event, so the wait still holds.
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=skip reason=pending phase=implement" in result.stdout
+	assert len(state["event_reads"]) == 1
+	_assert_nothing_written(state)
+
+
+def test_heal_release_wait_unreadable_events_skip(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ISSUE, [_heal_wait_marker()], verdict=HEAL_WAIT_OPERATOR_VERDICT, FAKE_GH_FAIL_EVENTS="1")
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait outcome=skip reason=events_unavailable phase=implement" in result.stdout
+	_assert_nothing_written(state)
+
+
+@pytest.mark.parametrize("comments", [
+	# Older than DEPENDENCY_WAIT_ESCALATE_DAYS (default 7): today's behaviour (#11007 Q1=A).
+	[_heal_wait_marker(since="2026-09-20T12:00:00Z")],
+	# A forged marker from another login.
+	[_heal_wait_marker(login="mallory")],
+	# A later trusted /approved hands the wait off.
+	[_heal_wait_marker(), _comment("/approved", BOT, "2026-10-04T09:00:00Z")],
+])
+def test_heal_release_wait_ended_or_untrusted_keeps_todays_judge(tmp_path: Path, comments: list) -> None:
+	item = _heal_wait_item("ai:blocked", "ai:waiting-on-dependency")
+	result, state = _judge(tmp_path, item, comments, verdict=HEAL_WAIT_OPERATOR_VERDICT)
+	assert result.returncode == 0, result.stderr
+	assert "op=heal_release_wait" not in result.stdout
+	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
+	assert state.get("event_reads", []) == []

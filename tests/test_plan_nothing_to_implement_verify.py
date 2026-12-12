@@ -252,19 +252,94 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 		self.assertIn("tests/test_ok.py::test_x\ntests/test_other.py\n", r["repro"])
 
 	def test_failing_test_keeps_the_block(self) -> None:
-		for status, reason in (("not_reproduced", "pre_existing"), ("reproduced", "regression")):
-			with self.subTest(reason=reason):
-				r = self.h.run(
-					plan=_plan_with_acceptance("tests/test_ok.py"),
-					repro_json=_result([("tests/test_ok.py", status, reason)]),
+		r = self.h.run(
+			plan=_plan_with_acceptance("tests/test_ok.py"),
+			repro_json=_result([("tests/test_ok.py", "reproduced", "regression")]),
+		)
+		self.assertEqual(
+			self._log_line(r["stdout"]),
+			"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=failed tests=1 detail=regression",
+		)
+		self.assertEqual(r["outputs"]["outcome"], "blocked")
+		self.assertEqual(
+			r["outputs"]["note"],
+			"Verify: 1 listed test(s) did not all pass on the planning ref (failed: regression); the block stays.",
+		)
+		self.assertEqual(r["gh"], "")
+
+	def test_pre_existing_only_failures_are_env_red(self) -> None:
+		# #10720 (AUD-001): tests the gate container also fails on the planning
+		# ref are env_red, not failed; the block stays and nothing is closed.
+		cases = (
+			(("tests/test_ok.py",), [("tests/test_ok.py", "not_reproduced", "pre_existing")]),
+			(
+				("tests/test_ok.py", "tests/test_other.py"),
+				[
+					("tests/test_ok.py", "not_reproduced", "passes_at_failing_sha"),
+					("tests/test_other.py", "not_reproduced", "pre_existing"),
+				],
+			),
+		)
+		for targets, results in cases:
+			with self.subTest(targets=targets):
+				r = self.h.run(plan=_plan_with_acceptance(*targets), repro_json=_result(results))
+				self.assertEqual(r["rc"], 0, r["stderr"])
+				self.assertEqual(
+					self._log_line(r["stdout"]),
+					f"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=env_red tests={len(targets)}",
 				)
-				self.assertEqual(self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=failed tests=1")
 				self.assertEqual(r["outputs"]["outcome"], "blocked")
 				self.assertEqual(
 					r["outputs"]["note"],
-					"Verify: 1 listed test(s) did not all pass on the planning ref (failed); the block stays.",
+					"Verify: 1 listed test(s) also fail in the gate container on the planning ref (pre_existing); "
+					"this does not show missing work; the block stays.",
+				)
+				self.assertNotIn("passed on the planning ref, but", r["outputs"]["note"])
+				self.assertEqual(r["gh"], "")
+
+	def test_pre_existing_mixed_with_regression_stays_failed(self) -> None:
+		targets = ("tests/test_ok.py", "tests/test_other.py")
+		for second, detail in (
+			(("tests/test_other.py", "reproduced", "regression"), "regression"),
+			(("tests/test_other.py", "unverified", "image_unavailable"), "image_unavailable"),
+		):
+			with self.subTest(detail=detail):
+				r = self.h.run(
+					plan=_plan_with_acceptance(*targets),
+					repro_json=_result([("tests/test_ok.py", "not_reproduced", "pre_existing"), second]),
+				)
+				self.assertEqual(
+					self._log_line(r["stdout"]),
+					f"PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=failed tests=2 detail={detail}",
+				)
+				self.assertEqual(
+					r["outputs"]["note"],
+					f"Verify: 2 listed test(s) did not all pass on the planning ref (failed: {detail}); the block stays.",
 				)
 				self.assertEqual(r["gh"], "")
+		r = self.h.run(
+			plan=_plan_with_acceptance(*targets),
+			repro_json=_result([("tests/test_ok.py", "not_reproduced", "pre_existing")]),
+		)
+		self.assertIn("outcome=blocked reason=failed tests=2 detail=count_mismatch", r["stdout"])
+		self.assertIn("(failed: count_mismatch)", r["outputs"]["note"])
+		self.assertEqual(r["gh"], "")
+
+	def test_pre_existing_with_timeout_stays_timeout(self) -> None:
+		r = self.h.run(
+			plan=_plan_with_acceptance("tests/test_ok.py", "tests/test_other.py"),
+			repro_json=_result([
+				("tests/test_ok.py", "not_reproduced", "pre_existing"),
+				("tests/test_other.py", "unverified", "timeout"),
+			]),
+		)
+		self.assertEqual(
+			self._log_line(r["stdout"]), "PLAN_NOTHING_TO_IMPLEMENT issue=42 outcome=blocked reason=timeout tests=2",
+		)
+		self.assertEqual(
+			r["outputs"]["note"], "Verify: 2 listed test(s) did not all pass on the planning ref (timeout); the block stays.",
+		)
+		self.assertEqual(r["gh"], "")
 
 	def test_unverified_result_is_failed_with_detail(self) -> None:
 		r = self.h.run(
@@ -272,9 +347,14 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 			repro_json=_result([("tests/test_ok.py", "unverified", "image_unavailable")], reason="image_unavailable"),
 		)
 		self.assertIn("outcome=blocked reason=failed tests=1 detail=image_unavailable", r["stdout"])
+		self.assertTrue(
+			r["outputs"]["note"].startswith("Verify: 1 listed test(s) did not all pass on the planning ref ("), r["outputs"],
+		)
+		self.assertIn("(failed: image_unavailable)", r["outputs"]["note"])
 		self.assertEqual(r["gh"], "")
 
 	def test_one_failing_test_among_passing_keeps_the_block(self) -> None:
+		# A pre_existing test among passing ones is env_red (#10720); still blocked.
 		r = self.h.run(
 			plan=_plan_with_acceptance("tests/test_ok.py", "tests/test_other.py"),
 			repro_json=_result([
@@ -282,7 +362,7 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 				("tests/test_other.py", "not_reproduced", "pre_existing"),
 			]),
 		)
-		self.assertIn("outcome=blocked reason=failed tests=2", r["stdout"])
+		self.assertIn("outcome=blocked reason=env_red tests=2", r["stdout"])
 		self.assertEqual(r["gh"], "")
 
 	def test_count_mismatch_is_failed(self) -> None:
@@ -291,6 +371,10 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 			repro_json=_passing(["tests/test_ok.py"]),
 		)
 		self.assertIn("outcome=blocked reason=failed tests=2 detail=count_mismatch", r["stdout"])
+		self.assertTrue(
+			r["outputs"]["note"].startswith("Verify: 2 listed test(s) did not all pass on the planning ref ("), r["outputs"],
+		)
+		self.assertIn("(failed: count_mismatch)", r["outputs"]["note"])
 		self.assertEqual(r["gh"], "")
 
 	def test_missing_or_invalid_result_is_failed(self) -> None:
@@ -417,6 +501,10 @@ class PlanNothingToImplementVerifyScriptTests(unittest.TestCase):
 			plan=_plan_with_acceptance("tests/test_ok.py"), reproduce=self.h.root / "absent.sh",
 		)
 		self.assertIn("outcome=blocked reason=failed tests=1 detail=support_missing", r["stdout"])
+		self.assertTrue(
+			r["outputs"]["note"].startswith("Verify: 1 listed test(s) did not all pass on the planning ref ("), r["outputs"],
+		)
+		self.assertIn("(failed: support_missing)", r["outputs"]["note"])
 		self.assertEqual(r["gh"], "")
 
 	def test_test_names_with_backticks_are_sanitized(self) -> None:

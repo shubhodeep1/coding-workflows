@@ -113,7 +113,15 @@ function stub(): Stub
 			calls.push(input);
 			if (input.startsWith(`${GITHUB_API}/compare/`)) {
 				headers[input] = { ...((init?.headers as Record<string, string>) ?? {}) };
-				const key = input.slice(`${GITHUB_API}/compare/`.length).replace(/\?per_page=1$/, "");
+				// Only an explicit `heads/<branch>` base is answered: a bare name could
+				// resolve to the `stable` tag. Any other base shape throws (the broker
+				// then reports workflow_sha_unverifiable), so a URL-shape regression
+				// cannot pass as an ordinary "unknown SHA" 404.
+				const base = input.slice(`${GITHUB_API}/compare/`.length).replace(/\?per_page=1$/, "");
+				if (!base.startsWith("heads/")) {
+					throw new Error(`unexpected compare base: ${base}`);
+				}
+				const key = base.slice("heads/".length);
 				const answer = compare[key] ?? { status: 404, body: { message: "Not Found" } };
 				if (answer === "throw") {
 					throw new Error("network down");
@@ -211,6 +219,16 @@ describe("granted", () => {
 
 	it("lists the CS investigation workflow in the allowlist", () => {
 		expect(ALLOWED_WORKFLOW_FILES).toContain("cs_investigate.yml");
+	});
+
+	it("returns the pool to a consumer job of the Telegram group pool workflow at main (#10889)", async () => {
+		const s = stub();
+		const token = await sign(claims({ job_workflow_ref: "shubhodeep1/coding-workflows/.github/workflows/tg_group_pool.yml@refs/heads/main" }));
+		expect((await call(s, request(token))).status).toBe(200);
+	});
+
+	it("lists the Telegram group pool workflow in the allowlist", () => {
+		expect(ALLOWED_WORKFLOW_FILES).toContain("tg_group_pool.yml");
 	});
 
 	it("returns the pool to a consumer job of the issue dedup gate workflow at main", async () => {
@@ -419,7 +437,7 @@ describe("workflow identity", () => {
 			const s = stub();
 			s.compare[`main...${SHA}`] = { status: 200, body: { status } };
 			expect((await call(s, request(await sign(pinned())))).status).toBe(200);
-			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
 			const sent = s.headers[compareCalls(s)[0]];
 			expect(sent["user-agent"]).toBe("claude-pool-broker");
 			expect(sent.authorization).toBeUndefined();
@@ -488,7 +506,7 @@ describe("workflow identity", () => {
 		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
 		const token = await sign(claims({ job_workflow_ref: `${WF}issue_dedup_gate.yml@${SHA}`, job_workflow_sha: SHA }));
 		expect((await call(s, request(token))).status).toBe(200);
-		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
 	});
 
 	it("refuses the issue dedup gate workflow at a feature branch", async () => {
@@ -636,7 +654,7 @@ describe("promote-candidate branch", () => {
 			const s = stub();
 			s.compare[`main...${SHA}`] = { status: 200, body: { status } };
 			expect((await call(s, request(await sign(candidate())))).status).toBe(200);
-			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
 		});
 	}
 
@@ -670,6 +688,105 @@ describe("promote-candidate branch", () => {
 		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
 		const { status, body } = await call(s, request(await sign(candidate({ repository: "shubhodeep1/digital_pa" }))));
 		expect([status, body.error]).toEqual([403, "workflow_ref_not_allowed"]);
+		expect(compareCalls(s)).toEqual([]);
+	});
+});
+
+describe("stable tag", () => {
+	function tagged(extra: Record<string, unknown> = {}): Record<string, unknown>
+	{
+		return claims({ repository: "shubhodeep1/digital_pa", job_workflow_ref: `${WF}cs_investigate.yml@refs/tags/stable`, job_workflow_sha: SHA, ...extra });
+	}
+
+	for (const status of ["behind", "identical"]) {
+		it(`is granted to a consumer repository when the signed SHA is ${status} main`, async () => {
+			const s = stub();
+			s.compare[`main...${SHA}`] = { status: 200, body: { status } };
+			expect((await call(s, request(await sign(tagged())))).status).toBe(200);
+			expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
+		});
+	}
+
+	it("is granted when the signed SHA is diverged from main but identical to stable", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "identical" } };
+		expect((await call(s, request(await sign(tagged())))).status).toBe(200);
+		// Explicit heads/ bases: the bare name `stable` could resolve to the tag itself.
+		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`, `${GITHUB_API}/compare/heads/stable...${SHA}?per_page=1`]);
+	});
+
+	it("is granted to the self repo too", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		expect((await call(s, request(await sign(tagged({ repository: "shubhodeep1/coding-workflows" }))))).status).toBe(200);
+	});
+
+	it("is refused when the signed SHA is diverged from main and stable", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		const { status, body } = await call(s, request(await sign(tagged())));
+		expect([status, body.error]).toEqual([403, "workflow_sha_unverified"]);
+	});
+
+	it("is refused when the signed SHA is ahead of main and stable", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "ahead" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "ahead" } };
+		const { status, body } = await call(s, request(await sign(tagged())));
+		expect([status, body.error]).toEqual([403, "workflow_sha_unverified"]);
+	});
+
+	it("is refused when the signed SHA is unknown to GitHub", async () => {
+		const s = stub();
+		const { status, body } = await call(s, request(await sign(tagged())));
+		expect([status, body.error]).toEqual([403, "workflow_sha_unverified"]);
+	});
+
+	for (const [name, answer] of [["a 503", { status: 503, body: {} }], ["a network error", "throw"]] as const) {
+		it(`is refused as unverifiable on ${name} from the compare API`, async () => {
+			const s = stub();
+			s.compare[`main...${SHA}`] = answer;
+			s.compare[`stable...${SHA}`] = answer;
+			const { status, body } = await call(s, request(await sign(tagged())));
+			expect([status, body.error]).toEqual([403, "workflow_sha_unverifiable"]);
+		});
+	}
+
+	for (const [name, sha] of [["missing", undefined], ["malformed", "abc123"], ["uppercase", SHA.toUpperCase()]] as const) {
+		it(`is refused when the SHA claim is ${name}`, async () => {
+			const s = stub();
+			s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+			const { status, body } = await call(s, request(await sign(tagged({ job_workflow_sha: sha }))));
+			expect([status, body.error]).toEqual([403, "workflow_sha_mismatch"]);
+			expect(compareCalls(s)).toEqual([]);
+		});
+	}
+
+	for (const ref of ["refs/heads/stable", "refs/tags/Stable", "refs/tags/stable-old", "refs/tags/stable/x", "stable"]) {
+		it(`still refuses ${ref} even with a trusted signed SHA`, async () => {
+			const s = stub();
+			s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+			const { status, body } = await call(s, request(await sign(tagged({ job_workflow_ref: `${WF}cs_investigate.yml@${ref}` }))));
+			expect([status, body.error]).toEqual([403, "workflow_ref_not_allowed"]);
+			expect(compareCalls(s)).toEqual([]);
+		});
+	}
+
+	it("is refused for a workflow file outside the allowlist", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const { status, body } = await call(s, request(await sign(tagged({ job_workflow_ref: `${WF}evil.yml@refs/tags/stable` }))));
+		expect([status, body.error]).toEqual([403, "workflow_not_allowed"]);
+		expect(compareCalls(s)).toEqual([]);
+	});
+
+	it("is refused for a repository outside the registry", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const { status, body } = await call(s, request(await sign(tagged({ repository: "shubhodeep1/not_registered" }))));
+		expect([status, body.error]).toEqual([403, "repo_not_allowed"]);
 		expect(compareCalls(s)).toEqual([]);
 	});
 });
@@ -980,6 +1097,35 @@ describe("chatgpt status", () => {
 	it("refuses a writer token", async () => {
 		const s = stub();
 		expect(await rawCall(s, chatgptRequest(await sign(writerClaims()), "/v1/chatgpt/status", "GET"), chatgptEnv(fakeStore()))).toEqual({ status: 403, text: '{"error":"bad_audience"}' });
+	});
+});
+
+// The ChatGPT read routes share authorize() with /v1/pool on purpose, so a
+// refs/tags/stable job gets them under the same signed-SHA ancestry check.
+describe("chatgpt read at the stable tag", () => {
+	const tagClaims = (): Record<string, unknown> => claims({ job_workflow_ref: `${WF}cs_investigate.yml@refs/tags/stable`, job_workflow_sha: SHA });
+
+	it("grants both read routes when the signed SHA verifies", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const store = fakeStore();
+		seedRecord(store, "ALPHA", record("ALPHA"));
+		const read = await call(s, chatgptRequest(await sign(tagClaims()), "/v1/chatgpt", "POST"), chatgptEnv(store));
+		expect([read.status, read.body.account]).toEqual([200, "ALPHA"]);
+		expect(JSON.stringify(read.body)).not.toContain("rt-secret");
+		const status = await call(s, chatgptRequest(await sign(tagClaims()), "/v1/chatgpt/status", "GET"), chatgptEnv(store));
+		expect(status.status).toBe(200);
+	});
+
+	it("refuses both read routes when the signed SHA does not verify", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		const store = fakeStore();
+		seedRecord(store, "ALPHA", record("ALPHA"));
+		for (const [path, method] of [["/v1/chatgpt", "POST"], ["/v1/chatgpt/status", "GET"]]) {
+			expect(await rawCall(s, chatgptRequest(await sign(tagClaims()), path, method), chatgptEnv(store))).toEqual({ status: 403, text: '{"error":"workflow_sha_unverified"}' });
+		}
 	});
 });
 

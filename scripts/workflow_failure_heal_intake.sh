@@ -304,6 +304,10 @@ type gh_api_json_to_file >/dev/null 2>&1 || gh_api_json_to_file()
 	shift
 	"$@" > "${_gh_api_json_outfile}"
 }
+# This job runs in the public coding-workflows repository, but its alerts carry
+# consumer data (repository names, issue URLs, diagnosis excerpts). Keep them
+# off the public alert inbox branch: Telegram only (scripts/alert_inbox_capture.sh).
+export ALERT_INBOX_CAPTURE_OPT_OUT="true"
 source scripts/tg_helpers.sh 2>/dev/null || true
 type tg_send_msg >/dev/null 2>&1 || tg_send_msg() { :; }
 source scripts/label_helpers.sh 2>/dev/null || true
@@ -552,6 +556,21 @@ _pf()
 	jq -r "$1" "${PAYLOAD_FILE}"
 }
 SOURCE_REPO="$(_pf '.source_repo')"
+# The inbox opt-out above covers reports about consumer repositories. A report
+# whose source is this public repository carries only this repository's data,
+# so its alerts are captured as before (alert_inbox_mode reads the variable on
+# every call). The invalid-payload alert above, sent before the source is
+# known, stays opted out. An alert_triage report always names this repository
+# as its source and carries the alerting repository in alert_source_repo
+# (scripts/alert_triage.py build_heal_payload); it is cleared only when that is
+# this repository too, so the clear never depends on the store-side guard alone.
+if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then
+	_heal_alert_source_repo="$(_pf '.alert_source_repo // ""')"
+	if [ "$(_pf '.source_kind')" != "alert_triage" ] || [ "${_heal_alert_source_repo,,}" = "${SELF_REPO,,}" ]; then
+		unset ALERT_INBOX_CAPTURE_OPT_OUT
+	fi
+	unset _heal_alert_source_repo
+fi
 SOURCE_KIND="$(_pf '.source_kind')"
 ISSUE_NUMBER="$(_pf '.issue_number // ""')"
 ISSUE_TITLE="$(_pf '.issue_title // ""')"
@@ -3517,6 +3536,78 @@ if [ "${SOURCE_KIND}" = "release_blocker" ]; then
 	fi
 fi
 
+# _heal_release_blocker_gate_run_evidence (issue #10992)
+#   A promote-cycle release blocker (cycle_stale, cycle_gate_unavailable,
+#   cycle_held_untrusted_marker) whose producer evidence carries a whole
+#   `gate_run=<id> gate_run_key=<last_run|run>` line gets the named gate run's
+#   name, status, conclusion and times, plus each failed or cancelled job's
+#   failed steps and queue delay (at most 20 jobs), in
+#   RELEASE_BLOCKER_GATE_RUN_FILE. The diagnosis prompt and the issue body
+#   show it, so the heal plan can verify or refute the cause instead of
+#   answering UNVERIFIED (logs_unavailable). Every other report kind and
+#   reason leaves the file empty and makes no call.
+#   Fail open: a missing id or a failed read writes
+#   `gate_run_evidence=unavailable reason=<token>` and the issue is filed as
+#   today. Logs exactly one `release_blocker_gate_run outcome=<fetched|
+#   unavailable> run=<id|none> reason=<token|none>` line when it applies.
+#   Always returns 0.
+RELEASE_BLOCKER_GATE_RUN_FILE="${RUNTIME_DIR}/release_blocker_gate_run.txt"
+: > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
+_heal_release_blocker_gate_run_evidence()
+{
+	local gate_sel="" gate_id="" gate_key="" gate_reason=""
+	local gate_run_json="${RUNTIME_DIR}/release_blocker_gate_run.json"
+	local gate_jobs_json="${RUNTIME_DIR}/release_blocker_gate_run_jobs.json"
+	[ "${SOURCE_KIND}" = "release_blocker" ] || return 0
+	gate_sel="$(python3 "${HEAL_PY}" release-blocker-gate-run --payload-json "${PAYLOAD_FILE}" 2>/dev/null | head -n 1 || true)"
+	# Empty: not a promote-cycle reason, so the issue is unchanged.
+	[ -n "${gate_sel}" ] || return 0
+	read -r gate_id gate_key _ <<< "${gate_sel}" || true
+	if ! [[ "${gate_id}" =~ ^[1-9][0-9]{0,19}$ ]] || ! [[ "${gate_key}" =~ ^(last_run|run)$ ]]; then
+		gate_reason="no_gate_run_id"
+	else
+		# §14 (unattended instructions) / CLAUDE.md §15 audit: at most 2 GETs per
+		# release-blocker filing (the gate run, then its jobs), a single attempt
+		# each, and none for any other heal kind or reason. No earlier intake call
+		# reads this run: the reporter-run GET above reads the reporting run, and
+		# the claim binding reads only run_refs, which promote-cycle reports leave
+		# empty. This point is reached only on the `open` decision.
+		if ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${gate_run_json}" gh api --method GET "repos/${SOURCE_REPO}/actions/runs/${gate_id}" 2>/dev/null; then
+			gate_reason="run_unreadable"
+		elif ! jq -e --arg id "${gate_id}" 'type == "object" and ((.id | tostring) == $id) and (.repository.full_name | type == "string")' "${gate_run_json}" >/dev/null 2>&1; then
+			# Identity before the jobs read.
+			gate_reason="run_malformed"
+		elif ! jq -e --arg repo "${SOURCE_REPO}" '(.repository.full_name | ascii_downcase) == ($repo | ascii_downcase)' "${gate_run_json}" >/dev/null 2>&1; then
+			gate_reason="other_repository"
+		elif ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${gate_jobs_json}" gh api --method GET "repos/${SOURCE_REPO}/actions/runs/${gate_id}/jobs" -F per_page=100 2>/dev/null; then
+			gate_reason="jobs_unreadable"
+		fi
+	fi
+	if [ -n "${gate_reason}" ]; then
+		python3 "${HEAL_PY}" render-gate-run-evidence --gate-run-id "${gate_id:-none}" --repo "${SOURCE_REPO}" \
+			--unavailable-reason "${gate_reason}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null \
+			|| printf 'gate_run_evidence=unavailable reason=%s\n' "${gate_reason}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" || true
+		[[ "${gate_id}" =~ ^[1-9][0-9]{0,19}$ ]] || gate_id="none"
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=${gate_reason} fp=${FP} source=${SOURCE_LABEL}"
+		return 0
+	fi
+	if ! python3 "${HEAL_PY}" render-gate-run-evidence --gate-run-id "${gate_id}" --gate-run-key "${gate_key}" --repo "${SOURCE_REPO}" \
+		--run-json "${gate_run_json}" --jobs-json "${gate_jobs_json}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null \
+		|| ! [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE}" ]; then
+		printf 'gate_run_evidence=unavailable reason=render_failed\n' > "${RELEASE_BLOCKER_GATE_RUN_FILE}" || true
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=render_failed fp=${FP} source=${SOURCE_LABEL}"
+		return 0
+	fi
+	if grep -q '^gate_run_evidence=ok ' "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null; then
+		log "release_blocker_gate_run outcome=fetched run=${gate_id} reason=none fp=${FP} source=${SOURCE_LABEL}"
+	else
+		gate_reason="$(sed -n 's/^gate_run_evidence=unavailable reason=\([A-Za-z0-9_.-]*\).*/\1/p' "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null | head -n 1 || true)"
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=${gate_reason:-render_failed} fp=${FP} source=${SOURCE_LABEL}"
+	fi
+	return 0
+}
+_heal_release_blocker_gate_run_evidence || log "warn release_blocker_gate_run_failed"
+
 # Freeze the heal-scope inputs before the diagnosis prompt assembles any
 # untrusted evidence (#6463): only validated report fields, authenticated run metadata
 # and the ownership facts computed above. _open_issue reads this snapshot,
@@ -4716,6 +4807,17 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "--- Release blocker evidence (UNTRUSTED) ---"
 		_pf '.blocker_evidence // ""'
 		echo
+		if [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE:-}" ]; then
+			echo "--- Release blocker gate run (UNTRUSTED names) ---"
+			# Capped so a run with many failed steps cannot inflate the prompt;
+			# the issue-body copy is capped by sanitize_text (#10992).
+			head -c 8000 "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
+			# Tell the diagnosis the block was cut; an unreadable size prints nothing.
+			if [ "$(wc -c < "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || echo 0)" -gt 8000 ] 2>/dev/null; then
+				printf '\n[... gate run evidence truncated ...]\n'
+			fi
+			echo
+		fi
 	fi
 	echo "=== BRANCH PROGRESS SINCE THE FAILING SHA ==="
 	python3 "${HEAL_PY}" render-branch-progress --summary-json "${PROGRESS_FILE}" 2>/dev/null || echo "(branch progress unavailable)"
@@ -5112,17 +5214,134 @@ _heal_dedup_gate_failing_sha()
 	printf '%s' "${gate_sha}"
 }
 
+# _heal_dedup_gate_run_id_matches <repo> <out_file> (#10928)
+#   Writes to <out_file> the open issues of <repo>, any label, whose title or
+#   body names the failed run id, so the gate sees an issue such as #10910
+#   (ai:engine-claude, naming gate run 47966939488) that the heal issue list
+#   (ai:workflow-heal only) misses. Run ids searched, at most 2: the reported
+#   run (run_refs[0]) and, for a release or promotion workflow_run report of
+#   this repository (OUTAGE_RELEASE_RUN), the last (newest) already-fetched
+#   linked run whose workflow file is test-and-mark-stable.yml (no extra API call).
+#   Entries keep the existing_issues keys plus `source: "run_id_search"`; a
+#   hit is kept only when open, not a pull request, naming the id as a whole
+#   number in its title or body (`in:title,body` keeps comment-only hits from
+#   using the 10 result slots; the filter re-checks it), and not
+#   the report's own source issue. At most 10 per run id.
+#   API budget (CLAUDE.md §14): one `search/issues` call per run id, per_page=10.
+#   Fails open: a failed search adds nothing; the function always writes a JSON
+#   array and returns 0. Logs one `dedup_gate_run_id_search outcome=<added|
+#   none|failed|skipped> runs=<n> matches=<n>` line.
+_heal_dedup_gate_run_id_matches()
+{
+	local rid_repo="$1" rid_out="$2" rid_reported="" rid_gate="" rid_linked_id="" rid_id="" rid_part="" rid_failed=0 rid_count=0
+	local rid_fetched_ids="${RUNTIME_DIR}/linked_runs/fetched_ids.txt"
+	local -a rid_ids=() rid_args=()
+	printf '[]\n' > "${rid_out}" 2>/dev/null || return 0
+	rid_reported="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || echo "")"
+	[[ "${rid_reported}" =~ ^[0-9]{1,20}$ ]] && rid_ids+=("${rid_reported}")
+	if [ "${SOURCE_KIND:-}" = "workflow_run" ] && [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ] && [ "${OUTAGE_RELEASE_RUN:-false}" = "true" ] && [ -s "${rid_fetched_ids}" ]; then
+		while IFS= read -r rid_linked_id; do
+			[[ "${rid_linked_id}" =~ ^[0-9]{1,20}$ ]] || continue
+			if jq -e '(.path // "") | type == "string" and ((sub("@.*$"; "") | split("/") | last) == "test-and-mark-stable.yml")' \
+				"${RUNTIME_DIR}/linked_runs/run-${rid_linked_id}.json" >/dev/null 2>&1; then
+				# No break: fetched_ids.txt lists the newest mention last
+				# (select_linked_runs), so the last match is the newest gate run.
+				rid_gate="${rid_linked_id}"
+			fi
+		done < "${rid_fetched_ids}"
+		[ -z "${rid_gate}" ] || [ "${rid_gate}" = "${rid_reported}" ] || rid_ids+=("${rid_gate}")
+	fi
+	if ! [[ "${rid_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [ "${#rid_ids[@]}" -eq 0 ]; then
+		log "dedup_gate_run_id_search outcome=skipped runs=0 matches=0"
+		return 0
+	fi
+	for rid_id in "${rid_ids[@]}"; do
+		rid_part="${rid_out}.run-${rid_id}.json"
+		# §14 audit: the two existing reads cannot answer this. The heal issue
+		# list (_heal_fetch_issue_list / ISSUES_FILE) holds only ai:workflow-heal
+		# issues, and the re-issue lookup (_heal_reissue_lookup) searches a fixed
+		# `in:body "Re-issued by the unblock judge from"` query. One call per run
+		# id, at most 2 per gate check, 10 results each.
+		if ! gh_retry gh api --method GET search/issues -f q="repo:${rid_repo} in:title,body is:issue is:open \"${rid_id}\"" -f per_page=10 \
+			--jq '[.items[]? | {number, title, state, state_reason, created_at, closed_at, body: (.body // ""), pull_request: (.pull_request != null)}]' \
+			> "${rid_part}" 2>/dev/null || ! jq -e 'type == "array"' "${rid_part}" >/dev/null 2>&1; then
+			log "dedup_gate_run_id_search outcome=failed run=${rid_id}"
+			rid_failed=$((rid_failed + 1))
+			rm -f "${rid_part}"
+			continue
+		fi
+		rid_args+=("${rid_id}" "${rid_part}")
+	done
+	if [ "${#rid_args[@]}" -gt 0 ]; then
+		rid_count="$(python3 -I -B -c '
+import json, re, sys
+repo, source_repo, source_issue, out_path = sys.argv[1:5]
+pairs = sys.argv[5:]
+skip = set()
+if repo.lower() == source_repo.lower() and re.fullmatch(r"[1-9][0-9]{0,9}", source_issue):
+	skip.add(int(source_issue))
+keys = ("number", "title", "state", "state_reason", "created_at", "closed_at", "pull_request")
+matches, seen = [], set()
+for index in range(0, len(pairs) - 1, 2):
+	run_id, part_path = pairs[index], pairs[index + 1]
+	try:
+		with open(part_path, encoding="utf-8") as handle:
+			items = json.load(handle)
+	except (OSError, ValueError):
+		continue
+	pattern = re.compile(r"(?<![0-9])" + re.escape(run_id) + r"(?![0-9])")
+	kept = 0
+	for item in items if isinstance(items, list) else []:
+		if kept >= 10:
+			break
+		if not isinstance(item, dict):
+			continue
+		number = item.get("number")
+		if not isinstance(number, int) or isinstance(number, bool) or number <= 0 or number in seen or number in skip:
+			continue
+		if item.get("state") != "open" or item.get("pull_request") is not False:
+			continue
+		title = item.get("title") if isinstance(item.get("title"), str) else ""
+		body = item.get("body") if isinstance(item.get("body"), str) else ""
+		if not (pattern.search(title) or pattern.search(body)):
+			continue
+		seen.add(number)
+		kept += 1
+		entry = {name: item.get(name) for name in keys}
+		entry["source"] = "run_id_search"
+		matches.append(entry)
+with open(out_path, "w", encoding="utf-8") as handle:
+	json.dump(matches, handle, ensure_ascii=False)
+print(len(matches))
+' "${rid_repo}" "${SOURCE_REPO:-}" "${ISSUE_NUMBER:-}" "${rid_out}" "${rid_args[@]}" 2>/dev/null)" || { printf '[]\n' > "${rid_out}"; rid_count=0; rid_failed=$((rid_failed + 1)); log "dedup_gate_run_id_search outcome=failed step=aggregate"; }
+	fi
+	for rid_id in "${rid_ids[@]}"; do rm -f "${rid_out}.run-${rid_id}.json"; done
+	[[ "${rid_count}" =~ ^[0-9]+$ ]] || rid_count=0
+	if [ "${rid_count}" -gt 0 ]; then
+		log "dedup_gate_run_id_search outcome=added runs=${#rid_ids[@]} matches=${rid_count}"
+	elif [ "${rid_failed}" -gt 0 ]; then
+		log "dedup_gate_run_id_search outcome=failed runs=${#rid_ids[@]} matches=0"
+	else
+		log "dedup_gate_run_id_search outcome=none runs=${#rid_ids[@]} matches=0"
+	fi
+	return 0
+}
+
 # Writes the one-candidate input of `issue_dedup_gate.py check`. The heal
 # issue list is the one already fetched (ISSUES_FILE), filtered to the target
-# repository; oldest entries are dropped until the candidate is at most 30000
+# repository. The open issues of any label that name the failed run id
+# (_heal_dedup_gate_run_id_matches, #10928) go first, then the heal issues
+# newest first, without repeats; entries are dropped from the end (oldest heal
+# issues first, run-id matches last) until the candidate is at most 30000
 # bytes (the gate refuses one over 32768). first_held_at is set only on a
 # held-replay of this fingerprint (the env comes from a verified held marker).
 _heal_dedup_gate_candidate()
 {
 	local cand_repo="$1" cand_title="$2" cand_body_file="$3" cand_sha="$4" cand_out="$5" cand_rc=0
+	_heal_dedup_gate_run_id_matches "${cand_repo}" "${cand_out}.run_id_matches.json" || true
 	python3 -I -B -c '
 import json, re, sys
-repo, title, body_path, sha, issues_path, summaries_path, out_path, key, held_key, held_at = sys.argv[1:11]
+repo, title, body_path, sha, issues_path, summaries_path, out_path, key, held_key, held_at, matches_path = sys.argv[1:12]
 with open(body_path, encoding="utf-8", errors="replace") as handle:
 	body_bytes = handle.read().encode("utf-8")
 body = body_bytes[:12000].decode("utf-8", "ignore")
@@ -5147,8 +5366,13 @@ for item in issues if isinstance(issues, list) else []:
 	if not isinstance(item, dict) or str(item.get("repository", "")).lower() != repo.lower():
 		continue
 	existing.append({name: item.get(name) for name in ("number", "title", "state", "state_reason", "created_at", "closed_at", "pull_request")})
+loaded_matches = load(matches_path)
+matches = [entry for entry in (loaded_matches if isinstance(loaded_matches, list) else [])
+	if isinstance(entry, dict) and isinstance(entry.get("number"), int) and not isinstance(entry.get("number"), bool)]
+match_numbers = {entry["number"] for entry in matches}
+existing = [entry for entry in existing if entry.get("number") not in match_numbers]
 existing.sort(key=lambda entry: str(entry.get("created_at") or ""), reverse=True)
-candidate = {"key": key, "title": title, "body": body, "repo": repo, "failing_sha": sha, "failing_run_url": run_url, "existing_issues": existing[:100]}
+candidate = {"key": key, "title": title, "body": body, "repo": repo, "failing_sha": sha, "failing_run_url": run_url, "existing_issues": (matches + existing)[:100]}
 if held_key == key and re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$", held_at):
 	candidate["first_held_at"] = held_at
 while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and candidate["existing_issues"]:
@@ -5156,9 +5380,9 @@ while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and
 with open(out_path, "w", encoding="utf-8") as handle:
 	json.dump([candidate], handle, ensure_ascii=False)
 ' "${cand_repo}" "${cand_title}" "${cand_body_file}" "${cand_sha}" "${ISSUES_FILE:-/dev/null}" "${SUMMARIES_FILE:-/dev/null}" "${cand_out}" "${FP}" \
-		"${ISSUE_DEDUP_GATE_HELD_KEY:-}" "${ISSUE_DEDUP_GATE_HELD_FIRST_AT:-}" 2>"${cand_out}.stderr" || cand_rc=$?
+		"${ISSUE_DEDUP_GATE_HELD_KEY:-}" "${ISSUE_DEDUP_GATE_HELD_FIRST_AT:-}" "${cand_out}.run_id_matches.json" 2>"${cand_out}.stderr" || cand_rc=$?
 	grep -E '^WORKFLOW_HEAL dedup_gate candidate_truncated ' "${cand_out}.stderr" 2>/dev/null || true
-	rm -f "${cand_out}.stderr"
+	rm -f "${cand_out}.stderr" "${cand_out}.run_id_matches.json"
 	return "${cand_rc}"
 }
 
@@ -5521,6 +5745,12 @@ _open_issue()
 	if [ "${TREND_ENABLED}" = true ] && [ -s "${SUSPECT_COMMITS_FILE:-}" ]; then
 		suspect_commits_args=(--suspect-commits-file "${SUSPECT_COMMITS_FILE}")
 	fi
+	# Gate-run evidence (#10992): only when the intake wrote a block, so every
+	# other kind's body is byte-identical.
+	local -a gate_run_args=()
+	if [ "${SOURCE_KIND}" = "release_blocker" ] && [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE:-}" ]; then
+		gate_run_args=(--gate-run-evidence-file "${RELEASE_BLOCKER_GATE_RUN_FILE}")
+	fi
 	# Cause grouping (P5 / D3): the sixth header line, only with the switch on
 	# and a computed key, so a switch-off body is byte-identical.
 	local -a cause_args=()
@@ -5553,7 +5783,7 @@ _open_issue()
 		--max-depth "${MAX_DEPTH}" \
 		--intake-run-url "${RUN_URL}" \
 		--title-out "${title_file}" \
-		--body-out "${body_file}" "${cause_args[@]}" "${code_ref_args[@]}" "${evidence_pack_args[@]}" "${reproduction_args[@]}" "${trend_args[@]}" "${suspect_commits_args[@]}"; then
+		--body-out "${body_file}" "${gate_run_args[@]}" "${cause_args[@]}" "${code_ref_args[@]}" "${evidence_pack_args[@]}" "${reproduction_args[@]}" "${trend_args[@]}" "${suspect_commits_args[@]}"; then
 		log "error issue_compose_failed repo=${repo} fp=${FP} source=${SOURCE_LABEL}"
 		tg_send_msg "Workflow failure heal FAILED to compose a safe issue in ${repo} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
 		return 1
@@ -5830,13 +6060,92 @@ case "${CLASSIFICATION}" in
 			echo
 			echo "<details><summary>Automated diagnosis</summary>"
 			echo
-			cat "${DIAG_FILE}"
+			# #10835: defang dependency-wait marker tokens in the model's text, so
+			# this trusted comment never carries a wait marker the poller reads.
+			sed 's/AI_DEPENDENCY_WAIT/AI-DEPENDENCY-WAIT/g' "${DIAG_FILE}"
 			echo
 			echo "</details>"
 			echo
 			echo "Heal intake run: ${RUN_URL}"
 		} > "${RUNTIME_DIR}/source_comment.md"
 		_comment_on_source "${RUNTIME_DIR}/source_comment.md"
+		# #10835: park the consumer item in ai:waiting-on-dependency while its
+		# wrapper pin lacks the fix, so stall recovery stops re-approving a run
+		# that cannot pass before the next wrapper sync; the poller's "Resume
+		# dependency waits" scan replies /approved (or /answer) once the pin
+		# contains the fix. Fail open: any skip or helper failure is logged and
+		# the intake carries on exactly as before.
+		ALREADY_FIXED_NEWEST="$(jq -r '.newest_commit // ""' "${ALREADY_FIXED_CHECK_FILE:-/dev/null}" 2>/dev/null || echo "")"
+		ALREADY_FIXED_PARK_HELPER="$(dirname "${HEAL_PY}")/dependency_wait_resume.py"
+		ALREADY_FIXED_PARK_SKIP=""
+		# The phase of the diagnosed run (consumer wrapper names, see
+		# workflow-templates/ai-implement.yml / ai-plan.yml): the helper parks
+		# only when the item's live labels still match it.
+		ALREADY_FIXED_PARK_PHASE=""
+		# Run ids of the diagnosed failure: the helper clears a stall-exhaustion
+		# or breaker ai:needs-human only when that comment lists one of them.
+		ALREADY_FIXED_PARK_RUN_IDS=""
+		if [ "${SOURCE_KIND}" = "phase_failure" ]; then
+			# verify-phase-provenance already bound failure_reason and the current
+			# run (run_refs[0]) to the consumer's wrapper path: use those, never a
+			# display name, and only the current run (the one diagnosed).
+			case "${FAILURE_REASON:-}" in
+				implement_failed) ALREADY_FIXED_PARK_PHASE="implement" ;;
+				plan_failed) ALREADY_FIXED_PARK_PHASE="plan" ;;
+			esac
+			ALREADY_FIXED_PARK_RUN_IDS="${PHASE_RUN_ID:-}"
+		else
+			case "${PAYLOAD_WORKFLOW_NAME:-}" in
+				"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
+				"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
+			esac
+			if [ -z "${ALREADY_FIXED_PARK_PHASE}" ]; then
+				case "${FIRST_WORKFLOW_NAME:-}" in
+					"AI Implement") ALREADY_FIXED_PARK_PHASE="implement" ;;
+					"AI Plan") ALREADY_FIXED_PARK_PHASE="plan" ;;
+				esac
+			fi
+			# Only the runs whose logs fed the diagnosis (rejected and runner-lost
+			# runs never reach the summaries), not every payload run reference.
+			ALREADY_FIXED_PARK_RUN_IDS="$(jq -r '[.[]?.run_id | tostring | select(test("^[1-9][0-9]{0,19}$"))] | unique | .[:20] | join(",")' "${SUMMARIES_FILE:-/dev/null}" 2>/dev/null || echo "")"
+		fi
+		[[ "${ALREADY_FIXED_PARK_RUN_IDS}" =~ ^[0-9,]{0,500}$ ]] || ALREADY_FIXED_PARK_RUN_IDS=""
+		if [ "${SOURCE_REPO}" = "${SELF_REPO}" ]; then
+			ALREADY_FIXED_PARK_SKIP="self_repo"
+		elif [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			ALREADY_FIXED_PARK_SKIP="release_blocker"
+		elif ! [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+			ALREADY_FIXED_PARK_SKIP="no_issue_number"
+		elif ! [[ "${WRAPPER_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || [ "${PROGRESS_SHA}" != "${WRAPPER_SHA}" ]; then
+			ALREADY_FIXED_PARK_SKIP="no_wrapper_pin"
+		elif [ "${PROGRESS_BRANCH}" != "stable" ]; then
+			# The park waits for a wrapper sync to stable; a fix found on another
+			# heal target branch (WORKFLOW_HEAL_TARGET_BRANCH) is not on stable.
+			ALREADY_FIXED_PARK_SKIP="target_not_stable"
+		elif [ -z "${ALREADY_FIXED_PARK_PHASE}" ]; then
+			ALREADY_FIXED_PARK_SKIP="phase_unknown"
+		elif [ "${REPORT_AUTH}" = "reconstructed" ]; then
+			ALREADY_FIXED_PARK_SKIP="reconstructed"
+		elif [ "${VALIDATION_ROUTE_ARMED}" = "true" ]; then
+			ALREADY_FIXED_PARK_SKIP="validation_route"
+		elif ! [[ "${ALREADY_FIXED_NEWEST}" =~ ^[0-9a-f]{40}$ ]]; then
+			ALREADY_FIXED_PARK_SKIP="fix_unknown"
+		elif [ ! -f "${ALREADY_FIXED_PARK_HELPER}" ] || [ -L "${ALREADY_FIXED_PARK_HELPER}" ]; then
+			ALREADY_FIXED_PARK_SKIP="helper_missing"
+		fi
+		if [ -n "${ALREADY_FIXED_PARK_SKIP}" ]; then
+			log "already_fixed_park status=skipped reason=${ALREADY_FIXED_PARK_SKIP} source=${SOURCE_LABEL} fp=${FP}"
+		else
+			ALREADY_FIXED_PARK_OUT="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${ALREADY_FIXED_PARK_HELPER}" park-release-fix \
+				--repo "${SOURCE_REPO}" --issue-number "${ISSUE_NUMBER}" --fix-sha "${ALREADY_FIXED_NEWEST}" --run-url "${RUN_URL}" \
+				--failed-phase "${ALREADY_FIXED_PARK_PHASE}" --run-ids "${ALREADY_FIXED_PARK_RUN_IDS}" \
+				2>"${RUNTIME_DIR}/already_fixed_park.err" | tail -n 1 || true)"
+			ALREADY_FIXED_PARK_STATUS="$(printf '%s' "${ALREADY_FIXED_PARK_OUT}" | jq -r '.status // "error"' 2>/dev/null || echo error)"
+			[[ "${ALREADY_FIXED_PARK_STATUS}" =~ ^[a-z_]{1,32}$ ]] || ALREADY_FIXED_PARK_STATUS="error"
+			# The helper's own DEPENDENCY_WAIT_PARK line (sanitized tokens only).
+			grep -E '^DEPENDENCY_WAIT_PARK ' "${RUNTIME_DIR}/already_fixed_park.err" 2>/dev/null | head -n 5 || true
+			log "already_fixed_park status=${ALREADY_FIXED_PARK_STATUS} fix=${ALREADY_FIXED_NEWEST:0:12} source=${SOURCE_LABEL} fp=${FP}"
+		fi
 		SUMMARY_LINE="$(sed -n '/^## Summary/,/^## /p' "${DIAG_FILE}" | sed '1d;/^## /d' | tr '\n' ' ' | head -c 400)"
 		log "no_issue classification=${CLASSIFICATION} fixed_by=${ALREADY_FIXED_COMMITS} branch=${PROGRESS_BRANCH} source=${SOURCE_LABEL} fp=${FP}"
 		if [ "${SOURCE_KIND}" = "release_blocker" ]; then
