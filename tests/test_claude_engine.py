@@ -809,7 +809,7 @@ def test_format_reset_in_reads_now_for_a_reset_under_three_minutes_away() -> Non
 TEMPLATE = REPO_ROOT / "scripts" / "claude_settings.json.tmpl"
 
 
-def test_web_fetch_constants_name_the_three_security_roles() -> None:
+def test_web_fetch_constants_name_the_denied_roles() -> None:
 	assert ce.CLAUDE_WEB_FETCH_TOOL == "WebFetch"
 	# The three security roles plus TG_GROUP_POOL (untrusted Telegram content,
 	# a workflow whose trust model promises no network).

@@ -8,4 +8,4 @@
 
 Rollback: set the repository variable `WEB_EGRESS_FETCH_ENABLED=false` (default `true`), or revert.
 
-What this means for consumer repos: Claude runs staged through `ai_engine_stage_support` can fetch allowlisted documentation pages; other paths log a skip and behave as before.
+What this means for consumer repos: Claude runs staged through `ai_engine_stage_support`, and runs whose support comes from `scripts/stage_workflow_support.sh` or `scripts/stage_support_for_phase.sh` (the review sandbox and the phase-staged clarify, plan, clarify-respond and implement runs), can fetch allowlisted documentation pages by default; only paths that stage neither bundle log a skip and behave as before. Set `WEB_EGRESS_FETCH_ENABLED=false` to turn fetch off everywhere.
