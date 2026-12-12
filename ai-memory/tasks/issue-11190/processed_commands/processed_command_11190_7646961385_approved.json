@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11190_7646961385_approved",
   "issue_number": 11190,
   "metadata": {
+    "branch": "ai/issue-11190",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-11-runner-slot-seconds.md",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 11190,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11190",
+    "pr_number": 11191,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11191",
+    "run_attempt": "1",
+    "run_id": "48945295074",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48945295074"
   },
   "run_attempt": 1,
   "run_id": "48945295074",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-12T07:10:25Z",
+  "status": "completed",
+  "timestamp": "2026-12-12T07:16:16Z",
   "workflow": "implement"
 }
