@@ -275,8 +275,18 @@ class PollStepContractTest(unittest.TestCase):
 		self.assertLess(guard, self.run.index("/tmp/orchestrate_poll_group_tests.txt"))
 
 	def test_fast_fail_subset_runs_in_group_zero_only(self) -> None:
-		fast_fail = poll_job_step("Orchestrate poll implementation-failed regression fast-fail")
-		self.assertEqual(fast_fail["if"], "strategy.job-index == 0")
+		"""The fast-fail subset runs once per CI run: in group 0 until #11196, now on tests-system-python leg 4."""
+		fast_fail_name = "Orchestrate poll implementation-failed regression fast-fail"
+		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		owners = [
+			(job_id, step)
+			for job_id, job in jobs.items()
+			for step in job.get("steps", [])
+			if step.get("name") == fast_fail_name
+		]
+		self.assertEqual([job_id for job_id, _step in owners], ["tests-system-python"])
+		self.assertEqual(owners[0][1]["if"], "strategy.job-index == 4")
+		self.assertNotIn(fast_fail_name, [step.get("name") for step in load_poll_job()["steps"]])
 
 	def test_missing_partition_expression_has_clear_failure(self) -> None:
 		with mock.patch(f"{__name__}.SHARD_AWK_RE") as missing_expression_pattern:
@@ -5621,7 +5631,9 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 		# the fast-fail step in workflow order; #10695 moved it on to
 		# tests-system-python leg 16, so group 0 again guards only the
 		# fast-fail step.
-		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP])
+		# #11196 moved the fast-fail step on to tests-system-python leg 4
+		# (MOVED_POLL_GROUP_ZERO_11196_STEPS), so group 0 now guards no step.
+		self.assertEqual(group_zero_guarded, [])
 		# Since #10695 no step is pinned to group 0.
 		self.assertEqual(
 			{name for name, group in GROUP_PINNED_STEPS.items() if group == 0},
@@ -7083,14 +7095,15 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 		# moved out here may return. #10443 pinned the review-pipeline
 		# plumbing step to group 0 (moved from group 1), after the fast-fail
 		# step in workflow order; #10695 moved it on to tests-system-python
-		# leg 16.
+		# leg 16. #11196 moved the fast-fail step itself to
+		# tests-system-python leg 4, so group 0 now guards no step.
 		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_10261_SOURCE_GROUP}"
 		group_zero_guarded = [
 			step.get("name")
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP])
+		self.assertEqual(group_zero_guarded, [])
 
 
 # Step moved out of static-checks, which took 11m15s of its 15 minutes on main
@@ -9022,7 +9035,9 @@ class MovedPollGroupZero10695StepsContractTest(unittest.TestCase):
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP])
+		# #11196 moved the fast-fail step on to tests-system-python leg 4, so
+		# group 0 now guards no step.
+		self.assertEqual(group_zero_guarded, [])
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_ZERO_10695_SOURCE_GROUP],
 			[],
@@ -9330,7 +9345,10 @@ class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
 					"that leg already took a #10587, #10628, #10662, #10695, #10703 or #10776 step",
 				)
 				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
-				self.assertLessEqual(len(guarded), POLL_GROUP_FOUR_10956_MAX_GUARDED_STEPS_PER_LEG, guarded)
+				# #11196 added group 0's fast-fail step to leg 4; its own class
+				# (MovedPollGroupZero11196FastFailContractTest) caps that leg.
+				own_guarded = [guarded_name for guarded_name in guarded if guarded_name not in MOVED_POLL_GROUP_ZERO_11196_STEPS]
+				self.assertLessEqual(len(own_guarded), POLL_GROUP_FOUR_10956_MAX_GUARDED_STEPS_PER_LEG, guarded)
 				self.assertIn(name, guarded)
 
 	def test_moved_steps_run_after_the_setup_and_shard_steps(self) -> None:
@@ -9898,10 +9916,15 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		self.assertEqual(poll_job["strategy"]["max-parallel"], 3)
 		self.assertEqual(poll_job["timeout-minutes"], POLL_JOB_TIMEOUT_MINUTES)
 		# POLL_OFFLOAD_11155_POLL_STEP_NAMES stays as the #11155 record; #11181
-		# moved group 2's three pinned steps out of the poll job.
+		# moved group 2's three pinned steps out of the poll job, and #11196
+		# moved group 0's fast-fail step.
 		self.assertEqual(
 			[step.get("name") for step in poll_job["steps"]],
-			[name for name in POLL_OFFLOAD_11155_POLL_STEP_NAMES if name not in MOVED_POLL_GROUP_TWO_11181_STEPS],
+			[
+				name
+				for name in POLL_OFFLOAD_11155_POLL_STEP_NAMES
+				if name not in MOVED_POLL_GROUP_TWO_11181_STEPS and name not in MOVED_POLL_GROUP_ZERO_11196_STEPS
+			],
 		)
 		poll_run = poll_step()["run"]
 		self.assertNotIn("offload", poll_run)
@@ -10107,6 +10130,178 @@ class MovedPollGroupTwo11181StepsContractTest(unittest.TestCase):
 		target = jobs[POLL_GROUP_TWO_11181_TARGET_JOB_ID]
 		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+
+# Budget-watch issue #11196: orchestrate-poll (0) took 23m19s of its 30
+# minutes (run 48963765188: poll slice 21m05s, fast-fail 2m01s). The slice is
+# matrix-split and cannot move unchanged, so the fast-fail step, the only step
+# pinned to group 0, moved to tests-system-python leg 4: step name -> (leg,
+# module paths its body names). Leg 4 runs the #11155 offload, so it already
+# builds orchestrate-poll's Python 3.12 venv, and it had the most headroom of
+# the four offload legs in that run. The name and the two test lines are
+# unchanged; the body gained a fail-closed venv/3.12 prelude and re-derives
+# the subset lists itself (#9214). Group 0 now pins no step.
+POLL_GROUP_ZERO_11196_SOURCE_GROUP = 0
+POLL_GROUP_ZERO_11196_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
+POLL_GROUP_ZERO_11196_SETUP_STEP = "Install Python CI dependencies"
+POLL_GROUP_ZERO_11196_SHARD_STEP = "System-Python test shard"
+# Two #10432 steps, the #10956 step and the step moved here.
+POLL_GROUP_ZERO_11196_MAX_GUARDED_STEPS_PER_LEG = 4
+POLL_GROUP_ZERO_11196_VENV_LINE_RE = re.compile(r'(?m)^\s*(?:offload_venv|poll_fast_fail_venv)="(?P<path>[^"]+)"\s*$')
+MOVED_POLL_GROUP_ZERO_11196_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
+	POLL_GROUP_ZERO_9214_FAST_FAIL_STEP: (4, ("tests/test_orchestrate_poll_process.py",)),
+}
+
+
+def poll_group_zero_11196_guard(name: str) -> str | None:
+	"""The one-leg guard a step moved in #11196 carries, or None for any other step."""
+	entry = MOVED_POLL_GROUP_ZERO_11196_STEPS.get(name)
+	if entry is None:
+		return None
+	return f"strategy.job-index == {entry[0]}"
+
+
+def poll_group_zero_11196_owner(name: str) -> str:
+	"""The job that owns a step once pinned to orchestrate-poll group 0 (#11196)."""
+	if name in MOVED_POLL_GROUP_ZERO_11196_STEPS:
+		return POLL_GROUP_ZERO_11196_TARGET_JOB_ID
+	return POLL_JOB_ID
+
+
+class MovedPollGroupZero11196FastFailContractTest(unittest.TestCase):
+	"""The fast-fail subset runs once, on tests-system-python leg 4, on Python 3.12 (#11196)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def fast_fail_step(self) -> dict:
+		steps = self.owning_steps(POLL_GROUP_ZERO_9214_FAST_FAIL_STEP)
+		self.assertEqual(len(steps), 1)
+		return steps[0][1]
+
+	def test_registry_covers_the_fast_fail_step(self) -> None:
+		self.assertEqual(list(MOVED_POLL_GROUP_ZERO_11196_STEPS), [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP])
+		self.assertEqual(POLL_GROUP_ZERO_11196_TARGET_JOB_ID, "tests-system-python")
+
+	def test_step_is_owned_only_by_the_system_python_job(self) -> None:
+		poll_names = {step.get("name") for step in self.jobs()[POLL_JOB_ID]["steps"]}
+		for name in MOVED_POLL_GROUP_ZERO_11196_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(
+					[owner for owner, _step in self.owning_steps(name)],
+					[POLL_GROUP_ZERO_11196_TARGET_JOB_ID],
+				)
+				self.assertEqual(poll_group_zero_11196_owner(name), POLL_GROUP_ZERO_11196_TARGET_JOB_ID)
+				self.assertNotIn(name, poll_names)
+
+	def test_step_is_guarded_to_an_offload_leg(self) -> None:
+		job = self.jobs()[POLL_GROUP_ZERO_11196_TARGET_JOB_ID]
+		shards = job["strategy"]["matrix"]["system-python-shard"]
+		# The leg that runs the validation self-test step takes no moved step;
+		# read it from that step's guard so a later move of the step is tracked.
+		selftest_steps = [step for step in job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		promote_legs = {leg for leg, _modules in MOVED_PROMOTE_10894_STEPS.values()} | {PROMOTE_11121_FULL_LEG}
+		step = self.fast_fail_step()
+		for name, (leg, _modules) in MOVED_POLL_GROUP_ZERO_11196_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				self.assertNotIn(name, LAST_GROUP_PINNED_STEPS)
+				# The exact string keeps the per-leg guard registries counting it.
+				self.assertEqual(step.get("if"), "strategy.job-index == 4")
+				self.assertEqual(step.get("if"), poll_group_zero_11196_guard(name))
+				self.assertIn(leg, shards)
+				self.assertIn(leg, POLL_OFFLOAD_11155_LEGS, "the step reuses the #11155 offload venv")
+				self.assertNotEqual(leg, int(selftest_match.group(1)), "that leg runs the validation self-test step (#10413)")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_10884_SOURCE_LEG, "that leg took two steps in the #10884 swap")
+				self.assertNotIn(leg, promote_legs, "that leg carries a promote-cycle part (#10894, #11121)")
+				guarded = [s.get("name") for s in job["steps"] if str(s.get("if", "")) == f"strategy.job-index == {leg}"]
+				self.assertIn(name, guarded)
+				self.assertLessEqual(len(guarded), POLL_GROUP_ZERO_11196_MAX_GUARDED_STEPS_PER_LEG, guarded)
+
+	def test_step_runs_after_the_setup_shard_and_offload_steps(self) -> None:
+		names = [step.get("name") for step in self.jobs()[POLL_GROUP_ZERO_11196_TARGET_JOB_ID]["steps"]]
+		index = names.index(POLL_GROUP_ZERO_9214_FAST_FAIL_STEP)
+		self.assertLess(names.index(POLL_GROUP_ZERO_11196_SETUP_STEP), index)
+		self.assertLess(names.index(POLL_GROUP_ZERO_11196_SHARD_STEP), index)
+		self.assertLess(names.index(POLL_OFFLOAD_11155_STEP), index)
+
+	def test_body_keeps_the_test_lines_and_runs_on_the_offload_venv(self) -> None:
+		step = self.fast_fail_step()
+		self.assertNotIn("uses", step)
+		run = step["run"]
+		mapfile_line = "mapfile -t selected_tests < /tmp/orchestrate_poll_fast_fail_tests.txt"
+		test_line = 'PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py "${selected_tests[@]}"'
+		subsets_call = "python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp"
+		self.assertTrue(run.lstrip().startswith("set -euo pipefail"))
+		self.assertIn(mapfile_line, run)
+		self.assertIn(test_line, run)
+		self.assertLess(run.index(mapfile_line), run.index(test_line))
+		self.assertLess(run.index(subsets_call), run.index(mapfile_line))
+		self.assertLess(run.index('export PATH="${poll_fast_fail_venv}/bin:${PATH}"'), run.index(subsets_call))
+		self.assertLess(run.index('[ "${poll_fast_fail_python_version}" != "3.12" ]'), run.index(subsets_call))
+		own_venv = POLL_GROUP_ZERO_11196_VENV_LINE_RE.findall(run)
+		offload_venv = POLL_GROUP_ZERO_11196_VENV_LINE_RE.findall(poll_offload_11155_step()["run"])
+		self.assertEqual(len(own_venv), 1, own_venv)
+		self.assertEqual(len(offload_venv), 1, offload_venv)
+		self.assertEqual(own_venv, offload_venv, "the step must reuse the offload step's venv path")
+
+	def test_step_fails_closed_when_the_venv_is_missing(self) -> None:
+		"""The prelude, cut from the shipped step, stops before any test runs on a missing venv."""
+		run = self.fast_fail_step()["run"]
+		subsets_at = run.index("python3 scripts/ci_poll_test_subsets.py")
+		prelude = run[: run.rindex("\n", 0, subsets_at) + 1]
+		with tempfile.TemporaryDirectory(prefix="test_poll_fast_fail_11196_") as runner_temp:
+			result = subprocess.run(
+				["bash", "-c", prelude + 'echo "prelude passed"\n'],
+				capture_output=True,
+				text=True,
+				check=False,
+				env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": runner_temp},
+			)
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("::error::Python 3.12 venv for the orchestrate-poll fast-fail subset is missing", result.stdout)
+		self.assertNotIn("prelude passed", result.stdout)
+
+	def test_fast_fail_subset_runs_exactly_once_per_ci_run(self) -> None:
+		readers = [
+			(job_id, step.get("name"))
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if "orchestrate_poll_fast_fail_tests.txt" in str(step.get("run", ""))
+		]
+		self.assertEqual(readers, [(POLL_GROUP_ZERO_11196_TARGET_JOB_ID, POLL_GROUP_ZERO_9214_FAST_FAIL_STEP)])
+
+	def test_group_zero_guards_no_step(self) -> None:
+		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_11196_SOURCE_GROUP}"
+		group_zero_guarded = [
+			step.get("name")
+			for step in self.jobs()[POLL_JOB_ID]["steps"]
+			if str(step.get("if", "")) == source_guard
+		]
+		self.assertEqual(group_zero_guarded, [])
+		self.assertEqual(
+			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_ZERO_11196_SOURCE_GROUP],
+			[],
+		)
+
+	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["max-parallel"], 3)
+		target = jobs[POLL_GROUP_ZERO_11196_TARGET_JOB_ID]
+		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 
 
 if __name__ == "__main__":
