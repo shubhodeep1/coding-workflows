@@ -5213,6 +5213,140 @@ def test_codex_empty_output_streak_bail_and_flag() -> None:
 	)
 
 
+def test_all_accounts_crashed_attempt_is_not_counted_toward_empty_streak() -> None:
+	"""Pin issue #11138: an attempt on which every Claude pool account
+	crashed before any model call (claude_run's `AI_ENGINE_FALLBACK
+	reason=all_accounts_crashed` record) is not a stuck agent, so it must
+	not count toward the no-actionable-output bail; max_attempts stays
+	the bound and the diag reason names the distinct cause.
+	"""
+	codex_block = _step_block_text("Run Codex implementation")
+	# The records file the engine call appends to, with the same default
+	# path ai_engine_fallback writes.
+	assert 'implement_fallback_records_file="${AI_ENGINE_FALLBACK_RECORDS_FILE:-${RUNNER_TEMP:-/tmp}/ai-engine-fallback-records.tsv}"' in codex_block
+	# Its line count before the engine call, never read through a symlink.
+	assert 'attempt_fallback_records_before="$(wc -l < "${implement_fallback_records_file}"' in codex_block
+	assert '[ ! -L "${implement_fallback_records_file}" ]' in codex_block
+	before_index = codex_block.index("attempt_fallback_records_before=0")
+	assert before_index < codex_block.index('heal_isolated_implement.sh" "${PROMPT_FILE_TO_USE}"')
+	# Only rows added during the attempt, matched on exact fields.
+	assert 'tail -n +"$((attempt_fallback_records_before + 1))"' in codex_block
+	assert '$1 == "v1" && $3 == "IMPLEMENT" && $4 == "all_accounts_crashed" && $6 == "refused"' in codex_block
+	assert (
+		"every Claude pool account crashed before any model call on attempt ${attempt} "
+		"(reason=all_accounts_crashed); not counted toward the no-actionable-output bail."
+	) in codex_block
+	# The increment is guarded: the crashed attempt neither counts nor resets.
+	guard_index = codex_block.index('if [ "${attempt_all_accounts_crashed}" = "true" ]; then')
+	increment_index = codex_block.index("empty_streak=$((empty_streak + 1))")
+	assert guard_index < increment_index
+	assert 'elif [ "${attempt_was_empty}" = "true" ]; then' in codex_block
+	assert "max_attempts=5" in codex_block
+	# The distinct diag reason, after the stuck-in-exploration branch.
+	diag = (
+		"implement failed: every Claude pool account crashed before any model call "
+		"(reason=all_accounts_crashed); ${attempt} attempt(s) used"
+	)
+	assert diag in codex_block
+	assert codex_block.index('elif [ "${last_attempt_all_accounts_crashed}" = "true" ]; then') > codex_block.index("agent loop stuck in exploration)")
+	# The existing bail wording is unchanged.
+	assert "no actionable output ${empty_streak} attempts in a row" in codex_block
+
+
+
+def _all_accounts_crashed_loop_snippets() -> tuple[str, str, str, str, str]:
+	"""The issue #11138 pieces of the implement retry loop, verbatim from
+	scripts/implement_step_run_codex_implementation.sh: the records count
+	before the engine call, the detection after it, the empty_streak update
+	and the diagnostics reason chain."""
+	text = (REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+
+	def between(start: str, end: str, *, include_end: bool = False) -> str:
+		begin = text.index(start)
+		stop = text.index(end, begin)
+		return text[begin:stop + len(end) if include_end else stop]
+
+	records_file = between("implement_fallback_records_file=", "\n", include_end=True)
+	before = between("  attempt_fallback_records_before=0\n", '  if [ "${HEAL_ROUTE:-false}" = true ]; then')
+	detect = between("  attempt_all_accounts_crashed=false\n", 'last_attempt_all_accounts_crashed="${attempt_all_accounts_crashed}"', include_end=True)
+	streak = between('  if [ "${attempt_all_accounts_crashed}" = "true" ]; then', "    empty_streak=0\n  fi\n", include_end=True)
+	diag = between('  diag_reason="${implement_engine_name} implement failed after ${max_attempts} attempts"', "\n  diag_file=")
+	return records_file, before, detect, streak, diag
+
+
+# Each case: per attempt, the fallback action claude_run recorded (or ""
+# for no row) and the role of the row; then the expected empty_streak,
+# stuck-in-exploration flag and all_accounts_crashed diag reason.
+ALL_ACCOUNTS_CRASHED_LOOP_CASES = (
+	# Every attempt crashed on every account with a refused fallback: never
+	# counted, so all 5 attempts run and the diag names the cause.
+	((("refused", "IMPLEMENT"),) * 5, 0, False, True),
+	# Two genuinely empty attempts still trip the bail.
+	((("", "IMPLEMENT"), ("", "IMPLEMENT")), 2, True, False),
+	# A crashed attempt between two empty ones neither counts nor resets.
+	((("", "IMPLEMENT"), ("refused", "IMPLEMENT"), ("", "IMPLEMENT")), 2, True, False),
+	# Under policy `always` codex ran on the attempt: it counts as usual.
+	((("codex", "IMPLEMENT"), ("codex", "IMPLEMENT")), 2, True, False),
+	# Another role's row is not this attempt's engine call.
+	((("refused", "PLAN"), ("refused", "PLAN")), 2, True, False),
+)
+
+
+def test_all_accounts_crashed_attempts_run_through_the_retry_loop(tmp_path: Path) -> None:
+	"""Behavioural pin for issue #11138: run the loop's real detection and
+	empty_streak code against a records file that already holds an older
+	all_accounts_crashed row (never re-read) and gains one row per attempt."""
+	for index, case in enumerate(ALL_ACCOUNTS_CRASHED_LOOP_CASES):
+		_run_all_accounts_crashed_loop_case(tmp_path / f"case{index}", *case)
+
+
+def _run_all_accounts_crashed_loop_case(
+	tmp_path: Path, attempt_rows: tuple[tuple[str, str], ...], expected_streak: int, expect_flag: bool, expect_crash_diag: bool,
+) -> None:
+	tmp_path.mkdir()
+	records_file, before, detect, streak, diag = _all_accounts_crashed_loop_snippets()
+	records = tmp_path / "ai-engine-fallback-records.tsv"
+	# A row from an earlier attempt or job: the per-attempt offset skips it.
+	records.write_text("v1\t1\tIMPLEMENT\tall_accounts_crashed\tnon_capacity\trefused\tcapacity\n", encoding="utf-8")
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	actions = " ".join(action or "-" for action, _ in attempt_rows)
+	roles = " ".join(role for _, role in attempt_rows)
+	script = f"""set -u
+RUNTIME_DIR={runtime}
+implement_engine_name=Claude
+max_attempts=5
+empty_streak=0
+empty_streak_threshold=2
+last_attempt_all_accounts_crashed=false
+emit_implement_substate() {{ :; }}
+attempt_log_file=/dev/null
+actions=({actions})
+roles=({roles})
+{records_file}attempt=0
+for (( idx = 0; idx < ${{#actions[@]}}; idx++ )); do
+  attempt=$((idx + 1))
+{before}  cmd_rc=1
+  if [ "${{actions[idx]}}" != "-" ]; then
+    printf 'v1\t2\t%s\tall_accounts_crashed\tnon_capacity\t%s\tcapacity\n' "${{roles[idx]}}" "${{actions[idx]}}" >> "${{implement_fallback_records_file}}"
+  fi
+  attempt_was_empty=true
+{detect}
+{streak}
+done
+implement_succeeded=false
+{diag}
+echo "STREAK=${{empty_streak}}"
+echo "DIAG=${{diag_reason}}"
+"""
+	proc = _run_shell_script(script, cwd=tmp_path, env={"AI_ENGINE_FALLBACK_RECORDS_FILE": str(records)})
+	assert proc.returncode == 0, proc.stderr
+	assert f"STREAK={expected_streak}" in proc.stdout, proc.stdout
+	assert (runtime / "codex_stuck_in_exploration.flag").exists() is expect_flag
+	crash_diag = "DIAG=Claude implement failed: every Claude pool account crashed before any model call (reason=all_accounts_crashed); 5 attempt(s) used"
+	assert (crash_diag in proc.stdout) is expect_crash_diag, proc.stdout
+	assert ("reason=all_accounts_crashed); not counted" in proc.stdout) is ("refused" in [a for a, r in attempt_rows if r == "IMPLEMENT"]), proc.stdout
+
 def _extract_announce_edit_regex() -> str:
 	"""Pull the live ANNOUNCE_EDIT_REGEX value from implement.yml.
 
@@ -6532,7 +6666,11 @@ def main() -> int:
 	for func in test_funcs:
 		name = func.__name__
 		try:
-			if func is test_generated_manifest_staging_excludes_modifications_but_accepts_deletion:
+			# Tests that take pytest's tmp_path get a temp dir under this plain-script runner.
+			if func in (
+				test_generated_manifest_staging_excludes_modifications_but_accepts_deletion,
+				test_all_accounts_crashed_attempts_run_through_the_retry_loop,
+			):
 				with tempfile.TemporaryDirectory() as tmp_dir:
 					func(Path(tmp_dir))
 			else:

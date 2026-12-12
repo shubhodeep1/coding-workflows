@@ -92,7 +92,16 @@
 #       credential, no policy, a rejected token or dead relay) under the
 #       default policy `capacity`: the caller fails closed and never runs
 #       codex; 124 on a timeout; any other non-zero status on a crash, which
-#       follows the role's existing retry rules. Returns 1 without starting
+#       follows the role's existing retry rules. A crash before any model
+#       call (classify's account_crash: is_error, num_turns<=1, no tokens,
+#       empty modelUsage) is an account failure: it logs `CLAUDE_POOL
+#       crash_detail role= account= exit_code= action=next_account result=`
+#       (the first 400 printable characters of the result text, `empty` or
+#       `no_result_event`) and tries the next account; any other crash logs
+#       the same line with action=stop and returns non-zero. When every
+#       account crashed that way it falls back with reason
+#       all_accounts_crashed (non_capacity, like all_accounts_failed; issue
+#       #11138). Returns 1 without starting
 #       the CLI when the account pool directory overlaps <workdir>, the session
 #       store (ai_engine_claude_home) or an AI_ENGINE_INCLUDE_PATHS entry (logged `CLAUDE_POOL ... reason=pool_overlap`).
 #       AI_ENGINE_LAST_RUN_DIR names the run directory afterwards; it holds
@@ -493,6 +502,24 @@ This run uses the Claude engine. The `WebSearch` tool is available: use it for p
 _ai_engine_json_field()
 {
 	python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$1" "$2"
+}
+
+# One `CLAUDE_POOL crash_detail` line for a crashed claude_run account (issue
+# #11138, the Q65 format of review_untrusted_sandbox.sh plus action=):
+# <role> <account> <exit_code> <next_account|stop> <result_file>. The result
+# text is untrusted provider output: the first 400 bytes, newlines and tabs
+# as spaces, printable characters only and `##[` defanged, so it can never
+# start a workflow command. An empty <result_file> means no result event.
+_ai_engine_crash_detail()
+{
+	local role="$1" account="$2" exit_code="$3" action="$4" result_file="${5:-}" text=""
+	if [ -z "${result_file}" ]; then
+		text="no_result_event"
+	elif [ -f "${result_file}" ] && [ ! -L "${result_file}" ]; then
+		text="$(head -c 400 -- "${result_file}" 2>/dev/null | tr '\n\r\t' '   ' | tr -cd '[:print:]')" || text=""
+		text="${text//'##['/'##\['}"
+	fi
+	echo "CLAUDE_POOL crash_detail role=${role} account=${account} exit_code=${exit_code} action=${action} result=${text:-empty}" >&2
 }
 
 # The system instructions a Claude run gets: the trusted
@@ -1056,13 +1083,15 @@ claude_run()
 	fi
 
 	local rc=0
-	# Subshell exit codes 76 (isolation unavailable) and 78 (every account
-	# failed, not all on usage limits) are private sentinels mapped below;
+	# Subshell exit codes 76 (isolation unavailable), 78 (every account
+	# failed, not all on usage limits) and 79 (every account crashed before
+	# any model call, issue #11138) are private sentinels mapped below;
 	# they are not the public exit 76 of a refused fallback.
 	(
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
 		all_usage_limit=true
+		all_account_crash=true
 		for name in "${accounts[@]}"; do
 			token_file="${pool_dir}/tokens/${name}"
 			session_args=()
@@ -1102,6 +1131,7 @@ claude_run()
 				73)
 					echo "CLAUDE_POOL run role=${role} account=${name} outcome=crashed reason=relay_unavailable exit_code=${attempt_rc}" >&2
 					all_usage_limit=false
+					all_account_crash=false
 					continue
 					;;
 			esac
@@ -1116,22 +1146,44 @@ claude_run()
 					exit 0
 					;;
 				usage_limit)
+					all_account_crash=false
 					continue
 					;;
 				auth_failed)
 					all_usage_limit=false
+					all_account_crash=false
 					continue
 					;;
 				timeout)
 					exit 124
 					;;
 				*)
+					account_crash="$(_ai_engine_json_field "${verdict}" account_crash 2>/dev/null)" || account_crash="False"
+					if [ "${account_crash}" = "True" ]; then
+						# Issue #11138: an API error before any model call (no
+						# turns, no tokens) belongs to this account; try the next
+						# one. Its result goes to its own file, never out_file.
+						crash_result_file="${run_dir}/crash-result-${name}.txt"
+						if _ai_engine_py extract --transcript "${transcript}" --out "${crash_result_file}" >/dev/null 2>&1; then
+							_ai_engine_crash_detail "${role}" "${name}" "${attempt_rc}" next_account "${crash_result_file}"
+						else
+							_ai_engine_crash_detail "${role}" "${name}" "${attempt_rc}" next_account ""
+						fi
+						all_usage_limit=false
+						continue
+					fi
 					# Keep whatever the run produced for the role's own diagnostics.
-					_ai_engine_py extract --transcript "${transcript}" --out "${out_file}" >&2 || true
+					if _ai_engine_py extract --transcript "${transcript}" --out "${out_file}" >&2; then
+						_ai_engine_crash_detail "${role}" "${name}" "${attempt_rc}" stop "${out_file}"
+					else
+						_ai_engine_crash_detail "${role}" "${name}" "${attempt_rc}" stop ""
+					fi
 					exit 1
 					;;
 			esac
 		done
+		# Every account crashed before any model call (issue #11138).
+		[ "${all_account_crash}" = "true" ] && exit 79
 		# Every account at its usage limit is the capacity reason (D1).
 		[ "${all_usage_limit}" = "true" ] && exit "${_AI_ENGINE_EXIT_FALLBACK}"
 		exit 78
@@ -1166,6 +1218,12 @@ claude_run()
 			;;
 		78)
 			ai_engine_fallback "${role}" all_accounts_failed
+			return "${AI_ENGINE_FALLBACK_EXIT}"
+			;;
+		79)
+			# non_capacity like all_accounts_failed: refused (76) under the
+			# default policy, codex (75) under `always`, never a capacity wait.
+			ai_engine_fallback "${role}" all_accounts_crashed
 			return "${AI_ENGINE_FALLBACK_EXIT}"
 			;;
 	esac

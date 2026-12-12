@@ -857,7 +857,14 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	(``timeout`` and its kill). ``auth_failed``: the result text of a rejected
 	credential (S15). ``usage_limit``: a ``rejected`` or full rate-limit window
 	(S7), or a usage-limit result text. Anything else is ``crashed``.
-	Returns ``{outcome, reason, total_cost_usd, duration_ms}``.
+	Returns ``{outcome, reason, total_cost_usd, duration_ms, account_crash}``.
+
+	``account_crash`` (issue #11138) is true only for a ``crashed`` verdict
+	whose ``result`` event says ``is_error`` true before any model call:
+	``num_turns`` missing or at most 1, every numeric ``usage`` value 0 (or no
+	``usage``), and ``modelUsage`` missing or empty. Such an API error belongs
+	to the pool account, so ``claude_run`` tries the next account. It never
+	changes ``outcome`` or ``reason``; every other verdict has it false.
 	"""
 	events = read_events(text)
 	info = last_rate_limit_info(events)
@@ -867,6 +874,7 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 		"reason": "",
 		"total_cost_usd": _number(result.get("total_cost_usd")) if result else None,
 		"duration_ms": _int_or_none(result.get("duration_ms")) if result else None,
+		"account_crash": False,
 	}
 	if exit_code in TIMEOUT_EXIT_CODES:
 		verdict.update(outcome="timeout", reason=f"exit_{exit_code}")
@@ -886,7 +894,34 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 		verdict["reason"] = "no_result"
 	else:
 		verdict["reason"] = f"result_{result.get('subtype') or 'error'}"
+		verdict["account_crash"] = _is_account_crash(result)
 	return verdict
+
+
+def _is_account_crash(result: dict[str, Any]) -> bool:
+	"""True when a crashed run's ``result`` event shows no model usage (#11138).
+
+	``is_error`` true, ``num_turns`` missing or an int at most 1, every
+	int/float value of ``usage`` 0 (nested non-numeric values are ignored) or
+	no ``usage``, and ``modelUsage`` missing or empty.
+	"""
+	if result.get("is_error") is not True:
+		return False
+	turns = result.get("num_turns")
+	if turns is not None:
+		if not isinstance(turns, int) or isinstance(turns, bool) or turns > 1:
+			return False
+	usage = result.get("usage")
+	if usage is not None:
+		if not isinstance(usage, dict):
+			return False
+		for value in usage.values():
+			if isinstance(value, (int, float)) and not isinstance(value, bool) and value != 0:
+				return False
+	model_usage = result.get("modelUsage")
+	if model_usage not in (None, {}):
+		return False
+	return True
 
 
 def inspect_transcript(text: str) -> dict[str, Any]:

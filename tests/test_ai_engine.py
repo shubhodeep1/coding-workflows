@@ -50,7 +50,7 @@ log = os.environ["FAKE_CLAUDE_LOG"]
 # The relay's account token, recovered by the fake container (test only).
 token = os.environ.get("FAKE_RELAY_TOKEN", "")
 account = "ok"
-for prefix, outcome in (("TOK_LIMIT", "limit"), ("TOK_AUTH", "auth"), ("TOK_CRASH", "crash"), ("TOK_WRITE_MD", "write_md")):
+for prefix, outcome in (("TOK_LIMIT", "limit"), ("TOK_AUTH", "auth"), ("TOK_CRASH", "crash"), ("TOK_APIERR", "apierr"), ("TOK_WRITE_MD", "write_md")):
 	if token.startswith(prefix):
 		account = outcome
 		break
@@ -95,6 +95,10 @@ if account == "auth":
 if account == "crash":
 	print("boom", file=sys.stderr)
 	sys.exit(3)
+if account == "apierr":
+	# Issue #11138: an account-level API error before any model call.
+	emit({"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "duration_ms": 355, "modelUsage": {}, "total_cost_usd": 0, "result": "API Error: 500 ##[error]internal\nretry later"})
+	sys.exit(1)
 if account == "write_md":
 	with open("CLAUDE.md", "w", encoding="utf-8") as handle:
 		handle.write("new instructions\n")
@@ -396,6 +400,43 @@ def test_crash_is_not_retried_on_another_account(sandbox: dict) -> None:
 	assert _rc(result) == 1
 	assert len(_calls(sandbox)) == 1
 	assert "AI_ENGINE_FALLBACK" not in result.stderr
+	# Issue #11138: every crash logs its detail; a crash with no result event stops.
+	assert "CLAUDE_POOL crash_detail role=PLAN account=A exit_code=3 action=stop result=no_result_event" in result.stderr
+
+
+def test_account_crash_without_model_usage_moves_to_the_next_account(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_APIERR_a", B="TOK_OK_b")
+	result = _claude_run(sandbox)
+	assert _rc(result) == 0, result.stderr
+	assert [call["token"] for call in _calls(sandbox)] == ["TOK_APIERR_a", "TOK_OK_b"]
+	# The existing run line is unchanged; the detail line is added.
+	assert "CLAUDE_POOL run role=PLAN account=A outcome=crashed reason=result_success exit_code=1" in result.stderr
+	detail = [line for line in result.stderr.splitlines() if line.startswith("CLAUDE_POOL crash_detail")]
+	assert detail == ["CLAUDE_POOL crash_detail role=PLAN account=A exit_code=1 action=next_account result=API Error: 500 ##\\[error]internal retry later"]
+	assert "AI_ENGINE_FALLBACK" not in result.stderr
+	# The API error never reaches out_file.
+	assert (sandbox["tmp"] / "out.txt").read_text(encoding="utf-8") == "done"
+
+
+# The same values as POLICIES, which is defined further down.
+@pytest.mark.parametrize("policy", (None, "capacity", "always", "bogus"))
+def test_every_account_crashing_without_model_usage_is_all_accounts_crashed(sandbox: dict, policy: str | None) -> None:
+	_accounts(sandbox, A="TOK_APIERR_a", B="TOK_APIERR_b")
+	result = _claude_run(sandbox, **_policy_env(policy))
+	assert _rc(result) == _expected_exit("all_accounts_crashed", policy), result.stderr
+	assert len(_calls(sandbox)) == 2
+	assert "AI_ENGINE_FALLBACK role=PLAN reason=all_accounts_crashed" in result.stderr
+	assert "AI_ENGINE_CAPACITY_WAIT" not in result.stderr
+	assert result.stderr.count("action=next_account") == 2
+	[record] = _records(sandbox)
+	assert record[2:5] == ["PLAN", "all_accounts_crashed", "non_capacity"]
+
+
+def test_account_crash_mixed_with_usage_limit_is_all_accounts_failed(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_APIERR_a", B="TOK_LIMIT_b")
+	result = _claude_run(sandbox)
+	assert _rc(result) == 76, result.stderr
+	assert "AI_ENGINE_FALLBACK role=PLAN reason=all_accounts_failed" in result.stderr
 
 
 def test_missing_token_file_is_skipped(sandbox: dict) -> None:
@@ -919,6 +960,7 @@ CAPACITY_REASONS = ("all_gated", "all_usage_limit")
 NON_CAPACITY_REASONS = (
 	"host_run_forbidden", "support_missing", "resolve_failed", "instructions_missing", "policy_unavailable",
 	"no_credential", "isolation_unavailable", "all_accounts_failed", "image_build_failed", "sandbox_not_prepared",
+	"all_accounts_crashed",
 )
 POLICIES = (None, "capacity", "always", "bogus")
 
