@@ -358,6 +358,27 @@ def test_oversized_callee_keeps_its_presence(tmp_path: Path) -> None:
 	assert "reason=callee_too_large" in result.stderr
 
 
+def test_oversized_callee_absent_at_ref_keeps_default_sha_and_steps(tmp_path: Path) -> None:
+	big = CALLEE_6092 + "#" * (256 * 1024)
+	comments = [{"id": 1, "user": {"login": "pipeline-bot"}, "body": _entry("pr-7", [{"title": "Allow tg_group_pool.yml in the bridge"}])}]
+	tracker = {"number": 5, "body": writer.MARKER + "\n", "author_association": "OWNER", "user": {"login": "o"}}
+	responses = {
+		CALLEE_PATH: {"body": big},
+		f"repos/{CALLEE_REPO}/commits?path=.github%2Fworkflows%2F{CALLEE_FILE}&per_page=1": {"body": [{"sha": CALLEE_SHA}]},
+	}
+	responses.update(_tracker_listing(CALLEE_REPO, [tracker]))
+	responses.update(_tracker_comments(comments))
+	payload, _state, result = _run(tmp_path, {".github/workflows/c.yml": CALLER_6092}, responses)
+	dep = payload["cross_repo_dependencies"][0]
+	assert dep["callee"]["present_at_ref"] is False and dep["callee"]["present_on_default"] is True
+	assert dep["callee"]["default_sha"] == CALLEE_SHA and dep["callee"]["fetch"] == "too_large"
+	assert dep["interface"] is None
+	assert [entry["key"] for entry in dep["callee_operator_steps"]] == ["pr-7"]
+	assert "reason=callee_too_large" in result.stderr
+	# Present but oversized is no read failure.
+	assert "failed_callees=" not in result.stderr
+
+
 def test_no_cross_repo_uses_makes_no_calls(tmp_path: Path) -> None:
 	caller = "on: push\njobs:\n  a:\n    uses: ./.github/workflows/x.yml\n  b:\n    uses: O/R/.github/workflows/y.yml@main\n"
 	payload, state, result = _run(tmp_path, {".github/workflows/c.yml": caller, "README.md": "x"})

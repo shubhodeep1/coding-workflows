@@ -44,8 +44,11 @@ comment read of its oldest trusted tracker (one call per 100-comment page;
 one per tracker page beyond the first. No existing verifier call returns another repository's
 files or tracker, so none can be reused.
 
-Fail open: any failed call marks the affected part `partial` and leaves it
-out; an uncaught error prints an empty list with status `unavailable`. The
+Fail open: any failed call, and malformed caller or callee YAML, marks the
+affected part `partial` and leaves it out, so whatever was read still reaches
+the model (deliberate; `partial` is also the status for an unreachable private
+callee); only an uncaught error or a usage error prints an empty list with
+status `unavailable`. The
 verifier then keeps its earlier behaviour for whatever is missing.
 
 Trust: caller YAML (target checkout), callee YAML and tracker text (API) are
@@ -310,17 +313,17 @@ def fetch_callee(run: Run, callee: dict) -> dict:
 				# A 5xx, rate limit or timeout proves nothing about access.
 				result.update(present_at_ref=None)
 		return result
-	if len(out.encode("utf-8")) > MAX_FILE_BYTES:
-		result.update(present_on_default=True, fetch="too_large")
-		return result
-	result.update(present_on_default=True, text=out)
+	too_large = len(out.encode("utf-8")) > MAX_FILE_BYTES
+	# An oversized file still exists; only its text is left out. The commits
+	# read needs the path only, so `default_sha` is read either way.
+	result.update(present_on_default=True, text=None if too_large else out)
 	ok, out, _err = _gh(run, ["api", f"repos/{callee['repo']}/commits?path={_quote('.github/workflows/' + callee['file'])}&per_page=1"])
 	try:
 		sha = json.loads(out)[0]["sha"] if ok else None
 	except (ValueError, LookupError, TypeError):
 		sha = None
 	if isinstance(sha, str) and SHA_RE.match(sha):
-		result.update(default_sha=sha, fetch="ok")
+		result.update(default_sha=sha, fetch="too_large" if too_large else "ok")
 	return result
 
 
@@ -583,7 +586,9 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 			fetched[callee_key] = fetch_callee(run, callee)
 			if fetched[callee_key]["fetch"] != "ok":
 				run.partial({"unreachable": "callee_unreachable", "too_large": "callee_too_large"}.get(fetched[callee_key]["fetch"], "callee_fetch_failed"))
-				run.failed_callees.append(f"{callee['repo']}/{callee['file']}@{callee['ref']}")
+				if fetched[callee_key]["fetch"] != "too_large":
+					# A present but oversized callee was read; it is no read failure.
+					run.failed_callees.append(f"{callee['repo']}/{callee['file']}@{callee['ref']}")
 		result = fetched[callee_key]
 		item["callee"].update({key: result[key] for key in ("present_at_ref", "present_on_default", "default_sha", "fetch")})
 		interface = parse_interface(result["text"])
@@ -595,7 +600,7 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 		item["checks"] = interface_checks(dep, interface) if interface is not None and dep["_structured"] else {}
 		item["external_gates"] = external_gates(gates, support_dir, callee, result["text"], dep["_caller_text"])
 		steps: list[dict] = []
-		if module is not None and result["fetch"] == "ok" and (result["present_at_ref"] or result["present_on_default"]):
+		if module is not None and result["fetch"] in ("ok", "too_large") and (result["present_at_ref"] or result["present_on_default"]):
 			repo_key = callee["repo"].lower()
 			if repo_key not in tracker_cache:
 				tracker_cache[repo_key] = tracker_entries(run, module, callee["repo"])
