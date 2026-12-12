@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/cost_audit.py:768-769 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: aggregate_run_cost_telemetry counts a cached legacy row's missing `*_fallbacks_excluding_disabled` keys as 0 but sums its `semble_fallbacks`/`serena_fallbacks` in full, so real fallbacks in old rows look like `reason=disabled` and the excluding-disabled totals are undercounted.\n  WHY: collect_workflow_logs.py reuses cached rows unchanged (`_cached_cost_telemetry` at 421-429, reuse at 1521-1525 and 3335-3341), which hides real failures and reverses the goal of issue #11200; the legacy-row test locks in the undercount. Severity is MAJOR in all three reviews, mapped to high here; confidence ranges 4-5 and the highest is kept.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/cost_audit.py:768-769 (with AGGREGATABLE_COST_FIELDS entries at lines 333-334) | severity=MAJOR | confidence=4\n  PROBLEM: Cached telemetry rows written before this change have no `*_fallbacks_excluding_disabled` keys. The aggregate counts them as 0 for the new counters but adds their `semble_fallbacks`/`serena_fallbacks` in full, so real fallbacks appear as `reason=disabled`.\n  WHY: collect_workflow_logs.py reuses cached rows as they are (`_cached_cost_telemetry` at 421-429, reuse at 1521-1525 and 3335-3341, summary at line 1756). Report windows with pre-deploy rows undercount real failures, which reverses the goal of #11200. The `or_usage_available_*` split at 770-778 already backfills older rows. The new test `test_aggregate_run_cost_telemetry_sums_fallbacks_excluding_disabled` locks in the undercount. Suggested fix: when the key is missing, add `_to_int(telemetry.get(\"<srv>_fallbacks\"), 0)`, which makes the test expect serena 6 and semble 4.\n- Hardening: add the missing-key backfill for semble and serena after the AGGREGATABLE_COST_FIELDS loop (about line 769), about 4 lines plus 2 in the test. HARDENING_RISK_SCORE: 1\n- Not reported after cross-check: `reason=exit=N` bucketed as \"unknown\" (431-436) matches the spec, the 32-key cap holds, and the missing cross-workflow rollup of `semble_targets` is not a gap.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/cost_audit.py:768-769; scripts/collect_workflow_logs.py:421-429, 3335-3341 | severity=MAJOR | confidence=5\n  PROBLEM: aggregate_run_cost_telemetry treats a missing `*_fallbacks_excluding_disabled` field as zero while still summing the cached row's `semble_fallbacks` and `serena_fallbacks`. The collector reuses cached telemetry unchanged, so pre-change rows lack the new fields.\n  WHY: Reports that include cached pre-change runs undercount fallbacks in the new counters without any sign that rows were excluded, and the new aggregation test encodes this behaviour for its legacy row.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/cost_audit.py:431-436, 439-449, 992-1000, 1017-1024 | severity=none | confidence=N/A\n  PROBLEM: NONE. This is the security review. The reason value is cut at the first whitespace, charset-validated, truncated to 32 chars and key-capped with overflow to `other`, so hostile log text cannot grow the report.\n  WHY: N/A\n- scripts/cost_audit.py:768-769 (with AGGREGATABLE_COST_FIELDS entries at 333-334; base counters at lines 248 and 263) | severity=MAJOR | confidence=4\n  PROBLEM: Cached legacy rows lack `semble_fallbacks_excluding_disabled`/`serena_fallbacks_excluding_disabled`, so `_to_int(telemetry.get(field), 0)` counts them as 0 while `semble_fallbacks` and `serena_fallbacks` from the same rows are summed in full.\n  WHY: collect_workflow_logs.py reuses cached `cost_telemetry` verbatim (1521-1525 and 3335-3341), so real fallbacks from pre-change runs are reported as `reason=disabled` for the whole cached lookback window. The test `test_aggregate_run_cost_telemetry_sums_fallbacks_excluding_disabled` locks in the undercount (legacy `serena_fallbacks=4` gives 2, not 6). Suggested fix: backfill from the base counter when the key is missing, following 770-778, and update the test expectations to serena 6 and semble 4.\n- Hardening: backfill the missing excluding-disabled keys from the base counters (about 6 lines). Optionally have `_fallback_reason_class` return a distinct `\"exit\"` class for `exit=[0-9]+` (about 2 lines; per-spec today, diagnostic-only, lowest priority). HARDENING_RISK_SCORE: 1\n- Rejected pass-1 NIT: `reason=exit=7` bucketed as \"unknown\" at 431-436 is the specified behaviour.\n- Naming/backward compatibility and task completeness: NONE. All linked-issue deliverables are present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "17260ad8a6c85dedcb9c6849dc57f60fa93807fd6790209fd08d43e6dd3bc0bf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11202,
+    "run_id": "48983372582",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48983372582",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212142009_e5917e9480",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11202,
+    "run_id": "48983372582"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T14:20:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
