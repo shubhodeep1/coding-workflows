@@ -227,11 +227,16 @@ _semble_fallback_cause()
 		printf 'disabled\n'
 		return 0
 	fi
-	_semble_bootstrap_mode
-	if [ "${_SEMBLE_RESOLVED_BOOTSTRAP_MODE}" != "lazy" ]; then
-		printf 'eager_not_ready\n'
-		return 0
-	fi
+	# Same resolution as _semble_bootstrap_mode (lower-cased value must be "lazy";
+	# empty or invalid resolves to eager), matched case-insensitively with a
+	# builtin pattern so no tr process is forked and no duplicate warning is printed.
+	case "${SEMBLE_BOOTSTRAP_MODE:-eager}" in
+		[Ll][Aa][Zz][Yy]) ;;
+		*)
+			printf 'eager_not_ready\n'
+			return 0
+			;;
+	esac
 	if [ -f "${SEMBLE_BOOTSTRAP_STATE_FILE:-}" ] && [ -r "${SEMBLE_BOOTSTRAP_STATE_FILE}" ]; then
 		while IFS= read -r cause_state_line || [ -n "${cause_state_line}" ]; do
 			case "${cause_state_line}" in
