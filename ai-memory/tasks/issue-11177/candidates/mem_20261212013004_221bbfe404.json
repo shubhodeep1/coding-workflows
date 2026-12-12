@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: `scripts/build_static_context.sh` has no list of \"core\" sections. Its index mode (`emit_agents_index`, lines 43-51) emits the heading index and nothing else, so the issue's phrase \"the same trimmed set index mode emits\" points at that heading index. Option A builds on it: inline the agents text up to the last `## ` heading that keeps the whole static context under `STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES`, then append the `- L<line>: <heading>` index for the rest, marked as not readable in the sandbox, and log `STATIC_CONTEXT_AGENTS implement mode=<...> reason=heal_route_trimmed bytes=<n>`. This keeps as much real guidance as the budget allows and needs no hand-kept heading list that would drift, which rules out B. C throws away all section text, and D defeats the issue's goal that a re-approved heal run reaches the model.\nQ2: The heal editor already reads the full repo, agents file included. `scripts/heal_isolated_implement.sh` snapshots the workspace into `${root}/source` and mounts it at `/source` as the editor's workdir (lines 100, 180, 188). The snapshot's per-file cap is `MAX_FILE = 8 * 1024 * 1024` (`scripts/review_untrusted_workspace.py:23`), so the 1,782,569-byte agents.md and the `agents.d/` fragments are inside. The run behind this issue (48906130589) logged `canonical=absent`, so in coding-workflows the whole fix is to switch the local file to the existing index mode over the budget. Only a consumer repo's canonical file needs the Q1 fallback. B widens scope into the heal sandbox mounts, and C risks the scoped transfer and scope guards. Notes for the planner:\n- Index mode for the local file needs no new mount and no change to `STATIC_CONTEXT_CANONICAL_SANDBOX_PATH`.\n- In the `implement.yml` heal branch (lines 3105-3107), keep `inline` while under the budget.\n- Over the budget, set index mode for the local file and leave the canonical path unset, so the canonical file takes the Q1 trimmed fallback.\n- Log `reason=heal_route_over_budget bytes=<n>` when only the local index was needed. Log `reason=heal_route_trimmed` when the canonical file was trimmed.\n- The files touched stay as the issue lists them.",
+  "fingerprint": "47883a71fde5dc2472e59c7f0638883f7c8d7a50ebeb713768a2248555b34229",
+  "lineage": {
+    "issue_number": 11177,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48912174595",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48912174595",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11177"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261212013004_221bbfe404",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11177,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48912174595"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11177",
+  "timestamps": {
+    "created_at": "2026-12-12T01:30:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
