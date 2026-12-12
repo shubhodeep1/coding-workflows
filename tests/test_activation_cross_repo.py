@@ -208,11 +208,43 @@ def test_callee_missing_at_ref_but_on_default_branch(tmp_path: Path) -> None:
 
 
 def test_callee_absent_everywhere(tmp_path: Path) -> None:
-	payload, _state, _result = _run(tmp_path, {".github/workflows/c.yml": CALLER_6092}, {})
+	# The repository is readable, so the double 404 is a confirmed absence.
+	responses = {f"repos/{CALLEE_REPO}": {"body": CALLEE_REPO}}
+	payload, _state, _result = _run(tmp_path, {".github/workflows/c.yml": CALLER_6092}, responses)
 	callee = payload["cross_repo_dependencies"][0]["callee"]
 	assert callee["present_at_ref"] is False and callee["present_on_default"] is False
-	assert callee["default_sha"] is None
+	assert callee["default_sha"] is None and callee["fetch"] == "ok"
 	assert payload["cross_repo_dependencies"][0]["callee_operator_steps"] == []
+	assert payload["cross_repo_dependencies_status"] == "ok"
+
+
+def test_unreachable_private_callee_is_partial_and_named(tmp_path: Path) -> None:
+	# GitHub answers 404 for a repository the token cannot read: never a confirmed absence.
+	payload, state, result = _run(tmp_path, {".github/workflows/c.yml": CALLER_6092}, {})
+	callee = payload["cross_repo_dependencies"][0]["callee"]
+	assert callee["fetch"] == "unreachable"
+	assert callee["present_at_ref"] is None and callee["present_on_default"] is None
+	assert payload["cross_repo_dependencies_status"] == "partial"
+	assert "reason=callee_unreachable" in result.stderr
+	assert f"failed_callees={CALLEE_REPO}/{CALLEE_FILE}@stable" in result.stderr
+	# Contents at the ref, contents on the default branch, the repository read; no tracker read.
+	assert len(state["calls"]) == 3
+
+
+def test_caller_own_uploads_are_not_credited_to_the_callee(tmp_path: Path) -> None:
+	caller = CALLER_6092.replace("    needs: pool\n", "    needs: [pool, build]\n").replace(
+		"          name: tg_proposals\n", "          name: dist\n")
+	caller = caller.replace("  local:\n", "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: dist\n          path: dist\n  local:\n")
+	payload, _state, _result = _run(tmp_path, {".github/workflows/c.yml": caller}, _ok_callee())
+	checks = payload["cross_repo_dependencies"][0]["checks"]
+	assert checks["artifacts_not_uploaded"] == []
+	assert checks["outputs_unread"] == []
+
+
+def test_bracket_output_access_counts_as_read(tmp_path: Path) -> None:
+	caller = CALLER_6092.replace("      - run: echo apply\n", "      - run: echo \"${{ needs.pool.outputs['proposals'] }}\"\n")
+	payload, _state, _result = _run(tmp_path, {".github/workflows/c.yml": caller}, _ok_callee())
+	assert payload["cross_repo_dependencies"][0]["checks"]["outputs_unread"] == []
 
 
 INDEX_WITH = 'export const ALLOWED_WORKFLOW_FILES: readonly string[] = Object.freeze([\n\t"cs_investigate.yml",\n\t"tg_group_pool.yml",\n]);\n'
@@ -251,6 +283,15 @@ def test_main_pinned_caller_gets_a_branch_ref_entry(tmp_path: Path) -> None:
 	assert gates["agent-db-bridge-oidc"]["entry"].endswith("@refs/heads/main")
 
 
+def test_version_tag_pin_gets_a_tag_ref_entry(tmp_path: Path) -> None:
+	caller = CALLER_6092.replace("tg_group_pool.yml@stable", "tg_group_pool.yml@v1")
+	responses = {f"{CALLEE_PATH}?ref=v1": {"body": CALLEE_6092}}
+	responses.update(_tracker_listing(CALLEE_REPO))
+	payload, _state, _result = _run(tmp_path, {".github/workflows/c.yml": caller}, responses)
+	gates = {gate["id"]: gate for gate in payload["cross_repo_dependencies"][0]["external_gates"]}
+	assert gates["agent-db-bridge-oidc"]["entry"].endswith("@refs/tags/v1")
+
+
 def _entry(key: str, steps: list[dict], extra: str = "") -> str:
 	return writer.render_entry(key, f"Activation of {key}", steps) + extra
 
@@ -267,6 +308,7 @@ def test_tracker_steps_keep_only_authoritative_unticked_entries(tmp_path: Path) 
 		{"id": 3, "user": {"login": "intruder"}, "body": _entry("pr-1", [{"title": "Spoof tg_group_pool.yml"}])},
 		{"id": 4, "user": {"login": "pipeline-bot"}, "body": _entry("pr-2", [{"title": "Done tg_group_pool.yml"}], "\n\n<!-- ai:operator-step:done stable=" + "b" * 40 + " -->")},
 		{"id": 5, "user": {"login": "pipeline-bot"}, "body": _entry("pr-3", [{"title": "Unrelated other.yml"}])},
+		{"id": 6, "user": {"login": "pipeline-bot"}, "body": _entry("pr-4", [{"title": "Suffix only xtg_group_pool.yml"}])},
 	]
 	tracker = {"number": 5, "body": writer.MARKER + "\n", "author_association": "OWNER", "user": {"login": "o"}}
 	responses = {f"{CALLEE_PATH}?ref=stable": {"body": CALLEE_6092}}

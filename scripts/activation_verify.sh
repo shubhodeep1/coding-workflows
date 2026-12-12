@@ -164,15 +164,17 @@
 # changed workflow calling another repository: zero calls and an unchanged
 # context. API budget otherwise: one `user` read; per callee
 # (ACTIVATION_CROSS_REPO_MAX_CALLEES, default 5) one contents read, plus one
-# contents and one commits read when absent at the pinned ref; per callee
-# repository one tracker listing and one paginated comment read (at most 26
-# calls with the default cap). The helper runs under
+# contents read and one commits or repository read when absent at the pinned
+# ref (a repository the token cannot read is `partial`, never a missing
+# callee); per callee repository one tracker listing and one paginated comment
+# read (at most 26 calls with the default cap, plus one per extra 100-comment
+# tracker page). The helper runs under
 # ACTIVATION_CROSS_REPO_TIMEOUT_SECS (default 180). A release-pending gap whose
 # `dormant_until` is `@stable contains <owner>/<repo>@<40hex>` keeps it only
-# when that pair is a callee's repository and default-branch commit in this
-# context (normalised field release_repo); any other is rewritten to this
+# when that pair is a `@stable`-pinned callee's repository and default-branch
+# commit in this context (normalised field release_repo); any other is rewritten to this
 # run's commit. Logs: ACTIVATION_VERIFY op=cross_repo callees= api_calls=
-# outcome=ok|none|partial|unavailable reason= (from the helper),
+# outcome=ok|none|partial|unavailable reason= [failed_callees=] (from the helper),
 # op=cross_repo outcome=skip reason=disabled|helper_missing, and
 # cross_repo_dependencies unavailable reason=helper_output_invalid|context_merge_failed.
 # Log: ACTIVATION_VERIFY mode= item= verdict= code_gaps= operator_gaps= outcome= reason=
@@ -236,7 +238,10 @@ if len(sys.argv) > 2 and sys.argv[2]:
 		cross_context = json.load(open(sys.argv[2], encoding="utf-8"))
 		for dependency in cross_context.get("cross_repo_dependencies", []) or []:
 			callee = dependency.get("callee") if isinstance(dependency, dict) else None
-			if (isinstance(callee, dict) and callee.get("present_at_ref") is False and callee.get("present_on_default") is True
+			# Only a `@stable` pin waits for a release: a SHA, tag or branch pin
+			# never moves when the callee's `stable` tag does, so it needs a pin bump.
+			if (isinstance(callee, dict) and callee.get("ref") == "stable"
+					and callee.get("present_at_ref") is False and callee.get("present_on_default") is True
 					and isinstance(callee.get("repo"), str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", callee["repo"])
 					and isinstance(callee.get("default_sha"), str) and re.fullmatch(r"[0-9a-f]{40}", callee["default_sha"])):
 				trusted_release_repos[(callee["repo"].lower(), callee["default_sha"])] = callee["repo"]

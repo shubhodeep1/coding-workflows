@@ -24,18 +24,24 @@ Output: one JSON object on stdout, always exit 0:
 	{"cross_repo_dependencies": [{caller_file, caller_job,
 		callee: {repo, file, ref, present_at_ref, present_on_default, default_sha, fetch},
 		interface, checks, external_gates, callee_operator_steps, skipped?}],
-	 "cross_repo_dependencies_status": "ok"|"none"|"partial"|"unavailable"}
+		"cross_repo_dependencies_status": "ok"|"none"|"partial"|"unavailable"}
 and one stderr line:
 	ACTIVATION_VERIFY op=cross_repo callees=<n> api_calls=<n> outcome=<status> reason=<token>
+		[failed_callees=<repo>/<file>@<ref>,...]
+(`failed_callees` only when a callee could not be read: a fetch failure, or
+a repository the token cannot see, which GitHub also answers with 404.)
 
 Batching contract (CLAUDE.md §15 / unattended §14): with no cross-repo `uses:`
 in the changed workflows, zero API calls. Otherwise: one `user` read for the
 pipeline login; per distinct callee (at most --max-callees, default 5, 1-20)
 one contents read at the pinned ref, plus one contents read at the default
-branch and one commits read only when the file is absent at the pinned ref;
-per distinct callee repository one `ai:operator-step` tracker listing and one
-paginated comment read of its oldest trusted tracker. At most 26 calls with
-the default cap. No existing verifier call returns another repository's
+branch and then one commits read (file present there) or one repository read
+(file absent there too, to tell a missing file from a repository the token
+cannot read) only when the file is absent at the pinned ref; per distinct
+callee repository one `ai:operator-step` tracker listing and one paginated
+comment read of its oldest trusted tracker (one call per 100-comment page;
+`api_calls` counts every page). At most 26 calls with the default cap, plus
+one per tracker page beyond the first. No existing verifier call returns another repository's
 files or tracker, so none can be reused.
 
 Fail open: any failed call marks the affected part `partial` and leaves it
@@ -94,6 +100,7 @@ class Run:
 		self.reasons: list[str] = []
 		self.login: str | None = None
 		self.login_read = False
+		self.failed_callees: list[str] = []
 
 	def partial(self, reason: str) -> None:
 		if reason not in self.reasons:
@@ -224,6 +231,13 @@ def find_dependencies(run: Run, repo: str, target_dir: Path, files: list[str]) -
 			parsed = False
 		jobs = doc.get("jobs") if isinstance(doc, dict) else None
 		if parsed and isinstance(jobs, dict):
+			# Artifacts the caller's own jobs upload are never credited to a callee.
+			caller_uploads: list[str] = []
+			caller_uploads_indeterminate = False
+			for caller_job in jobs.values():
+				names, indeterminate = _action_names(caller_job, "actions/upload-artifact", "artifact")
+				caller_uploads += [name for name in names if name not in caller_uploads]
+				caller_uploads_indeterminate = caller_uploads_indeterminate or indeterminate
 			for job_id, job in jobs.items():
 				if not isinstance(job, dict):
 					continue
@@ -237,8 +251,10 @@ def find_dependencies(run: Run, repo: str, target_dir: Path, files: list[str]) -
 				for other_job in jobs.values():
 					if isinstance(other_job, dict) and str(job_id) in _needs(other_job):
 						names, indeterminate = _action_names(other_job, "actions/download-artifact", None)
-						downloads += [name for name in names if name not in downloads]
+						downloads += [name for name in names if name not in downloads and name not in caller_uploads]
 						downloads_indeterminate = downloads_indeterminate or indeterminate
+				if downloads and caller_uploads_indeterminate:
+					downloads_indeterminate = True
 				deps.append({
 					"caller_file": rel,
 					"caller_job": _name(job_id),
@@ -281,7 +297,13 @@ def fetch_callee(run: Run, callee: dict) -> dict:
 	ok, out, err = _gh(run, ["api", "-H", "Accept: application/vnd.github.raw", path])
 	if not ok:
 		if "HTTP 404" in err:
-			result.update(present_on_default=False, fetch="ok")
+			# GitHub answers 404 for a repository the token cannot read too; only a
+			# readable repository makes the double 404 a confirmed absence.
+			repo_ok, _out, _err = _gh(run, ["api", f"repos/{callee['repo']}", "--jq", ".full_name"])
+			if repo_ok:
+				result.update(present_on_default=False, fetch="ok")
+			else:
+				result.update(present_at_ref=None, fetch="unreachable")
 		return result
 	if len(out.encode("utf-8")) > MAX_FILE_BYTES:
 		return result
@@ -360,7 +382,7 @@ def interface_checks(dep: dict, interface: dict) -> dict:
 		caller_text = dep["_caller_text"]
 		job = re.escape(dep["caller_job"])
 		checks["outputs_unread"] = [name for name in interface["outputs"]
-			if not re.search(rf"needs\.{job}\.outputs(?:\.{re.escape(name)}\b|\s*\}}|\s*\))", caller_text)]
+			if not re.search(rf"needs\.{job}\.outputs(?:\.{re.escape(name)}\b|\s*\[\s*['\"]{re.escape(name)}['\"]\s*\]|\s*\}}|\s*\))", caller_text)]
 	return checks
 
 
@@ -369,6 +391,9 @@ def _git_ref(ref: str) -> str:
 		return "refs/tags/stable"
 	if SHA_RE.match(ref):
 		return ref
+	if re.fullmatch(r"v\d+(?:\.\d+)*", ref):
+		# Version pins such as `v1` or `v1.2.3` are tags, never branches.
+		return f"refs/tags/{ref}"
 	return f"refs/heads/{ref}"
 
 
@@ -409,7 +434,8 @@ def _source_allowlist(support_dir: Path, spec: dict) -> list[str] | None:
 	symbol = spec.get("symbol")
 	if rel is None or not isinstance(symbol, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol):
 		return None
-	for base in (support_dir, support_dir / SUPPORT_FALLBACK):
+	# The poller's SUPPORT_DIR is the target checkout; its trusted support copy wins.
+	for base in (support_dir / SUPPORT_FALLBACK, support_dir):
 		path = base / rel
 		try:
 			if path.is_symlink() or not path.is_file():
@@ -477,6 +503,8 @@ def tracker_entries(run: Run, module, callee_repo: str) -> list[dict] | None:
 	run.api_calls += 1
 	try:
 		comments = module.load_entry_comments(callee_repo, tracker["number"])
+		# `--paginate` reads one page per 100 comments; count each extra page.
+		run.api_calls += max(0, (len(comments) - 1) // 100)
 		latest = module._authoritative_entry_comments(comments, run.login)
 		unverified = set(module._unverified_entry_keys(comments, latest))
 	except Exception:  # noqa: BLE001 - ApiError or a malformed page: no steps
@@ -547,7 +575,8 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 		if callee_key not in fetched:
 			fetched[callee_key] = fetch_callee(run, callee)
 			if fetched[callee_key]["fetch"] != "ok":
-				run.partial("callee_fetch_failed")
+				run.partial("callee_unreachable" if fetched[callee_key]["fetch"] == "unreachable" else "callee_fetch_failed")
+				run.failed_callees.append(f"{callee['repo']}/{callee['file']}@{callee['ref']}")
 		result = fetched[callee_key]
 		item["callee"].update({key: result[key] for key in ("present_at_ref", "present_on_default", "default_sha", "fetch")})
 		interface = parse_interface(result["text"])
@@ -565,7 +594,7 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 				tracker_cache[repo_key] = tracker_entries(run, module, callee["repo"])
 			count = 0
 			for entry in tracker_cache[repo_key] or []:
-				if callee["file"] not in entry["_body"] or count >= MAX_STEPS_PER_CALLEE:
+				if count >= MAX_STEPS_PER_CALLEE or not re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(callee['file'])}(?![A-Za-z0-9_.-])", entry["_body"]):
 					continue
 				kept = entry["steps"][:MAX_STEPS_PER_CALLEE - count]
 				count += len(kept)
@@ -577,8 +606,10 @@ def build(repo: str, target_dir: Path, files: list[str], support_dir: Path, max_
 
 
 def _log(callees: int, run: Run | None, status: str, reason: str) -> None:
+	# Callee names passed the strict USES_RE pattern, so they are log-safe.
+	failed = f" failed_callees={','.join(run.failed_callees)}" if run and run.failed_callees else ""
 	print(f"ACTIVATION_VERIFY op=cross_repo callees={callees} api_calls={run.api_calls if run else 0} "
-		f"outcome={status} reason={reason}", file=sys.stderr)
+		f"outcome={status} reason={reason}{failed}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
