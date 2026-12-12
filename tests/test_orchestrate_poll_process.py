@@ -29850,6 +29850,9 @@ def test_actions_runs_shared_loader_reuses_single_fetch_per_tick() -> None:
 			}
 		],
 		validation_workflow_runs=[run],
+		# #10796: the pipeline watchdog's own completed-runs listing (budgeted
+		# separately) also hits /actions/runs; this test pins the shared loader.
+		env_overrides={"PIPELINE_WATCHDOG_ENABLED": "false"},
 	)
 	assert result["actions_runs_fetch_count"] == 3
 
@@ -29928,6 +29931,9 @@ def test_actions_runs_cached_loader_uses_if_none_match_when_stale() -> None:
 		mock_actions_runs_cache_get_json={"ok": True, "enabled": True, "hit": True, "cache": cached_payload},
 		actions_runs_workflow_runs=[run],
 		actions_runs_status=304,
+		# #10796: the pipeline watchdog's own completed-runs listing (budgeted
+		# separately) also hits /actions/runs; this test pins the shared loader.
+		env_overrides={"PIPELINE_WATCHDOG_ENABLED": "false"},
 	)
 	assert result["actions_runs_fetch_count"] == 1
 	assert result["actions_runs_if_none_match_count"] >= 1

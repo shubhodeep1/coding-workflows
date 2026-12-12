@@ -271,7 +271,10 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 	# --- wait step timeout diagnosis ---------------------------------------
 
 	def _wait(self, cwd: Path = REPO_ROOT, **extra: str) -> subprocess.CompletedProcess:
-		env = {"PRE_IMPLEMENT": "100", "ALT_ISSUE_CREATED_EPOCH": "1795922311"}
+		# Issue #10924: the runner-wait extension (alt_model_wait_extend) is
+		# off here so these tests reach the timeout diagnosis; it is covered by
+		# tests/test_stable_gate_runner_wait_budgets.py.
+		env = {"PRE_IMPLEMENT": "100", "ALT_ISSUE_CREATED_EPOCH": "1795922311", "ALT_MODEL_MAX_RUNNER_WAIT_SECS": "0"}
 		env.update(extra)
 		return self._exec(WAIT_STEP, cwd=cwd, **env)
 
@@ -384,7 +387,8 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 	def test_smoke_title_literal_matches_in_all_three_steps(self) -> None:
 		self.assertIn(TITLE_LITERAL, _run_body(CREATE_STEP))
 		# The wait and capture lookups moved to the helper, one title each.
-		self.assertEqual(_helper().count(TITLE_LITERAL), 2)
+		# Diagnosis, repo-wide match and (issue #10924) alt_model_wait_extend.
+		self.assertEqual(_helper().count(TITLE_LITERAL), 3)
 
 	def test_steps_source_the_helper_and_fail_open_without_it(self) -> None:
 		guard = f"if [ -f {HELPER_REL} ] && source {HELPER_REL}; then"

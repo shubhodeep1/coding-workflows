@@ -142,9 +142,12 @@ jobs:
     # cycle; it never reaches the promote job below.
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true)
     runs-on: ubuntu-26.04
-    # The smoke gate alone can take ~2-3h. The default 30m idle wait plus 5h
-    # smoke wait leaves 10m for setup and cleanup under this job cap.
-    timeout-minutes: 340
+    # The smoke gate alone can take ~2-3h, longer when its waits exclude
+    # runner wait (issue #10924). The gate wait (20700s default) is clamped to
+    # script start + PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS (20700s), so the
+    # idle wait plus the gate wait end about 15m before this cap, GitHub's
+    # 360-minute maximum for a hosted-runner job.
+    timeout-minutes: 360
     permissions:
       contents: read
       issues: write
@@ -181,7 +184,7 @@ jobs:
           RELEASE_BLOCKER_CYCLE_SKIP_STREAK: ${{ vars.RELEASE_BLOCKER_CYCLE_SKIP_STREAK || '3' }}
           RELEASE_BLOCKER_UNTRUSTED_HOLD_SECS: ${{ vars.RELEASE_BLOCKER_UNTRUSTED_HOLD_SECS || '86400' }}
           RELEASE_BLOCKER_CYCLE_STALE_SECS: ${{ vars.RELEASE_BLOCKER_CYCLE_STALE_SECS || '259200' }}
-          PROMOTE_CYCLE_GATE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '18000' }}
+          PROMOTE_CYCLE_GATE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '20700' }}
           PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS || '1800' }}
           PROMOTE_CYCLE_GATE_POLL_SECS: ${{ vars.PROMOTE_CYCLE_GATE_POLL_SECS || '60' }}
           APPLY_ANALYSIS_ON_MAIN_ENABLED: ${{ vars.APPLY_ANALYSIS_ON_MAIN_ENABLED || 'true' }}
@@ -212,6 +215,25 @@ jobs:
       - name: Record runner-wait gate cancel for the poller retry
         if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'runner_wait'
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_runner_wait_cancel run=${GITHUB_RUN_ID}"
+
+      # Issue #10886: marker for a base_not_ancestor skip on heads/<stable> (the
+      # stable branch holds a commit main lacks). The poller retries the cycle
+      # once compare/<main>...<stable> is behind or identical, under the same
+      # PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX 24 h cap. The step name is a
+      # contract with scripts/promote_main_cycle.sh.
+      - name: Record forward-merge-pending skip for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:base_not_ancestor' && steps.cycle.outputs.stable_branch_diverged == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=forward_merge_pending run=${GITHUB_RUN_ID}"
+
+      # Same contract for a [cycle-retry] run that skipped gate_busy (issue
+      # #11072): one busy gate at the wrong moment must not end the day's retry
+      # chain. Only retry runs get this marker, under the same
+      # PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX cap (reason=gate_busy_retry);
+      # scheduled and plain manual gate_busy skips are left to the
+      # release-blocker cycle_gate_unavailable streak reporter.
+      - name: Record gate-busy retry skip for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:gate_busy' && github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_busy_retry run=${GITHUB_RUN_ID}"
 
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true
