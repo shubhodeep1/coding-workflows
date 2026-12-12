@@ -1957,7 +1957,7 @@ class MovedReleaseStepsContractTest(unittest.TestCase):
 # step on to tests-system-python, guarded to one leg (MOVED_PROMOTE_10432_STEPS).
 MOVED_POLL_GROUP_TWO_STEPS = {
 	# #10894 split this step's modules: the three below stay; the others run
-	# on tests-system-python legs 25 and 15 (MOVED_PROMOTE_10894_STEPS).
+	# on tests-system-python legs 28, 15 and 5 (MOVED_PROMOTE_10894_STEPS).
 	"Promote cycle and blocked-verdict unit tests": (
 		"tests-promote-stall-and-review",
 		(
@@ -9370,12 +9370,16 @@ class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
 # between the three groups from that run's step timings.
 # #11088 moved part 1 from leg 24 (28m44s of 30 minutes, run 48617668976) to
 # leg 25, unchanged except for its guard.
+# #11121 took part 1 off leg 25 (20.5 to 25 of 30 minutes on main; PR #10808's
+# final CI run 48740129328 was cancelled inside part 1): part 1 keeps two of
+# its modules and runs on leg 28, and part 3 runs the other two on leg 5.
 PROMOTE_10894_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10894_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 PROMOTE_10894_SETUP_STEP = "Install Python CI dependencies"
 PROMOTE_10894_SHARD_STEP = "System-Python test shard"
 PROMOTE_10894_SOURCE_TIMEOUT_MINUTES = 20
 # Legs 25 and 15 each carried two guarded steps before; this adds one each.
+# Since #11121, leg 28 carries one other guarded step and leg 5 two.
 # Leg 14 runs only the validation self-test step since #10884, and leg 29
 # carries a #10628 step whose cap is two guarded steps, so neither is used.
 PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG = 3
@@ -9398,12 +9402,10 @@ PROMOTE_10894_KEPT_MODULES = (
 # Dict order is the steps' order in ci.yml.
 MOVED_PROMOTE_10894_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	"Promote cycle unit tests (moved part 1)": (
-		25,
+		28,
 		(
-			"tests/test_orchestrate_poll_promote_cycle.py",
 			"tests/test_apply_analysis_on_main.py",
 			"tests/test_promote_cycle_infra_crash_escape.py",
-			"tests/test_promote_candidate_follow.py",
 		),
 	),
 	"Promote cycle unit tests (moved part 2)": (
@@ -9413,7 +9415,17 @@ MOVED_PROMOTE_10894_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 			"tests/test_rollback_stable.py",
 		),
 	),
+	"Promote cycle unit tests (moved part 3)": (
+		5,
+		(
+			"tests/test_orchestrate_poll_promote_cycle.py",
+			"tests/test_promote_candidate_follow.py",
+		),
+	),
 }
+# #11121: leg 25 used 20.5 to 25 of its 30 minutes with part 1 on it, so no
+# promote-cycle part may run there.
+PROMOTE_11121_FULL_LEG = 25
 PROMOTE_10894_MODULES_RE = re.compile(r"^(?P<prefix>pcm?)_modules=\(\n(?P<mods>.*?)\n\)$", re.MULTILINE | re.DOTALL)
 
 
@@ -9570,6 +9582,16 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 			with self.subTest(step=name):
 				self.assertNotIn("uses", self.moved_step(name))
 
+	def test_no_promote_cycle_part_on_leg_25(self) -> None:
+		guard = f"strategy.job-index == {PROMOTE_11121_FULL_LEG}"
+		steps = self.jobs()[PROMOTE_10894_TARGET_JOB_ID]["steps"]
+		on_leg = [step.get("name") for step in steps if str(step.get("if", "")) == guard]
+		for name, (leg, _modules) in MOVED_PROMOTE_10894_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotEqual(leg, PROMOTE_11121_FULL_LEG)
+				self.assertNotIn(name, on_leg)
+		self.assertFalse([name for name in on_leg if str(name).startswith("Promote cycle unit tests")], on_leg)
+
 	def test_jobs_keep_their_budgets_and_names(self) -> None:
 		jobs = self.jobs()
 		self.assertIn(PROMOTE_10894_SOURCE_JOB_ID, jobs)
@@ -9583,6 +9605,24 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 		target = jobs[PROMOTE_10894_TARGET_JOB_ID]
 		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+	def test_promote_11144_timing_comments_name_the_monitor(self) -> None:
+		"""Parts 1 and 3 cite budget-watch as the timing check for legs 28 and 5 (#11144)."""
+		text = CI_WF.read_text(encoding="utf-8")
+		self.assertNotIn("main-branch time was not read", text)
+		lines = text.splitlines()
+		for name in ("Promote cycle unit tests (moved part 1)", "Promote cycle unit tests (moved part 3)"):
+			with self.subTest(step=name):
+				self.assertIn(name, MOVED_PROMOTE_10894_STEPS)
+				index = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {name}")
+				comment: list[str] = []
+				for line in reversed(lines[:index]):
+					if not line.strip().startswith("#"):
+						break
+					comment.append(line)
+				block = " ".join(comment)
+				self.assertIn("#11144", block)
+				self.assertIn("budget-watch", block)
 
 
 if __name__ == "__main__":

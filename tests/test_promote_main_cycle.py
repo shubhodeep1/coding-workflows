@@ -144,7 +144,10 @@ if args[:1] == ["api"]:
         respond({"object": {"type": "commit", "sha": state["tag_commit"]}, "message": state.get("tag_message", "")})
     if "/compare/" in path:
         base = path.split("/compare/")[1].split("...")[0]
-        entry = state.get("compares", {}).get(base)
+        # Issue #10886: a "<base>...<head>" key wins over the base-only key,
+        # so a test can tell the stable branch SHA from the bare name.
+        full = path.split("/compare/")[1].split("?")[0]
+        entry = state.get("compares", {}).get(full, state.get("compares", {}).get(base))
         if entry == "api_error":
             save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
         if entry is None:
@@ -2386,6 +2389,135 @@ def test_retry_check_gate_cancel_cap_per_tip() -> None:
 	proc, final = _retry_check({"self_runs": [_retry_run(head_sha="bad")], "self_run_jobs": {"880": _cancel_marker_jobs()}})
 	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=gate_runner_wait_cancel" in proc.stdout
 	assert len(final["dispatches"]) == 1
+
+
+# --- Same-day retry once the forward-merge PR lands (issue #10886) ---
+
+FORWARD_MERGE_MARKER_STEP = "Record forward-merge-pending skip for the poller retry"
+
+
+def _forward_merge_marker_jobs() -> dict:
+	return {"jobs": [{"id": 1, "name": "cycle", "steps": [{"name": "Run the promote cycle", "conclusion": "success"},
+		{"name": MARKER_STEP, "conclusion": "skipped"}, {"name": GATE_CANCEL_MARKER_STEP, "conclusion": "skipped"},
+		{"name": FORWARD_MERGE_MARKER_STEP, "conclusion": "success"}]}]}
+
+
+def _compare_calls(final: dict) -> list:
+	return [c for c in final.get("calls", []) if c[:1] == ["api"] and "/compare/" in c[1]]
+
+
+def test_retry_check_dispatches_after_the_forward_merge_lands() -> None:
+	# Replay of 2026-12-08: the 00:21Z cycle skipped base_not_ancestor on
+	# heads/stable; the forward-merge PR merged since, so stable is behind main.
+	for status in ("behind", "identical"):
+		proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _forward_merge_marker_jobs()},
+			"stable_branch_sha": STABLE_BRANCH_OTHER,
+			"compares": {f"main...{STABLE_BRANCH_OTHER}": {"status": status, "total_commits": 0, "files": []}}})
+		assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=forward_merge_landed\n" in proc.stdout, proc.stdout
+		assert final["dispatches"] == [["promote-main-to-stable.yml", "--repo", "owner/repo", "--ref", "main", "-f", "cycle_retry=true"]]
+		assert "PROMOTE_CYCLE_SKIPPED" not in proc.stdout
+		# The compare head is the heads/stable tip SHA, never the bare name
+		# (which is also the release tag).
+		compares = _compare_calls(final)
+		assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/main...{STABLE_BRANCH_OTHER}", compares
+		# Runs listing, jobs read, branch ref read, compare, runner-wait read.
+		api_paths = [c for c in final["calls"] if c[:1] == ["api"]]
+		assert len(api_paths) == 5, api_paths
+		assert any(c[1] == "repos/owner/repo/git/ref/heads/stable" for c in api_paths), api_paths
+
+
+def test_retry_check_forward_merge_holds_without_dispatching() -> None:
+	jobs = {"880": _forward_merge_marker_jobs()}
+	behind = {"main": {"status": "behind", "total_commits": 0, "files": []}}
+	# The forward-merge PR has not merged yet.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": {"status": "diverged", "total_commits": 1, "files": []}}})
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=diverged\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not final.get("window_reads")
+	# The incident's state: the stable TAG is behind main while the heads/stable
+	# branch still holds the commit main lacks. Only the branch counts.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "stable_branch_sha": STABLE_BRANCH_OTHER,
+		"compares": {"main...stable": {"status": "behind", "total_commits": 0, "files": []},
+			f"main...{STABLE_BRANCH_OTHER}": {"status": "diverged", "total_commits": 1, "files": []}}})
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=diverged\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A failed branch ref read fails closed and spends no compare read.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "stable_branch_error": True, "compares": behind})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=branch run=880 reason=forward_merge_landed\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+	# An unexpected status is matched exactly, so it never counts as behind.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": {"status": "behind2", "total_commits": 0, "files": []}}})
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=unexpected\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A failed compare read fails closed.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": "api_error"}})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=880 reason=forward_merge_landed\n" in proc.stdout
+	assert not final.get("dispatches")
+	# The switch off restores today's line and reads no compare.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": behind},
+		{"PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED": "false"})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+	# Younger than 60 minutes.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(30))], "self_run_jobs": jobs, "compares": behind})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=30" in proc.stdout
+	assert not final.get("dispatches")
+	# Another cycle run is active.
+	proc, final = _retry_check({"self_runs": [_retry_run(), _retry_run(id=881, status="in_progress", conclusion=None)], "self_run_jobs": jobs, "compares": behind})
+	assert "PROMOTE_CYCLE_RETRY outcome=cycle_active active_runs=1" in proc.stdout
+	assert not final.get("dispatches")
+	# The shared 24 h cap is checked before the compare read.
+	def retry(run_id: int, minutes_ago: float) -> dict:
+		return _retry_run(id=run_id, event="workflow_dispatch", display_title=RETRY_TITLE,
+			created_at=_rw_minutes_ago(minutes_ago + 10), updated_at=_rw_minutes_ago(minutes_ago))
+	three = [_retry_run(id=870, created_at=_rw_minutes_ago(500), updated_at=_rw_minutes_ago(490)),
+		retry(881, 400), retry(882, 250), retry(883, 120)]
+	proc, final = _retry_check({"self_runs": three, "self_run_jobs": {"883": _forward_merge_marker_jobs()}, "compares": behind})
+	assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason=forward_merge_landed after_run=883 head={TIP[:12]} retries=3 max=3\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+	# A long runner wait holds it.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": behind, "window_runs": [_rw_queued(1, 70)]})
+	assert "PROMOTE_CYCLE_RETRY outcome=wait_long after_run=880 oldest_queued_min=70 max=30 reason=forward_merge_landed\n" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_stable_branch_divergence_emits_the_forward_merge_output() -> None:
+	state = {
+		"stable_branch_sha": STABLE_BRANCH_OTHER,
+		"compares": {TAG_COMMIT: _compare(["scripts/x.sh"]), STABLE_BRANCH_OTHER: {"status": "diverged", "total_commits": 0, "files": []}},
+		"gate_runs_sequence": GATE_SUCCESS,
+	}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), state)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "ref=heads/stable" in proc.stdout
+	assert "stable_branch_diverged=true\n" in final["github_output"]
+	assert "outcome=skipped:base_not_ancestor\n" in final["github_output"]
+	# The failed-head base_not_ancestor skip is not a forward-merge case.
+	failed_head = "4" * 40
+	runs = [{"id": 2, "status": "completed", "event": "schedule", "conclusion": "failure", "head_sha": failed_head, "created_at": "2026-09-18T00:00:00Z"}]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {"self_runs": runs, "compares": {TAG_COMMIT: _compare(["scripts/x.sh"]), failed_head: _compare([], status="diverged")}})
+	assert "PROMOTE_CYCLE_SKIPPED reason=base_not_ancestor" in proc.stdout
+	assert "outcome=skipped:base_not_ancestor\n" in final["github_output"]
+	assert "stable_branch_diverged" not in final["github_output"]
+
+
+def test_promote_workflow_wires_the_forward_merge_marker() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	cancel = text.index(f"      - name: {GATE_CANCEL_MARKER_STEP}\n")
+	forward = text.index(f"      - name: {FORWARD_MERGE_MARKER_STEP}\n")
+	assert cancel < forward < text.index("  promote:\n")
+	block = text[forward:forward + 400]
+	assert "        if: steps.cycle.outputs.outcome == 'skipped:base_not_ancestor' && steps.cycle.outputs.stable_branch_diverged == 'true'\n" in block
+	assert 'run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=forward_merge_pending run=${GITHUB_RUN_ID}"' in block
+	script = SCRIPT.read_text(encoding="utf-8")
+	assert f'PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP="{FORWARD_MERGE_MARKER_STEP}"' in script
+	assert 'PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED="${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED:-true}"' in script
+	assert "emit_output stable_branch_diverged true\n" in script
 
 
 def test_promote_workflow_wires_the_gate_cancel_marker() -> None:

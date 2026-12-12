@@ -46,6 +46,12 @@ if not args or args[0] != "api":
 path = args[1]
 jq_filter = args[args.index("--jq") + 1] if "--jq" in args else None
 issue_path = "repos/" + os.environ["TEST_REPO"] + "/issues/" + os.environ["ISSUE_NUMBER"]
+if path == issue_path and os.environ.get("STUB_LABELS_FAIL"):
+	# A failed label read (gh_api_safe gave up), no stderr: not transient.
+	sys.exit(1)
+if path.startswith(issue_path + "/comments") and os.environ.get("STUB_COMMENTS_FAIL"):
+	# A failed comments read (gh_api_safe gave up), no stderr.
+	sys.exit(1)
 if path == issue_path:
 	payload = {"labels": [{"name": n} for n in os.environ.get("STUB_LABELS", "").split(",") if n]}
 elif path.startswith(issue_path + "/comments"):
@@ -194,7 +200,7 @@ def _execute(script: str, env_extra: dict[str, str], fake_date: bool = False) ->
 		return proc.returncode, outputs, calls, proc.stdout + proc.stderr
 
 
-def _run_wait_clarify(comments: list[dict], runs: list[dict], phase_timeout: str = "0", labels: str = "ai:clarification") -> tuple[int, dict[str, str], str]:
+def _run_wait_clarify(comments: list[dict], runs: list[dict], phase_timeout: str = "0", labels: str = "ai:clarification", extra_env: dict[str, str] | None = None) -> tuple[int, dict[str, str], str]:
 	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
 	rc, outputs, _calls, log = _execute(script, {
 		"ISSUE_TITLE": ISSUE_TITLE,
@@ -202,6 +208,7 @@ def _run_wait_clarify(comments: list[dict], runs: list[dict], phase_timeout: str
 		"STUB_LABELS": labels,
 		"STUB_COMMENTS": json.dumps(comments),
 		"STUB_RUNS": json.dumps(runs),
+		**(extra_env or {}),
 	})
 	return rc, outputs, log
 
@@ -342,6 +349,89 @@ def test_clarification_needed_bot_comment_is_unchanged() -> None:
 	rc, outputs, log = _run_wait_clarify(comments, [], phase_timeout="60")
 	assert rc == 1, log
 	assert outputs.get("status") == "clarification_needed", outputs
+
+
+def test_clarify_wait_stops_at_job_deadline() -> None:
+	# Issue #11080: a past E2E_CLARIFY_DEADLINE_EPOCH fails the wait by name
+	# before the (here 60-minute) inactivity limit.
+	rc, outputs, log = _run_wait_clarify([], [_run(901, conclusion=None, status="in_progress")], phase_timeout="60", extra_env={"E2E_CLARIFY_DEADLINE_EPOCH": "1000"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert "E2E_PHASE_DEADLINE phase=clarify outcome=armed deadline=1000" in log, log
+	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=901", log), log
+	assert any("Clarify wait reached its job-deadline ceiling" in e and "https://github.com/owner/repo/actions/runs/901" in e for e in _error_lines(log)), log
+	assert "Clarify phase stalled" not in log, log
+
+
+def test_clarify_deadline_after_failed_label_read_skips_later_reads() -> None:
+	# Review of #11080: a failed label read reaches the deadline exit before
+	# the poll's retrying reads, with no run lookup on that throttled token.
+	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+	rc, outputs, calls, log = _execute(script, {
+		"ISSUE_TITLE": ISSUE_TITLE,
+		"PHASE_TIMEOUT": "60",
+		"STUB_LABELS": "",
+		"STUB_LABELS_FAIL": "1",
+		"STUB_COMMENTS": "[]",
+		"STUB_RUNS": json.dumps([_run(901, conclusion=None, status="in_progress")]),
+		"E2E_CLARIFY_DEADLINE_EPOCH": "1000",
+	})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+	assert "(Clarify run lookup skipped: a GitHub API read failed on this poll)" in log, log
+	assert not any("/comments" in call[1] or "/actions/runs" in call[1] for call in calls if len(call) > 1), calls
+
+
+def test_clarify_deadline_after_failed_comments_read_skips_run_lookup() -> None:
+	# Review of #11080: the label read succeeds but this poll's comments reads
+	# fail, so the deadline exit makes no retrying run lookup.
+	rc, outputs, log = _run_wait_clarify([], [_run(901, conclusion=None, status="in_progress")], phase_timeout="60", extra_env={"E2E_CLARIFY_DEADLINE_EPOCH": "1000", "STUB_COMMENTS_FAIL": "1"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+
+
+def test_clarify_deadline_reuses_an_empty_same_poll_lookup() -> None:
+	# Review of #11080: the failure-comment check already looked up the newest
+	# Clarify run on this poll and found none; the deadline exit reuses that
+	# result instead of repeating the retrying lookup.
+	script = _step("e2e-smoke-test", "wait-clarify")["run"].replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+	rc, outputs, calls, log = _execute(script, {
+		"ISSUE_TITLE": ISSUE_TITLE,
+		"PHASE_TIMEOUT": "60",
+		"STUB_LABELS": "ai:clarification",
+		"STUB_COMMENTS": json.dumps([_comment(_failed_body("777"))]),
+		"STUB_RUNS": "[]",
+		"E2E_CLARIFY_DEADLINE_EPOCH": "1000",
+	})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert re.search(r"E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+	assert any(f"no non-skipped Clarify run titled '{ISSUE_TITLE}' found" in e for e in _error_lines(log) if "job-deadline ceiling" in e), log
+	# One capture (5 empty pages) on this poll; the deadline exit adds none.
+	run_reads = [call for call in calls if len(call) > 1 and "/actions/runs?" in call[1]]
+	assert len(run_reads) == 5, run_reads
+
+
+def test_clarify_success_exit_wins_over_past_deadline() -> None:
+	rc, outputs, log = _run_wait_clarify([], [_run(901, conclusion="success")], phase_timeout="60", labels="ai:planning", extra_env={"E2E_CLARIFY_DEADLINE_EPOCH": "1000"})
+	assert rc == 0, log
+	assert outputs.get("status") == "success", outputs
+	assert "deadline_reached" not in outputs, outputs
+	assert "outcome=reached" not in log, log
+
+
+def test_clarify_wait_without_a_numeric_deadline_keeps_the_inactivity_timeout() -> None:
+	rc, outputs, log = _run_wait_clarify([], [_run(901, conclusion=None, status="in_progress")], extra_env={"E2E_CLARIFY_DEADLINE_EPOCH": "soon"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert "deadline_reached" not in outputs, outputs
+	assert "E2E_PHASE_DEADLINE" not in log, log
 
 
 def _run_alt_wait(title: str, runs: list[dict]) -> tuple[int, list[list[str]], str]:
