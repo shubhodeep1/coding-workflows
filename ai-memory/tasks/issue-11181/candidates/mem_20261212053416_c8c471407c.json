@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The run's leg timings fit a run made before #11155's offload. In #11155's run 48865693539, the offload legs 4, 10, 19 and 23 had 18m40s to 19m53s of headroom, so they took about 10m07s to 11m20s (ci.yml comment above \"Setup Python 3.12 for offloaded orchestrate poll tests\"). In run 48923888257, leg 4 took 12m21s; with the estimated 4-5 minute offload, its shard would have had to finish in about 7.5 minutes, while group 2's slice still took 23m05s, which matches the pre-offload 21m55s-22m45s range. A uniformly slightly slow run without the offload explains both numbers, and the snapshot shows #11155 now in place (`OFFLOAD_MODULUS = 6`, `OFFLOAD_RESIDUE = 5` in `scripts/ci_poll_test_subsets.py`; the \"Derive orchestrate poll test subsets\" step in `orchestrate-poll`), with about 19m per slice expected. So the remaining issue-compliant fix is to move group 2's three pinned steps, unchanged, to a `tests-system-python` leg with headroom, which the issue asks for. These steps are \"Prebuilt sandbox image tests\" (ci.yml L3003, `if: strategy.job-index == 2`), \"Review sandbox image build retry tests\" (L3009) and \"Tracking issue comment cap tests\" (L3123). B is rejected because it adds load to offload legs whose post-#11155 times nobody has measured. C is rejected because the pipeline can only change files and open one PR, so it cannot close the issue, and C would ship nothing.\n\nNotes for the planner. These are constraints taken from the repo, not new requirements:\n- **Keep each step as it is.** Keep its name and body. Replace only the guard `if: strategy.job-index == 2` with the target leg's `strategy.job-index == <leg>` guard. Add a \"Moved from orchestrate-poll group 2 (23m53s of 30 minutes, run 48923888257)\" comment there and in the `orchestrate-poll` and `tests-system-python` history comments.\n- **Do not change** `timeout-minutes`, job ids, matrices, `max-parallel` or the poll split (`scripts/ci_poll_test_subsets.py` stays as is).\n- **Legs to avoid:**\n  - the offload legs 4, 10, 19 and 23\n  - leg 14 (validation self-test)\n  - leg 25, and legs 5 and 28 (promote-cycle parts, not yet measured)\n  - leg 31 (failed in this run)\n- **Legs to prefer:** green legs with 17m or more of headroom in run 48923888257, such as 0, 24, 6, 12, 13, 16 or 27. Respect the \"one step per leg\" rule the #10662 and #10703 comments set, so spread the three steps over three of these legs.\n- **Tests and changelog:** update any contract test that pins these steps to `orchestrate-poll` group 2 (for example under `tests/test_ci_job_split_contract.py` or `tests/test_ci_poll_test_sharding.py`), and add a `changelog.d/` entry with \"Refs\" linkage to this issue.",
+  "fingerprint": "92553474b1e24b7f4da8a2b80994c81f33747e2ffdcf0cab713e0209626c3fd7",
+  "lineage": {
+    "issue_number": 11181,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48936234769",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48936234769",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11181"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261212053416_c8c471407c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11181,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48936234769"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11181",
+  "timestamps": {
+    "created_at": "2026-12-12T05:34:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
