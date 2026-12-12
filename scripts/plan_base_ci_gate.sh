@@ -337,23 +337,84 @@ red_base_approval_hold_comment()
 #   PIPELINE_WIP_CAP_EXEMPT_LABELS  comma-separated labels that are never
 #                                   held, default `ai:comprehensive-test-pending`.
 #
+# Also never held (#11006): an issue that an open, trusted release-blocker
+# heal issue waits on (labels ai:workflow-heal + ai:waiting-on-dependency, a
+# `- **Blocker reason:** ` body line, and a newest trusted
+# AI_DEPENDENCY_WAIT_V1 marker with kind=issue naming this repository and the
+# issue). Reason token: release_blocker_dependency.
+#
+# FIFO queue (#11006): an open ai:awaiting-approval issue whose newest trusted
+# `<!-- ai:pipeline-wip-cap-hold:v1 -->` comment is newer than its newest
+# trusted plan comment, with no later trusted `/approved`, is queued at that
+# comment's time. With a free slot, an issue is still held (reason
+# queue_waiting) while in-flight + queued issues ahead of it (older holds that
+# are not in flight; every entry for a fresh plan) reach the cap, so a free
+# slot goes to the oldest held issue first.
+#
 # Fail mode: every read fails open (no hold).
 #
 # GitHub API cost (§14): one open-pulls read; plus one ai:implementing issues
-# read only when the pulls alone are under the cap; plus one comments read and
-# one post only when holding from plan.yml. The poller reads the in-flight set
-# once per process (PIPELINE_WIP_IN_FLIGHT_CACHE) and adds each issue it
-# approves, so one tick cannot hand the same free slot to several issues.
+# read only when the pulls alone are under the cap; plus one GraphQL call
+# (held queue + release-blocker dependencies, _pipeline_wip_cap_load_queue)
+# once the decision needs it; plus one comments read and one post only when
+# holding (the poller passes the comments it already has, so it skips the
+# read). The poller reads the in-flight set and the queue once per process
+# (PIPELINE_WIP_IN_FLIGHT_CACHE, PIPELINE_WIP_QUEUE_CACHE) and adds each issue
+# it approves, so one tick cannot hand the same free slot to several issues.
 #
 # Log line (stable prefix PIPELINE_WIP_CAP):
 #   PIPELINE_WIP_CAP outcome=<held|pass|skipped> issue=<n> in_flight=<n|unknown>
 #     cap=<n> reason=<token>
+#   reasons: disabled, input_invalid, priority_exempt, in_flight_lookup_failed,
+#   already_in_flight, cap_reached, slot_free, queue_waiting (held),
+#   release_blocker_dependency (skipped).
 
 PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"
 PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT=5
 PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS="ai:comprehensive-test-pending"
+PIPELINE_WIP_CAP_HOLD_MARKER="<!-- ai:pipeline-wip-cap-hold:v1 -->"
 # Sorted JSON array of in-flight issue numbers, or empty when not read yet.
 PIPELINE_WIP_IN_FLIGHT_CACHE=""
+# {"queue":[{"number":n,"held_at":"<iso>"}...],"queue_partial":null|[...],
+#  "rb_deps":[n...]} once read.
+PIPELINE_WIP_QUEUE_CACHE=""
+# "" (not read yet) | loaded | failed; a failed read is not repeated.
+PIPELINE_WIP_QUEUE_STATE=""
+# Queued issues ahead of the checked issue on a queue_waiting hold.
+PIPELINE_WIP_HOLD_QUEUED="0"
+# Labels that pause stall recovery (ai:needs-human plus
+# STALL_RECOVERY_LATCH_LABELS in scripts/orchestrate_lib.py): a held issue
+# carrying one is never released automatically, so it takes no queue place
+# (#11006 review; e.g. stall-recovery exhaustion adds ai:needs-human but keeps
+# ai:awaiting-approval).
+PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON='["ai:needs-human","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated"]'
+
+# Shared jq definitions over REST-shaped comments ({id, created_at, body,
+# author_association, user.login}): trusted author, event order, plan comment.
+PIPELINE_WIP_TRUSTED_JQ_DEFS='
+	def trusted: ((.user.login // "" | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")));
+	def event_key: [(.created_at // ""), ((.id // .databaseId // 0) | tonumber? // 0)];
+	def is_plan: ((.body // "") | test("(^|\n)\\s*implementation\\s+plan\\b"; "i"));
+	def is_approved: ((.body // "") | test("\\A\\s*/approved(\\s|\\z)"));
+'
+
+# One GraphQL call, two aliased issue listings (held queue + release-blocker
+# dependency waits). Variables go through -f, never into the query text.
+# shellcheck disable=SC2016 # $owner/$name are GraphQL variables, not shell.
+_PIPELINE_WIP_QUEUE_QUERY='query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    held: issues(labels: ["ai:awaiting-approval"], states: OPEN, first: 100) {
+      pageInfo { hasNextPage }
+      nodes { number labels(first: 30) { pageInfo { hasNextPage } nodes { name } }
+        comments(last: 40) { nodes { databaseId createdAt body authorAssociation author { login } } } }
+    }
+    waiting: issues(labels: ["ai:waiting-on-dependency"], states: OPEN, first: 50) {
+      pageInfo { hasNextPage }
+      nodes { number body authorAssociation author { login } labels(first: 30) { nodes { name } }
+        comments(last: 30) { nodes { databaseId createdAt body authorAssociation author { login } } } }
+    }
+  }
+}'
 
 # _pipeline_wip_cap_log <outcome> <issue>: prints the one PIPELINE_WIP_CAP line
 # from the PIPELINE_WIP_HOLD_* globals.
@@ -386,11 +447,21 @@ pipeline_wip_cap_value()
 	printf '0\n'
 }
 
-# _pipeline_wip_cap_exempt <labels_json> <issue_body> <heal_route>: returns 0
-# when the issue is in a class that is never held.
+# _pipeline_wip_cap_exempt <labels_json> <issue_body> <heal_route> [repo issue_number]:
+# returns 0 when the issue is in a class that is never held. With the
+# optional repo and issue number it also applies the release-blocker
+# dependency rule (one GraphQL read, cached); pipeline_wip_cap_hold_check
+# calls the cheap three-argument form first and that rule only once a hold
+# decision needs the queue.
 _pipeline_wip_cap_exempt()
 {
 	local wip_exempt_labels="${1-[]}" wip_exempt_body="${2-}" wip_exempt_heal_route="${3-false}"
+	local wip_exempt_repo="${4-}" wip_exempt_issue="${5-}"
+	if [ -n "${wip_exempt_repo}" ] && [ -n "${wip_exempt_issue}" ]; then
+		_pipeline_wip_cap_exempt "${wip_exempt_labels}" "${wip_exempt_body}" "${wip_exempt_heal_route}" && return 0
+		_pipeline_wip_cap_rb_dependency "${wip_exempt_repo}" "${wip_exempt_issue}"
+		return $?
+	fi
 	local wip_exempt_list="${PIPELINE_WIP_CAP_EXEMPT_LABELS-}" wip_exempt_line=""
 	[ "${wip_exempt_heal_route}" != "true" ] || return 0
 	[ -n "${wip_exempt_list//[[:space:],]/}" ] || wip_exempt_list="${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}"
@@ -444,22 +515,178 @@ _pipeline_wip_cap_load_in_flight()
 	return 0
 }
 
-# pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route]
+# _pipeline_wip_cap_load_queue <repo>: fills PIPELINE_WIP_QUEUE_CACHE.
 #
-# Sets PIPELINE_WIP_HOLD_REASON, PIPELINE_WIP_HOLD_IN_FLIGHT and
-# PIPELINE_WIP_HOLD_CAP, logs one PIPELINE_WIP_CAP line, and returns 0 to hold
-# or 1 not to hold. It never exits, and no error makes it return 0. A pass
+# Batching contract (§14):
+#   input   owner/repo (anchored regex; split into GraphQL variables).
+#   output  PIPELINE_WIP_QUEUE_CACHE =
+#           {"queue":[{"number":n,"held_at":"<iso>"}...] (oldest first, ties
+#           by number), "rb_deps":[n...] (sorted, unique)}.
+#   calls   one `gh api graphql` per process (two aliased issue listings:
+#           open ai:awaiting-approval with comments(last:40), open
+#           ai:waiting-on-dependency with body, labels and comments(last:30));
+#           the result, success or failure, is cached for the process.
+#   failure a failed call, a GraphQL error or malformed JSON returns 1;
+#           callers then fail open (no queue hold, no exemption). Each alias
+#           is judged on its own: a truncated page (hasNextPage) or a malformed
+#           listing on one alias sets only its own field to null ("queue":
+#           null keeps the legacy cap decision, "rb_deps": null grants no
+#           exemption), so one listing's size never switches off the other.
+#           A truncated (not malformed) held page is kept as "queue_partial":
+#           its entries are real older holds, so pipeline_wip_cap_hold_check
+#           uses them as a lower bound on the issues ahead (#11006 review);
+#           pipeline_wip_cap_held_queue still reports the queue unavailable.
+#           Every unavailable part logs one ::notice:: (stderr) per process.
+_pipeline_wip_cap_load_queue()
+{
+	local wq_repo="${1-}" wq_owner="" wq_name="" wq_raw="" wq_parsed="" wq_parts=""
+	case "${PIPELINE_WIP_QUEUE_STATE:-}" in
+		loaded) return 0 ;;
+		failed) return 1 ;;
+	esac
+	if ! [[ "${wq_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		PIPELINE_WIP_QUEUE_STATE="failed"
+		_pipeline_wip_cap_queue_notice input_invalid "held,waiting"
+		return 1
+	fi
+	wq_owner="${wq_repo%%/*}"
+	wq_name="${wq_repo#*/}"
+	if ! wq_raw="$(_red_base_hold_gh api graphql -f query="${_PIPELINE_WIP_QUEUE_QUERY}" -f owner="${wq_owner}" -f name="${wq_name}" 2>/dev/null)"; then
+		PIPELINE_WIP_QUEUE_STATE="failed"
+		_pipeline_wip_cap_queue_notice read_failed "held,waiting"
+		return 1
+	fi
+	# Same marker regex as WAIT_MARKER_RE in scripts/dependency_wait_resume.py;
+	# an invalid newest trusted wait marker yields nothing (newest_trusted_wait).
+	# The payload's `since` must be a UTC ISO-8601 time (Z or +00:00, optional
+	# fractional seconds) that is not in the future, as _validate_wait requires;
+	# other offsets are not parsed here and grant no exemption (legacy hold).
+	wq_parsed="$(printf '%s' "${wq_raw}" | jq -c --arg repo "${wq_repo}" --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" \
+		--argjson paused "${PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
+		def rest_shape: {id: (.databaseId // 0), created_at: (.createdAt // "" | tostring), body: (.body // "" | tostring),
+			author_association: (.authorAssociation // ""), user: {login: (.author.login // "")}};
+		def comments_of: [(.comments.nodes // [])[]? | select(type == "object") | rest_shape | select(trusted)];
+		def listing_ok: if type != "object" then false elif (.pageInfo | type) != "object" then false
+			elif .pageInfo.hasNextPage != false then false else ((.nodes | type) == "array") end;
+		def listing_truncated: type == "object" and ((.pageInfo | type) == "object")
+			and .pageInfo.hasNextPage == true and ((.nodes | type) == "array");
+		if type != "object" or (.errors // null) != null then error("graphql_error") else . end
+		| .data.repository as $r
+		| if ($r | type) != "object" then error("bad_listing") else . end
+		| ($r.held | listing_ok) as $held_ok
+		| ($r.waiting | listing_ok) as $waiting_ok
+		| (if ($held_ok or ($r.held | listing_truncated)) | not then null else ([ $r.held.nodes[] | select(type == "object") | select((.number | type) == "number")
+			| select([(.labels.nodes // [])[]? | .name? | strings] | any(. as $l | $paused | index($l) != null) | not)
+			| select(((.labels.pageInfo.hasNextPage) // false) != true)
+			| .number as $n
+			| comments_of as $c
+			| ($c | map(select(is_plan)) | max_by(event_key)) as $plan
+			| ($c | map(select((.body | contains($marker))
+				and (if $plan == null then true else (event_key > ($plan | event_key)) end))) | max_by(event_key)) as $mark
+			| select($mark != null)
+			| select((any($c[]; is_approved and (event_key > ($mark | event_key)))) | not)
+			| {number: $n, held_at: $mark.created_at} ]
+			| sort_by([.held_at, .number])) end) as $held_page
+		| (if $held_ok then $held_page else null end) as $queue
+		| (if $held_ok then null else $held_page end) as $queue_partial
+		| (if ($waiting_ok | not) then null else ([ $r.waiting.nodes[] | select(type == "object") | select((.number | type) == "number")
+			| select([(.labels.nodes // [])[]? | .name? | strings] as $l
+				| ($l | index("ai:workflow-heal")) != null and ($l | index("ai:waiting-on-dependency")) != null)
+			| select({author_association: (.authorAssociation // ""), user: {login: (.author.login // "")}} | trusted)
+			| select((.body // "" | tostring) | split("\n") | map(sub("\r$"; "")) | any(startswith("- **Blocker reason:** ")))
+			| .number as $w
+			| (comments_of | map(select(.body | contains("AI_DEPENDENCY_WAIT_V1"))) | max_by(event_key)) as $wait
+			| select($wait != null)
+			| ([$wait.body | scan("<!--\\s*AI_DEPENDENCY_WAIT_V1\\s+(\\{[^<>]{1,1000}\\})\\s*-->")] | last) as $m
+			| select($m != null)
+			| (($m[0] | fromjson?) // null)
+			| select(type == "object" and .kind == "issue"
+				and ((.repo | type) == "string") and ((.repo | ascii_downcase) == ($repo | ascii_downcase))
+				and ((.number | type) == "number") and .number > 0 and .number == (.number | floor) and .number != $w
+				and ((.since | type) == "string") and ((.since | length) <= 64)
+				and ((((.since | sub("\\.[0-9]+"; "") | sub("[+-]00:00$"; "Z") | fromdateiso8601?) // null) as $since
+					| ($since != null and $since <= now))))
+			| .number ] | unique) end) as $deps
+		| {queue: $queue, queue_partial: $queue_partial, rb_deps: $deps}' 2>/dev/null | tail -n1)" || wq_parsed=""
+	if [ -z "${wq_parsed}" ]; then
+		PIPELINE_WIP_QUEUE_STATE="failed"
+		_pipeline_wip_cap_queue_notice parse_failed "held,waiting"
+		return 1
+	fi
+	PIPELINE_WIP_QUEUE_CACHE="${wq_parsed}"
+	PIPELINE_WIP_QUEUE_STATE="loaded"
+	wq_parts="$(printf '%s' "${wq_parsed}" | jq -r '[(if .queue == null then "held" else empty end),
+		(if .rb_deps == null then "waiting" else empty end)] | join(",")' 2>/dev/null)" || wq_parts=""
+	[ -z "${wq_parts}" ] || _pipeline_wip_cap_queue_notice truncated_or_malformed "${wq_parts}"
+	return 0
+}
+
+# _pipeline_wip_cap_queue_notice <reason> <parts>: one ::notice:: on stderr
+# when the held queue (held) and/or the release-blocker listing (waiting) is
+# unavailable, so a fallback to the legacy decision shows in the log. Called
+# at most once per process (the load result is cached).
+_pipeline_wip_cap_queue_notice()
+{
+	echo "::notice::Work-in-progress cap queue read incomplete: reason=${1-unknown} unavailable=${2-held,waiting}. A missing held queue keeps the legacy cap decision (a truncated one still holds behind the older holds it lists); a missing waiting listing grants no release-blocker exemption." >&2
+}
+
+# pipeline_wip_cap_hold_marked <comments_json>: returns 0 when the REST-shaped
+# comments array holds a trusted hold marker newer than the newest trusted plan
+# comment (the issue already has its queue place), 1 otherwise or on bad input.
+pipeline_wip_cap_hold_marked()
+{
+	printf '%s' "${1-}" | jq -e --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
+		if type != "array" then false else
+			(map(select(type == "object" and trusted and is_plan)) | max_by(event_key)) as $plan
+			| (map(select(type == "object" and trusted and is_approved) | event_key) | max) as $approved
+			| any(.[]; type == "object" and trusted and ((.body // "") | contains($marker))
+				and (if $plan == null then true else (event_key > ($plan | event_key)) end)
+				and (if $approved == null then true else (event_key > $approved) end)) end' >/dev/null 2>&1
+}
+
+# pipeline_wip_cap_held_queue <repo>: prints the held queue, oldest first, one
+# `<issue_number> <held_at>` line per entry. Returns 1 (prints nothing) when
+# the queue cannot be read.
+pipeline_wip_cap_held_queue()
+{
+	_pipeline_wip_cap_load_queue "${1-}" || return 1
+	printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r '.queue | if type == "array" then (.[] | "\(.number) \(.held_at)") else error("unavailable") end' 2>/dev/null || return 1
+}
+
+# _pipeline_wip_cap_rb_dependency <repo> <issue_number>: returns 0 when an
+# open, trusted release-blocker heal issue waits on the issue (read from the
+# queue cache; a failed read returns 1, so the exemption fails open).
+_pipeline_wip_cap_rb_dependency()
+{
+	local wrb_repo="${1-}" wrb_issue="${2-}"
+	[[ "${wrb_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	_pipeline_wip_cap_load_queue "${wrb_repo}" || return 1
+	printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -e --argjson n "${wrb_issue}" '(.rb_deps // []) | index($n) != null' >/dev/null 2>&1
+}
+
+# pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route] [fresh]
+#
+# fresh (default false): `true` only when the caller knows the issue has just
+# got a new plan (plan.yml), so it is newer than every hold marker; a truncated
+# held page then still counts as a lower bound on the issues ahead of it.
+#
+# Sets PIPELINE_WIP_HOLD_REASON, PIPELINE_WIP_HOLD_IN_FLIGHT,
+# PIPELINE_WIP_HOLD_CAP and PIPELINE_WIP_HOLD_QUEUED, logs one PIPELINE_WIP_CAP
+# line, and returns 0 to hold (cap_reached, queue_waiting) or 1 not to hold.
+# It never exits, and no error makes it return 0. A pass
 # reserves nothing; the caller calls pipeline_wip_cap_note_start once the
 # approval is certain.
 # shellcheck disable=SC2034 # the PIPELINE_WIP_HOLD_* globals are read by the caller.
 pipeline_wip_cap_hold_check()
 {
 	local wip_repo="${1-}" wip_issue="${2-}" wip_labels="${3-[]}" wip_body="${4-}" wip_heal_route="${5-false}"
-	local wip_cap="" wip_others=""
+	local wip_fresh="${6-false}"
+	local wip_cap="" wip_others="" wip_queue_loaded="false" wip_ahead=""
 
 	PIPELINE_WIP_HOLD_REASON="unknown"
 	PIPELINE_WIP_HOLD_IN_FLIGHT="unknown"
 	PIPELINE_WIP_HOLD_CAP="0"
+	PIPELINE_WIP_HOLD_QUEUED="0"
 
 	wip_cap="$(pipeline_wip_cap_value "${wip_repo}")"
 	[[ "${wip_cap}" =~ ^[0-9]+$ ]] || wip_cap="0"
@@ -497,10 +724,42 @@ pipeline_wip_cap_hold_check()
 		return 1
 	fi
 	PIPELINE_WIP_HOLD_IN_FLIGHT="${wip_others}"
+	# #11006: one GraphQL read (cached) serves both the release-blocker
+	# dependency exemption and the FIFO queue; a failed read keeps the
+	# legacy decision (cap_reached or slot_free).
+	if _pipeline_wip_cap_load_queue "${wip_repo}"; then
+		wip_queue_loaded="true"
+	fi
+	if [ "${wip_queue_loaded}" = "true" ] && _pipeline_wip_cap_rb_dependency "${wip_repo}" "${wip_issue}"; then
+		PIPELINE_WIP_HOLD_REASON="release_blocker_dependency"
+		_pipeline_wip_cap_log skipped "${wip_issue}"
+		return 1
+	fi
 	if [ "${wip_others}" -ge "${wip_cap}" ]; then
 		PIPELINE_WIP_HOLD_REASON="cap_reached"
 		_pipeline_wip_cap_log held "${wip_issue}"
 		return 0
+	fi
+	if [ "${wip_queue_loaded}" = "true" ]; then
+		# Entries ahead: not this issue, not already in flight, and held before
+		# this issue (every entry when this issue is not queued, a fresh plan).
+		# A truncated held listing gives only its first page (queue_partial):
+		# it is a lower bound only for an issue on that page (ordered by its
+		# own hold time) or a caller-declared fresh plan (newer than every
+		# hold). Any other issue missing from the page may be an older hold
+		# past the page, so it keeps the legacy decision (0 ahead).
+		wip_ahead="$(printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r --argjson n "${wip_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" --arg fresh "${wip_fresh}" '
+			(.queue // .queue_partial // []) as $q
+			| ([$q[] | select(.number == $n)] | first) as $self
+			| if .queue == null and $self == null and $fresh != "true" then 0 else
+				[$q[] | select(.number != $n) | select(. as $e | ($inflight | index($e.number)) == null)
+				| select($self == null or ([.held_at, .number] < [$self.held_at, $n]))] | length end' 2>/dev/null | tail -n1)" || wip_ahead=""
+		if [[ "${wip_ahead}" =~ ^[0-9]+$ ]] && [ $((wip_others + wip_ahead)) -ge "${wip_cap}" ]; then
+			PIPELINE_WIP_HOLD_QUEUED="${wip_ahead}"
+			PIPELINE_WIP_HOLD_REASON="queue_waiting"
+			_pipeline_wip_cap_log held "${wip_issue}"
+			return 0
+		fi
 	fi
 	PIPELINE_WIP_HOLD_REASON="slot_free"
 	_pipeline_wip_cap_log pass "${wip_issue}"
@@ -522,32 +781,42 @@ pipeline_wip_cap_note_start()
 	return 0
 }
 
-# pipeline_wip_cap_hold_comment <repo> <issue_number>
+# pipeline_wip_cap_hold_comment <repo> <issue_number> [comments_json]
 #
 # Posts one hold comment ending with `<!-- ai:pipeline-wip-cap-hold:v1 -->`
 # after a held pipeline_wip_cap_hold_check. Skips the post when a trusted
 # comment newer than the newest plan comment already carries the marker; a
-# failed comments read posts anyway. A failed post only warns; a hold never
-# turns into an approval.
+# failed comments read posts anyway. A non-empty JSON array in the optional
+# third argument (REST comment shape, e.g. the poller's cached comments) is
+# used instead of reading the comments. A failed post only warns; a hold never
+# turns into an approval. The marker's time orders the FIFO queue (#11006).
 pipeline_wip_cap_hold_comment()
 {
-	local wip_comment_repo="${1-}" wip_comment_issue="${2-}"
-	local wip_comment_marker="<!-- ai:pipeline-wip-cap-hold:v1 -->" wip_comments_json="" wip_duplicate="false" wip_hold_body=""
+	local wip_comment_repo="${1-}" wip_comment_issue="${2-}" wip_comment_supplied="${3-}"
+	local wip_comment_marker="${PIPELINE_WIP_CAP_HOLD_MARKER}" wip_comments_json="" wip_duplicate="false" wip_hold_body=""
 	local wip_comment_in_flight="${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown}" wip_comment_cap="${PIPELINE_WIP_HOLD_CAP:-0}"
+	local wip_comment_queued="${PIPELINE_WIP_HOLD_QUEUED:-0}" wip_comments_ok="false"
 	if ! [[ "${wip_comment_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
 		|| ! [[ "${wip_comment_issue}" =~ ^[1-9][0-9]{0,9}$ ]] \
 		|| ! [[ "${wip_comment_in_flight}" =~ ^[0-9]+$ ]] || ! [[ "${wip_comment_cap}" =~ ^[1-9][0-9]*$ ]]; then
 		echo "::warning::Work-in-progress cap hold comment not posted for issue #${wip_comment_issue//[^0-9]/}: invalid input."
 		return 1
 	fi
-	if wip_comments_json="$(_red_base_hold_gh api --paginate "repos/${wip_comment_repo}/issues/${wip_comment_issue}/comments?per_page=100" 2>/dev/null | jq -s -c 'add // []' 2>/dev/null)"; then
-		wip_duplicate="$(printf '%s' "${wip_comments_json}" | jq -r --arg marker "${wip_comment_marker}" '
-			def trusted: ((.user.login // "" | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")));
-			def event_key: [(.created_at // ""), ((.id // .databaseId // 0) | tonumber? // 0)];
-			def is_plan: ((.body // "") | test("(^|\n)\\s*implementation\\s+plan\\b"; "i"));
+	[[ "${wip_comment_queued}" =~ ^[0-9]+$ ]] || wip_comment_queued="0"
+	if [ -n "${wip_comment_supplied}" ] \
+		&& printf '%s' "${wip_comment_supplied}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
+		wip_comments_json="${wip_comment_supplied}"
+		wip_comments_ok="true"
+	elif wip_comments_json="$(_red_base_hold_gh api --paginate "repos/${wip_comment_repo}/issues/${wip_comment_issue}/comments?per_page=100" 2>/dev/null | jq -s -c 'add // []' 2>/dev/null)"; then
+		wip_comments_ok="true"
+	fi
+	if [ "${wip_comments_ok}" = "true" ]; then
+		wip_duplicate="$(printf '%s' "${wip_comments_json}" | jq -r --arg marker "${wip_comment_marker}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
 			(map(select(trusted and is_plan)) | max_by(event_key)) as $plan
+			| (map(select(trusted and is_approved) | event_key) | max) as $approved
 			| any(.[]; trusted and ((.body // "") | contains($marker))
-				and (if $plan == null then true else (event_key > ($plan | event_key)) end))' 2>/dev/null)" || wip_duplicate="false"
+				and (if $plan == null then true else (event_key > ($plan | event_key)) end)
+				and (if $approved == null then true else (event_key > $approved) end))' 2>/dev/null)" || wip_duplicate="false"
 	else
 		echo "::warning::Could not read comments on issue #${wip_comment_issue} to de-duplicate the work-in-progress cap hold comment; posting it."
 	fi
@@ -555,8 +824,16 @@ pipeline_wip_cap_hold_comment()
 		echo "Work-in-progress cap hold already reported for issue #${wip_comment_issue}; not posting another comment."
 		return 0
 	fi
-	wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests are already in review or CI (cap ${wip_comment_cap}).**"$'\n\n'
-	wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the cap is reached."$'\n\n'
+	if [ "${PIPELINE_WIP_HOLD_REASON:-}" = "queue_waiting" ]; then
+		wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests in review or CI plus ${wip_comment_queued} older held issues fill the cap (${wip_comment_cap}).**"$'\n\n'
+		wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the free slots go to older holds."$'\n\n'
+	else
+		wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests are already in review or CI (cap ${wip_comment_cap}).**"$'\n\n'
+		wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the cap is reached."$'\n\n'
+	fi
+	if [ "${PIPELINE_WIP_HOLD_REASON:-}" = "queue_waiting" ]; then
+		wip_hold_body+="${wip_comment_queued} held issues are ahead of this one in the approval queue; free slots go to the oldest hold first."$'\n\n'
+	fi
 	wip_hold_body+="Stall recovery re-checks the cap and approves once a slot is free, and a maintainer can reply \`/approved\` to start now. \`PIPELINE_WIP_CAP\` sets the cap; \`0\` turns it off."$'\n\n'
 	wip_hold_body+="${wip_comment_marker}"
 	if ! _red_base_hold_gh api "repos/${wip_comment_repo}/issues/${wip_comment_issue}/comments" -f body="${wip_hold_body}" >/dev/null 2>&1; then
@@ -567,6 +844,7 @@ pipeline_wip_cap_hold_comment()
 
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 	echo "usage: source scripts/plan_base_ci_gate.sh, then call red_base_approval_hold_check <repo> <default_branch> <issue_number> <labels_json> [heal_route]" >&2
-	echo "       or pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route]" >&2
+	echo "       or pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route] [fresh]" >&2
+	echo "       or pipeline_wip_cap_held_queue <repo>" >&2
 	exit 2
 fi

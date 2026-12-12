@@ -4292,12 +4292,47 @@ jobs:
               # inherit the red base, so the approval is held and the awaiting-approval
               # path runs. Every read fails open; a missing, symlinked or unsourceable
               # helper skips the check (legacy behaviour). Heal issues are exempt.
-              # RED_BASE_APPROVAL_HOLD_ENABLED=false turns it off. The helper is
-              # sourced only when "Stage workflow support files" installed the
-              # pipeline copy (PLAN_BASE_CI_GATE_STAGED=true), never a checkout copy.
+              # RED_BASE_APPROVAL_HOLD_ENABLED=false turns it off.
+              # Hold helper resolution (#11006): the legacy staged pipeline copy
+              # (PLAN_BASE_CI_GATE_STAGED=true), else the verified support bundle
+              # copy (${SUPPORT_SCRIPTS_DIR}, SUPPORT_SCRIPTS_VERIFY exact or ref;
+              # head_only is unverified), never a checkout copy. A skip logs one
+              # AI_PHASE_GATE_V1 ... reason=hold_helper_unavailable line.
+              plan_hold_helper_state="absent"
+              plan_hold_helper_path=""
               if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] \
-                && [ -f scripts/plan_base_ci_gate.sh ] && [ ! -L scripts/plan_base_ci_gate.sh ] \
-                && { source scripts/plan_base_ci_gate.sh >/dev/null 2>&1; } \
+                && [ -f scripts/plan_base_ci_gate.sh ] && [ ! -L scripts/plan_base_ci_gate.sh ]; then
+                plan_hold_helper_path="scripts/plan_base_ci_gate.sh"
+              elif [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] && [ -L scripts/plan_base_ci_gate.sh ]; then
+                plan_hold_helper_state="symlink"
+              elif [ -n "${SUPPORT_SCRIPTS_DIR:-}" ]; then
+                plan_hold_support_helper="${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh"
+                if [ -L "${plan_hold_support_helper}" ]; then
+                  plan_hold_helper_state="symlink"
+                elif [ -f "${plan_hold_support_helper}" ]; then
+                  case "${SUPPORT_SCRIPTS_VERIFY:-}" in
+                    exact|ref) plan_hold_helper_path="${plan_hold_support_helper}" ;;
+                    *) plan_hold_helper_state="unverified" ;;
+                  esac
+                fi
+              fi
+              if [ -n "${plan_hold_helper_path}" ]; then
+                # shellcheck disable=SC1090 # resolved above from trusted locations only.
+                if { source "${plan_hold_helper_path}" >/dev/null 2>&1; }; then
+                  plan_hold_helper_state="present"
+                else
+                  plan_hold_helper_state="source_failed"
+                fi
+              fi
+              if [ "${plan_hold_helper_state}" != "present" ] \
+                || ! type red_base_approval_hold_check pipeline_wip_cap_hold_check >/dev/null 2>&1; then
+                case "${PLAN_BASE_CI_GATE_STAGED:-unset}" in
+                  true|false|unset) plan_hold_staged_flag="${PLAN_BASE_CI_GATE_STAGED:-unset}" ;;
+                  *) plan_hold_staged_flag="invalid" ;;
+                esac
+                echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=hold_helper_unavailable outcome=skipped staged=${plan_hold_staged_flag} helper=${plan_hold_helper_state}"
+              fi
+              if [ "${plan_hold_helper_state}" = "present" ] \
                 && type red_base_approval_hold_check >/dev/null 2>&1; then
                 red_base_hold_branch="${PLAN_RED_BASE_BRANCH:-${PLAN_DEFAULT_BRANCH:-}}"
                 red_base_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || red_base_labels_json="[]"
@@ -4332,19 +4367,26 @@ jobs:
               # poller's stall recovery approves once a slot is free. Every read
               # fails open. Red-main heal issues, the heal route and
               # PIPELINE_WIP_CAP_EXEMPT_LABELS are never held; PIPELINE_WIP_CAP=0
-              # turns it off. The function exists only when the staged pipeline
-              # helper was sourced above, never from a checkout copy.
-              if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] && type pipeline_wip_cap_hold_check >/dev/null 2>&1; then
+              # turns it off. The function exists only when the hold helper was
+              # resolved and sourced above (staged pipeline copy or verified
+              # support bundle copy, #11006), never from a checkout copy. A
+              # fresh plan is also held (queue_waiting) while older held issues
+              # fill the free slots; a release-blocker dependency is never held.
+              if [ "${plan_hold_helper_state}" = "present" ] && type pipeline_wip_cap_hold_check >/dev/null 2>&1; then
                 pipeline_wip_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || pipeline_wip_labels_json="[]"
                 [ -n "${pipeline_wip_labels_json}" ] || pipeline_wip_labels_json="[]"
                 pipeline_wip_issue_body="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -r '.body // "" | strings' 2>/dev/null)" || pipeline_wip_issue_body=""
-                if pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${pipeline_wip_labels_json}" "${pipeline_wip_issue_body}" "${heal_cf_route:-false}"; then
+                if pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${pipeline_wip_labels_json}" "${pipeline_wip_issue_body}" "${heal_cf_route:-false}" true; then
                   echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=pipeline_wip_cap outcome=defer issue=${ISSUE_NUMBER}"
                   echo "auto_approve_hold_reason=pipeline_wip_cap" >> "$GITHUB_OUTPUT"
                   {
                     echo "### Automatic plan approval held (work-in-progress cap)"
                     echo ""
                     echo "${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} pipeline pull requests are in review or CI (cap ${PIPELINE_WIP_HOLD_CAP:-0}), so no automatic \`/approved\` was posted. Stall recovery approves once a slot is free; a maintainer can reply \`/approved\` to start now."
+                    if [ "${PIPELINE_WIP_HOLD_REASON:-}" = "queue_waiting" ]; then
+                      echo ""
+                      echo "${PIPELINE_WIP_HOLD_QUEUED:-0} held issues are ahead of this one in the approval queue."
+                    fi
                   } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
                   pipeline_wip_cap_hold_comment "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" || true
                   exit 0

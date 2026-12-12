@@ -24632,7 +24632,7 @@ _plan_red_base_gate()
   return 0
 }
 
-# _plan_wip_cap_gate <issue_num> <details_map_json> [phase]
+# _plan_wip_cap_gate <issue_num> <details_map_json> [phase] [comments_json] [defer]
 # Pipeline work-in-progress cap in the poller's plan auto-approval gate.
 # plan.yml holds `/approved [auto-approved-by-plan]` while PIPELINE_WIP_CAP or
 # more pipeline pull requests are in review or CI; this is the same check for
@@ -24643,13 +24643,23 @@ _plan_red_base_gate()
 # (no hold). Labels and body come from the batched details map, so the gate
 # adds no per-issue read. §14: the helper reads the in-flight set at most once
 # per poller process (one open-pulls read, plus one ai:implementing issues
-# read when the pulls alone are under the cap); every read fails open.
+# read when the pulls alone are under the cap, plus one GraphQL call for the
+# held queue and release-blocker dependencies); every read fails open.
+# Issue #11006: on a hold the gate posts the existing
+# `<!-- ai:pipeline-wip-cap-hold:v1 -->` comment once per plan (deduplicated
+# against comments_json, the comments the caller already has, so no extra
+# read), so poller-held issues get a hold time in the FIFO queue the helper
+# releases oldest first. With a fifth argument `defer` the gate posts nothing:
+# _plan_auto_approval_gate posts the marker itself, only once every later gate
+# would approve, so a plan a human gate holds never takes a queue place.
 # Returns 0 to allow, 1 to hold (after logging).
 _plan_wip_cap_gate()
 {
   local issue_num="$1"
   local details_map_json="${2:-}"
   local wcg_phase="${3:-}"
+  local wcg_comments_json="${4:-}"
+  local wcg_defer_comment="${5:-}"
   local wcg_labels_json="[]"
   local wcg_body=""
 
@@ -24663,6 +24673,9 @@ _plan_wip_cap_gate()
   if pipeline_wip_cap_hold_check "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_labels_json}" "${wcg_body}" false; then
     echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=pipeline_wip_cap outcome=hold issue=${issue_num} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0}"
     echo "STALL_SKIP issue=${issue_num} reason=pipeline_wip_cap_hold phase=${wcg_phase:-unknown} action=none"
+    if [ "${wcg_defer_comment}" != "defer" ] && declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
+      pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_comments_json}" || true
+    fi
     return 1
   fi
   return 0
@@ -24721,6 +24734,7 @@ _plan_auto_approval_gate()
   local gate_replan_landed="false"
   local gate_dsg_file=""
   local gate_dsg_reason=""
+  local gate_wip_hold="false"
 
   # Issue #9766: red-base hold first; a hold is not a recovery attempt.
   # Fail open (no hold) when the red-base gate is not defined in this shell,
@@ -24730,11 +24744,24 @@ _plan_auto_approval_gate()
   if ! _plan_red_base_gate "${issue_num}" "${details_map_json}" "${integration_branch}" "${phase}"; then
     return 1
   fi
-  # Work-in-progress cap: held before any issue-body write or comment, and
+  # Work-in-progress cap: decided before any issue-body write or comment, and
   # not a recovery attempt. Fails open like the red-base gate.
+  # The fallback stub accepts (and ignores) the optional arguments.
+  # Issue #11006 review: a cap hold still runs the read-only later gates (plan
+  # comment, heal counterfactual, automation-path guard; no GitHub call), with
+  # every body write and hold notice skipped, and posts the FIFO hold marker
+  # only when they would approve. A plan a human gate holds never gets a queue
+  # place it could not use, so it cannot keep fresh plans at queue_waiting.
   declare -F _plan_wip_cap_gate >/dev/null 2>&1 || _plan_wip_cap_gate() { return 0; }
-  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}"; then
-    return 1
+  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}" "${comments_json}" defer; then
+    gate_wip_hold="true"
+    # Issue #11006 review: a plan already marked (trusted marker newer than
+    # the newest plan comment in comments_json) keeps its queue place and the
+    # later gates cannot change the outcome, so skip them on every later tick.
+    if declare -F pipeline_wip_cap_hold_marked >/dev/null 2>&1 \
+      && pipeline_wip_cap_hold_marked "${comments_json}"; then
+      return 1
+    fi
   fi
 
   guard_py="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/files_touched_scope_guard.py"
@@ -24816,7 +24843,8 @@ _plan_auto_approval_gate()
         # and the write is skipped when the body changed since, so a newer
         # edit is never overwritten. This runs at most once per issue: the
         # written block makes later ticks take the ordinary exact grant.
-        if [ "${gate_decision}" = "approve" ] && printf '%s' "${gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
+        if [ "${gate_wip_hold}" != "true" ] && [ "${gate_decision}" = "approve" ] \
+          && printf '%s' "${gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
           gate_fresh_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_gate_fresh.XXXXXX" 2>/dev/null || true)"
           gate_decision="hold"
           if [ -z "${gate_fresh_file}" ] || [ ! -s "${gate_grant_body_file}" ]; then
@@ -24865,6 +24893,19 @@ _plan_auto_approval_gate()
     fi
   fi
   rm -f "${gate_plan_file}" "${gate_meta_file}" "${gate_grant_body_file}" "${gate_fresh_file}" "${gate_dsg_file}" 2>/dev/null || true
+  if [ "${gate_wip_hold}" = "true" ]; then
+    # _plan_wip_cap_gate already logged the cap hold and STALL_SKIP. No grant
+    # write, no other hold notice, no recovery attempt; the marker is posted
+    # (once per plan) only for a plan every later gate would approve.
+    # Only ai:awaiting-approval issues are marked: the FIFO queue
+    # (_pipeline_wip_cap_load_queue) lists only that label, so a marker on an
+    # issue in another phase (a stall-judge choice) would never be queued.
+    if [ "${gate_decision}" = "approve" ] && [ "${phase}" = "ai:awaiting-approval" ] \
+      && declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
+      pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}" "${issue_num}" "${comments_json}" || true
+    fi
+    return 1
+  fi
   if [ "${gate_decision}" = "approve" ] && [ -n "${HEAL_TEST_ONLY_GATE_MARKER:-}" ]; then
     # Issue #8809: the test-only approval marker binds implement to the
     # plan's paths, so it is posted before any /approved (all four callers
