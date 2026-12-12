@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11196,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11196\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11199\",\"pr_number\":11199,\"branch\":\"ai/issue-11196\",\"run_id\":\"48972020751\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48972020751\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/11196-poll-fast-fail-to-system-python.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "586f16d2dc021fab8161a8cee49e5e41d202179a9051efcde507739160442384",
+  "lineage": {
+    "issue_number": 11196,
+    "parent_ids": [],
+    "pr_number": 11199,
+    "run_id": "48972020751",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48972020751",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11199"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261212124042_85d8d7483c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11196,
+    "level": "run",
+    "pr_number": 11199,
+    "run_id": "48972020751"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11196: https://github.com/shubhodeep1/coding-workflows/pull/11199",
+  "timestamps": {
+    "created_at": "2026-12-12T12:40:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
