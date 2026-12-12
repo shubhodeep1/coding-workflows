@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:32357-32363 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The kill-switch branch comment in run_pipeline_watchdog says unblock_judge.yml does not forward the watchdog switch to the judge, but this PR now forwards PIPELINE_WATCHDOG_ENABLED, PIPELINE_WATCHDOG_DRY_RUN and PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS.\n  WHY: Runtime behaviour is unchanged, but the stale comment misleads maintainers about how the judge handles PIPELINE_WATCHDOG_ENABLED=false. All three reviewers rated it NIT, so I mapped it to low with no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:32357-32363 | severity=NIT | confidence=5\n  PROBLEM: The comment \"(unblock_judge.yml does not forward the switch to the judge itself)\" is out of date. This PR edits unblock_judge.yml to forward PIPELINE_WATCHDOG_ENABLED, PIPELINE_WATCHDOG_DRY_RUN and PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS to scripts/unblock_judge.sh.\n  WHY: Runtime behaviour does not change. A maintainer would conclude the judge ignores PIPELINE_WATCHDOG_ENABLED=false, but the judge now rejects routing markers with op=watchdog_marker outcome=rejected reason=watchdog_disabled. The reviewer suggested the wording \"(unblock_judge.yml also forwards the switch, so the judge rejects watchdog markers while this is off)\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:32358-32360 | severity=NIT | confidence=5\n  PROBLEM: The comment says unblock_judge.yml does not forward the watchdog switch to the judge, but .github/workflows/unblock_judge.yml:227-229 now forwards all three watchdog variables.\n  WHY: The code behavior is unaffected, but the stale comment misleads maintainers diagnosing watchdog-marker handling when the switch is disabled.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:32358-32360 | severity=NIT | confidence=5\n  PROBLEM: The comment \"(unblock_judge.yml does not forward the switch to the judge itself)\" is now false. This PR adds forwarding of PIPELINE_WATCHDOG_ENABLED, PIPELINE_WATCHDOG_DRY_RUN and PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS in .github/workflows/unblock_judge.yml (lines 225-229).\n  WHY: There is no runtime failure. A maintainer would wrongly conclude the judge ignores PIPELINE_WATCHDOG_ENABLED=false, but the judge now rejects routing markers with op=watchdog_marker outcome=rejected reason=watchdog_disabled based on the forwarded value. The comment is in a file the PR already touches.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eea4439829fda0461e9445cb411069d655072dd2b66f54741df1dc513b82a1e1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11205,
+    "run_id": "48999295217",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48999295217",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212165532_81ff56b3dc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11205,
+    "run_id": "48999295217"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T16:55:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
