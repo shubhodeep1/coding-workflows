@@ -8,7 +8,7 @@
   "run_attempt": 1,
   "run_id": "48971133075",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-12T11:56:05Z",
+  "status": "completed",
+  "timestamp": "2026-12-12T12:03:58Z",
   "workflow": "plan"
 }
