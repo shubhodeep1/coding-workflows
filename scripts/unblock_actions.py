@@ -2229,7 +2229,13 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 		# file change, so only the operator handoff is recorded; no fix-up issue
 		# or request comment is filed, and the item stays blocked.
 		print(f"UNBLOCK_OPERATOR_HANDOFF item={item} reason=no_code_change", file=sys.stderr)
-		handoff_steps_text = _one_line(verdict.get("operator_instructions") or verdict.get("instructions") or "")
+		# The operator steps are the whole handoff here (no fix-up issue carries
+		# them), so they keep the ledger's 1200-character cap (MAX_TEXT in
+		# scripts/unblock_ledger.py, which also strips comment delimiters)
+		# instead of the 300-character MAX_COMMAND_TEXT cut of _one_line.
+		handoff_steps_text = " ".join(str(verdict.get("operator_instructions") or "").split())[
+			:DESCOPE_FOLLOWUP_TEXT_MAX
+		] or _one_line(verdict.get("instructions") or "")
 		ops.append(
 			{
 				"op": "operator_step",

@@ -1428,6 +1428,18 @@ def test_operator_step_no_code_change_files_no_fixup(capsys: pytest.CaptureFixtu
 		captured = capsys.readouterr()
 		assert "UNBLOCK_OPERATOR_HANDOFF item=7 reason=no_code_change" in captured.err
 		assert "UNBLOCK_OPERATOR_HANDOFF" not in captured.out
+	# The steps are the whole handoff: kept up to the ledger's 1200 characters,
+	# not cut at the 300-character command limit.
+	long_steps = " ".join(f"step{n:03d}" for n in range(130))
+	assert 300 < len(long_steps) <= 1200
+	long_ops = actions.plan(
+		_verdict("operator_step", instructions="no code change", placeholder="", no_code_change=True,
+			operator_instructions=long_steps),
+		_ctx(),
+	)
+	assert long_ops[0]["steps"][0]["instructions"] == long_steps
+	assert f"> {long_steps}" in long_ops[1]["body"]
+	assert long_ops[1]["body"].splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=NO_CODE_CHANGE -->"
 
 
 def test_operator_step_no_code_change_false_keeps_fixup(capsys: pytest.CaptureFixture[str]) -> None:
