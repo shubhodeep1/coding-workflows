@@ -633,6 +633,21 @@ def test_operator_step_tick_never_ticks_a_sourced_entry_with_a_human_step(
 	assert again["ticked"] == ["pr-1"] and again["skipped"] == {"human_steps": 1, "already_done": 1}
 
 
+def test_operator_step_tick_keeps_an_entry_with_an_unparsed_unticked_row_open(
+		fake: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	# _render_ticked flips every `- [ ]` row, but the release-only rule sees only
+	# rows the step parser reads: a row it cannot read (a title broken over two
+	# lines) is a human step, so the entry is neither ticked nor observed.
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	unparsed = "\n- [ ] **Set the\nDEPLOY_TOKEN secret**"
+	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "mixed", RELEASE_STEPS, base) + unparsed)
+	_entry_comment(fake, number, 11, writer.render_entry("pr-2", "only", [], base) + unparsed)
+	result = writer.tick(REPO, stable, str(repo), BOT)
+	assert result["ticked"] == [] and result["skipped"] == {"human_steps": 2} and _posts(fake, number) == []
+	assert f"OPERATOR_STEP_TICK key=pr-1 outcome=human_steps stable={stable[:7]}" in capsys.readouterr().err
+
+
 # --- at most one persisted alert attempt per parking (stuck-states P6b) -------
 
 STAMP = "2026-10-08T00:00:00Z"
