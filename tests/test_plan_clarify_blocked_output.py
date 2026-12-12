@@ -186,6 +186,37 @@ def test_plan_prompt_blocks_work_delivered_by_an_open_pr() -> None:
 	assert "emit `PLAN_SELF_CHECK: BLOCKER: work is already on the planning ref; nothing to implement` and end with `STATUS: NOT_CLEAR`" in runner
 
 
+def test_plan_prompt_answered_no_work_decision_marker() -> None:
+	# Issue #11134: an answered "build nothing, close as not planned" decision
+	# emits one PLAN_OUTCOME line that the plan workflow verifies and closes on.
+	expected = (
+		"`PLAN_OUTCOME: not_planned question=Q<n> option=<LETTER> reason=<one line>`",
+		"`PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned`",
+		"Emit `PLAN_OUTCOME:` only once, on one line, and never for any other reason.",
+	)
+	for prompt_path in (PROMPT_PLAN, REPO_ROOT / "prompts" / "_templates" / "mode-plan.txt"):
+		plan_prompt = _read(prompt_path)
+		assert "- Answered no-work decision: when a resolved clarification answer chose an option whose effect is to build nothing and close this issue as not planned" in plan_prompt
+		for text in expected:
+			assert text in plan_prompt, (prompt_path, text)
+	runner = " ".join(_read(PLAN_RUNNER).split())
+	assert "- Answered no-work decision: when a resolved clarification answer chose an option whose effect is to build nothing and close this issue as not planned" in runner
+	for text in expected:
+		assert text in runner, text
+
+
+def test_not_planned_marker_routes_to_blocked() -> None:
+	parsed_output = _sanitize_plan_output(
+		"PLAN_OUTCOME: not_planned question=Q1 option=A reason=owner decided\n"
+		"PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned\n"
+		"STATUS: NOT_CLEAR\n"
+	)
+	assert "PLAN_OUTCOME: not_planned question=Q1 option=A" in parsed_output
+	assert _needs_clarification(parsed_output, self_check_gate_enabled=True) is False
+	assert _self_check_blocker_routes_to_blocked(parsed_output, self_check_gate_enabled=True) is True
+	assert _first_self_check_blocker_reason(parsed_output) == "answered decision is to build nothing; close as not planned"
+
+
 def test_open_pr_blocker_routes_to_blocked() -> None:
 	parsed_output = _sanitize_plan_output(
 		"Implementation Plan\n"
@@ -1232,12 +1263,17 @@ def test_route_scope_block_step_sits_before_the_handler_with_the_same_if() -> No
 	# step and the handler; the handler skips when the verify closed the issue.
 	verify = _plan_step_block("Verify nothing-to-implement block")
 	assert wf[wf.index(route) + len(route):].startswith("\n      - name: Verify nothing-to-implement block\n")
-	assert wf[wf.index(verify) + len(verify):].startswith("\n      - name: Handle blocked planning output\n")
+	# Issue #11134: "Close answered not-planned decision" sits between the
+	# verify step and the handler; the handler skips when it closed the issue.
+	not_planned = _plan_step_block("Close answered not-planned decision")
+	assert wf[wf.index(verify) + len(verify):].startswith("\n      - name: Close answered not-planned decision\n")
+	assert wf[wf.index(not_planned) + len(not_planned):].startswith("\n      - name: Handle blocked planning output\n")
 	condition = "        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true'\n"
 	assert condition in route and condition in verify
 	assert (
 		"        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true'"
-		" && steps.nothing_to_implement_verify.outputs.outcome != 'closed'\n"
+		" && steps.nothing_to_implement_verify.outputs.outcome != 'closed'"
+		" && steps.not_planned_decision.outputs.outcome != 'closed'\n"
 	) in handler
 	assert "        id: route_scope_block\n" in route
 	assert "          PLAN_SCOPE_BLOCK_ROUTING_ENABLED: ${{ vars.PLAN_SCOPE_BLOCK_ROUTING_ENABLED || 'true' }}\n" in route

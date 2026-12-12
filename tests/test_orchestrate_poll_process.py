@@ -37841,6 +37841,33 @@ def test_completion_status_two_delivered_items_warn_once_each() -> None:
 	_assert_wave_judge_ran(result)
 
 
+def test_completion_status_not_planned_decision_does_not_stall() -> None:
+	"""Issue #11134: a wave item the plan stage closed as not planned from an
+	answered no-work decision (ai:not-planned-decision) counts as finished:
+	no failed state, no CRITICAL page, and the judge is told not to re-create it."""
+	result = _run_closed_kind_poller(
+		_closed_kind_state([10]),
+		{10: "not_planned"},
+		{10: ["ai:closed", "ai:not-planned-decision"]},
+	)
+	comment = _completion_comment(result)
+	assert "<!-- status:failed -->" not in comment
+	assert "**State:** `failed`" not in comment
+	assert "Wave issues closed without merge / implementation-failed" not in comment
+	assert "**Wave issues closed as not planned by an answered decision:**" in comment
+	assert "- #10: closed (" in comment
+	assert "closed as already delivered" not in comment
+	assert _closed_without_merge_criticals(result) == []
+	assert _delivered_warnings(result) == []
+	assert result["latest_state"].get("completion_status_failure_alert_sent") is not True
+	combined = result["stdout"] + result["stderr"]
+	assert "COMPLETION_NOT_PLANNED_DECISION tracking_issue=192 items=10" in combined
+	assert "delivered-closed items could not be enumerated" not in combined
+	assert result["judge_prompt"]
+	assert "NOTE: #10 was closed as not planned by an answered no-work clarification decision" in result["judge_prompt"]
+	_assert_wave_judge_ran(result)
+
+
 # ---------------------------------------------------------------------------
 # Issue #10641: an open linked PR blocks early-phase stall recovery only while
 # it is progressing (no failed review gate, activity within

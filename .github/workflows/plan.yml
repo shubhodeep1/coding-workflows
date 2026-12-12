@@ -2770,8 +2770,205 @@ jobs:
             echo "PLAN_NOTHING_TO_IMPLEMENT issue=${ISSUE_NUMBER:-0} outcome=skipped reason=helper_absent tests=0"
           fi
 
+      # Issue #11134: a blocked plan whose planner output carries one
+      # `PLAN_OUTCOME: not_planned question=Q<n> option=<L> reason=...` line
+      # closes the issue as not planned, but only when the helper confirms it
+      # against the trusted thread (the latest /answer picked that option; an
+      # automatic answer picked the RECOMMENDED option; the option builds
+      # nothing). Anything else keeps today's blocked path. outputs: outcome
+      # (closed|skipped|failed), note.
+      - name: Close answered not-planned decision
+        id: not_planned_decision
+        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true' && steps.parse_plan.outputs.waiting != 'true' && steps.nothing_to_implement_verify.outputs.outcome != 'closed'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED: ${{ vars.PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED || 'true' }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          log() { echo "PLAN_SUPERSEDED_MERGED_PR issue=${ISSUE_NUMBER} $*"; }
+          out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+          skip() {
+            out "outcome=skipped"
+            out "note=Not-planned close skipped: $1"
+            log "outcome=plan reason=$1"
+            exit 0
+          }
+          case "$(printf '%s' "${PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off)
+              out "outcome=skipped"
+              log "outcome=plan reason=disabled"
+              exit 0
+              ;;
+          esac
+          # API-free pre-filter: only a planner output with a PLAN_OUTCOME line
+          # costs the identity read below.
+          if ! grep -qE '^[[:space:]]*PLAN_OUTCOME:' "${CODEX_OUTPUT_PARSE_FILE:-/dev/null}" 2>/dev/null; then
+            out "outcome=skipped"
+            log "outcome=plan reason=no_marker"
+            exit 0
+          fi
+          # Run only the verified support copy, never the checkout's scripts/ (#7159).
+          helper=""
+          for candidate in "$(pwd)/.codex-workflow-src/scripts/plan_superseded_merged_pr.py" \
+            "$(pwd)/.codex-workflow-src-main/scripts/plan_superseded_merged_pr.py"; do
+            if [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
+              helper="${candidate}"
+              break
+            fi
+          done
+          [ -n "${helper}" ] || skip helper_missing
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+          # §14: the "Close superseded CI-repair issue (merged PR)" step reads
+          # the same identity but does not export it, and the issue and comment
+          # files carry none. This read binds comment trust to the pipeline
+          # account; it runs only for a blocked plan with a PLAN_OUTCOME line.
+          login="$(gh_retry gh api user --jq .login 2>/dev/null || true)"
+          result_file="${RUNTIME_DIR}/plan_not_planned.json"
+          if ! python3 -I -B "${helper}" not-planned --output-file "${CODEX_OUTPUT_PARSE_FILE}" \
+            --comments-file "${ISSUE_COMMENTS_FILE}" --issue-meta-file "${ISSUE_META_FILE}" \
+            --repo "${REPO_SLUG}" --pipeline-login "${login}" --out "${result_file}"; then
+            skip classifier_failed
+          fi
+          field() {
+            python3 -I -B -c 'import json, sys; value = json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2]); sys.stdout.write("" if value is None else str(value))' "${result_file}" "$1"
+          }
+          outcome="$(field outcome 2>/dev/null)" || outcome=""
+          [ -n "${outcome}" ] || skip classifier_failed
+          if [ "${outcome}" != "not_planned" ]; then
+            skip "$(field reason | tr -cd 'a-z_' | cut -c1-60)"
+          fi
+          question="$(field question | tr -cd 'Q0-9' | cut -c1-5)"
+          option="$(field option | tr -cd 'A-Z' | cut -c1-1)"
+          source_kind="$(field answer_source | tr -cd 'a-z')"
+          marker="<!-- ai:plan-not-planned:v1 question=${question} option=${option} -->"
+          answer_id="$(field answer_id | tr -cd '0-9' | cut -c1-20)"
+          [ -n "${answer_id}" ] || skip classifier_failed
+          # sha256 of the classified answer body: an edited answer keeps its id.
+          answer_digest="$(field answer_digest | tr -cd '0-9a-f' | cut -c1-64)"
+          [ "${#answer_digest}" -eq 64 ] || skip classifier_failed
+          # Freshness (#11134 review): the classifier read the snapshot taken
+          # before planning, and a newer or edited /answer may have landed since. §14:
+          # "Fetch issue comments" is the only other comments read and it runs
+          # before the planner; this one paginated re-read runs only on the
+          # not_planned close path. A failed read closes nothing (fail closed).
+          fresh_comments="${RUNTIME_DIR}/plan_not_planned_comments.json"
+          if ! gh_retry gh api --paginate "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${fresh_comments}" 2>/dev/null; then
+            skip comments_refresh_failed
+          fi
+          # Prints "superseded" when the newest /answer is not the one the
+          # classifier used (another id, or the same id with an edited body),
+          # else "present"/"absent" for a marker the pipeline login wrote (the
+          # paginated output may hold several JSON arrays).
+          fresh_state="$(python3 -I -B -c '
+          import hashlib, json, re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          decoder, pos, comments = json.JSONDecoder(), 0, []
+          while True:
+              while pos < len(text) and text[pos].isspace():
+                  pos += 1
+              if pos >= len(text):
+                  break
+              page, pos = decoder.raw_decode(text, pos)
+              comments.extend(page if isinstance(page, list) else [])
+          comments = [c for c in comments if isinstance(c, dict)]
+          comments.sort(key=lambda c: str(c.get("created_at") or ""))
+          answers = [c for c in comments if re.match(r"(?i)\s*/answer\b", c.get("body") or "")]
+          if not answers or str(answers[-1].get("id")) != sys.argv[4] or hashlib.sha256(
+              (answers[-1].get("body") or "").encode("utf-8")).hexdigest() != sys.argv[5]:
+              print("superseded")
+          elif any((c.get("user") or {}).get("login") == sys.argv[2] and sys.argv[3] in (c.get("body") or "") for c in comments):
+              print("present")
+          else:
+              print("absent")
+          ' "${fresh_comments}" "${login}" "${marker}" "${answer_id}" "${answer_digest}" 2>/dev/null)" || fresh_state=""
+          case "${fresh_state}" in
+            present|absent) ;;
+            superseded) skip answer_superseded ;;
+            *) skip comments_refresh_failed ;;
+          esac
+          # Write order (#11134 D5): decision label, then close, then the
+          # ai:closed swap, so an open issue never carries ai:closed and a
+          # failed decision label closes nothing. The "Closed as not planned"
+          # comment goes last, so an issue left open never carries it.
+          label_state="applied"
+          close_state="done"
+          closed_label_state="applied"
+          # "present" only when the marker comment already exists; else
+          # "skipped" until the post below runs (a failed label or close).
+          comment="present"
+          [ "${fresh_state}" = "absent" ] && comment="skipped"
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh" 2>/dev/null || true
+          if type ensure_label_exists >/dev/null 2>&1; then
+            ensure_label_exists "ai:not-planned-decision" "${REPO_SLUG}" || true
+            ensure_label_exists "ai:closed" "${REPO_SLUG}" || true
+          fi
+          if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" \
+            --add-label 'ai:not-planned-decision' >/dev/null 2>&1; then
+            label_state="failed"
+            close_state="skipped"
+          elif ! gh_retry gh issue close "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --reason "not planned" >/dev/null 2>&1; then
+            close_state="failed"
+          elif ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" \
+            --add-label 'ai:closed' \
+            --remove-label 'ai:planning' \
+            --remove-label 'ai:clarification' \
+            --remove-label 'ai:awaiting-approval' \
+            --remove-label 'ai:blocked' \
+            --remove-label 'ai:waiting-on-dependency' >/dev/null 2>&1; then
+            # A failed remove also drops the bundled add; the poller needs
+            # ai:closed to count this close as finished, so add it on its own.
+            if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --add-label 'ai:closed' >/dev/null 2>&1; then
+              closed_label_state="failed"
+            fi
+            echo "::warning::Issue #${ISSUE_NUMBER} was closed as not planned, but the ai:closed label swap failed (ai:closed=${closed_label_state})."
+          fi
+          if [ "${label_state}" = "applied" ] && [ "${close_state}" = "done" ] && [ "${fresh_state}" = "absent" ]; then
+            comment_file="${RUNTIME_DIR}/plan_not_planned_comment.md"
+            field comment_body > "${comment_file}"
+            if grep -qF -- "${marker}" "${comment_file}" && \
+              gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="$(cat "${comment_file}")" >/dev/null; then
+              comment="posted"
+            else
+              comment="failed"
+              echo "::warning::Issue #${ISSUE_NUMBER} was closed as not planned, but its explanation comment could not be posted."
+            fi
+          fi
+          log "question=${question} option=${option} source=${source_kind} outcome=not_planned label=${label_state} close=${close_state} comment=${comment} closed_label=${closed_label_state}"
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" 2>/dev/null || true
+          if [ "${label_state}" = "failed" ] || [ "${close_state}" != "done" ]; then
+            out "outcome=failed"
+            out "note=Not-planned close failed: label=${label_state} close=${close_state}"
+            echo "::warning::Answered not-planned issue #${ISSUE_NUMBER} could not be closed (label=${label_state} close=${close_state})."
+            if type tg_send_tracked >/dev/null 2>&1; then
+              tg_send_tracked "${ISSUE_NUMBER}" "Answered not-planned decision for #${ISSUE_NUMBER} (${question}=${option}) could not be applied: label=${label_state} close=${close_state}."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+            fi
+            exit 0
+          fi
+          if [ -n "${PLAN_PROGRESS_COMMENT_ID:-}" ]; then
+            gh_retry gh api -X DELETE "repos/${REPO_SLUG}/issues/comments/${PLAN_PROGRESS_COMMENT_ID}" >/dev/null 2>&1 || true
+          fi
+          # The issue is closed either way, so "Handle blocked planning output"
+          # must not post on it; a missing ai:closed or comment pages a person.
+          out "outcome=closed"
+          if type tg_send_tracked >/dev/null 2>&1; then
+            if [ "${closed_label_state}" = "failed" ] || [ "${comment}" = "failed" ]; then
+              tg_send_tracked "${ISSUE_NUMBER}" "Closed #${ISSUE_NUMBER} as not planned (${question}=${option}), but ai:closed=${closed_label_state} comment=${comment}. Add ai:closed by hand if it is missing, or the orchestrator counts the item as failed."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+            else
+              tg_send_tracked "${ISSUE_NUMBER}" "Closed #${ISSUE_NUMBER} as not planned: the answered decision (${question}=${option}, ${source_kind} answer) is to build nothing." "DEBUG" || true
+            fi
+          fi
+
       - name: Handle blocked planning output
-        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true' && steps.nothing_to_implement_verify.outputs.outcome != 'closed'
+        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true' && steps.nothing_to_implement_verify.outputs.outcome != 'closed' && steps.not_planned_decision.outputs.outcome != 'closed'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -2794,6 +2991,8 @@ jobs:
           UNBLOCK_JUDGE_WAIT_ENABLED: ${{ vars.UNBLOCK_JUDGE_WAIT_ENABLED || 'true' }}
           # Issue #10015: one "Verify: ..." line from the nothing-to-implement check.
           PLAN_NOTHING_TO_IMPLEMENT_VERIFY_NOTE: ${{ steps.nothing_to_implement_verify.outputs.note }}
+          # Issue #11134: one line from the answered not-planned close step.
+          PLAN_NOT_PLANNED_DECISION_NOTE: ${{ steps.not_planned_decision.outputs.note }}
           # Issue #9534: set by the "Route planning scope block" step.
           SCOPE_ROUTED: ${{ steps.route_scope_block.outputs.scope_routed }}
           SCOPE_MARKER: ${{ steps.route_scope_block.outputs.scope_marker }}
@@ -2957,6 +3156,10 @@ jobs:
               fi
               if [ -n "${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_NOTE:-}" ]; then
                 printf '%s\n' "${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_NOTE}"
+                printf '\n'
+              fi
+              if [ -n "${PLAN_NOT_PLANNED_DECISION_NOTE:-}" ]; then
+                printf '%s\n' "${PLAN_NOT_PLANNED_DECISION_NOTE}"
                 printf '\n'
               fi
               if [ "${BLOCKED_CHECK_TRIAGE}" = "true" ]; then

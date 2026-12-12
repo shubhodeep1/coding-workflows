@@ -41527,6 +41527,8 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   # A mix keeps today's failed list (all items) and wording.
   _csc_delivered_lines=""
   _csc_delivered_nums_json='[]'
+  _csc_not_planned_lines=""
+  _csc_not_planned_nums_json='[]'
   if [ "${ANY_FAILED}" = "true" ] && [ "${ANY_FAILED_BLOCKING:-${ANY_FAILED}}" != "true" ]; then
     _csc_delivered_lines="${_csc_failed_lines}"
     _csc_delivered_lines="$(echo "${WAVE_STATUS}" | jq -r '
@@ -41535,6 +41537,18 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
         | "- #\(.github_issue // "?"): \(.status) (\(.decision_source // "unknown"))"]
       | join("\n")' 2>/dev/null || printf '%s' "${_csc_delivered_lines}")"
     _csc_delivered_nums_json="$(echo "${WAVE_STATUS}" | jq -c '[.issues[] | select(.closed_as_delivered == true) | .github_issue | select(type == "number")] | unique' 2>/dev/null || echo '[]')"
+    # Issue #11134: items the plan stage closed as not planned from an
+    # answered no-work decision (ai:not-planned-decision) get their own list.
+    _csc_not_planned_lines="$(echo "${WAVE_STATUS}" | jq -r '
+      [.issues[]
+        | select(.closed_as_not_planned_decision == true)
+        | "- #\(.github_issue // "?"): \(.status) (\(.decision_source // "unknown"))"]
+      | join("\n")' 2>/dev/null || echo "")"
+    _csc_not_planned_nums_json="$(echo "${WAVE_STATUS}" | jq -c '[.issues[] | select(.closed_as_not_planned_decision == true) | .github_issue | select(type == "number")] | unique' 2>/dev/null || echo '[]')"
+    if [ -n "${_csc_not_planned_lines}" ] && [ "${_csc_delivered_lines}" = "${_csc_failed_lines}" ]; then
+      # The delivered jq failed (it fell back to the failed list): keep that list.
+      _csc_not_planned_lines=""
+    fi
     _csc_failed_lines=""
   fi
 
@@ -41571,6 +41585,10 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   if [ -n "${_csc_delivered_lines}" ]; then
     _csc_body+=$'\n'"**Wave issues closed as already delivered:**"$'\n'"${_csc_delivered_lines}"$'\n'
     _csc_body+=$'\n'"These were closed as completed with \`ai:closed\` and no failure label; the project judge decides whether the project can complete."$'\n'
+  fi
+  if [ -n "${_csc_not_planned_lines}" ]; then
+    _csc_body+=$'\n'"**Wave issues closed as not planned by an answered decision:**"$'\n'"${_csc_not_planned_lines}"$'\n'
+    _csc_body+=$'\n'"These were closed by the plan stage from an answered no-work decision (\`ai:not-planned-decision\`) and count as finished."$'\n'
   fi
   if [ -n "${_csc_skipped_lines}" ]; then
     _csc_body+=$'\n'"**Wave issues skipped:**"$'\n'"${_csc_skipped_lines}"$'\n'
@@ -41612,6 +41630,11 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     [ -n "${_csc_delivered_alerted_json}" ] || _csc_delivered_alerted_json='[]'
     _csc_delivered_new_json="$(jq -cn --argjson cur "${_csc_delivered_nums_json:-[]}" --argjson seen "${_csc_delivered_alerted_json}" '$cur - $seen' 2>/dev/null || echo '[]')"
     _csc_delivered_csv="$(printf '%s' "${_csc_delivered_nums_json:-[]}" | jq -r 'map(tostring) | join(",")' 2>/dev/null || echo "")"
+    # Issue #11134: answered no-work decision closes are logged, never alerted.
+    _csc_not_planned_csv="$(printf '%s' "${_csc_not_planned_nums_json:-[]}" | jq -r 'map(tostring) | join(",")' 2>/dev/null || echo "")"
+    if [ -n "${_csc_not_planned_csv}" ]; then
+      echo "COMPLETION_NOT_PLANNED_DECISION tracking_issue=${TRACKING_NUM:-?} items=${_csc_not_planned_csv}"
+    fi
     if [ "$(printf '%s' "${_csc_delivered_new_json}" | jq -r 'length' 2>/dev/null || echo 0)" -gt 0 ]; then
       # One WARNING per project and item (issue #10059 Goals); the dedupe
       # array below still records every newly alerted item in one write.
@@ -41632,17 +41655,20 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
       fi
     elif [ -n "${_csc_delivered_csv}" ]; then
       echo "COMPLETION_DELIVERED_CLOSED tracking_issue=${TRACKING_NUM:-?} items=${_csc_delivered_csv} alert=already_sent"
+    elif [ -n "${_csc_not_planned_csv}" ]; then
+      # Issue #11134: only answered no-work decision closes; no alert needed.
+      :
     else
       # No delivered item could be listed (e.g. jq failed); no alert went out.
       echo "::warning::[completion-status] delivered-closed items could not be enumerated for issue #${TRACKING_NUM:-?}; no warning sent."
       echo "COMPLETION_DELIVERED_CLOSED tracking_issue=${TRACKING_NUM:-?} items= alert=none"
     fi
-    unset _csc_delivered_alerted_json _csc_delivered_new_json _csc_delivered_new_refs _csc_delivered_csv
+    unset _csc_delivered_alerted_json _csc_delivered_new_json _csc_delivered_new_refs _csc_delivered_csv _csc_not_planned_csv
   fi
 
   unset _completion_status_text _csc_integration_ahead_by _csc_integration_contained
   unset _csc_total_waves _csc_current_wave _csc_pending_lines _csc_failed_lines _csc_skipped_lines _csc_body _csc_validation_recovery_count _csc_effective_threshold
-  unset _csc_delivered_lines _csc_delivered_nums_json
+  unset _csc_delivered_lines _csc_delivered_nums_json _csc_not_planned_lines _csc_not_planned_nums_json
 
   # Persist reconciled status decisions every cycle (not only narrow branches).
   RECONCILE_STATE_CHANGED=false
@@ -45030,6 +45056,13 @@ ${PR_DIFF}
     fi
     if [ "${ANY_FAILED}" = "true" ]; then
       echo "WARNING: Some issues in this wave were closed without merge."
+      # Issue #11134: name the items the plan stage closed from an answered
+      # no-work decision, so the judge does not re-create declined work.
+      while IFS= read -r _judge_not_planned_item; do
+        [[ "${_judge_not_planned_item}" =~ ^[0-9]+$ ]] || continue
+        echo "NOTE: #${_judge_not_planned_item} was closed as not planned by an answered no-work clarification decision (ai:not-planned-decision); treat it as finished and do not re-create it."
+      done < <(echo "${WAVE_STATUS}" | jq -r '.issues[]? | select(.closed_as_not_planned_decision == true) | .github_issue | select(type == "number") | tostring' 2>/dev/null || true)
+      unset _judge_not_planned_item
     fi
     if [ "${INVOKE_JUDGE_FOR_STUCK}" = "true" ] && [ -z "${PERSIST_ORCH_WAVE_CHECK_BLOCK:-}" ]; then
       echo

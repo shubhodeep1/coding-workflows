@@ -636,7 +636,9 @@ class PlanWorkflowWiringTests(unittest.TestCase):
 	def test_verify_step_wiring(self) -> None:
 		names = [step.get("name") for step in _steps()]
 		self.assertLess(names.index("Validate done-check (acceptance)"), names.index(VERIFY_STEP))
-		self.assertEqual(names.index(VERIFY_STEP) + 1, names.index(BLOCKED_STEP))
+		# Issue #11134: the answered not-planned close step sits between them.
+		self.assertEqual(names.index(VERIFY_STEP) + 1, names.index("Close answered not-planned decision"))
+		self.assertEqual(names.index(VERIFY_STEP) + 2, names.index(BLOCKED_STEP))
 		step = _step(VERIFY_STEP)
 		self.assertEqual(step["id"], "nothing_to_implement_verify")
 		self.assertEqual(step["if"], "env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true'")
