@@ -4220,8 +4220,8 @@ _pr_probe_repo_init()
 		return 1
 	fi
 	if ! probe_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/${probe_prefix}.XXXXXX" 2>/dev/null)" \
-		|| ! git init -q --bare "${probe_dir}" >/dev/null 2>&1 \
-		|| ! git --git-dir="${probe_dir}" remote add origin "${server%/}/${probe_repo}.git" >/dev/null 2>&1; then
+		|| ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git init -q --bare "${probe_dir}" >/dev/null 2>&1 \
+		|| ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git --git-dir="${probe_dir}" remote add origin "${server%/}/${probe_repo}.git" >/dev/null 2>&1; then
 		[ -n "${probe_dir:-}" ] && rm -rf -- "${probe_dir}"
 		_pr_probe_repo_log "${probe_log} outcome=unavailable reason=init_failed"
 		return 1
@@ -5514,15 +5514,19 @@ _claude_live_copy_hold_eval()
 	# probe_init_failed names its failing stage, exit code and error text
 	# (CLAUDE_LIVE_COPY_HOLD_PROBE_*; _claude_live_copy_premerge_hold prints
 	# them). None of the three commands takes a token.
+	# The review job exports GIT_DIR and GIT_WORK_TREE (step
+	# "Activate workspace shell context"), and `git init --bare` refuses
+	# GIT_WORK_TREE without GIT_DIR, so both init steps run with the git
+	# repository variables removed (as the helper call below does).
 	local ce_init_out="" ce_init_rc=0 ce_init_stage=""
 	ce_init_out="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-hold.XXXXXX" 2>&1)" || ce_init_rc=$?
 	if [ "${ce_init_rc}" -eq 0 ] && [ -n "${ce_init_out}" ] && [ -d "${ce_init_out}" ]; then
 		ce_dir="${ce_init_out}"
-		ce_init_out="$(git init -q --bare "${ce_dir}" 2>&1 >/dev/null)" || ce_init_rc=$?
+		ce_init_out="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git init -q --bare "${ce_dir}" 2>&1 >/dev/null)" || ce_init_rc=$?
 		if [ "${ce_init_rc}" -ne 0 ]; then
 			ce_init_stage="init"
 		else
-			ce_init_out="$(git --git-dir="${ce_dir}" remote add origin "${ce_server%/}/${ce_repo}.git" 2>&1 >/dev/null)" || ce_init_rc=$?
+			ce_init_out="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git --git-dir="${ce_dir}" remote add origin "${ce_server%/}/${ce_repo}.git" 2>&1 >/dev/null)" || ce_init_rc=$?
 			[ "${ce_init_rc}" -eq 0 ] || ce_init_stage="remote_add"
 		fi
 	else
