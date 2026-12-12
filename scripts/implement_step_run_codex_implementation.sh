@@ -1094,8 +1094,10 @@ RETRY_EOF
     # verdict cannot tell an oversized starting prompt from a context
     # overflow later in the session, so it is terminal only when the run
     # left no substantive edits (those go through the partial-work salvage
-    # below) and did not resume the previous attempt's session (that
-    # session is now dropped, so the next attempt starts fresh).
+    # below) and did not resume the previous attempt's session while
+    # another attempt remains (that session is now dropped, so the next
+    # attempt starts fresh; on the last attempt it is terminal and logged
+    # with resumed_session=true).
     implement_prompt_too_long_terminal=true
     implement_prompt_too_long_delta="$(git status --porcelain -uall | filter_runtime_status_noise | grep -vxFf "${CODEX_PRE_BASELINE}" || true)"
     if delta_is_substantive "${implement_prompt_too_long_delta}"; then
@@ -1120,8 +1122,18 @@ RETRY_EOF
     if [[ "${implement_prompt_too_long_line}" =~ \ limit=([0-9]{1,12})$ ]]; then
       implement_prompt_too_long_limit="${BASH_REMATCH[1]}"
     fi
-    echo "IMPLEMENT_PROMPT_TOO_LONG source=engine tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit} bytes=${implement_prompt_assembled_bytes}"
-    echo "::error::${implement_engine_name} implement attempt ${attempt}: the prompt is too long for the model (tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit}); retrying the same prompt cannot succeed."
+    # A resumed session overflowed with context it built up, not the base
+    # prompt (which passed the cap), so name that instead.
+    implement_prompt_too_long_resumed=false
+    if [ "${attempt}" -gt 1 ] && [ "${implement_prev_attempt_rc}" -eq 0 ] && [ "${HEAL_ROUTE:-false}" != true ]; then
+      implement_prompt_too_long_resumed=true
+    fi
+    echo "IMPLEMENT_PROMPT_TOO_LONG source=engine tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit} bytes=${implement_prompt_assembled_bytes} resumed_session=${implement_prompt_too_long_resumed}"
+    if [ "${implement_prompt_too_long_resumed}" = true ]; then
+      echo "::error::${implement_engine_name} implement attempt ${attempt}: the context overflowed in a resumed session on the last attempt (tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit}); the base prompt passed IMPLEMENT_PROMPT_MAX_BYTES, so a fresh re-run may succeed."
+    else
+      echo "::error::${implement_engine_name} implement attempt ${attempt}: the prompt is too long for the model (tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit}); retrying the same prompt cannot succeed."
+    fi
     printf 'tokens=%s limit=%s\n' "${implement_prompt_too_long_tokens}" "${implement_prompt_too_long_limit}" > "${implement_prompt_too_long_flag}"
     emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
     break
@@ -1459,6 +1471,9 @@ if [ "${implement_succeeded}" != "true" ]; then
   elif [ -f "${implement_prompt_too_long_flag}" ]; then
     implement_prompt_too_long_detail="$(head -c 200 "${implement_prompt_too_long_flag}" 2>/dev/null | head -n 1 | tr -cd 'a-z0-9= ' || true)"
     diag_reason="${implement_engine_name} bailed: the prompt is too long for the model (${implement_prompt_too_long_detail:-tokens=unknown limit=unknown}, prompt ${implement_prompt_assembled_bytes} bytes, IMPLEMENT_PROMPT_MAX_BYTES ${IMPLEMENT_PROMPT_MAX_BYTES}); retrying the same prompt cannot succeed"
+    if [ "${implement_prompt_too_long_resumed:-false}" = true ]; then
+      diag_reason="${implement_engine_name} bailed on the last attempt: the context overflowed in a resumed session (${implement_prompt_too_long_detail:-tokens=unknown limit=unknown}; the base prompt of ${implement_prompt_assembled_bytes} bytes passed IMPLEMENT_PROMPT_MAX_BYTES ${IMPLEMENT_PROMPT_MAX_BYTES}); a fresh re-run may succeed"
+    fi
   elif [ -f "${RUNTIME_DIR}/codex_stuck_in_exploration.flag" ]; then
     diag_reason="${implement_engine_name} bailed: ${empty_streak} consecutive attempts with no actionable output (empty-output and/or announced-edit-without-changes — agent loop stuck in exploration)"
   fi
