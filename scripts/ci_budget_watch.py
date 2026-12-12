@@ -330,6 +330,15 @@ def _escape_command_data(text: str) -> str:
 	return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def _escape_log_quoted_value(text: str) -> str:
+	"""Escape a value logged inside `key="..."` so a `"` cannot end the field (#11144).
+
+	`%` is encoded first (by `_escape_command_data`), so a literal `%22` in the
+	value becomes `%2522` and the encoding stays reversible.
+	"""
+	return _escape_command_data(text).replace('"', "%22")
+
+
 def _md_table_cell(text: Any) -> str:
 	"""Make a job or step name safe inside a markdown table cell (#10433).
 
@@ -1026,7 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
 		try:
 			jobs = _gh([f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?per_page=100"]).get("jobs", [])
 		except Exception as exc:  # noqa: BLE001 - fail-open by contract
-			print(f"::warning::ci_budget_watch: could not read this run's jobs ({exc}); job durations not checked.")
+			print(f"::warning::ci_budget_watch: could not read this run's jobs ({_escape_command_data(str(exc))}); job durations not checked.")
 		if jobs is not None:
 			# Separate from the jobs read so a missing PyYAML or a malformed
 			# ci.yml is not reported as an API failure.
@@ -1037,7 +1046,7 @@ def main(argv: list[str] | None = None) -> int:
 				_attach_planning_figures(ci_duration_findings, jobs, ci_job_timeouts)
 				findings += ci_duration_findings
 			except Exception as exc:  # noqa: BLE001 - fail-open by contract
-				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({exc}); job durations not checked.")
+				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({_escape_command_data(str(exc))}); job durations not checked.")
 	if args.repo:
 		# Independent of --run-id: the latest completed release-gate run.
 		findings += gate_job_findings(args.repo, root, ratio)
@@ -1054,7 +1063,7 @@ def main(argv: list[str] | None = None) -> int:
 	try:
 		open_issues = _gh([f"repos/{args.repo}/issues?state=open&labels={LABEL}&per_page=100"]) or []
 	except Exception as exc:  # noqa: BLE001
-		print(f"::warning::ci_budget_watch: could not list open {LABEL} issues ({exc}); not opening any.")
+		print(f"::warning::ci_budget_watch: could not list open {LABEL} issues ({_escape_command_data(str(exc))}); not opening any.")
 		return 0
 	existing = "\n".join(str(issue.get("body") or "") for issue in open_issues)
 	if any(marker(f["kind"], f["subject"]) not in existing for f in findings):
@@ -1066,12 +1075,12 @@ def main(argv: list[str] | None = None) -> int:
 			print(f"CI_BUDGET_LABEL name={LABEL} action=created")
 		except Exception as exc:  # noqa: BLE001 - fail-open; 422 means it exists
 			if "already_exists" not in str(exc) and "422" not in str(exc):
-				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({exc}).")
+				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({_escape_command_data(str(exc))}).")
 	# Read at most once, and only when a finding has no open issue.
 	closed_issues: list[Any] | None = None
 	for f in findings:
 		if marker(f["kind"], f["subject"]) in existing:
-			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=exists")
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
 			continue
 		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
 		# above the 430,000-byte test ceiling, so holding one back would let
@@ -1081,7 +1090,7 @@ def main(argv: list[str] | None = None) -> int:
 				try:
 					closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
 				except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
-					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({exc}); re-file cooldown not applied.")
+					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied.")
 					closed_issues = []
 			cooldown_now = datetime.now(timezone.utc)
 			cooldown_closed = closed_issues if isinstance(closed_issues, list) else []
@@ -1091,9 +1100,9 @@ def main(argv: list[str] | None = None) -> int:
 				# hold this leg back (#11121).
 				other_leg_issue = cooldown_other_leg(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
 				if other_leg_issue is None:
-					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=cooldown closed_issue={recent} cooldown_days={cooldown_days} urgent_ratio={urgent_ratio}")
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown closed_issue={recent} cooldown_days={cooldown_days} urgent_ratio={urgent_ratio}")
 					continue
-				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=cooldown_bypass reason=other_leg closed_issue={other_leg_issue} job=\"{_escape_command_data(str(f.get('job')))}\"")
+				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown_bypass reason=other_leg closed_issue={other_leg_issue} job=\"{_escape_log_quoted_value(str(f.get('job')))}\"")
 		try:
 			# GitHub starts no workflow for an issue opened with the job token,
 			# so the create uses CI_BUDGET_ISSUE_TOKEN (a user PAT) when set,
@@ -1103,12 +1112,12 @@ def main(argv: list[str] | None = None) -> int:
 				data={"title": issue_title(f), "body": issue_body(f, run_url), "labels": [LABEL]},
 				token=os.environ.get("CI_BUDGET_ISSUE_TOKEN", ""),
 			)
-			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=opened number={created.get('number')}")
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=opened number={created.get('number')}")
 			# Matrix jobs share a base-name subject, so later findings with the
 			# same marker in this run must see the issue just opened.
 			existing += "\n" + marker(f["kind"], f["subject"])
 		except Exception as exc:  # noqa: BLE001
-			print(f"::warning::ci_budget_watch: could not open the {f['kind']} issue for {f['subject']} ({exc}).")
+			print(f"::warning::ci_budget_watch: could not open the {f['kind']} issue for {_escape_command_data(str(f['subject']))} ({_escape_command_data(str(exc))}).")
 	return 0
 
 

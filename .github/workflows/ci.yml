@@ -3196,7 +3196,23 @@ jobs:
     # (48710358399) and 21m01s (48696137490) on main, 9-11 minutes of it in
     # part 1; PR #10808's final CI run 48740129328 ran its shard for 906s and
     # was cancelled at the 30-minute limit inside part 1. Leg 28 took 11-12
-    # minutes in run 48736637967; leg 5's main-branch time was not read.
+    # minutes in run 48736637967. No main run after #11127 had finished when
+    # #11144 was planned, so legs 28 and 5 have not yet been measured with
+    # their part. budget-watch (scripts/ci_budget_watch.py) times both only
+    # on main runs where this job runs: scheduled runs, pushes where
+    # tests-main-delta sets full_required, and pushes with
+    # MAIN_PUSH_DELTA_CI_ENABLED=false; on other main pushes the legs are
+    # skipped and not timed. A leg at 22m30s (0.75 of 30 minutes) always
+    # logs a ::warning::CI_BUDGET line. It opens an ai:ci-budget issue for
+    # that leg, even while another leg's issue is in its re-file cooldown
+    # (#11121), but not while any tests-system-python issue is open (all
+    # legs share the base-name marker; logged action=exists), and not below
+    # 27 minutes (0.9) within 7 days of that same leg's closed issue
+    # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
+    # is the trigger to move single modules between the promote-cycle parts, or
+    # to move a part to another measured leg under the #10432, #10628,
+    # #10662, #10703 and #10956 per-leg caps. Leg 14 stays the validation
+    # self-test leg, and no part goes on leg 25.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5547,9 +5563,12 @@ jobs:
       # 28; "Promote cycle unit tests (moved part 3)" below runs the other two
       # (88) on leg 5. Each half is projected at about 4.5-5.6 minutes, so
       # leg 28 at about 16.5-17.5 minutes and leg 25 at about 11-14 minutes.
-      # Leg 5's main-branch time was not read; it carries only two light
-      # #10432 steps, and since #11121 budget-watch files an issue for it
-      # even while another leg's issue is in its re-file cooldown.
+      # #11144: these projections are not yet measured on main. Leg 5
+      # carries only two light #10432 steps. budget-watch times legs 28 and 5
+      # on the main runs where this job is not skipped and warns at 22m30s;
+      # that warning or its ai:ci-budget issue is the trigger to rebalance.
+      # The job header comment lists when the job is skipped and when the
+      # issue is held back (an open issue for any leg, same-leg cooldown).
       - name: Promote cycle unit tests (moved part 1)
         if: strategy.job-index == 28
         run: |
@@ -5711,6 +5730,10 @@ jobs:
       # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
       # steps, the #10662 cap; leg 14 is the validation self-test leg. The body
       # is part 2's body with its own module list, /tmp stem and "part 3" label.
+      # #11144: leg 5 with this step has not yet been measured on main;
+      # budget-watch warns at 22m30s for leg 5 when this job runs, and that
+      # warning or its ai:ci-budget issue (held back in the cases the job
+      # header comment lists) is the trigger to move a module or this part.
       - name: Promote cycle unit tests (moved part 3)
         if: strategy.job-index == 5
         run: |
