@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11181,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11181\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11187\",\"pr_number\":11187,\"branch\":\"ai/issue-11181\",\"run_id\":\"48937802153\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48937802153\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/11181-orchestrate-poll-group-two-steps.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "4359736c5796db59a581630461b310660367ffa283103fb1ed4985bd6d5ee71a",
+  "lineage": {
+    "issue_number": 11181,
+    "parent_ids": [],
+    "pr_number": 11187,
+    "run_id": "48937802153",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48937802153",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11187"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261212061952_0164122113",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11181,
+    "level": "run",
+    "pr_number": 11187,
+    "run_id": "48937802153"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11181: https://github.com/shubhodeep1/coding-workflows/pull/11187",
+  "timestamps": {
+    "created_at": "2026-12-12T06:19:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
