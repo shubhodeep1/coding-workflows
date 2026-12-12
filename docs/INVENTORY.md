@@ -430,7 +430,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/templates/slot_manifest.schema.json` — Template asset for slot_manifest.schema.json.
 - `scripts/templates/tg_group_pool_common.md` — Shared prompt of `tg_group_pool.yml`: untrusted-data rules, the bridge request protocol and the proposals output rules.
 - `scripts/templates/tg_group_pool_daily.md` — Daily cadence prompt of `tg_group_pool.yml` (`user_profile_update`, `prize_candidates`).
-- `scripts/templates/tg_group_pool_hourly.md` — Hourly cadence prompt of `tg_group_pool.yml` (`moderation_audit`, `promo_copy`, `trivia_fact`, `activity_nudge`).
+- `scripts/templates/tg_group_pool_hourly.md` — Hourly cadence prompt of `tg_group_pool.yml` (`moderation_audit`, `trivia_fact`, `activity_nudge`).
 - `scripts/templates/tg_group_pool_weekly.md` — Weekly cadence prompt of `tg_group_pool.yml` (`ambassador_shortlist`).
 - `scripts/test_and_mark_stable_alt_model_runs.sh` — alt-model wait-timeout diagnosis and repo-wide run-list title match for the test-and-mark-stable.yml `e2e-alt-model-test` job, sourced fail-open from the job's checkout by its wait and capture steps (moved out to keep the workflow at or under the 430,000-byte headroom ceiling; Refs #10303).
 - `scripts/test_and_mark_stable_clarify_negative_wait.sh` — clarify run lookup (workflow name, issue title, event `issues`, created window) and runner-wait deadline extension for the test-and-mark-stable.yml `clarify-rejects-unsolvable-test` job, sourced fail-open from the job's checkout by its wait step (the capture step matches inline since #11059); queue time does not count against the 1500 s budget, capped by `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` (default 2700; Refs #10910).

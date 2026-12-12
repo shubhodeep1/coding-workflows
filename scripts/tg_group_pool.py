@@ -81,14 +81,17 @@ KINDS: tuple[str, ...] = (
 	"moderation_audit",
 	"activity_nudge",
 )
+# `promo_copy` stays in KINDS because KINDS mirrors the ft.games intake
+# allowlist (TG_PROPOSAL_KINDS), but no cadence produces it (issue #11180):
+# the banner-rotator routine owns the group cards and ft.games rejects the kind
+# with `handler_unavailable` (Refs shubhodeep1/tele-funtoken-msg-scoring#6092).
 CADENCE_KINDS: dict[str, tuple[str, ...]] = {
-	"hourly": ("moderation_audit", "promo_copy", "trivia_fact", "activity_nudge"),
+	"hourly": ("moderation_audit", "trivia_fact", "activity_nudge"),
 	"daily": ("user_profile_update", "prize_candidates"),
 	"weekly": ("ambassador_shortlist",),
 }
 # Keep the first N valid items of each kind, in the model's order.
 KIND_CAPS: dict[str, int] = {
-	"promo_copy": 3,
 	"trivia_fact": 5,
 	"activity_nudge": 1,
 	"prize_candidates": 10,
