@@ -2759,6 +2759,7 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           BLOCKED_REASON: ${{ steps.parse_plan.outputs.blocked_reason }}
           PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED: ${{ vars.PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED || 'true' }}
+          PLAN_NOTHING_TO_IMPLEMENT_FOLLOWUP_CLOSE_ENABLED: ${{ vars.PLAN_NOTHING_TO_IMPLEMENT_FOLLOWUP_CLOSE_ENABLED || 'true' }}
           REPOSITORY: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PYTHONDONTWRITEBYTECODE: "1"
