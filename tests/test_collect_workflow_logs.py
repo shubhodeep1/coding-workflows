@@ -4339,6 +4339,90 @@ def test_runner_wait_family_aggregate() -> None:
 	assert empty["summary"]["runner_wait_by_family"] == {}
 
 
+def _runner_slot_job(started_at, completed_at, name: str = "job") -> dict:
+	job = {"name": name, "conclusion": "success", "steps": []}
+	if started_at is not None:
+		job["started_at"] = started_at
+	if completed_at is not None:
+		job["completed_at"] = completed_at
+	return job
+
+
+def test_runner_slot_seconds_two_jobs() -> None:
+	jobs = [
+		_runner_slot_job("2026-11-28T10:00:00Z", "2026-11-28T10:00:30Z", "a"),
+		_runner_slot_job("2026-11-28T10:01:00Z", "2026-11-28T10:04:37Z", "b"),
+	]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_slot_seconds"] == 247
+	assert row["job_count"] == 2
+	assert isinstance(row["runner_slot_seconds"], int)
+	assert isinstance(row["job_count"], int)
+	assert row["duration_seconds"] == 600
+
+	clamped = collector.compute_run_metrics(
+		"owner/repo",
+		_runner_wait_run(),
+		jobs=[_runner_slot_job("2026-11-28T10:00:30Z", "2026-11-28T10:00:00Z")],
+	)
+	assert clamped["runner_slot_seconds"] == 0
+	assert clamped["job_count"] == 1
+
+
+def test_runner_slot_seconds_skips_missing_completed_at() -> None:
+	jobs = [
+		_runner_slot_job("2026-11-28T10:00:00Z", None, "in-progress"),
+		_runner_slot_job("2026-11-28T10:00:00Z", "not-a-timestamp", "garbled"),
+		_runner_slot_job(None, "2026-11-28T10:00:05Z", "never-started"),
+		_runner_slot_job("2026-11-28T10:00:00Z", "2026-11-28T10:00:12Z", "valid"),
+	]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_slot_seconds"] == 12
+	assert row["job_count"] == 1
+
+	assert collector._runner_slot_seconds_from_jobs(["not-a-dict", *jobs]) == {
+		"runner_slot_seconds": 12,
+		"job_count": 1,
+	}
+
+
+def test_runner_slot_seconds_omitted_when_no_timestamps() -> None:
+	invalid_only = [
+		_runner_slot_job("2026-11-28T10:00:00Z", None, "in-progress"),
+		_runner_slot_job("2026-11-28T10:00:00Z", "not-a-timestamp", "garbled"),
+		_runner_slot_job(None, "2026-11-28T10:00:05Z", "never-started"),
+		_runner_slot_job(None, None, "bare"),
+	]
+	assert collector._runner_slot_seconds_from_jobs(invalid_only) is None
+	row_invalid = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=invalid_only)
+	assert "runner_slot_seconds" not in row_invalid
+	assert "job_count" not in row_invalid
+
+	row_empty = collector.compute_run_metrics("owner/repo", _runner_wait_run(conclusion="success"), jobs=[])
+	assert "runner_slot_seconds" not in row_empty
+	assert "job_count" not in row_empty
+
+
+def test_runner_slots_family_aggregate() -> None:
+	runs = [
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_slot_seconds": 30, "job_count": 2},
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_slot_seconds": 217, "job_count": 3},
+		{"workflow_family": "review", "conclusion": "cancelled", "duration_seconds": 10, "runner_slot_seconds": 5, "job_count": 1},
+		{"workflow_family": "review", "conclusion": "success", "duration_seconds": 10},
+		{"workflow_family": "plan", "conclusion": "failure", "duration_seconds": 10, "runner_slot_seconds": True, "job_count": 1},
+		{"workflow_family": "plan", "conclusion": "failure", "duration_seconds": 10, "runner_slot_seconds": 9, "job_count": "2"},
+	]
+	report = collector.build_report(["owner/repo"], runs, [])
+	by_family = report["summary"]["runner_slots_by_family"]
+	assert list(by_family) == ["ci", "review"]
+	assert by_family["ci"] == {"n": 2, "slot_seconds_sum": 247, "job_count_sum": 5}
+	assert by_family["review"] == {"n": 1, "slot_seconds_sum": 5, "job_count_sum": 1}
+	# The existing runner-wait summary block is unchanged by the new one.
+	assert report["summary"]["runner_wait_by_family"] == {}
+	empty = collector.build_report(["owner/repo"], [], [])
+	assert empty["summary"]["runner_slots_by_family"] == {}
+
+
 
 def test_extract_failure_point_attributes_terminal_step_when_no_step_failed():
 	cancelled = collector.extract_failure_point(
@@ -4655,6 +4739,8 @@ def test_main_terminal_step_backfill_keeps_cached_log_fields():
 	stale_row["observed_job_conclusions"] = ["cancelled", "failure"]
 	stale_row["runner_wait_seconds_max"] = 7
 	stale_row["runner_wait_seconds_sum"] = 9
+	stale_row["runner_slot_seconds"] = 11
+	stale_row["job_count"] = 2
 
 	for jobs_result in (_TERMINAL_STEP_TEST_JOBS, RuntimeError("jobs api down")):
 		calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
@@ -4671,6 +4757,8 @@ def test_main_terminal_step_backfill_keeps_cached_log_fields():
 				assert row["observed_job_conclusions"] == ["cancelled", "failure"]
 				assert row["runner_wait_seconds_max"] == 7
 				assert row["runner_wait_seconds_sum"] == 9
+				assert row["runner_slot_seconds"] == 11
+				assert row["job_count"] == 2
 
 	# Untrusted live runs still have the carried log data stripped.
 	fork_run = _terminal_step_test_run(705, event="pull_request")

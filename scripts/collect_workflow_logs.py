@@ -1050,6 +1050,41 @@ def _runner_wait_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int] | None:
     }
 
 
+def _runner_slot_seconds_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int] | None:
+    """Runner slot occupancy per run (sum of completed_at - started_at over jobs).
+
+    Additive (workflow-optimization-2026-12-11, S1): reads only the jobs
+    payload the collector already fetched, so no new GitHub API call. Each
+    job's slot time is clamped at 0; a job with a missing or unparsable
+    ``started_at`` or ``completed_at`` is skipped. ``job_count`` counts only
+    the jobs that contributed. Returns None when no job yields a value, so the
+    caller omits both fields (fail open). The collector fetches the jobs
+    payload only for failed and cancelled runs, so the value covers those
+    runs only.
+    """
+    slots: list[int] = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        raw_started = job.get("started_at")
+        raw_completed = job.get("completed_at")
+        if not isinstance(raw_started, str) or not raw_started.strip():
+            continue
+        if not isinstance(raw_completed, str) or not raw_completed.strip():
+            continue
+        started = _parse_iso8601(raw_started)
+        completed = _parse_iso8601(raw_completed)
+        if started is None or completed is None:
+            continue
+        slots.append(max(0, int((completed - started).total_seconds())))
+    if not slots:
+        return None
+    return {
+        "runner_slot_seconds": sum(slots),
+        "job_count": len(slots),
+    }
+
+
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     normalized_conclusion = str(run.get("conclusion") or "").lower()
     if run.get("jobs_fetch_status") not in {"success", "failure", "not_required", "cached"}:
@@ -1534,6 +1569,11 @@ def compute_run_metrics(
     runner_wait = _runner_wait_from_jobs(jobs)
     if runner_wait is not None:
         row.update(runner_wait)
+    # Additive: runner slot occupancy (job run time) from the same jobs
+    # payload; omitted entirely when no job carries usable timestamps.
+    runner_slots = _runner_slot_seconds_from_jobs(jobs)
+    if runner_slots is not None:
+        row.update(runner_slots)
     if diagnostic_failure_reason is not None:
         _set_diagnostic_failure_reason(row, "jobs", diagnostic_failure_reason)
     row["event"] = run.get("event")
@@ -1594,6 +1634,30 @@ def _runner_wait_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str,
     }
 
 
+def _runner_slots_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per-family sums of runner_slot_seconds and job_count over runs that carry both.
+
+    Rows without the fields (no jobs payload, or cached before the fields
+    existed) or with a non-int, bool or negative value are left out; families
+    with no qualifying run are omitted. The jobs payload is fetched only for
+    failed and cancelled runs, so these sums describe those runs only.
+    """
+    by_family: dict[str, dict[str, int]] = {}
+    for item in runs:
+        slot_value = item.get("runner_slot_seconds")
+        count_value = item.get("job_count")
+        if isinstance(slot_value, bool) or not isinstance(slot_value, int) or slot_value < 0:
+            continue
+        if isinstance(count_value, bool) or not isinstance(count_value, int) or count_value < 0:
+            continue
+        family = str(item.get("workflow_family") or "other")
+        entry = by_family.setdefault(family, {"n": 0, "slot_seconds_sum": 0, "job_count_sum": 0})
+        entry["n"] += 1
+        entry["slot_seconds_sum"] += slot_value
+        entry["job_count_sum"] += count_value
+    return {family: dict(entry) for family, entry in sorted(by_family.items())}
+
+
 def build_report(
     repositories: list[str],
     runs: list[dict[str, Any]],
@@ -1639,6 +1703,8 @@ def build_report(
             "cost_telemetry": aggregate_run_cost_telemetry(runs),
             # Additive: per-family runner queue wait (see _runner_wait_family_stats).
             "runner_wait_by_family": _runner_wait_family_stats(runs),
+            # Additive: per-family runner slot occupancy (see _runner_slots_family_stats).
+            "runner_slots_by_family": _runner_slots_family_stats(runs),
         },
         "errors": errors,
     }
@@ -3079,6 +3145,10 @@ def main(argv: list[str] | None = None) -> int:
                     cached_wait = reused_row.get(runner_wait_key)
                     if isinstance(cached_wait, int) and not isinstance(cached_wait, bool) and cached_wait >= 0:
                         row[runner_wait_key] = cached_wait
+                for runner_slot_key in ("runner_slot_seconds", "job_count"):
+                    cached_slot = reused_row.get(runner_slot_key)
+                    if isinstance(cached_slot, int) and not isinstance(cached_slot, bool) and cached_slot >= 0:
+                        row[runner_slot_key] = cached_slot
                 # Hold the version marker so a later run retries this row.
                 terminal_step_backfill_fetch_failed = True
             if needs_terminal_step_backfill and isinstance(reused_row, dict):
