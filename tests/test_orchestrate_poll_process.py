@@ -24822,6 +24822,155 @@ def test_judge_resume_ignored_for_validation_failed_project():
 	assert ls["validation_recovery_count"] == 2
 
 
+# ---------------------------------------------------------------------------
+# Issue #11212 (AUD-004, refs #11209): /judge_resume --reset-recovery also
+# resets the integration-sync lifetime counter, at most once per unblock round.
+# ---------------------------------------------------------------------------
+
+_JRISC_PIPELINE_LOGIN = "github-actions[bot]"
+
+
+def _jrisc_round_marker(round_num: int, *, login: str = _JRISC_PIPELINE_LOGIN, item: int = 192) -> dict:
+	return {
+		"body": (
+			"## Unblock judge verdict\n\nRetry with a fresh budget.\n\n"
+			f"<!-- ai:unblock:v1 item={item} stop=failed fingerprint=0123456789ab verdict=retry_budget round={round_num} -->"
+		),
+		"user": {"login": login},
+		**({} if login == _JRISC_PIPELINE_LOGIN else {"author_association": "NONE"}),
+	}
+
+
+def _jrisc_pipeline_resume(flags: str = "--reset-recovery") -> dict:
+	return {"body": f"/judge_resume {flags}".strip(), "user": {"login": _JRISC_PIPELINE_LOGIN}}
+
+
+def _run_jrisc_tick(state: dict, tracking_comments: list) -> dict:
+	return _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True, prs=_INTEGRATION_CAP_PRS,
+		codex_json={"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"},
+		tracking_comments=tracking_comments,
+	)
+
+
+def test_judge_resume_reset_recovery_resets_capped_integration_counter():
+	state = _integration_failed_state(recovery_count=2)
+	result = _run_jrisc_tick(state, [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r1 outcome=reset previous_total=10" in output, output[-3000:]
+	assert "recovery_count: reset (2 -> 0)" in output
+	assert latest["recovery_count"] == 0
+	assert latest["integration_sync_counter_reset_round"] == "r1"
+	assert latest["status"] != "failed", output[-3000:]
+	assert latest["integration_conflict_total_dispatches"] in (0, 1)
+	assert "lifetime dispatch cap (10) reached" not in output
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any("integration_conflict_total_dispatches: reset (10 -> 0)" in body for body in tracking_bodies)
+	# The resolver may be dispatched on the resume tick or on the next one;
+	# either way the lifetime cap does not fire again.
+	if latest["integration_conflict_total_dispatches"] == 0:
+		follow_up = _run_jrisc_tick(latest, [])
+		follow_output = follow_up["stdout"] + follow_up["stderr"]
+		latest = follow_up["latest_state"]
+		assert "lifetime dispatch cap (10) reached" not in follow_output, follow_output[-3000:]
+	assert latest["status"] != "failed"
+	assert latest["integration_conflict_total_dispatches"] == 1
+	assert latest["integration_sync_status"] != "failed"
+
+	# A human OWNER resume is its own round, keyed by its comment id.
+	human = _run_jrisc_tick(_integration_failed_state(), ["/judge_resume --reset-recovery"])
+	human_output = human["stdout"] + human["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c2 outcome=reset previous_total=10" in human_output, human_output[-3000:]
+	assert human["latest_state"]["integration_sync_counter_reset_round"] == "c2"
+
+	# Plain /judge_resume keeps the counter and logs no reset line.
+	plain = _run_jrisc_tick(_integration_failed_state(), [_jrisc_round_marker(1), _jrisc_pipeline_resume("")])
+	plain_output = plain["stdout"] + plain["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET" not in plain_output
+	assert plain["latest_state"]["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in plain["latest_state"]
+
+
+def test_judge_resume_reset_recovery_refuses_second_counter_reset_same_round():
+	state = _integration_failed_state(recovery_count=2, integration_sync_counter_reset_round="r1")
+	result = _run_jrisc_tick(state, [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r1 outcome=refused_same_round previous_total=10" in output, output[-3000:]
+	# recovery_count is still reset; the integration counter is not lowered,
+	# so the lifetime cap ends the project again.
+	assert latest["recovery_count"] == 0
+	assert latest["integration_conflict_total_dispatches"] == 10
+	assert latest["integration_sync_counter_reset_round"] == "r1"
+	if latest["status"] != "failed":
+		latest = _run_jrisc_tick(latest, [])["latest_state"]
+	assert latest["status"] == "failed"
+	assert latest["integration_conflict_total_dispatches"] == 10
+	assert "lifetime dispatch cap (10) reached" in json.dumps(latest)
+
+	# The next unblock round may reset again.
+	next_round = _run_jrisc_tick(
+		_integration_failed_state(integration_sync_counter_reset_round="r1"),
+		[_jrisc_round_marker(1), _jrisc_round_marker(2), _jrisc_pipeline_resume()],
+	)
+	next_output = next_round["stdout"] + next_round["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r2 outcome=reset previous_total=10" in next_output, next_output[-3000:]
+	assert next_round["latest_state"]["integration_sync_counter_reset_round"] == "r2"
+	assert next_round["latest_state"]["status"] != "failed"
+
+
+def test_judge_resume_counter_reset_refuses_forged_round_marker():
+	cases = (
+		("outsider_marker", [_jrisc_round_marker(1, login="outsider"), _jrisc_pipeline_resume()], "no_round_marker"),
+		("other_item_marker", [_jrisc_round_marker(1, item=193), _jrisc_pipeline_resume()], "no_round_marker"),
+		("quoted_marker", [
+			{
+				"body": "<!-- ai:unblock:v1 item=192 stop=failed fingerprint=0123456789ab verdict=retry_budget round=7 -->\nquoted above",
+				"user": {"login": _JRISC_PIPELINE_LOGIN},
+			},
+			_jrisc_pipeline_resume(),
+		], "no_round_marker"),
+	)
+	for case_id, comments, reason in cases:
+		result = _run_jrisc_tick(_integration_failed_state(recovery_count=3), comments)
+		output = result["stdout"] + result["stderr"]
+		latest = result["latest_state"]
+		assert (
+			f"INTEGRATION_SYNC_COUNTER_RESET project=192 round=none outcome=refused_ambiguous reason={reason} previous_total=10"
+			in output
+		), (case_id, output[-3000:])
+		assert latest["recovery_count"] == 0, case_id
+		assert latest["integration_conflict_total_dispatches"] == 10, case_id
+		assert "integration_sync_counter_reset_round" not in latest, case_id
+
+	# A garbled stored round fails closed as well.
+	garbled = _run_jrisc_tick(
+		_integration_failed_state(integration_sync_counter_reset_round="r1; rm -rf"),
+		[_jrisc_round_marker(1), _jrisc_pipeline_resume()],
+	)
+	garbled_output = garbled["stdout"] + garbled["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=none outcome=refused_ambiguous reason=bad_state" in garbled_output
+	assert garbled["latest_state"]["integration_conflict_total_dispatches"] == 10
+
+
+def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	assert '--arg login "${UNBLOCK_TRUSTED_LOGIN}"' in helper
+	assert 'IN("OWNER", "MEMBER", "COLLABORATOR")' in helper
+	assert '((.value.user.login // "") == $login)' in helper
+	assert '(((.value.user.login // "") | endswith("[bot]")) | not)' in helper
+	assert "gh " not in helper and "gh_retry" not in helper and "_safe_gh_jq" not in helper
+	handler_start = poller.index("# /judge_resume — manual reset from judge/recovery failure")
+	handler = poller[handler_start:poller.index("PROJECT_STATUS=\"in_progress\"", handler_start)]
+	call_at = handler.index("judge_resume_reset_integration_sync_counter")
+	assert handler.index('if [ "${RESET_RECOVERY}" = "true" ]; then\n        JRISC_SUMMARY=""') < call_at
+	assert call_at < handler.index("post_state_comment || true")
+
+
 def test_missing_labels_closed_issue_healed_to_terminal_without_retrigger():
 	state = _base_state(status="in_progress")
 	state["waves"][0]["issues"][0]["status_since_ts"] = 1
