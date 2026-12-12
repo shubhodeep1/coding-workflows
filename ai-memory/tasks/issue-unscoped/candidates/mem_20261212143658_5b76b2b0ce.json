@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Aggregate the reason dicts per workflow and overall the same way `semble_targets` is aggregated.\"\n  expected_change_site: `scripts/cost_audit.py`, `build_run_cost_telemetry()` and `aggregate_run_cost_telemetry()`\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR aggregates reason maps into each workflow's `per_workflow` entry, but `build_run_cost_telemetry()` selects only `RUN_COST_TELEMETRY_FIELDS`, which excludes both reason maps, `aggregate_run_cost_telemetry()` sums scalar fields and returns no reason maps, `tests/test_cost_audit_serena_metrics.py` asserts the map is absent from built telemetry. (Disputed: anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash rejected this gap, because `semble_targets` is likewise rolled up only in `main()`.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Aggregate the reason dicts per workflow and overall the same way `semble_targets` is aggregated.\"\n  Expected change site: `scripts/cost_audit.py`, `build_run_cost_telemetry()` and `aggregate_run_cost_telemetry()`.\n  Evidence of absence: The PR aggregates reason maps into each workflow's `per_workflow` entry, but `build_run_cost_telemetry()` selects only `RUN_COST_TELEMETRY_FIELDS`, which excludes both reason maps. `aggregate_run_cost_telemetry()` sums scalar fields and returns no reason maps; `tests/test_cost_audit_serena_metrics.py` also asserts the map is absent from built telemetry.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===\n\nCorrection: the per-reviewer section order must follow the input order, and the first section above is correct, but I also need to place it as the first of three. Here is the full ordering restated for clarity.",
+  "fingerprint": "e19e928991b2ca1f6edb5f69258891d97011cd75bddaf878774ef5e72cbc6aad",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11202,
+    "run_id": "48985195033",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48985195033",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212143658_5b76b2b0ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11202,
+    "run_id": "48985195033"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-12T14:36:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
