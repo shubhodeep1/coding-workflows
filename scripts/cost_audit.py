@@ -194,6 +194,17 @@ MCP_PROBE_GENERIC_RE = re.compile(
 )
 
 KNOWN_MCP_SERVERS = frozenset({"SEMBLE", "SERENA"})
+# Fallback reason bucketing (SEMBLE_FALLBACK / SERENA_FALLBACK `reason=`).
+# The value is cut at the first whitespace by _extract_log_field, kept only
+# when every character is in [A-Za-z0-9_.-] (otherwise "unknown"; so
+# `reason=exit=7 <stderr>` buckets as "unknown"), and truncated to 32
+# characters. Each reason dict holds at most FALLBACK_REASON_KEY_CAP keys,
+# "other" included, so hostile log text cannot grow the report.
+FALLBACK_REASON_CLASS_RE = re.compile(r"[A-Za-z0-9_.-]+")
+FALLBACK_REASON_MAX_LEN = 32
+FALLBACK_REASON_KEY_CAP = 32
+FALLBACK_REASON_OVERFLOW_KEY = "other"
+FALLBACK_REASON_UNKNOWN = "unknown"
 # Line-start anchor for the BREAK_GLASS / CONTEXT_BUDGET_WARN markers: the
 # marker must be the first token of the line, after only an optional UTF-8 BOM,
 # an optional `<job>\t<step>\t` prefix (the two tab-separated fields
@@ -237,6 +248,7 @@ RUN_COST_TELEMETRY_FIELDS = (
     "semble_fallbacks",
     "semble_contract_test_fallbacks",
     "semble_runtime_fallbacks",
+    "semble_fallbacks_excluding_disabled",
     "semble_bootstraps",
     "semble_bootstraps_failed",
     "semble_bootstraps_unused",
@@ -249,6 +261,7 @@ RUN_COST_TELEMETRY_FIELDS = (
     "serena_query_tool_calls",
     "serena_query_ms",
     "serena_fallbacks",
+    "serena_fallbacks_excluding_disabled",
     "serena_probe_ok",
     "serena_probe_failed",
     "serena_probe_skipped",
@@ -317,6 +330,8 @@ AGGREGATABLE_COST_FIELDS = (
     "or_usage_available_cache_read_tokens",
     "claude_num_turns",
     "claude_duration_ms",
+    "semble_fallbacks_excluding_disabled",
+    "serena_fallbacks_excluding_disabled",
 )
 
 
@@ -411,6 +426,27 @@ def _validated_mcp_telemetry_event(line: str) -> Optional[tuple[str, str]]:
 
 # Public alias for cross-module collectors; keep the underscored name for compatibility.
 validated_mcp_telemetry_event = _validated_mcp_telemetry_event
+
+
+def _fallback_reason_class(line: str) -> str:
+    """Bounded reason class of a validated *_FALLBACK line ("unknown" if invalid)."""
+    raw = _extract_log_field(line, "reason")
+    if not raw or FALLBACK_REASON_CLASS_RE.fullmatch(raw) is None:
+        return FALLBACK_REASON_UNKNOWN
+    return raw[:FALLBACK_REASON_MAX_LEN]
+
+
+def _bump_fallback_reason(bucket: Dict[str, int], reason_class: str, count: int = 1) -> None:
+    """Add `count` to `bucket[reason_class]`, spilling new keys into "other" at the cap.
+
+    The bucket never holds more than FALLBACK_REASON_KEY_CAP keys, the
+    overflow key included.
+    """
+    named_keys = sum(1 for key in bucket if key != FALLBACK_REASON_OVERFLOW_KEY)
+    if reason_class in bucket or named_keys < FALLBACK_REASON_KEY_CAP - 1:
+        bucket[reason_class] = bucket.get(reason_class, 0) + count
+    else:
+        bucket[FALLBACK_REASON_OVERFLOW_KEY] = bucket.get(FALLBACK_REASON_OVERFLOW_KEY, 0) + count
 
 
 def _normalize_log_label(value: str | None) -> str:
@@ -833,6 +869,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "semble_static_dup_bytes_total": 0,
         "semble_echo_lines_dropped": 0,
         "semble_targets": defaultdict(lambda: defaultdict(int)),
+        "semble_fallbacks_excluding_disabled": 0,
+        "semble_fallback_reasons": defaultdict(int),
         "serena_query_calls": 0,
         "serena_query_response_bytes": 0,
         "serena_query_tool_calls": 0,
@@ -843,6 +881,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "serena_probe_skipped": 0,
         "serena_targets": defaultdict(lambda: defaultdict(int)),
         "serena_tools": defaultdict(lambda: defaultdict(int)),
+        "serena_fallbacks_excluding_disabled": 0,
+        "serena_fallback_reasons": defaultdict(int),
         "other_mcp": defaultdict(lambda: defaultdict(int)),
         "break_glass_count": 0,
         "context_budget_warn_count": 0,
@@ -952,6 +992,10 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             else:
                 out["semble_runtime_fallbacks"] += 1
                 out["semble_targets"][target]["runtime_fallbacks"] += 1
+            semble_reason_class = _fallback_reason_class(line)
+            _bump_fallback_reason(out["semble_fallback_reasons"], semble_reason_class)
+            if semble_reason_class != "disabled":
+                out["semble_fallbacks_excluding_disabled"] += 1
         elif validated_mcp_event == ("SERENA", "query"):
             target = _extract_log_field(line, "target") or "unknown"
             tool = _extract_log_field(line, "tool") or "unknown"
@@ -973,6 +1017,10 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             target = _extract_log_field(line, "target") or "unknown"
             out["serena_fallbacks"] += 1
             out["serena_targets"][target]["fallbacks"] += 1
+            serena_reason_class = _fallback_reason_class(line)
+            _bump_fallback_reason(out["serena_fallback_reasons"], serena_reason_class)
+            if serena_reason_class != "disabled":
+                out["serena_fallbacks_excluding_disabled"] += 1
         elif validated_mcp_event == ("SERENA", "probe"):
             target = _extract_log_field(line, "target") or "unknown"
             result = (_extract_log_field(line, "result") or "").lower()
@@ -1018,6 +1066,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
     out["semble_targets"] = {p: dict(v) for p, v in out["semble_targets"].items()}
     out["serena_targets"] = {p: dict(v) for p, v in out["serena_targets"].items()}
     out["serena_tools"] = {p: dict(v) for p, v in out["serena_tools"].items()}
+    out["semble_fallback_reasons"] = dict(out["semble_fallback_reasons"])
+    out["serena_fallback_reasons"] = dict(out["serena_fallback_reasons"])
     out["other_mcp"] = {s: dict(v) for s, v in out["other_mcp"].items()}
     return out
 
@@ -1105,6 +1155,8 @@ def main() -> int:
             "semble_static_dup_bytes_total": 0,
             "semble_echo_lines_dropped": 0,
             "semble_targets": defaultdict(lambda: defaultdict(int)),
+            "semble_fallbacks_excluding_disabled": 0,
+            "semble_fallback_reasons": defaultdict(int),
             "serena_query_calls": 0,
             "serena_query_response_bytes": 0,
             "serena_query_tool_calls": 0,
@@ -1115,6 +1167,8 @@ def main() -> int:
             "serena_probe_skipped": 0,
             "serena_targets": defaultdict(lambda: defaultdict(int)),
             "serena_tools": defaultdict(lambda: defaultdict(int)),
+            "serena_fallbacks_excluding_disabled": 0,
+            "serena_fallback_reasons": defaultdict(int),
             "other_mcp": defaultdict(lambda: defaultdict(int)),
             "break_glass_count": 0,
             "context_budget_warn_count": 0,
@@ -1178,7 +1232,9 @@ def main() -> int:
                       "break_glass_count", "context_budget_warn_count",
                       "or_usage_available_prompt_tokens",
                       "or_usage_available_cache_write_tokens",
-                      "or_usage_available_cache_read_tokens"):
+                      "or_usage_available_cache_read_tokens",
+                      "semble_fallbacks_excluding_disabled",
+                      "serena_fallbacks_excluding_disabled"):
                 agg[k] += parsed[k]
             for k in CLAUDE_COUNT_KEYS:
                 agg[k] += parsed[k]
@@ -1198,6 +1254,10 @@ def main() -> int:
             for tool, vals in parsed["serena_tools"].items():
                 for k, v in vals.items():
                     agg["serena_tools"][tool][k] += v
+            for reason_key, reason_count in parsed["semble_fallback_reasons"].items():
+                _bump_fallback_reason(agg["semble_fallback_reasons"], reason_key, reason_count)
+            for reason_key, reason_count in parsed["serena_fallback_reasons"].items():
+                _bump_fallback_reason(agg["serena_fallback_reasons"], reason_key, reason_count)
             for server, vals in parsed["other_mcp"].items():
                 for k, v in vals.items():
                     agg["other_mcp"][server][k] += v
@@ -1230,6 +1290,8 @@ def main() -> int:
                     "or_usage_available_prompt_tokens",
                     "or_usage_available_cache_write_tokens",
                     "or_usage_available_cache_read_tokens",
+                    "semble_fallbacks_excluding_disabled",
+                    "serena_fallbacks_excluding_disabled",
                 )},
                 **{k: parsed[k] for k in CLAUDE_COUNT_KEYS},
                 "claude_cost_usd": parsed["claude_cost_usd"],
@@ -1237,6 +1299,8 @@ def main() -> int:
                 "semble_targets": parsed["semble_targets"],
                 "serena_targets": parsed["serena_targets"],
                 "serena_tools": parsed["serena_tools"],
+                "semble_fallback_reasons": parsed["semble_fallback_reasons"],
+                "serena_fallback_reasons": parsed["serena_fallback_reasons"],
                 "other_mcp": parsed["other_mcp"],
             })
             sys.stderr.write(
@@ -1271,6 +1335,8 @@ def main() -> int:
         agg["semble_targets"] = {p: dict(v) for p, v in agg["semble_targets"].items()}
         agg["serena_targets"] = {p: dict(v) for p, v in agg["serena_targets"].items()}
         agg["serena_tools"] = {p: dict(v) for p, v in agg["serena_tools"].items()}
+        agg["semble_fallback_reasons"] = dict(agg["semble_fallback_reasons"])
+        agg["serena_fallback_reasons"] = dict(agg["serena_fallback_reasons"])
         agg["other_mcp"] = {s: dict(v) for s, v in agg["other_mcp"].items()}
         per_wf[wf] = agg
 

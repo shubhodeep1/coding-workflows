@@ -765,6 +765,121 @@ def test_cost_audit_main_json_emits_usage_available_cache_fields() -> None:
 		assert values["cache_hit_rate_coverage"] == 0.988235
 
 
+_FALLBACK_REASON_LONG = "a" * 40
+
+
+def test_parse_log_buckets_semble_fallback_reasons() -> None:
+	log = "\n".join([
+		"SEMBLE_FALLBACK target=overflow reason=timeout ms=5000",
+		"SEMBLE_FALLBACK target=overflow reason=lazy-bootstrap-failed ms=1",
+		"SEMBLE_FALLBACK target=judge reason=disabled",
+		"SEMBLE_FALLBACK target=judge reason=exit=1 some stderr tail",
+		"SEMBLE_FALLBACK target=judge reason=$(bad)",
+		f"SEMBLE_FALLBACK target=judge reason={_FALLBACK_REASON_LONG}",
+	])
+
+	parsed = parse_log(log)
+
+	assert parsed["semble_fallback_reasons"] == {
+		"timeout": 1,
+		"lazy-bootstrap-failed": 1,
+		"disabled": 1,
+		"unknown": 2,
+		_FALLBACK_REASON_LONG[:32]: 1,
+	}
+	assert isinstance(parsed["semble_fallback_reasons"], dict)
+	assert parsed["semble_fallbacks_excluding_disabled"] == 5
+	# Existing counters keep their meaning: disabled still counts as a fallback.
+	assert parsed["semble_fallbacks"] == 6
+	assert parsed["semble_runtime_fallbacks"] == 6
+	assert parsed["semble_targets"] == {
+		"overflow": {"fallbacks": 2, "runtime_fallbacks": 2},
+		"judge": {"fallbacks": 4, "runtime_fallbacks": 4},
+	}
+	assert parse_log("tokens used\n1")["semble_fallback_reasons"] == {}
+	assert parse_log("tokens used\n1")["semble_fallbacks_excluding_disabled"] == 0
+
+
+def test_parse_log_caps_semble_fallback_reason_keys() -> None:
+	log = "\n".join(
+		f"SEMBLE_FALLBACK target=overflow reason=reason-{i:02d}" for i in range(40)
+	)
+
+	reasons = parse_log(log)["semble_fallback_reasons"]
+
+	assert len(reasons) == cost_audit.FALLBACK_REASON_KEY_CAP == 32
+	assert reasons["other"] == 9
+	assert sum(reasons.values()) == 40
+	assert "reason-00" in reasons and "reason-30" in reasons
+	assert "reason-31" not in reasons
+
+
+def test_cost_audit_main_json_aggregates_fallback_reasons_across_runs() -> None:
+	import tempfile
+
+	first_log = "\n".join([
+		"SEMBLE_FALLBACK target=overflow reason=timeout",
+		"SEMBLE_FALLBACK target=overflow reason=disabled",
+		"SERENA_FALLBACK target=validate reason=disabled",
+	])
+	second_log = "\n".join([
+		"SEMBLE_FALLBACK target=overflow reason=timeout",
+		"SEMBLE_FALLBACK target=overflow reason=exit=9 stderr tail",
+		"SERENA_FALLBACK target=validate reason=setup-failure",
+		"SERENA_FALLBACK target=validate reason=disabled",
+	])
+	runs = [
+		{
+			"databaseId": run_id,
+			"attempt": 1,
+			"createdAt": "2026-12-11T00:00:00Z",
+			"startedAt": "2026-12-11T00:00:00Z",
+			"updatedAt": "2026-12-11T00:01:00Z",
+			"conclusion": "success",
+			"headBranch": "main",
+			"status": "completed",
+		}
+		for run_id in (201, 202)
+	]
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		out_path = Path(tmp_dir) / "report.json"
+		argv = ["cost_audit.py", "--workflows", "x.yml", "--json", str(out_path)]
+		with patch.object(cost_audit, "list_runs", return_value=runs), \
+			patch.object(cost_audit, "gh", side_effect=[first_log, second_log]), \
+			patch.object(sys, "argv", argv), \
+			contextlib.redirect_stdout(io.StringIO()), \
+			contextlib.redirect_stderr(io.StringIO()):
+			assert cost_audit.main() == 0
+		payload = json.loads(out_path.read_text(encoding="utf-8"))
+
+	per_workflow = payload["per_workflow"]["x.yml"]
+	assert per_workflow["semble_fallback_reasons"] == {"timeout": 2, "disabled": 1, "unknown": 1}
+	assert per_workflow["serena_fallback_reasons"] == {"disabled": 2, "setup-failure": 1}
+	assert per_workflow["semble_fallbacks"] == 4
+	assert per_workflow["semble_fallbacks_excluding_disabled"] == 3
+	assert per_workflow["serena_fallbacks"] == 3
+	assert per_workflow["serena_fallbacks_excluding_disabled"] == 1
+
+	first_run, second_run = payload["per_run"]
+	assert first_run["semble_fallback_reasons"] == {"timeout": 1, "disabled": 1}
+	assert first_run["serena_fallback_reasons"] == {"disabled": 1}
+	assert first_run["semble_fallbacks_excluding_disabled"] == 1
+	assert first_run["serena_fallbacks_excluding_disabled"] == 0
+	assert second_run["semble_fallback_reasons"] == {"timeout": 1, "unknown": 1}
+	assert second_run["serena_fallback_reasons"] == {"setup-failure": 1, "disabled": 1}
+	assert second_run["semble_fallbacks_excluding_disabled"] == 2
+	assert second_run["serena_fallbacks_excluding_disabled"] == 1
+
+
+def test_main_fallback_reason_merge_keeps_key_cap_across_runs() -> None:
+	bucket: dict = {}
+	for i in range(40):
+		cost_audit._bump_fallback_reason(bucket, f"reason-{i:02d}", 2)
+	assert len(bucket) == 32
+	assert bucket["other"] == 18
+	assert sum(bucket.values()) == 80
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0

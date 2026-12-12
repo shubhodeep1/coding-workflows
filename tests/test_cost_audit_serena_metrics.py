@@ -9,7 +9,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from cost_audit import parse_log  # noqa: E402
+from cost_audit import (  # noqa: E402
+	aggregate_run_cost_telemetry,
+	build_run_cost_telemetry,
+	parse_log,
+)
 
 
 def test_parse_log_aggregates_serena_queries_by_target_and_tool() -> None:
@@ -255,6 +259,75 @@ SERENA_QUERY target=alpha tool=find_symbol calls=2 response_bytes=50 ms=3 FOO_QU
 		"find_symbol": {"calls": 2, "response_bytes": 50, "ms": 3}
 	}
 	assert parsed["other_mcp"] == {}
+
+
+def test_parse_log_buckets_serena_fallback_reasons() -> None:
+	log = """
+SERENA_FALLBACK target=validate reason=disabled
+SERENA_FALLBACK target=implement reason=setup-failure
+SERENA_FALLBACK target=implement reason=binary-unavailable
+SERENA_FALLBACK target=implement reason=exit=3 serena stderr tail
+"""
+
+	parsed = parse_log(log)
+
+	assert parsed["serena_fallback_reasons"] == {
+		"disabled": 1,
+		"setup-failure": 1,
+		"binary-unavailable": 1,
+		"unknown": 1,
+	}
+	assert parsed["serena_fallbacks_excluding_disabled"] == 3
+	# Existing counters are unchanged: disabled still counts as a fallback.
+	assert parsed["serena_fallbacks"] == 4
+	assert parsed["serena_targets"] == {
+		"validate": {"fallbacks": 1},
+		"implement": {"fallbacks": 3},
+	}
+	# Malformed fallback lines (no reason=) are still never counted.
+	assert parse_log("SERENA_FALLBACK target=validate")["serena_fallback_reasons"] == {}
+
+
+def test_parse_log_caps_serena_fallback_reason_keys() -> None:
+	log = "\n".join(
+		f"SERENA_FALLBACK target=implement reason=reason-{i:02d}" for i in range(40)
+	)
+
+	parsed = parse_log(log)
+	reasons = parsed["serena_fallback_reasons"]
+
+	assert len(reasons) == 32
+	assert reasons["other"] == 9
+	assert sum(reasons.values()) == 40
+	assert parsed["serena_fallbacks_excluding_disabled"] == 40
+
+
+def test_aggregate_run_cost_telemetry_sums_fallbacks_excluding_disabled() -> None:
+	first = build_run_cost_telemetry(
+		"SERENA_FALLBACK target=validate reason=disabled\n"
+		"SERENA_FALLBACK target=implement reason=timeout\n"
+		"SEMBLE_FALLBACK target=overflow reason=disabled\n"
+	)
+	second = build_run_cost_telemetry(
+		"SERENA_FALLBACK target=implement reason=setup-failure\n"
+		"SEMBLE_FALLBACK target=overflow reason=timeout\n"
+		"SEMBLE_FALLBACK target=overflow reason=exit=1 stderr\n"
+	)
+	assert first["serena_fallbacks_excluding_disabled"] == 1
+	assert first["semble_fallbacks_excluding_disabled"] == 0
+	assert "serena_fallback_reasons" not in first
+
+	legacy = {"log_parsed": True, "serena_fallbacks": 4, "semble_fallbacks": 2}
+	aggregate = aggregate_run_cost_telemetry([
+		{"cost_telemetry": first},
+		{"cost_telemetry": second},
+		{"cost_telemetry": legacy},
+	])
+	assert aggregate["runs_with_log_telemetry"] == 3
+	assert aggregate["serena_fallbacks"] == 7
+	assert aggregate["serena_fallbacks_excluding_disabled"] == 2
+	assert aggregate["semble_fallbacks"] == 5
+	assert aggregate["semble_fallbacks_excluding_disabled"] == 2
 
 
 def main() -> int:
