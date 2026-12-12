@@ -32144,7 +32144,8 @@ _pipeline_watchdog_enrolled_since() {
   # The stall-start epoch this tick's watchdog recorded for an enrolled issue,
   # or nothing (the standalone state then starts its window now, as before).
   [ -s "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE:-}" ] || return 0
-  awk -v n="$1" '$1 == n && $2 ~ /^[0-9]{1,12}$/ { print $2; exit }' "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}" 2>/dev/null || true
+  # #11201: no `{m,n}` interval (mawk has none); the same 1-12 digit check.
+  awk -v n="$1" '$1 == n && $2 ~ /^[0-9]+$/ && length($2) <= 12 { print $2; exit }' "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}" 2>/dev/null || true
 }
 
 # Sends one `pipeline_stall` heal report (workflow_failure_heal.py) to
@@ -32288,8 +32289,9 @@ pipeline_watchdog_ladder_heal() {
       ladder_outcome="ok"
       PIPELINE_WATCHDOG_TICK_HEALS=$(( ${PIPELINE_WATCHDOG_TICK_HEALS:-0} + 1 ))
     elif [ "${PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT}" = "true" ]; then
-      # Heal off, helper missing or a refused destination: a retry cannot
-      # succeed, so the hourly retry ignores this record.
+      # Heal off or a refused destination: a retry cannot succeed, so the
+      # hourly retry ignores this record. A missing helper is transient
+      # (pipeline_watchdog_heal_report never marks it permanent).
       ladder_outcome="abandoned"
     fi
     # Writes-only accounting, like run_pipeline_watchdog: a report skipped
@@ -32355,7 +32357,8 @@ run_pipeline_watchdog() {
   if [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
     # The kill switch also empties the unblock handoff: the scan is the only
     # dispatcher of the judge, so no label-less item reaches it while this is
-    # off (unblock_judge.yml does not forward the switch to the judge itself).
+    # off (unblock_judge.yml also forwards the switch, #11201, so the judge
+    # rejects watchdog routing markers while this is off).
     printf '[]' > "${UNBLOCK_WATCHDOG_ITEMS_FILE}" 2>/dev/null || true
     echo "PIPELINE_WATCHDOG outcome=skip reason=disabled"
     return 0
@@ -32621,7 +32624,10 @@ ${marker}" >/dev/null 2>&1; then
           pr_reads=$((pr_reads + 1))
           pr_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${item}" 2>/dev/null || true)"
         fi
-        hold="$(_stall_pr_ai_hold_reason "${pr_json}" "" 2>/dev/null || true)"
+        # #11201: the row's stall age, so a merge-lease hold applies here too.
+        # stderr is kept: the helper records the PR in its per-process dedupe
+        # file before it logs STALL_MERGE_LEASE_HOLD_LAPSED there.
+        hold="$(_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)" || true)"
         if [ "${pw_read_capped}" = "true" ]; then
           outcome="skip reason=read_cap"
         elif [ -z "${pr_json}" ]; then
@@ -32658,7 +32664,7 @@ ${marker}" >/dev/null 2>&1; then
         # Bound to the classified phase: the label read happens before the
         # write, and any pipeline-label change since the batched listing (the
         # phase moved on, another failure label landed) skips the write.
-        # One pre-write read per item (labels, and for a PR its head), under the
+        # One pre-write read per item (labels, state, and for a PR its head), under the
         # same per-tick read cap as the update-branch route (pr_reads), so the
         # reads cannot grow with N. A PR whose head moved since classification
         # is not labelled: the failed review was of the older head.
@@ -32667,12 +32673,15 @@ ${marker}" >/dev/null 2>&1; then
         elif [ "${pr_reads}" -ge "${max_actions}" ]; then
           outcome="skip reason=read_cap"
         elif ! { pr_reads=$((pr_reads + 1)); if [ "${is_pr}" = "true" ]; then
-              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/pulls/${item}" --jq '{labels: [.labels[]?.name], head: (.head.sha // "")}' 2>/dev/null)"
+              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/pulls/${item}" --jq '{labels: [.labels[]?.name], head: (.head.sha // ""), state: (.state // "")}' 2>/dev/null)"
             else
-              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${item}/labels" --jq '{labels: [.[].name], head: ""}' 2>/dev/null)"
+              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${item}" --jq '{labels: [.labels[]?.name], head: "", state: (.state // "")}' 2>/dev/null)"
             fi; } \
           || ! jq -e '.labels | type == "array"' <<< "${pw_labels_now}" >/dev/null 2>&1; then
           outcome="skip reason=labels_unreadable"
+        elif [ "$(jq -r '.state // ""' <<< "${pw_labels_now}" 2>/dev/null)" != "open" ]; then
+          # #11201: an item closed since the listing is never labelled.
+          outcome="skip reason=item_closed"
         elif [ "${is_pr}" = "true" ] && { [ -z "${head}" ] || [ "$(jq -r '.head // ""' <<< "${pw_labels_now}" 2>/dev/null)" != "${head}" ]; }; then
           outcome="skip reason=head_moved"
         elif ! jq -en --argjson now "$(jq -c '.labels' <<< "${pw_labels_now}" 2>/dev/null || echo '[]')" --slurpfile open "${work_dir}/open_items.json" --argjson n "${item}" '

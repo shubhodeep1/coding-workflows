@@ -222,6 +222,11 @@ jobs:
           UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED: ${{ vars.UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED || 'true' }}
           # #10642: an item with no accepted escalation label sends an `unblock_harness` heal report; `false` restores the skip.
           UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED: ${{ vars.UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED || 'true' }}
+          # #11201: the pipeline watchdog switches, so the judge's watchdog-stall
+          # marker check sees the repository's values, not only the script defaults.
+          PIPELINE_WATCHDOG_ENABLED: ${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}
+          PIPELINE_WATCHDOG_DRY_RUN: ${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}
+          PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS: ${{ vars.PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS || '24' }}
           WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           # The automation-path re-check runs the implement guard with the
           # same ALLOW_WORKFLOW_EDITS default implement.yml uses.
