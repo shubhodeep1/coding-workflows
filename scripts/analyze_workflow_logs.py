@@ -48,6 +48,12 @@ RUN_DIAGNOSTIC_FIELD_MAX_CHARS = 512
 REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
+# Mirrors RESOLVER_TERMINAL_MAX_PER_RUN in scripts/collect_workflow_logs.py.
+# Not imported: there is no circular import, but importing the collector would
+# load that large module and its ai_memory_lib / cost_audit imports at analyzer
+# startup just for one integer. A parity test in
+# tests/test_analyze_workflow_logs.py keeps the two values equal (Refs #11161).
+RESOLVER_TERMINAL_MAX_PER_RUN = 16
 RUN_DIAGNOSTIC_STATUS_FIELDS = (
 	"log_download_status",
 	"jobs_fetch_status",
@@ -252,6 +258,21 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		view["reviewer_findings"] = [
 			dict(entry) for entry in reviewer_findings[:REVIEWER_FINDINGS_MAX_PER_RUN] if isinstance(entry, dict)
 		]
+	# R2/M1 in analysis/workflow-optimization-2026-12-11.md (Refs #11161): the
+	# collector already sanitizes and bounds both keys
+	# (_sanitized_resolver_terminal_entry, _copy_ai_memory); pass them through
+	# so resolver exit_class / fp_tier and AI memory telemetry reach the report.
+	resolver_terminal = run.get("resolver_terminal")
+	if isinstance(resolver_terminal, list) and resolver_terminal:
+		# Keep the key out when no entry is a dict (malformed input).
+		resolver_terminal_entries = [
+			dict(entry) for entry in resolver_terminal[:RESOLVER_TERMINAL_MAX_PER_RUN] if isinstance(entry, dict)
+		]
+		if resolver_terminal_entries:
+			view["resolver_terminal"] = resolver_terminal_entries
+	ai_memory_summary = run.get("ai_memory")
+	if isinstance(ai_memory_summary, dict) and ai_memory_summary:
+		view["ai_memory"] = dict(ai_memory_summary)
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:
