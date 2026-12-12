@@ -1696,6 +1696,24 @@ def test_cross_repo_release_condition_needs_a_stable_pin(tmp_path: Path, ref: st
 	assert "ships with the next `@stable` release" not in state["comments"][-1]["body"]
 
 
+@pytest.mark.parametrize("condition", [
+	"@stable contains shubhodeep1/coding-workflows@null",
+	"@stable contains shubhodeep1/coding-workflows@<default_sha>",
+])
+def test_cross_repo_release_condition_without_a_sha_is_a_code_gap(tmp_path: Path, condition: str) -> None:
+	# A failed commits read leaves default_sha null; another repository's release
+	# is never rewritten to this run's commit.
+	dependency = json.loads(json.dumps(CROSS_DEPENDENCY))
+	dependency["callee"]["default_sha"] = None
+	stdout = json.dumps({"cross_repo_dependencies": [dependency], "cross_repo_dependencies_status": "partial"})
+	_result, state = _cross_verify(tmp_path, stdout, verdict=_cross_release_gap(condition), env_extra={"MERGE_SHA": RELEASE_MERGE_SHA})
+	gap = _normalised_verdict(tmp_path)["gaps"][0]
+	assert gap["kind"] == "code" and gap["release_pending"] is False
+	assert gap["dormant_until"] == "" and gap["release_repo"] == ""
+	assert len(state["created"]) == 1
+	assert "ships with the next `@stable` release" not in state["comments"][-1]["body"]
+
+
 def test_prompt_explains_cross_repo_dependencies() -> None:
 	template = (ROOT / "prompts" / "_templates" / "mode-activation-verify.txt").read_text(encoding="utf-8")
 	rendered = (ROOT / "prompts" / "mode-activation-verify.txt").read_text(encoding="utf-8")
@@ -1704,6 +1722,7 @@ def test_prompt_explains_cross_repo_dependencies() -> None:
 		assert "`@stable contains <callee repo>@<default_sha>`" in text
 		assert "`<repo>#<tracker> key=<key>`" in text
 		assert "`unpassed_optional_secrets` is informational" in text
+		assert "When `default_sha` is null, judge that callee as with `fetch` `failed`" in text
 		assert "Never drop it as another repository's step" in text
 
 

@@ -224,6 +224,10 @@ HUMAN_OBJECT_TITLE_RE = re.compile(r"(?<![A-Za-z])(?:secrets?|tokens?|credential
 # only when the host-built cross_repo_dependencies context names that exact
 # callee repository and default-branch commit; RELEASE_CONDITION_RE is unchanged.
 CROSS_RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})\s*$", re.I)
+# Any release condition naming another repository (`<owner>/<repo>@...`). One
+# whose commit is not 40 hex (for example `@null` when the callee's default_sha
+# could not be read) is never this run's release, so it is a normal `code` gap.
+FOREIGN_RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@", re.I)
 raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 source_sha = sys.argv[3] if len(sys.argv) > 3 and re.fullmatch(r"[0-9a-f]{40}", sys.argv[3]) else ""
 open_pr_numbers = set()
@@ -297,6 +301,12 @@ for gap in match["gaps"]:
 	cross_release = CROSS_RELEASE_CONDITION_RE.match(dormant_until) if release_pending else None
 	release_repo = trusted_release_repos.get((cross_release.group(1).lower(), cross_release.group(2)), "") if cross_release else ""
 	pin_bump = bool(cross_release) and not release_repo and (cross_release.group(1).lower(), cross_release.group(2)) in pin_bump_pairs
+	foreign_release_unresolved = release_pending and not cross_release and bool(FOREIGN_RELEASE_CONDITION_RE.match(dormant_until))
+	if foreign_release_unresolved:
+		# Another repository's release without a commit this run can trust
+		# (issue #11183): rewriting it to this run's commit would name the wrong
+		# release, so it stays a normal `code` gap with no condition.
+		pin_bump = True
 	if pin_bump:
 		# A callee absent at a SHA, tag or branch pin (issue #11183): only moving
 		# the pin fixes it, so it is a normal `code` gap with no condition.
