@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/activation_cross_repo.py:329-335 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When the commits read fails (5xx, rate limit or timeout), `fetch_callee` now reports `fetch: \"ok\"` (or `\"too_large\"`) with `default_sha` left None and only an internal `default_sha_failed` flag, so a `stable`-pinned callee that is absent at its ref (`present_at_ref: false`, `present_on_default: true`) matches the prompt's release-pending rule at prompts/_templates/mode-activation-verify.txt:16 / prompts/mode-activation-verify.txt:23, which has no exception for a null `default_sha`. Before the last run, `fetch` stayed `failed` and the prompt's fallback applied.\n  WHY: The model can emit `@stable contains <repo>@null`; in scripts/activation_verify.sh:290-311, RELEASE_CONDITION_RE matches but CROSS_RELEASE_CONDITION_RE (40-hex) does not, so `dormant_until` is rewritten to this repository's merge SHA. The gap then points at the wrong repository's release and gets no fix issue and no operator step. Severity disagreement: openai_gpt-6-luna rated MAJOR; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash rated NIT. The highest rating is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"gh failure / malformed YAML \u2192 status `unavailable`, exit 0.\"\n  expected_change_site: `scripts/activation_cross_repo.py`, status handling in `find_dependencies()` and `build()`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Handled GitHub failures and malformed caller or callee YAML produce `partial`, not `unavailable`; `build()` returns `partial` when `run.reasons` is non-empty at lines 633-634; tests assert `partial` at `tests/test_activation_cross_repo.py:451-469`. The helper exits zero, but the specified status is not implemented. (anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly did not re-flag this. Both treat it as a deviation accepted in prior rounds and documented in the helper docstring and agents.d/11183-activation-cross-repo-gates.md.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/activation_cross_repo.py:329-335 (fetch_callee; interacts with prompts/_templates/mode-activation-verify.txt line 16, prompts/mode-activation-verify.txt line 23, scripts/activation_verify.sh lines 290-311) | severity=NIT | confidence=3\n  PROBLEM: When the commits read fails, `result.update(fetch=\"too_large\" if too_large else \"ok\")` and `result[\"default_sha_failed\"] = True` leave `default_sha` None. A `@stable`-pinned callee therefore matches the release-pending rule (which has no null-SHA exception) instead of the `fetch` `failed` fallback.\n  WHY: The model writes `@stable contains shubhodeep1/coding-workflows@null`. RELEASE_CONDITION_RE (line 290) matches, CROSS_RELEASE_CONDITION_RE needs 40 hex characters, and `trusted_release_repos`/`pin_bump_pairs` are empty, so `dormant_until` is rewritten to `@stable contains <source_sha>`. The verdict names the wrong repository's release, and the gap gets no fix issue or operator step. Minimal fix: require a non-null `default_sha` in the release-pending bullet in both prompt files (about 2 lines).\n- HARDENING: prompts/_templates/mode-activation-verify.txt and prompts/mode-activation-verify.txt, release-pending bullet (template line 16, rendered line 23): add \"and `default_sha` is set (when it is null, judge that callee as with `fetch` `failed`)\"; estimated lines changed: 2; HARDENING_RISK_SCORE: 1\n- TASK GAPS: none emitted. The `unavailable`\u2192`partial` deviation was kept deliberately in earlier rounds and is not re-flagged. The registry at `scripts/activation_external_gates.json` matches the plan's files_touched list.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/activation_cross_repo.py:329-335 (`fetch_callee()`); `build()` lines 602-605 | severity=MAJOR | confidence=4\n  PROBLEM: A failed commits read leaves the callee looking usable for the release-pending rule even though the SHA is missing (`fetch: ok`, `default_sha: null`).\n  WHY: The prompt at `prompts/_templates/mode-activation-verify.txt:16` directs the model to build a release-pending condition from `default_sha`. The normalizer at `scripts/activation_verify.sh:297-310` cannot trust it without a 40-character SHA, so it rewrites it to this repository's merge SHA and keeps it release-pending. The callee's actual release is not represented, and no fix issue is opened.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"gh failure / malformed YAML \u2192 status `unavailable`, exit 0.\"\n  Expected change site: `scripts/activation_cross_repo.py`, status handling in `find_dependencies()` and `build()`.\n  Evidence of absence: GitHub failures and malformed YAML produce `partial`; `build()` returns `partial` when `run.reasons` is non-empty at lines 633-634; tests assert `partial` at `tests/test_activation_cross_repo.py:451-469`.\n- HARDENING: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/activation_cross_repo.py:329-335 (fetch_callee; interacts with prompts/_templates/mode-activation-verify.txt:16, prompts/mode-activation-verify.txt:23, scripts/activation_verify.sh:290-310) | severity=NIT | confidence=4\n  PROBLEM: A failed commits read reports `fetch: \"ok\"` (or `\"too_large\"`) with `default_sha` None and only a hidden `default_sha_failed` flag. A `stable`-pinned callee absent at its ref matches the release-pending rule, so the model can emit `dormant_until: \"@stable contains <repo>@null\"`.\n  WHY: RELEASE_CONDITION_RE (scripts/activation_verify.sh:290) matches and CROSS_RELEASE_CONDITION_RE does not. The `elif release_pending and source_sha:` branch then rewrites `dormant_until` to this run's merge SHA (line 309-310), so the gap gets no fix issue or operator step. Trigger: a 5xx/rate-limit/timeout on the commits read (line 324-328). Fix: amend the release-pending bullet in both prompt files, and/or route `@stable contains <repo>@<non-sha>` to a normal `code` gap.\n- HARDENING: scripts/activation_cross_repo.py:402-404 (interface_checks, `outputs_unread` regex): the trailing `\\s*\\}` / `\\s*\\)` alternatives count a whole-map reference such as `${{ toJSON(needs.pool.outputs) }}` as reading every output. Pre-existing and advisory. Fix: drop the bare closing-bracket alternatives; estimated lines changed: 1; HARDENING_RISK_SCORE: 1\n- TASK GAPS: none. The `unavailable` gap is a deviation accepted in prior rounds and documented in helper docstring lines 47-51 and the agents fragment, so it is not re-reported. All other deliverables are present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6b4535b3a6ce368121fbeefe2b0156c178ac4d4c2fad278b2e07091d1d96d2ce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11189,
+    "run_id": "48962080561",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48962080561",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212102743_e3b59d2a70",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11189,
+    "run_id": "48962080561"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T10:27:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
