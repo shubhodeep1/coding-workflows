@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11196_7651241570_approved",
   "issue_number": 11196,
   "metadata": {
+    "branch": "ai/issue-11196",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "changelog.d/11196-poll-fast-fail-to-system-python.md",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 11196,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11196",
+    "pr_number": 11199,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11199",
+    "run_attempt": "1",
+    "run_id": "48972020751",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48972020751"
   },
   "run_attempt": 1,
   "run_id": "48972020751",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-12T12:06:28Z",
+  "status": "completed",
+  "timestamp": "2026-12-12T12:41:15Z",
   "workflow": "implement"
 }
