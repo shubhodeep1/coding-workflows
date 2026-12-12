@@ -272,7 +272,9 @@ CLARIFY_STOPS = ("clarify-failed", "clarify-respond-failed", "plan-failed")
 GUARD_STOPS = ("scope-blocked", "destructive-blocked")
 # Issue stops whose reset posts `/approved` (or re-plans); with an open
 # implementation PR the reset goes to that PR instead (#9809).
-EXISTING_PR_ROUTED_STOPS = ("needs-human", "blocked", "implement-diagnose-failed") + GUARD_STOPS
+# #10796: a watchdog-stall issue (kind 2: validating, security pass) usually has
+# an open PR, where `/approved` does nothing; route it through that PR.
+EXISTING_PR_ROUTED_STOPS = ("needs-human", "blocked", "implement-diagnose-failed", "watchdog-stall") + GUARD_STOPS
 IMPL_PR_TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 CLOSED_LABEL = "ai:unblock-closed"
 SECURITY_LABEL = "ai:security"
@@ -835,7 +837,8 @@ def _untrusted_pr_ops(ctx: dict, verdict_name: str) -> list[dict]:
 
 
 def _stop_label(stop: str) -> str:
-	return f"ai:{stop}" if stop and stop != "project-failed" else ""
+	# #10796: a watchdog-stall item carries no block label to remove either.
+	return f"ai:{stop}" if stop and stop not in ("project-failed", "watchdog-stall") else ""
 
 
 def _is_security_issue(ctx: dict) -> bool:
@@ -1904,6 +1907,13 @@ def reset_ops(ctx: dict, note: str) -> list[dict]:
 	if stop in CLARIFY_STOPS:
 		ops = [{"op": "comment", "issue": item, "body": "/reclarify"}]
 		return ops + ([{"op": "remove_label", "issue": item, "label": present}] if present else [])
+	if stop == "watchdog-stall":
+		# #10796: a label-less stall the pipeline watchdog routed here has no
+		# block label to clear, so resume it the way needs-human does: re-run
+		# the approved plan when there is one, else start over at clarify.
+		if ctx["has_plan"]:
+			return _approve(item, ctx["labels"], "")
+		return [{"op": "comment", "issue": item, "body": "/reclarify"}]
 	# A side pipeline's dead end on an issue (escalated triage or heal chain,
 	# a failed log analysis): clearing the label lets the pipeline that set it
 	# try again, with the judge's instructions on record.

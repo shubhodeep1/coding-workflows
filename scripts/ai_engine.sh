@@ -490,6 +490,63 @@ AI_ENGINE_CLAUDE_WEB_SEARCH_NOTE='## Engine capabilities
 
 This run uses the Claude engine. The `WebSearch` tool is available: use it for public third-party documentation, library references, RFCs and similar public sources, never for private or auth-walled resources. This holds even where a task prompt says Claude-engine runs have no web search (that text predates the tool). Web fetch is not available, and this container has no network of its own, so do not try to download pages or packages. A fact the task states as verified is used as given. When a fact the task depends on is in neither the task text, the repository nor a search result from an official source, do not guess it: ask for it only where this phase allows questions, otherwise emit `BLOCKED: <short reason>` or the phase'"'"'s structured result.'
 
+# The note used while agent web fetch is on for the run (Refs #10805, P2;
+# web_egress_fetch_decide below): WebFetch goes through the host web-broker,
+# which admits only allowlisted hosts and records every decision.
+AI_ENGINE_CLAUDE_WEB_FETCH_NOTE='## Engine capabilities
+
+This run uses the Claude engine. The `WebFetch` tool is available, but only for domains on the pipeline'"'"'s allowlist (official documentation sites such as language, library and vendor docs). A fetch of any other domain is refused; that refusal is expected and logged, so do not retry it or try to get around it, and do not try other ways to reach the network. The `WebSearch` tool can be used when it is in your tool list, for public third-party documentation, library references, RFCs and similar public sources, never for private or auth-walled resources. This container has no other network, so do not try to download packages. A fact the task states as verified is used as given. When a fact the task depends on is in neither the task text, the repository, a search result nor a fetched page from an official source, do not guess it: ask for it only where this phase allows questions, otherwise emit `BLOCKED: <short reason>` or the phase'"'"'s structured result.'
+
+# Agent web fetch decision (Refs #10805, P2) for one Claude role. Prints
+# `true` or `false`; every `false` logs
+# `WEB_EGRESS outcome=skipped reason=<token> role=<role>` on stderr. Off when
+# WEB_EGRESS_FETCH_ENABLED (default true) is not `true` (reason=disabled), for
+# the security roles (claude_engine.py web-fetch-allowed; reason=security_role,
+# or role_check_failed when the check errors) and when the staged
+# web_egress_config.py is missing (reason=config_missing), as are the staged
+# web_egress_launch.sh (reason=launcher_missing) or dependency_registry_proxy.py
+# (reason=proxy_unsupported). The launchers' web_egress_launch.sh then checks
+# that the proxy has web-broker, the lists and the broker.
+web_egress_fetch_decide()
+{
+	local web_egress_role="${1:-}" web_egress_allowed
+	[[ "${web_egress_role}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || web_egress_role="unknown"
+	if [ "${WEB_EGRESS_FETCH_ENABLED:-true}" != "true" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=disabled role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if ! web_egress_allowed="$(_ai_engine_py web-fetch-allowed --role "${web_egress_role}" 2>/dev/null)"; then
+		echo "WEB_EGRESS outcome=skipped reason=role_check_failed role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if [ "${web_egress_allowed}" != "true" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=security_role role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if [ ! -f "${_AI_ENGINE_DIR}/web_egress_config.py" ] || [ -L "${_AI_ENGINE_DIR}/web_egress_config.py" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=config_missing role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	# The launcher and the proxy are staged beside this file too; without them
+	# the start is certain to be skipped, so the run keeps today's note.
+	if [ ! -f "${_AI_ENGINE_DIR}/web_egress_launch.sh" ] || [ -L "${_AI_ENGINE_DIR}/web_egress_launch.sh" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=launcher_missing role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if [ ! -f "${_AI_ENGINE_DIR}/dependency_registry_proxy.py" ] || [ -L "${_AI_ENGINE_DIR}/dependency_registry_proxy.py" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=proxy_unsupported role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	echo true
+	return 0
+}
+
 _ai_engine_json_field()
 {
 	python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$1" "$2"
@@ -505,10 +562,14 @@ _ai_engine_json_field()
 # `--web-search live`; a planner told it can search blocked on a tag SHA it
 # could not look up (#7357). Prints the path of a copy under RUNNER_TEMP; a
 # failed copy prints the original, so the run still starts.
+# Optional first argument `true` (web_egress_fetch_decide's result) picks
+# AI_ENGINE_CLAUDE_WEB_FETCH_NOTE; without it the choice above is unchanged.
 _ai_engine_instructions_file()
 {
 	local candidate combined web_note="${AI_ENGINE_CLAUDE_NO_WEB_NOTE}"
-	if [ "$(_ai_engine_py config --key web_search 2>/dev/null || echo false)" = "true" ]; then
+	if [ "${1:-false}" = "true" ]; then
+		web_note="${AI_ENGINE_CLAUDE_WEB_FETCH_NOTE}"
+	elif [ "$(_ai_engine_py config --key web_search 2>/dev/null || echo false)" = "true" ]; then
 		web_note="${AI_ENGINE_CLAUDE_WEB_SEARCH_NOTE}"
 	fi
 	for candidate in \
@@ -956,7 +1017,10 @@ claude_run()
 	# leaves it off: the relay then refuses the search tool as before.
 	local claude_web_search
 	claude_web_search="$(_ai_engine_py config --key web_search 2>/dev/null || echo false)"
-	if ! instructions="$(_ai_engine_instructions_file)"; then
+	# Agent web fetch through the host web-broker (Refs #10805, P2).
+	local claude_web_fetch
+	claude_web_fetch="$(web_egress_fetch_decide "${role}")"
+	if ! instructions="$(_ai_engine_instructions_file "${claude_web_fetch}")"; then
 		ai_engine_fallback "${role}" instructions_missing
 		return "${AI_ENGINE_FALLBACK_EXIT}"
 	fi
@@ -1012,6 +1076,7 @@ claude_run()
 	local -a settings_args=(settings --checkout "${workdir}" --out "${run_dir}/claude-settings.json" --profile "${profile}" --guard-hook /support/guard.py)
 	[ "${ALLOW_WORKFLOW_EDITS:-false}" = "true" ] && settings_args+=(--allow-workflow-edits)
 	[ "${claude_web_search}" = "true" ] && settings_args+=(--web-search)
+	[ "${claude_web_fetch}" = "true" ] && settings_args+=(--web-fetch)
 	if ! _ai_engine_py "${settings_args[@]}"; then
 		ai_engine_fallback "${role}" policy_unavailable
 		return "${AI_ENGINE_FALLBACK_EXIT}"
@@ -1030,6 +1095,9 @@ claude_run()
 	esac
 	# CLAUDE_WEB_SEARCH_TOOL in claude_engine.py; the relay flag below admits it.
 	[ "${claude_web_search}" = "true" ] && tools+=",WebSearch"
+	# CLAUDE_WEB_FETCH_TOOL; the isolation helper removes it again when the
+	# web-broker cannot start (WEB_EGRESS outcome=skipped).
+	[ "${claude_web_fetch}" = "true" ] && tools+=",WebFetch"
 	# The CLI's session store (~/.claude) lives outside the container so a
 	# later claude_run in the same job can resume the session (answer Q18 A).
 	local claude_home
@@ -1042,6 +1110,7 @@ claude_run()
 	# host file is never moved (answer Q19 A).
 	[ "${hide_claude_md}" = "true" ] && isolation_args+=(--hide-claude-md)
 	[ "${claude_web_search}" = "true" ] && isolation_args+=(--claude-web-search)
+	[ "${claude_web_fetch}" = "true" ] && isolation_args+=(--claude-web-fetch)
 	local include_path
 	while IFS= read -r include_path; do
 		if [ -n "${include_path}" ]; then
@@ -1062,6 +1131,8 @@ claude_run()
 	(
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
+		# Tags the web egress records (web_egress_launch.sh).
+		export WEB_EGRESS_ROLE="${role}"
 		all_usage_limit=true
 		for name in "${accounts[@]}"; do
 			token_file="${pool_dir}/tokens/${name}"
@@ -1091,6 +1162,9 @@ claude_run()
 			else
 				"${cmd[@]}" < "${prompt_file}" > "${transcript}" 2> "${stderr_file}" || attempt_rc=$?
 			fi
+			# The isolation helper's web egress lines (started, skipped,
+			# collected; Refs #10805) reach the job log; the rest stays private.
+			grep -E '^WEB_EGRESS ' "${stderr_file}" >&2 2>/dev/null || true
 			case "${attempt_rc}" in
 				75)
 					# No Docker or no image: no account can run (answer Q20 A).
@@ -1194,6 +1268,11 @@ readonly -a _AI_ENGINE_SUPPORT_REQUIRED=(
 readonly -a _AI_ENGINE_SUPPORT_OPTIONAL=(
 	scripts/dependency_registry_proxy.py
 	scripts/tg_helpers.sh
+	scripts/web_egress_config.py
+	scripts/web_egress_launch.sh
+	.github/ai/web_egress_allowlist.json
+	.github/ai/web_egress_probation.json
+	.github/ai/web_egress_denylist.json
 )
 
 ai_engine_stage_support()
