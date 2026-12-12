@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11164,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11164\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11176\",\"pr_number\":11176,\"branch\":\"ai/issue-11164\",\"run_id\":\"48894153854\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48894153854\",\"changed_files\":[\".github/workflows/clarify.yml\",\"agents.d/wfopt-2026-12-11-clarify-post-recovery.md\",\"changelog.d/wfopt-2026-12-11-clarify-post-recovery.md\",\"tests/test_clarify_post_questions_recovery.py\"]}",
+  "fingerprint": "93c261f9313c1f031cfa37715711186418e869c65d5a2430c7a31f55ef713836",
+  "lineage": {
+    "issue_number": 11164,
+    "parent_ids": [],
+    "pr_number": 11176,
+    "run_id": "48894153854",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48894153854",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11176"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261212003237_84a3f1dc28",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11164,
+    "level": "run",
+    "pr_number": 11176,
+    "run_id": "48894153854"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11164: https://github.com/shubhodeep1/coding-workflows/pull/11176",
+  "timestamps": {
+    "created_at": "2026-12-12T00:32:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
