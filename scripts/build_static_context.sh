@@ -815,7 +815,9 @@ if trimmed_mode:
 		for position, encoded in enumerate(rest):
 			tail = len(more_line(len(rest) - position)) if position + 1 < len(rest) else 0
 			if position >= MAX_ITEMS or used + len(encoded) > MAX_OUTPUT_BYTES or used + len(encoded) + tail > room:
-				chosen.append(more_line(len(rest) - position))
+				# The count line too only when it fits the room.
+				if used + len(more_line(len(rest) - position)) <= room:
+					chosen.append(more_line(len(rest) - position))
 				break
 			chosen.append(encoded)
 			used += len(encoded)

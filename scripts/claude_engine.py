@@ -860,8 +860,8 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	false, and exit code 0 (or unknown). ``timeout``: exit code 124 or 137
 	(``timeout`` and its kill). ``auth_failed``: the result text of a rejected
 	credential (S15). ``usage_limit``: a ``rejected`` or full rate-limit window
-	(S7), or a usage-limit result text. ``prompt_too_long``: a result text
-	starting "Prompt is too long" (issue #11177); only then the verdict also has
+	(S7), or a usage-limit result text. ``prompt_too_long``: an ``is_error``
+	result whose text starts "Prompt is too long" (issue #11177); only then the verdict also has
 	``prompt_tokens`` and ``prompt_limit`` (int, or None when the text has no
 	``<n> tokens (limit <n>)``). Anything else is ``crashed``.
 	Returns ``{outcome, reason, total_cost_usd, duration_ms}``.
@@ -882,7 +882,8 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	if result and result.get("is_error") is False and result.get("subtype") == "success" and exit_code in (0, None):
 		verdict.update(outcome="success", reason="result_success")
 		return verdict
-	if result_text.lstrip().lower().startswith(PROMPT_TOO_LONG_PREFIX):
+	# Only an engine-reported error, never model-written text, is terminal.
+	if result and result.get("is_error") is True and result_text.lstrip().lower().startswith(PROMPT_TOO_LONG_PREFIX):
 		tokens_match = PROMPT_TOO_LONG_TOKENS_RE.search(result_text)
 		verdict.update(
 			outcome="prompt_too_long",

@@ -6553,6 +6553,18 @@ def test_implement_loop_stops_on_prompt_too_long() -> None:
 	streak = text.index('if [ "${attempt_was_empty}" = "true" ]; then', loop)
 	retry_sleep = text.index('sleep "${sleep_secs}"', loop)
 	assert capacity_wait < marker_check < engine_line < marker_break < streak < retry_sleep
+	# Substantive edits and a resumed-session overflow are not terminal: the
+	# salvage check and the fresh-session retry come before the terminal stop.
+	salvage_first = text.index('if delta_is_substantive "${implement_prompt_too_long_delta}"; then', marker_check)
+	resumed = text.index('[ "${implement_prev_attempt_rc}" -eq 0 ]', marker_check)
+	terminal = text.index('if [ "${implement_prompt_too_long_terminal}" = true ]; then', marker_check)
+	assert marker_check < salvage_first < resumed < terminal < engine_line
+	assert 'implement_prev_attempt_rc="${cmd_rc:-0}"' in loop_head + text[loop:loop + 1200]
+	# The retry note never pushes a prompt over the cap.
+	retry_build = text.index('} > "${PROMPT_FILE_TO_USE}"', loop)
+	retry_cap = text.index('"${implement_retry_prompt_bytes}" -gt "${IMPLEMENT_PROMPT_MAX_BYTES}"', loop)
+	engine_call = text.index('CODEX_THREAD_REUSE_PROMPT_FILE="${PROMPT_FILE_TO_USE}"', loop)
+	assert retry_build < retry_cap < engine_call
 	# The failure report names the real cause ahead of the exploration bail.
 	too_long_reason = text.index('elif [ -f "${implement_prompt_too_long_flag}" ]; then')
 	stuck_reason = text.index('elif [ -f "${RUNTIME_DIR}/codex_stuck_in_exploration.flag" ]; then')

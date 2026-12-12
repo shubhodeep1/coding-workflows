@@ -449,8 +449,11 @@ if [ "${implement_prompt_assembled_chars}" -ge "${IMPLEMENT_PROMPT_CODEX_STDIN_C
 fi
 # Issue #11177: a prompt the model cannot accept fails on every attempt and
 # every account ("Prompt is too long"), so stop before any engine call when it
-# is over IMPLEMENT_PROMPT_MAX_BYTES (default 3200000, about 800k tokens). The
-# flag makes the attempt loop below skip every attempt and names the failure.
+# is over IMPLEMENT_PROMPT_MAX_BYTES (default 3200000, set by the issue). At the
+# ~2.3 bytes/token of run 48906130589 that is about 1.4M tokens, over a
+# 1,000,000-token limit, so prompts between ~2.3 MB and 3.2 MB still rely on the
+# engine-side `prompt_too_long` stop below. The flag makes the attempt loop
+# below skip every attempt and names the failure.
 IMPLEMENT_PROMPT_MAX_BYTES="${IMPLEMENT_PROMPT_MAX_BYTES:-3200000}"
 if ! [[ "${IMPLEMENT_PROMPT_MAX_BYTES}" =~ ^[1-9][0-9]{0,15}$ ]]; then
   echo "::warning::IMPLEMENT_PROMPT_MAX_BYTES is not a positive integer; using 3200000."
@@ -867,6 +870,9 @@ delta_is_substantive() {
     break
   fi
   rm -f "${AI_ENGINE_PROMPT_TOO_LONG_FILE}"
+  # The previous attempt's engine status: a Claude session is resumed only
+  # after a zero exit (scripts/codex_thread_reuse.sh drops it otherwise).
+  implement_prev_attempt_rc="${cmd_rc:-0}"
   implement_engine_name="$(implement_engine_display_name)"
   echo "${implement_engine_name} implement attempt ${attempt}/${max_attempts}..."
 
@@ -973,6 +979,13 @@ RETRY_EOF
       fi
       cat "${CODEX_PROMPT_FILE}"
     } > "${PROMPT_FILE_TO_USE}"
+    # Issue #11177: the retry note must not push the prompt over the byte
+    # cap the base prompt passed; send the base prompt instead.
+    implement_retry_prompt_bytes="$(wc -c < "${PROMPT_FILE_TO_USE}" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "${implement_retry_prompt_bytes}" =~ ^[0-9]+$ ]] && [ "${implement_retry_prompt_bytes}" -gt "${IMPLEMENT_PROMPT_MAX_BYTES}" ]; then
+      echo "::warning::Retry prompt is ${implement_retry_prompt_bytes} bytes, over IMPLEMENT_PROMPT_MAX_BYTES (${IMPLEMENT_PROMPT_MAX_BYTES}); sending the base prompt without the retry note."
+      PROMPT_FILE_TO_USE="${CODEX_PROMPT_FILE}"
+    fi
   fi
   emit_implement_substate "implement" "implement" "BuildingPrompt" "${attempt}"
 
@@ -1075,10 +1088,27 @@ RETRY_EOF
     { echo "SKIP_IMPLEMENT=true"; echo "RESTORE_AWAITING_APPROVAL_ON_SKIP=true"; echo "CLAUDE_CAPACITY_WAIT=true"; } >> "${GITHUB_ENV}"
     exit 0
   fi
+  implement_prompt_too_long_terminal=false
   if [ -f "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ] && [ ! -L "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ] && [ -s "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ]; then
     # Issue #11177: the engine classified the run `prompt_too_long`. The
-    # same prompt fails on every retry, so stop now (no retry sleep) instead
-    # of counting it as an empty attempt ("stuck in exploration").
+    # verdict cannot tell an oversized starting prompt from a context
+    # overflow later in the session, so it is terminal only when the run
+    # left no substantive edits (those go through the partial-work salvage
+    # below) and did not resume the previous attempt's session (that
+    # session is now dropped, so the next attempt starts fresh).
+    implement_prompt_too_long_terminal=true
+    implement_prompt_too_long_delta="$(git status --porcelain -uall | filter_runtime_status_noise | grep -vxFf "${CODEX_PRE_BASELINE}" || true)"
+    if delta_is_substantive "${implement_prompt_too_long_delta}"; then
+      echo "::warning::${implement_engine_name} implement attempt ${attempt} ran out of context after producing file changes; keeping them through the partial-work salvage."
+      implement_prompt_too_long_terminal=false
+    elif [ "${attempt}" -gt 1 ] && [ "${implement_prev_attempt_rc}" -eq 0 ] && [ "${HEAL_ROUTE:-false}" != true ]; then
+      echo "::warning::${implement_engine_name} implement attempt ${attempt} ran out of context in a resumed session; the next attempt starts a fresh session."
+      implement_prompt_too_long_terminal=false
+    fi
+  fi
+  if [ "${implement_prompt_too_long_terminal}" = true ]; then
+    # The same prompt fails on every retry, so stop now (no retry sleep)
+    # instead of counting it as an empty attempt ("stuck in exploration").
     implement_prompt_too_long_line="$(head -c 200 "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" 2>/dev/null | head -n 1 || true)"
     implement_prompt_too_long_tokens=unknown
     implement_prompt_too_long_limit=unknown

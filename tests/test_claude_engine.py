@@ -438,6 +438,14 @@ def test_classify_prompt_too_long_without_numbers() -> None:
 	assert verdict["prompt_tokens"] is None and verdict["prompt_limit"] is None
 
 
+def test_classify_prompt_too_long_needs_an_error_result() -> None:
+	# Model-written text that happens to start with the phrase is not terminal.
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": False, "result": PROMPT_TOO_LONG_TEXT})
+	verdict = ce.classify(text, 1)
+	assert verdict["outcome"] == "crashed"
+	assert "prompt_tokens" not in verdict
+
+
 def test_classify_other_outcomes_have_no_prompt_keys() -> None:
 	for text in (SUCCESS, MAX_TURNS, AUTH_FAILED):
 		verdict = ce.classify(text, 1)
