@@ -148,6 +148,36 @@
 # The one exception is the verdict comment, which is retried once, and only
 # after a successful listing shows no trusted comment ending in its marker
 # (see the write-reconciliation note above). The fix-issue create is never retried.
+# Cross-repo gates (issue #11183; ACTIVATION_CROSS_REPO_ENABLED, default true):
+# before the model call, scripts/activation_cross_repo.py reads the changed
+# .github/workflows files on the host and, for each job-level `uses:` of a
+# reusable workflow in another repository, adds context key
+# cross_repo_dependencies (and cross_repo_dependencies_status): the callee's
+# `on.workflow_call` interface at the pinned ref, whether it exists there or
+# only on its default branch (with the newest commit touching it),
+# deterministic caller/callee checks (missing required input, unknown input,
+# missing required secret, unpassed optional secret, downloaded artifact the
+# callee never uploads, output never read while an artifact is downloaded),
+# the callee repository's open ai:operator-step entries naming the callee
+# (pipeline-login entries only, as operator_step_issue.py trusts them), and
+# the external allowlists in scripts/activation_external_gates.json. No
+# changed workflow calling another repository: zero calls and an unchanged
+# context. API budget otherwise: one `user` read; per callee
+# (ACTIVATION_CROSS_REPO_MAX_CALLEES, default 5) one contents read, plus one
+# contents read and one commits or repository read when absent at the pinned
+# ref (a repository the token cannot read is `partial`, never a missing
+# callee); per callee repository one tracker listing and one paginated comment
+# read (at most 26 calls with the default cap, plus one per extra 100-comment
+# tracker page). The helper runs under
+# ACTIVATION_CROSS_REPO_TIMEOUT_SECS (default 180). A release-pending gap whose
+# `dormant_until` is `@stable contains <owner>/<repo>@<40hex>` keeps it only
+# when that pair is a `@stable`-pinned callee's repository and default-branch
+# commit in this context (normalised field release_repo); the pair of a callee
+# pinned to a SHA, tag or branch makes a normal `code` gap with no condition
+# (move the pin); any other is rewritten to this run's commit. Logs: ACTIVATION_VERIFY op=cross_repo callees= api_calls=
+# outcome=ok|none|partial|unavailable reason= [failed_callees=] (from the helper),
+# op=cross_repo outcome=skip reason=disabled|helper_missing, and
+# cross_repo_dependencies unavailable reason=helper_output_invalid|context_merge_failed.
 # Log: ACTIVATION_VERIFY mode= item= verdict= code_gaps= operator_gaps= outcome= reason=
 set -uo pipefail
 
@@ -190,6 +220,14 @@ RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\b", re.I)
 RELEASE_STEP_TITLE_RE = re.compile(r"^(?:promote|tag|release|publish|cut|sync|propagate|roll out)\b[^\n]{0,200}?(?:@stable|\bstable\b|ai update workflows|update[ _-]workflows|wrapper sync|consumer sync)", re.I)
 # Keep in sync with HUMAN_OBJECT_TITLE_RE in scripts/operator_step_issue.py (a test checks parity).
 HUMAN_OBJECT_TITLE_RE = re.compile(r"(?<![A-Za-z])(?:secrets?|tokens?|credentials?|passwords?|variables?|settings?|permissions?|accounts?|keys?)(?![A-Za-z])", re.I)
+# A release condition naming another repository's commit (issue #11183). Kept
+# only when the host-built cross_repo_dependencies context names that exact
+# callee repository and default-branch commit; RELEASE_CONDITION_RE is unchanged.
+CROSS_RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})\s*$", re.I)
+# Any release condition naming another repository (`<owner>/<repo>@...`). One
+# whose commit is not 40 hex (for example `@null` when the callee's default_sha
+# could not be read) is never this run's release, so it is a normal `code` gap.
+FOREIGN_RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@", re.I)
 raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 source_sha = sys.argv[3] if len(sys.argv) > 3 and re.fullmatch(r"[0-9a-f]{40}", sys.argv[3]) else ""
 open_pr_numbers = set()
@@ -199,6 +237,29 @@ if len(sys.argv) > 2 and sys.argv[2]:
 		open_pr_numbers = {item["number"] for item in context.get("open_pull_requests", []) if isinstance(item, dict) and type(item.get("number")) is int}
 	except (OSError, ValueError, AttributeError, TypeError):
 		open_pr_numbers = set()
+trusted_release_repos = {}
+# Callees absent at a SHA, tag or branch pin: a release never moves that pin,
+# so a `@stable contains <repo>@<sha>` condition naming one is a normal `code`
+# gap (move the pin), never release-pending.
+pin_bump_pairs = set()
+if len(sys.argv) > 2 and sys.argv[2]:
+	try:
+		cross_context = json.load(open(sys.argv[2], encoding="utf-8"))
+		for dependency in cross_context.get("cross_repo_dependencies", []) or []:
+			callee = dependency.get("callee") if isinstance(dependency, dict) else None
+			# Only a `@stable` pin waits for a release: a SHA, tag or branch pin
+			# never moves when the callee's `stable` tag does, so it needs a pin bump.
+			if (isinstance(callee, dict)
+					and callee.get("present_at_ref") is False and callee.get("present_on_default") is True
+					and isinstance(callee.get("repo"), str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", callee["repo"])
+					and isinstance(callee.get("default_sha"), str) and re.fullmatch(r"[0-9a-f]{40}", callee["default_sha"])):
+				if callee.get("ref") == "stable":
+					trusted_release_repos[(callee["repo"].lower(), callee["default_sha"])] = callee["repo"]
+				else:
+					pin_bump_pairs.add((callee["repo"].lower(), callee["default_sha"]))
+	except (OSError, ValueError, AttributeError, TypeError):
+		trusted_release_repos = {}
+		pin_bump_pairs = set()
 match = None
 for candidate in re.finditer(r"\{", raw):
 	try:
@@ -237,10 +298,28 @@ for gap in match["gaps"]:
 	# writer's resolve skips an entry (outcome=no_source_sha), so keeping the
 	# gap as an operator step would leave a step nobody auto-ticks. Like the
 	# `@stable contains` path, the gap stays release-pending (verdict only).
-	if release_pending and source_sha:
+	cross_release = CROSS_RELEASE_CONDITION_RE.match(dormant_until) if release_pending else None
+	release_repo = trusted_release_repos.get((cross_release.group(1).lower(), cross_release.group(2)), "") if cross_release else ""
+	pin_bump = bool(cross_release) and not release_repo and (cross_release.group(1).lower(), cross_release.group(2)) in pin_bump_pairs
+	foreign_release_unresolved = release_pending and not cross_release and bool(FOREIGN_RELEASE_CONDITION_RE.match(dormant_until))
+	if foreign_release_unresolved:
+		# Another repository's release without a commit this run can trust
+		# (issue #11183): rewriting it to this run's commit would name the wrong
+		# release, so it stays a normal `code` gap with no condition.
+		pin_bump = True
+	if pin_bump:
+		# A callee absent at a SHA, tag or branch pin (issue #11183): only moving
+		# the pin fixes it, so it is a normal `code` gap with no condition.
+		release_pending = False
+		dormant_until = ""
+	elif release_repo:
+		# A trusted callee release (issue #11183): the condition names the
+		# callee repository's commit, never this run's merge commit.
+		dormant_until = "@stable contains " + release_repo + "@" + cross_release.group(2)
+	elif release_pending and source_sha:
 		dormant_until = "@stable contains " + source_sha
 	gaps.append({
-		"kind": "code" if release_pending else gap["kind"],
+		"kind": "code" if release_pending or pin_bump else gap["kind"],
 		"title": title,
 		"evidence": clean(gap.get("evidence"), 600),
 		"fix": clean(gap.get("fix"), 1500),
@@ -248,6 +327,7 @@ for gap in match["gaps"]:
 		"open_pr": gap.get("open_pr") if gap["kind"] == "code" and not release_pending and type(gap.get("open_pr")) is int and gap.get("open_pr") in open_pr_numbers else None,
 		"release_pending": release_pending,
 		"rerouted": release_pending and gap["kind"] == "operator",
+		"release_repo": release_repo,
 	})
 print(json.dumps({
 	"verdict": match["verdict"],
@@ -698,6 +778,7 @@ activation_main()
 	local activation_gap_held_map="{}" activation_gap_same_source activation_gap_held_count activation_gap_new_count activation_gap_holder
 	local activation_gap_post_notes="false" activation_gap_new_json activation_gap_create_out activation_gap_created activation_gap_where
 	local activation_gap_note_marker activation_gap_note_body activation_gap_note_rc
+	local activation_cross_repo_files activation_cross_repo_out activation_cross_repo_timeout_secs
 	# Gap dedup (issue #10640) is on unless the switch is exactly `false`.
 	[ "${ACTIVATION_GAP_DEDUP_ENABLED:-true}" = "false" ] && activation_gap_dedup_enabled="false"
 	if [ "${ACTIVATION_VERIFY_ENABLED:-true}" = "false" ]; then
@@ -861,6 +942,46 @@ activation_main()
 		else
 			rm -f "${activation_context_tmp}"
 			echo "::warning::ACTIVATION_VERIFY open_activation_fix_gaps unavailable reason=context_merge_failed" >&2
+		fi
+	fi
+
+	# Cross-repo activation gates (issue #11183): the interfaces of reusable
+	# workflows in other repositories that the changed workflows call, with
+	# deterministic caller/callee mismatch checks, the callee repository's open
+	# operator steps naming the callee, and the external allowlists in
+	# scripts/activation_external_gates.json. Zero API calls when no changed
+	# workflow calls another repository; status `none` leaves the context
+	# byte-identical. Fail open the same way as the open-PR list.
+	if [ "${ACTIVATION_CROSS_REPO_ENABLED:-true}" = "false" ]; then
+		activation_log "mode=${mode} item=${item} op=cross_repo outcome=skip reason=disabled"
+	elif [ ! -f "${SUPPORT_DIR}/scripts/activation_cross_repo.py" ]; then
+		activation_log "mode=${mode} item=${item} op=cross_repo outcome=skip reason=helper_missing"
+	else
+		activation_cross_repo_files="${RUNTIME_DIR}/activation_changed_files.json"
+		activation_cross_repo_out="${RUNTIME_DIR}/activation_cross_repo.json"
+		printf '%s\n' "${activation_files_json}" > "${activation_cross_repo_files}"
+		activation_cross_repo_timeout_secs="${ACTIVATION_CROSS_REPO_TIMEOUT_SECS:-180}"
+		[[ "${activation_cross_repo_timeout_secs}" =~ ^[1-9][0-9]{0,4}$ ]] || activation_cross_repo_timeout_secs=180
+		local -a activation_cross_repo_runner=()
+		command -v timeout >/dev/null 2>&1 && activation_cross_repo_runner=(timeout "${activation_cross_repo_timeout_secs}")
+		: > "${activation_cross_repo_out}"
+		PYTHONDONTWRITEBYTECODE=1 "${activation_cross_repo_runner[@]}" python3 "${SUPPORT_DIR}/scripts/activation_cross_repo.py" context \
+			--repo "${REPOSITORY}" --target-dir "${TARGET_DIR}" --files-json "${activation_cross_repo_files}" \
+			--support-dir "${SUPPORT_DIR}" --max-callees "${ACTIVATION_CROSS_REPO_MAX_CALLEES:-5}" \
+			> "${activation_cross_repo_out}" || true
+		# Slurped, so empty output fails too (jq 1.6 `-e` passes on no input).
+		if ! jq -s -e 'length == 1 and (.[0] | type == "object" and (.cross_repo_dependencies | type) == "array" and (.cross_repo_dependencies_status | type) == "string")' \
+			"${activation_cross_repo_out}" >/dev/null 2>&1; then
+			echo "::warning::ACTIVATION_VERIFY cross_repo_dependencies unavailable reason=helper_output_invalid" >&2
+		elif jq -e '.cross_repo_dependencies_status != "none"' "${activation_cross_repo_out}" >/dev/null 2>&1; then
+			if jq --slurpfile extra "${activation_cross_repo_out}" \
+				'. + {cross_repo_dependencies: $extra[0].cross_repo_dependencies, cross_repo_dependencies_status: $extra[0].cross_repo_dependencies_status}' \
+				"${context_file}" > "${activation_context_tmp}" 2>/dev/null; then
+				mv -f "${activation_context_tmp}" "${context_file}"
+			else
+				rm -f "${activation_context_tmp}"
+				echo "::warning::ACTIVATION_VERIFY cross_repo_dependencies unavailable reason=context_merge_failed" >&2
+			fi
 		fi
 	fi
 
@@ -1171,7 +1292,7 @@ activation_main()
 	comment_body="$(jq -r --arg key "${key}" --argjson lookup_ok "${activation_fix_lookup_ok}" --argjson held_map "${activation_gap_held_map}" '
 		"## Activation: " + .verdict + "\n\nSummary: " + .summary + "\n\n"
 		+ (if .trigger != "" then "Trigger: " + .trigger + "\n\n" else "" end)
-		+ (if (.gaps | length) > 0 then "Gaps:\n" + ([.gaps | to_entries[] | (.key | tostring) as $gap_index | .value | "- [" + .kind + "] " + .title + (if .release_pending then " (ships with the next `@stable` release; the promote cycle does this)" elif .open_pr != null then " (fix in progress in open PR #" + (.open_pr | tostring) + ")" elif $held_map[$gap_index] != null then " (already tracked in #" + ($held_map[$gap_index] | tostring) + ")" else "" end)] | join("\n")) + "\n\n" else "" end)
+		+ (if (.gaps | length) > 0 then "Gaps:\n" + ([.gaps | to_entries[] | (.key | tostring) as $gap_index | .value | "- [" + .kind + "] " + .title + (if .release_pending and (.release_repo // "") != "" then " (ships once " + .release_repo + " `@stable` contains " + (.dormant_until | split("@") | last | .[0:12]) + "; the promote cycle of that repository does this)" elif .release_pending then " (ships with the next `@stable` release; the promote cycle does this)" elif .open_pr != null then " (fix in progress in open PR #" + (.open_pr | tostring) + ")" elif $held_map[$gap_index] != null then " (already tracked in #" + ($held_map[$gap_index] | tostring) + ")" else "" end)] | join("\n")) + "\n\n" else "" end)
 		+ (if $lookup_ok then "<!-- ai:activation:v1 verdict=" + .verdict + " source=" + $key + " -->" else "Code-gap follow-up is pending: the GitHub fix-issue lookup failed. The activation verdict is not finalized; retry verification.\n\n<!-- ai:activation:v1 partial=true source=" + $key + " -->" end)
 	' "${verdict_file}")"
 	activation_verdict_posted="false"
