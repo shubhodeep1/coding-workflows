@@ -216,7 +216,10 @@ TERMINAL_VERDICT = "close"
 # (issue #8671): pull request <pr>'s current head passes check <check>, read
 # from the check-triage gate (scripts/check_triage_resolution.py). Its ref is
 # <pr>@<percent-encoded check name>, because check names often hold spaces.
-HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green")
+# pr_mergeable (issue #11203): pull request <pr> is open and GitHub reports it
+# mergeable, or it has merged. Its ref is <pr>. The judge sets it itself for a
+# project failed on the integration lifetime cap whose final PR conflicts.
+HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green", "pr_mergeable")
 HOLD_STATES = ("done", "expired")
 MAX_HOLDS_PER_ITEM = 3
 # The deterministic conditions under which `decide` makes an item terminal;
@@ -599,6 +602,11 @@ def hold_ref(wait_for: object, item: int | None = None) -> tuple[str, str]:
 		if item is not None and number == item:
 			raise UsageError("wait_for item_closed cannot wait for the blocked item itself")
 		return kind, str(number)
+	if kind == "pr_mergeable":
+		pr = wait_for.get("pr")
+		if type(pr) is not int or pr < 1:
+			raise UsageError("wait_for pr_mergeable needs 'pr': a positive pull request number")
+		return kind, str(pr)
 	if kind == "pr_check_green":
 		pr, check = wait_for.get("pr"), wait_for.get("check")
 		if type(pr) is not int or pr < 1:
@@ -629,6 +637,10 @@ def wait_for_from_ref(kind: str, ref: str) -> dict:
 		if not ref.isdigit():
 			raise UsageError(f"hold ref {ref!r} is not an issue number")
 		return {"kind": kind, "item": int(ref)}
+	if kind == "pr_mergeable":
+		if not ref.isdigit():
+			raise UsageError(f"hold ref {ref!r} is not a pull request number")
+		return {"kind": kind, "pr": int(ref)}
 	if kind == "pr_check_green":
 		pr, sep, check = ref.partition("@")
 		if not sep or not pr.isdigit() or not check:

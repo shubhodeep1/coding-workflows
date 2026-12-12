@@ -2226,6 +2226,8 @@ def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
 		'gh_retry gh api "repos/${REPOSITORY}/pulls/${ITEM}" --jq \'.head.sha // ""\'',
 		# #11007: the heal release wait's events, only with a pending marker and no wait label.
 		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s \'add // []\'',
+		# #11203: the integration-cap route's final PR read.
+		'gh_retry gh api "repos/${REPOSITORY}/pulls/${final_pr}" --jq \'{state, merged, mergeable,',
 	)
 	for read in wrapped_reads:
 		assert text.count(read) == 1, read
@@ -7543,7 +7545,7 @@ def test_pr_check_green_marker_must_be_canonical() -> None:
 
 def test_judge_marker_regex_accepts_pr_check_green() -> None:
 	text = JUDGE.read_text(encoding="utf-8")
-	assert "hold=(?<kind>pr_on_branch|item_closed|placeholder_retired|pr_check_green) ref=(?<ref>[A-Za-z0-9_./@%-]{1,120})" in text
+	assert "hold=(?<kind>pr_on_branch|item_closed|placeholder_retired|pr_check_green|pr_mergeable) ref=(?<ref>[A-Za-z0-9_./@%-]{1,120})" in text
 
 
 def _green_support(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -9728,3 +9730,193 @@ def test_heal_release_wait_ended_or_untrusted_keeps_todays_judge(tmp_path: Path,
 	assert "op=heal_release_wait" not in result.stdout
 	assert "verdict=operator_step round=1 outcome=acted" in result.stdout
 	assert state.get("event_reads", []) == []
+
+
+# ---------------------------------------------------------------------------
+# Issue #11203: a project failed on the integration conflict lifetime cap is
+# resumed (clean merge) or held on a `pr_mergeable` condition (dirty merge),
+# never parked on a placeholder operator step.
+# ---------------------------------------------------------------------------
+
+PROJECT_11203 = dict(ISSUE, title="Project", labels=[{"name": "ai:orchestrator-tracking"}])
+PLACEHOLDER_VERDICT_11203 = {
+	"verdict": "operator_step", "reason": "r", "placeholder": "ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP",
+	"operator_instructions": "Set the repository variable ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP.",
+	"instructions": "Add the placeholder.",
+}
+
+
+def _cap_state_comment_11203(**overrides) -> dict:
+	fields = {
+		"status": "failed", "integration_sync_status": "failed",
+		"integration_sync_last_error": "lifetime dispatch cap (10) reached",
+		"final_merge_pr": 60, "integration_branch": "orchestrator/project-7",
+	}
+	fields.update(overrides)
+	payload = json.dumps(fields).encode("utf-8")
+	manifest = hashlib.sha256(payload).hexdigest()
+	body = f"<!-- ORCHESTRATOR_STATE_V2 part=1/1 manifest={manifest} -->\n{base64.b64encode(payload).decode('ascii')}\nORCHESTRATOR_STATE_V2 -->"
+	return _comment(body, created_at="2026-10-04T09:00:00Z")
+
+
+def _cap_pr_11203(mergeable, state: str = "open", merged: bool = False, head_ref: str = "orchestrator/project-7") -> str:
+	# The fake gh ignores --jq, so the PR comes back in the projected shape.
+	return json.dumps({
+		"number": 60, "state": state, "merged": merged, "mergeable": mergeable,
+		"base_ref": "main", "head_ref": head_ref, "default_branch": "main",
+	})
+
+
+def _judge_cap_11203(tmp_path: Path, pr: str | None, comments: list | None = None, **env):
+	extra = {"FAKE_GH_HOLD_PR": pr} if pr is not None else {}
+	extra.update(env)
+	return _judge(tmp_path, PROJECT_11203, comments=comments or [_cap_state_comment_11203()], verdict=PLACEHOLDER_VERDICT_11203, **extra)
+
+
+def _bodies_11203(state: dict) -> list[str]:
+	return [comment.get("body", "") for comment in state["comments"]]
+
+
+def test_integration_cap_clean_merge_posts_judge_resume(tmp_path: Path) -> None:
+	result, state = _judge_cap_11203(tmp_path, _cap_pr_11203(True))
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap outcome=resume reason=merge_clean pr=60 files=0" in result.stdout, result.stdout
+	bodies = _bodies_11203(state)
+	assert "/judge_resume --reset-recovery" in bodies, bodies
+	assert any("verdict=retry_budget round=1" in body for body in bodies)
+	# The model's placeholder operator step is never asked for or acted on.
+	assert not any("_UNSET_OPERATOR_STEP" in body for body in bodies)
+	assert not (tmp_path / "rt" / "operator_steps.json").exists()
+	assert not (tmp_path / "rt" / "prompt.txt").exists()
+
+
+def test_integration_cap_dirty_merge_holds_on_pr_mergeable(tmp_path: Path) -> None:
+	result, state = _judge_cap_11203(tmp_path, _cap_pr_11203(False))
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap outcome=hold reason=merge_conflict pr=60 files=0" in result.stdout, result.stdout
+	bodies = _bodies_11203(state)
+	holds = [body for body in bodies if body.rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_mergeable ref=60 -->")]
+	assert len(holds) == 1, bodies
+	assert "could not be listed" in holds[0]
+	assert "ai:unblock:v1" not in holds[0]
+	# No resume command is posted; only the operator step text names it.
+	assert not any(body.lstrip().startswith("/judge_resume") for body in bodies)
+	assert not any("_UNSET_OPERATOR_STEP" in body for body in bodies)
+	steps = json.loads((tmp_path / "rt" / "operator_steps.json").read_text(encoding="utf-8"))
+	assert len(steps) == 1 and "dormant_until" not in steps[0]
+	assert "git merge origin/main" in steps[0]["instructions"]
+	assert "op=integration_cap outcome=warn" not in result.stdout
+
+
+def _git_11203(cwd: Path, *args: str) -> str:
+	import os
+
+	env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+	env.update(GIT_CONFIG_NOSYSTEM="1", HOME=str(cwd), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+	return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+
+
+def test_integration_cap_dirty_merge_names_conflicting_files(tmp_path: Path) -> None:
+	work = tmp_path / "work"
+	work.mkdir()
+	_git_11203(work, "init", "-q", "-b", "main")
+	(work / "src").mkdir()
+	(work / "src" / "app.py").write_text("base\n", encoding="utf-8")
+	(work / "keep.txt").write_text("same\n", encoding="utf-8")
+	_git_11203(work, "add", ".")
+	_git_11203(work, "commit", "-q", "-m", "base")
+	_git_11203(work, "checkout", "-q", "-b", "orchestrator/project-7")
+	(work / "src" / "app.py").write_text("integration\n", encoding="utf-8")
+	_git_11203(work, "commit", "-q", "-am", "integration")
+	_git_11203(work, "checkout", "-q", "main")
+	(work / "src" / "app.py").write_text("main\n", encoding="utf-8")
+	_git_11203(work, "commit", "-q", "-am", "main")
+	probe = subprocess.run(["git", "-C", str(work), "merge-tree", "--write-tree", "--name-only", "--no-messages", "main", "orchestrator/project-7"],
+		capture_output=True, text=True, check=False)
+	if probe.returncode != 1:
+		pytest.skip("git merge-tree --write-tree --name-only is not available")
+	result, state = _judge_cap_11203(_subdir(tmp_path, "judge"), _cap_pr_11203(False), MOCK_UNBLOCK_HOLD_GIT_REMOTE=work.as_uri())
+	assert "op=integration_cap outcome=hold reason=merge_conflict pr=60 files=1" in result.stdout, result.stdout
+	holds = [body for body in _bodies_11203(state) if "hold=pr_mergeable ref=60" in body]
+	assert holds and "in 1 file(s): src/app.py" in holds[0], holds
+	steps = json.loads((tmp_path / "judge" / "rt" / "operator_steps.json").read_text(encoding="utf-8"))
+	assert "Conflicting files: src/app.py" in steps[0]["instructions"]
+
+
+def test_integration_cap_mergeable_unknown_skips_without_writes(tmp_path: Path) -> None:
+	result, state = _judge_cap_11203(tmp_path, _cap_pr_11203(None))
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap outcome=skip reason=mergeable_unknown pr=60" in result.stdout, result.stdout
+	assert state["comments"] == [] and state["patched"] == []
+
+
+@pytest.mark.parametrize(
+	("pr", "comments", "env", "expected"),
+	[
+		(_cap_pr_11203(True, head_ref="feature/x"), None, {}, "op=integration_cap outcome=judge reason=pr_mismatch pr=60"),
+		(_cap_pr_11203(True, state="closed"), None, {}, "op=integration_cap outcome=judge reason=pr_closed pr=60"),
+		(_cap_pr_11203(True), None, {"UNBLOCK_INTEGRATION_CAP_ROUTE_ENABLED": "false"}, ""),
+		(_cap_pr_11203(True), [_cap_state_comment_11203(integration_sync_last_error="merge refused")], {}, ""),
+	],
+	ids=["head_mismatch", "closed", "switch_off", "other_error"],
+)
+def test_integration_cap_falls_back_to_the_model(tmp_path: Path, pr, comments, env: dict, expected: str) -> None:
+	result, state = _judge_cap_11203(tmp_path, pr, comments=comments, **env)
+	assert result.returncode == 0, result.stderr
+	if expected:
+		assert expected in result.stdout, result.stdout
+	else:
+		assert "op=integration_cap" not in result.stdout, result.stdout
+	# The model's verdict is used as before.
+	assert any("verdict=operator_step" in body for body in _bodies_11203(state)), result.stdout
+	assert not any(body.rstrip().endswith("hold=pr_mergeable ref=60 -->") for body in _bodies_11203(state))
+
+
+@pytest.mark.parametrize(
+	("pr", "expected"),
+	[
+		({"number": 60, "state": "open", "merged": False, "mergeable": True}, "outcome=met"),
+		({"number": 60, "state": "closed", "merged": True, "mergeable": None}, "outcome=met"),
+		({"number": 60, "state": "open", "merged": False, "mergeable": False}, "outcome=holding"),
+		({"number": 60, "state": "open", "merged": False, "mergeable": None}, "outcome=skip reason=hold_check_unavailable"),
+		({"number": 60, "state": "closed", "merged": False, "mergeable": None}, "outcome=expired reason=cannot_be_met"),
+	],
+	ids=["open_mergeable", "merged", "open_conflicting", "open_unknown", "closed"],
+)
+def test_pr_mergeable_hold_condition(tmp_path: Path, pr: dict, expected: str) -> None:
+	hold = _hold_comment("pr_mergeable", "60")
+	result, state = _judge(tmp_path, PROJECT_11203, comments=[_cap_state_comment_11203(), hold],
+		verdict={"verdict": "retry_budget", "reason": "r", "instructions": "i"}, FAKE_GH_HOLD_PR=json.dumps(pr),
+		UNBLOCK_INTEGRATION_CAP_ROUTE_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert f"hold=pr_mergeable ref=60 {expected}" in result.stdout, result.stdout
+	bodies = _bodies_11203(state)
+	if expected == "outcome=met":
+		assert bodies == ["/judge_resume --reset-recovery"], bodies
+		assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_mergeable ref=60 done -->")
+	elif expected == "outcome=holding":
+		assert bodies == []
+
+
+def test_pr_mergeable_ledger_round_trip() -> None:
+	assert ledger.hold_ref({"kind": "pr_mergeable", "pr": 60}) == ("pr_mergeable", "60")
+	assert ledger.wait_for_from_ref("pr_mergeable", "60") == {"kind": "pr_mergeable", "pr": 60}
+	assert ledger.hold_marker(7, "pr_mergeable", "60") == "<!-- ai:unblock-wait:v1 item=7 hold=pr_mergeable ref=60 -->"
+	assert ledger.hold_marker(7, "pr_mergeable", "60", "done").endswith("ref=60 done -->")
+	for bad in (0, -1, "60", True, None):
+		with pytest.raises(ledger.UsageError):
+			ledger.hold_ref({"kind": "pr_mergeable", "pr": bad})
+	with pytest.raises(ledger.UsageError):
+		ledger.wait_for_from_ref("pr_mergeable", "x60")
+	with pytest.raises(ledger.UsageError, match="delivers is only for pr_on_branch"):
+		ledger.hold_marker(7, "pr_mergeable", "60", delivers=True)
+	holds = ledger.parse_holds([_hold_comment("pr_mergeable", "60", state="done")], BOT, 7)
+	assert holds and holds[0]["kind"] == "pr_mergeable" and holds[0]["state"] == "done"
+	decision = _decide("project-failed", "project")
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "pr_mergeable", "pr": 60}}
+	normalised = ledger.validate(verdict, decision, "o/r")
+	assert normalised["hold_kind"] == "pr_mergeable" and normalised["hold_ref"] == "60"
+	with pytest.raises(ledger.UsageError, match="delivers is only for pr_on_branch"):
+		ledger.validate({**verdict, "wait_for": {"kind": "pr_mergeable", "pr": 60, "delivers": True}}, decision, "o/r")
+	with pytest.raises(ledger.UsageError, match="already met"):
+		ledger.validate(verdict, {**decision, "holds_met": ["pr_mergeable:60"]}, "o/r")

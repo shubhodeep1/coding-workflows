@@ -1,0 +1,7 @@
+<!-- changelog: fixed -->
+- **A project failed on the integration conflict lifetime cap is no longer stuck on a placeholder operator step.** Refs #10892 (issue #11203).
+
+  - `/judge_resume --reset-recovery` (and `--force`) now also zero the integration-conflict counters (`integration_conflict_total_dispatches`, `integration_conflict_dispatch_count`, `integration_conflict_unresolved_ticks`, `integration_conflict_dispatch_ts`). Before this, the lifetime cap fired again on the next tick without a resolver run. The tracking comment's `Counter handling:` line gains `integration_conflicts: cleared`. A plain `/judge_resume` and `--reset-stall` keep the counters.
+  - For such a project the unblock judge no longer asks the model. If the final PR merges cleanly now, it records `retry_budget`, which posts `/judge_resume --reset-recovery`. If the PR still conflicts, it holds on a new `pr_mergeable` condition and adds an operator step that names the conflicting files and the exact merge. The project resumes once GitHub reports the PR mergeable. Rounds and the hold cap still apply. The switch is `UNBLOCK_INTEGRATION_CAP_ROUTE_ENABLED` (default `true`).
+
+What this means for consumer repos: an orchestrator project that hit the integration lifetime cap recovers by itself once its final PR merges cleanly. When the conflict needs a person, the operator step says which files to fix and how. You no longer have to create a placeholder repository variable.
