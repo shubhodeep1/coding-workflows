@@ -458,6 +458,9 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/validation_template_bootstrap.py` — Shared onboarding helper for validation template manifests.
 - `scripts/verify_integration_fingerprints.py` — Verify that an orchestrator integration-sync resolver run preserved merged sub-issue intent.
 - `scripts/watchdog_helpers.sh` — Shell helper for shared Codex watchdog utilities.
+- `scripts/web_egress_allowlist_review.py` — Daily agent web egress allowlist review run by the `collect-logs` job of `workflow-log-analysis.yml` (`review`, `deliver`, `telegram`): learns probation hosts from refused demand in the `web-egress-*` artifacts behind the denylist, PSL, Tranco and RDAP gates, refreshes and expires probation entries, and delivers the change as a pull request (issue #11083, Refs #10805).
+- `scripts/web_egress_config.py` — Validate the agent web egress list files (`.github/ai/web_egress_*.json`) and build the `web-broker` tier config for `scripts/dependency_registry_proxy.py`.
+- `scripts/web_egress_launch.sh` — Sourced helper that starts the agent web-broker for a Claude launch (`web_egress_start`), adds its socket mount and proxy environment to `docker run` (`web_egress_docker_args`) and collects its tagged decision records (`web_egress_collect`).
 - `scripts/workflow_failure_heal.py` — Shared logic for the workflow failure heal pipeline: payload build/validation, fingerprinting, dedup/lineage/budget decisions, and heal issue composition.
 - `scripts/workflow_failure_heal_autofix_report.sh` — Report a repeated review/autofix failure on a pull request to coding-workflows' heal intake from the review workflow's failure path, with the run's own evidence.
 - `scripts/workflow_failure_heal_intake.sh` — Diagnose an escalated workflow failure report in coding-workflows, enforce heal dedup/lineage/budget rules, and open the heal issue.
