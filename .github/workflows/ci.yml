@@ -3177,8 +3177,9 @@ jobs:
     # "Review sandbox image build retry tests" and "Tracking issue comment cap
     # tests", one step per leg, moved from orchestrate-poll group 2 (23m53s of
     # its 30 minutes, run 48923888257; slice 23m05s). Every leg had already
-    # taken a moved step, so these share the #10662 legs (12 and 0) and leg 24,
-    # which had the most headroom in that run (18m05s, 19m55s and 19m41s).
+    # taken a moved step, so these share three #10662 legs (12, 0 and 24). In
+    # that run legs 0 and 24 had the most headroom (19m55s and 19m41s) and
+    # leg 12 had 18m05s.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5062,7 +5063,8 @@ jobs:
 
       # Moved from orchestrate-poll group 2 (23m53s of 30 minutes, run
       # 48923888257, budget-watch issue #11181) to leg 24. Name and body
-      # unchanged; only the guard changed.
+      # unchanged; only the guard changed. In the older text below, "this
+      # job" and "group 2" mean orchestrate-poll and its group 2.
       # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
       # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
       # group 2. The run's step timings were not readable, so the pick is an
