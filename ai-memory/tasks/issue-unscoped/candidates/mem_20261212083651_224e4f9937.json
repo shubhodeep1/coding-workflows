@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/conftest.py:82-84 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The module docstring claims test_python_helpers_put_the_shim_on_path leaked its tmp dir to GITHUB_PATH \"the same way\" as test_pat_budget_snapshot_and_window_change. The Python activation in scripts/provider_outage.py:357-359 only prepends to os.environ[\"PATH\"] and never touches GITHUB_PATH.\n  WHY: The documented mechanism is wrong for that test and could mislead a later reader debugging GITHUB_PATH leakage (reviewer rated it NIT; no runtime failure).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Add a nested pytest regression test that points GITHUB_PATH at a sentinel file and asserts the file stays empty after a test calls gh_call_counter_install (issue #11182 suggested fix item 3).\n  expected_change_site: tests/test_pytest_git_env_isolation.py:test_nested_pytest_with_runner_command_files_leaves_them_untouched (sentinel assertions at lines 198-199) and its selected probes\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: tests/test_gh_retry_stdout_isolation.py:487 sets \"GITHUB_PATH\": \"\" so that probe cannot append to the sentinel, tests/test_comment_signature.py:76-85 env fixture does not set GITHUB_PATH, and the empty-file assertion at tests/test_pytest_git_env_isolation.py:198 therefore may not exercise the isolation. z-ai_glm-5_3-flash adds that the Python activation (scripts/provider_outage.py:357-359) never touches GITHUB_PATH and that no probe writes GITHUB_ENV, so the assertion at line 199 cannot fail. Severity NIT. anthropic_claude-opus-5_5 disputed this gap, saying the comment-signature probe inherits GITHUB_PATH and calls bash that sources gh_helpers.sh, which appends at scripts/gh_helpers.sh:161-162.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: Add a nested pytest regression test that points GITHUB_PATH at a sentinel file and verifies it stays empty after a test calls gh_call_counter_install.\nExpected change site: tests/test_pytest_git_env_isolation.py:test_nested_pytest_with_runner_command_files_leaves_them_untouched\nEvidence of absence: The nested test assigns the sentinel at line 151, but the selected counter-install test overrides GITHUB_PATH with an empty string at tests/test_gh_retry_stdout_isolation.py:487. The comment-signature probe's environment fixture at tests/test_comment_signature.py:76-85 does not set GITHUB_PATH. Therefore neither probe attempts to append to the sentinel, and the empty-file assertion at tests/test_pytest_git_env_isolation.py:198 does not exercise the isolation behavior.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/conftest.py:82-84 | severity=low | confidence=4\n  PROBLEM: The module docstring claims test_python_helpers_put_the_shim_on_path leaked to GITHUB_PATH \"the same way\" as test_pat_budget_snapshot_and_window_change. The Python activation at scripts/provider_outage.py:357-359 only prepends to os.environ[\"PATH\"], and the GITHUB_PATH append exists only in the shell-side scripts/gh_helpers.sh:161-162.\n  WHY: Not a runtime failure, but the documented cause is wrong and could mislead a later reader.\nTASK_GAP\nRequirement: Issue #11182 suggested fix item 3: the regression test should \"run a nested pytest with GITHUB_PATH pointing at a sentinel file ... and assert that the sentinel file stays empty after a test calls gh_call_counter_install.\"\nExpected change site: tests/test_pytest_git_env_isolation.py:test_nested_pytest_with_runner_command_files_leaves_them_untouched (sentinel assertions at lines 198-199) together with the probe it selects, tests/test_gh_retry_stdout_isolation.py:test_pat_budget_snapshot_and_window_change.\nEvidence of absence: The sentinel assertion is vacuous for both command files. Probe 1 sets \"GITHUB_PATH\": \"\" in the subprocess env (tests/test_gh_retry_stdout_isolation.py:487), and scripts/gh_helpers.sh:1222 gates the append on a non-empty GITHUB_PATH. Probe 2 (test_python_helpers_put_the_shim_on_path) exercises the Python activation, which never touches GITHUB_PATH (scripts/provider_outage.py:357-359). No selected probe writes GITHUB_ENV (scripts/gh_helpers.sh:1222-1223), so the runner_env_file assertion at tests/test_pytest_git_env_isolation.py:199 cannot fail. The nested test still covers the PATH-filter half, and test_runner_command_file_env_vars_are_stripped_in_session pins the os.environ-level strip.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\nHARDENING_SUGGESTIONS: add one nested probe (about 10 lines) that runs gh_call_counter_install with the inherited sentinel GITHUB_PATH and no override, and include it in the nested -k selection. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ec27a219713131c6fab5b166e5f6cd2ba2f64740f29482027a8b98d31d05c3f2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11193,
+    "run_id": "48951590695",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48951590695",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212083651_224e4f9937",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11193,
+    "run_id": "48951590695"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T08:36:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
