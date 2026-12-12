@@ -6573,6 +6573,10 @@ def test_implement_loop_stops_on_prompt_too_long() -> None:
 	stuck_reason = text.index('elif [ -f "${RUNTIME_DIR}/codex_stuck_in_exploration.flag" ]; then')
 	assert retry_sleep < too_long_reason < stuck_reason
 	assert "bailed: the prompt is too long for the model" in text[too_long_reason:stuck_reason]
+	# The contractual engine line ends with the resumed-session field, and a
+	# last-attempt resumed-session overflow gets its own failure reason.
+	assert text[engine_line:text.index("\n", engine_line)].endswith('resumed_session=${implement_prompt_too_long_resumed}"')
+	assert "bailed on the last attempt: the context overflowed in a resumed session" in text[too_long_reason:stuck_reason]
 
 
 def test_implement_run_step_passes_the_prompt_byte_cap() -> None:
