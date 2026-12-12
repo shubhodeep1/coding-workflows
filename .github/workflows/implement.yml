@@ -1709,7 +1709,7 @@ jobs:
             fi
           else
           # support-scripts-legacy:begin
-          for f in gh_helpers.sh pr_dependency.py git_ref_health_check.sh render_prompt.sh assemble_prompt.sh render_prompt.py load_workflow_overlay.py validate_changed_files_syntax.sh tg_helpers.sh label_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py memory_injection_patterns.py openrouter_prompt_cache.py implement_diagnose_post_codex_failure.sh implement_step_preflight_destructive_guard.sh implement_step_post_codex_syntax_repair.sh implement_step_run_codex_implementation.sh implement_stale_branch_check.sh implement_commit_changes.sh implement_handle_guard_block.sh build_static_context.sh assemble_agents.py unblock_ledger.py targeted_file_context.py write_codex_config.sh codex_helpers.sh codex_stall_guard.sh watchdog_helpers.sh write_guard.sh ledger_emit_substate.sh orchestrate_force_tick.sh workspace_init.sh workspace_safety_check.sh run_workspace_hook.sh codex_thread_reuse.sh codex_isolated_exec.sh sandbox_image.sh codex_isolated_workspace.py clarify_openrouter_broker.py dependency_registry_proxy.py claude_anthropic_relay.py security_dependency.py auto_decisions.py partial_delivery.py workflow_failure_heal.py workflow_failure_heal_evidence.sh implement_heal_preflight.sh heal_isolated_implement.sh review_untrusted_workspace.py files_touched_scope_guard.py lint_pr_body_auto_close.py implement_staged_support_workspace.sh ai_engine.sh claude_engine.py; do
+          for f in gh_helpers.sh pr_dependency.py git_ref_health_check.sh render_prompt.sh assemble_prompt.sh render_prompt.py load_workflow_overlay.py validate_changed_files_syntax.sh tg_helpers.sh label_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py memory_injection_patterns.py openrouter_prompt_cache.py implement_diagnose_post_codex_failure.sh implement_step_preflight_destructive_guard.sh implement_step_post_codex_syntax_repair.sh implement_step_run_codex_implementation.sh implement_stale_branch_check.sh implement_commit_changes.sh implement_handle_guard_block.sh build_static_context.sh assemble_agents.py unblock_ledger.py targeted_file_context.py write_codex_config.sh codex_helpers.sh codex_stall_guard.sh watchdog_helpers.sh write_guard.sh ledger_emit_substate.sh orchestrate_force_tick.sh orchestrate_lib.py workspace_init.sh workspace_safety_check.sh run_workspace_hook.sh codex_thread_reuse.sh codex_isolated_exec.sh sandbox_image.sh codex_isolated_workspace.py clarify_openrouter_broker.py dependency_registry_proxy.py claude_anthropic_relay.py security_dependency.py auto_decisions.py partial_delivery.py workflow_failure_heal.py workflow_failure_heal_evidence.sh implement_heal_preflight.sh heal_isolated_implement.sh review_untrusted_workspace.py files_touched_scope_guard.py lint_pr_body_auto_close.py implement_staged_support_workspace.sh ai_engine.sh claude_engine.py; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
@@ -3023,6 +3023,45 @@ jobs:
             echo "::error::ISSUE_BODY_FILE is not a regular file." >&2
             exit 1
           fi
+          # Late-comment backstop (issue #11016): the plan comment's
+          # ai:plan-context-at marker records when the plan run read the
+          # comments. Trusted human comments created after it (from the
+          # comments already in ISSUE_COMMENTS_FILE; no API call) go in a
+          # section ahead of the plan. The last marker is the pipeline's own
+          # (plan.yml strips the model's). No marker or a helper error leaves
+          # the context exactly as before. The cutoff is exclusive: created_at
+          # has one-second granularity, so a comment posted in the same second
+          # as the newest one the plan read is not listed here (an inclusive
+          # cutoff would re-list that already-seen comment on every plan); the
+          # plan-side guard compares comment ids and still catches it.
+          plan_late_section_file=""
+          plan_late_ts_re='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
+          plan_late_marker="$(grep -oE "<!-- ai:plan-context-at:v1 at=${plan_late_ts_re} newest=(${plan_late_ts_re}|none) -->" "${PLAN_FILE}" 2>/dev/null | tail -n 1 || true)"
+          if [[ "${plan_late_marker}" =~ at=([^ ]+)\ newest=([^ ]+) ]]; then
+            plan_late_after="${BASH_REMATCH[2]}"
+            [ "${plan_late_after}" != "none" ] || plan_late_after="${BASH_REMATCH[1]}"
+            plan_late_helper="${SUPPORT_SCRIPTS_DIR:-scripts}/orchestrate_lib.py"
+            plan_late_json=""
+            plan_late_count=""
+            if [ -f "${plan_late_helper}" ] && [ ! -L "${plan_late_helper}" ] && [ -f "${ISSUE_COMMENTS_FILE:-}" ] \
+              && plan_late_json="$(python3 -I -B "${plan_late_helper}" plan-late-comments --after "${plan_late_after}" < "${ISSUE_COMMENTS_FILE}" 2>/dev/null)"; then
+              plan_late_count="$(printf '%s' "${plan_late_json}" | jq -r 'select(.schema == "plan_late_comments.v1") | .late_count' 2>/dev/null || true)"
+            fi
+            if [[ ! "${plan_late_count}" =~ ^[0-9]+$ ]]; then
+              echo "AI_PLAN_LATE_COMMENT_V1 phase=implement outcome=check_failed issue=${ISSUE_NUMBER:-unknown} late_comments=0"
+            elif [ "${plan_late_count}" -eq 0 ]; then
+              echo "AI_PLAN_LATE_COMMENT_V1 phase=implement outcome=none issue=${ISSUE_NUMBER:-unknown} late_comments=0"
+            else
+              plan_late_section_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_late_section.XXXXXX")"
+              if printf '%s' "${plan_late_json}" | jq -r '.late[] | "[" + (.created_at // "") + "] @" + (.login // "unknown") + ":\n" + (.body // "") + "\n"' > "${plan_late_section_file}" 2>/dev/null; then
+                echo "AI_PLAN_LATE_COMMENT_V1 phase=implement outcome=flagged issue=${ISSUE_NUMBER:-unknown} late_comments=${plan_late_count}"
+              else
+                rm -f "${plan_late_section_file}"
+                plan_late_section_file=""
+                echo "AI_PLAN_LATE_COMMENT_V1 phase=implement outcome=check_failed issue=${ISSUE_NUMBER:-unknown} late_comments=0"
+              fi
+            fi
+          fi
           {
             echo "ISSUE DESCRIPTION"
             cat "${ISSUE_BODY_FILE}"
@@ -3030,6 +3069,11 @@ jobs:
             echo "CLARIFICATION ANSWERS"
             cat "${CLARIFICATION_ANSWERS_FILE}"
             echo
+            if [ -n "${plan_late_section_file}" ]; then
+              echo "OWNER COMMENTS POSTED AFTER THE PLAN WAS WRITTEN (these override the plan where they conflict)"
+              cat "${plan_late_section_file}"
+              echo
+            fi
             echo "APPROVED IMPLEMENTATION PLAN"
             cat "${PLAN_FILE}"
             echo
@@ -3047,6 +3091,7 @@ jobs:
             echo "ISSUE COMMENTS"
             jq -r 'sort_by(.created_at)[] | "[" + (.created_at // "") + "] @" + (.user.login // "unknown") + ":\n" + (.body // "") + "\n"' "${ISSUE_COMMENTS_FILE}"
           } > "${IMPLEMENTATION_CONTEXT_FILE}"
+          if [ -n "${plan_late_section_file}" ]; then rm -f "${plan_late_section_file}"; fi
 
       - name: Create Codex config
         if: env.SKIP_IMPLEMENT != 'true'
