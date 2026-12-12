@@ -683,8 +683,12 @@ unblock_integration_cap_files()
 # park records no round, so the ledger's 24-hour and round caps end the block
 # only when it already has rounds; a block parked before its first round
 # (UNBLOCK_JUDGE_WAIT_ENABLED=false on a dirty merge) stays parked, re-checked
-# once per --marker-hours, until a person posts `/judge_resume --reset-recovery`
-# or the project leaves the failed state. The file list is re-read on each
+# once per --marker-hours, until the final PR merges cleanly (the next re-check
+# then takes the clean route and posts `/judge_resume --reset-recovery` itself,
+# while `retry_budget` is unspent), a person posts that command, or the project
+# leaves the failed state. A dirty park whose `retry_budget` is still allowed
+# says so in the note and the WARNING; only a park without it (and every clean
+# park) asks a person for the resume. The file list is re-read on each
 # re-check, so the note follows the default branch as it moves.
 # $1 route (clean|dirty), $2 reason token, $3 pr, $4 integration branch, $5 default branch.
 unblock_integration_cap_park()
@@ -692,7 +696,18 @@ unblock_integration_cap_park()
 	local route="$1" reason="$2" pr="$3" integration_branch="$4" default_branch="$5"
 	local park_prefix="item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=integration_cap"
 	local marker files_count=0 files_text="" pr_line action_line body note_id=""
+	local park_auto_resume="false" park_summary park_tg_tail
 	marker="<!-- ai:unblock-wait:v1 item=${ITEM} reason=integration_cap_parked -->"
+	park_summary="The unblock judge has no resume or hold left for this block (${reason}), so it does not resume the project by itself."
+	park_tg_tail="the unblock judge has no resume or hold left (${reason}); a person must post /judge_resume --reset-recovery"
+	# A dirty park with `retry_budget` still allowed resumes by itself once the
+	# PR merges cleanly: the next re-check takes the clean route.
+	if [ "${route}" = "dirty" ] \
+		&& jq -e '(.allowed // []) | index("retry_budget") != null' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1; then
+		park_auto_resume="true"
+		park_summary="The unblock judge has no hold left for this block (${reason}), so it re-checks the pull request every few hours instead of waiting on it."
+		park_tg_tail="the unblock judge has no hold left (${reason}) and resumes the project once the PR is mergeable"
+	fi
 	if [ "${route}" = "dirty" ]; then
 		if unblock_integration_cap_files "${integration_branch}" "${default_branch}"; then
 			files_count="$(jq -r 'length' "${RUNTIME_DIR}/integration_cap_files.json" 2>/dev/null || echo 0)"
@@ -702,15 +717,21 @@ unblock_integration_cap_park()
 		fi
 		pr_line="Final pull request #${pr} still conflicts with \`${default_branch}\`${files_text}."
 		action_line="Run: git fetch origin && git checkout ${integration_branch} && git merge origin/${default_branch}
-Resolve the conflicting files, commit the merge, then run: git push origin ${integration_branch}
+Resolve the conflicting files, commit the merge, then run: git push origin ${integration_branch}"
+		if [ "${park_auto_resume}" = "true" ]; then
+			action_line+="
+Once pull request #${pr} is mergeable, the unblock judge's next check posts \`/judge_resume --reset-recovery\` on this issue itself, resuming the project with its integration conflict counters reset; you do not need to post it."
+		else
+			action_line+="
 Once pull request #${pr} is mergeable, post \`/judge_resume --reset-recovery\` on this issue to resume the project with its integration conflict counters reset."
+		fi
 	else
 		pr_line="Final pull request #${pr} merges cleanly into \`${default_branch}\` now, but this block already used its resume."
 		action_line="Check why the integration conflict came back, then post \`/judge_resume --reset-recovery\` on this issue to resume the project with its integration conflict counters reset."
 	fi
 	body="## Unblock judge: integration merge needed
 
-Project #${ITEM} failed on the integration conflict lifetime cap. ${pr_line} The unblock judge has no resume or hold left for this block (${reason}), so it does not resume the project by itself.
+Project #${ITEM} failed on the integration conflict lifetime cap. ${pr_line} ${park_summary}
 
 ${action_line}
 
@@ -726,7 +747,7 @@ ${marker}"
 			return 0
 		fi
 	elif gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="${body}" >/dev/null 2>&1; then
-		unblock_tg WARNING "Integration merge needed for #${ITEM}: final PR #${pr} hit the integration lifetime cap and the unblock judge has no resume or hold left (${reason}); a person must post /judge_resume --reset-recovery (${REPOSITORY})."
+		unblock_tg WARNING "Integration merge needed for #${ITEM}: final PR #${pr} hit the integration lifetime cap and ${park_tg_tail} (${REPOSITORY})."
 	else
 		unblock_log "${park_prefix} outcome=skip reason=park_note_failed pr=${pr} files=${files_count}"
 		return 0
@@ -748,13 +769,17 @@ ${marker}"
 #     wait is left (switched off, MAX_HOLDS_PER_ITEM spent, or
 #     `pr_mergeable:<pr>` already met), the park note below;
 #   unknown (`mergeable` not computed yet): this run stops; the next scan retries.
-# A recognised cap never falls back to the model, so it never gets a
-# placeholder operator step (the #10892 path); unblock_integration_cap_park
-# tells a person the merge and the resume command instead.
+# A recognised cap never gets a placeholder operator step (the #10892 path):
+# when no route applies (state incomplete, PR unreadable, mismatched or
+# closed) this returns 3 and unblock_main asks the model with `operator_step`
+# removed from the menu, so `validate` refuses one; unblock_integration_cap_park
+# tells a person the merge and the resume command when the route has no
+# resume or hold left.
 # The verdict still goes through `validate`, so rounds and hold caps apply.
 # Returns 0 after writing verdict_raw.json and RUNTIME_DIR/integration_cap.json,
-# 1 to ask the model as before (cap not recognised, PR unreadable, mismatched
-# or closed), 2 to stop this run (mergeable unknown, or parked).
+# 1 to ask the model as before (cap not recognised), 2 to stop this run
+# (mergeable unknown, or parked), 3 to ask the model without `operator_step`
+# (cap recognised, but state incomplete, PR unreadable, mismatched or closed).
 # UNBLOCK_INTEGRATION_CAP_ROUTE_ENABLED (default true; only `false` turns it off).
 unblock_integration_cap_verdict()
 {
@@ -776,7 +801,7 @@ unblock_integration_cap_verdict()
 	if ! [[ "${final_pr}" =~ ^[1-9][0-9]{0,8}$ ]] || ! [[ "${integration_branch}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ ]] \
 		|| [[ "${integration_branch}" == *..* ]]; then
 		unblock_log "${log_prefix} outcome=judge reason=state_incomplete pr=none files=0"
-		return 1
+		return 3
 	fi
 	# §14: no call in unblock_main returns the final PR's `mergeable` field;
 	# project_state_trusted.json and item_comments.json hold everything else.
@@ -784,7 +809,7 @@ unblock_integration_cap_verdict()
 		base_ref: (.base.ref // ""), head_ref: (.head.ref // ""), default_branch: (.base.repo.default_branch // "")}' 2>/dev/null)" \
 		|| ! jq -e 'type == "object"' <<< "${pr_json}" >/dev/null 2>&1; then
 		unblock_log "${log_prefix} outcome=judge reason=pr_unreadable pr=${final_pr} files=0"
-		return 1
+		return 3
 	fi
 	pr_state="$(jq -r '.state // "" | strings' <<< "${pr_json}" 2>/dev/null || true)"
 	pr_merged="$(jq -r 'if .merged == true then "true" else "false" end' <<< "${pr_json}" 2>/dev/null || true)"
@@ -796,7 +821,7 @@ unblock_integration_cap_verdict()
 	if [ "${head_ref}" != "${integration_branch}" ] || [ "${base_ref}" != "${default_branch}" ] \
 		|| ! [[ "${default_branch}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ ]] || [[ "${default_branch}" == *..* ]]; then
 		unblock_log "${log_prefix} outcome=judge reason=pr_mismatch pr=${final_pr} files=0"
-		return 1
+		return 3
 	fi
 	if [ "${pr_merged}" = "true" ] || { [ "${pr_state}" = "open" ] && [ "${pr_mergeable}" = "true" ]; }; then
 		route="clean"
@@ -807,7 +832,7 @@ unblock_integration_cap_verdict()
 		return 2
 	else
 		unblock_log "${log_prefix} outcome=judge reason=pr_closed pr=${final_pr} files=0"
-		return 1
+		return 3
 	fi
 	# A wait never names a condition this item already saw met (unblock_ledger.py validate).
 	if jq -e '(.allowed // []) | index("wait") != null' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1 \
@@ -4562,10 +4587,20 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 	else
 		# Issue #11203: a project failed on the integration lifetime cap gets a
 		# deterministic resume or pr_mergeable hold; anything else asks the model.
+		# A recognised cap with no route (rc 3) asks it without `operator_step`
+		# on the menu, so `validate` refuses a placeholder operator step and a
+		# refused answer takes the invalid-verdict path (counted, then parked).
 		local integration_cap_rc=0
 		unblock_integration_cap_verdict || integration_cap_rc=$?
 		if [ "${integration_cap_rc}" -eq 2 ]; then
 			return 0
+		elif [ "${integration_cap_rc}" -eq 3 ]; then
+			if ! jq -e '.allowed |= map(select(. != "operator_step"))' "${RUNTIME_DIR}/decision.json" > "${RUNTIME_DIR}/decision.json.tmp" 2>/dev/null \
+				|| ! mv -f -- "${RUNTIME_DIR}/decision.json.tmp" "${RUNTIME_DIR}/decision.json"; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=integration_cap outcome=skip reason=menu_filter_failed pr=none files=0"
+				return 0
+			fi
+			unblock_ask_model || return 0
 		elif [ "${integration_cap_rc}" -ne 0 ]; then
 			unblock_ask_model || return 0
 		fi

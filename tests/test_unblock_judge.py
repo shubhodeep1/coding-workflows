@@ -9881,7 +9881,11 @@ def test_integration_cap_dirty_merge_without_wait_parks_without_model(tmp_path: 
 	notes = [body for body in bodies if body.rstrip().endswith(PARK_MARKER_11203)]
 	assert len(notes) == 1, bodies
 	assert "git merge origin/main" in notes[0] and "git push origin orchestrator/project-7" in notes[0]
-	assert "post `/judge_resume --reset-recovery` on this issue" in notes[0]
+	# retry_budget is unspent, so the next re-check resumes the project itself
+	# once the PR merges cleanly; the note does not ask a person to post it.
+	assert "posts `/judge_resume --reset-recovery` on this issue itself" in notes[0]
+	assert "you do not need to post it" in notes[0]
+	assert "so it does not resume the project by itself" not in notes[0]
 	assert not any("hold=pr_mergeable ref=60 -->" in body for body in bodies)
 
 
@@ -9898,23 +9902,43 @@ def test_integration_cap_park_note_is_rewritten_not_reposted(tmp_path: Path) -> 
 @pytest.mark.parametrize(
 	("pr", "comments", "env", "expected"),
 	[
-		(_cap_pr_11203(True, head_ref="feature/x"), None, {}, "op=integration_cap outcome=judge reason=pr_mismatch pr=60"),
-		(_cap_pr_11203(True, state="closed"), None, {}, "op=integration_cap outcome=judge reason=pr_closed pr=60"),
 		(_cap_pr_11203(True), None, {"UNBLOCK_INTEGRATION_CAP_ROUTE_ENABLED": "false"}, ""),
 		(_cap_pr_11203(True), [_cap_state_comment_11203(integration_sync_last_error="merge refused")], {}, ""),
 	],
-	ids=["head_mismatch", "closed", "switch_off", "other_error"],
+	ids=["switch_off", "other_error"],
 )
 def test_integration_cap_falls_back_to_the_model(tmp_path: Path, pr, comments, env: dict, expected: str) -> None:
 	result, state = _judge_cap_11203(tmp_path, pr, comments=comments, **env)
 	assert result.returncode == 0, result.stderr
-	if expected:
-		assert expected in result.stdout, result.stdout
-	else:
-		assert "op=integration_cap" not in result.stdout, result.stdout
-	# The model's verdict is used as before.
+	assert "op=integration_cap" not in result.stdout, result.stdout
+	# Without a recognised cap the model's verdict is used as before.
 	assert any("verdict=operator_step" in body for body in _bodies_11203(state)), result.stdout
 	assert not any(body.rstrip().endswith("hold=pr_mergeable ref=60 -->") for body in _bodies_11203(state))
+
+
+@pytest.mark.parametrize(
+	("pr", "comments", "expected"),
+	[
+		(_cap_pr_11203(True, head_ref="feature/x"), None, "op=integration_cap outcome=judge reason=pr_mismatch pr=60"),
+		(_cap_pr_11203(True, state="closed"), None, "op=integration_cap outcome=judge reason=pr_closed pr=60"),
+		(_cap_pr_11203(True), [_cap_state_comment_11203(final_merge_pr=None)], "op=integration_cap outcome=judge reason=state_incomplete pr=none"),
+	],
+	ids=["head_mismatch", "closed", "state_incomplete"],
+)
+def test_integration_cap_model_fallback_never_records_a_placeholder_step(tmp_path: Path, pr, comments, expected: str) -> None:
+	# A recognised cap with no route asks the model without operator_step on
+	# the menu, so the placeholder answer is refused, never recorded.
+	result, state = _judge_cap_11203(tmp_path, pr, comments=comments)
+	assert result.returncode == 0, result.stderr
+	assert expected in result.stdout, result.stdout
+	assert "outcome=skip reason=invalid_verdict" in result.stdout, result.stdout
+	assert "operator_step" in result.stdout and "is_not_allowed_here" in result.stdout, result.stdout
+	bodies = _bodies_11203(state)
+	assert not any("verdict=operator_step" in body for body in bodies), bodies
+	assert not any("_UNSET_OPERATOR_STEP" in body for body in bodies), bodies
+	assert not (tmp_path / "rt" / "operator_steps.json").exists()
+	prompt = (tmp_path / "rt" / "judge_context.json").read_text(encoding="utf-8")
+	assert '"operator_step"' not in json.dumps(json.loads(prompt)["allowed"])
 
 
 @pytest.mark.parametrize(
