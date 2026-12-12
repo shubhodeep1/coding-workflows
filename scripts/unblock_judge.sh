@@ -4600,7 +4600,22 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=integration_cap outcome=skip reason=menu_filter_failed pr=none files=0"
 				return 0
 			fi
-			unblock_ask_model || return 0
+			# `decide` checked menu_exhausted on the unfiltered menu; a menu the
+			# filter empties takes the same deterministic close, not a model
+			# call `validate` would refuse whatever it answered.
+			if jq -e '[(.allowed // [])[] | select(. != "close")] | length == 0' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1; then
+				if ! jq '.allowed = ["close"] | .terminal = true | .terminal_reason = "menu_exhausted"' "${RUNTIME_DIR}/decision.json" > "${RUNTIME_DIR}/decision.json.tmp" 2>/dev/null \
+					|| ! mv -f -- "${RUNTIME_DIR}/decision.json.tmp" "${RUNTIME_DIR}/decision.json"; then
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=integration_cap outcome=skip reason=menu_filter_failed pr=none files=0"
+					return 0
+				fi
+				terminal="true"
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=integration_cap outcome=skip reason=menu_exhausted pr=none files=0"
+				jq -n --arg reason "$(jq -r '"Terminal: " + .terminal_reason + " (" + (.item_rounds | tostring) + " round(s) on this item)."' "${RUNTIME_DIR}/decision.json")" \
+					'{verdict: "close", reason: ($reason + " The unblock judge has no verdict left that could clear this block.")}' > "${RUNTIME_DIR}/verdict_raw.json"
+			else
+				unblock_ask_model || return 0
+			fi
 		elif [ "${integration_cap_rc}" -ne 0 ]; then
 			unblock_ask_model || return 0
 		fi

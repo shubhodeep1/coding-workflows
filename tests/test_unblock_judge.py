@@ -9993,3 +9993,32 @@ def test_pr_mergeable_ledger_round_trip() -> None:
 		ledger.validate({**verdict, "wait_for": {"kind": "pr_mergeable", "pr": 60, "delivers": True}}, decision, "o/r")
 	with pytest.raises(ledger.UsageError, match="already met"):
 		ledger.validate(verdict, {**decision, "holds_met": ["pr_mergeable:60"]}, "o/r")
+
+
+def test_integration_cap_model_fallback_with_only_operator_step_left_closes(tmp_path: Path) -> None:
+	# The rc-3 filter can empty a menu `decide` saw as ["operator_step"]: the
+	# judge then takes the deterministic menu_exhausted close, never a model
+	# call that `validate` would refuse whatever it answered.
+	closed_pr = _cap_pr_11203(True, state="closed")
+	probe, _ = _judge_cap_11203(_subdir(tmp_path, "probe"), closed_pr)
+	match = re.search(r"fingerprint=([0-9a-f]{12})", probe.stdout)
+	assert match, probe.stdout
+	fp = match.group(1)
+	rounds = [
+		_comment(ledger.marker(7, "project-failed", fp, verdict, number), BOT, f"2026-10-04T{8 + number:02d}:00:00Z")
+		for number, verdict in ((1, "retry_budget"), (2, "descope"), (3, "accept_with_followup"))
+	]
+	run_dir = _subdir(tmp_path, "run")
+	result, state = _judge_cap_11203(run_dir, closed_pr, comments=[_cap_state_comment_11203(), *rounds],
+		UNBLOCK_JUDGE_WAIT_ENABLED="false", UNBLOCK_MAX_ROUNDS_PER_ITEM="5")
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap outcome=judge reason=pr_closed pr=60" in result.stdout, result.stdout
+	assert "op=integration_cap outcome=skip reason=menu_exhausted" in result.stdout, result.stdout
+	assert "reason=invalid_verdict" not in result.stdout, result.stdout
+	assert not (run_dir / "rt" / "prompt.txt").exists()
+	assert not (run_dir / "rt" / "judge_context.json").exists()
+	decision = json.loads((run_dir / "rt" / "decision.json").read_text(encoding="utf-8"))
+	assert decision["terminal"] is True and decision["terminal_reason"] == "menu_exhausted" and decision["allowed"] == ["close"]
+	bodies = _bodies_11203(state)
+	assert not any("verdict=operator_step" in body for body in bodies), bodies
+	assert not any("_UNSET_OPERATOR_STEP" in body for body in bodies), bodies
