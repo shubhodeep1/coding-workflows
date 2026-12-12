@@ -5,13 +5,35 @@
   "entry_id": "processed_command_11183_7645782404_approved",
   "issue_number": 11183,
   "metadata": {
+    "branch": "ai/issue-11183",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      ".github/workflows/issue_pr_status.yml",
+      ".github/workflows/orchestrate_poll.yml",
+      "README.md",
+      "agents.d/11183-activation-cross-repo-gates.md",
+      "changelog.d/11183-activation-cross-repo-gates.md",
+      "docs/INVENTORY.md",
+      "prompts/_templates/mode-activation-verify.txt",
+      "prompts/mode-activation-verify.txt",
+      "scripts/activation_cross_repo.py",
+      "scripts/activation_external_gates.json",
+      "scripts/activation_verify.sh",
+      "tests/test_activation_cross_repo.py",
+      "tests/test_activation_verify.py"
+    ],
+    "issue_number": 11183,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11183",
+    "pr_number": 11189,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11189",
+    "run_attempt": "1",
+    "run_id": "48938557314",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/48938557314"
   },
   "run_attempt": 1,
   "run_id": "48938557314",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-12T05:56:08Z",
+  "status": "completed",
+  "timestamp": "2026-12-12T06:47:57Z",
   "workflow": "implement"
 }
