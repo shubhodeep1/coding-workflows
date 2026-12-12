@@ -42,6 +42,7 @@ from pathlib import Path
 
 from conftest import (
 	REPO_PINNING_GIT_ENV_VARS,
+	RUNNER_COMMAND_FILE_ENV_VARS,
 	RUNNER_STEP_ENV_VARS,
 	STAGED_SUPPORT_RUNTIME_ENV_VARS,
 	WORKFLOW_RUNTIME_ENV_VARS,
@@ -112,6 +113,62 @@ def test_runner_step_env_vars_are_stripped_in_session() -> None:
 		assert variable_name not in os.environ, (
 			f"{variable_name} leaked into the pytest session; tests/conftest.py must strip it"
 		)
+
+
+def test_runner_command_file_env_vars_are_stripped_in_session() -> None:
+	"""Issue #11182: a test must not append to the CI job's GITHUB_PATH / GITHUB_ENV."""
+	assert RUNNER_COMMAND_FILE_ENV_VARS == ("GITHUB_PATH", "GITHUB_ENV")
+	for variable_name in RUNNER_COMMAND_FILE_ENV_VARS:
+		assert variable_name in WORKFLOW_RUNTIME_ENV_VARS
+		assert variable_name not in os.environ, (
+			f"{variable_name} leaked into the pytest session; tests/conftest.py must strip it"
+		)
+
+
+def test_nested_pytest_with_runner_command_files_leaves_them_untouched(tmp_path: Path) -> None:
+	"""The CI shape of run 48923888257 (issue #11182).
+
+	Both probe tests install a gh shim whose installer appends the shim dir to
+	GITHUB_PATH. Run with the runner's command files set, they appended their
+	tmp_path dirs there, so later steps of the CI job found a fake gh first on
+	PATH. With the session fixture the runner's files stay empty.
+	"""
+	home = tmp_path / "home"
+	home.mkdir()
+	nested_env = _clean_git_env(home)
+	runner_path_file = tmp_path / "github_path"
+	runner_env_file = tmp_path / "github_env"
+	runner_path_file.write_text("", encoding="utf-8")
+	runner_env_file.write_text("", encoding="utf-8")
+	nested_env["GITHUB_PATH"] = str(runner_path_file)
+	nested_env["GITHUB_ENV"] = str(runner_env_file)
+	completed = subprocess.run(
+		[
+			sys.executable,
+			"-m",
+			"pytest",
+			"-q",
+			"-p",
+			"no:cacheprovider",
+			"tests/test_gh_retry_stdout_isolation.py::test_pat_budget_snapshot_and_window_change",
+			"tests/test_comment_signature.py",
+			"-k",
+			"pat_budget_snapshot or python_helpers_put_the_shim_on_path",
+		],
+		cwd=str(REPO_ROOT),
+		env=nested_env,
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=300,
+	)
+	assert completed.returncode == 0, (
+		"nested pytest run failed with the runner's command files set\n"
+		f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+	)
+	assert " passed" in completed.stdout, completed.stdout
+	assert runner_path_file.read_text(encoding="utf-8") == "", "a test appended to the runner's GITHUB_PATH"
+	assert runner_env_file.read_text(encoding="utf-8") == "", "a test appended to the runner's GITHUB_ENV"
 
 
 def test_nested_pytest_with_workflow_staged_support_env_leaves_sentinel_ledger_untouched(tmp_path: Path) -> None:
