@@ -923,3 +923,5 @@ def test_watchdog_followup_cleanups(tmp_path: Path) -> None:
 	update_arm = body[body.index("      update_branch)"):body.index("      add_failure_label)")]
 	assert '_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)"' in update_arm
 	assert '_stall_pr_ai_hold_reason "${pr_json}" ""' not in update_arm
+	# stderr stays visible, so the once-per-PR STALL_MERGE_LEASE_HOLD_LAPSED line is logged.
+	assert '_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)" || true)"' in update_arm

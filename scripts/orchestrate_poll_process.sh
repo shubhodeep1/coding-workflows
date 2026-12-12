@@ -32624,7 +32624,9 @@ ${marker}" >/dev/null 2>&1; then
           pr_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${item}" 2>/dev/null || true)"
         fi
         # #11201: the row's stall age, so a merge-lease hold applies here too.
-        hold="$(_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)" 2>/dev/null || true)"
+        # stderr is kept: the helper records the PR in its per-process dedupe
+        # file before it logs STALL_MERGE_LEASE_HOLD_LAPSED there.
+        hold="$(_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)" || true)"
         if [ "${pw_read_capped}" = "true" ]; then
           outcome="skip reason=read_cap"
         elif [ -z "${pr_json}" ]; then
