@@ -2443,6 +2443,20 @@ if args[0] == 'api':
 		if mode == 'error':
 			print('graphql failed', file=sys.stderr)
 			sys.exit(1)
+		# Issue #11087: the merge-lease label-age read
+		# (_stall_merge_lease_label_age_minutes). Opt-in only: without
+		# mock_store_extra={"pr_labeled_events": {"<pr>": [...]}} the query
+		# falls through to the generic answer exactly as before.
+		if 'itemTypes:[LABELED_EVENT]' in query and isinstance(store.get('pr_labeled_events'), dict):
+			lbl_pr = ''
+			# The poller passes the number with `-F`, which parse_api() does
+			# not collect into `fields`; read it from the raw arguments.
+			for lbl_idx, lbl_arg in enumerate(args[:-1]):
+				if lbl_arg in ('-f', '-F') and args[lbl_idx + 1].startswith('number='):
+					lbl_pr = args[lbl_idx + 1].split('=', 1)[1]
+			lbl_nodes = store['pr_labeled_events'].get(lbl_pr, [])
+			print(json.dumps({'data': {'repository': {'pullRequest': {'timelineItems': {'nodes': lbl_nodes}}}}}))
+			sys.exit(0)
 		# Standalone stall recovery's pipeline-label batch
 		# (_fetch_standalone_pipeline_label_issues_graphql). Opt-in only:
 		# without the flag the query falls through to the generic answer,
