@@ -53,6 +53,10 @@ if args[:2] == ["workflow", "run"]:
 if args[:2] == ["api", "user"]:
 	if "identity" in fail:
 		sys.exit(1)
+	# Issue #11104: a body that is not a login (e.g. a rate-limit response).
+	if "FAKE_GH_USER_BODY" in os.environ:
+		print(os.environ["FAKE_GH_USER_BODY"])
+		sys.exit(0)
 	print("owner")
 	sys.exit(0)
 if args[:2] == ["api", "repos/o/r/pulls/42"]:
@@ -495,6 +499,24 @@ def test_gate_logs_the_markers_view(tmp_path: Path) -> None:
 	result, calls, output = _run(bad, "gate", comments=stale)
 	assert re.search(r"outcome=markers_read comments=2 markers=1 author=owner source=unknown age_s=[0-9]+ ", result.stdout)
 	assert "evil" not in result.stdout
+
+
+def test_markers_read_logs_unknown_for_a_non_login_author(tmp_path: Path) -> None:
+	# Issue #11104 (PR #11095): a rate-limited author read printed the JSON
+	# body as author=; the markers_read line carries only a login or unknown.
+	body = '{\n  "message": "API rate limit exceeded for user ID 1.",\n  "documentation_url": "https://docs.github.com/rest"\n}'
+	stale = [_comment(_marker("clean", OLD, 1))]
+	result, _, _ = _run(tmp_path, "gate", comments=stale, env={"FAKE_GH_USER_BODY": body})
+	lines = [line for line in result.stdout.splitlines() if "outcome=markers_read" in line]
+	assert lines, result.stdout + result.stderr
+	for line in lines:
+		assert re.search(r" author=unknown source=[a-z_]+ ", line), line
+	assert "rate limit" not in "\n".join(lines)
+	# A bot login is still printed as is.
+	bot = tmp_path / "bot"
+	bot.mkdir()
+	result, _, _ = _run(bot, "gate", comments=stale, env={"FAKE_GH_USER_BODY": "github-actions[bot]"})
+	assert re.search(r"outcome=markers_read .* author=github-actions\[bot\] source=", result.stdout), result.stdout
 
 
 def test_reentry_logs_the_fresh_view_once(tmp_path: Path) -> None:

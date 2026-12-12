@@ -4012,7 +4012,10 @@ fi
 # (a test pins the two as equal). The exclude set covers ai:review-blocked,
 # the human gates and orchestrate_lib.STALL_RECOVERY_LATCH_LABELS.
 ISSUELESS_REVIEW_RETRY_MARKER_TAG="issueless-review-retry:v1"
-ISSUELESS_REVIEW_RETRY_REASONS_JSON='["reviewers_failed","provider_unavailable","sandbox_prepare_failed"]'
+# security_pass_held (issue #11104) is listed but never accepted as a
+# failure-marker reason (the failure branch of _issueless_review_retry_decide
+# rejects it); it names the clean-review / held-security-pass retry there.
+ISSUELESS_REVIEW_RETRY_REASONS_JSON='["reviewers_failed","provider_unavailable","sandbox_prepare_failed","security_pass_held"]'
 ISSUELESS_REVIEW_RETRY_PIPELINE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:ready-to-merge","ai:review-blocked"]'
 ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON='["ai:review-blocked","ai:needs-human","ai:claude-capacity-wait","force-review","e2e-smoke-test","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated"]'
 
@@ -45767,6 +45770,11 @@ declare -A _STANDALONE_CONFLICT_STATE_LOADED=()
 # own-line ai:dead-review-retry:v1 marker; run_review_dead_pr_retry_pass
 # reads them. gate_status also carries the status creator's login, and an
 # entry carries skip_ai_title and skip_ai_body (owner hold).
+# Issue #11104: a comment item also carries clean ({head}) and sec_pass
+# ({status, head}) only when its body holds an own-line
+# review-autofix-clean:v1 or ai:single-issue-security-pass:v1 marker, and
+# retry carries reason only when the retry marker names one;
+# _issueless_review_retry_decide reads them for reason security_pass_held.
 declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()
 # Issue #10739: PRs whose branch the conflict sweep updated this tick; their
 # snapshot head is stale, so run_review_dead_pr_retry_pass skips them.
@@ -45899,6 +45907,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 					--arg fail_tag "review-autofix-failure:v1" --arg retry_tag "${ISSUELESS_REVIEW_RETRY_MARKER_TAG}" \
 					--arg gate_tag "ai:review-gate-rate-limited:v1" --arg gate_retry_tag "ai:review-gate-rate-limit-requeue:v1" \
 					--arg gate_esc_tag "ai:review-gate-rate-limit-escalated:v1" --arg dead_tag "${REVIEW_DEAD_PR_RETRY_MARKER_TAG:-ai:dead-review-retry:v1}" \
+					--arg clean_tag "review-autofix-clean:v1" --arg sec_pass_tag "ai:single-issue-security-pass:v1" \
 					--arg gate_url_prefix "https://github.com/${GITHUB_REPOSITORY:-}/actions/runs/" --arg self_repo "${GITHUB_REPOSITORY:-}" '
 					def own_marker($tag):
 						[capture("(^|\n)<!-- " + $tag + " (?<f>[^>\n]*?) -->[ \r]*(\n|$)"; "g") | .f] | last
@@ -45965,8 +45974,10 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							comments: [($n.comments.nodes // [])[]? | (.body // "" | if type == "string" then . else "" end) as $b | ({
 								a: ((.author.login // "") | if type == "string" then . else "" end),
 								fail: ($b | own_marker($fail_tag) | if . == null then null else {head: (.head // ""), reason: (.reason // ""), support: (.support // ""), fp: (.fp // "")} end),
-								retry: ($b | own_marker($retry_tag) | if . == null then null else {head: (.head // ""), support: (.support // "")} end)
+								retry: ($b | own_marker($retry_tag) | if . == null then null else {head: (.head // ""), support: (.support // "")} + (if (.reason // "") == "" then {} else {reason: .reason} end) end)
 							}
+							+ ($b | own_marker($clean_tag) | if . == null then {} else {clean: {head: (.head // "")}} end)
+							+ ($b | own_marker($sec_pass_tag) | if . == null then {} else {sec_pass: {status: (.status // ""), head: (.head // "")}} end)
 							+ ($b | own_marker($gate_tag) | if . == null then {} else {gate: {head: (.head // ""), reset: (.reset // ""), run: (.run // "")}} end)
 							+ ($b | own_marker($gate_retry_tag) | if . == null then {} else {gate_retry: {run: (.run // ""), head: (.head // "")}} end)
 							+ ($b | own_marker($gate_esc_tag) | if . == null then {} else {gate_escalated: {run: (.run // "")}} end)
@@ -47011,7 +47022,8 @@ echo "Noop-suspicious recovery skipped (fingerprint cap already applied on head)
 # _issueless_review_retry_decide <entry_json> <trusted_login> <pinned_support_sha> <support_state> <now_epoch> <max_age_days>
 # Pure: prints one line "<decision>|<reason>|<head>|<failing_support>" where
 # decision is none, skipped, waiting_for_release, already_retried or
-# eligible. Malformed input prints "none|||" (fail closed).
+# eligible. Malformed input prints "none|||" (fail closed). The
+# security_pass_held branch (issue #11104) prints "held" as the fourth field.
 _issueless_review_retry_decide() {
 	local entry="${1:-}" login="${2:-}" pinned="${3:-}" state="${4:-}" now="${5:-0}" max_age="${6:-0}" result
 	[[ "${now}" =~ ^[0-9]+$ ]] || now=0
@@ -47034,7 +47046,10 @@ _issueless_review_retry_decide() {
 		| (if ($fails | length) >= 2 then $fails[-2] else null end) as $prior_fail
 		| if $newest == null or ($newest.fail | type) != "object" then "none|||"
 		else $newest.fail as $f
-		| if ($e.oid | sha | not) or $f.head != $e.oid or (($f.reason | type) != "string") or ($reasons | index($f.reason)) == null then "none|||"
+		# security_pass_held (issue #11104) names the held-pass branch below,
+		# never a failure marker: such a marker fails closed here.
+		| if ($e.oid | sha | not) or $f.head != $e.oid or (($f.reason | type) != "string") or ($reasons | index($f.reason)) == null
+			or $f.reason == "security_pass_held" then "none|||"
 		else (if ($f.support | sha) then $f.support else "" end) as $fs
 		| "|\($f.head)|\($fs)" as $tail
 		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
@@ -47051,13 +47066,68 @@ _issueless_review_retry_decide() {
 		else "eligible|\($tail)" end
 		end end end' 2>/dev/null || true)"
 	[ -n "${result}" ] || result="none|||"
+	# Issue #11104: a clean-reviewed head whose security pass never posted a
+	# result (held, e.g. on a rate-limited read) keeps ai-review/head-gate
+	# pending, and every later review skips it as clean. Only when the
+	# failure-marker branch found nothing: the snapshot head's head-gate is
+	# PENDING by the trusted login and older than
+	# REVIEW_DEAD_PR_RETRY_AFTER_MINUTES, the newest trusted clean marker
+	# names the head, and no trusted security-pass or failure marker for the
+	# head follows it. One dispatch per head (retry marker reason=
+	# security_pass_held). Same snapshot, no extra read (CLAUDE.md §14).
+	# The plan's "newest review run for the head ended success" condition is
+	# stood in for by a stale PENDING head gate posted by the trusted login:
+	# the snapshot has no run conclusion (gate_status.run is only the run
+	# URL), and a run still active is caught by _dispatch_review_for_conflicts
+	# (rc 2, outcome=in_flight), so no per-PR run read is added.
+	# CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: only empty or true
+	# (case-insensitive) turns it on, as in the gate; any other value is off.
+	# The poller reads it only when its environment sets it.
+	local held_after="${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}" held_switch
+	[[ "${held_after}" =~ ^[0-9]{1,6}$ ]] || held_after=60
+	held_after="$((10#${held_after}))"
+	held_switch="$(printf '%s' "${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+	if [ "${result}" = "none|||" ] && { [ -z "${held_switch}" ] || [ "${held_switch}" = "true" ]; }; then
+		result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --argjson now "${now}" --argjson max_age "${max_age}" \
+			--argjson after "${held_after}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
+			--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" '
+			def sha: (type == "string") and test("^[0-9a-f]{40}$");
+			. as $e
+			| if ($e | type) != "object" or $login == "" or ($e.oid | sha | not) or (($e.comments // []) | type) != "array" then "none|||" else
+			($e.gate_status // null) as $g
+			| if ($g | type) != "object" or $g.state != "PENDING"
+				or ((($g.creator // "") | if type == "string" then ascii_downcase else "" end) != ($login | ascii_downcase)) then "none|||" else
+			((($g.created_at // "") | if type == "string" then (try fromdateiso8601 catch null) else null end)) as $gc
+			| if $gc == null or $gc > ($now - $after * 60) then "none|||" else
+			$e.comments as $c
+			| [range(0; $c | length) | select(($c[.].a // "") == $login and (($c[.].clean // null) | type) == "object" and $c[.].clean.head == $e.oid)] as $clean_idx
+			| if ($clean_idx | length) == 0 then "none|||" else
+			($clean_idx | last) as $ci
+			| if any(range($ci + 1; $c | length); ($c[.].a // "") == $login
+				and (((($c[.].sec_pass // null) | type) == "object" and $c[.].sec_pass.head == $e.oid)
+					or ((($c[.].fail // null) | type) == "object" and $c[.].fail.head == $e.oid))) then "none|||" else
+			# "held" in the failing-support field tells the pass this is the
+			# security_pass_held branch (its skip lines get trigger=).
+			"|\($e.oid)|held" as $tail
+			| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
+			elif $e.draft != false then "skipped|draft\($tail)"
+			elif $e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0)) then "skipped|linked_pipeline_issue\($tail)"
+			elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
+			# The head pass already failed for good; the gate would only re-run the panel.
+			elif any(($e.labels // [])[]; . == "ai:security-pass-failed") then "skipped|security_pass_failed_label\($tail)"
+			elif $max_age > 0 and ((($e.updated_at // "") | try fromdateiso8601 catch null) as $u | $u == null or $u < ($now - $max_age * 86400)) then "skipped|too_old\($tail)"
+			elif any($c[]; (.a // "") == $login and ((.retry // null) | type) == "object" and .retry.head == $e.oid and (.retry.reason // "") == "security_pass_held") then "already_retried|security_pass_held\($tail)"
+			else "eligible|security_pass_held\($tail)" end
+			end end end end end' 2>/dev/null || true)"
+		[ -n "${result}" ] || result="none|||"
+	fi
 	printf '%s\n' "${result}"
 }
 
 # run_issueless_review_retry_pass: one pass per cycle; always returns 0.
 run_issueless_review_retry_pass() {
 	local repo="${GITHUB_REPOSITORY:-}" login pinned="" state now pr entry decision reason head failing head_ref
-	local dispatch_rc body attempts=0 retriggered=0 log_head log_support log_pinned log_line
+	local dispatch_rc body attempts=0 retriggered=0 log_head log_support log_pinned log_line held_reason held_trigger
 	echo ""
 	echo "========================================"
 	echo "Issue-less review retry pass"
@@ -47096,20 +47166,28 @@ run_issueless_review_retry_pass() {
 		log_support="${failing:-}"; [[ "${log_support}" =~ ^[0-9a-f]{40}$ ]] || log_support="none"
 		log_pinned="${pinned:-}"; [[ "${log_pinned}" =~ ^[0-9a-f]{40}$ ]] || log_pinned="none"
 		log_line="pr=${pr} repo=${repo} head=${log_head} support=${log_support} pinned=${log_pinned}"
+		# Issue #11104: the held-security-pass retry names its reason on the
+		# retriggered / already_retried / in_flight lines (reason=) and as
+		# trigger= after the skip reason on skipped lines.
+		held_reason="" held_trigger=""
+		if [ "${failing:-}" = "held" ]; then
+			held_reason=" reason=security_pass_held"
+			held_trigger=" trigger=security_pass_held"
+		fi
 		case "${decision}" in
 			skipped)
-				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=${reason:-unknown}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=${reason:-unknown}${held_trigger}"
 				continue
 				;;
 			waiting_for_release|already_retried)
-				echo "ISSUELESS_REVIEW_RETRY outcome=${decision} ${log_line}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=${decision} ${log_line}${held_reason}"
 				continue
 				;;
 			eligible) ;;
 			*) continue ;;
 		esac
 		if [ "${attempts}" -ge "${ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE}" ]; then
-			echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=cycle_cap"
+			echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=cycle_cap${held_trigger}"
 			continue
 		fi
 		attempts=$((attempts + 1))
@@ -47122,17 +47200,22 @@ run_issueless_review_retry_pass() {
 				body="Issue-less review retry: re-dispatched the review of \`${log_head}\`; review support \`${log_support}\` → \`${log_pinned}\`.
 
 <!-- ${ISSUELESS_REVIEW_RETRY_MARKER_TAG} head=${log_head} support=${log_support} -->"
+				if [ -n "${held_reason}" ]; then
+					body="Issue-less review retry: re-dispatched the review of \`${log_head}\` because its clean review has no security-pass result and \`ai-review/head-gate\` is still pending.
+
+<!-- ${ISSUELESS_REVIEW_RETRY_MARKER_TAG} head=${log_head} support=none reason=security_pass_held -->"
+				fi
 				if gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1; then
-					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}"
+					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason}"
 				else
-					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line} marker=write_failed"
+					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason} marker=write_failed"
 				fi
 				;;
 			2)
-				echo "ISSUELESS_REVIEW_RETRY outcome=in_flight ${log_line}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=in_flight ${log_line}${held_reason}"
 				;;
 			*)
-				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=dispatch_failed"
+				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=dispatch_failed${held_trigger}"
 				;;
 		esac
 	done < <(printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n)

@@ -113,8 +113,18 @@ def _node(
 	closing: tuple[tuple[int, tuple[str, ...]], ...] = (),
 	closing_total: int | None = None,
 	updated: str | None = None,
+	gate_state: str | None = None,
+	gate_age_minutes: float = 300.0,
+	gate_creator: str = LOGIN,
 ) -> dict:
-	return {
+	extra: dict = {}
+	if gate_state is not None:
+		# Issue #11104: the snapshot head's ai-review/head-gate status (same shape as the dead-review tests).
+		created = (datetime.now(timezone.utc) - timedelta(minutes=gate_age_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+		extra["commits"] = {"nodes": [{"commit": {"oid": head, "status": {"context": {
+			"state": gate_state, "createdAt": created, "targetUrl": "https://github.com/o/r/actions/runs/55",
+			"creator": {"login": gate_creator}}}}}]}
+	return extra | {
 		"number": number,
 		"state": state,
 		"headRefName": f"feature/{number}",
@@ -148,6 +158,7 @@ def _run_cycle(
 	dispatch_rc: dict[int, int] | None = None,
 	post_rc: int = 0,
 	dump_map: bool = False,
+	held_switch: str | None = None,
 ) -> dict:
 	"""Run the real batch slice and pass; return output lines and call logs."""
 	_require_jq_for_issueless_retry()
@@ -176,6 +187,7 @@ def _run_cycle(
 			"GITHUB_REPOSITORY=o/r",
 			f"ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE={shlex.quote(cap)}",
 			f"ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS={shlex.quote(max_age)}",
+			f"CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED={shlex.quote(held_switch)}" if held_switch is not None else "unset CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED",
 			_issueless_constants(script),
 			"STANDALONE_CONFLICT_ATTEMPTS_MARKER='<!-- ai:standalone-conflict-attempts:v1 '",
 			f"STANDALONE_PRS=\"$(cat {shlex.quote(str(prs_file))})\"",
@@ -571,3 +583,123 @@ def test_issueless_retry_noop_comment_names_the_issueless_pass() -> None:
 		assert rc == 1, value
 		assert body.startswith("**AI review/autofix produced no output — will retry**"), value
 		assert LEGACY_SENTENCE in body and ISSUELESS_SENTENCE not in body, value
+
+
+# ---------------------------------------------------------------------------
+# Clean review whose security pass held (issue #11104)
+# ---------------------------------------------------------------------------
+
+# PR #11095: the review wrote the clean marker, the pass held on a rate-limited
+# read, no pass marker was posted and ai-review/head-gate stayed pending.
+
+_HELD_SUFFIX = " reason=security_pass_held"
+
+
+def _clean_body(head: str = HEAD_A) -> str:
+	return ("AI autofix editor summary\n\nChange status:\n- not-edited\n\n"
+		f"<!-- review-autofix-clean:v1 head={head} base={'3' * 40} support={OLD_SUPPORT} run=777 -->")
+
+
+def _pass_body(status: str, head: str = HEAD_A) -> str:
+	return f"Single-issue security pass: {status}\n\n<!-- ai:single-issue-security-pass:v1 status={status} head={head} cycle=1 -->"
+
+
+def _held_line(outcome: str, pr: int, suffix: str = _HELD_SUFFIX) -> str:
+	return f"ISSUELESS_REVIEW_RETRY outcome={outcome} pr={pr} repo=o/r head={HEAD_A} support=none pinned={PINNED}{suffix}"
+
+
+def test_issueless_retry_security_pass_held_dispatches_once_per_head() -> None:
+	comments = [(LOGIN, _pass_body("clean")), (LOGIN, _clean_body())]
+	first = _run_cycle([_row(11095)], [_node(11095, comments, gate_state="PENDING")], dump_map=True)
+	assert first["rc"] == 0, first["stderr"]
+	assert first["lines"] == [_held_line("retriggered", 11095)], first["stdout"] + first["stderr"]
+	assert first["dispatches"] == ["11095 feature/11095"]
+	assert len(first["posts"]) == 1
+	path, body = first["posts"][0]
+	assert path == "repos/o/r/issues/11095/comments"
+	assert body == (
+		f"Issue-less review retry: re-dispatched the review of `{HEAD_A}` because its clean review has no security-pass result "
+		"and `ai-review/head-gate` is still pending.\n\n"
+		f"<!-- issueless-review-retry:v1 head={HEAD_A} support=none reason=security_pass_held -->"
+	)
+	# The snapshot carries the new comment fields only where a marker exists.
+	entry_comments = first["entries"][11095]["comments"]
+	assert entry_comments[0]["sec_pass"] == {"status": "clean", "head": HEAD_A} and "clean" not in entry_comments[0]
+	assert entry_comments[1]["clean"] == {"head": HEAD_A} and "sec_pass" not in entry_comments[1]
+
+	second = _run_cycle([_row(11095)], [_node(11095, comments + [(LOGIN, body)], gate_state="PENDING")], dump_map=True)
+	assert second["rc"] == 0, second["stderr"]
+	assert second["lines"] == [_held_line("already_retried", 11095)], second["stdout"]
+	assert second["dispatches"] == [] and second["posts"] == []
+	assert second["entries"][11095]["comments"][2]["retry"] == {"head": HEAD_A, "support": "none", "reason": "security_pass_held"}
+
+	# A failure-path retry marker (no reason) does not use up this retry.
+	third = _run_cycle([_row(11095)], [_node(11095, comments + [(LOGIN, _retry_body())], gate_state="PENDING")])
+	assert third["lines"] == [_held_line("retriggered", 11095)], third["stdout"]
+	# In-flight and dispatch failures name the reason too.
+	in_flight = _run_cycle([_row(11095)], [_node(11095, comments, gate_state="PENDING")], dispatch_rc={11095: 2})
+	assert in_flight["lines"] == [_held_line("in_flight", 11095)] and in_flight["posts"] == []
+	failed = _run_cycle([_row(11095)], [_node(11095, comments, gate_state="PENDING")], dispatch_rc={11095: 1})
+	assert failed["lines"] == [_held_line("skipped", 11095, " reason=dispatch_failed trigger=security_pass_held")]
+
+
+def test_issueless_retry_security_pass_held_filters() -> None:
+	clean = [(LOGIN, _clean_body())]
+	quiet_cases = {
+		"newer_pending": _node(1, clean + [(LOGIN, _pass_body("pending"))], gate_state="PENDING"),
+		"newer_clean": _node(1, clean + [(LOGIN, _pass_body("clean"))], gate_state="PENDING"),
+		"newer_findings": _node(1, clean + [(LOGIN, _pass_body("findings"))], gate_state="PENDING"),
+		"newer_failed": _node(1, clean + [(LOGIN, _pass_body("failed"))], gate_state="PENDING"),
+		"untrusted_clean": _node(1, [("mallory", _clean_body())], gate_state="PENDING"),
+		"other_head_clean": _node(1, [(LOGIN, _clean_body(head=HEAD_B))], gate_state="PENDING"),
+		"gate_success": _node(1, clean, gate_state="SUCCESS"),
+		"gate_untrusted": _node(1, clean, gate_state="PENDING", gate_creator="mallory"),
+		"gate_too_recent": _node(1, clean, gate_state="PENDING", gate_age_minutes=10),
+		"no_gate": _node(1, clean),
+	}
+	for name, node in quiet_cases.items():
+		run = _run_cycle([_row(1)], [node])
+		assert run["rc"] == 0, (name, run["stderr"])
+		assert run["lines"] == [] and run["dispatches"] == [] and run["posts"] == [], (name, run["stdout"])
+	# Switch off.
+	for value in ("false", "FALSE", "maybe", "1"):
+		run = _run_cycle([_row(1)], [_node(1, clean, gate_state="PENDING")], held_switch=value)
+		assert run["lines"] == [] and run["dispatches"] == [], (value, run["stdout"])
+	# Skips logged with the trigger.
+	skip_cases = {
+		"security_pass_failed_label": (_row(1), _node(1, clean, gate_state="PENDING", labels=("ai:security-pass-failed",))),
+		"excluded_label": (_row(1), _node(1, clean, gate_state="PENDING", labels=("ai:needs-human",))),
+		"draft": (_row(1, draft=True), _node(1, clean, gate_state="PENDING", draft=True)),
+		"fork_or_unknown_head": (_row(1, cross=True), _node(1, clean, gate_state="PENDING")),
+		"linked_pipeline_issue": (_row(1), _node(1, clean, gate_state="PENDING", closing=((9, ("ai:implementing",)),))),
+		"too_old": (_row(1), _node(1, clean, gate_state="PENDING", updated=_now_iso(days_ago=30))),
+	}
+	for reason, (row, node) in skip_cases.items():
+		run = _run_cycle([row], [node])
+		assert run["lines"] == [_held_line("skipped", 1, f" reason={reason} trigger=security_pass_held")], (reason, run["stdout"])
+		assert run["dispatches"] == [] and run["posts"] == [], reason
+	# A pass result older than the clean marker belongs to an earlier review.
+	run = _run_cycle([_row(1)], [_node(1, [(LOGIN, _pass_body("clean"))] + clean, gate_state="PENDING")])
+	assert run["lines"] == [_held_line("retriggered", 1)], run["stdout"]
+	# A newer failure marker keeps the failure path's decision.
+	run = _run_cycle([_row(1)], [_node(1, clean + [(LOGIN, _failure_body(support=PINNED))], gate_state="PENDING")])
+	line = _single(run)
+	assert line["outcome"] == "waiting_for_release" and line["support"] == PINNED and line["reason"] is None
+	assert "security_pass_held" not in run["stdout"]
+	# A failure marker naming security_pass_held is not a failure-path reason: it fails closed there.
+	run = _run_cycle([_row(1)], [_node(1, [(LOGIN, _failure_body(reason="security_pass_held"))])])
+	assert run["lines"] == [] and run["dispatches"] == [] and run["posts"] == [], run["stdout"]
+	# Failure markers for this head that come after the clean marker are the failure path's (even if older-looking ones exist).
+	run = _run_cycle([_row(1)], [_node(1, clean + [(LOGIN, _failure_body(support=PINNED)), (LOGIN, "AI autofix editor summary")], gate_state="PENDING")])
+	assert run["lines"] == [] and run["dispatches"] == [], run["stdout"]
+
+
+def test_issueless_retry_security_pass_held_reason_constant() -> None:
+	script = _poller_text()
+	match = re.search(r"^ISSUELESS_REVIEW_RETRY_REASONS_JSON='([^']*)'$", script, re.MULTILINE)
+	assert match and json.loads(match.group(1)) == ["reviewers_failed", "provider_unavailable", "sandbox_prepare_failed", "security_pass_held"]
+	decide = _issueless_bash_function(script, "_issueless_review_retry_decide() {")
+	assert "${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}" in decide
+	assert "${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}" in decide
+	# No new read: the decide function makes no gh call.
+	assert "gh " not in decide.replace("gh_", "")

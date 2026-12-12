@@ -212,7 +212,7 @@
 # Log: SINGLE_ISSUE_SECURITY_PASS mode= pr= head= outcome= reason= cycle=
 #      (followup_guard adds parent=; retirement adds item=, issues=, prs=)
 #      Issue #10176 (gate): outcome=markers_read comments=<n|unreadable>
-#      markers=<n> author=<login> source=<cache_hit|cache_miss|fallback|cache|direct|synthesized|fresh|unknown>
+#      markers=<n> author=<login|unknown> source=<cache_hit|cache_miss|fallback|cache|direct|synthesized|fresh|unknown>
 #      age_s=<n|unknown> sig_shim=<on|off>, once per view (also for the view a
 #      markers_unverifiable hold rejects, with markers=0); a markers_unverifiable
 #      hold after a fresh read adds detail=fresh_read_failed|fresh_read_empty;
@@ -522,6 +522,12 @@ single_pass_view_log()
 {
 	local view_file="$1" view_markers="$2" view_head="$3" view_source="$4"
 	local view_comments view_marker_count view_age="unknown" view_token="" view_epoch="" view_now view_shim="off" view_path_dir view_old_ifs="${IFS}"
+	local view_author="unknown"
+	# Issue #11104: a failed author read (e.g. a rate-limit JSON body) must not
+	# reach the contractual log line; only a GitHub login is printed.
+	if [[ "${SECURITY_PASS_AUTHOR_LOGIN:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]]; then
+		view_author="${SECURITY_PASS_AUTHOR_LOGIN}"
+	fi
 	view_comments="$(jq -r 'if type == "array" then length else "unreadable" end' "${view_file}" 2>/dev/null)" || view_comments="unreadable"
 	[[ "${view_comments}" =~ ^[0-9]+$ ]] || view_comments="unreadable"
 	view_marker_count="$(printf '%s\n' "${view_markers}" | awk -F'\t' 'NF >= 5 { n++ } END { print n + 0 }')"
@@ -568,7 +574,7 @@ single_pass_view_log()
 		esac
 	done
 	IFS="${view_old_ifs}"
-	single_pass_log "mode=gate pr=${PR_NUMBER} head=${view_head} outcome=markers_read comments=${view_comments} markers=${view_marker_count} author=${SECURITY_PASS_AUTHOR_LOGIN:-} source=${view_source} age_s=${view_age} sig_shim=${view_shim}"
+	single_pass_log "mode=gate pr=${PR_NUMBER} head=${view_head} outcome=markers_read comments=${view_comments} markers=${view_marker_count} author=${view_author} source=${view_source} age_s=${view_age} sig_shim=${view_shim}"
 }
 
 # Issue #10176: the lowest cycle number no trusted marker uses yet:
