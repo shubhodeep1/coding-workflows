@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/forward-merge-stable-to-main.yml:511-515,612-616 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A push_rejected fallback PR head is the workflow-generated local merge commit, which is never an ancestor of STABLE_TIP. The supersede check therefore always logs reason=not_ancestor with a \"has commits not on stable\" warning, and the older PR is never superseded.\n  WHY: The warning wrongly implies someone pushed resolution commits, and stale push_rejected PRs stay open. All three reviewers rated it NIT (mapped to low), and the behaviour matches the issue's literal ancestry rule.\n- agents.md:5592 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The contractual FORWARD_MERGE_FALLBACK registry bullet lists only outcome=reused and outcome=open_new. The workflow now also emits outcome=superseded and outcome=supersede_skipped (workflow lines 503-525).\n  WHY: Consumers of the log contract (heal rules, log analysis) get an incomplete set of outcomes. Reviewers rated it NIT (mapped to low) with confidence 3-4.\n- .github/workflows/forward-merge-stable-to-main.yml:521-525 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The `gh pr close` call discards stdout and stderr, so a close_failed outcome carries no error cause.\n  WHY: A recurring close failure (auth scope, 5xx) cannot be diagnosed from the run log. glm-5_3-flash reported it as a NIT finding. opus-5_5 reported it only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/forward-merge-stable-to-main.yml:480-482,512-515 (with push at 616) | severity=NIT | confidence=4\n  PROBLEM: The push_rejected path pushes the local `git merge --no-ff origin/stable` commit as the PR head. That commit is never an ancestor of STABLE_TIP, so older such PRs are always logged reason=not_ancestor with a warning, even though no one resolved them.\n  WHY: Older push_rejected PRs are never superseded. The warning and the agents.d fragment misattribute them to resolution commits. Suggested fix: log a distinct reason such as `merge_head`, or reword the comment and warning.\n- agents.md:5592 | severity=NIT | confidence=3\n  PROBLEM: The FORWARD_MERGE_FALLBACK registry bullet omits outcome=superseded and outcome=supersede_skipped, which the workflow emits at lines 503, 507, 514, 518, 522 and 525.\n  WHY: Log parsers and heal rules see an incomplete outcome set. \u00a725 allows correcting existing text in place.\n- HARDENING_SUGGESTION: .github/workflows/forward-merge-stable-to-main.yml:521 (about 3-4 lines changed, HARDENING_RISK_SCORE: 1)\n  PROBLEM: `gh pr close ... >/dev/null 2>&1` throws away stderr, so the close_failed warning at line 524 gives no cause.\n  WHY: Suggested fix: capture stderr in `close_err`, then add its first line, control characters stripped and cut to about 200 characters, to the warning.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/forward-merge-stable-to-main.yml:511-515,612-616 | severity=NIT | confidence=4\n  PROBLEM: A push_rejected fallback pushes the workflow-generated merge commit as the PR head. That commit is not an ancestor of STABLE_TIP, so the supersede check treats it like a manually resolved PR and keeps it open.\n  WHY: The older fallback PR is not closed and keeps incurring review and heal work. The warning also attributes the commit to a resolution although the workflow created it.\n- agents.md:5592 | severity=NIT | confidence=4\n  PROBLEM: The contractual FORWARD_MERGE_FALLBACK entry documents only `reused` and `open_new`. The workflow now also emits `superseded` and `supersede_skipped`.\n  WHY: The log contract does not describe the new outcomes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/forward-merge-stable-to-main.yml:512-514 with 612-616 | severity=NIT | confidence=4\n  PROBLEM: On the push_rejected path the fallback PR head is the local two-parent merge commit pushed at :616, a descendant of STABLE_TIP. Any older push_rejected fallback PR therefore always fails the ancestor check at :511 and is logged reason=not_ancestor with the warning \"has commits not on stable ${tip12}\".\n  WHY: Every later run emits a false \"someone resolved it\" warning, and the old PR is never superseded. The stale-PR waste the change targets persists on this path.\n- .github/workflows/forward-merge-stable-to-main.yml:521 | severity=NIT | confidence=3\n  PROBLEM: The close call discards stdout and stderr, so the reason=close_failed outcome at :525 carries no HTTP status or error text.\n  WHY: A recurring close failure (auth scope, 5xx) cannot be diagnosed from the run log. Fail-open behaviour itself is correct per the issue.\n- agents.md:5592 | severity=NIT | confidence=3\n  PROBLEM: The FORWARD_MERGE_FALLBACK registry bullet lists only outcome=reused and outcome=open_new. The diff adds outcome=superseded and outcome=supersede_skipped at .github/workflows/forward-merge-stable-to-main.yml:503-525, documented only in the agents.d fragment.\n  WHY: No runtime failure. Registry consumers under-describe the outcome set. The reviewer noted that \u00a725/\u00a730 route additions through agents.d fragments, so this is contract drift, not an implementation defect.\n- HARDENING_SUGGESTION: .github/workflows/forward-merge-stable-to-main.yml:521 (about 3-4 lines changed, HARDENING_RISK_SCORE: 1)\n  PROBLEM: The `gh pr close` stderr is discarded, so close_failed has no diagnostic cause.\n  WHY: Suggested fix: capture stderr into a variable and append its first line, control characters stripped and capped at about 200 characters, to the close_failed warning.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "552ef3d7743c2c3a0e42061d9cf33baa494685ebb9362e553a9d355d5cbb29c6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11216,
+    "run_id": "49029617325",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49029617325",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212220541_e32cff6889",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11216,
+    "run_id": "49029617325"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T22:05:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
