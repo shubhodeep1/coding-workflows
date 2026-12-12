@@ -157,6 +157,11 @@
 #   CLAUDE_SKILL_STAGING_ENABLED  `true` (default) stages granted
 #                           .claude/skills paths for implement write runs;
 #                           `false`, `0`, `no` or `off` keeps the old behaviour
+#   AI_ENGINE_PROMPT_TOO_LONG_FILE  when non-empty (default empty: no write)
+#                           and not a symlink, claude_run writes one line
+#                           `tokens=<n|unknown> limit=<n|unknown>` there on a
+#                           `prompt_too_long` outcome (issue #11177) and
+#                           returns 1 without trying another account
 #   AUTOMATION_PATH_GRANT_FILE, ISSUE_NUMBER  the trusted exact-path grant
 #                           snapshot (default
 #                           ${RUNTIME_DIR}/automation_path_grant.json) and the
@@ -1124,6 +1129,19 @@ claude_run()
 					;;
 				timeout)
 					exit 124
+					;;
+				prompt_too_long)
+					# Issue #11177: the same prompt fails on every account, so
+					# stop here. Only digits from the verdict reach the marker.
+					_ai_engine_py extract --transcript "${transcript}" --out "${out_file}" >&2 || true
+					if [ -n "${AI_ENGINE_PROMPT_TOO_LONG_FILE:-}" ] && [ ! -L "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ]; then
+						prompt_tokens="$(_ai_engine_json_field "${verdict}" prompt_tokens 2>/dev/null)" || prompt_tokens=""
+						prompt_limit="$(_ai_engine_json_field "${verdict}" prompt_limit 2>/dev/null)" || prompt_limit=""
+						[[ "${prompt_tokens}" =~ ^[0-9]{1,12}$ ]] || prompt_tokens=unknown
+						[[ "${prompt_limit}" =~ ^[0-9]{1,12}$ ]] || prompt_limit=unknown
+						printf 'tokens=%s limit=%s\n' "${prompt_tokens}" "${prompt_limit}" > "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" 2>/dev/null || true
+					fi
+					exit 1
 					;;
 				*)
 					# Keep whatever the run produced for the role's own diagnostics.

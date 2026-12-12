@@ -447,6 +447,25 @@ echo "Implement prompt assembled size: ${implement_prompt_assembled_chars} chara
 if [ "${implement_prompt_assembled_chars}" -ge "${IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS}" ]; then
   echo "::warning::Implement prompt is ${implement_prompt_assembled_chars} characters (${implement_prompt_assembled_bytes} bytes), at or over codex's ${IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS}-character turn/start stdin cap. Every attempt will fail with 'Input exceeds the maximum length' before the editor runs. Lower TARGETED_FILE_CONTEXT_MAX_BYTES, or shrink pre_assembled_static.txt / the memory context / the issue-comment context."
 fi
+# Issue #11177: a prompt the model cannot accept fails on every attempt and
+# every account ("Prompt is too long"), so stop before any engine call when it
+# is over IMPLEMENT_PROMPT_MAX_BYTES (default 3200000, about 800k tokens). The
+# flag makes the attempt loop below skip every attempt and names the failure.
+IMPLEMENT_PROMPT_MAX_BYTES="${IMPLEMENT_PROMPT_MAX_BYTES:-3200000}"
+if ! [[ "${IMPLEMENT_PROMPT_MAX_BYTES}" =~ ^[1-9][0-9]{0,15}$ ]]; then
+  echo "::warning::IMPLEMENT_PROMPT_MAX_BYTES is not a positive integer; using 3200000."
+  IMPLEMENT_PROMPT_MAX_BYTES=3200000
+fi
+implement_prompt_too_long_flag="${RUNTIME_DIR}/implement_prompt_too_long.flag"
+rm -f "${implement_prompt_too_long_flag}"
+if [ "${implement_prompt_assembled_bytes}" -gt "${IMPLEMENT_PROMPT_MAX_BYTES}" ]; then
+  echo "IMPLEMENT_PROMPT_TOO_LONG source=preflight tokens=unknown limit=unknown bytes=${implement_prompt_assembled_bytes} max_bytes=${IMPLEMENT_PROMPT_MAX_BYTES}"
+  echo "::error::Implement prompt is ${implement_prompt_assembled_bytes} bytes, over IMPLEMENT_PROMPT_MAX_BYTES (${IMPLEMENT_PROMPT_MAX_BYTES}); no engine call is made. Shrink pre_assembled_static.txt (STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES on the heal route), TARGETED_FILE_CONTEXT_MAX_BYTES or the issue-comment context."
+  printf 'tokens=unknown limit=unknown\n' > "${implement_prompt_too_long_flag}"
+fi
+# claude_run (scripts/ai_engine.sh) writes `tokens=<n> limit=<n>` here on a
+# `prompt_too_long` outcome; the heal and thread-reuse paths inherit it.
+export AI_ENGINE_PROMPT_TOO_LONG_FILE="${RUNTIME_DIR}/implement_prompt_too_long.marker"
 
 # ── Shared event-idle stall guard for the implement editor ──
 # scripts/codex_stall_guard.sh owns per-pid heartbeats and the
@@ -843,6 +862,11 @@ delta_is_substantive() {
   implement_engine_name="$(implement_engine_display_name)"
 
   for attempt in $(seq 1 "${max_attempts}"); do
+  if [ -f "${implement_prompt_too_long_flag}" ]; then
+    # Issue #11177: the prompt is too long; retrying it cannot succeed.
+    break
+  fi
+  rm -f "${AI_ENGINE_PROMPT_TOO_LONG_FILE}"
   implement_engine_name="$(implement_engine_display_name)"
   echo "${implement_engine_name} implement attempt ${attempt}/${max_attempts}..."
 
@@ -1050,6 +1074,25 @@ RETRY_EOF
     echo "AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred stage=implement"
     { echo "SKIP_IMPLEMENT=true"; echo "RESTORE_AWAITING_APPROVAL_ON_SKIP=true"; echo "CLAUDE_CAPACITY_WAIT=true"; } >> "${GITHUB_ENV}"
     exit 0
+  fi
+  if [ -f "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ] && [ ! -L "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ] && [ -s "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ]; then
+    # Issue #11177: the engine classified the run `prompt_too_long`. The
+    # same prompt fails on every retry, so stop now (no retry sleep) instead
+    # of counting it as an empty attempt ("stuck in exploration").
+    implement_prompt_too_long_line="$(head -c 200 "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" 2>/dev/null | head -n 1 || true)"
+    implement_prompt_too_long_tokens=unknown
+    implement_prompt_too_long_limit=unknown
+    if [[ "${implement_prompt_too_long_line}" =~ ^tokens=([0-9]{1,12})\  ]]; then
+      implement_prompt_too_long_tokens="${BASH_REMATCH[1]}"
+    fi
+    if [[ "${implement_prompt_too_long_line}" =~ \ limit=([0-9]{1,12})$ ]]; then
+      implement_prompt_too_long_limit="${BASH_REMATCH[1]}"
+    fi
+    echo "IMPLEMENT_PROMPT_TOO_LONG source=engine tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit} bytes=${implement_prompt_assembled_bytes}"
+    echo "::error::${implement_engine_name} implement attempt ${attempt}: the prompt is too long for the model (tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit}); retrying the same prompt cannot succeed."
+    printf 'tokens=%s limit=%s\n' "${implement_prompt_too_long_tokens}" "${implement_prompt_too_long_limit}" > "${implement_prompt_too_long_flag}"
+    emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
+    break
   fi
   if [ "${cmd_rc}" -eq 124 ]; then
     echo "::warning::${implement_engine_name} implement attempt ${attempt} hit the outer wall-clock limit (${attempt_wall}s)."
@@ -1381,6 +1424,9 @@ if [ "${implement_succeeded}" != "true" ]; then
     diag_reason="${implement_engine_name} bailed: request_user_input rejected in exec mode (issue/plan ambiguity — route back to clarify)"
   elif [ -f "${RUNTIME_DIR}/codex_blocked.flag" ]; then
     diag_reason="${implement_engine_name} bailed on attempt ${attempt}: deliberate BLOCKED verdict (the model reported the task cannot be completed as specified; its \`BLOCKED:\` line was captured from final assistant output and logged by the Run Codex implementation step, while the tails below contain stderr only; this is a terminal answer, not a retryable failure, so the loop stopped instead of exhausting all ${max_attempts} attempts)"
+  elif [ -f "${implement_prompt_too_long_flag}" ]; then
+    implement_prompt_too_long_detail="$(head -c 200 "${implement_prompt_too_long_flag}" 2>/dev/null | head -n 1 | tr -cd 'a-z0-9= ' || true)"
+    diag_reason="${implement_engine_name} bailed: the prompt is too long for the model (${implement_prompt_too_long_detail:-tokens=unknown limit=unknown}, prompt ${implement_prompt_assembled_bytes} bytes, IMPLEMENT_PROMPT_MAX_BYTES ${IMPLEMENT_PROMPT_MAX_BYTES}); retrying the same prompt cannot succeed"
   elif [ -f "${RUNTIME_DIR}/codex_stuck_in_exploration.flag" ]; then
     diag_reason="${implement_engine_name} bailed: ${empty_streak} consecutive attempts with no actionable output (empty-output and/or announced-edit-without-changes — agent loop stuck in exploration)"
   fi

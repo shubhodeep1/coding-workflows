@@ -6524,6 +6524,47 @@ def test_preflight_and_commit_staging_skip_scripts_pycache() -> None:
 			assert "__pycache__/" in gitignore, f"{label}: {gitignore}"
 
 
+# --- issue #11177: "Prompt is too long" stops the implement loop ----------------------
+
+
+IMPLEMENT_RUN_STEP_SCRIPT = REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh"
+
+
+def test_implement_loop_stops_on_prompt_too_long() -> None:
+	text = IMPLEMENT_RUN_STEP_SCRIPT.read_text(encoding="utf-8")
+	size_line = text.index('echo "Implement prompt assembled size:')
+	preflight = text.index('if [ "${implement_prompt_assembled_bytes}" -gt "${IMPLEMENT_PROMPT_MAX_BYTES}" ]; then')
+	loop = text.index('for attempt in $(seq 1 "${max_attempts}"); do')
+	# The byte cap reuses the assembled-size measurement and sits before every engine call.
+	assert size_line < preflight < loop
+	assert 'IMPLEMENT_PROMPT_MAX_BYTES="${IMPLEMENT_PROMPT_MAX_BYTES:-3200000}"' in text
+	assert "IMPLEMENT_PROMPT_TOO_LONG source=preflight tokens=unknown limit=unknown bytes=${implement_prompt_assembled_bytes} max_bytes=${IMPLEMENT_PROMPT_MAX_BYTES}" in text
+	assert 'export AI_ENGINE_PROMPT_TOO_LONG_FILE="${RUNTIME_DIR}/implement_prompt_too_long.marker"' in text
+	# The first statement of the loop breaks while the flag is set.
+	loop_head = text[loop:loop + 400]
+	assert 'if [ -f "${implement_prompt_too_long_flag}" ]; then' in loop_head
+	assert loop_head.index("break") < loop_head.index('rm -f "${AI_ENGINE_PROMPT_TOO_LONG_FILE}"')
+	# The engine marker is read after the capacity-wait block and stops the loop
+	# with a break, before the empty-output streak and the retry sleep.
+	capacity_wait = text.index('if [ "${cmd_rc}" -eq 80 ]; then', loop)
+	marker_check = text.index('if [ -f "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ] && [ ! -L "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ]', loop)
+	engine_line = text.index("IMPLEMENT_PROMPT_TOO_LONG source=engine tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit}", loop)
+	marker_break = text.index("    break\n", engine_line)
+	streak = text.index('if [ "${attempt_was_empty}" = "true" ]; then', loop)
+	retry_sleep = text.index('sleep "${sleep_secs}"', loop)
+	assert capacity_wait < marker_check < engine_line < marker_break < streak < retry_sleep
+	# The failure report names the real cause ahead of the exploration bail.
+	too_long_reason = text.index('elif [ -f "${implement_prompt_too_long_flag}" ]; then')
+	stuck_reason = text.index('elif [ -f "${RUNTIME_DIR}/codex_stuck_in_exploration.flag" ]; then')
+	assert retry_sleep < too_long_reason < stuck_reason
+	assert "bailed: the prompt is too long for the model" in text[too_long_reason:stuck_reason]
+
+
+def test_implement_run_step_passes_the_prompt_byte_cap() -> None:
+	text = _workflow_text()
+	assert "IMPLEMENT_PROMPT_MAX_BYTES: ${{ vars.IMPLEMENT_PROMPT_MAX_BYTES || '3200000' }}" in text
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0

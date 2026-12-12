@@ -89,6 +89,22 @@
 # /support/static-context/. Any failure writes empty output and exits 0; any
 # other argument count exits 2. Needs neither instructions nor pipeline file.
 #
+# Heal-route budget (issue #11177): STATIC_CONTEXT_HEAL_ROUTE=true (default
+# false; implement.yml sets it on the workflow-heal route) keeps the implement
+# output inline only while it is at most STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES
+# (default 400000; a value outside `^[1-9][0-9]{0,8}$` warns and uses the
+# default). Over it the output is rebuilt with the local agents file indexed
+# (the heal editor reads it from /source) and the canonical file inline; when a
+# canonical file exists and that is still over the budget, the canonical file is
+# trimmed: its text up to the last `## ` heading that fits, then a
+# `- L<line>: <heading>` index of the remaining sections marked as not readable
+# in the sandbox (`emit_agents_index --trimmed HOST_FILE MAX_BYTES`, internal;
+# STATIC_CONTEXT_SIZE then shows `canonical=trimmed`). A failed trim inlines the
+# canonical file as before. The builder prints one stdout line,
+# `STATIC_CONTEXT_AGENTS implement mode=<local mode> reason=heal_route|
+# heal_route_over_budget|heal_route_trimmed bytes=<output size>`, and a
+# ::warning:: when the final output is still over the budget.
+#
 # Inputs (read from CWD): unattended_system_instructions.md, ai_pipeline.md,
 # agents.md, README.md. For the implement phase, also reads
 # "${RUNTIME_DIR}/agents_canonical.md" if present (consumer-repo flow).
@@ -155,6 +171,14 @@ static_context_agents_absent=false
 # Set for the implement phase only: index | inline | absent, and why inline.
 static_context_canonical_state=""
 static_context_canonical_reason=""
+# Heal-route budget (issue #11177). The trim allowance is set only by
+# _static_context_heal_budget for its last rebuild; empty means no trim.
+static_context_heal_route=false
+if [ "${STATIC_CONTEXT_HEAL_ROUTE:-false}" = true ]; then
+	static_context_heal_route=true
+fi
+static_context_heal_max_bytes=400000
+static_context_canonical_trim_max_bytes=""
 
 emit_system_instructions() {
 	echo "=== SYSTEM INSTRUCTIONS (unattended) ==="
@@ -229,7 +253,7 @@ _static_context_emit_implement_inline() {
 _static_context_emit_implement_agents() {
 	local local_agents_file="$1" static_context_implement_requested
 	local canonical_file="" canonical_sandbox_path canonical_unavailable_reason
-	local canonical_index_tmp="" local_index_tmp=""
+	local canonical_index_tmp="" local_index_tmp="" canonical_trim_tmp=""
 	static_context_implement_requested="$(_static_context_agents_mode)"
 	static_context_agents_effective_mode="${static_context_implement_requested}"
 	static_context_agents_fallback_reason=""
@@ -290,7 +314,23 @@ _static_context_emit_implement_agents() {
 			fi
 		fi
 	fi
-	if [ -z "${canonical_index_tmp}" ] && [ -z "${local_index_tmp}" ]; then
+	# Heal route over its budget (issue #11177): the canonical file, which the
+	# heal editor cannot read, is trimmed to the allowance instead of inlined.
+	if [ -n "${canonical_file}" ] && [ -z "${canonical_index_tmp}" ] && [ -n "${static_context_canonical_trim_max_bytes}" ]; then
+		if canonical_trim_tmp="$(mktemp "${TMPDIR:-/tmp}/static-agents-trimmed-canonical.XXXXXX" 2>/dev/null)"; then
+			emit_agents_index --trimmed "${canonical_file}" "${static_context_canonical_trim_max_bytes}" > "${canonical_trim_tmp}" || true
+			if [ -s "${canonical_trim_tmp}" ]; then
+				static_context_canonical_state=trimmed
+			else
+				rm -f "${canonical_trim_tmp}"
+				canonical_trim_tmp=""
+				echo "::warning::Static context canonical agents trim unavailable; inlining the canonical agents.md." >&2
+			fi
+		else
+			canonical_trim_tmp=""
+		fi
+	fi
+	if [ -z "${canonical_index_tmp}" ] && [ -z "${local_index_tmp}" ] && [ -z "${canonical_trim_tmp}" ]; then
 		# Nothing indexed: the inline output, byte for byte.
 		_static_context_emit_implement_inline "${local_agents_file}"
 		return 0
@@ -299,6 +339,10 @@ _static_context_emit_implement_agents() {
 		cat "${canonical_index_tmp}"
 		echo
 		rm -f "${canonical_index_tmp}"
+	elif [ -n "${canonical_trim_tmp}" ]; then
+		cat "${canonical_trim_tmp}"
+		echo
+		rm -f "${canonical_trim_tmp}"
 	elif [ -n "${canonical_file}" ]; then
 		echo "=== AGENTS.MD ==="
 		cat "${canonical_file}"
@@ -535,10 +579,21 @@ _static_context_agents_mode() {
 # tells the model to read it from SANDBOX_PATH, which must be under
 # /support/static-context/. Fragments are not listed in that mode: the release
 # fold has already applied them to the canonical file.
+#
+# `emit_agents_index --trimmed HOST_FILE MAX_BYTES` (issue #11177, heal route
+# only) writes HOST_FILE's raw text up to the last `## ` heading that keeps the
+# block within MAX_BYTES, then an index of the remaining sections marked as not
+# readable in the sandbox. Fragments are not listed in that mode either.
 emit_agents_index() {
 	local agents_index_file="" agents_index_tmp="" agents_index_rc=0
 	local -a agents_index_args=()
-	if [ "${1:-}" = --canonical ]; then
+	if [ "${1:-}" = --trimmed ]; then
+		if [ "$#" -ne 3 ] || [ -L "$2" ] || [ ! -f "$2" ] || ! [[ "$3" =~ ^[1-9][0-9]{0,8}$ ]]; then
+			echo "::warning::Static context trimmed canonical agents block omitted; the canonical file is not a regular file or the budget is invalid." >&2
+			return 0
+		fi
+		agents_index_args=(--trimmed "$2" "$3")
+	elif [ "${1:-}" = --canonical ]; then
 		if [ "$#" -ne 3 ] || [ -L "$2" ] || [ ! -f "$2" ]; then
 			echo "::warning::Static context canonical agents index omitted; the canonical file is not a regular file." >&2
 			return 0
@@ -588,7 +643,17 @@ NEUTRALISED_PREFIX = "[workflow-command-neutralised] "
 # Canonical mode: `--canonical HOST_FILE SANDBOX_PATH` (issue #8262).
 CANONICAL_SANDBOX_PATH = re.compile(r"/support/static-context/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md")
 canonical_mode = len(sys.argv) == 4 and sys.argv[1] == "--canonical"
-if canonical_mode:
+# Trimmed mode: `--trimmed HOST_FILE MAX_BYTES` (issue #11177, heal route).
+trimmed_mode = len(sys.argv) == 4 and sys.argv[1] == "--trimmed"
+trimmed_max_bytes = 0
+if trimmed_mode:
+	agents_name = "agents.md"
+	agents_path = sys.argv[2]
+	repo_root = ""
+	if not re.fullmatch(r"[1-9][0-9]{0,8}", sys.argv[3]):
+		sys.exit(1)
+	trimmed_max_bytes = int(sys.argv[3])
+elif canonical_mode:
 	agents_name = "agents.md"
 	agents_path = sys.argv[2]
 	canonical_sandbox_path = sys.argv[3]
@@ -726,6 +791,58 @@ def fragment_lines(known):
 data, agents_truncated = read_no_follow(agents_path, MAX_AGENTS_BYTES)
 known_headings = set()
 items = heading_lines(data.decode("utf-8", errors="replace"), known_headings)
+if trimmed_mode:
+	# Raw text up to heading k (the largest k that fits), then the index of
+	# headings k.. (issue #11177). Line numbers map to byte offsets of `data`:
+	# a newline byte is never part of a multi-byte sequence.
+	TRIMMED_HEADER = b"=== AGENTS.MD (canonical; trimmed for the heal route) ===\n"
+	TRIMMED_MARKER = b"=== CANONICAL AGENTS.MD: REMAINING SECTIONS (not inlined; not readable in this sandbox) ===\n"
+	line_offsets = []
+	offset = 0
+	for chunk in data.split(b"\n"):
+		line_offsets.append(offset)
+		offset += len(chunk) + 1
+	heading_numbers = [int(item[3:item.index(":")]) for item in items]
+	item_lines = [(finish_line(item) + "\n").encode("utf-8") for item in items]
+
+	def more_line(count):
+		return ("... (%d more headings)\n" % count).encode("utf-8")
+
+	def remaining_index(start, room):
+		rest = item_lines[start:]
+		chosen = []
+		used = 0
+		for position, encoded in enumerate(rest):
+			tail = len(more_line(len(rest) - position)) if position + 1 < len(rest) else 0
+			if position >= MAX_ITEMS or used + len(encoded) > MAX_OUTPUT_BYTES or used + len(encoded) + tail > room:
+				chosen.append(more_line(len(rest) - position))
+				break
+			chosen.append(encoded)
+			used += len(encoded)
+		return b"".join(chosen)
+
+	block = None
+	if not agents_truncated:
+		whole = data if data.endswith(b"\n") or not data else data + b"\n"
+		if len(TRIMMED_HEADER) + len(whole) <= trimmed_max_bytes:
+			block = TRIMMED_HEADER + whole
+	if block is None:
+		for cut in range(len(heading_numbers) - 1, -1, -1):
+			prefix_bytes = line_offsets[heading_numbers[cut] - 1]
+			fixed = len(TRIMMED_HEADER) + prefix_bytes + len(TRIMMED_MARKER)
+			if fixed >= trimmed_max_bytes:
+				continue
+			# The index capped only by MAX_ITEMS / MAX_OUTPUT_BYTES, not by room.
+			index_block = remaining_index(cut, MAX_OUTPUT_BYTES + 1024)
+			if fixed + len(index_block) <= trimmed_max_bytes:
+				block = TRIMMED_HEADER + data[:prefix_bytes] + TRIMMED_MARKER + index_block
+				break
+	if block is None:
+		# No text fits: the index only, still capped.
+		room = max(trimmed_max_bytes - len(TRIMMED_HEADER) - len(TRIMMED_MARKER), 0)
+		block = TRIMMED_HEADER + TRIMMED_MARKER + remaining_index(0, room)
+	sys.stdout.buffer.write(block)
+	sys.exit(0)
 if canonical_mode:
 	fragments = []
 else:
@@ -808,6 +925,88 @@ PY
 	return 0
 }
 
+# The implement output; the heal-route budget rebuilds it (issue #11177).
+_static_context_build_implement() {
+	{
+		emit_system_instructions
+		echo "=== AI PIPELINE (implementation-trimmed) ==="
+		awk '
+			/^## Shared Runtime Behavior/{in_shared=1}
+			/^## Phase 1/{in_shared=0}
+			/^## Phase 3/{in_impl=1}
+			/^## Failure Handling/{in_impl=0}
+			{ if (in_shared || in_impl) print }
+		' ai_pipeline.md
+		echo
+		emit_agents_md
+		emit_overflow_pointer
+	} > "${output}"
+}
+
+_static_context_output_bytes() {
+	local static_context_output_size
+	static_context_output_size="$(wc -c < "${output}" | tr -d '[:space:]')"
+	case "${static_context_output_size}" in
+		''|*[!0-9]*) static_context_output_size=0 ;;
+	esac
+	printf '%s\n' "${static_context_output_size}"
+}
+
+# Heal route (issue #11177): keep the inline output only while it fits
+# STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES; otherwise index the local agents file,
+# then trim the canonical file. Prints one STATIC_CONTEXT_AGENTS line.
+_static_context_heal_budget() {
+	local heal_budget_raw="${STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES:-}" heal_size heal_reason
+	local heal_canonical_file="" heal_canonical_block_bytes heal_allowance
+	if [ -n "${heal_budget_raw}" ]; then
+		if [[ "${heal_budget_raw}" =~ ^[1-9][0-9]{0,8}$ ]]; then
+			static_context_heal_max_bytes="${heal_budget_raw}"
+		else
+			echo "::warning::STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES is not a positive integer; using 400000." >&2
+		fi
+	fi
+	heal_size="$(_static_context_output_bytes)"
+	if [ "${heal_size}" -le "${static_context_heal_max_bytes}" ]; then
+		echo "STATIC_CONTEXT_AGENTS implement mode=${static_context_agents_effective_mode} reason=heal_route bytes=${heal_size}"
+		return 0
+	fi
+	# Over the budget: index the local file. The heal editor has no /support
+	# mount, so the canonical file is never pointed at a sandbox path.
+	STATIC_CONTEXT_AGENTS_MODE=index
+	unset STATIC_CONTEXT_CANONICAL_SANDBOX_PATH
+	STATIC_CONTEXT_CANONICAL_UNAVAILABLE_REASON=heal_route
+	_static_context_build_implement
+	heal_size="$(_static_context_output_bytes)"
+	heal_reason=heal_route_over_budget
+	if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${RUNTIME_DIR}/agents_canonical.md" ]; then
+		heal_canonical_file="${RUNTIME_DIR}/agents_canonical.md"
+	fi
+	if [ "${heal_size}" -gt "${static_context_heal_max_bytes}" ] && [ -n "${heal_canonical_file}" ] && [ "${static_context_canonical_state}" = inline ]; then
+		# The inline canonical block is its header line, the file and one newline.
+		heal_canonical_block_bytes="$(wc -c < "${heal_canonical_file}" | tr -d '[:space:]')"
+		case "${heal_canonical_block_bytes}" in
+			''|*[!0-9]*) heal_canonical_block_bytes=0 ;;
+		esac
+		heal_canonical_block_bytes=$(( heal_canonical_block_bytes + 19 ))
+		# One byte less for the newline printed after the trimmed block.
+		heal_allowance=$(( static_context_heal_max_bytes - (heal_size - heal_canonical_block_bytes) - 1 ))
+		if [ "${heal_allowance}" -lt 1 ]; then
+			heal_allowance=1
+		fi
+		static_context_canonical_trim_max_bytes="${heal_allowance}"
+		_static_context_build_implement
+		static_context_canonical_trim_max_bytes=""
+		heal_size="$(_static_context_output_bytes)"
+		if [ "${static_context_canonical_state}" = trimmed ]; then
+			heal_reason=heal_route_trimmed
+		fi
+	fi
+	echo "STATIC_CONTEXT_AGENTS implement mode=${static_context_agents_effective_mode} reason=${heal_reason} bytes=${heal_size}"
+	if [ "${heal_size}" -gt "${static_context_heal_max_bytes}" ]; then
+		echo "::warning::Static context for the heal route is still over STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES (${heal_size} > ${static_context_heal_max_bytes} bytes); the implement prompt byte cap is the backstop." >&2
+	fi
+}
+
 case "${phase}" in
 	clarify)
 		{
@@ -834,20 +1033,10 @@ case "${phase}" in
 		emit_static_context_size_line
 		;;
 	implement)
-		{
-			emit_system_instructions
-			echo "=== AI PIPELINE (implementation-trimmed) ==="
-			awk '
-				/^## Shared Runtime Behavior/{in_shared=1}
-				/^## Phase 1/{in_shared=0}
-				/^## Phase 3/{in_impl=1}
-				/^## Failure Handling/{in_impl=0}
-				{ if (in_shared || in_impl) print }
-			' ai_pipeline.md
-			echo
-			emit_agents_md
-			emit_overflow_pointer
-		} > "${output}"
+		_static_context_build_implement
+		if [ "${static_context_heal_route}" = true ]; then
+			_static_context_heal_budget
+		fi
 		emit_static_context_size_line
 		;;
 	readme)
