@@ -172,7 +172,7 @@ RESOLVER_TERMINAL_TAIL_KEYS = ("fp_tier", "integration_sync")
 # exit_class is outside the emitter's set is dropped, and a tail value
 # outside its key's set is not stored (log text is untrusted).
 RESOLVER_TERMINAL_EXIT_CLASSES = frozenset(
-    {"ok", "timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "other"}
+    {"ok", "blocked", "timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "other"}
 )
 RESOLVER_TERMINAL_TAIL_VALUES = {
     "fp_tier": frozenset({"strict", "ratio", "count_only", "warn_only", "unknown"}),

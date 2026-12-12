@@ -8987,6 +8987,29 @@ def test_skip_reason_drops_host_only_conflict_reports() -> None:
 	assert heal.skip_reason(scope_label, registered_repos=[CONSUMER_REPO], self_repo=SELF_REPO, host_only_conflict=True) == ""
 
 
+def test_skip_reason_semantic_conflict_report() -> None:
+	# Issue #11003: the resolver answered BLOCKED (semantic conflict); the PR
+	# goes to the unblock judge, so neither the per-run report nor the cap
+	# report repeating that reason opens a heal.
+	per_run = heal.validate_payload(_autofix_payload(failure_reason="semantic_conflict"))
+	assert heal.is_semantic_conflict_report(per_run)
+	assert heal.skip_reason(per_run, registered_repos=[CONSUMER_REPO], self_repo=SELF_REPO) == "semantic_conflict"
+	assert heal.skip_reason(per_run, registered_repos=[CONSUMER_REPO], self_repo=SELF_REPO, defer_host_only_autofix=True) == "semantic_conflict"
+	cap = heal.validate_payload(_autofix_payload(failure_reason="identical_failure_cap", repeated_failure_reason="semantic_conflict"))
+	assert heal.is_semantic_conflict_report(cap)
+	assert heal.skip_reason(cap, registered_repos=[CONSUMER_REPO], self_repo=SELF_REPO) == "semantic_conflict"
+	# Not suppressed: the generic workflow failure and a cap repeating another reason.
+	generic = heal.validate_payload(_autofix_payload(failure_reason="workflow_failure"))
+	assert not heal.is_semantic_conflict_report(generic)
+	assert heal.skip_reason(generic, registered_repos=[CONSUMER_REPO], self_repo=SELF_REPO) == ""
+	other_cap = heal.validate_payload(_autofix_payload(failure_reason="identical_failure_cap", repeated_failure_reason="editor_empty_noop"))
+	assert heal.skip_reason(other_cap, registered_repos=[CONSUMER_REPO], self_repo=SELF_REPO) == ""
+	# Neither non-retryable (intake diagnosis route) nor a pause (hidden from the cap).
+	assert heal.SEMANTIC_CONFLICT_FAILURE_REASON == "semantic_conflict"
+	assert "semantic_conflict" not in heal.NON_RETRYABLE_FAILURE_REASONS
+	assert "semantic_conflict" not in heal.PAUSE_FAILURE_REASONS
+
+
 def test_validate_payload_keeps_only_a_wellformed_repeated_failure_reason() -> None:
 	built = heal.build_autofix_failure_payload(
 		repo=CONSUMER_REPO, pr=_pr(), comments=[], workflow_name="AI Review", failure_reason="identical_failure_cap",

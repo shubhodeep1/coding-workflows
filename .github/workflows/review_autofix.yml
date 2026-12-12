@@ -4309,6 +4309,7 @@ jobs:
           RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED: ${{ vars.RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED || 'true' }}
           # Provenance check: resolved regions must come from ours or theirs (#9842).
           RESOLVER_PROVENANCE_CHECK_ENABLED: ${{ vars.RESOLVER_PROVENANCE_CHECK_ENABLED || 'true' }}
+          RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED: ${{ vars.RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED || 'true' }}
           # Reject resolutions that leave two top-level definitions of one name (#10422).
           RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED: ${{ vars.RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED || 'true' }}
           # Combined resolution inside a both-sides conflict, else park the PR (#10387).

@@ -36,7 +36,7 @@ RECORD_KEYS = [
 	"integration_sync",
 ]
 FP_TIERS = ["strict", "ratio", "count_only", "warn_only"]
-CLASS_TOKENS = ["timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "other"]
+CLASS_TOKENS = ["timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "blocked", "other"]
 HELPERS = [
 	"_resolver_terminal_now_ms",
 	"_resolver_terminal_attempt_end",

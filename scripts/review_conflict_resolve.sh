@@ -524,7 +524,7 @@ _resolver_terminal_emit_record() {
     _rt_class="ok"
   else
     case "${RESOLVER_TERMINAL_EXIT_CLASS:-}" in
-      timeout|no_progress|markers|fingerprint|scope|commit|provenance|other) _rt_class="${RESOLVER_TERMINAL_EXIT_CLASS}" ;;
+      blocked|timeout|no_progress|markers|fingerprint|scope|commit|provenance|other) _rt_class="${RESOLVER_TERMINAL_EXIT_CLASS}" ;;
       *) _rt_class="other" ;;
     esac
   fi
@@ -746,6 +746,13 @@ RESOLVER_MODEL_INDEX_FILE="${RUNTIME_DIR}/resolver_model_index"
 RESOLVER_PROVENANCE_STAGES_DIR="${RUNTIME_DIR}/resolver_provenance_stages"
 RESOLVER_PROVENANCE_REPORT_FILE="${RESOLVER_PROVENANCE_REPORT_FILE:-${RUNTIME_DIR}/resolver_provenance_report.txt}"
 RESOLVER_PROVENANCE_CHECK_ENABLED="$(printf '%s' "${RESOLVER_PROVENANCE_CHECK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+# Resolver BLOCKED short-circuit (issue #11003): when an attempt leaves the
+# markers on purpose and answers BLOCKED: in its summary, stop after that
+# attempt with RESOLVER_OUTCOME=blocked (reason semantic_conflict) instead of
+# re-running the same prompt twice more. Trimmed and lowercased; only "false"
+# turns it off (today's three-attempt behaviour). See _resolver_summary_blocked.
+RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED="$(printf '%s' "${RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+RESOLVER_BLOCKED_EXCERPT_FILE="${RUNTIME_DIR}/conflict_resolver_blocked_excerpt.txt"
 RESOLVER_PROVENANCE_RETRY_MAX="${RESOLVER_PROVENANCE_RETRY_MAX:-1}"
 # Clamp to 0..1: the plan allows at most one provenance retry per run, so a
 # second provenance failure always escalates.
@@ -2917,6 +2924,91 @@ _scan_residual_markers() {
       printf '%s\n' "${_mpath}" >> "${RESOLVER_MARKER_VIOLATIONS_FILE}"
     fi
   done < "${RESOLVER_ALLOWLIST_FILE}"
+}
+
+# Resolver BLOCKED answer (issue #11003). Returns 0 only when the resolver
+# deliberately declined a conflict-only resolution on this attempt:
+#   - RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED is not "false", the run is not an
+#     integration sync (the integration judge consumes those exits, D4) and not
+#     --test-repair;
+#   - CONFLICT_RESOLVER_SUMMARY_FILE is a regular file (not a symlink) whose
+#     first 64 KiB hold a line `BLOCKED: <reason>` (0-3 leading spaces) outside
+#     ``` / ~~~ code fences (an unbalanced fence hides the rest: no match);
+#   - every regular allowlisted file still has conflict markers
+#     (_marker_count > 0 and equal to that file count); and
+#   - every allowlisted path is byte-identical to its retry-base snapshot
+#     (the attempt made no edits). A missing snapshot, or an allowlisted path
+#     that is not a regular file now, returns 1 (retry as today).
+# The summary is untrusted model output: only the BLOCKED: prefix is parsed,
+# and the decision also needs the host-verified facts above. On a match a
+# sanitised excerpt (BLOCKED line + at most 40 following non-fence lines,
+# control characters dropped, backticks -> ', <!-- and --> removed, @ -> (at),
+# lines that open with a --- BEGIN/END UNTRUSTED frame delimiter dropped,
+# at most 4,000 bytes) is written to RESOLVER_BLOCKED_EXCERPT_FILE for the PR
+# comment. No API calls; the summary text is never printed to the log.
+_resolver_summary_blocked() {
+  local _rsb_summary="${CONFLICT_RESOLVER_SUMMARY_FILE:-}" _rsb_files=0 _rsb_path _rsb_snap _rsb_capped _rsb_raw _rsb_rc _rsb_switch
+  _rsb_switch="$(printf '%s' "${RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  [ "${_rsb_switch}" != "false" ] || return 1
+  [ "${IS_INTEGRATION_SYNC:-false}" != "true" ] || return 1
+  [ -z "${RESOLVER_TEST_REPAIR_RESULT_FILE:-}" ] || return 1
+  [ -n "${_rsb_summary}" ] && [ -f "${_rsb_summary}" ] && [ ! -L "${_rsb_summary}" ] || return 1
+  [ -n "${RESOLVER_ALLOWLIST_FILE:-}" ] && [ -s "${RESOLVER_ALLOWLIST_FILE}" ] || return 1
+  [ -n "${RESOLVER_ATTEMPT_BASE_DIR:-}" ] && [ -d "${RESOLVER_ATTEMPT_BASE_DIR}" ] || return 1
+  while IFS= read -r _rsb_path; do
+    [ -n "${_rsb_path}" ] || continue
+    _rsb_snap="${RESOLVER_ATTEMPT_BASE_DIR}/${_rsb_path}"
+    if [ -f "${_rsb_path}" ]; then
+      _rsb_files=$((_rsb_files + 1))
+      [ -f "${_rsb_snap}" ] || return 1
+      cmp -s -- "${_rsb_snap}" "${_rsb_path}" || return 1
+    else
+      # Not a regular file now: either the attempt deleted it, or it was
+      # absent at snapshot time too (modify/delete, rename/delete). Such a
+      # path holds no markers, so "every conflicted file still has its
+      # markers" cannot be shown: no match, retry as today.
+      return 1
+    fi
+  done < "${RESOLVER_ALLOWLIST_FILE}"
+  [[ "${_marker_count:-}" =~ ^[0-9]+$ ]] || return 1
+  [ "${_marker_count}" -gt 0 ] && [ "${_marker_count}" -eq "${_rsb_files}" ] || return 1
+  _rsb_capped="$(mktemp)" || return 1
+  _rsb_raw="$(mktemp)" || { rm -f "${_rsb_capped}"; return 1; }
+  head -c 65536 -- "${_rsb_summary}" > "${_rsb_capped}" 2>/dev/null || true
+  _rsb_rc=0
+  awk '
+    BEGIN { fence = ""; fence_len = 0; found = 0; kept = 0 }
+    { sub(/\r$/, "") }
+    /^ ? ? ?(```|~~~)/ {
+      # CommonMark: a fence opens on a run of 3+ ` or ~ and closes only on a
+      # bare run of the same character at least as long as the opening run
+      # (trailing whitespace allowed, no info string). Any other fence-like
+      # line inside an open fence (```text, ~~~, a shorter run) is content.
+      d = $0; sub(/^ */, "", d); c = substr(d, 1, 1)
+      n = 0; while (substr(d, n + 1, 1) == c) n++
+      rest = substr(d, n + 1)
+      if (fence == "") { fence = c; fence_len = n }
+      else if (c == fence && n >= fence_len && rest ~ /^[[:space:]]*$/) { fence = ""; fence_len = 0 }
+      next
+    }
+    fence != "" { next }
+    found { if (kept < 40) { print; kept++ } else { exit } ; next }
+    /^ ? ? ?BLOCKED:[[:space:]]*[^[:space:]]/ { found = 1; print; next }
+    END { exit (found ? 0 : 1) }
+  ' "${_rsb_capped}" > "${_rsb_raw}" 2>/dev/null || _rsb_rc=$?
+  if [ "${_rsb_rc}" -ne 0 ]; then
+    rm -f "${_rsb_capped}" "${_rsb_raw}"
+    return 1
+  fi
+  if [ -n "${RESOLVER_BLOCKED_EXCERPT_FILE:-}" ]; then
+    rm -f -- "${RESOLVER_BLOCKED_EXCERPT_FILE}" 2>/dev/null || true
+    LC_ALL=C tr -d '\000-\010\013-\037\177' < "${_rsb_raw}" 2>/dev/null \
+      | LC_ALL=C sed -e "s/\`/'/g" -e 's/@/(at)/g' -e ':a' -e 's/<!--//g' -e 's/-->//g' -e 'ta' \
+        -e '/^[[:space:]]*---[[:space:]]*BEGIN UNTRUSTED/d' -e '/^[[:space:]]*---[[:space:]]*END UNTRUSTED/d' 2>/dev/null \
+      | head -c 4000 > "${RESOLVER_BLOCKED_EXCERPT_FILE}" 2>/dev/null || true
+  fi
+  rm -f "${_rsb_capped}" "${_rsb_raw}"
+  return 0
 }
 
 # Modify/delete helpers (issue #9886). Each re-reads
@@ -6027,6 +6119,36 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
     head -10 "${RESOLVER_FP_VIOLATIONS_FILE}" | sed 's/^/  - /' || true
   fi
   emit_conflict_resolver_substate "Failed" "${attempt}"
+
+  # Resolver BLOCKED answer (issue #11003): the resolver left every conflict
+  # unresolved on purpose and said why in a BLOCKED: line. Re-running the same
+  # prompt gives the same answer, so stop now with RESOLVER_OUTCOME=blocked
+  # (reason semantic_conflict). The step still fails, so the job's failure()
+  # steps label the PR ai:review-autofix-failed for the unblock judge and post
+  # the summary; the heal reporter skips the reason. The two "exhausted"
+  # errors below are not reached on this path.
+  if _resolver_summary_blocked; then
+    _prev_attempt_failure_kind="resolver_blocked"
+    _rsb_log_pr="${PR_NUMBER:-}"
+    [[ "${_rsb_log_pr}" =~ ^[0-9]+$ ]] || _rsb_log_pr="none"
+    _rsb_log_head="$(git rev-parse --verify -q HEAD 2>/dev/null || true)"
+    [[ "${_rsb_log_head}" =~ ^[0-9a-f]{40}$ ]] || _rsb_log_head="unknown"
+    echo "CONFLICT_RESOLVER_BLOCKED pr=${_rsb_log_pr} head=${_rsb_log_head} files=${_marker_count} attempt=${attempt}"
+    echo "RESOLVER_OUTCOME=blocked reason=semantic_conflict"
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then
+      echo "RESOLVER_OUTCOME=blocked" >> "${GITHUB_OUTPUT}" || true
+    fi
+    if [ -n "${GITHUB_ENV:-}" ]; then
+      {
+        echo "CONFLICT_RESOLVED=false"
+        echo "RESOLVER_OUTCOME=blocked"
+        echo "AUTOFIX_FAILURE_REASON=semantic_conflict"
+      } >> "${GITHUB_ENV}" || true
+    fi
+    echo "::error::Conflict resolver answered BLOCKED on attempt ${attempt}/${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}: residual conflict markers left on purpose (semantic conflict); not retrying. Aborting [ai-merge-resolve] commit."
+    RESOLVER_TERMINAL_EXIT_CLASS="blocked"
+    exit 1
+  fi
 
   # No-progress detection: if attempt N's fingerprint violation set
   # is identical to attempt N-1's, the model has already seen the

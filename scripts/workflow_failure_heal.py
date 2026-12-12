@@ -470,6 +470,17 @@ DEFAULT_FAILURE_CAP_MAX_REARMS = 3
 HOST_ONLY_CONFLICT_FAILURE_REASON = "conflict_resolver_sandbox_path_host_only"
 HOST_ONLY_CONFLICT_SKIP_REASON = "host_only_conflict_manual_merge"
 IDENTICAL_FAILURE_CAP_REASON = "identical_failure_cap"
+# Resolver BLOCKED answer (issue #11003): the conflict resolver judged that no
+# conflict-only resolution is correct, left the markers on purpose and wrote
+# BLOCKED: in its summary. The review run stops after one attempt, labels the
+# PR ai:review-autofix-failed and hands it to the unblock judge (re-issue on
+# the base, or close as superseded). It is not a workflow defect, so
+# skip_reason() drops the per-run report and the cap report repeating it.
+# Deliberately in neither NON_RETRYABLE_FAILURE_REASONS (that would start the
+# intake's non-retryable diagnosis route) nor PAUSE_FAILURE_REASONS (that would
+# hide it from the identical-failure cap, the bounded backstop).
+SEMANTIC_CONFLICT_FAILURE_REASON = "semantic_conflict"
+SEMANTIC_CONFLICT_SKIP_REASON = "semantic_conflict"
 
 ISSUE_EXCERPT_LIMIT = 4000
 COMMENTS_EXCERPT_LIMIT = 6000
@@ -3865,6 +3876,9 @@ def skip_reason(
 		defer_host_only_autofix and payload.get("source_kind") == "autofix_failure"
 	):
 		return HOST_ONLY_CONFLICT_SKIP_REASON
+	# Resolver BLOCKED answer (issue #11003): handed to the unblock judge.
+	if is_semantic_conflict_report(payload):
+		return SEMANTIC_CONFLICT_SKIP_REASON
 	repo = payload.get("source_repo")
 	# Release-health blockers come only from this repository's own producers.
 	if payload.get("source_kind") == "release_blocker" and repo != self_repo:
@@ -3896,6 +3910,20 @@ def is_host_only_conflict_report(payload: dict[str, Any], *, host_only_conflict:
 		if reason == IDENTICAL_FAILURE_CAP_REASON and payload.get("repeated_failure_reason") == HOST_ONLY_CONFLICT_FAILURE_REASON:
 			return True
 	return bool(host_only_conflict) and payload.get("label") == "ai:needs-human"
+
+
+def is_semantic_conflict_report(payload: dict[str, Any]) -> bool:
+	"""True when the report is the resolver's BLOCKED (semantic conflict) stop.
+
+	Covers the per-run autofix report and the identical-failure cap report
+	that repeats that reason (issue #11003).
+	"""
+	if payload.get("source_kind") != "autofix_failure":
+		return False
+	reason = payload.get("failure_reason")
+	if reason == SEMANTIC_CONFLICT_FAILURE_REASON:
+		return True
+	return reason == IDENTICAL_FAILURE_CAP_REASON and payload.get("repeated_failure_reason") == SEMANTIC_CONFLICT_FAILURE_REASON
 
 
 # ---------------------------------------------------------------------------
