@@ -1144,7 +1144,7 @@ jobs:
           # Activation verification at project completion (port P4,
           # replace-claude-sessions plan Phase 8c). Optional: a missing file
           # only skips the verification, never the poll.
-          for activation_asset in scripts/activation_verify.sh scripts/operator_step_issue.py prompts/mode-activation-verify.txt prompts/_templates/mode-activation-verify.txt; do
+          for activation_asset in scripts/activation_verify.sh scripts/operator_step_issue.py scripts/activation_cross_repo.py scripts/activation_external_gates.json prompts/mode-activation-verify.txt prompts/_templates/mode-activation-verify.txt; do
             asset_src=".codex-workflow-src/${activation_asset}"
             if [ ! -f "${asset_src}" ] && [ -f ".codex-workflow-src-main/${activation_asset}" ]; then
               asset_src=".codex-workflow-src-main/${activation_asset}"
@@ -1853,6 +1853,7 @@ jobs:
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
           ACTIVATION_VERIFY_ENABLED: ${{ vars.ACTIVATION_VERIFY_ENABLED || 'true' }}
           ACTIVATION_GAP_DEDUP_ENABLED: ${{ vars.ACTIVATION_GAP_DEDUP_ENABLED || 'true' }}
+          ACTIVATION_CROSS_REPO_ENABLED: ${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}
           ACTIVATION_VERIFY_MODEL: ${{ vars.ACTIVATION_VERIFY_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ACTIVATION_VERIFY_REASONING: ${{ vars.THINKING_LEVEL_ACTIVATION_VERIFY || 'high' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
@@ -2197,6 +2198,7 @@ jobs:
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
           ACTIVATION_VERIFY_ENABLED: ${{ vars.ACTIVATION_VERIFY_ENABLED || 'true' }}
           ACTIVATION_GAP_DEDUP_ENABLED: ${{ vars.ACTIVATION_GAP_DEDUP_ENABLED || 'true' }}
+          ACTIVATION_CROSS_REPO_ENABLED: ${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}
           ACTIVATION_VERIFY_MODEL: ${{ vars.ACTIVATION_VERIFY_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ACTIVATION_VERIFY_REASONING: ${{ vars.THINKING_LEVEL_ACTIVATION_VERIFY || 'high' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}

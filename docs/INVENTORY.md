@@ -121,7 +121,9 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 ## Scripts
 
 - `scripts/acceptance_check.py` — Validate a plan's `ACCEPTANCE:` done-check against the repository, store it as the `AI_ACCEPTANCE_V1` plan-comment marker and render the PR body's `## Acceptance` section (issue #8427, default off).
+- `scripts/activation_cross_repo.py` — Build the activation verifier's `cross_repo_dependencies` context: called reusable workflows in other repositories, their interface checks, the callee repository's operator steps and external allowlist gates (issue #11183).
 - `scripts/activation_verify.sh` — Grade merged work LIVE or DORMANT, post the verdict, open one issue for code gaps and record operator steps (port P4).
+- `scripts/activation_external_gates.json` — Registry of external allowlists (agent DB bridge OIDC, Claude pool broker) a called workflow must be added to; read by `scripts/activation_cross_repo.py` (issue #11183).
 - `scripts/ai_context_utils.py` — Python helper for ai context utils.
 - `scripts/ai_engine.sh` — Sourceable helpers that choose a role's engine (codex or Claude), run `claude -p` in the isolated container (`claude_run` via `codex_isolated_exec.sh --engine claude`), and fall back to codex (D1).
 - `scripts/ai_engine_fallback_report.sh` — Report the Claude engine's codex fallbacks and refusals from a phase job's last step (plan item 3e).

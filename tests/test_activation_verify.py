@@ -179,7 +179,7 @@ def _setup(tmp_path: Path, **state) -> tuple[dict, Path]:
 	base.update(state)
 	state_file.write_text(json.dumps(base), encoding="utf-8")
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), PYTHONDONTWRITEBYTECODE="1")
-	for name in ("ACTIVATION_VERIFY_ENABLED", "ACTIVATION_GAP_DEDUP_ENABLED", "TG_BOT_SECRET"):
+	for name in ("ACTIVATION_VERIFY_ENABLED", "ACTIVATION_GAP_DEDUP_ENABLED", "ACTIVATION_CROSS_REPO_ENABLED", "TG_BOT_SECRET"):
 		env.pop(name, None)
 	env["GH_RETRY_MAX_ATTEMPTS"] = "1"
 	return env, state_file
@@ -623,7 +623,7 @@ def test_poller_runs_it_on_every_completion_path() -> None:
 	assert 'COMMENTS_FETCH_OK:-false' in text
 	assert 'activation-verify-project-${TRACKING_NUM}-XXXXXX' in text
 	poll = POLL.read_text(encoding="utf-8")
-	assert "for activation_asset in scripts/activation_verify.sh scripts/operator_step_issue.py prompts/mode-activation-verify.txt prompts/_templates/mode-activation-verify.txt; do" in poll
+	assert "for activation_asset in scripts/activation_verify.sh scripts/operator_step_issue.py scripts/activation_cross_repo.py scripts/activation_external_gates.json prompts/mode-activation-verify.txt prompts/_templates/mode-activation-verify.txt; do" in poll
 	assert "ACTIVATION_VERIFY_ENABLED: ${{ vars.ACTIVATION_VERIFY_ENABLED || 'true' }}" in poll
 
 
@@ -1537,3 +1537,163 @@ def _collect_tracking_auto_close_cases() -> None:
 
 
 _collect_tracking_auto_close_cases()
+
+
+# --- cross-repo activation gates (issue #11183) ---------------------------------
+
+CROSS_SHA = "d" * 40
+CROSS_DEPENDENCY = {
+	"caller_file": ".github/workflows/ai-tg-group-pool.yml",
+	"caller_job": "pool",
+	"callee": {"repo": "shubhodeep1/coding-workflows", "file": "tg_group_pool.yml", "ref": "stable",
+		"present_at_ref": False, "present_on_default": True, "default_sha": CROSS_SHA, "fetch": "ok"},
+	"interface": {"workflow_call": True, "inputs": [], "outputs": [], "secrets": [], "uploads": []},
+	"checks": {"missing_required_inputs": ["run_id"]},
+	"external_gates": [],
+	"callee_operator_steps": [],
+}
+
+
+def _stub_support(tmp_path: Path, helper_body: str | None) -> Path:
+	"""A support dir whose scripts link to the real ones, with a stub cross-repo helper."""
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True)
+	for entry in (ROOT / "scripts").iterdir():
+		if entry.name != "activation_cross_repo.py":
+			os.symlink(entry, support / "scripts" / entry.name)
+	os.symlink(ROOT / "prompts", support / "prompts")
+	if helper_body is not None:
+		helper = support / "scripts" / "activation_cross_repo.py"
+		helper.write_text(helper_body, encoding="utf-8")
+	return support
+
+
+def _stub_helper(tmp_path: Path, stdout: str, exit_code: int = 0) -> str:
+	marker = tmp_path / "stub_ran"
+	return (
+		"import sys\n"
+		f"open({str(marker)!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+		f"sys.stdout.write({stdout!r})\n"
+		f"sys.exit({exit_code})\n"
+	)
+
+
+def _cross_verify(tmp_path: Path, stdout: str, verdict: dict | None = None, exit_code: int = 0, env_extra: dict | None = None):
+	support = _stub_support(tmp_path, _stub_helper(tmp_path, stdout, exit_code))
+	env = {"SUPPORT_DIR": str(support)}
+	env.update(env_extra or {})
+	return _verify(tmp_path, verdict or LIVE, env_extra=env)
+
+
+def test_cross_repo_dependencies_reach_model_context(tmp_path: Path) -> None:
+	stdout = json.dumps({"cross_repo_dependencies": [CROSS_DEPENDENCY], "cross_repo_dependencies_status": "ok"})
+	result, state = _cross_verify(tmp_path, stdout)
+	assert "outcome=posted" in result.stdout
+	context = _context(tmp_path)
+	assert context["cross_repo_dependencies"] == [CROSS_DEPENDENCY]
+	assert context["cross_repo_dependencies_status"] == "ok"
+	ran = (tmp_path / "stub_ran").read_text(encoding="utf-8")
+	assert "context --repo o/r" in ran and "--max-callees 5" in ran
+	assert json.loads((tmp_path / "rt" / "activation_changed_files.json").read_text(encoding="utf-8")) == ["README.md"]
+	assert "cross_repo_dependencies" in (tmp_path / "rt" / "activation_prompt.txt").read_text(encoding="utf-8")
+
+
+def test_cross_repo_disabled_never_runs_the_helper(tmp_path: Path) -> None:
+	stdout = json.dumps({"cross_repo_dependencies": [CROSS_DEPENDENCY], "cross_repo_dependencies_status": "ok"})
+	result, _state = _cross_verify(tmp_path, stdout, env_extra={"ACTIVATION_CROSS_REPO_ENABLED": "false"})
+	assert "op=cross_repo outcome=skip reason=disabled" in result.stdout
+	assert not (tmp_path / "stub_ran").exists()
+	assert "cross_repo_dependencies" not in _context(tmp_path)
+
+
+@pytest.mark.parametrize("stdout, exit_code", [
+	("not json", 0),
+	("", 1),
+	(json.dumps({"cross_repo_dependencies": "x", "cross_repo_dependencies_status": "ok"}), 0),
+	(json.dumps({"cross_repo_dependencies": [], "cross_repo_dependencies_status": "none"}), 0),
+])
+def test_cross_repo_failure_or_none_leaves_context_unchanged(tmp_path: Path, stdout: str, exit_code: int) -> None:
+	result, state = _cross_verify(tmp_path, stdout, exit_code=exit_code)
+	assert "outcome=posted" in result.stdout
+	assert (tmp_path / "stub_ran").exists()
+	context = _context(tmp_path)
+	assert "cross_repo_dependencies" not in context and "cross_repo_dependencies_status" not in context
+	assert context["changed_files"] == ["README.md"]
+	if "none" not in stdout:
+		assert "cross_repo_dependencies unavailable reason=helper_output_invalid" in result.stderr
+
+
+def test_cross_repo_helper_missing_is_logged(tmp_path: Path) -> None:
+	support = _stub_support(tmp_path, None)
+	result, _state = _verify(tmp_path, LIVE, env_extra={"SUPPORT_DIR": str(support)})
+	assert "op=cross_repo outcome=skip reason=helper_missing" in result.stdout
+	assert "outcome=posted" in result.stdout
+
+
+def test_real_helper_makes_no_call_without_cross_repo_uses(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, LIVE)
+	assert "ACTIVATION_VERIFY op=cross_repo callees=0 api_calls=0 outcome=none" in result.stderr
+	assert "cross_repo_dependencies" not in _context(tmp_path)
+	assert not any("contents/" in " ".join(call) for call in state["calls"])
+
+
+def _cross_release_gap(condition: str) -> dict:
+	return {"verdict": "DORMANT", "trigger": "cron", "summary": "Waits for the callee release.", "gaps": [
+		{"kind": "code", "title": "tg_group_pool.yml is not at @stable yet", "evidence": "ai-tg-group-pool.yml:7",
+			"fix": "Nothing to change here.", "dormant_until": condition}]}
+
+
+def test_trusted_cross_repo_release_condition_is_kept(tmp_path: Path) -> None:
+	stdout = json.dumps({"cross_repo_dependencies": [CROSS_DEPENDENCY], "cross_repo_dependencies_status": "ok"})
+	verdict = _cross_release_gap(f"@stable contains Shubhodeep1/Coding-Workflows@{CROSS_SHA}")
+	result, state = _cross_verify(tmp_path, stdout, verdict=verdict, env_extra={"MERGE_SHA": RELEASE_MERGE_SHA})
+	gap = _normalised_verdict(tmp_path)["gaps"][0]
+	assert gap["release_pending"] is True and gap["kind"] == "code"
+	assert gap["dormant_until"] == f"@stable contains shubhodeep1/coding-workflows@{CROSS_SHA}"
+	assert gap["release_repo"] == "shubhodeep1/coding-workflows"
+	assert state["created"] == []
+	body = state["comments"][-1]["body"]
+	assert ("- [code] tg_group_pool.yml is not at @stable yet (ships once shubhodeep1/coding-workflows `@stable` contains "
+		+ CROSS_SHA[:12] + "; the promote cycle of that repository does this)") in body
+
+
+@pytest.mark.parametrize("condition", [
+	"@stable contains other/repo@" + "d" * 40,
+	"@stable contains shubhodeep1/coding-workflows@" + "e" * 40,
+	"@stable contains shubhodeep1/coding-workflows@" + "D" * 40,
+])
+def test_untrusted_cross_repo_release_condition_is_rewritten(tmp_path: Path, condition: str) -> None:
+	stdout = json.dumps({"cross_repo_dependencies": [CROSS_DEPENDENCY], "cross_repo_dependencies_status": "ok"})
+	result, state = _cross_verify(tmp_path, stdout, verdict=_cross_release_gap(condition), env_extra={"MERGE_SHA": RELEASE_MERGE_SHA})
+	gap = _normalised_verdict(tmp_path)["gaps"][0]
+	assert gap["dormant_until"] == f"@stable contains {RELEASE_MERGE_SHA}"
+	assert gap["release_repo"] == ""
+	assert "(ships with the next `@stable` release; the promote cycle does this)" in state["comments"][-1]["body"]
+
+
+def test_cross_repo_release_condition_needs_a_callee_absent_at_its_ref(tmp_path: Path) -> None:
+	dependency = json.loads(json.dumps(CROSS_DEPENDENCY))
+	dependency["callee"]["present_at_ref"] = True
+	stdout = json.dumps({"cross_repo_dependencies": [dependency], "cross_repo_dependencies_status": "ok"})
+	verdict = _cross_release_gap(f"@stable contains shubhodeep1/coding-workflows@{CROSS_SHA}")
+	_cross_verify(tmp_path, stdout, verdict=verdict, env_extra={"MERGE_SHA": RELEASE_MERGE_SHA})
+	assert _normalised_verdict(tmp_path)["gaps"][0]["dormant_until"] == f"@stable contains {RELEASE_MERGE_SHA}"
+
+
+def test_prompt_explains_cross_repo_dependencies() -> None:
+	template = (ROOT / "prompts" / "_templates" / "mode-activation-verify.txt").read_text(encoding="utf-8")
+	rendered = (ROOT / "prompts" / "mode-activation-verify.txt").read_text(encoding="utf-8")
+	for text in (template, rendered):
+		assert "`cross_repo_dependencies`, when present" in text
+		assert "`@stable contains <callee repo>@<default_sha>`" in text
+		assert "`<repo>#<tracker> key=<key>`" in text
+		assert "`unpassed_optional_secrets` is informational" in text
+		assert "Never drop it as another repository's step" in text
+
+
+def test_cross_repo_switch_is_forwarded_by_both_workflows() -> None:
+	line = "ACTIVATION_CROSS_REPO_ENABLED: ${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}"
+	assert POLL.read_text(encoding="utf-8").count(line) == 2
+	workflow = yaml.safe_load(STATUS.read_text(encoding="utf-8"))
+	steps = {step["name"]: step for step in workflow["jobs"]["activation-verify"]["steps"]}
+	assert steps["Verify activation"]["env"]["ACTIVATION_CROSS_REPO_ENABLED"] == "${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}"
