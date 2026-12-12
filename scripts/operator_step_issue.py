@@ -141,7 +141,10 @@ release verb naming `stable` or the consumer sync. A step whose own dormant
 line names anything else is a human step whatever its title says, a
 title-only step whose title names a secret, token, credential, password,
 variable, setting, permission, account or key is a human step too, and an
-entry that also holds a real human step (a secret, a setting) is never ticked. Containment is `GET compare/<source>...stable`:
+entry that also holds a real human step (a secret, a setting) is never ticked.
+Every `- [ ]` row must be a step the parser reads: a row it cannot read (e.g.
+a title broken over two lines) counts as a human step, so such an entry skips
+as `not_release` (`_is_release_entry`, shared with `tick`). Containment is `GET compare/<source>...stable`:
 only `ahead` or `identical` count; `behind`, `diverged` or an unreadable
 status do not. Compares are cached per commit and capped at
 MAX_RESOLVE_COMPARES per run, oldest entry first; the first compare error
