@@ -55,6 +55,14 @@ Subcommands
                    ``.gitattributes``.  Used by the consumer sync step so the
                    mechanism reaches every repo in
                    ``.github/ai/consumer_repos.json``.
+``carry``          replace an already-folded fragment body in CHANGELOG.md
+                   with a newer version of that fragment
+                   (``--carry-base`` / ``--carry-main``).  Used by
+                   ``.github/workflows/forward-merge-stable-to-main.yml``
+                   (issue #11137) when ``stable`` folded and deleted a
+                   fragment that ``main`` edited afterwards.  Prints
+                   ``carried`` and exits 0, or prints ``reason=<token>`` and
+                   exits 2 when the folded body is not found exactly once.
 
 Release notes (``assemble --notes-out PATH``)
 ---------------------------------------------
@@ -73,6 +81,7 @@ Exit codes
 ----------
 0 — success (including the no-fragments no-op).
 1 — unreadable/unwritable path, or a malformed argument.
+2 — ``carry`` only: the fragment was not carried (``reason=<token>`` on stdout).
 """
 
 from __future__ import annotations
@@ -526,6 +535,56 @@ def _render_release_notes(
 
 
 # ──────────────────────────────────────────────────────────────────
+# Subcommand: carry (issue #11137)
+# ──────────────────────────────────────────────────────────────────
+
+
+def _block_positions(lines: list[str], needle: list[str], start: int = 0, end: int | None = None) -> list[int]:
+	"""Start indices where ``needle`` occurs as contiguous lines in ``lines[start:end]``."""
+	stop = len(lines) if end is None else end
+	width = len(needle)
+	if width == 0:
+		return []
+	return [
+		index
+		for index in range(start, stop - width + 1)
+		if lines[index : index + width] == needle
+	]
+
+
+def carry_fragment(
+	changelog_path: Path, base_fragment: Path, main_fragment: Path
+) -> tuple[str | None, str]:
+	"""Swap a folded fragment body for a newer version of the same fragment.
+
+	``base_fragment`` is the fragment as it was folded (the merge base);
+	``main_fragment`` is the version edited later. Both are parsed with
+	``parse_fragment`` so the body matches exactly what ``assemble`` copied.
+	Returns ``(new_text, "carried")`` or ``(None, reason)``. Only the body
+	lines are replaced where they already are: a changed category marker does
+	not move a released entry to another subsection.
+	"""
+	if changelog_path.is_symlink() or not changelog_path.is_file():
+		return None, "changelog_missing"
+	_base_category, base_body = parse_fragment(base_fragment)
+	_main_category, main_body = parse_fragment(main_fragment)
+	if not base_body:
+		return None, "base_body_empty"
+	if not main_body:
+		return None, "main_body_empty"
+	text = changelog_path.read_text(encoding="utf-8")
+	lines = text.split("\n")
+	positions = _block_positions(lines, base_body)
+	if not positions:
+		return None, "body_not_found"
+	if len(positions) > 1:
+		return None, "body_ambiguous"
+	at = positions[0]
+	lines[at : at + len(base_body)] = main_body
+	return "\n".join(lines), "carried"
+
+
+# ──────────────────────────────────────────────────────────────────
 # Subcommand: ensure-assets
 # ──────────────────────────────────────────────────────────────────
 
@@ -653,14 +712,24 @@ def build_parser() -> argparse.ArgumentParser:
 		),
 	)
 	parser.add_argument(
+		"--carry-base",
+		default=None,
+		help="carry only: the fragment as it was folded (merge-base version).",
+	)
+	parser.add_argument(
+		"--carry-main",
+		default=None,
+		help="carry only: the newer version of the same fragment.",
+	)
+	parser.add_argument(
 		"--dry-run",
 		action="store_true",
 		help="Report what would change without writing or deleting anything.",
 	)
 	parser.add_argument(
 		"command",
-		choices=("assemble", "ensure-assets"),
-		help="assemble: fold fragments into CHANGELOG.md. ensure-assets: create changelog.d/.gitkeep and the .gitattributes managed block.",
+		choices=("assemble", "ensure-assets", "carry"),
+		help="assemble: fold fragments into CHANGELOG.md. ensure-assets: create changelog.d/.gitkeep and the .gitattributes managed block. carry: replace a folded fragment body with its newer version.",
 	)
 	return parser
 
@@ -688,6 +757,30 @@ def main(argv: list[str] | None = None) -> int:
 		return 1
 
 	changed_paths: list[str] = []
+
+	if args.command == "carry":
+		if not args.carry_base or not args.carry_main:
+			print("::error::carry needs --carry-base and --carry-main.", file=sys.stderr)
+			return 1
+		# An explicit --changelog was resolved above, which hides a symlink
+		# from carry_fragment's guard; refuse it here the same way.
+		if args.changelog and Path(args.changelog).is_symlink():
+			print("reason=changelog_missing")
+			return 2
+		try:
+			carried_text, reason = carry_fragment(
+				changelog_path, Path(args.carry_base), Path(args.carry_main)
+			)
+			if carried_text is not None and not args.dry_run:
+				changelog_path.write_text(carried_text, encoding="utf-8")
+		except (OSError, UnicodeDecodeError):
+			print("reason=unreadable")
+			return 2
+		if carried_text is None:
+			print(f"reason={reason}")
+			return 2
+		print("carried")
+		return 0
 
 	if args.command == "ensure-assets":
 		changed_paths = ensure_assets(repo_root, fragments_dir, args.dry_run)
