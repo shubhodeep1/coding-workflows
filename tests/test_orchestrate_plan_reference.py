@@ -414,3 +414,134 @@ def test_prompts_name_the_referenced_plan_block() -> None:
 		# A partial block (one bundle member unreadable) must not read as complete.
 		assert "The block can\n  be partial" in text, prompt
 		assert "`--- plan: <path>` section, and name each such path in `project_summary`." in text, prompt
+
+
+# --- --meta-out (issue #10944) ----------------------------------------------
+
+
+def _run_meta(tmp_path: Path, description: str, fixtures: dict | None = None, checkout: Path | None = None):
+	meta = tmp_path / "referenced_plan_meta.json"
+	original = subprocess.run
+
+	def patched(cmd, *args, **kwargs):
+		if isinstance(cmd, list) and str(SCRIPT) in cmd:
+			cmd = cmd + ["--meta-out", str(meta)]
+		return original(cmd, *args, **kwargs)
+
+	subprocess.run = patched
+	try:
+		proc, out, calls = _run(tmp_path, description, fixtures, checkout=checkout)
+	finally:
+		subprocess.run = original
+	return proc, out, calls, meta
+
+
+def test_meta_out_checkout_copy_blob_sha_matches_git(tmp_path: Path) -> None:
+	checkout = tmp_path / "checkout"
+	(checkout / "docs" / "plans").mkdir(parents=True)
+	plan = checkout / "docs" / "plans" / "a-plan.md"
+	plan.write_text("# Plan A\nPhase 1 – ü\n", encoding="utf-8")
+	proc, out, calls, meta = _run_meta(tmp_path, "- Path: docs/plans/a-plan.md\n", checkout=checkout)
+	assert proc.returncode == 0 and calls == [] and out.exists()
+	expected = subprocess.run(["git", "hash-object", "--no-filters", str(plan)], capture_output=True, text=True, check=True).stdout.strip()
+	assert json.loads(meta.read_text(encoding="utf-8")) == [
+		{"path": "docs/plans/a-plan.md", "branch": "", "pr": None, "source": "default", "blob_sha": expected}
+	]
+
+
+def test_meta_out_checkout_copy_still_watches_the_named_branch_or_pr(tmp_path: Path) -> None:
+	checkout = tmp_path / "checkout"
+	(checkout / "docs" / "plans").mkdir(parents=True)
+	plan = checkout / "docs" / "plans" / "a-plan.md"
+	plan.write_text("# Plan A\n", encoding="utf-8")
+	expected = subprocess.run(["git", "hash-object", "--no-filters", str(plan)], capture_output=True, text=True, check=True).stdout.strip()
+	proc, out, calls, meta = _run_meta(tmp_path, "- Path: docs/plans/a-plan.md\n- Branch: plan/fix\n", checkout=checkout)
+	assert proc.returncode == 0 and calls == [] and out.exists()
+	assert json.loads(meta.read_text(encoding="utf-8")) == [
+		{"path": "docs/plans/a-plan.md", "branch": "plan/fix", "pr": None, "source": "branch", "blob_sha": expected}
+	]
+	open_pr = json.loads(_pr("feature/plan", REPO)["stdout"])
+	open_pr.update({"state": "open", "merged_at": None})
+	fixtures = {f"repos/{REPO}/pulls/42": {"stdout": json.dumps(open_pr)}}
+	proc, out, calls, meta = _run_meta(tmp_path, f"- Path: docs/plans/a-plan.md\n- PR: https://github.com/{REPO}/pull/42\n", fixtures, checkout=checkout)
+	assert proc.returncode == 0 and len(calls) == 1
+	assert json.loads(meta.read_text(encoding="utf-8")) == [
+		{"path": "docs/plans/a-plan.md", "branch": "feature/plan", "pr": 42, "source": "pr_head", "blob_sha": expected}
+	]
+	# A merged (or closed) plan PR's leftover head branch is stale: keep watching the default copy.
+	merged_pr = dict(open_pr, state="closed", merged_at="2026-12-08T06:35:00Z")
+	fixtures = {f"repos/{REPO}/pulls/42": {"stdout": json.dumps(merged_pr)}}
+	proc, out, calls, meta = _run_meta(tmp_path, f"- Path: docs/plans/a-plan.md\n- PR: https://github.com/{REPO}/pull/42\n", fixtures, checkout=checkout)
+	assert proc.returncode == 0 and len(calls) == 1
+	assert json.loads(meta.read_text(encoding="utf-8")) == [
+		{"path": "docs/plans/a-plan.md", "branch": "", "pr": 42, "source": "default", "blob_sha": expected}
+	]
+
+
+def test_meta_out_uses_contents_api_sha_and_pr_head(tmp_path: Path) -> None:
+	sha = "1" * 40
+	contents = _contents("C\n")
+	body = json.loads(contents["stdout"])
+	body["sha"] = sha
+	fixtures = {
+		f"repos/{REPO}/pulls/42": _pr("feature/plan", REPO),
+		_contents_endpoint("docs/c.md", "feature/plan"): {"stdout": json.dumps(body)},
+		_contents_endpoint("docs/d.md", "br"): _contents("D\n"),
+	}
+	description = f"- Path: docs/c.md\n- PR: https://github.com/{REPO}/pull/42\n- Path: docs/d.md\n- Branch: br\n- PR: none\n- Path: docs/missing.md\n- Branch: br\n"
+	proc, _out, calls, meta = _run_meta(tmp_path, description, fixtures)
+	assert proc.returncode == 0 and len(calls) == 4
+	entries = json.loads(meta.read_text(encoding="utf-8"))
+	assert entries[0] == {"path": "docs/c.md", "branch": "feature/plan", "pr": 42, "source": "pr_head", "blob_sha": sha}
+	# Without an API sha the blob SHA is computed from the decoded bytes.
+	import hashlib
+
+	assert entries[1] == {"path": "docs/d.md", "branch": "br", "pr": None, "source": "branch", "blob_sha": hashlib.sha1(b"blob 2\0D\n").hexdigest()}
+	assert len(entries) == 2
+
+
+def test_meta_out_absent_when_nothing_read_and_without_flag(tmp_path: Path) -> None:
+	(tmp_path / "referenced_plan_meta.json").write_text("stale", encoding="utf-8")
+	proc, out, _calls, meta = _run_meta(tmp_path, "- Path: docs/a.md\n- Branch: b\n")
+	assert proc.returncode == 0 and not out.exists() and not meta.exists()
+	proc, _out, _calls = _run(tmp_path, "- Path: docs/a.md\n- Branch: b\n", {_contents_endpoint("docs/a.md", "b"): _contents("A")})
+	assert not (tmp_path / "referenced_plan_meta.json").exists()
+	assert "meta" not in proc.stdout
+
+
+def test_meta_out_write_failure_fails_open(tmp_path: Path) -> None:
+	checkout = tmp_path / "checkout"
+	(checkout / "docs").mkdir(parents=True)
+	(checkout / "docs" / "a.md").write_text("A\n", encoding="utf-8")
+	desc = tmp_path / "d.txt"
+	desc.write_text("- Path: docs/a.md\n", encoding="utf-8")
+	out = tmp_path / "out.txt"
+	proc = subprocess.run(
+		[sys.executable, "-B", str(SCRIPT), "--description-file", str(desc), "--repo", REPO, "--checkout", str(checkout), "--out", str(out), "--meta-out", str(tmp_path / "no-such-dir" / "meta.json")],
+		capture_output=True, text=True, timeout=60, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+	)
+	assert proc.returncode == 0 and out.exists()
+	assert f"{PREFIX} outcome=meta_write_failed" in proc.stdout
+
+
+def test_meta_out_branch_and_merged_pr_keeps_default_copy(tmp_path: Path) -> None:
+	# A Branch: line paired with a merged (or closed) same-repo PR is stale too;
+	# an open PR keeps the explicit branch, and a failed PR read keeps it (fail open).
+	checkout = tmp_path / "checkout"
+	(checkout / "docs" / "plans").mkdir(parents=True)
+	plan = checkout / "docs" / "plans" / "a-plan.md"
+	plan.write_text("# Plan A\n", encoding="utf-8")
+	expected = subprocess.run(["git", "hash-object", "--no-filters", str(plan)], capture_output=True, text=True, check=True).stdout.strip()
+	desc = f"- Path: docs/plans/a-plan.md\n- Branch: plan/fix\n- PR: https://github.com/{REPO}/pull/42\n"
+	base = json.loads(_pr("plan/fix", REPO)["stdout"])
+	merged = dict(base, state="closed", merged_at="2026-12-08T06:35:00Z")
+	proc, out, calls, meta = _run_meta(tmp_path, desc, {f"repos/{REPO}/pulls/42": {"stdout": json.dumps(merged)}}, checkout=checkout)
+	assert proc.returncode == 0 and len(calls) == 1
+	assert json.loads(meta.read_text(encoding="utf-8")) == [
+		{"path": "docs/plans/a-plan.md", "branch": "", "pr": 42, "source": "default", "blob_sha": expected}
+	]
+	opened = dict(base, state="open", merged_at=None)
+	proc, out, calls, meta = _run_meta(tmp_path, desc, {f"repos/{REPO}/pulls/42": {"stdout": json.dumps(opened)}}, checkout=checkout)
+	assert json.loads(meta.read_text(encoding="utf-8"))[0]["branch"] == "plan/fix"
+	proc, out, calls, meta = _run_meta(tmp_path, desc, {}, checkout=checkout)
+	assert json.loads(meta.read_text(encoding="utf-8"))[0]["source"] == "branch"

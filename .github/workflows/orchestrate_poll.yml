@@ -2058,6 +2058,10 @@ jobs:
           # automatic resolution attempts (0 disables the alert).
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           # Issue-less review retry pass (issue #9487): re-dispatches per cycle at
           # most this many failed reviews of PRs with no linked issue (0 logs only).
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
@@ -2405,6 +2409,10 @@ jobs:
           STALL_FINGERPRINT_REPEAT_MAX: ${{ vars.STALL_FINGERPRINT_REPEAT_MAX || '2' }}
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
@@ -2638,6 +2646,10 @@ jobs:
           ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}

@@ -894,7 +894,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           PROJECT_DESCRIPTION: ${{ inputs.project_description }}
         run: |
-          if [ -f scripts/orchestrate_plan_reference.py ]; then printf '%s\n' "${PROJECT_DESCRIPTION}" > "${RUNTIME_DIR}/referenced_plan_description.txt" && timeout 240 python3 -B scripts/orchestrate_plan_reference.py --description-file "${RUNTIME_DIR}/referenced_plan_description.txt" --repo "${GITHUB_REPOSITORY}" --checkout . --out "${RUNTIME_DIR}/referenced_plan.txt" || echo "ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=$?"; else echo "ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable"; fi
+          if [ -f scripts/orchestrate_plan_reference.py ]; then printf '%s\n' "${PROJECT_DESCRIPTION}" > "${RUNTIME_DIR}/referenced_plan_description.txt" && timeout 240 python3 -B scripts/orchestrate_plan_reference.py --description-file "${RUNTIME_DIR}/referenced_plan_description.txt" --repo "${GITHUB_REPOSITORY}" --checkout . --out "${RUNTIME_DIR}/referenced_plan.txt" --meta-out "${RUNTIME_DIR}/referenced_plan_meta.json" || echo "ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=$?"; else echo "ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable"; fi
 
       - name: Build Codex prompt
         env:
@@ -1776,6 +1776,22 @@ jobs:
           waves = compute_waves(data)
           state = build_tracking_state(data, waves, issue_map, integration_branch='${INTEGRATION_BRANCH}')
           state['tracking_issue'] = int('${TRACKING_ISSUE_NUMBER}')
+
+          # Plan drift watch (issue #10944): record the referenced plans' blob
+          # SHAs from \"Fetch referenced plan\" so the poller can see a later
+          # change on the plan branch. Fail open: an absent or unreadable file
+          # leaves no plan_refs and the project is not watched.
+          try:
+              import os
+              from orchestrate_lib import build_plan_refs
+              meta_path = os.path.join('${RUNTIME_DIR}', 'referenced_plan_meta.json')
+              if os.path.isfile(meta_path):
+                  with open(meta_path) as f:
+                      plan_refs = build_plan_refs(json.load(f), '')
+                  if plan_refs:
+                      state['plan_refs'] = plan_refs
+          except Exception as exc:
+              print('::warning::PLAN_DRIFT outcome=baseline_failed reason=' + type(exc).__name__)
 
           with open('${STATE_FILE}', 'w') as f:
               json.dump(state, f, indent=2)
