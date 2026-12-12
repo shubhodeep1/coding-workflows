@@ -487,7 +487,7 @@ def test_workflow_wires_the_switches_with_defaults() -> None:
 	text = SWEEP_WF.read_text(encoding="utf-8")
 	assert "VERDICT_WAIT_DISPATCH_SKIP_ENABLED: ${{ vars.VERDICT_WAIT_DISPATCH_SKIP_ENABLED || 'true' }}" in text
 	assert "VERDICT_WAIT_ALERT_HOURS: ${{ vars.VERDICT_WAIT_ALERT_HOURS || '6' }}" in text
-	assert "skipped_verdict_wait=${skipped_verdict_wait}\"" in _extract_step_script()
+	assert "skipped_verdict_wait=${skipped_verdict_wait}" in _extract_step_script()
 
 
 # ---------------------------------------------------------------------------
