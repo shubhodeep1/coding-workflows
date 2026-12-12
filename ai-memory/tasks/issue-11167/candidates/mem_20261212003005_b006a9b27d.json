@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11167,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11167\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11175\",\"pr_number\":11175,\"branch\":\"ai/issue-11167\",\"run_id\":\"48895374703\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48895374703\",\"changed_files\":[\".github/workflows/test-and-mark-stable.yml\",\"agents.d/11167-stable-gate-step-scripts-phase1.md\",\"changelog.d/11167-stable-gate-step-scripts-phase1.md\",\"docs/INVENTORY.md\",\"scripts/stable_e2e_step_create_issue.sh\",\"scripts/stable_e2e_step_hot_poller_guard.sh\",\"scripts/stable_e2e_step_orchestrator_scripts.sh\",\"scripts/stable_e2e_step_validate_prerequisites.sh\",\"scripts/stable_e2e_step_wait_clarify.sh\",\"tests/review_autofix_step_scripts.py\",\"tests/test_branch_rebuild_threshold_decision_log.py\",\"tests/test_poll_issue_run_linkage.py\",\"tests/test_stable_e2e_wait_deadlines.py\",\"tests/test_stable_gate_runner_wait_budgets.py\",\"tests/test_test_and_mark_stable_clarify_wait.py\",\"tests/test_test_and_mark_stable_plan_polling_guard.py\",\"tests/test_test_and_mark_stable_step_scripts_contract.py\",\"tests/test_workflow_untrusted_input_contract.py\"]}",
+  "fingerprint": "36348cba00132ff503c379aff7504e5ec7caa85803bda66f5320f514d93e7408",
+  "lineage": {
+    "issue_number": 11167,
+    "parent_ids": [],
+    "pr_number": 11175,
+    "run_id": "48895374703",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48895374703",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11175"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261212003005_b006a9b27d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11167,
+    "level": "run",
+    "pr_number": 11175,
+    "run_id": "48895374703"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11167: https://github.com/shubhodeep1/coding-workflows/pull/11175",
+  "timestamps": {
+    "created_at": "2026-12-12T00:30:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
