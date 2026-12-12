@@ -1051,3 +1051,174 @@ def test_runner_load_runs_from_main_without_changing_issue_handling(tmp_path: Pa
 	# The fake gh answers none of the runner-load reads (they fail open).
 	assert "outcome=read_failed" in result.stdout or "outcome=partial" in result.stdout or "reason=not_daily_slot" in result.stdout
 	assert [line for line in result.stdout.splitlines() if line.startswith("CI_RUNNER_LOAD")]
+
+
+# #11121: matrix legs share one dedup marker, so the cooldown of a closed
+# issue for one leg must not hold back a different leg of the same job.
+SYSTEM_PYTHON_CI = {"jobs": {"tests-system-python": {"timeout-minutes": 30, "strategy": {"matrix": {"system-python-shard": list(range(32))}}}}}
+
+
+def _closed_leg_issue(number: int, job: str, hours_ago: float, *, legacy: bool = False) -> dict:
+	issue = _closed_issue(number, "tests-system-python", hours_ago)
+	if legacy:
+		# The body text every job-duration issue carried before the job marker.
+		issue["body"] = cbw.marker("job_duration", "tests-system-python") + f"\nOpened automatically.\n\nCI job `{job}` in `.github/workflows/ci.yml` took 28m44s"
+	else:
+		issue["body"] = cbw.marker("job_duration", "tests-system-python") + "\n" + str(cbw.budget_job_marker(job)) + "\nbody"
+	return issue
+
+
+def _run_leg_cooldown(tmp_path: Path, closed: list[dict], job: str = "tests-system-python (25)") -> tuple[subprocess.CompletedProcess, dict[str, str]]:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path, [], [_job(job, 23 * 60)], closed=closed)
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	return result, env
+
+
+def test_refile_cooldown_files_when_another_matrix_leg_crosses(tmp_path: Path) -> None:
+	result, env = _run_leg_cooldown(tmp_path, [_closed_leg_issue(11088, "tests-system-python (24)", 48)])
+	created = _created(env)
+	assert len(created) == 1, result.stdout
+	assert 'CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=cooldown_bypass reason=other_leg closed_issue=11088 job="tests-system-python (25)"' in result.stdout
+	assert "action=opened number=77" in result.stdout
+	assert "action=cooldown " not in result.stdout
+	body = json.loads(created[0]["stdin"])["body"]
+	assert body.startswith(cbw.marker("job_duration", "tests-system-python") + "\n<!-- ai:ci-budget:job:v1 job=tests-system-python (25) -->\n")
+	# The one closed-issue listing is reused; no extra API call.
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	assert len([c for c in calls if "issues?state=closed" in c["args"][1]]) == 1
+
+
+def test_escape_log_quoted_value_unit() -> None:
+	# #11144: a `"` cannot end the `job="..."` field of the cooldown_bypass line.
+	assert cbw._escape_log_quoted_value('a"b') == "a%22b"
+	assert cbw._escape_log_quoted_value("%22") == "%2522"
+	assert cbw._escape_log_quoted_value("a\rb\nc") == "a%0Db%0Ac"
+	assert cbw._escape_log_quoted_value("tests-system-python (25)") == "tests-system-python (25)"
+
+
+def test_refile_cooldown_bypass_log_escapes_a_quote_in_the_job(tmp_path: Path) -> None:
+	result, env = _run_leg_cooldown(tmp_path, [_closed_leg_issue(11088, "tests-system-python (24)", 48)], job='tests-system-python (2"5) x="y')
+	assert 'action=cooldown_bypass reason=other_leg closed_issue=11088 job="tests-system-python (2%225) x=%22y"' in result.stdout
+	assert not [line for line in result.stdout.splitlines() if 'x="y' in line], result.stdout
+	assert len(_created(env)) == 1, result.stdout
+
+
+def test_refile_cooldown_reads_the_leg_from_a_legacy_issue_body(tmp_path: Path) -> None:
+	result, env = _run_leg_cooldown(tmp_path, [_closed_leg_issue(11088, "tests-system-python (24)", 48, legacy=True)])
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=cooldown_bypass reason=other_leg closed_issue=11088" in result.stdout
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_refile_cooldown_holds_back_the_same_leg(tmp_path: Path, legacy: bool) -> None:
+	result, env = _run_leg_cooldown(tmp_path, [_closed_leg_issue(11088, "tests-system-python (25)", 48, legacy=legacy)])
+	assert _created(env) == []
+	assert "CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=cooldown closed_issue=11088 cooldown_days=7 urgent_ratio=0.9" in result.stdout
+	assert "cooldown_bypass" not in result.stdout
+
+
+@pytest.mark.parametrize("case", ["unreadable", "any_same_leg"])
+def test_refile_cooldown_holds_when_a_closed_issue_has_no_job_or_names_the_leg(tmp_path: Path, case: str) -> None:
+	closed = [_closed_leg_issue(11088, "tests-system-python (24)", 48)]
+	if case == "unreadable":
+		closed.append(_closed_issue(11000, "tests-system-python", 100))
+	else:
+		closed.append(_closed_leg_issue(11000, "tests-system-python (25)", 100, legacy=True))
+	result, env = _run_leg_cooldown(tmp_path, closed)
+	assert _created(env) == []
+	assert "action=cooldown closed_issue=11088" in result.stdout and "cooldown_bypass" not in result.stdout
+
+
+def test_cooldown_other_leg_unit() -> None:
+	now = cbw.datetime(2026, 12, 11, 12, tzinfo=cbw.timezone.utc)
+	finding = {"kind": "job_duration", "subject": "tests-system-python", "value": 1380, "limit": 1800, "job": "tests-system-python (25)"}
+	v1 = cbw.marker("job_duration", "tests-system-python")
+	leg24 = {"number": 11088, "closed_at": "2026-12-11T01:53:00Z", "body": v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (24)"))}
+	old_leg25 = {"number": 10000, "closed_at": "2026-11-01T00:00:00Z", "body": v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))}
+	other_marker = {"number": 9, "closed_at": "2026-12-11T00:00:00Z", "body": cbw.marker("job_duration", "x") + "\nCI job `tests-system-python (25)` in `.github/workflows/ci.yml`"}
+	assert cbw.cooldown_other_leg([leg24, old_leg25, other_marker, None, "x"], finding, cooldown_days=7, now=now) == 11088
+	assert cbw.cooldown_other_leg([leg24], finding, cooldown_days=0, now=now) is None
+	assert cbw.cooldown_other_leg([leg24], {**finding, "job": ""}, cooldown_days=7, now=now) is None
+	assert cbw.cooldown_other_leg([leg24], {k: v for k, v in finding.items() if k != "job"}, cooldown_days=7, now=now) is None
+	assert cbw.cooldown_other_leg([], finding, cooldown_days=7, now=now) is None
+	# A non-matrix job always equals the job its closed issue names.
+	plain = {"kind": "job_duration", "subject": "tests-a", "value": 960, "limit": 1200, "job": "tests-a"}
+	legacy_plain = {"number": 5, "closed_at": "2026-12-10T00:00:00Z", "body": cbw.issue_body(plain, "u")}
+	assert cbw.cooldown_other_leg([legacy_plain], plain, cooldown_days=7, now=now) is None
+
+
+def test_budget_job_marker_rejects_unsafe_names() -> None:
+	assert cbw.budget_job_marker("tests-system-python (25)") == "<!-- ai:ci-budget:job:v1 job=tests-system-python (25) -->"
+	for bad in ("", "a<b", "a>b", "a`b", "a\nb", "a\rb", "x" * 201, None, 5):
+		assert cbw.budget_job_marker(bad) is None, bad
+	assert cbw.budget_job_marker("x" * 200) is not None
+
+
+def test_closed_issue_job_prefers_the_marker_then_the_legacy_text() -> None:
+	v1 = cbw.marker("job_duration", "tests-system-python")
+	both = v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (24)")) + "\nCI job `other (1)` in `.github/workflows/ci.yml`"
+	assert cbw._closed_issue_job(both) == "tests-system-python (24)"
+	# A job marker not directly after a v1 marker (quoted in an edited body) is not read.
+	detached = v1 + "\nCI job `other (1)` in `.github/workflows/ci.yml`\n" + str(cbw.budget_job_marker("tests-system-python (24)"))
+	assert cbw._closed_issue_job(detached) == "other (1)"
+	assert cbw._closed_issue_job(str(cbw.budget_job_marker("tests-system-python (24)"))) is None
+	assert cbw._closed_issue_job("CI job `tests-system-python (24)` in `.github/workflows/ci.yml` took") == "tests-system-python (24)"
+	assert cbw._closed_issue_job("Release gate job `validate-scripts (orchestrate-poll)` in `.github/workflows/test-and-mark-stable.yml`") == "validate-scripts (orchestrate-poll)"
+	for none in ("", "no job here", "CI job `a\nb` in `.github/workflows/ci.yml`", None, 3):
+		assert cbw._closed_issue_job(none) is None
+
+
+def test_issue_body_adds_the_job_marker_only_for_a_matrix_leg() -> None:
+	leg = {"kind": "job_duration", "subject": "tests-system-python", "value": 1380, "limit": 1800, "job": "tests-system-python (25)"}
+	body = cbw.issue_body(leg, "u")
+	lines = body.splitlines()
+	assert lines[0] == cbw.marker("job_duration", "tests-system-python")
+	assert lines[1] == "<!-- ai:ci-budget:job:v1 job=tests-system-python (25) -->"
+	assert cbw._closed_issue_job(body) == "tests-system-python (25)"
+	# A matrix leg name the marker cannot carry safely: no marker line.
+	unsafe = {**leg, "job": "tests-system-python (<25>)"}
+	assert "ai:ci-budget:job:v1" not in cbw.issue_body(unsafe, "u")
+	# Non-matrix and workflow-size bodies are unchanged.
+	plain = {"kind": "job_duration", "subject": "tests-a", "value": 1176, "limit": 1200, "job": "tests-a"}
+	assert cbw.issue_body(plain, "u") == LEGACY_TESTS_A_BODY
+	size = {"kind": "workflow_size", "subject": ".github/workflows/x.yml", "value": 410_000, "limit": 480_000}
+	assert "ai:ci-budget:job:v1" not in cbw.issue_body(size, "u")
+
+
+def test_cooldown_other_leg_reads_the_job_after_the_findings_own_marker() -> None:
+	now = cbw.datetime(2026, 12, 11, 12, tzinfo=cbw.timezone.utc)
+	finding = {"kind": "job_duration", "subject": "tests-system-python", "value": 1380, "limit": 1800, "job": "tests-system-python (25)"}
+	# An edited body quoting another finding's marker pair before its own pair.
+	quoted = cbw.marker("job_duration", "tests-other") + "\n" + str(cbw.budget_job_marker("tests-other (3)"))
+	own = cbw.marker("job_duration", "tests-system-python") + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))
+	same_leg = {"number": 11088, "closed_at": "2026-12-11T01:53:00Z", "body": quoted + "\n\n" + own}
+	assert cbw.cooldown_other_leg([same_leg], finding, cooldown_days=7, now=now) is None
+	other = cbw.marker("job_duration", "tests-system-python") + "\n" + str(cbw.budget_job_marker("tests-system-python (24)"))
+	quoted_same = cbw.marker("job_duration", "tests-other") + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))
+	other_leg = {"number": 11089, "closed_at": "2026-12-11T01:53:00Z", "body": quoted_same + "\n\n" + other}
+	# The finding's own marker is not the first line, so the edited body keeps the cooldown.
+	assert cbw.cooldown_other_leg([other_leg], finding, cooldown_days=7, now=now) is None
+	# The same pair as the body's first line, with another finding's pair quoted after it, is bypassed.
+	other_first = {"number": 11089, "closed_at": "2026-12-11T01:53:00Z", "body": other + "\n\n" + quoted_same}
+	assert cbw.cooldown_other_leg([other_first], finding, cooldown_days=7, now=now) == 11089
+	# A legacy same-leg body with another finding's pair quoted after its text keeps the cooldown.
+	legacy_own = cbw.marker("job_duration", "tests-system-python") + "\nCI job `tests-system-python (25)` in `.github/workflows/ci.yml` took 23m00s"
+	legacy_same = {"number": 11090, "closed_at": "2026-12-11T01:53:00Z", "body": legacy_own + "\n\n" + quoted}
+	assert cbw.cooldown_other_leg([legacy_same], finding, cooldown_days=7, now=now) is None
+
+
+def test_cooldown_other_leg_fails_closed_on_an_ambiguous_edited_body() -> None:
+	now = cbw.datetime(2026, 12, 11, 12, tzinfo=cbw.timezone.utc)
+	finding = {"kind": "job_duration", "subject": "tests-system-python", "value": 1380, "limit": 1800, "job": "tests-system-python (25)"}
+	v1 = cbw.marker("job_duration", "tests-system-python")
+	# A quoted legacy line for another leg before the issue's own legacy text.
+	quoted_legacy = v1 + "\nOpened.\n\n> CI job `tests-system-python (24)` in `.github/workflows/ci.yml` quoted\n\nCI job `tests-system-python (25)` in `.github/workflows/ci.yml` took 23m00s"
+	# A quoted copy of the finding's own marker pair (another leg) before the issue's own pair.
+	quoted_marker = v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (24)")) + "\n\n" + v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (25)"))
+	# The finding's marker quoted once mid-body (not the first line), then another leg's job marker.
+	quoted_once = "Edited note.\n" + v1 + "\n" + str(cbw.budget_job_marker("tests-system-python (24)")) + "\nCI job `tests-system-python (25)` in `.github/workflows/ci.yml` took 23m00s"
+	for body in (quoted_legacy, quoted_marker, quoted_once):
+		issue = {"number": 11091, "closed_at": "2026-12-11T01:53:00Z", "body": body}
+		assert cbw.cooldown_other_leg([issue], finding, cooldown_days=7, now=now) is None, body

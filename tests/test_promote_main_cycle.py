@@ -144,7 +144,10 @@ if args[:1] == ["api"]:
         respond({"object": {"type": "commit", "sha": state["tag_commit"]}, "message": state.get("tag_message", "")})
     if "/compare/" in path:
         base = path.split("/compare/")[1].split("...")[0]
-        entry = state.get("compares", {}).get(base)
+        # Issue #10886: a "<base>...<head>" key wins over the base-only key,
+        # so a test can tell the stable branch SHA from the bare name.
+        full = path.split("/compare/")[1].split("?")[0]
+        entry = state.get("compares", {}).get(full, state.get("compares", {}).get(base))
         if entry == "api_error":
             save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
         if entry is None:
@@ -1852,6 +1855,34 @@ def test_smoke_gate_cancelled_streak_reports() -> None:
 	assert "reason=smoke_gate_cancelled detail=run=500" in reports[0]["blocker_evidence"]
 
 
+def test_cycle_gate_unavailable_evidence_names_the_cancelled_gate_run() -> None:
+	# Issue #10992: the evidence carries a whole `gate_run=` line naming the
+	# cancelled gate run (key run=), placed before the earlier ticks.
+	seq = [
+		[],
+		[{"id": 500, "status": "completed", "conclusion": "cancelled", "head_branch": "main", "head_sha": TIP, "display_title": "Test & Mark Stable Release [cycle:777]", "created_at": "2026-09-19T00:00:01Z"}],
+	]
+	state = _streak_state(_prior_tick(701, 11, 24, skip="smoke_gate_cancelled"), _prior_tick(700, 10, 48), gate_runs_sequence=seq, gate_idle_sequence=[])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), state)
+	assert proc.returncode == 0, proc.stderr
+	reports = _reports(final)
+	assert [r["blocker_reason"] for r in reports] == ["cycle_gate_unavailable"]
+	lines = reports[0]["blocker_evidence"].splitlines()
+	assert "gate_run=500 gate_run_key=run" in lines
+	gate_idx = lines.index("gate_run=500 gate_run_key=run")
+	assert "reason=smoke_gate_cancelled detail=run=500" in lines[gate_idx - 1]
+	assert all("actions/runs/70" not in line for line in lines[:gate_idx])
+	# A gate_busy streak names no gate run.
+	busy = _streak_state(_prior_tick(701, 11, 24), _prior_tick(700, 10, 48, skip="smoke_gate_cancelled"))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), busy, env=GATE_BUSY_ENV)
+	assert proc.returncode == 0, proc.stderr
+	reports = _reports(final)
+	assert [r["blocker_reason"] for r in reports] == ["cycle_gate_unavailable"]
+	assert "gate_run=none gate_run_key=none" in reports[0]["blocker_evidence"].splitlines()
+
+
 def test_log_read_error_is_guard_unavailable_and_keeps_the_tick() -> None:
 	state = _streak_state(_prior_tick(701, 11, 24), _prior_tick(700, 10, 48), job_logs_error=True)
 	with tempfile.TemporaryDirectory() as tmp:
@@ -1942,6 +1973,9 @@ def test_cycle_stale_reports_when_the_later_clock_is_past_the_threshold() -> Non
 	evidence = reports[0]["blocker_evidence"]
 	assert evidence.splitlines()[0] == "reason=cycle_stale"
 	assert "skip_reason=no_code_changes_since_last_cycle" in evidence
+	# Issue #10992: the masked skip detail is carried; it names no gate run.
+	assert any(line.startswith("skip_detail=base=") for line in evidence.splitlines()), evidence
+	assert "gate_run=none gate_run_key=none" in evidence.splitlines()
 
 
 def test_cycle_stale_not_reported_under_the_threshold_or_for_excluded_skips() -> None:
@@ -2138,6 +2172,23 @@ def test_runner_wait_long_skips_before_the_smoke_gate_and_the_freeze() -> None:
 	assert not final.get("tag_objects_created") and not final.get("ref_creates")
 	assert "PROMOTE_CYCLE_PIN outcome=frozen" not in proc.stdout
 	assert len(final["window_reads"]) == 1
+
+
+def test_cycle_stale_evidence_carries_the_runner_wait_gate_run() -> None:
+	# Issue #10992: a runner_wait_long skip with main ahead and a stale clock
+	# reports cycle_stale with the masked skip detail and the gate run id.
+	state = _rw_state(window_runs=[_rw_queued(1, 70)], compares={TAG_COMMIT: _stale_compare(200)})
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), state)
+	assert proc.returncode == 0, proc.stderr + proc.stdout
+	assert "PROMOTE_CYCLE_SKIPPED reason=runner_wait_long" in proc.stdout
+	reports = _reports(final)
+	assert [r["blocker_reason"] for r in reports] == ["cycle_stale"]
+	lines = reports[0]["blocker_evidence"].splitlines()
+	assert lines[0] == "reason=cycle_stale"
+	assert "skip_reason=runner_wait_long" in lines
+	assert "gate_run=450 gate_run_key=last_run" in lines
+	assert any(line.startswith("skip_detail=oldest_queued_min=70_max=30_last_run=450") for line in lines), lines
 
 
 def test_runner_wait_held_run_replay_runs_the_cycle() -> None:
@@ -2388,6 +2439,135 @@ def test_retry_check_gate_cancel_cap_per_tip() -> None:
 	assert len(final["dispatches"]) == 1
 
 
+# --- Same-day retry once the forward-merge PR lands (issue #10886) ---
+
+FORWARD_MERGE_MARKER_STEP = "Record forward-merge-pending skip for the poller retry"
+
+
+def _forward_merge_marker_jobs() -> dict:
+	return {"jobs": [{"id": 1, "name": "cycle", "steps": [{"name": "Run the promote cycle", "conclusion": "success"},
+		{"name": MARKER_STEP, "conclusion": "skipped"}, {"name": GATE_CANCEL_MARKER_STEP, "conclusion": "skipped"},
+		{"name": FORWARD_MERGE_MARKER_STEP, "conclusion": "success"}]}]}
+
+
+def _compare_calls(final: dict) -> list:
+	return [c for c in final.get("calls", []) if c[:1] == ["api"] and "/compare/" in c[1]]
+
+
+def test_retry_check_dispatches_after_the_forward_merge_lands() -> None:
+	# Replay of 2026-12-08: the 00:21Z cycle skipped base_not_ancestor on
+	# heads/stable; the forward-merge PR merged since, so stable is behind main.
+	for status in ("behind", "identical"):
+		proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _forward_merge_marker_jobs()},
+			"stable_branch_sha": STABLE_BRANCH_OTHER,
+			"compares": {f"main...{STABLE_BRANCH_OTHER}": {"status": status, "total_commits": 0, "files": []}}})
+		assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=forward_merge_landed\n" in proc.stdout, proc.stdout
+		assert final["dispatches"] == [["promote-main-to-stable.yml", "--repo", "owner/repo", "--ref", "main", "-f", "cycle_retry=true"]]
+		assert "PROMOTE_CYCLE_SKIPPED" not in proc.stdout
+		# The compare head is the heads/stable tip SHA, never the bare name
+		# (which is also the release tag).
+		compares = _compare_calls(final)
+		assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/main...{STABLE_BRANCH_OTHER}", compares
+		# Runs listing, jobs read, branch ref read, compare, runner-wait read.
+		api_paths = [c for c in final["calls"] if c[:1] == ["api"]]
+		assert len(api_paths) == 5, api_paths
+		assert any(c[1] == "repos/owner/repo/git/ref/heads/stable" for c in api_paths), api_paths
+
+
+def test_retry_check_forward_merge_holds_without_dispatching() -> None:
+	jobs = {"880": _forward_merge_marker_jobs()}
+	behind = {"main": {"status": "behind", "total_commits": 0, "files": []}}
+	# The forward-merge PR has not merged yet.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": {"status": "diverged", "total_commits": 1, "files": []}}})
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=diverged\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not final.get("window_reads")
+	# The incident's state: the stable TAG is behind main while the heads/stable
+	# branch still holds the commit main lacks. Only the branch counts.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "stable_branch_sha": STABLE_BRANCH_OTHER,
+		"compares": {"main...stable": {"status": "behind", "total_commits": 0, "files": []},
+			f"main...{STABLE_BRANCH_OTHER}": {"status": "diverged", "total_commits": 1, "files": []}}})
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=diverged\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A failed branch ref read fails closed and spends no compare read.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "stable_branch_error": True, "compares": behind})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=branch run=880 reason=forward_merge_landed\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+	# An unexpected status is matched exactly, so it never counts as behind.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": {"status": "behind2", "total_commits": 0, "files": []}}})
+	assert "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=880 status=unexpected\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A failed compare read fails closed.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {"main": "api_error"}})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=880 reason=forward_merge_landed\n" in proc.stdout
+	assert not final.get("dispatches")
+	# The switch off restores today's line and reads no compare.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": behind},
+		{"PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED": "false"})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+	# Younger than 60 minutes.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(30))], "self_run_jobs": jobs, "compares": behind})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=30" in proc.stdout
+	assert not final.get("dispatches")
+	# Another cycle run is active.
+	proc, final = _retry_check({"self_runs": [_retry_run(), _retry_run(id=881, status="in_progress", conclusion=None)], "self_run_jobs": jobs, "compares": behind})
+	assert "PROMOTE_CYCLE_RETRY outcome=cycle_active active_runs=1" in proc.stdout
+	assert not final.get("dispatches")
+	# The shared 24 h cap is checked before the compare read.
+	def retry(run_id: int, minutes_ago: float) -> dict:
+		return _retry_run(id=run_id, event="workflow_dispatch", display_title=RETRY_TITLE,
+			created_at=_rw_minutes_ago(minutes_ago + 10), updated_at=_rw_minutes_ago(minutes_ago))
+	three = [_retry_run(id=870, created_at=_rw_minutes_ago(500), updated_at=_rw_minutes_ago(490)),
+		retry(881, 400), retry(882, 250), retry(883, 120)]
+	proc, final = _retry_check({"self_runs": three, "self_run_jobs": {"883": _forward_merge_marker_jobs()}, "compares": behind})
+	assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason=forward_merge_landed after_run=883 head={TIP[:12]} retries=3 max=3\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+	# A long runner wait holds it.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": behind, "window_runs": [_rw_queued(1, 70)]})
+	assert "PROMOTE_CYCLE_RETRY outcome=wait_long after_run=880 oldest_queued_min=70 max=30 reason=forward_merge_landed\n" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_stable_branch_divergence_emits_the_forward_merge_output() -> None:
+	state = {
+		"stable_branch_sha": STABLE_BRANCH_OTHER,
+		"compares": {TAG_COMMIT: _compare(["scripts/x.sh"]), STABLE_BRANCH_OTHER: {"status": "diverged", "total_commits": 0, "files": []}},
+		"gate_runs_sequence": GATE_SUCCESS,
+	}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), state)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "ref=heads/stable" in proc.stdout
+	assert "stable_branch_diverged=true\n" in final["github_output"]
+	assert "outcome=skipped:base_not_ancestor\n" in final["github_output"]
+	# The failed-head base_not_ancestor skip is not a forward-merge case.
+	failed_head = "4" * 40
+	runs = [{"id": 2, "status": "completed", "event": "schedule", "conclusion": "failure", "head_sha": failed_head, "created_at": "2026-09-18T00:00:00Z"}]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {"self_runs": runs, "compares": {TAG_COMMIT: _compare(["scripts/x.sh"]), failed_head: _compare([], status="diverged")}})
+	assert "PROMOTE_CYCLE_SKIPPED reason=base_not_ancestor" in proc.stdout
+	assert "outcome=skipped:base_not_ancestor\n" in final["github_output"]
+	assert "stable_branch_diverged" not in final["github_output"]
+
+
+def test_promote_workflow_wires_the_forward_merge_marker() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	cancel = text.index(f"      - name: {GATE_CANCEL_MARKER_STEP}\n")
+	forward = text.index(f"      - name: {FORWARD_MERGE_MARKER_STEP}\n")
+	assert cancel < forward < text.index("  promote:\n")
+	block = text[forward:forward + 400]
+	assert "        if: steps.cycle.outputs.outcome == 'skipped:base_not_ancestor' && steps.cycle.outputs.stable_branch_diverged == 'true'\n" in block
+	assert 'run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=forward_merge_pending run=${GITHUB_RUN_ID}"' in block
+	script = SCRIPT.read_text(encoding="utf-8")
+	assert f'PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP="{FORWARD_MERGE_MARKER_STEP}"' in script
+	assert 'PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED="${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED:-true}"' in script
+	assert "emit_output stable_branch_diverged true\n" in script
+
+
 def test_promote_workflow_wires_the_gate_cancel_marker() -> None:
 	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
 	marker = text.index(f"      - name: {MARKER_STEP}\n")
@@ -2399,6 +2579,94 @@ def test_promote_workflow_wires_the_gate_cancel_marker() -> None:
 	script = SCRIPT.read_text(encoding="utf-8")
 	assert f'PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP="{GATE_CANCEL_MARKER_STEP}"' in script
 	assert 'PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX="${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX:-3}"' in script
+
+
+# --- Gate-busy skip of a [cycle-retry] run (issue #11072) ---
+
+GATE_BUSY_MARKER_STEP = "Record gate-busy retry skip for the poller retry"
+
+
+def _busy_marker_jobs(conclusion: str = "success") -> dict:
+	return {"jobs": [{"id": 1, "name": "cycle", "steps": [{"name": "Run the promote cycle", "conclusion": "success"},
+		{"name": MARKER_STEP, "conclusion": "skipped"}, {"name": GATE_CANCEL_MARKER_STEP, "conclusion": "skipped"},
+		{"name": GATE_BUSY_MARKER_STEP, "conclusion": conclusion}]}]}
+
+
+def _busy_retry_run(**overrides) -> dict:
+	run = _retry_run(event="workflow_dispatch", display_title=RETRY_TITLE)
+	run.update(overrides)
+	return run
+
+
+def test_retry_check_dispatches_after_a_gate_busy_retry_skip() -> None:
+	# Replay of 2026-12-10: the [cycle-retry] run 48551953228 waited the idle
+	# window, skipped gate_busy, and the next try was the 00:00 UTC schedule.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run()], "self_run_jobs": {"880": _busy_marker_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=gate_busy_retry\n" in proc.stdout
+	assert final["dispatches"] == [["promote-main-to-stable.yml", "--repo", "owner/repo", "--ref", "main", "-f", "cycle_retry=true"]]
+	assert "PROMOTE_CYCLE_SKIPPED" not in proc.stdout
+	# Runs listing, jobs, runner wait: the busy marker adds no call.
+	api_paths = [c for c in final["calls"] if c[:1] == ["api"]]
+	assert len(api_paths) == 3, api_paths
+	# Hourly limit.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run(updated_at=_rw_minutes_ago(30))], "self_run_jobs": {"880": _busy_marker_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=30" in proc.stdout
+	assert not final.get("dispatches")
+	# A long runner wait holds it.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run()], "self_run_jobs": {"880": _busy_marker_jobs()}, "window_runs": [_rw_queued(1, 70)]})
+	assert "PROMOTE_CYCLE_RETRY outcome=wait_long after_run=880 oldest_queued_min=70 max=30 reason=gate_busy_retry\n" in proc.stdout
+	assert not final.get("dispatches")
+	# The daily schedule owns a skip 24 h or older.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run(updated_at=_rw_minutes_ago(1440))], "self_run_jobs": {"880": _busy_marker_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=stale run=880" in proc.stdout
+	assert not final.get("dispatches")
+	# A skipped busy marker step is not a retry.
+	proc, final = _retry_check({"self_runs": [_busy_retry_run()], "self_run_jobs": {"880": _busy_marker_jobs(conclusion="skipped")}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_retry_check_gate_busy_retry_cap_reached() -> None:
+	def retry(run_id: int, minutes_ago: float) -> dict:
+		return _busy_retry_run(id=run_id, created_at=_rw_minutes_ago(minutes_ago + 10), updated_at=_rw_minutes_ago(minutes_ago))
+	three = [_retry_run(id=870, created_at=_rw_minutes_ago(500), updated_at=_rw_minutes_ago(490)),
+		retry(881, 400), retry(882, 250), retry(883, 120)]
+	proc, final = _retry_check({"self_runs": three, "self_run_jobs": {"883": _busy_marker_jobs()}})
+	assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason=gate_busy_retry after_run=883 head={TIP[:12]} retries=3 max=3\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not final.get("window_reads")
+	# The shared cap: a higher PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX lets it through.
+	proc, final = _retry_check({"self_runs": three, "self_run_jobs": {"883": _busy_marker_jobs()}}, {"PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX": "4"})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=883 age_min=120 reason=gate_busy_retry\n" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
+def test_retry_check_ignores_a_scheduled_gate_busy_skip() -> None:
+	# A scheduled gate_busy skip writes no marker: the new step's if: needs a
+	# retry run, so all three marker steps are skipped.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _busy_marker_jobs(conclusion="skipped")}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout
+	assert not final.get("dispatches")
+	assert not final.get("window_reads")
+
+
+def test_promote_workflow_wires_the_gate_busy_retry_marker() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	cycle = text.index("      - name: Run the promote cycle\n")
+	marker = text.index(f"      - name: {MARKER_STEP}\n")
+	cancel = text.index(f"      - name: {GATE_CANCEL_MARKER_STEP}\n")
+	busy = text.index(f"      - name: {GATE_BUSY_MARKER_STEP}\n")
+	assert cycle < marker < cancel < busy < text.index("  promote:\n")
+	block = text[busy:text.index("  promote:\n")]
+	if_line = "        if: steps.cycle.outputs.outcome == 'skipped:gate_busy' && github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true\n"
+	assert if_line in block
+	cond = [line for line in block.splitlines() if line.startswith("        if: ")]
+	assert len(cond) == 1
+	assert "'skipped:gate_busy'" in cond[0] and "inputs.cycle_retry == true" in cond[0]
+	assert "schedule" not in cond[0]
+	assert '        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_busy_retry run=${GITHUB_RUN_ID}"\n' in block
+	script = SCRIPT.read_text(encoding="utf-8")
+	assert f'PROMOTE_CYCLE_GATE_BUSY_MARKER_STEP="{GATE_BUSY_MARKER_STEP}"' in script
 
 
 def test_promote_workflow_routes_the_cycle_retry() -> None:
