@@ -1988,6 +1988,130 @@ _mt_lease_pr_runs_active()
 	return 2
 }
 
+# Merge-train idle probe (issue #11106, GH_PAT budget). Decides, before the
+# lease tick, whether the tick has anything to do. Returns 0 to skip the tick,
+# 1 to run it. Any doubt runs the tick (fail open to today's behaviour).
+#   1. MERGE_TRAIN_IDLE_SKIP_ENABLED false|0|no|off: run, reason=disabled.
+#   2. Library missing or MERGE_LEASE_ENABLED off: run, reason=lease_off (the
+#      tick returns at once on its own; the probe makes no call).
+#   3. An open PR in $1 (the listing _mt_release already read) carries
+#      MERGE_LEASE_WAIT_LABEL, MT_LABEL or FINAL_CI_MERGE_PENDING_LABEL: run,
+#      reason=waiters (no API call).
+#   4. One `git/matching-refs` read (the tick's own first read; the listing is
+#      kept in _MT_LEASE_REFS_SEED so a tick that runs reuses it). Failure or a
+#      non-array: run, reason=probe_failed. No refs: skip, reason=no_refs.
+#   5. Every ref SHA must be 40 lowercase hex, else run, reason=probe_failed.
+#   6. The record commit messages are read with batched GraphQL (at most 50
+#      aliases per query; only validated SHAs are interpolated, owner and name
+#      are GraphQL variables). A missing alias or failed call: run,
+#      reason=probe_failed.
+#   7. A record is held when its first line is not `merge-lease v1`, when it
+#      has a `state=held` line and a `pr=<n>` line, or when it has any
+#      `holder=` line (conservative superset of _merge_lease_read in
+#      scripts/pr_checks_lib.sh). Any held record: run, reason=held.
+#   8. Otherwise skip, reason=all_released.
+# Why skipping is safe: a released record with no labelled waiter gives the
+# tick nothing to free or grant (_merge_lease_queue_first considers only
+# MERGE_LEASE_WAIT_LABEL waiters), so the tick would only read and log.
+# API calls (§14): at most 1 REST read plus ceil(refs / 50) GraphQL reads, in
+# place of the tick's 1 + 2 per lease ref REST reads on an idle pass.
+# Log: MERGE_TRAIN_IDLE_PROBE outcome=skip|run reason=<token> refs=<n|unknown>
+_mt_lease_idle_probe()
+{
+	local probe_prs_json="${1:-}" probe_switch="${MERGE_TRAIN_IDLE_SKIP_ENABLED:-true}" probe_prefix probe_refs_json=""
+	local probe_n=0 probe_sha probe_owner probe_name probe_query probe_resp probe_verdict probe_k
+	local -a probe_shas=()
+	local probe_i probe_start
+	_MT_LEASE_REFS_SEED=""
+	case "${probe_switch,,}" in
+		false|0|no|off)
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=disabled refs=unknown"
+			return 1
+			;;
+	esac
+	if [ "${MT_PR_CHECKS_LIB_LOADED}" != "true" ] || ! declare -F _merge_lease_enabled >/dev/null 2>&1 || ! _merge_lease_enabled; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=lease_off refs=unknown"
+		return 1
+	fi
+	if ! printf '%s\n' "${probe_prs_json}" | jq -se --arg w "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" --arg q "${MT_LABEL}" \
+		--arg p "${FINAL_CI_MERGE_PENDING_LABEL:-ai:final-ci-merge-pending}" \
+		'[ .[] | select(type == "object") | (.labels // [])[] | if type == "object" then .name else . end
+		| select(. == $w or . == $q or . == $p) ] | length == 0' >/dev/null 2>&1; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=waiters refs=unknown"
+		return 1
+	fi
+	probe_prefix="$(_merge_lease_ref_name "")"
+	if ! probe_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${probe_prefix%/}" 2>/dev/null)" \
+		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${probe_refs_json}"; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+		return 1
+	fi
+	_MT_LEASE_REFS_SEED="${probe_refs_json}"
+	while IFS= read -r probe_sha; do
+		if ! [[ "${probe_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+			return 1
+		fi
+		probe_shas+=("${probe_sha}")
+	done < <(jq -r '.[] | if type == "object" then (.object.sha // "" | tostring) else "" end' <<< "${probe_refs_json}" 2>/dev/null)
+	probe_n="${#probe_shas[@]}"
+	if [ "$(jq -r 'length' <<< "${probe_refs_json}" 2>/dev/null)" != "${probe_n}" ]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+		return 1
+	fi
+	if [ "${probe_n}" -eq 0 ]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=skip reason=no_refs refs=0"
+		return 0
+	fi
+	probe_owner="${MT_REPO%%/*}"
+	probe_name="${MT_REPO#*/}"
+	if ! [[ "${probe_owner}" =~ ^[A-Za-z0-9_.-]+$ ]] || ! [[ "${probe_name}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+		return 1
+	fi
+	probe_start=0
+	while [ "${probe_start}" -lt "${probe_n}" ]; do
+		probe_query='query($o:String!,$n:String!){repository(owner:$o,name:$n){'
+		probe_k=0
+		probe_i="${probe_start}"
+		while [ "${probe_i}" -lt "${probe_n}" ] && [ "${probe_k}" -lt 50 ]; do
+			probe_query="${probe_query}r${probe_k}:object(oid:\"${probe_shas[${probe_i}]}\"){... on Commit{message}} "
+			probe_k=$((probe_k + 1))
+			probe_i=$((probe_i + 1))
+		done
+		probe_query="${probe_query}}}"
+		if ! probe_resp="$(gh_retry gh api graphql -f query="${probe_query}" -f o="${probe_owner}" -f n="${probe_name}" 2>/dev/null)"; then
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+			return 1
+		fi
+		probe_verdict="$(jq -r --argjson k "${probe_k}" '
+			(.data.repository // null) as $r
+			| if ($r | type) != "object" then "fail"
+			else [ range(0; $k) | "r\(.)" as $a | $r[$a]
+				| if type == "object" and (.message | type) == "string" then .message else null end ] as $m
+			| if any($m[]; . == null) then "fail"
+			elif any($m[]; split("\n") as $l
+				| ($l[0] != "merge-lease v1")
+				or (any($l[]; startswith("state=held")) and any($l[]; test("^pr=[1-9][0-9]*$")))
+				or any($l[]; startswith("holder="))) then "held"
+			else "released" end end' <<< "${probe_resp}" 2>/dev/null)" || probe_verdict="fail"
+		case "${probe_verdict}" in
+			released) ;;
+			held)
+				_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=held refs=${probe_n}"
+				return 1
+				;;
+			*)
+				_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+				return 1
+				;;
+		esac
+		probe_start="${probe_i}"
+	done
+	_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=skip reason=all_released refs=${probe_n}"
+	return 0
+}
+
 # Merge-lease tick (scripts/pr_checks_lib.sh "Merge lease"). For each lease
 # ref (one `git/matching-refs` call), frees a held lease whose holder is no
 # longer open (from the open-PR list this pass already read) or whose expiry
@@ -2184,8 +2308,15 @@ _mt_merge_lease_tick()
 	_merge_lease_enabled || return 0
 	[ "${tick_p5_lib}" = 1 ] && tick_max_holders="$(_merge_lease_max_holders)"
 	tick_prefix="$(_merge_lease_ref_name "")"
-	if ! tick_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${tick_prefix%/}" 2>/dev/null)" \
-		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${tick_refs_json}"; then
+	tick_refs_json=""
+	if [ -n "${_MT_LEASE_REFS_SEED:-}" ]; then
+		# Issue #11106: this pass's idle probe already read the listing.
+		tick_refs_json="${_MT_LEASE_REFS_SEED}"
+		_MT_LEASE_REFS_SEED=""
+	elif ! tick_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${tick_prefix%/}" 2>/dev/null)"; then
+		tick_refs_json=""
+	fi
+	if ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${tick_refs_json}"; then
 		_mt_warn "MERGE_LEASE mode=tick outcome=unavailable reason=refs_list_failed (no lease freed or granted this tick)"
 		[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric unavailable "" "" tick refs_list_failed "" "" "" || true
 		return 0
@@ -3936,9 +4067,18 @@ _mt_release() {
 	_MT_LEASE_DISPATCHED_PRS="${release_released_prs}"
 	# Issue #10612: the tick's eligibility check posts the visible `.claude`
 	# live-copy hold (latch comment, ai:needs-human, operator-step entry).
-	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="apply"
-	_mt_merge_lease_tick "${prs_json}" "${base_filter}" || true
-	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="check"
+	# Issue #11106: on a pass that released nothing, the idle probe skips the
+	# lease tick when no PR waits and every lease record is released
+	# (_mt_lease_idle_probe; any doubt runs the tick).
+	local release_lease_tick="ran"
+	if [ "${released}" -eq 0 ] && _mt_lease_idle_probe "${prs_json}"; then
+		release_lease_tick="skipped_idle"
+	else
+		_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="apply"
+		_mt_merge_lease_tick "${prs_json}" "${base_filter}" || true
+		_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="check"
+	fi
+	_MT_LEASE_REFS_SEED=""
 	_MT_LEASE_DISPATCHED_PRS=""
 	_mt_final_ci_merge_resume "${prs_json}" "${base_filter}" || true
 	if [ -n "${release_oldest_created_epoch}" ]; then
@@ -3950,10 +4090,11 @@ _mt_release() {
 	# fields (overlap= through oldest_queued_age_secs=) were appended after
 	# base_filter= so the prefix and first three fields stay byte-identical.
 	# The API-cost fields (file_list_fetches= through elapsed_ms=) are appended
-	# last, after oldest_queued_age_secs=; they add no calls.
+	# last, after oldest_queued_age_secs=; they add no calls. lease_tick=
+	# (issue #11106: ran|skipped_idle) is appended after elapsed_ms=.
 	release_elapsed_ms=$(( $(_mt_now_ms) - release_start_ms ))
 	[ "${release_elapsed_ms}" -ge 0 ] || release_elapsed_ms=0
-	_mt_log "MERGE_TRAIN_RELEASE_SUMMARY examined=${examined} released=${released} base_filter=${base_filter:-*} overlap=${release_count_overlap} active_review=${release_count_active_review} runs_incomplete=${release_count_runs_incomplete} files_unavailable=${release_count_files_unavailable} blockers_unavailable=${release_count_blockers_unavailable} marker_unavailable=${release_count_marker_unavailable} claim_skipped=${release_count_claim_skipped} dispatch_failed=${release_count_dispatch_failed} oldest_queued_age_secs=${release_oldest_age} file_list_fetches=${_MT_FILE_LIST_FETCHES} file_list_cache_hits=${_MT_FILE_LIST_CACHE_HITS} active_listing_calls=${release_active_listing_calls} elapsed_ms=${release_elapsed_ms}"
+	_mt_log "MERGE_TRAIN_RELEASE_SUMMARY examined=${examined} released=${released} base_filter=${base_filter:-*} overlap=${release_count_overlap} active_review=${release_count_active_review} runs_incomplete=${release_count_runs_incomplete} files_unavailable=${release_count_files_unavailable} blockers_unavailable=${release_count_blockers_unavailable} marker_unavailable=${release_count_marker_unavailable} claim_skipped=${release_count_claim_skipped} dispatch_failed=${release_count_dispatch_failed} oldest_queued_age_secs=${release_oldest_age} file_list_fetches=${_MT_FILE_LIST_FETCHES} file_list_cache_hits=${_MT_FILE_LIST_CACHE_HITS} active_listing_calls=${release_active_listing_calls} elapsed_ms=${release_elapsed_ms} lease_tick=${release_lease_tick}"
 	if [ -z "${base_filter}" ] && [ -n "${release_oldest_pr}" ] && [[ "${release_oldest_age}" =~ ^[0-9]+$ ]] \
 		&& [[ "${release_released_prs}" != *" ${release_oldest_pr} "* ]]; then
 		_mt_release_stall_alert "${release_oldest_pr}" "${release_oldest_age}" "$((examined - released))" \

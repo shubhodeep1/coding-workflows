@@ -4736,6 +4736,90 @@ def test_main_reuses_failure_row_at_current_terminal_step_version():
 	assert persisted_repo["terminal_step_failure_point_version"] == 1
 
 
+def test_pat_budget_line_parses_paginated_pages_and_triage_heal_workflows():
+	"""Issue #11106: the optional paginated_pages= key parses (group 8) and
+	the triage / failure-heal report workflows are budget workflows."""
+	base = ("GH_PAT_BUDGET phase=end workflow=check_failure_triage job=triage remaining=10 reset=500 used_in_job=4"
+		" calls_in_job=12 paginated_in_job=2 calls_by_token=pat:10,github_token:1,other:1")
+	match = collector.PAT_BUDGET_LINE.fullmatch(base + " paginated_pages=9")
+	assert match is not None
+	assert match.group(5, 6, 7, 8) == ("12", "2", "pat:10,github_token:1,other:1", "9")
+	assert collector.PAT_BUDGET_LINE.fullmatch(base).group(8) is None
+	assert collector.PAT_BUDGET_LINE.fullmatch(base + " paginated_pages=unknown").group(8) == "unknown"
+	assert collector.PAT_BUDGET_LINE.fullmatch(base + " paginated_pages=9 extra=1") is None
+	for filename in ("check_failure_triage.yml", "internal-check-failure-triage.yml", "ai-check-failure-triage.yml"):
+		assert collector.PAT_BUDGET_WORKFLOWS[filename] == "check_failure_triage"
+	for filename in ("workflow_failure_heal.yml", "internal-workflow-failure-heal.yml", "ai-workflow-failure-heal.yml"):
+		assert collector.PAT_BUDGET_WORKFLOWS[filename] == "workflow_failure_heal"
+
+	day = datetime(2026, 12, 11, tzinfo=timezone.utc)
+	texts = {
+		1: "2026-12-11T01:20:00Z " + base + " paginated_pages=9\n",
+		# An older line without the key counts one page per paginated call.
+		2: "2026-12-11T01:30:00Z " + base + "\n",
+		3: ("2026-12-11T01:40:00Z GH_PAT_BUDGET phase=end workflow=workflow_failure_heal job=report remaining=8 "
+			"reset=500 used_in_job=3 calls_in_job=4 paginated_in_job=0 calls_by_token=pat:4,github_token:0,other:0 "
+			"paginated_pages=0\n"),
+	}
+	paths = {1: "ai-check-failure-triage.yml", 2: "ai-check-failure-triage.yml", 3: "ai-workflow-failure-heal.yml"}
+	runs = [
+		{"repository": "owner/repo", "run_id": run_id, "run_attempt": 1,
+			"workflow_path": f".github/workflows/{paths[run_id]}",
+			"created_at": "2026-12-11T01:00:00Z", "updated_at": "2026-12-11T01:49:00Z"}
+		for run_id in texts
+	]
+
+	def archive_for(run_id: int) -> bytes:
+		buffer = io.BytesIO()
+		with zipfile.ZipFile(buffer, mode="w") as zipped:
+			zipped.writestr("job/step.log", texts[run_id])
+		return buffer.getvalue()
+
+	with patch.object(collector, "_fetch_run_log_archive", side_effect=lambda repo, run_id, **kwargs: archive_for(run_id)):
+		report = collector.build_pat_budget_report(runs, day, "test-token", None)
+	assert "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages |" in report
+	assert "| 1 | check_failure_triage / triage | 24 | 4 | 20 | 2 | 2 | 2 | 11 |" in report
+	assert "| 2 | workflow_failure_heal / report | 4 | 0 | 4 | 0 | 0 | 1 | 0 |" in report
+
+
+def test_main_coverage_pat_budget_missing_workflow_file_is_not_truncated() -> None:
+	"""Issue #11106: a 404 for a workflow file the repository lacks is an empty listing."""
+	with tempfile.TemporaryDirectory() as td:
+		budget_output = Path(td) / "daily.md"
+
+		def listing(repo: str, **kwargs):
+			if kwargs.get("workflow_file", "").startswith("ai-"):
+				raise RuntimeError("listing failed (exit=1): gh: Not Found (HTTP 404)")
+			return [], False, {}
+
+		rc, report = _run_collector_main_for_coverage(
+			["--repo", "owner/repo", "--since", "2026-10-04T00:00:00Z",
+				"--pat-budget-day", "2026-10-05", "--pat-budget-output", str(budget_output)],
+			listing,
+		)
+	assert rc == 0
+	assert report["coverage"]["repositories_failed"] == []
+	assert report["coverage"]["repositories_truncated"] == []
+
+
+def test_main_coverage_pat_budget_all_listings_missing_still_fails() -> None:
+	"""Issue #11106: a repository where every budget listing 404s is still a failed listing."""
+	with tempfile.TemporaryDirectory() as td:
+		budget_output = Path(td) / "daily.md"
+
+		def listing(repo: str, **kwargs):
+			if kwargs.get("workflow_file"):
+				raise RuntimeError("listing failed (exit=1): gh: Not Found (HTTP 404)")
+			return [], False, {}
+
+		rc, report = _run_collector_main_for_coverage(
+			["--repo", "owner/repo", "--since", "2026-10-04T00:00:00Z",
+				"--pat-budget-day", "2026-10-05", "--pat-budget-output", str(budget_output)],
+			listing,
+		)
+	assert [item["repository"] for item in report["coverage"]["repositories_failed"]] == ["owner/repo"]
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0

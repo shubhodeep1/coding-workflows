@@ -38722,6 +38722,19 @@ fi
 COUNT="$(echo "${TRACKING_ISSUES}" | jq 'length')"
 if [[ "${COUNT}" =~ ^[0-9]+$ ]]; then _ORCH_POLL_CYCLE_PROJECTS_SEEN="${COUNT}"; _ORCH_POLL_CYCLE_PROJECTS_PROCESSED=0; fi || true
 FEATURE_SWEEP_DONE="false"
+# Issue #11106: process_tracking budget floor. One gate call per run (the
+# same POLL_OPTIONAL_PAT_FLOOR / release-gate reserve as the optional steps;
+# it logs POLL_BUDGET_DEFER step=process_tracking). Below the floor the
+# tracking loop still runs (state, comments, dispatches, merges, judges move
+# projects forward); only its two backstop sub-passes, the orphan
+# review-blocked sweep and the feature drift sweep, are deferred to the next
+# tick above the floor (POLL_TRACKING_DEFER pass=<pass> tracking=<n>).
+POLL_TRACKING_BUDGET_DEFERRED="false"
+if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ] && [[ "${COUNT}" =~ ^[0-9]+$ ]] && [ "${COUNT}" -gt 0 ]; then
+  if ! _poll_optional_step_allowed process_tracking; then
+    POLL_TRACKING_BUDGET_DEFERRED="true"
+  fi
+fi
 # Smoke-gate fixture projects in this tick; tg_notify stays silent for them
 # whatever TRACKING_NUM currently names (Q42: A).
 SMOKE_FIXTURE_TRACKING_NUMS=""
@@ -41110,7 +41123,11 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   # this sweep re-injecting them.
   # ---------------------------------------------------------------
   ORPHAN_RB_JSON="[]"
-  if ! ORPHAN_RB_JSON="$(gh_retry gh issue list --repo "${GITHUB_REPOSITORY}" \
+  if [ "${POLL_TRACKING_BUDGET_DEFERRED:-false}" = "true" ]; then
+    # Issue #11106: a backstop sweep; below the budget floor it waits for the
+    # next tick above the floor (orphans keep their labels meanwhile).
+    echo "POLL_TRACKING_DEFER pass=orphan_rb_sweep tracking=${TRACKING_NUM:-unknown}"
+  elif ! ORPHAN_RB_JSON="$(gh_retry gh issue list --repo "${GITHUB_REPOSITORY}" \
     --label "ai:review-blocked" --state open \
     --json number,body --limit 50)"; then
     echo "::warning::Failed to list ai:review-blocked issues during orphan sweep; skipping orphan injection for this pass."
@@ -41957,6 +41974,13 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   #
   # This pass is bounded per poll tick via --limit 100 and does not
   # dispatch review workflows; it only attempts update-branch.
+  if [ "${FEATURE_SWEEP_DONE}" != "true" ] && [ "${POLL_TRACKING_BUDGET_DEFERRED:-false}" = "true" ]; then
+    # Issue #11106: a backstop sweep; below the budget floor it skips the
+    # listing and the update-branch calls and reruns on the next tick above
+    # the floor (real drift still reaches the conflict loop meanwhile).
+    echo "POLL_TRACKING_DEFER pass=feature_sweep tracking=${TRACKING_NUM:-unknown}"
+    FEATURE_SWEEP_DONE="true"
+  fi
   if [ "${FEATURE_SWEEP_DONE}" != "true" ]; then
     echo "  [feature-sweep] Scanning open ai/issue-* PRs for base-branch drift..."
     _FEATURE_SWEEP_JSON="$(gh_retry gh pr list \

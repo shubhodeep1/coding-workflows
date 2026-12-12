@@ -116,6 +116,13 @@ PAT_BUDGET_WORKFLOWS = {
     "validation-improvements-intake.yml": "validation-improvements-intake",
     # Issue #9887: release-gate jobs print GH_PAT_BUDGET too.
     "test-and-mark-stable.yml": "test-and-mark-stable",
+    # Issue #11106: the triage and failure-heal report jobs consumer repos run.
+    "check_failure_triage.yml": "check_failure_triage",
+    "internal-check-failure-triage.yml": "check_failure_triage",
+    "ai-check-failure-triage.yml": "check_failure_triage",
+    "workflow_failure_heal.yml": "workflow_failure_heal",
+    "internal-workflow-failure-heal.yml": "workflow_failure_heal",
+    "ai-workflow-failure-heal.yml": "workflow_failure_heal",
 }
 PAT_BUDGET_LINE = re.compile(
     r"^(?:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) )?"
@@ -124,7 +131,10 @@ PAT_BUDGET_LINE = re.compile(
     # Issue #9887: optional per-job gh call counter keys appended after
     # used_in_job=. Groups 1-4 keep their indices, so older lines parse as before.
     r"(?: calls_in_job=([0-9]+|unknown) paginated_in_job=([0-9]+|unknown) "
-    r"calls_by_token=((?:[a-z_]+:[0-9]+)(?:,[a-z_]+:[0-9]+)*|unknown))?$"
+    r"calls_by_token=((?:[a-z_]+:[0-9]+)(?:,[a-z_]+:[0-9]+)*|unknown)"
+    # Issue #11106: optional paginated_pages= (pages fetched by paginated
+    # calls) after calls_by_token=; groups 1-7 keep their indices.
+    r"(?: paginated_pages=([0-9]+|unknown))?)?$"
 )
 PAT_BUDGET_TOP_CONSUMERS_LIMIT = 20
 PAT_BUDGET_MAX_RUN_ARCHIVES = 1500
@@ -2482,8 +2492,8 @@ def build_pat_budget_report(
     ]
     eligible.sort(key=lambda run: (_to_int(run.get("run_id"), 0), _to_int(run.get("run_attempt"), 1)))
     totals: dict[tuple[str, str, str], list[int]] = defaultdict(lambda: [0, 0])
-    # (workflow, job) -> [calls, paginated, pat, github_token, other, jobs]
-    call_totals: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0])
+    # (workflow, job) -> [calls, paginated, pat, github_token, other, jobs, pages]
+    call_totals: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0, 0])
     without_calls = 0
     missing = 0
     unmeasured = 0
@@ -2501,7 +2511,7 @@ def build_pat_budget_report(
             )
             # Read only budget lines, not arbitrary raw workflow output into the report.
             with zipfile.ZipFile(io.BytesIO(archive)) as log_zip:
-                measured: dict[str, tuple[datetime, int | None, bool, int | None, int, dict[str, int]]] = {}
+                measured: dict[str, tuple[datetime, int | None, bool, int | None, int, dict[str, int], int]] = {}
                 for member in log_zip.infolist():
                     if member.is_dir() or member.file_size > 64 * 1024 * 1024:
                         continue
@@ -2524,10 +2534,13 @@ def build_pat_budget_report(
                                 for token_part in match.group(7).split(","):
                                     token_name, token_count = token_part.split(":", 1)
                                     by_token[token_name] = by_token.get(token_name, 0) + int(token_count)
-                            measured[match.group(3)] = (end_time, amount, timestamp is None, calls, paginated, by_token)
+                            # Issue #11106: a line without paginated_pages= (older
+                            # shim) counts one page per paginated call (lower bound).
+                            pages = int(match.group(8)) if match.group(8) not in (None, "unknown") else paginated
+                            measured[match.group(3)] = (end_time, amount, timestamp is None, calls, paginated, by_token, pages)
                 if not measured:
                     unmeasured += 1
-                for job, (end_time, amount, used_fallback, calls, paginated, by_token) in measured.items():
+                for job, (end_time, amount, used_fallback, calls, paginated, by_token, pages) in measured.items():
                     if calls is None:
                         without_calls += 1
                     else:
@@ -2540,6 +2553,7 @@ def build_pat_budget_report(
                             count for name, count in by_token.items() if name not in ("pat", "github_token")
                         )
                         call_entry[5] += 1
+                        call_entry[6] += pages
                     if amount is None:
                         unknown += 1
                         continue
@@ -2579,20 +2593,21 @@ def build_pat_budget_report(
         "",
         f"### Top consumers by calls_in_job (UTC {day:%Y-%m-%d})",
         "",
-        "Each job's own gh invocations; a --paginate call counts once (see Paginated).",
+        "Each job's own gh invocations; a --paginate call counts once (see Paginated). "
+        "Pages counts every page those calls fetched (lower bound for older lines).",
         f"Coverage: {without_calls} job-end lines without calls_in_job.",
         "",
-        "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs |",
-        "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages |",
+        "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     ranked_consumers = sorted(call_totals.items(), key=lambda item: (-item[1][0], item[0][0], item[0][1]))
     for rank, ((workflow, job), values) in enumerate(ranked_consumers[:PAT_BUDGET_TOP_CONSUMERS_LIMIT], start=1):
-        calls, paginated, pat_calls, token_calls, other_calls, job_count = values
+        calls, paginated, pat_calls, token_calls, other_calls, job_count, page_count = values
         lines.append(
-            f"| {rank} | {workflow} / {job} | {calls} | {paginated} | {pat_calls} | {token_calls} | {other_calls} | {job_count} |"
+            f"| {rank} | {workflow} / {job} | {calls} | {paginated} | {pat_calls} | {token_calls} | {other_calls} | {job_count} | {page_count} |"
         )
     if not call_totals:
-        lines.append("| No jobs reported calls_in_job | | | | | | | |")
+        lines.append("| No jobs reported calls_in_job | | | | | | | | |")
     return "\n".join(lines) + "\n"
 
 
@@ -2823,7 +2838,7 @@ def main(argv: list[str] | None = None) -> int:
             if pat_budget_day_utc is not None:
                 # The unfiltered created search can hit GitHub's 1,000-run
                 # ceiling in a day. Split the two-day window by day and query
-                # only the PAT_BUDGET_WORKFLOWS paths (ten); dedupe boundaries.
+                # only the PAT_BUDGET_WORKFLOWS paths; dedupe boundaries.
                 budget_window_edges = (effective_since, pat_budget_day_utc, pat_budget_day_utc + timedelta(days=1))
                 budget_runs_by_id: dict[int, dict[str, Any]] = {}
                 budget_listing_successes = 0
@@ -2836,6 +2851,14 @@ def main(argv: list[str] | None = None) -> int:
                                 max_pages=args.max_pages, max_runs=args.max_runs, token=token,
                             )
                         except Exception as exc:  # noqa: BLE001
+                            if "(HTTP 404)" in str(exc):
+                                # Issue #11106: a workflow file this repository
+                                # does not have (the ai-* consumer wrappers in
+                                # the source repo, the internal-* ones in a
+                                # consumer) has no runs; not an incomplete
+                                # listing. It is not a success either, so a repo
+                                # where every listing 404s still fails below.
+                                continue
                             pat_budget_listing_incomplete = True
                             budget_repo_incomplete = True
                             errors.append({"repository": repo, "scope": "runs", "message": str(exc)})
