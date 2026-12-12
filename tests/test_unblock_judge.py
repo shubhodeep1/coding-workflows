@@ -2240,6 +2240,9 @@ def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${BASH_REMATCH[1]}" --jq \'(.title // "") | .[0:400]\'',
 		# #10383: the fix-up head's branch protection.
 		'gh_retry gh api "repos/${REPOSITORY}/branches/${head_uri}" --jq \'.protected\'',
+		# #10796: the watchdog-stall re-check's item and PR-head reads.
+		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_watchdog_recheck.json"',
+		'gh_retry gh api "repos/${REPOSITORY}/pulls/${ITEM}" --jq \'.head.sha // ""\'',
 		# #11007: the heal release wait's events, only with a pending marker and no wait label.
 		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s \'add // []\'',
 	)
@@ -9204,6 +9207,179 @@ def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
 def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
 	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
 	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow
+
+
+# --- issue #10796: the `watchdog-stall` stop for label-less items the pipeline watchdog routed ---
+
+def _load_10796(name: str, path: str):
+	spec = importlib.util.spec_from_file_location(name, ROOT / path)
+	module = importlib.util.module_from_spec(spec)
+	sys.modules[name] = module
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_watchdog_stall_stop_applies_only_without_a_block_label() -> None:
+	ledger = _load_10796("unblock_ledger_10796", "scripts/unblock_ledger.py")
+	assert "watchdog-stall" in ledger.STOP_IDS
+	assert ledger.stop_for_labels([], False, True) == "watchdog-stall"
+	assert ledger.stop_for_labels(["ai:blocked"], False, True) == "blocked"
+	with pytest.raises(ledger.UsageError):
+		ledger.stop_for_labels([], False)
+	run = subprocess.run([sys.executable, str(ROOT / "scripts/unblock_ledger.py"), "stop", "--labels-json", "[]", "--watchdog-stall"],
+		capture_output=True, text=True, check=False)
+	assert run.returncode == 0 and json.loads(run.stdout) == {"stop": "watchdog-stall"}
+	# The verdict marker grammar accepts the new stop.
+	assert ledger.fingerprint("watchdog-stall", {}) and re.fullmatch(r"[0-9a-f]{12}", ledger.fingerprint("watchdog-stall", {}))
+
+
+def test_watchdog_stall_removes_no_label() -> None:
+	actions = _load_10796("unblock_actions_10796", "scripts/unblock_actions.py")
+	assert actions._stop_label("watchdog-stall") == ""
+	assert actions._stop_label("project-failed") == "" and actions._stop_label("blocked") == "ai:blocked"
+
+
+def _marker_status(tmp_path: Path, comments: list[dict], item: str, head: str = "", max_hours: str = "24") -> str:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	start = text.index("unblock_watchdog_marker_status()\n{")
+	func = text[start:text.index("\n}\n", start) + 3]
+	path = tmp_path / "comments.json"
+	path.write_text(json.dumps(comments), encoding="utf-8")
+	env = dict(os.environ, PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS=max_hours)
+	result = subprocess.run(["bash", "-c", func + f'\nunblock_watchdog_marker_status "{path}" "{item}" pipeline-bot "{head}"\n'],
+		env=env, capture_output=True, text=True, check=False)
+	return result.stdout.strip()
+
+
+def test_judge_trusts_only_a_fresh_pipeline_marker_bound_to_the_head(tmp_path: Path) -> None:
+	now = dt.datetime.now(dt.timezone.utc)
+	recent = (now - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	old = (now - dt.timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	head = "a" * 40
+	marker = f"Handed to the judge.\n<!-- ai:pipeline-watchdog-route:v1 item=7 kind=3 reason=required_check_missing fp=0123456789ab head={head} -->\n"
+	trusted = {"user": {"login": "pipeline-bot"}, "created_at": recent, "body": marker}
+	assert _marker_status(tmp_path, [trusted], "7", head) == "ok"
+	assert _marker_status(tmp_path, [trusted], "7", "b" * 40) == "wrong_head"
+	assert _marker_status(tmp_path, [dict(trusted, user={"login": "mallory"})], "7", head) == "untrusted"
+	assert _marker_status(tmp_path, [dict(trusted, created_at=old)], "7", head) == "stale"
+	assert _marker_status(tmp_path, [dict(trusted, body=marker + "quoted after")], "7", head) == "none"
+	assert _marker_status(tmp_path, [trusted], "8", head) == "none"
+	issue_marker = {"user": {"login": "pipeline-bot"}, "created_at": recent,
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=9 kind=2 reason=phase_budget_exceeded fp=0123456789ab -->"}
+	assert _marker_status(tmp_path, [issue_marker], "9") == "ok"
+
+
+def test_judge_substitutes_watchdog_stall_only_from_the_marker() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	not_blocked = main.index('outcome=skip reason=not_blocked"')
+	assert main.index('watchdog_marker_state="$(unblock_watchdog_marker_status') < not_blocked
+	assert 'stop --labels-json "$(cat "${RUNTIME_DIR}/labels.json")" --watchdog-stall)"' in main
+	assert 'outcome=watchdog_stop' in main and 'reason=watchdog_marker_${watchdog_marker_state}' in main
+	# The pre-action recheck keeps a watchdog item a watchdog item only while it has no block label.
+	recheck = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	assert "local -a recheck_watchdog_args=(--watchdog-stall)" in recheck
+	# The kill switch and dry-run stop the substitution from posted markers.
+	assert 'reason=watchdog_disabled' in main and '${PIPELINE_WATCHDOG_ENABLED:-true}' in main and '${PIPELINE_WATCHDOG_DRY_RUN:-false}' in main
+
+
+def test_watchdog_stall_issue_resumes_and_close_recheck_revalidates_the_marker() -> None:
+	actions = _load_10796("unblock_actions_10796b", "scripts/unblock_actions.py")
+	base = {"kind": "issue", "item": 5, "stop": "watchdog-stall", "labels": ["ai:validating"], "has_plan": True}
+	ctx = dict(base)
+	actions._existing_pr_route_ops = lambda ctx, text: []
+	ops = actions.reset_ops(ctx, "retry")
+	assert {"op": "comment", "issue": 5, "body": "/approved"} in ops
+	assert not any(op.get("op") == "remove_label" for op in ops)
+	assert actions.reset_ops(dict(base, has_plan=False), "retry") == [{"op": "comment", "issue": 5, "body": "/reclarify"}]
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	recheck = body.index('item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}"')
+	assert body.index("detail=stop_changed") < recheck < body.index("detail=watchdog_marker_")
+
+
+def test_watchdog_stall_issue_with_an_open_pr_is_routed_through_the_pr(monkeypatch: pytest.MonkeyPatch) -> None:
+	# A kind-2 issue (ai:validating) has an open implementation PR: `/approved`
+	# would do nothing there, so the reset goes to the PR's review instead.
+	monkeypatch.delenv("UNBLOCK_EXISTING_PR_ROUTING_ENABLED", raising=False)
+	actions = _load_10796("unblock_actions_10796c", "scripts/unblock_actions.py")
+	assert "watchdog-stall" in actions.EXISTING_PR_ROUTED_STOPS
+	ctx = {"kind": "issue", "item": 5, "stop": "watchdog-stall", "labels": ["ai:validating"], "has_plan": True, "implementation_pr": 42}
+	ops = actions.reset_ops(ctx, "retry")
+	assert {"op": "dispatch_review", "pr": 42} in ops
+	assert not any(op.get("body") == "/approved" for op in ops)
+	assert not any(op.get("op") == "remove_label" for op in ops)
+
+
+def test_watchdog_close_recheck_requires_the_kind2_phase_label() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	marker_check = body.index("detail=watchdog_marker_")
+	phase_check = body.index("detail=watchdog_phase_moved")
+	assert marker_check < phase_check
+	assert 'if [ "${recheck_marker_kind}" = "2" ]' in body and '"ai:validating"' in body[marker_check:phase_check]
+
+
+def test_implementation_pr_lookup_covers_watchdog_stall() -> None:
+	# The shell lookup must match unblock_actions.EXISTING_PR_ROUTED_STOPS, or a
+	# watchdog-stall issue with an open PR never gets `implementation_pr`.
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	start = text.index("unblock_resolve_implementation_pr()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	case_line = next(line for line in body.splitlines() if "needs-human|blocked|" in line)
+	actions = _load_10796("unblock_actions_10796d", "scripts/unblock_actions.py")
+	for stop in actions.EXISTING_PR_ROUTED_STOPS:
+		assert stop in case_line.split(")")[0].strip().split("|")
+
+
+def test_watchdog_kind2_recheck_compares_the_marker_phase_fingerprint() -> None:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	body = _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+	assert "printf '2|phase_budget_exceeded|%s' \"${recheck_label}\" | sha1sum | cut -c1-12" in body
+	assert 'read -r recheck_marker_kind recheck_marker_fp _ <<< "${recheck_ref}"' in body
+
+
+def test_watchdog_stall_recheck_runs_for_every_verdict() -> None:
+	# #10796: a retry verdict on a watchdog-stall item gets the same fresh
+	# marker / head / phase recheck as a close before any action runs.
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	main = text[text.index("unblock_main()\n{"):]
+	call = 'if [ "${watchdog_stall_substituted}" = "true" ] && ! unblock_watchdog_stall_recheck; then'
+	# Before the first side effect: the `wait` hold, the reissue guard and the round marker.
+	assert main.index(call) < main.index('if [ "${verdict_name}" = "wait" ]; then')
+	assert main.index(call) < main.index('if [ "${verdict_name}" = "reissue" ]')
+	assert main.index(call) < main.index('marker_line="$(unblock_py')
+	# The recheck is bound to the marker the verdict was based on.
+	assert 'watchdog_marker_ref="$(unblock_watchdog_marker_ref "${RUNTIME_DIR}/item_comments.json"' in main
+	assert "detail=watchdog_marker_changed" in _judge_function_10796(text, "unblock_watchdog_stall_recheck")
+
+
+def _judge_function_10796(text: str, name: str) -> str:
+	start = text.index(f"{name}()\n{{")
+	return text[start:text.index("\n}\n", start)]
+
+
+def _marker_ref(tmp_path: Path, comments: list[dict], item: str) -> str:
+	text = (ROOT / "scripts/unblock_judge.sh").read_text(encoding="utf-8")
+	func = _judge_function_10796(text, "unblock_watchdog_marker_ref") + "\n}\n"
+	path = tmp_path / "ref_comments.json"
+	path.write_text(json.dumps(comments), encoding="utf-8")
+	result = subprocess.run(["bash", "-c", func + f'\nunblock_watchdog_marker_ref "{path}" "{item}" pipeline-bot\n'],
+		capture_output=True, text=True, check=False)
+	return result.stdout.rstrip("\n")
+
+
+def test_watchdog_marker_ref_names_the_newest_trusted_marker(tmp_path: Path) -> None:
+	head = "a" * 40
+	older = {"user": {"login": "pipeline-bot"}, "created_at": "2026-12-07T01:00:00Z",
+		"body": f"x\n<!-- ai:pipeline-watchdog-route:v1 item=7 kind=3 reason=required_check_missing fp=0123456789ab head={head} -->"}
+	newer = {"user": {"login": "pipeline-bot"}, "created_at": "2026-12-07T02:00:00Z",
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=7 kind=2 reason=phase_budget_exceeded fp=bbbbbbbbbbbb -->"}
+	forged = {"user": {"login": "mallory"}, "created_at": "2026-12-07T03:00:00Z",
+		"body": "<!-- ai:pipeline-watchdog-route:v1 item=7 kind=4 reason=x fp=cccccccccccc -->"}
+	assert _marker_ref(tmp_path, [older], "7") == f"3 0123456789ab {head}"
+	assert _marker_ref(tmp_path, [older, newer, forged], "7") == "2 bbbbbbbbbbbb "
+	assert _marker_ref(tmp_path, [older], "8") == ""
 
 
 # --- #10881: a pull request that delivers the item closes it ------------------

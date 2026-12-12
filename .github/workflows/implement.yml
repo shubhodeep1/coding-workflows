@@ -20,6 +20,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
   PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
   # Plan-granted .github/ai/<file> writes (issue #9920, plan Phase 5 / R3): default on;
@@ -1760,6 +1762,22 @@ jobs:
             _staged_support_installed_paths+=("scripts/${f}")
           done
 
+          # Optional: approval hold preflight body (issue #10930). Fail-open:
+          # without it the step logs skipped helper_unavailable.
+          for f in implement_approval_hold_preflight.sh; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional approval hold preflight ${f} is unavailable on ${SCRIPT_REF}; the preflight fails open this run."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+            _staged_support_installed_paths+=("scripts/${f}")
+          done
+
           # Attempt-journal, done-check and evidence-pack helpers (issues #8428
           # P1 and #8427 P2/P4): optional, so a support ref without them never
           # fails implementation while the PERSIST_* switches are off. They are
@@ -1776,6 +1794,23 @@ jobs:
             fi
             install -m 0755 "${src}" "scripts/${f}"
             _fetched_scripts+=("${f}")
+            _staged_support_installed_paths+=("scripts/${f}")
+          done
+
+          # Agent web egress list helper (Refs #10805, plan P1): optional, so a
+          # support ref without it never fails this step; no launcher uses it yet.
+          for f in web_egress_config.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional web egress helper ${f} unavailable on ${SCRIPT_REF}; agent web egress stays off."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+            # Staged-support ledger: the commit step restores the branch copy (self-repo).
             _staged_support_installed_paths+=("scripts/${f}")
           done
 
@@ -2746,6 +2781,37 @@ jobs:
             echo "RESTORE_AWAITING_APPROVAL_ON_SKIP=true" >> "$GITHUB_ENV"
             exit 0
           fi
+
+      - name: Approval automation-path hold preflight
+        # Issue #10930 (incident #10910): a hand /approved after plan.yml's
+        # `ai:automation-path-plan-hold:v1` marker used to run the whole agent
+        # turn before the commit-time automation-path guard refused. This step
+        # makes the same decision first, with the guard's own
+        # --check-automation-paths and the grant file "Fetch issue metadata"
+        # wrote, so a still-ungranted held path stops the run before the agent
+        # (comment + back to ai:awaiting-approval, no ai:scope-blocked). It can
+        # only refuse earlier: it never writes a grant, and every error fails
+        # open to today's flow, where the commit guard still decides. It reads
+        # only the comments file and grant file this job already has (no new
+        # API read). After the claim (one comment per /approved) and before
+        # the bulk-delete override (a refused run spends no override marker).
+        # IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED=false turns it off.
+        if: env.SKIP_IMPLEMENT != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED: ${{ vars.IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED || 'true' }}
+        run: |
+          # Body: scripts/implement_approval_hold_preflight.sh, run with a plain
+          # bash call from the trusted pre-editor copy so it stays out of the
+          # implement.yml size guard. Missing or symlinked copy: fail open.
+          hold_preflight_script="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/implement_approval_hold_preflight.sh"
+          if [ -z "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" ] || [ ! -f "${hold_preflight_script}" ] || [ -L "${hold_preflight_script}" ]; then
+            echo "IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=skipped issue=$(printf '%s' "${ISSUE_NUMBER:-}" | tr -cd '0-9') reason=helper_unavailable paths=0"
+            exit 0
+          fi
+          bash "${hold_preflight_script}"
 
       - name: Unblock judge bulk-delete override
         # Q12 of docs/plans/replace-claude-sessions-with-cli-engine-plan.md:
@@ -5704,6 +5770,11 @@ jobs:
              [[ "${CODEX_FAILURE_LOG_DIR}" =~ ^${RUNNER_TEMP:-/tmp}/codex-implement-failure-logs$ ]]; then
             rm -rf "${CODEX_FAILURE_LOG_DIR}"
           fi
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
 
   heal-report:
     # Workflow failure heal (README "Workflow Failure Heal"): report a failed

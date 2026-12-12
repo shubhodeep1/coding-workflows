@@ -625,6 +625,14 @@ jobs:
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
       PHASE_TIMEOUT: ${{ inputs.phase_timeout || 30 }}
       PLAN_PHASE_TIMEOUT: ${{ inputs.plan_timeout || inputs.phase_timeout || 60 }}
+      # Issue #10924: time a watched run waits for a hosted runner does not
+      # count against these phases' budgets, up to these caps (minutes; the
+      # scripts default to the same values, 0 turns a cap's extension off).
+      E2E_CLARIFY_MAX_RUNNER_WAIT_MINUTES: "60"
+      E2E_PLAN_MAX_RUNNER_WAIT_MINUTES: "60"
+      E2E_IMPLEMENT_MAX_RUNNER_WAIT_MINUTES: "60"
+      E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES: "120"
+      E2E_ORCHESTRATE_MAX_RUNNER_WAIT_MINUTES: "60"
       REVIEW_TIMEOUT: ${{ inputs.review_timeout || inputs.phase_timeout || 60 }}
       # Per-step wall-clock cap (minutes) for the review run's currently
       # in-progress step. For normal workflow_dispatch runs this comes from
@@ -803,7 +811,9 @@ jobs:
           set -euo pipefail
           # Phase 4 (#8004) and Phase 4b cap their deadline extensions
           # against the job's start, so the serial budget below still holds.
-          echo "E2E_JOB_STARTED_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          # Kept in a local too: GITHUB_ENV is not visible in this step (#11080).
+          E2E_JOB_STARTED_LOCAL_EPOCH=$(date +%s)
+          echo "E2E_JOB_STARTED_EPOCH=${E2E_JOB_STARTED_LOCAL_EPOCH}" >> "$GITHUB_ENV"
           if [ -z "${GH_TOKEN}" ]; then
             echo "::error::GH_PAT secret is required for E2E tests (GITHUB_TOKEN cannot trigger downstream workflows)"
             exit 1
@@ -858,6 +868,31 @@ jobs:
             echo "::error::Budget = 2*phase(${PHASE_TIMEOUT}) + plan(${PLAN_PHASE_TIMEOUT}) + max(review=${REVIEW_TIMEOUT}, min(review-step=${REVIEW_STEP_TIMEOUT}, cap=90) + handoff=${REVIEW_PHASE_HANDOFF_BUDGET_MINUTES}) + editor-retry(${EDITOR_RETRY_BUDGET_MINUTES}) + phase-6(${PHASE_TIMEOUT}) + phase-7(${PHASE7_WAIT_BUDGET_MINUTES}) + finalization(${E2E_FINALIZATION_RESERVE_MINUTES}) + prepush-gate-extra(${PREPUSH_GATE_EXTRA_BUDGET_MINUTES})."
             exit 1
           fi
+          # BEGIN e2e wait deadlines (#11080)
+          # Latest end time of the Phase 1, 2 and 3b waits: each leaves the
+          # serial budget of every later phase plus the finalization reserve,
+          # so a slow wait fails by name instead of the job hitting
+          # timeout-minutes. The check above keeps every value positive.
+          E2E_IMPLEMENT_WAIT_BUDGET_MINUTES=$((PHASE_TIMEOUT + PREPUSH_GATE_EXTRA_BUDGET_MINUTES))
+          E2E_AFTER_IMPLEMENT_BUDGET_MINUTES=$((REVIEW_EFFECTIVE_BUDGET_MINUTES + EDITOR_RETRY_BUDGET_MINUTES + PHASE_TIMEOUT + PHASE7_WAIT_BUDGET_MINUTES + E2E_FINALIZATION_RESERVE_MINUTES))
+          E2E_IMPLEMENT_DEADLINE_MINUTES=$((E2E_JOB_TIMEOUT_MINUTES - E2E_AFTER_IMPLEMENT_BUDGET_MINUTES))
+          E2E_PLAN_DEADLINE_MINUTES=$((E2E_IMPLEMENT_DEADLINE_MINUTES - E2E_IMPLEMENT_WAIT_BUDGET_MINUTES))
+          E2E_CLARIFY_DEADLINE_MINUTES=$((E2E_PLAN_DEADLINE_MINUTES - PLAN_PHASE_TIMEOUT))
+          {
+            echo "E2E_CLARIFY_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_CLARIFY_DEADLINE_MINUTES * 60))"
+            echo "E2E_PLAN_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_PLAN_DEADLINE_MINUTES * 60))"
+            echo "E2E_IMPLEMENT_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_IMPLEMENT_DEADLINE_MINUTES * 60))"
+          } >> "$GITHUB_ENV"
+          echo "E2E phase deadlines (minutes after start): clarify=${E2E_CLARIFY_DEADLINE_MINUTES} plan=${E2E_PLAN_DEADLINE_MINUTES} implement=${E2E_IMPLEMENT_DEADLINE_MINUTES}"
+          # END e2e wait deadlines (#11080)
+          # Issue #10924: job time each runner-wait extension must leave for
+          # its own phase and every later one (e2e_runner_wait_init).
+          {
+            echo "E2E_RESERVE_FROM_CLARIFY_MINUTES=${E2E_SERIAL_BUDGET_MINUTES}"
+            echo "E2E_RESERVE_FROM_PLAN_MINUTES=$(( E2E_SERIAL_BUDGET_MINUTES - PHASE_TIMEOUT ))"
+            echo "E2E_RESERVE_FROM_IMPLEMENT_MINUTES=$(( E2E_SERIAL_BUDGET_MINUTES - PHASE_TIMEOUT - PLAN_PHASE_TIMEOUT ))"
+            echo "E2E_RESERVE_FROM_ORCHESTRATE_MINUTES=$(( PHASE_TIMEOUT + PHASE7_WAIT_BUDGET_MINUTES + E2E_FINALIZATION_RESERVE_MINUTES ))"
+          } >> "${GITHUB_ENV:-/dev/null}"
           echo "Target repo: ${TEST_REPO}"
           echo "Phase timeout: ${PHASE_TIMEOUT} minutes"
           echo "Review workflow file: ${REVIEW_WORKFLOW_FILE}"
@@ -1026,6 +1061,10 @@ jobs:
           fi
 
           . ./scripts/comprehensive_test_and_release_gh_api.sh
+          # Issue #10924: runner-wait cap and job ceiling for this phase.
+          if declare -F e2e_runner_wait_init >/dev/null; then
+            e2e_runner_wait_init clarify "${E2E_CLARIFY_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_CLARIFY_MINUTES:-}"
+          fi
 
           # Robust workflow run-ID capture — retries on empty results to ride out
           # the brief race window where the matching run isn't yet indexed by the
@@ -1096,20 +1135,76 @@ jobs:
           # its own 3 tries and one comment cannot use up another's.
           declare -A CLARIFY_FAILURE_LOOKUP_MISSES=()
 
+          # Job-deadline ceiling (#11080): E2E_CLARIFY_DEADLINE_EPOCH comes from
+          # Validate prerequisites; missing or not a number leaves it off.
+          CLARIFY_WAIT_STARTED_EPOCH=$(date +%s)
+          CLARIFY_WAIT_DEADLINE_EPOCH=""
+          if [[ "${E2E_CLARIFY_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then
+            CLARIFY_WAIT_DEADLINE_EPOCH="${E2E_CLARIFY_DEADLINE_EPOCH}"
+            echo "E2E_PHASE_DEADLINE phase=clarify outcome=armed deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} remaining_seconds=$((CLARIFY_WAIT_DEADLINE_EPOCH - CLARIFY_WAIT_STARTED_EPOCH))"
+          fi
+          clarify_wait_deadline_reached_exit() {
+            [ -n "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
+            local clarify_deadline_now clarify_deadline_run_id clarify_deadline_note clarify_deadline_missing_note
+            clarify_deadline_now=$(date +%s)
+            [ "$clarify_deadline_now" -ge "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
+            # No retrying run lookup when this poll's label read failed
+            # (gh_api_safe gave up, e.g. on a rate limit): it would delay the
+            # timeout and add calls on the throttled token. The flag is set
+            # in this shell; RATE_LIMIT_BACKOFF only changes in the reads'
+            # $(...) subshells. A run this poll already looked up is reused.
+            clarify_deadline_run_id=""
+            clarify_deadline_missing_note=" (Clarify run lookup skipped: a GitHub API read failed on this poll)"
+            # A lookup this poll already made is reused even when it found
+            # nothing, so it is never repeated (#11080 review).
+            if [ "${CLARIFY_LATEST_RUN_LOOKED_UP:-0}" -eq 1 ]; then
+              clarify_deadline_run_id="${CLARIFY_LATEST_RUN_ID:-}"
+              clarify_deadline_missing_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
+            # CLARIFY_POLL_READ_FAILED does the same for this poll's comments
+            # reads, which can fail after a successful label read.
+            elif [ "${CLARIFY_LABELS_READ_FAILED:-0}" -eq 0 ] && [ "${CLARIFY_POLL_READ_FAILED:-0}" -eq 0 ]; then
+              clarify_deadline_run_id=$(capture_run_id "Clarif")
+              clarify_deadline_missing_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
+            fi
+            if [[ "$clarify_deadline_run_id" =~ ^[0-9]+$ ]]; then
+              clarify_deadline_note=" (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${clarify_deadline_run_id})"
+            else
+              clarify_deadline_run_id="unknown"
+              clarify_deadline_note="$clarify_deadline_missing_note"
+            fi
+            echo "::error::Clarify wait reached its job-deadline ceiling after $(( (clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH) / 60 )) minutes; the later phases' budgets would not fit in the remaining job time${clarify_deadline_note}"
+            echo "E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=$((clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH)) deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} run=${clarify_deadline_run_id}"
+            echo "status=timeout" >> "$GITHUB_OUTPUT"
+            echo "deadline_reached=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          }
+
           while true; do
             NOW=$(date +%s)
             IDLE=$((NOW - LAST_ACTIVITY))
 
+            # Same LABELS value as the former `|| echo ""`, plus a read-failed
+            # flag for the deadline exit (#11080).
+            CLARIFY_LABELS_READ_FAILED=0
+            CLARIFY_LATEST_RUN_LOOKED_UP=0
             LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")' || echo "")
+              --jq '[.labels[].name] | join(",")') || CLARIFY_LABELS_READ_FAILED=1
+            # A failed label read shows no status this poll, so a reached
+            # deadline ends the wait before the retrying reads below.
+            if [ "$CLARIFY_LABELS_READ_FAILED" -eq 1 ]; then
+              clarify_wait_deadline_reached_exit
+            fi
 
             # If rate-limited, skip this cycle (don't corrupt state)
             if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then
+              clarify_wait_deadline_reached_exit
               continue
             fi
 
+            # Same values as before; a failed read also sets CLARIFY_POLL_READ_FAILED.
+            CLARIFY_POLL_READ_FAILED=0
             COMMENT_COUNT=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments" \
-              --jq 'length' || echo "0")
+              --jq 'length' || { echo "0"; exit 1; }) || CLARIFY_POLL_READ_FAILED=1
 
             CUR_STATE="labels=${LABELS};comments=${COMMENT_COUNT}"
 
@@ -1143,7 +1238,7 @@ jobs:
             # Check for failure: look for error comments from bot. The list is
             # oldest first, so read 100 to see clarify's own failure comment and
             # take the last (newest) bot comment (#9223).
-            CLARIFY_COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" || echo "")
+            CLARIFY_COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" || { echo ""; exit 1; }) || CLARIFY_POLL_READ_FAILED=1
             LAST_BOT_COMMENT=$(printf '%s' "$CLARIFY_COMMENTS_JSON" | jq -r '[.[]? | objects | select(.user.login? == "github-actions[bot]")] | .[-1].body // ""' 2>/dev/null || echo "")
             if echo "$LAST_BOT_COMMENT" | grep -qi "failed\|error\|clarification.*needed"; then
               if echo "$LAST_BOT_COMMENT" | grep -qi "clarification.*needed\|NEEDS_CLARIFICATION"; then
@@ -1192,7 +1287,28 @@ jobs:
               echo "  ⚠ Clarify failure comment names run ${CLARIFY_COMMENT_RUN_ID}; newer Clarify run ${CLARIFY_LATEST_RUN_ID} exists — still waiting"
             done
 
+            # Checked after the success, capacity, clarification-needed and
+            # failure exits, so a status first seen on the deadline's poll
+            # keeps its own value (#11080).
+            clarify_wait_deadline_reached_exit
+
             # Inactivity timeout
+            # Issue #10924: a watched run waiting for a hosted runner is not
+            # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
+            # throttled to one probe per 60 s while idle). On the runner-wait cap the
+            # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
+            if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
+              CLARIFY_RW_RUN_ID=$(capture_run_id "Clarif")
+              E2E_RW_PROBE_RC=0
+              e2e_runner_wait_probe "$NOW" "${CLARIFY_RW_RUN_ID}" || E2E_RW_PROBE_RC=$?
+              if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
+                LAST_ACTIVITY=$NOW
+                IDLE=0
+              elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
+                e2e_runner_wait_finish clarify "${CLARIFY_RW_RUN_ID}" runner_wait_cap
+                exit 0
+              fi
+            fi
             if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]; then
               CLARIFY_STALL_RUN_ID=$(capture_run_id "Clarif")
               # At most one run URL: the cancelled run only when no newest run is found.
@@ -1214,6 +1330,18 @@ jobs:
             echo "  ... idle ${IDLE}s (timeout in ~${REMAINING}m) — labels: ${LABELS:-none}"
             sleep "$POLL_INTERVAL"
           done
+
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e clarify run got no runner"
+        if: steps.wait-clarify.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait-clarify.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Clarify run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a clarify failure)"
+          exit 1
 
       # Soft-error analyser Claude pool (Refs #10483). Both steps fail open:
       # without id-token, a broker grant or a usable account, `available` is
@@ -1274,6 +1402,18 @@ jobs:
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
 
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e plan run got no runner"
+        if: steps.wait-plan.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait-plan.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Plan run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a plan failure)"
+          exit 1
+
       # Per-phase soft-error analysis: plan
       - name: "Phase 2b: Soft-error analyser (plan)"
         if: always() && steps.wait-plan.outputs.run_id != ''
@@ -1325,6 +1465,18 @@ jobs:
             exit 1
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
+
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e implement run got no runner"
+        if: steps.wait-implement.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait-implement.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Implement run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a implement failure)"
+          exit 1
 
       # ── Phase 3c: Inject editor "bait" commit ──────────────────
       # Forces the review/autofix pipeline to exercise the editor's
@@ -1441,6 +1593,18 @@ jobs:
             exit 1
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
+
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e review run got no runner"
+        if: steps.wait-review.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait-review.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Review run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a review failure)"
+          exit 1
 
       # ── Phase 4d: Review-timeout run inventory (#9418) ──
       # Release run 43283656910 timed out in Phase 4 while review runs
@@ -1772,6 +1936,18 @@ jobs:
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
 
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: e2e orchestrate run got no runner"
+        if: steps.review-blocked-sim.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.review-blocked-sim.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Orchestrate-poll run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a orchestrate failure)"
+          exit 1
+
       # ── Deep verification: inspect every step in every workflow run ─
       - name: "Deep verify: inspect all workflow run steps"
         id: deep-verify
@@ -1787,6 +1963,32 @@ jobs:
             exit 1
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
+          # Issue #11078: one ::error:: line per deep-verify failure, so a truncated log still names it. Builtins only.
+          dv_diag_field() { local s="${2//$'\r'/}"; s="${s//$'\n'/}"; s="${s//"%"/%25}"; s="${s//::/:%3A}"; s="${s:0:200}"; printf -v "$1" '%s' "${s:--}"; }
+          if [ "${DEEP_PASS:-true}" != "true" ]; then
+            # Entries are joined by a literal `\n  - ` and step names are jq @tsv-escaped (\\ \t \r \n).
+            # Split on the raw separator first, then decode each entry with `%b` (like the script's
+            # `echo -e`), so a line feed inside a step name stays in its entry and dv_diag_field strips it.
+            # `\\` is shielded as \x1e during the split so an escaped backslash is never read as a separator.
+            dv_diag_list="${FAILED_STEPS//'\\'/$'\x1e'}"
+            dv_diag_list="${dv_diag_list//'\n  - '/$'\x1f'}"$'\x1f'
+            while IFS= read -r -d $'\x1f' dv_diag_e; do
+              printf -v dv_diag_e '%b' "${dv_diag_e//$'\x1e'/'\\'}"
+              dv_diag_e="${dv_diag_e#  - }"
+              [ -n "${dv_diag_e}" ] || continue
+              dv_diag_step=-
+              case "${dv_diag_e}" in
+                *" → "*) dv_diag_r=step_failed; dv_diag_phase="${dv_diag_e%%" → "*}"; dv_diag_step="${dv_diag_e#*" → "}" ;;
+                *": run ID not found"*) dv_diag_r=run_id_missing; dv_diag_phase="${dv_diag_e%%": "*}" ;;
+                *": jobs listing unavailable"*) dv_diag_r=listing_unavailable; dv_diag_phase="${dv_diag_e%%": "*}" ;;
+                *": no steps found in run"*) dv_diag_r=no_steps; dv_diag_phase="${dv_diag_e%%": "*}" ;;
+                *) dv_diag_r=unclassified; dv_diag_phase=-; dv_diag_step="${dv_diag_e}" ;;
+              esac
+              dv_diag_field dv_diag_p "${dv_diag_phase}"
+              dv_diag_field dv_diag_s "${dv_diag_step}"
+              printf '::error::DEEP_VERIFY_FAILED phase=%s step=%s reason=%s\n' "${dv_diag_p}" "${dv_diag_s}" "${dv_diag_r}"
+            done <<< "${dv_diag_list}"
+          fi
 
       # Per-phase soft-error analysis: orchestrate-poll (RBSIM)
       - name: "Phase 6b: Soft-error analyser (orchestrate-poll)"
@@ -1868,6 +2070,8 @@ jobs:
         id: verify
         if: always()
         env:
+          # Issue #10924: set when a phase ended on its runner-wait cap.
+          E2E_RUNNER_WAIT_SEEN: ${{ steps.wait-clarify.outputs.runner_wait == 'true' || steps.wait-plan.outputs.runner_wait == 'true' || steps.wait-implement.outputs.runner_wait == 'true' || steps.wait-review.outputs.runner_wait == 'true' || steps.review-blocked-sim.outputs.runner_wait == 'true' }}
           ISSUE_NUMBER: ${{ steps.create-issue.outputs.issue_number }}
           PR_NUMBER: ${{ steps.wait-implement.outputs.pr_number }}
         run: |
@@ -2032,6 +2236,14 @@ jobs:
           else
             echo "  SOME PHASES FAILED — blocking release"
             echo "passed=false" >> "$GITHUB_OUTPUT"
+            # Issue #10924: phases run in order, so after a runner-wait cap
+            # every phase not passed is the runner-wait phase or one after
+            # it. Its RUNNER_WAIT_ONLY: step already fails the job; failing
+            # here too would count the job as a real failure.
+            if [ "${E2E_RUNNER_WAIT_SEEN:-false}" = "true" ]; then
+              echo "::warning::A phase ended on its runner-wait cap; its RUNNER_WAIT_ONLY: step fails this job"
+              exit 0
+            fi
             exit 1
           fi
 
@@ -4156,13 +4368,22 @@ jobs:
     runs-on: ubuntu-26.04
     # Issue #10225: 30 + 20; in-step deadlines are 90 s + 1,500 s and one
     # read may wait out a rate-limit reset ((3 - 1) x 600 s).
+    # #11059 (on stable, 50 -> 65): up to 600 s credited rate-limit wait +
+    # 75 s confirmation + 60 s stretch for a sighting read past the current
+    # deadline; the credit is dropped whenever the #10910 helper moves the
+    # deadline, so it adds 735 s once to the budget below.
     # Refs #10483: + 12 for the two 3-minute soft-error Claude pool steps
     # and the Claude analyser call (300 s + 30 s kill-after): 50 -> 62.
     # Issue #10910: + 48 for the clarify runner wait the wait step no longer
     # counts against its 1,500 s (CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS, at
     # most 2,700 s, + 60 s poll slack): 90 s + 2,700 s + 1,500 s + 60 s +
     # (3 - 1) x 600 s + 12 min + setup margin, about 107 min: 62 -> 110.
-    timeout-minutes: 110
+    # Forward-merge of #11059: + 735 s (see above); 90 + 2,700 + 60 + 1,500
+    # + 735 + 1,200 + 720 + 360 s other steps = 7,365 s: 110 -> 125. The wait
+    # step caps the helper's started_at + 1,500 s at issue time + cap + 60 s
+    # + 1,500 s, so a job that starts during a read spanning the cap stays
+    # inside this sum.
+    timeout-minutes: 125
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -4250,10 +4471,7 @@ jobs:
           # as a real 0, so a nonzero exit clears the value. Write only digits to
           # GITHUB_OUTPUT; never echo the captured value (untrusted text).
           # A 0 written here after a failed read is not a real watermark, so
-          # pre_clarify_run_id_read_failed=1 tells the capture step to skip
-          # rather than match an older, unrelated clarify run. That skip
-          # applies only without scripts/test_and_mark_stable_clarify_negative_wait.sh;
-          # with it, the capture step matches by title and created window (#10910).
+          # pre_clarify_run_id_read_failed=1 marks it as unreadable.
           if ! [[ "${PRE_CLARIFY_RUN_ID}" =~ ^[0-9]+$ ]]; then
             echo "::warning::Could not read the latest clarify.yml run id (gh api failed or returned a non-numeric value); using 0"
             PRE_CLARIFY_RUN_ID=0
@@ -4278,40 +4496,33 @@ jobs:
         id: capture_clarify_run
         if: steps.create.outputs.issue_number != ''
         env:
-          PRE: ${{ steps.create.outputs.pre_clarify_run_id }}
-          PRE_READ_FAILED: ${{ steps.create.outputs.pre_clarify_run_id_read_failed }}
           CREATED_AFTER_EPOCH: ${{ steps.create.outputs.created_after_epoch }}
         run: |
           declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
-          # Issue #10910: the reusable clarify.yml has no runs of its own, so the
-          # run is looked up by title, event and created window
-          # (scripts/test_and_mark_stable_clarify_negative_wait.sh; a missing
-          # file captures nothing, fail open).
-          CNW_HELPER=0
-          if [ -f scripts/test_and_mark_stable_clarify_negative_wait.sh ] && source scripts/test_and_mark_stable_clarify_negative_wait.sh; then
-            CNW_HELPER=1
+          # Poll up to 90s for the clarify run started by the new issue.
+          # Fail-open: emits empty output when no run is observed; the
+          # analyser step below skips (its `if:` gates on non-empty output).
+          # #11059: clarify.yml is workflow_call-only, so its runs are filed
+          # under the caller; search the repository-wide listing by event,
+          # workflow path suffix and the issue title ([E2E titles are the
+          # run-name). #9797: only digits reach GITHUB_OUTPUT.
+          CAPTURE_ISSUE_TITLE="[E2E Clarify Negative Test] under-specified task (run ${GITHUB_RUN_ID})"
+          export CAPTURE_ISSUE_TITLE
+          if ! [[ "${CREATED_AFTER_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Could not capture clarify run id for negative-test issue: baseline run id unavailable (analyser will be skipped)"
+            exit 0
           fi
-          # Poll up to 90s for clarify.yml to register a new run id
-          # past the pre-create snapshot. Fail-open: emits empty
-          # output when no new run is observed; the analyser step
-          # below skips (its `if:` gates on non-empty output).
-          # #9797: digits only, so an error body never reaches the jq
-          # filter or GITHUB_OUTPUT; a failed poll read keeps polling.
-          # Without a readable baseline, `id > 0` would match an older,
-          # unrelated run, so skip (fail-open) instead of polling. The helper's
-          # title + created-window match needs no baseline (#10910): use 0.
-          if [ "${PRE_READ_FAILED:-}" = "1" ] || ! [[ "${PRE:-}" =~ ^[0-9]+$ ]]; then
-            if [ "${CNW_HELPER}" != "1" ]; then
-              echo "::warning::Could not capture clarify run id for negative-test issue: baseline run id unavailable (analyser will be skipped)"
-              exit 0
-            fi
-            PRE=0
+          CAPTURE_CREATED_AFTER="$(date -u -d "@$(( CREATED_AFTER_EPOCH - 1 ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || CAPTURE_CREATED_AFTER=""
+          if [ -z "${CAPTURE_CREATED_AFTER}" ]; then
+            echo "::warning::Could not capture clarify run id for negative-test issue: baseline run id unavailable (analyser will be skipped)"
+            exit 0
           fi
           DEADLINE=$(( $(date +%s) + 90 ))
           NEW_ID=""
-          while [ "${CNW_HELPER}" = "1" ] && [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-            NEW_ID=$(clarify_negative_find_run_id 2>/dev/null) || NEW_ID=""
+          while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
+            NEW_ID=$(gh_api_retry "repos/${TEST_REPO}/actions/runs?event=issues&per_page=100&created=>${CAPTURE_CREATED_AFTER}" \
+              --jq '[.workflow_runs[] | select(.event == "issues") | select(((.path // "") | sub("@.*$"; "")) | endswith("clarify.yml")) | select(.display_title == env.CAPTURE_ISSUE_TITLE) | select(.conclusion != "skipped")] | sort_by(.created_at) | last | .id // empty' 2>/dev/null) || NEW_ID=""
             [[ "${NEW_ID}" =~ ^[0-9]+$ ]] || NEW_ID=""
             [ -n "${NEW_ID}" ] && break
             sleep 5
@@ -4366,24 +4577,101 @@ jobs:
           # in-flight transient state machine.
           CLARIFY_FIRST_SEEN=0
           CLARIFY_PERSIST_REQUIRED_SECS=60
+          # #11059: a poll whose reads took >= CLARIFY_NEG_SLOW_POLL_SECS (a
+          # rate-limit reset wait) extends the deadline, up to
+          # CLARIFY_NEG_CREDIT_MAX_SECS in total. Past the deadline the loop
+          # keeps going only while a confirmation timer started before it is
+          # running. No new poll starts at or after CLARIFY_NEG_HARD_DEADLINE;
+          # a poll already running can overrun it by its own reads (one
+          # rate-limit reset wait at most, held by the job timeout). The 15 s
+          # margin is enough for any read time: a poll whose check falls
+          # short of the 60 s ended before FIRST_SEEN + 60 <= DEADLINE_NOW +
+          # 59, so the next poll starts 15 s later, before the ceiling.
+          # A sighting counts as "before the deadline" by the start time of
+          # the poll that made it (CLARIFY_NEG_*_SEEN_AT), because its reads
+          # can end past the deadline; the ceiling then stretches to
+          # FIRST_SEEN + the confirmation + 16 s (1 s over the sleep, for
+          # whole-second rounding), so it is extended by that one poll's
+          # read time at most. The stretch is capped at
+          # CLARIFY_NEG_STRETCH_MAX (hard deadline + CLARIFY_NEG_SLOW_POLL_SECS),
+          # so a label first seen at about CLARIFY_NEG_HARD_DEADLINE or later
+          # cannot be confirmed and the step fails. That covers a sighting
+          # read that sat in an uncredited 600 s rate-limit reset wait (credit
+          # used up); a shorter uncredited sighting read (up to about 75 s
+          # past the fully credited deadline) can still be confirmed.
+          CLARIFY_NEG_CREDIT_SECS=0
+          CLARIFY_NEG_CLARIFY_SEEN_AT=0
+          CLARIFY_NEG_PLANNING_SEEN_AT=0
+          CLARIFY_NEG_CREDIT_MAX_SECS=600
+          CLARIFY_NEG_SLOW_POLL_SECS=60
+          CLARIFY_NEG_CAPPED_QUEUED_SECS=""
           while :; do
-            if [ "$(date +%s)" -ge "${DEADLINE}" ]; then
-              [ "${CNW_HELPER}" = "1" ] || break
-              CNW_RC=0
-              clarify_negative_wait_extend || CNW_RC=$?
-              if [ "${CNW_RC}" = "3" ]; then
-                # Runner wait, not a clarify failure: the marked step below
-                # fails the job so the gate's runner-wait stop can tell.
-                echo "CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=${CNW_QUEUED_SECS} cap_secs=${CNW_MAX_RUNNER_WAIT}"
-                echo "runner_wait=true" >> "$GITHUB_OUTPUT"
-                echo "runner_wait_secs=${CNW_QUEUED_SECS}" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              [ "${CNW_RC}" = "0" ] || break
+            CLARIFY_NEG_HARD_DEADLINE=$(( DEADLINE + CLARIFY_NEG_CREDIT_MAX_SECS + CLARIFY_PERSIST_REQUIRED_SECS + 15 ))
+            CLARIFY_NEG_STRETCH_MAX=$(( CLARIFY_NEG_HARD_DEADLINE + CLARIFY_NEG_SLOW_POLL_SECS ))
+            CLARIFY_NEG_NOW=$(date +%s)
+            CLARIFY_NEG_CEILING_NOW=${CLARIFY_NEG_HARD_DEADLINE}
+            [ "${CLARIFY_FIRST_SEEN}" = "0" ] || [ $(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 16 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( CLARIFY_FIRST_SEEN + CLARIFY_PERSIST_REQUIRED_SECS + 16 ))
+            [ "${PLANNING_FIRST_SEEN}" = "0" ] || [ $(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 16 )) -le "${CLARIFY_NEG_CEILING_NOW}" ] || CLARIFY_NEG_CEILING_NOW=$(( PLANNING_FIRST_SEEN + PLANNING_PERSIST_REQUIRED_SECS + 16 ))
+            [ "${CLARIFY_NEG_CEILING_NOW}" -le "${CLARIFY_NEG_STRETCH_MAX}" ] || CLARIFY_NEG_CEILING_NOW=${CLARIFY_NEG_STRETCH_MAX}
+            if [ "${CLARIFY_NEG_NOW}" -ge "${CLARIFY_NEG_CEILING_NOW}" ]; then
+              # #10910: a slow poll can jump past the ceiling without ever
+              # reaching the deadline check below. With no confirmation
+              # pending, fall through so clarify_negative_wait_extend still
+              # decides (runner wait, started budget) before the step gives up.
+              [ "${CNW_HELPER}" = "1" ] && [ "${CLARIFY_FIRST_SEEN}" = "0" ] && [ "${PLANNING_FIRST_SEEN}" = "0" ] || break
             fi
+            CLARIFY_NEG_DEADLINE_NOW=$(( DEADLINE + CLARIFY_NEG_CREDIT_SECS ))
+            if [ "${CLARIFY_NEG_NOW}" -ge "${CLARIFY_NEG_DEADLINE_NOW}" ]; then
+              if { [ "${CLARIFY_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_CLARIFY_SEEN_AT}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; } \
+                || { [ "${PLANNING_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_PLANNING_SEEN_AT}" -lt "${CLARIFY_NEG_DEADLINE_NOW}" ]; }; then
+                :
+              else
+                [ "${CNW_HELPER}" = "1" ] || break
+                CNW_RC=0
+                clarify_negative_wait_extend || CNW_RC=$?
+                if [ "${CNW_RC}" = "3" ]; then
+                  # Runner wait, not a clarify failure: the marked step below
+                  # fails the job so the gate's runner-wait stop can tell.
+                  echo "CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=${CNW_QUEUED_SECS} cap_secs=${CNW_MAX_RUNNER_WAIT}"
+                  echo "runner_wait=true" >> "$GITHUB_OUTPUT"
+                  echo "runner_wait_secs=${CNW_QUEUED_SECS}" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+                [ "${CNW_RC}" = "0" ] || break
+                # The helper's own reads can wait out a rate-limit reset: take a
+                # fresh clock reading so the cap check below and this poll's
+                # credit are measured from after them.
+                CLARIFY_NEG_NOW=$(date +%s)
+                # A slow read that spans the runner-wait cap can return after the
+                # job started late; keep the started budget inside the window
+                # timeout-minutes holds (issue time + cap + 60 s + 1,500 s). A
+                # cut means the job queued past the cap, so a wait that then ends
+                # without a verdict is reported as a runner wait (see below).
+                if [[ "${CREATED_AFTER_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+                  CLARIFY_NEG_DEADLINE_CAP=$(( CREATED_AFTER_EPOCH + CNW_MAX_RUNNER_WAIT + 60 + CNW_BUDGET_SECS ))
+                  if [ "${DEADLINE}" -gt "${CLARIFY_NEG_DEADLINE_CAP}" ]; then
+                    CLARIFY_NEG_CAPPED_QUEUED_SECS=$(( DEADLINE - CNW_BUDGET_SECS - CREATED_AFTER_EPOCH ))
+                    DEADLINE=${CLARIFY_NEG_DEADLINE_CAP}
+                    echo "CLARIFY_NEGATIVE_WAIT outcome=started_budget_capped queued_secs=${CLARIFY_NEG_CAPPED_QUEUED_SECS} remaining_secs=$(( DEADLINE > CLARIFY_NEG_NOW ? DEADLINE - CLARIFY_NEG_NOW : 0 ))"
+                  fi
+                  [ "${CLARIFY_NEG_NOW}" -lt "${DEADLINE}" ] || break
+                fi
+                # The helper set a new DEADLINE (runner-wait step or
+                # started_at + 1500): credit earned against the old one must
+                # not extend it again (only later slow polls earn credit).
+                CLARIFY_NEG_CREDIT_SECS=0
+              fi
+            fi
+            # A failed label read (retries exhausted) leaves the confirmation
+            # timers as they are instead of treating the labels as gone.
+            CLARIFY_NEG_LABELS_OK=1
             LABELS=$(gh_api_retry "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")' 2>/dev/null) || LABELS=""
-            echo "  labels: ${LABELS:-none}"
+              --jq '[.labels[].name] | join(",")' 2>/dev/null) || { LABELS=""; CLARIFY_NEG_LABELS_OK=0; }
+            if [ "${CLARIFY_NEG_LABELS_OK}" = "1" ]; then
+              echo "  labels: ${LABELS:-none}"
+            else
+              echo "  label read failed; keeping the confirmation timers as they are"
+            fi
             # Definitively-terminal rejection labels — single observation
             # suffices. Anchored against the comma-separated label list
             # so they don't accidentally substring-match `ai:clarification`.
@@ -4400,6 +4688,17 @@ jobs:
               OUTCOME="rejected"
               break
             fi
+            # #11059: a poll whose reads took >= CLARIFY_NEG_SLOW_POLL_SECS
+            # (measured from CLARIFY_NEG_NOW, so after any helper reads) sat
+            # in a rate-limit reset wait; credit that time to the deadline,
+            # up to CLARIFY_NEG_CREDIT_MAX_SECS in total.
+            CLARIFY_NEG_ELAPSED=$(( $(date +%s) - CLARIFY_NEG_NOW ))
+            if [ "${CLARIFY_NEG_ELAPSED}" -ge "${CLARIFY_NEG_SLOW_POLL_SECS}" ] && [ "${CLARIFY_NEG_CREDIT_SECS}" -lt "${CLARIFY_NEG_CREDIT_MAX_SECS}" ]; then
+              CLARIFY_NEG_CREDIT_ADD=$(( CLARIFY_NEG_CREDIT_MAX_SECS - CLARIFY_NEG_CREDIT_SECS ))
+              [ "${CLARIFY_NEG_ELAPSED}" -ge "${CLARIFY_NEG_CREDIT_ADD}" ] || CLARIFY_NEG_CREDIT_ADD=${CLARIFY_NEG_ELAPSED}
+              CLARIFY_NEG_CREDIT_SECS=$(( CLARIFY_NEG_CREDIT_SECS + CLARIFY_NEG_CREDIT_ADD ))
+              echo "  poll reads took ${CLARIFY_NEG_ELAPSED}s: deadline extended by ${CLARIFY_NEG_CREDIT_ADD}s (credit ${CLARIFY_NEG_CREDIT_SECS}/${CLARIFY_NEG_CREDIT_MAX_SECS}s)"
+            fi
             HAS_CLARIFICATION=0
             HAS_PLANNING=0
             echo ",${LABELS}," | grep -qE ',ai:clarification,' && HAS_CLARIFICATION=1
@@ -4411,13 +4710,14 @@ jobs:
             if [ "${HAS_CLARIFICATION}" = "1" ] && [ "${HAS_PLANNING}" = "0" ]; then
               if [ "${CLARIFY_FIRST_SEEN}" = "0" ]; then
                 CLARIFY_FIRST_SEEN=$(date +%s)
+                CLARIFY_NEG_CLARIFY_SEEN_AT=${CLARIFY_NEG_NOW}
                 echo "  ⏳ saw ai:clarification — waiting ${CLARIFY_PERSIST_REQUIRED_SECS}s to confirm it persists without ai:planning"
               elif [ $(( $(date +%s) - CLARIFY_FIRST_SEEN )) -ge "${CLARIFY_PERSIST_REQUIRED_SECS}" ]; then
                 OUTCOME="rejected"
                 break
               fi
             else
-              if [ "${CLARIFY_FIRST_SEEN}" != "0" ]; then
+              if [ "${CLARIFY_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_LABELS_OK}" = "1" ]; then
                 echo "  ↻ ai:clarification cleared (or planning appeared) — resetting clarification timer"
                 CLARIFY_FIRST_SEEN=0
               fi
@@ -4427,6 +4727,7 @@ jobs:
             if [ "${HAS_PLANNING}" = "1" ]; then
               if [ "${PLANNING_FIRST_SEEN}" = "0" ]; then
                 PLANNING_FIRST_SEEN=$(date +%s)
+                CLARIFY_NEG_PLANNING_SEEN_AT=${CLARIFY_NEG_NOW}
                 echo "  ⚠ saw planning/approval label — waiting ${PLANNING_PERSIST_REQUIRED_SECS}s to confirm it persists"
               elif [ $(( $(date +%s) - PLANNING_FIRST_SEEN )) -ge "${PLANNING_PERSIST_REQUIRED_SECS}" ]; then
                 OUTCOME="false_positive"
@@ -4434,7 +4735,7 @@ jobs:
               fi
             else
               # Label dropped — reset persistence timer.
-              if [ "${PLANNING_FIRST_SEEN}" != "0" ]; then
+              if [ "${PLANNING_FIRST_SEEN}" != "0" ] && [ "${CLARIFY_NEG_LABELS_OK}" = "1" ]; then
                 echo "  ↻ planning/approval label cleared — resetting persistence timer"
                 PLANNING_FIRST_SEEN=0
               fi
@@ -4448,6 +4749,27 @@ jobs:
           if [ "${OUTCOME}" = "false_positive" ]; then
             echo "::error::Clarify advanced an under-specified issue to planning — rejection path is broken"
             exit 1
+          fi
+          if [ "${CLARIFY_FIRST_SEEN}" != "0" ]; then
+            echo "  ai:clarification was still awaiting its ${CLARIFY_PERSIST_REQUIRED_SECS}s confirmation when the wait ended"
+          fi
+          if [ "${PLANNING_FIRST_SEEN}" != "0" ]; then
+            echo "  a planning/approval label was still awaiting its ${PLANNING_PERSIST_REQUIRED_SECS}s confirmation when the wait ended"
+          fi
+          # #11059: "did not act" only when no candidate label was pending; a
+          # pending confirmation cut off by the hard ceiling still fails.
+          if [ "${CLARIFY_FIRST_SEEN}" != "0" ] || [ "${PLANNING_FIRST_SEEN}" != "0" ]; then
+            echo "::error::Clarify applied a label but its confirmation could not finish before the hard ceiling"
+            exit 1
+          fi
+          # The started budget was cut because the clarify job got its runner
+          # past the cap: report the runner wait like the rc=3 branch does, so
+          # the gate's runner-wait stop classifies it the same way.
+          if [[ "${CLARIFY_NEG_CAPPED_QUEUED_SECS}" =~ ^[0-9]+$ ]]; then
+            echo "CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=${CLARIFY_NEG_CAPPED_QUEUED_SECS} cap_secs=${CNW_MAX_RUNNER_WAIT}"
+            echo "runner_wait=true" >> "$GITHUB_OUTPUT"
+            echo "runner_wait_secs=${CLARIFY_NEG_CAPPED_QUEUED_SECS}" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "::error::Clarify did not act on the under-specified issue within timeout"
           exit 1
@@ -4589,7 +4911,10 @@ jobs:
     # Refs #10483: + 29 for the two 3-minute soft-error Claude pool steps
     # and four Claude analyser calls (each up to 345 s: 300 s + 30 s
     # kill-after, Python cap + 45 s, then OpenRouter on exit 75): 110 -> 139.
-    timeout-minutes: 139
+    # Issue #10924: 139 + the 90-minute runner-wait cap
+    # (ALT_MODEL_MAX_RUNNER_WAIT_SECS) + 1; below 360 and below
+    # e2e-smoke-test, which runs in parallel.
+    timeout-minutes: 230
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -4777,10 +5102,13 @@ jobs:
           ALT_ISSUE_CREATED_EPOCH: ${{ steps.create.outputs.alt_issue_created_epoch }}
           ALT_ISSUE_TITLE: ${{ steps.create.outputs.title }}
           ALT_CREATED_AFTER: ${{ steps.create.outputs.created_after }}
+          # Issue #10924: runner-wait cap of the deadline extension (seconds).
+          ALT_MODEL_MAX_RUNNER_WAIT_SECS: "5400"
         run: |
           declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           DEADLINE=$(( $(date +%s) + 4500 ))
+          ALT_WAIT_BASE_STARTED_AT=$(( DEADLINE - 4500 ))
           # Post /approved once per arrival in ai:awaiting-approval, as
           # Phase 3a does. Posting on every poll left ~67 comments in run
           # 40831286935 (08:08:20-08:31:55); each one starts every
@@ -4792,6 +5120,10 @@ jobs:
           # dependency hold) and nothing else re-triggers it.
           ALT_APPROVED_POSTED=0
           ALT_APPROVED_POSTED_AT=0
+          # Issue #10924: when DEADLINE passes, alt_model_wait_extend moves it
+          # out by this issue's runner wait (0), ends on the runner-wait cap
+          # (3) or leaves the timeout below (anything else).
+          while true; do
           while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
             LABELS=$(gh_api_retry "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
               --jq '[.labels[].name] | join(",")' 2>/dev/null) || LABELS=""
@@ -4839,6 +5171,23 @@ jobs:
             fi
             sleep 20
           done
+          ALT_WAIT_EXTEND_RC=1
+          if declare -F alt_model_wait_extend >/dev/null \
+              || { [ -f scripts/test_and_mark_stable_alt_model_runs.sh ] && source scripts/test_and_mark_stable_alt_model_runs.sh && declare -F alt_model_wait_extend >/dev/null; }; then
+            ALT_WAIT_EXTEND_RC=0
+            alt_model_wait_extend || ALT_WAIT_EXTEND_RC=$?
+          fi
+          if [ "${ALT_WAIT_EXTEND_RC}" -eq 0 ]; then
+            continue
+          fi
+          if [ "${ALT_WAIT_EXTEND_RC}" -eq 3 ]; then
+            echo "runner_wait=true" >> "$GITHUB_OUTPUT"
+            echo "runner_wait_secs=${ALT_RW_TOTAL_SECS:-0}" >> "$GITHUB_OUTPUT"
+            echo "::error::Alt-model runs waited $(( ${ALT_RW_TOTAL_SECS:-0} / 60 )) minutes for a runner (cap); runner wait, not an alt-model failure"
+            exit 0
+          fi
+          break
+          done
           # Timeout diagnosis (release gate run 45567683554, Refs #10303): say
           # whether implement for this issue was queued, skipped or never
           # created. Body in scripts/test_and_mark_stable_alt_model_runs.sh; fail open,
@@ -4864,8 +5213,14 @@ jobs:
           # DISPATCH_WATCH_STOP_RELEASE_GATE=true, stops the gate (no attempt).
           # The grep skips a checkout whose watcher predates the mode.
           if grep -q -- '--alt-model-runner-wait)' ./scripts/dispatch_and_watch_workflow_run.sh 2>/dev/null; then
-            ALT_WAIT_STARTED_AT=$(( DEADLINE - 4500 )) ALT_WAIT_BUDGET_SECS=4500 \
+            ALT_WAIT_STARTED_AT="${ALT_WAIT_BASE_STARTED_AT}" ALT_WAIT_BUDGET_SECS=$(( DEADLINE - ALT_WAIT_BASE_STARTED_AT )) \
               bash ./scripts/dispatch_and_watch_workflow_run.sh --alt-model-runner-wait || true
+            # Issue #10924: a runner_wait result passes this step; the
+            # RUNNER_WAIT_ONLY: marker step fails the job instead.
+            if grep -qx 'runner_wait=true' "${GITHUB_OUTPUT}" 2>/dev/null; then
+              echo "::error::Alt-model run timed out waiting for runners (runner wait, not an alt-model failure)${ALT_CLARIFY_RUN_NOTE}"
+              exit 0
+            fi
           fi
           echo "::error::Alt-model run timed out before reaching review stage${ALT_CLARIFY_RUN_NOTE}"
           echo "  Issue: ${GITHUB_SERVER_URL:-https://github.com}/${TEST_REPO}/issues/${ISSUE_NUMBER}"
@@ -4887,6 +5242,18 @@ jobs:
           if grep -q -- '--cancel-issue-runs)' ./scripts/dispatch_and_watch_workflow_run.sh 2>/dev/null; then
             bash ./scripts/dispatch_and_watch_workflow_run.sh --cancel-issue-runs || true
           fi
+
+      # Issue #10924: the wait step above ended on its runner-wait cap. This
+      # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
+      # the real-failure count of the gate's runner-wait stop (#10910).
+      - name: "RUNNER_WAIT_ONLY: alt-model run got no runner"
+        if: steps.wait.outputs.runner_wait == 'true'
+        env:
+          RUNNER_WAIT_SECS: ${{ steps.wait.outputs.runner_wait_secs }}
+        run: |
+          [[ "${RUNNER_WAIT_SECS:-}" =~ ^[0-9]+$ ]] || RUNNER_WAIT_SECS="unknown "
+          echo "::error::Alt-model run waited ${RUNNER_WAIT_SECS}s for a runner (runner wait, not a alt-model failure)"
+          exit 1
 
       - name: Capture alt-model phase run ids
         id: capture_alt_runs
