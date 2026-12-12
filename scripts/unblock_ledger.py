@@ -1543,8 +1543,9 @@ def validate(
 		cap_reason = cap_reason if isinstance(cap_reason, str) and FAILURE_CAP_REASON_RE.match(cap_reason) else "unknown"
 		raise UsageError(f"head_capped_non_retryable:{cap_reason}")
 	# Issue #11213: optional strict boolean; never inferred from instruction text.
+	# A present JSON null is refused too; only a missing key means "absent".
 	no_code_change_value = verdict.get("no_code_change")
-	if no_code_change_value is not None and type(no_code_change_value) is not bool:
+	if "no_code_change" in verdict and type(no_code_change_value) is not bool:
 		raise UsageError("no_code_change must be true or false")
 	# Independent of `allowed`: a hand-built or tampered decision that lists
 	# `close` without a deterministic terminal condition is refused (#6557).

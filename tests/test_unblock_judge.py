@@ -572,6 +572,9 @@ def test_operator_step_no_code_change_must_be_boolean() -> None:
 			ledger.validate(dict(base, no_code_change=bad), _decision("needs-human"), "o/r")
 		with pytest.raises(ledger.UsageError, match="no_code_change must be true or false"):
 			ledger.validate({"verdict": "retry_budget", "reason": "r", "instructions": "i", "no_code_change": bad}, _decision("needs-human"), "o/r")
+	# A present JSON null is not "absent".
+	with pytest.raises(ledger.UsageError, match="no_code_change must be true or false"):
+		ledger.validate(dict(base, no_code_change=None, placeholder="NIGHTLY_ENABLED"), _decision("needs-human"), "o/r")
 	ok = ledger.validate(dict(base, no_code_change=True), _decision("needs-human"), "o/r")
 	assert ok["placeholder"] == "" and ok["no_code_change"] is True
 	assert ok["operator_instructions"] == "resolve the conflicts by hand" and ok["operator_step_kind"] == ""
@@ -1408,11 +1411,20 @@ def test_operator_step_no_code_change_files_no_fixup(capsys: pytest.CaptureFixtu
 				operator_instructions="resolve the integration conflicts by hand"),
 			ctx,
 		)
-		assert [op["op"] for op in ops] == ["operator_step", "telegram"]
+		assert [op["op"] for op in ops] == ["operator_step", "comment", "telegram"]
 		assert ops[0]["key"] == "unblock-7"
 		assert ops[0]["steps"] == [{"title": "Clear the block on #7", "instructions": "resolve the integration conflicts by hand"}]
 		assert "dormant_until" not in ops[0]["steps"][0]
-		assert ops[1]["level"] == "WARNING" and "no fix-up created" in ops[1]["text"]
+		# The hold is the #9484 escalation marker the judge already honours.
+		assert ops[1]["issue"] == 7 and "> resolve the integration conflicts by hand" in ops[1]["body"]
+		assert ops[1]["body"].splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=NO_CODE_CHANGE -->"
+		assert re.match(
+			r"^<!-- ai:unblock-wait:v1 item=(?P<item>[0-9]+) escalated=operator_step ref=(?P<ref>[A-Z][A-Z0-9_]{2,63}) -->$",
+			ops[1]["body"].splitlines()[-1],
+		)
+		# Same shape and prefix as the protected handoff, so a failed write pages.
+		assert ops[2]["level"] == "WARNING" and ops[2]["text"].startswith("Operator handoff for #7:")
+		assert "no fix-up created" in ops[2]["text"]
 		captured = capsys.readouterr()
 		assert "UNBLOCK_OPERATOR_HANDOFF item=7 reason=no_code_change" in captured.err
 		assert "UNBLOCK_OPERATOR_HANDOFF" not in captured.out

@@ -187,7 +187,9 @@ Output: one JSON line `{"ops": [...]}`. Operations:
   {"op": "edit_files_touched", "issue": n, "paths": [s]}
   {"op": "operator_step", "key": s, "source": s, "steps": [...]}
       (issue #11213: an `operator_step` verdict with `no_code_change: true`
-      and no placeholder gives only this op and a WARNING, no fix-up)
+      and no placeholder gives only this op, a hold comment ending in the
+      #9484 `escalated=operator_step ref=NO_CODE_CHANGE` marker and an
+      "Operator handoff for #" WARNING, no fix-up)
   {"op": "auto_decision", "issue": n, "decision": {...}}
   {"op": "close", "issue": n, "reason": "not_planned", "pr": bool}
   {"op": "dispatch_review", "pr": n}
@@ -2227,6 +2229,7 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 		# file change, so only the operator handoff is recorded; no fix-up issue
 		# or request comment is filed, and the item stays blocked.
 		print(f"UNBLOCK_OPERATOR_HANDOFF item={item} reason=no_code_change", file=sys.stderr)
+		handoff_steps_text = _one_line(verdict.get("operator_instructions") or verdict.get("instructions") or "")
 		ops.append(
 			{
 				"op": "operator_step",
@@ -2235,16 +2238,45 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				"steps": [
 					{
 						"title": f"Clear the block on #{item}",
-						"instructions": _one_line(verdict.get("operator_instructions") or verdict.get("instructions") or ""),
+						"instructions": handoff_steps_text,
 					}
 				],
 			}
 		)
+		# The hold reuses the #9484 operator-step escalation marker: the judge
+		# skips the item (reason=operator_escalated) until a trusted slash
+		# command follows it, so a later round cannot restart the no-op
+		# pipeline. It goes after the operator step, so it is posted only once
+		# the step is recorded (unblock_run_ops skips later writes on failure).
+		ops.append(
+			{
+				"op": "comment",
+				"issue": item,
+				"body": "\n".join(
+					[
+						"The unblock judge chose `operator_step` with no code change, so no fix-up was filed."
+						" This item stays blocked until a person does the step.",
+						"",
+						"The recorded operator step:",
+						"",
+						f"> {handoff_steps_text}",
+						"",
+						f"Why: {_one_line(verdict.get('reason') or '')}",
+						"",
+						"Do the step, then post this item's resume command.",
+						"",
+						f"<!-- ai:unblock-wait:v1 item={item} escalated=operator_step ref=NO_CODE_CHANGE -->",
+					]
+				),
+			}
+		)
+		# Same op shape and text prefix as _protected_handoff_ops, so a failed
+		# write still pages through unblock_run_ops' operator-handoff WARNING.
 		ops.append(
 			{
 				"op": "telegram",
 				"level": "WARNING",
-				"text": f"Operator step needed for #{item}: no code change; no fix-up created, the item stays blocked",
+				"text": f"Operator handoff for #{item}: no code change; no fix-up created, the item stays blocked",
 			}
 		)
 	elif name == "operator_step":
