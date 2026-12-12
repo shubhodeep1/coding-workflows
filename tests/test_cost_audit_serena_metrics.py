@@ -325,9 +325,10 @@ def test_aggregate_run_cost_telemetry_sums_fallbacks_excluding_disabled() -> Non
 	])
 	assert aggregate["runs_with_log_telemetry"] == 3
 	assert aggregate["serena_fallbacks"] == 7
-	assert aggregate["serena_fallbacks_excluding_disabled"] == 2
+	# Legacy rows (no *_excluding_disabled key) count every fallback as not disabled.
+	assert aggregate["serena_fallbacks_excluding_disabled"] == 6
 	assert aggregate["semble_fallbacks"] == 5
-	assert aggregate["semble_fallbacks_excluding_disabled"] == 2
+	assert aggregate["semble_fallbacks_excluding_disabled"] == 4
 
 
 def main() -> int:

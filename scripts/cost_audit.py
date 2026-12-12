@@ -776,6 +776,13 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
             aggregate["or_usage_available_prompt_tokens"] += _to_int(telemetry.get("or_prompt_tokens"), 0)
             aggregate["or_usage_available_cache_write_tokens"] += _to_int(telemetry.get("or_cache_write_tokens"), 0)
             aggregate["or_usage_available_cache_read_tokens"] += _to_int(telemetry.get("or_cache_read_tokens"), 0)
+        for fallback_server in ("semble", "serena"):
+            # Telemetry written before the reason split did not tell disabled
+            # fallbacks apart: count all of its fallbacks as not disabled.
+            if f"{fallback_server}_fallbacks_excluding_disabled" not in telemetry:
+                aggregate[f"{fallback_server}_fallbacks_excluding_disabled"] += _to_int(
+                    telemetry.get(f"{fallback_server}_fallbacks"), 0
+                )
         aggregate["claude_cost_usd"] += _claude_cost(telemetry.get("claude_cost_usd"))
         sample_ms = _to_int(telemetry.get("wall_clock_p99_ms"), 0)
         if sample_ms <= 0:
