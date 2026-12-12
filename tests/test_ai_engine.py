@@ -55,7 +55,7 @@ log = os.environ["FAKE_CLAUDE_LOG"]
 # The relay's account token, recovered by the fake container (test only).
 token = os.environ.get("FAKE_RELAY_TOKEN", "")
 account = "ok"
-for prefix, outcome in (("TOK_LIMIT", "limit"), ("TOK_AUTH", "auth"), ("TOK_CRASH", "crash"), ("TOK_WRITE_MD", "write_md")):
+for prefix, outcome in (("TOK_LIMIT", "limit"), ("TOK_AUTH", "auth"), ("TOK_CRASH", "crash"), ("TOK_WRITE_MD", "write_md"), ("TOK_TOO_LONG", "too_long")):
 	if token.startswith(prefix):
 		account = outcome
 		break
@@ -96,6 +96,9 @@ if account == "limit":
 	sys.exit(1)
 if account == "auth":
 	emit({"type": "result", "subtype": "success", "is_error": True, "result": "Failed to authenticate. API Error: 401 OAuth access token is invalid."})
+	sys.exit(1)
+if account == "too_long":
+	emit({"type": "result", "subtype": "success", "is_error": True, "result": "Prompt is too long - the request is ~1026898 tokens (limit 1000000)"})
 	sys.exit(1)
 if account == "crash":
 	print("boom", file=sys.stderr)
@@ -313,6 +316,40 @@ def test_relay_that_cannot_start_moves_to_the_next_account(sandbox: dict) -> Non
 	assert _rc(result) == 0, result.stderr
 	assert "CLAUDE_POOL run role=PLAN account=A outcome=crashed reason=relay_unavailable exit_code=73" in result.stderr
 	assert [call["token"] for call in _calls(sandbox)] == ["TOK_OK"]
+
+
+def test_claude_run_prompt_too_long_stops_and_writes_marker(sandbox: dict) -> None:
+	# Issue #11177: the same prompt fails on every account, so the second
+	# account is never tried and the host-side marker carries the numbers.
+	_accounts(sandbox, A="TOK_TOO_LONG", B="TOK_OK")
+	marker = sandbox["tmp"] / "too_long.marker"
+	result = _claude_run(sandbox, "IMPLEMENT", AI_ENGINE_PROMPT_TOO_LONG_FILE=str(marker))
+	assert _rc(result) == 1, result.stderr
+	assert "CLAUDE_POOL run role=IMPLEMENT account=A outcome=prompt_too_long reason=result_prompt_too_long" in result.stderr
+	assert "account=B" not in result.stderr
+	assert [call["token"] for call in _calls(sandbox)] == ["TOK_TOO_LONG"]
+	assert "AI_ENGINE_FALLBACK" not in result.stderr
+	assert marker.read_text(encoding="utf-8") == "tokens=1026898 limit=1000000\n"
+
+
+def test_claude_run_prompt_too_long_without_marker_variable_writes_nothing(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_TOO_LONG", B="TOK_OK")
+	before = sorted(path.name for path in sandbox["tmp"].iterdir())
+	result = _claude_run(sandbox, "IMPLEMENT")
+	assert _rc(result) == 1, result.stderr
+	assert [call["token"] for call in _calls(sandbox)] == ["TOK_TOO_LONG"]
+	after = sorted(path.name for path in sandbox["tmp"].iterdir())
+	assert [name for name in after if name not in before and "marker" in name] == []
+
+
+def test_claude_run_prompt_too_long_never_writes_through_a_symlink(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_TOO_LONG")
+	target = sandbox["tmp"] / "elsewhere.txt"
+	marker = sandbox["tmp"] / "too_long.marker"
+	marker.symlink_to(target)
+	result = _claude_run(sandbox, "IMPLEMENT", AI_ENGINE_PROMPT_TOO_LONG_FILE=str(marker))
+	assert _rc(result) == 1, result.stderr
+	assert not target.exists()
 
 
 def test_missing_instructions_falls_back(sandbox: dict) -> None:

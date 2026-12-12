@@ -40,8 +40,8 @@ stdout, diagnostics to stderr):
     stream-json transcript to ``O`` and print the run's usage line (the
     ``result`` event without its text) for ``cost_audit.py``.
   * ``classify --transcript T [--exit-code N]`` — ``success``,
-    ``auth_failed``, ``usage_limit``, ``crashed`` or ``timeout``, with a
-    reason (spike evidence S7, S15).
+    ``auth_failed``, ``usage_limit``, ``crashed``, ``timeout`` or
+    ``prompt_too_long`` (issue #11177), with a reason (spike evidence S7, S15).
   * ``inspect --transcript T`` — the start-up input tokens and every tool call
     with its denial status, for the smoke run's context and P5 gates.
   * ``probe-parse --account A [--exit-code N] < transcript`` — one Haiku
@@ -78,7 +78,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ENGINES: tuple[str, ...] = ("codex", "claude")
 PROFILES: tuple[str, ...] = ("write", "read")
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
-OUTCOMES: tuple[str, ...] = ("success", "auth_failed", "usage_limit", "crashed", "timeout")
+OUTCOMES: tuple[str, ...] = ("success", "auth_failed", "usage_limit", "crashed", "timeout", "prompt_too_long")
+# A result text that starts with this (any case) is ``prompt_too_long``
+# (issue #11177): the same prompt can never succeed on another account.
+PROMPT_TOO_LONG_PREFIX = "prompt is too long"
+PROMPT_TOO_LONG_TOKENS_RE = re.compile(r"(\d[\d,]*)\s+tokens\s*\(\s*limit\s+(\d[\d,]*)\s*\)")
 
 ROLES: tuple[str, ...] = (
 	"CLARIFY",
@@ -873,7 +877,10 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	false, and exit code 0 (or unknown). ``timeout``: exit code 124 or 137
 	(``timeout`` and its kill). ``auth_failed``: the result text of a rejected
 	credential (S15). ``usage_limit``: a ``rejected`` or full rate-limit window
-	(S7), or a usage-limit result text. Anything else is ``crashed``.
+	(S7), or a usage-limit result text. ``prompt_too_long``: an ``is_error``
+	result whose text starts "Prompt is too long" (issue #11177); only then the verdict also has
+	``prompt_tokens`` and ``prompt_limit`` (int, or None when the text has no
+	``<n> tokens (limit <n>)``). Anything else is ``crashed``.
 	Returns ``{outcome, reason, total_cost_usd, duration_ms}``.
 	"""
 	events = read_events(text)
@@ -891,6 +898,16 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	result_text = str(result.get("result", "")) if result else ""
 	if result and result.get("is_error") is False and result.get("subtype") == "success" and exit_code in (0, None):
 		verdict.update(outcome="success", reason="result_success")
+		return verdict
+	# Only an engine-reported error, never model-written text, is terminal.
+	if result and result.get("is_error") is True and result_text.lstrip().lower().startswith(PROMPT_TOO_LONG_PREFIX):
+		tokens_match = PROMPT_TOO_LONG_TOKENS_RE.search(result_text)
+		verdict.update(
+			outcome="prompt_too_long",
+			reason="result_prompt_too_long",
+			prompt_tokens=int(tokens_match.group(1).replace(",", "")) if tokens_match else None,
+			prompt_limit=int(tokens_match.group(2).replace(",", "")) if tokens_match else None,
+		)
 		return verdict
 	if is_auth_error(result_text):
 		verdict.update(outcome="auth_failed", reason="result_auth_error")

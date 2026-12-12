@@ -414,6 +414,47 @@ def test_classify(text: str, exit_code: int | None, outcome: str, reason: str) -
 	assert verdict["outcome"] in ce.OUTCOMES
 
 
+# Issue #11177: the API's answer to an over-sized prompt (run 48906130589).
+PROMPT_TOO_LONG_TEXT = "Prompt is too long \u2014 the request is ~1,026,898 tokens (limit 1000000). Shorten the prompt."
+
+
+@pytest.mark.parametrize("exit_code", [1, 0, None])
+def test_classify_prompt_too_long(exit_code: int | None) -> None:
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": PROMPT_TOO_LONG_TEXT, "duration_ms": 350})
+	verdict = ce.classify(text, exit_code)
+	assert verdict["outcome"] == "prompt_too_long"
+	assert verdict["reason"] == "result_prompt_too_long"
+	assert verdict["prompt_tokens"] == 1026898
+	assert verdict["prompt_limit"] == 1000000
+	assert "prompt_too_long" in ce.OUTCOMES
+	# Existing names keep their order; the new one is appended.
+	assert ce.OUTCOMES[:5] == ("success", "auth_failed", "usage_limit", "crashed", "timeout")
+
+
+def test_classify_prompt_too_long_without_numbers() -> None:
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": "  prompt is too long"})
+	verdict = ce.classify(text, 1)
+	assert verdict["outcome"] == "prompt_too_long"
+	assert verdict["prompt_tokens"] is None and verdict["prompt_limit"] is None
+
+
+def test_classify_prompt_too_long_needs_an_error_result() -> None:
+	# Model-written text that happens to start with the phrase is not terminal.
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": False, "result": PROMPT_TOO_LONG_TEXT})
+	verdict = ce.classify(text, 1)
+	assert verdict["outcome"] == "crashed"
+	assert "prompt_tokens" not in verdict
+
+
+def test_classify_other_outcomes_have_no_prompt_keys() -> None:
+	for text in (SUCCESS, MAX_TURNS, AUTH_FAILED):
+		verdict = ce.classify(text, 1)
+		assert "prompt_tokens" not in verdict and "prompt_limit" not in verdict
+	# Timeouts win over the result text.
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": PROMPT_TOO_LONG_TEXT})
+	assert ce.classify(text, 124)["outcome"] == "timeout"
+
+
 def test_classify_cli_missing_transcript_is_crashed(tmp_path: Path) -> None:
 	result = _run("classify", "--transcript", str(tmp_path / "absent.jsonl"), "--exit-code", "1")
 	assert result.returncode == 0

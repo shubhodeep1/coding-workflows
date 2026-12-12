@@ -3112,6 +3112,8 @@ jobs:
         if: env.SKIP_IMPLEMENT != 'true'
         env:
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
+          # Issue #11177: the heal route's static-context byte budget.
+          STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES: ${{ vars.STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES || '400000' }}
         run: |
           set -euo pipefail
           # See scripts/build_static_context.sh for trimming rationale and
@@ -3120,10 +3122,15 @@ jobs:
           # Issue #8262: in index mode the canonical file is indexed only when
           # the staged isolation helper can mount it read-only at
           # /support/static-context/; otherwise it stays inlined. The heal
-          # editor has no /support mount, so the heal route stays inline.
+          # editor has no /support mount, so the heal route starts inline.
+          # Issue #11177: the builder keeps it inline only while the static
+          # context is under STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES; over it,
+          # the local agents file is indexed (the heal editor reads it from
+          # /source) and a canonical file is trimmed. The builder prints the
+          # STATIC_CONTEXT_AGENTS line once it has measured the result.
           if [ "${HEAL_ROUTE:-false}" = true ]; then
             export STATIC_CONTEXT_AGENTS_MODE=inline
-            echo "STATIC_CONTEXT_AGENTS implement mode=inline reason=heal_route"
+            export STATIC_CONTEXT_HEAL_ROUTE=true
           elif [ -f "${RUNTIME_DIR}/agents_canonical.md" ] && [ ! -L "${RUNTIME_DIR}/agents_canonical.md" ]; then
             # Mount only in index mode, so `inline` (or an unrecognised value)
             # is a complete rollback: no copy into later isolated runs.
@@ -3318,6 +3325,8 @@ jobs:
           # their own, so this is what makes the documented override reach
           # the guard; the shell-side default remains as a fail-open.
           IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS: ${{ vars.IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS || '1048576' }}
+          # Issue #11177: fail before any engine call above this many bytes.
+          IMPLEMENT_PROMPT_MAX_BYTES: ${{ vars.IMPLEMENT_PROMPT_MAX_BYTES || '3200000' }}
           # The default branch the sandbox git shows as `isolated-base`
           # (fun-token-multi-chain#639).
           IMPLEMENT_ISOLATED_BASE_BRANCH: ${{ github.event.repository.default_branch }}
