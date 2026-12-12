@@ -129,6 +129,21 @@ def group_awk_expression() -> str:
 	return match.group("expr").strip()
 
 
+POLL_SUBSETS_SCRIPT_11155 = REPO_ROOT / "scripts" / "ci_poll_test_subsets.py"
+
+
+def load_poll_subsets_script_11155():
+	"""Import scripts/ci_poll_test_subsets.py (#11155) without touching sys.path."""
+	import importlib.util
+
+	spec = importlib.util.spec_from_file_location("ci_poll_test_subsets_11155", POLL_SUBSETS_SCRIPT_11155)
+	if spec is None or spec.loader is None:
+		raise AssertionError(f"cannot load {POLL_SUBSETS_SCRIPT_11155}")
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
 class ShardPartitionTest(unittest.TestCase):
 	"""The awk split must lose nothing and duplicate nothing."""
 
@@ -178,28 +193,19 @@ class ShardPartitionTest(unittest.TestCase):
 				self.assert_partition(count, 4)
 
 	def test_partition_holds_for_the_real_module_size(self) -> None:
-		"""Guard the live test count, not a made-up one."""
-		import ast
+		"""Guard the live test count, not a made-up one.
 
-		module = ast.parse(POLL_MODULE.read_text(encoding="utf-8"))
-		names = [
-			node.name
-			for node in module.body
-			if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
-		]
-		fast_fail_match = re.search(
-			r'fast_fail = \[name for name in tests if name\.startswith\("(?P<prefix>[^"]+)"\)\]',
-			CI_WF.read_text(encoding="utf-8"),
-		)
-		if fast_fail_match is None:
-			self.fail("fast-fail selection not found in ci.yml")
-		fast_fail_prefix = fast_fail_match.group("prefix")
+		Since #11155 the fast-fail and offload selection lives in
+		scripts/ci_poll_test_subsets.py (the Derive step calls it), so the
+		prefix comes from that script instead of the ci.yml step text, and the
+		group split covers the post-offload remaining list.
+		"""
+		subsets = load_poll_subsets_script_11155()
+		names = subsets.collect_test_names(POLL_MODULE)
+		fast_fail_prefix = subsets.FAST_FAIL_PREFIX
 		fast_fail_names = [name for name in names if name.startswith(fast_fail_prefix)]
 		self.assertGreater(len(fast_fail_names), 0, "fast-fail subset unexpectedly empty")
-		fast_fail_name_set = set(fast_fail_names)
-		remaining_names = [
-			name for name in names if name not in fast_fail_name_set
-		]
+		_fast_fail, remaining_names, _offload = subsets.select_subsets(names)
 		self.assertGreater(
 			len(remaining_names), 100, "poll subset unexpectedly small; re-check the sharding math"
 		)
@@ -9623,6 +9629,272 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 				block = " ".join(comment)
 				self.assertIn("#11144", block)
 				self.assertIn("budget-watch", block)
+
+
+# Budget-watch issue #11155: orchestrate-poll (3)'s "Orchestrate poll process
+# unit tests" slice took 22m45s of its 30 minutes (run 48865693539) and no
+# group-pinned step was left to move. scripts/ci_poll_test_subsets.py takes
+# every post-fast-fail test at sorted index i with i % 6 == 5 out of the group
+# round-robin; tests-system-python legs 4, 10, 19 and 23 run that offload
+# subset in "Orchestrate poll process offloaded unit tests", one
+# `NR % total == n` share per leg, sharded locally like the poll step.
+POLL_OFFLOAD_11155_STEP = "Orchestrate poll process offloaded unit tests"
+POLL_OFFLOAD_11155_DERIVE_STEP = "Derive orchestrate poll test subsets"
+POLL_OFFLOAD_11155_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
+POLL_OFFLOAD_11155_SHARD_STEP = "System-Python test shard"
+POLL_OFFLOAD_11155_LEGS = [4, 10, 19, 23]
+POLL_OFFLOAD_11155_GUARD = " || ".join(f"strategy.job-index == {leg}" for leg in POLL_OFFLOAD_11155_LEGS)
+# The poll job's ordered step names when #11155 landed; #11155 renamed, added
+# and removed none of them.
+POLL_OFFLOAD_11155_POLL_STEP_NAMES = [
+	"Checkout repository",
+	"Verify the final-CI merge ref is current",
+	"Setup Python",
+	"Install Python CI dependencies",
+	"Derive orchestrate poll test subsets",
+	"Orchestrate poll implementation-failed regression fast-fail",
+	"Orchestrate poll process unit tests",
+	"Prebuilt sandbox image tests",
+	"Review sandbox image build retry tests",
+	"Judge Semble prefetch contract test",
+	"Review Semble contract test",
+	"Clarify sandbox base image pre-seed tests (#6985)",
+	"Tracking issue comment cap tests",
+]
+POLL_OFFLOAD_11155_LEG_AWK_RE = re.compile(
+	r"""awk -v n="\$\{offload_leg\}" -v total="\$\{offload_legs\}" '(?P<expr>[^']+)'"""
+)
+
+
+def poll_offload_11155_step() -> dict:
+	return ci_workflow_step_10662(POLL_OFFLOAD_11155_STEP)
+
+
+def poll_offload_11155_awk(lines: list[str], total: int, n: int, expression: str) -> list[str]:
+	result = subprocess.run(
+		["awk", "-v", f"n={n}", "-v", f"total={total}", expression],
+		input="".join(f"{line}\n" for line in lines),
+		capture_output=True,
+		text=True,
+		check=True,
+	)
+	return [line for line in result.stdout.splitlines() if line]
+
+
+class PollSliceOffload11155ContractTest(unittest.TestCase):
+	"""A fixed 1/6 of the poll module runs on four tests-system-python legs, every test once (#11155)."""
+
+	def setUp(self) -> None:
+		self.subsets = load_poll_subsets_script_11155()
+		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def post_fast_fail(self, names: list[str]) -> list[str]:
+		return [name for name in names if not name.startswith(self.subsets.FAST_FAIL_PREFIX)]
+
+	def test_selection_partitions_the_real_module(self) -> None:
+		names = self.subsets.collect_test_names(POLL_MODULE)
+		fast_fail, remaining, offload = self.subsets.select_subsets(names)
+		self.assertEqual(self.subsets.FAST_FAIL_PREFIX, "test_implementation_failed_")
+		self.assertTrue(fast_fail and remaining and offload)
+		for left, right in ((fast_fail, remaining), (fast_fail, offload), (remaining, offload)):
+			self.assertFalse(set(left) & set(right))
+		self.assertCountEqual(fast_fail + remaining + offload, names)
+		self.assertEqual(len(names), len(set(names)))
+		post = self.post_fast_fail(names)
+		self.assertEqual(offload, post[5::6])
+		self.assertEqual((self.subsets.OFFLOAD_MODULUS, self.subsets.OFFLOAD_RESIDUE), (6, 5))
+		self.assertGreaterEqual(len(offload), len(post) / 7)
+		self.assertLessEqual(len(offload), len(post) / 5)
+
+	def test_groups_and_offload_legs_run_every_test_exactly_once(self) -> None:
+		names = self.subsets.collect_test_names(POLL_MODULE)
+		post = self.post_fast_fail(names)
+		step_run = poll_offload_11155_step()["run"]
+		leg_match = POLL_OFFLOAD_11155_LEG_AWK_RE.search(step_run)
+		self.assertIsNotNone(leg_match, "offload-leg awk split not found in the offload step")
+		leg_expression = leg_match.group("expr").strip()
+		self.assertEqual(leg_expression, "NR % total == n")
+		offload_shard_match = SHARD_AWK_RE.search(step_run)
+		self.assertIsNotNone(offload_shard_match, "shard awk split not found in the offload step")
+		offload_shard_expression = offload_shard_match.group("expr").strip()
+		with tempfile.TemporaryDirectory(prefix="test_poll_offload_11155_") as out_dir:
+			result = subprocess.run(
+				["python3", str(POLL_SUBSETS_SCRIPT_11155), "--module", str(POLL_MODULE), "--out-dir", out_dir],
+				capture_output=True,
+				text=True,
+				check=False,
+				env={**__import__("os").environ, "PYTHONDONTWRITEBYTECODE": "1"},
+			)
+			self.assertEqual(result.returncode, 0, result.stderr)
+			self.assertIn("orchestrate-poll subsets: fast_fail=", result.stdout)
+			fast_fail = Path(out_dir, "orchestrate_poll_fast_fail_tests.txt").read_text(encoding="utf-8").split()
+			remaining = Path(out_dir, "orchestrate_poll_remaining_tests.txt").read_text(encoding="utf-8").split()
+			offload = Path(out_dir, "orchestrate_poll_offload_tests.txt").read_text(encoding="utf-8").split()
+		self.assertEqual(fast_fail, [name for name in names if name not in set(post)])
+		collected: list[str] = []
+		groups = poll_group_count()
+		# Each helper re-parses ci.yml, so read both expressions once.
+		poll_group_expression = group_awk_expression()
+		poll_shard_expression = shard_awk_expression()
+		for group in range(groups):
+			group_lines = poll_offload_11155_awk(remaining, groups, group, poll_group_expression)
+			for shard in range(4):
+				collected.extend(poll_offload_11155_awk(group_lines, 4, shard, poll_shard_expression))
+		legs = len(POLL_OFFLOAD_11155_LEGS)
+		for leg in range(legs):
+			leg_lines = poll_offload_11155_awk(offload, legs, leg, leg_expression)
+			self.assertTrue(leg_lines, f"offload leg {leg} would have no tests")
+			for shard in range(4):
+				collected.extend(poll_offload_11155_awk(leg_lines, 4, shard, offload_shard_expression))
+		self.assertEqual(len(collected), len(set(collected)), "a test ran in more than one group, leg or shard")
+		self.assertCountEqual(collected, post)
+
+	def test_derive_step_calls_the_shared_script(self) -> None:
+		derive = poll_job_step(POLL_OFFLOAD_11155_DERIVE_STEP)
+		self.assertNotIn("if", derive)
+		self.assertIn("python3 scripts/ci_poll_test_subsets.py", derive["run"])
+		self.assertIn("--module tests/test_orchestrate_poll_process.py --out-dir /tmp", derive["run"])
+		self.assertIn(POLL_OFFLOAD_11155_DERIVE_STEP, POLL_JOB_UNGUARDED_STEPS)
+		self.assertTrue(POLL_SUBSETS_SCRIPT_11155.is_file())
+
+	def test_offload_step_is_owned_by_system_python_and_guarded_to_its_legs(self) -> None:
+		owners = [
+			job_id
+			for job_id, job in self.jobs.items()
+			for step in job.get("steps", [])
+			if step.get("name") == POLL_OFFLOAD_11155_STEP
+		]
+		self.assertEqual(owners, [POLL_OFFLOAD_11155_TARGET_JOB_ID])
+		step = poll_offload_11155_step()
+		self.assertEqual(step.get("if"), POLL_OFFLOAD_11155_GUARD)
+		guard_legs = [int(leg) for leg in re.findall(r"strategy\.job-index == (\d+)", step["if"])]
+		self.assertEqual(guard_legs, POLL_OFFLOAD_11155_LEGS)
+		self.assertEqual([int(leg) for leg in step["env"]["CI_POLL_OFFLOAD_LEGS"].split()], POLL_OFFLOAD_11155_LEGS)
+		shards = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]["strategy"]["matrix"]["system-python-shard"]
+		for leg in guard_legs:
+			self.assertLess(leg, len(shards))
+			self.assertIn(leg, shards)
+		names = [s.get("name") for s in self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]["steps"]]
+		self.assertLess(names.index(POLL_OFFLOAD_11155_SHARD_STEP), names.index(POLL_OFFLOAD_11155_STEP))
+		self.assertNotIn(POLL_OFFLOAD_11155_STEP, GROUP_PINNED_STEPS)
+		self.assertNotIn(POLL_OFFLOAD_11155_STEP, LAST_GROUP_PINNED_STEPS)
+		self.assertNotIn("uses", step)
+
+	def test_offload_step_env(self) -> None:
+		env = poll_offload_11155_step()["env"]
+		self.assertEqual(env["CI_POLL_TEST_SHARDS"], "${{ vars.CI_POLL_TEST_SHARDS || '4' }}")
+		self.assertEqual(env["CI_POLL_OFFLOAD_SHARD_INDEX"], "${{ strategy.job-index }}")
+		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "4 10 19 23")
+		self.assertEqual(env["CI_POLL_OFFLOAD_PYTHON"], "${{ steps.poll_offload_python.outputs.python-path }}")
+
+	def test_offload_step_runs_on_python_3_12_without_touching_path(self) -> None:
+		"""The offloaded tests keep orchestrate-poll's 3.12; the job keeps /usr/bin/python3 (#9233)."""
+		steps = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]["steps"]
+		names = [s.get("name") for s in steps]
+		setup = steps[names.index(POLL_OFFLOAD_11155_STEP) - 1]
+		self.assertEqual(setup.get("name"), "Setup Python 3.12 for offloaded orchestrate poll tests")
+		self.assertEqual(setup.get("id"), "poll_offload_python")
+		self.assertEqual(setup.get("if"), POLL_OFFLOAD_11155_GUARD)
+		self.assertEqual(setup.get("uses"), poll_job_step("Setup Python").get("uses"))
+		self.assertEqual(str(setup["with"]["python-version"]), str(poll_job_step("Setup Python")["with"]["python-version"]))
+		self.assertEqual(str(setup["with"]["update-environment"]).lower(), "false")
+		step_run = poll_offload_11155_step()["run"]
+		venv_path = step_run.index('export PATH="${offload_venv}/bin:${PATH}"')
+		self.assertLess(step_run.index('"${offload_python}" -m venv "${offload_venv}"'), venv_path)
+		self.assertLess(venv_path, step_run.index('[ "${offload_python_version}" != "3.12" ]'))
+		self.assertLess(step_run.index('[ "${offload_python_version}" != "3.12" ]'), step_run.index("python3 scripts/ci_poll_test_subsets.py"))
+
+	def test_offload_shard_block_is_the_poll_steps_copy(self) -> None:
+		"""The copied shard, reap and judge block must not drift from the poll step's."""
+
+		def block(run: str) -> list[str]:
+			tail = run[run.index("rm -f /tmp/poll_shard_"):]
+			return [line.strip() for line in tail.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+		offload = poll_offload_11155_step()["run"].replace("orchestrate_poll_offload_leg_tests.txt", "orchestrate_poll_group_tests.txt")
+		self.assertEqual(block(offload), block(poll_step()["run"]))
+
+	def test_offload_step_judges_like_the_poll_step(self) -> None:
+		step_run = poll_offload_11155_step()["run"]
+		self.assertEqual(run_shard_judge(step_run, green_shards()).returncode, 0)
+		failing = green_shards()
+		failing[1] = {"txt": "test_a\n", "log": "  FAIL  test_a: boom\n", "rc": "1\n"}
+		result = run_shard_judge(step_run, failing)
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("orchestrate-poll failing test:", result.stdout)
+		self.assertIn(COUNT_LINE, result.stdout)
+		no_log = green_shards()
+		no_log[2] = {"txt": "test_b\n", "rc": "0\n"}
+		self.assertNotEqual(run_shard_judge(step_run, no_log).returncode, 0)
+		bad_rc = green_shards()
+		bad_rc[3] = {"txt": "test_c\n", "log": "ok\n", "rc": "abc\n"}
+		self.assertNotEqual(run_shard_judge(step_run, bad_rc).returncode, 0)
+		self.assertIn('|| echo 1', step_run)
+		self.assertIn("''|*[!0-9]*) shard_rc=1 ;;", step_run)
+		self.assertIn("rm -f /tmp/poll_shard_*.txt /tmp/poll_shard_*.log /tmp/poll_shard_*.rc", step_run)
+		self.assertLess(step_run.index('wait "${shard_pid}"'), step_run.index("shard_failures=0"))
+		judge = step_run.index("shard_failures=0")
+		loop_end = step_run.index("\ndone\n", judge)
+		self.assertLess(loop_end, step_run.index('echo "::error::${shard_failure_summary}"'))
+		self.assertIn("grep -a -E '^  FAIL  [A-Za-z0-9_]+:'", step_run)
+		invalid = step_run.index("Invalid orchestrate-poll offload leg")
+		self.assertLess(invalid, step_run.index('awk -v n="${offload_leg}"'))
+		self.assertLess(step_run.index("python3 scripts/ci_poll_test_subsets.py"), step_run.index('awk -v n="${offload_leg}"'))
+		self.assertIn("is not a positive integer", step_run)
+
+	def test_offload_step_rejects_a_leg_missing_from_the_list(self) -> None:
+		step_run = poll_offload_11155_step()["run"]
+		start = step_run.index("read -r -a offload_leg_list")
+		end = step_run.index("\nfi\n", step_run.index("Invalid orchestrate-poll offload leg")) + len("\nfi\n")
+		check = step_run[start:end] + 'echo "leg=${offload_leg} of=${offload_legs}"\n'
+		for index, expected in (("4", "leg=0 of=4"), ("19", "leg=2 of=4"), ("23", "leg=3 of=4")):
+			with self.subTest(index=index):
+				result = subprocess.run(
+					["bash", "-c", f"set -euo pipefail\n{check}"],
+					capture_output=True,
+					text=True,
+					check=False,
+					env={"PATH": "/usr/bin:/bin", "CI_POLL_OFFLOAD_LEGS": "4 10 19 23", "CI_POLL_OFFLOAD_SHARD_INDEX": index},
+				)
+				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+				self.assertIn(expected, result.stdout)
+		result = subprocess.run(
+			["bash", "-c", f"set -euo pipefail\n{check}"],
+			capture_output=True,
+			text=True,
+			check=False,
+			env={"PATH": "/usr/bin:/bin", "CI_POLL_OFFLOAD_LEGS": "4 10 19 23", "CI_POLL_OFFLOAD_SHARD_INDEX": "5"},
+		)
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("::error::Invalid orchestrate-poll offload leg", result.stdout)
+
+	def test_poll_job_is_otherwise_unchanged(self) -> None:
+		poll_job = self.jobs[POLL_JOB_ID]
+		self.assertEqual(poll_job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+		self.assertEqual(poll_job["strategy"]["max-parallel"], 3)
+		self.assertEqual(poll_job["timeout-minutes"], POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual([step.get("name") for step in poll_job["steps"]], POLL_OFFLOAD_11155_POLL_STEP_NAMES)
+		poll_run = poll_step()["run"]
+		self.assertNotIn("offload", poll_run)
+		self.assertIn("/tmp/orchestrate_poll_remaining_tests.txt", poll_run)
+		target = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]
+		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+
+	def test_script_fails_on_an_empty_subset(self) -> None:
+		cases = {
+			"no_fast_fail": "def test_a():\n\tpass\n\ndef test_b():\n\tpass\n",
+			"only_fast_fail": "def test_implementation_failed_a():\n\tpass\n",
+			"no_offload": "def test_implementation_failed_a():\n\tpass\n\ndef test_b():\n\tpass\n",
+			"duplicate_name": "def test_implementation_failed_a():\n\tpass\n" + "\ndef test_b():\n\tpass\n" * 7,
+		}
+		for label, source in cases.items():
+			with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="test_poll_offload_11155_") as tmp:
+				module = Path(tmp, "test_fake.py")
+				module.write_text(source, encoding="utf-8")
+				with self.assertRaises(SystemExit) as raised:
+					self.subsets.main(["--module", str(module), "--out-dir", tmp])
+				self.assertNotIn(raised.exception.code, (0, None))
+				self.assertFalse(Path(tmp, "orchestrate_poll_remaining_tests.txt").exists())
 
 
 if __name__ == "__main__":
