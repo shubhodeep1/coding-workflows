@@ -35,7 +35,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import tg_group_pool as tg  # noqa: E402
 
 
-def _item(kind: str = "promo_copy", **data: object) -> dict[str, object]:
+def _item(kind: str = "activity_nudge", **data: object) -> dict[str, object]:
 	return {"kind": kind, "data": data or {"text": "Spin the FUN wheel today."}}
 
 
@@ -43,16 +43,16 @@ def _item(kind: str = "promo_copy", **data: object) -> dict[str, object]:
 
 
 def test_valid_items_get_deterministic_ids() -> None:
-	items = [_item(), _item("trivia_fact", text="FUN launched in 2024.", source="docs"), _item()]
+	items = [_item("trivia_fact", text="FUN launched in 2024.", source="docs"), _item(), _item("trivia_fact", text="FUN fact two.", source="docs")]
 	first, dropped = tg.validate_proposals(items, "hourly", "run.1:2")
 	second, _ = tg.validate_proposals(items, "hourly", "run.1:2")
 	assert dropped == 0 and first == second and len(first) == 3
 	for item in first:
 		assert set(item) == {"proposal_id", "kind", "data"}
 		assert ID_RE.fullmatch(item["proposal_id"]), item["proposal_id"]
-	assert first[0]["proposal_id"].startswith("promo_copy-00-")
-	assert first[2]["proposal_id"].startswith("promo_copy-01-")
-	assert first[1]["proposal_id"].startswith("trivia_fact-00-")
+	assert first[0]["proposal_id"].startswith("trivia_fact-00-")
+	assert first[2]["proposal_id"].startswith("trivia_fact-01-")
+	assert first[1]["proposal_id"].startswith("activity_nudge-00-")
 	assert len({item["proposal_id"] for item in first}) == 3
 	other, _ = tg.validate_proposals(items, "hourly", "run-2")
 	assert other[0]["proposal_id"] != first[0]["proposal_id"]
@@ -65,9 +65,9 @@ def test_valid_items_get_deterministic_ids() -> None:
 		(_item(text="x" * 9000), "too_large"),
 		(_item("delete_user"), "bad_kind"),
 		(_item("user_profile_update", user_id=1), "kind_not_for_cadence"),
-		({"kind": "promo_copy", "data": {"text": "a"}, "proposal_id": "promo_copy-00-abc"}, "bad_keys"),
-		({"kind": "promo_copy"}, "bad_keys"),
-		({"kind": "promo_copy", "data": ["text"]}, "data_not_object"),
+		({"kind": "trivia_fact", "data": {"text": "a"}, "proposal_id": "trivia_fact-00-abc"}, "bad_keys"),
+		({"kind": "trivia_fact"}, "bad_keys"),
+		({"kind": "trivia_fact", "data": ["text"]}, "data_not_object"),
 		(_item(nested={"$where": "1"}), "dollar_key"),
 		(_item(**{"$set": 1}), "dollar_key"),
 		(_item(n=2**53), "int_range"),
@@ -86,13 +86,13 @@ def test_depth_limit_counts_data_as_level_one() -> None:
 			value = {"n": value}
 		return value
 
-	assert tg.validate_item({"kind": "promo_copy", "data": nest(16)}, "hourly") == ""
-	assert tg.validate_item({"kind": "promo_copy", "data": nest(17)}, "hourly") == "too_deep"
+	assert tg.validate_item({"kind": "trivia_fact", "data": nest(16)}, "hourly") == ""
+	assert tg.validate_item({"kind": "trivia_fact", "data": nest(17)}, "hourly") == "too_deep"
 	assert tg.validate_item(_item(n=2**53 - 1, b=True, z=None, s="é"), "hourly") == ""
 
 
 def test_floats_and_nan_in_the_reply_drop_only_their_item() -> None:
-	reply = '{"proposals":[{"kind":"promo_copy","data":{"text":"a"}},{"kind":"promo_copy","data":{"x":1.5}},{"kind":"promo_copy","data":{"x":NaN}},{"kind":"promo_copy","data":{"x":1e3}}]}'
+	reply = '{"proposals":[{"kind":"trivia_fact","data":{"text":"a"}},{"kind":"trivia_fact","data":{"x":1.5}},{"kind":"trivia_fact","data":{"x":NaN}},{"kind":"trivia_fact","data":{"x":1e3}}]}'
 	value = tg.extract_reply(reply)
 	assert value is not None
 	kept, dropped = tg.validate_proposals(value["proposals"], "hourly", "r1")
@@ -100,7 +100,7 @@ def test_floats_and_nan_in_the_reply_drop_only_their_item() -> None:
 
 
 def test_oversized_int_drops_only_its_item() -> None:
-	reply = '{"proposals":[{"kind":"promo_copy","data":{"text":"a"}},{"kind":"promo_copy","data":{"n":' + "9" * 5000 + '}}]}'
+	reply = '{"proposals":[{"kind":"trivia_fact","data":{"text":"a"}},{"kind":"trivia_fact","data":{"n":' + "9" * 5000 + '}}]}'
 	value = tg.extract_reply(reply)
 	assert value is not None
 	assert tg.validate_item(value["proposals"][1], "hourly") == "int_range"
@@ -108,9 +108,30 @@ def test_oversized_int_drops_only_its_item() -> None:
 	assert [item["data"] for item in kept] == [{"text": "a"}] and dropped == 1
 
 
+def test_hourly_reply_drops_promo_copy(tmp_path: Path) -> None:
+	# Issue #11180: no cadence produces promo_copy; validate drops it and keeps the rest.
+	reply_text = json.dumps({"proposals": [
+		{"kind": "promo_copy", "data": {"text": "Spin the FUN wheel today."}},
+		{"kind": "trivia_fact", "data": {"text": "FUN fact", "source": "docs"}},
+		{"kind": "promo_copy", "data": {"text": "Another card."}},
+		{"kind": "activity_nudge", "data": {"text": "gm"}},
+	]})
+	value = tg.extract_reply(reply_text)
+	assert value is not None
+	kept, dropped = tg.validate_proposals(value["proposals"], "hourly", "r1")
+	assert [item["kind"] for item in kept] == ["trivia_fact", "activity_nudge"] and dropped == 2
+	reply = tmp_path / "reply.txt"
+	reply.write_text(reply_text, encoding="utf-8")
+	result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "validate", "--cadence", "hourly", "--run-id", "r1", "--reply", str(reply)], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	assert "promo_copy" not in result.stdout
+	assert [item["kind"] for item in json.loads(result.stdout)] == ["trivia_fact", "activity_nudge"]
+	assert "kept=2 dropped=2" in result.stderr
+
+
 def test_caps_keep_the_first_items() -> None:
-	kept, dropped = tg.validate_proposals([_item(text=str(i)) for i in range(4)], "hourly", "r1")
-	assert [item["data"]["text"] for item in kept] == ["0", "1", "2"] and dropped == 1
+	kept, dropped = tg.validate_proposals([_item("trivia_fact", text=str(i), source="docs") for i in range(6)], "hourly", "r1")
+	assert [item["data"]["text"] for item in kept] == ["0", "1", "2", "3", "4"] and dropped == 1
 	many = [_item("user_profile_update", user_id=i) for i in range(60)]
 	kept, dropped = tg.validate_proposals(many, "daily", "r1")
 	assert len(kept) == 50 and dropped == 10
@@ -118,10 +139,10 @@ def test_caps_keep_the_first_items() -> None:
 
 
 def test_evidence_kinds_need_a_bridge_read() -> None:
-	items = [_item(), _item("trivia_fact", text="FUN fact", source="docs"), _item("moderation_audit", message_id=1), _item("activity_nudge", text="gm")]
+	items = [_item(), _item("trivia_fact", text="FUN fact", source="docs"), _item("moderation_audit", message_id=1)]
 	kept, dropped = tg.validate_proposals(items, "hourly", "r1", bridge_evidence=False)
-	assert [item["kind"] for item in kept] == ["promo_copy", "activity_nudge"] and dropped == 2
-	assert len(tg.validate_proposals(items, "hourly", "r1")[0]) == 4
+	assert [item["kind"] for item in kept] == ["activity_nudge"] and dropped == 2
+	assert len(tg.validate_proposals(items, "hourly", "r1")[0]) == 3
 
 
 def test_excluded_user_ids_from_successful_bridge_results(tmp_path: Path) -> None:
@@ -217,13 +238,17 @@ def test_bridge_evidence_needs_data(tmp_path: Path, body: bytes, evidence: bool)
 
 def test_cadence_kinds() -> None:
 	assert set(tg.KINDS) == {"promo_copy", "trivia_fact", "user_profile_update", "ambassador_shortlist", "prize_candidates", "moderation_audit", "activity_nudge"}
-	assert set().union(*tg.CADENCE_KINDS.values()) == set(tg.KINDS)
+	# promo_copy mirrors the ft.games intake allowlist but no cadence produces it (#11180).
+	assert set().union(*tg.CADENCE_KINDS.values()) == set(tg.KINDS) - {"promo_copy"}
+	assert "promo_copy" not in tg.KIND_CAPS
+	for cadence in tg.CADENCES:
+		assert tg.validate_item(_item("promo_copy"), cadence) == "kind_not_for_cadence"
 	assert tg.validate_item(_item("ambassador_shortlist", user_id=1, rank=1, reason="r"), "weekly") == ""
 	assert tg.validate_item(_item("ambassador_shortlist", user_id=1), "hourly") == "kind_not_for_cadence"
 
 
 def test_check_output_drops_duplicate_and_bad_ids() -> None:
-	good = {"proposal_id": "promo_copy-00-abcdef", "kind": "promo_copy", "data": {}}
+	good = {"proposal_id": "trivia_fact-00-abcdef", "kind": "trivia_fact", "data": {}}
 	items = [good, dict(good), {**good, "proposal_id": "bad id!"}, {**good, "proposal_id": "short"}, {**good, "extra": 1}, {**good, "proposal_id": "x" * 81}]
 	kept, dropped = tg.check_output(items)
 	assert kept == [good] and dropped == 5
@@ -306,6 +331,8 @@ def test_templates_cover_the_issue_kinds() -> None:
 		for kind in kinds:
 			assert f"`{kind}` (at most {tg.KIND_CAPS[kind]})" in text, (cadence, kind)
 	assert "excluded_user_ids" in (TEMPLATES / "tg_group_pool_daily.md").read_text(encoding="utf-8")
+	# The banner-rotator routine owns the group cards: the model is not asked for promo_copy (#11180).
+	assert "promo_copy" not in (TEMPLATES / "tg_group_pool_hourly.md").read_text(encoding="utf-8")
 
 
 # --- driver against a stub OIDC endpoint, bridge and engine ----------------------------
@@ -464,7 +491,7 @@ def test_valid_proposals_after_one_bridge_round(stub: _Stub, tmp_path: Path) -> 
 	result, output, stub_dir = _drive(tmp_path, stub, [REQUESTS, PROPOSALS])
 	assert result.returncode == 0, result.stderr
 	proposals = _output(output)
-	assert [item["kind"] for item in proposals] == ["promo_copy", "trivia_fact"]
+	assert [item["kind"] for item in proposals] == ["activity_nudge", "trivia_fact"]
 	assert proposals == tg.validate_proposals(json.loads(PROPOSALS)["proposals"], "hourly", "run-123.1:a")[0]
 	assert "TG_GROUP_POOL run_id=run-123.1:a cadence=hourly round=1 outcome=proposals reason=valid kept=2 dropped=1" in result.stdout
 	_assert_no_tokens(result, output, stub_dir)
@@ -543,7 +570,7 @@ def test_leading_hyphen_run_id_is_passed_as_a_value(tmp_path: Path) -> None:
 def test_hourly_evidence_kinds_dropped_without_a_bridge_read(tmp_path: Path) -> None:
 	result, output, _ = _drive(tmp_path, None, [PROPOSALS])
 	assert result.returncode == 0, result.stderr
-	assert [item["kind"] for item in _output(output)] == ["promo_copy"]
+	assert [item["kind"] for item in _output(output)] == ["activity_nudge"]
 	assert "outcome=proposals reason=valid kept=1 dropped=2" in result.stdout
 
 
@@ -605,7 +632,7 @@ def test_empty_bridge_results_are_not_evidence(stub: _Stub, tmp_path: Path) -> N
 	stub.body = b'{"rows":[]}'
 	result, output, _ = _drive(tmp_path, stub, [REQUESTS, PROPOSALS])
 	assert result.returncode == 0, result.stderr
-	assert [item["kind"] for item in _output(output)] == ["promo_copy"]
+	assert [item["kind"] for item in _output(output)] == ["activity_nudge"]
 	assert "outcome=proposals reason=valid kept=1 dropped=2" in result.stdout
 
 

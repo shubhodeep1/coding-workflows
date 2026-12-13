@@ -719,6 +719,9 @@ RESOLVER_RETRY_PROMPT_FILE="${RUNTIME_DIR}/resolver_retry_prompt.txt"
 RESOLVER_MARKER_VIOLATIONS_FILE="${RUNTIME_DIR}/resolver_marker_violations.txt"
 RESOLVER_FP_VIOLATIONS_FILE="${RUNTIME_DIR}/resolver_fp_violations.txt"
 RESOLVER_FP_VIOLATIONS_PREV_FILE="${RUNTIME_DIR}/resolver_fp_violations_prev.txt"
+# Issue #11100: per-file state of the previous validation-failed attempt's
+# marker files, for the every-head no-progress check.
+RESOLVER_MARKER_STATE_PREV_FILE="${RUNTIME_DIR}/resolver_marker_state_prev.tsv"
 RESOLVER_FP_VERIFIER_OUTPUT_FILE="${RUNTIME_DIR}/resolver_fp_verifier_output.txt"
 RESOLVER_FP_BASELINE_STATE_FILE="${RUNTIME_DIR}/resolver_fp_baseline_state.json"
 RESOLVER_RETRY_STATE_ARTIFACT_FILE="${RUNTIME_DIR}/resolver_retry_state_artifact.json"
@@ -2956,6 +2959,94 @@ _resolver_unmerged_left_state()
       printf '%s\t%s' "${_uls_sha:-unknown}" "regular"
     fi
   fi
+}
+
+# _resolver_marker_state_snapshot <out_file> (issue #11100): write one
+# "<sha|absent|unknown><TAB><kind><TAB><path>" line per path in
+# RESOLVER_MARKER_VIOLATIONS_FILE (state first and path last, as in
+# _capture_unmerged_left_baseline), sorted in the C locale. Never fails: on
+# any error the output file is left empty, which turns the check off.
+_resolver_marker_state_snapshot()
+{
+  local _rms_out="$1" _rms_path="" _rms_tmp=""
+  [ -n "${_rms_out}" ] || return 0
+  : > "${_rms_out}" 2>/dev/null || return 0
+  [ -s "${RESOLVER_MARKER_VIOLATIONS_FILE:-}" ] || return 0
+  _rms_tmp="$(mktemp 2>/dev/null || true)"
+  [ -n "${_rms_tmp}" ] || return 0
+  if ! {
+    while IFS= read -r _rms_path; do
+      [ -n "${_rms_path}" ] || continue
+      printf '%s\t%s\n' "$(_resolver_unmerged_left_state "${_rms_path}")" "${_rms_path}"
+    done < "${RESOLVER_MARKER_VIOLATIONS_FILE}"
+  } > "${_rms_tmp}" 2>/dev/null; then
+    : > "${_rms_tmp}" 2>/dev/null || true
+  fi
+  if ! LC_ALL=C sort -- "${_rms_tmp}" > "${_rms_out}" 2>/dev/null; then
+    : > "${_rms_out}" 2>/dev/null || true
+  fi
+  rm -f "${_rms_tmp}" 2>/dev/null || true
+  return 0
+}
+
+# _resolver_marker_no_progress_check <attempt> <cur_file> (issue #11100):
+# return 0 when <cur_file> (a _resolver_marker_state_snapshot of this
+# attempt) is non-empty and byte-identical to the snapshot the previous
+# attempt left in RESOLVER_MARKER_STATE_PREV_FILE, i.e. the same files still
+# hold conflict markers with the same content. Compares only consecutive
+# validation-failed attempts (_resolver_marker_state_prev_attempt must equal
+# attempt - 1), only when _marker_count > 0 and only when no blob in
+# <cur_file> is "unknown" (hash failed); returns 1 otherwise. On
+# detection logs one RESOLVER_NO_PROGRESS_FILE line per file (first 50,
+# then one truncated= line; unsafe paths log as "redacted") and a warning.
+_resolver_marker_no_progress_check()
+{
+  local _rmnc_attempt="${1:-}" _rmnc_cur="${2:-}" _rmnc_prev_attempt="" _rmnc_total=0 _rmnc_shown=0
+  local _rmnc_line="" _rmnc_rest="" _rmnc_blob="" _rmnc_kind="" _rmnc_path=""
+  [[ "${_rmnc_attempt}" =~ ^[0-9]+$ ]] || return 1
+  [ "${_rmnc_attempt}" -gt 1 ] || return 1
+  [[ "${_marker_count:-0}" =~ ^[0-9]+$ ]] || return 1
+  [ "${_marker_count:-0}" -gt 0 ] || return 1
+  _rmnc_prev_attempt=$((_rmnc_attempt - 1))
+  [ "${_resolver_marker_state_prev_attempt:-}" = "${_rmnc_prev_attempt}" ] || return 1
+  [ -s "${RESOLVER_MARKER_STATE_PREV_FILE:-}" ] || return 1
+  [ -n "${_rmnc_cur}" ] || return 1
+  [ -s "${_rmnc_cur}" ] || return 1
+  # A blob that could not be hashed is no evidence of identical content:
+  # turn the check off rather than stop on two "unknown" placeholders.
+  if grep -q $'^unknown\t' "${_rmnc_cur}" 2>/dev/null; then
+    return 1
+  fi
+  cmp -s "${_rmnc_cur}" "${RESOLVER_MARKER_STATE_PREV_FILE}" || return 1
+  _rmnc_total="$(wc -l < "${_rmnc_cur}" 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ "${_rmnc_total}" =~ ^[0-9]+$ ]] || _rmnc_total=0
+  while IFS= read -r _rmnc_line; do
+    [ -n "${_rmnc_line}" ] || continue
+    if [ "${_rmnc_shown}" -ge 50 ]; then
+      break
+    fi
+    _rmnc_blob="${_rmnc_line%%$'\t'*}"
+    _rmnc_rest="${_rmnc_line#*$'\t'}"
+    _rmnc_kind="${_rmnc_rest%%$'\t'*}"
+    _rmnc_path="${_rmnc_rest#*$'\t'}"
+    # Blob and kind are re-checked so only fixed tokens reach the log.
+    if ! [[ "${_rmnc_blob}" =~ ^([0-9a-f]{40}|[0-9a-f]{64}|absent|unknown)$ ]]; then
+      _rmnc_blob="unknown"
+    fi
+    case "${_rmnc_kind}" in
+      exec|regular|symlink|none) ;;
+      *) _rmnc_kind="unknown" ;;
+    esac
+    printf 'RESOLVER_NO_PROGRESS_FILE attempt=%s prev_attempt=%s path=%s blob=%s kind=%s\n' \
+      "${_rmnc_attempt}" "${_rmnc_prev_attempt}" "$(_resolver_mdd_log_path "${_rmnc_path}")" \
+      "${_rmnc_blob}" "${_rmnc_kind}"
+    _rmnc_shown=$((_rmnc_shown + 1))
+  done < "${_rmnc_cur}"
+  if [ "${_rmnc_total}" -gt "${_rmnc_shown}" ]; then
+    printf 'RESOLVER_NO_PROGRESS_FILE truncated=%s\n' "$((_rmnc_total - _rmnc_shown))"
+  fi
+  echo "::warning::Conflict resolver no-progress detected: attempt ${_rmnc_attempt} left the same ${_rmnc_total} conflicted file(s) with identical content as attempt ${_rmnc_prev_attempt}. Stopping the retry loop."
+  return 0
 }
 
 # _resolver_modify_delete_context (issue #9886): for every targeted path with
@@ -5368,6 +5459,9 @@ _resolver_sandbox_opencode_attempt()
   fi
 }
 
+# Issue #11100: attempt number whose marker-state snapshot is in
+# RESOLVER_MARKER_STATE_PREV_FILE (empty = none).
+_resolver_marker_state_prev_attempt=""
 # Engine of the last model attempt; picks the commit identity below. Retries
 # restore the tree, so only the last attempt's edits are committed.
 resolver_commit_engine="codex"
@@ -5981,6 +6075,33 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       fi
     fi
     rm -f "${_np_cur}" "${_np_prev}" 2>/dev/null || true
+  fi
+
+  # Every-head no-progress stop (issue #11100). The fingerprint check above
+  # only covers integration-sync heads, so a forward-merge PR from stable
+  # into main (#11089, #11095; promote cycle skipped in run 48681307493)
+  # spent every attempt while the engine left the conflicted files
+  # untouched. Each retry restores the post-merge tree, so when the files
+  # still holding markers and their blob hashes match the previous
+  # validation-failed attempt exactly, the attempt produced the same
+  # output; promote to MAX so the exhaustion block below exits with
+  # exit_class=no_progress. This compares file content, not marker
+  # presence, so the comment above stays true.
+  if [ "${RESOLVER_TERMINAL_EXIT_CLASS:-}" != "no_progress" ]; then
+    _rmnp_cur="$(mktemp 2>/dev/null || true)"
+    if [ -n "${_rmnp_cur}" ]; then
+      _resolver_marker_state_snapshot "${_rmnp_cur}" || true
+      if _resolver_marker_no_progress_check "${attempt}" "${_rmnp_cur}"; then
+        RESOLVER_TERMINAL_EXIT_CLASS="no_progress"
+        attempt="${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}"
+        rm -f "${_rmnp_cur}" 2>/dev/null || true
+      elif mv -f "${_rmnp_cur}" "${RESOLVER_MARKER_STATE_PREV_FILE}" 2>/dev/null; then
+        _resolver_marker_state_prev_attempt="${attempt}"
+      else
+        rm -f "${_rmnp_cur}" 2>/dev/null || true
+        _resolver_marker_state_prev_attempt=""
+      fi
+    fi
   fi
 
   if [ "${attempt}" -eq "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; then

@@ -240,12 +240,29 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		'  release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"\n'
 	)
 	assert unblock_head in poller
-	# Issue #10567: only the scan is optional work in this block.
-	assert (
-		"    || gh_poll_optional_step_gate unblock_scan idle; then\n"
+	# Issue #10567: only the scan is optional work in this block. Issue #10796:
+	# with standalone recovery off, the pipeline watchdog that feeds the scan's
+	# handoff file runs inside the same gate, right before the scan.
+	gated = poller[poller.index(unblock_head):]
+	gated = gated[gated.index("    || gh_poll_optional_step_gate unblock_scan idle; then\n"):]
+	gated = gated[:gated.index("\n  fi\n") + len("\n  fi\n")]
+	assert gated.endswith(
 		'    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
 		"  fi\n"
-	) in poller[poller.index(unblock_head):]
+	)
+	assert (
+		'    if [ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ] && declare -F run_pipeline_watchdog >/dev/null 2>&1; then\n'
+		'      run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"\n'
+		"    fi\n"
+	) in gated
+	assert [line.strip() for line in gated.splitlines() if line.strip() and not line.strip().startswith("#")] == [
+		"|| gh_poll_optional_step_gate unblock_scan idle; then",
+		'if [ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ] && declare -F run_pipeline_watchdog >/dev/null 2>&1; then',
+		'run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"',
+		"fi",
+		'run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"',
+		"fi",
+	]
 	# The idle-tick check after merge (#8427 P5) follows the scan, then the block exits.
 	unblock_block = poller[poller.index(unblock_head):]
 	unblock_block = unblock_block[:unblock_block.index("\nfi\n")]
@@ -568,6 +585,31 @@ def test_dependency_wait_env_is_wired_into_both_poller_steps() -> None:
 	yaml.safe_load(wf)
 
 
+REVIEW_DEAD_PR_RETRY_ENV_LINES = (
+	"REVIEW_DEAD_PR_RETRY_ENABLED: ${{ vars.REVIEW_DEAD_PR_RETRY_ENABLED || 'true' }}",
+	"REVIEW_DEAD_PR_RETRY_AFTER_MINUTES: ${{ vars.REVIEW_DEAD_PR_RETRY_AFTER_MINUTES || '60' }}",
+	"REVIEW_DEAD_PR_MAX_RETRIES: ${{ vars.REVIEW_DEAD_PR_MAX_RETRIES || '3' }}",
+)
+
+
+def test_review_dead_pr_retry_env_is_wired_into_both_poller_steps() -> None:
+	"""Refs #10739 / issue #10931: the dead-review retry switches reach every full-poller step."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	# The idle-tick PR-sweep step is the process that runs run_review_dead_pr_retry_pass;
+	# the recovery-only step exits before it but still parses the settings.
+	pr_sweep_step = "Run standalone PR sweeps without active projects"
+	assert 'STANDALONE_PR_SWEEP_ONLY: "true"' in _step_block(wf, pr_sweep_step)
+	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP, pr_sweep_step):
+		block = _step_block(wf, step_name)
+		for line in REVIEW_DEAD_PR_RETRY_ENV_LINES:
+			assert block.count(line) == 1, (step_name, line)
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'REVIEW_DEAD_PR_RETRY_AFTER_MINUTES="${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}"' in poller
+	assert 'REVIEW_DEAD_PR_MAX_RETRIES="${REVIEW_DEAD_PR_MAX_RETRIES:-3}"' in poller
+	assert '"${REVIEW_DEAD_PR_RETRY_ENABLED:-true}"' in poller
+	yaml.safe_load(wf)
+
+
 DEPENDENCY_WAIT_RESUME_STEP = "Resume dependency waits"
 
 
@@ -862,6 +904,8 @@ def test_promote_cycle_runner_wait_retry_step_is_wired() -> None:
 	assert "          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}\n" in step
 	# Issue #10266: the same step retries a gate runner-wait self-cancel, capped at that many [cycle-retry] runs in 24 h on any tip.
 	assert "          PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}\n" in step
+	# Issue #10886: the same step retries a cycle once the forward-merge PR lands.
+	assert "          PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}\n" in step
 	assert 'src=".codex-workflow-src/scripts/promote_main_cycle.sh"' in step
 	assert "grep -q 'PROMOTE_CYCLE_RETRY_CHECK_ONLY' \"${src}\"" in step
 	assert 'install -m 0755 "${src}" scripts/promote_main_cycle.sh' in step
@@ -891,6 +935,7 @@ def main() -> int:
 	test_engine_and_claude_steps_run_on_idle_ticks_when_needed()
 	test_validation_harness_hold_env_is_wired_into_both_poller_steps()
 	test_dependency_wait_env_is_wired_into_both_poller_steps()
+	test_review_dead_pr_retry_env_is_wired_into_both_poller_steps()
 	test_dependency_wait_resume_step_runs_before_tracking_gate()
 	test_dependency_wait_resume_log_prefix_is_registered()
 	test_harness_heal_auto_revalidate_env_is_wired_into_both_poller_steps()

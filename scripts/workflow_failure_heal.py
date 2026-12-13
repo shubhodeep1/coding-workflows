@@ -81,7 +81,7 @@ MAIN_CI_WORKFLOW_NAMES: tuple[str, ...] = ("CI",)
 # project validations fail on it.
 SCHEDULED_CHECK_WORKFLOW_NAMES: tuple[str, ...] = ("Nightly Validation Self-Test",)
 
-SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker", "alert_triage", "unblock_harness")
+SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker", "alert_triage", "unblock_harness", "pipeline_stall")
 
 # A refused AI engine fallback (plan item 3e, D1): Claude was unavailable for a
 # non-capacity reason and the role failed instead of running codex. The report
@@ -527,7 +527,24 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	# The unblock judge's harness report for an item with no accepted
 	# escalation label (#10642): bound to the item, keyed on its harness change.
 	"unblock_harness": ("unblock_judge.yml",),
+	# The poller's pipeline watchdog (#10796): a stall that survived its routed
+	# recovery, or a standalone stall ladder that ended in escalate_human.
+	"pipeline_stall": ("orchestrate_poll.yml",),
 }
+# #10796: the `pipeline_stall` report. Every field is a token or a number, so
+# no item title, body or comment text reaches the heal issue through it. The
+# dedup fingerprint is (watchdog kind, reason, phase) only: no repository and
+# no item number, so one root cause maps to one coding-workflows issue.
+PIPELINE_STALL_FAILURE_REASON = "pipeline_stall"
+PIPELINE_STALL_ITEM_KINDS = ("issue", "pr")
+PIPELINE_STALL_ROUTES = ("enroll_no_labels", "unblock_route", "update_branch", "add_failure_label", "heal_report", "escalate_human")
+PIPELINE_STALL_LINE_PREFIXES = ("PIPELINE_WATCHDOG", "STALL_", "UNBLOCK_SCAN")
+PIPELINE_STALL_MAX_LINES = 20
+PIPELINE_STALL_LINE_LIMIT = 300
+PIPELINE_STALL_MAX_ROUTES = 20
+_PIPELINE_STALL_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_:.-]{0,59}$")
+_PIPELINE_STALL_FP_RE = re.compile(r"^[0-9a-f]{12}$")
+_PIPELINE_STALL_TS_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 # #10642: the `unblock_harness` report's harness change text (the judge's
 # "change needed in the harness"), single line, at most this many characters.
 UNBLOCK_HARNESS_CHANGE_LIMIT = 1000
@@ -2994,6 +3011,144 @@ def build_blocker_payload(
 	}
 
 
+def pipeline_stall_fingerprint(stall_kind: Any, reason: Any, phase: Any) -> str:
+	"""The heal dedup key of a `pipeline_stall` report (#10796).
+
+	sha256 over (watchdog kind, reason, phase) only: the repository and the
+	item number are left out, so every repository's stall with the same root
+	cause lands on one heal issue.
+	"""
+	canonical = f"pipeline_stall|{safe_token(str(stall_kind), 4)}|{safe_token(str(reason), 60)}|{safe_token(str(phase), 60)}"
+	return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def validate_pipeline_stall_fields(payload: dict[str, Any]) -> dict[str, Any]:
+	"""Validate the token-only fields of a `pipeline_stall` report; raise ValueError."""
+	item_kind = payload.get("item_kind")
+	if item_kind not in PIPELINE_STALL_ITEM_KINDS:
+		raise ValueError("item_kind must be one of " + ", ".join(PIPELINE_STALL_ITEM_KINDS) + " for pipeline_stall reports")
+	raw_kind = payload.get("stall_kind")
+	if isinstance(raw_kind, bool) or not isinstance(raw_kind, int) or not 1 <= raw_kind <= 7:
+		raise ValueError("stall_kind must be an integer 1-7 for pipeline_stall reports")
+	tokens = {}
+	for key in ("stall_reason", "stall_phase"):
+		value = payload.get(key)
+		if not (isinstance(value, str) and _PIPELINE_STALL_TOKEN_RE.fullmatch(value)):
+			raise ValueError(f"{key} is missing or malformed for pipeline_stall reports")
+		tokens[key] = value
+	stall_fp = payload.get("stall_fp")
+	if not (isinstance(stall_fp, str) and _PIPELINE_STALL_FP_RE.fullmatch(stall_fp)):
+		raise ValueError("stall_fp must be 12 lowercase hex characters for pipeline_stall reports")
+	attempts = payload.get("stall_attempts", 0)
+	if isinstance(attempts, bool) or not isinstance(attempts, int) or not 0 <= attempts <= 1000:
+		raise ValueError("stall_attempts must be an integer 0-1000 for pipeline_stall reports")
+	history = []
+	raw_history = payload.get("route_history") or []
+	if not isinstance(raw_history, list) or len(raw_history) > PIPELINE_STALL_MAX_ROUTES:
+		raise ValueError(f"route_history must be a list of at most {PIPELINE_STALL_MAX_ROUTES} entries")
+	for entry in raw_history:
+		if not isinstance(entry, dict) or entry.get("route") not in PIPELINE_STALL_ROUTES \
+				or not (isinstance(entry.get("ts"), str) and _PIPELINE_STALL_TS_RE.fullmatch(entry["ts"])):
+			raise ValueError("route_history entries must be {route, ts} with a known route and a UTC timestamp")
+		history.append({"route": entry["route"], "ts": entry["ts"]})
+	lines = []
+	raw_lines = payload.get("poller_lines") or []
+	if not isinstance(raw_lines, list):
+		raise ValueError("poller_lines must be a list")
+	for line in raw_lines:
+		if isinstance(line, str) and line.startswith(PIPELINE_STALL_LINE_PREFIXES):
+			lines.append(redact_secrets(single_line(sanitize_text(line), PIPELINE_STALL_LINE_LIMIT)))
+		if len(lines) >= PIPELINE_STALL_MAX_LINES:
+			break
+	return {
+		"item_kind": item_kind,
+		"stall_kind": raw_kind,
+		"stall_reason": tokens["stall_reason"],
+		"stall_phase": tokens["stall_phase"],
+		"stall_fp": stall_fp,
+		"stall_attempts": attempts,
+		"route_history": history,
+		"poller_lines": lines,
+	}
+
+
+def pipeline_stall_title(fields: dict[str, Any]) -> str:
+	return f"Pipeline stall: watchdog kind {fields.get('stall_kind')} {safe_token(str(fields.get('stall_reason')), 60) or 'unknown'} ({safe_token(str(fields.get('stall_phase')), 60) or 'none'})"
+
+
+def pipeline_stall_evidence(fields: dict[str, Any]) -> str:
+	parts = [
+		f"pipeline watchdog kind={fields.get('stall_kind')} reason={fields.get('stall_reason')} phase={fields.get('stall_phase')} fp={fields.get('stall_fp')} attempts={fields.get('stall_attempts')}",
+	]
+	parts.extend(f"route={entry['route']} ts={entry['ts']}" for entry in fields.get("route_history") or [])
+	parts.extend(fields.get("poller_lines") or [])
+	return "\n".join(parts)
+
+
+def build_stall_payload(
+	*,
+	repo: str,
+	item: Any,
+	item_kind: str,
+	stall_kind: Any,
+	reason: str,
+	phase: str,
+	fp: str,
+	attempts: Any = 0,
+	route_history: Any = None,
+	poller_lines: Any = None,
+	reporter_run: Any = None,
+	reporter_run_url: str | None = None,
+	now: datetime | None = None,
+) -> dict[str, Any]:
+	"""Build the dispatch payload of a pipeline watchdog stall (`pipeline_stall`, #10796).
+
+	Malformed route history entries and log lines that do not carry a watchdog,
+	stall or unblock-scan prefix are dropped; every other malformed value raises.
+	"""
+	now = now or _utc_now()
+	if not is_valid_repo_slug(repo):
+		raise ValueError("repo must be an owner/name slug")
+	number = _positive_int(item)
+	if number is None:
+		raise ValueError("item must be a positive integer")
+	try:
+		kind_number = int(str(stall_kind))
+	except ValueError as exc:
+		raise ValueError("stall_kind must be an integer 1-7") from exc
+	try:
+		attempt_count = int(str(attempts or 0))
+	except ValueError:
+		attempt_count = 0
+	history = [
+		{"route": entry.get("route"), "ts": entry.get("ts")}
+		for entry in (route_history if isinstance(route_history, list) else [])
+		if isinstance(entry, dict) and entry.get("route") in PIPELINE_STALL_ROUTES
+		and isinstance(entry.get("ts"), str) and _PIPELINE_STALL_TS_RE.fullmatch(entry["ts"])
+	][-PIPELINE_STALL_MAX_ROUTES:]
+	lines = [line for line in (poller_lines if isinstance(poller_lines, list) else []) if isinstance(line, str) and line.startswith(PIPELINE_STALL_LINE_PREFIXES)]
+	claimed = _engine_reporter_run(reporter_run)
+	payload = {
+		"schema_version": SCHEMA_VERSION,
+		"source_repo": repo,
+		"source_kind": "pipeline_stall",
+		"issue_number": number,
+		"item_kind": item_kind,
+		"stall_kind": kind_number,
+		"stall_reason": reason,
+		"stall_phase": phase,
+		"stall_fp": fp,
+		"stall_attempts": max(0, min(attempt_count, 1000)),
+		"route_history": history,
+		"poller_lines": lines[-PIPELINE_STALL_MAX_LINES:],
+		"reporter_run": claimed,
+		"reporter_run_url": sanitize_text(reporter_run_url, 300) or (f"https://github.com/{repo}/actions/runs/{claimed['run_id']}" if claimed else None),
+		"reported_at": _iso(now),
+	}
+	payload["issue_title"] = pipeline_stall_title(validate_pipeline_stall_fields(payload))
+	return payload
+
+
 def verify_release_blocker_reporter_run(payload: dict[str, Any], run: Any, *, max_age: int, now: datetime | None = None) -> dict[str, Any]:
 	"""Bind a release_blocker report's ``reporter_run`` to GitHub's run object.
 
@@ -3404,6 +3559,14 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 		label = None
 		failure_reason = ALERT_TRIAGE_FAILURE_REASON
 		failure_streak = 1
+	elif kind == "pipeline_stall":
+		if issue_number is None:
+			raise ValueError("issue_number is required for pipeline_stall reports")
+		stall_fields = validate_pipeline_stall_fields(payload)
+		label = None
+		failure_reason = PIPELINE_STALL_FAILURE_REASON
+		failure_streak = stall_fields["stall_attempts"] or 1
+		failure_fingerprint = None
 	elif kind == "phase_failure":
 		if issue_number is None:
 			raise ValueError("issue_number is required for phase_failure reports")
@@ -3522,6 +3685,24 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 			# issue body and the prompt fence it as UNTRUSTED.
 			"blocker_evidence": redact_secrets(sanitize_text(payload.get("blocker_evidence"), BLOCKER_EVIDENCE_LIMIT)),
 			"blocker_age_secs": _release_blocker_age(payload.get("blocker_age_secs")),
+			"reporter_run": _engine_reporter_run(payload.get("reporter_run")),
+		})
+	if kind == "pipeline_stall":
+		# Only validated tokens (#10796): no item title, excerpt or label text.
+		normalized.update(stall_fields)
+		normalized.update({
+			"issue_title": pipeline_stall_title(stall_fields),
+			"issue_url": None,
+			"labels": [],
+			"source_gen": None,
+			"source_root": None,
+			"issue_excerpt": "",
+			"comments_excerpt": "",
+			"conclusion": None,
+			"workflow_name": "pipeline-watchdog",
+			"head_branch": None,
+			"failure_evidence": pipeline_stall_evidence(stall_fields),
+			"pipeline_stall_fingerprint": pipeline_stall_fingerprint(stall_fields["stall_kind"], stall_fields["stall_reason"], stall_fields["stall_phase"]),
 			"reporter_run": _engine_reporter_run(payload.get("reporter_run")),
 		})
 	if kind == "synced_security_finding":
@@ -3956,6 +4137,20 @@ def bind_report_claims(
 		}
 		if not trusted_excerpts:
 			overrides["comments_excerpt"] = ""
+	elif kind == "pipeline_stall":
+		# #10796: a stall report names no escalation label, so binding has no
+		# label proof for it. Only a verified reporter (bound to the consumer's
+		# orchestrate_poll.yml run, REPORT_IDENTITY_WORKFLOW_BY_KIND) or the
+		# recovery scan's reconstruction may file one, whatever
+		# WORKFLOW_HEAL_REQUIRE_REPORT_AUTH says (fail closed).
+		if not trusted_excerpts:
+			return {"ok": False, "reason": "pipeline_stall_identity_required", "run_refs": [], "dropped": []}
+		# When the intake fetched the item, the claimed number and kind must match it.
+		if issue_json is not None:
+			if not isinstance(issue_json, dict) or issue_json.get("number") != number:
+				return {"ok": False, "reason": "issue_not_found", "run_refs": [], "dropped": []}
+			if bool(issue_json.get("pull_request")) != (payload.get("item_kind") == "pr"):
+				return {"ok": False, "reason": "kind_mismatch", "run_refs": [], "dropped": []}
 	elif kind == "autofix_failure":
 		if not isinstance(pull_json, dict) or pull_json.get("number") != number:
 			return {"ok": False, "reason": "pull_request_not_found", "run_refs": [], "dropped": []}
@@ -7051,11 +7246,133 @@ def is_deterministic_failure(payload: dict[str, Any], gen: int) -> bool:
 		return False
 
 
-def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any]]) -> list[str]:
+# Gate-run evidence for promote-cycle release blockers (issue #10992). The
+# producer (scripts/promote_main_cycle.sh) writes a whole evidence line
+# `gate_run=<id|none> gate_run_key=<last_run|run|none>`; the intake reads the
+# named run and its jobs (2 GETs) and renders them here so the heal plan can
+# verify or refute the cause. Only the three promote-cycle reasons apply.
+GATE_RUN_EVIDENCE_REASONS = frozenset({"cycle_stale", "cycle_gate_unavailable", "cycle_held_untrusted_marker"})
+GATE_RUN_EVIDENCE_MAX_JOBS = 20
+GATE_RUN_EVIDENCE_MAX_STEPS = 10
+_GATE_RUN_LINE_RE = re.compile(r"gate_run=([1-9][0-9]{0,19}) gate_run_key=(last_run|run)")
+_GATE_RUN_FAILED_JOB_CONCLUSIONS = ("failure", "cancelled", "timed_out", "startup_failure")
+_GATE_RUN_FAILED_STEP_CONCLUSIONS = ("failure", "cancelled", "timed_out")
+_GATE_RUN_ISO_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
+
+
+def gate_run_evidence_applies(payload: Any) -> bool:
+	"""True for a release_blocker payload whose reason is a promote-cycle reason."""
+	if not isinstance(payload, dict):
+		return False
+	return payload.get("source_kind") == "release_blocker" and str(payload.get("blocker_reason") or "") in GATE_RUN_EVIDENCE_REASONS
+
+
+def release_blocker_gate_run_id(payload: Any) -> tuple[str, str] | None:
+	"""Return ``(run_id, key)`` from the first whole ``gate_run=`` evidence line.
+
+	Only a promote-cycle release blocker qualifies, and only a whole line
+	matching :data:`_GATE_RUN_LINE_RE`; ``run=<url>`` lines never match.
+	"""
+	if not gate_run_evidence_applies(payload):
+		return None
+	evidence = payload.get("blocker_evidence")
+	if not isinstance(evidence, str):
+		return None
+	for line in evidence.splitlines():
+		match = _GATE_RUN_LINE_RE.fullmatch(line.strip())
+		if match:
+			return match.group(1), match.group(2)
+	return None
+
+
+def gate_run_evidence_unavailable(reason: Any) -> str:
+	return f"gate_run_evidence=unavailable reason={safe_token(reason, 40) or 'unknown'}"
+
+
+def _gate_run_name(value: Any) -> str:
+	text = neutralize_untrusted_routing(single_line(value, 120))[0].replace("`", "'")
+	return text or "unknown"
+
+
+def _gate_run_word(value: Any) -> str:
+	return safe_token(value, 40) or "none"
+
+
+def _gate_run_time(value: Any) -> str:
+	if isinstance(value, str) and _GATE_RUN_ISO_RE.fullmatch(value.strip()) and _parse_iso(value) is not None:
+		return value.strip()
+	return "unknown"
+
+
+def render_gate_run_evidence(
+	run: Any,
+	jobs: Any,
+	*,
+	gate_run_id: str,
+	gate_run_key: str,
+	repo: str,
+	max_jobs: int = GATE_RUN_EVIDENCE_MAX_JOBS,
+) -> str:
+	"""Render the gate run's conclusion and failed jobs as plain text lines.
+
+	Checks the run's identity (id, repository) and the jobs listing shape
+	first; any mismatch renders the ``unavailable`` line instead.
+	"""
+	if not isinstance(run, dict) or str(run.get("id")) != str(gate_run_id):
+		return gate_run_evidence_unavailable("run_malformed")
+	repository = run.get("repository")
+	full_name = repository.get("full_name") if isinstance(repository, dict) else None
+	if not isinstance(full_name, str) or full_name.lower() != str(repo or "").lower():
+		return gate_run_evidence_unavailable("other_repository")
+	job_list = jobs.get("jobs") if isinstance(jobs, dict) else None
+	if not isinstance(job_list, list):
+		return gate_run_evidence_unavailable("jobs_malformed")
+	key = gate_run_key if gate_run_key in ("last_run", "run") else "none"
+	lines = [
+		f"gate_run_evidence=ok gate_run={safe_token(gate_run_id, 20)} gate_run_key={key}",
+		(
+			f"run_name={_gate_run_name(run.get('name'))} status={_gate_run_word(run.get('status'))} "
+			f"conclusion={_gate_run_word(run.get('conclusion'))} created_at={_gate_run_time(run.get('created_at'))} "
+			f"updated_at={_gate_run_time(run.get('updated_at'))} run_attempt={_gate_run_word(run.get('run_attempt'))} "
+			f"run_started_at={_gate_run_time(run.get('run_started_at'))}"
+		),
+	]
+	# The jobs listing (default filter=latest) holds the latest attempt's jobs,
+	# so measure the queue delay from that attempt's start, falling back to
+	# created_at as _trend_run_duration does; equal on a first attempt.
+	created = _parse_iso(_gate_run_time(run.get("run_started_at"))) or _parse_iso(_gate_run_time(run.get("created_at")))
+	failed = [job for job in job_list if isinstance(job, dict) and job.get("conclusion") in _GATE_RUN_FAILED_JOB_CONCLUSIONS]
+	limit = max(0, int(max_jobs))
+	for job in failed[:limit]:
+		started = _parse_iso(_gate_run_time(job.get("started_at")))
+		if created is not None and started is not None:
+			queue_delay = str(max(0, int((started - created).total_seconds())))
+		else:
+			queue_delay = "unknown"
+		steps = job.get("steps") if isinstance(job.get("steps"), list) else []
+		failed_steps = [
+			_gate_run_name(step.get("name")).replace(";", ",")
+			for step in steps
+			if isinstance(step, dict) and step.get("conclusion") in _GATE_RUN_FAILED_STEP_CONCLUSIONS
+		]
+		if len(failed_steps) > GATE_RUN_EVIDENCE_MAX_STEPS:
+			failed_steps = failed_steps[:GATE_RUN_EVIDENCE_MAX_STEPS] + [f"+{len(failed_steps) - GATE_RUN_EVIDENCE_MAX_STEPS}more"]
+		lines.append(
+			f"job={_gate_run_name(job.get('name'))} conclusion={_gate_run_word(job.get('conclusion'))} "
+			f"queue_delay_secs={queue_delay} failed_steps={';'.join(failed_steps) or 'none'}"
+		)
+	if len(failed) > limit:
+		lines.append(f"jobs_truncated={len(failed) - limit}")
+	if not failed:
+		lines.append("failed_jobs=0")
+	return "\n".join(lines)
+
+
+def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any]], gate_run_evidence: str | None = None) -> list[str]:
 	lines = [f"- **Source repository:** `{payload['source_repo']}`"]
 	kind = payload.get("source_kind")
 	if payload.get("issue_number"):
-		noun = "Pull request" if kind in ("pull_request", "autofix_failure") else "Issue"
+		noun = "Pull request" if kind in ("pull_request", "autofix_failure") or (kind == "pipeline_stall" and payload.get("item_kind") == "pr") else "Issue"
 		url = payload.get("issue_url") or f"https://github.com/{payload['source_repo']}/issues/{payload['issue_number']}"
 		lines.append(f"- **Source {noun.lower()}:** {url} ({payload['source_repo']}#{payload['issue_number']})")
 		if kind == "autofix_failure":
@@ -7072,6 +7389,10 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 			lines.append(f"- **Normalised error signature:** `{signature or 'no-error-lines'}`")
 		elif kind == "unblock_harness":
 			lines.append("- **Reporter:** the unblock judge found this item's block harness-owned; the item has no escalation label")
+		elif kind == "pipeline_stall":
+			# #10796: the stall tokens, not a (nonexistent) escalation label.
+			lines.append(f"- **Watchdog stall:** kind `{safe_token(str(payload.get('stall_kind')), 4)}`, reason `{safe_token(str(payload.get('stall_reason')), 60)}`, phase `{safe_token(str(payload.get('stall_phase')), 60)}`")
+			lines.append(f"- **Routed attempts before this report:** {payload.get('stall_attempts') or 0}")
 		else:
 			lines.append(f"- **Escalation label:** `{payload.get('label')}`")
 	if kind == "engine_fallback":
@@ -7101,6 +7422,15 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 			lines.append("")
 			lines.append("```")
 			lines.extend(neutralize_untrusted_routing(blocker_evidence)[0].replace("```", "` ` `").splitlines())
+			lines.append("```")
+			lines.append("")
+		# Issue #10992: the gate run named in the evidence, read by the intake.
+		gate_run_text = _neutralize_heal_routing_text(sanitize_text(gate_run_evidence, BLOCKER_EVIDENCE_LIMIT)).strip() if gate_run_evidence else ""
+		if gate_run_text:
+			lines.append("- **Gate run (read from the Actions API by the intake; names UNTRUSTED):**")
+			lines.append("")
+			lines.append("```")
+			lines.extend(neutralize_untrusted_routing(gate_run_text)[0].replace("```", "` ` `").splitlines())
 			lines.append("```")
 			lines.append("")
 	if kind == "release_blocker":
@@ -7154,6 +7484,8 @@ def compose_issue_title(payload: dict[str, Any], *, workflow_name: str | None) -
 		return f"Workflow heal: {name or 'pipeline phase'} failed {streak}x for {target} ({payload.get('failure_reason')})"
 	if payload.get("source_kind") == "unblock_harness":
 		return f"Workflow heal: unblock judge harness change for {payload['source_repo']}#{payload.get('issue_number')}"
+	if payload.get("source_kind") == "pipeline_stall":
+		return "Workflow heal: " + pipeline_stall_title(payload)
 	label = payload.get("label") or "escalation"
 	target = f"{payload['source_repo']}#{payload.get('issue_number')}"
 	if name:
@@ -8708,6 +9040,7 @@ def compose_issue_body(
 	cause: str | None = None,
 	code_ran_from: str | None = None,
 	red_main_group: str | None = None,
+	gate_run_evidence: str | None = None,
 ) -> str:
 	"""Compose the heal issue body (upstream or consumer-side).
 
@@ -8814,6 +9147,13 @@ def compose_issue_body(
 				f"on `{payload.get('head_branch') or 'unknown'}` and has persisted; it is described below. This issue "
 				"was filed automatically for the clarify -> plan -> implement -> review pipeline to remove the cause."
 			)
+		elif payload.get("source_kind") == "pipeline_stall":
+			intro = (
+				"The pipeline watchdog found an item the pipeline should have moved and did not, and the "
+				"item stayed stuck after its routed recovery (or the stall ladder ended). Only tokens "
+				"from the poller are below; this issue was filed automatically for the clarify -> plan -> "
+				"implement -> review pipeline to remove the cause."
+			)
 		elif payload.get("source_kind") == "unblock_harness":
 			intro = (
 				"The unblock judge found that a blocked consumer item needs a change in the shared workflow "
@@ -8847,7 +9187,7 @@ def compose_issue_body(
 			"issue was filed here for the normal clarify -> plan -> implement -> review pipeline."
 		)
 	parts.append("")
-	context_lines = _context_lines(payload, run_summaries=run_summaries)
+	context_lines = _context_lines(payload, run_summaries=run_summaries, gate_run_evidence=gate_run_evidence)
 	code_ran_from_line = render_code_ran_from(code_ran_from) if code_ran_from else None
 	if code_ran_from_line:
 		anchor = next((index for index, line in enumerate(context_lines) if line.startswith("- **Head SHA:**")), None)
@@ -8859,9 +9199,12 @@ def compose_issue_body(
 	parts.append(f"- **Heal intake run:** {intake_run_url}")
 	parts.append("")
 	# #10642: an unblock_harness report's evidence is the judge's harness change text.
-	if payload.get("source_kind") in ("autofix_failure", "unblock_harness") and payload.get("failure_evidence"):
+	# #10796: a pipeline_stall report's evidence is its route history and poller lines.
+	if payload.get("source_kind") in ("autofix_failure", "unblock_harness", "pipeline_stall") and payload.get("failure_evidence"):
 		if payload.get("source_kind") == "unblock_harness":
 			parts.append("<details open><summary>Change needed in the harness, from the unblock judge (UNTRUSTED, routing-neutralized)</summary>")
+		elif payload.get("source_kind") == "pipeline_stall":
+			parts.append("<details open><summary>Route history and poller lines from the pipeline watchdog (UNTRUSTED, routing-neutralized)</summary>")
 		else:
 			parts.append("<details><summary>Failure evidence from the reporting run (UNTRUSTED, routing-neutralized)</summary>")
 		parts.append("")
@@ -10388,6 +10731,36 @@ def _cmd_verify_engine_reporter_run(args: argparse.Namespace) -> int:
 	result = verify_engine_reporter_run(payload, run, max_age=max(1, int(args.max_age)))
 	_write_json(result)
 	return 0 if result["ok"] else 1
+
+
+def _cmd_build_stall_payload(args: argparse.Namespace) -> int:
+	history: Any = []
+	lines: list[str] = []
+	if args.route_history_file:
+		try:
+			history = json.loads(_read_bounded_text(args.route_history_file) or "[]")
+		except ValueError:
+			history = []
+	if args.poller_lines_file:
+		lines = (_read_bounded_text(args.poller_lines_file) or "").splitlines()
+	reporter_run = {"run_id": args.reporter_run_id, "run_attempt": args.reporter_run_attempt or "1"} if args.reporter_run_id else None
+	payload = build_stall_payload(
+		repo=args.repo,
+		item=args.item,
+		item_kind=args.item_kind,
+		stall_kind=args.stall_kind,
+		reason=args.reason,
+		phase=args.phase,
+		fp=args.fp,
+		attempts=args.attempts,
+		route_history=history,
+		poller_lines=lines,
+		reporter_run=reporter_run,
+		reporter_run_url=args.reporter_run_url or None,
+	)
+	validate_payload(payload)
+	_write_json(payload)
+	return 0
 
 
 def _cmd_build_blocker_payload(args: argparse.Namespace) -> int:
@@ -12292,6 +12665,46 @@ def _cmd_linked_run_timeline(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_release_blocker_gate_run(args: argparse.Namespace) -> int:
+	# Always exits 0. Prints `<id> <key>`, `none` (applies, no numeric id) or
+	# nothing (not a promote-cycle release blocker) -- issue #10992.
+	try:
+		payload = json.loads(Path(args.payload_json).read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return 0
+	if not gate_run_evidence_applies(payload):
+		return 0
+	selected = release_blocker_gate_run_id(payload)
+	if selected is None:
+		sys.stdout.write("none\n")
+	else:
+		sys.stdout.write(f"{selected[0]} {selected[1]}\n")
+	return 0
+
+
+def _cmd_render_gate_run_evidence(args: argparse.Namespace) -> int:
+	# Always exits 0; the intake files the issue whatever this prints.
+	if args.unavailable_reason:
+		sys.stdout.write(gate_run_evidence_unavailable(args.unavailable_reason) + "\n")
+		return 0
+	try:
+		run = json.loads(Path(args.run_json).read_text(encoding="utf-8"))
+	except (OSError, ValueError, TypeError):
+		sys.stdout.write(gate_run_evidence_unavailable("run_malformed") + "\n")
+		return 0
+	try:
+		jobs = json.loads(Path(args.jobs_json).read_text(encoding="utf-8"))
+	except (OSError, ValueError, TypeError):
+		sys.stdout.write(gate_run_evidence_unavailable("jobs_malformed") + "\n")
+		return 0
+	try:
+		text = render_gate_run_evidence(run, jobs, gate_run_id=args.gate_run_id, gate_run_key=args.gate_run_key, repo=args.repo)
+	except Exception:  # noqa: BLE001 - fail open, evidence only
+		text = gate_run_evidence_unavailable("render_failed")
+	sys.stdout.write(text + "\n")
+	return 0
+
+
 def _load_evidence_json(path: str) -> Any:
 	try:
 		return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -12781,6 +13194,14 @@ def _cmd_compose_issue(args: argparse.Namespace) -> int:
 		except OSError:
 			print("WORKFLOW_HEAL warn suspect_commits_unreadable", file=sys.stderr)
 			suspect_commits_text = ""
+	# Gate-run evidence (issue #10992): release blockers only; unreadable = none.
+	gate_run_evidence = None
+	if getattr(args, "gate_run_evidence_file", "") and payload.get("source_kind") == "release_blocker":
+		try:
+			gate_run_evidence = Path(args.gate_run_evidence_file).read_text(encoding="utf-8", errors="replace")
+		except OSError:
+			print("WORKFLOW_HEAL warn gate_run_evidence_unreadable", file=sys.stderr)
+			gate_run_evidence = None
 	body = compose_issue_body(
 		payload=payload,
 		diagnosis=diagnosis,
@@ -12801,6 +13222,7 @@ def _cmd_compose_issue(args: argparse.Namespace) -> int:
 		cause=getattr(args, "cause", "") or None,
 		code_ran_from=getattr(args, "code_ran_from", "") or None,
 		red_main_group=getattr(args, "red_main_group", "") or None,
+		gate_run_evidence=gate_run_evidence or None,
 	)
 	reason = validate_heal_issue_body_routing(body, target_branch=args.target_branch or None, integration_branch=args.integration_branch or None)
 	if reason:
@@ -13174,6 +13596,22 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--run-json", default="", help="GET repos/<source_repo>/actions/runs/<run_id> response")
 	p.add_argument("--max-age", default=str(DEFAULT_REPORT_MAX_AGE_SECONDS), help="max seconds since a finished run ended")
 	p.set_defaults(func=_cmd_verify_engine_reporter_run)
+
+	p = sub.add_parser("build-stall-payload", help="Build the payload for a pipeline watchdog stall (pipeline_stall, #10796)")
+	p.add_argument("--repo", required=True)
+	p.add_argument("--item", required=True)
+	p.add_argument("--item-kind", required=True, choices=PIPELINE_STALL_ITEM_KINDS)
+	p.add_argument("--stall-kind", required=True)
+	p.add_argument("--reason", required=True)
+	p.add_argument("--phase", required=True)
+	p.add_argument("--fp", required=True)
+	p.add_argument("--attempts", default="0")
+	p.add_argument("--route-history-file", default="")
+	p.add_argument("--poller-lines-file", default="")
+	p.add_argument("--reporter-run-id", default="")
+	p.add_argument("--reporter-run-attempt", default="")
+	p.add_argument("--reporter-run-url", default="")
+	p.set_defaults(func=_cmd_build_stall_payload)
 
 	p = sub.add_parser("build-blocker-payload", help="Build the payload for a release-health blocker (release_blocker)")
 	p.add_argument("--repo", required=True)
@@ -13636,6 +14074,19 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--stall-hint-files", nargs="*", default=[])
 	p.set_defaults(func=_cmd_linked_run_timeline)
 
+	p = sub.add_parser("release-blocker-gate-run", help="Gate run id named by a promote-cycle release blocker's evidence (always exits 0)")
+	p.add_argument("--payload-json", required=True)
+	p.set_defaults(func=_cmd_release_blocker_gate_run)
+
+	p = sub.add_parser("render-gate-run-evidence", help="Render a release blocker's gate run and failed jobs (always exits 0)")
+	p.add_argument("--gate-run-id", required=True)
+	p.add_argument("--gate-run-key", default="none")
+	p.add_argument("--repo", required=True)
+	p.add_argument("--run-json", default="")
+	p.add_argument("--jobs-json", default="")
+	p.add_argument("--unavailable-reason", default="")
+	p.set_defaults(func=_cmd_render_gate_run_evidence)
+
 	p = sub.add_parser("evidence-pack", help="Render the heal issue's evidence pack from saved run/jobs JSON (always exits 0)")
 	p.add_argument("--failed-run", nargs=2, action="append", default=[], metavar=("RUN_JSON", "JOBS_JSON"))
 	p.add_argument("--linked-run", nargs=2, action="append", default=[], metavar=("RUN_JSON", "JOBS_JSON"))
@@ -13775,6 +14226,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--cause", default="", help="cause grouping key for the sixth header line (P5 / D3)")
 	p.add_argument("--red-main-group", default="", help="red-main grouping key header line (#9823)")
 	p.add_argument("--code-ran-from", default="", help="<branch>@<sha> for the `Code ran from` line (code-ref routing P6); invalid values add nothing")
+	p.add_argument("--gate-run-evidence-file", default="", help="release_blocker: the intake's gate-run evidence block (#10992)")
 	p.add_argument("--max-depth", type=int, default=DEFAULT_MAX_LINEAGE_DEPTH)
 	p.add_argument("--intake-run-url", required=True)
 	p.add_argument("--title-out", required=True)

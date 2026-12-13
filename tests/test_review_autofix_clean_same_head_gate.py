@@ -582,9 +582,16 @@ def test_gate_security_pass_clean_rearms_for_untrusted_or_other_head(tmp_path: P
 	assert outputs["should_run"] == "true" and outputs["deterministic_skip"] == "false", result.stdout
 	assert "outcome=no_skip reason=newer_human_comment" in result.stdout
 	# A trusted clean audit of another head is not this head's audit: the plain
-	# clean_same_head skip (no merge route), as before #10516.
-	result, outputs, _ = _run_gate(tmp_path, _security_pass_gate_fixture(head=OTHER_HEAD), **_CLEAN_PASS_ROUTE_ENV)
+	# clean_same_head skip (no merge route), as before #10516, once the head
+	# gate is a pipeline success (issue #11104).
+	fixture = _security_pass_gate_fixture(head=OTHER_HEAD)
+	fixture["statuses"] = [_HEAD_GATE_SUCCESS]
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_CLEAN_PASS_ROUTE_ENV)
 	assert outputs["skip_reason"] == "clean_same_head" and outputs["deterministic_skip"] == "false", result.stdout
+	assert "security_pass_clean_same_head" not in result.stdout
+	# Without that success the head has no pass result of its own: issue #11104 re-arms it.
+	result, outputs, _ = _run_gate(tmp_path, _security_pass_gate_fixture(head=OTHER_HEAD), **_CLEAN_PASS_ROUTE_ENV)
+	assert outputs["skip_reason"] == "security_pass_missing_same_head", result.stdout
 	assert "security_pass_clean_same_head" not in result.stdout
 
 
@@ -1407,3 +1414,132 @@ def test_clean_parser_final_ci_repair_request_rearms(tmp_path: Path) -> None:
 			dict(request, body=_request_body(head=OTHER_HEAD))):
 		decision = _run_parser(tmp_path, [_summary_comment(), record])[1]
 		assert decision["decision"] == "candidate", (record, decision)
+
+
+# ---------------------------------------------------------------------------
+# Clean head with no security-pass result (issue #11104)
+# ---------------------------------------------------------------------------
+
+# PR #11095 (run 48693419275): the review wrote the clean marker, the pass
+# held on a rate-limited read, and every later review skipped the head while
+# ai-review/head-gate stayed pending.
+
+
+def _pass_missing_line(outcome: str, head_gate: str, *, route_block: str | None = None) -> str:
+	if outcome == "rearm":
+		return (f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=rearm reason=security_pass_missing pr=42 head_sha={HEAD} "
+			f"marker_run=777 marker_comment_id=10 head_gate={head_gate} matching_markers=1 untrusted_markers=0 malformed_markers=0")
+	return (f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=security_pass_missing pr=42 head_sha={HEAD} "
+		f"head_gate={head_gate} matching_markers=1 untrusted_markers=0 malformed_markers=0 route_block={route_block}")
+
+
+@pytest.mark.parametrize(("statuses", "head_gate"), [
+	([], "none"),
+	([{"context": "ai-review/head-gate", "state": "pending", "creator": {"login": PIPELINE}}], "pending"),
+	([{"context": "ai-review/head-gate", "state": "success", "creator": {"login": "mallory"}}], "success"),
+], ids=["no_head_gate", "pending_head_gate", "untrusted_success"])
+def test_gate_security_pass_missing_rearms_to_the_deterministic_skip_merge(tmp_path: Path, statuses: list, head_gate: str) -> None:
+	fixture = _gate_fixture(statuses=statuses)
+	result, outputs, calls = _run_gate(tmp_path, fixture, **_CLEAN_PASS_ROUTE_ENV)
+	assert result.returncode == 0, result.stderr
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "security_pass_missing_same_head", result.stdout
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "security_pass_missing_same_head"
+	assert outputs["det_skip_security_pass"] == "true"
+	pr_json = json.loads(outputs["det_skip_security_pass_pr_json"])
+	assert pr_json["head"]["sha"] == HEAD and pr_json["base"]["ref"] == "main"
+	assert _pass_missing_line("rearm", head_gate) in result.stdout.splitlines(), result.stdout
+	assert (f"AUTOFIX_GATE_SKIP reason=security_pass_missing_same_head pr=42 head_sha={HEAD} marker_run=777 marker_comment_id=10"
+		in result.stdout)
+	assert result.stdout.count("AUTOFIX_GATE_SKIP ") == 1
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS pr=42 candidate=security_pass_missing_same_head route=skip_job" in result.stdout
+	assert _statuses_calls(calls) == 1 and _reviews_calls(calls) == 1
+	assert not any("POST" in call for call in calls)
+	assert not any(call[:2] == ["workflow", "run"] for call in calls)
+
+
+def test_gate_security_pass_missing_fails_open_on_a_status_read_error(tmp_path: Path) -> None:
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(statuses_fail=True), **_CLEAN_PASS_ROUTE_ENV)
+	assert outputs["skip_reason"] == "security_pass_missing_same_head", result.stdout
+	assert _pass_missing_line("rearm", "unreadable") in result.stdout.splitlines(), result.stdout
+	assert _statuses_calls(calls) == 1
+
+
+def test_gate_security_pass_missing_runs_the_review_when_the_route_is_blocked(tmp_path: Path) -> None:
+	fixture = _gate_fixture(pr={"labels": [{"name": "force-review"}]})
+	result, outputs, calls = _run_gate(tmp_path, fixture, **_CLEAN_PASS_ROUTE_ENV)
+	assert outputs["should_run"] == "true" and outputs["deterministic_skip"] == "false", result.stdout
+	assert _pass_missing_line("no_skip", "none", route_block="force_review") in result.stdout.splitlines(), result.stdout
+	assert "AUTOFIX_GATE_SKIP " not in result.stdout and _statuses_calls(calls) == 1
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(), **{**_CLEAN_PASS_ROUTE_ENV, "AUTOFIX_SKIP_RUNS_SECURITY_PASS": "false"})
+	assert outputs["should_run"] == "true", result.stdout
+	assert _pass_missing_line("no_skip", "none", route_block="skip_job_pass_off") in result.stdout.splitlines(), result.stdout
+
+
+def _assert_plain_clean_skip(result: subprocess.CompletedProcess, outputs: dict[str, str]) -> None:
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "clean_same_head", result.stdout + result.stderr
+	assert outputs["deterministic_skip"] == "false"
+	assert f"AUTOFIX_GATE_SKIP reason=clean_same_head pr=42 head_sha={HEAD} marker_run=777 marker_comment_id=10" in result.stdout
+	assert "security_pass_missing" not in result.stdout
+
+
+def test_gate_security_pass_missing_keeps_the_skip_when_not_needed(tmp_path: Path) -> None:
+	# (a) A newer clean pass result: the #10516 route, unchanged.
+	result, outputs, calls = _run_gate(tmp_path, _security_pass_gate_fixture(), **_CLEAN_PASS_ROUTE_ENV)
+	assert outputs["skip_reason"] == "security_pass_clean_same_head" and outputs["det_skip_reason"] == "security_pass_clean_same_head"
+	assert "security_pass_missing" not in result.stdout and _statuses_calls(calls) == 0
+	# (b) A newer pending pass marker: the audit is under way.
+	result, outputs, calls = _run_gate(tmp_path, _security_pass_gate_fixture("pending"), **_CLEAN_PASS_ROUTE_ENV)
+	_assert_plain_clean_skip(result, outputs)
+	assert _statuses_calls(calls) == 0
+	# (c) The head gate is already a pipeline success.
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(statuses=[_HEAD_GATE_SUCCESS]), **_CLEAN_PASS_ROUTE_ENV)
+	_assert_plain_clean_skip(result, outputs)
+	assert _statuses_calls(calls) == 1
+	# Case-insensitive creator match.
+	upper = {"context": "ai-review/head-gate", "state": "success", "creator": {"login": PIPELINE.upper()}}
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(statuses=[upper]), **_CLEAN_PASS_ROUTE_ENV)
+	_assert_plain_clean_skip(result, outputs)
+	# (d) A head that is never eligible for the pass: no read, whatever its labels.
+	for fixture, env in ((_gate_fixture(), {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "false"}),
+			(_gate_fixture(pr={"base": {"ref": "release", "sha": BASE}}), {}),
+			(_gate_fixture(pr={"labels": [{"name": "force-review"}], "base": {"ref": "release", "sha": BASE}}), {}),
+			(_gate_fixture(), {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "", "DEFAULT_BRANCH": ""}),
+			# An exhausted pass never posts a marker: re-arming would re-run the review on every dispatch.
+			(_gate_fixture(pr={"labels": [{"name": "ai:security-pass-failed"}]}), {}),
+			(_gate_fixture(pr={"labels": [{"name": "force-review"}, {"name": "ai:security-pass-failed"}]}), {})):
+		result, outputs, calls = _run_gate(tmp_path, fixture, **{**_CLEAN_PASS_ROUTE_ENV, **env})
+		_assert_plain_clean_skip(result, outputs)
+		assert _statuses_calls(calls) == 0
+	# (e) Switch off (or unrecognised).
+	for value in ("false", "FALSE", "maybe"):
+		result, outputs, calls = _run_gate(tmp_path, _gate_fixture(), **_CLEAN_PASS_ROUTE_ENV,
+			CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED=value)
+		_assert_plain_clean_skip(result, outputs)
+		assert _statuses_calls(calls) == 0
+		warning = "CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED has an unrecognised value" in result.stdout
+		assert warning == (value == "maybe")
+
+
+def test_parser_reports_any_newer_security_pass_marker(tmp_path: Path) -> None:
+	assert _run_parser(tmp_path, [_summary_comment()])[1]["security_pass_newer_any"] == "false"
+	for status in ("pending", "clean", "findings", "failed"):
+		decision = _run_parser(tmp_path, [_summary_comment(), _pass_comment(status)], clean_skip="false")[1]
+		assert decision["security_pass_newer_any"] == "true", status
+	for comment in (_pass_comment("pending", author="mallory"), _pass_comment("pending", head=OTHER_HEAD),
+			_pass_comment("pending", created_at="2026-11-05T13:00:00Z")):
+		assert _run_parser(tmp_path, [_summary_comment(), comment])[1]["security_pass_newer_any"] == "false", comment
+
+
+def test_clean_same_head_security_pass_required_switch_wiring() -> None:
+	raw = WORKFLOW.read_text(encoding="utf-8")
+	evaluate = _step_text(raw, "Evaluate review gate")
+	assert ("          CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: "
+		"${{ vars.CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED || 'true' }}\n") in evaluate
+	assert len(WORKFLOW.read_bytes()) < 480_000
+	script = GATE_SCRIPT.read_text(encoding="utf-8")
+	assert '"${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}"' in script
+	init = script.index('DET_SKIP_SECURITY_PASS_REQUIRED="false"\n')
+	apply = script.index('if [ "${clean_same_head_security_pass_missing_route}" = "true" ]; then')
+	assert init < apply < script.index('FORCE_REVIEW="false"', init)
+	readme = README.read_text(encoding="utf-8")
+	assert re.search(r"^\| `CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED` \| No \| `true` \|", readme, re.MULTILINE)

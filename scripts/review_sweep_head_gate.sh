@@ -127,6 +127,29 @@
 #   mergeStateStatus: GitHub reports mergeStateStatus BLOCKED for every PR in
 #   a query that asks for three or more, and computing it slows a 100-PR page.
 #
+# Judge final-CI wait (issue #11092): the judgeMergePending selection also
+#   reads the status description, and an annotated row gains
+#   `judge_merge_pending_reason`: `final_ci` when the description says
+#   `waiting for final CI` (the review-blocked judge's checks wait timed out
+#   with the required CI check not green, rb_judge_mark_final_ci_wait in
+#   scripts/review_rb_judge.sh), `lease` for any other mark, null without one.
+#
+# review_sweep_judge_final_ci_wait <owner/repo> <row json>
+#   For an annotated row whose head_gate_state is not success, whose
+#   judge-merge-pending mark is `success` with reason `final_ci` and that
+#   GitHub reports MERGEABLE: reads the head's final CI state with
+#   review_sweep_final_ci_state (ci.yml) and prints `skip none` or
+#   `skip in_flight` while the final CI is missing or running (the sweep's
+#   "Ensure the final CI run" step dispatches it; re-running the judge would
+#   only use up a review round). Prints nothing (dispatch the review as
+#   before) for success, failure or read_failed, and for every other row.
+#   VERDICT_WAIT_DISPATCH_SKIP_ENABLED=false turns it off (prints nothing).
+#   API: one `GET actions/workflows/ci.yml/runs?head_sha=` per such row, none
+#        for any other row.
+#   Log (stderr): `RB_JUDGE_MERGE_WAIT pr=<n> head=<sha> reason=final_ci_<state>
+#        source=sweep action=skip|dispatch`.
+#   Fail-open: returns 0; a failed read dispatches.
+#
 # review_sweep_verdict_wait_reason <row json>
 #   stdout: `final_ci_merge_pending` or `auto_merge_waiting` when the row's
 #           head already has a verdict (head_gate_state success) and only waits
@@ -165,14 +188,18 @@
 #       annotated=<n> success=<n> priority=<n>` on stderr (the step prints it).
 #
 # Priority lane (issue #10048; helpers and env in scripts/pr_checks_lib.sh).
-# While PRIORITY_LANE_ENABLED is on and MERGE_TRAIN_PRIORITY_LABELS is not
-# empty, review_sweep_annotate_head_gate sends
+# While PRIORITY_LANE_ENABLED is on and MERGE_TRAIN_PRIORITY_LABELS or
+# (issue #11108) MERGE_LEASE_PRIORITY_HEAD_PREFIXES is not empty, so
+# MERGE_TRAIN_PRIORITY_LABELS=none alone does not turn the lane off (use
+# PRIORITY_LANE_ENABLED=false), review_sweep_annotate_head_gate sends
 # REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY instead: the same query plus each
 # PR's headRefName, isCrossRepository and closingIssuesReferences (with the
 # limits of the merge train's _mt_pr_meta_prefetch) and the repository's
 # `ai:priority` label. Same number of calls. Each annotated row gains
-# `priority_lane` (true only for a verified linked-issue label,
-# pr_priority_lane_verified), and the array is reordered priority-first (a
+# `priority_lane` (true only for a verified linked-issue label, or, issue
+# #11108, a same-repository head matching MERGE_LEASE_PRIORITY_HEAD_PREFIXES
+# such as a forward merge from stable, the heads the merge-lease queue ranks
+# first; pr_priority_lane_verified), and the array is reordered priority-first (a
 # stable partition). When that label does not exist yet it is created once
 # (ensure_label_exists from scripts/label_helpers.sh, in a subshell). With the
 # lane off, the query and the output are as before.
@@ -242,7 +269,7 @@ REVIEW_SWEEP_HEAD_GATE_QUERY='query($owner: String!, $name: String!, $endCursor:
         autoMergeRequest { enabledAt }
         commits(last: 1) { nodes { commit { oid committedDate status {
           context(name: "ai-review/head-gate") { state createdAt }
-          judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt }
+          judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt description }
           verdictWaitAlert: context(name: "ai-review/verdict-wait-alert") { state }
           ciFinal: context(name: "ci/final") { state }
         } } } }
@@ -267,7 +294,7 @@ REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY='query($owner: String!, $name: String!, $e
         autoMergeRequest { enabledAt }
         commits(last: 1) { nodes { commit { oid committedDate status {
           context(name: "ai-review/head-gate") { state createdAt }
-          judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt }
+          judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt description }
           verdictWaitAlert: context(name: "ai-review/verdict-wait-alert") { state }
           ciFinal: context(name: "ci/final") { state }
         } } } }
@@ -279,11 +306,11 @@ REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY='query($owner: String!, $name: String!, $e
 review_sweep_annotate_head_gate()
 {
 	local gate_repo="${1:-}" gate_input gate_pages gate_output gate_summary
-	local gate_query="${REVIEW_SWEEP_HEAD_GATE_QUERY}" gate_prio=false gate_prio_labels='[]'
+	local gate_query="${REVIEW_SWEEP_HEAD_GATE_QUERY}" gate_prio=false gate_prio_labels='[]' gate_head_prefixes='[]'
 	# Without scripts/pr_checks_lib.sh the lane stays off; this stub keeps the
 	# jq program compiling so the head-gate annotation works as before.
 	local gate_jq_def="${PR_PRIORITY_LANE_JQ_DEF:-}"
-	[ -n "${gate_jq_def}" ] || gate_jq_def='def pr_priority_lane_verified($p; $w): null;'
+	[ -n "${gate_jq_def}" ] || gate_jq_def='def pr_priority_lane_verified($p; $w): null; def pr_priority_lane_verified($p; $w; $hp): null;'
 	gate_input="$(cat)"
 	if ! [[ "${gate_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${gate_repo}" == *..* ]] \
 		|| ! printf '%s' "${gate_input}" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -294,10 +321,16 @@ review_sweep_annotate_head_gate()
 	if [ -n "${PR_PRIORITY_LANE_JQ_DEF:-}" ] && declare -F _pr_priority_lane_enabled >/dev/null 2>&1 \
 		&& _pr_priority_lane_enabled && declare -F _pr_priority_lane_settings >/dev/null 2>&1; then
 		_pr_priority_lane_settings
-		if [ "${PRIORITY_LANE_LABELS_JSON:-[]}" != "[]" ]; then
+		# Head prefixes alone also turn the lane on (issue #11108), as
+		# _merge_lease_order_key ranks them with MERGE_TRAIN_PRIORITY_LABELS off.
+		if [ "${PRIORITY_LANE_LABELS_JSON:-[]}" != "[]" ] || [ "${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}" != "[]" ]; then
 			gate_prio=true
 			gate_prio_labels="${PRIORITY_LANE_LABELS_JSON}"
 			gate_query="${REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY}"
+			# Head prefixes (issue #11108); anything but a JSON array gives [].
+			if printf '%s' "${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+				gate_head_prefixes="${PRIORITY_LANE_HEAD_PREFIXES_JSON:-[]}"
+			fi
 		fi
 	fi
 	gate_pages="$(gh api graphql --paginate -f query="${gate_query}" \
@@ -319,7 +352,7 @@ review_sweep_annotate_head_gate()
 		fi
 	fi
 	gate_output="$(printf '%s' "${gate_input}" | jq -c --argjson pages "${gate_pages}" --argjson prio_on "${gate_prio}" \
-		--argjson wanted "${gate_prio_labels}" --arg prefix "${MERGE_TRAIN_HEAD_REF_PREFIX:-ai/issue-}" "${gate_jq_def}"'
+		--argjson wanted "${gate_prio_labels}" --argjson head_prefixes "${gate_head_prefixes}" --arg prefix "${MERGE_TRAIN_HEAD_REF_PREFIX:-ai/issue-}" "${gate_jq_def}"'
 		# committedDate is a GitTimestamp: ISO-8601 in the committer offset,
 		# not UTC. Normalise it so it compares with run created_at.
 		def gate_utc_ts:
@@ -340,6 +373,10 @@ review_sweep_annotate_head_gate()
 					vw: {head_gate_created_at: ($c.status.context.createdAt | gate_utc_ts),
 						judge_merge_pending_state: (if ($c.status.judgeMergePending.state | type) == "string" then ($c.status.judgeMergePending.state | ascii_downcase) else null end),
 						judge_merge_pending_created_at: ($c.status.judgeMergePending.createdAt | gate_utc_ts),
+						# Issue #11092: which wait the judge recorded (same query, no call).
+						judge_merge_pending_reason: (if ($c.status.judgeMergePending.state | type) != "string" then null
+							elif ((($c.status.judgeMergePending.description // "") | tostring) | contains("waiting for final CI")) then "final_ci"
+							else "lease" end),
 						auto_merge_enabled_at: (.autoMergeRequest.enabledAt? | gate_utc_ts),
 						mergeable: (if (.mergeable | type) == "string" then (.mergeable | ascii_upcase) else null end),
 						verdict_wait_alerted: ((($c.status.verdictWaitAlert.state // "") | ascii_downcase) == "success")},
@@ -357,7 +394,7 @@ review_sweep_annotate_head_gate()
 				+ ($gate[(.number | tostring)].vw // {})
 				+ (if $prio_on then
 					{priority_lane: ((($gate[(.number | tostring)].pl + {head_ref: (.head_ref // "")})
-						| pr_priority_lane_verified($prefix; $wanted)) == true)}
+						| pr_priority_lane_verified($prefix; $wanted; $head_prefixes)) == true)}
 					else {} end)
 			else . end)
 		| if $prio_on then (map(select(type == "object" and .priority_lane == true)) + map(select((type == "object" and .priority_lane == true) | not))) else . end' 2>/dev/null || true)"
@@ -601,6 +638,33 @@ review_sweep_priority_lane_hold_out()
 		printf 'hold=%s\npriority=%s\nsince=%s\n' "${plo_hold}" "${plo_csv}" "${plo_since}" > "$3" 2>/dev/null || true
 	fi
 	echo "${plo_hold} ${plo_csv} ${plo_since}"
+}
+
+review_sweep_judge_final_ci_wait()
+{
+	local jfw_repo="${1:-}" jfw_row="${2:-}" jfw_fields jfw_pr jfw_sha jfw_state
+	_pr_verdict_wait_enabled || return 0
+	declare -F review_sweep_final_ci_state >/dev/null 2>&1 || return 0
+	jfw_fields="$(printf '%s' "${jfw_row}" | jq -r '
+		select(type == "object"
+			and (.head_gate_state | type) == "string" and .head_gate_state != "success"
+			and .judge_merge_pending_state == "success" and .judge_merge_pending_reason == "final_ci"
+			and .mergeable == "MERGEABLE")
+		| "\(.number) \(.head_sha // "")"' 2>/dev/null | head -n1 || true)"
+	[ -n "${jfw_fields}" ] || return 0
+	read -r jfw_pr jfw_sha <<< "${jfw_fields}"
+	[[ "${jfw_pr:-}" =~ ^[1-9][0-9]*$ ]] && [[ "${jfw_sha:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	jfw_state="$(review_sweep_final_ci_state "${jfw_repo}" "${jfw_sha}" ci.yml)"
+	case "${jfw_state}" in
+		none|in_flight)
+			echo "RB_JUDGE_MERGE_WAIT pr=${jfw_pr} head=${jfw_sha} reason=final_ci_${jfw_state} source=sweep action=skip" >&2
+			echo "skip ${jfw_state}"
+			;;
+		*)
+			echo "RB_JUDGE_MERGE_WAIT pr=${jfw_pr} head=${jfw_sha} reason=final_ci_${jfw_state:-read_failed} source=sweep action=dispatch" >&2
+			;;
+	esac
+	return 0
 }
 
 review_sweep_verdict_wait_reason()

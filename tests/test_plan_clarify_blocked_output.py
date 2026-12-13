@@ -1186,7 +1186,8 @@ def _plan_step_run(name: str) -> str:
 	return script
 
 
-def _run_blocked_handler(scope_routed: str, scope_marker: str, reason: str = "needed files are outside files_touched", ensure_fails: str = "") -> tuple[str, str]:
+def _run_blocked_handler(scope_routed: str, scope_marker: str, reason: str = "needed files are outside files_touched", ensure_fails: str = "",
+	scope_reason: str = "") -> tuple[str, str]:
 	script = _plan_step_run("Handle blocked planning output")
 	with tempfile.TemporaryDirectory() as tmp:
 		root = Path(tmp)
@@ -1214,6 +1215,7 @@ def _run_blocked_handler(scope_routed: str, scope_marker: str, reason: str = "ne
 			"BLOCKED_REASON": reason,
 			"SCOPE_ROUTED": scope_routed,
 			"SCOPE_MARKER": scope_marker,
+			"SCOPE_REASON": scope_reason,
 			"ENSURE_FAILS": ensure_fails,
 		}
 		result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
@@ -1297,6 +1299,42 @@ def test_answer_on_a_routed_block_also_clears_the_scope_label() -> None:
 	assert "answer_scope_label_args=(--remove-label 'ai:scope-blocked')" in branch
 	assert "--add-label 'ai:planning' --remove-label 'ai:blocked' \\\n" in branch
 	assert '${answer_scope_label_args[@]+"${answer_scope_label_args[@]}"}' in branch
+
+
+PLANNING_SCOPE_UNNAMED_NOTE = (
+	"Note: the planner did not name the files outside files_touched, so this block could not go to the unblock judge. "
+	"Name the files (or add them to files_touched), then reply with /answer."
+)
+
+
+def test_unnamed_scope_block_comment_says_the_planner_did_not_name_the_files() -> None:
+	# Issue #11111: the route step's scope_block_without_paths reason adds one note
+	# after the Reason: line; everything else in the unrouted comment stays.
+	log, body = _run_blocked_handler("false", "", scope_reason="scope_block_without_paths")
+	assert body == (
+		"Planning blocked: human input required.\n\nReason: needed files are outside files_touched\n\n"
+		+ PLANNING_SCOPE_UNNAMED_NOTE + "\n\n"
+		"Auto-answer has been paused to avoid unsatisfiable clarification loops.\n"
+		"Provide the required input, then reply with /answer.\n\nRun: https://github.com/o/r/actions/runs/123"
+	), body
+	assert "ai:scope-blocked" not in log
+	# Any other reason, or a routed block, keeps today's text.
+	for scope_reason in ("", "no_scope_lines", "no_scope_block", "scope_block_without_paths_x"):
+		_log, body = _run_blocked_handler("false", "", scope_reason=scope_reason)
+		assert "did not name the files" not in body, scope_reason
+	_log, body = _run_blocked_handler("true", PLANNING_SCOPE_MARKER, scope_reason="scope_block_without_paths")
+	assert "did not name the files" not in body and body.splitlines()[-1] == PLANNING_SCOPE_MARKER
+
+
+def test_scope_paths_retry_wiring_in_the_plan_workflow() -> None:
+	handler = _plan_step_block("Handle blocked planning output")
+	assert "          SCOPE_REASON: ${{ steps.route_scope_block.outputs.scope_reason }}\n" in handler
+	planning = _plan_step_block("Run Codex planning")
+	assert "          PLAN_SCOPE_BLOCK_ROUTING_ENABLED: ${{ vars.PLAN_SCOPE_BLOCK_ROUTING_ENABLED || 'true' }}\n" in planning
+	route = _plan_step_block("Route planning scope block")
+	assert 'reason=helper_absent${plan_scope_retry_suffix}"' in route
+	assert 'reason=helper_failed${plan_scope_retry_suffix}"' in route
+	assert 'if [ "${PLAN_SCOPE_PATHS_RETRY:-}" = "1" ]; then' in route
 
 
 def test_open_pr_wait_reason_is_never_scope_routed() -> None:

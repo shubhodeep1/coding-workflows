@@ -16,7 +16,8 @@ keeps that split honest:
      that keeps CI well under 20 minutes, except the pinned exceptions in
      `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400, #10459);
   4. `tests-system-python` caps how many of its legs run at once through
-     `CI_SYSTEM_PYTHON_MAX_PARALLEL` (default 16, #10580).
+     `CI_SYSTEM_PYTHON_MAX_PARALLEL` (default 16, #10580); `orchestrate-poll`
+     and `tests-sandbox-python` carry literal caps of 3 and 2 (#10927).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
@@ -76,8 +77,8 @@ ADVISORY_JOB_IF = "always() && (github.event_name == 'push' || github.event_name
 # job, which is skipped at once in every other run, and run only when it asks
 # for the full suite. This is the one `needs` a worker job may carry.
 MAIN_DELTA_JOB_ID = "tests-main-delta"
-MAIN_DELTA_JOB_IF = "inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))"
-MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+MAIN_DELTA_JOB_IF = "inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))"
+MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
 # Issue #10316: the shard legs of an over-cap delta selection wait for
 # tests-main-delta's selection, and run only when it sharded the list.
 MAIN_DELTA_SHARDS_JOB_ID = "tests-main-delta-shards"
@@ -253,6 +254,12 @@ class SystemPythonJobTest(unittest.TestCase):
 		jobs = _ci_jobs()
 		for step in jobs[self.SYSTEM_PYTHON_JOB_ID]["steps"]:
 			with self.subTest(step=step.get("name")):
+				if step.get("name") == "Setup Python 3.12 for offloaded orchestrate poll tests":
+					# #11155: 3.12 only for the offloaded poll tests; it must not
+					# touch PATH, so the job keeps testing /usr/bin/python3.
+					self.assertEqual(str(step.get("with", {}).get("update-environment")).lower(), "false")
+					self.assertIn("strategy.job-index", step.get("if", ""))
+					continue
 				self.assertFalse(str(step.get("uses", "")).startswith("actions/setup-python"))
 		steps = self._steps()
 		self.assertIn('/usr/bin/python3 -m venv "${RUNNER_TEMP}/system-python-venv"', steps["Setup Python"]["run"])
@@ -295,6 +302,24 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertLess(default_cap, len(strategy["matrix"]["system-python-shard"]))
 		shard_step = self._steps()["System-Python test shard"]
 		self.assertEqual(shard_step["env"]["CI_SYSTEM_PYTHON_SHARD_TOTAL"], "${{ strategy.job-total }}")
+
+	def test_orchestrate_poll_and_sandbox_python_cap_running_legs(self) -> None:
+		"""#10927: one CI run cannot take every free runner slot.
+
+		The caps are literal (no variable), the per-leg `timeout-minutes` and
+		the matrices are unchanged, and each cap is below its leg count.
+		"""
+		jobs = _ci_jobs()
+		for job_id, matrix_key, cap, timeout in (
+			("orchestrate-poll", "poll-group", 3, 30),
+			(self.SANDBOX_PYTHON_JOB_ID, "sandbox-family", 2, 20),
+		):
+			with self.subTest(job=job_id):
+				strategy = jobs[job_id]["strategy"]
+				self.assertEqual(strategy.get("max-parallel"), cap)
+				self.assertIs(strategy["fail-fast"], False)
+				self.assertLess(cap, len(strategy["matrix"][matrix_key]))
+				self.assertEqual(jobs[job_id]["timeout-minutes"], timeout)
 
 	def test_system_python_shard_count_covers_budget(self) -> None:
 		# 24 shards let shard 11 take 15m16s of 20 minutes (run 43412753795, #9469).
