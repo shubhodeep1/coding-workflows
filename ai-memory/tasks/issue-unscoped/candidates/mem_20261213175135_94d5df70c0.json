@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3684-3685, 4079-4080 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: \"Validation self-test unit tests\" and \"Orchestrate poll implementation-failed regression fast-fail\" are both pinned to `strategy.job-index == 4`, which breaks the sharding contract tests (tests/test_ci_poll_test_sharding.py:7968, :8032, :10325-10330, VALIDATION_SELFTEST_11156_TARGET_LEG at :6746).\n  WHY: Every orchestrate-poll shard fails 3 tests, and the final-status gate blocks the merge. The overlap is inherited from the base-merge commit 3fc1278e and is outside this PR's changed files. Severity disagreement: MAJOR from two reviewers, BLOCKER from z-ai_glm-5_3-flash, so the highest is used.\n- .github/workflows/ci.yml:tests-system-python leg 12 | severity=high | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: tests-system-python (12) failed, but the truncated log tail shows no failing test name. It cannot be mapped to a hunk in this PR.\n  WHY: The final-status gate counts the leg as unsuccessful. The inherited leg-4 conflict is the likely cause, but the log does not confirm it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:3684-3685, 4079-4080 | severity=high | confidence=5\n  PROBLEM: Two steps are pinned to leg 4: the validation self-test and the #11196 fast-fail. The sharding tests (tests/test_ci_poll_test_sharding.py:6746, :10330, :7968, :8032) reject this.\n  WHY: Shards 0-3 fail 3 tests each (\"AssertionError: 4 == 4\"), and the final-status lint job reports orchestrate-poll and tests-system-python as not succeeded. The failure is inherited via commit 3fc1278e, so the fix belongs on the base branch.\n- .github/workflows/ci.yml:tests-system-python leg 12 | severity=high | confidence=2\n  PROBLEM: tests-system-python (12) failed, but the log tail is cut off before any failing test name. It cannot be mapped to a hunk in this PR.\n  WHY: The final-status gate counts it as unsuccessful. The leg-4 conflict is the likely cause, but the log does not confirm it.\n- HARDENING_SUGGESTIONS: scripts/dependency_wait_resume.py scan() logging for decision \"waiting\" on a CLOSED issue target. Add a detail token such as reason=merged_label_settle (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:3684-3685, 4079-4080 | severity=high | confidence=5\n  PROBLEM: Both steps are assigned to `strategy.job-index == 4`, although the sharding contract requires that leg to run only the validation self-test.\n  WHY: The PR head fails the sharding assertions at tests/test_ci_poll_test_sharding.py:8031-8032 and :10325-10330 in the orchestrate-poll shards. The overlap comes from the base merge and is outside this PR's changed files.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3684-3685, 4079-4080 | severity=critical | confidence=5\n  PROBLEM: Both steps are pinned to leg 4, so 3 contract tests fail on every orchestrate-poll shard (tests/test_ci_poll_test_sharding.py:7968, :10330): test_step_is_guarded_to_an_offload_leg, test_leg_4_runs_only_the_selftest_step and test_leg_14_runs_only_the_selftest_step. The overlap came in through merge commit 3fc1278e (base tip 7a17120, #11156 and #11196).\n  WHY: The final-status gate fails on the head SHA. The fix belongs on the base branch, or the fast-fail step must move to a non-self-test leg. The editor should route it rather than patch locally.\n- .github/workflows/ci.yml:tests-system-python leg 12 | severity=high | confidence=2\n  PROBLEM: The system-python leg failed with no failing test name in the log tail, so it cannot be mapped to a hunk in this PR. tests/test_dependency_wait_resume.py passed in tests-hooks-and-orchestrator.\n  WHY: The gate counts it as unsuccessful. The inherited leg-4 conflict is the likely cause, but the truncated log does not prove it.\n- HARDENING_SUGGESTIONS: scripts/dependency_wait_resume.py scan() lines 1894-1906. Add an elif after line 1904 setting fix_detail = \"merged_label_settle\" for a CLOSED, COMPLETED issue target without MERGED_LABEL (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6e4a890823caee2895f39521a6a0199e83fc90066589ed00aa76ca94c85c1f17",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10991,
+    "run_id": "49139814354",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "49139814354",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213175135_94d5df70c0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10991,
+    "run_id": "49139814354"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T17:51:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
