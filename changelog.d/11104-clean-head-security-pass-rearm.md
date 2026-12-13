@@ -16,6 +16,6 @@ The security pass's `markers_read` log line now prints `author=unknown` when the
 | New jobs or workflows | none |
 | New repo variable | `CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED` (default `true`) |
 
-What this means for operators: a clean-reviewed head whose security pass held now gets its pass, and then its `ai-review/head-gate`, on the next review dispatch, with no new commit. To go back to the plain clean skip in the review gate, set `CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED=false`; any value other than `true` or `false` does the same with a warning. The poller's retry reads the switch only from its own environment (empty or `true` on, anything else off); `orchestrate_poll.yml` does not forward the repository variable yet, so the repository variable alone does not stop that one retry per head.
+What this means for operators: a clean-reviewed head whose security pass held now gets its pass, and then its `ai-review/head-gate`, on the next review dispatch, with no new commit. To go back to the plain clean skip in the review gate, set `CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED=false`; any value other than `true` or `false` does the same with a warning. The poller's retry reads the switch only from its own environment (empty or `true` on, anything else off); `orchestrate_poll.yml` forwards the repository variable (default `true`, issue #11221), so `false` also stops that one retry per head.
 
 Refs #11104

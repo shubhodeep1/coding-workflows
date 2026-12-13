@@ -724,8 +724,7 @@ def test_issueless_retry_clean_head_switch_forwarded_to_poller() -> None:
 		assert "ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{" in step_text, step
 		assert switch_line in step_text, step
 	stale = "does not forward the repository variable yet"
-	if CLEAN_HEAD_FRAGMENT.exists():
-		assert stale not in CLEAN_HEAD_FRAGMENT.read_text(encoding="utf-8")
+	assert stale not in fragment_or_agents_text(CLEAN_HEAD_FRAGMENT)
 	readme_rows = [line for line in README_PATH.read_text(encoding="utf-8").splitlines() if line.startswith("| `CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED` |")]
 	assert len(readme_rows) == 1
 	assert stale not in readme_rows[0]
