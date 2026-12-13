@@ -200,6 +200,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/compare_issue_timeline_parity.sh` — Shell helper for compare issue timeline parity.
 - `scripts/comprehensive_test_and_release_gh_api.sh` — Shell helper for comprehensive test and release gh api.
 - `scripts/consolidate_soft_error_reports.py` — Consolidate per-phase soft-error reports into one deterministic markdown file.
+- `scripts/consumer_activation_gates.py` — Consumer-side sync of the consumer opt-in activation gates in `.github/ai/consumer_activation_gates.json`: open or tick one `consumer-gate-*` step in the consumer's `ai:operator-step` issue (#10806).
 - `scripts/consumer_health_check.py` — Daily consumer health check decisions: map per-consumer snapshots to problems to file, issues to close and inactivity-disabled wrappers to re-enable (no API calls).
 - `scripts/consumer_health_check.sh` — Daily consumer health check run by `orchestrate_poll.yml` in this repository: read each consumer's workflows, poll runs and tracking issues, then re-enable wrappers and open or close `ai:consumer-health` issues.
 - `scripts/cost_audit.py` — cost_audit.py — Per-workflow LLM token-spend audit from GitHub Actions logs.
@@ -240,6 +241,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/fixtures/issue-timeline/graphql_timeline_fixture.json` — Fixture asset for graphql_timeline_fixture.json.
 - `scripts/fixtures/issue-timeline/rest_pr_with_comments_fixture.json` — Fixture asset for rest_pr_with_comments_fixture.json.
 - `scripts/fixtures/issue-timeline/rest_timeline_fixture.json` — Fixture asset for rest_timeline_fixture.json.
+- `scripts/forward_merge_lease_check.sh` — Sourced by forward-merge-stable-to-main.yml's "Check merge lease before direct push" step: reads the `main` merge lease and defers the stable->main direct push to the fallback PR when a live holder changes the same files (issue #11027, fail-open, `FORWARD_MERGE_LEASE_AWARE`).
 - `scripts/generate_codex_model_reference.py` — Generate the Codex model reference markdown from the catalog and optional overrides.
 - `scripts/generate_resource_id.py` — Generate stable-format resource IDs via the ai-memory record-ID helper.
 - `scripts/generate_symbol_diff_summary.py` — Generate a symbol-level diff summary from a unified diff and changed files list.
@@ -399,6 +401,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/dependency_wait_resume.py` — Poller step "Resume dependency waits": resume, re-clarify or escalate `ai:waiting-on-dependency` issues and seed blocked `Depends on: #N` issues into the wait (stuck-states P8b, Refs #8291).
 - `scripts/pr_dependency.py` — Hold a trusted standalone issue that declares `- Depends on PR: #N` until that PR merged into the default branch and a declared string is on it (issue #7228).
 - `scripts/pipeline_loop_vitals.py` — Print the `PIPELINE_LOOP_VITALS` line at the end of each review sweep tick (called by `scripts/review_final_ci_sweep.sh`): pipeline pull requests in flight against `PIPELINE_WIP_CAP`, issues waiting at `ai:awaiting-approval`, and final CI runs, review runs and merges in the window. Read-only.
+- `scripts/pipeline_watchdog.py` — State-based stall detection for the poller (issue #10796): classify every open issue and PR by who it waits on (pipeline, person, release, time), print routing markers and keep the per-item attempt state; the poller's `run_pipeline_watchdog` applies the routes through existing recovery only (log prefixes `PIPELINE_WATCHDOG`, `PIPELINE_WATCHDOG_ROUTE`).
 - `scripts/security_pass_skip.py` — Decide whether the security pass skips a follow-up issue (verified-trust rules, #4623).
 - `scripts/semble_helpers.sh` — semble_helpers.sh — shared, sourceable Semble query helpers.
 - `scripts/serena_stats_emit.py` — Aggregate Serena tool-call rollups from Codex logs.
@@ -432,7 +435,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/templates/slot_manifest.schema.json` — Template asset for slot_manifest.schema.json.
 - `scripts/templates/tg_group_pool_common.md` — Shared prompt of `tg_group_pool.yml`: untrusted-data rules, the bridge request protocol and the proposals output rules.
 - `scripts/templates/tg_group_pool_daily.md` — Daily cadence prompt of `tg_group_pool.yml` (`user_profile_update`, `prize_candidates`).
-- `scripts/templates/tg_group_pool_hourly.md` — Hourly cadence prompt of `tg_group_pool.yml` (`moderation_audit`, `promo_copy`, `trivia_fact`, `activity_nudge`).
+- `scripts/templates/tg_group_pool_hourly.md` — Hourly cadence prompt of `tg_group_pool.yml` (`moderation_audit`, `trivia_fact`, `activity_nudge`).
 - `scripts/templates/tg_group_pool_weekly.md` — Weekly cadence prompt of `tg_group_pool.yml` (`ambassador_shortlist`).
 - `scripts/test_and_mark_stable_alt_model_runs.sh` — alt-model wait-timeout diagnosis and repo-wide run-list title match for the test-and-mark-stable.yml `e2e-alt-model-test` job, sourced fail-open from the job's checkout by its wait and capture steps (moved out to keep the workflow at or under the 430,000-byte headroom ceiling; Refs #10303).
 - `scripts/test_and_mark_stable_clarify_negative_wait.sh` — clarify run lookup (workflow name, issue title, event `issues`, created window) and runner-wait deadline extension for the test-and-mark-stable.yml `clarify-rejects-unsolvable-test` job, sourced fail-open from the job's checkout by its wait step (the capture step matches inline since #11059); queue time does not count against the 1500 s budget, capped by `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` (default 2700; Refs #10910).
@@ -459,6 +462,9 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/validation_template_bootstrap.py` — Shared onboarding helper for validation template manifests.
 - `scripts/verify_integration_fingerprints.py` — Verify that an orchestrator integration-sync resolver run preserved merged sub-issue intent.
 - `scripts/watchdog_helpers.sh` — Shell helper for shared Codex watchdog utilities.
+- `scripts/web_egress_allowlist_review.py` — Daily agent web egress allowlist review run by the `collect-logs` job of `workflow-log-analysis.yml` (`review`, `deliver`, `telegram`): learns probation hosts from refused demand in the `web-egress-*` artifacts behind the denylist, PSL, Tranco and RDAP gates, refreshes and expires probation entries, and delivers the change as a pull request (issue #11083, Refs #10805).
+- `scripts/web_egress_config.py` — Validate the agent web egress list files (`.github/ai/web_egress_*.json`) and build the `web-broker` tier config for `scripts/dependency_registry_proxy.py`.
+- `scripts/web_egress_launch.sh` — Sourced helper that starts the agent web-broker for a Claude launch (`web_egress_start`), adds its socket mount and proxy environment to `docker run` (`web_egress_docker_args`) and collects its tagged decision records (`web_egress_collect`).
 - `scripts/workflow_failure_heal.py` — Shared logic for the workflow failure heal pipeline: payload build/validation, fingerprinting, dedup/lineage/budget decisions, and heal issue composition.
 - `scripts/workflow_failure_heal_autofix_report.sh` — Report a repeated review/autofix failure on a pull request to coding-workflows' heal intake from the review workflow's failure path, with the run's own evidence.
 - `scripts/workflow_failure_heal_intake.sh` — Diagnose an escalated workflow failure report in coding-workflows, enforce heal dedup/lineage/budget rules, and open the heal issue.

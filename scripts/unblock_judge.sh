@@ -209,7 +209,8 @@
 # repository_dispatch to shubhodeep1/coding-workflows; a `hold_request` op:
 # one comment on the tracking issue.
 # CONSIST-001: the identity, item, item re-check, delivered-hold item re-check (#10881), item comments, cited-run
-# chain-title (a trusted PR's `ai/issue-<n>` issue), fix-up head protection (#10383) and heal release wait events (#11007) reads go through gh_retry, so after a transient error (5xx, connection
+# chain-title (a trusted PR's `ai/issue-<n>` issue), fix-up head protection (#10383) and heal release wait events (#11007) reads,
+# and the watchdog-stall re-check's item and PR-head reads (#10796), go through gh_retry, so after a transient error (5xx, connection
 # reset) one of them may be attempted up to GH_RETRY_MAX_ATTEMPTS times in
 # total, with capped rate-limit waits. Permanent errors and every write still
 # make one attempt.
@@ -276,7 +277,8 @@ fi
 # re-check (#10881), cited-run and
 # chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head
 # protection (#10383, `repos/<repo>/branches/<head>`) and heal release wait
-# events (#11007, `repos/<repo>/issues/<n>/events`) reads;
+# events (#11007, `repos/<repo>/issues/<n>/events`) reads, plus the
+# watchdog-stall re-check's item and PR-head reads (#10796);
 # writes (comment POSTs, label POST/DELETE, PATCH, issue creation, dispatches)
 # stay single-attempt on purpose. gh_helpers.sh has a load guard, so this is a
 # no-op when label_helpers.sh already sourced it. A missing or unsourceable
@@ -2949,7 +2951,8 @@ unblock_resolve_implementation_pr()
 	local owner name graphql_file result_file impl_pr impl_reason
 	[ "${ITEM_KIND:-}" = "issue" ] || return 0
 	case "${ITEM_STOP:-}" in
-		needs-human|blocked|scope-blocked|destructive-blocked|implement-diagnose-failed) ;;
+		# #10796: watchdog-stall matches EXISTING_PR_ROUTED_STOPS in unblock_actions.py.
+		needs-human|blocked|scope-blocked|destructive-blocked|implement-diagnose-failed|watchdog-stall) ;;
 		*) return 0 ;;
 	esac
 	unblock_existing_pr_routing_enabled || return 0
@@ -3297,6 +3300,119 @@ unblock_protected_context_merge()
 	return 1
 }
 
+# #10796: whether the pipeline watchdog routed this label-less item here.
+# Prints ok | none | untrusted | stale | wrong_head | error for the newest
+# routing marker (`ai:pipeline-watchdog-route:v1`, the comment's last
+# non-empty line) naming the item. Only the pipeline login's marker counts;
+# it must be younger than PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS (default
+# 24) and, for a PR, name the current head. Comment text decides nothing else.
+unblock_watchdog_marker_status()
+{
+	local comments_file="$1" item="$2" login="$3" head="${4:-}" max_hours="${PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS:-24}"
+	[[ "${max_hours}" =~ ^[0-9]{1,4}$ ]] || max_hours=24
+	jq -r --arg login "${login}" --arg item "${item}" --arg head "${head}" --argjson maxh "${max_hours}" '
+		def marker: ((.body // "") | split("\n") | map(rtrimstr("\r") | gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (last // ""))
+			| capture("^<!-- ai:pipeline-watchdog-route:v1 item=(?<item>[1-9][0-9]*) kind=(?<kind>[1-7]) reason=(?<reason>[a-z0-9_]{1,60}) fp=(?<fp>[0-9a-f]{12})(?: head=(?<head>[0-9a-f]{40}))? -->$");
+		[.[]? | select(type == "object") | {login: (.user.login // ""), created: (.created_at // ""), m: marker} | select(.m.item == $item)] as $all
+		| ($all | map(select(.login == $login)) | sort_by(.created) | last) as $t
+		| if $t == null then (if ($all | length) > 0 then "untrusted" else "none" end)
+			elif ((try ($t.created | fromdateiso8601) catch 0) as $c | (now - $c) > ($maxh * 3600)) then "stale"
+			elif ($head != "" and ($t.m.head // "") != $head) then "wrong_head"
+			else "ok" end' "${comments_file}" 2>/dev/null || echo "error"
+}
+
+# #10796: the newest trusted routing marker naming the item, as
+# "<kind> <fp> <head>" (head empty for an issue), or nothing. The judge records
+# it when it substitutes `watchdog-stall` and requires the same marker before
+# acting, so a verdict made for one stall (or head) never acts on another.
+unblock_watchdog_marker_ref()
+{
+	local comments_file="$1" item="$2" login="$3"
+	jq -r --arg login "${login}" --arg item "${item}" '
+		[.[]? | select(type == "object" and (.user.login // "") == $login)
+			| {created: (.created_at // ""), m: ((.body // "") | split("\n") | map(rtrimstr("\r") | gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (last // "")
+				| capture("^<!-- ai:pipeline-watchdog-route:v1 item=(?<item>[1-9][0-9]*) kind=(?<kind>[1-7]) reason=[a-z0-9_]{1,60} fp=(?<fp>[0-9a-f]{12})(?: head=(?<head>[0-9a-f]{40}))? -->$")?)}
+			| select(.m.item == $item)] | sort_by(.created) | last
+		| if . == null then "" else "\(.m.kind) \(.m.fp) \(.m.head // "")" end' "${comments_file}" 2>/dev/null || true
+}
+
+# #10796: before any side effect of a verdict on a `watchdog-stall` item (the
+# `wait` hold, the reissue guard, the round marker, the actions) the routed
+# stall must still hold on fresh reads: the item is open and still has no block
+# label, its newest trusted routing marker is fresh, names the current head for
+# a PR and is the very marker the verdict was based on (`watchdog_marker_ref`
+# of unblock_main), and a kind-2 marker's phase label (the one its fingerprint
+# names) is still present. Logs and returns 1 otherwise; any read failure fails
+# closed. Reads unblock_main's locals (fp, verdict_name, watchdog_marker_ref).
+unblock_watchdog_stall_recheck()
+{
+	local recheck_stop_json recheck_stop recheck_head="" recheck_marker_state="" recheck_ref recheck_marker_kind recheck_marker_fp recheck_phase_ok="false" recheck_label
+	local log_prefix="item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp:-} verdict=${verdict_name:-}"
+	if ! gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_watchdog_recheck.json" 2>/dev/null \
+		|| ! jq -e '.number' "${RUNTIME_DIR}/item_watchdog_recheck.json" >/dev/null 2>&1; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_recheck_unavailable"
+		return 1
+	fi
+	if [ "$(jq -r '.state' "${RUNTIME_DIR}/item_watchdog_recheck.json")" != "open" ]; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=closed"
+		return 1
+	fi
+	# A watchdog-stall item stays one only while it has no block label.
+	local -a recheck_watchdog_args=(--watchdog-stall)
+	if ! recheck_stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
+		--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_watchdog_recheck.json")" "${recheck_watchdog_args[@]}" 2>/dev/null)"; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_recheck_unavailable"
+		return 1
+	fi
+	recheck_stop="$(jq -r '.stop // ""' <<< "${recheck_stop_json}" 2>/dev/null || true)"
+	if [ "${recheck_stop}" != "${ITEM_STOP}" ]; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=stop_changed"
+		return 1
+	fi
+	# Label absence alone does not prove the routed stall still holds.
+	if [ "${ITEM_KIND}" = "pr" ]; then
+		recheck_head="$(gh_retry gh api "repos/${REPOSITORY}/pulls/${ITEM}" --jq '.head.sha // ""' 2>/dev/null || true)"
+	fi
+	if { [ "${ITEM_KIND}" = "pr" ] && ! [[ "${recheck_head}" =~ ^[0-9a-f]{40}$ ]]; } \
+		|| ! unblock_fetch_comments "${ITEM}" "${RUNTIME_DIR}/item_comments_watchdog_recheck.json"; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_recheck_unavailable"
+		return 1
+	fi
+	recheck_marker_state="$(unblock_watchdog_marker_status "${RUNTIME_DIR}/item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}")"
+	if [ "${recheck_marker_state}" != "ok" ]; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=watchdog_marker_$(printf '%s' "${recheck_marker_state}" | tr -cd 'a-z_' | cut -c1-20)"
+		return 1
+	fi
+	# The verdict was made for one marker (kind, fingerprint, head): a newer
+	# marker for another stall or head is not that verdict's stall.
+	recheck_ref="$(unblock_watchdog_marker_ref "${RUNTIME_DIR}/item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}")"
+	if [ -z "${recheck_ref}" ] || [ "${recheck_ref}" != "${watchdog_marker_ref:-}" ]; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=watchdog_marker_changed"
+		return 1
+	fi
+	# A kind-2 marker (dedicated phase past its budget) holds only while the
+	# item still carries the phase label the marker was issued for: its fp is
+	# sha1("2|phase_budget_exceeded|<label>")[:12] (scripts/pipeline_watchdog.py
+	# fingerprint), so a phase that moved on during the judge run (validating ->
+	# validation-fixing) is no longer that stall. Kinds 3 and 4 stay bound to
+	# the head above.
+	read -r recheck_marker_kind recheck_marker_fp _ <<< "${recheck_ref}"
+	if [ "${recheck_marker_kind}" = "2" ]; then
+		while IFS= read -r recheck_label; do
+			case "${recheck_label}" in
+				"ai:validating"|"ai:validation-fixing"|"ai:security-pass"|"ai:security-pass-fixing"|"ai:implementation-failed"|"ai:waiting-on-dependency") ;;
+				*) continue ;;
+			esac
+			[ "$(printf '2|phase_budget_exceeded|%s' "${recheck_label}" | sha1sum | cut -c1-12)" != "${recheck_marker_fp}" ] || recheck_phase_ok="true"
+		done < <(jq -r '.labels[]?.name // empty' "${RUNTIME_DIR}/item_watchdog_recheck.json" 2>/dev/null || true)
+		if [ "${recheck_phase_ok}" != "true" ]; then
+			unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=watchdog_phase_moved"
+			return 1
+		fi
+	fi
+	return 0
+}
+
 # Issue #11007: an issue whose newest trusted wait is a pending heal
 # `already-fixed` release wait (orchestrate_lib.heal_release_wait_pending_marker:
 # an AI_DEPENDENCY_WAIT_V1 fix marker from the pipeline login, no later
@@ -3410,7 +3526,7 @@ unblock_main()
 {
 	local now stop_json fp verdict_name round marker_line comment_body terminal ops_file wait
 	UNBLOCK_PROTECTED_REJECTION_LOADED=""
-	local project_failed_substituted="false" project_status=""
+	local project_failed_substituted="false" project_status="" watchdog_stall_substituted="false" watchdog_marker_state="" watchdog_marker_ref=""
 	if [ "${UNBLOCK_JUDGE_ENABLED:-true}" = "false" ]; then
 		unblock_log "item=${ITEM:-} outcome=skip reason=disabled"
 		return 0
@@ -3535,8 +3651,31 @@ unblock_main()
 			project_failed_substituted="true"
 			stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop --project-failed)"
 		else
-			unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=skip reason=not_blocked"
-			return 0
+			# #10796: a label-less item the pipeline watchdog routed here is
+			# judged as `watchdog-stall`, only from the pipeline login's fresh
+			# routing marker (bound to the current head for a PR).
+			watchdog_marker_state="$(unblock_watchdog_marker_status "${RUNTIME_DIR}/item_comments.json" "${ITEM}" "${UNBLOCK_LOGIN}" "$([ "${ITEM_KIND}" = "pr" ] && printf '%s' "${head_sha}")")"
+			# The watchdog's kill switch and dry-run also stop the judge from
+			# acting on routing markers already posted (defaults match the
+			# poller; the judge sees them only when its caller forwards them).
+			if [ "${watchdog_marker_state}" = "ok" ] \
+				&& { [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "false" ] \
+					|| [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN:-false}" | tr '[:upper:]' '[:lower:]')" = "true" ]; }; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} op=watchdog_marker outcome=rejected reason=watchdog_disabled"
+				watchdog_marker_state="disabled"
+			fi
+			if [ "${watchdog_marker_state}" = "ok" ] \
+				&& stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop --labels-json "$(cat "${RUNTIME_DIR}/labels.json")" --watchdog-stall)"; then
+				watchdog_stall_substituted="true"
+				watchdog_marker_ref="$(unblock_watchdog_marker_ref "${RUNTIME_DIR}/item_comments.json" "${ITEM}" "${UNBLOCK_LOGIN}")"
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=watchdog_stop"
+			else
+				case "${watchdog_marker_state}" in
+					untrusted|stale|wrong_head) unblock_log "item=${ITEM} kind=${ITEM_KIND} op=watchdog_marker outcome=rejected reason=watchdog_marker_${watchdog_marker_state}" ;;
+				esac
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=skip reason=not_blocked"
+				return 0
+			fi
 		fi
 	fi
 	ITEM_STOP="$(jq -r '.stop' <<< "${stop_json}")"
@@ -4341,6 +4480,13 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		unblock_log "item=${ITEM} outcome=skip reason=project_binding_unverified detail=untrusted_pr_verdict"
 		return 0
 	fi
+	# #10796: a watchdog-stall item has no block label whose presence proves the
+	# stall persists, so every verdict on it (the `wait` hold, a retry that posts
+	# /approved or /reclarify or dispatches a review, a close) is acted on only
+	# after a fresh recheck, before its first side effect.
+	if [ "${watchdog_stall_substituted}" = "true" ] && ! unblock_watchdog_stall_recheck; then
+		return 0
+	fi
 	if [ "${verdict_name}" = "wait" ]; then
 		# A hold, not a round: no ai:unblock:v1 marker and no project copy, so
 		# it never counts toward the caps. The item keeps its block.
@@ -4487,7 +4633,9 @@ ${met_hold_line}" >/dev/null 2>&1; then
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=marker_failed"
 		return 0
 	fi
-	if [ "${verdict_name}" = "close" ]; then
+	# #10796: a watchdog-stall item was rechecked before the verdict's first
+	# side effect (unblock_watchdog_stall_recheck above).
+	if [ "${verdict_name}" = "close" ] && [ "${watchdog_stall_substituted}" != "true" ]; then
 		# Issue #6557: the decision and the model run can be minutes old, so a
 		# close is recorded and acted on only against a fresh, verified block
 		# state: the item must still be open and still carry the same stop.

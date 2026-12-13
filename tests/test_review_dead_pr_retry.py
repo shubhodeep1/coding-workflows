@@ -1033,7 +1033,8 @@ def test_ladder_holds_unreadable_marker_hits_for_the_dead_review_pass() -> None:
 	block = body.index('    if [ "${_standalone_staged_support_cache_available}" = "false" ]')
 	# The hold is decided before (independently of) the label branch, so a
 	# labelled issue whose comments could not be read is held too.
-	assert block < body.index('if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then')
+	# #10796 appends the watchdog-enrollment exemption to that condition.
+	assert block < body.index('if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]')
 	snippet = body[block:body.index("\n    fi\n", block) + 7]
 	assert "has_pipeline_label" not in snippet
 	for cache, issue, expected in (("false", "9", "[9]"), ("true", "9", "[]"), ("false", "10", "[]")):
