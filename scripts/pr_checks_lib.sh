@@ -4831,7 +4831,10 @@ _merge_lease_skips_soft()
 # marker, so a head-gate failure cannot reset the once-per-head budget.
 # Issue #11224: `unparked_green_spent` when the newest entry for <pr>:<head>
 # is that marker and <reason> is expired, revoked_idle, revoked_no_head_gate
-# or any hard reason (a soft live-copy reason keeps its own token). No API
+# or any hard reason except released_conflict (a soft live-copy reason keeps
+# its own token; released_conflict keeps its own hard token, which
+# _mt_merge_lease_conflict_unlabel_due reads by exact name, so it replaces the
+# marker but still holds the head until it changes). No API
 # call. The tick also uses its presence as the version guard for writing
 # `_unparked` tokens.
 _merge_lease_skip_release_token()
@@ -5351,7 +5354,10 @@ ${lease_paths}"
 # head released with a soft reason other than expired / revoked_idle /
 # revoked_no_head_gate (the #10612 live-copy one): that soft token replaces
 # the marker, so the head can be green-un-parked once more after two further
-# releases and the wait (bounded, never a permanent park).
+# releases and the wait (bounded, never a permanent park). A
+# `released_conflict` release of a spent head also replaces the marker (its
+# token is read by exact name, D6); that entry is hard and never due for a
+# green un-park, so the head stays held until it changes.
 _merge_lease_skip_block()
 {
 	local skip_lines="${MERGE_LEASE_SKIPS:-}" skip_drop skip_drop_pr skip_drop_head skip_keep skip_keep_why
