@@ -66,7 +66,8 @@ if args[1:2] == ["graphql"]:
 		else:
 			status["context"] = None
 		if meta.get("judge"):
-			status["judgeMergePending"] = {"state": meta["judge"], "createdAt": meta.get("judge_at", "2026-11-01T00:00:00Z")}
+			status["judgeMergePending"] = {"state": meta["judge"], "createdAt": meta.get("judge_at", "2026-11-01T00:00:00Z"),
+				"description": meta.get("judge_desc")}
 		if meta.get("alerted"):
 			status["verdictWaitAlert"] = {"state": "SUCCESS"}
 		node = {"number": pr["number"], "headRefOid": pr["head"]["sha"],
@@ -700,3 +701,95 @@ def test_final_ci_repair_retry_accepts_a_three_digit_limit(tmp_path: Path) -> No
 	assert result.returncode == 0, result.stderr
 	assert _dispatched(tmp_path) == ["1"]
 	assert "reason=infra_failure used=2 max=100" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #11092: the review-blocked judge decided merge, its checks wait timed
+# out with final CI missing, and it marked the head `waiting for final CI`.
+# The sweep must not re-run the judge (each run used up a review round until
+# the cap labelled PR #10901 ai:needs-human) while final CI is missing or
+# running; the "Ensure the final CI run" step dispatches it instead.
+
+JUDGE_FINAL_CI = {"judge": "SUCCESS", "judge_desc": "Review-blocked judge decided merge; waiting for final CI; base=" + "e" * 40}
+
+
+def _ci_run(n: int, status: str, conclusion: str | None) -> dict:
+	return {_sha(n): {"workflow_runs": [{"path": ".github/workflows/ci.yml", "head_sha": _sha(n), "status": status,
+		"conclusion": conclusion, "display_title": f"CI [pr:{n}]"}]}}
+
+
+@pytest.mark.parametrize("final_ci, state", [(None, "none"), (_ci_run(1, "in_progress", None), "in_flight")])
+def test_judge_final_ci_wait_head_is_not_re_judged(tmp_path: Path, final_ci: dict | None, state: str) -> None:
+	result = _run(tmp_path, [_pr(1), _pr(2)], {1: dict(JUDGE_FINAL_CI), 2: {}}, final_ci=final_ci)
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["2"]
+	assert f"RB_JUDGE_MERGE_WAIT pr=1 head={_sha(1)} reason=final_ci_{state} source=sweep action=skip" in result.stderr
+	assert f"VERDICT_WAIT_SKIP source=sweep pr=1 head={_sha(1)} reason=judge_final_ci_wait" in result.stdout
+	assert "AUTOFIX_SWEEP_SKIP pr=#1 reason=verdict_wait detail=judge_final_ci_wait head_ref=feature/1" in result.stdout
+	assert "skipped_verdict_wait=1" in result.stdout
+	# One final-CI runs read for the marked head, none for the unmarked one.
+	calls = _lines(tmp_path, "calls.log")
+	assert sum(1 for line in calls if f"head_sha={_sha(1)}" in line) == 1
+	assert not any(f"head_sha={_sha(2)}" in line for line in calls)
+
+
+@pytest.mark.parametrize("final_ci, state", [
+	(_ci_run(1, "completed", "success"), "success"),
+	(_ci_run(1, "completed", "failure"), "failure"),
+	({_sha(1): "not json"}, "read_failed"),
+])
+def test_judge_final_ci_wait_head_with_a_settled_or_unread_final_ci_is_dispatched(tmp_path: Path, final_ci: dict, state: str) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: dict(JUDGE_FINAL_CI)}, final_ci=final_ci)
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert f"RB_JUDGE_MERGE_WAIT pr=1 head={_sha(1)} reason=final_ci_{state} source=sweep action=dispatch" in result.stderr
+	assert "VERDICT_WAIT_SKIP" not in result.stdout
+
+
+@pytest.mark.parametrize("meta, env", [
+	# A lease-wait mark keeps today's behaviour.
+	({"judge": "SUCCESS", "judge_desc": "Review-blocked judge decided merge; waiting for the merge lease"}, {}),
+	({"judge": "SUCCESS"}, {}),
+	# A conflicted head is dispatched: a review run resolves conflicts.
+	({**JUDGE_FINAL_CI, "mergeable": "CONFLICTING"}, {}),
+	# Switch off: as before.
+	(JUDGE_FINAL_CI, {"VERDICT_WAIT_DISPATCH_SKIP_ENABLED": "false"}),
+])
+def test_other_judge_marks_and_switch_off_keep_the_dispatch(tmp_path: Path, meta: dict, env: dict) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: dict(meta)}, env=env)
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert "RB_JUDGE_MERGE_WAIT" not in result.stderr
+	assert not any(f"head_sha={_sha(1)}" in line for line in _lines(tmp_path, "calls.log"))
+
+
+def _annotate(tmp_path: Path, meta: dict) -> dict:
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir(exist_ok=True)
+	gh = bin_dir / "gh"
+	gh.write_text(FAKE_GH, encoding="utf-8")
+	gh.chmod(0o755)
+	(tmp_path / "pulls.json").write_text(json.dumps([_pr(1)]), encoding="utf-8")
+	(tmp_path / "meta.json").write_text(json.dumps({"1": meta}), encoding="utf-8")
+	script = f"source {str(SCRIPTS / 'review_sweep_head_gate.sh')!r}; printf '%s' '[{{\"number\":1,\"head_sha\":\"{_sha(1)}\"}}]' | review_sweep_annotate_head_gate o/r"
+	result = subprocess.run(["bash", "-c", script], env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_GH_DIR": str(tmp_path)},
+		capture_output=True, text=True, check=False, timeout=60)
+	return json.loads(result.stdout)[0]
+
+
+@pytest.mark.parametrize("meta, reason", [
+	(JUDGE_FINAL_CI, "final_ci"),
+	({"judge": "SUCCESS", "judge_desc": "Review-blocked judge decided merge; waiting for the merge lease"}, "lease"),
+	({"judge": "SUCCESS"}, "lease"),
+	({}, None),
+])
+def test_annotate_maps_the_judge_mark_description_to_a_reason(tmp_path: Path, meta: dict, reason: str | None) -> None:
+	row = _annotate(tmp_path, dict(meta))
+	assert row["judge_merge_pending_reason"] == reason
+
+
+def test_workflow_wires_the_judge_final_ci_wait_before_the_approved_head_read() -> None:
+	text = SWEEP_WF.read_text(encoding="utf-8")
+	wait = text.index("review_sweep_judge_final_ci_wait \"${REPOSITORY}\" \"${row}\"")
+	assert wait < text.index('approved_final_ci=""', wait - 2000)
+	assert 'if [ "${verdict_wait_on}" = "true" ] && type review_sweep_judge_final_ci_wait' in text
