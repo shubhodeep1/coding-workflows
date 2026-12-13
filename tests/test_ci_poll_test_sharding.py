@@ -6846,7 +6846,7 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 	step ran in orchestrate-poll (0), not static-checks; from #10375 it ran
 	in tests-system-python leg 0, from #10413 in tests-system-python leg 7,
 	and since #10884 it runs in tests-system-python leg 14, and since #11156
-	on leg 4.
+	on leg 4, and since the #11156 repair on leg 6.
 	"""
 
 	def setUp(self) -> None:
@@ -7332,8 +7332,10 @@ class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
 	"""The validation self-test step runs once, in tests-system-python (#10413).
 
 	#10413 put it on leg 7; #10884 moved it to leg 14 (see
-	MovedSystemPythonLegSeven10884StepsContractTest), and since #11156 it
-	runs on leg 4 (see MovedSystemPythonLegFourteen11156StepsContractTest).
+	MovedSystemPythonLegSeven10884StepsContractTest), since #11156 it ran
+	on leg 4 (see MovedSystemPythonLegFourteen11156StepsContractTest), and
+	since the #11156 repair it runs on leg 6 (see
+	MovedSystemPythonLegSix11156RepairStepsContractTest).
 	"""
 
 	def jobs(self) -> dict:
@@ -7529,6 +7531,9 @@ class MovedPollGroupTwo10320StepsContractTest(unittest.TestCase):
 # steps (k=13 and k=44) run on leg 7 and leg 14 takes none.
 # Since #11156 the self-test step runs on leg 4, so leg 4's two steps (k=3
 # and k=34) run on leg 14 and leg 4 takes none.
+# Since the #11156 repair the self-test step runs on leg 6, so leg 6's two
+# steps run on leg 4 and leg 6 takes none (leg 4 also runs the #10956 judges
+# step and the #11196 fast-fail step).
 PROMOTE_10432_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10432_TARGET_JOB_ID = "tests-system-python"
 PROMOTE_10432_SHARD_STEP = "System-Python test shard"

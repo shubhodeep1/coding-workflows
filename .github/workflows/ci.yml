@@ -6056,8 +6056,8 @@ jobs:
       # test_orchestrate_poll_promote_cycle.py and
       # test_promote_candidate_follow.py (88 test functions) once, after leg
       # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
-      # steps, the #10662 cap; leg 4 is the validation self-test leg (leg 14
-      # until #11156). The body
+      # steps, the #10662 cap; leg 6 is the validation self-test leg (leg 4
+      # from #11156 until its repair, leg 14 before #11156). The body
       # is part 2's body with its own module list, /tmp stem and "part 3" label.
       # #11144: leg 5 with this step has not yet been measured on main;
       # budget-watch warns at 22m30s for leg 5 when this job runs, and that
