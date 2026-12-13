@@ -16635,6 +16635,34 @@ def test_source_step_scripts_bind_only_the_first_failed_job(tmp_path: Path) -> N
 	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/other_job.sh"]
 
 
+def test_source_step_scripts_raw_job_label_does_not_also_bind_stripped_job(tmp_path: Path) -> None:
+	# Workflow jobs "Tests (unit)" and "Tests" both carry the step: the failed job
+	# "review / Tests (unit)" binds only the raw-named one (AUD-003 review).
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"unit": {"name": "Tests (unit)", "runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"Tests": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	jobs = _sss_jobs()
+	jobs["jobs"][0]["name"] = "review / Tests (unit)"
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+
+
+def test_source_step_scripts_longest_step_ignores_skipped_same_named_step(tmp_path: Path) -> None:
+	# No step failed: a skipped same-named step of a second job does not make the
+	# longest-step fallback ambiguous.
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"autofix": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"other": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	jobs = _sss_jobs()
+	jobs["jobs"][0]["steps"] = [{"name": "Resolve conflicts", "status": "completed", "conclusion": "success", "started_at": "2026-12-12T10:01:00Z", "completed_at": "2026-12-12T10:30:00Z"}]
+	jobs["jobs"].append({"id": 2, "name": "review / other", "conclusion": "skipped", "steps": [
+		{"name": "Resolve conflicts", "status": "completed", "conclusion": "skipped"}]})
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+
+
 def _sss_git_repo(root: Path, tree: dict[str, str]) -> str:
 	subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
 	for rel, content in tree.items():

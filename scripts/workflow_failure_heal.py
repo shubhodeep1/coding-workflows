@@ -11499,8 +11499,9 @@ def _heal_source_step_bound_ids(docs: list[Any], jobs: Any, step_name: str | Non
 	widen the source-step scope. The failed job is the first jobs-JSON job
 	whose step of that name failed (the job _linked_scope_step_name took the
 	step from); with no failed step, the only job with that step, and none when
-	several have it. Its name's last `` / `` segment, as written and without a
-	matrix `` (...)`` suffix, binds to a workflow job by key or ``name:``. With
+	several have it (skipped steps are ignored). Its name's last `` / ``
+	segment, as written, else without a matrix `` (...)`` suffix when the raw
+	form binds nothing, binds to a workflow job by key or ``name:``. With
 	no binding, the steps count only when they all sit in one workflow job;
 	otherwise the match is ambiguous and nothing is kept (fail closed: today's
 	scope).
@@ -11516,15 +11517,21 @@ def _heal_source_step_bound_ids(docs: list[Any], jobs: Any, step_name: str | Non
 			if isinstance(job, dict) and isinstance(job.get("steps"), list):
 				owners += [((doc_index, str(key)), job.get("name"), step) for step in job["steps"] if isinstance(step, dict) and step.get("name") == step_name]
 	runtime_jobs = [job for job in jobs.get("jobs") or [] if isinstance(job, dict) and isinstance(job.get("name"), str)]
-	with_step = [job for job in runtime_jobs if any(isinstance(step, dict) and step.get("name") == step_name for step in job.get("steps") or [])]
+	# Skipped steps are ignored, as _linked_scope_step_name ignores them.
+	with_step = [job for job in runtime_jobs if any(isinstance(step, dict) and step.get("name") == step_name and step.get("conclusion") != "skipped" for step in job.get("steps") or [])]
 	failed = [job for job in with_step if any(isinstance(step, dict) and step.get("name") == step_name and step.get("conclusion") in _LINKED_SCOPE_FAILED_CONCLUSIONS for step in job.get("steps") or [])]
 	# Only the job the selected step came from: a same-named step of a second
 	# failed job must not widen the scope (AUD-003 review).
 	chosen = failed[:1] or (with_step if len(with_step) == 1 else [])
 	segments = [job["name"].rsplit(" / ", 1)[-1] for job in chosen]
-	# The raw segment too, so a job whose own name ends in "(...)" still binds.
-	labels = {segment.strip() for segment in segments} | {re.sub(r"\s*\([^()]*\)$", "", segment).strip() for segment in segments}
-	bound = [step for owner, name, step in owners if owner[1] in labels or (isinstance(name, str) and name in labels)]
+	# The raw segment first, so a job whose own name ends in "(...)" binds; the
+	# matrix-suffix-stripped form only when the raw one binds nothing, so the
+	# failed job "Tests (unit)" never also binds a separate "Tests" job.
+	raw_labels = {segment.strip() for segment in segments}
+	stripped_labels = {re.sub(r"\s*\([^()]*\)$", "", segment).strip() for segment in segments}
+	bound = [step for owner, name, step in owners if owner[1] in raw_labels or (isinstance(name, str) and name in raw_labels)]
+	if not bound:
+		bound = [step for owner, name, step in owners if owner[1] in stripped_labels or (isinstance(name, str) and name in stripped_labels)]
 	if not bound and len({owner for owner, _, _ in owners}) == 1:
 		bound = [step for _, _, step in owners]
 	return {id(step) for step in bound}
