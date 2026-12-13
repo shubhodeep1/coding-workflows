@@ -9972,11 +9972,29 @@ def _workflow_run_condition(tmp_path: Path, ref: str, since: str, **env_extra) -
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), REPOSITORY="o/r", ITEM="7",
 		SUPPORT_DIR=str(ROOT), RUNTIME_DIR=str(runtime), JUDGE_SCRIPT=str(JUDGE), PYTHONDONTWRITEBYTECODE="1",
 		GITHUB_RUN_ID="555", GITHUB_RUN_ATTEMPT="1")
+	# The queue allowance comes only from env_extra, never from the job environment.
+	env.pop("ZOMBIE_RUN_MAX_QUEUED_HOURS", None)
 	env.update(env_extra)
 	program = ('source "$JUDGE_SCRIPT"; for n in 1 2; do unblock_hold_condition workflow_run "$HOLD_REF" "$HOLD_SINCE"; done')
 	result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, check=False,
 		env=dict(env, HOLD_REF=ref, HOLD_SINCE=since))
-	return result.stdout.split(), json.loads(state_file.read_text(encoding="utf-8"))
+	state = json.loads(state_file.read_text(encoding="utf-8"))
+	state["_stderr"] = result.stderr
+	return result.stdout.split(), state
+
+
+def test_workflow_run_condition_queue_allowance_bound(tmp_path: Path) -> None:
+	# ZOMBIE_RUN_MAX_QUEUED_HOURS takes 1-5 digits (as zombie_queued_cutoff_epoch);
+	# `0` bounds the listing at the hold time; anything else warns and uses 24.
+	warning = "::warning::ZOMBIE_RUN_MAX_QUEUED_HOURS is not a whole number of hours"
+	for name, value, bound, warns in (("h1000", "1000", "2026-08-23T19:00:00Z", False), ("h0", "0", "2026-10-04T11:00:00Z", False),
+			("habc", "abc", "2026-10-03T11:00:00Z", True), ("h6", "100000", "2026-10-03T11:00:00Z", True)):
+		statuses, state = _workflow_run_condition(tmp_path / name, "x.yml@main", "2026-10-04T11:00:00Z",
+			FAKE_GH_WORKFLOW_RUNS=_workflow_runs("2026-10-04T12:00:00Z"), ZOMBIE_RUN_MAX_QUEUED_HOURS=value)
+		assert statuses == ["met", "met"], name
+		reads = _workflow_run_reads(state)
+		assert len(reads) == 1 and f"created=>={bound}" in reads[0], (name, reads)
+		assert (warning in state["_stderr"]) is warns, (name, state["_stderr"])
 
 
 def test_workflow_run_condition_reads_once_per_run_and_validates(tmp_path: Path) -> None:
