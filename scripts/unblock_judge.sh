@@ -606,7 +606,12 @@ unblock_workflow_run_condition()
 	# (ZOMBIE_RUN_MAX_QUEUED_HOURS, default 24, as the #9473 reaper), so a run
 	# queued before the hold that started after it is still listed; the
 	# start-time check below decides. Any date failure falls back to the hold time.
-	[[ "${wr_queue_h}" =~ ^[0-9]{1,3}$ ]] || wr_queue_h=24
+	# Same 1-5 digit grammar as zombie_queued_cutoff_epoch (scripts/gh_helpers.sh);
+	# stderr only, since stdout carries the condition status.
+	if ! [[ "${wr_queue_h}" =~ ^[0-9]{1,5}$ ]]; then
+		echo "::warning::ZOMBIE_RUN_MAX_QUEUED_HOURS is not a whole number of hours; workflow_run hold listing uses 24" >&2
+		wr_queue_h=24
+	fi
 	wr_since_s="$(date -u -d "${wr_since}" +%s 2>/dev/null || true)"
 	if [[ "${wr_since_s}" =~ ^[0-9]{1,12}$ ]]; then
 		wr_from="$(date -u -d "@$(( wr_since_s - 10#${wr_queue_h} * 3600 ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
