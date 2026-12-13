@@ -38,6 +38,8 @@ STEP_SCRIPT = REPO_ROOT / "scripts" / "review_autofix_step_post_editor_summary.s
 POLL_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml"
 AGENTS_FRAGMENT = REPO_ROOT / "agents.d" / "9487-issueless-review-retry.md"
 ORCHESTRATE_LIB = REPO_ROOT / "scripts" / "orchestrate_lib.py"
+CLEAN_HEAD_FRAGMENT = REPO_ROOT / "agents.d" / "11104-clean-head-security-pass-rearm.md"
+README_PATH = REPO_ROOT / "README.md"
 
 LOGIN = "pipeline-bot"
 HEAD_A = "a" * 40
@@ -703,3 +705,28 @@ def test_issueless_retry_security_pass_held_reason_constant() -> None:
 	assert "${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}" in decide
 	# No new read: the decide function makes no gh call.
 	assert "gh " not in decide.replace("gh_", "")
+
+
+def test_issueless_retry_clean_head_switch_forwarded_to_poller() -> None:
+	# Issue #11221: the poller half of the switch must get the repository
+	# variable, or `false` stops only the gate (review_autofix.yml).
+	workflow = POLL_WORKFLOW.read_text(encoding="utf-8")
+	switch_line = "          CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: ${{ vars.CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED || 'true' }}\n"
+	assert workflow.count(switch_line) == 3
+	for step in (
+		"Process each tracking issue",
+		"Run standalone stall recovery without active projects",
+		"Run standalone PR sweeps without active projects",
+	):
+		start = workflow.index(f"      - name: {step}\n")
+		end = workflow.find("\n      - name:", start + 1)
+		step_text = workflow[start:end if end != -1 else len(workflow)]
+		assert "ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{" in step_text, step
+		assert switch_line in step_text, step
+	stale = "does not forward the repository variable yet"
+	assert stale not in fragment_or_agents_text(CLEAN_HEAD_FRAGMENT)
+	readme_rows = [line for line in README_PATH.read_text(encoding="utf-8").splitlines() if line.startswith("| `CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED` |")]
+	assert len(readme_rows) == 1
+	assert stale not in readme_rows[0]
+	assert "orchestrate_poll.yml" in readme_rows[0]
+	assert '"${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}"' in _poller_text()
