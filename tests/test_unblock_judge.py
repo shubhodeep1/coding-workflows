@@ -9866,6 +9866,8 @@ def test_workflow_run_ref_round_trips(workflow: str, branch: str) -> None:
 	{"kind": "workflow_run", "workflow": "x.yml", "branch": "a..b"},
 	{"kind": "workflow_run", "workflow": "x.yml", "branch": "a b"},
 	{"kind": "workflow_run", "workflow": "x.yml", "branch": "a@b"},
+	{"kind": "workflow_run", "workflow": "x.yml", "branch": "release/.hidden"},
+	{"kind": "workflow_run", "workflow": "x.yml", "branch": "a.lock/b"},
 	{"kind": "workflow_run", "workflow": "w" * 96 + ".yml", "branch": "b" * 30},
 	{"kind": "workflow_run", "workflow": "x.yml", "branch": "main", "delivers": True},
 ])
@@ -9881,12 +9883,18 @@ def test_workflow_run_hold_marker_refuses_non_canonical_refs(ref: str) -> None:
 		ledger.hold_marker(7, "workflow_run", ref)
 
 
-def test_workflow_run_met_condition_is_not_waited_on_again() -> None:
+def test_workflow_run_met_condition_may_be_waited_on_again() -> None:
+	# Each workflow_run hold is bounded by its own comment's created_at, so a
+	# repeat wait on the same <file>@<branch> waits for a later run.
 	decision = ledger.decide(7, "blocked", FP, [], None, NOW,
 		holds=[{"kind": "workflow_run", "ref": "release-gate.yml@main", "state": "done"}])
 	wait_for = {"kind": "workflow_run", "workflow": "release-gate.yml", "branch": "main"}
+	verdict = ledger.validate({"verdict": "wait", "reason": "r", "wait_for": wait_for}, decision, "o/r")
+	assert (verdict["hold_kind"], verdict["hold_ref"]) == ("workflow_run", "release-gate.yml@main")
+	# Other kinds still refuse a condition already met.
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, holds=[{"kind": "item_closed", "ref": "50", "state": "done"}])
 	with pytest.raises(ledger.UsageError, match="already met"):
-		ledger.validate({"verdict": "wait", "reason": "r", "wait_for": wait_for}, decision, "o/r")
+		ledger.validate({"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "item": 50}}, decision, "o/r")
 
 
 def _workflow_runs(*started: str) -> str:
@@ -9983,6 +9991,17 @@ def test_workflow_run_condition_reads_once_per_run_and_validates(tmp_path: Path)
 	# A failed read is not cached: both calls try again.
 	statuses, state = _workflow_run_condition(tmp_path / "fail", "x.yml@main", since)
 	assert statuses == ["unknown", "unknown"] and len(state["workflow_run_reads"]) == 2
+	# A run that did no work (cancelled, skipped, ...) keeps the hold waiting;
+	# a failed run may hold the awaited log line, so it counts.
+	for conclusion, expected in (("cancelled", "unmet"), ("skipped", "unmet"), ("startup_failure", "unmet"),
+			("stale", "unmet"), ("failure", "met"), ("success", "met")):
+		runs = json.dumps({"workflow_runs": [{"id": 1, "status": "completed", "conclusion": conclusion,
+			"run_started_at": "2026-10-04T12:00:00Z", "created_at": "2026-10-04T12:00:00Z"}]})
+		statuses, _ = _workflow_run_condition(tmp_path / f"c-{conclusion}", "x.yml@main", since, FAKE_GH_WORKFLOW_RUNS=runs)
+		assert statuses == [expected, expected], conclusion
+	statuses, state = _workflow_run_condition(tmp_path / "hidden", "x.yml@release/.hidden", since,
+		FAKE_GH_WORKFLOW_RUNS=_workflow_runs("2026-10-04T12:00:00Z"))
+	assert statuses == ["unknown", "unknown"] and "workflow_run_reads" not in state
 	# A run without a usable start time is unknown, not met.
 	runs = json.dumps({"workflow_runs": [{"id": 1, "status": "completed"}]})
 	statuses, _ = _workflow_run_condition(tmp_path / "nostart", "x.yml@main", since, FAKE_GH_WORKFLOW_RUNS=runs)

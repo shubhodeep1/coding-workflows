@@ -74,7 +74,8 @@ Rules enforced here:
     `created_at`, has completed.
 
     It is offered at most MAX_HOLDS_PER_ITEM times per item, never for a
-    condition this item already saw met (one exception, #10881: a
+    condition this item already saw met (except `workflow_run`, whose bound
+    moves with each new hold comment; and #10881: a
     `delivers: true` pr_on_branch wait may reuse, once, a condition an
     ordinary hold met, never one listed in the decision's
     `holds_met_delivers`), and not at all when the caller
@@ -631,7 +632,9 @@ def hold_ref(wait_for: object, item: int | None = None) -> tuple[str, str]:
 		workflow, branch = wait_for.get("workflow"), wait_for.get("branch")
 		if not isinstance(workflow, str) or not HOLD_WORKFLOW_FILE_RE.match(workflow) or ".." in workflow:
 			raise UsageError("wait_for workflow_run needs 'workflow': a bare workflow file name ending in .yml or .yaml")
-		if not isinstance(branch, str) or not HOLD_BRANCH_RE.match(branch):
+		# Also refuse a path component git refuses (`/.` start, `.lock` end); only
+		# here, so the other kinds keep accepting what they accept today.
+		if not isinstance(branch, str) or not HOLD_BRANCH_RE.match(branch) or "/." in branch or ".lock/" in branch:
 			raise UsageError("wait_for workflow_run needs 'branch': a plain branch name")
 		ref = f"{workflow}@{branch}"
 		if len(ref) > 120:
@@ -1680,7 +1683,10 @@ def validate(
 		if hold_delivers is True and hold_kind not in DELIVERS_HOLD_KINDS:
 			raise UsageError("delivers is only for pr_on_branch")
 		condition = f"{hold_kind}:{ref}"
-		if condition in (decision.get("holds_met") or []) and (
+		# Issue #11231: a workflow_run hold is bounded by its own comment's
+		# created_at, so a repeat wait on the same <file>@<branch> waits for a
+		# later run; MAX_HOLDS_PER_ITEM still bounds the repeats.
+		if hold_kind != "workflow_run" and condition in (decision.get("holds_met") or []) and (
 			hold_delivers is not True or condition in (decision.get("holds_met_delivers") or [])
 		):
 			raise UsageError(f"wait condition {hold_kind}:{ref} was already met on this item; pick another verdict")

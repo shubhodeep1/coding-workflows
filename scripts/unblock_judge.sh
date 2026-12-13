@@ -594,7 +594,7 @@ unblock_workflow_run_condition()
 	# Defence in depth: the ledger validated the ref before the marker was posted.
 	if ! [[ "${wr_file}" =~ ^[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${wr_file}" == *..* ]] \
 		|| ! [[ "${wr_branch}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || [[ "${wr_branch}" == *..* ]] \
-		|| [[ "${wr_branch}" == *//* ]] || [[ "${wr_branch}" == [-./]* ]]; then
+		|| [[ "${wr_branch}" == *//* ]] || [[ "${wr_branch}" == [-./]* ]] || [[ "${wr_branch}" == */.* ]]; then
 		echo unknown
 		return 0
 	fi
@@ -618,7 +618,7 @@ unblock_workflow_run_condition()
 		wr_runs="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${wr_file}/runs" \
 			-f branch="${wr_branch}" -f status=completed -F per_page=1 2>/dev/null \
 			| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
-				| {runs: [.workflow_runs[] | {id, status, started: (.run_started_at // .created_at // "")}]}' 2>/dev/null)" || wr_runs=""
+				| {runs: [.workflow_runs[] | {id, status, conclusion, started: (.run_started_at // .created_at // "")}]}' 2>/dev/null)" || wr_runs=""
 		[ -n "${wr_runs}" ] && [ "${wr_runs}" != "null" ] || { echo unknown; return 0; }
 		wr_tmp="${wr_cache}.tmp.$$"
 		if { if [ -s "${wr_cache}" ] && jq -e 'type == "object"' "${wr_cache}" >/dev/null 2>&1; then cat "${wr_cache}"; else echo '{}'; fi; } \
@@ -629,6 +629,14 @@ unblock_workflow_run_condition()
 		fi
 	fi
 	if jq -e '.runs | length == 0' <<< "${wr_runs}" >/dev/null 2>&1; then
+		echo unmet
+		return 0
+	fi
+	# A run that did no work (cancelled, e.g. by a concurrency group, skipped,
+	# startup_failure, stale) produced no log or result: keep waiting. failure
+	# and timed_out runs still count, since they may hold the awaited log line.
+	if jq -e '(.runs[0].conclusion // "") as $c | any(["cancelled", "skipped", "startup_failure", "stale"][]; . == $c)' \
+		<<< "${wr_runs}" >/dev/null 2>&1; then
 		echo unmet
 		return 0
 	fi
