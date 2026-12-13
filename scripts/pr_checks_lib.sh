@@ -4764,6 +4764,16 @@ _merge_lease_skips_normalize()
 # the marker through that release so the once-per-head budget is not reset
 # (_merge_lease_skip_release_token, _merge_lease_skip_block). Older libraries
 # read it as hard (the safe direction).
+# Issue #11224 (Refs #11209): a hard `expired_unparked` /
+# `revoked_idle_unparked` entry whose `ci/final` and pipeline head-gate are
+# both `success` is reached as a candidate once more after
+# 2 x MERGE_LEASE_MAX_HOLD_MINUTES (_merge_lease_green_unpark_due, measured
+# from its `parked_at=<pr>:<head>:<epoch>` record line, else from the
+# record's updated=). The grant turns it into `unparked_green_spent`, which
+# stays hard under these classifiers (and in older libraries) and is kept for
+# good on that head (_merge_lease_skip_release_token, _merge_lease_skip_block).
+# Switch: MERGE_LEASE_GREEN_UNPARK_ENABLED (default true; only `false` turns
+# it off, and with it the `parked_at=` lines).
 # No API call in any of these.
 # _merge_lease_skip_reason_is_soft <reason>: 0 when <reason> (the third
 # field; empty for a two-field entry) is a soft reason.
@@ -4820,6 +4830,12 @@ _merge_lease_skip_release_token()
 			if [[ "${rt_pr}" =~ ^[1-9][0-9]*$ && "${rt_head}" =~ ^[0-9a-f]{40}$ ]]; then
 				rt_prev="$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}" | { grep -E "^${rt_pr}:${rt_head}:[a-z][a-z_]{0,39}\$" || true; } | tail -n1 | cut -d: -f3)"
 				case "${rt_prev}" in
+					# Issue #11224: a head that already used its green un-park
+					# stays parked for good (hard), whatever the release reason.
+					unparked_green_spent)
+						printf 'unparked_green_spent\n'
+						return 0
+						;;
 					*_unparked)
 						printf '%s_unparked\n' "${rt_reason}"
 						return 0
@@ -4829,6 +4845,149 @@ _merge_lease_skip_release_token()
 			;;
 	esac
 	printf '%s\n' "${rt_reason}"
+	return 0
+}
+
+# Green un-park after the cap (issue #11224, Refs #11209). A head released
+# twice as expired / revoked_idle carries a hard `<reason>_unparked` entry and
+# was passed over until it changed, even with green final CI (#11005, #11013,
+# #11022, #11044 waited 16-34 hours). Once per head, such an entry whose wait
+# reached 2 x MERGE_LEASE_MAX_HOLD_MINUTES is reached as a candidate again and
+# granted only on a confirmed pipeline head-gate success and a newest
+# `ci/final` success in the candidate's existing statuses read. No helper
+# below makes an API call.
+# _merge_lease_green_unpark_enabled: 1 only when
+# MERGE_LEASE_GREEN_UNPARK_ENABLED is the literal `false` (default true here).
+_merge_lease_green_unpark_enabled()
+{
+	[ "${MERGE_LEASE_GREEN_UNPARK_ENABLED:-true}" != "false" ] || return 1
+	return 0
+}
+
+# _merge_lease_parked_at_normalize <lines>: the valid
+# `<pr>:<40-hex head>:<epoch>` entries, duplicates (same `pr:head`) collapsed
+# to their last position, the newest 50 kept. Never evaluated.
+_merge_lease_parked_at_normalize()
+{
+	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:[0-9a-f]{40}:[0-9]{1,12}$' || true; } \
+		| awk -F: '{ key = $1 ":" $2; line[NR] = $0; lkey[NR] = key; last[key] = NR }
+			END { for (i = 1; i <= NR; i++) if (last[lkey[i]] == i) print line[i] }' \
+		| tail -n 50
+	return 0
+}
+
+# _merge_lease_parked_block <skip lines> <drop>...: the `parked_at=` lines of
+# the next write (no trailing newline; may be empty): one per
+# `expired_unparked` / `revoked_idle_unparked` entry in <skip lines> (the
+# write's skip entries, without the `skip=` prefix) whose PR is not a <drop>
+# (`<pr>` or `<pr>:<head>`, a holder of that write). The time is the entry's
+# MERGE_LEASE_PARKED_AT time when it has one, else now, so the clock starts
+# at the first write that leaves the entry on a non-holder (the release).
+# Empty with revocation or MERGE_LEASE_GREEN_UNPARK_ENABLED off.
+_merge_lease_parked_block()
+{
+	local pb_skips="${1:-}" pb_now pb_line pb_pr pb_head pb_why pb_arg pb_held pb_at pb_known pb_out=""
+	shift || true
+	_merge_lease_revoke_enabled || return 0
+	_merge_lease_green_unpark_enabled || return 0
+	[ -n "${pb_skips}" ] || return 0
+	pb_now="$(date -u +%s)"
+	pb_known="$(_merge_lease_parked_at_normalize "${MERGE_LEASE_PARKED_AT:-}")"
+	while IFS= read -r pb_line; do
+		[[ "${pb_line}" =~ ^([1-9][0-9]*):([0-9a-f]{40}):([a-z][a-z_]{0,39})$ ]] || continue
+		pb_pr="${BASH_REMATCH[1]}"
+		pb_head="${BASH_REMATCH[2]}"
+		pb_why="${BASH_REMATCH[3]}"
+		case "${pb_why}" in
+			expired_unparked|revoked_idle_unparked) ;;
+			*) continue ;;
+		esac
+		pb_held=0
+		for pb_arg in "$@"; do
+			if [ "${pb_arg%%:*}" = "${pb_pr}" ]; then
+				pb_held=1
+				break
+			fi
+		done
+		[ "${pb_held}" = 0 ] || continue
+		pb_at="$({ grep -E "^${pb_pr}:${pb_head}:[0-9]{1,12}\$" <<< "${pb_known}" || true; } | tail -n1 | cut -d: -f3)"
+		[ -n "${pb_at}" ] || pb_at="${pb_now}"
+		pb_out+="${pb_pr}:${pb_head}:${pb_at}"$'\n'
+	done <<< "${pb_skips}"
+	pb_out="$(_merge_lease_parked_at_normalize "${pb_out}")"
+	[ -z "${pb_out}" ] || printf '%s' "$(printf '%s\n' "${pb_out}" | sed 's/^/parked_at=/')"
+	return 0
+}
+
+# _merge_lease_green_unpark_due <exclude PRs>: the `pr:head` pairs (one per
+# line) whose newest MERGE_LEASE_SKIPS entry is `expired_unparked` or
+# `revoked_idle_unparked` and whose wait (now minus its MERGE_LEASE_PARKED_AT
+# time, else minus MERGE_LEASE_UPDATED) is at least
+# 2 x _merge_lease_max_hold_seconds. <exclude PRs> (whitespace- or
+# comma-separated) are the PRs holding a row in the record as read. Nothing
+# with the switch or revocation off; a zero, non-numeric or future time is
+# never due (fail closed).
+_merge_lease_green_unpark_due()
+{
+	local gd_exclude gd_now gd_cap gd_known gd_line gd_pr gd_head gd_why gd_at
+	_merge_lease_revoke_enabled || return 0
+	_merge_lease_green_unpark_enabled || return 0
+	[ -n "${MERGE_LEASE_SKIPS:-}" ] || return 0
+	gd_exclude=" $(printf '%s' "${1:-}" | tr ',\n\t' '   ') "
+	gd_now="$(date -u +%s)"
+	[[ "${gd_now}" =~ ^[0-9]+$ ]] || return 0
+	gd_cap=$((2 * $(_merge_lease_max_hold_seconds)))
+	gd_known="$(_merge_lease_parked_at_normalize "${MERGE_LEASE_PARKED_AT:-}")"
+	while IFS= read -r gd_line; do
+		[[ "${gd_line}" =~ ^([1-9][0-9]*):([0-9a-f]{40}):([a-z][a-z_]{0,39})$ ]] || continue
+		gd_pr="${BASH_REMATCH[1]}"
+		gd_head="${BASH_REMATCH[2]}"
+		gd_why="${BASH_REMATCH[3]}"
+		case "${gd_why}" in
+			expired_unparked|revoked_idle_unparked) ;;
+			*) continue ;;
+		esac
+		case "${gd_exclude}" in
+			*" ${gd_pr} "*) continue ;;
+		esac
+		gd_at="$({ grep -E "^${gd_pr}:${gd_head}:[0-9]{1,12}\$" <<< "${gd_known}" || true; } | tail -n1 | cut -d: -f3)"
+		[ -n "${gd_at}" ] || gd_at="${MERGE_LEASE_UPDATED:-0}"
+		[[ "${gd_at}" =~ ^[0-9]{1,12}$ ]] || continue
+		gd_at=$((10#${gd_at}))
+		[ "${gd_at}" -gt 0 ] && [ "${gd_at}" -le "${gd_now}" ] || continue
+		[ $((gd_now - gd_at)) -ge "${gd_cap}" ] || continue
+		printf '%s:%s\n' "${gd_pr}" "${gd_head}"
+	done <<< "$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}")"
+	return 0
+}
+
+# _merge_lease_green_unpark_confirmed <head>: 0 only when the
+# _merge_lease_pr_eligible call just made for <head> confirmed a pipeline
+# head-gate success (MERGE_LEASE_GATE_CONFIRMED=true) and the newest `ci/final`
+# status (any creator, as _merge_lease_pr_ready reads it) in the same kept
+# statuses response is `success`. A response for another head, an absent or
+# non-success status, or a jq failure returns 1.
+_merge_lease_green_unpark_confirmed()
+{
+	local gc_head="${1:-}" gc_final=""
+	[[ "${gc_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	[ "${MERGE_LEASE_GATE_CONFIRMED:-false}" = "true" ] || return 1
+	[ -n "${MERGE_LEASE_ELIGIBLE_STATUSES_JSON:-}" ] || return 1
+	[ "${MERGE_LEASE_ELIGIBLE_STATUSES_HEAD:-}" = "${gc_head}" ] || return 1
+	gc_final="$(jq -r '[ .[] | select(type == "object" and .context == "ci/final") ][0] | if . == null then "absent" else ((.state // "") | tostring) end' <<< "${MERGE_LEASE_ELIGIBLE_STATUSES_JSON}" 2>/dev/null)" || return 1
+	[ "${gc_final}" = "success" ] || return 1
+	return 0
+}
+
+# _merge_lease_green_unpark_spend <pr> <head>: records, in MERGE_LEASE_SKIPS
+# only, that <pr>:<head> used its green un-park (`unparked_green_spent`
+# replaces the `_unparked` entry); the grant write that follows keeps it on
+# the new holder's head (_merge_lease_skip_block). 1 for a malformed pair.
+_merge_lease_green_unpark_spend()
+{
+	local gs_pr="${1:-}" gs_head="${2:-}"
+	[[ "${gs_pr}" =~ ^[1-9][0-9]*$ && "${gs_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	MERGE_LEASE_SKIPS="$(_merge_lease_skips_normalize "$(printf '%s\n%s\n' "${MERGE_LEASE_SKIPS:-}" "${gs_pr}:${gs_head}:unparked_green_spent")")"
 	return 0
 }
 
@@ -4890,6 +5049,7 @@ _merge_lease_read()
 	MERGE_LEASE_UPDATED=0
 	MERGE_LEASE_SKIPS=""
 	MERGE_LEASE_REDISPATCHED=""
+	MERGE_LEASE_PARKED_AT=""
 	MERGE_LEASE_HOLDER_ROWS=""
 	MERGE_LEASE_HOLDER_ALL_ROWS=""
 	MERGE_LEASE_HOLDER_PATHS=""
@@ -4919,6 +5079,9 @@ _merge_lease_read()
 	# Issue #10571: holder re-dispatch markers (optional; see
 	# _merge_lease_redispatch_block). Older readers ignore the line.
 	MERGE_LEASE_REDISPATCHED="$(_merge_lease_redispatched_normalize "$(printf '%s\n' "${lease_message}" | sed -n '/^paths:$/q; s/^redispatch=//p')")"
+	# Issue #11224: park times of `_unparked` entries (optional; see
+	# _merge_lease_parked_block). Older readers ignore the line.
+	MERGE_LEASE_PARKED_AT="$(_merge_lease_parked_at_normalize "$(printf '%s\n' "${lease_message}" | sed -n '/^paths:$/q; s/^parked_at=//p')")"
 	[[ "${MERGE_LEASE_UPDATED}" =~ ^[0-9]+$ ]] || MERGE_LEASE_UPDATED=0
 	[[ "${MERGE_LEASE_EXPIRES}" =~ ^[0-9]+$ ]] || MERGE_LEASE_EXPIRES=0
 	[[ "${MERGE_LEASE_ACQUIRED}" =~ ^[0-9]+$ ]] || MERGE_LEASE_ACQUIRED=0
@@ -5108,6 +5271,13 @@ _merge_lease_write()
 	fi
 	lease_skip_lines="$(_merge_lease_skip_block "${lease_skip_drop}")"
 	[ -z "${lease_skip_lines}" ] || lease_skip_block="${lease_skip_lines}"$'\n'
+	# Issue #11224: `parked_at=` lines follow the skip lines (none without
+	# the staged helper or with the switch off).
+	if [ -n "${lease_skip_lines}" ]; then
+		local lease_parked_lines=""
+		lease_parked_lines="$(_merge_lease_parked_block "$(printf '%s\n' "${lease_skip_lines}" | sed 's/^skip=//')" "${lease_skip_drop}")"
+		[ -z "${lease_parked_lines}" ] || lease_skip_block+="${lease_parked_lines}"$'\n'
+	fi
 	# Issue #10571: a held write keeps the holder's own re-dispatch markers
 	# (any head); a released write carries none.
 	if [ "${lease_state}" = "held" ] && [[ "${lease_pr}" =~ ^[1-9][0-9]*$ ]]; then
@@ -5159,6 +5329,8 @@ _merge_lease_skip_block()
 				expired|revoked_idle) skip_keep="${skip_drop_pr}:${skip_drop_head}:${skip_keep_why}_unparked" ;;
 				expired_unparked|revoked_idle_unparked) skip_keep="${skip_drop_pr}:${skip_drop_head}:${skip_keep_why}" ;;
 				revoked_no_head_gate_unparked) skip_keep="${skip_drop_pr}:${skip_drop_head}:expired_unparked" ;;
+				# Issue #11224: the green un-park is spent for good on this head.
+				unparked_green_spent) skip_keep="${skip_drop_pr}:${skip_drop_head}:unparked_green_spent" ;;
 			esac
 			skip_drop="${skip_drop_pr}"
 		fi
@@ -5333,6 +5505,12 @@ _merge_lease_write_holders()
 	done
 	wh_skip_lines="$(_merge_lease_skip_block "${wh_drop[@]}")"
 	[ -z "${wh_skip_lines}" ] || wh_skip_block="${wh_skip_lines}"$'\n'
+	# Issue #11224: `parked_at=` lines follow the skip lines in both shapes.
+	if [ -n "${wh_skip_lines}" ]; then
+		local wh_parked_lines=""
+		wh_parked_lines="$(_merge_lease_parked_block "$(printf '%s\n' "${wh_skip_lines}" | sed 's/^skip=//')" "${wh_drop[@]}")"
+		[ -z "${wh_parked_lines}" ] || wh_skip_block+="${wh_parked_lines}"$'\n'
+	fi
 	# Issue #10571: the `redispatch=` lines follow the skip lines in both shapes.
 	wh_rd_lines="$(_merge_lease_redispatch_block ${wh_rd_keep[@]+"${wh_rd_keep[@]}"})"
 	[ -z "${wh_rd_lines}" ] || wh_skip_block+="${wh_rd_lines}"$'\n'
