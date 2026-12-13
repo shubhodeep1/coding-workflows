@@ -10,6 +10,7 @@ Every other fix-up keeps today's routing (#9938, #10383, #10877).
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -219,3 +220,20 @@ def test_other_slash_tokens_still_keep_project_wave(instructions: str) -> None:
 def test_prompts_path_counts_as_runtime() -> None:
 	verdict = _verdict("descope", "Tighten prompts/mode-plan.txt and scripts/a.py")
 	assert actions._self_hosted_runtime_fixup(verdict, _ctx()) is True
+
+
+def test_hold_description_workflow_run(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+	# Issue #11231: a met workflow_run hold resumes the item; hold-followup must
+	# describe the kind instead of refusing it (reason=followup_failed).
+	text = actions.hold_description("workflow_run", "release-gate.yml@main")
+	assert text == "a run of workflow `release-gate.yml` on `main` that started after the hold"
+	raw = {"repo": CONSUMER_REPO, "kind": "issue", "item": 7, "stop": "blocked", "labels": ["ai:blocked"], "tracking": None,
+		"has_plan": False, "linked_issue": None, "title": "T"}
+	context_file = tmp_path / "context.json"
+	context_file.write_text(json.dumps(raw), encoding="utf-8")
+	code = actions.main(["hold-followup", "--context-file", str(context_file), "--kind", "workflow_run", "--ref", "release-gate.yml@main"])
+	out = json.loads(capsys.readouterr().out)
+	assert code == 0, out
+	assert out["ops"] and any(text in json.dumps(op) for op in out["ops"]), out
+	with pytest.raises(actions.UsageError):
+		actions.hold_description("no_such_kind", "x")

@@ -68,6 +68,11 @@ Rules enforced here:
     scripts/unblock_judge.sh closes a standalone issue as completed instead
     of resuming it.
 
+    A `workflow_run` hold (#11231) has ref `<file>@<branch>` (for example
+    `hold=workflow_run ref=release-gate.yml@main`) and is met once a run of
+    that workflow on that branch, started after the hold comment's
+    `created_at`, has completed.
+
     It is offered at most MAX_HOLDS_PER_ITEM times per item, never for a
     condition this item already saw met (one exception, #10881: a
     `delivers: true` pr_on_branch wait may reuse, once, a condition an
@@ -219,7 +224,11 @@ TERMINAL_VERDICT = "close"
 # (issue #8671): pull request <pr>'s current head passes check <check>, read
 # from the check-triage gate (scripts/check_triage_resolution.py). Its ref is
 # <pr>@<percent-encoded check name>, because check names often hold spaces.
-HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green")
+# workflow_run (issue #11231): a run of workflow file <file> on branch <branch>
+# in this repository completes, and that run started after the hold marker
+# comment's `created_at` (no marker field, so old markers parse unchanged).
+# Its ref is <file>@<branch>.
+HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green", "workflow_run")
 HOLD_STATES = ("done", "expired")
 MAX_HOLDS_PER_ITEM = 3
 # The deterministic conditions under which `decide` makes an item terminal;
@@ -324,6 +333,9 @@ DELIVERS_HOLD_KINDS = ("pr_on_branch",)
 # A branch name a hold may name: no option-like start, no `..`, `//`, `@{`,
 # trailing `/` or `.`, or `.lock` suffix, as `git check-ref-format` refuses.
 HOLD_BRANCH_RE = re.compile(r"^(?![-./])(?!.*\.\.)(?!.*//)(?!.*\.lock$)[A-Za-z0-9._/-]{1,100}(?<![./])$")
+# A workflow file a workflow_run hold may name (#11231): a bare file name under
+# .github/workflows/ (no `/`, `@` or `..`), ending in .yml or .yaml.
+HOLD_WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}\.ya?ml$")
 OPERATOR_HANDOFF_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) reason=operator_handoff run=(?P<run>[0-9]+) -->$"
 )
@@ -615,6 +627,16 @@ def hold_ref(wait_for: object, item: int | None = None) -> tuple[str, str]:
 		if len(ref) > 120:
 			raise UsageError("wait_for pr_check_green check name is too long for a hold marker")
 		return kind, ref
+	if kind == "workflow_run":
+		workflow, branch = wait_for.get("workflow"), wait_for.get("branch")
+		if not isinstance(workflow, str) or not HOLD_WORKFLOW_FILE_RE.match(workflow) or ".." in workflow:
+			raise UsageError("wait_for workflow_run needs 'workflow': a bare workflow file name ending in .yml or .yaml")
+		if not isinstance(branch, str) or not HOLD_BRANCH_RE.match(branch):
+			raise UsageError("wait_for workflow_run needs 'branch': a plain branch name")
+		ref = f"{workflow}@{branch}"
+		if len(ref) > 120:
+			raise UsageError("wait_for workflow_run ref is too long for a hold marker")
+		return kind, ref
 	name = wait_for.get("placeholder")
 	if not isinstance(name, str) or not ENV_NAME_RE.match(name) or not name.endswith(OPERATOR_PLACEHOLDER_SUFFIX):
 		raise UsageError(f"wait_for placeholder_retired needs 'placeholder': a name ending in {OPERATOR_PLACEHOLDER_SUFFIX}")
@@ -637,6 +659,11 @@ def wait_for_from_ref(kind: str, ref: str) -> dict:
 		if not sep or not pr.isdigit() or not check:
 			raise UsageError(f"hold ref {ref!r} is not <pr>@<check>")
 		return {"kind": kind, "pr": int(pr), "check": unquote(check)}
+	if kind == "workflow_run":
+		workflow, sep, branch = ref.partition("@")
+		if not sep or not workflow or not branch:
+			raise UsageError(f"hold ref {ref!r} is not <file>@<branch>")
+		return {"kind": kind, "workflow": workflow, "branch": branch}
 	return {"kind": kind, "placeholder": ref}
 
 

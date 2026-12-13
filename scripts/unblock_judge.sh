@@ -29,7 +29,9 @@
 #      stop's resume command (unblock_actions.py hold-followup); unmet, it
 #      refreshes the hold and stops; after UNBLOCK_JUDGE_WAIT_MAX_DAYS, or
 #      when the condition can no longer be met, the hold expires and the
-#      item is judged again. A hold is not a round;
+#      item is judged again. A hold is not a round. A `workflow_run` hold
+#      (#11231) is met once a run of <file> on <branch> that started after
+#      the hold marker completes (one cached runs read per file and branch);
 #   3. fingerprints the failure, asks the ledger what is still allowed
 #      (never repeat a verdict per fingerprint, 2 rounds per item, 6 per
 #      project, the terminal close), and, unless only the close is left, asks
@@ -464,7 +466,7 @@ unblock_latest_hold()
 		[.[] | select((.user.login // "") == $login)
 			| . as $c
 			| ((.body // "") | split("\n") | map(select(test("\\S"))) | last // "" | rtrimstr("\r")) as $last
-			| ($last | capture("^<!-- ai:unblock-wait:v1 item=(?<item>[0-9]+) hold=(?<kind>pr_on_branch|item_closed|placeholder_retired|pr_check_green) ref=(?<ref>[A-Za-z0-9_./@%-]{1,120})(?<delivers> delivers=true)?(?: (?<state>done|expired))? -->$")?) as $m
+			| ($last | capture("^<!-- ai:unblock-wait:v1 item=(?<item>[0-9]+) hold=(?<kind>pr_on_branch|item_closed|placeholder_retired|pr_check_green|workflow_run) ref=(?<ref>[A-Za-z0-9_./@%-]{1,120})(?<delivers> delivers=true)?(?: (?<state>done|expired))? -->$")?) as $m
 			| select($m.item == $item)
 			| {id: $c.id, kind: $m.kind, ref: $m.ref, state: ($m.state // "open"), at: ($c.created_at // ""), updated: ($c.updated_at // $c.created_at // ""),
 				delivers: (($m.delivers // "") != "" and $m.kind == "pr_on_branch")}]
@@ -492,6 +494,7 @@ unblock_hold_resume_hint()
 	case "$1" in
 		placeholder_retired) printf 'The unblock judge counts that step as done only once a repository Actions variable or secret named `%s` exists. For any other step (a label repair, say), do the step and then post this item'"'"'s resume command yourself; otherwise the judge decides again when the hold expires.' "$2" ;;
 		pr_check_green) printf 'The unblock judge re-checks the pull request'"'"'s CI on each run, and the check-triage gate closes this item with evidence once the check passes on the pull request'"'"'s current head.' ;;
+		workflow_run) printf 'The unblock judge reads the newest completed run of workflow `%s` on `%s` on each run, and resumes this item once a run that started after this hold has completed. A workflow that never runs again ends the hold when it expires.' "${2%%@*}" "${2#*@}" ;;
 		*) printf 'The unblock judge resumes this item afterwards.' ;;
 	esac
 }
@@ -520,6 +523,7 @@ unblock_hold_description()
 		item_closed) printf '#%s closed' "$2" ;;
 		placeholder_retired) printf 'operator step `%s` done' "$2" ;;
 		pr_check_green) printf 'the `%s` check passing on pull request #%s'"'"'s current head' "$(unblock_hold_check_name "$2")" "${2%%@*}" ;;
+		workflow_run) printf 'a run of workflow `%s` on `%s` that starts after this hold' "${2%%@*}" "${2#*@}" ;;
 	esac
 }
 
@@ -574,6 +578,68 @@ print(unquote(sys.argv[1]))
 		closed|merged) echo impossible ;;
 		*) echo unknown ;;
 	esac
+}
+
+# workflow_run (issue #11231): met once the newest completed run of workflow
+# file $1 on branch $2 in this repository started after the hold marker's
+# created_at ($3); unmet while it did not (or no run completed yet); unknown
+# for a malformed ref or bound, or a failed read, so the hold waits and still
+# ends at UNBLOCK_JUDGE_WAIT_MAX_DAYS. A run counts only when it *started*
+# after the hold: a run already in progress when the judge chose `wait` may
+# lack what the item waits for.
+unblock_workflow_run_condition()
+{
+	local wr_file="$1" wr_branch="$2" wr_since="$3" wr_cache wr_key wr_runs="" wr_started wr_tmp
+	local wr_ts_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+	# Defence in depth: the ledger validated the ref before the marker was posted.
+	if ! [[ "${wr_file}" =~ ^[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${wr_file}" == *..* ]] \
+		|| ! [[ "${wr_branch}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || [[ "${wr_branch}" == *..* ]] \
+		|| [[ "${wr_branch}" == *//* ]] || [[ "${wr_branch}" == [-./]* ]]; then
+		echo unknown
+		return 0
+	fi
+	[[ "${wr_since}" =~ ${wr_ts_re} ]] || { echo unknown; return 0; }
+	# In-run cache: this function runs inside $(...), so a shell variable would
+	# not survive; the run id in the key keeps a reused RUNTIME_DIR from serving
+	# an older run's answer. Only successful reads are cached.
+	wr_cache="${RUNTIME_DIR}/hold_workflow_runs.json"
+	wr_key="${GITHUB_RUN_ID:-local}|${GITHUB_RUN_ATTEMPT:-1}|${wr_file}|${wr_branch}"
+	if [ -s "${wr_cache}" ]; then
+		wr_runs="$(jq -c --arg k "${wr_key}" '.[$k] // empty | select((.runs | type) == "array")' "${wr_cache}" 2>/dev/null || true)"
+	fi
+	if [ -z "${wr_runs}" ]; then
+		# API hygiene (CLAUDE.md §14): calls audited in this script:
+		# unblock_placeholder_recurrence_check lists actions/workflows/<file>/runs
+		# (cache HEAL_STALE_RUNS_CACHE_JSON, key repo|file|branch), but for the
+		# heal source repository with event=push and per_page=green_runs+10, and
+		# only for ai:workflow-heal items, so neither its query nor its cache
+		# fits. No other call in the judge lists one workflow's runs. One page of
+		# one run per distinct (file, branch) per judge run, cached above.
+		wr_runs="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${wr_file}/runs" \
+			-f branch="${wr_branch}" -f status=completed -F per_page=1 2>/dev/null \
+			| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
+				| {runs: [.workflow_runs[] | {id, status, started: (.run_started_at // .created_at // "")}]}' 2>/dev/null)" || wr_runs=""
+		[ -n "${wr_runs}" ] && [ "${wr_runs}" != "null" ] || { echo unknown; return 0; }
+		wr_tmp="${wr_cache}.tmp.$$"
+		if { if [ -s "${wr_cache}" ] && jq -e 'type == "object"' "${wr_cache}" >/dev/null 2>&1; then cat "${wr_cache}"; else echo '{}'; fi; } \
+			| jq -c --arg k "${wr_key}" --argjson v "${wr_runs}" '.[$k] = $v' > "${wr_tmp}" 2>/dev/null; then
+			mv -f "${wr_tmp}" "${wr_cache}" 2>/dev/null || rm -f "${wr_tmp}"
+		else
+			rm -f "${wr_tmp}"
+		fi
+	fi
+	if jq -e '.runs | length == 0' <<< "${wr_runs}" >/dev/null 2>&1; then
+		echo unmet
+		return 0
+	fi
+	wr_started="$(jq -r '.runs[0].started // "" | strings' <<< "${wr_runs}" 2>/dev/null | head -n 1 || true)"
+	[[ "${wr_started}" =~ ${wr_ts_re} ]] || { echo unknown; return 0; }
+	# Both are GitHub UTC `Z` timestamps of one fixed width: string order is time order.
+	if [[ "${wr_started}" > "${wr_since}" ]]; then
+		echo met
+	else
+		echo unmet
+	fi
 }
 
 # Phase 6 (R4a, #9967) hold switches: on unless the value is `false`
@@ -811,6 +877,8 @@ unblock_hold_fixup_escalated()
 unblock_hold_condition()
 {
 	local kind="$1" ref="$2" pr branch pr_json state merged sha status dir issue_json
+	# The hold marker comment's created_at (#11231, workflow_run); empty by default.
+	local hold_since="${3:-}"
 	case "${kind}" in
 		item_closed)
 			[[ "${ref}" =~ ^[1-9][0-9]*$ ]] || { echo unknown; return 0; }
@@ -905,6 +973,11 @@ unblock_hold_condition()
 		pr_check_green)
 			[[ "${ref}" =~ ^[1-9][0-9]*@[A-Za-z0-9_.%-]{1,118}$ ]] || { echo unknown; return 0; }
 			unblock_pr_check_green_condition "${ref%%@*}" "${ref#*@}"
+			;;
+		workflow_run)
+			# #11231: <file>@<branch>; the bound is the hold comment's created_at.
+			[[ "${ref}" == *@* ]] || { echo unknown; return 0; }
+			unblock_workflow_run_condition "${ref%%@*}" "${ref#*@}" "${hold_since}"
 			;;
 		*) echo unknown ;;
 	esac
@@ -4018,7 +4091,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 			elif unblock_wait_enabled; then
 				# #9967 handoff files; RUNTIME_DIR may hold a previous run's.
 				rm -f "${RUNTIME_DIR}/hold_met_reason" "${RUNTIME_DIR}/hold_recurrence.json" "${RUNTIME_DIR}/hold_pr_facts.json"
-				hold_status="$(unblock_hold_condition "${hold_kind}" "${hold_ref}")"
+				hold_status="$(unblock_hold_condition "${hold_kind}" "${hold_ref}" "${hold_at}")"
 			else
 				hold_status="disabled"
 			fi
