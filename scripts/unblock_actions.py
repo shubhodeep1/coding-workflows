@@ -243,7 +243,10 @@ issues.
 Resume commands are the existing ones (Q10): on a project's tracking issue
 `/re-security-pass`, `/revalidate`, `/judge_resume --reset-recovery`; on an
 issue `/approved` (after `ai:awaiting-approval`), `/answer`, `/reclarify`;
-on a pull request a review dispatch. Comments are posted with the pipeline's
+on a pull request a review dispatch. `/judge_resume --reset-recovery` (and
+`--force`) also resets the project's integration-sync lifetime conflict
+counter, at most once per unblock round (issue #11212; the poller's
+judge_resume_reset_integration_sync_counter). Comments are posted with the pipeline's
 GH_PAT identity, which those handlers accept as a trusted human comment.
 
 Model-written text (reason, instructions, answer) never starts a line of a

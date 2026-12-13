@@ -604,7 +604,7 @@ unblock_workflow_run_condition()
 	# not survive; the run id in the key keeps a reused RUNTIME_DIR from serving
 	# an older run's answer. Only successful reads are cached.
 	wr_cache="${RUNTIME_DIR}/hold_workflow_runs.json"
-	wr_key="${GITHUB_RUN_ID:-local}|${GITHUB_RUN_ATTEMPT:-1}|${wr_file}|${wr_branch}"
+	wr_key="${GITHUB_RUN_ID:-local}|${GITHUB_RUN_ATTEMPT:-1}|${wr_file}|${wr_branch}|${wr_since}"
 	if [ -s "${wr_cache}" ]; then
 		wr_runs="$(jq -c --arg k "${wr_key}" '.[$k] // empty | select((.runs | type) == "array")' "${wr_cache}" 2>/dev/null || true)"
 	fi
@@ -615,9 +615,12 @@ unblock_workflow_run_condition()
 		# heal source repository with event=push and per_page=green_runs+10, and
 		# only for ai:workflow-heal items, so neither its query nor its cache
 		# fits. No other call in the judge lists one workflow's runs. One page of
-		# up to 20 runs per distinct (file, branch) per judge run, cached above.
+		# up to 20 runs per distinct (file, branch, hold time) per judge run,
+		# cached above. `created>=<hold time>` keeps the page to runs created
+		# since the hold, so newer no-work runs cannot push a qualifying run off
+		# the page; a run created (queued) before the hold never counts.
 		wr_runs="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${wr_file}/runs" \
-			-f branch="${wr_branch}" -f status=completed -F per_page=20 2>/dev/null \
+			-f branch="${wr_branch}" -f status=completed -f created=">=${wr_since}" -F per_page=20 2>/dev/null \
 			| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
 				| {runs: [.workflow_runs[] | {id, status, conclusion, started: (.run_started_at // .created_at // ""),
 					repo: (.head_repository.full_name // ""), event: (.event // "")}]}' 2>/dev/null)" || wr_runs=""
@@ -2424,7 +2427,9 @@ PY
 						# The untrusted-PR close (unblock_actions.py) reports at DEBUG when it
 						# lands; a failed close leaves the PR open, which needs a person.
 						unblock_tg "WARNING" "Unblock judge could not close untrusted PR #${ITEM}; a write failed (${REPOSITORY})."
-					elif [ "${ITEM_KIND}" = "issue" ] && jq -e '.ops[0].op == "operator_step" and .ops[2].op == "telegram" and ((.ops[2].text // "") | startswith("Operator handoff for #"))' "${ops_file}" >/dev/null 2>&1; then
+					elif [[ "${ITEM_KIND}" =~ ^(issue|project|pr)$ ]] && jq -e '.ops[0].op == "operator_step" and .ops[2].op == "telegram" and ((.ops[2].text // "") | startswith("Operator handoff for #"))' "${ops_file}" >/dev/null 2>&1; then
+						# #11213: the no_code_change handoff is planned for every item
+						# kind, so this page covers projects and pull requests too.
 						# Protected-path handoff (#7060): the verdict is already recorded,
 						# so a failed write is not retried; the WARNING is the only page.
 						# A handoff after a merged fix-up (#7287) keeps its wait open and
