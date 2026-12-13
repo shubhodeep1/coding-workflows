@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (142)
+## Processed source docs (143)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -147,6 +147,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-11-28-2.md`
 - `analysis/workflow-optimization-2026-12-02-2.md`
 - `analysis/issue-pr-audit-2026-12-04.md`
+- `analysis/workflow-optimization-2026-12-11.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2376,3 +2377,26 @@ Source commit: `c4f83a3a29d76605877f032a17e481b098b4d61c`
 | Unnecessary / incorrectly resolved items (#10626, #10634, the #10252 and #10376 follow-ups, #10446, #10483, private:97b772f2#6038) | rejected | Covered by AUD-001/002/003, or redacted private metadata with no in-repo change. |
 | Blocked items | rejected | Tracker entries are covered by the rejected AUD-006 duplicate; red or conflicting private PRs are metadata only. #3576's latch is tracked by #10343. |
 | Observations (private stalled PRs, idle consumer items, release blocker #10694, #10691 label mismatch) | rejected | No in-repo change proposed, tracked elsewhere, or low confidence. |
+
+### `analysis/workflow-optimization-2026-12-11.md`
+Source doc: `analysis/workflow-optimization-2026-12-11.md`
+Processed: 2026-12-12
+Source commit: `5ea13dec302ee58995260ddd19519a7c60548745`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (runner slot-seconds per workflow family) | applied | `runner_slot_seconds` / `job_count` / `runner_slots_by_family` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-11-runner-slot-seconds.md`. Merged as PR 11191. This reopens the rejection at report line 1239, because the report's §26 runner-pressure analysis now uses the data. |
+| S2 (issue-comment router workflow) | rejected | A broader control-plane change: a new router workflow, and different trigger behaviour for the wrappers consumers install. It needs its own plan, in line with the deferral at report line 736. |
+| C1 (Claude `num_turns` / `duration_ms`) | applied | `claude_num_turns` / `claude_duration_ms` in `scripts/cost_audit.py`. Changelog `changelog.d/wfopt-2026-12-11-claude-turns-cache-rate.md`. Merged as PR 11170. |
+| P1 (Claude cache hit rate) | applied | `compute_claude_cache_hit_rate` / `claude_cache_hit_rate` in `scripts/cost_audit.py`; `cache_hit_rate` is unchanged. Changelog `changelog.d/wfopt-2026-12-11-claude-turns-cache-rate.md`. Merged as PR 11170. |
+| C2 (implement Semble fallback stream and its cause) | applied | `semble_should_query` gate in `scripts/implement_step_post_codex_syntax_repair.sh` and `scripts/implement_diagnose_post_codex_failure.sh`; `cause=` on `SEMBLE_FALLBACK reason=binary-unavailable` in `scripts/semble_helpers.sh`. Changelog `changelog.d/wfopt-2026-12-11-semble-implement-gate.md`, fragment `agents.d/wfopt-2026-12-11-semble-fallback-cause.md`. Merged as PR 11173. |
+| R1 (validation failure category in the failing step and the run row) | applied | In two parts. First, the `VALIDATE_ENFORCE` line in `.github/workflows/validate.yml`: changelog `changelog.d/wfopt-2026-12-11-validate-enforce-line.md`, fragment `agents.d/wfopt-2026-12-11-validate-enforce-line.md`, merged as PR 11195. Second, `runs[].validation_summary`, read by the collector parser in `scripts/collect_workflow_logs.py` and passed through by `scripts/analyze_workflow_logs.py`: changelog `changelog.d/wfopt-2026-12-11-collector-validation-summary.md`, merged via issue 11197. |
+| R2 and M1 (`resolver_terminal` / `ai_memory` in the analysis view) | applied | `resolver_terminal` / `ai_memory` passed through in `_normalized_run_view` (`scripts/analyze_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-12-11-analyzer-run-passthrough.md`. Merged as PR 11169. |
+| R3 (cause lines for the support-commit API reads) | already-implemented | The three reads in `.github/workflows/review_autofix.yml` use `gh_api_retry`. On failure it logs `GH_API_RETRY outcome=gave_up\|permanent kind= status= endpoint=` (`scripts/gh_helpers.sh`), and the endpoint names the stage. Trust-policy failures already print `::error::` lines. Same verdict as report lines 1913 and 2317. |
+| R4 (recover clarification posts rejected by a rate limit) | applied | `CLARIFY_POST outcome=recovered\|retried\|fail` in `.github/workflows/clarify.yml`. Changelog `changelog.d/wfopt-2026-12-11-clarify-post-recovery.md`, fragment `agents.d/wfopt-2026-12-11-clarify-post-recovery.md`. Merged as PR 11176. |
+| R5 (MCP fallbacks counted by reason) | applied | `semble_fallback_reasons` / `serena_fallback_reasons` / `semble_fallbacks_excluding_disabled` / `serena_fallbacks_excluding_disabled` in `scripts/cost_audit.py`. Changelog `changelog.d/wfopt-2026-12-11-mcp-fallback-reasons.md`. Merged via issue 11200. |
+| G1 (`merge_lease_wait` skips in `AUTOFIX_SWEEP_END`) | applied | `skipped_merge_lease_wait` in `AUTOFIX_SWEEP_END` (`.github/workflows/review_autofix_sweep.yml`). Changelog `changelog.d/wfopt-2026-12-11-sweep-lease-wait-counter.md`. Merged as PR 11172. |
+| O1 (name the missing credential when signed auto-approval skips) | applied | Missing-credential names in `workflow-templates/ai-plan.yml` and `workflow-templates/ai-implement.yml`. Changelog `changelog.d/wfopt-2026-12-11-approval-credential-names.md`, fragment `agents.d/wfopt-2026-12-11-approval-credential-names.md`. Merged as PR 11171. |
+| Semble/Serena assessment, BREAK_GLASS / CONTEXT_BUDGET_WARN note, Orchestrator indicators, Pipeline Flow and Per-Repo restatements, Data gaps / Next collection steps | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed" (`workflow_integrity` push path filter; comment-trigger `types: [created]`) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (fun-token-multi-chain dependency audit; CI first-failing-test logging; Semble index cache restore; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, at the report lines the doc cites. |

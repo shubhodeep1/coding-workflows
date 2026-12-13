@@ -1601,6 +1601,20 @@ _pr_head_ci_runs_pending()
 # reason=` line per decision (plus `outcome=read_failed action=dispatch` when
 # the listing could not be read). Always returns 0 except for invalid input
 # (1); it never fails its caller's step.
+# Diagnostics and head-ref fallback (issue #11092): the read_failed line ends
+# `detail=runs_json_empty|runs_json_unparseable source=caller_listing|own_read
+# bytes=<n>`, and the head_ref_unavailable line ends `detail=pr_read_empty|
+# pr_read_unparseable|head_ref_missing|head_ref_invalid|caller_ref_invalid`.
+# When the PR read gives no object, or one with no head ref, it is retried
+# once (one extra call, only then); when it still names no head ref and no
+# head repository other than this one, the optional
+# PR_FINAL_CI_HEAD_REF_FALLBACK (default empty; the review-blocked judge sets
+# it from its own same-repository PR read) is used after the same ref
+# validation, with one `REVIEW_FINAL_CI pr= head= outcome=ref_fallback
+# source=caller detail=<token>` line. PR_FINAL_CI_RUNS_JSON and
+# PR_FINAL_CI_RELEASE_GATE_RUNS_JSON are copied to locals and un-exported on
+# entry, so a large listing no longer breaks the programs the helper starts
+# (E2BIG past the 128 KiB per-string environment limit).
 # API calls (§15): one `GET actions/workflows/<file>/runs?head_sha=<sha>&per_page=20`
 # unless PR_FINAL_CI_RUNS_JSON is given; one `GET pulls/<pr>` only when
 # <head ref> is empty; one `GET pulls/<pr>/files?per_page=100` only when it
@@ -1660,6 +1674,15 @@ _pr_ensure_final_ci()
 	local repo="$1" pr="$2" sha="$3" ref="${4:-}"
 	local wf="${REVIEW_FINAL_CI_WORKFLOW:-}" runs_json="" decision="" reason="" pr_json="" head_repo=""
 	local final_ci_docs_only="false" final_ci_docs_only_classifier="" final_ci_docs_only_files="" final_ci_docs_only_verdict=""
+	# Issue #11092: callers pass the run listings as `VAR=... _pr_ensure_final_ci`,
+	# and bash exports such a prefix to every program the function starts. A
+	# head with many runs makes the listing larger than Linux's per-string
+	# environment limit (MAX_ARG_STRLEN, 128 KiB), so every jq and gh below
+	# failed with E2BIG (`read_failed` then `head_ref_unavailable`). Keep the
+	# values in locals and drop the export attribute (`local` alone does not).
+	local final_ci_runs_in="${PR_FINAL_CI_RUNS_JSON:-}" final_ci_gate_runs_in="${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON:-}"
+	local final_ci_runs_source="own_read" final_ci_read_detail="" final_ci_ref_detail="" final_ci_ref_fallback=""
+	export -n PR_FINAL_CI_RUNS_JSON PR_FINAL_CI_RELEASE_GATE_RUNS_JSON 2>/dev/null || true
 	PR_FINAL_CI_OUTCOME=""
 	PR_FINAL_CI_REASON=""
 	PR_FINAL_CI_FAILED_AT=""
@@ -1675,8 +1698,9 @@ _pr_ensure_final_ci()
 		echo "::warning::REVIEW_FINAL_CI pr=${pr:-?} head=${sha:-?} outcome=invalid_input (workflow, repository, PR number or head SHA is not usable)"
 		return 1
 	fi
-	if [ -n "${PR_FINAL_CI_RUNS_JSON:-}" ]; then
-		runs_json="${PR_FINAL_CI_RUNS_JSON}"
+	if [ -n "${final_ci_runs_in}" ]; then
+		runs_json="${final_ci_runs_in}"
+		final_ci_runs_source="caller_listing"
 	else
 		runs_json="$(gh_retry _safe_gh_jq "repos/${repo}/actions/workflows/${wf}/runs?head_sha=${sha}&per_page=20" 2>/dev/null || echo "")"
 	fi
@@ -1700,22 +1724,59 @@ _pr_ensure_final_ci()
 		"dispatch "*) reason="${decision#dispatch }"; PR_FINAL_CI_REASON="${reason}" ;;
 		*)
 			reason="read_failed"
-			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=read_failed action=dispatch"
+			# Issue #11092: say which read failed (${#...} is a builtin: no
+			# program is started for the byte count).
+			if [ -z "${runs_json}" ]; then
+				final_ci_read_detail="runs_json_empty"
+			else
+				final_ci_read_detail="runs_json_unparseable"
+			fi
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=read_failed action=dispatch detail=${final_ci_read_detail} source=${final_ci_runs_source} bytes=${#runs_json}"
 			;;
 	esac
 	if [ -z "${ref}" ]; then
 		pr_json="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${pr}" 2>/dev/null || echo "")"
+		# Issue #11092: one retry, only when the first read gave no object or
+		# an object that names no head ref (jq -e exits 0 on empty input, so
+		# empty is tested on its own).
+		if [ -z "${pr_json}" ] || ! printf '%s' "${pr_json}" \
+			| jq -e 'type == "object" and ((.head.ref // "") | type == "string" and length > 0)' >/dev/null 2>&1; then
+			pr_json="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${pr}" 2>/dev/null || echo "")"
+		fi
 		ref="$(printf '%s' "${pr_json}" | jq -r 'if type == "object" then (.head.ref // "") else "" end' 2>/dev/null | tail -n1)"
 		head_repo="$(printf '%s' "${pr_json}" | jq -r 'if type == "object" then (.head.repo.full_name // "") else "" end' 2>/dev/null | tail -n1)"
 		if [ -n "${head_repo}" ] && [ "${head_repo}" != "${repo}" ]; then
 			PR_FINAL_CI_OUTCOME="dispatch_failed"
+			PR_FINAL_CI_REASON="fork_head"
 			echo "::warning::REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatch_failed reason=fork_head (a workflow can only be dispatched on a branch of ${repo})"
 			return 0
 		fi
+		if [ -z "${pr_json}" ]; then
+			final_ci_ref_detail="pr_read_empty"
+		elif ! printf '%s' "${pr_json}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+			final_ci_ref_detail="pr_read_unparseable"
+		elif [ -z "${ref}" ]; then
+			final_ci_ref_detail="head_ref_missing"
+		else
+			final_ci_ref_detail="head_ref_invalid"
+		fi
+		# Issue #11092: the caller's own PR read (PR_FINAL_CI_HEAD_REF_FALLBACK,
+		# default empty) is used only when this read named no head repository
+		# or this repository; a fork found by a successful read has already
+		# ended `fork_head` above.
+		final_ci_ref_fallback="${PR_FINAL_CI_HEAD_REF_FALLBACK:-}"
+		if [ -z "${ref}" ] && { [ -z "${head_repo}" ] || [ "${head_repo}" = "${repo}" ]; } && [ -n "${final_ci_ref_fallback}" ] \
+			&& [[ "${final_ci_ref_fallback}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_ref_fallback}" != *..* ]] \
+			&& [[ "${final_ci_ref_fallback}" != -* ]]; then
+			ref="${final_ci_ref_fallback}"
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=ref_fallback source=caller detail=${final_ci_ref_detail}"
+		fi
+	else
+		final_ci_ref_detail="caller_ref_invalid"
 	fi
 	if ! [[ "${ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${ref}" == *..* ]] || [[ "${ref}" == -* ]]; then
 		PR_FINAL_CI_OUTCOME="dispatch_failed"
-		echo "::warning::REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatch_failed reason=head_ref_unavailable"
+		echo "::warning::REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatch_failed reason=head_ref_unavailable detail=${final_ci_ref_detail:-head_ref_invalid}"
 		return 0
 	fi
 	# CI wiring behind the base (issue #9993): GitHub runs the head branch's
@@ -1818,7 +1879,7 @@ _pr_ensure_final_ci()
 	# next tick. Only the caller's own run listing is read (no API call).
 	# PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1: the caller could not supply its
 	# run listing; logged here so only a full-suite dispatch reports it.
-	if [ -n "${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON:-}" ] || [ "${PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD:-}" = "1" ]; then
+	if [ -n "${final_ci_gate_runs_in}" ] || [ "${PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD:-}" = "1" ]; then
 		local final_ci_gate_max="${RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES:-300}" final_ci_gate_found="" final_ci_gate_rc=0
 		local final_ci_gate_run="" final_ci_gate_age=""
 		if ! [[ "${final_ci_gate_max}" =~ ^[0-9]{1,5}$ ]]; then
@@ -1826,10 +1887,10 @@ _pr_ensure_final_ci()
 			final_ci_gate_max=300
 		fi
 		final_ci_gate_max=$((10#${final_ci_gate_max}))
-		if [ "${final_ci_gate_max}" -gt 0 ] && [ -z "${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON:-}" ]; then
+		if [ "${final_ci_gate_max}" -gt 0 ] && [ -z "${final_ci_gate_runs_in}" ]; then
 			echo "RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread pr=${pr} head=${sha}"
 		elif [ "${final_ci_gate_max}" -gt 0 ]; then
-			final_ci_gate_found="$(_pr_final_ci_release_gate_active "${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON}")" || final_ci_gate_rc=$?
+			final_ci_gate_found="$(_pr_final_ci_release_gate_active "${final_ci_gate_runs_in}")" || final_ci_gate_rc=$?
 			if [ "${final_ci_gate_rc}" -eq 0 ]; then
 				final_ci_gate_run="${final_ci_gate_found%% *}"
 				final_ci_gate_age="${final_ci_gate_found##* }"
@@ -6083,7 +6144,7 @@ _merge_lease_paths_intersect()
 _merge_lease_order_key()
 {
 	local lease_pr="$1" lease_labels="$2" lease_prio_raw lease_label lease_prio=1
-	local lease_head_ref="${3:-}" lease_head_prefixes_raw lease_head_prefix
+	local lease_head_ref="${3:-}" lease_head_prefix
 	lease_prio_raw="${MERGE_TRAIN_PRIORITY_LABELS-ai:workflow-heal,ai:security,ai:priority}"
 	case "$(printf '%s' "${lease_prio_raw}" | tr '[:upper:]' '[:lower:]')" in
 		""|none|off) lease_prio_raw="" ;;
@@ -6096,23 +6157,40 @@ _merge_lease_order_key()
 		fi
 	done < <(printf '%s\n' "${lease_labels}" | tr ',' '\n')
 	if [ "${lease_prio}" = 1 ] && [ -n "${lease_head_ref}" ]; then
-		lease_head_prefixes_raw="${MERGE_LEASE_PRIORITY_HEAD_PREFIXES-auto/forward-merge-stable-}"
-		case "$(printf '%s' "${lease_head_prefixes_raw}" | tr '[:upper:]' '[:lower:]')" in
-			""|none|off) lease_head_prefixes_raw="" ;;
-		esac
 		while IFS= read -r lease_head_prefix; do
-			lease_head_prefix="${lease_head_prefix#"${lease_head_prefix%%[![:space:]]*}"}"
-			lease_head_prefix="${lease_head_prefix%"${lease_head_prefix##*[![:space:]]}"}"
 			[ -n "${lease_head_prefix}" ] || continue
 			# Quoted pattern: the prefix is literal, `*`, `?` and `[` never glob.
 			if [[ "${lease_head_ref}" == "${lease_head_prefix}"* ]]; then
 				lease_prio=0
 				break
 			fi
-		done < <(printf '%s\n' "${lease_head_prefixes_raw}" | tr ',' '\n')
+		done < <(_merge_lease_priority_head_prefixes)
 	fi
 	[ "${4:-}" = "1" ] && lease_prio=0
 	printf '%s%012d' "${lease_prio}" "${lease_pr}"
+}
+
+# _merge_lease_priority_head_prefixes: prints the priority head-branch
+# prefixes, one per line, trimmed, empty entries dropped. The one source for
+# _merge_lease_order_key (lease queue) and _pr_priority_lane_settings (review
+# sweep and final-CI priority lane, issue #11108), so the two cannot drift.
+# Env: MERGE_LEASE_PRIORITY_HEAD_PREFIXES (default auto/forward-merge-stable-;
+# comma-separated literal prefixes; empty, none or off print nothing). No API
+# call.
+_merge_lease_priority_head_prefixes()
+{
+	local lease_head_prefixes_raw lease_head_prefix
+	lease_head_prefixes_raw="${MERGE_LEASE_PRIORITY_HEAD_PREFIXES-auto/forward-merge-stable-}"
+	case "$(printf '%s' "${lease_head_prefixes_raw}" | tr '[:upper:]' '[:lower:]')" in
+		""|none|off) return 0 ;;
+	esac
+	while IFS= read -r lease_head_prefix; do
+		lease_head_prefix="${lease_head_prefix#"${lease_head_prefix%%[![:space:]]*}"}"
+		lease_head_prefix="${lease_head_prefix%"${lease_head_prefix##*[![:space:]]}"}"
+		[ -n "${lease_head_prefix}" ] || continue
+		printf '%s\n' "${lease_head_prefix}"
+	done < <(printf '%s\n' "${lease_head_prefixes_raw}" | tr ',' '\n')
+	return 0
 }
 
 # First waiter for <base> from a `pulls` listing (array of PR objects, the
@@ -6243,13 +6321,15 @@ _pr_priority_lane_enabled()
 }
 
 # _pr_priority_lane_settings: sets PRIORITY_LANE_WAIT_S,
-# PRIORITY_LANE_MAX_DEFER_S and PRIORITY_LANE_LABELS_JSON (the
+# PRIORITY_LANE_MAX_DEFER_S, PRIORITY_LANE_LABELS_JSON (the
 # MERGE_TRAIN_PRIORITY_LABELS list parsed as scripts/review_merge_train.sh
-# parses it; empty, none or off give []). An invalid number warns on stderr
-# (the value is not echoed) and uses the default.
+# parses it; empty, none or off give []) and PRIORITY_LANE_HEAD_PREFIXES_JSON
+# (issue #11108: the _merge_lease_priority_head_prefixes list as a JSON array;
+# any failure gives [], i.e. no head-prefix priority). An invalid number warns
+# on stderr (the value is not echoed) and uses the default.
 _pr_priority_lane_settings()
 {
-	local pl_wait="${PRIORITY_LANE_WAIT_MINUTES:-15}" pl_cap="${PRIORITY_LANE_MAX_DEFER_MINUTES:-120}" pl_raw pl_json
+	local pl_wait="${PRIORITY_LANE_WAIT_MINUTES:-15}" pl_cap="${PRIORITY_LANE_MAX_DEFER_MINUTES:-120}" pl_raw pl_json pl_head_json
 	if ! [[ "${pl_wait}" =~ ^[0-9]{1,4}$ ]] || [ "$((10#${pl_wait}))" -lt 1 ] || [ "$((10#${pl_wait}))" -gt 1440 ]; then
 		echo "::warning::PRIORITY_LANE_WAIT_MINUTES is not a whole number from 1 to 1440; using 15" >&2
 		pl_wait=15
@@ -6272,6 +6352,12 @@ _pr_priority_lane_settings()
 			fi
 			;;
 	esac
+	if pl_head_json="$(_merge_lease_priority_head_prefixes | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null)" \
+		&& [[ "${pl_head_json}" == \[* ]]; then
+		PRIORITY_LANE_HEAD_PREFIXES_JSON="${pl_head_json}"
+	else
+		PRIORITY_LANE_HEAD_PREFIXES_JSON='[]'
+	fi
 	return 0
 }
 
@@ -6283,6 +6369,15 @@ _pr_priority_lane_settings()
 #   equal to it, not a cross-repository (fork) head, M among GitHub's
 #   closingIssuesReferences, and issue M carrying a label from $wanted. A PR
 #   title, body or branch name alone never gives priority.
+#   pr_priority_lane_verified($prefix; $wanted; $head_prefixes) (issue
+#   #11108) also gives true, with no closing issue, for a head that starts
+#   with a non-empty string entry of $head_prefixes (literal startswith),
+#   when it is not a fork head (cross_repo false) and GitHub's headRefName
+#   equals it; a fork head gives false, an unknown cross_repo or headRefName
+#   null. $head_prefixes is PRIORITY_LANE_HEAD_PREFIXES_JSON, taken from
+#   _merge_lease_priority_head_prefixes, the source _merge_lease_order_key
+#   reads, so the lane and the lease queue rank the same heads. Any other
+#   head uses the linked-issue rules above. The 2-arity form passes [].
 #   pr_priority_lane_run_pr($default_branch) maps a workflow run to the PR its
 #   `workflow_dispatch` title names, or "": `Internal: AI Review & Autofix
 #   [pr:N]` / `AI Review [pr:N]` (only from the default branch or with no
@@ -6301,6 +6396,17 @@ PR_PRIORITY_LANE_JQ_DEF='
 			else any(.closing[]; type == "object" and .number == ($m | tonumber)
 				and any((.labels // [])[]; . as $l | any($wanted[]; . == $l)))
 			end
+		end;
+	def pr_priority_lane_verified($prefix; $wanted; $head_prefixes):
+		if type != "object" then null
+		else ((.head_ref // "") | tostring) as $h
+			| if ($h != "" and ($head_prefixes | type) == "array"
+					and any($head_prefixes[]; . as $hp_entry | type == "string" and $hp_entry != "" and ($h | startswith($hp_entry)))) then
+				(if .cross_repo == true then false
+				elif .cross_repo != false then null
+				elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null
+				else true end)
+			else pr_priority_lane_verified($prefix; $wanted) end
 		end;
 	def pr_priority_lane_title_pr:
 		if type != "string" then ""
@@ -8047,7 +8153,7 @@ _pr_final_ci_merge_pending_mark()
 }
 
 # ---------------------------------------------------------------------------
-# _pr_judge_merge_pending_mark <pr> <head_sha> <decision> [<base_sha>] (issue #9987)
+# _pr_judge_merge_pending_mark <pr> <head_sha> <decision> [<base_sha>] [<wait kind>] (issue #9987)
 #
 # Why: the review-blocked judge waits for the merge lease before it posts
 # ai-review/head-gate ("gates first"), and the lease tick refused a waiter
@@ -8073,23 +8179,41 @@ _pr_final_ci_merge_pending_mark()
 # 140), so stall recovery (_rb_judge_verdict_wait_check in
 # scripts/orchestrate_poll_process.sh) can tell whether the base moved under
 # the PR's files since the decision. Without it the text is unchanged.
+#
+# <wait kind> (optional fifth argument, issue #11092): `lease_wait` (default;
+# the text and log above) or `final_ci`, posted when the judge's checks wait
+# timed out with the required CI check not green (final CI not dispatched,
+# deferred or still running). The description is then `Review-blocked judge
+# decided <decision>; waiting for final CI` (plus `; base=<sha>`, at most 117
+# characters) and the log reason `final_ci_wait`. The review sweep reads that
+# text back (judge_merge_pending_reason=final_ci, scripts/review_sweep_head_gate.sh)
+# and dispatches final CI instead of re-running the judge. Any other value is
+# treated as lease_wait. Every exit sets PR_JUDGE_MERGE_PENDING_OUTCOME
+# (marked|failed|disabled|skipped).
 # ---------------------------------------------------------------------------
+# PR_JUDGE_MERGE_PENDING_OUTCOME is read by the caller (rb_judge_mark_final_ci_wait).
+# shellcheck disable=SC2034
 _pr_judge_merge_pending_mark()
 {
 	local jmp_pr="${1:-}" jmp_head="${2:-}" jmp_decision="${3:-}" jmp_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
-	local jmp_base="${4:-}" jmp_description=""
+	local jmp_base="${4:-}" jmp_description="" jmp_kind="${5:-lease_wait}" jmp_reason="lease_wait"
 	local -a jmp_url_args=()
+	PR_JUDGE_MERGE_PENDING_OUTCOME=""
+	[ "${jmp_kind}" = "final_ci" ] || jmp_kind="lease_wait"
 	if ! _merge_lease_revoke_enabled; then
+		PR_JUDGE_MERGE_PENDING_OUTCOME="disabled"
 		echo "JUDGE_MERGE_PENDING pr=${jmp_pr:-?} head=${jmp_head:-?} decision=${jmp_decision:-?} outcome=disabled reason=switch_off"
 		return 0
 	fi
 	if ! [[ "${jmp_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${jmp_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		PR_JUDGE_MERGE_PENDING_OUTCOME="skipped"
 		echo "JUDGE_MERGE_PENDING pr=? head=? decision=? outcome=skipped reason=invalid_input"
 		return 0
 	fi
 	case "${jmp_decision}" in
 		merge|merge_with_followup|terminal) ;;
 		*)
+			PR_JUDGE_MERGE_PENDING_OUTCOME="skipped"
 			echo "JUDGE_MERGE_PENDING pr=${jmp_pr} head=${jmp_head} decision=? outcome=skipped reason=invalid_input"
 			return 0
 			;;
@@ -8097,7 +8221,12 @@ _pr_judge_merge_pending_mark()
 	if [[ "${RUN_URL:-}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+$ ]]; then
 		jmp_url_args=(-f "target_url=${RUN_URL}")
 	fi
-	jmp_description="Review-blocked judge decided ${jmp_decision}; waiting for the merge lease"
+	if [ "${jmp_kind}" = "final_ci" ]; then
+		jmp_description="Review-blocked judge decided ${jmp_decision}; waiting for final CI"
+		jmp_reason="final_ci_wait"
+	else
+		jmp_description="Review-blocked judge decided ${jmp_decision}; waiting for the merge lease"
+	fi
 	if [[ "${jmp_base}" =~ ^[0-9a-f]{40}$ ]]; then
 		jmp_description="${jmp_description}; base=${jmp_base}"
 	fi
@@ -8105,10 +8234,12 @@ _pr_judge_merge_pending_mark()
 		-f state=success -f "context=${MERGE_LEASE_JUDGE_DECISION_CONTEXT:-ai-review/judge-merge-pending}" \
 		-f "description=${jmp_description}" \
 		${jmp_url_args[@]+"${jmp_url_args[@]}"} >/dev/null 2>&1; then
+		PR_JUDGE_MERGE_PENDING_OUTCOME="failed"
 		echo "::warning::JUDGE_MERGE_PENDING pr=${jmp_pr} head=${jmp_head} decision=${jmp_decision} outcome=failed reason=status_post_failed (stall recovery still re-runs the judge)"
 		return 0
 	fi
-	echo "JUDGE_MERGE_PENDING pr=${jmp_pr} head=${jmp_head} decision=${jmp_decision} outcome=marked reason=lease_wait"
+	PR_JUDGE_MERGE_PENDING_OUTCOME="marked"
+	echo "JUDGE_MERGE_PENDING pr=${jmp_pr} head=${jmp_head} decision=${jmp_decision} outcome=marked reason=${jmp_reason}"
 	return 0
 }
 
