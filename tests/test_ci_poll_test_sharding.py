@@ -7329,8 +7329,10 @@ class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
 	"""The validation self-test step runs once, in tests-system-python (#10413).
 
 	#10413 put it on leg 7; #10884 moved it to leg 14 (see
-	MovedSystemPythonLegSeven10884StepsContractTest), and since #11156 it
-	runs on leg 4 (see MovedSystemPythonLegFourteen11156StepsContractTest).
+	MovedSystemPythonLegSeven10884StepsContractTest), since #11156 it ran
+	on leg 4 (see MovedSystemPythonLegFourteen11156StepsContractTest), and
+	since #11233 it runs on leg 25 (see
+	MovedSystemPythonLegFour11233StepsContractTest).
 	"""
 
 	def jobs(self) -> dict:
@@ -8026,7 +8028,11 @@ class MovedSystemPythonLegSeven10884StepsContractTest(unittest.TestCase):
 # leg still takes no other moved step. Names, bodies, timeout and matrix
 # unchanged; only job-index guards changed.
 class MovedSystemPythonLegFourteen11156StepsContractTest(unittest.TestCase):
-	"""The validation self-test step runs on leg 4, and leg 14 runs leg 4's moved steps (#11156)."""
+	"""The validation self-test step ran on leg 4, and leg 14 runs leg 4's moved steps (#11156).
+
+	Since #11233 the self-test step runs on leg 25 (see
+	MovedSystemPythonLegFour11233StepsContractTest).
+	"""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
