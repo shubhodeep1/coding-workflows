@@ -4363,11 +4363,15 @@ class GreenUnparkAfterCap(unittest.TestCase):
 		h = _Harness({})
 		res = h.lib(f'MERGE_LEASE_SKIPS="4:{_sha(4)}:unparked_green_spent"; '
 			f'for a in "4 {_sha(4)} expired" "4 {_sha(4)} revoked_idle" "4 {_sha(4)} revoked_no_head_gate" '
-			f'"4 {_sha(4)} revoked_draft" "4 {"e" * 40} expired"; '
+			f'"4 {_sha(4)} revoked_draft" "4 {_sha(4)} revoked_final_ci_failed" '
+			f'"4 {_sha(4)} revoked_claude_live_copy_unknown" "4 {"e" * 40} expired" "4 {"e" * 40} revoked_draft"; '
 			'do set -- $a; echo "T $(_merge_lease_skip_release_token "$1" "$2" "$3")"; done; '
 			f'_merge_lease_skip_block "4:{_sha(4)}"')
+		# A hard reason keeps the spent marker (hard either way); the soft
+		# live-copy reason (#10612) and another head keep their own token.
 		self.assertEqual([ln for ln in res.stdout.splitlines() if ln.startswith("T ")],
-			["T unparked_green_spent", "T unparked_green_spent", "T unparked_green_spent", "T revoked_draft", "T expired"],
+			["T unparked_green_spent", "T unparked_green_spent", "T unparked_green_spent", "T unparked_green_spent",
+				"T unparked_green_spent", "T revoked_claude_live_copy_unknown", "T expired", "T revoked_draft"],
 			res.stderr)
 		self.assertIn(f"skip=4:{_sha(4)}:unparked_green_spent", res.stdout, "a grant keeps the spent marker")
 		for why in ("expired", "revoked_idle"):

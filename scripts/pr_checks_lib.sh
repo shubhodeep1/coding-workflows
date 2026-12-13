@@ -4819,7 +4819,10 @@ _merge_lease_skips_soft()
 # (that head already used its one un-park, whatever the earlier reason was);
 # <reason> otherwise. `revoked_no_head_gate_unparked` stays soft, so a failed
 # head-gate still clears once it passes (#9983), but the next grant keeps the
-# marker, so a head-gate failure cannot reset the once-per-head budget. No API
+# marker, so a head-gate failure cannot reset the once-per-head budget.
+# Issue #11224: `unparked_green_spent` when the newest entry for <pr>:<head>
+# is that marker and <reason> is expired, revoked_idle, revoked_no_head_gate
+# or any hard reason (a soft live-copy reason keeps its own token). No API
 # call. The tick also uses its presence as the version guard for writing
 # `_unparked` tokens.
 _merge_lease_skip_release_token()
@@ -4841,6 +4844,23 @@ _merge_lease_skip_release_token()
 						return 0
 						;;
 				esac
+			fi
+			;;
+		*)
+			# Issue #11224: a hard release reason (revoked_draft,
+			# revoked_final_ci_failed, ...) of a spent head keeps the hard
+			# `unparked_green_spent` marker (both hard, so the waiter is held
+			# the same way), so a later grant's _merge_lease_skip_block keeps it
+			# rather than dropping the unknown token and resetting the budget.
+			# A soft reason (the #10612 live-copy one) keeps its own soft token
+			# so a transient check failure never parks a head for good.
+			if [[ "${rt_pr}" =~ ^[1-9][0-9]*$ && "${rt_head}" =~ ^[0-9a-f]{40}$ ]] \
+				&& ! _merge_lease_skip_reason_is_soft "${rt_reason}"; then
+				rt_prev="$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}" | { grep -E "^${rt_pr}:${rt_head}:[a-z][a-z_]{0,39}\$" || true; } | tail -n1 | cut -d: -f3)"
+				if [ "${rt_prev}" = "unparked_green_spent" ]; then
+					printf 'unparked_green_spent\n'
+					return 0
+				fi
 			fi
 			;;
 	esac
@@ -5314,6 +5334,11 @@ ${lease_paths}"
 # entries from other PRs before the same head is released again evict it
 # (_merge_lease_skips_normalize's `tail -n 50`), and that head can then be
 # un-parked once more (one extra queue cycle, never a permanent park).
+# The same holds for `unparked_green_spent` (issue #11224), and for a spent
+# head released with a soft reason other than expired / revoked_idle /
+# revoked_no_head_gate (the #10612 live-copy one): that soft token replaces
+# the marker, so the head can be green-un-parked once more after two further
+# releases and the wait (bounded, never a permanent park).
 _merge_lease_skip_block()
 {
 	local skip_lines="${MERGE_LEASE_SKIPS:-}" skip_drop skip_drop_pr skip_drop_head skip_keep skip_keep_why
