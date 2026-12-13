@@ -216,6 +216,15 @@ jobs:
         if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'runner_wait'
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_runner_wait_cancel run=${GITHUB_RUN_ID}"
 
+      # Issue #10886: marker for a base_not_ancestor skip on heads/<stable> (the
+      # stable branch holds a commit main lacks). The poller retries the cycle
+      # once compare/<main>...<stable> is behind or identical, under the same
+      # PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX 24 h cap. The step name is a
+      # contract with scripts/promote_main_cycle.sh.
+      - name: Record forward-merge-pending skip for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:base_not_ancestor' && steps.cycle.outputs.stable_branch_diverged == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=forward_merge_pending run=${GITHUB_RUN_ID}"
+
       # Same contract for a [cycle-retry] run that skipped gate_busy (issue
       # #11072): one busy gate at the wrong moment must not end the day's retry
       # chain. Only retry runs get this marker, under the same

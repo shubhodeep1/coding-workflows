@@ -335,6 +335,29 @@ def test_sweep_select_findings_rules() -> None:
 	assert _skips(_sweep([_findings(10578, 10574)], {"10574": _pr("CLOSED", 0.5)})) == {10578: "parent_closed_recently"}
 
 
+def test_sweep_select_skips_parent_on_live_project_branch() -> None:
+	"""Issue #11010: a parent merged into a live project branch is not on the default branch yet."""
+	def merged(**extra: object) -> dict:
+		return dict(_pr("MERGED", 48, merged=True), **extra)
+
+	project = {"base_ref": "orchestrator/project-6200", "default_branch": "main"}
+	result = _sweep([_findings(6242, 6240)], {"6240": merged(base_ref_exists=True, **project)})
+	assert _acts(result) == [] and _skips(result) == {6242: "parent_on_project_branch"}
+	assert result["skip"] == [{"number": 6242, "rule": "findings_parent_merged", "reason": "parent_on_project_branch"}]
+	# Deleted base branch (the project landed with a squash merge), missing fields, or base == default: reroute as before.
+	for info in (
+		merged(base_ref_exists=False, **project),
+		merged(),
+		merged(base_ref="orchestrator/project-6200", base_ref_exists=True),
+		merged(base_ref="main", default_branch="main", base_ref_exists=True),
+		merged(base_ref="orchestrator/project-6200", default_branch="main", base_ref_exists=None),
+	):
+		assert _acts(_sweep([_findings(6242, 6240)], {"6240": info})) == [(6242, "findings_parent_merged", "reroute")], info
+	# A closed-unmerged parent on a project branch still closes the findings issue.
+	closed = dict(_pr("CLOSED", 48), base_ref_exists=True, **project)
+	assert _acts(_sweep([_findings(6242, 6240)], {"6240": closed})) == [(6242, "findings_parent_closed", "close_not_planned")]
+
+
 def test_sweep_select_findings_need_the_pipeline_marker() -> None:
 	"""Only a findings issue carrying the pipeline's AI_REVIEW_UNREACHABLE_FOLLOWUP marker for its own PR counts."""
 	parents = {"10574": _pr("MERGED", 48, merged=True)}
@@ -653,6 +676,9 @@ def _gql(**parents: dict | None) -> dict:
 	for key, value in parents.items():
 		number = key.lstrip("p")
 		data[f"p{number}"] = None if value is None else {"__typename": value.get("type", "Issue"), "state": value["state"], "stateReason": value.get("state_reason"), "closedAt": value.get("closed_at"), "merged": value.get("merged"), "mergedAt": value.get("merged_at")}
+		if value is not None and "base_ref" in value:
+			# Issue #11010: the parent's base branch, whether it still exists, and the default branch.
+			data[f"p{number}"].update({"baseRefName": value["base_ref"], "baseRef": {"name": value["base_ref"]} if value.get("base_ref_exists") else None, "baseRepository": {"defaultBranchRef": {"name": value.get("default_branch", "main")}}})
 	return {"data": {"repository": data}}
 
 
@@ -847,6 +873,23 @@ def test_issue_orphan_sweep_cap_and_switch(tmp_path: Path) -> None:
 	dry.mkdir()
 	result, calls = _run_sweep(dry, [issues], graphql, env={"ORPHAN_FIXUP_CLOSE_DRY_RUN": "true"})
 	assert _writes(calls) == [] and result.stdout.count("reason=dry_run") == 3
+
+
+def test_issue_orphan_sweep_keeps_findings_of_project_branch_parent(tmp_path: Path) -> None:
+	"""Issue #11010: no reroute while the parent PR's code sits on a live orchestrator project branch."""
+	parent = {"type": "PullRequest", "state": "MERGED", "merged": True, "merged_at": _iso(48), "closed_at": _iso(48), "base_ref": "orchestrator/project-200", "base_ref_exists": True, "default_branch": "main"}
+	result, calls = _run_sweep(tmp_path, [[_findings(300, 290)]], _gql(**{"p290": parent}))
+	assert result.returncode == 0 and "rc=0" in result.stdout, result.stderr
+	assert _writes(calls) == [] and not any(line.startswith("gh issue edit 300") for line in calls)
+	assert "issue=300 rule=findings_parent_merged outcome=skipped reason=parent_on_project_branch" in result.stdout
+	queries = [line for line in calls if line.startswith("gh api graphql")]
+	assert len(queries) == 1 and "baseRefName" in queries[0] and "baseRef { name }" in queries[0] and "defaultBranchRef { name }" in queries[0]
+	# Once the project branch is deleted (the final squash merge), the reroute applies as before.
+	landed = tmp_path / "landed"
+	landed.mkdir()
+	result, calls = _run_sweep(landed, [[_findings(300, 290)]], _gql(**{"p290": dict(parent, base_ref_exists=False)}))
+	assert "gh issue edit 300 --repo owner/repo --remove-label ai:blocked --add-label ai:engine-claude" in calls
+	assert "issue=300 rule=findings_parent_merged parent=290 outcome=rerouted" in result.stdout
 
 
 def test_issue_orphan_sweep_refusals_and_failures(tmp_path: Path) -> None:

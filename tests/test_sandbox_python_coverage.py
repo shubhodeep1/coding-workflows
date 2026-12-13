@@ -80,6 +80,14 @@ SANDBOX_PYTHON_ENTRY_POINTS: dict[str, dict] = {
 		"tests": _PROXY_TESTS,
 		"families": ["codex-isolated-codex", "review"],
 	},
+	# Agent web egress bridge (Refs #10805, P2): scripts/web_egress_launch.sh
+	# mounts a copy of the proxy read-only and the three Claude launchers run
+	# its `bridge` mode on 127.0.0.1:3129.
+	"/web-egress/proxy.py": {
+		"host": "scripts/dependency_registry_proxy.py",
+		"tests": _PROXY_TESTS,
+		"families": ["clarify", "review", "codex-isolated-codex"],
+	},
 	# Claude relay bridge: clarify and review Claude roles.
 	"/relay.py": {
 		"host": "scripts/claude_anthropic_relay.py",

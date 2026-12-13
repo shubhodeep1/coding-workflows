@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+Telegram group pool (#11180): the hourly cadence of `tg_group_pool.yml` no longer produces `promo_copy` (the banner-rotator routine in tele-funtoken-msg-scoring owns the group cards and ft.games rejects the kind with `handler_unavailable`); the kind stays in `tg_group_pool.py` `KINDS` to mirror the ft.games intake allowlist, is in no cadence and has no cap, so `validate` drops any `promo_copy` item as `kind_not_for_cadence`.

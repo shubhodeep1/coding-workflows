@@ -26,6 +26,24 @@ Batching contract (§14):
 - **Call 2.** One aliased GraphQL query reads every distinct dependency target
   (``issueOrPullRequest``) for the tick. Release targets then make one REST
   ``compare/<sha>...stable`` per distinct merge SHA, cached for the tick.
+  A pull request node also carries ``mergedAt``, ``baseRefName``,
+  ``baseRef { name }`` and ``baseRepository { defaultBranchRef { name } }``
+  (#11010). A ``pr`` wait whose target merged into a branch other than its
+  repository's default branch (an orchestrator project branch) resumes only
+  once that code is on the default branch, where planning reads. That needs
+  one REST read per distinct merged project-branch target per tick, cached:
+  ``compare/<default>...<mergeCommit>`` (``identical`` / ``behind``) while
+  the base branch exists, or ``pulls?state=closed&head=<owner>:<base>&base=<default>``
+  (a landing PR merged at or after the target) once the branch is deleted,
+  because the orchestrator squash-merges and deletes the project branch, so
+  the sub-PR's merge commit never becomes reachable. §14 audit: call 2 is the
+  only read of the target and GraphQL cannot answer commit reachability or
+  list a deleted branch's landing PR, so no existing call can carry this.
+  Until then the item logs ``outcome=waiting detail=base_not_default`` and
+  ages into the usual escalation; a missing base or default branch name, or
+  an unreadable compare or pulls list, is ``read_failed``. A name present but
+  unsafe for a REST path makes no REST call and never resumes on its own: it
+  logs ``outcome=waiting detail=base_name_unsafe`` and ages into escalation.
 - **Conditional reads.** One paginated REST comments read (at most 10 pages)
   only when a write is due and the 30-comment window is incomplete, and one
   paginated ``issues/<n>/events`` read only when clearing this wait's own
@@ -39,8 +57,10 @@ Batching contract (§14):
 - **Park (stuck-states P8a-2).** ``parse-waiting`` reads one agent output
   file and makes no API call. ``park`` (clarify and plan, after a validated
   ``WAITING:`` line) makes one aliased GraphQL target read, at most one REST
-  ``compare`` (a merged release PR only), one marker comment and one label
-  write. Both print exactly one JSON line on stdout, log one
+  read (a ``compare`` for a merged release PR or, #11010, for a ``pr`` target
+  merged into a live non-default branch; or one closed-pulls listing for a
+  ``pr`` target merged into a deleted non-default branch), one marker comment
+  and one label write. Both print exactly one JSON line on stdout, log one
   ``DEPENDENCY_WAIT_PARK op=parse|park issue=<n> target=<t> phase=<p> outcome=<o>``
   line on stderr and always exit 0; ``{"status":"error"}`` on any failure.
 - **Heal fix waits (#10835).** A release wait that carries ``fix_sha`` (no
@@ -89,6 +109,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from typing import Any, Callable
 
 WAIT_LABEL = "ai:waiting-on-dependency"
@@ -134,6 +155,10 @@ GENERIC_DEPENDS_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:\s*#([1-9][0-9]{
 GENERIC_DEPENDS_LINE_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# Branch names that may go into a REST path or query (#11010); see _valid_branch.
+# ``+`` is legal in Git branch names and both REST helpers URL-encode it.
+BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9._/+-]{1,200}$")
+LANDING_PULLS_PAGE_SIZE = 20
 WAIT_KINDS = ("pr", "release", "issue")
 COMMENT_WINDOW = 30
 PAGE_SIZE = 50
@@ -260,7 +285,8 @@ WAITING_PAGE_QUERY = (
 	"} }"
 ) % (WAIT_LABEL, PAGE_SIZE, _ISSUE_FIELDS)
 _TARGET_FIELDS = (
-	"__typename ... on PullRequest { state merged mergeCommit { oid } } "
+	"__typename ... on PullRequest { state merged mergedAt mergeCommit { oid } "
+	"baseRefName baseRef { name } baseRepository { defaultBranchRef { name } } } "
 	"... on Issue { state labels(first: 50) { nodes { name } } }"
 )
 
@@ -395,6 +421,22 @@ class GitHub:
 		"""``compare/<base>...<head>`` in the upstream repo; both are validated by the caller."""
 		data = self._json(["api", f"repos/{UPSTREAM_REPO}/compare/{base}...{head}"])
 		return data if isinstance(data, dict) else None
+
+	def compare_repo_refs(self, repo: str, base: str, head: str) -> dict[str, Any] | None:
+		"""``compare/<base>...<head>`` in ``repo`` (#11010); the caller validates repo, base and head."""
+		data = self._json(["api", f"repos/{repo}/compare/{urllib.parse.quote(base, safe='/')}...{head}"])
+		return data if isinstance(data, dict) else None
+
+	def merged_pulls_from_head(self, repo: str, owner: str, branch: str, base: str) -> list[dict[str, Any]] | None:
+		"""Closed PRs from ``<owner>:<branch>`` into ``base`` in ``repo`` as ``{merged_at}`` rows (#11010), or None."""
+		head = urllib.parse.quote(f"{owner}:{branch}", safe="")
+		data = self._json([
+			"api",
+			f"repos/{repo}/pulls?state=closed&head={head}&base={urllib.parse.quote(base, safe='')}&per_page={LANDING_PULLS_PAGE_SIZE}",
+		])
+		if not isinstance(data, list):
+			return None
+		return [{"merged_at": row.get("merged_at")} for row in data if isinstance(row, dict)]
 
 	def wrapper_file(self, path: str) -> str | None:
 		"""Raw text of ``.github/workflows/<path>`` on the default branch, or None."""
@@ -701,6 +743,117 @@ def release_contains(gh: Any, sha: str, cache: dict[str, bool | None]) -> bool |
 	return cache[sha]
 
 
+def _valid_branch(name: Any) -> bool:
+	"""A branch name safe to put into a REST path or query (#11010)."""
+	return (
+		isinstance(name, str) and bool(BRANCH_REF_RE.match(name)) and ".." not in name
+		and not name.startswith(("-", "/")) and not name.endswith(("/", ".lock"))
+	)
+
+
+def _pr_off_default(wait: dict[str, Any], node: dict[str, Any] | None) -> tuple[str, str] | None:
+	"""(base, default) when a ``pr`` target's base branch is not its repository's default branch.
+
+	None when the base is the default branch (or the wait is not a ``pr``
+	wait); ``("", "")`` when either name is missing or unsafe. ``decide()``
+	treats a missing name as unreadable (``read_failed``) and a name present
+	but unsafe as a permanent wait that ages into escalation, with no REST
+	call either way. Equal names need no REST call, so they are not held
+	to ``_valid_branch`` (an unusual default branch name keeps today's resume).
+	"""
+	if wait.get("kind") != "pr" or not isinstance(node, dict):
+		return None
+	base = node.get("baseRefName")
+	default = (((node.get("baseRepository") or {}).get("defaultBranchRef")) or {}).get("name") \
+		if isinstance(node.get("baseRepository"), dict) else None
+	if isinstance(base, str) and base and base == default:
+		return None
+	if not _valid_branch(base) or not _valid_branch(default):
+		return "", ""
+	return base, default
+
+
+def default_branch_contains(gh: Any, repo: str, default: str, oid: Any, cache: dict[tuple[str, str, str], bool | None]) -> bool | None:
+	"""True when ``default`` in ``repo`` contains ``oid``; None when unreadable. Cached per tick (#11010).
+
+	In ``<default>...<oid>``, ``behind`` or ``identical`` means the default
+	branch already has the commit.
+	"""
+	if not isinstance(oid, str) or not SHA_RE.match(oid) or not REPO_RE.match(repo) or not _valid_branch(default):
+		return None
+	key = (repo, default, oid)
+	if key not in cache:
+		data = gh.compare_repo_refs(repo, default, oid)
+		status = data.get("status") if isinstance(data, dict) else None
+		cache[key] = None if status not in ("ahead", "identical", "behind", "diverged") else status in ("identical", "behind")
+	return cache[key]
+
+
+def branch_landed(
+	gh: Any, repo: str, branch: str, default: str, merged_at: Any,
+	cache: dict[tuple[str, str, str], list[dict[str, Any]] | None],
+) -> bool | None:
+	"""True when a PR from ``branch`` into ``default`` merged at or after ``merged_at`` (#11010).
+
+	For a deleted project branch: the orchestrator squash-merges the branch's
+	final PR into the default branch and deletes it. False when no such PR;
+	None when the read fails or ``merged_at`` is unreadable. One read per
+	``(repo, branch, default)`` per tick.
+	"""
+	target_merged = _parse_ts(merged_at)
+	if target_merged is None or not REPO_RE.match(repo) or not _valid_branch(branch) or not _valid_branch(default):
+		return None
+	key = (repo, branch, default)
+	if key not in cache:
+		cache[key] = gh.merged_pulls_from_head(repo, repo.split("/", 1)[0], branch, default)
+	rows = cache[key]
+	if rows is None:
+		return None
+	for row in rows:
+		landed_at = _parse_ts(row.get("merged_at")) if isinstance(row, dict) else None
+		if landed_at is not None and landed_at >= target_merged:
+			return True
+	return False
+
+
+def project_branch_on_default(
+	gh: Any, wait: dict[str, Any], node: dict[str, Any], base: str, default: str,
+	contains_cache: dict[tuple[str, str, str], bool | None],
+	landed_cache: dict[tuple[str, str, str], list[dict[str, Any]] | None],
+) -> bool | None:
+	"""Whether a ``pr`` target merged into ``base`` has reached ``default`` (#11010).
+
+	A live base branch is checked with one compare of its merge commit; a
+	deleted one (``baseRef`` null) by its landing PR. A node without the
+	``baseRef`` field is unreadable (None).
+	"""
+	if "baseRef" not in node:
+		return None
+	if isinstance(node.get("baseRef"), dict):
+		oid = (node.get("mergeCommit") or {}).get("oid") if isinstance(node.get("mergeCommit"), dict) else None
+		return default_branch_contains(gh, wait["repo"], default, oid, contains_cache)
+	return branch_landed(gh, wait["repo"], base, default, node.get("mergedAt"), landed_cache)
+
+
+def _on_default_callback(gh: Any) -> Callable[[dict[str, Any], dict[str, Any], str, str], bool | None]:
+	"""The ``decide(on_default=...)`` callback, with its own per-tick caches."""
+	contains_cache: dict[tuple[str, str, str], bool | None] = {}
+	landed_cache: dict[tuple[str, str, str], list[dict[str, Any]] | None] = {}
+
+	def on_default(wait: dict[str, Any], node: dict[str, Any], base: str, default: str) -> bool | None:
+		return project_branch_on_default(gh, wait, node, base, default, contains_cache, landed_cache)
+
+	return on_default
+
+
+def _waits_for_default_branch(wait: dict[str, Any], node: dict[str, Any] | None) -> bool:
+	"""True for a merged ``pr`` target whose base is a valid non-default branch (log detail, #11010)."""
+	if not isinstance(node, dict) or not (node.get("merged") is True or node.get("state") == "MERGED"):
+		return False
+	off = _pr_off_default(wait, node)
+	return off is not None and bool(off[0])
+
+
 def consumer_wrapper_pin(gh: Any, phase: str, cache: dict[str, str | None]) -> str | None:
 	"""The single ref (40-hex SHA or ``stable``) the consumer's ``ai-<phase>.yml`` calls.
 
@@ -851,8 +1004,18 @@ def _resume_hint(wait: dict[str, Any] | None) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def decide(wait: dict[str, Any], node: dict[str, Any] | None, released: Callable[[str], bool | None], now: dt.datetime, days: int) -> str:
-	"""resume_answer | resume_reclarify | waiting | escalate | invalid_marker | invalid_escalate | read_failed."""
+def decide(
+	wait: dict[str, Any], node: dict[str, Any] | None, released: Callable[[str], bool | None], now: dt.datetime, days: int,
+	on_default: Callable[[dict[str, Any], dict[str, Any], str, str], bool | None] | None = None,
+) -> str:
+	"""resume_answer | resume_reclarify | waiting | escalate | invalid_marker | invalid_escalate | read_failed.
+
+	``on_default(wait, node, base, default)`` (#11010) decides whether a ``pr``
+	target merged into a non-default base branch has reached the default
+	branch: True resumes, False keeps waiting (and ages into escalation),
+	None is ``read_failed``. Without it a merged ``pr`` target resumes
+	whatever its base, as before.
+	"""
 	overdue = now - wait["since_dt"] > dt.timedelta(days=days)
 	if node is None:
 		return "read_failed"
@@ -873,13 +1036,30 @@ def decide(wait: dict[str, Any], node: dict[str, Any] | None, released: Callable
 		merged = node.get("merged") is True or state == "MERGED"
 		if merged:
 			if wait["kind"] == "pr":
-				return "resume_answer"
-			oid = ((node.get("mergeCommit") or {}).get("oid")) or ""
-			contained = released(oid) if isinstance(oid, str) else None
-			if contained is None:
-				return "read_failed"
-			if contained:
-				return "resume_answer"
+				off_default = _pr_off_default(wait, node) if on_default is not None else None
+				if off_default is None:
+					return "resume_answer"
+				if not off_default[0]:
+					# Never treated as satisfied. A missing name is unreadable; a name
+					# present but unsafe for a REST path is permanent, so the wait
+					# ages into the usual escalation instead of stalling silently.
+					names = (node.get("baseRefName"), (((node.get("baseRepository") or {}).get("defaultBranchRef")) or {}).get("name")
+						if isinstance(node.get("baseRepository"), dict) else None)
+					if all(isinstance(name, str) and name for name in names):
+						return "escalate" if overdue else "waiting"
+					return "read_failed"
+				on_default_branch = on_default(wait, node, off_default[0], off_default[1])
+				if on_default_branch is None:
+					return "read_failed"
+				if on_default_branch:
+					return "resume_answer"
+			else:
+				oid = ((node.get("mergeCommit") or {}).get("oid")) or ""
+				contained = released(oid) if isinstance(oid, str) else None
+				if contained is None:
+					return "read_failed"
+				if contained:
+					return "resume_answer"
 		elif state == "CLOSED":
 			return "resume_reclarify"
 		elif state != "OPEN":
@@ -1223,7 +1403,10 @@ def park(gh: Any, repo: str, issue_number: int, kind: str, target_repo: str, num
 	nodes = fetch_targets(gh, [(wait["repo"], wait["number"])])
 	days = _escalate_days()
 	release_cache: dict[str, bool | None] = {}
-	decision = decide(wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, days)
+	decision = decide(
+		wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, days,
+		on_default=_on_default_callback(gh),
+	)
 	if decision in ("resume_answer", "resume_reclarify"):
 		return "already_resolved"
 	if decision in ("invalid_marker", "invalid_escalate"):
@@ -1668,6 +1851,7 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 	release_cache: dict[str, bool | None] = {}
 	pin_cache: dict[str, str | None] = {}
 	contains_cache: dict[tuple[str, str], bool | None] = {}
+	on_default = _on_default_callback(gh)
 	for issue, wait, index in pending:
 		target = target_label(wait)
 		fix_detail = ""
@@ -1693,7 +1877,16 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 				fix_detail = "pin_unreadable" if pin is None else "compare_unreadable"
 			decision = decide_fix(wait, contained, now, days, pin_readable=pin is not None)
 		else:
-			decision = decide(wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, days)
+			target_node = nodes.get((wait["repo"], wait["number"]))
+			decision = decide(wait, target_node, lambda sha: release_contains(gh, sha, release_cache), now, days, on_default=on_default)
+			if decision in ("waiting", "escalate") and _waits_for_default_branch(wait, target_node):
+				# Merged into a project branch whose code is not on the default branch yet (#11010).
+				fix_detail = "base_not_default"
+			elif decision in ("waiting", "escalate") and isinstance(target_node, dict) \
+				and (target_node.get("merged") is True or target_node.get("state") == "MERGED") \
+				and _pr_off_default(wait, target_node) == ("", ""):
+				# Merged, but a branch name is unsafe for a REST path: this wait cannot resume on its own.
+				fix_detail = "base_name_unsafe"
 		if decision in ("waiting", "invalid_marker", "read_failed"):
 			_log(issue.number, target, decision, fix_detail)
 			continue

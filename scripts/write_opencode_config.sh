@@ -8,7 +8,7 @@ usage()
 	cat <<'EOF'
 Usage: write_opencode_config.sh --role reviewer|writer --model <slug>
                                 --project-path <path> --config-path <path>
-                                --serena on|off
+                                --serena on|off [--web-fetch on|off]
 EOF
 }
 
@@ -30,6 +30,9 @@ model_slug=""
 project_path=""
 config_path=""
 serena_mode=""
+# Refs #10805 (Phase 3): reviewer webfetch through the host web-broker.
+# Default off keeps the rendered config byte-identical to before the flag.
+web_fetch_mode="off"
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -58,6 +61,11 @@ while [ "$#" -gt 0 ]; do
 			serena_mode="$2"
 			shift 2
 			;;
+		--web-fetch)
+			require_value "$@"
+			web_fetch_mode="$2"
+			shift 2
+			;;
 		-h|--help)
 			usage
 			exit 0
@@ -82,6 +90,11 @@ esac
 case "${serena_mode}" in
 	on|off) ;;
 	*) fail "invalid --serena '${serena_mode}' (expected on|off)" ;;
+esac
+
+case "${web_fetch_mode}" in
+	on|off) ;;
+	*) fail "invalid --web-fetch '${web_fetch_mode}' (expected on|off)" ;;
 esac
 
 if [[ ! "${model_slug}" =~ ^[A-Za-z0-9][A-Za-z0-9._:+-]*(/[A-Za-z0-9][A-Za-z0-9._:+-]*)+$ ]]; then
@@ -109,7 +122,7 @@ config_dir="$(dirname "${config_path}")"
 mkdir -p "${config_dir}"
 
 PYTHONSAFEPATH=1 python3 - "${role}" "${model_slug}" "${project_path}" "${config_path}" \
-	"${catalog_path}" "${models_path}" "${serena_bin}" <<'PY'
+	"${catalog_path}" "${models_path}" "${serena_bin}" "${web_fetch_mode}" <<'PY'
 import json
 import os
 import sys
@@ -117,7 +130,7 @@ import tempfile
 from pathlib import Path
 
 
-role, model_slug, project_path, config_path, catalog_path, models_path, serena_bin = sys.argv[1:]
+role, model_slug, project_path, config_path, catalog_path, models_path, serena_bin, web_fetch_mode = sys.argv[1:]
 
 
 def load_json(path: str, label: str) -> object:
@@ -183,6 +196,12 @@ reviewer_tools = {
 	"websearch": False,
 	"question": False,
 }
+if web_fetch_mode == "on":
+	# Only webfetch flips; websearch stays deny (no OpenCode search, Q12 A).
+	# Re-assigning existing keys keeps their order, and writer_tools below is
+	# built from the keys only, so the writer config does not change.
+	reviewer_permission["webfetch"] = "allow"
+	reviewer_tools["webfetch"] = True
 writer_permission = "allow"
 writer_tools = {name: True for name in reviewer_tools}
 

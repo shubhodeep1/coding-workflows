@@ -53,6 +53,17 @@ Copy this block when adding a new entry:
 
 ## Entries
 
+### `scripts/consumer_activation_gates.py` + the "Track consumer activation gates" step of `.github/workflows/update_workflows.yml`
+
+- **Introduced in:** PR for #10806 (2026-12-07)
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. The step keeps every consumer's opt-in decisions for default-off features tracked; it goes only if consumer opt-in variables are retired or tracked by another mechanism.
+- **Removal preflight checks:**
+  - No consumer in `.github/ai/consumer_repos.json` has an open `consumer-gate-*` entry in its `ai:operator-step` issue: for each repo, `gh issue list -R <consumer> -l ai:operator-step -s open --json number` and its comments show no unticked `<!-- ai:operator-step:entry key=consumer-gate-` entry.
+  - The `update_workflows` run logs of every consumer for the last 7 days contain `CONSUMER_ACTIVATION_GATES outcome=synced pending=0` (`grep -c CONSUMER_ACTIVATION_GATES` over the downloaded logs is at least 1 per consumer, with no `pending=` above 0).
+  - The removal PR also drops `.github/ai/consumer_activation_gates.json`, `tests/test_consumer_activation_gates.py` (and its `ci.yml` entry), the `docs/INVENTORY.md` line, the README subsection and the Consumers table of `/deploy-activate` and `/verify-activation` (both copies).
+- **Owner:** @shubhodeep1
+
 ### `scripts/workflow_failure_heal_recovery_scan.sh` + the `recovery-candidates` / `recovery-scan` jobs and `schedule` trigger of `.github/workflows/workflow-failure-heal-intake.yml`
 
 - **Introduced in:** PR for #7333 (2026-10-13)
