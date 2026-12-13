@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-13T17:52:46Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/ci.yml:3684-3685; cited_path=.github/workflows/ci.yml; files_touched=agents.d/10924-dependency-wait-merged-label-settle.md, changelog.d/10924-dependency-wait-merged-label-settle.md, scripts/dependency_wait_resume.py, tests/test_dependency_wait_resume.py.",
+  "phase": "review_autofix",
+  "pr_number": 10991,
+  "record_id": "lesson_20261213175246_50e541e081",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    "agents.d/10924-dependency-wait-merged-label-settle.md",
+    "changelog.d/10924-dependency-wait-merged-label-settle.md",
+    "scripts/dependency_wait_resume.py",
+    "tests/test_dependency_wait_resume.py"
+  ]
+}
