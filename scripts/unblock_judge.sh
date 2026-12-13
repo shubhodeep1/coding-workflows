@@ -494,7 +494,7 @@ unblock_hold_resume_hint()
 	case "$1" in
 		placeholder_retired) printf 'The unblock judge counts that step as done only once a repository Actions variable or secret named `%s` exists. For any other step (a label repair, say), do the step and then post this item'"'"'s resume command yourself; otherwise the judge decides again when the hold expires.' "$2" ;;
 		pr_check_green) printf 'The unblock judge re-checks the pull request'"'"'s CI on each run, and the check-triage gate closes this item with evidence once the check passes on the pull request'"'"'s current head.' ;;
-		workflow_run) printf 'The unblock judge reads the newest completed run of workflow `%s` on `%s` on each run, and resumes this item once a run that started after this hold has completed. A workflow that never runs again ends the hold when it expires.' "${2%%@*}" "${2#*@}" ;;
+		workflow_run) printf 'The unblock judge reads the newest completed runs of workflow `%s` on `%s` on each run, and resumes this item once a run that started after this hold has completed. A workflow that never runs again ends the hold when it expires.' "${2%%@*}" "${2#*@}" ;;
 		*) printf 'The unblock judge resumes this item afterwards.' ;;
 	esac
 }
@@ -580,9 +580,9 @@ print(unquote(sys.argv[1]))
 	esac
 }
 
-# workflow_run (issue #11231): met once the newest completed run of workflow
-# file $1 on branch $2 in this repository started after the hold marker's
-# created_at ($3); unmet while it did not (or no run completed yet); unknown
+# workflow_run (issue #11231): met once a completed run of workflow file $1
+# on branch $2 in this repository (among the newest 20) that did work started
+# after the hold marker's created_at ($3); unmet while none did (or no run completed yet); unknown
 # for a malformed ref or bound, or a failed read, so the hold waits and still
 # ends at UNBLOCK_JUDGE_WAIT_MAX_DAYS. A run counts only when it *started*
 # after the hold: a run already in progress when the judge chose `wait` may
@@ -594,7 +594,8 @@ unblock_workflow_run_condition()
 	# Defence in depth: the ledger validated the ref before the marker was posted.
 	if ! [[ "${wr_file}" =~ ^[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${wr_file}" == *..* ]] \
 		|| ! [[ "${wr_branch}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || [[ "${wr_branch}" == *..* ]] \
-		|| [[ "${wr_branch}" == *//* ]] || [[ "${wr_branch}" == [-./]* ]] || [[ "${wr_branch}" == */.* ]]; then
+		|| [[ "${wr_branch}" == *//* ]] || [[ "${wr_branch}" == [-./]* ]] || [[ "${wr_branch}" == */.* ]] \
+		|| [[ "${wr_branch}" == *[./] ]] || [[ "${wr_branch}" == *.lock ]] || [[ "${wr_branch}" == *.lock/* ]]; then
 		echo unknown
 		return 0
 	fi
@@ -614,9 +615,9 @@ unblock_workflow_run_condition()
 		# heal source repository with event=push and per_page=green_runs+10, and
 		# only for ai:workflow-heal items, so neither its query nor its cache
 		# fits. No other call in the judge lists one workflow's runs. One page of
-		# one run per distinct (file, branch) per judge run, cached above.
+		# up to 20 runs per distinct (file, branch) per judge run, cached above.
 		wr_runs="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${wr_file}/runs" \
-			-f branch="${wr_branch}" -f status=completed -F per_page=1 2>/dev/null \
+			-f branch="${wr_branch}" -f status=completed -F per_page=20 2>/dev/null \
 			| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
 				| {runs: [.workflow_runs[] | {id, status, conclusion, started: (.run_started_at // .created_at // "")}]}' 2>/dev/null)" || wr_runs=""
 		[ -n "${wr_runs}" ] && [ "${wr_runs}" != "null" ] || { echo unknown; return 0; }
@@ -628,26 +629,25 @@ unblock_workflow_run_condition()
 			rm -f "${wr_tmp}"
 		fi
 	fi
-	if jq -e '.runs | length == 0' <<< "${wr_runs}" >/dev/null 2>&1; then
-		echo unmet
-		return 0
-	fi
-	# A run that did no work (cancelled, e.g. by a concurrency group, skipped,
-	# startup_failure, stale) produced no log or result: keep waiting. failure
-	# and timed_out runs still count, since they may hold the awaited log line.
-	if jq -e '(.runs[0].conclusion // "") as $c | any(["cancelled", "skipped", "startup_failure", "stale"][]; . == $c)' \
-		<<< "${wr_runs}" >/dev/null 2>&1; then
-		echo unmet
-		return 0
-	fi
-	wr_started="$(jq -r '.runs[0].started // "" | strings' <<< "${wr_runs}" 2>/dev/null | head -n 1 || true)"
-	[[ "${wr_started}" =~ ${wr_ts_re} ]] || { echo unknown; return 0; }
-	# Both are GitHub UTC `Z` timestamps of one fixed width: string order is time order.
-	if [[ "${wr_started}" > "${wr_since}" ]]; then
-		echo met
-	else
-		echo unmet
-	fi
+	# The condition is existential: any run in the page that did work and
+	# started after the hold meets it, so a newer no-work run never masks an
+	# earlier qualifying one. A run that did no work (cancelled, e.g. by a
+	# concurrency group, skipped, startup_failure, stale) produced no log or
+	# result and is ignored; failure and timed_out runs still count, since they
+	# may hold the awaited log line. No working run: unmet. A working run with
+	# no usable start time and none qualifying: unknown. Both are GitHub UTC
+	# `Z` timestamps of one fixed width: string order is time order.
+	wr_started="$(jq -r --arg since "${wr_since}" --arg re "${wr_ts_re}" '
+		[.runs[] | select(((.conclusion // "") as $c | any(["cancelled", "skipped", "startup_failure", "stale"][]; . == $c)) | not)] as $w
+		| def usable: ((.started | type) == "string") and (.started | test($re));
+		if ($w | length) == 0 then "unmet"
+		elif any($w[]; usable and .started > $since) then "met"
+		elif any($w[]; usable | not) then "unknown"
+		else "unmet" end' <<< "${wr_runs}" 2>/dev/null | head -n 1 || true)"
+	case "${wr_started}" in
+		met|unmet) echo "${wr_started}" ;;
+		*) echo unknown ;;
+	esac
 }
 
 # Phase 6 (R4a, #9967) hold switches: on unless the value is `false`

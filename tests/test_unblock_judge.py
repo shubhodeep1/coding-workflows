@@ -9926,7 +9926,7 @@ def test_workflow_run_hold_resolves_only_after_marker(tmp_path: Path) -> None:
 	assert state["workflow_run_reads"] == ["repos/o/r/actions/workflows/release-gate.yml/runs"]
 	reads = _workflow_run_reads(state)
 	assert len(reads) == 1
-	assert "branch=main" in reads[0] and "status=completed" in reads[0] and "per_page=1" in reads[0]
+	assert "branch=main" in reads[0] and "status=completed" in reads[0] and "per_page=20" in reads[0]
 	assert not any(arg.startswith("event=") for arg in reads[0])
 	# A run that started before the hold (completed before or after it), or no
 	# completed run at all: the hold keeps waiting.
@@ -9999,6 +9999,19 @@ def test_workflow_run_condition_reads_once_per_run_and_validates(tmp_path: Path)
 			"run_started_at": "2026-10-04T12:00:00Z", "created_at": "2026-10-04T12:00:00Z"}]})
 		statuses, _ = _workflow_run_condition(tmp_path / f"c-{conclusion}", "x.yml@main", since, FAKE_GH_WORKFLOW_RUNS=runs)
 		assert statuses == [expected, expected], conclusion
+	# A newer no-work run never masks an earlier run that did work after the
+	# hold; a page of only no-work or pre-hold runs keeps waiting.
+	for name, page, expected in (
+			("masked", [("cancelled", "2026-10-04T13:00:00Z"), ("success", "2026-10-04T12:00:00Z")], "met"),
+			("all-nowork", [("cancelled", "2026-10-04T13:00:00Z"), ("skipped", "2026-10-04T12:00:00Z")], "unmet"),
+			("old-work", [("cancelled", "2026-10-04T13:00:00Z"), ("success", "2026-10-04T10:00:00Z")], "unmet")):
+		runs = json.dumps({"workflow_runs": [{"id": n, "status": "completed", "conclusion": c, "run_started_at": at,
+			"created_at": at} for n, (c, at) in enumerate(page)]})
+		statuses, state = _workflow_run_condition(tmp_path / name, "x.yml@main", since, FAKE_GH_WORKFLOW_RUNS=runs)
+		assert statuses == [expected, expected] and len(state["workflow_run_reads"]) == 1, name
+	for name, ref in (("trail", "x.yml@rel."), ("lock", "x.yml@a.lock"), ("lockdir", "x.yml@a.lock/b")):
+		statuses, state = _workflow_run_condition(tmp_path / name, ref, since, FAKE_GH_WORKFLOW_RUNS=_workflow_runs("2026-10-04T12:00:00Z"))
+		assert statuses == ["unknown", "unknown"] and "workflow_run_reads" not in state, name
 	statuses, state = _workflow_run_condition(tmp_path / "hidden", "x.yml@release/.hidden", since,
 		FAKE_GH_WORKFLOW_RUNS=_workflow_runs("2026-10-04T12:00:00Z"))
 	assert statuses == ["unknown", "unknown"] and "workflow_run_reads" not in state
