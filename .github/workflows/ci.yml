@@ -3198,9 +3198,8 @@ jobs:
     # run on leg 4 instead; only the three guards changed. Leg 4 took 27m27s
     # of its 30 minutes in run 49118218994 (shard 13m31s, self-test 6m43s,
     # offloaded poll tests 4m57s, fast-fail 2m00s); leg 25 took 11m36s. Leg
-    # 25 is now the validation self-test leg, superseding "Leg 14 stays the
-    # validation self-test leg" above; no promote-cycle part goes on leg 25
-    # still holds.
+    # 25 is now the validation self-test leg (leg 14 until #11156, then leg
+    # 4); no promote-cycle part goes on leg 25.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
