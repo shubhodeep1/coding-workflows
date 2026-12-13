@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3174-3203 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The supersession note at lines 3201-3203 quotes \"Leg 14 stays the validation self-test leg\" \"above\", but this PR rewrote lines 3174-3175 and that sentence no longer exists, so the note points at nothing.\n  WHY: The issue is comment-only and does not fail at runtime, but it misleads a future budget-watch reader about when the self-test leg changed. Both reviewers rated it NIT, which maps to low.\n- tests/test_ci_poll_test_sharding.py:9651-9652 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment above PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG ends the self-test leg history at #11156 (\"since #11156 leg 4 runs it, and leg 14 runs three moved steps\"), but since #11233 the self-test runs on leg 25.\n  WHY: The issue is comment-only, but a future reader tracing the leg history would think the self-test lives on leg 4 and plan the next move against the wrong leg's headroom.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps \u2026 into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  expected_change_site: .github/workflows/ci.yml, the `Validation self-test unit tests` step guard and the steps reassigned to balance its target leg; contract tests in tests/test_ci_poll_test_sharding.py\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff changes only budget-guidance comments and test history text, with no behavioral hunk changing the step's job-index guard or reassigning steps. The leg-25 routing is present in the checkout but not implemented by this PR's diff. Two other reviewers (anthropic_claude-opus-5_5, z-ai_glm-5_3-flash) disputed this gap, because #11233 already merged the move.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:3201-3203 | severity=NIT | confidence=4\n  PROBLEM: The #11233 comment block quotes the old sentence \"Leg 14 stays the validation self-test leg\" as \"above\". This PR rewrote lines 3174-3175, so that sentence no longer exists and the \"superseding\" note points at nothing.\n  WHY: It does not fail at runtime. A future budget-watch reader gets a pointer to a missing sentence. The suggested fix is to shorten lines 3200-3203 or delete the \"superseding ... above\" clause.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The self-test guard is `strategy.job-index == 25` (ci.yml:3707-3708), pinned by the contract tests at tests/test_ci_poll_test_sharding.py:8030 and 8116. timeout-minutes is still 30 and the matrix is still range(32). The reviewer disagrees with the openai_gpt-6-luna TASK_GAP.\n- Leftover outside the code: the PR description's Acceptance table still lists `MovedSystemPythonLegSix11156RepairStepsContractTest`, which the last run deleted. Only the PR description can fix this.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Move its slowest steps \u2026 into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  Expected change site: `.github/workflows/ci.yml`, the `Validation self-test unit tests` step and the steps reassigned to balance its target leg; corresponding contract tests in `tests/test_ci_poll_test_sharding.py`.\n  Evidence of absence: The PR diff changes budget-guidance comments and test history text, but contains no behavioral hunk changing the step's job-index guard or reassigning steps. The current leg-25 routing is present in the checkout, but is not implemented by this PR's diff.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3174-3175 vs 3201-3202 | severity=NIT | confidence=5\n  PROBLEM: The rewrite at lines 3174-3175 removed the text \"Leg 14 stays the validation self-test leg\", which the supersession note at lines 3201-3202 quotes. The quoted phrase no longer exists, and the note is redundant with the rewrite.\n  WHY: It does not fail at runtime. A supersession note quoting deleted text misleads a budget-watch reader about the change history.\n- tests/test_ci_poll_test_sharding.py:9651-9652 | severity=NIT | confidence=4\n  PROBLEM: The comment above PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG ends the self-test leg history at #11156. Since #11233 the self-test runs on leg 25 (ci.yml:3708) and leg 4 carries the two swapped steps.\n  WHY: It does not fail at runtime. It is the only self-test leg history note that still stops one turn early, and it could cause a mis-plan against the wrong leg's headroom.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The self-test guard is at ci.yml:3708 and is pinned by MovedSystemPythonLegFourteen11233StepsContractTest at tests/test_ci_poll_test_sharding.py:8116. The reviewer disagrees with the openai_gpt-6-luna TASK_GAP.\n- HARDENING_SUGGESTIONS (2 related items): restore the wording at ci.yml:3174-3175 or drop the dead quote at 3201-3202; extend the comment at tests/test_ci_poll_test_sharding.py:9651-9652 to the #11233 state. HARDENING_RISK_SCORE: 1 each.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c61474231cb8d6e9b3a64bb2de1faaf27c2ba338fe332f8409b5dc4756ac9520",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11236,
+    "run_id": "49156813970",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49156813970",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213201725_510e8254ac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11236,
+    "run_id": "49156813970"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T20:17:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
