@@ -116,6 +116,15 @@
 #                            persist across calls in the same shell, and a
 #                            token change re-reads.
 
+# shellcheck extended-analysis=false
+# File-wide directive (must precede the first command), as in
+# orchestrate_poll_process.sh (issue #6680): on this ~8,400-line library
+# ShellCheck's extended dataflow analysis exhausts memory and is killed with
+# no diagnostic. Turning it off for this file only keeps the parse and
+# per-command checks that `shellcheck --severity=error` relies on. ShellCheck
+# releases older than 0.10.0 ignore an unknown directive with a warning
+# (SC1107), which that error-level CI step does not fail on.
+
 # Built-in default required-check set. Defined set-if-unset so a caller
 # that already declared it (the orchestrator does, near
 # MAX_FINAL_MERGE_ATTEMPTS) keeps its value, and a caller that never set
@@ -4845,6 +4854,10 @@ _merge_lease_skip_release_token()
 						;;
 				esac
 			fi
+			;;
+		released_conflict)
+			# Issue #11224: keeps its own (hard) token even on a spent head;
+			# _mt_merge_lease_conflict_unlabel_due reads it by exact name (D6).
 			;;
 		*)
 			# Issue #11224: a hard release reason (revoked_draft,
