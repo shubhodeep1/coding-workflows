@@ -4216,11 +4216,13 @@ echo "SOFT:$(_merge_lease_skips_soft "$(printf '%s\\n%s' {soft} {hard})" | tr '\
 		# Review feedback on #11227: a review or judge run that re-posts
 		# `success` on the unchanged head must not restart the window; a
 		# non-success status in between does.
+		# An older head-gate `success` from another login does not start the
+		# window of the pipeline's own success either (review feedback).
 		entry = f"5:{self.ENTRY_HEAD}:expired_unparked"
-		for name, interrupted in (("reposted", False), ("interrupted", True)):
+		for name, interrupted in (("reposted", False), ("interrupted", True), ("foreign_older", True)):
 			with self.subTest(case=name):
-				st = self._state([entry])
-				if interrupted:
+				st = self._state([entry], gate_login="mallory" if name == "foreign_older" else "pipeline-bot")
+				if name == "interrupted":
 					_wr_status(st, self.ENTRY_HEAD, "ai-review/head-gate", "failure", age_s=7200)
 				_wr_status(st, self.ENTRY_HEAD, "ai-review/head-gate", "success", age_s=60)
 				_wr_status(st, self.ENTRY_HEAD, "ci/final", "success", age_s=60)

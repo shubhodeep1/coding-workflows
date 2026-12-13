@@ -7252,15 +7252,18 @@ _merge_lease_waiter_recovery()
 	# judge run that re-posts `success` on the unchanged head does not restart
 	# the 2 x hold window. Only the newest 100 statuses are read, so a longer
 	# history can only make the window start later (the safe direction).
+	# For the head-gate the run also ends at the first status whose creator
+	# differs from the newest status's creator, so an older success posted by
+	# another login cannot start the window of the pipeline's own success.
 	wr_fields="$(jq -r 'def newest($c): ([ .[] | select(type == "object" and .context == $c) ][0] // {});
-		def since($c): [ .[] | select(type == "object" and .context == $c) ] as $s
-			| (([ range(0; $s | length) | select((($s[.].state // "") | tostring) != "success") ] | first) // ($s | length)) as $n
-			| (if $n > 0 then $s[$n - 1] else {} end);
 		def st: ((.state // "absent") | tostring | gsub("[^a-z]"; "")) | if . == "" then "absent" else . end;
 		def at: ((.created_at // "") | tostring | (try fromdateiso8601 catch 0)) | floor;
 		def who: ((.creator.login // "") | tostring | ascii_downcase) | if test("^[a-z0-9][a-z0-9-]*(\\[bot\\])?$") then . else "-" end;
+		def since($c; $by): [ .[] | select(type == "object" and .context == $c) ] as $s
+			| (([ range(0; $s | length) | select((($s[.].state // "") | tostring) != "success" or ($by and (($s[.] | who) != ($s[0] | who)))) ] | first) // ($s | length)) as $n
+			| (if $n > 0 then $s[$n - 1] else {} end);
 		if type == "array" then (newest("ai-review/head-gate") as $g | newest("ci/final") as $f
-			| "\($g | st) \($g | who) \(since("ai-review/head-gate") | at) \($f | st) \(since("ci/final") | at)") else empty end' <<< "${wr_statuses}" 2>/dev/null | tail -n1)" || return 0
+			| "\($g | st) \($g | who) \(since("ai-review/head-gate"; true) | at) \($f | st) \(since("ci/final"; false) | at)") else empty end' <<< "${wr_statuses}" 2>/dev/null | tail -n1)" || return 0
 	[ -n "${wr_fields}" ] || return 0
 	read -r wr_gate wr_gate_login wr_gate_at wr_final wr_final_at <<< "${wr_fields}"
 	[ "${wr_gate}" = "success" ] || return 0
