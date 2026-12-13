@@ -188,7 +188,7 @@ jobs:
     # Since #10375 it runs in tests-system-python leg 0 instead, and since
     # #10413 in tests-system-python leg 7 (see that step); since #10884 in
     # tests-system-python leg 14, and since #11156 in tests-system-python
-    # leg 4, and since the #11156 repair in leg 6.
+    # leg 4; since #11233 in tests-system-python leg 25.
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 15
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
@@ -1967,9 +1967,8 @@ jobs:
     # Since #11156 the self-test step runs on leg 4 and leg 14 runs leg 4's
     # two moved steps (plus leg 4's #10956 harness step from orchestrate-poll),
     # so the moved steps run on legs 0-3 and 5-31.
-    # Since the #11156 repair the self-test step runs on leg 6 and leg 4 runs
-    # leg 6's two moved steps (plus leg 6's #10956 judges step), so the moved
-    # steps run on legs 0-5 and 7-31.
+    # Since #11233 the self-test step runs on leg 25 and leg 4 runs leg 25's
+    # #10432 step (k=24), so the moved steps run on legs 0-24 and 26-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2695,7 +2694,7 @@ jobs:
     # its 30-minute timeout in final CI run 46495389189) and group 3; it
     # runs in tests-system-python leg 7 instead (see that step), and since
     # #10884 in tests-system-python leg 14, and since #11156 in
-    # tests-system-python leg 4, and since the #11156 repair in leg 6.
+    # tests-system-python leg 4; since #11233 in tests-system-python leg 25.
     # Since #10443, group 0 pins the review-pipeline plumbing step (moved from
     # group 1), and the CI wiring guard part 1 step runs in
     # tests-heal-plan-and-validation (moved from group 1, which took 27m00s
@@ -3118,9 +3117,8 @@ jobs:
     # Since #11156 the validation self-test step runs on leg 4, and leg 14
     # runs leg 4's two #10432 steps and the #10956 harness step (leg 14 took
     # 22m38s of its 30 minutes, run 48865693539).
-    # Since the #11156 repair the validation self-test step runs on leg 6,
-    # and leg 4 runs leg 6's two #10432 steps and the #10956 judges step
-    # (leg 4 also runs the #11196 fast-fail step, so the self-test left it).
+    # Since #11233 the validation self-test step runs on leg 25, and leg 4
+    # runs leg 25's #10432 step (see the job comment below).
     # Since #10587, legs 21, 31, 30 and 18 also run the validation bootstrap,
     # merge-train, workflow log analysis and post-Codex recovery steps after
     # their shard (moved from orchestrate-poll (2), which took 27m35s of its
@@ -3194,6 +3192,15 @@ jobs:
     # regression fast-fail" after its offloaded poll tests, from the same
     # Python 3.12 venv, moved from orchestrate-poll group 0 (23m19s of its 30
     # minutes, run 48963765188; slice 21m05s, fast-fail 2m01s).
+    # Since #11233, "Validation self-test unit tests" runs on leg 25, not
+    # leg 4, and leg 25's "Review autofix force-tick REPOSITORY env contract
+    # test" (#10432) and "Review conflict-resolve sandbox-only tests" (#10662)
+    # run on leg 4 instead; only the three guards changed. Leg 4 took 27m27s
+    # of its 30 minutes in run 49118218994 (shard 13m31s, self-test 6m43s,
+    # offloaded poll tests 4m57s, fast-fail 2m00s); leg 25 took 11m36s. Leg
+    # 25 is now the validation self-test leg, superseding "Leg 14 stays the
+    # validation self-test leg" above; no promote-cycle part goes on leg 25
+    # still holds.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -3687,20 +3694,18 @@ jobs:
       # self-test leg still takes no other moved step. If budget-watch flags
       # tests-system-python (4), read its step timings and this step's
       # CI_SUBTEST_END lines first.
-      # Repaired within #11156: #11196 had meanwhile pinned the fast-fail step
-      # to leg 4 (a #11155 offload leg), and #11158 merged without CI on the
-      # combined tree, so leg 4 carried both and post-merge run 49118218994
-      # failed the contract tests. Leg 4 with shard, offload and fast-fail is
-      # about 15m50s; this step would take it to about 23m45s, past the
-      # 22m30s warn line. The step now runs on leg 6, the non-offload leg with
-      # the most headroom in run 48865693539 (11m39s with its three moved
-      # steps); with this step it reaches an estimated 19m40s at most. Leg 6's
-      # two #10432 steps and its #10956 judges step moved to leg 4, so the
-      # self-test leg still takes no other moved step. If budget-watch flags
-      # tests-system-python (6), read its step timings and this step's
-      # CI_SUBTEST_END lines first.
+      # Moved again, within tests-system-python, from leg 4 to leg 25
+      # (#11233): tests-system-python (4) took 27m27s of its 30 minutes (run
+      # 49118218994): shard 13m31s, this step 6m43s, offloaded poll tests
+      # 4m57s, fast-fail 2m00s. Leg 25 took 11m36s in that run (most
+      # headroom), so it reaches about 18 minutes with this step; that figure
+      # is an estimate from that one run. Leg 25's two moved steps (one
+      # #10432, one #10662) moved to leg 4 so the self-test leg again takes no
+      # other moved step; this also clears the leg-4 collision with #11196's
+      # fast-fail step. If budget-watch flags tests-system-python (25), read
+      # its step timings and this step's CI_SUBTEST_END lines first.
       - name: Validation self-test unit tests
-        if: strategy.job-index == 6
+        if: strategy.job-index == 25
         run: |
           set -euo pipefail
           # One entry per original command, in the original order. py:<path>
@@ -4137,8 +4142,8 @@ jobs:
       # runs leg 14's two steps (k=13 and k=44), so leg 14 takes none.
       # Since #11156 the self-test step runs on leg 4, so leg 4's two steps
       # (k=3 and k=34) run on leg 14 and leg 4 takes none.
-      # Since the #11156 repair the self-test step runs on leg 6, so leg 6's
-      # two steps run on leg 4 and leg 6 takes none.
+      # Since #11233 the self-test step runs on leg 25, so leg 25's step
+      # (k=24, the force-tick step) runs on leg 4 and leg 25 takes none.
       # Like that step, the moved modules now run on the venv built from the
       # runner's /usr/bin/python3, no longer on setup-python 3.12; the
       # catch-all shard step already runs the Python modules under tests/ on
@@ -4312,8 +4317,9 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_failure_log_upload.py
 
+      # Since #11233 on leg 4, not leg 25; only the guard changed.
       - name: Review autofix force-tick REPOSITORY env contract test
-        if: strategy.job-index == 25
+        if: strategy.job-index == 4
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
@@ -5395,8 +5401,9 @@ jobs:
       # step timings were not readable; the pick is an estimate from test and
       # subprocess counts. These three ran on that job's depth-1 checkout, the
       # same as this job's. Names and bodies unchanged.
+      # Since #11233 on leg 4, not leg 25; only the guard changed.
       - name: Review conflict-resolve sandbox-only tests
-        if: strategy.job-index == 25
+        if: strategy.job-index == 4
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_conflict_resolve_sandbox_only.py
@@ -5855,9 +5862,9 @@ jobs:
       # the most headroom; leg 25 since #11088, below); part 2 (152 tests)
       # after leg 15's (12m50s). Leg 14 (9m29s in that run) is not used:
       # since #10884 it runs the ~7.5 minute validation self-test step and
-      # takes no other guarded step (since #11156 that step runs on leg 4,
-      # leg 6 since its repair, and leg 14 runs leg 4's three moved steps
-      # instead).
+      # takes no other guarded step (since #11156 that step ran on leg 4,
+      # and leg 14 runs leg 4's three moved steps instead; since #11233 the
+      # self-test step runs on leg 25).
       # Leg 29 is not used either: it carries a #10628 step, whose cap is two
       # guarded steps per leg. Each leg then carries three guarded steps, the
       # #10662 cap. If budget-watch flags leg 25 or leg 15, read that run's
@@ -5873,9 +5880,9 @@ jobs:
       # #10662 conflict-resolve sandbox-only step, so this makes three guarded
       # steps, the #10662 cap. Leg 30 (10m27s) would have reached about
       # 22m33s, past the 22m30s warning line. Leg 14 was then the validation
-      # self-test leg (leg 4 since #11156, leg 6 since its repair). Name and
-      # body are unchanged; only
-      # the guard changed.
+      # self-test leg (leg 4 since #11156, leg 25 since #11233; leg 25's two
+      # #10432 and #10662 steps then moved to leg 4). Name and body are
+      # unchanged; only the guard changed.
       # #11121 took part 1 off leg 25, which used 20.5 to 25 of its 30 minutes
       # on main: 22m07s (run 48736637967), 20m33s (48714765102), 25m01s
       # (48710358399) and 21m01s (48696137490), 9-11 minutes of it in this
@@ -6056,8 +6063,8 @@ jobs:
       # test_orchestrate_poll_promote_cycle.py and
       # test_promote_candidate_follow.py (88 test functions) once, after leg
       # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
-      # steps, the #10662 cap; leg 6 is the validation self-test leg (leg 4
-      # from #11156 until its repair, leg 14 before #11156). The body
+      # steps, the #10662 cap; leg 25 is the validation self-test leg (leg 14
+      # until #11156, leg 4 until #11233). The body
       # is part 2's body with its own module list, /tmp stem and "part 3" label.
       # #11144: leg 5 with this step has not yet been measured on main;
       # budget-watch warns at 22m30s for leg 5 when this job runs, and that
