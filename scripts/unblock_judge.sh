@@ -619,7 +619,8 @@ unblock_workflow_run_condition()
 		wr_runs="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${wr_file}/runs" \
 			-f branch="${wr_branch}" -f status=completed -F per_page=20 2>/dev/null \
 			| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
-				| {runs: [.workflow_runs[] | {id, status, conclusion, started: (.run_started_at // .created_at // "")}]}' 2>/dev/null)" || wr_runs=""
+				| {runs: [.workflow_runs[] | {id, status, conclusion, started: (.run_started_at // .created_at // ""),
+					repo: (.head_repository.full_name // "")}]}' 2>/dev/null)" || wr_runs=""
 		[ -n "${wr_runs}" ] && [ "${wr_runs}" != "null" ] || { echo unknown; return 0; }
 		wr_tmp="${wr_cache}.tmp.$$"
 		if { if [ -s "${wr_cache}" ] && jq -e 'type == "object"' "${wr_cache}" >/dev/null 2>&1; then cat "${wr_cache}"; else echo '{}'; fi; } \
@@ -632,13 +633,17 @@ unblock_workflow_run_condition()
 	# The condition is existential: any run in the page that did work and
 	# started after the hold meets it, so a newer no-work run never masks an
 	# earlier qualifying one. A run that did no work (cancelled, e.g. by a
-	# concurrency group, skipped, startup_failure, stale) produced no log or
-	# result and is ignored; failure and timed_out runs still count, since they
-	# may hold the awaited log line. No working run: unmet. A working run with
-	# no usable start time and none qualifying: unknown. Both are GitHub UTC
-	# `Z` timestamps of one fixed width: string order is time order.
-	wr_started="$(jq -r --arg since "${wr_since}" --arg re "${wr_ts_re}" '
-		[.runs[] | select(((.conclusion // "") as $c | any(["cancelled", "skipped", "startup_failure", "stale"][]; . == $c)) | not)] as $w
+	# concurrency group, skipped, startup_failure, stale, action_required: a
+	# run still waiting for approval ran no job) produced no log or result and
+	# is ignored; failure and timed_out runs still count, since they may hold
+	# the awaited log line. A run whose head repository is another repository
+	# (a fork pull request on a same-named branch) is not a run of this
+	# repository's branch and is ignored too. No working run: unmet. A working
+	# run with no usable start time and none qualifying: unknown. Both are
+	# GitHub UTC `Z` timestamps of one fixed width: string order is time order.
+	wr_started="$(jq -r --arg since "${wr_since}" --arg re "${wr_ts_re}" --arg repo "${REPOSITORY}" '
+		[.runs[] | select(((.conclusion // "") as $c | any(["cancelled", "skipped", "startup_failure", "stale", "action_required"][]; . == $c)) | not)
+			| select(((.repo // "") | ascii_downcase) as $r | $r == "" or $r == ($repo | ascii_downcase))] as $w
 		| def usable: ((.started | type) == "string") and (.started | test($re));
 		if ($w | length) == 0 then "unmet"
 		elif any($w[]; usable and .started > $since) then "met"

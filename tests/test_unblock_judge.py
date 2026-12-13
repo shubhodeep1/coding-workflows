@@ -9994,11 +9994,19 @@ def test_workflow_run_condition_reads_once_per_run_and_validates(tmp_path: Path)
 	# A run that did no work (cancelled, skipped, ...) keeps the hold waiting;
 	# a failed run may hold the awaited log line, so it counts.
 	for conclusion, expected in (("cancelled", "unmet"), ("skipped", "unmet"), ("startup_failure", "unmet"),
-			("stale", "unmet"), ("failure", "met"), ("success", "met")):
+			("stale", "unmet"), ("action_required", "unmet"), ("failure", "met"), ("success", "met")):
 		runs = json.dumps({"workflow_runs": [{"id": 1, "status": "completed", "conclusion": conclusion,
 			"run_started_at": "2026-10-04T12:00:00Z", "created_at": "2026-10-04T12:00:00Z"}]})
 		statuses, _ = _workflow_run_condition(tmp_path / f"c-{conclusion}", "x.yml@main", since, FAKE_GH_WORKFLOW_RUNS=runs)
 		assert statuses == [expected, expected], conclusion
+	# A run whose head repository is a fork (a same-named branch) is not a run
+	# of this repository's branch; this repository's own run still counts.
+	for name, head, expected in (("fork", "someone/r", "unmet"), ("own", "O/R", "met")):
+		runs = json.dumps({"workflow_runs": [{"id": 1, "status": "completed", "conclusion": "success",
+			"run_started_at": "2026-10-04T12:00:00Z", "created_at": "2026-10-04T12:00:00Z",
+			"head_repository": {"full_name": head}}]})
+		statuses, _ = _workflow_run_condition(tmp_path / f"h-{name}", "x.yml@main", since, FAKE_GH_WORKFLOW_RUNS=runs)
+		assert statuses == [expected, expected], name
 	# A newer no-work run never masks an earlier run that did work after the
 	# hold; a page of only no-work or pre-hold runs keeps waiting.
 	for name, page, expected in (
