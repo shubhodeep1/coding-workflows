@@ -16663,6 +16663,26 @@ def test_source_step_scripts_longest_step_ignores_skipped_same_named_step(tmp_pa
 	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
 
 
+def test_source_step_scripts_multi_owner_binding_fails_closed(tmp_path: Path) -> None:
+	# The caller and the callee both have an "autofix" job with the step: the
+	# failed job "review / autofix" binds both, which is ambiguous (AUD-003 review).
+	wrapper = yaml.safe_dump({"name": "Internal review", "jobs": {
+		"review": {"uses": f"./{_SSS_CALLEE}"},
+		"autofix": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_WRAPPER: wrapper, "scripts/other_job.sh": "#!/bin/bash\n"})
+	assert _sss_scan(tmp_path, tree) == {"outcome": "none", "paths": [], "count": 0}
+	# Two callee jobs share the name "Tests": the stripped label binds both, nothing is added.
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"tests-1": {"name": "Tests", "runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"tests-2": {"name": "Tests", "runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	jobs = _sss_jobs()
+	jobs["jobs"][0]["name"] = "review / Tests (unit)"
+	assert _sss_scan(tmp_path, tree, jobs=jobs) == {"outcome": "none", "paths": [], "count": 0}
+
+
 def _sss_git_repo(root: Path, tree: dict[str, str]) -> str:
 	subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
 	for rel, content in tree.items():

@@ -11504,7 +11504,9 @@ def _heal_source_step_bound_ids(docs: list[Any], jobs: Any, step_name: str | Non
 	form binds nothing, binds to a workflow job by key or ``name:``. With
 	no binding, the steps count only when they all sit in one workflow job;
 	otherwise the match is ambiguous and nothing is kept (fail closed: today's
-	scope).
+	scope). A binding whose steps sit in more than one workflow job (the
+	run's workflow and its callee, or several jobs with one ``name:``) is
+	ambiguous too and keeps nothing.
 	"""
 	if step_name is None or not isinstance(jobs, dict):
 		return set()
@@ -11529,12 +11531,16 @@ def _heal_source_step_bound_ids(docs: list[Any], jobs: Any, step_name: str | Non
 	# failed job "Tests (unit)" never also binds a separate "Tests" job.
 	raw_labels = {segment.strip() for segment in segments}
 	stripped_labels = {re.sub(r"\s*\([^()]*\)$", "", segment).strip() for segment in segments}
-	bound = [step for owner, name, step in owners if owner[1] in raw_labels or (isinstance(name, str) and name in raw_labels)]
+	bound = [(owner, step) for owner, name, step in owners if owner[1] in raw_labels or (isinstance(name, str) and name in raw_labels)]
 	if not bound:
-		bound = [step for owner, name, step in owners if owner[1] in stripped_labels or (isinstance(name, str) and name in stripped_labels)]
+		bound = [(owner, step) for owner, name, step in owners if owner[1] in stripped_labels or (isinstance(name, str) and name in stripped_labels)]
 	if not bound and len({owner for owner, _, _ in owners}) == 1:
-		bound = [step for _, _, step in owners]
-	return {id(step) for step in bound}
+		bound = [(owner, step) for owner, _, step in owners]
+	# A label that binds steps of more than one workflow job (the caller and the
+	# callee share a job key, or jobs share a ``name:``) is ambiguous: fail closed.
+	if len({owner for owner, _ in bound}) > 1:
+		return set()
+	return {id(step) for _, step in bound}
 
 
 def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: Any, read_file: Any, step_bodies: list[str] | None = None) -> dict[str, Any]:
