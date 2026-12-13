@@ -3171,8 +3171,8 @@ jobs:
     # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
     # is the trigger to move single modules between the promote-cycle parts, or
     # to move a part to another measured leg under the #10432, #10628,
-    # #10662, #10703 and #10956 per-leg caps. Leg 6 is the validation
-    # self-test leg (since the #11156 repair), and no part goes on leg 25.
+    # #10662, #10703 and #10956 per-leg caps. Leg 25 is the validation
+    # self-test leg (since #11233), and no part goes on leg 25.
     # Since #11155, legs 4, 10, 19 and 23 also run "Orchestrate poll process
     # offloaded unit tests" after their shard: 1/6 of
     # tests/test_orchestrate_poll_process.py (167 of 1004 post-fast-fail tests)
@@ -4099,8 +4099,6 @@ jobs:
       # is not used: a skipped offload step leaves no venv, and the prelude
       # would then report a misleading "venv is missing" error. The
       # system-Python shards still run the whole module on every run.
-      # Since the #11156 repair leg 4 also runs leg 6's two #10432 steps and
-      # the #10956 judges step; the self-test step left leg 4 for leg 6.
       - name: Orchestrate poll implementation-failed regression fast-fail
         if: strategy.job-index == 4
         run: |
@@ -4187,9 +4185,8 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_state_selfheal.py
 
-      # leg 4 since the #11156 repair (was 6)
       - name: Stall-loop and churn fixes unit tests
-        if: strategy.job-index == 4
+        if: strategy.job-index == 6
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_loop_and_churn_fixes.py
@@ -4396,9 +4393,8 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_merge_criss_cross.py tests/test_forward_merge_fallback_dedupe.py
 
-      # leg 4 since the #11156 repair (was 6)
       - name: Review judge-interim round-trip contract test
-        if: strategy.job-index == 4
+        if: strategy.job-index == 6
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_judge_interim_round_trip.py
@@ -6162,8 +6158,6 @@ jobs:
       # poll group 4. Names and bodies unchanged; only the guards changed.
       # Since #11156 the harness step runs on leg 14: leg 4 took the
       # validation self-test step.
-      # Since the #11156 repair the judges step runs on leg 4: leg 6 took the
-      # validation self-test step.
       # This job runs them on /usr/bin/python3 instead of the pinned 3.12. A
       # red shard on a leg skips that leg's later steps, as for the other
       # moved steps. In the older text below, "this group", "group 4" and
@@ -6328,9 +6322,8 @@ jobs:
       # the single-file module step. Names and bodies unchanged; each step
       # still runs once per CI run. If budget-watch flags group 4 next,
       # measure step timings before moving anything again.
-      # leg 4 since the #11156 repair (was 6)
       - name: Orchestrator judges on the Claude engine tests (Phase 5c)
-        if: strategy.job-index == 4
+        if: strategy.job-index == 6
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_orchestrator_judges_claude_engine.py

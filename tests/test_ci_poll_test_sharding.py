@@ -6844,7 +6844,7 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 	step ran in orchestrate-poll (0), not static-checks; from #10375 it ran
 	in tests-system-python leg 0, from #10413 in tests-system-python leg 7,
 	and since #10884 it runs in tests-system-python leg 14, and since #11156
-	on leg 4, and since the #11156 repair on leg 6.
+	on leg 4, and since #11233 on leg 25.
 	"""
 
 	def setUp(self) -> None:
@@ -7240,8 +7240,8 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 	"""The validation self-test step left orchestrate-poll (0) for tests-system-python (#10375).
 
 	It ran on leg 0 until #10413 moved it on to leg 7, and #10884 moved it
-	on to leg 14, and #11156 on to leg 4, and the #11156 repair on to leg 6;
-	MovedSystemPythonLegSix11156RepairStepsContractTest pins its live leg, so
+	on to leg 14, and #11156 on to leg 4, and #11233 on to leg 25;
+	MovedSystemPythonLegFour11233StepsContractTest pins its live leg, so
 	the guard check here is a history check.
 	"""
 
@@ -7570,8 +7570,7 @@ MOVED_PROMOTE_10432_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 		),
 	),
 	"Stall-loop and churn fixes unit tests": (
-		# leg 4 since the #11156 repair (was 6)
-		4,
+		6,
 		(
 			"tests/test_stall_loop_and_churn_fixes.py",
 		),
@@ -7766,8 +7765,7 @@ MOVED_PROMOTE_10432_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 		),
 	),
 	"Review judge-interim round-trip contract test": (
-		# leg 4 since the #11156 repair (was 6)
-		4,
+		6,
 		(
 			"tests/test_review_judge_interim_round_trip.py",
 		),
@@ -9450,8 +9448,6 @@ class MovedHooks10776StepsContractTest(unittest.TestCase):
 # changed. Group 4 now runs only its poll slice.
 # Since #11156 the harness step runs on leg 14: leg 4 took the validation
 # self-test step.
-# Since the #11156 repair the judges step runs on leg 4: leg 6 took the
-# validation self-test step.
 POLL_GROUP_FOUR_10956_SOURCE_GROUP = 4
 POLL_GROUP_FOUR_10956_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 POLL_GROUP_FOUR_10956_SETUP_STEP = "Install Python CI dependencies"
@@ -9462,8 +9458,7 @@ POLL_GROUP_FOUR_10956_JUDGES_STEP = "Orchestrator judges on the Claude engine te
 POLL_GROUP_FOUR_10956_HARNESS_STEP = "Validation harness sandbox tests"
 MOVED_POLL_GROUP_FOUR_10956_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	UNBLOCK_STEP_NAME: (11, UNBLOCK_STEP_MODULES),
-	# leg 4 since the #11156 repair (was 6)
-	POLL_GROUP_FOUR_10956_JUDGES_STEP: (4, ("tests/test_orchestrator_judges_claude_engine.py",)),
+	POLL_GROUP_FOUR_10956_JUDGES_STEP: (6, ("tests/test_orchestrator_judges_claude_engine.py",)),
 	# leg 14 since #11156 (was 4)
 	POLL_GROUP_FOUR_10956_HARNESS_STEP: (14, ("tests/test_validation_harness_sandbox.py",)),
 }
@@ -9654,9 +9649,7 @@ PROMOTE_10894_SOURCE_TIMEOUT_MINUTES = 20
 # Legs 25 and 15 each carried two guarded steps before; this adds one each.
 # Since #11121, leg 28 carries one other guarded step and leg 5 two.
 # Leg 14 runs only the validation self-test step since #10884 (since #11156
-# leg 4 runs it, and leg 14 runs three moved steps; since the #11156 repair
-# leg 6 runs it, and leg 4 runs leg 6's three moved steps and the #11196
-# fast-fail step), and leg 29
+# leg 4 runs it, and leg 14 runs three moved steps), and leg 29
 # carries a #10628 step whose cap is two guarded steps, so neither is used.
 PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG = 3
 PROMOTE_10894_ORIGINAL_MODULES = (
