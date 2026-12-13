@@ -4792,9 +4792,11 @@ _merge_lease_skips_normalize()
 # MERGE_LEASE_MAX_HOLD_MINUTES. The grant write turns it into
 # `waiter_recovered` (_merge_lease_skip_block), and a later expired /
 # revoked_idle / revoked_no_head_gate release on that head writes
-# `waiter_recovered` (_merge_lease_skip_release_token), so a head is never
-# recovered twice. Older libraries read both tokens as hard (the safe
-# direction).
+# `waiter_recovered` (_merge_lease_skip_release_token), so a head is not
+# recovered twice while that marker is kept. Known residual (as for the
+# `_unparked` marker, see _merge_lease_skip_block): the marker is an ordinary
+# entry under the 50-entry cap, so 50 newer entries evict it. Older libraries
+# read both tokens as hard (the safe direction).
 # No API call in any of these.
 # _merge_lease_skip_reason_is_soft <reason>: 0 when <reason> (the third
 # field; empty for a two-field entry) is a soft reason.
@@ -7214,7 +7216,9 @@ _merge_lease_skips_effective()
 #   (b) head-gate `success` created by the pipeline login (the token-keyed
 #       PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE, else one `GET user`; a failed
 #       read skips), `ci/final` `success`, and the later of the two
-#       `created_at` at least 2 x _merge_lease_max_hold_seconds ago: reads
+#       green-since times (oldest `created_at` of each context's current run
+#       of `success` statuses; a re-posted `success` keeps it) at least
+#       2 x _merge_lease_max_hold_seconds ago: reads
 #       the lease record of <base_ref>; when <pr> is no holder and the newest
 #       skip entry for <pr>:<head> is `expired_unparked` or
 #       `revoked_idle_unparked`, rewrites exactly that `skip=` line (before
@@ -7223,7 +7227,8 @@ _merge_lease_skips_effective()
 #       (any other rc, also a ::warning::). The tick then grants the slot
 #       through its own eligibility and ready-first checks, and the grant
 #       write turns the entry into the hard `waiter_recovered`, so a head is
-#       recovered at most once.
+#       recovered at most once while that marker is kept (the same 50-entry
+#       cap residual as _merge_lease_skip_block's `_unparked` marker).
 # One `MERGE_LEASE_WAITER_RECOVERY pr= head= action=` line per action taken;
 # nothing is logged when no action applies.
 _MERGE_LEASE_WAITER_RECOVERY_FCI_DONE=""
@@ -7240,14 +7245,22 @@ _merge_lease_waiter_recovery()
 	_merge_lease_valid_base "${wr_base}" || return 0
 	wr_statuses="$(gh_retry _safe_gh_jq "repos/${wr_repo}/commits/${wr_head}/statuses?per_page=100" 2>/dev/null)" || return 0
 	# Newest first, as in _merge_lease_direct_ready. Fields: gate state,
-	# gate creator login (lowercased, `-` when empty), gate created_at epoch,
-	# ci/final state, ci/final created_at epoch (0 when absent or invalid).
+	# gate creator login (lowercased, `-` when empty), gate green-since epoch,
+	# ci/final state, ci/final green-since epoch (0 when absent or invalid).
+	# Green-since is the created_at of the oldest status in the unbroken
+	# newest-first run of `success` statuses of that context, so a review or
+	# judge run that re-posts `success` on the unchanged head does not restart
+	# the 2 x hold window. Only the newest 100 statuses are read, so a longer
+	# history can only make the window start later (the safe direction).
 	wr_fields="$(jq -r 'def newest($c): ([ .[] | select(type == "object" and .context == $c) ][0] // {});
+		def since($c): [ .[] | select(type == "object" and .context == $c) ] as $s
+			| (([ range(0; $s | length) | select((($s[.].state // "") | tostring) != "success") ] | first) // ($s | length)) as $n
+			| (if $n > 0 then $s[$n - 1] else {} end);
 		def st: ((.state // "absent") | tostring | gsub("[^a-z]"; "")) | if . == "" then "absent" else . end;
 		def at: ((.created_at // "") | tostring | (try fromdateiso8601 catch 0)) | floor;
 		def who: ((.creator.login // "") | tostring | ascii_downcase) | if test("^[a-z0-9][a-z0-9-]*(\\[bot\\])?$") then . else "-" end;
 		if type == "array" then (newest("ai-review/head-gate") as $g | newest("ci/final") as $f
-			| "\($g | st) \($g | who) \($g | at) \($f | st) \($f | at)") else empty end' <<< "${wr_statuses}" 2>/dev/null | tail -n1)" || return 0
+			| "\($g | st) \($g | who) \(since("ai-review/head-gate") | at) \($f | st) \(since("ci/final") | at)") else empty end' <<< "${wr_statuses}" 2>/dev/null | tail -n1)" || return 0
 	[ -n "${wr_fields}" ] || return 0
 	read -r wr_gate wr_gate_login wr_gate_at wr_final wr_final_at <<< "${wr_fields}"
 	[ "${wr_gate}" = "success" ] || return 0

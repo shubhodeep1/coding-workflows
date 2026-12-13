@@ -4212,6 +4212,27 @@ echo "SOFT:$(_merge_lease_skips_soft "$(printf '%s\\n%s' {soft} {hard})" | tr '\
 				self.assertEqual(_skips(h.record()), skips)
 				self.assertFalse(any("POST" in c and "git/commits" in c for c in h.calls), h.calls)
 
+	def test_reposted_success_keeps_the_green_since_time(self) -> None:
+		# Review feedback on #11227: a review or judge run that re-posts
+		# `success` on the unchanged head must not restart the window; a
+		# non-success status in between does.
+		entry = f"5:{self.ENTRY_HEAD}:expired_unparked"
+		for name, interrupted in (("reposted", False), ("interrupted", True)):
+			with self.subTest(case=name):
+				st = self._state([entry])
+				if interrupted:
+					_wr_status(st, self.ENTRY_HEAD, "ai-review/head-gate", "failure", age_s=7200)
+				_wr_status(st, self.ENTRY_HEAD, "ai-review/head-gate", "success", age_s=60)
+				_wr_status(st, self.ENTRY_HEAD, "ci/final", "success", age_s=60)
+				h = _Harness(st)
+				out = self._recover(h)
+				if interrupted:
+					self.assertEqual(_wr_lines(out), [], out)
+					self.assertEqual(_skips(h.record()), [entry])
+				else:
+					self.assertEqual(_wr_lines(out), [f"{_WR_LINE} pr=5 head={self.ENTRY_HEAD} action=softened"], out)
+					self.assertEqual(_skips(h.record()), [f"5:{self.ENTRY_HEAD}:waiter_recovery"])
+
 	def test_lost_race_and_write_failure_are_logged(self) -> None:
 		entry = f"5:{self.ENTRY_HEAD}:revoked_idle_unparked"
 		for rc, action in ((3, "soften_lost_race"), (1, "soften_failed")):
