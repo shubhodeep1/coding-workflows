@@ -620,7 +620,7 @@ unblock_workflow_run_condition()
 			-f branch="${wr_branch}" -f status=completed -F per_page=20 2>/dev/null \
 			| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
 				| {runs: [.workflow_runs[] | {id, status, conclusion, started: (.run_started_at // .created_at // ""),
-					repo: (.head_repository.full_name // "")}]}' 2>/dev/null)" || wr_runs=""
+					repo: (.head_repository.full_name // ""), event: (.event // "")}]}' 2>/dev/null)" || wr_runs=""
 		[ -n "${wr_runs}" ] && [ "${wr_runs}" != "null" ] || { echo unknown; return 0; }
 		wr_tmp="${wr_cache}.tmp.$$"
 		if { if [ -s "${wr_cache}" ] && jq -e 'type == "object"' "${wr_cache}" >/dev/null 2>&1; then cat "${wr_cache}"; else echo '{}'; fi; } \
@@ -638,12 +638,14 @@ unblock_workflow_run_condition()
 	# is ignored; failure and timed_out runs still count, since they may hold
 	# the awaited log line. A run whose head repository is another repository
 	# (a fork pull request on a same-named branch) is not a run of this
-	# repository's branch and is ignored too. No working run: unmet. A working
+	# repository's branch and is ignored too, as is a pull request run with no
+	# head repository (its fork was deleted). No working run: unmet. A working
 	# run with no usable start time and none qualifying: unknown. Both are
 	# GitHub UTC `Z` timestamps of one fixed width: string order is time order.
 	wr_started="$(jq -r --arg since "${wr_since}" --arg re "${wr_ts_re}" --arg repo "${REPOSITORY}" '
 		[.runs[] | select(((.conclusion // "") as $c | any(["cancelled", "skipped", "startup_failure", "stale", "action_required"][]; . == $c)) | not)
-			| select(((.repo // "") | ascii_downcase) as $r | $r == "" or $r == ($repo | ascii_downcase))] as $w
+			| select(((.repo // "") | ascii_downcase) as $r | $r == ($repo | ascii_downcase)
+				or ($r == "" and (((.event // "") | type) != "string" or ((.event // "") | test("^pull_request") | not))))] as $w
 		| def usable: ((.started | type) == "string") and (.started | test($re));
 		if ($w | length) == 0 then "unmet"
 		elif any($w[]; usable and .started > $since) then "met"

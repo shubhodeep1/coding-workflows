@@ -10007,6 +10007,13 @@ def test_workflow_run_condition_reads_once_per_run_and_validates(tmp_path: Path)
 			"head_repository": {"full_name": head}}]})
 		statuses, _ = _workflow_run_condition(tmp_path / f"h-{name}", "x.yml@main", since, FAKE_GH_WORKFLOW_RUNS=runs)
 		assert statuses == [expected, expected], name
+	# A pull request run whose fork was deleted has no head repository and is
+	# ignored; a push run without one still counts.
+	for event, expected in (("pull_request", "unmet"), ("pull_request_target", "unmet"), ("push", "met")):
+		runs = json.dumps({"workflow_runs": [{"id": 1, "status": "completed", "conclusion": "success", "event": event,
+			"run_started_at": "2026-10-04T12:00:00Z", "created_at": "2026-10-04T12:00:00Z", "head_repository": None}]})
+		statuses, _ = _workflow_run_condition(tmp_path / f"e-{event}", "x.yml@main", since, FAKE_GH_WORKFLOW_RUNS=runs)
+		assert statuses == [expected, expected], event
 	# A newer no-work run never masks an earlier run that did work after the
 	# hold; a page of only no-work or pre-hold runs keeps waiting.
 	for name, page, expected in (
