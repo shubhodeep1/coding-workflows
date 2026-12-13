@@ -31,7 +31,8 @@
 #      when the condition can no longer be met, the hold expires and the
 #      item is judged again. A hold is not a round. A `workflow_run` hold
 #      (#11231) is met once a run of <file> on <branch> that started after
-#      the hold marker completes (one cached runs read per file and branch);
+#      the hold marker completes (one cached runs read per file, branch and
+#      hold time);
 #   3. fingerprints the failure, asks the ledger what is still allowed
 #      (never repeat a verdict per fingerprint, 2 rounds per item, 6 per
 #      project, the terminal close), and, unless only the close is left, asks
@@ -590,6 +591,7 @@ print(unquote(sys.argv[1]))
 unblock_workflow_run_condition()
 {
 	local wr_file="$1" wr_branch="$2" wr_since="$3" wr_cache wr_key wr_runs="" wr_started wr_tmp
+	local wr_from="" wr_queue_h="${ZOMBIE_RUN_MAX_QUEUED_HOURS:-24}" wr_since_s=""
 	local wr_ts_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 	# Defence in depth: the ledger validated the ref before the marker was posted.
 	if ! [[ "${wr_file}" =~ ^[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${wr_file}" == *..* ]] \
@@ -600,11 +602,21 @@ unblock_workflow_run_condition()
 		return 0
 	fi
 	[[ "${wr_since}" =~ ${wr_ts_re} ]] || { echo unknown; return 0; }
+	# Listing lower bound: the hold time minus the queued-run allowance
+	# (ZOMBIE_RUN_MAX_QUEUED_HOURS, default 24, as the #9473 reaper), so a run
+	# queued before the hold that started after it is still listed; the
+	# start-time check below decides. Any date failure falls back to the hold time.
+	[[ "${wr_queue_h}" =~ ^[0-9]{1,3}$ ]] || wr_queue_h=24
+	wr_since_s="$(date -u -d "${wr_since}" +%s 2>/dev/null || true)"
+	if [[ "${wr_since_s}" =~ ^[0-9]{1,12}$ ]]; then
+		wr_from="$(date -u -d "@$(( wr_since_s - 10#${wr_queue_h} * 3600 ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+	fi
+	[[ "${wr_from}" =~ ${wr_ts_re} ]] || wr_from="${wr_since}"
 	# In-run cache: this function runs inside $(...), so a shell variable would
 	# not survive; the run id in the key keeps a reused RUNTIME_DIR from serving
 	# an older run's answer. Only successful reads are cached.
 	wr_cache="${RUNTIME_DIR}/hold_workflow_runs.json"
-	wr_key="${GITHUB_RUN_ID:-local}|${GITHUB_RUN_ATTEMPT:-1}|${wr_file}|${wr_branch}|${wr_since}"
+	wr_key="${GITHUB_RUN_ID:-local}|${GITHUB_RUN_ATTEMPT:-1}|${wr_file}|${wr_branch}|${wr_since}|${wr_from}"
 	if [ -s "${wr_cache}" ]; then
 		wr_runs="$(jq -c --arg k "${wr_key}" '.[$k] // empty | select((.runs | type) == "array")' "${wr_cache}" 2>/dev/null || true)"
 	fi
@@ -616,11 +628,11 @@ unblock_workflow_run_condition()
 		# only for ai:workflow-heal items, so neither its query nor its cache
 		# fits. No other call in the judge lists one workflow's runs. One page of
 		# up to 20 runs per distinct (file, branch, hold time) per judge run,
-		# cached above. `created>=<hold time>` keeps the page to runs created
-		# since the hold, so newer no-work runs cannot push a qualifying run off
-		# the page; a run created (queued) before the hold never counts.
+		# cached above. `created>=<hold time minus the queue allowance>` keeps
+		# older runs off the page, so they cannot push a qualifying run off it;
+		# a run queued before the hold still counts once it started after it.
 		wr_runs="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${wr_file}/runs" \
-			-f branch="${wr_branch}" -f status=completed -f created=">=${wr_since}" -F per_page=20 2>/dev/null \
+			-f branch="${wr_branch}" -f status=completed -f created=">=${wr_from}" -F per_page=20 2>/dev/null \
 			| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
 				| {runs: [.workflow_runs[] | {id, status, conclusion, started: (.run_started_at // .created_at // ""),
 					repo: (.head_repository.full_name // ""), event: (.event // "")}]}' 2>/dev/null)" || wr_runs=""

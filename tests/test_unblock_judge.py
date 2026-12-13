@@ -9927,6 +9927,9 @@ def test_workflow_run_hold_resolves_only_after_marker(tmp_path: Path) -> None:
 	reads = _workflow_run_reads(state)
 	assert len(reads) == 1
 	assert "branch=main" in reads[0] and "status=completed" in reads[0] and "per_page=20" in reads[0]
+	# The listing reaches back by the queued-run allowance (24 h by default), so a
+	# run queued before the hold that started after it is still listed.
+	assert "created=>=2026-10-03T11:00:00Z" in reads[0], reads[0]
 	assert not any(arg.startswith("event=") for arg in reads[0])
 	# A run that started before the hold (completed before or after it), or no
 	# completed run at all: the hold keeps waiting.
