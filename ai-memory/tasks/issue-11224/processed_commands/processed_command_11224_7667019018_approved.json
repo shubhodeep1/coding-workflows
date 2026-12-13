@@ -5,13 +5,26 @@
   "entry_id": "processed_command_11224_7667019018_approved",
   "issue_number": 11224,
   "metadata": {
+    "branch": "ai/issue-11224",
+    "changed_files": [
+      "agents.d/ipa-2026-12-12-lease-green-unpark.md",
+      "changelog.d/ipa-2026-12-12-lease-green-unpark.md",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_merge_train.sh",
+      "tests/test_merge_lease.py"
+    ],
+    "issue_number": 11224,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11224",
+    "pr_number": 11228,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11228",
+    "run_attempt": "1",
+    "run_id": "49073832679",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/49073832679"
   },
   "run_attempt": 1,
   "run_id": "49073832679",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-13T05:55:08Z",
+  "status": "completed",
+  "timestamp": "2026-12-13T06:46:42Z",
   "workflow": "implement"
 }
