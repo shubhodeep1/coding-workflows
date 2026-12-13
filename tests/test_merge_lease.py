@@ -4182,6 +4182,7 @@ class LeaseScanRotation(unittest.TestCase):
 			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": "1"})
 			self.assertEqual(_rot_skipped(out), self.NUMS[:10], (holders, out))
 			self.assertEqual(_rot_probed(out), [112], (holders, out))
+			self.assertIn("MERGE_LEASE pr=112 base=main mode=tick outcome=skipped reason=no_head_gate scan=rotation", out.splitlines(), (holders, out))
 			self.assertEqual(_rot_dispatched_prs(h), [], (holders, out))
 			self.assertIn(WAIT, h.state["labels"]["112"], (holders, out))
 			self.assertEqual([ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")], [
