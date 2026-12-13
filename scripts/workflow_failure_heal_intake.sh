@@ -3981,6 +3981,10 @@ _heal_scope_source_step_scripts()
 			"${step_scripts_pairs[@]}" 2>/dev/null)" \
 		&& jq -e '(.outcome | type == "string") and (.paths | type == "array") and (.paths | length) <= 4 and all(.paths[]; type == "string")' <<< "${step_scripts_out}" >/dev/null 2>&1; then
 		step_scripts_paths="$(jq -c '.paths' <<< "${step_scripts_out}" 2>/dev/null || echo '[]')"
+	else
+		# Diagnostic only (stderr): tells a broken helper from an empty result;
+		# the contractual HEAL_SCOPE_STEP_SCRIPTS line below is unchanged.
+		log "step_scripts outcome=partial reason=helper_failed" || true
 	fi
 	step_scripts_count="$(jq 'length' <<< "${step_scripts_paths}" 2>/dev/null || echo 0)"
 	[[ "${step_scripts_count}" =~ ^[0-9]+$ ]] || { step_scripts_paths='[]'; step_scripts_count=0; }

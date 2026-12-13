@@ -16592,6 +16592,14 @@ def test_render_heal_scope_marker_empty_step_scripts_is_byte_identical() -> None
 		assert heal.render_heal_scope_marker(runs=[f"{SELF_REPO}:1"], exists=lambda path: True, step_scripts=[], **fixture) == base
 
 
+def test_source_step_scripts_matches_empty_default_support_dir_form(tmp_path: Path) -> None:
+	# review_autofix.yml names its step scripts as ${SUPPORT_SCRIPTS_DIR:-}/<name> with no fallback line.
+	body = 'REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_prepush_test_gate.sh"\ncat "${SUPPORT_PROMPTS_DIR:-}/conflict-resolver.txt"\n'
+	tree = _sss_tree(body, {"scripts/review_autofix_step_prepush_test_gate.sh": "#!/bin/bash\n"})
+	result = _sss_scan(tmp_path, tree)
+	assert result == {"outcome": "added", "paths": ["scripts/review_autofix_step_prepush_test_gate.sh", "prompts/conflict-resolver.txt"], "count": 2}
+
+
 def _sss_git_repo(root: Path, tree: dict[str, str]) -> str:
 	subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
 	for rel, content in tree.items():

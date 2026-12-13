@@ -11681,14 +11681,15 @@ def _heal_scope_linked_workflow_paths_cli(args: argparse.Namespace) -> dict[str,
 # --- Source-step scope scripts (AUD-003, Refs #11209) -----------------------
 # A failing review/autofix, resolver or pre-push step of the source run itself
 # names the scripts and prompts it runs, often through the staged support dir
-# (``${SUPPORT_SCRIPTS_DIR:-scripts}/x.sh``), which _CRASH_ERROR_PATH_RE does
+# (``${SUPPORT_SCRIPTS_DIR:-scripts}/x.sh``, or the empty-default
+# ``${SUPPORT_SCRIPTS_DIR:-}/x.sh`` review_autofix.yml uses), which _CRASH_ERROR_PATH_RE does
 # not match. heal_scope_source_step_scripts reuses heal_scope_linked_workflow_paths
 # (#8360) for the run identity checks, the one-hop ``uses:`` callee and the
 # step match, and collects ``scripts/<name>.(sh|py)`` and ``prompts/<name>.txt``
 # from the matched step bodies. Every hit is rewritten to the repository path
 # and must pass _safe_heal_path and exist as a regular file at the scope commit.
-_HEAL_SOURCE_STEP_SCRIPT_RE = re.compile(r"(?:^|[^A-Za-z0-9_.-])(?:scripts/|\$\{SUPPORT_SCRIPTS_DIR:-scripts\}/|\$\{SUPPORT_SCRIPTS_DIR\}/|\$SUPPORT_SCRIPTS_DIR/)(?P<name>[A-Za-z0-9_.-]+\.(?:sh|py))(?![A-Za-z0-9_.-])")
-_HEAL_SOURCE_STEP_PROMPT_RE = re.compile(r"(?:^|[^A-Za-z0-9_.-])(?:prompts/|\$\{SUPPORT_PROMPTS_DIR:-prompts\}/|\$\{SUPPORT_PROMPTS_DIR\}/|\$SUPPORT_PROMPTS_DIR/)(?P<name>[A-Za-z0-9_.-]+\.txt)(?![A-Za-z0-9_.-])")
+_HEAL_SOURCE_STEP_SCRIPT_RE = re.compile(r"(?:^|[^A-Za-z0-9_.-])(?:scripts/|\$\{SUPPORT_SCRIPTS_DIR:-scripts\}/|\$\{SUPPORT_SCRIPTS_DIR\}/|\$\{SUPPORT_SCRIPTS_DIR:-\}/|\$SUPPORT_SCRIPTS_DIR/)(?P<name>[A-Za-z0-9_.-]+\.(?:sh|py))(?![A-Za-z0-9_.-])")
+_HEAL_SOURCE_STEP_PROMPT_RE = re.compile(r"(?:^|[^A-Za-z0-9_.-])(?:prompts/|\$\{SUPPORT_PROMPTS_DIR:-prompts\}/|\$\{SUPPORT_PROMPTS_DIR\}/|\$\{SUPPORT_PROMPTS_DIR:-\}/|\$SUPPORT_PROMPTS_DIR/)(?P<name>[A-Za-z0-9_.-]+\.txt)(?![A-Za-z0-9_.-])")
 
 
 def _heal_source_step_candidates(body: str) -> list[str]:
