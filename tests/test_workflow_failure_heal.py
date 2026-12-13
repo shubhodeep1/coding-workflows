@@ -16618,6 +16618,23 @@ def test_source_step_scripts_bind_to_the_failed_job(tmp_path: Path) -> None:
 	assert _sss_scan(tmp_path, tree, jobs=jobs) == {"outcome": "none", "paths": [], "count": 0}
 
 
+def test_source_step_scripts_bind_only_the_first_failed_job(tmp_path: Path) -> None:
+	# Two jobs fail on a same-named step: only the first failed job's body is scanned.
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"autofix": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"other": {"name": "Tests (unit)", "runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	jobs = _sss_jobs()
+	second = json.loads(json.dumps(jobs["jobs"][0]))
+	second.update({"id": 2, "name": "review / Tests (unit)"})
+	jobs["jobs"].append(second)
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+	# A job whose own name ends in "(...)" still binds by that name.
+	jobs["jobs"] = [second]
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/other_job.sh"]
+
+
 def _sss_git_repo(root: Path, tree: dict[str, str]) -> str:
 	subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
 	for rel, content in tree.items():
