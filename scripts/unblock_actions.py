@@ -2148,6 +2148,10 @@ def hold_description(kind: str, ref: str) -> str:
 		pr, _, check = ref.partition("@")
 		check_name = unquote(check).replace("`", "'")
 		return f"the `{check_name}` check passing on pull request #{pr}'s current head"
+	if kind == "workflow_run":
+		# Issue #11231: <file>@<branch>; the judge writes the marker itself.
+		workflow, _, branch = ref.partition("@")
+		return f"a run of workflow `{workflow}` on `{branch}` that started after the hold"
 	raise UsageError(f"unknown hold kind {kind!r}")
 
 
