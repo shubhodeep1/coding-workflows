@@ -7243,8 +7243,8 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 	"""The validation self-test step left orchestrate-poll (0) for tests-system-python (#10375).
 
 	It ran on leg 0 until #10413 moved it on to leg 7, and #10884 moved it
-	on to leg 14, and #11156 on to leg 4;
-	MovedSystemPythonLegFourteen11156StepsContractTest pins its live leg, so
+	on to leg 14, and #11156 on to leg 4, and the #11156 repair on to leg 6;
+	MovedSystemPythonLegSix11156RepairStepsContractTest pins its live leg, so
 	the guard check here is a history check.
 	"""
 
@@ -9657,7 +9657,9 @@ PROMOTE_10894_SOURCE_TIMEOUT_MINUTES = 20
 # Legs 25 and 15 each carried two guarded steps before; this adds one each.
 # Since #11121, leg 28 carries one other guarded step and leg 5 two.
 # Leg 14 runs only the validation self-test step since #10884 (since #11156
-# leg 4 runs it, and leg 14 runs three moved steps), and leg 29
+# leg 4 runs it, and leg 14 runs three moved steps; since the #11156 repair
+# leg 6 runs it, and leg 4 runs leg 6's three moved steps and the #11196
+# fast-fail step), and leg 29
 # carries a #10628 step whose cap is two guarded steps, so neither is used.
 PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG = 3
 PROMOTE_10894_ORIGINAL_MODULES = (
