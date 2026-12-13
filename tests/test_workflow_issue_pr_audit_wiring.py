@@ -79,7 +79,7 @@ def test_secrets_are_step_scoped() -> None:
 def test_job_limits_permissions_and_dispatch_input() -> None:
 	data = _workflow()
 	job = data["jobs"]["collect-logs"]
-	assert job["timeout-minutes"] == 100 and job["timeout-minutes"] <= 360
+	assert job["timeout-minutes"] == 105 and job["timeout-minutes"] <= 360
 	assert job["permissions"]["id-token"] == "write"
 	assert job["permissions"]["contents"] == "read"
 	assert job["env"]["AI_ENGINE_ISSUE_PR_AUDIT"] == "${{ vars.AI_ENGINE_ISSUE_PR_AUDIT || '' }}"

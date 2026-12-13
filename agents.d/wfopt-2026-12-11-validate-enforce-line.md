@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `VALIDATE_ENFORCE` (`.github/workflows/validate.yml` step `Enforce validation outcome`, issue #11194: printed only on a non-pass outcome, once per run, right before `exit 2` (`VALIDATION_RAW_STATUS=harness_error`) or `exit 1`; format `VALIDATE_ENFORCE outcome=fail status=<s> raw_status=<r>` where `<s>` / `<r>` come from `VALIDATION_STATUS` / `VALIDATION_RAW_STATUS`, default to `missing` when empty, have every byte outside `[a-z_]` mapped to `_` and are cut to at most 32 characters; the pass path prints nothing).
+LOG_PREFIX.name=VALIDATE_ENFORCE

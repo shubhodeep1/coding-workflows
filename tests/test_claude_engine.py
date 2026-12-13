@@ -73,6 +73,7 @@ CUTOVER_ROLES |= {"ISSUE_DEDUP_GATE"}  # duplicate-issue gate (docs/plans/issue-
 CUTOVER_ROLES |= {"MEMORY_LEARNINGS"}  # memory learnings extractor (Phase 2, Refs #10483), read profile, OpenRouter fallback
 CUTOVER_ROLES |= {"SOFT_ERROR_ANALYZER"}  # release-gate soft-error analyser (Phase 3, Refs #10483), read profile, OpenRouter fallback
 CUTOVER_ROLES |= {"JUDGE_INTERIM"}  # interim review judge (Phase 4, Refs #10483, #10699), read profile, OpenCode fallback
+CUTOVER_ROLES |= {"TG_GROUP_POOL"}  # Telegram group pool analysis (#10889), read profile, codex fallback
 
 
 def test_checked_in_config_is_valid_and_inert() -> None:
@@ -801,3 +802,68 @@ def test_format_reset_in_reads_now_for_a_reset_under_three_minutes_away() -> Non
 	assert ce._format_reset_in(60, 0) == "now"
 	assert ce._format_reset_in(180, 0) == "in 0.1h"
 	assert ce._format_reset_in(None, 0) is None
+
+
+# --- agent web fetch (Refs #10805, P2) ----------------------------------------
+
+TEMPLATE = REPO_ROOT / "scripts" / "claude_settings.json.tmpl"
+
+
+def test_web_fetch_constants_name_the_denied_roles() -> None:
+	assert ce.CLAUDE_WEB_FETCH_TOOL == "WebFetch"
+	# The three security roles plus TG_GROUP_POOL (untrusted Telegram content,
+	# a workflow whose trust model promises no network).
+	assert set(ce.WEB_FETCH_DENIED_ROLES) == {"SECURITY_JUDGE", "SECURITY_AUDIT", "ALERT_BREAK_GLASS_REVIEWER", "TG_GROUP_POOL"}
+	assert all(role in ce.ROLES for role in ce.WEB_FETCH_DENIED_ROLES)
+
+
+@pytest.mark.parametrize("web_search, expected", [(False, ["Read", "Grep", "Glob", "WebFetch"]), (True, ["Read", "Grep", "Glob", "WebSearch", "WebFetch"])])
+def test_render_settings_web_fetch_adds_the_rule_to_read_only(web_search: bool, expected: list) -> None:
+	text = TEMPLATE.read_text(encoding="utf-8")
+	read = ce.render_settings(text, "/work", "/support/guard.py", profile="read", web_search=web_search, web_fetch=True)
+	assert read["permissions"]["allow"] == expected
+	write = ce.render_settings(text, "/work", "/support/guard.py", profile="write", web_search=web_search, web_fetch=True)
+	assert write["permissions"]["allow"] == []
+	assert "WebFetch" not in write["permissions"]["deny"]
+	default = ce.render_settings(text, "/work", "/support/guard.py", profile="read")
+	assert "WebFetch" not in default["permissions"]["allow"]
+
+
+@pytest.mark.parametrize("profile, flag, expected", [
+	("read", True, ["Read", "Grep", "Glob", "WebFetch"]),
+	("read", False, ["Read", "Grep", "Glob"]),
+	("write", True, []),
+])
+def test_settings_cli_web_fetch_flag(tmp_path: Path, profile: str, flag: bool, expected: list) -> None:
+	out = tmp_path / "settings.json"
+	args = ["settings", "--checkout", str(tmp_path), "--out", str(out), "--profile", profile, "--guard-hook", "/support/guard.py", "--template", str(TEMPLATE)]
+	if flag:
+		args.append("--web-fetch")
+	result = _run(*args)
+	assert result.returncode == 0, result.stderr
+	assert json.loads(out.read_text(encoding="utf-8"))["permissions"]["allow"] == expected
+
+
+@pytest.mark.parametrize("role, expected", [
+	("SECURITY_JUDGE", "false"),
+	("SECURITY_AUDIT", "false"),
+	("ALERT_BREAK_GLASS_REVIEWER", "false"),
+	("TG_GROUP_POOL", "false"),
+	("PANEL_REVIEWER_CHATGPT", "false"),
+	("NOT_A_ROLE", "false"),
+	("", "false"),
+	("IMPLEMENT", "true"),
+	("CLARIFY", "true"),
+	("REVIEW_EDITOR", "true"),
+])
+def test_web_fetch_allowed_cli_fails_closed(role: str, expected: str) -> None:
+	result = _run("web-fetch-allowed", "--role", role)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.strip() == expected
+
+
+def test_security_roles_never_get_web_fetch() -> None:
+	for role in ce.ROLES:
+		assert ce.web_fetch_allowed(role) is (role not in ce.WEB_FETCH_DENIED_ROLES)
+	for role in ce.WEB_FETCH_DENIED_ROLES:
+		assert ce.web_fetch_allowed(role) is False

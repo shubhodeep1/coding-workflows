@@ -791,8 +791,8 @@ _mt_probe_repo_init()
 		return 1
 	fi
 	if ! probe_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/merge-train-probe.XXXXXX" 2>/dev/null)" \
-		|| ! git init -q --bare "${probe_dir}" >/dev/null 2>&1 \
-		|| ! git --git-dir="${probe_dir}" remote add origin "${server%/}/${MT_REPO}.git" >/dev/null 2>&1; then
+		|| ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git init -q --bare "${probe_dir}" >/dev/null 2>&1 \
+		|| ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git --git-dir="${probe_dir}" remote add origin "${server%/}/${MT_REPO}.git" >/dev/null 2>&1; then
 		[ -n "${probe_dir:-}" ] && rm -rf -- "${probe_dir}"
 		_mt_log "MERGE_TRAIN_PROBE_REPO outcome=unavailable reason=init_failed"
 		return 1
@@ -1804,6 +1804,9 @@ _MT_PRIORITY_LANE_HOLD=""
 # When the active hold started (epoch; the starvation-cap origin).
 _MT_PRIORITY_LANE_HOLD_SINCE=""
 _MT_PRIORITY_LANE_DEFER_CSV=""
+# Issue #10980: PRs already logged as MERGE_LEASE_PRIORITY source=linked_issue
+# in this process (comma-separated), so the line prints once per PR.
+_MT_LEASE_PRIORITY_LOGGED=""
 _mt_priority_lane_on()
 {
 	declare -F _pr_priority_lane_enabled >/dev/null 2>&1 || return 1
@@ -1812,7 +1815,7 @@ _mt_priority_lane_on()
 }
 _mt_priority_lane_prepare()
 {
-	local plp_rows="${1:-}" plp_num plp_head plp_rc plp_idx plp_repo
+	local plp_rows="${1:-}" plp_num plp_head plp_rc plp_idx plp_repo plp_waiting=""
 	local -a plp_nums=() plp_heads=()
 	[ -z "${_MT_PRIORITY_LANE_PREPARED}" ] || return 0
 	_mt_priority_lane_on || return 0
@@ -1834,11 +1837,24 @@ _mt_priority_lane_prepare()
 		| "\(.number) \(.head)"' 2>/dev/null | head -n 100)
 	[ "${#plp_nums[@]}" -gt 0 ] || return 0
 	_mt_pr_meta_prefetch "${plp_nums[@]}"
+	# Issue #10980: the waiting PRs (wait label in the rows already held; no
+	# call), for the MERGE_LEASE_PRIORITY source=linked_issue log line.
+	plp_waiting="$(printf '%s\n' "${plp_rows}" | jq -r --arg l "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" '
+		select(type == "object" and (.draft // false) == false
+			and ([(.labels // [])[] | if type == "object" then .name else . end] | index($l) != null))
+		| .number | tostring | select(test("^[1-9][0-9]*$"))' 2>/dev/null | paste -sd, -)" || plp_waiting=""
 	for plp_idx in "${!plp_nums[@]}"; do
 		plp_rc=0
 		_mt_pr_is_priority "${plp_nums[${plp_idx}]}" "${plp_heads[${plp_idx}]}" || plp_rc=$?
 		if [ "${plp_rc}" -eq 0 ]; then
 			_MT_PRIORITY_LANE_PRS="${_MT_PRIORITY_LANE_PRS:+${_MT_PRIORITY_LANE_PRS},}${plp_nums[${plp_idx}]}"
+			# Issue #10980: linked-issue priority already reaches the grant
+			# through _MT_PRIORITY_LANE_PRS; log it once, no label write.
+			if printf ',%s,' "${plp_waiting}" | grep -Fq ",${plp_nums[${plp_idx}]}," \
+				&& ! printf ',%s,' "${_MT_LEASE_PRIORITY_LOGGED}" | grep -Fq ",${plp_nums[${plp_idx}]},"; then
+				_MT_LEASE_PRIORITY_LOGGED="${_MT_LEASE_PRIORITY_LOGGED:+${_MT_LEASE_PRIORITY_LOGGED},}${plp_nums[${plp_idx}]}"
+				_mt_log "MERGE_LEASE_PRIORITY pr=${plp_nums[${plp_idx}]} source=linked_issue outcome=already"
+			fi
 		fi
 	done
 	return 0

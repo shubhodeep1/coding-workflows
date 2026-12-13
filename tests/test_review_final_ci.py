@@ -2752,3 +2752,441 @@ def test_final_ci_state_never_writes_through_a_symlink(fake_gh, tmp_path: Path) 
 		{"REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE": str(link)})
 	assert result.stdout == "failure\n"
 	assert target.read_text(encoding="utf-8") == "keep"
+
+
+# --- delta run failing only on the PR's own tests (issue #10916) ---------------
+
+
+DELTA_OWN_TEST = ("tests/test_orchestrate_poll_process.py::"
+	"test_standalone_full_history_recheck_labeled_issue_keeps_clarification_10343")
+DELTA_ENV = {**INFRA_ENV, "FINAL_CI_FAILED_SYNC_QUICK": "true", "FINAL_CI_FAILED_PR_DELTA": "true"}
+DELTA_FILES_KEY = f"repos/{INFRA_REPO}/pulls/7/files"
+
+
+def _patch_adding(*names: str) -> str:
+	lines = ["@@ -10,2 +10,8 @@ class X:", " \tpass"]
+	for name in names:
+		lines += [f"+def {name}(tmp_path) -> None:", "+\tassert True"]
+	return "\n".join(lines)
+
+
+def _delta_fixtures(*, pr_tests: tuple[str, ...] = (DELTA_OWN_TEST,), files: list | None = None,
+		pr_jobs: list | None = None, changed_files: int | None = None, head_repo: str = INFRA_REPO) -> dict:
+	repo = f"repos/{INFRA_REPO}"
+	if files is None:
+		files = [
+			{"filename": "tests/test_orchestrate_poll_process.py", "status": "modified",
+				"patch": _patch_adding("test_standalone_full_history_recheck_labeled_issue_keeps_clarification_10343")},
+			{"filename": "scripts/orchestrate_poll_process.sh", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"},
+			{"filename": "tests/fixtures/blob.bin", "status": "added"},
+		]
+	pr_jobs = pr_jobs if pr_jobs is not None else [
+		_test_job("tests-system-python (10)", 11, "failure", ("System-Python test shard",)),
+		_test_job("static-checks", 12, "success", ()),
+		_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]
+	pull = {"state": "open", "head": {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": head_repo}},
+		"base": {"ref": "main"}, "changed_files": len(files) if changed_files is None else changed_files}
+	return {
+		f"{repo}/pulls/7": {"body": pull},
+		DELTA_FILES_KEY: {"body": files},
+		f"{repo}/issues/7/comments": {"body": []},
+		f"{repo}/{JOBS_KEY}": {"body": {"total_count": len(pr_jobs), "jobs": pr_jobs}},
+		f"{repo}/check-runs/": {"body": [{"message": "Process completed with exit code 1.", "annotation_level": "failure"}]},
+		f"{repo}/actions/jobs/11/logs": {"raw": _pytest_log(*pr_tests)},
+	}
+
+
+def _classify_delta_own(fake_gh, fixtures: dict, args: str | None = None):
+	changed = fixtures[f"repos/{INFRA_REPO}/pulls/7"]["body"]["changed_files"]
+	argv = args if args is not None else f"--repo {INFRA_REPO} --run-id 555 --pr 7 --changed-files {changed}"
+	return fake_gh(f'python3 "{SCRIPTS}/ci_cancelled_rerun.py" classify-delta-own {argv}', fixtures)
+
+
+def _files_read(calls: list[list[str]]) -> bool:
+	return any("pulls/7/files" in arg for call in calls for arg in call)
+
+
+def test_classify_delta_own_replays_pr_10807(fake_gh) -> None:
+	result, calls = _classify_delta_own(fake_gh, _delta_fixtures())
+	assert result.stdout.strip().splitlines()[-1] == "own_tests tests=1", result.stdout + result.stderr
+	assert _files_read(calls)
+
+
+@pytest.mark.parametrize("pr_tests, files", [
+	# A test file the PR adds: every test in it is the PR's own.
+	(("tests/test_new_feature.py::test_new_feature_works",),
+		[{"filename": "tests/test_new_feature.py", "status": "added", "patch": "@@ -0,0 +1,2 @@\n+import os\n+X = 1"}]),
+	# A parametrized id matches its `def`.
+	(("tests/test_x.py::test_x[a]",),
+		[{"filename": "tests/test_x.py", "status": "modified", "patch": _patch_adding("test_x")}]),
+	# An async test defined on a `+` line.
+	(("tests/test_x.py::TestY::test_async_case",),
+		[{"filename": "tests/test_x.py", "status": "modified", "patch": "@@ -1 +1,2 @@\n x\n+\tasync def test_async_case(self):"}]),
+])
+def test_classify_delta_own_counts_added_and_changed_tests(fake_gh, pr_tests: tuple, files: list) -> None:
+	result, _ = _classify_delta_own(fake_gh, _delta_fixtures(pr_tests=pr_tests, files=files))
+	assert result.stdout.strip().splitlines()[-1] == "own_tests tests=1", result.stdout + result.stderr
+
+
+FOREIGN_TEST = "tests/test_other.py::test_untouched_on_this_pr"
+TOO_MANY_TESTS = tuple(f"tests/test_orchestrate_poll_process.py::test_case_{n}" for n in range(25))
+
+
+@pytest.mark.parametrize("overrides, extra, args, expected", [
+	({"pr_tests": (DELTA_OWN_TEST, FOREIGN_TEST)}, {}, None, "not_own reason=foreign_test name="),
+	({"pr_jobs": [_test_job("tests-system-python (10)", 11, "failure", ("System-Python test shard",)),
+		_test_job("orchestrate-poll (3)", 15, "cancelled", ()), _job("final-ci-failed", 14, None, "in_progress")]},
+		{}, None, "not_own reason=non_test_failure"),
+	({"files": [{"filename": "tests/test_orchestrate_poll_process.py", "status": "modified"}]}, {}, None,
+		"not_own reason=patch_unavailable"),
+	({}, {f"repos/{INFRA_REPO}/actions/jobs/11/logs": {"rc": 1}}, None, "not_own reason=log_unreadable"),
+	({"pr_tests": TOO_MANY_TESTS, "files": [{"filename": "tests/test_orchestrate_poll_process.py", "status": "modified",
+		"patch": _patch_adding(*(test.split("::")[1] for test in TOO_MANY_TESTS))}]}, {}, None, "not_own reason=tests_incomplete"),
+	({"pr_tests": ()}, {}, None, "not_own reason=no_tests"),
+	({"changed_files": 301}, {}, None, "not_own reason=too_many_files"),
+	({"changed_files": 4}, {}, None, "not_own reason=files_unreadable"),
+	({}, {DELTA_FILES_KEY: {"rc": 1}}, None, "not_own reason=files_unreadable"),
+	({}, {f"repos/{INFRA_REPO}/{JOBS_KEY}": {"rc": 1}}, None, "not_own reason=jobs_unreadable"),
+	({"pr_jobs": [_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]},
+		{}, None, "not_own reason=failed_job_count"),
+	({}, {}, f"--repo {INFRA_REPO} --run-id 555 --pr 7", "not_own reason=invalid_input"),
+	({}, {}, "--repo ../x --run-id 555 --pr 7 --changed-files 1", "not_own reason=invalid_input"),
+	({}, {}, f"--repo {INFRA_REPO} --run-id 555 --pr 7 --changed-files 1x", "not_own reason=invalid_input"),
+])
+def test_classify_delta_own_fails_open(fake_gh, overrides: dict, extra: dict, args: str | None, expected: str) -> None:
+	fixtures = {**_delta_fixtures(**overrides), **extra}
+	result, _ = _classify_delta_own(fake_gh, fixtures, args)
+	last = result.stdout.strip().splitlines()[-1]
+	assert last.startswith(expected), result.stdout + result.stderr
+	assert result.returncode == 0
+	if "foreign_test" in expected:
+		assert re.fullmatch(r"not_own reason=foreign_test name=[A-Za-z0-9_:./\[\]-]{1,120}", last), last
+
+
+def _delta_failed(fake_gh, fixtures: dict, env: dict | None = None):
+	return _failed(fake_gh, fixtures, {**DELTA_ENV, **(env or {})})
+
+
+def test_delta_run_failing_only_on_its_own_tests_is_handed_back_to_review(fake_gh) -> None:
+	result, calls = _delta_failed(fake_gh, _delta_fixtures())
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=delta_own_tests_handback tests=1" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=redispatched workflow=internal-review.yml" in result.stdout, out
+	assert "REVIEW_FINAL_CI_DELTA_OWN" not in result.stdout
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and bodies[0].endswith(f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->"), out
+	assert [call[2] for call in _dispatches(calls)] == ["internal-review.yml"]
+	# The inherited-from-base check is skipped on this path (issue #10916 D4).
+	assert not any("actions/workflows/ci.yml/runs" in arg for call in calls for arg in call)
+
+
+def test_delta_run_with_a_foreign_failing_test_dispatches_the_full_suite(fake_gh) -> None:
+	result, calls = _delta_failed(fake_gh, _delta_fixtures(pr_tests=(DELTA_OWN_TEST, FOREIGN_TEST)))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_DELTA_OWN pr=7 head={SHA} outcome=full_run reason=foreign_test" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=full_suite_dispatched workflow=ci.yml" in result.stdout, out
+	assert "delta_own_tests_handback" not in result.stdout
+	assert "name=" not in result.stdout
+	assert _posted_bodies(calls) == []
+	assert [call[2] for call in _dispatches(calls)] == ["ci.yml"]
+
+
+@pytest.mark.parametrize("switch", ["false", "FALSE"])
+def test_delta_own_test_handback_switch_off_dispatches_the_full_suite(fake_gh, switch: str) -> None:
+	result, calls = _delta_failed(fake_gh, _delta_fixtures(), {"FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED": switch})
+	assert f"REVIEW_FINAL_CI_DELTA_OWN pr=7 head={SHA} outcome=full_run reason=disabled" in result.stdout, result.stdout + result.stderr
+	assert "outcome=full_suite_dispatched workflow=ci.yml" in result.stdout
+	assert _posted_bodies(calls) == [] and not _files_read(calls)
+
+
+def test_delta_own_test_handback_invalid_switch_warns_and_keeps_the_full_run(fake_gh) -> None:
+	result, calls = _delta_failed(fake_gh, _delta_fixtures(), {"FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED": "maybe"})
+	assert "::warning::FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED has an unrecognised value" in result.stderr
+	assert "maybe" not in result.stdout + result.stderr
+	assert "outcome=full_run reason=disabled" in result.stdout
+	assert "outcome=full_suite_dispatched" in result.stdout and not _files_read(calls)
+
+
+@pytest.mark.parametrize("fixtures, env, reason", [
+	(_delta_fixtures(head_repo="fork/r"), {}, "fork_head"),
+	(_delta_fixtures(), {"FINAL_CI_FAILED_RUN_ID": "x"}, "invalid_input"),
+	({**_delta_fixtures(), f"repos/{INFRA_REPO}/pulls/7": {"body": INHERITED_PR}}, {}, "pull_unreadable"),
+])
+def test_delta_own_test_handback_guards_keep_the_full_run(fake_gh, fixtures: dict, env: dict, reason: str) -> None:
+	result, calls = _delta_failed(fake_gh, fixtures, env)
+	assert f"REVIEW_FINAL_CI_DELTA_OWN pr=7 head={SHA} outcome=full_run reason={reason}" in result.stdout, result.stdout + result.stderr
+	assert "outcome=full_suite_dispatch" in result.stdout
+	assert _posted_bodies(calls) == [] and not _files_read(calls)
+
+
+def test_sync_quick_run_never_runs_the_delta_own_classifier(fake_gh) -> None:
+	env = {**DELTA_ENV}
+	env.pop("FINAL_CI_FAILED_PR_DELTA")
+	result, calls = _delta_failed(fake_gh, _delta_fixtures(), {"FINAL_CI_FAILED_PR_DELTA": "false", **env})
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=full_suite_dispatched workflow=ci.yml" in result.stdout, result.stdout + result.stderr
+	assert "REVIEW_FINAL_CI_DELTA_OWN" not in result.stdout
+	assert not _files_read(calls) and not any(JOBS_KEY in arg for call in calls for arg in call)
+	assert _posted_bodies(calls) == []
+
+
+def test_ci_workflow_passes_the_delta_own_switches() -> None:
+	text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+	job = text[text.index("\n  final-ci-failed:\n"):]
+	for line in (
+		"FINAL_CI_FAILED_SYNC_QUICK: ${{ inputs.sync_quick == 'true' || inputs.pr_delta == 'true' }}",
+		"FINAL_CI_FAILED_PR_DELTA: ${{ inputs.pr_delta == 'true' && inputs.sync_quick != 'true' }}",
+		"FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED: ${{ vars.FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED || 'true' }}",
+	):
+		assert line in job, line
+
+
+DELTA_LOGS_KEY = f"repos/{INFRA_REPO}/actions/jobs/11/logs"
+DELTA_OWN_NAME = DELTA_OWN_TEST.split("::")[1]
+
+
+@pytest.mark.parametrize("overrides, extra, expected", [
+	# A job that failed in a non-test step names no test: a non-test failure, the full run stays.
+	({"pr_jobs": [_test_job("static-checks", 11, "failure", ("Run ruff",)), _job("final-ci-failed", 14, None, "in_progress")]},
+		{DELTA_LOGS_KEY: {"raw": "2026-12-02T00:00:01.0000000Z ruff: 3 errors found\n##[error]Process completed with exit code 1.\n"}},
+		"not_own reason=non_test_failure"),
+	# The delta job's selection step runs no tests: a failed selection is a non-test failure.
+	({"pr_jobs": [_test_job("tests-main-delta", 11, "failure", ("Select the delta tests",)), _job("final-ci-failed", 14, None, "in_progress")]},
+		{DELTA_LOGS_KEY: {"raw": "2026-12-02T00:00:01.0000000Z ##[error]Process completed with exit code 1.\n"}},
+		"not_own reason=non_test_failure"),
+	# pytest crashed or was interrupted after naming an owned test.
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST)
+		+ "2026-12-02T00:00:04.0000000Z INTERNALERROR> Traceback (most recent call last):\n"}},
+		"not_own reason=tests_incomplete"),
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST)
+		+ "2026-12-02T00:00:04.0000000Z !!!!!!!!!! Interrupted: KeyboardInterrupt !!!!!!!!!!\n"}},
+		"not_own reason=tests_incomplete"),
+	# A foreign pytest fixture ERROR next to an owned FAILED test.
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST)
+		+ "2026-12-02T00:00:04.0000000Z ERROR tests/test_other.py::test_fixture_case - RuntimeError: boom\n"}},
+		"not_own reason=tests_incomplete"),
+	# A foreign collection error.
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST) + "2026-12-02T00:00:04.0000000Z ERROR collecting tests/test_other.py\n"}},
+		"not_own reason=tests_incomplete"),
+	# A pytest summary that counts errors.
+	({}, {DELTA_LOGS_KEY: {"raw": _pytest_log(DELTA_OWN_TEST) + "2026-12-02T00:00:05.0000000Z 1 failed, 40 passed, 1 error in 9.12s\n"}},
+		"not_own reason=tests_incomplete"),
+	# The delta runner also ran shell tests, whose failures name no test.
+	({}, {DELTA_LOGS_KEY: {"raw": "2026-12-02T00:00:00.0000000Z CI_MAIN_DELTA mode=run_tests outcome=start reason=selected"
+		" script=0 pytest=3 shell=1 job_elapsed=10 window=600\n" + _pytest_log(DELTA_OWN_TEST)}},
+		"not_own reason=tests_incomplete"),
+	# A same-named test in a file the PR does not touch is not the PR's own.
+	({"pr_tests": (f"tests/test_untouched.py::{DELTA_OWN_NAME}",)}, {}, "not_own reason=foreign_test name="),
+])
+def test_classify_delta_own_unexplained_failures_keep_the_full_run(fake_gh, overrides: dict, extra: dict, expected: str) -> None:
+	result, _ = _classify_delta_own(fake_gh, {**_delta_fixtures(**overrides), **extra})
+	assert result.stdout.strip().splitlines()[-1].startswith(expected), result.stdout + result.stderr
+	assert result.returncode == 0
+
+
+def test_classify_delta_own_accepts_a_pure_pytest_delta_log(fake_gh) -> None:
+	raw = ("2026-12-02T00:00:00.0000000Z CI_MAIN_DELTA mode=run_tests outcome=start reason=selected"
+		" script=0 pytest=3 shell=0 job_elapsed=10 window=600\n" + _pytest_log(DELTA_OWN_TEST)
+		+ "2026-12-02T00:00:05.0000000Z 1 failed, 40 passed in 9.12s\n")
+	result, _ = _classify_delta_own(fake_gh, {**_delta_fixtures(), DELTA_LOGS_KEY: {"raw": raw}})
+	assert result.stdout.strip().splitlines()[-1] == "own_tests tests=1", result.stdout + result.stderr
+
+
+def test_delta_own_handback_marker_names_the_delta_run_and_skips_the_infra_check(fake_gh) -> None:
+	result, calls = _delta_failed(fake_gh, _delta_fixtures())
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and "only on tests this PR adds or changes" in bodies[0], result.stdout + result.stderr
+	assert "CI runs the full suite once" not in bodies[0]
+	# One jobs read (the delta classifier); the infra classifier does not run.
+	assert sum(1 for call in calls for arg in call if JOBS_KEY in arg) == 1
+
+
+@pytest.mark.parametrize("extra, outcome", [
+	({f"repos/{INFRA_REPO}/issues/7/comments?per_page=100": {"rc": 1}}, "read_failed"),
+	({f"repos/{INFRA_REPO}/issues/7/comments": {"rc": 1}, f"repos/{INFRA_REPO}/issues/7/comments?per_page=100": {"body": []}},
+		"marker_failed"),
+])
+def test_delta_own_handback_that_cannot_post_its_marker_dispatches_the_full_run(fake_gh, extra: dict, outcome: str) -> None:
+	result, calls = _delta_failed(fake_gh, {**_delta_fixtures(), **extra})
+	out = result.stdout + result.stderr
+	assert "outcome=delta_own_tests_handback tests=1" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome={outcome}" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=full_suite_dispatched workflow=ci.yml" in result.stdout, out
+	assert [call[2] for call in _dispatches(calls)] == ["ci.yml"]
+
+
+# ---------------------------------------------------------------------------
+# Issue #11092: the review-blocked judge's merge wait never got final CI.
+# The wait passes its all-workflows runs listing as `PR_FINAL_CI_RUNS_JSON=...
+# _pr_ensure_final_ci`; bash exports that prefix to every program the helper
+# starts, and a listing over Linux's 128 KiB per-string limit made every jq
+# and gh fail (E2BIG): `read_failed`, then `head_ref_unavailable`.
+
+
+def _big_listing(tmp_path: Path) -> Path:
+	pad = "x" * 2500
+	runs = [{"path": ".github/workflows/internal-review.yml", "head_sha": SHA, "status": "completed",
+		"conclusion": "success", "display_title": f"review {n}", "padding": pad} for n in range(100)]
+	listing = tmp_path / "listing.json"
+	listing.write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
+	assert listing.stat().st_size > 200_000
+	return listing
+
+
+def test_large_caller_listing_no_longer_breaks_the_helper(fake_gh, tmp_path: Path) -> None:
+	listing = _big_listing(tmp_path)
+	# The value is set inside the script: an environment string this large
+	# could not even start bash.
+	script = LIB_PRELUDE + (f'big="$(cat "{listing}")"\n'
+		f'PR_FINAL_CI_RUNS_JSON="${{big}}" PR_FINAL_CI_WIRING_SKIP=true _pr_ensure_final_ci "{REPO}" 7 "{SHA}" ""\n'
+		'echo "rc=$? outcome=${PR_FINAL_CI_OUTCOME}"')
+	fixtures = {f"repos/{REPO}/pulls/7": {"body": {"head": {"ref": "ai/issue-7", "repo": {"full_name": REPO}}}}}
+	result, calls = fake_gh(script, fixtures, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+	out = result.stdout + result.stderr
+	assert "outcome=read_failed" not in out, out
+	assert "head_ref_unavailable" not in out, out
+	assert "outcome=dispatched reason=no_run" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-7"]
+	# The caller's listing was used: no ci.yml runs read.
+	assert not any("actions/workflows/ci.yml/runs" in " ".join(call) for call in calls)
+
+
+@pytest.mark.parametrize("fixture, env, expected", [
+	({RUNS_KEY: {"rc": 1}}, {}, "detail=runs_json_empty source=own_read bytes=0"),
+	({RUNS_KEY: {"raw": "not json"}}, {}, "detail=runs_json_unparseable source=own_read bytes=8"),
+	({}, {"PR_FINAL_CI_RUNS_JSON": '{"x":1}'}, "detail=runs_json_unparseable source=caller_listing bytes=7"),
+])
+def test_read_failure_names_the_failed_read(fake_gh, fixture: dict, env: dict, expected: str) -> None:
+	result, calls = _ensure(fake_gh, fixture, env={"PR_FINAL_CI_WIRING_SKIP": "true", **env})
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=read_failed action=dispatch {expected}" in result.stdout, result.stdout
+	assert len(_dispatches(calls)) == 1
+
+
+def _pull_reads(calls: list[list[str]]) -> int:
+	return sum(1 for call in calls if call[:1] == ["api"] and f"repos/{REPO}/pulls/7" in call)
+
+
+def test_failed_pr_read_is_retried_once_then_uses_the_caller_fallback(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}}, f"repos/{REPO}/pulls/7": {"rc": 1}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=ref_fallback source=caller detail=pr_read_empty" in result.stdout, out
+	assert "outcome=dispatched" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-1"]
+	# The first read plus exactly one retry.
+	assert _pull_reads(calls) == 2
+
+
+def test_same_repo_pr_read_without_a_head_ref_uses_the_caller_fallback(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"repo": {"full_name": REPO}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=ref_fallback source=caller detail=head_ref_missing" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-1"]
+	assert _pull_reads(calls) == 2
+
+
+def test_a_successful_pr_read_makes_no_retry(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"ref": "claude/x", "repo": {"full_name": REPO}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	assert "outcome=ref_fallback" not in result.stdout
+	assert [d[6] for d in _dispatches(calls)] == ["claude/x"]
+	assert _pull_reads(calls) == 1
+
+
+@pytest.mark.parametrize("fallback, pulls, detail", [
+	("", {"rc": 1}, "pr_read_empty"),
+	("--upload-pack=x", {"rc": 1}, "pr_read_empty"),
+	("a/../b", {"raw": "garbage"}, "pr_read_unparseable"),
+	("", {"body": {"head": {}}}, "head_ref_missing"),
+])
+def test_unusable_fallback_ends_head_ref_unavailable_with_the_detail(fake_gh, fallback: str, pulls: dict, detail: str) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}}, f"repos/{REPO}/pulls/7": pulls}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": fallback})
+	assert f"outcome=dispatch_failed reason=head_ref_unavailable detail={detail}" in result.stdout, result.stdout
+	assert "outcome=ref_fallback" not in result.stdout
+	assert _dispatches(calls) == []
+	# A read with no object or no head ref is retried exactly once.
+	assert _pull_reads(calls) == 2
+
+
+def test_fallback_never_overrides_a_fork_head(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"repo": {"full_name": "someone/fork"}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="", env={"PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	assert "outcome=dispatch_failed reason=fork_head" in result.stdout
+	assert _dispatches(calls) == []
+	# The reason is recorded so the judge does not mark a fork head as
+	# waiting for final CI (rb_judge_mark_final_ci_wait).
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{REPO}" 7 "{SHA}" ""; echo "reason=${{PR_FINAL_CI_REASON}}"'
+	result, _ = fake_gh(script, fixtures, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+	assert "reason=fork_head" in result.stdout, result.stdout
+
+
+def test_unsafe_caller_ref_names_the_detail(fake_gh) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, ref="a/../b")
+	assert "outcome=dispatch_failed reason=head_ref_unavailable detail=caller_ref_invalid" in result.stdout
+	assert _dispatches(calls) == []
+
+
+JUDGE_FINAL_CI_DESC = "Review-blocked judge decided merge; waiting for final CI"
+
+
+def test_sweep_ensures_final_ci_for_a_judge_final_ci_wait_head(fake_gh, tmp_path: Path) -> None:
+	shas = {n: f"{n:040x}" for n in range(1, 5)}
+	snapshot = [
+		# Judge decided merge and waits for final CI: ensured.
+		{"number": 1, "head_ref": "ai/issue-1", "head_sha": shas[1], "head_gate_state": "absent",
+			"judge_merge_pending_state": "success", "judge_merge_pending_reason": "final_ci"},
+		# A lease-wait mark alone does not make the head approved here.
+		{"number": 2, "head_ref": "ai/issue-2", "head_sha": shas[2], "head_gate_state": "pending",
+			"judge_merge_pending_state": "success", "judge_merge_pending_reason": "lease"},
+		# Unknown gate: the one status read sees the judge's final-CI mark.
+		{"number": 3, "head_ref": "ai/issue-3", "head_sha": shas[3]},
+		# Unknown gate, the mark says lease: not success.
+		{"number": 4, "head_ref": "ai/issue-4", "head_sha": shas[4]},
+	]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/commits/{shas[3]}/status": {"body": {"statuses": [
+			{"context": "ai-review/head-gate", "state": "pending"},
+			{"context": "ai-review/judge-merge-pending", "state": "success", "description": JUDGE_FINAL_CI_DESC}]}},
+		f"repos/{REPO}/commits/{shas[4]}/status": {"body": {"statuses": [
+			{"context": "ai-review/judge-merge-pending", "state": "success",
+				"description": "Review-blocked judge decided merge; waiting for the merge lease"}]}},
+		"/actions/workflows/ci.yml/runs?head_sha=": {"body": {"workflow_runs": []}},
+	}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, {"PR_FINAL_CI_WIRING_SKIP": "true"})
+	out = result.stdout + result.stderr
+	assert "candidates=4 checked=3 gate_not_success=2 ensured=2" in result.stdout, out
+	assert sorted(d[d.index("-f") + 1] for d in _dispatches(calls)) == ["pr_number=1", "pr_number=3"]
+
+
+def test_sweep_retries_a_wiring_behind_hold_on_the_next_tick(fake_gh, tmp_path: Path) -> None:
+	helpers = tmp_path / "helpers"
+	helpers.mkdir()
+	(helpers / "gh_helpers.sh").write_text(f'source "{SCRIPTS}/gh_helpers.sh"\n', encoding="utf-8")
+	(helpers / "pr_checks_lib.sh").write_text(
+		f'source "{SCRIPTS}/pr_checks_lib.sh"\n'
+		'_pr_final_ci_wiring_enabled() { return 0; }\n'
+		'_pr_final_ci_wiring_behind_update() { echo "WIRING_STUB pr=$1 head=$2"; PR_FINAL_CI_WIRING_OUTCOME=held; return 0; }\n',
+		encoding="utf-8")
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "absent",
+		"judge_merge_pending_state": "success", "judge_merge_pending_reason": "final_ci"}]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}},
+		"/actions/workflows/ci.yml/runs?head_sha=": {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/1": {"body": {"base": {"ref": "main"}, "head": {"ref": "ai/issue-1", "repo": {"full_name": REPO}}}},
+	}
+	env = {"FINAL_CI_SWEEP_HELPERS_DIR": str(helpers), "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}
+	for _ in range(2):
+		result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, env)
+		out = result.stdout + result.stderr
+		assert f"WIRING_STUB pr=1 head={SHA}" in result.stdout, out
+		assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=deferred reason=ci_wiring_behind" in result.stdout, out
+		assert _dispatches(calls) == []

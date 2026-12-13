@@ -513,7 +513,7 @@ for attempt in $(seq 1 "${max_attempts}"); do
       fi
     done < "${ALLOW_LIST_FILE}"
     echo
-    if [ -s "${REPAIR_SEMBLE_QUERY_FILE}" ] && declare -F semble_query_block >/dev/null 2>&1; then
+    if [ -s "${REPAIR_SEMBLE_QUERY_FILE}" ] && declare -F semble_query_block >/dev/null 2>&1 && { ! declare -F semble_should_query >/dev/null 2>&1 || semble_should_query; }; then
       SEMBLE_STATIC_CONTEXT_FILE=./pre_assembled_static.txt semble_query_block "$(cat "${REPAIR_SEMBLE_QUERY_FILE}")" 6 "Implement Repair Context" || true
     fi
   } > "${REPAIR_PROMPT_FILE}"

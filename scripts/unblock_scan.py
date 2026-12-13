@@ -7,6 +7,7 @@ the candidates and hands them to this script, which decides offline:
 
   select --search-file PATH --details-file PATH --runs-file PATH
          [--failed-projects-file PATH] [--parked-items-file PATH]
+         [--watchdog-items-file PATH]
          --trusted-login LOGIN --now ISO8601
          [--min-blocked-minutes 30] [--marker-hours 6]
          [--inflight-minutes 60] [--escalated-recheck-hours 24] [--max 5]
@@ -32,6 +33,13 @@ Inputs:
   --parked-items-file     JSON array of item numbers the needs-human digest
                           lists this tick (`items` of
                           `operator_step_issue.py needs-human prune`).
+  --watchdog-items-file   JSON array of `{"number", "kind": "issue"|"pr",
+                          "since"}` the pipeline watchdog routed this tick
+                          (#10796, scripts/pipeline_watchdog.py). They pass the
+                          `no_block_label` gate (the judge substitutes the
+                          `watchdog-stall` stop from its trusted routing
+                          marker); every other gate is unchanged, and they are
+                          never judged as a project.
 
 An item whose title matches the E2E test-title pattern (`[E2E Smoke Test`,
 `[E2E Orchestrate Smoke`, `[E2E Clarify Negative Test`, case-insensitive; the
@@ -81,6 +89,16 @@ turns it off. A failed project the search did not return (its block label
 was released) carries no labels here; it gets `ai:security-audit` back when
 its fetched body carries `<!-- ai:security-audit-tracker:v1 -->` on its own
 line, so it is still skipped, and otherwise keeps the project path.
+An issue (not a pull request, not a failed project) that carries
+`ai:waiting-on-dependency` and whose newest trusted wait is a pending heal
+`already-fixed` release wait (orchestrate_lib.heal_release_wait_pending_marker
+on the fetched comment window, with the scan's --now; issue #11007) is skipped
+as `heal_release_wait`, unless heal_release_wait_relabel_plan's label rule says
+the item moved to another phase. The window carries no author association, so
+any later `/approved`, `/answer` or `/reclarify` from another login counts as a
+hand-off here and the item is dispatched; the judge then re-checks with the real
+associations. A wait older than DEPENDENCY_WAIT_ESCALATE_DAYS (default 7) is
+judged as before. If orchestrate_lib.py cannot be loaded the skip is off.
 An item is picked when all hold:
   - it has been blocked for at least --min-blocked-minutes (the newest
     `labeled` event of a block label it still carries; for a failed project
@@ -120,6 +138,32 @@ _LEDGER_SPEC = importlib.util.spec_from_file_location("unblock_ledger", Path(__f
 unblock_ledger = importlib.util.module_from_spec(_LEDGER_SPEC)
 sys.modules.setdefault("unblock_ledger", unblock_ledger)
 _LEDGER_SPEC.loader.exec_module(unblock_ledger)
+
+
+# Issue #11007: the heal release wait helpers, loaded from this script's own
+# directory only. A failed load disables the `heal_release_wait` skip (the
+# judge still decides), so it never blocks the scan.
+_ORCH_LIB_STATE: dict = {"loaded": False, "lib": None}
+
+
+def _heal_wait_lib() -> object:
+	if not _ORCH_LIB_STATE["loaded"]:
+		_ORCH_LIB_STATE["loaded"] = True
+		name = "_unblock_scan_heal_wait_lib"
+		try:
+			_ORCH_LIB_SPEC = importlib.util.spec_from_file_location(name, Path(__file__).with_name("orchestrate_lib.py"))
+			if _ORCH_LIB_SPEC is None or _ORCH_LIB_SPEC.loader is None:
+				return None
+			module = importlib.util.module_from_spec(_ORCH_LIB_SPEC)
+			sys.modules[name] = module
+			_ORCH_LIB_SPEC.loader.exec_module(module)
+			if callable(getattr(module, "heal_release_wait_pending_marker", None)) \
+					and callable(getattr(module, "heal_release_wait_relabel_plan", None)):
+				_ORCH_LIB_STATE["lib"] = module
+		except Exception:
+			sys.modules.pop(name, None)
+			_ORCH_LIB_STATE["lib"] = None
+	return _ORCH_LIB_STATE["lib"]
 
 
 # Issue #9473: wedged-queued run filter. A queued run older than
@@ -173,6 +217,7 @@ CLOSED_LABEL = "ai:unblock-closed"
 MARKER_PREFIXES = ("<!-- ai:unblock:v1 ", "<!-- ai:unblock-wait:v1 ")
 STATE_PREFIX = "<!-- ORCHESTRATOR_STATE_V"
 NEEDS_HUMAN_LABEL = "ai:needs-human"
+HEAL_WAIT_LABEL = "ai:waiting-on-dependency"
 SECURITY_AUDIT_TRACKER_MARKER_RE = re.compile(r"^[ \t]*<!-- ai:security-audit-tracker:v1 -->[ \t]*\r?$", re.M)
 VERDICT_PREFIX = "<!-- ai:unblock:v1 "
 VERDICT_RE = re.compile(r" verdict=([a-z_]+) ")
@@ -385,6 +430,34 @@ def _terminal_unchanged(info: dict, labels: set[str], number: int, trusted_login
 	return not _has_new_evidence(info.get("comments"), trusted_login, closed_at)
 
 
+def _heal_release_wait_pending(info: dict, labels: set[str], trusted_login: str, now: dt.datetime) -> bool:
+	"""A pending heal release wait the judge would skip (issue #11007; see the module docstring)."""
+	if HEAL_WAIT_LABEL not in labels:
+		return False
+	lib = _heal_wait_lib()
+	if lib is None:
+		return False
+	comments = []
+	for comment in info.get("comments") or []:
+		if not isinstance(comment, dict):
+			continue
+		login = str(comment.get("login") or "")
+		comments.append({
+			"user": {"login": login},
+			"body": comment.get("body"),
+			# Unknown association: count every other login as a possible hand-off.
+			"author_association": "" if login == trusted_login else "COLLABORATOR",
+		})
+	try:
+		marker = lib.heal_release_wait_pending_marker(comments, trusted_login, now)
+		if marker is None:
+			return False
+		decision, _strip = lib.heal_release_wait_relabel_plan([], trusted_login, marker, sorted(labels))
+	except Exception:
+		return False
+	return decision != "released"
+
+
 def _last_run_times(runs: object) -> dict[int, dt.datetime]:
 	"""Newest start time of a judge run per item (cancelled and skipped runs never judged it)."""
 	newest: dict[int, dt.datetime] = {}
@@ -421,6 +494,20 @@ def _busy_items(runs: object, now: dt.datetime, inflight: dt.timedelta) -> set[i
 	return busy
 
 
+def _watchdog_entries(watchdog_items: object) -> dict[int, tuple[str, str]]:
+	"""The valid `{number, kind, since}` entries of --watchdog-items-file, by number (#10796)."""
+	entries: dict[int, tuple[str, str]] = {}
+	for entry in watchdog_items if isinstance(watchdog_items, list) else []:
+		if not isinstance(entry, dict) or not re.fullmatch(r"[1-9][0-9]{0,9}", str(entry.get("number", ""))):
+			continue
+		kind = entry.get("kind")
+		since = entry.get("since")
+		if kind not in ("issue", "pr") or _time(since) is None:
+			continue
+		entries.setdefault(int(str(entry["number"])), (kind, str(since)))
+	return entries
+
+
 def select(
 	search: object,
 	details: object,
@@ -434,7 +521,9 @@ def select(
 	limit: int,
 	parked_items: object = None,
 	escalated_recheck: dt.timedelta = dt.timedelta(hours=24),
+	watchdog_items: object = None,
 ) -> dict:
+	watchdog = _watchdog_entries(watchdog_items)
 	parked_set = {int(n) for n in parked_items if str(n).isdigit()} if isinstance(parked_items, list) else None
 	block_labels = set(unblock_ledger.BLOCK_LABELS)
 	details = details if isinstance(details, dict) else {}
@@ -464,6 +553,12 @@ def select(
 			return [TRACKING_LABEL, SECURITY_AUDIT_LABEL]
 		return [TRACKING_LABEL]
 	items += [{"number": number, "labels": _rebuilt_labels(number), "updated_at": ""} for number in sorted(failed - known)]
+	# #10796: a watchdog-routed item the search did not return (it carries no
+	# block label): an issue or PR by the file's kind, aged from its `since`.
+	items += [
+		{"number": number, "labels": [], "pull_request": watchdog[number][0] == "pr", "updated_at": watchdog[number][1]}
+		for number in sorted(set(watchdog) - known - failed)
+	]
 	for item in items:
 		if not str(item.get("number", "")).isdigit():
 			continue
@@ -487,7 +582,7 @@ def select(
 			skip("closed_by_judge")
 			continue
 		carried = labels & block_labels
-		if not carried and number not in failed:
+		if not carried and number not in failed and number not in watchdog:
 			skip("no_block_label")
 			continue
 		if number in busy:
@@ -529,6 +624,12 @@ def select(
 				and not item.get("pull_request") and number not in failed
 				and _terminal_unchanged(info, labels, number, trusted_login)):
 			skip("terminal_unchanged")
+			continue
+		# Issue #11007: the judge skips a pending heal release wait and writes
+		# no marker, so the scan holds it too instead of re-dispatching it.
+		if (not item.get("pull_request") and number not in failed
+				and _heal_release_wait_pending(info, labels, trusted_login, now)):
+			skip("heal_release_wait")
 			continue
 		marker = _latest_marker(info.get("comments"), trusted_login)
 		if marker and now - marker < marker_age:
@@ -575,6 +676,7 @@ def build_parser() -> argparse.ArgumentParser:
 	cmd.add_argument("--runs-file", required=True)
 	cmd.add_argument("--failed-projects-file")
 	cmd.add_argument("--parked-items-file")
+	cmd.add_argument("--watchdog-items-file")
 	cmd.add_argument("--trusted-login", required=True)
 	cmd.add_argument("--now", required=True)
 	cmd.add_argument("--min-blocked-minutes", type=int, default=30)
@@ -614,6 +716,7 @@ def run(argv: list[str] | None = None) -> dict:
 		args.max,
 		_read_json(args.parked_items_file, "--parked-items-file", None),
 		dt.timedelta(hours=args.escalated_recheck_hours),
+		_read_json(args.watchdog_items_file, "--watchdog-items-file", None),
 	)
 
 

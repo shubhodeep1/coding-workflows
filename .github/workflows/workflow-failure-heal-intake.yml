@@ -86,6 +86,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
   # Signed job-token comments (run-volume plan item 15, D16; see
@@ -469,6 +471,11 @@ jobs:
             echo "GH_PAT_BUDGET phase=end workflow=workflow-failure-heal-intake job=intake remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
           fi
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
+
   recovery-candidates:
     # Heal-scope recovery scan, step 1 (#7333): count the candidates without
     # holding the shared intake lock. The count also includes the reports the
@@ -765,6 +772,11 @@ jobs:
             counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
             echo "GH_PAT_BUDGET phase=end workflow=workflow-failure-heal-intake job=recovery-scan remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
           fi
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   heal-verify:
     # Post-merge heal verification (P7, Refs #8434): on the hourly schedule,

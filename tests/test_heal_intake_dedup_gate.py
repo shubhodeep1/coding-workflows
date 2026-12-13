@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -535,3 +536,190 @@ def test_hold_with_the_report_queue_off_creates_with_zero_hour_note() -> None:
 	assert "decision=create outcome=hold_not_replayable target=none reason=queue_disabled" in result.stdout
 	assert state["issues_created"][0]["body"].endswith("\n- **Duplicate gate:** unavailable for 0h; opened unchecked.\n")
 	assert not _posted(state, QUEUE_COMMENTS)
+
+
+# --- run-id search: open issues of any label that name the failed run (#10928) ---
+
+
+def _search_hit(number: int, title: str, body: str = "", *, state: str = "open", pull_request: bool = False) -> dict:
+	"""A search/issues item as the intake's --jq projection shapes it (the stub applies no projection)."""
+	return {"number": number, "title": title, "state": state, "state_reason": None, "created_at": "2026-12-08T04:50:00Z",
+		"closed_at": None, "body": body, "pull_request": pull_request}
+
+
+def _heal_entry(number: int, created_at: str, *, title: str | None = None, state: str = "open") -> dict:
+	return {"number": number, "title": title or f"Workflow heal: issue {number}", "state": state,
+		"state_reason": "completed" if state == "closed" else None, "body": "", "created_at": created_at,
+		"closed_at": "2026-12-01T00:00:00Z" if state == "closed" else None, "html_url": f"https://github.com/{SELF_REPO}/issues/{number}", "pull_request": False}
+
+
+def _existing(calls: list[dict]) -> list[dict]:
+	assert len(calls) == 1, calls
+	return calls[0]["candidates"][0]["existing_issues"]
+
+
+def _run_id_query(run_id: str) -> str:
+	return f'repo:{SELF_REPO} in:title,body is:issue is:open "{run_id}"'
+
+
+def test_run_id_search_adds_open_non_heal_issue_first() -> None:
+	hit = _search_hit(910, "Release gate run 500 failed: missing Claude credential", "See https://github.com/x/y/actions/runs/500")
+	state = _autofix_state(heal_issues=[_heal_entry(901, "2026-12-01T00:00:00Z")], run_id_search={SELF_REPO: [hit]})
+	result, state, calls = _run(_autofix_payload(), state, {"decision": "create"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	existing = _existing(calls)
+	assert [entry["number"] for entry in existing] == [910, 901]
+	assert existing[0] == {"number": 910, "title": hit["title"], "state": "open", "state_reason": None, "created_at": hit["created_at"],
+		"closed_at": None, "pull_request": False, "source": "run_id_search"}
+	assert "source" not in existing[1] and "body" not in existing[0]
+	assert [query for query in state["searches"] if " is:open " in query] == [_run_id_query("500")]
+	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=added runs=1 matches=1" in result.stdout
+
+
+def test_run_id_search_failure_leaves_candidate_unchanged() -> None:
+	heal_issues = [_heal_entry(901, "2026-12-01T00:00:00Z"), _heal_entry(902, "2026-12-02T00:00:00Z")]
+	baseline, _, baseline_calls = _run(_autofix_payload(), _autofix_state(heal_issues=heal_issues), {"decision": "create"})
+	assert baseline.returncode == 0, baseline.stdout + baseline.stderr
+	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=none runs=1 matches=0" in baseline.stdout
+	hit = _search_hit(910, "run 500 failed")
+	state = _autofix_state(heal_issues=heal_issues, run_id_search={SELF_REPO: [hit]}, run_id_search_fail=True)
+	result, state, calls = _run(_autofix_payload(), state, {"decision": "create"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _existing(calls) == _existing(baseline_calls)
+	assert [entry["number"] for entry in _existing(calls)] == [902, 901]
+	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=failed run=500" in result.stdout
+	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=failed runs=1 matches=0" in result.stdout
+	# The gate still ran and its decision was used.
+	assert len(state["issues_created"]) == 1
+	assert "decision=create outcome=ok" in result.stdout
+
+
+def test_run_id_search_respects_candidate_byte_cap() -> None:
+	heal_issues = [_heal_entry(1000 + index, f"2026-11-{index + 1:02d}T00:00:00Z", title="Workflow heal: " + "x" * 900, state="closed")
+		for index in range(28)]
+	hits = [_search_hit(2000 + index, f"Run 500 failed again ({index}) " + "y" * 150) for index in range(10)]
+	state = _autofix_state(heal_issues=heal_issues, run_id_search={SELF_REPO: hits})
+	result, state, calls = _run(_autofix_payload(), state, {"decision": "create"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	candidate = calls[0]["candidates"][0]
+	assert len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) <= 30000
+	numbers = [entry["number"] for entry in candidate["existing_issues"]]
+	assert numbers[:10] == [2000 + index for index in range(10)]
+	kept_heal = numbers[10:]
+	# Some heal issues were dropped, and the ones dropped are the oldest.
+	assert 0 < len(kept_heal) < 28
+	assert kept_heal == [1027 - index for index in range(len(kept_heal))]
+	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=added runs=1 matches=10" in result.stdout
+
+
+def test_run_id_search_drops_comment_only_and_source_issue_matches() -> None:
+	hits = [
+		_search_hit(911, "Unrelated title", "The run id only appears in a comment."),
+		_search_hit(4174, "Review of run 500"),
+		_search_hit(912, "Closed report for run 500", state="closed"),
+		_search_hit(913, "Run 15001 failed", "id 5000 and 1500"),
+		_search_hit(914, "PR for run 500", pull_request=True),
+		_search_hit(915, "Gate failure", "Failed run_id=500."),
+		_search_hit(915, "Gate failure (repeat)", "run 500"),
+	]
+	state = _autofix_state(heal_issues=[_heal_entry(915, "2026-12-01T00:00:00Z")], run_id_search={SELF_REPO: hits})
+	result, state, calls = _run(_autofix_payload(), state, {"decision": "create"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	existing = _existing(calls)
+	# #915 is both a match and a heal issue: listed once, as the match.
+	assert [(entry["number"], entry.get("source")) for entry in existing] == [(915, "run_id_search")]
+	assert existing[0]["title"] == "Gate failure"
+	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=added runs=1 matches=1" in result.stdout
+
+
+RELEASE_WORKFLOW_TREE = {
+	".github/workflows/test-and-mark-stable.yml": "name: Test & Mark Stable Release\non: workflow_dispatch\njobs: {}\n",
+	".github/workflows/promote-main-to-stable.yml": "name: Promote main to stable\non: workflow_dispatch\njobs: {}\n",
+}
+
+
+def _release_origin(root: Path) -> tuple[Callable[[Path, Path], None], str]:
+	"""A source repository holding the release workflows, so the heal scope resolves at its SHA."""
+	origin = root / "origin"
+	origin.mkdir(parents=True)
+	def git(cwd: Path, *args: str) -> str:
+		return subprocess.run(["git", *args], cwd=cwd, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+	git(origin, "init", "-q", "-b", "main")
+	git(origin, "config", "user.name", "test")
+	git(origin, "config", "user.email", "test@example.invalid")
+	for path, text in RELEASE_WORKFLOW_TREE.items():
+		(origin / path).parent.mkdir(parents=True, exist_ok=True)
+		(origin / path).write_text(text, encoding="utf-8")
+	git(origin, "add", "-A")
+	git(origin, "commit", "-qm", "release workflows")
+	sha = git(origin, "rev-parse", "HEAD")
+
+	def setup(tmp: Path, work: Path) -> None:
+		git(work, "init", "-q", "-b", "main")
+		git(work, "remote", "add", "origin", str(origin))
+		git(work, "fetch", "-q", "origin")
+	return setup, sha
+
+
+def _release_run_payload(run_id: int, name: str, sha: str) -> dict:
+	return base.heal.build_workflow_run_payload(
+		repo=SELF_REPO,
+		workflow_run={"id": run_id, "name": name, "conclusion": "failure", "head_sha": sha, "head_branch": "main",
+			"html_url": f"https://github.com/{SELF_REPO}/actions/runs/{run_id}", "display_title": name},
+	)
+
+
+def _release_run_detail(run_id: int, path: str, sha: str) -> dict:
+	return {"id": run_id, "repository": {"full_name": SELF_REPO}, "head_repository": {"full_name": SELF_REPO}, "head_sha": sha,
+		"html_url": f"https://github.com/{SELF_REPO}/actions/runs/{run_id}", "name": "run", "status": "completed", "conclusion": "failure",
+		"path": path, "pull_requests": [], "created_at": "2026-12-08T04:00:00Z", "updated_at": "2026-12-08T04:40:00Z"}
+
+
+def test_run_id_search_replay_47966939488_lists_10910(tmp_path: Path) -> None:
+	# 2026-12-08: #10910 (ai:engine-claude) named gate run 47966939488 but was
+	# not in the candidate, so the intake filed #10922 and #10923 for the run.
+	run_id = "47966939488"
+	setup, sha = _release_origin(tmp_path)
+	gate_log = "2026-12-08T04:41:12.7531832Z ##[error]Claude credential missing: CLAUDE_CODE_OAUTH_TOKEN is empty\n"
+	issue_10910 = _search_hit(10910, "Stable gate fails: Claude credential missing",
+		f"Gate run https://github.com/{SELF_REPO}/actions/runs/{run_id} failed in e2e-smoke-test.")
+	state = base._intake_state(
+		jobs={run_id: [{"id": 9001, "name": "e2e-smoke-test", "workflow_name": "Test & Mark Stable Release", "conclusion": "failure",
+			"steps": [{"name": "Phase 4b: Verify editor restored canary (pytest + retry)", "conclusion": "failure"}]}]},
+		job_logs={"9001": gate_log},
+		run_details={run_id: _release_run_detail(int(run_id), ".github/workflows/test-and-mark-stable.yml", sha)},
+		run_id_search={SELF_REPO: [issue_10910]},
+	)
+	result, state, calls = _run(_release_run_payload(int(run_id), "Test & Mark Stable Release", sha), state, {"decision": "create"}, setup=setup)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert 10910 in [entry["number"] for entry in _existing(calls)]
+	assert _existing(calls)[0]["source"] == "run_id_search"
+	assert _run_id_query(run_id) in state["searches"]
+	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=added runs=1 matches=1" in result.stdout
+
+
+def test_run_id_search_adds_linked_release_gate_run(tmp_path: Path) -> None:
+	gate_run = 640
+	setup, sha = _release_origin(tmp_path)
+	parent_log = (
+		"2026-12-08T04:00:00.000Z ##[group]Run promote cycle\n"
+		f"2026-12-08T04:00:01.000Z Watching run https://github.com/{SELF_REPO}/actions/runs/{gate_run}\n"
+		f"2026-12-08T04:00:02.000Z ::error::Release gate failed (watched runs: https://github.com/{SELF_REPO}/actions/runs/{gate_run})\n"
+		"2026-12-08T04:00:03.000Z ##[error]Process completed with exit code 1.\n"
+	)
+	state = base._intake_state(
+		run_details={"500": _release_run_detail(500, ".github/workflows/promote-main-to-stable.yml", sha),
+			str(gate_run): _release_run_detail(gate_run, ".github/workflows/test-and-mark-stable.yml@refs/heads/main", sha)},
+		jobs={"500": [{"id": 9001, "name": "cycle", "workflow_name": "Promote main to stable", "conclusion": "failure",
+				"steps": [{"name": "Run the promote cycle", "conclusion": "failure"}]}],
+			str(gate_run): [{"id": 7700, "name": "e2e-smoke-test", "status": "completed", "conclusion": "failure",
+				"steps": [{"name": "Phase 4b", "status": "completed", "conclusion": "failure",
+					"started_at": "2026-12-08T04:01:00Z", "completed_at": "2026-12-08T04:30:00Z"}]}]},
+		job_logs={"9001": parent_log, "7700": "2026-12-08T04:01:10.0000000Z boom\n"},
+		run_id_search={SELF_REPO: [_search_hit(10910, f"Stable gate run {gate_run} failed")]},
+	)
+	result, state, calls = _run(_release_run_payload(500, "Promote main to stable", sha), state, {"decision": "create"}, setup=setup)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert [query for query in state["searches"] if " is:open " in query] == [_run_id_query("500"), _run_id_query(str(gate_run))]
+	assert [(entry["number"], entry.get("source")) for entry in _existing(calls)][:1] == [(10910, "run_id_search")]
+	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=added runs=2 matches=1" in result.stdout

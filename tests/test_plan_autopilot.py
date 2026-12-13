@@ -933,3 +933,649 @@ def test_archived_plan_must_be_classified_complete() -> None:
 def test_completed_blobs_lookup_failure_is_logged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
 	assert pa.completed_blobs_at_head(tmp_path / "not-a-repo") == {}
 	assert "identical-archive dedup disabled" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- auto-decide (issue #10848)
+
+PLAN_A = "docs/plans/a.md"
+AUTO_Q = "Q1: Which storage backend?\nA) Redis (RECOMMENDED)\nB) SQLite\n"
+AUTO_Q_HUMAN = AUTO_Q + (
+	"Q2: Reuse the shipped cache layer?\nA) Yes (RECOMMENDED)\nB) No\n"
+	"Q3: How much FUN to seed on range ladders?\nA) 26M FUN (RECOMMENDED)\nB) None\n"
+)
+
+
+def _decisions_state(questions: str, entry: dict[str, Any] | None = None, asked: str | None = None, human_only: list[str] | None = None, **collect: Any) -> dict[str, Any]:
+	item: dict[str, Any] = {"path": PLAN_A, "questions": questions}
+	if human_only is not None:
+		item["human_only"] = human_only
+	data = {
+		"decision_issues": {PLAN_A: entry or {"number": 3, "comments": 0}},
+		"collected_at": "2026-11-25T10:00:00Z",
+		"asked_questions": {PLAN_A: asked} if asked is not None else {},
+	}
+	data.update(collect)
+	return {"audit": {"result": _result(needs_decision=[item])}, "collect": data}
+
+
+def _auto_comment(questions: str, cid: int = 77, association: str = "OWNER") -> dict[str, Any]:
+	helper = pa._auto_decisions_module()
+	parsed = helper.parse_questions(pa.decision_questions(pa.decision_body(PLAN_A, questions)))
+	human = pa._human_only_set(parsed, [])
+	decided = [d for d in parsed["decisions"] if d["qid"] not in human]
+	body = helper.render([], {"decisions": decided}, pa.AUTO_DECIDE_SOURCE, intro=pa._auto_intro([]))["body"]
+	return {"id": cid, "author_association": association, "user": {"login": "pat-owner"}, "body": body, "created_at": "2026-11-25T11:00:00Z"}
+
+
+def _collect_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, questions: str, comments: list[dict[str, Any]]) -> dict[str, Any]:
+	issue_body = pa.decision_body(PLAN_A, questions)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": len(comments), "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": comments, "GET repos/o/r/issues": listing}))
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": -1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 77}}}
+	return pa.run_collect("o/r", _workdir(tmp_path), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+
+
+def test_auto_decide_posts_recommended_once_and_updates_in_place(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q))["decision_issues"][PLAN_A]
+	posts = [b for m, p, b in fake.calls if m == "POST" and p == "repos/o/r/issues/3/comments"]
+	assert len(posts) == 1
+	comment = posts[0]["body"]
+	assert comment.startswith("<!-- ai:auto-decisions:v1 -->\n")
+	assert "- **AD-1** (plan-autopilot, Q1) Which storage backend? → **A**" in comment
+	assert "STANDALONE_AUTO_DECIDE_ENABLED" not in comment and "Waiting for you: none." in comment
+	issue_body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/3")
+	assert "Auto-decided: Q1." in issue_body and "Waiting for you: none." in issue_body
+	assert pa.decision_questions(issue_body) == pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	assert entry["auto_comment_id"] == 77 and entry["comments"] == -1 and entry["auto_decided"] == 1 and entry["human_only_open"] == []
+	assert "PLAN_AUTOPILOT_AUTO_DECIDE plan=docs/plans/a.md issue=3 decided=1 human_only=0 outcome=posted" in capsys.readouterr().out
+	# Re-run with the stored state and the same questions: no comment write.
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	asked = pa.decision_questions(issue_body)
+	again = pa.run_decisions("o/r", _decisions_state(AUTO_Q, dict(entry, comments=2), asked))["decision_issues"][PLAN_A]
+	assert not any("comments" in p for _m, p, _b in fake.calls)
+	assert again["auto_comment_id"] == 77 and again["comments"] == 2
+	assert "outcome=skipped" in capsys.readouterr().out
+	# Changed questions: the one comment is edited in place.
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	changed = AUTO_Q.replace("Which storage backend?", "Which cache backend?")
+	pa.run_decisions("o/r", _decisions_state(changed, dict(entry, comments=2), asked))
+	edits = [b for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/comments/77"]
+	assert len(edits) == 1 and "Which cache backend?" in edits[0]["body"]
+	assert not any(m == "POST" and p.endswith("/comments") for m, p, _b in fake.calls)
+	assert "outcome=updated" in capsys.readouterr().out
+
+
+def test_auto_decide_leaves_human_only_question_waiting(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 78}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	# Q2 is tagged by the model; Q3 (seeding funds on ladders) is caught by the guard.
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, human_only=["Q2"]))["decision_issues"][PLAN_A]
+	comment = next(b["body"] for m, p, b in fake.calls if m == "POST" and p == "repos/o/r/issues/3/comments")
+	assert "(plan-autopilot, Q1)" in comment and "(plan-autopilot, Q2)" not in comment and "(plan-autopilot, Q3)" not in comment
+	assert "Waiting for you: Q2, Q3." in comment
+	issue_body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/3")
+	assert "Waiting for you: Q2, Q3 (funds" in issue_body
+	assert entry["human_only_open"] == ["Q2", "Q3"] and entry["auto_decided"] == 1
+	assert "decided=1 human_only=2 outcome=posted" in capsys.readouterr().out
+	# Held partial answers keep their earlier window while the same questions wait.
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	held = dict(entry, asked_at="2026-11-20T00:00:00Z", member_qids=["Q2"])
+	kept = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, held, pa.decision_questions(issue_body), human_only=["Q2"], held=[PLAN_A]))["decision_issues"][PLAN_A]
+	assert kept["asked_at"] == "2026-11-20T00:00:00Z" and kept["human_only_open"] == ["Q3"]
+	# The report lists the auto-decided count and the open human-only questions.
+	report = pa.render_report({"gate": {}, "decisions": {"decision_issues": {PLAN_A: kept}}}, "no_change", "x", {}, NOW)
+	assert "- `docs/plans/a.md` — #3 — auto-decided: 1; waiting for you: Q3" in report
+
+
+def test_fully_auto_decided_plan_is_applied_and_closed_next_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	out = _collect_with(monkeypatch, tmp_path / "one", AUTO_Q, [_auto_comment(AUTO_Q)])
+	assert out["answers"] == [PLAN_A] and out["held"] == []
+	text = out["input"]["decision_answers"][PLAN_A]
+	assert text.startswith(pa.AUTO_DECIDE_HEADER) and "Q1: A" in text
+	assert "Which storage backend?" in out["input"]["decision_questions"][PLAN_A]
+	assert out["decision_issues"][PLAN_A]["auto_comment_id"] == 77
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	state = {
+		"audit": {"result": _result(applied_decisions=[{"path": PLAN_A, "issue": 3}])},
+		"collect": out,
+		"apply": {"pr_number": "12"},
+	}
+	assert pa.run_decisions("o/r", state)["closed"] == [3]
+	assert ("PATCH", "repos/o/r/issues/3", {"state": "closed", "state_reason": "completed"}) in fake.calls
+	# While a human-only question is open, nothing is forwarded.
+	waiting = _collect_with(monkeypatch, tmp_path / "two", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN)])
+	assert waiting["answers"] == [] and waiting["held"] == [PLAN_A] and PLAN_A not in waiting["input"]["decision_answers"]
+	# A member answering the waiting questions completes it.
+	member = {"author_association": "MEMBER", "body": "Q2: B\nQ3: B", "created_at": "2026-11-25T12:00:00Z"}
+	done = _collect_with(monkeypatch, tmp_path / "three", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert done["answers"] == [PLAN_A] and "Q1: A" in done["input"]["decision_answers"][PLAN_A] and "Q3: B" in done["input"]["decision_answers"][PLAN_A]
+
+
+def test_member_comment_overrides_auto_decision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	comments = [
+		_auto_comment(AUTO_Q),
+		{"author_association": "MEMBER", "body": "Q1: B", "created_at": "2026-11-25T12:00:00Z"},
+		{"author_association": "NONE", "body": "Q1: C", "created_at": "2026-11-25T12:00:00Z"},
+	]
+	out = _collect_with(monkeypatch, tmp_path, AUTO_Q, comments)
+	text = out["input"]["decision_answers"][PLAN_A]
+	assert "Q1: B" in text and "Q1: A" not in text and "Q1: C" not in text
+	assert out["decision_issues"][PLAN_A]["member_qids"] == ["Q1"]
+	# An untrusted copy of the auto-decisions comment is never an answer.
+	forged = _collect_with(monkeypatch, tmp_path / "forged", AUTO_Q, [_auto_comment(AUTO_Q, association="NONE")])
+	assert forged["answers"] == []
+	# A stale comment for older questions is ignored.
+	stale = _collect_with(monkeypatch, tmp_path / "stale", AUTO_Q.replace("storage", "cache"), [_auto_comment(AUTO_Q)])
+	assert stale["answers"] == []
+
+
+def test_result_schema_human_only_and_recommended_rules() -> None:
+	def item(**fields: Any) -> dict[str, Any]:
+		return _result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q_HUMAN, **fields}])
+
+	assert pa.validate_result(item()) == []
+	assert pa.validate_result(item(human_only=[])) == []
+	assert pa.validate_result(item(human_only=["Q2", "Q3"])) == []
+	assert any("human_only names unknown question Q9" in e for e in pa.validate_result(item(human_only=["Q9"])))
+	assert any("human_only must list Q-IDs" in e for e in pa.validate_result(item(human_only=["2"])))
+	assert any("human_only must list Q-IDs" in e for e in pa.validate_result(item(human_only=["Q2", "Q2"])))
+	assert pa.validate_result(item(human_only="Q2"))
+	assert pa.validate_result(item(other=1))
+	missing = _result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q + "Q2: Deadline?\nA) today\nB) tomorrow\n"}])
+	assert any("question Q2 has no (RECOMMENDED) option" in e for e in pa.validate_result(missing))
+	# Other result keys keep the exact field set.
+	assert pa.validate_result(_result(refreshed=[{"path": PLAN_A, "stale": "s", "changed": "c", "human_only": []}]))
+
+
+def test_auto_decide_switch_off_keeps_legacy_behaviour(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.setenv(pa.AUTO_DECIDE_ENV, "false")
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q))["decision_issues"][PLAN_A]
+	assert not any("comments" in p for _m, p, _b in fake.calls)
+	issue_body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/3")
+	assert issue_body == pa.decision_body(PLAN_A, AUTO_Q) and "Auto-decided" not in issue_body
+	assert "auto_comment_id" not in entry and "auto_decided" not in entry
+	assert "PLAN_AUTOPILOT_AUTO_DECIDE plan=docs/plans/a.md issue=3 decided=0 human_only=0 outcome=disabled" in capsys.readouterr().out
+	# Collect ignores the auto comment and forwards a partial member answer as today.
+	member = {"author_association": "MEMBER", "body": "Q2: B", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path, AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert out["answers"] == [PLAN_A] and out["input"]["decision_answers"][PLAN_A] == "Q2: B"
+	assert "auto_comment_id" not in out["decision_issues"][PLAN_A]
+
+
+def test_auto_decide_helper_missing_falls_back(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setitem(pa._AUTO_DECISIONS_CACHE, "module", None)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	pa.run_decisions("o/r", _decisions_state(AUTO_Q))
+	assert not any("comments" in p for _m, p, _b in fake.calls)
+	assert "outcome=skipped" in capsys.readouterr().out
+	# The schema type checks still run without the helper.
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": "Q1", "human_only": ["x"]}]))
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": "Q1"}])) == []
+
+
+def test_auto_decide_comment_edit_failure_posts_a_new_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	gone = pa.ReadError("PATCH repos/o/r/issues/comments/77: rc=1 gh: Not Found (HTTP 404)")
+	fake = FakeGh({"PATCH repos/o/r/issues/comments/77": gone, "POST repos/o/r/issues/3/comments": {"id": 90}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	stale = {"number": 3, "comments": 2, "auto_comment_id": 77, "auto_hash": "0" * 64}
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, stale))["decision_issues"][PLAN_A]
+	assert entry["auto_comment_id"] == 90 and entry["comments"] == -1
+
+
+def test_auto_decide_transient_edit_failure_fails_open_without_a_second_comment(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"PATCH repos/o/r/issues/comments/77": pa.ReadError("rc=1 gh: HTTP 502")})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	stale = {"number": 3, "comments": 2, "auto_comment_id": 77, "auto_hash": "0" * 64}
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, stale))["decision_issues"][PLAN_A]
+	assert not any(m == "POST" and p.endswith("/comments") for m, p, _b in fake.calls)
+	# The comment still exists: keep its id, clear the hash so the next run edits it again.
+	assert entry["auto_comment_id"] == 77 and entry["auto_hash"] == "" and entry["auto_decided"] == 0
+	# The issue body no longer points at picks that were not written.
+	bodies = [b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/3"]
+	assert bodies[-1] == pa.decision_body(PLAN_A, AUTO_Q)
+	assert "decided=0 human_only=0 outcome=skipped" in capsys.readouterr().out
+
+
+def test_auto_decide_post_failure_does_not_stop_the_decisions_step(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": pa.ReadError("rc=1 timeout")})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q))["decision_issues"][PLAN_A]
+	assert entry["auto_comment_id"] == 0 and entry["auto_hash"] == "" and entry["comments"] == -1
+
+
+def test_auto_decide_all_human_only_issue_names_the_waiting_questions(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 79}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, human_only=["Q1"]))["decision_issues"][PLAN_A]
+	comment = next(b["body"] for m, p, b in fake.calls if m == "POST" and p == "repos/o/r/issues/3/comments")
+	assert "(plan-autopilot, Q1)" not in comment and "Waiting for you: Q1." in comment
+	issue_body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/3")
+	assert "Auto-decided: none." in issue_body and "Waiting for you: Q1 (funds" in issue_body
+	assert entry["human_only_open"] == ["Q1"] and entry["auto_decided"] == 0
+
+
+def test_free_text_or_invalid_letters_never_answer_a_human_only_question(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	for index, text in enumerate(("I'll check the funding question tomorrow", "Q3: I'd rather wait", "Q1: B\nQ3: Z")):
+		member = {"author_association": "MEMBER", "body": text, "created_at": "2026-11-25T12:00:00Z"}
+		out = _collect_with(monkeypatch, tmp_path / str(index), AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+		assert out["answers"] == [] and out["held"] == [PLAN_A], text
+	# Without any auto pick, a partial member answer is held too.
+	member = {"author_association": "MEMBER", "body": "Q2: B", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "partial", AUTO_Q_HUMAN, [member])
+	assert out["answers"] == [] and out["held"] == [PLAN_A]
+
+
+def test_stale_auto_pick_for_changed_options_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	moved = "Q1: Which storage backend?\nA) Redis\nB) SQLite (RECOMMENDED)\n"
+	out = _collect_with(monkeypatch, tmp_path, moved, [_auto_comment(AUTO_Q)])
+	assert out["answers"] == [] and out["held"] == []
+
+
+def test_quiet_run_keeps_the_window_of_held_partial_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	body = pa.decision_body(PLAN_A, AUTO_Q_HUMAN)
+	entry = {"number": 3, "comments": 4, "asked_at": "2026-11-20T00:00:00Z", "member_qids": ["Q2"], "auto_comment_id": 78}
+	# Collect did not re-read the comments this run, so the plan is not in held.
+	kept = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, entry, pa.decision_questions(body), human_only=["Q2"]))["decision_issues"][PLAN_A]
+	assert kept["asked_at"] == "2026-11-20T00:00:00Z"
+
+
+def test_collect_drops_auto_cache_for_a_replaced_or_commentless_issue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	listing = [{"number": 4, "author_association": "OWNER", "comments": 0, "body": pa.decision_body(PLAN_A, AUTO_Q)}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues": listing}))
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": 2, "asked_at": "", "auto_comment_id": 77, "auto_hash": "x"}}}
+	out = pa.run_collect("o/r", _workdir(tmp_path / "a"), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert "auto_comment_id" not in out["decision_issues"][PLAN_A]
+	listing[0]["number"] = 3
+	out = pa.run_collect("o/r", _workdir(tmp_path / "b"), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert "auto_comment_id" not in out["decision_issues"][PLAN_A] and "auto_hash" not in out["decision_issues"][PLAN_A]
+
+
+def test_result_schema_rules_follow_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+	legacy = _result(needs_decision=[{"path": PLAN_A, "questions": "Q1: Deadline?\nA) today\nB) tomorrow\n"}])
+	double = _result(needs_decision=[{"path": PLAN_A, "questions": "Q1: Which?\nA) x (RECOMMENDED)\nB) y (RECOMMENDED)\n"}])
+	zero = _result(needs_decision=[{"path": PLAN_A, "questions": "Q0: Which?\nA) x (RECOMMENDED)\n"}])
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	assert pa.validate_result(legacy)
+	assert any("more than one (RECOMMENDED) option" in e for e in pa.validate_result(double))
+	assert any("question ID Q0" in e for e in pa.validate_result(zero))
+	monkeypatch.setenv(pa.AUTO_DECIDE_ENV, "false")
+	assert pa.validate_result(legacy) == [] and pa.validate_result(double) == []
+
+
+def test_guard_skips_plain_idioms_and_catches_money_terms() -> None:
+	for text in ("Run the steps in order to keep edge cases and the trade-off into account", "Which cache layer?"):
+		assert not pa.HUMAN_ONLY_GUARD_RE.search(text), text
+	for text in ("Place limit orders", "Set the price band", "Max slippage?", "Stake the tokens", "Which order size?"):
+		assert pa.HUMAN_ONLY_GUARD_RE.search(text), text
+
+
+def test_dispatch_skips_a_plan_waiting_for_a_person(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	rec = {"kind": "single", "plans": [PLAN_A], "rationale": "x"}
+	state = {
+		"audit": {"result": _result(recommendation=rec)},
+		"gate": {"wrapper": "ai-orchestrate.yml"},
+		"decisions": {"decision_issues": {PLAN_A: {"number": 3, "human_only_open": ["Q3"]}}},
+	}
+	out = pa.run_dispatch("o/r", _workdir(tmp_path), state)
+	assert out["skip_reason"] == "plan_decision_waiting" and fake.calls == []
+	state = {"audit": {"result": _result(recommendation=rec)}, "gate": {"wrapper": "ai-orchestrate.yml"}, "collect": {"held": [PLAN_A]}}
+	assert pa.run_dispatch("o/r", _workdir(tmp_path / "two"), state)["skip_reason"] == "plan_decision_waiting"
+
+
+# ---------------------------------------------------------------- auto-decide review fixes (issue #10848, round 2)
+
+def test_prose_after_a_question_id_is_not_an_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	for index, text in enumerate(("Q2: B\nQ3: A bit later please, still checking", "Q2: B\nQ3: a decision is still pending")):
+		member = {"author_association": "MEMBER", "body": text, "created_at": "2026-11-25T12:00:00Z"}
+		out = _collect_with(monkeypatch, tmp_path / str(index), AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+		assert out["answers"] == [] and out["held"] == [PLAN_A], text
+	for line in ("Q3: B", "Q3: **B**", "Q3: B.", "Q3: B - keep the seed for later", "Q3: B (no seeding yet)"):
+		assert pa.MEMBER_ANSWER_RE.search(line), line
+
+
+def test_collect_refuses_a_stale_pick_for_a_question_tagged_human_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	issue_body = pa.decision_body(PLAN_A, AUTO_Q)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q)], "GET repos/o/r/issues": listing}))
+	# A later audit tagged Q1 human-only, but the comment edit failed: the old AD-1 is still there.
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": -1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 77, "human_only_open": ["Q1"]}}}
+	out = pa.run_collect("o/r", _workdir(tmp_path), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert out["answers"] == [] and PLAN_A not in out["input"]["decision_answers"]
+
+
+def test_question_past_the_body_cut_keeps_the_plan_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	# Q2 lies wholly past the 4,000-character cut of the issue body.
+	questions = "Q1: Which cache?\nA) Redis (RECOMMENDED)\nB) None " + "z" * 4100 + "\nQ2: Reuse the shipped layer?\nA) Yes (RECOMMENDED)\nB) No\n"
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 80}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(questions))["decision_issues"][PLAN_A]
+	assert entry["auto_decided"] == 0 and entry["human_only_open"] == ["Q1", "Q2"]
+	# A member answering only the visible question does not complete the plan.
+	issue_body = pa.decision_body(PLAN_A, questions)
+	member = {"author_association": "MEMBER", "body": "Q1: A", "created_at": "2026-11-25T12:00:00Z"}
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 2, "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [member], "GET repos/o/r/issues": listing}))
+	prior = {"decision_issues": {PLAN_A: dict(entry, comments=-1, asked_at="2026-11-24T00:00:00Z")}}
+	out = pa.run_collect("o/r", _workdir(tmp_path), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert out["answers"] == [] and out["held"] == [PLAN_A]
+	assert out["decision_issues"][PLAN_A]["human_only_open"] == ["Q2"]
+
+
+def test_reasked_forwarded_answers_wait_for_a_member(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	prior = {"number": 3, "comments": 2, "asked_at": "2026-11-20T00:00:00Z", "auto_comment_id": 77, "auto_hash": "x", "member_qids": ["Q1"]}
+	state = _decisions_state(AUTO_Q, prior, asked, answers=[PLAN_A])
+	entry = pa.run_decisions("o/r", state)["decision_issues"][PLAN_A]
+	edits = [b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/comments/77"]
+	assert len(edits) == 1 and "(plan-autopilot, Q1)" not in edits[0] and "Waiting for you: Q1." in edits[0]
+	assert entry["human_only_open"] == ["Q1"] and entry["auto_refused"] is True and entry["comments"] == -1
+	# The rejected answer set's window is not kept.
+	assert entry["asked_at"] == "2026-11-25T10:00:00Z" and entry["member_qids"] == []
+	# The next run with the same questions keeps them waiting (no flip back to the picks).
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(AUTO_Q, dict(entry, comments=3), asked))["decision_issues"][PLAN_A]
+	assert again["human_only_open"] == ["Q1"] and again["auto_refused"] is True
+	assert not any("comments" in p for _m, p, _b in fake.calls)
+
+
+def test_collect_rediscovers_the_auto_comment_when_no_id_is_on_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	issue_body = pa.decision_body(PLAN_A, AUTO_Q)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": issue_body}]
+	fake = FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q)], "GET repos/o/r/issues": listing})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z"}}}
+	out = pa.run_collect("o/r", _workdir(tmp_path), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert out["decision_issues"][PLAN_A]["auto_comment_id"] == 77
+	assert any(p == "repos/o/r/issues/3/comments" or p.startswith("repos/o/r/issues/3/comments?") for _m, p, _b in fake.calls)
+
+
+def test_validated_picks_survive_the_forwarded_text_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	chatter = [{"author_association": "MEMBER", "body": "context " + "y" * 3990, "created_at": "2026-11-25T12:00:00Z"} for _ in range(2)]
+	member = {"author_association": "MEMBER", "body": "Q2: B\nQ3: B", "created_at": "2026-11-25T13:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path, AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), *chatter, member])
+	text = out["input"]["decision_answers"][PLAN_A]
+	assert out["answers"] == [PLAN_A] and "Member answers:\nQ2: B\nQ3: B" in text and "Q1: A" in text
+
+
+def test_legacy_inline_option_issue_keeps_the_legacy_answer_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	member = {"author_association": "OWNER", "body": "Q1: A", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path, "Q1: which? A) x B) y", [member])
+	assert out["answers"] == [PLAN_A] and out["held"] == [] and out["input"]["decision_answers"][PLAN_A] == "Q1: A"
+
+
+def test_duplicate_needs_decision_paths_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	dup = _result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q}, {"path": PLAN_A, "questions": AUTO_Q}])
+	assert "needs_decision: duplicate plan path" in pa.validate_result(dup)
+
+
+def test_apply_refuses_a_decision_applied_without_a_collected_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	state = {"audit": {"result": _result(applied_decisions=[{"path": PLAN_A, "issue": 3}])}, "collect": {"answers": [], "held": [PLAN_A]}}
+	with pytest.raises(pa.ApplyError) as exc:
+		pa.run_apply("o/r", _workdir(tmp_path), tmp_path, state, "t", "20261126")
+	assert exc.value.reason == "result_mismatch" and fake.calls == []
+
+
+# ---------------------------------------------------------------- auto-decide review fixes (issue #10848, round 3)
+
+def test_crlf_and_long_member_comments_keep_every_answer_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	member = {"author_association": "MEMBER", "body": "Q2: B\r\nQ3: B\r\n", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "crlf", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert out["answers"] == [PLAN_A] and "Member answers:\nQ2: B\nQ3: B" in out["input"]["decision_answers"][PLAN_A]
+	# A multi-line CRLF override of an auto pick wins too.
+	member = {"author_association": "MEMBER", "body": "Q1: B\r\nQ2: B\r\nQ3: B", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "override", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert "Q1: B" in out["input"]["decision_answers"][PLAN_A] and out["decision_issues"][PLAN_A]["member_qids"] == ["Q1", "Q2", "Q3"]
+	# An answer line past the 4,000-character cut of one comment still counts,
+	# and prose cut right after a letter never becomes an answer.
+	member = {"author_association": "MEMBER", "body": "context " + "y" * 4100 + "\nQ2: B\nQ3: B", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "long", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert out["answers"] == [PLAN_A]
+	member = {"author_association": "MEMBER", "body": "Q2: B\n" + "y" * (pa.MAX_TEXT - 12) + "\nQ3: A bit later", "created_at": "2026-11-25T12:00:00Z"}
+	out = _collect_with(monkeypatch, tmp_path / "cut", AUTO_Q_HUMAN, [_auto_comment(AUTO_Q_HUMAN), member])
+	assert out["answers"] == [] and out["held"] == [PLAN_A]
+
+
+def test_member_answers_after_a_refusal_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q_HUMAN))
+	prior = {"number": 3, "comments": 2, "asked_at": "2026-11-20T00:00:00Z", "auto_comment_id": 77, "auto_hash": "x", "member_qids": ["Q2", "Q3"]}
+	refused = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, prior, asked, answers=[PLAN_A]))["decision_issues"][PLAN_A]
+	assert refused["member_qids"] == [] and refused["human_only_open"] == ["Q1", "Q2", "Q3"]
+	# The next collect read a member answer to Q1: it is kept, not wiped.
+	after = dict(refused, comments=-1, member_qids=["Q1"])
+	kept = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, after, asked, held=[PLAN_A]))["decision_issues"][PLAN_A]
+	assert kept["member_qids"] == ["Q1"] and kept["human_only_open"] == ["Q2", "Q3"] and kept["auto_refused"] is True
+	# A quiet run keeps the window that holds the Q1 answer.
+	quiet = pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, dict(kept, comments=5), asked))["decision_issues"][PLAN_A]
+	assert quiet["asked_at"] == kept["asked_at"] == refused["asked_at"] and quiet["member_qids"] == ["Q1"]
+
+
+def test_result_schema_refuses_oversized_and_repeated_questions(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	long_q = "Q1: Which cache?\nA) Redis (RECOMMENDED)\nB) None " + "z" * 4100 + "\n"
+	assert any("questions longer than" in e for e in pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": long_q}])))
+	repeated = AUTO_Q + "Q1: Which deadline?\nA) today\nB) tomorrow\n"
+	assert any("question Q1 appears more than once" in e for e in pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": repeated}])))
+	# Switch off: the exact pre-#10848 field set, so `human_only` is refused.
+	monkeypatch.setenv(pa.AUTO_DECIDE_ENV, "false")
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q, "human_only": ["Q9"]}]))
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q}])) == []
+
+
+def test_guard_reads_the_full_option_text() -> None:
+	helper = pa._auto_decisions_module()
+	questions = "Q1: Which payout path?\nA) " + "x " * 220 + "then move it to the hot wallet (RECOMMENDED)\nB) Keep it\n"
+	parsed = helper.parse_questions(questions)
+	assert "wallet" not in parsed["decisions"][0]["picked"][0]["text"]
+	assert "Q1" not in pa._human_only_set(parsed, [])
+	assert "Q1" in pa._human_only_set(parsed, [], questions)
+	# A continuation line under an option counts too.
+	follow = "Q1: Which path?\nA) Fast (RECOMMENDED)\n   this sends the treasury balance out\nB) Slow\n"
+	assert "Q1" in pa._human_only_set(helper.parse_questions(follow), [], follow)
+
+
+def test_rediscovered_comment_picks_wait_for_a_classification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	issue_body = pa.decision_body(PLAN_A, AUTO_Q)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q)], "GET repos/o/r/issues": listing}))
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z"}}}
+	out = pa.run_collect("o/r", _workdir(tmp_path), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert out["decision_issues"][PLAN_A]["auto_comment_id"] == 77
+	assert out["answers"] == [] and PLAN_A not in out["input"]["decision_answers"]
+
+
+def test_legacy_audit_prompt_restores_the_pre_auto_decide_prompt() -> None:
+	text = (Path(pa.__file__).resolve().parent.parent / "prompts" / "mode-plan-audit.txt").read_text(encoding="utf-8")
+	legacy = pa.legacy_audit_prompt(text)
+	assert "RECOMMENDED" not in legacy and "human_only" not in legacy and "Auto-decided by the plan autopilot" not in legacy
+	assert pa.LEGACY_PROMPT_NEEDS_DECISION in legacy.split("\n")
+	assert "`A)`, `B)`, ...). A NEEDS DECISION plan" in legacy
+	assert len(text.split("\n")) - len(legacy.split("\n")) == len(pa.AUTO_DECIDE_PROMPT_PREFIXES)
+
+
+def test_apply_accepts_a_fully_auto_answered_plan_and_decisions_closes_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	collect = _collect_with(monkeypatch, tmp_path / "collect", AUTO_Q, [_auto_comment(AUTO_Q)])
+	assert collect["answers"] == [PLAN_A]
+	monkeypatch.setattr(pa, "gh_api", fake)
+	applied = [{"path": PLAN_A, "issue": 3}]
+	# The answer needed no file change: apply passes the gate and opens no PR.
+	state = {"audit": {"result": _result(applied_decisions=applied)}, "collect": collect, "gate": {"status_issue": "9"}}
+	state["apply"] = pa.run_apply("o/r", _git_repo(tmp_path / "nochange"), tmp_path, state, "t", "20261126")
+	assert state["apply"]["pr_number"] == ""
+	assert pa.run_decisions("o/r", state)["closed"] == [3]
+	assert ("PATCH", "repos/o/r/issues/3", {"state": "closed", "state_reason": "completed"}) in fake.calls
+	# With a refresh, the gate and the diff check both accept the edit.
+	work = _git_repo(tmp_path / "refresh")
+	(work / "docs" / "plans" / "a.md").write_text("# Plan a.md\n\nGoal, decided: Redis.\n", encoding="utf-8")
+	result = _result(applied_decisions=applied, refreshed=[{"path": PLAN_A, "stale": "x", "changed": "Q1: A"}])
+
+	class Reached(Exception):
+		pass
+
+	def stop(*_a: Any, **_k: Any) -> Any:
+		raise Reached
+
+	monkeypatch.setattr(pa, "lookup_refs", stop)
+	with pytest.raises(Reached):
+		pa.run_apply("o/r", work, tmp_path, {"audit": {"result": result}, "collect": collect, "gate": {"status_issue": "9"}}, "t", "20261126")
+
+
+# ---------------------------------------------------------------- auto-decide review fixes (issue #10848, round 4)
+
+def test_rediscovered_picks_stay_unclassified_on_a_later_collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	issue_body = pa.decision_body(PLAN_A, AUTO_Q)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": issue_body}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q)], "GET repos/o/r/issues": listing}))
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z"}}}
+	first = pa.run_collect("o/r", _workdir(tmp_path / "a"), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert first["decision_issues"][PLAN_A]["auto_unclassified"] is True
+	# An unrelated comment later: the old picks still do not count.
+	chatter = {"author_association": "MEMBER", "body": "bump", "created_at": "2026-11-25T12:00:00Z"}
+	listing[0]["comments"] = 2
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q), chatter], "GET repos/o/r/issues": listing}))
+	second = pa.run_collect("o/r", _workdir(tmp_path / "b"), {"gate": {"prior_state": {"decision_issues": first["decision_issues"]}}}, "20261126", "a" * 40, "main")
+	assert second["answers"] == [] and second["held"] == [PLAN_A]
+	# Decisions classifies the questions and drops the flag.
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, dict(second["decision_issues"][PLAN_A]), pa.decision_questions(issue_body)))["decision_issues"][PLAN_A]
+	assert "auto_unclassified" not in entry and entry["human_only_open"] == []
+
+
+def test_reasked_questions_without_the_tag_keep_the_human_only_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 81}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, human_only=["Q1"]))["decision_issues"][PLAN_A]
+	assert entry["human_only_open"] == ["Q1"]
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(AUTO_Q, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert again["human_only_open"] == ["Q1"] and again["auto_decided"] == 0
+	assert not any("(plan-autopilot, Q1)" in str(b) for _m, _p, b in fake.calls)
+
+
+def test_cleaned_expansion_past_the_body_cut_is_measured() -> None:
+	# Raw text under 4,000 characters that grows past it once @-mentions are broken.
+	pad = "Q1: Which cache?\nA) Redis (RECOMMENDED)\nB) None @a @b "
+	questions = pad + "z" * (pa.MAX_TEXT - len(pad) - 1) + "\n"
+	assert len(questions) <= pa.MAX_TEXT < len(pa._clean(questions, pa.MAX_TEXT + 1))
+	assert any("questions longer than" in e for e in pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": questions}])))
+
+
+def test_changed_questions_with_an_unchanged_comment_force_a_reread(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 77}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q))["decision_issues"][PLAN_A]
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	# Emphasis the rendered comment strips: same comment hash, different questions.
+	emphasised = AUTO_Q.replace("A) Redis", "A) **Redis**")
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(emphasised, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert again["comments"] == -1
+
+
+# ---------------------------------------------------------------- auto-decide review fixes (issue #10848, round 5)
+
+AUTO_Q_TWO = AUTO_Q + "Q2: Reuse the shipped cache layer?\nA) Yes (RECOMMENDED)\nB) No\n"
+
+
+def test_answered_human_only_question_keeps_its_hold_after_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 82}}))
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, human_only=["Q1"]))["decision_issues"][PLAN_A]
+	assert entry["human_only_ids"] == ["Q1"]
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q))
+	# Collect stripped the member-answered Q1 from human_only_open; the audit re-asks without the tag.
+	for member_qids in (["Q1"], []):
+		fake = FakeGh()
+		monkeypatch.setattr(pa, "gh_api", fake)
+		stored = dict(entry, comments=1, human_only_open=[], member_qids=member_qids)
+		entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q, stored, asked))["decision_issues"][PLAN_A]
+		assert entry["auto_decided"] == 0 and entry["human_only_ids"] == ["Q1"], member_qids
+		assert not any("(plan-autopilot, Q1)" in str(b) for _m, _p, b in fake.calls)
+
+
+def test_unchanged_human_only_question_keeps_its_hold_when_another_question_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"POST repos/o/r/issues/3/comments": {"id": 83}}))
+	entry = pa.run_decisions("o/r", _decisions_state(AUTO_Q_TWO, human_only=["Q2"]))["decision_issues"][PLAN_A]
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q_TWO))
+	changed = AUTO_Q_TWO.replace("Which storage backend?", "Which cache backend?")
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(changed, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert again["human_only_open"] == ["Q2"] and again["auto_decided"] == 1
+	assert not any("(plan-autopilot, Q2)" in str(b) for _m, _p, b in fake.calls)
+	# A changed Q2 is classified afresh.
+	rewritten = AUTO_Q_TWO.replace("Reuse the shipped cache layer?", "Reuse the shipped parser?")
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	fresh = pa.run_decisions("o/r", _decisions_state(rewritten, dict(entry, comments=1), asked))["decision_issues"][PLAN_A]
+	assert fresh["human_only_open"] == []
+
+
+def test_collect_refuses_a_leftover_pick_for_an_answered_human_only_question(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	listing = [{"number": 3, "author_association": "OWNER", "comments": 1, "body": pa.decision_body(PLAN_A, AUTO_Q)}]
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/issues/3/comments": [_auto_comment(AUTO_Q)], "GET repos/o/r/issues": listing}))
+	# The member's Q1 reply was deleted; human_only_open no longer names Q1, human_only_ids still does.
+	prior = {"decision_issues": {PLAN_A: {"number": 3, "comments": -1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 77, "human_only_open": [], "human_only_ids": ["Q1"]}}}
+	out = pa.run_collect("o/r", _workdir(tmp_path), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
+	assert out["answers"] == [] and PLAN_A not in out["input"]["decision_answers"]
+
+
+def test_result_schema_refuses_question_headers_the_parser_cannot_read(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	for header in ("### Q2: Which cache should we keep?", "- Q2: Which cache should we keep?", "2. **Q2**: Which cache?"):
+		bad = _result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q + header + "\nA) x\nB) y\n"}])
+		assert any("must start the line with its Q-ID" in e for e in pa.validate_result(bad)), header
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q_TWO}])) == []
+	monkeypatch.setenv(pa.AUTO_DECIDE_ENV, "false")
+	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q + "### Q2: Which?\nA) x\nB) y\n"}])) == []

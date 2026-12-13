@@ -48,6 +48,7 @@ env:
   # want the wrapper-update alert back can set vars.ALERT_MSG_LEVEL=DEBUG
   # (or any level ≤ DEBUG=0), or pass alert_msg_level=DEBUG on dispatch.
   ALERT_MSG_LEVEL: ${{ (github.event.inputs.alert_msg_level || '') != '' && github.event.inputs.alert_msg_level || vars.ALERT_MSG_LEVEL || 'SILENT' }}
+  ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
 
 jobs:
   update-wrappers:
@@ -2139,10 +2140,35 @@ jobs:
           if declare -F tg_send_msg >/dev/null 2>&1; then
             tg_send_msg "${MSG}" "${TG_LEVEL}" >/dev/null
           else
-            curl -sS -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-              -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-              -d "disable_web_page_preview=true" \
-              --data-urlencode "text=${MSG}" >/dev/null 2>&1 || echo "::warning::Telegram send failed"
+            # Alert relay (Phase 2): try ALERT_RELAY_URL first (https only; "off"
+            # sends direct), 5 s timeout. A reply with X-Alert-Relay: 1 is final;
+            # otherwise the direct api.telegram.org call below runs unchanged.
+            tg_relay_done=false
+            tg_relay_code=""
+            tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+            tg_relay_url="${tg_relay_url%/}"
+            if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+              tg_relay_run=(-H "X-Alert-Level: ${TG_LEVEL}")
+              [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_run+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+              if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+                tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+              fi
+              tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+                "${tg_relay_run[@]}" \
+                -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+                -d "disable_web_page_preview=true" \
+                --data-urlencode "text=${MSG}" 2>/dev/null)" || true
+              if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+                tg_relay_done=true
+              fi
+              rm -f "${tg_relay_hdr}"
+            fi
+            if [ "${tg_relay_done}" != "true" ]; then
+              curl -sS -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+                -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+                -d "disable_web_page_preview=true" \
+                --data-urlencode "text=${MSG}" >/dev/null 2>&1 || echo "::warning::Telegram send failed"
+            fi
           fi
 
       - name: Alert on sync manifest verification failure
@@ -2170,10 +2196,35 @@ jobs:
           Reason: ${SYNC_REASON_CODE:-unknown}
           Nothing was changed.
           Run: ${SYNC_RUN_URL}"
-          curl -sS -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-            -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-            -d "disable_web_page_preview=true" \
-            --data-urlencode "text=${MSG}" >/dev/null 2>&1 || echo "::warning::Telegram send failed"
+          # Alert relay (Phase 2): try ALERT_RELAY_URL first (https only; "off"
+          # sends direct), 5 s timeout. A reply with X-Alert-Relay: 1 is final;
+          # otherwise the direct api.telegram.org call below runs unchanged.
+          tg_relay_done=false
+          tg_relay_code=""
+          tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+          tg_relay_url="${tg_relay_url%/}"
+          if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+            tg_relay_run=(-H "X-Alert-Level: ERROR")
+            [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_run+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+            if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+              tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+            fi
+            tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+              "${tg_relay_run[@]}" \
+              -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+              -d "disable_web_page_preview=true" \
+              --data-urlencode "text=${MSG}" 2>/dev/null)" || true
+            if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+              tg_relay_done=true
+            fi
+            rm -f "${tg_relay_hdr}"
+          fi
+          if [ "${tg_relay_done}" != "true" ]; then
+            curl -sS -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+              -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+              -d "disable_web_page_preview=true" \
+              --data-urlencode "text=${MSG}" >/dev/null 2>&1 || echo "::warning::Telegram send failed"
+          fi
 
       - name: Summary
         if: always()
@@ -3025,6 +3076,7 @@ jobs:
           # exists to mute the routine wrapper-update notice), so it fires
           # when nothing is configured. An explicit SILENT still opts out.
           ALERT_MSG_LEVEL: ${{ (github.event.inputs.alert_msg_level || '') != '' && github.event.inputs.alert_msg_level || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
         run: |
           set -uo pipefail
           echo "::error::UPDATER_PR_VERIFY outcome=merge_blocked reason=auto_merge_failed pr=${PR_NUMBER} head=${PUSHED_SHA}"
@@ -3041,11 +3093,39 @@ jobs:
           A human must merge it. Head: ${PUSHED_SHA}
           Run: ${SYNC_RUN_URL}"
                 # --fail: an HTTP 4xx/5xx reply reaches the warning below.
-                curl -sS --fail -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-                  --max-time 30 \
-                  -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-                  -d "disable_web_page_preview=true" \
-                  --data-urlencode "text=${MSG}" >/dev/null 2>&1 || echo "::warning::Telegram send failed"
+                # Alert relay (Phase 2): try ALERT_RELAY_URL first (https only; "off"
+                # sends direct), 5 s timeout. A reply with X-Alert-Relay: 1 is final;
+                # otherwise the direct api.telegram.org call below runs unchanged.
+                tg_relay_done=false
+                tg_relay_code=""
+                tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+                tg_relay_url="${tg_relay_url%/}"
+                if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+                  tg_relay_run=(-H "X-Alert-Level: ERROR")
+                  [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_run+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+                  if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+                    tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+                  fi
+                  tg_relay_code="$(curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -w '%{http_code}' -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+                    "${tg_relay_run[@]}" \
+                    -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+                    -d "disable_web_page_preview=true" \
+                    --data-urlencode "text=${MSG}" 2>/dev/null)" || true
+                  if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+                    tg_relay_done=true
+                  fi
+                  rm -f "${tg_relay_hdr}"
+                fi
+                if [ "${tg_relay_done}" != "true" ]; then
+                  curl -sS --fail -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+                    --max-time 30 \
+                    -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+                    -d "disable_web_page_preview=true" \
+                    --data-urlencode "text=${MSG}" >/dev/null 2>&1 || echo "::warning::Telegram send failed"
+                elif [[ "${tg_relay_code}" != 2* ]]; then
+                  # A final relay reply with a non-2xx status reaches the same warning.
+                  echo "::warning::Telegram send failed"
+                fi
               fi
               ;;
             *) echo "Alert level ${sync_alert_level} suppresses the merge-blocked alert." ;;

@@ -109,6 +109,9 @@ def test_registry_wrappers_and_files_match() -> None:
 	assert on_disk == set(TEST_AND_MARK_STABLE_STEP_SCRIPTS.values())
 
 
+DEEP_VERIFY_STEP = "Deep verify: inspect all workflow run steps"
+
+
 def test_wrapper_fails_closed_and_sources_the_script() -> None:
 	steps = _e2e_steps(_raw())
 	for name, script in TEST_AND_MARK_STABLE_STEP_SCRIPTS.items():
@@ -117,7 +120,17 @@ def test_wrapper_fails_closed_and_sources_the_script() -> None:
 		assert '[ -L "${STABLE_E2E_STEP_SCRIPT}" ]' in run
 		assert '[ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]' in run
 		assert "exit 1" in run
-		assert run.rstrip().endswith('source "${STABLE_E2E_STEP_SCRIPT}"')
+		source_line = 'source "${STABLE_E2E_STEP_SCRIPT}"'
+		if name == DEEP_VERIFY_STEP:
+			# Issue #11078: deep verify prints DEEP_VERIFY_FAILED lines after the
+			# script returns. That tail may only print: no exit and no outputs.
+			assert run.count(source_line) == 1
+			tail = run.split(source_line, 1)[1]
+			assert "DEEP_VERIFY_FAILED" in tail
+			for banned in ("${{", "exit", "GITHUB_OUTPUT", "deep_passed"):
+				assert banned not in tail, banned
+		else:
+			assert run.rstrip().endswith(source_line)
 		assert "${{" not in run
 		assert script in run
 
@@ -449,7 +462,10 @@ def test_review_timeout_inventory_step_follows_wait_review() -> None:
 	"""Issue #9418: the timeout inventory runs right after Phase 4."""
 	names = [s["name"] for s in _e2e_steps(_raw())]
 	idx = names.index(WAIT_REVIEW_STEP)
-	assert names[idx + 1] == TIMEOUT_INV_STEP
+	# Issue #10924: the runner-wait marker step sits between them; it fails
+	# the job, so the failure()-gated inventory still runs after it.
+	assert names[idx + 1] == "RUNNER_WAIT_ONLY: e2e review run got no runner"
+	assert names[idx + 2] == TIMEOUT_INV_STEP
 	assert names.index(TIMEOUT_INV_STEP) < names.index("Phase 4c: Soft-error analyser (review_autofix)")
 
 

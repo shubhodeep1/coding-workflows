@@ -64,6 +64,13 @@ Subcommands
 ``render``    print the agents file with all valid fragments folded; writes
               nothing (the shared reader for tests and static context).
 ``check``     validate every fragment; exit 1 when any would be skipped.
+``carry``     replace the folded text of one fragment (``--base-fragment``, the
+              version that was folded) with a newer version of it
+              (``--main-fragment``). Used by
+              ``.github/workflows/forward-merge-stable-to-main.yml`` (issue
+              #11137). Prints ``carried`` and exits 0, or prints
+              ``reason=<token>`` and exits 2 when a block is not found exactly
+              once inside its section.
 
 Log lines: ``AGENTS_ASSEMBLE_V1: <key>=<value> ...``. GitHub outputs (when
 ``GITHUB_OUTPUT`` is set, ``assemble`` only): ``agents_assembled``,
@@ -74,6 +81,7 @@ Exit codes
 0 -- success (including the no-fragments no-op).
 1 -- ``check`` found an invalid fragment, the agents file is a symlink or
      unreadable, or a malformed argument.
+2 -- ``carry`` only: the fragment was not carried (``reason=<token>`` on stdout).
 """
 
 from __future__ import annotations
@@ -322,6 +330,81 @@ def apply_block(lines: list[str], block: Block) -> None:
 			lines[at:at] = bullets
 
 
+def _block_positions(lines: list[str], needle: list[str], start: int, end: int) -> list[int]:
+	"""Start indices where ``needle`` occurs as contiguous lines in ``lines[start:end]``."""
+	width = len(needle)
+	if width == 0:
+		return []
+	return [index for index in range(start, end - width + 1) if lines[index : index + width] == needle]
+
+
+def carry_fragment(text: str, base_text: str, main_text: str) -> tuple[str | None, str]:
+	"""Swap the folded text of one fragment for a newer version (issue #11137).
+
+	``base_text`` is the fragment as it was folded, ``main_text`` the version
+	edited afterwards. Each base block must appear exactly once inside its
+	section; in ``## Stable log prefixes (contractual)`` the bullet, name and
+	other-text groups are matched separately because the fold places them
+	separately. Returns ``(new_text, "carried")`` or ``(None, reason)``; nothing
+	is changed unless every replacement succeeds.
+	"""
+	try:
+		base_blocks = parse_fragment(base_text)
+		main_blocks = parse_fragment(main_text)
+	except FragmentError:
+		return None, "parse_error"
+	if len(base_blocks) != len(main_blocks) or any(
+		old.heading != new.heading or old.new != new.new for old, new in zip(base_blocks, main_blocks)
+	):
+		return None, "block_mismatch"
+	lines = text.split("\n")
+	for old, new in zip(base_blocks, main_blocks):
+		if _section_bounds(lines, old.heading) is None:
+			return None, "section_not_found"
+		if old.heading == REGISTRY_SECTION:
+			pairs: list[tuple[list[str], list[str]]] = []
+			for old_group, new_group in zip(_registry_groups(old.lines), _registry_groups(new.lines)):
+				if bool(old_group) != bool(new_group):
+					return None, "group_mismatch"
+				if old_group:
+					pairs.append((old_group, new_group))
+		else:
+			pairs = [(old.lines, new.lines)]
+		for old_lines, new_lines in pairs:
+			bounds = _section_bounds(lines, old.heading)
+			if bounds is None:
+				return None, "section_not_found"
+			positions = _block_positions(lines, old_lines, bounds[0] + 1, bounds[1])
+			if not positions:
+				return None, "body_not_found"
+			if len(positions) > 1:
+				return None, "body_ambiguous"
+			lines[positions[0] : positions[0] + len(old_lines)] = new_lines
+	return "\n".join(lines), "carried"
+
+
+def _carry_main(args: argparse.Namespace) -> int:
+	if not args.base_fragment or not args.main_fragment:
+		print(f"{LOG_PREFIX} error=carry_needs_base_and_main_fragment", file=sys.stderr)
+		return 1
+	agents_path = resolve_agents_path(Path(args.repo_root), args.agents_file)
+	try:
+		original = _read_agents(agents_path)
+		base_text = Path(args.base_fragment).read_text(encoding="utf-8")
+		main_text = Path(args.main_fragment).read_text(encoding="utf-8")
+		result, reason = carry_fragment(original, base_text, main_text)
+		if result is not None:
+			agents_path.write_text(result, encoding="utf-8")
+	except (OSError, UnicodeDecodeError):
+		print("reason=unreadable")
+		return 2
+	if result is None:
+		print(f"reason={reason}")
+		return 2
+	print("carried")
+	return 0
+
+
 def resolve_agents_path(repo_root: Path, explicit: str = "") -> Path:
 	if explicit:
 		return Path(explicit)
@@ -389,11 +472,18 @@ def build_parser() -> argparse.ArgumentParser:
 		cmd.add_argument("--fragments-dir", default="", help=f"fragment directory (default: <repo-root>/{FRAGMENTS_DIRNAME})")
 		if name == "assemble":
 			cmd.add_argument("--dry-run", action="store_true")
+	carry = sub.add_parser("carry")
+	carry.add_argument("--repo-root", default=".")
+	carry.add_argument("--agents-file", default="", help="target file (default: agents.md or AGENTS.md at the repo root)")
+	carry.add_argument("--base-fragment", default="", help="the fragment as it was folded (merge-base version)")
+	carry.add_argument("--main-fragment", default="", help="the newer version of the same fragment")
 	return parser
 
 
 def main(argv: list[str] | None = None) -> int:
 	args = build_parser().parse_args(argv)
+	if args.command == "carry":
+		return _carry_main(args)
 	repo_root = Path(args.repo_root)
 	agents_path = resolve_agents_path(repo_root, args.agents_file)
 	fragments_dir = Path(args.fragments_dir) if args.fragments_dir else repo_root / FRAGMENTS_DIRNAME

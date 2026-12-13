@@ -84,6 +84,9 @@ _alert_inbox_config_path()
 # it, so those alerts go to Telegram only and never to the public inbox
 # branch, whose intake can only see the running repository
 # (scripts/workflow_failure_heal_intake.sh). It can only turn capture off.
+# relay_capture (alert relay Phase 3, Refs #10895) also forces "off" when it
+# is JSON true: the relay Worker already writes relayed alerts to the private
+# inbox. Only JSON true counts; it can only turn capture off.
 # ---------------------------------------------------------------
 alert_inbox_mode()
 {
@@ -102,6 +105,7 @@ alert_inbox_mode()
 		return 0
 	fi
 	mode="$(jq -r 'if type == "object"
+		and (.relay_capture != true)
 		and (.capture_enabled | type) == "boolean"
 		and (.route_warning_error_to_inbox | type) == "boolean"
 		and .capture_enabled == true

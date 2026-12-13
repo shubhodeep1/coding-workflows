@@ -423,10 +423,11 @@ Copy this block when adding a new entry:
 
 - **Introduced in:** PR for #9440 (2026-11-13), Refs shubhodeep1/tele-funtoken-msg-scoring#5238
 - **Type:** long-running
-- **Removal trigger:** permanent — review annually. It is the only path from the CS ticket investigation (`.github/workflows/cs_investigate.yml`, run by `scripts/cs_investigate.sh`) to the agent DB bridge: it fetches the `agent-db-bridge` OIDC token on the runner and sends one request to the fixed bridge host.
+- **Removal trigger:** permanent — review annually. It is the only path from the CS ticket investigation (`.github/workflows/cs_investigate.yml`, run by `scripts/cs_investigate.sh`) and the Telegram group pool analysis (`.github/workflows/tg_group_pool.yml`, run by `scripts/tg_group_pool.sh`, #10889) to the agent DB bridge: it fetches the `agent-db-bridge` OIDC token on the runner and sends one request to the fixed bridge host.
 - **Removal preflight checks:**
-  - `rg -n "cs_bridge_query" .github scripts` returns only the lines being removed in the same PR (the `cs_investigate.sh` caller and its `source` line).
+  - `rg -n "cs_bridge_query" .github scripts` returns only the lines being removed in the same PR (the `cs_investigate.sh` and `tg_group_pool.sh` callers and their `source` lines).
   - `gh run list -R shubhodeep1/tele-funtoken-msg-scoring --workflow ai-cs-investigate.yml --created ">=$(date -u -d '30 days ago' +%F)" --json databaseId --jq length` prints `0` (no `cs_investigate.yml` run in the last 30 days), for every caller repo.
+  - `gh run list -R shubhodeep1/tele-funtoken-msg-scoring --workflow ai-tg-group-pool.yml --created ">=$(date -u -d '30 days ago' +%F)" --json databaseId --jq length` prints `0` (no `tg_group_pool.yml` run in the last 30 days), for every caller repo.
   - `tests/test_cs_bridge_query.py` (and its `ci.yml` entry) is removed in the same PR.
 - **Owner:** @shubhodeep1
 

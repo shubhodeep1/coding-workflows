@@ -97,6 +97,15 @@
 #       store (ai_engine_claude_home) or an AI_ENGINE_INCLUDE_PATHS entry (logged `CLAUDE_POOL ... reason=pool_overlap`).
 #       AI_ENGINE_LAST_RUN_DIR names the run directory afterwards; it holds
 #       transcript-<NAME>.jsonl and stderr-<NAME>.txt for each account tried.
+#       An IMPLEMENT or IMPLEMENT_REPAIR run with the write profile stages
+#       each .claude/skills/** path the trusted automation-path grant
+#       (AUTOMATION_PATH_GRANT_FILE, issue ISSUE_NUMBER) names exactly into
+#       <workdir>/.ai/claude-skill-staging/, prepends a notice to the prompt
+#       and afterwards copies back only those paths, refuses every other
+#       staged file and removes the directory on every outcome (INT/TERM
+#       included); staging needs ALLOW_WORKFLOW_EDITS=true; it logs
+#       `CLAUDE_SKILL_STAGING outcome=<copied|refused|none> paths=<n> role=`
+#       (issue #11012). The .claude/** deny rules stay in the settings.
 #   claude_run_selected <role> <prompt_file> <out_file> <workdir> [--codex-stdio] -- <codex command...>
 #       Resolves the role's engine (ai_engine_for_role). On codex it runs the
 #       caller's codex command unchanged (as given, or with
@@ -145,6 +154,13 @@
 #                           (default empty; the security audit's oversized-
 #                           file export)
 #   SUPPORT_INSTRUCTIONS_FILE   unattended_system_instructions.md
+#   CLAUDE_SKILL_STAGING_ENABLED  `true` (default) stages granted
+#                           .claude/skills paths for implement write runs;
+#                           `false`, `0`, `no` or `off` keeps the old behaviour
+#   AUTOMATION_PATH_GRANT_FILE, ISSUE_NUMBER  the trusted exact-path grant
+#                           snapshot (default
+#                           ${RUNTIME_DIR}/automation_path_grant.json) and the
+#                           issue it must name; read only by skill staging
 #
 # The OAuth token never reaches the CLI: scripts/claude_anthropic_relay.py
 # reads it from the pool file on the host and swaps it into each request; the
@@ -474,6 +490,63 @@ AI_ENGINE_CLAUDE_WEB_SEARCH_NOTE='## Engine capabilities
 
 This run uses the Claude engine. The `WebSearch` tool is available: use it for public third-party documentation, library references, RFCs and similar public sources, never for private or auth-walled resources. This holds even where a task prompt says Claude-engine runs have no web search (that text predates the tool). Web fetch is not available, and this container has no network of its own, so do not try to download pages or packages. A fact the task states as verified is used as given. When a fact the task depends on is in neither the task text, the repository nor a search result from an official source, do not guess it: ask for it only where this phase allows questions, otherwise emit `BLOCKED: <short reason>` or the phase'"'"'s structured result.'
 
+# The note used while agent web fetch is on for the run (Refs #10805, P2;
+# web_egress_fetch_decide below): WebFetch goes through the host web-broker,
+# which admits only allowlisted hosts and records every decision.
+AI_ENGINE_CLAUDE_WEB_FETCH_NOTE='## Engine capabilities
+
+This run uses the Claude engine. The `WebFetch` tool is available, but only for domains on the pipeline'"'"'s allowlist (official documentation sites such as language, library and vendor docs). A fetch of any other domain is refused; that refusal is expected and logged, so do not retry it or try to get around it, and do not try other ways to reach the network. The `WebSearch` tool can be used when it is in your tool list, for public third-party documentation, library references, RFCs and similar public sources, never for private or auth-walled resources. This container has no other network, so do not try to download packages. A fact the task states as verified is used as given. When a fact the task depends on is in neither the task text, the repository, a search result nor a fetched page from an official source, do not guess it: ask for it only where this phase allows questions, otherwise emit `BLOCKED: <short reason>` or the phase'"'"'s structured result.'
+
+# Agent web fetch decision (Refs #10805, P2) for one Claude role. Prints
+# `true` or `false`; every `false` logs
+# `WEB_EGRESS outcome=skipped reason=<token> role=<role>` on stderr. Off when
+# WEB_EGRESS_FETCH_ENABLED (default true) is not `true` (reason=disabled), for
+# the security roles (claude_engine.py web-fetch-allowed; reason=security_role,
+# or role_check_failed when the check errors) and when the staged
+# web_egress_config.py is missing (reason=config_missing), as are the staged
+# web_egress_launch.sh (reason=launcher_missing) or dependency_registry_proxy.py
+# (reason=proxy_unsupported). The launchers' web_egress_launch.sh then checks
+# that the proxy has web-broker, the lists and the broker.
+web_egress_fetch_decide()
+{
+	local web_egress_role="${1:-}" web_egress_allowed
+	[[ "${web_egress_role}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || web_egress_role="unknown"
+	if [ "${WEB_EGRESS_FETCH_ENABLED:-true}" != "true" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=disabled role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if ! web_egress_allowed="$(_ai_engine_py web-fetch-allowed --role "${web_egress_role}" 2>/dev/null)"; then
+		echo "WEB_EGRESS outcome=skipped reason=role_check_failed role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if [ "${web_egress_allowed}" != "true" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=security_role role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if [ ! -f "${_AI_ENGINE_DIR}/web_egress_config.py" ] || [ -L "${_AI_ENGINE_DIR}/web_egress_config.py" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=config_missing role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	# The launcher and the proxy are staged beside this file too; without them
+	# the start is certain to be skipped, so the run keeps today's note.
+	if [ ! -f "${_AI_ENGINE_DIR}/web_egress_launch.sh" ] || [ -L "${_AI_ENGINE_DIR}/web_egress_launch.sh" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=launcher_missing role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	if [ ! -f "${_AI_ENGINE_DIR}/dependency_registry_proxy.py" ] || [ -L "${_AI_ENGINE_DIR}/dependency_registry_proxy.py" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=proxy_unsupported role=${web_egress_role}" >&2
+		echo false
+		return 0
+	fi
+	echo true
+	return 0
+}
+
 _ai_engine_json_field()
 {
 	python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$1" "$2"
@@ -489,10 +562,14 @@ _ai_engine_json_field()
 # `--web-search live`; a planner told it can search blocked on a tag SHA it
 # could not look up (#7357). Prints the path of a copy under RUNNER_TEMP; a
 # failed copy prints the original, so the run still starts.
+# Optional first argument `true` (web_egress_fetch_decide's result) picks
+# AI_ENGINE_CLAUDE_WEB_FETCH_NOTE; without it the choice above is unchanged.
 _ai_engine_instructions_file()
 {
 	local candidate combined web_note="${AI_ENGINE_CLAUDE_NO_WEB_NOTE}"
-	if [ "$(_ai_engine_py config --key web_search 2>/dev/null || echo false)" = "true" ]; then
+	if [ "${1:-false}" = "true" ]; then
+		web_note="${AI_ENGINE_CLAUDE_WEB_FETCH_NOTE}"
+	elif [ "$(_ai_engine_py config --key web_search 2>/dev/null || echo false)" = "true" ]; then
 		web_note="${AI_ENGINE_CLAUDE_WEB_SEARCH_NOTE}"
 	fi
 	for candidate in \
@@ -512,6 +589,370 @@ _ai_engine_instructions_file()
 		fi
 	done
 	return 1
+}
+
+# Granted .claude/skills edits (issue #11012). The .claude/** deny rules of
+# scripts/claude_settings.json.tmpl stay in place; an implement-phase write
+# run instead gets a staged copy of every .claude/skills/** path the trusted
+# automation-path grant names exactly, and _ai_engine_skill_staging_finish
+# copies back only those paths. files_touched_scope_guard.py still checks the
+# result (ALLOW_WORKFLOW_EDITS, a trusted author, an exact entry per path).
+_AI_ENGINE_SKILL_STAGING_REL=".ai/claude-skill-staging"
+_AI_ENGINE_SKILL_STAGING_MAX=50
+readonly -a _AI_ENGINE_SKILL_STAGING_ROLES=(IMPLEMENT IMPLEMENT_REPAIR)
+# Set by _ai_engine_skill_staging_prepare: the prompt file claude_run feeds,
+# the live staging directory (empty when none) and the saved signal traps.
+_AI_ENGINE_SKILL_STAGING_PROMPT_FILE=""
+_AI_ENGINE_SKILL_STAGING_ACTIVE=""
+_AI_ENGINE_SKILL_STAGING_ROLE=""
+_AI_ENGINE_SKILL_STAGING_CREATED_AI="false"
+_AI_ENGINE_SKILL_STAGING_PREV_INT=""
+_AI_ENGINE_SKILL_STAGING_PREV_TERM=""
+# Saved at prepare so the INT/TERM handler can run the normal copy-back.
+_AI_ENGINE_SKILL_STAGING_WORKDIR=""
+_AI_ENGINE_SKILL_STAGING_RUN_DIR=""
+_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+
+_ai_engine_skill_staging_enabled()
+{
+	local raw="${CLAUDE_SKILL_STAGING_ENABLED:-true}"
+	raw="${raw#"${raw%%[![:space:]]*}"}"
+	raw="${raw%"${raw##*[![:space:]]}"}"
+	case "${raw,,}" in
+		false|0|no|off) return 1 ;;
+		""|true|1|yes|on) return 0 ;;
+		*)
+			echo "::warning::AI engine: invalid CLAUDE_SKILL_STAGING_ENABLED; skill staging stays on." >&2
+			return 0
+			;;
+	esac
+}
+
+_ai_engine_skill_staging_path_ok()
+{
+	# The exact shape of a stageable path: under .claude/skills/<name>, no
+	# glob character, no empty, `.` or `..` segment, no trailing slash.
+	local rel="${1:-}" segment
+	[[ "${rel}" =~ ^\.claude/skills/[A-Za-z0-9._/-]+$ ]] || return 1
+	case "${rel}" in */) return 1 ;; esac
+	local IFS='/'
+	for segment in ${rel}; do
+		case "${segment}" in ""|.|..) return 1 ;; esac
+	done
+	return 0
+}
+
+_ai_engine_skill_staging_safe_target()
+{
+	# 0 when no existing component of <workdir>/<rel> is a symlink, every
+	# existing parent is a directory and an existing target is a regular file.
+	local workdir="${1:-}" rel="${2:-}" node part
+	local -a parts=()
+	IFS='/' read -r -a parts <<< "${rel}"
+	node="${workdir}"
+	local index last=$(( ${#parts[@]} - 1 ))
+	for index in "${!parts[@]}"; do
+		part="${parts[${index}]}"
+		node="${node}/${part}"
+		[ -L "${node}" ] && return 1
+		[ -e "${node}" ] || continue
+		if [ "${index}" -lt "${last}" ]; then
+			[ -d "${node}" ] || return 1
+		else
+			[ -f "${node}" ] || return 1
+		fi
+	done
+	return 0
+}
+
+_ai_engine_skill_staging_log_path()
+{
+	printf '%s' "${1:-}" | tr -c 'A-Za-z0-9._/-' '_' | cut -c1-200
+}
+
+_ai_engine_skill_staging_paths()
+{
+	# Prints the granted .claude/skills paths, one per line, from the trusted
+	# automation-path grant snapshot implement.yml writes
+	# (files_touched_scope_guard.py --emit-automation-grant). Anything but a
+	# valid, trusted, exact grant for ISSUE_NUMBER prints nothing.
+	local workdir="${1:-}" grant_file rel
+	grant_file="${AUTOMATION_PATH_GRANT_FILE:-${RUNTIME_DIR:-/nonexistent}/automation_path_grant.json}"
+	[ -f "${grant_file}" ] && [ ! -L "${grant_file}" ] || return 0
+	python3 -I -B -c '
+import json, re, sys
+grant_file, issue, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+	with open(grant_file, encoding="utf-8") as handle:
+		grant = json.load(handle)
+except (OSError, ValueError):
+	sys.exit(0)
+if not isinstance(grant, dict) or grant.get("schema_version") != "automation_path_grant.v1":
+	sys.exit(0)
+if grant.get("trusted") is not True or type(grant.get("open", False)) is not bool or grant.get("open", False) is True:
+	sys.exit(0)
+if not issue.isdecimal() or type(grant.get("issue_number")) is not int or grant["issue_number"] != int(issue):
+	sys.exit(0)
+paths = grant.get("paths")
+if not isinstance(paths, list):
+	sys.exit(0)
+pattern = re.compile(r"\.claude/skills/[A-Za-z0-9._/-]+")
+found = set()
+for path in paths:
+	if not isinstance(path, str) or not pattern.fullmatch(path) or path.endswith("/"):
+		continue
+	if any(segment in ("", ".", "..") for segment in path.split("/")):
+		continue
+	found.add(path)
+for path in sorted(found)[:limit]:
+	print(path)
+if len(found) > limit:
+	# A sentinel no granted path can match (paths start with .claude/).
+	print("#truncated=%d" % (len(found) - limit))
+' "${grant_file}" "${ISSUE_NUMBER:-}" "${_AI_ENGINE_SKILL_STAGING_MAX}" 2>/dev/null | while IFS= read -r rel; do
+		case "${rel}" in
+			'#truncated='*)
+				# Granted paths past the cap are not staged; say so instead of
+				# dropping them silently.
+				[[ "${rel#\#truncated=}" =~ ^[0-9]+$ ]] \
+					&& echo "::warning::CLAUDE_SKILL_STAGING truncated=${rel#\#truncated=} max=${_AI_ENGINE_SKILL_STAGING_MAX}" >&2
+				continue
+				;;
+		esac
+		if _ai_engine_skill_staging_path_ok "${rel}" && _ai_engine_skill_staging_safe_target "${workdir}" "${rel}"; then
+			printf '%s\n' "${rel}"
+		fi
+	done
+	return 0
+}
+
+_ai_engine_skill_staging_on_signal()
+{
+	# INT/TERM while staged (for example the per-attempt `timeout` of
+	# codex_thread_reuse.sh): run the normal copy-back, as the isolated
+	# runner transfers every other edit of an interrupted attempt, then
+	# restore the caller's traps and re-raise the signal.
+	local sig="${1:-TERM}" finished=false
+	if [ -n "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ]; then
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="true"
+		# finish restores the caller's traps itself and clears ACTIVE.
+		_ai_engine_skill_staging_finish "${_AI_ENGINE_SKILL_STAGING_ROLE}" "${_AI_ENGINE_SKILL_STAGING_WORKDIR}" "${_AI_ENGINE_SKILL_STAGING_RUN_DIR}" || true
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+		[ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] && finished=true
+	fi
+	if [ "${finished}" != "true" ]; then
+		# finish skipped a mismatched directory; never leave it behind.
+		[ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] \
+			|| rm -rf -- "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" 2>/dev/null || true
+		_ai_engine_skill_staging_restore_traps
+	fi
+	kill -s "${sig}" "${BASHPID}"
+}
+
+_ai_engine_skill_staging_restore_traps()
+{
+	_AI_ENGINE_SKILL_STAGING_ACTIVE=""
+	if [ -n "${_AI_ENGINE_SKILL_STAGING_PREV_INT}" ]; then
+		eval "${_AI_ENGINE_SKILL_STAGING_PREV_INT}"
+	else
+		trap - INT
+	fi
+	if [ -n "${_AI_ENGINE_SKILL_STAGING_PREV_TERM}" ]; then
+		eval "${_AI_ENGINE_SKILL_STAGING_PREV_TERM}"
+	else
+		trap - TERM
+	fi
+	_AI_ENGINE_SKILL_STAGING_PREV_INT=""
+	_AI_ENGINE_SKILL_STAGING_PREV_TERM=""
+}
+
+_ai_engine_skill_staging_prepare()
+{
+	# Sets _AI_ENGINE_SKILL_STAGING_PROMPT_FILE (the prompt claude_run feeds)
+	# and, when anything is staged, _AI_ENGINE_SKILL_STAGING_ACTIVE. Must run
+	# in the caller's shell (not $(...)): it installs INT/TERM traps there.
+	local role="${1:-}" workdir="${2:-}" run_dir="${3:-}" prompt_file="${4:-}" profile="${5:-}"
+	_AI_ENGINE_SKILL_STAGING_PROMPT_FILE="${prompt_file}"
+	_AI_ENGINE_SKILL_STAGING_ACTIVE=""
+	_ai_engine_skill_staging_enabled || return 0
+	[ "${profile}" = "write" ] || return 0
+	# files_touched_scope_guard.py rejects every .claude/ path unless
+	# ALLOW_WORKFLOW_EDITS is true; staging then would only fail late.
+	[ "${ALLOW_WORKFLOW_EDITS:-false}" = "true" ] || return 0
+	local eligible=false candidate
+	for candidate in "${_AI_ENGINE_SKILL_STAGING_ROLES[@]}"; do
+		[ "${candidate}" = "${role}" ] && eligible=true
+	done
+	[ "${eligible}" = "true" ] || return 0
+	local ai_dir="${workdir}/.ai" staging="${workdir}/${_AI_ENGINE_SKILL_STAGING_REL}"
+	if [ -L "${ai_dir}" ] || { [ -e "${ai_dir}" ] && [ ! -d "${ai_dir}" ]; }; then
+		echo "CLAUDE_SKILL_STAGING outcome=refused paths=0 role=${role} reason=unsafe_staging_root" >&2
+		return 0
+	fi
+	local created_ai=false
+	[ -d "${ai_dir}" ] || created_ai=true
+	# A leftover from a killed run is never reused or copied back.
+	rm -rf -- "${staging}" 2>/dev/null || true
+	local -a staged=()
+	local rel
+	while IFS= read -r rel; do
+		[ -n "${rel}" ] && staged+=("${rel}")
+	done < <(_ai_engine_skill_staging_paths "${workdir}")
+	if [ "${#staged[@]}" -eq 0 ]; then
+		if [ "${created_ai}" = "true" ]; then
+			rmdir -- "${ai_dir}" 2>/dev/null || true
+		fi
+		echo "CLAUDE_SKILL_STAGING outcome=none paths=0 role=${role} reason=no_granted_paths" >&2
+		return 0
+	fi
+	local list_file="${run_dir}/skill-staging.list" sums_file="${run_dir}/skill-staging.sha256"
+	local staged_prompt="${run_dir}/prompt-skill-staging.txt" dest sum
+	if ! : > "${list_file}" || ! : > "${sums_file}"; then
+		echo "CLAUDE_SKILL_STAGING outcome=refused paths=0 role=${role} reason=list_write_failed" >&2
+		return 0
+	fi
+	_AI_ENGINE_SKILL_STAGING_ROLE="${role}"
+	_AI_ENGINE_SKILL_STAGING_CREATED_AI="${created_ai}"
+	_AI_ENGINE_SKILL_STAGING_WORKDIR="${workdir}"
+	_AI_ENGINE_SKILL_STAGING_RUN_DIR="${run_dir}"
+	_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+	_AI_ENGINE_SKILL_STAGING_PREV_INT="$(trap -p INT)"
+	_AI_ENGINE_SKILL_STAGING_PREV_TERM="$(trap -p TERM)"
+	_AI_ENGINE_SKILL_STAGING_ACTIVE="${staging}"
+	trap '_ai_engine_skill_staging_on_signal INT' INT
+	trap '_ai_engine_skill_staging_on_signal TERM' TERM
+	for rel in "${staged[@]}"; do
+		# A SIGKILL between finish's mktemp and mv leaves a copy-back temp file
+		# next to the real target (the path already passed safe_target). A
+		# match the grant itself names is real content, never a leftover.
+		local stale_entry stale_rel stale_granted granted_rel
+		while IFS= read -r -d '' stale_entry; do
+			stale_rel="${stale_entry#"${workdir}/"}"
+			stale_granted=false
+			for granted_rel in "${staged[@]}"; do
+				[ "${granted_rel}" = "${stale_rel}" ] && stale_granted=true
+			done
+			# finish's mktemp leftovers are never tracked; committed content is
+			# not a leftover (git missing or no repo: best-effort removal).
+			[ "${stale_granted}" = "true" ] \
+				|| GIT_LITERAL_PATHSPECS=1 git -C "${workdir}" ls-files --error-unmatch -- "${stale_rel}" >/dev/null 2>&1 \
+				|| rm -f -- "${stale_entry}" 2>/dev/null || true
+		done < <(find "$(dirname -- "${workdir}/${rel}")" -maxdepth 1 -type f -name '.claude-skill-staging.????????' -print0 2>/dev/null)
+		dest="${staging}/${rel}"
+		mkdir -p -- "$(dirname -- "${dest}")" || continue
+		if [ -f "${workdir}/${rel}" ]; then
+			cp -p -- "${workdir}/${rel}" "${dest}" || continue
+			sum="$(sha256sum -- "${dest}" | cut -d' ' -f1)" || continue
+		else
+			sum="absent"
+		fi
+		printf '%s\n' "${rel}" >> "${list_file}"
+		printf '%s\t%s\n' "${sum}" "${rel}" >> "${sums_file}"
+	done
+	# shellcheck disable=SC2016  # the backticks are Markdown, not expansions
+	{
+		printf '## Granted .claude/skills files (staging)\n\n'
+		printf 'Edit and Write are denied under `.claude/` in this run. The issue'"'"'s files_touched grant names the files below, so each has a staged copy. Change the staged copy (left), never the real path (right); after the run only these staged copies are copied back to their real paths. To create a new granted file, write it at its staged path. Any other file under `%s/` is discarded, and deleting a staged copy does not delete the real file.\n\n' "${_AI_ENGINE_SKILL_STAGING_REL}"
+		while IFS= read -r rel; do
+			printf -- '- `%s/%s` -> `%s`\n' "${_AI_ENGINE_SKILL_STAGING_REL}" "${rel}" "${rel}"
+		done < "${list_file}"
+		printf '\n---\n\n'
+		cat -- "${prompt_file}"
+	} > "${staged_prompt}" && _AI_ENGINE_SKILL_STAGING_PROMPT_FILE="${staged_prompt}"
+	return 0
+}
+
+_ai_engine_skill_staging_finish()
+{
+	# Copies back changed staged copies of the listed paths only, refuses
+	# every other staged entry, removes the staging directory and logs one
+	# CLAUDE_SKILL_STAGING line. A no-op when prepare staged nothing.
+	local role="${1:-}" workdir="${2:-}" run_dir="${3:-}"
+	local staging="${workdir}/${_AI_ENGINE_SKILL_STAGING_REL}"
+	if [ -z "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" ] || [ "${_AI_ENGINE_SKILL_STAGING_ACTIVE}" != "${staging}" ]; then
+		return 0
+	fi
+	# Prepare checked .ai once; a symlink swapped in since then is neither
+	# read from nor removed through.
+	if [ -L "${workdir}/.ai" ]; then
+		_ai_engine_skill_staging_restore_traps
+		echo "CLAUDE_SKILL_STAGING outcome=refused paths=0 role=${role} reason=unsafe_staging_root" >&2
+		return 0
+	fi
+	local list_file="${run_dir}/skill-staging.list" sums_file="${run_dir}/skill-staging.sha256"
+	local -a granted=()
+	local line
+	if [ -f "${list_file}" ]; then
+		while IFS= read -r line; do
+			[ -n "${line}" ] && granted+=("${line}")
+		done < "${list_file}"
+	fi
+	local copied=0 refused=0 entry rel ok listed original current target target_dir tmp mode
+	if [ -d "${staging}" ] && [ ! -L "${staging}" ]; then
+		while IFS= read -r -d '' entry; do
+			rel="${entry#"${staging}/"}"
+			ok=false
+			listed=false
+			if _ai_engine_skill_staging_path_ok "${rel}"; then
+				for line in "${granted[@]}"; do
+					[ "${line}" = "${rel}" ] && listed=true
+				done
+			fi
+			if [ "${listed}" = "true" ] && [ -f "${entry}" ] && [ ! -L "${entry}" ] \
+				&& _ai_engine_skill_staging_safe_target "${workdir}" "${rel}"; then
+				ok=true
+			fi
+			if [ "${ok}" != "true" ]; then
+				refused=$((refused + 1))
+				echo "::warning::CLAUDE_SKILL_STAGING refused path=$(_ai_engine_skill_staging_log_path "${rel}")" >&2
+				continue
+			fi
+			# Unchanged since staging: leave the real file (and any edit the
+			# run made to it by other means) alone.
+			original="$(awk -F '\t' -v p="${rel}" '$2 == p { print $1; exit }' "${sums_file}" 2>/dev/null)" || original=""
+			current="$(sha256sum -- "${entry}" | cut -d' ' -f1)" || current=""
+			if [ -n "${original}" ] && [ "${original}" = "${current}" ]; then
+				continue
+			fi
+			target="${workdir}/${rel}"
+			if [ -f "${target}" ] && cmp -s -- "${entry}" "${target}"; then
+				continue
+			fi
+			target_dir="$(dirname -- "${target}")"
+			mode=644
+			if [ -f "${target}" ]; then
+				mode="$(stat -c '%a' -- "${target}" 2>/dev/null)" || mode=644
+			fi
+			[[ "${mode}" =~ ^[0-7]{3,4}$ ]] || mode=644
+			if mkdir -p -- "${target_dir}" && _ai_engine_skill_staging_safe_target "${workdir}" "${rel}" \
+				&& tmp="$(mktemp "${target_dir}/.claude-skill-staging.XXXXXXXX")"; then
+				if cp -- "${entry}" "${tmp}" && chmod "${mode}" -- "${tmp}" && mv -f -- "${tmp}" "${target}"; then
+					copied=$((copied + 1))
+					continue
+				fi
+				rm -f -- "${tmp}" 2>/dev/null || true
+			fi
+			refused=$((refused + 1))
+			echo "::warning::CLAUDE_SKILL_STAGING refused path=$(_ai_engine_skill_staging_log_path "${rel}") reason=copy_failed" >&2
+		done < <(find "${staging}" -mindepth 1 ! -type d -print0 2>/dev/null)
+	fi
+	rm -rf -- "${staging}" 2>/dev/null || true
+	if [ "${_AI_ENGINE_SKILL_STAGING_CREATED_AI}" = "true" ]; then
+		rmdir -- "${workdir}/.ai" 2>/dev/null || true
+	fi
+	_ai_engine_skill_staging_restore_traps
+	local outcome="none" suffix=""
+	[ "${copied}" -gt 0 ] && outcome="copied"
+	if [ "${refused}" -gt 0 ]; then
+		outcome="refused"
+		suffix=" refused=${refused}"
+	fi
+	if [ "${_AI_ENGINE_SKILL_STAGING_INTERRUPTED}" = "true" ]; then
+		suffix="${suffix} reason=interrupted"
+		_AI_ENGINE_SKILL_STAGING_INTERRUPTED="false"
+	fi
+	echo "CLAUDE_SKILL_STAGING outcome=${outcome} paths=${copied} role=${role}${suffix}" >&2
+	return 0
 }
 
 claude_run()
@@ -576,7 +1017,10 @@ claude_run()
 	# leaves it off: the relay then refuses the search tool as before.
 	local claude_web_search
 	claude_web_search="$(_ai_engine_py config --key web_search 2>/dev/null || echo false)"
-	if ! instructions="$(_ai_engine_instructions_file)"; then
+	# Agent web fetch through the host web-broker (Refs #10805, P2).
+	local claude_web_fetch
+	claude_web_fetch="$(web_egress_fetch_decide "${role}")"
+	if ! instructions="$(_ai_engine_instructions_file "${claude_web_fetch}")"; then
 		ai_engine_fallback "${role}" instructions_missing
 		return "${AI_ENGINE_FALLBACK_EXIT}"
 	fi
@@ -632,10 +1076,15 @@ claude_run()
 	local -a settings_args=(settings --checkout "${workdir}" --out "${run_dir}/claude-settings.json" --profile "${profile}" --guard-hook /support/guard.py)
 	[ "${ALLOW_WORKFLOW_EDITS:-false}" = "true" ] && settings_args+=(--allow-workflow-edits)
 	[ "${claude_web_search}" = "true" ] && settings_args+=(--web-search)
+	[ "${claude_web_fetch}" = "true" ] && settings_args+=(--web-fetch)
 	if ! _ai_engine_py "${settings_args[@]}"; then
 		ai_engine_fallback "${role}" policy_unavailable
 		return "${AI_ENGINE_FALLBACK_EXIT}"
 	fi
+	# Granted .claude/skills paths get staged copies (issue #11012); a no-op
+	# unless an implement write run has an exact trusted grant for them.
+	_ai_engine_skill_staging_prepare "${role}" "${workdir}" "${run_dir}" "${prompt_file}" "${profile}" || true
+	prompt_file="${_AI_ENGINE_SKILL_STAGING_PROMPT_FILE:-${prompt_file}}"
 	local tools mode isolation_mode
 	case "${profile}" in
 		read) tools="Read,Grep,Glob"; mode="dontAsk"; isolation_mode="read-only" ;;
@@ -646,6 +1095,9 @@ claude_run()
 	esac
 	# CLAUDE_WEB_SEARCH_TOOL in claude_engine.py; the relay flag below admits it.
 	[ "${claude_web_search}" = "true" ] && tools+=",WebSearch"
+	# CLAUDE_WEB_FETCH_TOOL; the isolation helper removes it again when the
+	# web-broker cannot start (WEB_EGRESS outcome=skipped).
+	[ "${claude_web_fetch}" = "true" ] && tools+=",WebFetch"
 	# The CLI's session store (~/.claude) lives outside the container so a
 	# later claude_run in the same job can resume the session (answer Q18 A).
 	local claude_home
@@ -658,6 +1110,7 @@ claude_run()
 	# host file is never moved (answer Q19 A).
 	[ "${hide_claude_md}" = "true" ] && isolation_args+=(--hide-claude-md)
 	[ "${claude_web_search}" = "true" ] && isolation_args+=(--claude-web-search)
+	[ "${claude_web_fetch}" = "true" ] && isolation_args+=(--claude-web-fetch)
 	local include_path
 	while IFS= read -r include_path; do
 		if [ -n "${include_path}" ]; then
@@ -678,6 +1131,8 @@ claude_run()
 	(
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
+		# Tags the web egress records (web_egress_launch.sh).
+		export WEB_EGRESS_ROLE="${role}"
 		all_usage_limit=true
 		for name in "${accounts[@]}"; do
 			token_file="${pool_dir}/tokens/${name}"
@@ -707,6 +1162,9 @@ claude_run()
 			else
 				"${cmd[@]}" < "${prompt_file}" > "${transcript}" 2> "${stderr_file}" || attempt_rc=$?
 			fi
+			# The isolation helper's web egress lines (started, skipped,
+			# collected; Refs #10805) reach the job log; the rest stays private.
+			grep -E '^WEB_EGRESS ' "${stderr_file}" >&2 2>/dev/null || true
 			case "${attempt_rc}" in
 				75)
 					# No Docker or no image: no account can run (answer Q20 A).
@@ -752,6 +1210,9 @@ claude_run()
 		[ "${all_usage_limit}" = "true" ] && exit "${_AI_ENGINE_EXIT_FALLBACK}"
 		exit 78
 	) || rc=$?
+	# Copy back granted skill edits and remove the staging directory on every
+	# outcome, before a fallback hands over to codex.
+	_ai_engine_skill_staging_finish "${role}" "${workdir}" "${run_dir}" || true
 	case "${rc}" in
 		76)
 			ai_engine_fallback "${role}" isolation_unavailable
@@ -807,6 +1268,11 @@ readonly -a _AI_ENGINE_SUPPORT_REQUIRED=(
 readonly -a _AI_ENGINE_SUPPORT_OPTIONAL=(
 	scripts/dependency_registry_proxy.py
 	scripts/tg_helpers.sh
+	scripts/web_egress_config.py
+	scripts/web_egress_launch.sh
+	.github/ai/web_egress_allowlist.json
+	.github/ai/web_egress_probation.json
+	.github/ai/web_egress_denylist.json
 )
 
 ai_engine_stage_support()

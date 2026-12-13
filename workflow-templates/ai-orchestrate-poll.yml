@@ -25,3 +25,5 @@ jobs:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+      # Optional; used only in shubhodeep1/coding-workflows (OpenRouter spend alert, #10829).
+      OPENROUTER_MGMT_KEY: ${{ secrets.OPENROUTER_MGMT_KEY }}

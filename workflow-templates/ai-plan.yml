@@ -161,8 +161,25 @@ jobs:
                       return match.group(1)
               return os.environ["DEFAULT_BRANCH"]
 
-          if not token or not secret or not approver:
-              print("Signed auto-approval skipped: required credentials are unset")
+          # Name the missing inputs by the secret/variable this step's env:
+          # maps them from. Only names are printed, never values (security rule 6). An
+          # opted-out consumer (neither secret nor login set) gets a plain
+          # line with no annotation; a partial configuration gets a warning.
+          missing = [
+              label
+              for label, value in (
+                  ("GH_PAT", token),
+                  ("AI_PIPELINE_APPROVAL_SECRET", secret),
+                  ("AI_PIPELINE_APPROVER_LOGIN", approver),
+              )
+              if not value
+          ]
+          if missing:
+              line = (
+                  "PLAN_AUTO_APPROVAL outcome=skip reason=credentials_unset "
+                  f"missing={','.join(missing)}"
+              )
+              print(f"::warning::{line}" if (secret or approver) else line)
               raise SystemExit(0)
 
           # Post-plan labels/body, the emitted plan comment, and the current target

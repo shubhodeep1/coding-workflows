@@ -170,13 +170,18 @@ def test_release_gate_validation_refresh_watch_includes_queue_allowance() -> Non
 	assert watch, "--completion-timeout-secs missing"
 	assert int(watch.group(1)) >= child_minutes * 60 + 60 + 1800, watch.group(1)
 	assert "--completion-timeout-secs 5520" in step
-	assert re.search(r"^        timeout-minutes: 119$", step, re.MULTILINE)
+	# Issue #11042: 119 + the step's 1800s runner-wait cap (30 minutes).
+	assert re.search(r"^        timeout-minutes: 149$", step, re.MULTILINE)
+	assert "DW_RUNNER_WAIT_ARGS=(--max-runner-wait-secs 1800)" in step
 	# Refs #10483: 240 + 23 minutes for the soft-error analyser Claude pool
-	# steps and Claude analyser calls added to this job.
-	assert _job_header_timeout(job) == 263
+	# steps and Claude analyser calls added to this job; issue #11042: + 90
+	# for the three 1800s runner-wait caps.
+	assert _job_header_timeout(job) == 353
 	assert "8520s" in job
 	# Issue #10205: the three 1500s dispatch rate-limit caps are in the job budget.
 	assert "13020s" in job
+	# Issue #11042: and the three 1800s runner-wait caps.
+	assert "18420s" in job
 
 
 # ---------------------------------------------------------------------------
