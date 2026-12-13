@@ -3188,6 +3188,15 @@ jobs:
     # regression fast-fail" after its offloaded poll tests, from the same
     # Python 3.12 venv, moved from orchestrate-poll group 0 (23m19s of its 30
     # minutes, run 48963765188; slice 21m05s, fast-fail 2m01s).
+    # Since #11233, "Validation self-test unit tests" runs on leg 25, not
+    # leg 4, and leg 25's "Review autofix force-tick REPOSITORY env contract
+    # test" (#10432) and "Review conflict-resolve sandbox-only tests" (#10662)
+    # run on leg 4 instead; only the three guards changed. Leg 4 took 27m27s
+    # of its 30 minutes in run 49118218994 (shard 13m31s, self-test 6m43s,
+    # offloaded poll tests 4m57s, fast-fail 2m00s); leg 25 took 11m36s. Leg
+    # 25 is now the validation self-test leg, superseding "Leg 14 stays the
+    # validation self-test leg" above; no promote-cycle part goes on leg 25
+    # still holds.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -3681,8 +3690,18 @@ jobs:
       # self-test leg still takes no other moved step. If budget-watch flags
       # tests-system-python (4), read its step timings and this step's
       # CI_SUBTEST_END lines first.
+      # Moved again, within tests-system-python, from leg 4 to leg 25
+      # (#11233): tests-system-python (4) took 27m27s of its 30 minutes (run
+      # 49118218994): shard 13m31s, this step 6m43s, offloaded poll tests
+      # 4m57s, fast-fail 2m00s. Leg 25 took 11m36s in that run (most
+      # headroom), so it reaches about 18 minutes with this step; that figure
+      # is an estimate from that one run. Leg 25's two moved steps (one
+      # #10432, one #10662) moved to leg 4 so the self-test leg again takes no
+      # other moved step; this also clears the leg-4 collision with #11196's
+      # fast-fail step. If budget-watch flags tests-system-python (25), read
+      # its step timings and this step's CI_SUBTEST_END lines first.
       - name: Validation self-test unit tests
-        if: strategy.job-index == 4
+        if: strategy.job-index == 25
         run: |
           set -euo pipefail
           # One entry per original command, in the original order. py:<path>
@@ -4290,7 +4309,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_failure_log_upload.py
 
       - name: Review autofix force-tick REPOSITORY env contract test
-        if: strategy.job-index == 25
+        if: strategy.job-index == 4
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
@@ -5371,8 +5390,9 @@ jobs:
       # step timings were not readable; the pick is an estimate from test and
       # subprocess counts. These three ran on that job's depth-1 checkout, the
       # same as this job's. Names and bodies unchanged.
+      # Since #11233 on leg 4, not leg 25; only the guard changed.
       - name: Review conflict-resolve sandbox-only tests
-        if: strategy.job-index == 25
+        if: strategy.job-index == 4
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_conflict_resolve_sandbox_only.py
