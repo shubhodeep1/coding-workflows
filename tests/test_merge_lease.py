@@ -4131,7 +4131,7 @@ def _rot_skipped(out: str) -> list[int]:
 
 
 def _rot_probed(out: str) -> list[int]:
-	return [int(m) for m in re.findall(r"^MERGE_LEASE pr=(\d+) base=main mode=tick outcome=skipped reason=\S+ scan=rotation$", out, re.M)]
+	return [int(m) for m in re.findall(r"^MERGE_LEASE pr=(\d+) base=main mode=tick outcome=skipped reason=\S+(?: blocker=\d+)? scan=rotation$", out, re.M)]
 
 
 def _rot_api_calls(h: _Harness) -> int:
@@ -4171,6 +4171,22 @@ class LeaseScanRotation(unittest.TestCase):
 
 	def test_multi_holder_waiter_past_the_cap_gets_final_ci_dispatch(self) -> None:
 		self._waiter_past_cap({"MERGE_LEASE_MAX_HOLDERS": "2"})
+
+	def test_probe_skip_of_ineligible_waiter_is_logged_and_dispatch_only(self) -> None:
+		# Run 1 probes 112 (R = [111, 112]); 112 has no head gate. The probe logs
+		# the skip with scan=rotation, dispatches nothing, keeps the wait label,
+		# and the starved log does not report the probed waiter as scan_cap.
+		for holders in ("1", "2"):
+			st = self._tail_absent()
+			st["statuses"].pop(_sha(112), None)
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": "1"})
+			self.assertEqual(_rot_skipped(out), self.NUMS[:10], (holders, out))
+			self.assertEqual(_rot_probed(out), [112], (holders, out))
+			self.assertEqual(_rot_dispatched_prs(h), [], (holders, out))
+			self.assertIn(WAIT, h.state["labels"]["112"], (holders, out))
+			self.assertEqual([ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")], [
+				"MERGE_LEASE_QUEUE_STARVED pr=111 base=main label_age_min=unknown final_ci=unknown skip=scan_cap",
+			], (holders, out))
 
 	def test_one_final_ci_dispatch_per_base_per_tick(self) -> None:
 		# The scan spends the budget on 101: no probe, and the same API calls as with the switch off.

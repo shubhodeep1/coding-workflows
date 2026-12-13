@@ -1791,8 +1791,9 @@ _mt_merge_lease_queue_log()
 # is still granted first, and rotation only decides which not-ready waiter is
 # inspected for the dispatch. Stateless: no lease-record field. API: the probe
 # makes the same reads one more candidate would (statuses, pulls/<pr>, runs
-# listing), at most once per base per tick and only on the capped path; no
-# per-waiter calls.
+# listing and, in the multi-holder tick with a live holder, the paginated
+# pulls/<pr>/files read of _merge_lease_pr_paths), at most once per base per
+# tick and only on the capped path; no per-waiter calls.
 # Switch: MERGE_LEASE_SCAN_ROTATION_ENABLED (default true here, §8); only the
 # literal `false` turns the probe off (today's scan exactly).
 # _MT_LEASE_SCAN_SEEN: newline-separated `pr reason final_ci` notes of the
