@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:7245-7280 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The 2 x MERGE_LEASE_MAX_HOLD_MINUTES recovery window is measured from the created_at of the newest head-gate or ci/final status, so reposting `success` on the same head restarts the clock.\n  WHY: Repeated review, judge or stall-recovery runs on an unchanged head keep resetting the window, so the waiter is never softened and stays starved. The reviewers' severity ratings (MAJOR) map to high.\n- scripts/pr_checks_lib.sh:4757-4765,4855-4860,5207-5209 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `waiter_recovered` at-most-once marker is stored in the skip list that _merge_lease_skips_normalize caps at 50 entries (`tail -n 50`), so it can be evicted.\n  WHY: After eviction the same head can be softened and recovered a second time, which breaks the \"never twice\" requirement. Severity disagreement: opus-5_5 and glm-5_3-flash rated it NIT, and luna rated it MAJOR (the highest is used).\n- scripts/pr_checks_lib.sh:7265 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The prefix assignment `PR_FINAL_CI_WIRING_NO_UPDATE=true _pr_ensure_final_ci ...` is claimed to leave the variable set in the poller process after the function returns.\n  WHY: A later _pr_ensure_final_ci call in the same pass would hit the no-update hold at line 3993. Disagreement: anthropic_claude-opus-5_5 rejected this claim, because bash's default mode scopes the assignment to the call.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:_merge_lease_waiter_recovery (wr_fields jq program, age check) | severity=MAJOR | confidence=3\n  PROBLEM: The 2 x MERGE_LEASE_MAX_HOLD_MINUTES window is measured from the created_at of the newest head-gate or ci/final status. Reposting `success` on the same head restarts the clock.\n  WHY: Review reruns and ci/final reposts keep resetting the 24h window. The `expired_unparked` / `revoked_idle_unparked` entry then never becomes `waiter_recovery`, and the waiter starves with `skip_head_unchanged`. Suggested fix: take created_at from the oldest status in the leading run of `success` entries (4-6 lines of jq).\n- scripts/pr_checks_lib.sh:_merge_lease_skip_block (`waiter_recovery|waiter_recovered` branch) with `tail -n 50` in _merge_lease_skips_normalize | severity=NIT | confidence=3\n  PROBLEM: The `waiter_recovered` marker lives in the 50-entry capped skip list, so 50 newer entries evict it.\n  WHY: After eviction the head can be softened and recovered a second time, so the \"never twice\" claim is stronger than the code delivers. The trigger is bounded, because it needs 50 newer entries plus another 24h green window.\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:7245-7250,7279-7280 | severity=MAJOR | confidence=4\n  PROBLEM: Reposting success on the same head resets the recovery age window, even when the head has stayed green. `scripts/review_rb_judge.sh:4634` reposts head-gate success before a merge attempt.\n  WHY: Repeated judge or stall-recovery attempts less than two hold intervals apart mean the helper never softens the parked entry, so the waiter stays blocked.\n- scripts/pr_checks_lib.sh:5207-5209,4757-4765 | severity=MAJOR | confidence=5\n  PROBLEM: The new at-most-once `waiter_recovered` marker is stored in a bounded list (newest 50 entries) and can be evicted.\n  WHY: After 50 newer skip entries are recorded, the release path cannot recognize the recovered head, and a later poll can recover it again, violating \"never twice\".\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:7247-7251,7280 | severity=MAJOR | confidence=3\n  PROBLEM: The 2 x MERGE_LEASE_MAX_HOLD_MINUTES window in recovery path (b) is measured from the newest ai-review/head-gate or ci/final created_at, not from when the head first went green. Any re-post of `success` restarts the clock.\n  WHY: scripts/review_head_gate.sh:30-37 POSTs a new status on every gate run, and retrigger_review ran twice for PR #10861. The soften at line 7280 does not happen while re-posts recur, so the waiter stays skip-held with `reason=skip_head_unchanged`.\n- scripts/pr_checks_lib.sh:4765,4855-4860,5207-5209 | severity=NIT | confidence=4\n  PROBLEM: The never-twice guarantee for `waiter_recovered` is an ordinary skip-list entry, capped by _merge_lease_skips_normalize at the 50 newest.\n  WHY: After eviction a later release writes the soft `<reason>_unparked` token again, and the head can be recovered twice. This matches the existing \"Known residual\" pattern on _merge_lease_skip_block.\n- scripts/pr_checks_lib.sh:7265 | severity=NIT | confidence=4\n  PROBLEM: In bash non-POSIX mode, a variable assignment prefixing a shell-function call remains set after the function returns, so PR_FINAL_CI_WIRING_NO_UPDATE=true stays set in the poller for the rest of the pass.\n  WHY: A later _pr_ensure_final_ci call (gate at line 3993) would hold with `reason=no_update_path` instead of updating the branch and dispatching final CI. The impact is bounded to the current poll pass. Suggested fix: save and restore the variable around the call.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aef29752ef6e9adbf4fba6580cfdf8d56b91cf59088761efe7270f853d897667",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11230,
+    "run_id": "49082693442",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49082693442",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213075553_df8d3fdb0c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11230,
+    "run_id": "49082693442"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T07:55:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
