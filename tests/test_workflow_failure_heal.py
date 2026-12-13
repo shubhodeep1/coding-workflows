@@ -16600,6 +16600,24 @@ def test_source_step_scripts_matches_empty_default_support_dir_form(tmp_path: Pa
 	assert result == {"outcome": "added", "paths": ["scripts/review_autofix_step_prepush_test_gate.sh", "prompts/conflict-resolver.txt"], "count": 2}
 
 
+def test_source_step_scripts_bind_to_the_failed_job(tmp_path: Path) -> None:
+	# A same-named step in another job of the callee adds nothing (AUD-003 review).
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"autofix": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"other": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	result = _sss_scan(tmp_path, tree)
+	assert result == {"outcome": "added", "paths": ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"], "count": 2}
+	# A matrix suffix on the failed job's name still binds.
+	jobs = _sss_jobs()
+	jobs["jobs"][0]["name"] = "review / other (ubuntu, 3.12)"
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/other_job.sh"]
+	# A failed job that binds to neither job is ambiguous: nothing is added.
+	jobs["jobs"][0]["name"] = "review / ${{ matrix.name }}"
+	assert _sss_scan(tmp_path, tree, jobs=jobs) == {"outcome": "none", "paths": [], "count": 0}
+
+
 def _sss_git_repo(root: Path, tree: dict[str, str]) -> str:
 	subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
 	for rel, content in tree.items():

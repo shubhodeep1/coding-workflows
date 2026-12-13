@@ -3982,7 +3982,7 @@ _heal_scope_source_step_scripts()
 		&& jq -e '(.outcome | type == "string") and (.paths | type == "array") and (.paths | length) <= 4 and all(.paths[]; type == "string")' <<< "${step_scripts_out}" >/dev/null 2>&1; then
 		step_scripts_paths="$(jq -c '.paths' <<< "${step_scripts_out}" 2>/dev/null || echo '[]')"
 	else
-		# Diagnostic only (stderr): tells a broken helper from an empty result;
+		# Diagnostic only (WORKFLOW_HEAL log line, stdout like the suspect_scope one): tells a broken helper from an empty result;
 		# the contractual HEAL_SCOPE_STEP_SCRIPTS line below is unchanged.
 		log "step_scripts outcome=partial reason=helper_failed" || true
 	fi
