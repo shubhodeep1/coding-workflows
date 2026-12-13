@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:618-642 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The runs listing uses `per_page=1` and the added conclusion filter turns a newest cancelled/skipped/startup_failure/stale run into `unmet`, so it masks an earlier qualifying run that completed after the hold.\n  WHY: The wait condition is existential, so the hold keeps refreshing as `holding` until UNBLOCK_JUDGE_WAIT_MAX_DAYS even though the awaited run exists (the AUD-006 failure). The reviewers rated it MAJOR. The suggested fix is a larger page (e.g. `per_page=20`), then pick the newest run with a non-no-work conclusion, and update the `per_page=1` assertion in tests/test_unblock_judge.py::test_workflow_run_hold_resolves_only_after_marker.\n- scripts/unblock_ledger.py:336,637 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The workflow_run branch validation still accepts a path component ending in a dot, e.g. `release./candidate`.\n  WHY: The check-ref-format claim is contested: anthropic_claude-opus-5_5 said in its notes that it did not adopt this finding, because it reads the trailing-dot rule as applying to the whole ref name. The hold would fail open and expire at UNBLOCK_JUDGE_WAIT_MAX_DAYS.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_judge.sh:618-642 | severity=high | confidence=4\n  PROBLEM: `unblock_workflow_run_condition` lists only the newest completed run (`per_page=1`), and the new conclusion filter prints `unmet` when that run is cancelled, skipped, startup_failure or stale. This hides an earlier qualifying run.\n  WHY: Run A succeeds after the hold and run B is later cancelled or skipped, so the judge logs `outcome=holding` and refreshes the hold until UNBLOCK_JUDGE_WAIT_MAX_DAYS. Fix: use a small page (e.g. `per_page=20`), pick the newest run whose conclusion is not in the no-work set, and update the `per_page=1` test assertion.\n- HARDENING: scripts/unblock_judge.sh:595-597 | The bash defence-in-depth branch re-check does not refuse a trailing `/` or `.`, a whole-name `.lock` suffix, or a `.lock/` component, which hold_ref() in scripts/unblock_ledger.py refuses. Suggested fix: append `|| [[ \"${wr_branch}\" == *[./] ]] || [[ \"${wr_branch}\" == *.lock ]] || [[ \"${wr_branch}\" == *.lock/* ]]` (1 line). HARDENING_RISK_SCORE: 1\n- Notes: The reviewer did not adopt the pass-1 finding for scripts/unblock_ledger.py:334-336,637 (a component ending in a dot) and did not re-flag the \"started after\" versus \"completed after\" semantics. It also checked the repeat-wait exemption in validate() (scripts/unblock_ledger.py, around line 1689) and found no issue.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:618-621,638-642 | severity=high | confidence=5\n  PROBLEM: The runs query requests only the newest completed run (`per_page=1`), then treats a cancelled, skipped, startup-failure or stale result as `unmet`.\n  WHY: A newer no-work run masks a qualifying run, so the hold stays open until another qualifying run or its expiry.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_judge.sh:618-642 | severity=high | confidence=5\n  PROBLEM: The runs listing fetches only the newest completed run (`-F per_page=1`, line 619), and the conclusion filter at lines 638-642 prints `unmet` when it is no-work. This masks an earlier qualifying run.\n  WHY: A concurrency-cancelled run at T2 hides a successful run at T1, so the item stays blocked for the full wait-expiry window. Fix: use `per_page=20`, pick the newest run with a non-no-work conclusion, and update the test assertion in tests/test_unblock_judge.py::test_workflow_run_hold_resolves_only_after_marker.\n- scripts/unblock_ledger.py:336,637 | severity=high | confidence=4\n  PROBLEM: `HOLD_BRANCH_RE` (line 336) only rejects a whole name ending in `/` or `.`, and the component checks at line 637 (`\"/.\"`, `\".lock/\"`) do not reject a component ending in a dot, e.g. `release./candidate`.\n  WHY: Git check-ref-format reportedly refuses such a component, so the hold sits `unmet`/`unknown` until UNBLOCK_JUDGE_WAIT_MAX_DAYS. The reviewer's fix: extend the line-637 condition and mirror it in the bash check at scripts/unblock_judge.sh:595-597.\n- HARDENING: scripts/unblock_judge.sh:595-597 | The bash re-check does not refuse a component ending in a dot (`release./candidate`) or a `.lock`-suffixed component mid-path (`a.lock/b`). Suggested fix: add `|| [[ \"${wr_branch}\" == *./* ]] || [[ \"${wr_branch}\" == *.lock/* ]]` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "feb218d3b6f1ed4bc3b02572e5f025cfadf4ea877dbe89ad6de4a5e531ab1e8d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11232,
+    "run_id": "49115201859",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49115201859",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213133644_688d4aee4c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11232,
+    "run_id": "49115201859"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T13:36:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
