@@ -127,6 +127,29 @@
 #   mergeStateStatus: GitHub reports mergeStateStatus BLOCKED for every PR in
 #   a query that asks for three or more, and computing it slows a 100-PR page.
 #
+# Judge final-CI wait (issue #11092): the judgeMergePending selection also
+#   reads the status description, and an annotated row gains
+#   `judge_merge_pending_reason`: `final_ci` when the description says
+#   `waiting for final CI` (the review-blocked judge's checks wait timed out
+#   with the required CI check not green, rb_judge_mark_final_ci_wait in
+#   scripts/review_rb_judge.sh), `lease` for any other mark, null without one.
+#
+# review_sweep_judge_final_ci_wait <owner/repo> <row json>
+#   For an annotated row whose head_gate_state is not success, whose
+#   judge-merge-pending mark is `success` with reason `final_ci` and that
+#   GitHub reports MERGEABLE: reads the head's final CI state with
+#   review_sweep_final_ci_state (ci.yml) and prints `skip none` or
+#   `skip in_flight` while the final CI is missing or running (the sweep's
+#   "Ensure the final CI run" step dispatches it; re-running the judge would
+#   only use up a review round). Prints nothing (dispatch the review as
+#   before) for success, failure or read_failed, and for every other row.
+#   VERDICT_WAIT_DISPATCH_SKIP_ENABLED=false turns it off (prints nothing).
+#   API: one `GET actions/workflows/ci.yml/runs?head_sha=` per such row, none
+#        for any other row.
+#   Log (stderr): `RB_JUDGE_MERGE_WAIT pr=<n> head=<sha> reason=final_ci_<state>
+#        source=sweep action=skip|dispatch`.
+#   Fail-open: returns 0; a failed read dispatches.
+#
 # review_sweep_verdict_wait_reason <row json>
 #   stdout: `final_ci_merge_pending` or `auto_merge_waiting` when the row's
 #           head already has a verdict (head_gate_state success) and only waits
@@ -246,7 +269,7 @@ REVIEW_SWEEP_HEAD_GATE_QUERY='query($owner: String!, $name: String!, $endCursor:
         autoMergeRequest { enabledAt }
         commits(last: 1) { nodes { commit { oid committedDate status {
           context(name: "ai-review/head-gate") { state createdAt }
-          judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt }
+          judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt description }
           verdictWaitAlert: context(name: "ai-review/verdict-wait-alert") { state }
           ciFinal: context(name: "ci/final") { state }
         } } } }
@@ -271,7 +294,7 @@ REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY='query($owner: String!, $name: String!, $e
         autoMergeRequest { enabledAt }
         commits(last: 1) { nodes { commit { oid committedDate status {
           context(name: "ai-review/head-gate") { state createdAt }
-          judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt }
+          judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt description }
           verdictWaitAlert: context(name: "ai-review/verdict-wait-alert") { state }
           ciFinal: context(name: "ci/final") { state }
         } } } }
@@ -350,6 +373,10 @@ review_sweep_annotate_head_gate()
 					vw: {head_gate_created_at: ($c.status.context.createdAt | gate_utc_ts),
 						judge_merge_pending_state: (if ($c.status.judgeMergePending.state | type) == "string" then ($c.status.judgeMergePending.state | ascii_downcase) else null end),
 						judge_merge_pending_created_at: ($c.status.judgeMergePending.createdAt | gate_utc_ts),
+						# Issue #11092: which wait the judge recorded (same query, no call).
+						judge_merge_pending_reason: (if ($c.status.judgeMergePending.state | type) != "string" then null
+							elif ((($c.status.judgeMergePending.description // "") | tostring) | contains("waiting for final CI")) then "final_ci"
+							else "lease" end),
 						auto_merge_enabled_at: (.autoMergeRequest.enabledAt? | gate_utc_ts),
 						mergeable: (if (.mergeable | type) == "string" then (.mergeable | ascii_upcase) else null end),
 						verdict_wait_alerted: ((($c.status.verdictWaitAlert.state // "") | ascii_downcase) == "success")},
@@ -611,6 +638,33 @@ review_sweep_priority_lane_hold_out()
 		printf 'hold=%s\npriority=%s\nsince=%s\n' "${plo_hold}" "${plo_csv}" "${plo_since}" > "$3" 2>/dev/null || true
 	fi
 	echo "${plo_hold} ${plo_csv} ${plo_since}"
+}
+
+review_sweep_judge_final_ci_wait()
+{
+	local jfw_repo="${1:-}" jfw_row="${2:-}" jfw_fields jfw_pr jfw_sha jfw_state
+	_pr_verdict_wait_enabled || return 0
+	declare -F review_sweep_final_ci_state >/dev/null 2>&1 || return 0
+	jfw_fields="$(printf '%s' "${jfw_row}" | jq -r '
+		select(type == "object"
+			and (.head_gate_state | type) == "string" and .head_gate_state != "success"
+			and .judge_merge_pending_state == "success" and .judge_merge_pending_reason == "final_ci"
+			and .mergeable == "MERGEABLE")
+		| "\(.number) \(.head_sha // "")"' 2>/dev/null | head -n1 || true)"
+	[ -n "${jfw_fields}" ] || return 0
+	read -r jfw_pr jfw_sha <<< "${jfw_fields}"
+	[[ "${jfw_pr:-}" =~ ^[1-9][0-9]*$ ]] && [[ "${jfw_sha:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	jfw_state="$(review_sweep_final_ci_state "${jfw_repo}" "${jfw_sha}" ci.yml)"
+	case "${jfw_state}" in
+		none|in_flight)
+			echo "RB_JUDGE_MERGE_WAIT pr=${jfw_pr} head=${jfw_sha} reason=final_ci_${jfw_state} source=sweep action=skip" >&2
+			echo "skip ${jfw_state}"
+			;;
+		*)
+			echo "RB_JUDGE_MERGE_WAIT pr=${jfw_pr} head=${jfw_sha} reason=final_ci_${jfw_state:-read_failed} source=sweep action=dispatch" >&2
+			;;
+	esac
+	return 0
 }
 
 review_sweep_verdict_wait_reason()
