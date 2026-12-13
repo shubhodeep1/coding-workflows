@@ -5,13 +5,25 @@
   "entry_id": "processed_command_10811_7682408720_approved",
   "issue_number": 10811,
   "metadata": {
+    "branch": "ai/issue-10811",
+    "changed_files": [
+      ".github/ai/consumer_activation_gates.json",
+      "README.md",
+      "changelog.d/10811-consumer-activation-gates-followups.md",
+      "tests/test_consumer_activation_gates.py"
+    ],
+    "issue_number": 10811,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10811",
+    "pr_number": 11241,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11241",
+    "run_attempt": "1",
+    "run_id": "49177699887",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/49177699887"
   },
   "run_attempt": 1,
   "run_id": "49177699887",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-13T23:19:40Z",
+  "status": "completed",
+  "timestamp": "2026-12-13T23:40:29Z",
   "workflow": "implement"
 }
