@@ -1902,6 +1902,10 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 				and _pr_off_default(wait, target_node) == ("", ""):
 				# Merged, but a branch name is unsafe for a REST path: this wait cannot resume on its own.
 				fix_detail = "base_name_unsafe"
+			elif decision == "waiting" and isinstance(target_node, dict) and target_node.get("__typename") == "Issue" \
+				and target_node.get("state") == "CLOSED":
+				# Closed as completed, ai:merged not added yet: the settle window holds the wait (#10924).
+				fix_detail = "merged_label_settle"
 		if decision in ("waiting", "invalid_marker", "read_failed"):
 			_log(issue.number, target, decision, fix_detail)
 			continue

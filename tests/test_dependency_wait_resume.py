@@ -372,7 +372,7 @@ def test_issue_target_closed_completed_waits_for_merged_label(reason: str, close
 	gh.targets[(REPO, 4)] = node
 	out = _scan(gh, capsys)
 	if expected is None:
-		assert gh.posted == [] and "outcome=waiting" in out
+		assert gh.posted == [] and "outcome=waiting detail=merged_label_settle" in out
 		node["labels"] = {"nodes": [{"name": dwr.MERGED_LABEL}]}
 		_scan(gh)
 		assert len(gh.posted) == 1 and gh.posted[0][1].startswith("/answer")
