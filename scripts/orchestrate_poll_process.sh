@@ -15809,6 +15809,127 @@ integration_conflict_reset_on_progress() {
   echo "INTEGRATION_CONFLICT_EPISODE_RESOLVED tracking_issue=${TRACKING_NUM:-?} base_sha=${episode_base_sha} previous_total=${previous_total}"
 }
 
+# judge_resume_reset_integration_sync_counter
+#
+# Issue #11212 (AUD-004, refs #11209): `/judge_resume --reset-recovery` (and
+# `--force`) reset recovery_count but left integration_conflict_total_dispatches
+# at the lifetime cap, so the next sync tick hit INTEGRATION_CONFLICT_LIFETIME_MAX
+# again without running the resolver (#11119, final PR #10954). Called from the
+# /judge_resume handler only when RESET_RECOVERY=true, after its own state
+# write and before its single post_state_comment, so the reset is persisted by
+# the state comment the handler already posts.
+#
+# Inputs (already in scope): COMMENTS, UNBLOCK_TRUSTED_LOGIN, STATE_FILE,
+# TRACKING_NUM. No GitHub API calls (§14).
+# Output: sets the global JRISC_SUMMARY (empty when there was no counter) and
+# prints exactly one log line:
+#   INTEGRATION_SYNC_COUNTER_RESET project=<n> round=<token|none> outcome=reset|refused_same_round|refused_ambiguous|no_counter[ reason=<r>][ previous_total=<n>]
+# Always returns 0: the resume itself is never blocked, only the counter reset.
+#
+# At most once per round. The round token is stored in the state field
+# integration_sync_counter_reset_round:
+#   r<k>   the resume came from the pipeline login; k is the round of the newest
+#          trusted `ai:unblock:v1 item=<TRACKING_NUM> ... round=<k>` marker
+#          posted before the resume (unblock_judge.sh posts the verdict before it
+#          runs the ops unblock_actions.py plans);
+#   c<id>  the resume came from a human OWNER / MEMBER / COLLABORATOR; each such
+#          comment is one deliberate operator request. A human resume posted
+#          from the pipeline login itself (a personal GH_PAT) is keyed by the
+#          newest trusted round marker when one exists, and falls back to c<id>
+#          only when no marker for this item precedes it.
+# Trust: the resume comment is selected with the handler's own JUDGE_RESUME_BODY
+# filter; markers count only from UNBLOCK_TRUSTED_LOGIN, with an integer id, as
+# the full last non-empty line. A missing or forged marker, a bad comment id,
+# malformed state or any jq / write failure fails closed (refused_ambiguous) and
+# leaves the counters unchanged. The one exception is the c<id> fallback above:
+# a pipeline-login resume from a non-Bot OWNER / MEMBER / COLLABORATOR with an
+# integer comment id and no trusted marker for this item resets with round=c<id>.
+judge_resume_reset_integration_sync_counter() {
+  local jrisc_prev_total="" jrisc_prev_round="" jrisc_lookup="" jrisc_token="" jrisc_reason=""
+  JRISC_SUMMARY=""
+  if ! jrisc_prev_total="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null)"; then
+    jrisc_prev_total="<invalid>"
+  fi
+  if ! jrisc_prev_round="$(jq -r '(.integration_sync_counter_reset_round // "") | if type == "string" then . else "<invalid>" end' "${STATE_FILE}" 2>/dev/null)"; then
+    jrisc_prev_round="<invalid>"
+  fi
+  if ! [[ "${jrisc_prev_total}" =~ ^[0-9]{1,9}$ ]] \
+    || { [ -n "${jrisc_prev_round}" ] && ! [[ "${jrisc_prev_round}" =~ ^[rc][1-9][0-9]{0,19}$ ]]; }; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=none outcome=refused_ambiguous reason=bad_state"
+    JRISC_SUMMARY="integration sync counter: refused (ambiguous round; bad_state)"
+    return 0
+  fi
+  if [ "$((10#${jrisc_prev_total}))" -eq 0 ]; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=none outcome=no_counter"
+    return 0
+  fi
+  # The resume trust clause below is copied verbatim from the handler's
+  # JUDGE_RESUME_BODY filter so both pick the same comment.
+  if ! jrisc_lookup="$(printf '%s' "${COMMENTS}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" --arg item "${TRACKING_NUM}" '
+      to_entries as $entries |
+      ($entries | map(select((.value.user.login // "") == $login and ((.value.body // "") | (startswith("<!-- ORCHESTRATOR_STATE_V1") or test("^<!-- ORCHESTRATOR_STATE_V2 part=([0-9]+)/\\1 manifest=[0-9a-f]{64} -->"))))) | last | .key // -1) as $last_state_idx |
+      [$entries[]
+        | select(.key > $last_state_idx and ((.value.body // "") | test("^\\s*/judge_resume(\\s|$)"; "m"))
+          and (((.value.user.login // "") == $login) or
+            (((.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+              and ((.value.user.type // "") != "Bot") and (((.value.user.login // "") | endswith("[bot]")) | not))))
+      ]
+      | last as $resume
+      | if $resume == null then "|no_resume_comment"
+        elif $login != "" and (($resume.value.user.login // "") == $login) then
+          ([$entries[] | select(.key < $resume.key) | .value
+            | select((.user.login // "") == $login and (.id | type) == "number" and .id > 0 and .id == (.id | floor))
+            | ((.body // "") | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | last // "") as $last
+            | ($last | capture("^<!-- ai:unblock:v1 item=(?<item>[1-9][0-9]*) stop=[a-z-]+ fingerprint=[0-9a-f]{12} verdict=[a-z_]+ round=(?<round>[1-9][0-9]*)(?: override=[a-z_]+)? -->$")?) as $marker
+            | select($marker.item == $item)
+            | $marker.round] | last // "") as $round
+          | ($resume.value.id) as $pcid
+          | if $round != "" then "r\($round)|"
+            elif (($resume.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+              and (($resume.value.user.type // "") != "Bot") and ((($resume.value.user.login // "") | endswith("[bot]")) | not) then
+              (if ($pcid | type) == "number" and $pcid > 0 and $pcid == ($pcid | floor) then "c\($pcid)|" else "|bad_comment_id" end)
+            else "|no_round_marker" end
+        elif (($resume.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+          and (($resume.value.user.type // "") != "Bot") and ((($resume.value.user.login // "") | endswith("[bot]")) | not) then
+          ($resume.value.id) as $cid
+          | if ($cid | type) == "number" and $cid > 0 and $cid == ($cid | floor) then "c\($cid)|" else "|bad_comment_id" end
+        else "|untrusted_author" end
+    ' 2>/dev/null)"; then
+    jrisc_lookup="|jq_failed"
+  fi
+  IFS='|' read -r jrisc_token jrisc_reason <<< "${jrisc_lookup}"
+  if [ -z "${jrisc_reason}" ] && ! [[ "${jrisc_token}" =~ ^[rc][1-9][0-9]{0,19}$ ]]; then
+    jrisc_token=""
+    jrisc_reason="jq_failed"
+  fi
+  if [ -n "${jrisc_reason}" ]; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=none outcome=refused_ambiguous reason=${jrisc_reason} previous_total=${jrisc_prev_total}"
+    JRISC_SUMMARY="integration sync counter: refused (ambiguous round; ${jrisc_reason})"
+    return 0
+  fi
+  if [ "${jrisc_prev_round}" = "${jrisc_token}" ]; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=${jrisc_token} outcome=refused_same_round previous_total=${jrisc_prev_total}"
+    JRISC_SUMMARY="integration sync counter: preserved (${jrisc_prev_total}; already reset this round)"
+    return 0
+  fi
+  if jq --arg round "${jrisc_token}" '.integration_conflict_total_dispatches = 0 |
+      .integration_conflict_dispatch_count = 0 |
+      .integration_conflict_unresolved_ticks = 0 |
+      .integration_conflict_dispatch_ts = 0 |
+      .integration_conflict_episode_base_sha = "" |
+      .integration_sync_counter_reset_round = $round' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=${jrisc_token} outcome=reset previous_total=${jrisc_prev_total}"
+    JRISC_SUMMARY="integration_conflict_total_dispatches: reset (${jrisc_prev_total} -> 0)"
+  else
+    # Our own temp file only; the state file itself is left as it was.
+    rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=${jrisc_token} outcome=refused_ambiguous reason=state_write_failed previous_total=${jrisc_prev_total}"
+    JRISC_SUMMARY="integration sync counter: refused (ambiguous round; state_write_failed)"
+  fi
+  return 0
+}
+
 # recover_failed_integration_if_mergeable
 #
 # Integration self-healing ends a project as failed when it reaches
@@ -40638,6 +40759,15 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
          .final_merge_failure_kind = null |
          (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+      # Issue #11212: --reset-recovery / --force also reset the integration-sync
+      # lifetime counter, at most once per unblock round (see the helper).
+      if [ "${RESET_RECOVERY}" = "true" ]; then
+        JRISC_SUMMARY=""
+        judge_resume_reset_integration_sync_counter
+        if [ -n "${JRISC_SUMMARY}" ]; then
+          RESUME_SUMMARY+="; ${JRISC_SUMMARY}"
+        fi
+      fi
       post_state_comment || true
       post_tracking_comment "## ▶️ Project resumed via /judge_resume
 
