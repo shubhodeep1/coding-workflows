@@ -562,6 +562,43 @@ def test_operator_step_needs_a_dormant_placeholder() -> None:
 		ledger.validate(dict(no_steps, placeholder="PAYMENTS_API_KEY_UNSET_OPERATOR_STEP"), _decision("needs-human"), "o/r")
 
 
+def test_operator_step_no_code_change_must_be_boolean() -> None:
+	# Issue #11213 (AUD-005): `no_code_change` is a strict JSON boolean, never
+	# read from instruction text; only `true` lets an operator_step leave out
+	# its placeholder, and it then needs the person's operator_instructions.
+	base = {"verdict": "operator_step", "reason": "conflicts need a person", "operator_instructions": "resolve the conflicts by hand", "instructions": "no code change"}
+	for bad in ("true", "false", 1, 0, [], {}):
+		with pytest.raises(ledger.UsageError, match="no_code_change must be true or false"):
+			ledger.validate(dict(base, no_code_change=bad), _decision("needs-human"), "o/r")
+		with pytest.raises(ledger.UsageError, match="no_code_change must be true or false"):
+			ledger.validate({"verdict": "retry_budget", "reason": "r", "instructions": "i", "no_code_change": bad}, _decision("needs-human"), "o/r")
+	# A present JSON null is not "absent".
+	with pytest.raises(ledger.UsageError, match="no_code_change must be true or false"):
+		ledger.validate(dict(base, no_code_change=None, placeholder="NIGHTLY_ENABLED"), _decision("needs-human"), "o/r")
+	ok = ledger.validate(dict(base, no_code_change=True), _decision("needs-human"), "o/r")
+	assert ok["placeholder"] == "" and ok["no_code_change"] is True
+	assert ok["operator_instructions"] == "resolve the conflicts by hand" and ok["operator_step_kind"] == ""
+	assert ledger.validate(dict(base, no_code_change=True, placeholder=""), _decision("needs-human"), "o/r")["placeholder"] == ""
+	no_steps = {k: v for k, v in base.items() if k != "operator_instructions"}
+	with pytest.raises(ledger.UsageError):
+		ledger.validate(dict(no_steps, no_code_change=True), _decision("needs-human"), "o/r")
+	# With a placeholder the existing checks still run and the flag is kept.
+	kept = ledger.validate(dict(base, no_code_change=True, placeholder="NIGHTLY_ENABLED"), _decision("needs-human"), "o/r")
+	assert kept["placeholder"] == "NIGHTLY_ENABLED" and kept["no_code_change"] is True
+	with pytest.raises(ledger.UsageError):
+		ledger.validate(dict(base, no_code_change=True, placeholder="bad"), _decision("needs-human"), "o/r")
+	# False or missing: no key, and the placeholder stays mandatory.
+	for extra in ({"no_code_change": False}, {}):
+		plain = ledger.validate(dict(base, placeholder="NIGHTLY_ENABLED", **extra), _decision("needs-human"), "o/r")
+		assert "no_code_change" not in plain
+		with pytest.raises(ledger.UsageError):
+			ledger.validate(dict(base, **extra), _decision("needs-human"), "o/r")
+	# Another verdict never carries the key.
+	assert "no_code_change" not in ledger.validate(
+		{"verdict": "retry_budget", "reason": "r", "instructions": "i", "no_code_change": True}, _decision("needs-human"), "o/r"
+	)
+
+
 def test_cli_round_trip(tmp_path: Path) -> None:
 	comments = tmp_path / "c.json"
 	comments.write_text(json.dumps([_comment(_marker(stop="plan-failed"))]), encoding="utf-8")
@@ -1363,6 +1400,71 @@ def test_operator_step_with_enabled_flag_ships_on_and_pages_nobody() -> None:
 		assert "`false` turns it off" in body
 		assert "Nothing waits on a person" in body
 		assert "Keep the new behaviour off" not in body
+
+
+def test_operator_step_no_code_change_files_no_fixup(capsys: pytest.CaptureFixture[str]) -> None:
+	# Issue #11213 (AUD-005, #11119): an operator step that needs no repository
+	# file change records only the operator handoff; no fix-up is filed.
+	for ctx in (_ctx(), _ctx(tracking=40)):
+		ops = actions.plan(
+			_verdict("operator_step", instructions="no code change", placeholder="", no_code_change=True,
+				operator_instructions="resolve the integration conflicts by hand"),
+			ctx,
+		)
+		assert [op["op"] for op in ops] == ["operator_step", "comment", "telegram"]
+		assert ops[0]["key"] == "unblock-7"
+		assert ops[0]["steps"] == [{"title": "Clear the block on #7", "instructions": "resolve the integration conflicts by hand"}]
+		assert "dormant_until" not in ops[0]["steps"][0]
+		# The hold is the #9484 escalation marker the judge already honours.
+		assert ops[1]["issue"] == 7 and "> resolve the integration conflicts by hand" in ops[1]["body"]
+		assert ops[1]["body"].splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=NO_CODE_CHANGE -->"
+		assert re.match(
+			r"^<!-- ai:unblock-wait:v1 item=(?P<item>[0-9]+) escalated=operator_step ref=(?P<ref>[A-Z][A-Z0-9_]{2,63}) -->$",
+			ops[1]["body"].splitlines()[-1],
+		)
+		# Same shape and prefix as the protected handoff, so a failed write pages.
+		assert ops[2]["level"] == "WARNING" and ops[2]["text"].startswith("Operator handoff for #7:")
+		assert "no fix-up created" in ops[2]["text"]
+		captured = capsys.readouterr()
+		assert "UNBLOCK_OPERATOR_HANDOFF item=7 reason=no_code_change" in captured.err
+		assert "UNBLOCK_OPERATOR_HANDOFF" not in captured.out
+	# The steps are the whole handoff: kept up to the ledger's 1200 characters,
+	# not cut at the 300-character command limit.
+	long_steps = " ".join(f"step{n:03d}" for n in range(130))
+	assert 300 < len(long_steps) <= 1200
+	long_ops = actions.plan(
+		_verdict("operator_step", instructions="no code change", placeholder="", no_code_change=True,
+			operator_instructions=long_steps),
+		_ctx(),
+	)
+	assert long_ops[0]["steps"][0]["instructions"] == long_steps
+	assert f"> {long_steps}" in long_ops[1]["body"]
+	assert long_ops[1]["body"].splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=NO_CODE_CHANGE -->"
+
+
+def test_operator_step_no_code_change_false_keeps_fixup(capsys: pytest.CaptureFixture[str]) -> None:
+	# Issue #11213: `no_code_change` false or missing keeps today's fix-up exactly.
+	for extra in ({"no_code_change": False}, {}):
+		ops = actions.plan(
+			_verdict("operator_step", instructions="gate it", placeholder="NIGHTLY_TOKEN_UNSET_OPERATOR_STEP",
+				operator_instructions="set the secret", **extra),
+			_ctx(),
+		)
+		assert [op["op"] for op in ops] == ["create_issue", "operator_step", "telegram"]
+		assert ops[1]["steps"][0]["dormant_until"] == "NIGHTLY_TOKEN_UNSET_OPERATOR_STEP"
+		for ctx in (_ctx(), _ctx(tracking=40)):
+			enabled = actions.plan(
+				_verdict("operator_step", instructions="gate it", placeholder="NIGHTLY_ENABLED", operator_instructions="none", **extra),
+				ctx,
+			)
+			assert [op["op"] for op in enabled] == (["comment"] if ctx["tracking"] else ["create_issue"])
+	# `true` with a placeholder also keeps today's fix-up (the signal contradicts itself).
+	both = actions.plan(
+		_verdict("operator_step", instructions="gate it", placeholder="NIGHTLY_ENABLED", operator_instructions="none", no_code_change=True),
+		_ctx(),
+	)
+	assert [op["op"] for op in both] == ["create_issue"]
+	assert "UNBLOCK_OPERATOR_HANDOFF" not in capsys.readouterr().err
 
 
 def test_close_labels_and_closes_but_leaves_a_project_to_the_poller() -> None:

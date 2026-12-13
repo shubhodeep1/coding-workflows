@@ -39,6 +39,9 @@ Rules enforced here:
   - `auto_answer` and `override_guard` are offered only for an issue, never for
     a pull request or a project;
   - `reissue` is never offered for a whole project;
+  - the optional verdict field `no_code_change` (issue #11213) must be a JSON
+    boolean on any verdict; only an `operator_step` keeps `true`, and only
+    then may it leave `placeholder` out (it requires operator_instructions);
   - `accept_with_followup` is never offered for a failed security pass, a
     failed validation, or an `ai:security` issue (`decide --security-issue`)
     (no waiver, no validation pass);
@@ -1539,6 +1542,11 @@ def validate(
 		cap_reason = pr_head.get("reason")
 		cap_reason = cap_reason if isinstance(cap_reason, str) and FAILURE_CAP_REASON_RE.match(cap_reason) else "unknown"
 		raise UsageError(f"head_capped_non_retryable:{cap_reason}")
+	# Issue #11213: optional strict boolean; never inferred from instruction text.
+	# A present JSON null is refused too; only a missing key means "absent".
+	no_code_change_value = verdict.get("no_code_change")
+	if "no_code_change" in verdict and type(no_code_change_value) is not bool:
+		raise UsageError("no_code_change must be true or false")
 	# Independent of `allowed`: a hand-built or tampered decision that lists
 	# `close` without a deterministic terminal condition is refused (#6557).
 	if name == TERMINAL_VERDICT and (
@@ -1655,7 +1663,19 @@ def validate(
 		normalised["hold_ref"] = ref
 		if hold_delivers is True:
 			normalised["hold_delivers"] = True
-	if name == "operator_step":
+	if name == "operator_step" and no_code_change_value is True and verdict.get("placeholder") in (None, ""):
+		# Issue #11213: the operator step needs no repository file change, so
+		# there is no code path to gate and no placeholder; the planner records
+		# only the operator handoff and files no fix-up. A person is paged, so
+		# operator_instructions are required.
+		normalised["placeholder"] = ""
+		normalised["operator_instructions"] = _clean_text(
+			verdict.get("operator_instructions"), "operator_instructions", True
+		)
+		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+		normalised["operator_step_kind"] = operator_step_kind("", normalised["operator_instructions"])
+		normalised["no_code_change"] = True
+	elif name == "operator_step":
 		flag = verdict.get("placeholder")
 		if not isinstance(flag, str) or not ENV_NAME_RE.match(flag):
 			raise UsageError("operator_step needs 'placeholder': an upper-case flag or env var name")
@@ -1672,6 +1692,8 @@ def validate(
 		)
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
 		normalised["operator_step_kind"] = operator_step_kind(flag, normalised["operator_instructions"])
+		if no_code_change_value is True:
+			normalised["no_code_change"] = True
 	if name in TARGET_REPO_VERDICTS:
 		target_repo = verdict.get("target_repo")
 		if target_repo is None or target_repo == "":
