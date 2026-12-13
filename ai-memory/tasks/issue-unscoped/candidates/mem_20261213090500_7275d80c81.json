@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:4832-4861 (also 5350-5354; agents.d/ipa-2026-12-12-lease-green-unpark.md:5; changelog.d/ipa-2026-12-12-lease-green-unpark.md:6) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The new `released_conflict)` case in `_merge_lease_skip_release_token` replaces the `unparked_green_spent` marker, but the header comment, the known-residual comment, the agents fragment and the changelog still say every hard-reason release keeps it.\n  WHY: Runtime behaviour is correct and the issue is documentation only (both reviewers rated it NIT, mapped here to low). The once-per-head contract is now false for the conflict release, which `_mt_merge_lease_conflict_unlabel_due` reads by exact name at scripts/review_merge_train.sh:3927. The reviewers differ on scope: opus lists the header comment, the agents fragment and the changelog, and glm also lists the residual comment at 5350-5354, which opus mentions in passing.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:4832-4834, 4858-4861 (also agents.d/ipa-2026-12-12-lease-green-unpark.md line 5; changelog.d/ipa-2026-12-12-lease-green-unpark.md line 6; residual comment around 5350-5354) | severity=NIT | confidence=4\n  PROBLEM: The code is correct, but three documents still say every hard-reason release keeps `unparked_green_spent`. A conflict release of a spent head actually replaces the marker with `released_conflict`.\n  WHY: Runtime behaviour is unchanged, but the once-per-head contract in the code header, the agents fragment and the changelog is false for one reason. The fix is to add \"except released_conflict, which _mt_merge_lease_conflict_unlabel_due reads by exact name\" to all three texts.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:4832-4834, 4858-4861, 5350-5354 (also agents.d/ipa-2026-12-12-lease-green-unpark.md line 5; changelog.d/ipa-2026-12-12-lease-green-unpark.md line 6) | severity=NIT | confidence=4\n  PROBLEM: The `released_conflict)` case returns `released_conflict` instead of `unparked_green_spent`. The function header comment, the known-residual comment above `_merge_lease_skip_block`, the agents fragment and the changelog bullet were not updated to name this exception.\n  WHY: There is no runtime failure. The documented once-per-head contract no longer matches the code, so a reader would conclude a conflict release keeps the spent marker. The fix is a wording-only edit to those four text sites.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "537086a9ca2cfabf4b7b374c37cf4f1fc306b5fb5ffd7d542a108fc74e5d61e3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11228,
+    "run_id": "49089431868",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49089431868",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213090500_7275d80c81",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11228,
+    "run_id": "49089431868"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T09:05:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
