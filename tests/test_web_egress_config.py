@@ -78,7 +78,11 @@ def test_seed_and_denylist_contents():
 	allowlist = _repo_json(".github/ai/web_egress_allowlist.json")
 	assert set(allowlist["hosts"]) == SEED_HOSTS
 	assert allowlist["limits"] == config.WEB_EGRESS_LIMIT_CEILINGS
-	assert _repo_json(".github/ai/web_egress_probation.json") == {"version": 1, "hosts": []}
+	# The daily review (scripts/web_egress_allowlist_review.py) adds entries to
+	# the probation file by design, so only its shape is pinned here; entry
+	# validity is covered by test_repo_lists_pass_validate.
+	probation = _repo_json(".github/ai/web_egress_probation.json")
+	assert probation["version"] == 1 and isinstance(probation["hosts"], list)
 	denylist = _repo_json(".github/ai/web_egress_denylist.json")
 	assert set(denylist) == {"version", "suffixes", "hosts"} and denylist["version"] == 1
 	assert set(denylist["suffixes"]) | set(denylist["hosts"]) == set(PLAN_DENYLIST)
