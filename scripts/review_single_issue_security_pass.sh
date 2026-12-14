@@ -483,13 +483,33 @@ single_pass_fresh_comments()
 	SINGLE_PASS_FRESH_COMMENTS_PATH=""
 	fresh_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/single_pass_fresh_comments.XXXXXX" 2>/dev/null)" || return 1
 	SINGLE_PASS_FRESH_COMMENTS_FILES+=("${fresh_out}")
-	if ! gh api --paginate "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null \
-		| jq -s 'if all(.[]; type == "array") then (add // []) else error("not array pages") end' > "${fresh_out}" 2>/dev/null \
-		|| ! jq -e 'type == "array"' "${fresh_out}" >/dev/null 2>&1; then
-		return 1
-	fi
-	SINGLE_PASS_FRESH_COMMENTS_PATH="${fresh_out}"
-	return 0
+	# A failed fresh read holds markers_unverifiable, and on a review-blocked
+	# judge's last retry nothing re-runs the review (PR #11139, 2026-12-14:
+	# one silent read failure left an approved merge held for good). Retry a
+	# transient failure twice (3s, then 6s) and log why each attempt failed.
+	local fresh_attempt fresh_err fresh_err_line
+	for fresh_attempt in 1 2 3; do
+		if [ "${fresh_attempt}" -gt 1 ]; then
+			sleep "$((3 * (fresh_attempt - 1)))"
+		fi
+		fresh_err="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/single_pass_fresh_err.XXXXXX" 2>/dev/null)" || fresh_err=""
+		if gh api --paginate "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" 2>"${fresh_err:-/dev/null}" \
+			| jq -s 'if all(.[]; type == "array") then (add // []) else error("not array pages") end' > "${fresh_out}" 2>/dev/null \
+			&& jq -e 'type == "array"' "${fresh_out}" >/dev/null 2>&1; then
+			[ -z "${fresh_err}" ] || rm -f "${fresh_err}"
+			SINGLE_PASS_FRESH_COMMENTS_PATH="${fresh_out}"
+			return 0
+		fi
+		fresh_err_line=""
+		if [ -n "${fresh_err}" ]; then
+			# First stderr line only, reduced to safe characters (no tokens are
+			# printed by gh; URLs and quotes are dropped for log parsers).
+			fresh_err_line="$(head -n 1 "${fresh_err}" 2>/dev/null | sed -E 's#https?://[^[:space:])]*##g' | tr -c 'A-Za-z0-9 ().:_-' ' ' | tr -s ' ' | sed -E 's/[ ]*\(?[ ]*\)?[ ]*$//; s/^ //' | cut -c1-160)"
+			rm -f "${fresh_err}"
+		fi
+		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=fresh_read_retry attempt=${fresh_attempt} of=3 error=\"${fresh_err_line:-none}\""
+	done
+	return 1
 }
 
 single_pass_fresh_cleanup()
