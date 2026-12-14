@@ -123,6 +123,9 @@ def env(tmp_path, monkeypatch):
 		dest = root / rel
 		dest.parent.mkdir(parents=True, exist_ok=True)
 		shutil.copyfile(REPO_ROOT / rel, dest)
+	# The daily review commits probation entries; start from an empty list so
+	# results do not depend on the live file or on its entries aging out.
+	(root / PROB).write_text(json.dumps({"version": 1, "hosts": []}), encoding="utf-8")
 	(root / ".github" / "ai" / "consumer_repos.json").write_text('["other/consumer", "bad repo"]\n', encoding="utf-8")
 	work = tmp_path / "work"
 	output = tmp_path / "github_output"

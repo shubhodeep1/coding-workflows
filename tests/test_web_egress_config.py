@@ -66,6 +66,9 @@ def _copy_root(tmp_path: Path) -> Path:
 		dest = root / rel
 		dest.parent.mkdir(parents=True, exist_ok=True)
 		shutil.copyfile(REPO_ROOT / rel, dest)
+	# The daily review commits probation entries, so start every fixture from
+	# an empty probation list; test_repo_lists_pass_validate covers the live file.
+	(root / ".github/ai/web_egress_probation.json").write_text(json.dumps({"version": 1, "hosts": []}), encoding="utf-8")
 	return root
 
 
