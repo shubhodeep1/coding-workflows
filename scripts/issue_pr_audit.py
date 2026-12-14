@@ -2594,24 +2594,30 @@ def telegram_decision(digest: dict[str, Any] | None, state: dict[str, Any], toda
 
 def _prepend_needs_action(parts: list[str], act: dict[str, Any]) -> list[str]:
 	"""#11296: the section first, merged into part 1 when it fits, else as its
-	own leading part(s); the existing parts are not changed otherwise."""
+	own leading part(s); the existing parts are not changed otherwise. Split
+	leading parts repeat the section header with an ``(i/k)`` marker."""
 	section_lines, _ = render_needs_action(act)
 	section_lines = [line[: TG_PART_LIMIT - 1] for line in section_lines]
 	section = "\n".join(section_lines)
 	if parts and len(section) + 2 + len(parts[0]) <= TG_PART_LIMIT:
 		return [f"{section}\n\n{parts[0]}", *parts[1:]]
-	leading: list[str] = []
-	chunk: list[str] = []
+	header, body = section_lines[0], section_lines[1:]
+	# Room for the header line and its " (i/k)" marker, as in the blocked parts.
+	budget = TG_PART_LIMIT - len(header) - 12
+	chunks: list[list[str]] = [[]]
 	size = 0
-	for line in section_lines:
-		if chunk and size + len(line) + 1 > TG_PART_LIMIT:
-			leading.append("\n".join(chunk))
-			chunk = []
+	for line in body:
+		line = line[: budget - 1]
+		if chunks[-1] and size + len(line) + 1 > budget:
+			chunks.append([])
 			size = 0
-		chunk.append(line)
+		chunks[-1].append(line)
 		size += len(line) + 1
-	if chunk:
-		leading.append("\n".join(chunk))
+	total = len(chunks)
+	leading = [
+		"\n".join([header if total == 1 else f"{header} ({index}/{total})", *chunk])[:TG_PART_LIMIT]
+		for index, chunk in enumerate(chunks, 1)
+	]
 	return [*leading, *parts]
 
 
@@ -2853,6 +2859,7 @@ def cmd_validate_private(args: argparse.Namespace) -> int:
 		{"repo": need["repo"], "number": need["number"], "reason": "leak_rejected"}
 		for need in result.get("needs_action") or []
 		if isinstance(need, dict) and need.get("reason") == "leak_rejected" and isinstance(need.get("repo"), str) and isinstance(need.get("number"), int)
+		and not isinstance(need.get("number"), bool)
 	]
 	if leak_needs:
 		_write_private_text(needs_out, json.dumps(leak_needs, indent=1, sort_keys=True) + "\n")

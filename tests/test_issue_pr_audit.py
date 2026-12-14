@@ -2096,3 +2096,20 @@ def test_operator_tracker_constants_match_operator_step_issue() -> None:
 	spec.loader.exec_module(module)
 	assert ipa.OPERATOR_TRACKER_TITLE == module.TITLE
 	assert ipa.OPERATOR_TRACKER_LABEL == module.LABEL
+
+
+def test_telegram_split_needs_action_parts_are_marked() -> None:
+	# A section too large for part 1 goes out as its own leading parts, each
+	# starting with the section header and an (i/k) marker; blocked parts stay as they are.
+	repo = "o/" + "r" * 90
+	act = {"needs": [{"repo": repo, "number": index, "reason": "decision", "url": f"https://github.com/{repo}/issues/{index}"} for index in range(1, 60)], "trackers": [], "filed": 0, "held": 0, "resumed": 0}
+	digest = {"blocked": [_blocked_entry("o/a", 1)]}
+	blocked_parts = ipa.render_telegram(digest, None, "2026-11-27", "L", now=NOW)
+	parts = ipa.render_telegram(digest, None, "2026-11-27", "L", now=NOW, act=act)
+	leading = parts[: len(parts) - len(blocked_parts)]
+	assert parts[len(leading):] == blocked_parts
+	assert len(leading) >= 2
+	for index, part in enumerate(leading, 1):
+		assert part.startswith(f"Needs your action (59) ({index}/{len(leading)})\n")
+	assert all(len(part) <= ipa.TG_PART_LIMIT for part in parts)
+	assert leading[-1].endswith("Acted today: 0 issues filed, 0 items held, 0 resumed")
