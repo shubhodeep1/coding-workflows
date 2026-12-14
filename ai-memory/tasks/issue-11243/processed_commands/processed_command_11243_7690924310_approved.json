@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11243_7690924310_approved",
   "issue_number": 11243,
   "metadata": {
+    "branch": "ai/issue-11243",
+    "changed_files": [
+      "changelog.d/11243-gate-sha-activation-log-check.md",
+      "docs/deploy-activation/pr-10133.md",
+      "tests/test_consumer_activation_gates.py"
+    ],
+    "issue_number": 11243,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11243",
+    "pr_number": 11272,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11272",
+    "run_attempt": "1",
+    "run_id": "49234930192",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/49234930192"
   },
   "run_attempt": 1,
   "run_id": "49234930192",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-14T07:35:02Z",
+  "status": "completed",
+  "timestamp": "2026-12-14T07:39:35Z",
   "workflow": "implement"
 }
