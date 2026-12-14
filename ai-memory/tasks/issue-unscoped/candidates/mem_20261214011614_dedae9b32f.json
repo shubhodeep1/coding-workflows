@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Consumer-facing slash commands and templates exist in two copies, .claude/commands/*.md and workflow-templates/.claude/commands/*.md. Changes must be mirrored, and new consumer-facing capabilities also update README.md, docs/INVENTORY.md and the consumer registry or gate JSON under .github/ai/.",
   "timestamps": {
     "created_at": "2026-12-14T01:16:14Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-14T01:16:49Z",
     "superseded_at": null
   }
 }
