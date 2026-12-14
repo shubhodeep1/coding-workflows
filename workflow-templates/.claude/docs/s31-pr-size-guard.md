@@ -30,8 +30,13 @@ The `-R`/`--repo` flag is read wherever it sits (`gh -R o/r pr create`,
 `gh pr -R o/r create`, `gh pr create -R o/r`). A `cd` counts only for the PR
 creations that run after it; a PR creation inside `$(...)` or backticks in a
 command that also changes directory elsewhere is unmeasurable, because the
-order is unknown. `--input` and `-F query=@file` files are read from the
-directory an earlier `cd` moved to.
+order is unknown. A `cd` to another directory in a command (or a
+substitution body) that also holds a subshell `( ... )` or an unquoted
+`$(...)` is not followed, because the guard cannot tell its scope; a PR
+creation after it is unmeasurable. A command with more command
+substitutions than the guard scans (64 texts) is unmeasurable too.
+`--input` and `-F query=@file` files are read from the directory an earlier
+`cd` moved to.
 
 **Measurement.** The hook runs git locally and makes no API call (§15). The
 base is `origin/<base>` (or the default branch from

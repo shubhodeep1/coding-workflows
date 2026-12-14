@@ -822,3 +822,31 @@ def test_changed_argument_of_existing_multiline_env_call_asks(tmp_path):
 	_git(root, "add", "-A")
 	_git(root, "commit", "-q", "-m", "rename env")
 	assert "adds a new env var: BRAND_NEW_SETTING" in _ask_reason(_run(_bash(root, API_CREATE), tmp_path))
+
+
+# ──────────────────────────────────────────────────────────────────
+# Review fixes, round 3: scan cap and subshell directory changes
+# ──────────────────────────────────────────────────────────────────
+
+
+def test_creation_past_the_substitution_scan_cap_is_unmeasurable(tmp_path):
+	root = _small_current_big_other(tmp_path)
+	harmless = " ".join('"$(echo a)"' for _ in range(guard._MAX_SCANNED_TEXTS + 5))
+	reason = _ask_reason(_run(_bash(root, f'echo {harmless} "$(gh pr create --head big --title x)"'), tmp_path))
+	assert "could not measure this PR" in reason
+	assert "hands a PR creation to another program" in reason
+
+
+@pytest.mark.parametrize("template", ["(cd {other} && git status) && gh pr create --title t", "echo $(cd {other} && pwd); gh pr create --title t"])
+def test_cd_inside_a_subshell_does_not_move_the_measurement(tmp_path, template):
+	root = _repo(tmp_path, THREE_FILES)
+	other_root = tmp_path / "other"
+	other_root.mkdir()
+	other = _repo(other_root, {"a.py": "a = 1\n"})
+	reason = _ask_reason(_run(_bash(root, template.format(other=other)), tmp_path))
+	assert "changes directory in a way the guard cannot follow" in reason
+
+
+def test_cd_into_the_same_checkout_inside_a_subshell_is_followed(tmp_path):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	_assert_silent_allow(_run(_bash(root, f"(cd {root} && git status) && gh pr create --title t"), tmp_path))

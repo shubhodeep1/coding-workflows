@@ -69,6 +69,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import unicodedata
@@ -537,6 +538,22 @@ def _directory_before(cd_events: list[tuple[int, str, int]], seq: int, text_numb
 	return (earlier[0] if earlier else ""), ""
 
 
+def _has_unquoted_paren(guard, text: str) -> bool:
+	"""True when `text` has an unquoted `(`: a subshell, or an unquoted `$(...)`.
+
+	`shell_segments` flattens both into ordinary segments, so a `cd` inside them
+	looks like a directory change for every later command in the same text.
+	"""
+	lexer = shlex.shlex(text.replace("\\\n", ""), posix=True, punctuation_chars=guard._SHELL_PUNCTUATION_CHARS)
+	lexer.commenters = ""
+	lexer.whitespace = " \t\r"
+	lexer.whitespace_split = True
+	try:
+		return any("(" in token and set(token) <= set(guard._SHELL_PUNCTUATION_CHARS) for token in lexer)
+	except ValueError:
+		return True
+
+
 def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 	"""Return every PR a Bash command would create.
 
@@ -580,6 +597,11 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 		except ValueError:
 			uncertain = True
 			continue
+		# A `cd` in a subshell does not move the commands after the subshell,
+		# but the flattened segments cannot show its scope: in such a text a
+		# `cd` to another directory is not followed (unmeasurable), so a later
+		# creation is never measured in the subshell's checkout.
+		subshell_scope = _has_unquoted_paren(guard, text)
 		for tokens in segments:
 			segment_seq += 1
 			index = guard._command_word_index(tokens)
@@ -602,7 +624,9 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 					cd_events.append((segment_seq, "", text_number))
 				else:
 					resolved = os.path.realpath(os.path.join(cwd or os.getcwd(), target))
-					cd_events.append((segment_seq, resolved if os.path.isdir(resolved) else "", text_number))
+					if not os.path.isdir(resolved) or (subshell_scope and resolved != os.path.realpath(cwd or os.getcwd())):
+						resolved = ""
+					cd_events.append((segment_seq, resolved, text_number))
 				continue
 			segment_repo = repo_default
 			gh_repo = _segment_assignments(tokens, index).get("GH_REPO")
@@ -637,6 +661,10 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 			# Match the joined words: `pr create` spans two tokens.
 			if executor and _HIDDEN_CREATE_RE.search(" ".join(tokens[index + 1 :])):
 				uncertain = True
+	if pending:
+		# The scan cap left substitution bodies unread; one of them may open a
+		# PR, so the call is unmeasurable rather than silently allowed.
+		uncertain = True
 	if uncertain:
 		for request in requests:
 			request.certain = False

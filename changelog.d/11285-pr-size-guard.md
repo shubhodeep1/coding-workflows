@@ -10,7 +10,7 @@ The hook runs on `gh pr create`, `gh api repos/<owner>/<repo>/pulls` POSTs, `gh 
 | Settings matchers | `Bash`, `mcp__.*__create_pull_request` |
 | Exempt | `claude/write-plan-*` heads whose diff only touches `docs/plans/` and fragments |
 | Git timeout per command | 5 seconds; a git failure lets the call through with a warning, unless the file, workflow or contract rules already put the PR over the limit |
-| Unmeasurable (prompt or deny) | another repo, a fork head, an unresolved head or base, an unreadable `--input` body or GraphQL query file, a mutation without literal head and base or with conflicting ones, a `cd` into a non-git directory before the creation, a creation handed to `bash -c`, `eval`, `xargs` or an executor heredoc, a creation inside `$(...)` in a command that also changes directory |
+| Unmeasurable (prompt or deny) | another repo, a fork head, an unresolved head or base, an unreadable `--input` body or GraphQL query file, a mutation without literal head and base or with conflicting ones, a `cd` into a non-git directory before the creation, a creation handed to `bash -c`, `eval`, `xargs` or an executor heredoc, a creation inside `$(...)` in a command that also changes directory, a `cd` to another directory in a command with a subshell or unquoted `$(...)`, more command substitutions than the guard scans (64) |
 
 What this means for consumer repos: after the next `@stable` sync, an over-limit pull request opened from an interactive session needs the owner's approval at the permission prompt; otherwise follow §31.B (plan, owner go, `ai:engine-claude` issue). Full rules: `.claude/docs/s31-pr-size-guard.md`.
 
