@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "The unblock-judge prompt changes edited both prompts/_templates/mode-judge-unblock.txt and prompts/mode-judge-unblock.txt, and also updated tests/test_assemble_prompt.py and the unblock tests. Editing only one copy risks drift and CI failure. This matters whenever a plan touches judge or mode prompts.",
+  "fingerprint": "7eee383861871a68351b4fa6dc3456697e425b99b4912295d2829a95bb89a560",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49189300874",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49189300874",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10806",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11010",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11231",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11233",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11237",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10809",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11013",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11232",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11235",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11238"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261214011509_5a82fc7e03",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Prompt changes must be made in both prompts/_templates/mode-*.txt and the assembled prompts/mode-*.txt. tests/test_assemble_prompt.py checks that the two stay consistent.",
+  "timestamps": {
+    "created_at": "2026-12-14T01:15:09Z",
+    "promoted_at": "2026-12-14T01:15:45Z",
+    "superseded_at": null
+  }
+}
