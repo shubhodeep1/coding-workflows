@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:2601-2619 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: When the \"Needs your action\" section does not fit into the first blocked-items part, `_prepend_needs_action` sends it as one or more leading Telegram messages with no \"(i/n)\" marker. The blocked-items parts that follow keep numbering that counts only the blocked parts.\n  WHY: Both reviewers rated this NIT, mapped here to low. Up to 50 action lines (about 4,000\u20135,000 characters) can exceed the 3,900-character part limit. The reader then gets unmarked messages followed by \"(1/n)\" parts, which breaks the `render_telegram` docstring promise of \"(i/n)\" marked parts. Content and part size stay correct, so only the presentation is affected.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" (linked issue #11296, Scope)\n  expected_change_site: PR description (quoting the Phase 7 entries from docs/plans/issue-pr-audit-act-and-operator-steps-plan.md)\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR description has only \"Pre-push test gate\", an \"Acceptance\" table of test targets and a \"Post-merge: none ...\" line. It does not quote the plan's done condition or the rollback line (\"Rollback: revert.\"), which appears only in the agents.d fragment. luna notes the acceptance table covers the done condition but the rollback is not quoted. The code diff cannot supply the required PR-body text, and all of the Phase 7 code is present.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/issue_pr_audit.py:`_prepend_needs_action`, the fallback branch that builds `leading` parts and returns `[*leading, *parts]`, together with the `render_telegram` docstring \"Parts of at most 3,900 characters, ``(i/n)`` marked\". | severity=NIT | confidence=4\n  PROBLEM: When the \"Needs your action\" section does not fit into part 1, it goes out as extra leading Telegram messages with no \"(i/n)\" marker. The blocked-items parts keep numbering that counts only the blocked parts.\n  WHY: The section can hold up to 50 lines of \"- <repo>#<n> \u2014 <url>\" (about 4,000\u20135,000 characters), more than the 3,900-character part limit. The operator then gets, for example, one unmarked message followed by \"(1/2)\" and \"(2/2)\", or no markers at all when there is only one blocked part. This breaks the docstring promise. The content is correct, so only the presentation is affected.\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" (linked issue #11296, Scope)\n  Expected change site: The PR description should quote the Phase 7 entries from docs/plans/issue-pr-audit-act-and-operator-steps-plan.md. The done condition is \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" The rollback is \"Rollback: revert.\"\n  Evidence of absence: The PR description has only \"Pre-push test gate\", an \"Acceptance\" table and a \"Post-merge: none ...\" line. It quotes neither the done condition nor the rollback, which appears only in the agents.d fragment. All of the Phase 7 code is in the diff.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING (2 related items, HARDENING_RISK_SCORE: 1):\n  - scripts/issue_pr_audit.py `_prepend_needs_action`, the `leading` branch: the leading section parts have no part marker. Suggested fix: give each leading chunk a first line such as \"Needs your action (i/k)\" and leave the blocked parts unchanged so the output with `act=None` stays byte-identical. Estimated 4 lines.\n  - scripts/issue_pr_audit.py `cmd_validate_private`, the `leak_needs` filter: `isinstance(need.get(\"number\"), int)` also accepts a bool. It has no effect today because `load_act_results` rejects bools. Suggested fix: add `and not isinstance(need.get(\"number\"), bool)`. Estimated 1 line.\n- Checked and dismissed as not defects (4 related items): the stale comment in `test_validate_private_writes_leak_needs_file` is deliberate setup; private repo names already appear through `_digest_item` and `_render_telegram_blocked`, so the section adds no new leak; the act-file fields match what `issue_pr_audit_items.py` and `issue_pr_audit_act.py` write; sending once per UTC day is still enforced by the cache marker `issue-pr-audit-tg-<day>` in workflow-log-analysis.yml.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:_prepend_needs_action, lines 2601\u20132615; render_telegram docstring, line 2619 | severity=NIT | confidence=4\n  PROBLEM: When the action section does not fit alongside the first blocked-items part, it is sent as unmarked leading part(s), while the blocked-items parts keep numbering that counts only those parts.\n  WHY: Recipients get unmarked action messages followed by \"(1/n)\" blocked-items messages and cannot tell how many messages make up the whole report. This happens when a non-empty action section is too large to merge into the first part.\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\"\n  Expected change site: PR description.\n  Evidence of absence: The PR description includes an acceptance table for the done condition but does not quote the Phase 7 rollback (\"Rollback: revert.\"). The code diff cannot supply this required PR-body text.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8e1f731ecae2753cb194fe9f60234aaa19825f29f99a00e9052ae7f45e28eecf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11297,
+    "run_id": "49402791230",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49402791230",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214222411_e53ba98501",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11297,
+    "run_id": "49402791230"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T22:24:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
