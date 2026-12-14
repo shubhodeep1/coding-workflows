@@ -220,7 +220,7 @@ def test_introduced_sha_is_a_commit_of_this_repository() -> None:
 	# The named object itself must be a commit; a tag that only peels to one is refused.
 	def has_commit(sha: str) -> bool:
 		result = subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "-t", sha],
-			capture_output=True, text=True, check=False)
+			capture_output=True, text=True, check=False, timeout=60)
 		return result.returncode == 0 and result.stdout.strip() == "commit"
 
 	missing = [sha for sha in shas if not has_commit(sha)]
