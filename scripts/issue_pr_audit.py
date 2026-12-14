@@ -2435,18 +2435,199 @@ def blocked_causes(report: str) -> dict[str, tuple[str, str]]:
 	return causes
 
 
-def telegram_decision(digest: dict[str, Any] | None, state: dict[str, Any], today: str, cache_hit: bool, when_empty: bool) -> tuple[bool, str]:
+# #11296 (Phase 7): the "Needs your action" section. The reason tuple is also
+# the display order; the labels are fixed script text.
+NEEDS_ACTION_REASONS = ("operator_step", "approval", "decision", "cycle_cap", "hold_overdue", "leak_rejected")
+NEEDS_ACTION_SECTION_LABELS = {
+	"operator_step": "Operator step:",
+	"approval": "Approval:",
+	"decision": "Decision:",
+	"cycle_cap": "Hold cycle cap reached:",
+	"hold_overdue": "Hold overdue:",
+	"leak_rejected": "Private fix rejected (leak):",
+}
+# Must match scripts/operator_step_issue.py TITLE and LABEL (a test pins it).
+OPERATOR_TRACKER_TITLE = "Operator steps waiting"
+OPERATOR_TRACKER_LABEL = "ai:operator-step"
+# Script-only hand-off of the private pass's leak_rejected items (repo, number,
+# reason; mode 0600, RUNNER_TEMP only), written by validate-private and read by
+# the telegram command. Not a private-pass file: deliver's cleanup keeps it.
+ACT_PRIVATE_NEEDS_NAME = "act-private-needs.json"
+
+
+def _read_act_file(path: Path) -> dict[str, Any] | list[Any] | None:
+	"""A workdir act file, or None when it is missing, unreadable or not JSON."""
+	try:
+		return _read_json(path) if path.is_file() else None
+	except (OSError, ValueError, RecursionError):
+		return None
+
+
+def _act_item_url(value: Any, repo: str, number: int, digest_urls: dict[tuple[str, int], str]) -> str:
+	if isinstance(value, str) and EARLIER_REPORT_URL_RE.match(value):
+		return value
+	fallback = digest_urls.get((repo.lower(), number), "")
+	if EARLIER_REPORT_URL_RE.match(fallback):
+		return fallback
+	return f"https://github.com/{repo}/issues/{number}"
+
+
+def load_act_results(work: Path, raw: dict[str, Any], digest: dict[str, Any]) -> dict[str, Any] | None:
+	"""The act results for the Telegram section, or None when neither
+	``act-items.json`` nor ``act-issues.json`` is in the workdir (the message
+	then stays byte-identical to the one without act steps).
+
+	Output: ``{"needs": [{"repo", "number", "reason", "url"}], "trackers":
+	[{"repo", "url"}], "filed": n, "held": n, "resumed": n}``. Only script
+	values reach it: a validated repo, a positive int number, a reason from
+	``NEEDS_ACTION_REASONS`` and a github.com issue/pull URL (else one built
+	here). A malformed file counts as absent. Never raises; no API call.
+	"""
+	items_path = work / "act-items.json"
+	issues_path = work / "act-issues.json"
+	if not items_path.is_file() and not issues_path.is_file():
+		return None
+	raw = raw if isinstance(raw, dict) else {}
+	digest = digest if isinstance(digest, dict) else {}
+	items_doc = _read_act_file(items_path)
+	issues_doc = _read_act_file(issues_path)
+	private_doc = _read_act_file(work / ACT_PRIVATE_NEEDS_NAME)
+	items_doc = items_doc if isinstance(items_doc, dict) else {}
+	issues_doc = issues_doc if isinstance(issues_doc, dict) else {}
+	digest_urls: dict[tuple[str, int], str] = {}
+	for entry in digest.get("blocked") or []:
+		if isinstance(entry, dict) and isinstance(entry.get("repo"), str) and isinstance(entry.get("number"), int) and isinstance(entry.get("url"), str):
+			digest_urls.setdefault((entry["repo"].lower(), entry["number"]), entry["url"])
+	sources: list[Any] = []
+	if isinstance(items_doc.get("needs_action"), list):
+		sources.extend(items_doc["needs_action"])
+	if isinstance(private_doc, list):
+		sources.extend(private_doc)
+	needs: list[dict[str, Any]] = []
+	seen: set[tuple[str, int, str]] = set()
+	for entry in sources:
+		if not isinstance(entry, dict):
+			continue
+		repo, number, reason = entry.get("repo"), entry.get("number"), entry.get("reason")
+		if reason not in NEEDS_ACTION_REASONS or not isinstance(repo, str) or not REPO_RE.match(repo):
+			continue
+		if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+			continue
+		key = (repo.lower(), number, reason)
+		if key in seen:
+			continue
+		seen.add(key)
+		needs.append({"repo": repo, "number": number, "reason": reason, "url": _act_item_url(entry.get("url"), repo, number, digest_urls)})
+	trackers: list[dict[str, Any]] = []
+	scope = _act_scope_set(raw)
+	tracker_repos: set[str] = set()
+	for record in raw.get("repos") or []:
+		if not isinstance(record, dict):
+			continue
+		name = record.get("name")
+		if not isinstance(name, str) or not REPO_RE.match(name) or name.lower() not in scope or name.lower() in tracker_repos:
+			continue
+		for item in record.get("open") or []:
+			if not isinstance(item, dict) or item.get("is_pr") or item.get("title") != OPERATOR_TRACKER_TITLE:
+				continue
+			labels = item.get("labels") if isinstance(item.get("labels"), list) else []
+			number = item.get("number")
+			if OPERATOR_TRACKER_LABEL not in labels or isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+				continue
+			url = item.get("url")
+			if not (isinstance(url, str) and EARLIER_REPORT_URL_RE.match(url)):
+				url = f"https://github.com/{name}/issues/{number}"
+			trackers.append({"repo": name, "url": url})
+			tracker_repos.add(name.lower())
+			break
+	issues = issues_doc.get("issues") if isinstance(issues_doc.get("issues"), dict) else {}
+	filed = sum(1 for value in issues.values() if isinstance(value, dict) and value.get("outcome") == "filed")
+	rows = [row for row in (items_doc.get("items") if isinstance(items_doc.get("items"), list) else []) if isinstance(row, dict)]
+	held = sum(1 for row in rows if row.get("action") == "fix_issue" and row.get("outcome") == "placed")
+	resumed = sum(1 for row in rows if row.get("action") == "resume" and row.get("outcome") == "met")
+	return {"needs": needs, "trackers": trackers, "filed": filed, "held": held, "resumed": resumed}
+
+
+def render_needs_action(act: dict[str, Any]) -> tuple[list[str], int]:
+	"""The section lines and its entry count (needs entries plus tracker
+	lines; the "Acted today" line is not an entry). At most ``TG_MAX_ITEMS``
+	entry lines, then ``… and N more``."""
+	needs = [entry for entry in act.get("needs") or [] if isinstance(entry, dict)]
+	trackers = [entry for entry in act.get("trackers") or [] if isinstance(entry, dict)]
+	total = len(needs) + len(trackers)
+	lines = [f"Needs your action ({total})"]
+	listed = 0
+	for reason in NEEDS_ACTION_REASONS:
+		group = [entry for entry in needs if entry.get("reason") == reason]
+		if not group or listed >= TG_MAX_ITEMS:
+			continue
+		lines.append(NEEDS_ACTION_SECTION_LABELS[reason])
+		for entry in group:
+			if listed >= TG_MAX_ITEMS:
+				break
+			lines.append(f"- {entry['repo']}#{entry['number']} — {entry['url']}")
+			listed += 1
+	if trackers and listed < TG_MAX_ITEMS:
+		lines.append("Operator steps waiting:")
+		for entry in trackers:
+			if listed >= TG_MAX_ITEMS:
+				break
+			lines.append(f"- {entry['repo']} — {entry['url']}")
+			listed += 1
+	if total > listed:
+		lines.append(f"… and {total - listed} more")
+	lines.append(f"Acted today: {int(act.get('filed') or 0)} issues filed, {int(act.get('held') or 0)} items held, {int(act.get('resumed') or 0)} resumed")
+	return lines, total
+
+
+def telegram_decision(digest: dict[str, Any] | None, state: dict[str, Any], today: str, cache_hit: bool, when_empty: bool, section_entries: int = 0) -> tuple[bool, str]:
 	if digest is None:
 		return False, "no_digest"
 	if cache_hit or state.get("last_tg_date") == today:
 		return False, "already_sent_today"
-	if not digest.get("blocked") and not when_empty:
+	# #11296: a non-empty "Needs your action" section sends on a day with no
+	# blocked items too.
+	if not digest.get("blocked") and not when_empty and section_entries == 0:
 		return False, "empty"
 	return True, "ok"
 
 
-def render_telegram(digest: dict[str, Any], report: str | None, today: str, link: str, now: dt.datetime | None = None) -> list[str]:
-	"""Parts of at most 3,900 characters, ``(i/n)`` marked; plain text (no parse mode)."""
+def _prepend_needs_action(parts: list[str], act: dict[str, Any]) -> list[str]:
+	"""#11296: the section first, merged into part 1 when it fits, else as its
+	own leading part(s); the existing parts are not changed otherwise."""
+	section_lines, _ = render_needs_action(act)
+	section_lines = [line[: TG_PART_LIMIT - 1] for line in section_lines]
+	section = "\n".join(section_lines)
+	if parts and len(section) + 2 + len(parts[0]) <= TG_PART_LIMIT:
+		return [f"{section}\n\n{parts[0]}", *parts[1:]]
+	leading: list[str] = []
+	chunk: list[str] = []
+	size = 0
+	for line in section_lines:
+		if chunk and size + len(line) + 1 > TG_PART_LIMIT:
+			leading.append("\n".join(chunk))
+			chunk = []
+			size = 0
+		chunk.append(line)
+		size += len(line) + 1
+	if chunk:
+		leading.append("\n".join(chunk))
+	return [*leading, *parts]
+
+
+def render_telegram(digest: dict[str, Any], report: str | None, today: str, link: str, now: dt.datetime | None = None, act: dict[str, Any] | None = None) -> list[str]:
+	"""Parts of at most 3,900 characters, ``(i/n)`` marked; plain text (no parse mode).
+
+	#11296: with ``act`` (``load_act_results``) the "Needs your action"
+	section goes first; with ``act=None`` the output is unchanged."""
+	parts = _render_telegram_blocked(digest, report, today, link, now)
+	if act is None:
+		return parts
+	return _prepend_needs_action(parts, act)
+
+
+def _render_telegram_blocked(digest: dict[str, Any], report: str | None, today: str, link: str, now: dt.datetime | None = None) -> list[str]:
+	"""The blocked-items parts (the message before #11296)."""
 	now = now or utc_now()
 	causes = blocked_causes(report) if report else {}
 	blocked = digest.get("blocked") or []
@@ -2596,7 +2777,10 @@ def cmd_telegram(args: argparse.Namespace) -> int:
 	today = args.today or utc_now().strftime("%Y-%m-%d")
 	digest_path = work / "digest.json"
 	digest = _read_json(digest_path) if digest_path.is_file() else None
-	send, reason = telegram_decision(digest, load_state(Path(args.state)), today, args.cache_hit == "true", load_settings()["tg_when_empty"])
+	# #11296: the act results (None without act-items.json / act-issues.json).
+	act = load_act_results(work, _read_raw_optional(work), digest if isinstance(digest, dict) else {}) if digest is not None else None
+	section_entries = render_needs_action(act)[1] if act is not None else 0
+	send, reason = telegram_decision(digest, load_state(Path(args.state)), today, args.cache_hit == "true", load_settings()["tg_when_empty"], section_entries)
 	out_dir = Path(args.out_dir)
 	out_dir.mkdir(parents=True, exist_ok=True)
 	for stale in out_dir.glob("part-*.txt"):
@@ -2605,7 +2789,7 @@ def cmd_telegram(args: argparse.Namespace) -> int:
 		print(f"reason={reason}")
 		return 0
 	report = Path(args.report).read_text(encoding="utf-8", errors="replace") if args.report and Path(args.report).is_file() else None
-	parts = render_telegram(digest, report, today, args.link or "")
+	parts = render_telegram(digest, report, today, args.link or "", act=act)
 	for index, part in enumerate(parts, 1):
 		(out_dir / f"part-{index:03d}.txt").write_text(part, encoding="utf-8")
 	print(f"reason=ok parts={len(parts)}")
@@ -2652,6 +2836,9 @@ def cmd_validate_private(args: argparse.Namespace) -> int:
 	work = _workdir(args)
 	out = Path(args.out) if args.out else work / "actions-private.json"
 	out.unlink(missing_ok=True)
+	# #11296: the leak_rejected hand-off for the Telegram section.
+	needs_out = work / ACT_PRIVATE_NEEDS_NAME
+	needs_out.unlink(missing_ok=True)
 	model_path = Path(args.model_output)
 	model_text = model_path.read_text(encoding="utf-8", errors="replace") if model_path.is_file() else ""
 	digest = _read_json(work / "digest.json")
@@ -2661,6 +2848,14 @@ def cmd_validate_private(args: argparse.Namespace) -> int:
 		print("ISSUE_PR_AUDIT_PRIVATE outcome=invalid reason=parse")
 		return 0
 	_write_private_text(out, json.dumps(result, indent=1, sort_keys=True) + "\n")
+	# Script values only (no title, no model text); no file without entries.
+	leak_needs = [
+		{"repo": need["repo"], "number": need["number"], "reason": "leak_rejected"}
+		for need in result.get("needs_action") or []
+		if isinstance(need, dict) and need.get("reason") == "leak_rejected" and isinstance(need.get("repo"), str) and isinstance(need.get("number"), int)
+	]
+	if leak_needs:
+		_write_private_text(needs_out, json.dumps(leak_needs, indent=1, sort_keys=True) + "\n")
 	# The report is written before actions.json is rewritten, so a late write
 	# failure (the wrapper then drops actions-private.json) never leaves
 	# actions.json stripped of the public actions.
