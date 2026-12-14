@@ -276,6 +276,10 @@
 #                                later of the last cycle's baseline marker and
 #                                the oldest unreleased commit is at least
 #                                RELEASE_BLOCKER_CYCLE_STALE_SECS old
+# All three evidences carry `gate_run=<id|none> gate_run_key=<last_run|run|none>`
+# parsed from the skip detail (cycle_held_untrusted_marker only when the detail
+# names one), and cycle_stale also carries `skip_detail=<masked>`, so the heal
+# intake can read the gate run's conclusion and failed jobs (issue #10992).
 # Log lines:
 #   RELEASE_BLOCKER_REPORTED reason=<r> age=<n> branch=<b> sha=<tip|none> run_ref=none
 #   RELEASE_BLOCKER_REPORT_SKIPPED reason=disabled|payload_invalid|dispatch_denied|guard_unavailable|streak_broken blocker=<r> ...
@@ -1567,6 +1571,42 @@ release_blocker_safe()
 	printf '%s' "${release_blocker_safe_value:0:200}"
 }
 
+# release_blocker_gate_run_line <raw_skip_detail> (issue #10992): print
+# `gate_run=<id|none> gate_run_key=<last_run|run|none>` for the gate run a
+# skip detail names. The first `last_run=` word wins, else the first `run=`
+# word (runner_wait_long uses last_run=, smoke_gate_cancelled uses run=). The
+# id is printed only when it is 1-20 digits; otherwise gate_run=none with the
+# key that was found. The heal intake reads this whole line to fetch the gate
+# run's conclusion and failed jobs. Reads no API data; always returns 0.
+release_blocker_gate_run_line()
+{
+	local release_blocker_gate_word="" release_blocker_gate_key="none" release_blocker_gate_value=""
+	local -a release_blocker_gate_words=()
+	read -ra release_blocker_gate_words <<< "${1:-}" || true
+	for release_blocker_gate_word in "${release_blocker_gate_words[@]}"; do
+		if [[ "${release_blocker_gate_word}" == last_run=* ]]; then
+			release_blocker_gate_key="last_run"
+			release_blocker_gate_value="${release_blocker_gate_word#last_run=}"
+			break
+		fi
+	done
+	if [ "${release_blocker_gate_key}" = "none" ]; then
+		for release_blocker_gate_word in "${release_blocker_gate_words[@]}"; do
+			if [[ "${release_blocker_gate_word}" == run=* ]]; then
+				release_blocker_gate_key="run"
+				release_blocker_gate_value="${release_blocker_gate_word#run=}"
+				break
+			fi
+		done
+	fi
+	if [[ "${release_blocker_gate_value}" =~ ^[0-9]{1,20}$ ]]; then
+		printf 'gate_run=%s gate_run_key=%s\n' "${release_blocker_gate_value}" "${release_blocker_gate_key}"
+	else
+		printf 'gate_run=none gate_run_key=%s\n' "${release_blocker_gate_key}"
+	fi
+	return 0
+}
+
 # Print the epoch seconds of an ISO-8601 UTC timestamp; nothing when it is
 # missing or unparseable.
 release_blocker_epoch_from_iso()
@@ -1810,6 +1850,8 @@ release_blocker_check_skip_streak()
 	{
 		release_blocker_evidence_header cycle_gate_unavailable "${rb_age}" "streak=${RELEASE_BLOCKER_CYCLE_SKIP_STREAK}" "${main_tip:-}"
 		printf 'run=%s reason=%s detail=%s\n' "$(release_blocker_run_url "${GITHUB_RUN_ID}")" "${rb_current}" "$(release_blocker_safe "$(printf '%s' "${rb_current_detail}" | tr ' ' '_')")"
+		# Before the earlier ticks so the evidence cap never cuts it (#10992).
+		release_blocker_gate_run_line "${rb_current_detail}"
 		printf '%s' "${rb_lines}"
 	} > "${rb_evidence}"
 	report_release_blocker cycle_gate_unavailable "${rb_age}" "${rb_evidence}" "${main_tip:-}"
@@ -1921,12 +1963,19 @@ release_blocker_check_untrusted_hold()
 		release_blocker_evidence_header cycle_held_untrusted_marker "${rb_age}" "threshold_secs=${RELEASE_BLOCKER_UNTRUSTED_HOLD_SECS}" "${rb_tip}"
 		printf 'tracking_issue=%s/%s/issues/%s alerted_at=%s\n' "$(release_blocker_safe "${GITHUB_SERVER_URL:-https://github.com}")" "${GITHUB_REPOSITORY}" "${rb_issue}" "$(release_blocker_safe "${rb_alerted_at}")"
 		printf 'checked_issues=%s\n' "$(printf '%s\n' "${rb_issues[@]}" | paste -sd, -)"
+		# Only when the skip detail names a gate run (#10992); a
+		# cycle_in_flight detail normally has no such word.
+		if [[ " ${rb_detail} " == *" last_run="* ]] || [[ " ${rb_detail} " == *" run="* ]]; then
+			release_blocker_gate_run_line "${rb_detail}"
+		fi
 	} > "${rb_evidence}"
 	report_release_blocker cycle_held_untrusted_marker "${rb_age}" "${rb_evidence}" "${rb_tip}"
 	return 0
 }
 
-# release_blocker_check_cycle_stale <skip_reason>
+# release_blocker_check_cycle_stale <skip_reason> [<skip_detail>]
+# The optional skip detail (issue #10992) adds `skip_detail=<masked>` and the
+# `gate_run=<id|none> gate_run_key=<k>` line to the evidence.
 # cycle_stale: main is ahead of the stable tag with code changes and the
 # later of the last cycle's baseline marker and the oldest unreleased commit
 # is at least RELEASE_BLOCKER_CYCLE_STALE_SECS old. After guard 4 it reads
@@ -1934,7 +1983,7 @@ release_blocker_check_untrusted_hold()
 # (1 search + up to 10 comment reads).
 release_blocker_check_cycle_stale()
 {
-	local rb_skip_reason="${1:-}" rb_marker_t="" rb_commit_t="" rb_clock="" rb_age="" rb_now="" rb_evidence=""
+	local rb_skip_reason="${1:-}" rb_skip_detail_arg="${2:-}" rb_marker_t="" rb_commit_t="" rb_clock="" rb_age="" rb_now="" rb_evidence="" rb_skip_detail_safe=""
 	[ "${release_blocker_main_ahead}" = "true" ] || return 0
 	case "${rb_skip_reason}" in
 		disabled|insufficient_docs|cycle_in_flight|another_run_active) return 0 ;;
@@ -1975,6 +2024,9 @@ release_blocker_check_cycle_stale()
 		release_blocker_evidence_header cycle_stale "${rb_age}" "threshold_secs=${RELEASE_BLOCKER_CYCLE_STALE_SECS}" "${main_tip:-}"
 		printf 'baseline_marker_at=%s oldest_commit_at=%s commits_truncated=%s\n' "$(release_blocker_safe "${release_blocker_baseline_at:-none}")" "$(release_blocker_safe "${release_blocker_oldest_commit_at:-none}")" "${release_blocker_commits_truncated}"
 		printf 'skip_reason=%s\n' "$(release_blocker_safe "${rb_skip_reason}")"
+		rb_skip_detail_safe="$(release_blocker_safe "$(printf '%s' "${rb_skip_detail_arg}" | tr ' ' '_')")"
+		printf 'skip_detail=%s\n' "${rb_skip_detail_safe:-none}"
+		release_blocker_gate_run_line "${rb_skip_detail_arg}"
 	} > "${rb_evidence}"
 	report_release_blocker cycle_stale "${rb_age}" "${rb_evidence}" "${main_tip:-}"
 	return 0
@@ -2013,7 +2065,7 @@ release_blocker_on_skip()
 			;;
 	esac
 	if [ "${release_blocker_fired}" != "true" ]; then
-		release_blocker_check_cycle_stale "${rb_skip_reason}" || true
+		release_blocker_check_cycle_stale "${rb_skip_reason}" "${rb_skip_detail}" || true
 	fi
 	release_blocker_cleanup
 	return 0
