@@ -77,8 +77,10 @@
 #                            when the caller opted in with
 #                            PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true and the
 #                            source is `default`: the number of check names
-#                            whose NEWEST check-run on the head completed with
-#                            failure, timed_out, cancelled or action_required
+#                            with a check-run on the head that completed with
+#                            failure, timed_out or action_required and has no
+#                            newer same-name run in the same Actions run, or
+#                            completed cancelled and is the newest of its name
 #                            (self run, the #9212 gate drop and names starting
 #                            with the literal `review / ` left out), and the
 #                            first such name in sort order, cleaned to
@@ -882,14 +884,21 @@ _pr_checks_completed()
 	# protection or the operator (source `default`), GitHub enforces nothing
 	# and `gh pr merge --auto` merges at once, so a failed check outside the
 	# required set landed on the default branch. For the opted-in caller
-	# only, name the check names whose newest run on the head failed. Same
+	# only, name the check names with a failed run on the head. Same
 	# listing, local jq only; fills the side channel and never changes this
 	# function's return value or reason. Fails closed (count 1, name
-	# `unparseable`) when the listing cannot be scanned.
+	# `unparseable`) when the listing cannot be scanned. Supersession follows
+	# the blocking contract above (a check-run carries no workflow identity):
+	# a cancelled run counts only while it is the newest run of its name; a
+	# failure, timed_out or action_required run is superseded only by a newer
+	# same-name run of the same Actions run (a re-run attempt; runs without
+	# an Actions run id in details_url compare by name), so a newer same-name
+	# success from another workflow cannot hide it.
 	if [ "${PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-false}" = "true" ] && [ "${required_names_source}" = "default" ]; then
 		local optional_failed_line="" optional_failed_count="" optional_failed_name=""
 		optional_failed_line="$(printf '%s' "${check_runs_json}" | jq -r --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" '
 			def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
+			def _opt_run_id: [(.details_url // "") | capture("/actions/runs/(?<id>[0-9]+)(/|$)") | .id] | first;
 			(
 				if (type == "array") then [.[]? | select(type == "object") | (.check_runs // [])[]]
 				elif (type == "object" and (.check_runs | type == "array")) then .check_runs
@@ -902,12 +911,20 @@ _pr_checks_completed()
 					| select((_is_self_check_run) | not)
 					| select(($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))
 					| select(((.name // "") | tostring | startswith("review / ")) | not)
+				] as $scan
+				| [$scan[]
+					| . as $r
+					| ($r | _opt_run_id) as $rrid
+					| ($r.conclusion // "") as $rconc
+					| select(.status == "completed" and ($rconc as $c | ["failure", "timed_out", "cancelled", "action_required"] | index($c)))
+					| select(([$scan[]
+						| select(((.name // "") | tostring) == (($r.name // "") | tostring))
+						| select(($rconc == "cancelled") or (_opt_run_id == $rrid))
+						| select([(.id // 0), (.started_at // "")] > [($r.id // 0), ($r.started_at // "")])
+					] | length) == 0)
+					| (.name // "") | tostring | gsub("[^A-Za-z0-9._/()-]"; "_") | .[0:100]
 				]
-				| group_by((.name // "") | tostring)
-				| map(max_by([(.id // 0), (.started_at // "")]))
-				| map(select(.status == "completed" and ((.conclusion // "") as $c | ["failure", "timed_out", "cancelled", "action_required"] | index($c))))
-				| map((.name // "") | tostring | gsub("[^A-Za-z0-9._/()-]"; "_") | .[0:100])
-				| sort
+				| unique
 				| "\(length)\t\(.[0] // "")"
 			end
 		' 2>/dev/null | tail -n1)"
@@ -1448,9 +1465,11 @@ _merge_lease_release_hold_holder()
 #       (only scripts/review_enable_auto_merge.sh does) and the required set
 #       came from the built-in default (no protection contexts,
 #       ORCH_FINAL_MERGE_REQUIRED_CHECKS unset), a wait that would return
-#       ok instead returns 1 with outcome=blocked when the newest run of any
-#       other check name on the head completed with failure, timed_out,
-#       cancelled or action_required, logging `... outcome=blocked
+#       ok instead returns 1 with outcome=blocked when another check name on
+#       the head has a run that completed with failure, timed_out or
+#       action_required (not superseded by a newer re-run in the same
+#       Actions run) or a newest run that completed cancelled, logging
+#       `... outcome=blocked
 #       waited_s=<n> pending=0 reason=failing_check check=<name>
 #       ci_check=<name> ci_state=<state>`. Every other caller is unchanged.
 #

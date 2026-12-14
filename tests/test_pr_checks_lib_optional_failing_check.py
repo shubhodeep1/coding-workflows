@@ -40,6 +40,7 @@ ENABLE_AUTO_MERGE = REPO_ROOT / "scripts" / "review_enable_auto_merge.sh"
 HEAD = "a" * 40
 OTHER_RUN_URL = "https://github.com/owner/repo/actions/runs/999/job/1"
 SELF_RUN_URL = "https://github.com/owner/repo/actions/runs/4242/job/7"
+OTHER_WORKFLOW_RUN_URL = "https://github.com/owner/repo/actions/runs/1000/job/2"
 PROTECTION = json.dumps({"required_status_checks": {"contexts": ["CI"]}})
 
 
@@ -158,6 +159,27 @@ class OptedInDefaultSource(unittest.TestCase):
 			*GREEN_REQUIRED,
 			_run(3, "ruff-exception-gate", "completed", "failure"),
 			_run(9, "ruff-exception-gate", "completed", "success", started_at="2026-12-14T09:30:00Z"),
+		))
+		self.assertEqual((rc, outcome), (0, "ok"), out)
+
+	def test_newer_success_from_another_workflow_does_not_hide_a_failure(self) -> None:
+		# A check-run carries no workflow identity; a same-name success of
+		# another Actions run must not supersede the failure (blocking contract).
+		rc, outcome, out, _ = _wait(_listing(
+			*GREEN_REQUIRED,
+			_run(3, "ruff-exception-gate", "completed", "failure"),
+			_run(9, "ruff-exception-gate", "completed", "success", url=OTHER_WORKFLOW_RUN_URL,
+				started_at="2026-12-14T09:30:00Z"),
+		))
+		self.assertEqual((rc, outcome), (1, "blocked"), out)
+		self.assertIn(" check=ruff-exception-gate ", _checks_line(out))
+
+	def test_cancelled_run_superseded_by_a_newer_run_of_another_workflow_is_ok(self) -> None:
+		rc, outcome, out, _ = _wait(_listing(
+			*GREEN_REQUIRED,
+			_run(3, "ruff-exception-gate", "completed", "cancelled"),
+			_run(9, "ruff-exception-gate", "completed", "success", url=OTHER_WORKFLOW_RUN_URL,
+				started_at="2026-12-14T09:30:00Z"),
 		))
 		self.assertEqual((rc, outcome), (0, "ok"), out)
 
