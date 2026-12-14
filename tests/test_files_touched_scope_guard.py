@@ -3021,6 +3021,9 @@ def test_guard_handler_no_cause_untrusted_marker_falls_back_to_park() -> None:
 	assert "outcome=fallback_park reason=close_failed issue=77 source=6573" in out
 	assert comment == park_comment
 	assert "--add-label ai:scope-blocked" in log and log.count("issue comment") == 1
+	# The source label added before the failed close is taken back off.
+	assert "issue edit 6573 --repo octo/consumer --remove-label auto-heal:human-review" in log
+	assert log.index("issue close 77") < log.index("--remove-label auto-heal:human-review")
 
 
 def test_guard_handler_parks_remediation_no_code_with_one_comment() -> None:

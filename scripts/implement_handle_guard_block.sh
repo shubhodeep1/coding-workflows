@@ -303,6 +303,9 @@ if [ "${SVB_REASON:-}" = "remediation-no-cause-in-code" ]; then
     if ! guard_block_gh gh issue close "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
       --reason "not planned" >/dev/null 2>&1; then
       no_cause_reason="close_failed"
+      # Undo the source label so the fallback park leaves the source unchanged.
+      guard_block_gh gh issue edit "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
+        --remove-label 'auto-heal:human-review' >/dev/null 2>&1 || true
     fi
   fi
   if [ -z "${no_cause_reason}" ]; then
