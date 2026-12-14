@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11275,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11275\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11276\",\"pr_number\":11276,\"branch\":\"ai/issue-11275\",\"run_id\":\"49248138497\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49248138497\",\"changed_files\":[\"changelog.d/11275-poll-wrapper-drop-mgmt-key.md\",\"tests/test_openrouter_spend_alert.py\",\"workflow-templates/ai-orchestrate-poll.yml\"]}",
+  "fingerprint": "fef127ba6c1a0911151426f5864d8a9bf5be4fb538b075d34f4fc19b09e8bc26",
+  "lineage": {
+    "issue_number": 11275,
+    "parent_ids": [],
+    "pr_number": 11276,
+    "run_id": "49248138497",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49248138497",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11276"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261214090246_f3d0106e22",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11275,
+    "level": "run",
+    "pr_number": 11276,
+    "run_id": "49248138497"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11275: https://github.com/shubhodeep1/coding-workflows/pull/11276",
+  "timestamps": {
+    "created_at": "2026-12-14T09:02:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
