@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: When should a failed check that is not in the required set stop auto-merge?\nChoices:\n- A: Only when the required set did not come from branch protection, i.e. it came from `ORCH_FINAL_MERGE_REQUIRED_CHECKS` or the built-in default. Repos whose protection lists required checks keep today's behaviour, where optional failures pass and GitHub enforces the rest. This covers the TFMS case. (RECOMMENDED)\n- B: Always, in every repo, even when branch protection names the required checks. Optional failures such as Copilot, CodeQL or optional reviewers would block auto-merge everywhere.\n- C: Only when the repo has no branch protection and `ORCH_FINAL_MERGE_REQUIRED_CHECKS` is also unset, so the built-in default is in use. An explicit operator allowlist keeps today's behaviour.\nQ2: Which callers get the new `outcome=blocked reason=failing_check` result?\nChoices:\n- A: Only the review auto-merge path in `scripts/review_enable_auto_merge.sh`, the one that prints `Enabling auto-merge`. The new check is opt-in for that caller. The judge, merge train, inline base sync and lease eligibility callers of `_pr_wait_for_required_checks` keep today's result. (RECOMMENDED)\n- B: Every caller of `_pr_wait_for_required_checks`: review auto-merge, `review_rb_judge.sh`, `review_merge_train.sh`, the inline base sync and lease eligibility. This is wider, and those paths would also start refusing or parking PRs on optional failures.\nQ3: Should plan step 3 (`REVIEW_HEAD_GATE` not posting `state=success` while another check on the head has failed) be part of this issue?\nChoices:\n- A: No. Leave `REVIEW_HEAD_GATE` / `ai-review/head-gate` as they are. The auto-merge block alone stops the merge, and the head-gate status also feeds the `review / gate` supersede logic (issue #9212), which this would change. (RECOMMENDED)\n- B: Yes. Post a non-success head-gate status whenever a failed check is present on the same head. Where `ai-review/head-gate` is a required status, this would hold PRs on optional failures.",
+  "fingerprint": "45634855d55a4a6776750684f985b7090847a11feb8a0c868393bcf0071014c1",
+  "lineage": {
+    "issue_number": 11281,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49269370183",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49269370183",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261214105625_42afc15eec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11281,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49269370183"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11281 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-14T10:56:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
