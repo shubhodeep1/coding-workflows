@@ -555,6 +555,10 @@ def test_settings_wire_the_guard_under_both_matchers():
 	# when only the template does. Any copy that carries the hook must wire it
 	# exactly under both matchers.
 	paths = [path for path in (TEMPLATE_SETTINGS_PATH, LIVE_SETTINGS_PATH) if path.is_file() and _size_guard_entries(path)]
+	if not paths:
+		# Report the missing wiring instead of passing with no assertion; once
+		# the hand edit lands, the assertions below run on every wired copy.
+		pytest.xfail("pr_size_guard.py is not wired in any .claude/settings.json copy yet (tracked in #11289)")
 	for path in paths:
 		entries = _size_guard_entries(path)
 		assert sorted(entry["matcher"] for entry in entries) == sorted(guard.SETTINGS_MATCHERS), path
