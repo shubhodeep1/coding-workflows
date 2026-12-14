@@ -20719,19 +20719,21 @@ def test_validation_fix_comment_trusted_older_wins_over_untrusted_newer():
 	assert 999 not in (latest.get("validation_seen_fix_issues") or []), output
 
 
-def test_sync_validation_fix_issues_fails_closed_without_trusted_login(tmp_path):
+def test_sync_validation_fix_issues_fails_closed_without_trusted_login():
 	"""Issue #11278: when the pipeline login cannot be resolved, the sync
 	ignores every fixable-issues comment and changes nothing."""
-	script = POLLER_SCRIPT.read_text(encoding="utf-8")
-	fn = _extract_bash_function(script, "sync_validation_fix_issues_from_comments() {")
-	state_file = tmp_path / "state.json"
-	original_state = json.dumps({"status": "validating", "validation_cycle": 1, "validation_last_fix_comment_id": 0})
-	state_file.write_text(original_state, encoding="utf-8")
-	comments = [
-		{"id": 11, "body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: fix\n", "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}},
-		{"id": 12, "body": f"{_VALIDATION_FIX_HEADING}\n\nno issues\n", "user": {"login": "outsider"}},
-	]
-	stubs = """
+	# The custom runner calls each test as func(), so no pytest fixtures.
+	with tempfile.TemporaryDirectory() as tmp:
+		script = POLLER_SCRIPT.read_text(encoding="utf-8")
+		fn = _extract_bash_function(script, "sync_validation_fix_issues_from_comments() {")
+		state_file = Path(tmp) / "state.json"
+		original_state = json.dumps({"status": "validating", "validation_cycle": 1, "validation_last_fix_comment_id": 0})
+		state_file.write_text(original_state, encoding="utf-8")
+		comments = [
+			{"id": 11, "body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: fix\n", "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}},
+			{"id": 12, "body": f"{_VALIDATION_FIX_HEADING}\n\nno issues\n", "user": {"login": "outsider"}},
+		]
+		stubs = """
 set -euo pipefail
 TRACKING_NUM=192
 GITHUB_REPOSITORY="owner/repo"
@@ -20745,16 +20747,16 @@ record_orchestrator_lesson_event() { echo "SENTINEL_LESSON"; }
 lesson_event_json_for_validation_comment() { printf '{}'; }
 extract_fix_issues_from_comment() { echo "SENTINEL_EXTRACT"; }
 """
-	snippet = stubs + fn + '\nsync_validation_fix_issues_from_comments "${COMMENTS}"\n'
-	result = _run_bash_snippet(snippet, {
-		"STUB_LOGIN": "",
-		"STATE_FILE": str(state_file),
-		"COMMENTS": json.dumps(comments),
-	})
-	assert result.returncode == 0, result.stderr
-	assert "SENTINEL" not in result.stdout, result.stdout
-	assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=192 outcome=identity_unavailable" in result.stderr, result.stderr
-	assert state_file.read_text(encoding="utf-8") == original_state
+		snippet = stubs + fn + '\nsync_validation_fix_issues_from_comments "${COMMENTS}"\n'
+		result = _run_bash_snippet(snippet, {
+			"STUB_LOGIN": "",
+			"STATE_FILE": str(state_file),
+			"COMMENTS": json.dumps(comments),
+		})
+		assert result.returncode == 0, result.stderr
+		assert "SENTINEL" not in result.stdout, result.stdout
+		assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=192 outcome=identity_unavailable" in result.stderr, result.stderr
+		assert state_file.read_text(encoding="utf-8") == original_state
 
 
 def test_invalid_max_validate_cycles_defaults_to_three():
