@@ -234,6 +234,25 @@
 #                                       compare/<main>...<branch sha> (+2 reads;
 #                                       reason=forward_merge_landed);
 #                                       false logs outcome=not_runner_wait as before
+#   PROMOTE_CYCLE_EVENT_START_ENABLED   default true (promote-cycle P2, Refs #11258).
+#                                       Cycle mode: emits the `event_start` step
+#                                       output that gates the cycle-in-flight,
+#                                       cycle-dispatch and smoke-gate-failure
+#                                       marker steps. Retry check: also
+#                                       re-dispatches when the newest cycle run
+#                                       carries one of those markers and ended
+#                                       less than 24 hours ago (a dispatched
+#                                       cycle at least 10 minutes ago), under
+#                                       the gate-cancel cap: reason=cycle_ended
+#                                       (no open ai:comprehensive-test-pending
+#                                       issue, +1 issues read; then also no
+#                                       queued or running orchestrator run
+#                                       created since the cycle run started,
+#                                       +1 runs read) or
+#                                       reason=gate_failed_main_moved (a code
+#                                       change on main since the failed run's
+#                                       head; +1 compare read). false keeps the
+#                                       check exactly as before
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
 #   RELEASE_BLOCKER_CYCLE_SKIP_STREAK   default 3; consecutive scheduled ticks
@@ -437,6 +456,16 @@ fi
 # contract with the workflow YAML, like the two steps above.
 PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP="Record forward-merge-pending skip for the poller retry"
 PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED="${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED:-true}"
+# Event-driven cycle start (promote-cycle P2, Refs #11258). The three marker
+# step names below are a contract with the workflow YAML, like the steps above.
+PROMOTE_CYCLE_EVENT_START_ENABLED="${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"
+PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP="Record cycle-in-flight skip for the poller retry"
+PROMOTE_CYCLE_DISPATCH_MARKER_STEP="Record cycle dispatch for the poller retry"
+PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP="Record smoke-gate failure for the poller retry"
+# Set by the poller workflow only: a file the same job's "Process each tracking
+# issue" step writes when it dispatched a verifying run this tick (empty
+# default: no hold, as before).
+PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE="${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE:-}"
 APPLY_ANALYSIS_DISPATCHER="${APPLY_ANALYSIS_DISPATCHER:-${SCRIPT_DIR}/apply_analysis_on_main.sh}"
 PROMOTE_CYCLE_OPERATOR_STEP_HELPER="${PROMOTE_CYCLE_OPERATOR_STEP_HELPER:-${SCRIPT_DIR}/operator_step_issue.py}"
 PROMOTE_CYCLE_PIN_ENABLED="${PROMOTE_CYCLE_PIN_ENABLED:-true}"
@@ -2119,12 +2148,53 @@ release_blocker_on_skip()
 # so the first gate-busy retry shows at least retries=1 and, under the default
 # cap of 3, a busy gate gets at most 2 more retries. Scheduled and plain manual
 # gate_busy skips carry no marker (outcome=not_runner_wait, unchanged).
+#
+# Promote-cycle P2 (Refs #11258), only while PROMOTE_CYCLE_EVENT_START_ENABLED
+# is truthy (false keeps every line and call above exactly as before):
+#   - there is no age floor before the jobs read; once the marker is known the
+#     legacy reasons above still need 60 minutes and a dispatched cycle 10
+#     (outcome=not_due);
+#   - a successful newest cycle run whose "Record cycle-in-flight skip for the
+#     poller retry" or "Record cycle dispatch for the poller retry" marker step
+#     ran gives reason=cycle_ended: after the shared cap block, one
+#     issues?labels=<PROMOTE_CYCLE_TRACKING_LABEL>&state=open read must list no
+#     issue (outcome=cycle_open open=<n> otherwise; a failed read logs
+#     outcome=read_failed lookup=issues); for either marker, one
+#     APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE (default
+#     internal-orchestrate.yml) runs read (created=>= the cycle run's
+#     created_at when known) must also show no queued or running
+#     run created since the cycle run started (its created_at; no upper
+#     bound, so the verifying run the poller dispatches later also holds it),
+#     since the tracking issue only exists once that run has decomposed
+#     the doc (outcome=cycle_open ... detail=orchestrate_in_flight; a failed
+#     read logs outcome=read_failed lookup=orchestrate_runs);
+#   - a failed newest cycle run (completed/failure) whose "Record smoke-gate
+#     failure for the poller retry" marker step ran gives
+#     reason=gate_failed_main_moved: after the cap, one compare read from the
+#     run's head to main (code_changes_between, same non-code path rules)
+#     must show a code change (outcome=no_code_change otherwise; a failed read
+#     logs outcome=read_failed lookup=compare, an unusable head lookup=head).
+#     A failed run without that marker logs the unchanged not_runner_wait
+#     conclusion=failure line.
+# Both share PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX (outcome=cap_reached) and the
+# runner-wait check below. API budget: +1 issues read for cycle_ended (+1
+# orchestrator runs read when no labelled issue is open), +1
+# compare read for gate_failed_main_moved, only for a due, uncapped
+# candidate. A failed read dispatches nothing.
 promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
 	local rc_head="" rc_cancel_marker="" rc_busy_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
 	local rc_fm_marker="0" rc_compare_json="" rc_compare_status="" rc_compare_raw="" rc_stable_sha=""
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
+	local rc_event_start="false" rc_gate_failed_run="false" rc_event_marker="0" rc_min_age="60"
+	local rc_issues_json="" rc_open="" rc_cmp_rc="0" rc_dispatch_marker="0" rc_orch_json="" rc_orch_active="" rc_created=""
+	if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
+		# P2: no floor before the jobs read; only a dispatched cycle waits
+		# 10 minutes, and the legacy reasons 60, once the marker is known.
+		rc_event_start="true"
+		rc_min_age="0"
+	fi
 	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
 		echo "PROMOTE_CYCLE_RETRY outcome=disabled reason=cycle_disabled"
 		return 0
@@ -2161,15 +2231,21 @@ promote_cycle_retry_check()
 		return 0
 	fi
 	if [ "${rc_status}" != "completed" ] || [ "${rc_conclusion}" != "success" ]; then
-		echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id} conclusion=$(printf '%s' "${rc_conclusion:-none}" | tr -cd 'a-z_')"
-		return 0
+		# P2: a failed run may carry the smoke-gate-failure marker; only that
+		# marker is accepted for it below.
+		if [ "${rc_event_start}" = "true" ] && [ "${rc_status}" = "completed" ] && [ "${rc_conclusion}" = "failure" ]; then
+			rc_gate_failed_run="true"
+		else
+			echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id} conclusion=$(printf '%s' "${rc_conclusion:-none}" | tr -cd 'a-z_')"
+			return 0
+		fi
 	fi
 	rc_age="$(jq -rn --arg ts "${rc_updated:-}" '($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) as $t | if $t == null then empty else ([((now - $t) / 60 | floor), 0] | max) end' 2>/dev/null || true)"
 	if ! [[ "${rc_age}" =~ ^[0-9]+$ ]]; then
 		echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=updated_at run=${rc_id}"
 		return 0
 	fi
-	if [ "${rc_age}" -lt 60 ]; then
+	if [ "${rc_age}" -lt "${rc_min_age}" ]; then
 		echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
 		return 0
 	fi
@@ -2183,8 +2259,27 @@ promote_cycle_retry_check()
 		echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=jobs run=${rc_id}"
 		return 0
 	fi
-	rc_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_RETRY_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+	if [ "${rc_gate_failed_run}" = "true" ]; then
+		rc_marker="0"
+	else
+		rc_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_RETRY_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+	fi
+	# P2: the legacy reasons keep their 60-minute floor (a no-op while the
+	# switch is off, because the check above already needed 60 minutes).
+	if [[ "${rc_marker}" =~ ^[0-9]+$ ]] && [ "${rc_marker}" -gt 0 ] && [ "${rc_age}" -lt 60 ]; then
+		echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
+		return 0
+	fi
 	if ! [[ "${rc_marker}" =~ ^[0-9]+$ ]] || [ "${rc_marker}" -eq 0 ]; then
+		if [ "${rc_gate_failed_run}" = "true" ]; then
+			# P2: a failed run counts only with the smoke-gate-failure marker.
+			rc_event_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+			if ! [[ "${rc_event_marker}" =~ ^[0-9]+$ ]] || [ "${rc_event_marker}" -eq 0 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id} conclusion=failure"
+				return 0
+			fi
+			rc_reason="gate_failed_main_moved"
+		else
 		# Issue #10266: a gate that cancelled itself for a long runner wait.
 		rc_cancel_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 		if [[ "${rc_cancel_marker}" =~ ^[0-9]+$ ]] && [ "${rc_cancel_marker}" -gt 0 ]; then
@@ -2199,13 +2294,36 @@ promote_cycle_retry_check()
 					rc_fm_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 				fi
 				if ! [[ "${rc_fm_marker}" =~ ^[0-9]+$ ]] || [ "${rc_fm_marker}" -eq 0 ]; then
-					echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
-					return 0
+					# P2: a cycle_in_flight skip or a dispatched cycle, read
+					# from the same jobs response (no API call is added).
+					if [ "${rc_event_start}" = "true" ]; then
+						rc_event_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step_a "${PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP}" --arg step_b "${PROMOTE_CYCLE_DISPATCH_MARKER_STEP}" '[.jobs[]? | .steps[]? | select(((.name // "") == $step_a or (.name // "") == $step_b) and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+					fi
+					if ! [[ "${rc_event_marker}" =~ ^[0-9]+$ ]] || [ "${rc_event_marker}" -eq 0 ]; then
+						echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
+						return 0
+					fi
+					rc_reason="cycle_ended"
+					# A dispatched cycle (no cycle-in-flight skip) has the
+					# 10-minute floor; both markers get the orchestrator-run
+					# check below.
+					rc_dispatch_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step_a "${PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP}" --arg step_b "${PROMOTE_CYCLE_DISPATCH_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.conclusion // "") == "success") | (.name // "")] | if index($step_a) != null then 0 elif index($step_b) != null then 1 else 0 end' 2>/dev/null || echo 0)"
+				else
+					rc_reason="forward_merge_landed"
 				fi
-				rc_reason="forward_merge_landed"
 			else
 				rc_reason="gate_busy_retry"
 			fi
+		fi
+		fi # end of the P2 gate-failed branch (legacy chain left unindented)
+		# P2: the legacy reasons keep their 60-minute floor.
+		if [ "${rc_age}" -lt 60 ] && [ "${rc_reason}" != "cycle_ended" ] && [ "${rc_reason}" != "gate_failed_main_moved" ]; then
+			echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
+			return 0
+		fi
+		if [ "${rc_dispatch_marker}" = "1" ] && [ "${rc_age}" -lt 10 ]; then
+			echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
+			return 0
 		fi
 		# Counted on any head: each retry runs on main's tip at dispatch, so a
 		# head_sha filter restarts the count whenever main moves, and a pool
@@ -2277,6 +2395,91 @@ promote_cycle_retry_check()
 				return 0
 			fi
 		fi
+		if [ "${rc_reason}" = "cycle_ended" ] && [ -n "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE}" ] \
+			&& [ -s "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE}" ]; then
+			# P2: the poller dispatched a verifying run earlier in this job and
+			# removed the proving label; that run may not be listed yet, so the
+			# reads below could both see nothing. Hold without an API call.
+			echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=0 reason=${rc_reason} detail=verifying_dispatched"
+			return 0
+		fi
+		if [ "${rc_reason}" = "cycle_ended" ]; then
+			# P2 (§14 audit): the runs listing and the jobs read carry no issue
+			# labels, so one labelled-issues read is needed. It runs after the
+			# cap so a capped candidate spends no call. A failed read, or any
+			# open labelled issue (pull requests excluded), dispatches nothing.
+			rc_open=""
+			if rc_issues_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues?labels=$(printf '%s' "${PROMOTE_CYCLE_TRACKING_LABEL}" | sed 's/:/%3A/g; s/,/%2C/g')&state=open&per_page=100" 2>/dev/null)"; then
+				rc_open="$(printf '%s' "${rc_issues_json}" | jq -r 'if type == "array" then ([.[] | select(has("pull_request") | not)] | length) else empty end' 2>/dev/null || true)"
+			fi
+			if ! [[ "${rc_open}" =~ ^[0-9]+$ ]]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=issues run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			if [ "${rc_open}" -gt 0 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=${rc_open} reason=${rc_reason}"
+				return 0
+			fi
+			# A dispatched cycle's tracking issue exists only once its
+			# orchestrator run has decomposed the doc (§14 audit: no read above
+			# carries orchestrator runs, so one runs read, for either marker:
+			# the poller also dispatches the verifying run and removes the
+			# label in one tick after a cycle-in-flight skip). A queued or
+			# running run (wedged queued runs aside) holds
+			# the retry; a failed read dispatches nothing. Only a run created
+			# since the cycle run started (its created_at, taken from the runs
+			# listing above, no extra call) counts. There is no upper bound:
+			# the poller dispatches the verifying project's orchestrator run
+			# after the cycle run ended and removes the proving label in the
+			# same tick, so that run must hold the retry until the verifying
+			# tracking issue exists. Without matching a run to the cycle, an
+			# unrelated orchestrator run created after the cycle started also
+			# holds it until that run finishes (the safe direction). An unknown
+			# start time counts every active run. With a known start time the
+			# read is scoped to runs created since then (created=>=, as in
+			# gate_wait_expired_repo_queued), so newer runs cannot push the relevant
+			# one off the 100-run page.
+			if [ "${rc_reason}" = "cycle_ended" ]; then
+				rc_orch_active=""
+				rc_created="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | (first // {}) | (.created_at // "") | tostring' 2>/dev/null || true)"
+				[[ "${rc_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || rc_created=""
+				if rc_orch_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=100${rc_created:+&created=>=${rc_created}}" 2>/dev/null)"; then
+					rc_orch_active="$(printf '%s' "${rc_orch_json}" | jq -r --argjson zq_cutoff "${rc_cutoff}" --arg lo "${rc_created}" "${rc_def}"'if (.workflow_runs | type) == "array" then ([.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not) | select(((.created_at // "") | tostring) as $c | ($lo == "" or $c == "" or $c >= $lo))] | length) else empty end' 2>/dev/null || true)"
+				fi
+				if ! [[ "${rc_orch_active}" =~ ^[0-9]+$ ]]; then
+					echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=orchestrate_runs run=${rc_id} reason=${rc_reason}"
+					return 0
+				fi
+				if [ "${rc_orch_active}" -gt 0 ]; then
+					echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=0 reason=${rc_reason} detail=orchestrate_in_flight active_runs=${rc_orch_active}"
+					return 0
+				fi
+			fi
+		fi
+		if [ "${rc_reason}" = "gate_failed_main_moved" ]; then
+			# P2 (§14 audit): no earlier read here carries the diff since the
+			# failed run's head, so one compare read is needed (after the cap).
+			# The run head is the failed tip, the same one the cycle's failed-
+			# attempt guard uses; the non-code path rules are is_code_path's.
+			if [ -z "${rc_head_full}" ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=head run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			rc_cmp_rc=0
+			code_changes_between "${rc_head_full}" "${PROMOTE_CYCLE_DEFAULT_BRANCH}" || rc_cmp_rc=$?
+			if [ "${rc_cmp_rc}" -eq 2 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			if [ "${rc_cmp_rc}" -eq 3 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=no_code_change run=${rc_id} reason=${rc_reason} status=diverged"
+				return 0
+			fi
+			if [ "${rc_cmp_rc}" -ne 0 ] || [ -z "${CODE_CHANGES_OUT}" ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=no_code_change run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+		fi
 	fi
 	# Retry only when the wait has dropped (G2): a retry dispatched into a
 	# long wait takes a runner slot just to skip again (§26). Same reader and
@@ -2304,6 +2507,15 @@ promote_cycle_retry_check()
 if is_truthy "${PROMOTE_CYCLE_RETRY_CHECK_ONLY}"; then
 	promote_cycle_retry_check || true
 	exit 0
+fi
+
+# Promote-cycle P2 (Refs #11258): the cycle job's P2 marker steps run only
+# when this output is true, so PROMOTE_CYCLE_EVENT_START_ENABLED=false keeps
+# the run graph as before. Stdout is unchanged.
+if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
+	emit_output event_start true
+else
+	emit_output event_start false
 fi
 
 if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then

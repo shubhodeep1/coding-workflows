@@ -169,6 +169,9 @@ if args[:1] == ["api"]:
             save(); sys.stderr.write("HTTP 404: Not Found\n"); sys.exit(1)
         respond(state.get("open_pulls", []))
     if "/issues?" in path:
+        # Promote-cycle P2: the cycle_ended labelled-issues read can fail.
+        if state.get("issues_error"):
+            save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
         labels = state.get("in_flight_labels", {})
         respond([{"number": n, "labels": [{"name": l} for l in labels.get(str(n), [])]} for n in state.get("in_flight", [])])
     if path.endswith("/actions/runs") and "status=queued" in args:
@@ -178,6 +181,12 @@ if args[:1] == ["api"]:
             save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
         runs = state.get("window_runs", [])
         respond({"total_count": len(runs), "workflow_runs": runs})
+    if "/actions/workflows/internal-orchestrate.yml/runs" in path:
+        # Promote-cycle P2: the orchestrator-run check after a dispatch marker.
+        state.setdefault("orchestrate_runs_reads", []).append(path)
+        if state.get("orchestrate_runs_error"):
+            save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
+        respond({"workflow_runs": state.get("orchestrate_runs", [])})
     if "/actions/workflows/promote-main-to-stable.yml/runs" in path:
         if state.get("self_runs_error"):
             save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
@@ -2657,7 +2666,9 @@ def test_promote_workflow_wires_the_gate_busy_retry_marker() -> None:
 	cancel = text.index(f"      - name: {GATE_CANCEL_MARKER_STEP}\n")
 	busy = text.index(f"      - name: {GATE_BUSY_MARKER_STEP}\n")
 	assert cycle < marker < cancel < busy < text.index("  promote:\n")
-	block = text[busy:text.index("  promote:\n")]
+	# Promote-cycle P2 appends its marker steps after this one, so the block
+	# ends at the next step (or the promote job).
+	block = text[busy:min(text.index("\n      - name: ", busy + 1), text.index("  promote:\n"))]
 	if_line = "        if: steps.cycle.outputs.outcome == 'skipped:gate_busy' && github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true\n"
 	assert if_line in block
 	cond = [line for line in block.splitlines() if line.startswith("        if: ")]
@@ -2868,3 +2879,245 @@ def test_gate_wait_expiry_refused_cancel_ignores_a_reread_without_head_sha() -> 
 	assert "outcome=completed_meanwhile" not in proc.stdout
 	assert "PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=502 outcome=cancel_failed" in proc.stdout
 	assert "detail=cancel_failed" in proc.stdout
+
+
+# --- Promote-cycle P2: event-driven cycle start (Refs #11258) ---
+
+IN_FLIGHT_MARKER_STEP = "Record cycle-in-flight skip for the poller retry"
+DISPATCH_MARKER_STEP = "Record cycle dispatch for the poller retry"
+GATE_FAILED_MARKER_STEP = "Record smoke-gate failure for the poller retry"
+RETRY_DISPATCH = [["promote-main-to-stable.yml", "--repo", "owner/repo", "--ref", "main", "-f", "cycle_retry=true"]]
+
+
+def _event_marker_jobs(step: str) -> dict:
+	return {"jobs": [{"id": 1, "name": "cycle", "steps": [{"name": "Run the promote cycle", "conclusion": "success"},
+		{"name": MARKER_STEP, "conclusion": "skipped"}, {"name": step, "conclusion": "success"}]}]}
+
+
+def _issues_calls(final: dict) -> list:
+	return [c for c in final.get("calls", []) if c[:1] == ["api"] and "/issues?" in c[1]]
+
+
+def _api_calls(final: dict) -> list:
+	return [c for c in final.get("calls", []) if c[:1] == ["api"]]
+
+
+def _failed_run(**overrides) -> dict:
+	return _retry_run(conclusion="failure", **overrides)
+
+
+def test_retry_check_cycle_ended_after_cycle_in_flight_skip_dispatches_once() -> None:
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))],
+		"self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)}})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 " in proc.stdout, proc.stdout
+	assert " reason=cycle_ended\n" in proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH
+	issues = _issues_calls(final)
+	assert len(issues) == 1, issues
+	assert "labels=ai%3Acomprehensive-test-pending" in issues[0][1] and "state=open" in issues[0][1]
+	# Runs listing, jobs read, labelled-issues read, orchestrator-runs read,
+	# runner-wait read.
+	assert len(_api_calls(final)) == 5, _api_calls(final)
+	assert len(final.get("orchestrate_runs_reads", [])) == 1
+	assert not _compare_calls(final)
+
+
+def test_retry_check_cycle_ended_after_dispatch_waits_ten_minutes() -> None:
+	jobs = {"880": _event_marker_jobs(DISPATCH_MARKER_STEP)}
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(5))], "self_run_jobs": jobs})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# The floor is checked once the marker is known: no issues or runs read.
+	assert not _issues_calls(final)
+	assert not final.get("orchestrate_runs_reads")
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(15))], "self_run_jobs": jobs})
+	assert " reason=cycle_ended\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH
+	assert len(final.get("orchestrate_runs_reads", [])) == 1
+
+
+def test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run() -> None:
+	# The dispatched project's tracking issue exists only after its
+	# orchestrator run decomposed the doc: a queued or running run holds it.
+	jobs = {"880": _event_marker_jobs(DISPATCH_MARKER_STEP)}
+	# The cycle run started 130 minutes ago (_retry_run created_at).
+	for status in ("queued", "in_progress"):
+		proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
+			"orchestrate_runs": [{"id": 5, "status": status, "created_at": _rw_minutes_ago(25)}]})
+		assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=orchestrate_in_flight active_runs=1\n" in proc.stdout, proc.stdout
+		assert not final.get("dispatches")
+	# A run created after the cycle run ended (the verifying project's run,
+	# which the poller dispatches later) also holds it.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
+		"orchestrate_runs": [{"id": 6, "status": "in_progress", "created_at": _rw_minutes_ago(15)}]})
+	assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=orchestrate_in_flight active_runs=1\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert any("per_page=100" in r for r in final.get("orchestrate_runs_reads", []))
+	# The read is scoped to runs created since the cycle run started.
+	assert all("&created=>=" in r for r in final.get("orchestrate_runs_reads", []))
+	# An unrelated orchestrator run started before that cycle run does not.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
+		"orchestrate_runs": [{"id": 7, "status": "queued", "created_at": _rw_minutes_ago(200)}]})
+	assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
+	assert len(final.get("orchestrate_runs_reads", [])) == 1
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs, "orchestrate_runs_error": True})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=orchestrate_runs run=880 reason=cycle_ended\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A completed orchestrator run does not hold it.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
+		"orchestrate_runs": [{"id": 5, "status": "completed", "conclusion": "success", "created_at": _rw_minutes_ago(30)}]})
+	assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
+	# The cycle-in-flight marker is held too: the poller dispatches the
+	# verifying run and removes the label in one tick after that skip.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)},
+		"orchestrate_runs": [{"id": 5, "status": "in_progress", "created_at": _rw_minutes_ago(15)}]})
+	assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=orchestrate_in_flight active_runs=1\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert len(final.get("orchestrate_runs_reads", [])) == 1
+
+
+def test_retry_check_cycle_ended_held_by_a_verifying_dispatch_this_tick() -> None:
+	# The poller's earlier step dispatched the verifying run and removed the
+	# label in this job; the run may not be listed yet, so the sentinel holds.
+	jobs = {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)}
+	with tempfile.TemporaryDirectory() as tmp:
+		marker = Path(tmp) / "verifying-dispatched"
+		marker.write_text("tracking_issue=192\n", encoding="utf-8")
+		proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs},
+			{"PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE": str(marker)})
+		assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=verifying_dispatched\n" in proc.stdout, proc.stdout
+		assert not final.get("dispatches")
+		assert not _issues_calls(final)
+		assert not final.get("orchestrate_runs_reads")
+		# A path with no file (nothing dispatched this tick) changes nothing.
+		proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs},
+			{"PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE": str(Path(tmp) / "absent")})
+		assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
+
+
+def test_retry_check_in_flight_and_gate_failed_have_no_age_floor() -> None:
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(3))],
+		"self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)}})
+	assert " reason=cycle_ended\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
+	proc, final = _retry_check({"self_runs": [_failed_run(updated_at=_rw_minutes_ago(3))],
+		"self_run_jobs": {"880": _event_marker_jobs(GATE_FAILED_MARKER_STEP)}, "compares": {TIP: _compare(["scripts/x.sh"])}})
+	assert " reason=gate_failed_main_moved\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH
+
+
+def test_retry_check_cycle_ended_blocked_by_open_labelled_issue() -> None:
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)},
+		"in_flight": [42]})
+	assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=1 reason=cycle_ended\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert not final.get("window_reads")
+
+
+def test_retry_check_gate_failed_main_moved_dispatches_once() -> None:
+	proc, final = _retry_check({"self_runs": [_failed_run()], "self_run_jobs": {"880": _event_marker_jobs(GATE_FAILED_MARKER_STEP)},
+		"compares": {TIP: _compare(["scripts/x.sh"])}})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=gate_failed_main_moved\n" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH
+	compares = _compare_calls(final)
+	assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/{TIP}...main", compares
+	assert not _issues_calls(final)
+	# A failed run without the marker keeps today's line.
+	proc, final = _retry_check({"self_runs": [_failed_run()], "self_run_jobs": {"880": _marker_jobs("skipped")}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880 conclusion=failure\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+
+
+def test_retry_check_gate_failed_non_code_change_does_not_dispatch() -> None:
+	jobs = {"880": _event_marker_jobs(GATE_FAILED_MARKER_STEP)}
+	for entry in (_compare(["docs/a.md", "analysis/b.md"]), {"status": "identical", "total_commits": 0, "files": []}):
+		proc, final = _retry_check({"self_runs": [_failed_run()], "self_run_jobs": jobs, "compares": {TIP: entry}})
+		assert "PROMOTE_CYCLE_RETRY outcome=no_code_change run=880 reason=gate_failed_main_moved\n" in proc.stdout, proc.stdout
+		assert not final.get("dispatches")
+		assert not final.get("window_reads")
+
+
+def test_retry_check_event_start_cap_reached() -> None:
+	def retry(run_id: int, minutes_ago: float, **extra) -> dict:
+		return _retry_run(id=run_id, event="workflow_dispatch", display_title=RETRY_TITLE,
+			created_at=_rw_minutes_ago(minutes_ago + 10), updated_at=_rw_minutes_ago(minutes_ago), **extra)
+	for reason, step, newest in (("cycle_ended", IN_FLIGHT_MARKER_STEP, {}),
+			("gate_failed_main_moved", GATE_FAILED_MARKER_STEP, {"conclusion": "failure"})):
+		runs = [_retry_run(id=870, created_at=_rw_minutes_ago(500), updated_at=_rw_minutes_ago(490)),
+			retry(881, 400), retry(882, 250), retry(883, 120, **newest)]
+		proc, final = _retry_check({"self_runs": runs, "self_run_jobs": {"883": _event_marker_jobs(step)}})
+		assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason={reason} after_run=883 head={TIP[:12]} retries=3 max=3\n" in proc.stdout, proc.stdout
+		assert not final.get("dispatches")
+		assert not _issues_calls(final)
+		assert not _compare_calls(final)
+
+
+def test_retry_check_event_start_read_failures_dispatch_nothing() -> None:
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)},
+		"issues_error": True})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=issues run=880 reason=cycle_ended\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	proc, final = _retry_check({"self_runs": [_failed_run()], "self_run_jobs": {"880": _event_marker_jobs(GATE_FAILED_MARKER_STEP)},
+		"compares": {TIP: "api_error"}})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=880 reason=gate_failed_main_moved\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A failed jobs read dispatches nothing either.
+	proc, final = _retry_check({"self_runs": [_failed_run()], "gate_jobs_error": True})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=jobs run=880\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_retry_check_event_start_switch_off_keeps_todays_behaviour() -> None:
+	off = {"PROMOTE_CYCLE_EVENT_START_ENABLED": "false"}
+	proc, final = _retry_check({"self_runs": [_failed_run()], "self_run_jobs": {"880": _event_marker_jobs(GATE_FAILED_MARKER_STEP)}}, off)
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880 conclusion=failure\n" in proc.stdout, proc.stdout
+	assert len(_api_calls(final)) == 1
+	assert not final.get("dispatches")
+	jobs = {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)}
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(30))], "self_run_jobs": jobs}, off)
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=30" in proc.stdout, proc.stdout
+	assert not final.get("self_jobs_reads")
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs}, off)
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout, proc.stdout
+	assert not _issues_calls(final)
+	assert not final.get("dispatches")
+
+
+def test_retry_check_event_start_keeps_the_legacy_hour_floor() -> None:
+	# With the switch on, a runner_wait_long skip still waits 60 minutes.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(30))], "self_run_jobs": {"880": _marker_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=30" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_promote_workflow_wires_the_event_start_markers() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	busy = text.index(f"      - name: {GATE_BUSY_MARKER_STEP}\n")
+	promote = text.index("  promote:\n")
+	expected = (
+		(IN_FLIGHT_MARKER_STEP, "        if: steps.cycle.outputs.outcome == 'skipped:cycle_in_flight' && steps.cycle.outputs.event_start == 'true'\n", "cycle_in_flight"),
+		(DISPATCH_MARKER_STEP, "        if: steps.cycle.outputs.outcome == 'dispatched' && steps.cycle.outputs.event_start == 'true'\n", "cycle_dispatched"),
+		(GATE_FAILED_MARKER_STEP, "        if: failure() && steps.cycle.outputs.outcome == 'failed:smoke_gate_failed' && steps.cycle.outputs.event_start == 'true'\n", "smoke_gate_failed"),
+	)
+	last = busy
+	for name, if_line, cause in expected:
+		start = text.index(f"      - name: {name}\n")
+		assert last < start < promote
+		last = start
+		block = text[start:start + 400]
+		assert if_line in block
+		assert f'        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause={cause} run=${{GITHUB_RUN_ID}}"\n' in block
+	assert "          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}\n" in text[:busy]
+	script = SCRIPT.read_text(encoding="utf-8")
+	assert f'PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP="{IN_FLIGHT_MARKER_STEP}"' in script
+	assert f'PROMOTE_CYCLE_DISPATCH_MARKER_STEP="{DISPATCH_MARKER_STEP}"' in script
+	assert f'PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP="{GATE_FAILED_MARKER_STEP}"' in script
+	assert 'PROMOTE_CYCLE_EVENT_START_ENABLED="${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"' in script
+
+
+def test_cycle_emits_the_event_start_output() -> None:
+	for value, expected in (("true", "event_start=true\n"), ("false", "event_start=false\n")):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final, _ = _run(Path(tmp), {}, env={"PROMOTE_CYCLE_ENABLED": "false", "PROMOTE_CYCLE_EVENT_START_ENABLED": value})
+		assert "PROMOTE_CYCLE_SKIPPED reason=disabled" in proc.stdout, proc.stdout
+		assert expected in final["github_output"]

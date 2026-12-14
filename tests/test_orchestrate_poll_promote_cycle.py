@@ -674,9 +674,14 @@ def test_pinned_proving_completion_dispatches_verifying_run_on_the_candidate() -
 			prs=[dict(_open_final_pr(), merge_commit_sha=PROVING_MERGE_SHA)],
 			existing_branches=["main", "orchestrator/project-192"],
 			branch_ref_shas={"main": PROMOTE_SHA},
-			env_overrides={"APPLY_ANALYSIS_DISPATCHER": str(stub)},
+			# A live pinned cycle holds the freeze tag on its candidate; without
+			# it the promote-cycle P2 early end would end the cycle first.
+			mock_store_extra={"tag_refs": {PIN_TAG: {"type": "tag", "sha": PIN_TAG_OBJECT}}, "tag_objects": {PIN_TAG_OBJECT: SMOKE_SHA}},
+			env_overrides={"APPLY_ANALYSIS_DISPATCHER": str(stub), "PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE": str(Path(tmp) / "verifying-dispatched")},
 		)
 		env_lines = env_out.read_text(encoding="utf-8").splitlines()
+		# Promote-cycle P2: the dispatch is recorded for the same job's retry step.
+		assert (Path(tmp) / "verifying-dispatched").read_text(encoding="utf-8") == "tracking_issue=192\n"
 	assert result["latest_state"]["comprehensive_release_callback"]["role"] == "proving"
 	assert f"APPLY_ANALYSIS_PROMOTE_SHA={SMOKE_SHA}" in env_lines
 	assert "APPLY_ANALYSIS_PINNED=true" in env_lines
@@ -1307,3 +1312,227 @@ def test_concurrent_proving_completion_dispatches_nothing() -> None:
 	assert result["latest_state"]["status"] == "complete"
 	assert "COMPREHENSIVE_VERIFICATION_DISPATCHED" not in result["stdout"]
 	assert LABEL not in result["tracking_labels"]
+
+
+# --- Promote-cycle P2: early end of a released pin (Refs #11258) ---
+
+POLL_WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "orchestrate_poll.yml"
+EARLY_MARKER = "<!-- promote-cycle-pin-released-early -->"
+EVENT_START_ENV_LINE = "          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}\n"
+
+
+def _pin_early_run(
+	*,
+	state: dict | None = None,
+	pin_tag_commit: str | None = None,
+	tag_error: bool = False,
+	labels: list[str] | None = None,
+	comments: list[dict] | None = None,
+	env: dict | None = None,
+	extra_store: dict | None = None,
+):
+	"""One tick of an active pinned proving project; the freeze tag is absent by default."""
+	store: dict = {"tag_refs": {}, "tag_objects": {}}
+	if pin_tag_commit is not None:
+		store["tag_refs"] = {PIN_TAG: {"type": "tag", "sha": PIN_TAG_OBJECT}}
+		store["tag_objects"] = {PIN_TAG_OBJECT: pin_tag_commit}
+	if tag_error:
+		store["tag_ref_lookup_error"] = True
+	store.update(extra_store or {})
+	with tempfile.TemporaryDirectory() as tmp:
+		stub, _ = _stub_dispatcher(Path(tmp))
+		return _run_poller(
+			state=state or _base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			tracking_labels=[LABEL] if labels is None else labels,
+			tracking_comments=comments or [_trusted(_pinned_proving_marker())],
+			issue_labels={10: ["ai:implementing"]},
+			existing_branches=["main"],
+			branch_ref_shas={"main": PROMOTE_SHA},
+			mock_store_extra=store,
+			env_overrides={"APPLY_ANALYSIS_DISPATCHER": str(stub), **(env or {})},
+		)
+
+
+def _abandoned_comments(result: dict) -> list[str]:
+	comments = result["issues"]["192"].get("comments", [])
+	return [str(c.get("body", "")) for c in comments if isinstance(c, dict) and "Promotion abandoned" in str(c.get("body", ""))]
+
+
+def _pin_tag_reads(result: dict) -> list[str]:
+	return [str(c) for c in result["api_calls"] if str(c).endswith("git/ref/tags/promote-cycle-frozen")]
+
+
+def test_pin_released_early_posts_one_comment_and_removes_label() -> None:
+	for tag_commit, freeze in ((None, "absent"), (MOVED_TIP, "moved")):
+		result = _pin_early_run(pin_tag_commit=tag_commit)
+		promotion = result["latest_state"]["comprehensive_promotion"]
+		assert promotion["status"] == "deferred", promotion
+		assert promotion["reason"] == "pin_released"
+		assert promotion["detail"] == "ended_early"
+		assert promotion["promote_sha"] == SMOKE_SHA
+		assert LABEL not in result["tracking_labels"]
+		abandoned = _abandoned_comments(result)
+		assert len(abandoned) == 1, abandoned
+		assert EARLY_MARKER in abandoned[0]
+		assert "reason `pin_released`" in abandoned[0]
+		assert "This project continues as a normal project." in abandoned[0]
+		assert f"COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=192 outcome=ended_early freeze={freeze}\n" in result["stdout"]
+		# The line never ends in tag=, so the crash-escape parser ignores it.
+		assert "outcome=ended_early freeze=" in result["stdout"] and "outcome=ended_early tag=" not in result["stdout"]
+		# The tag is never deleted here, and no verifying run is dispatched.
+		assert result.get("deleted_tags", []) == []
+		assert "mode=concurrent" not in result["stdout"]
+		assert result["latest_state"]["status"] == "in_progress"
+
+
+def test_pin_released_early_is_idempotent_across_ticks() -> None:
+	# The next tick reads back the posted comment (trusted early-end marker;
+	# body trimmed to the marker so _abandoned_comments counts new posts only).
+	posted = [_trusted(_pinned_proving_marker()), _bot(EARLY_MARKER)]
+	first = _pin_early_run()
+	assert len(_abandoned_comments(first)) == 1
+	second = _pin_early_run(state=first["latest_state"], labels=first["tracking_labels"], comments=posted)
+	assert _abandoned_comments(second) == []
+	assert "outcome=ended_early" not in second["stdout"]
+	# A failed label removal is retried on the next tick without a second comment.
+	failed = _pin_early_run(extra_store={"fail_issue_edit_for": [192]})
+	assert failed["latest_state"]["comprehensive_promotion"]["detail"] == "ended_early"
+	assert LABEL in failed["tracking_labels"]
+	assert len(_abandoned_comments(failed)) == 1
+	# No concurrent verifying run for a cycle that just ended early.
+	assert "mode=concurrent" not in failed["stdout"]
+	retry = _pin_early_run(state=failed["latest_state"], labels=[LABEL], comments=posted)
+	assert LABEL not in retry["tracking_labels"]
+	assert _abandoned_comments(retry) == []
+	# A trusted early-end marker with lost state: state rewritten, no comment.
+	marked = _pin_early_run(comments=[_trusted(_pinned_proving_marker()), _bot(EARLY_MARKER + "\n## ⏸️ Promotion abandoned")])
+	assert marked["latest_state"]["comprehensive_promotion"]["detail"] == "ended_early"
+	assert LABEL not in marked["tracking_labels"]
+	assert len(_abandoned_comments(marked)) == 1
+
+
+def test_pin_released_early_reposts_a_lost_comment() -> None:
+	# The first tick ended the cycle and removed the label, but its comment
+	# never landed (no trusted marker): a later tick posts it once.
+	first = _pin_early_run()
+	lost = _pin_early_run(state=first["latest_state"], labels=[])
+	abandoned = _abandoned_comments(lost)
+	assert len(abandoned) == 1, abandoned
+	assert EARLY_MARKER in abandoned[0]
+	assert "outcome=ended_early" not in lost["stdout"]
+	# With the label still on, the retry also posts it before the removal.
+	failed = _pin_early_run(extra_store={"fail_issue_edit_for": [192]})
+	retry = _pin_early_run(state=failed["latest_state"], labels=[LABEL])
+	assert len(_abandoned_comments(retry)) == 1
+	assert LABEL not in retry["tracking_labels"]
+	# Switch off: nothing is posted.
+	off = _pin_early_run(state=first["latest_state"], labels=[], env={"PROMOTE_CYCLE_EVENT_START_ENABLED": "false"})
+	assert _abandoned_comments(off) == []
+
+
+def test_pin_released_early_skipped_when_switch_off() -> None:
+	result = _pin_early_run(env={"PROMOTE_CYCLE_EVENT_START_ENABLED": "false", "PROMOTE_CYCLE_INFRA_CRASH_LIMIT": "0"})
+	assert "PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=disabled" in result["stdout"]
+	assert _pin_tag_reads(result) == []
+	assert _abandoned_comments(result) == []
+	assert LABEL in result["tracking_labels"]
+	assert "comprehensive_promotion" not in result["latest_state"]
+
+
+def test_pin_released_early_skipped_on_tag_read_failure() -> None:
+	result = _pin_early_run(tag_error=True)
+	assert "PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=tag_unavailable tracking_issue=192" in result["stdout"]
+	assert _abandoned_comments(result) == []
+	assert LABEL in result["tracking_labels"]
+	assert "comprehensive_promotion" not in result["latest_state"]
+
+
+def test_pin_released_early_noop_cases() -> None:
+	# The tag still holds this cycle's candidate.
+	result = _pin_early_run(pin_tag_commit=SMOKE_SHA)
+	assert "outcome=ended_early" not in result["stdout"]
+	assert LABEL in result["tracking_labels"]
+	assert _abandoned_comments(result) == []
+	# An unpinned cycle never reads the tag here.
+	unpinned = _marker("proving", cycle_baseline_sha=SMOKE_SHA, smoke_sha=SMOKE_SHA)
+	result = _pin_early_run(comments=[_trusted(unpinned)], env={"PROMOTE_CYCLE_INFRA_CRASH_LIMIT": "0"})
+	assert _pin_tag_reads(result) == []
+	assert "outcome=ended_early" not in result["stdout"]
+	# A promotion already decided or in flight is never touched.
+	state = _base_state(status="in_progress")
+	state["comprehensive_promotion"] = {"status": "dispatched", "promote_sha": SMOKE_SHA}
+	result = _pin_early_run(state=state, env={"PROMOTE_CYCLE_INFRA_CRASH_LIMIT": "0"})
+	assert "outcome=ended_early" not in result["stdout"]
+	assert _pin_tag_reads(result) == []
+	assert LABEL in result["tracking_labels"]
+
+
+def test_poll_workflow_passes_the_event_start_switch() -> None:
+	text = POLL_WORKFLOW.read_text(encoding="utf-8")
+	retry = text.index("      - name: Retry a promote cycle skipped for a long runner wait\n")
+	block = text[retry:text.index("        run: |", retry)]
+	assert EVENT_START_ENV_LINE in block
+	# Both poll-process steps (next to the P1 switch) carry it too.
+	assert text.count(EVENT_START_ENV_LINE) == 3
+	assert text.count("PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED: ${{ vars.PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED || 'true' }}\n") == 2
+
+
+def _complete_pinned_proving_run(state: dict, *, comments: list[dict] | None = None, env: dict | None = None, extra_store: dict | None = None):
+	"""One tick of a pinned proving project that is already complete; the freeze tag is absent."""
+	store: dict = {"tag_refs": {}, "tag_objects": {}}
+	store.update(extra_store or {})
+	with tempfile.TemporaryDirectory() as tmp:
+		stub, env_out = _stub_dispatcher(Path(tmp))
+		result = _run_poller(
+			state=state,
+			enable_validation="false",
+			max_validate_cycles="3",
+			tracking_labels=[LABEL],
+			tracking_comments=comments or [_trusted(_pinned_proving_marker())],
+			issue_labels={10: ["ai:merged"]},
+			existing_branches=["main"],
+			branch_ref_shas={"main": PROMOTE_SHA},
+			mock_store_extra=store,
+			env_overrides={"APPLY_ANALYSIS_DISPATCHER": str(stub), **(env or {})},
+		)
+		dispatched = env_out.exists()
+	return result, dispatched
+
+
+def test_pin_released_early_ends_a_complete_proving_cycle_before_its_verifying_dispatch() -> None:
+	# The proving project completed while its verifying dispatch kept retrying;
+	# the pin is released before the next tick: no verifying run for it.
+	state = _base_state(status="complete")
+	state["comprehensive_release_callback"] = {"verification_retries": 1}
+	result, dispatched = _complete_pinned_proving_run(state)
+	assert not dispatched
+	assert "COMPREHENSIVE_VERIFICATION_DISPATCHED" not in result["stdout"]
+	assert "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=192 outcome=ended_early freeze=absent\n" in result["stdout"], result["stdout"]
+	assert result["latest_state"]["comprehensive_promotion"]["detail"] == "ended_early"
+	assert LABEL not in result["tracking_labels"]
+	assert len(_abandoned_comments(result)) == 1
+	assert result.get("deleted_tags", []) == []
+
+
+def test_ended_early_complete_proving_with_a_stuck_label_dispatches_no_verifying_run() -> None:
+	state = _base_state(status="complete")
+	state["comprehensive_promotion"] = {"status": "deferred", "reason": "pin_released", "promote_sha": SMOKE_SHA, "branch_tip": "", "detail": "ended_early"}
+	posted = [_trusted(_pinned_proving_marker()), _bot(EARLY_MARKER)]
+	# Switch off (the early end itself is skipped): the callback still refuses.
+	result, dispatched = _complete_pinned_proving_run(state, comments=posted, env={"PROMOTE_CYCLE_EVENT_START_ENABLED": "false"})
+	assert not dispatched
+	assert "COMPREHENSIVE_VERIFICATION_NOT_DISPATCHED tracking_issue=192 SKIPPED reason=ended_early\n" in result["stdout"], result["stdout"]
+	callback = result["latest_state"]["comprehensive_release_callback"]
+	assert callback["handled"] is True
+	assert callback["verification"] == "SKIPPED reason=ended_early"
+	assert LABEL not in result["tracking_labels"]
+	assert result.get("deleted_tags", []) == []
+	assert _abandoned_comments(result) == []
+	# Switch on, every label removal fails: still no verifying run.
+	result, dispatched = _complete_pinned_proving_run(state, comments=posted, extra_store={"fail_issue_edit_for": [192]})
+	assert not dispatched
+	assert "COMPREHENSIVE_VERIFICATION_DISPATCHED" not in result["stdout"]
+	assert result["latest_state"]["comprehensive_release_callback"]["verification"] == "SKIPPED reason=ended_early"
+	assert result.get("deleted_tags", []) == []

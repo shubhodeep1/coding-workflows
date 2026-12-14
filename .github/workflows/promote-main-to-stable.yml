@@ -194,6 +194,9 @@ jobs:
           # off. The bound reuses the auto-release back-off window.
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS: ${{ vars.AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS || '24' }}
+          # Event-driven cycle start (promote-cycle P2, Refs #11258): gates the
+          # `event_start` output read by the three P2 marker steps below.
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           bash scripts/promote_main_cycle.sh
@@ -234,6 +237,32 @@ jobs:
       - name: Record gate-busy retry skip for the poller retry
         if: steps.cycle.outputs.outcome == 'skipped:gate_busy' && github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_busy_retry run=${GITHUB_RUN_ID}"
+
+      # Promote-cycle P2 (Refs #11258): markers for an event-driven cycle start.
+      # The poller re-dispatches the cycle (reason=cycle_ended) once no
+      # ai:comprehensive-test-pending issue is open after a cycle_in_flight
+      # skip or a dispatched cycle (a dispatch 10+ minutes old; for both also
+      # once no orchestrator run created since that cycle run started is queued
+      # or running, outcome=cycle_open detail=orchestrate_in_flight, and no
+      # verifying run was dispatched earlier in the poller job,
+      # detail=verifying_dispatched), and (reason=
+      # gate_failed_main_moved) once main has a code change after a failed
+      # smoke gate, under the PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX cap. The step
+      # names are a contract with scripts/promote_main_cycle.sh; the steps run
+      # only while PROMOTE_CYCLE_EVENT_START_ENABLED is on (event_start=true).
+      - name: Record cycle-in-flight skip for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:cycle_in_flight' && steps.cycle.outputs.event_start == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=cycle_in_flight run=${GITHUB_RUN_ID}"
+
+      - name: Record cycle dispatch for the poller retry
+        if: steps.cycle.outputs.outcome == 'dispatched' && steps.cycle.outputs.event_start == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=cycle_dispatched run=${GITHUB_RUN_ID}"
+
+      # The cycle step exits 1 on a smoke-gate failure, so this step needs
+      # failure() to run at all.
+      - name: Record smoke-gate failure for the poller retry
+        if: failure() && steps.cycle.outputs.outcome == 'failed:smoke_gate_failed' && steps.cycle.outputs.event_start == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=smoke_gate_failed run=${GITHUB_RUN_ID}"
 
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true
