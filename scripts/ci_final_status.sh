@@ -25,7 +25,10 @@
 #   CI_FINAL_STATUS_DOCS_ONLY_REQUESTED  "true" in a docs-only final CI.
 #   CI_FINAL_STATUS_DOCS_ONLY_OUTCOME    outcome of the docs-only verify step.
 #   CI_FINAL_STATUS_RUN_KIND             "delta" or "full" on main push and
-#                                        scheduled runs (issue #10156); adds
+#                                        scheduled runs (issue #10156), on
+#                                        orchestrator/project-* push runs
+#                                        (issue #10927) and PR delta final
+#                                        CI; adds
 #                                        " (delta suite)" / " (full suite)" to
 #                                        the description. Any other value,
 #                                        including empty (every other run),

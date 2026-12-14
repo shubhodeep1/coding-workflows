@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **Validate failures now log a machine-readable outcome line.** Refs #11160 (issue #11194). The `Enforce validation outcome` step in `.github/workflows/validate.yml` used to print only `Validation did not pass.` or `Validation did not pass (harness error).`, so a failing run's log carried no category. Before each failing exit the step now also prints one `VALIDATE_ENFORCE outcome=fail status=<s> raw_status=<r>` line built from `VALIDATION_STATUS` / `VALIDATION_RAW_STATUS` (`missing` when empty, sanitized to `[a-z_]`, at most 32 characters). Exit codes (2 for `harness_error`, 1 otherwise) and the silent pass path are unchanged.
+
+What this means for consumer repos: after the next `@stable` sync, failed validate runs show the `VALIDATE_ENFORCE` line in the step log; no configuration change is needed.
