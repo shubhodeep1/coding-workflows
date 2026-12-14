@@ -2876,6 +2876,9 @@ if [ "$1 $2" = "issue comment" ]; then
 	exit 0
 fi
 if [ "$1 $2" = "issue view" ]; then
+	case "$*" in
+		*"--json state"*) printf '%s\n' "${GH_STUB_VIEW_STATE:-OPEN}"; exit 0 ;;
+	esac
 	printf 'ai:scope-blocked\n'
 	exit 0
 fi
@@ -2895,7 +2898,7 @@ exit 0
 
 def _run_guard_handler(reason: str, files: str, count: str, allowlist: str = "", *, body: str | None = None,
 		meta: dict | None = None, pipeline_login: str = "", with_helper: bool = False,
-		source_json: dict | None = None, close_rc: int = 0,
+		source_json: dict | None = None, close_rc: int = 0, view_state: str = "OPEN",
 		comments_out: dict | None = None) -> tuple[int, str, str, str]:
 	"""Run the guard handler against a gh stub.
 
@@ -2917,7 +2920,7 @@ def _run_guard_handler(reason: str, files: str, count: str, allowlist: str = "",
 			"GH_STUB_LOG": str(tdp / "gh.log"), "GH_STUB_COMMENT": str(tdp / "comment.md"),
 			"GITHUB_REPOSITORY": "octo/consumer", "GITHUB_RUN_ID": "4242", "ISSUE_NUMBER": "77",
 			"SVB_REASON": reason, "SVB_FILES": files, "SVB_COUNT": count, "SVB_ALLOWLIST": allowlist,
-			"GH_STUB_CLOSE_RC": str(close_rc),
+			"GH_STUB_CLOSE_RC": str(close_rc), "GH_STUB_VIEW_STATE": view_state,
 		}
 		if body is not None:
 			(tdp / "issue_body.txt").write_text(body, encoding="utf-8")
@@ -3034,6 +3037,17 @@ def test_guard_handler_no_cause_untrusted_marker_falls_back_to_park() -> None:
 	assert "outcome=fallback_park reason=close_failed issue=77 source=6573" in out
 	assert comment == park_comment
 	assert "--remove-label auto-heal:human-review" not in log
+	# A close GitHub applied but whose response was lost: the state re-read sees
+	# CLOSED, so the hand-off completes and the source label stays.
+	comments: dict = {}
+	code, out, _comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
+		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
+		source_json=REMEDIATION_SOURCE_JSON, close_rc=1, view_state="CLOSED", comments_out=comments)
+	assert code == 1, out
+	assert "IMPLEMENT_REMEDIATION_NO_CAUSE outcome=handed_off issue=77 source=6573" in out
+	assert "issue view 77 --repo octo/consumer --json state" in log
+	assert "--remove-label auto-heal:human-review" not in log and "ai:scope-blocked" not in log
+	assert set(comments) == {"6573", "77"}
 
 
 def test_guard_handler_parks_remediation_no_code_with_one_comment() -> None:

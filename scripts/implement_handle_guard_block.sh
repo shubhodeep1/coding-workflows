@@ -310,6 +310,14 @@ if [ "${SVB_REASON:-}" = "remediation-no-cause-in-code" ]; then
     if ! guard_block_gh gh issue close "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
       --reason "not planned" >/dev/null 2>&1; then
       no_cause_reason="close_failed"
+      # A close GitHub applied but whose response was lost must not undo the
+      # hand-off: re-read the state once (this rare path only) and carry on
+      # when the remediation is already closed. A failed read keeps close_failed.
+      no_cause_state="$(guard_block_gh gh issue view "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+        --json state -q '.state' 2>/dev/null || true)"
+      [ "${no_cause_state}" != "CLOSED" ] || no_cause_reason=""
+    fi
+    if [ "${no_cause_reason}" = "close_failed" ]; then
       # Undo the source label this run added so the fallback park leaves the
       # source unchanged; a label the source already had is kept.
       if [ "${no_cause_label_preexisting}" != "true" ]; then
