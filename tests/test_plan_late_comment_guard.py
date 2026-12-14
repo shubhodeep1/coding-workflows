@@ -154,7 +154,10 @@ def test_post_step_strips_forged_marker_and_emits_it_above_the_trailers() -> Non
 def test_post_step_renders_marker() -> None:
 	run = _step(PLAN_WF, "plan", "Post implementation plan")["run"]
 	start = run.index("# Issue #11016: only this step")
-	snippet = run[start:run.index("{\n", start)]
+	# End at the next block's fixed comment (the #10944 plan-drift stamp),
+	# not the first "{\n": code inserted after the marker block would
+	# otherwise run in this snippet and print extra lines.
+	snippet = run[start:run.index("# Plan drift re-plan stamp", start)]
 	with tempfile.TemporaryDirectory() as workdir:
 		out = Path(workdir) / "codex.txt"
 		mention = "- Write the `<!-- ai:plan-context-at:v1 ... -->` marker in plan.yml."
