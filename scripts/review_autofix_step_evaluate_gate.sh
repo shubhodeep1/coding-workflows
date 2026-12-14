@@ -684,7 +684,31 @@ fi
 # REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED (default true): only
 # empty or true routes; false restores the re-arm; any other value warns and
 # counts as off.
+#
+# Issue #11104: a clean-reviewed head whose security pass never posted a
+# result (the pass held on a rate-limited read, PR #11095) skipped every
+# later review while ai-review/head-gate stayed pending. When no trusted
+# pass marker (any status) for the head is newer than the clean review
+# marker, the head is eligible for the pass (gate_security_pass_clean_route_block
+# is not security_pass_not_eligible) and its newest ai-review/head-gate
+# status is not a pipeline-login success, the clean skip is re-armed: with
+# no route block the head goes to deterministic-skip-merge (skip_reason
+# security_pass_missing_same_head, det_skip_security_pass=true; the skip
+# job's pass starts or reads the audit), otherwise the full review runs.
+# Switch CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED (default true): only
+# empty or true re-arms; false restores the plain skip; any other value
+# warns and counts as off.
 clean_same_head_security_pass_route="false"
+clean_same_head_security_pass_missing_route="false"
+gate_clean_security_pass_required_switch="$(printf '%s' "${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+case "${gate_clean_security_pass_required_switch}" in
+  ''|true) gate_clean_security_pass_required_switch="true" ;;
+  false) ;;
+  *)
+    echo "::warning::CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED has an unrecognised value; a clean-reviewed head with no security-pass result keeps the clean same-head skip. Use true or false."
+    gate_clean_security_pass_required_switch="false"
+    ;;
+esac
 gate_security_pass_clean_skip_switch="$(printf '%s' "${REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 case "${gate_security_pass_clean_skip_switch}" in
   ''|true) gate_security_pass_clean_skip_switch="true" ;;
@@ -699,6 +723,25 @@ esac
 # already holds (no API call, CLAUDE.md §14). Same tests as
 # gate_freshness_sync_fast_path and gate_final_ci_now_green_merge_route; the
 # skip job must be able to re-run the pass, or the head keeps the review.
+# Succeeds when the head is eligible for the single-issue security pass
+# (the same test the route block below prints security_pass_not_eligible
+# for). Issue #11104 checks it before any other route block, so a head that
+# never gets a pass keeps the clean same-head skip whatever its labels.
+gate_security_pass_head_eligible()
+{
+  [ "${SINGLE_ISSUE_SECURITY_PASS_ENABLED:-false}" != "false" ] \
+    && [ -n "${DEFAULT_BRANCH:-}" ] && [ "${pr_base_ref:-}" = "${DEFAULT_BRANCH}" ] \
+    && [ "${pr_head_repo:-}" = "${REPOSITORY:-}" ] \
+    && ! [[ "${pr_head_ref:-}" =~ ${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-} ]] \
+    && [[ ",${pr_labels:-}," != *,e2e-smoke-test,* ]]
+}
+# Issue #11104: succeeds when the PR has ai:security-pass-failed (the head's
+# pass is exhausted and holds without posting a marker). Kept outside the
+# clean same-head block, whose code reads no labels (#8952).
+gate_security_pass_exhausted_label()
+{
+  [[ ",${pr_labels:-}," == *,ai:security-pass-failed,* ]]
+}
 gate_security_pass_clean_route_block()
 {
   # pr_title_cached, not raw PR_TITLE: the clean security pass dispatches
@@ -714,11 +757,7 @@ gate_security_pass_clean_route_block()
   elif [ "${pr_head_ref:-}" = "ai-sync/stable" ]; then
     # The #7128 managed sync check is not reached on this path.
     echo "workflow_sync_head"
-  elif ! { [ "${SINGLE_ISSUE_SECURITY_PASS_ENABLED:-false}" != "false" ] \
-    && [ -n "${DEFAULT_BRANCH:-}" ] && [ "${pr_base_ref:-}" = "${DEFAULT_BRANCH}" ] \
-    && [ "${pr_head_repo:-}" = "${REPOSITORY:-}" ] \
-    && ! [[ "${pr_head_ref:-}" =~ ${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-} ]] \
-    && [[ ",${pr_labels:-}," != *,e2e-smoke-test,* ]]; }; then
+  elif ! gate_security_pass_head_eligible; then
     echo "security_pass_not_eligible"
   elif [ "${AUTOFIX_SKIP_RUNS_SECURITY_PASS:-false}" != "true" ]; then
     echo "skip_job_pass_off"
@@ -748,6 +787,10 @@ gate_security_pass_clean_route_block()
 # (a clean result re-arms only with
 # REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED=false, see the
 # clean security pass route above),
+# a clean marker with no newer trusted security-pass marker for a
+# pass-eligible head whose ai-review/head-gate is not a pipeline success
+# (issue #11104, CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED; see the
+# clean security pass route above),
 # a final-CI hand-back marker for the head (pipeline login or
 # github-actions[bot]) at or after the clean marker, the review-blocked
 # judge's final-CI repair request for the head at or after it (#10063),
@@ -759,7 +802,9 @@ gate_security_pass_clean_route_block()
 # Cost (CLAUDE.md §15): the comments are the shared
 # gate_fetch_marker_comments read; one paginated GET
 # /pulls/{n}/reviews only when a trusted clean marker survives every
-# comment-based invalidator.
+# comment-based invalidator; one GET /commits/{sha}/statuses only when, in
+# addition, no security-pass marker is newer and the head is eligible for
+# the pass (issue #11104).
 if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   clean_head_log="${pr_head_sha_gate:-unknown}"
   clean_precheck=""
@@ -913,6 +958,7 @@ for comment in records:
 decision = "no_skip"
 reason = ""
 security_pass_clean = False
+security_pass_newer_any = False
 if latest is None:
     reason = "no_marker"
 elif latest_fields.group(2) != base_sha:
@@ -924,6 +970,14 @@ else:
     latest_key = sort_key(latest)
     trusted = [c for c in records if str(c.get("author_login") or "").strip().lower() == marker_author]
     newer = [c for c in records if c is not latest and sort_key(c) >= latest_key]
+    # Issue #11104: any trusted pass marker (pending, clean, findings or
+    # failed) for this head at or after the clean marker; without one the
+    # shell may re-arm the head for its security pass.
+    security_pass_newer_any = any(
+        isinstance(c.get("body"), str) and security_pass_status_re.search(c["body"])
+        for c in newer
+        if str(c.get("author_login") or "").strip().lower() == marker_author
+    )
     if security_pass_clean_skip:
         # Trusted pass markers for this head, last line only (issue #10516).
         pass_markers = []
@@ -983,6 +1037,7 @@ print(f"matching_markers={matching}")
 print(f"untrusted_markers={untrusted}")
 print(f"malformed_markers={malformed}")
 print(f"security_pass_clean={'true' if security_pass_clean and decision == 'candidate' else 'false'}")
+print(f"security_pass_newer_any={'true' if security_pass_newer_any else 'false'}")
 PY
       )"; then
         clean_decision=""
@@ -1043,10 +1098,60 @@ PY
             echo "AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
           fi
         elif [ "${clean_outcome}" = "candidate" ]; then
-          SHOULD_RUN="false"
-          SKIP_REASON="clean_same_head"
-          GATE_SKIP_RECORDED="true"
-          echo "AUTOFIX_GATE_SKIP reason=clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
+          # Issue #11104: a clean head whose security pass never posted a
+          # result. "keep" leaves today's clean skip; "rearm" routes to the
+          # deterministic-skip merge; "review" runs the full review.
+          clean_missing_action="keep"
+          clean_missing_head_gate=""
+          clean_missing_route_block=""
+          if [ "${gate_clean_security_pass_required_switch}" = "true" ] && [ "$(clean_field security_pass_newer_any)" != "true" ]; then
+            # An exhausted pass (ai:security-pass-failed) holds without ever
+            # posting a marker, so re-arming it would run the full review on
+            # every dispatch (the #8952 loop): it keeps the plain clean skip,
+            # with no read, as the poller skips it (security_pass_failed_label).
+            if gate_security_pass_head_eligible && ! gate_security_pass_exhausted_label; then
+              clean_missing_route_block="$(gate_security_pass_clean_route_block)"
+              # The gate has no other statuses read on this path (the final-CI
+              # statuses read runs later and only for a hand-back marker). It
+              # runs only when a trusted clean marker survived every
+              # invalidator, no security-pass marker is newer and the head is
+              # eligible for the pass: at most one GET per gate run (CLAUDE.md
+              # §14). A failed read counts as not success (fail open toward
+              # the pass / review).
+              clean_missing_status=""
+              if clean_missing_status="$(gh api "repos/${REPOSITORY}/commits/${pr_head_sha_gate}/statuses?per_page=100" \
+                --jq '([.[] | select(.context == "ai-review/head-gate")][0] // {}) | "\(.state // "none") \(.creator.login // "-")"' 2>/dev/null)"; then
+                clean_missing_head_gate="$(printf '%s' "${clean_missing_status%% *}" | tr -cd 'a-z_')"
+                [ -n "${clean_missing_head_gate}" ] || clean_missing_head_gate="unreadable"
+              else
+                clean_missing_head_gate="unreadable"
+              fi
+              clean_missing_creator="$(printf '%s' "${clean_missing_status#* }" | tr -d '[:space:]')"
+              if [ "${clean_missing_head_gate}" = "success" ] \
+                && [ "$(printf '%s' "${clean_missing_creator}" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "${gate_marker_author_login}" | tr '[:upper:]' '[:lower:]')" ]; then
+                clean_missing_action="keep"
+              elif [ -n "${clean_missing_route_block}" ]; then
+                clean_missing_action="review"
+              else
+                clean_missing_action="rearm"
+              fi
+            fi
+          fi
+          if [ "${clean_missing_action}" = "review" ]; then
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=security_pass_missing pr=${PR_NUMBER} head_sha=${clean_head_log} head_gate=${clean_missing_head_gate} ${clean_counts} route_block=${clean_missing_route_block}"
+          elif [ "${clean_missing_action}" = "rearm" ]; then
+            SHOULD_RUN="false"
+            SKIP_REASON="security_pass_missing_same_head"
+            GATE_SKIP_RECORDED="true"
+            clean_same_head_security_pass_missing_route="true"
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=rearm reason=security_pass_missing pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id} head_gate=${clean_missing_head_gate} ${clean_counts}"
+            echo "AUTOFIX_GATE_SKIP reason=security_pass_missing_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
+          else
+            SHOULD_RUN="false"
+            SKIP_REASON="clean_same_head"
+            GATE_SKIP_RECORDED="true"
+            echo "AUTOFIX_GATE_SKIP reason=clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
+          fi
         else
           echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=${clean_reason} pr=${PR_NUMBER} head_sha=${clean_head_log} ${clean_counts}"
         fi
@@ -1353,6 +1458,14 @@ DET_SKIP_SECURITY_PASS_REQUIRED="false"
 if [ "${clean_same_head_security_pass_route}" = "true" ]; then
   DETERMINISTIC_SKIP="true"
   DET_SKIP_REASON="security_pass_clean_same_head"
+  DET_SKIP_SECURITY_PASS_REQUIRED="true"
+fi
+# Issue #11104: a clean-reviewed head with no security-pass result goes to
+# the same merge; the skip job's pass finds no marker and starts the audit
+# (or holds) before any head-gate success.
+if [ "${clean_same_head_security_pass_missing_route}" = "true" ]; then
+  DETERMINISTIC_SKIP="true"
+  DET_SKIP_REASON="security_pass_missing_same_head"
   DET_SKIP_SECURITY_PASS_REQUIRED="true"
 fi
 if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then

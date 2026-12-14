@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -273,6 +272,49 @@ def test_semble_query_block_bails_out_without_index_and_keeps_stdout_empty() -> 
 		assert result.stdout == ""
 		assert "SEMBLE_FALLBACK target=editor-context reason=index-unavailable" in result.stderr
 		assert "context=contract-test" in result.stderr
+
+
+def test_semble_query_block_binary_unavailable_reports_cause() -> None:
+	# Issue #11163: reason=binary-unavailable stays one token; cause= is additive.
+	cases: list[tuple[str, dict[str, str], str | None]] = [
+		("disabled", {}, None),
+		("eager_not_ready", {"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "eager"}, None),
+		("eager_not_ready", {"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "invalid"}, None),
+		("prior_bootstrap_failed", {"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "lazy"}, "state=failed\nsemble_bin=\nindex_path=x\n"),
+	]
+	if not any(Path(d, "semble").exists() for d in ("/usr/bin", "/bin")):
+		cases.append((
+			"unknown",
+			{
+				"SEMBLE_ENABLED": "true",
+				"SEMBLE_BOOTSTRAP_MODE": "lazy",
+				"SEMBLE_AVAILABLE": "true",
+				"SEMBLE_INDEX_AVAILABLE": "true",
+				"PATH": "/usr/bin:/bin",
+			},
+			None,
+		))
+	for expected_cause, extra_env, state_text in cases:
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			state_file = root / "bootstrap.state"
+			if state_text is not None:
+				state_file.write_text(state_text, encoding="utf-8")
+			env = {"RUNTIME_DIR": str(root), "SEMBLE_BOOTSTRAP_STATE_FILE": str(state_file)}
+			env.update(extra_env)
+			result = _run_bash(
+				f"source {HELPERS}\nsemble_query_block 'summary' 2 'Editor Context'",
+				root,
+				env=env,
+			)
+			assert result.returncode != 0, expected_cause
+			assert result.stdout == "", expected_cause
+			assert result.stderr.count("SEMBLE_FALLBACK") == 1, (expected_cause, result.stderr)
+			assert (
+				f"SEMBLE_FALLBACK target=editor-context reason=binary-unavailable cause={expected_cause}"
+				in result.stderr
+			), (expected_cause, result.stderr)
+			assert "reason=binary-unavailable " in result.stderr
 
 
 def test_semble_query_block_command_failure_stays_fail_open() -> None:

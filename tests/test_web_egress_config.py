@@ -55,6 +55,11 @@ PLAN_DENYLIST = (
 	"transfer.sh", "file.io", "0x0.st", "anonfiles.com",
 )
 
+# The plan's exact-match `hosts` row (Refs #11267): github.com serves pages any
+# GitHub user writes, so it and its user-content companion hosts are denied by
+# exact name. A suffix would also deny the curated docs.github.com.
+PLAN_DENYLIST_HOSTS = ("api.github.com", "codeload.github.com", "github.com", "raw.github.com", "www.github.com")
+
 
 def _repo_json(rel: str) -> dict:
 	return json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
@@ -81,7 +86,8 @@ def test_seed_and_denylist_contents():
 	assert _repo_json(".github/ai/web_egress_probation.json") == {"version": 1, "hosts": []}
 	denylist = _repo_json(".github/ai/web_egress_denylist.json")
 	assert set(denylist) == {"version", "suffixes", "hosts"} and denylist["version"] == 1
-	assert set(denylist["suffixes"]) | set(denylist["hosts"]) == set(PLAN_DENYLIST)
+	assert set(denylist["suffixes"]) == set(PLAN_DENYLIST)
+	assert set(denylist["hosts"]) == set(PLAN_DENYLIST_HOSTS)
 
 
 def test_no_seed_host_matches_the_denylist():
@@ -97,6 +103,18 @@ def test_every_denylist_entry_and_its_subdomains_match(entry):
 	assert config.web_egress_host_denied("x." + entry, denylist)
 	# A label that only ends with the entry's text is not a subdomain.
 	assert not config.web_egress_host_denied("x" + entry, {"suffixes": [entry], "hosts": []})
+
+
+@pytest.mark.parametrize("host", PLAN_DENYLIST_HOSTS)
+def test_every_denylist_exact_host_matches_only_itself(host):
+	denylist = _repo_json(".github/ai/web_egress_denylist.json")
+	assert config.web_egress_host_denied(host, denylist)
+	exact_only = {"suffixes": [], "hosts": list(denylist["hosts"])}
+	assert config.web_egress_host_denied(host, exact_only)
+	# Exact entries do not reach subdomains: the curated docs.github.com stays allowed.
+	assert not config.web_egress_host_denied("docs.github.com", exact_only)
+	assert not config.web_egress_host_denied("x." + host, exact_only)
+	assert not config.web_egress_host_denied("docs.github.com", denylist)
 
 
 def _set(rel, mutate):
@@ -135,6 +153,7 @@ DENY = ".github/ai/web_egress_denylist.json"
 	(_set(ALLOW, lambda d: d["limits"].pop("pinned")), "web_egress_allowlist.json", "limits_invalid"),
 	(_set(ALLOW, lambda d: d["hosts"].append("evil.pages.dev")), "web_egress_allowlist.json", "denylisted_host"),
 	(_set(PROB, lambda d: d["hosts"].append("pastebin.com")), "web_egress_probation.json", "denylisted_host"),
+	(_set(PROB, lambda d: d["hosts"].append("github.com")), "web_egress_probation.json", "denylisted_host"),
 ])
 def test_validate_fails_on_malformed_lists(tmp_path, capfd, apply, file, token):
 	root = _copy_root(tmp_path)
@@ -155,7 +174,7 @@ def test_validate_fails_on_missing_or_symlinked_list(tmp_path, capfd):
 def test_build_writes_tiers_and_drops_denylisted_hosts(tmp_path, capfd):
 	root = _copy_root(tmp_path)
 	_set(ALLOW, lambda d: d["hosts"].append("evil.pages.dev"))(root)
-	_set(PROB, lambda d: d["hosts"].extend(["example.org", "pypi.org", "x.bit.ly"]))(root)
+	_set(PROB, lambda d: d["hosts"].extend(["example.org", "pypi.org", "x.bit.ly", "github.com"]))(root)
 	out = tmp_path / "broker.json"
 	assert config.main(["build", "--root", str(root), "--out", str(out)]) == 0
 	built = json.loads(out.read_text(encoding="utf-8"))
@@ -165,9 +184,11 @@ def test_build_writes_tiers_and_drops_denylisted_hosts(tmp_path, capfd):
 	assert built["tiers"]["probation"] == ["example.org"]
 	assert built["limits"] == config.WEB_EGRESS_LIMIT_CEILINGS
 	assert set(built["denylist"]["suffixes"]) == set(PLAN_DENYLIST)
+	assert set(built["denylist"]["hosts"]) == set(PLAN_DENYLIST_HOSTS)
 	err = capfd.readouterr().err
 	assert "WEB_EGRESS outcome=dropped host=evil.pages.dev tier=curated reason=denylist bytes_up=0" in err
 	assert "WEB_EGRESS outcome=dropped host=x.bit.ly tier=probation reason=denylist bytes_up=0" in err
+	assert "WEB_EGRESS outcome=dropped host=github.com tier=probation reason=denylist bytes_up=0" in err
 	# The proxy accepts what build writes.
 	loaded = proxy.load_web_egress_config(str(out))
 	assert loaded["host_tiers"]["api.anthropic.com"] == "pinned"
@@ -280,7 +301,9 @@ def test_validate_rejects_duplicate_json_keys(tmp_path, capfd):
 	root = _copy_root(tmp_path)
 	path = root / DENY
 	text = path.read_text(encoding="utf-8")
-	path.write_text(text.replace('"hosts": []', '"hosts": [], "suffixes": []'), encoding="utf-8")
+	# Append the duplicate after the last key (the "hosts" array is no longer empty, Refs #11267).
+	closing = text.rstrip().rindex("}")
+	path.write_text(text[:closing].rstrip() + ', "suffixes": []\n}\n', encoding="utf-8")
 	assert '"suffixes": []' in path.read_text(encoding="utf-8")
 	assert config.main(["validate", "--root", str(root)]) == 1
 	assert "WEB_EGRESS outcome=invalid file=web_egress_denylist.json reason=malformed" in capfd.readouterr().err
