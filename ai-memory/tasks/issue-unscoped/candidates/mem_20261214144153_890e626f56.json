@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:927-931 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: In `_pr_checks_completed`, the new supersession condition lets a newer successful check with the same name supersede a failure whenever both runs are in `PR_CHECKS_CI_RUN_IDS`; those IDs are chosen by workflow display name, not by workflow file identity (`_wait_wf_key`, lines 1603\u20131610; CI run IDs are collected at lines 1667\u20131672).\n  WHY: A PR can add a second workflow named `CI` with a job whose name matches a failing optional check; the successful job in that workflow then supersedes the real CI failure, the wait can return `ok`, and auto-merge proceeds with the failure still present (the source rated this MAJOR, mapped here to high; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash examined this claim, judged it to be the trust model already accepted by `_bound_rerun_succeeded`, and did not report it).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:927\u2013931 | severity=MAJOR | confidence=4\n  PROBLEM: `_pr_checks_completed`, lines 927\u2013931; `_wait_wf_key`, lines 1603\u20131610; CI run IDs are collected at lines 1667\u20131672. The new supersession condition accepts a newer successful same-name check when both runs are in `PR_CHECKS_CI_RUN_IDS`. Those IDs are selected by workflow display name, not workflow file identity.\n  WHY: A PR can add a second workflow named `CI` with a job matching a failing optional check's name. Both workflow runs are bound as `CI`; the successful job in the added workflow then supersedes the real CI failure, and the wait can return `ok`, allowing auto-merge with the failure still present.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "de08aaac4e2a0d3d5411cc35f13abe3974711566c2ad738e752d3451bc9260e5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11283,
+    "run_id": "49308642203",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49308642203",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214144153_890e626f56",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11283,
+    "run_id": "49308642203"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-14T14:41:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
