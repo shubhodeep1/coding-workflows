@@ -282,6 +282,13 @@ if [ "${SVB_REASON:-}" = "remediation-no-cause-in-code" ]; then
       no_cause_reason="source_not_auto_heal"
     fi
   fi
+  # Whether the source already carried auto-heal:human-review before this run,
+  # so a close-failure undo never removes a label this run did not add.
+  no_cause_label_preexisting=false
+  if [ -z "${no_cause_reason}" ] && printf '%s' "${no_cause_source_json:-}" \
+    | jq -e '[.labels[]? | (.name? // .)] | index("auto-heal:human-review") != null' >/dev/null 2>&1; then
+    no_cause_label_preexisting=true
+  fi
   if [ -z "${no_cause_reason}" ]; then
     # edit_existing=false: a label the consumer already defined is never edited.
     if [ "${GUARD_BLOCK_GH_RETRY_READY}" = "true" ]; then
@@ -303,9 +310,13 @@ if [ "${SVB_REASON:-}" = "remediation-no-cause-in-code" ]; then
     if ! guard_block_gh gh issue close "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
       --reason "not planned" >/dev/null 2>&1; then
       no_cause_reason="close_failed"
-      # Undo the source label so the fallback park leaves the source unchanged.
-      guard_block_gh gh issue edit "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
-        --remove-label 'auto-heal:human-review' >/dev/null 2>&1 || true
+      # Undo the source label this run added so the fallback park leaves the
+      # source unchanged; a label the source already had is kept.
+      if [ "${no_cause_label_preexisting}" != "true" ]; then
+        guard_block_gh gh issue edit "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
+          --remove-label 'auto-heal:human-review' >/dev/null 2>&1 \
+          || echo "::warning::Could not remove auto-heal:human-review from source issue #${no_cause_source} after the failed close of #${ISSUE_NUMBER}; the source stays labelled while this remediation parks."
+      fi
     fi
   fi
   if [ -z "${no_cause_reason}" ]; then

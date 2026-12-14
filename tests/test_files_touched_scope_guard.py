@@ -3024,6 +3024,16 @@ def test_guard_handler_no_cause_untrusted_marker_falls_back_to_park() -> None:
 	# The source label added before the failed close is taken back off.
 	assert "issue edit 6573 --repo octo/consumer --remove-label auto-heal:human-review" in log
 	assert log.index("issue close 77") < log.index("--remove-label auto-heal:human-review")
+	# A label the source already had before this run is kept when the close fails.
+	labelled_source = dict(REMEDIATION_SOURCE_JSON,
+		labels=[{"name": "ai:auto-heal-source"}, {"name": "auto-heal:human-review"}])
+	code, out, comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
+		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
+		source_json=labelled_source, close_rc=1)
+	assert code == 1, out
+	assert "outcome=fallback_park reason=close_failed issue=77 source=6573" in out
+	assert comment == park_comment
+	assert "--remove-label auto-heal:human-review" not in log
 
 
 def test_guard_handler_parks_remediation_no_code_with_one_comment() -> None:
