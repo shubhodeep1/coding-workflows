@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The activation-gates PR added a script together with a pending-removal registry entry. The CI selftest leg change updated ci.yml and the sharding test together. Plans should include these registry and guard-test updates, or CI and review will flag them.",
+  "fingerprint": "ee8273e95cd4b40e83709f890972cb77aa304398a28f48745adb30155bc1ad05",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49189300874",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49189300874",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10806",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11010",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11231",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11233",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11237",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10809",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11013",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11232",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11235",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11238"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261214011729_d0f4fbdd9e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "A new script or long-running helper needs an entry in docs/scripts-pending-removal.md in the same PR (\u00a720.F). New CI test legs or sharding changes go through .github/workflows/ci.yml with tests/test_ci_poll_test_sharding.py guarding them.",
+  "timestamps": {
+    "created_at": "2026-12-14T01:17:29Z",
+    "promoted_at": "2026-12-14T01:18:19Z",
+    "superseded_at": null
+  }
+}
