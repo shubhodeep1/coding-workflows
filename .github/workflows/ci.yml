@@ -2747,9 +2747,9 @@ jobs:
     # Since #11291, 1/3 of the post-fast-fail tests (every test at sorted
     # index i with i % 3 == 2) run in the offload step, on tests-system-python
     # legs 4, 9, 10, 16, 18, 19, 22 and 23. Group 1's slice took 22m26s of
-    # the job's 23m08s in run 49336800990; each group now splits about 676
-    # tests instead of about 845, an estimated 18m slice (from that one run,
-    # not a measurement).
+    # the job's 23m08s in run 49336800990; the five groups now split about
+    # 676 tests instead of about 845 (about 135 each instead of about 169),
+    # an estimated 18m slice (from that one run, not a measurement).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
