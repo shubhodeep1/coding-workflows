@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "The activation-gates work changed deploy-activate.md and verify-activation.md in both locations. It also changed .github/ai/consumer_activation_gates.json, the docs, and the CI and update_workflows workflows. Plans for consumer-affecting changes should list all mirrored files and the related docs.",
+  "fingerprint": "37d9d910a616a3f915197c98d9ee58dbe745c9bcca2a0a9cf912b407e57f1680",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49189300874",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49189300874",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10806",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11010",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11231",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11233",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11237",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10809",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11013",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11232",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11235",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11238"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261214011614_dedae9b32f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Consumer-facing slash commands and templates exist in two copies, .claude/commands/*.md and workflow-templates/.claude/commands/*.md. Changes must be mirrored, and new consumer-facing capabilities also update README.md, docs/INVENTORY.md and the consumer registry or gate JSON under .github/ai/.",
+  "timestamps": {
+    "created_at": "2026-12-14T01:16:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
