@@ -66,6 +66,13 @@
 #                            repository, or `none` for any other check.
 #                            The return value and PR_CHECKS_LAST_REASON never
 #                            depend on either (issue #10137/#10368).
+#   PR_CHECKS_LAST_BLOCKING_JOB_IDS — same order and reset rules:
+#                            newline-separated `job_id:conclusion`; job_id is
+#                            the `/job/<id>` segment of an Actions details_url
+#                            on this server and repository, or `none` for any
+#                            other check. Additive (issue #11000; read by the
+#                            review-blocked judge's base-sync try); never
+#                            changes the return value or the globals above.
 #   PR_CHECKS_LAST_REQUIRED_SOURCE — set by _pr_checks_completed (reset to ""
 #                            on entry): where the required set came from
 #                            (protection | env | default | legacy; see
@@ -307,8 +314,10 @@ _pr_checks_blocking_detail()
 {
 	local check_runs_json="${1:-}" names_csv="${2:-}" self_run="${3:-}" gate_drop_id="${4:-}"
 	local detail_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" detail_prefix="" detail_selected="" detail_names="" detail_run_ids=""
+	local detail_job_ids=""
 	PR_CHECKS_LAST_BLOCKING_NAMES=""
 	PR_CHECKS_LAST_BLOCKING_RUN_IDS=""
+	PR_CHECKS_LAST_BLOCKING_JOB_IDS=""
 	if [[ "${detail_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 		detail_prefix="${GITHUB_SERVER_URL:-https://github.com}/${detail_repo}/actions/runs/"
 	fi
@@ -347,6 +356,10 @@ _pr_checks_blocking_detail()
 				r: (((.details_url // "") | tostring) as $u
 					| if ($prefix != "" and ($u | startswith($prefix))) then
 						(($u | ltrimstr($prefix) | capture("^(?<id>[0-9]+)(/|$)") | .id) // "none")
+					else "none" end),
+				j: (((.details_url // "") | tostring) as $u
+					| if ($prefix != "" and ($u | startswith($prefix))) then
+						(($u | ltrimstr($prefix) | capture("^[0-9]+/job/(?<id>[0-9]+)(/|$)") | .id) // "none")
 					else "none" end)
 			}]
 		end
@@ -354,8 +367,10 @@ _pr_checks_blocking_detail()
 	[ -n "${detail_selected}" ] || return 0
 	detail_names="$(printf '%s' "${detail_selected}" | jq -r '.[] | "\(.n):\(.c)"' 2>/dev/null)" || return 0
 	detail_run_ids="$(printf '%s' "${detail_selected}" | jq -r '.[] | "\(.r):\(.c)"' 2>/dev/null)" || return 0
+	detail_job_ids="$(printf '%s' "${detail_selected}" | jq -r '.[] | "\(.j):\(.c)"' 2>/dev/null)" || return 0
 	PR_CHECKS_LAST_BLOCKING_NAMES="${detail_names}"
 	PR_CHECKS_LAST_BLOCKING_RUN_IDS="${detail_run_ids}"
+	PR_CHECKS_LAST_BLOCKING_JOB_IDS="${detail_job_ids}"
 	return 0
 }
 
@@ -439,6 +454,8 @@ _pr_checks_completed()
 	PR_CHECKS_LAST_BLOCKING_NAMES=""
 	# shellcheck disable=SC2034  # output for callers (documented above)
 	PR_CHECKS_LAST_BLOCKING_RUN_IDS=""
+	# shellcheck disable=SC2034  # output for callers (documented above)
+	PR_CHECKS_LAST_BLOCKING_JOB_IDS=""
 	PR_CHECKS_LAST_TOTAL=""
 	# Issue #11281 side channel (documented above); never changes the result.
 	# shellcheck disable=SC2034  # output for callers (documented above)
