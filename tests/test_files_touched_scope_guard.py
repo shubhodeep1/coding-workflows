@@ -675,6 +675,17 @@ def test_alert_step_handles_scope() -> None:
 	assert r"This issue is now labeled \`ai:scope-blocked\`" not in handler_text
 	assert "Issue is now ai:scope-blocked." not in handler_text
 	assert "SVB_REASON: ${{ steps.preflight_destructive_guard.outputs.scope_violation_blocked" in workflow_text
+	# Issue #10935: removing ai:scope-blocked leaves no phase label, so every
+	# scope comment names the ai:awaiting-approval restore before /approved.
+	assert (
+		r"Removing \`ai:scope-blocked\` leaves this issue with no phase label. "
+		r"Add \`ai:awaiting-approval\` back before posting \`/approved\`."
+	) in handler_text
+	assert r"restores it automatically only when a trusted implementation plan is already on the issue." in handler_text
+	redispatch_at = handler_text.index('      echo "${SCOPE_REDISPATCH_HINT}"\n')
+	restore_at = handler_text.index('      echo "${SCOPE_PHASE_RESTORE_HINT}"\n')
+	marker_at = handler_text.index('guard_rejection_marker scope-lock "${SVB_REASON}"')
+	assert redispatch_at < restore_at < marker_at
 
 
 def test_scope_alert_step_verifies_latch_after_write() -> None:
@@ -2557,6 +2568,10 @@ def test_automation_grant_github_ai_entries_are_exact_literals() -> None:
 # --------------------------------------------------------------------------
 
 REMEDIATION_BODY = "<!-- auto-heal-remediation:v1 route=/api/slow -->\nFix the slow route.\n"
+REMEDIATION_FINAL_BODY = ("<!-- auto-heal-remediation:v1 source_issue=6573 route=/api/slow -->\nFix the slow route.\n\n"
+	"## Final automated attempt\n\nIf neither points to a cause in code, say so in the plan.\n")
+REMEDIATION_FINAL_META = {"number": 77, "user": {"login": "workflow-bot"}, "body": REMEDIATION_FINAL_BODY}
+REMEDIATION_SOURCE_JSON = {"number": 6573, "state": "open", "labels": [{"name": "ai:auto-heal-source"}]}
 REPORT_SCRIPT_FOR_REMEDIATION = REPO_ROOT / "scripts" / "workflow_failure_heal_report.sh"
 
 
@@ -2592,7 +2607,12 @@ def test_remediation_non_code_path_shapes() -> None:
 
 def test_remediation_no_code_evaluation() -> None:
 	blocked = guard.evaluate_remediation_no_code(REMEDIATION_BODY, ["README.md", "tests/test_a.py"])
-	assert blocked == {"outcome": "block", "reason": "no_code_change", "count": 2, "paths": ["README.md", "tests/test_a.py"]}
+	assert blocked == {"outcome": "block", "reason": "no_code_change", "count": 2, "paths": ["README.md", "tests/test_a.py"],
+		"final_attempt": False}
+	final = guard.evaluate_remediation_no_code(REMEDIATION_FINAL_BODY, ["README.md"])
+	assert final["outcome"] == "block" and final["final_attempt"] is True
+	assert guard.evaluate_remediation_no_code(REMEDIATION_FINAL_BODY, ["app.py"])["final_attempt"] is True
+	assert guard.evaluate_remediation_no_code("## Final automated attempt\n", ["README.md"])["final_attempt"] is False
 	cases = [
 		(REMEDIATION_BODY, ["README.md", "app/routes.py"], "code_changed"),
 		(REMEDIATION_BODY, [], "no_paths"),
@@ -2603,6 +2623,83 @@ def test_remediation_no_code_evaluation() -> None:
 	for body, paths, reason in cases:
 		record = guard.evaluate_remediation_no_code(body, paths)
 		assert record["outcome"] == "allow" and record["reason"] == reason, (body, paths, record)
+		assert record["final_attempt"] is False, (body, paths, record)
+
+
+def test_remediation_final_attempt_heading_detection() -> None:
+	heading = "## Final automated attempt"
+	assert guard.is_auto_heal_final_attempt_body(REMEDIATION_FINAL_BODY)
+	for variant in (heading, "   " + heading, heading + " ##", heading + "  "):
+		assert guard.is_auto_heal_final_attempt_body(REMEDIATION_BODY + "\n" + variant + "\nx\n"), variant
+	# A fence earlier in the body that closes does not hide a later heading.
+	assert guard.is_auto_heal_final_attempt_body(REMEDIATION_BODY + "```\ncode\n```\n" + heading + "\n")
+	not_final = [
+		REMEDIATION_BODY,
+		REMEDIATION_BODY + "```\n" + heading + "\n```\n",
+		REMEDIATION_BODY + "~~~md\n" + heading + "\n",
+		REMEDIATION_BODY + "> " + heading + "\n",
+		REMEDIATION_BODY + "    " + heading + "\n",
+		REMEDIATION_BODY + "See `" + heading + "` in the template.\n",
+		REMEDIATION_BODY + "### Final automated attempt\n",
+		REMEDIATION_BODY + "## final automated attempt\n",
+		REMEDIATION_BODY + "## Final automated attempt notes\n",
+		# The heading without the remediation marker is not a final attempt.
+		"Ordinary issue\n\n" + heading + "\n",
+		"```\n" + REMEDIATION_BODY + "```\n" + heading + "\n",
+		"",
+		None,
+	]
+	for body in not_final:
+		assert not guard.is_auto_heal_final_attempt_body(body), body
+
+
+def test_remediation_final_attempt_source_trust() -> None:
+	meta = dict(REMEDIATION_FINAL_META)
+	act = guard.remediation_final_attempt_source(REMEDIATION_FINAL_BODY, meta, "workflow-bot", "77")
+	assert act == {"outcome": "act", "reason": "trusted", "source_issue": 6573}
+	assert guard.remediation_final_attempt_source(REMEDIATION_FINAL_BODY, meta, "workflow-bot", 77)["outcome"] == "act"
+	fenced_source = ("<!-- auto-heal-remediation:v1 route=/api/slow -->\n```\n"
+		"<!-- auto-heal-remediation:v1 source_issue=6573 -->\n```\n## Final automated attempt\n")
+	two_sources = ("<!-- auto-heal-remediation:v1 source_issue=6573 -->\n"
+		"<!-- auto-heal-remediation:v1 source_issue=6574 -->\n## Final automated attempt\n")
+	same_twice = ("<!-- auto-heal-remediation:v1 source_issue=6573 -->\n"
+		"<!-- auto-heal-remediation:v1 source_issue=6573 -->\n## Final automated attempt\n")
+	self_ref = "<!-- auto-heal-remediation:v1 source_issue=77 -->\n## Final automated attempt\n"
+	mid_line = ("<!-- auto-heal-remediation:v1 route=/x -->\nsee source_issue=6573\n## Final automated attempt\n")
+	bad_value = "<!-- auto-heal-remediation:v1 source_issue=06573 -->\n## Final automated attempt\n"
+	cases = [
+		(REMEDIATION_BODY, meta, "workflow-bot", "77", "not_final_attempt"),
+		(REMEDIATION_FINAL_BODY, None, "workflow-bot", "77", "meta_unreadable"),
+		(REMEDIATION_FINAL_BODY, ["x"], "workflow-bot", "77", "meta_unreadable"),
+		(REMEDIATION_FINAL_BODY, dict(meta, number=78), "workflow-bot", "77", "issue_mismatch"),
+		(REMEDIATION_FINAL_BODY, meta, "workflow-bot", "", "issue_mismatch"),
+		(REMEDIATION_FINAL_BODY, dict(meta, user={"login": "someone-else"}), "workflow-bot", "77", "untrusted_author"),
+		(REMEDIATION_FINAL_BODY, dict(meta, user=None), "workflow-bot", "77", "untrusted_author"),
+		(REMEDIATION_FINAL_BODY, meta, "", "77", "untrusted_author"),
+		(REMEDIATION_FINAL_BODY, meta, "bad login!", "77", "untrusted_author"),
+		(fenced_source, meta, "workflow-bot", "77", "no_source_issue"),
+		(mid_line, meta, "workflow-bot", "77", "no_source_issue"),
+		(bad_value, meta, "workflow-bot", "77", "no_source_issue"),
+		(two_sources, meta, "workflow-bot", "77", "ambiguous_source_issue"),
+		(self_ref, meta, "workflow-bot", "77", "self_reference"),
+	]
+	for body, issue_meta, login, number, reason in cases:
+		record = guard.remediation_final_attempt_source(body, issue_meta, login, number)
+		assert record == {"outcome": "refuse", "reason": reason, "source_issue": None}, (reason, record)
+	assert guard.remediation_final_attempt_source(same_twice, meta, "workflow-bot", "77")["source_issue"] == 6573
+	# CLI: always exit 0, one JSON line; unreadable files refuse.
+	with tempfile.TemporaryDirectory() as td:
+		tdp = Path(td)
+		(tdp / "body.txt").write_text(REMEDIATION_FINAL_BODY, encoding="utf-8")
+		(tdp / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+		(tdp / "bad.json").write_text("{not json", encoding="utf-8")
+		for meta_file, expected in (("meta.json", "act"), ("bad.json", "refuse"), ("missing.json", "refuse")):
+			proc = subprocess.run([sys.executable, str(GUARD_SCRIPT), "--remediation-final-attempt-source",
+				"--issue-body-file", str(tdp / "body.txt"), "--issue-meta-file", str(tdp / meta_file),
+				"--pipeline-login", "workflow-bot", "--issue-number", "77"],
+				capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+			assert proc.returncode == 0, proc.stderr
+			assert json.loads(proc.stdout)["outcome"] == expected, (meta_file, proc.stdout)
 
 
 def _run_remediation_cli(body: str | None, staged: list[str] | None) -> tuple[int, dict]:
@@ -2686,6 +2783,30 @@ def test_remediation_fragment_blocks_docs_and_tests_only_change() -> None:
 	assert "did_commit" not in gh_output and "scope_violation_allowlist" not in gh_output
 
 
+def test_remediation_fragment_final_attempt_emits_no_cause_value() -> None:
+	code, out, gh_output = _run_remediation_fragment(REMEDIATION_FINAL_BODY, ["README.md", "tests/test_route.py"])
+	assert code == 1, out
+	assert "FRAGMENT_CONTINUED" not in out
+	assert "IMPLEMENT_REMEDIATION_NO_CODE_GUARD outcome=block reason=no_code_change issue=77 count=2 final_attempt=true" in out
+	assert "scope_violation_blocked=remediation-no-cause-in-code\n" in gh_output
+	assert "scope_violation_blocked=remediation-no-code\n" not in gh_output
+	assert "scope_violation_count=2\n" in gh_output
+	assert "scope_violation_files<<__SVF_EOF__\nREADME.md\ntests/test_route.py\n__SVF_EOF__\n" in gh_output
+	assert "did_commit" not in gh_output
+	# Earlier attempts keep the remediation-no-code value.
+	code, out, gh_output = _run_remediation_fragment(REMEDIATION_BODY, ["README.md"])
+	assert code == 1, out
+	assert "count=1 final_attempt=false" in out
+	assert "scope_violation_blocked=remediation-no-code\n" in gh_output
+	# A heading inside a fence is not a final attempt.
+	code, out, gh_output = _run_remediation_fragment(REMEDIATION_BODY + "```\n## Final automated attempt\n```\n", ["README.md"])
+	assert code == 1, out
+	assert "scope_violation_blocked=remediation-no-code\n" in gh_output
+	# A final attempt that changed code is still allowed.
+	code, out, gh_output = _run_remediation_fragment(REMEDIATION_FINAL_BODY, ["README.md", "app/route.py"])
+	assert code == 0 and "outcome=allow reason=code_changed" in out and gh_output == ""
+
+
 def test_remediation_fragment_blocks_non_ascii_doc_only_change() -> None:
 	# core.quotePath=false keeps the name literal; a C-quoted name would read as code.
 	code, out, gh_output = _run_remediation_fragment(REMEDIATION_BODY, ["docs/caf\u00e9.md", "tests/test_na\u00efve.py"])
@@ -2744,21 +2865,48 @@ def test_remediation_guard_runs_after_scope_guard_and_before_commit() -> None:
 _HANDLER_GH_STUB = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "${GH_STUB_LOG}"
 if [ "$1 $2" = "issue comment" ]; then
+	comment_issue="$3"
 	while [ "$#" -gt 0 ]; do
-		if [ "$1" = "--body-file" ]; then cat "$2" > "${GH_STUB_COMMENT}"; fi
+		if [ "$1" = "--body-file" ]; then
+			cat "$2" > "${GH_STUB_COMMENT}"
+			cat "$2" > "${GH_STUB_COMMENT}.${comment_issue}"
+		fi
 		shift
 	done
 	exit 0
 fi
 if [ "$1 $2" = "issue view" ]; then
+	case "$*" in
+		*"--json state"*) printf '%s\n' "${GH_STUB_VIEW_STATE:-OPEN}"; exit 0 ;;
+	esac
 	printf 'ai:scope-blocked\n'
 	exit 0
+fi
+if [ "$1" = "api" ]; then
+	if [ -n "${GH_STUB_SOURCE_JSON:-}" ]; then
+		printf '%s\n' "${GH_STUB_SOURCE_JSON}"
+		exit 0
+	fi
+	exit 1
+fi
+if [ "$1 $2" = "issue close" ]; then
+	exit "${GH_STUB_CLOSE_RC:-0}"
 fi
 exit 0
 """
 
 
-def _run_guard_handler(reason: str, files: str, count: str, allowlist: str = "") -> tuple[int, str, str, str]:
+def _run_guard_handler(reason: str, files: str, count: str, allowlist: str = "", *, body: str | None = None,
+		meta: dict | None = None, pipeline_login: str = "", with_helper: bool = False,
+		source_json: dict | None = None, close_rc: int = 0, view_state: str = "OPEN",
+		comments_out: dict | None = None) -> tuple[int, str, str, str]:
+	"""Run the guard handler against a gh stub.
+
+	``body``/``meta``/``pipeline_login``/``with_helper`` set up the issue
+	snapshot and the trusted staged-support copy the remediation-no-cause-in-code
+	branch reads; ``source_json`` answers the source-issue read; ``comments_out``
+	receives every posted comment keyed by issue number.
+	"""
 	with tempfile.TemporaryDirectory() as td:
 		tdp = Path(td)
 		(tdp / "bin").mkdir()
@@ -2772,12 +2920,143 @@ def _run_guard_handler(reason: str, files: str, count: str, allowlist: str = "")
 			"GH_STUB_LOG": str(tdp / "gh.log"), "GH_STUB_COMMENT": str(tdp / "comment.md"),
 			"GITHUB_REPOSITORY": "octo/consumer", "GITHUB_RUN_ID": "4242", "ISSUE_NUMBER": "77",
 			"SVB_REASON": reason, "SVB_FILES": files, "SVB_COUNT": count, "SVB_ALLOWLIST": allowlist,
+			"GH_STUB_CLOSE_RC": str(close_rc), "GH_STUB_VIEW_STATE": view_state,
 		}
+		if body is not None:
+			(tdp / "issue_body.txt").write_text(body, encoding="utf-8")
+			env["ISSUE_BODY_FILE"] = str(tdp / "issue_body.txt")
+		if meta is not None:
+			(tdp / "issue_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+			env["ISSUE_META_FILE"] = str(tdp / "issue_meta.json")
+		if pipeline_login:
+			env["IMPLEMENT_SCOPE_PIPELINE_LOGIN"] = pipeline_login
+		if with_helper:
+			(tdp / "staged_support").mkdir()
+			shutil.copy(GUARD_SCRIPT, tdp / "staged_support" / "files_touched_scope_guard.py")
+			env["IMPLEMENT_STAGED_SUPPORT_RUN_DIR"] = str(tdp / "staged_support")
+		if source_json is not None:
+			env["GH_STUB_SOURCE_JSON"] = json.dumps(source_json)
 		proc = subprocess.run(["bash", str(tdp / "implement_handle_guard_block.sh")], cwd=tdp, env=env,
 			capture_output=True, text=True, check=False)
 		comment = (tdp / "comment.md").read_text(encoding="utf-8") if (tdp / "comment.md").exists() else ""
 		log = (tdp / "gh.log").read_text(encoding="utf-8") if (tdp / "gh.log").exists() else ""
+		if comments_out is not None:
+			for per_issue in tdp.glob("comment.md.*"):
+				comments_out[per_issue.name.rsplit(".", 1)[-1]] = per_issue.read_text(encoding="utf-8")
 		return proc.returncode, proc.stdout + proc.stderr, comment, log
+
+
+def test_guard_handler_no_cause_hands_off_to_source_review() -> None:
+	comments: dict = {}
+	code, out, _comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md\ntests/test_route.py", "2",
+		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
+		source_json=REMEDIATION_SOURCE_JSON, comments_out=comments)
+	assert code == 1, out
+	assert "IMPLEMENT_REMEDIATION_NO_CAUSE outcome=handed_off issue=77 source=6573" in out
+	assert "fallback_park" not in out
+	assert "api repos/octo/consumer/issues/6573" in log
+	assert "issue edit 6573 --repo octo/consumer --add-label auto-heal:human-review" in log
+	assert "issue close 77 --repo octo/consumer --reason not planned" in log
+	# Label the source, then close, then comment.
+	assert log.index("--add-label auto-heal:human-review") < log.index("issue close 77") < log.index("issue comment")
+	assert log.count("issue comment 6573 ") == 1 and log.count("issue comment 77 ") == 1
+	assert log.count("issue comment") == 2
+	assert "ai:scope-blocked" not in log and "ai:needs-human" not in log
+	assert "label edit auto-heal:human-review" not in log
+	assert set(comments) == {"6573", "77"}
+	source_comment = comments["6573"]
+	assert "#77" in source_comment and "actions/runs/4242" in source_comment
+	assert source_comment.splitlines()[-1] == "<!-- auto-heal-human-review:v1 source=6573 remediation=77 run=4242 -->"
+	remediation_comment = comments["77"]
+	assert "closed as not planned" in remediation_comment and "#6573" in remediation_comment
+	assert "README.md\ntests/test_route.py" in remediation_comment
+	for text in comments.values():
+		assert "ai:guard-rejection:v1" not in text and "ai:scope-blocked" not in text
+	# No Telegram send on this path, even with credentials present.
+	assert "api.telegram.org" not in out
+
+
+def test_guard_handler_no_cause_untrusted_marker_falls_back_to_park() -> None:
+	import re
+
+	def writes(gh_log: str) -> list[str]:
+		# Temp paths differ per run; the read of the source issue is not a write.
+		return [re.sub(r"--body-file \S+", "--body-file <tmp>", line) for line in gh_log.splitlines()
+			if not line.startswith("api ")]
+
+	_code, _out, park_comment, park_log = _run_guard_handler("remediation-no-code", "README.md", "1")
+	cases = [
+		("untrusted_author", dict(body=REMEDIATION_FINAL_BODY, meta=dict(REMEDIATION_FINAL_META, user={"login": "mallory"}),
+			pipeline_login="workflow-bot", with_helper=True, source_json=REMEDIATION_SOURCE_JSON)),
+		("helper_missing", dict(body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot",
+			with_helper=False, source_json=REMEDIATION_SOURCE_JSON)),
+		("issue_snapshot_missing", dict(pipeline_login="workflow-bot", with_helper=True, source_json=REMEDIATION_SOURCE_JSON)),
+		("not_final_attempt", dict(body=REMEDIATION_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot",
+			with_helper=True, source_json=REMEDIATION_SOURCE_JSON)),
+		("source_not_auto_heal", dict(body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot",
+			with_helper=True, source_json=dict(REMEDIATION_SOURCE_JSON, labels=[]))),
+		("source_closed", dict(body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot",
+			with_helper=True, source_json=dict(REMEDIATION_SOURCE_JSON, state="closed"))),
+		("source_is_pr", dict(body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot",
+			with_helper=True, source_json=dict(REMEDIATION_SOURCE_JSON, pull_request={"url": "x"}))),
+		("source_read_failed", dict(body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot",
+			with_helper=True)),
+	]
+	for reason, kwargs in cases:
+		comments: dict = {}
+		code, out, comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
+			comments_out=comments, **kwargs)
+		assert code == 1, (reason, out)
+		assert f"IMPLEMENT_REMEDIATION_NO_CAUSE outcome=fallback_park reason={reason} issue=77" in out, (reason, out)
+		# Today's park, unchanged: same comment and the same gh writes.
+		assert comment == park_comment, reason
+		park_writes = writes(log)
+		assert park_writes == writes(park_log), (reason, log)
+		# The source issue is never written to.
+		assert "6573" not in "\n".join(park_writes), (reason, log)
+		assert "auto-heal:human-review" not in log and "issue close" not in log, reason
+		assert set(comments) == {"77"}, reason
+	# A close failure after the source is labelled also falls back to the park.
+	code, out, comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
+		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
+		source_json=REMEDIATION_SOURCE_JSON, close_rc=1)
+	assert code == 1, out
+	assert "outcome=fallback_park reason=close_failed issue=77 source=6573" in out
+	assert comment == park_comment
+	assert "--add-label ai:scope-blocked" in log and log.count("issue comment") == 1
+	# The source label added before the failed close is taken back off.
+	assert "issue edit 6573 --repo octo/consumer --remove-label auto-heal:human-review" in log
+	assert log.index("issue close 77") < log.index("--remove-label auto-heal:human-review")
+	# A label the source already had before this run is kept when the close fails.
+	labelled_source = dict(REMEDIATION_SOURCE_JSON,
+		labels=[{"name": "ai:auto-heal-source"}, {"name": "auto-heal:human-review"}])
+	code, out, comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
+		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
+		source_json=labelled_source, close_rc=1)
+	assert code == 1, out
+	assert "outcome=fallback_park reason=close_failed issue=77 source=6573" in out
+	assert comment == park_comment
+	assert "--remove-label auto-heal:human-review" not in log
+	# A close GitHub applied but whose response was lost: the state re-read sees
+	# CLOSED as not planned, so the hand-off completes and the source label stays.
+	comments: dict = {}
+	code, out, _comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
+		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
+		source_json=REMEDIATION_SOURCE_JSON, close_rc=1, view_state="CLOSED:NOT_PLANNED", comments_out=comments)
+	assert code == 1, out
+	assert "IMPLEMENT_REMEDIATION_NO_CAUSE outcome=handed_off issue=77 source=6573" in out
+	assert "issue view 77 --repo octo/consumer --json state,stateReason" in log
+	assert "--remove-label auto-heal:human-review" not in log and "ai:scope-blocked" not in log
+	assert set(comments) == {"6573", "77"}
+	# Closed by someone else with another reason: not this handler's outcome, so
+	# it stays close_failed, undoes the source label and parks.
+	code, out, comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
+		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
+		source_json=REMEDIATION_SOURCE_JSON, close_rc=1, view_state="CLOSED:COMPLETED")
+	assert code == 1, out
+	assert "outcome=fallback_park reason=close_failed issue=77 source=6573" in out
+	assert comment == park_comment
+	assert "issue edit 6573 --repo octo/consumer --remove-label auto-heal:human-review" in log
 
 
 def test_guard_handler_parks_remediation_no_code_with_one_comment() -> None:
@@ -3018,6 +3297,223 @@ def test_plan_gate_missing_extensionless_hold_without_loaded_metadata_fails_clos
 				os.environ.pop("PLAN_FILES_TOUCHED_GATE_ENABLED", None)
 			else:
 				os.environ["PLAN_FILES_TOUCHED_GATE_ENABLED"] = previous_flag
+
+
+# --- Decision scope grant (#10735) -------------------------------------------
+
+_DSG_BODY = "Fix the slow path.\n\nfiles_touched:\n  - api/routes.py\n  - tests/test_routes.py\n"
+_DSG_META = {"number": 5937, "body": _DSG_BODY, "created_at": "2026-11-30T10:00:00Z", "labels": [],
+	"user": {"login": "maintainer"}, "author_association": "OWNER"}
+_DSG_PLAN = ("Implementation Plan\n\n## Files likely to change\n- `api/routes.py`\n"
+	"- `ft.games/streaks_quests.py` (move the query out of the loop)\n- `tests/test_routes.py`\n")
+
+
+def _dsg_comment(marker_lines: list[str], *, head: str = guard.DECISION_SCOPE_GRANT_AUTO_DECISIONS_HEAD,
+	login: str = "pipeline-bot", association: str = "NONE", created_at: str = "2026-11-30T14:37:00Z") -> dict:
+	return {"user": {"login": login}, "author_association": association, "created_at": created_at,
+		"body": "\n".join([head, "## Auto-decisions", ""] + marker_lines) + "\n"}
+
+
+def _dsg_run(comments: object, *, plan: str = _DSG_PLAN, meta: dict | None = None, login: str = "pipeline-bot",
+	env: dict | None = None, comments_raw: str | None = None, with_comments: bool = True) -> tuple[dict, int, str | None]:
+	names = ("PLAN_DECISION_SCOPE_GRANT_ENABLED", "PLAN_FILES_TOUCHED_GATE_ENABLED", "ENFORCE_FILES_TOUCHED",
+		"ALLOW_OUT_OF_SCOPE_FILES")
+	saved = {name: os.environ.pop(name, None) for name in names}
+	os.environ.update(env or {})
+	try:
+		with tempfile.TemporaryDirectory() as tmp:
+			plan_file = Path(tmp) / "plan.md"
+			meta_file = Path(tmp) / "meta.json"
+			comments_file = Path(tmp) / "comments.json"
+			body_out = Path(tmp) / "body.md"
+			plan_file.write_text(plan, encoding="utf-8")
+			meta_file.write_text(json.dumps(meta if meta is not None else _DSG_META), encoding="utf-8")
+			comments_file.write_text(comments_raw if comments_raw is not None else json.dumps(comments), encoding="utf-8")
+			record, code = guard.run_plan_auto_approval_gate(str(plan_file), "true", str(meta_file), login, "false",
+				"5937", grant_body_out=str(body_out),
+				decision_grant_comments_file=str(comments_file) if with_comments else "")
+			body = body_out.read_text(encoding="utf-8") if body_out.exists() and body_out.stat().st_size else None
+	finally:
+		for name in names:
+			os.environ.pop(name, None)
+			if saved[name] is not None:
+				os.environ[name] = saved[name]
+	return record, code, body
+
+
+def _dsg_marker(paths: list[str], *, issue: object = 5937, decision: str = "AD-1") -> str:
+	return guard.build_decision_scope_grant_marker(issue, decision, paths)
+
+
+def test_decision_scope_grant_ad_grant_approves_and_writes_body() -> None:
+	record, code, body = _dsg_run([_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"])])])
+	assert code == guard.EXIT_IN_SCOPE and record["decision"] == "approve", record
+	assert record["reason"] == guard.DECISION_SCOPE_GRANT_REASON
+	assert record["pipeline_grant_body"] is True
+	assert record["decision_scope_grant"] == {"decisions": "AD-1", "paths": 1}
+	assert body is not None and body.startswith(_DSG_BODY.rstrip("\n"))
+	assert "**Decision scope grant.**" in body and "decision(s) AD-1 allowed" in body
+	# The existing entries plus the granted path, and no companions.
+	assert guard.extract_files_touched(body) == ["api/routes.py", "tests/test_routes.py", "ft.games/streaks_quests.py"]
+	assert "tests/**" not in body and "changelog.d/*" not in body
+	assert guard.plan_files_outside_files_touched(_DSG_PLAN, body) == []
+	# Concatenated page arrays (a paginated listing) are read too.
+	pages = json.dumps([]) + json.dumps([_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"])])])
+	record, _, _ = _dsg_run(None, comments_raw=pages)
+	assert record["reason"] == guard.DECISION_SCOPE_GRANT_REASON, record
+	# The default grant body call is unchanged (companions kept).
+	assert "  - tests/**" in guard.build_pipeline_plan_grant_body("x", ["a/b.py"])
+
+
+def test_decision_scope_grant_qid_grant_approves() -> None:
+	comment = _dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"], decision="Q1")],
+		head=guard.DECISION_SCOPE_GRANT_ANSWER_HEAD, login="maintainer", association="OWNER")
+	record, code, body = _dsg_run([comment], login="")
+	assert code == guard.EXIT_IN_SCOPE and record["reason"] == guard.DECISION_SCOPE_GRANT_REASON, record
+	assert record["decision_scope_grant"] == {"decisions": "Q1", "paths": 1}
+	assert body is not None and "decision(s) Q1 allowed" in body
+	# Two grants covering two paths name both ids.
+	plan = _DSG_PLAN + "- `ft.games/streaks_profile.py`\n"
+	comments = [comment, _dsg_comment([_dsg_marker(["ft.games/streaks_profile.py"], decision="AD-2")])]
+	record, _, _ = _dsg_run(comments, plan=plan)
+	assert record["decision_scope_grant"] == {"decisions": "AD-2,Q1", "paths": 2}, record
+
+
+def test_decision_scope_grant_holds_uncovered_protected_untrusted_other_issue_malformed_or_disabled() -> None:
+	good = _dsg_marker(["ft.games/streaks_quests.py"])
+
+	def held(record: dict, code: int, body: str | None) -> dict:
+		assert code == guard.EXIT_AUTOMATION_UNGRANTED and record["decision"] == "hold", record
+		assert body is None and "decision_scope_grant" not in record
+		return record
+
+	# One uncovered path.
+	plan = _DSG_PLAN + "- `ft.games/other.py`\n"
+	rec = held(*_dsg_run([_dsg_comment([good])], plan=plan))
+	assert rec["reason"] == guard.PLAN_FILES_TOUCHED_GATE_REASON and rec["decision_scope_grant_hold"] == "not_covered"
+	# Protected paths: a DB contract and an automation path are never granted.
+	plan = _DSG_PLAN + "- `db/contracts/users.yml`\n"
+	rec = held(*_dsg_run([_dsg_comment([good, _dsg_marker(["db/contracts/users.yml"], decision="AD-2")])], plan=plan))
+	assert rec["decision_scope_grant_hold"] == "protected"
+	held(*_dsg_run([_dsg_comment([good])], plan=_DSG_PLAN + "- `scripts/x.sh`\n"))
+	# Untrusted author (no pipeline login match, NONE association), a [bot] login,
+	# another issue, a malformed decision id, a comment older than the issue, an
+	# unknown first line.
+	cases = [
+		[_dsg_comment([good], login="outsider")],
+		[_dsg_comment([good], login="helper[bot]")],
+		[_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"], issue=5938)])],
+		[_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"], decision="X-1")])],
+		[_dsg_comment([_dsg_marker(["ft.games/streaks_quests.py"], decision="AD-0")])],
+		[_dsg_comment([good], created_at="2026-11-29T00:00:00Z")],
+		[_dsg_comment([good], head="/answer [auto-answered-by-orchestrator]")],
+	]
+	for comments in cases:
+		rec = held(*_dsg_run(comments))
+		assert rec["decision_scope_grant_hold"] == "no_grants", (comments, rec)
+	# A directory, a glob, a parent path or more than 20 paths in the marker.
+	for paths in (["ft.games/"], ["ft.games/*.py"], ["../ft.games/streaks_quests.py"],
+		[f"pkg/m{i}.py" for i in range(21)] + ["ft.games/streaks_quests.py"]):
+		rec = held(*_dsg_run([_dsg_comment([_dsg_marker(paths)])]))
+		assert rec["decision_scope_grant_hold"] == "no_grants", paths
+	# Bad base64 or a non-list payload.
+	for bad in ("<!-- ai:decision-scope-grant:v1 issue=5937 decision=AD-1 paths=!!!! -->",
+		"<!-- ai:decision-scope-grant:v1 issue=5937 decision=AD-1 paths=e30= -->"):
+		rec = held(*_dsg_run([_dsg_comment([bad])]))
+		assert rec["decision_scope_grant_hold"] == "no_grants"
+	# A delete-worded Files line is the destructive-change stop.
+	plan = _DSG_PLAN.replace("(move the query out of the loop)", "- delete the legacy module")
+	rec = held(*_dsg_run([_dsg_comment([good])], plan=plan))
+	assert rec["decision_scope_grant_hold"] == "destructive"
+	for wording in ("(deleting the legacy helper)", "(removal of the old query)", "- Removing it", "(file deletion)"):
+		plan = _DSG_PLAN.replace("(move the query out of the loop)", wording)
+		rec = held(*_dsg_run([_dsg_comment([good])], plan=plan))
+		assert rec["decision_scope_grant_hold"] == "destructive", wording
+	# A directory or glob outside path is not exact (not "protected").
+	saved_switch = os.environ.pop("PLAN_DECISION_SCOPE_GRANT_ENABLED", None)
+	try:
+		for outside, token in ((["ft.games/"], "not_exact"), (["ft.games/*.py"], "not_exact"),
+			(["db/contracts/users.yml"], "protected"), (["scripts/x.sh"], "protected")):
+			assert guard._decision_scope_grant_check(_DSG_PLAN, dict(_DSG_META), outside, "5937", "pipeline-bot",
+				"unused.json") == (token, []), outside
+	finally:
+		if saved_switch is not None:
+			os.environ["PLAN_DECISION_SCOPE_GRANT_ENABLED"] = saved_switch
+	# The heal route is never checked against files_touched at all.
+	heal_meta = dict(_DSG_META, labels=[{"name": "ai:workflow-heal"}])
+	rec, _, body = _dsg_run([_dsg_comment([good])], meta=heal_meta)
+	assert body is None and "decision_scope_grant" not in rec
+	# A body that already carries a pipeline plan-grant block holds.
+	granted_meta = dict(_DSG_META, body=guard.build_pipeline_plan_grant_body("x", ["api/routes.py"]))
+	rec = held(*_dsg_run([_dsg_comment([good])], meta=granted_meta))
+	assert rec["decision_scope_grant_hold"] == "existing_plan_grant"
+	# An issue without created_at ignores every grant.
+	no_created = {k: v for k, v in _DSG_META.items() if k != "created_at"}
+	assert held(*_dsg_run([_dsg_comment([good])], meta=no_created))["decision_scope_grant_hold"] == "no_grants"
+	# The switch off, or no comments file, keeps today's hold.
+	for value in ("false", "OFF", "0", "no"):
+		rec = held(*_dsg_run([_dsg_comment([good])], env={"PLAN_DECISION_SCOPE_GRANT_ENABLED": value}))
+		assert rec["decision_scope_grant_hold"] == "disabled"
+	# Without a comments file the record is exactly the pre-#10735 hold.
+	assert "decision_scope_grant_hold" not in held(*_dsg_run([_dsg_comment([good])], with_comments=False))
+	# Unreadable comments hold instead of erroring.
+	rec = held(*_dsg_run(None, comments_raw="[not json"))
+	assert rec["reason"] == guard.PLAN_FILES_TOUCHED_GATE_REASON
+
+
+def test_decision_scope_grant_markers_use_only_chosen_option_paths() -> None:
+	decisions = {"decisions": [
+		{"qid": "Q1", "question": "May the fix change `ft.games/question_only.py`?", "pick": "A+C",
+			"why": "Rationale names `ft.games/rationale_only.py`.",
+			"picked": [{"letter": "A", "text": "Change `ft.games/streaks_quests.py` and `api/routes.py`"},
+				{"letter": "C", "text": "Also `scripts/x.sh`, `db/contracts/users.yml` and `ft.games/profile.py`"}],
+			"alternatives": [{"letter": "B", "text": "Change `ft.games/alternative.py`"}]},
+		{"qid": "Q2", "question": "Strategy?", "pick": "DERIVE_FROM_REPO", "why": "",
+			"picked": [{"letter": "A", "text": "`ft.games/strategy.py`"}], "alternatives": []},
+		{"qid": "Q3", "question": "In scope only", "pick": "B", "why": "",
+			"picked": [{"letter": "B", "text": "`tests/test_routes.py`"}], "alternatives": []},
+	]}
+	render = {"new_entries": [{"ad": "AD-4", "qid": "Q1"}, {"ad": "AD-5", "qid": "Q2"}, {"ad": "AD-6", "qid": "Q3"}]}
+	result = guard.build_decision_scope_grant_markers(decisions, render, _DSG_META, "5937")
+	# Only the chosen options' files outside files_touched; no question,
+	# rationale, alternative, in-scope, protected or strategy paths.
+	assert result["grants"] == [{"decision": "AD-4", "paths": ["ft.games/streaks_quests.py", "ft.games/profile.py"]}]
+	assert result["markers"] == [_dsg_marker(["ft.games/streaks_quests.py", "ft.games/profile.py"], decision="AD-4")]
+	# Without a render output (a human /answer) the id is the question id.
+	assert guard.build_decision_scope_grant_markers(decisions, None, _DSG_META, "5937")["grants"][0]["decision"] == "Q1"
+	# The marker the builder writes is the one the gate reads.
+	record, _, _ = _dsg_run([_dsg_comment(result["markers"])], plan=_DSG_PLAN + "- `ft.games/profile.py`\n")
+	assert record["reason"] == guard.DECISION_SCOPE_GRANT_REASON and record["decision_scope_grant"]["paths"] == 2
+	# An option that excludes a file never grants it (fail closed).
+	for text in ("Only the route handler; `ft.games/rejected.py` stays untouched",
+		"Do not change `ft.games/rejected.py`", "Leave `ft.games/rejected.py` unchanged",
+		"Change the handler but don't touch `ft.games/rejected.py`"):
+		negated = {"decisions": [dict(decisions["decisions"][0], pick="B", picked=[{"letter": "B", "text": text}])]}
+		assert guard.build_decision_scope_grant_markers(negated, render, _DSG_META, "5937")["markers"] == [], text
+	# A path token containing "not" in its name is not exclusion wording.
+	plain = {"decisions": [dict(decisions["decisions"][0], pick="B",
+		picked=[{"letter": "B", "text": "Change `ft.games/notifications.py`"}])]}
+	assert guard.build_decision_scope_grant_markers(plain, render, _DSG_META, "5937")["grants"][0]["paths"] \
+		== ["ft.games/notifications.py"]
+	# No files_touched list, or more than 20 qualifying paths: no marker.
+	assert guard.build_decision_scope_grant_markers(decisions, render, dict(_DSG_META, body="no list"), "5937")["markers"] == []
+	many = {"decisions": [dict(decisions["decisions"][0], picked=[{"letter": "A",
+		"text": " ".join(f"`pkg/m{i}.py`" for i in range(21))}])]}
+	assert guard.build_decision_scope_grant_markers(many, render, _DSG_META, "5937")["markers"] == []
+	# The CLI always exits 0 and reports an error as an empty result.
+	with tempfile.TemporaryDirectory() as tmp:
+		decisions_file = Path(tmp) / "d.json"
+		meta_file = Path(tmp) / "m.json"
+		decisions_file.write_text(json.dumps(decisions), encoding="utf-8")
+		meta_file.write_text(json.dumps(_DSG_META), encoding="utf-8")
+		run = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
+			"--decision-scope-grant-markers", "--decisions-file", str(decisions_file), "--issue-meta-file",
+			str(meta_file), "--issue-number", "5937"], capture_output=True, text=True, check=False)
+		assert run.returncode == 0 and json.loads(run.stdout)["grants"][0]["decision"] == "Q1", run
+		run = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
+			"--decision-scope-grant-markers", "--decisions-file", str(decisions_file), "--issue-meta-file",
+			str(meta_file), "--issue-number", "1"], capture_output=True, text=True, check=False)
+		assert run.returncode == 0 and json.loads(run.stdout) == {"markers": [], "grants": [], "error": True}
 
 
 def _run_all() -> int:

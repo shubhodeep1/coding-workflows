@@ -245,6 +245,118 @@ def test_automation_issue_noop_and_fast_close() -> None:
 	assert not {"noop", "fast_close"} & set(ipa.waste_signals(human, {}, [], settings))
 
 
+def test_noop_skips_sweep_merged_children_and_validated_trackers() -> None:
+	# AUD-004 (#10722): delivered orchestrator issues closed without a PR closer.
+	settings = _settings()
+	no_closer = {"events": [{"type": "ClosedEvent", "closer": None}]}
+	child = _item(state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1), labels=["ai:orchestrator-managed", "ai:merged"])
+	assert "noop" not in ipa.waste_signals(child, no_closer, [], settings)
+	tracker = _item(state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1), labels=["ai:orchestrator-tracking", "ai:validated"])
+	assert "noop" not in ipa.waste_signals(tracker, no_closer, [], settings)
+	unvalidated = _item(state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1), labels=["ai:orchestrator-tracking"])
+	assert "noop" in ipa.waste_signals(unvalidated, no_closer, [], settings)
+
+
+def test_noop_still_flags_ai_closed_issues_and_zero_file_prs() -> None:
+	settings = _settings()
+	no_closer = {"events": [{"type": "ClosedEvent", "closer": None}]}
+	closed = _item(state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1), labels=["ai:orchestrator-managed", "ai:closed"])
+	assert "noop" in ipa.waste_signals(closed, no_closer, [], settings)
+	pr = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1))
+	assert "noop" in ipa.waste_signals(pr, {"changed_files": 0}, [], settings)
+	merged_pr = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), labels=["ai:merged"])
+	assert "noop" in ipa.waste_signals(merged_pr, {"changed_files": 0}, [], settings)
+
+
+# --- release-gate E2E fixtures (AUD-005, #10729) ------------------------------------
+
+FIXTURE_TITLE = "[E2E Smoke Test] Update smoke-test canary (run 47373255811)"
+CLEANUP_SIGNALS = {"closed_unmerged_pr", "issue_not_planned", "fast_close"}
+
+
+def _classify_window(window: list[dict], login: str = "pipeline-bot") -> dict:
+	raw = {"run_id": 1, "listing_start": ipa.fmt_time(NOW), "pipeline_login": login, "details": {}, "repos": [
+		{"name": HOST, "display": HOST, "status": "ok", "cursor": _iso(24), "window": window, "open": []},
+	]}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	return {entry["number"]: entry for entry in digest["items"]}
+
+
+def test_release_gate_fixture_issue_skips_cleanup_signals_and_counts_clean() -> None:
+	settings = _settings(pipeline_login="pipeline-bot")
+	fixture = _item(title=FIXTURE_TITLE, author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(2), closed_at=_iso(1.9), labels=["ai:clarification"])
+	assert ipa.release_gate_fixture(fixture, None, settings)
+	assert not CLEANUP_SIGNALS & set(ipa.waste_signals(fixture, None, [], settings))
+	assert ipa.clean_category(fixture, None, settings) == "release_gate_fixture_clean"
+	# Two-argument callers keep the old automation-based category.
+	assert ipa.clean_category(fixture, None) == "human_issue_clean"
+	# Label-only variant through classify.
+	labelled = _item(number=7, title="Smoke canary", author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(2), closed_at=_iso(1.9), labels=["e2e-smoke-test"])
+	entry = _classify_window([labelled])[7]
+	assert entry["signals"] == []
+	assert entry["category"] == "release_gate_fixture_clean"
+
+
+def test_orchestrator_e2e_child_fast_close_is_not_flagged() -> None:
+	tracker = _item(number=20, title="Orchestrator project", author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(3), closed_at=_iso(1), labels=["e2e-smoke-test", "ai:orchestrator-tracking"])
+	child = _item(number=21, title="Update E2E smoke canary A for run 47373255811", author="pipeline-bot", association="NONE",
+		state="closed", state_reason="not_planned", created_at=_iso(2), closed_at=_iso(1.97),
+		labels=["ai:orchestrator-managed", "ai:clarification"], body="Task.\n\n---\n- Tracking issue: #20\n- Managed by: AI Orchestrator\n")
+	entries = _classify_window([tracker, child])
+	assert not {"fast_close", "issue_not_planned"} & set(entries[21]["signals"])
+	assert not CLEANUP_SIGNALS & set(entries[20]["signals"])
+	# Without the tracker in this run's data the child is still flagged.
+	alone = _classify_window([child])
+	assert "fast_close" in alone[21]["signals"]
+	assert "issue_not_planned" in alone[21]["signals"]
+
+
+def test_release_gate_fixture_pr_on_fixture_branch_is_not_flagged() -> None:
+	fixture = _item(number=30, title=FIXTURE_TITLE, author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(2), closed_at=_iso(1.5))
+	pr = _item(number=31, pr=True, title="AI implementation for issue #30", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "ai/issue-30"})
+	other = _item(number=32, pr=True, title="AI implementation for issue #99", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "ai/issue-99"})
+	integration = _item(number=33, pr=True, title="feat: E2E orchestrate smoke", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "orchestrator/project-30"})
+	other_integration = _item(number=34, pr=True, title="feat: project 99", author="pipeline-bot", association="NONE", state="closed",
+		created_at=_iso(1.8), closed_at=_iso(1.5), head={"ref": "orchestrator/project-99"})
+	entries = _classify_window([fixture, pr, other, integration, other_integration])
+	assert "closed_unmerged_pr" not in entries[31]["signals"]
+	assert entries[31]["category"] == "release_gate_fixture_clean"
+	assert "closed_unmerged_pr" in entries[32]["signals"]
+	# #10729 review: the orchestrate fixture's integration PR is a fixture too.
+	assert "closed_unmerged_pr" not in entries[33]["signals"]
+	assert "closed_unmerged_pr" in entries[34]["signals"]
+
+
+def test_fixture_title_from_another_author_is_still_flagged() -> None:
+	fields = {"title": FIXTURE_TITLE, "state": "closed", "state_reason": "not_planned", "created_at": _iso(2), "closed_at": _iso(1.9),
+		"labels": ["ai:orchestrator-managed", "e2e-smoke-test"]}
+	settings = _settings(pipeline_login="pipeline-bot")
+	alice = _item(author="alice", association="OWNER", **fields)
+	assert {"issue_not_planned", "fast_close"} <= set(ipa.waste_signals(alice, None, [], settings))
+	assert ipa.clean_category(alice, None, settings) != "release_gate_fixture_clean"
+	bot = _item(author="pipeline-bot", association="NONE", **fields)
+	assert {"issue_not_planned", "fast_close"} <= set(ipa.waste_signals(bot, None, [], _settings(pipeline_login="")))
+	no_run = _item(author="pipeline-bot", association="NONE", **{**fields, "title": "[E2E Smoke Test] something", "labels": ["ai:orchestrator-managed"]})
+	assert {"issue_not_planned", "fast_close"} <= set(ipa.waste_signals(no_run, None, [], settings))
+
+
+def test_release_gate_fixture_still_gets_long_cycle() -> None:
+	settings = _settings(pipeline_login="pipeline-bot")
+	fixture = _item(title=FIXTURE_TITLE, author="pipeline-bot", association="NONE", state="closed", state_reason="not_planned",
+		created_at=_iso(100), closed_at=_iso(1), labels=["ai:implement"])
+	assert ipa.release_gate_fixture(fixture, None, settings)
+	signals = ipa.waste_signals(fixture, None, [], settings)
+	assert "long_cycle" in signals
+	assert "issue_not_planned" not in signals
+
+
 def _followup_body(*classifications: str, marker: bool = True) -> str:
 	blocks = [f"```text\nISSUE: finding {index}\n  CLASSIFICATION: {value}\n  REJECTION_KIND: reviewer-wrong\n```" for index, value in enumerate(classifications)]
 	lines = ["Generated by the review loop of PR #10574.", *blocks]
@@ -311,6 +423,96 @@ def test_duplicate_title_skips_generated_chore_refs() -> None:
 	signals = ipa.waste_signals(closed_chore, None, [closed_chore, second], settings)
 	assert "closed_unmerged_pr" in signals
 	assert "duplicate_title" not in signals
+
+
+HEAL_TITLE = "Workflow heal: CI failed on main"
+
+
+def _heal_body(fp: str, group: str = "") -> str:
+	lines = [f"<!-- workflow-failure-heal:fp={fp * 64} -->", "<!-- workflow-failure-heal:gen=1 -->"]
+	if group:
+		lines.append(f"<!-- workflow-failure-heal:red-main-group={group * 64} -->")
+	return "\n".join(lines + ["", "## Failure", "details"])
+
+
+def test_duplicate_title_heal_fingerprint_replaces_title() -> None:
+	settings = _settings()
+	first = _item(number=1, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a"))
+	other = _item(number=2, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b"))
+	same = _item(number=3, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("a"))
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, other], settings)
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, same], settings)
+	# A shared red-main group key is the same failure too.
+	grouped_a = _item(number=4, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a", "c"))
+	grouped_b = _item(number=5, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b", "c"))
+	other_group = _item(number=6, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b", "d"))
+	assert "duplicate_title" in ipa.waste_signals(grouped_a, None, [grouped_a, grouped_b], settings)
+	assert "duplicate_title" not in ipa.waste_signals(grouped_a, None, [grouped_a, other_group], settings)
+	# A marker below a non-header line is ignored, so the title decides.
+	quoted = _item(number=7, title=HEAL_TITLE, created_at=_iso(30), body="quoted:\n" + _heal_body("b"))
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, quoted], settings)
+	# Different fingerprints with different titles are still not flagged.
+	unrelated = _item(number=8, title="Workflow heal: Release failed on main", created_at=_iso(30), body=_heal_body("a"))
+	assert "duplicate_title" not in ipa.waste_signals(other, None, [other, unrelated], settings)
+
+
+def test_duplicate_title_untrusted_heal_marker_falls_back_to_title() -> None:
+	first = _item(number=1, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a"))
+	outsider = _item(number=2, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b"), author="mallory", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, outsider], _settings())
+	assert "duplicate_title" in ipa.waste_signals(outsider, None, [outsider, first], _settings())
+	# The pipeline login is trusted whatever its association.
+	bot = _item(number=3, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b"), author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, bot], _settings())
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, bot], _settings(pipeline_login="pipeline-bot"))
+
+
+def test_duplicate_title_forward_merge_needs_overlap() -> None:
+	settings = _settings()
+	title = "chore: forward-merge stable into main"
+	earlier = _item(number=1, pr=True, title=title, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed", head={"ref": "auto/forward-merge-stable-111-1"})
+	later = _item(number=2, pr=True, title=title, created_at=_iso(5), head={"ref": "auto/forward-merge-stable-222-1"})
+	assert "duplicate_title" not in ipa.waste_signals(later, None, [later, earlier], settings)
+	assert "duplicate_title" not in ipa.waste_signals(earlier, None, [earlier, later], settings)
+	overlapping = _item(number=3, pr=True, title=title, created_at=_iso(30), merged_at=_iso(3), closed_at=_iso(3), state="closed", head={"ref": "auto/forward-merge-stable-333-1"})
+	assert "duplicate_title" in ipa.waste_signals(later, None, [later, overlapping], settings)
+	still_open = _item(number=4, pr=True, title=title, created_at=_iso(30), head={"ref": "auto/forward-merge-stable-444-1"})
+	assert "duplicate_title" in ipa.waste_signals(later, None, [later, still_open], settings)
+	# Head refs known only from the GraphQL details (the /issues listing has none).
+	bare_item = _item(number=5, pr=True, title=title, created_at=_iso(5))
+	bare_peer = _item(number=6, pr=True, title=title, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed")
+	assert bare_item["head_ref"] == "" and bare_peer["head_ref"] == ""
+	detail = {"head_ref": "auto/forward-merge-stable-555-1"}
+	assert "duplicate_title" in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], settings)
+	with_refs = _settings(peer_head_refs={6: "auto/forward-merge-stable-666-1"})
+	assert "duplicate_title" not in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], with_refs)
+	# A same-title PR on another head is still flagged.
+	human = _item(number=7, pr=True, title=title, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed", head={"ref": "feature/x"})
+	assert "duplicate_title" in ipa.waste_signals(later, None, [later, human], settings)
+
+
+def test_duplicate_title_forward_merge_head_refs_from_classify_details() -> None:
+	title = "chore: forward-merge stable into main"
+	earlier = _issue(1, pr=True, title=title, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed")
+	later = _issue(2, pr=True, title=title, created_at=_iso(5))
+	raw = {
+		"run_id": 1, "listing_start": ipa.fmt_time(NOW), "host": HOST, "pipeline_login": "pipeline-bot",
+		"repos": [{"name": HOST, "display": HOST, "status": "ok", "cursor": _iso(40), "window": [ipa.normalize_item(HOST, earlier), ipa.normalize_item(HOST, later)], "open": []}],
+		"details": {f"{HOST}#1": {"head_ref": "auto/forward-merge-stable-1-1"}, f"{HOST}#2": {"head_ref": "auto/forward-merge-stable-2-1"}},
+	}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	assert all("duplicate_title" not in entry["signals"] for entry in digest["items"])
+
+
+def test_duplicate_title_state_peers_unchanged() -> None:
+	settings = _settings()
+	heal = _item(number=1, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a"))
+	forward = _item(number=2, pr=True, title="chore: forward-merge stable into main", created_at=_iso(5), head={"ref": "auto/forward-merge-stable-1-1"})
+	for item in (heal, forward):
+		match = {"created_at": _iso(30), "number": 90, "title_hash": ipa.title_hash(ipa.normalize_title(item["title"]))}
+		mismatch = {"created_at": _iso(30), "number": 91, "title_hash": ipa.title_hash("something else")}
+		assert "duplicate_title" in ipa.waste_signals(item, None, [item, match], settings)
+		assert "duplicate_title" not in ipa.waste_signals(item, None, [item, mismatch], settings)
 
 
 def test_creator_attribution() -> None:

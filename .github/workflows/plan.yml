@@ -19,6 +19,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
   PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
   # Done-check (issue #8427, P2): default off; see scripts/acceptance_check.py.
@@ -122,6 +124,10 @@ jobs:
       ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
       ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
       PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+      # #10735: a plan held only by files outside files_touched is approved
+      # when a trusted recorded clarify decision (ai:decision-scope-grant:v1)
+      # already allowed exactly those files; false restores the hold.
+      PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
       SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
       WRITE_GUARDS_ENABLED: ${{ vars.WRITE_GUARDS_ENABLED || 'true' }}
       PLAN_FAILURE_CONTEXT: "Planning run did not complete."
@@ -848,6 +854,21 @@ jobs:
             _fetched_scripts+=("${f}")
           done
 
+          # Agent web egress list helper (Refs #10805, plan P1): optional, so a
+          # support ref without it never fails this step; no launcher uses it yet.
+          for f in web_egress_config.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional web egress helper ${f} unavailable on ${SCRIPT_REF}; agent web egress stays off."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
           # Stage codex_model_catalog.json so scripts/write_codex_config.sh
           # can wire `model_catalog_json` and codex registers
           # `apply_patch_tool_type = "freeform"` for our `openai/gpt-5.*`
@@ -1132,7 +1153,11 @@ jobs:
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
-          gh_retry gh api --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${ISSUE_COMMENTS_FILE}"
+          # --paginate prints one JSON array per page; join them into one array
+          # (as implement.yml does) so every reader sees the whole thread. Per
+          # page, the stale-/answer gate saw a multi-line latest id and skipped
+          # a genuine latest /answer on threads over 100 comments (#10735).
+          gh_retry gh api --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" | jq -s 'add // []' > "${ISSUE_COMMENTS_FILE}"
 
       - name: Validate planning phase label
         if: env.SKIP_PLAN != 'true'
@@ -1859,6 +1884,142 @@ jobs:
           write_multiline_env "USER_ANSWERS" "${USER_ANSWERS}"
           write_multiline_env "CLARIFICATION_QUESTIONS" "${CLARIFICATION_QUESTIONS}"
 
+      # #10735: a trusted human /answer whose chosen option allows exact files
+      # outside files_touched records them as ai:decision-scope-grant:v1
+      # markers (decision=Q<n>) in one comment, so the plan gate below can add
+      # them to files_touched itself. The note head line makes the guard read
+      # the markers; model-written answer text can never carry one. The
+      # comment snapshot is ISSUE_COMMENTS_FILE (no extra read); one POST,
+      # only when there are new markers. Never fails the run.
+      - name: Record decision scope grant (human /answer)
+        if: >-
+          env.SKIP_PLAN != 'true' &&
+          github.event_name == 'issue_comment' &&
+          github.event.comment.user.type == 'User' &&
+          contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+          !contains(github.event.comment.body, '[auto-answered-by-clarify]') &&
+          !contains(github.event.comment.body, '[auto-answered-by-orchestrator]')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          DSG_REPO: ${{ github.repository }}
+          DSG_COMMENT_ASSOCIATION: ${{ github.event.comment.author_association }}
+        run: |
+          set -euo pipefail
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+          case "${DSG_COMMENT_ASSOCIATION:-}" in
+            OWNER|MEMBER|COLLABORATOR) ;;
+            *)
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=untrusted_answer source=answer"
+              exit 0
+              ;;
+          esac
+          # The switch off (false/0/no/off, as the guard reads it) writes no grant.
+          case "$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off)
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=disabled source=answer"
+              exit 0
+              ;;
+          esac
+          dsg_auto="${SUPPORT_SCRIPTS_DIR:-scripts}/auto_decisions.py"
+          dsg_guard="${SUPPORT_SCRIPTS_DIR:-scripts}/files_touched_scope_guard.py"
+          if [ ! -f "${dsg_auto}" ] || [ ! -f "${dsg_guard}" ] || [ ! -s "${ISSUE_META_FILE:-}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_unavailable source=answer"
+            exit 0
+          fi
+          dsg_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_dsg.XXXXXX")"
+          trap 'rm -rf -- "${dsg_dir}"' EXIT
+          # The options are read only from the newest clarification-questions
+          # comment before the latest /answer that an OWNER/MEMBER/COLLABORATOR
+          # or the pipeline login wrote. CLARIFICATION_QUESTIONS (the planner's
+          # prompt text) matches any commenter's text, so it is not used here.
+          dsg_questions_jq='
+            . as $all
+            | ([ to_entries[] | select((.value.body // "") | test("(?i)^\\s*/answer\\b")) | .key ] | last) as $idx
+            | if $idx == null then "" else
+                [ range(0; $idx) as $i | $all[$i] ] | reverse
+                | map(select(
+                    ((.body // "") | contains("<!-- ai:clarification-questions -->"))
+                    and (((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+                      or ($login != "" and (.user.login // "") == $login))))
+                | if length > 0 then .[0].body // "" else "" end
+              end'
+          # "Fetch issue comments" already joins the --paginate pages into one
+          # array; this flatten is kept as a defensive step that accepts one
+          # array or several page arrays back to back, so the questions and
+          # the /answer always come from one whole thread (never per page).
+          # An unreadable file writes no grant.
+          dsg_comments="${dsg_dir}/comments.json"
+          if ! jq -s -c '[.[] | if type == "array" then .[] else . end]' "${ISSUE_COMMENTS_FILE:-/dev/null}" \
+            > "${dsg_comments}" 2>/dev/null; then
+            echo '[]' > "${dsg_comments}"
+          fi
+          dsg_questions="$(jq -r --arg login "" "${dsg_questions_jq}" "${dsg_comments}" 2>/dev/null || true)"
+          if [ -z "${dsg_questions}" ]; then
+            dsg_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+            if [ -n "${dsg_login}" ]; then
+              dsg_questions="$(jq -r --arg login "${dsg_login}" "${dsg_questions_jq}" "${dsg_comments}" 2>/dev/null || true)"
+            fi
+          fi
+          if [ -z "${dsg_questions}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=untrusted_questions source=answer"
+            exit 0
+          fi
+          printf '%s\n' "${dsg_questions}" > "${dsg_dir}/questions.txt"
+          # The picks come from the same latest /answer the questions lookup
+          # anchors on (the trigger: the stale-/answer step skips any other),
+          # not USER_ANSWERS, which is built per page and can join /answer
+          # bodies from several pages (the oldest pick for a Q-ID would win).
+          dsg_answer="$(jq -r '[ .[] | select((.body // "") | test("(?i)^\\s*/answer\\b")) ] | last | .body // ""' \
+            "${dsg_comments}" 2>/dev/null || true)"
+          if [ -z "${dsg_answer}" ]; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=answer"
+            exit 0
+          fi
+          printf '%s' "${dsg_answer}" | perl -0777 -pe 's/^\s*\/answer\b\s*//is' > "${dsg_dir}/answers.txt"
+          if ! python3 -I -B "${dsg_auto}" from-answers --questions-file "${dsg_dir}/questions.txt" \
+            --answers-file "${dsg_dir}/answers.txt" > "${dsg_dir}/decisions.json" 2>/dev/null; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=answer"
+            exit 0
+          fi
+          dsg_result="$(python3 -I -B "${dsg_guard}" --decision-scope-grant-markers \
+            --decisions-file "${dsg_dir}/decisions.json" --issue-meta-file "${ISSUE_META_FILE}" \
+            --issue-number "${ISSUE_NUMBER}" 2>/dev/null || true)"
+          if ! printf '%s' "${dsg_result}" | jq -e '(.error // false) == false and (.markers | type) == "array"' >/dev/null 2>&1; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=answer"
+            exit 0
+          fi
+          # Markers a trusted comment already holds are not posted again.
+          dsg_new="$(jq -s -c --argjson markers "$(printf '%s' "${dsg_result}" | jq -c '.markers')" '
+            [ .[] | if type == "array" then .[] else . end
+              | select(type == "object")
+              | select((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+              | (.body // "") ] as $bodies
+            | [ $markers[] | . as $m | select(($bodies | any(contains($m))) | not) ]
+          ' "${ISSUE_COMMENTS_FILE}" 2>/dev/null || printf '%s' "${dsg_result}" | jq -c '.markers')"
+          if ! printf '%s' "${dsg_new}" | jq -e 'length > 0' >/dev/null 2>&1; then
+            if printf '%s' "${dsg_result}" | jq -e '.markers | length > 0' >/dev/null 2>&1; then
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=already_recorded source=answer"
+            else
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=no_paths source=answer"
+            fi
+            exit 0
+          fi
+          dsg_body="$(printf '%s' "${dsg_new}" | jq -r '
+            "<!-- ai:decision-scope-grant-note:v1 -->\nThe trusted answer above allows these files outside `files_touched`; the plan gate may add them.\n\n" + join("\n")')"
+          dsg_ids="$(printf '%s' "${dsg_result}" | jq -r '[.grants[]?.decision] | unique | join(",")' | tr -cd 'A-Z0-9,-' | cut -c1-200)"
+          dsg_paths="$(printf '%s' "${dsg_result}" | jq -r '[.grants[]?.paths[]?] | unique | length' | tr -cd '0-9')"
+          if gh_retry gh api "repos/${DSG_REPO}/issues/${ISSUE_NUMBER}/comments" -f body="${dsg_body}" >/dev/null; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=${ISSUE_NUMBER} decision=${dsg_ids} paths=${dsg_paths:-0} source=answer"
+          else
+            echo "::warning::Could not post the decision scope grant comment on issue #${ISSUE_NUMBER}; the plan gate holds as before."
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=post_failed source=answer"
+          fi
+
       - name: Capture planning ref context
         if: env.SKIP_PLAN != 'true'
         env:
@@ -2210,6 +2371,7 @@ jobs:
           HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED: ${{ vars.HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED || '' }}
           PLAN_ISOLATED_BASE_BRANCH: ${{ github.event.repository.default_branch }}
           PLAN_ISOLATED_BASE_ENABLED: ${{ vars.PLAN_ISOLATED_BASE_ENABLED || 'true' }}
+          PLAN_SCOPE_BLOCK_ROUTING_ENABLED: ${{ vars.PLAN_SCOPE_BLOCK_ROUTING_ENABLED || 'true' }}
         run: |
           if ! heal_route="$(python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/workflow_failure_heal.py" heal-route --issue-json "${ISSUE_META_FILE}")"; then
             echo '::error::Heal route classification failed' >&2
@@ -2577,6 +2739,12 @@ jobs:
           # marker, so the unblock judge can offer override_guard. Fail open: a
           # missing or failing router leaves scope_routed=false and the handler
           # below posts today's comment. No API calls.
+          # Issue #11111: PLAN_SCOPE_PATHS_RETRY=1 (from GITHUB_ENV) means the
+          # planning step already re-ran the planner once for SCOPE_MISSING: lines.
+          plan_scope_retry_suffix=""
+          if [ "${PLAN_SCOPE_PATHS_RETRY:-}" = "1" ]; then
+            plan_scope_retry_suffix=" retry=1"
+          fi
           route_script=""
           for candidate in "${SUPPORT_SCRIPTS_DIR:-scripts}/plan_scope_block_route.sh" ".codex-workflow-src/scripts/plan_scope_block_route.sh"; do
             if [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
@@ -2586,12 +2754,12 @@ jobs:
           done
           if [ -z "${route_script}" ]; then
             echo "scope_routed=false" >> "$GITHUB_OUTPUT"
-            echo "PLAN_SCOPE_BLOCK outcome=not_routed issue=${ISSUE_NUMBER:--} paths=0 reason=helper_absent"
+            echo "PLAN_SCOPE_BLOCK outcome=not_routed issue=${ISSUE_NUMBER:--} paths=0 reason=helper_absent${plan_scope_retry_suffix}"
             exit 0
           fi
           SUPPORT_SCRIPTS_DIR="${SUPPORT_SCRIPTS_DIR:-scripts}" bash "${route_script}" || {
             echo "scope_routed=false" >> "$GITHUB_OUTPUT"
-            echo "PLAN_SCOPE_BLOCK outcome=not_routed issue=${ISSUE_NUMBER:--} paths=0 reason=helper_failed"
+            echo "PLAN_SCOPE_BLOCK outcome=not_routed issue=${ISSUE_NUMBER:--} paths=0 reason=helper_failed${plan_scope_retry_suffix}"
           }
 
       # Issue #10015 (Phase 8a, Refs #9650): a "nothing to implement" block
@@ -2608,6 +2776,7 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           BLOCKED_REASON: ${{ steps.parse_plan.outputs.blocked_reason }}
           PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED: ${{ vars.PLAN_NOTHING_TO_IMPLEMENT_VERIFY_ENABLED || 'true' }}
+          PLAN_NOTHING_TO_IMPLEMENT_FOLLOWUP_CLOSE_ENABLED: ${{ vars.PLAN_NOTHING_TO_IMPLEMENT_FOLLOWUP_CLOSE_ENABLED || 'true' }}
           REPOSITORY: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PYTHONDONTWRITEBYTECODE: "1"
@@ -2646,6 +2815,8 @@ jobs:
           # Issue #9534: set by the "Route planning scope block" step.
           SCOPE_ROUTED: ${{ steps.route_scope_block.outputs.scope_routed }}
           SCOPE_MARKER: ${{ steps.route_scope_block.outputs.scope_marker }}
+          # Issue #11111: the route step's not-routed reason (empty when routed).
+          SCOPE_REASON: ${{ steps.route_scope_block.outputs.scope_reason }}
           # Issue #9812: the check-triage text promises closure only while the
           # unblock judge's resolution gate runs (same default as unblock_judge.yml).
           CHECK_TRIAGE_RESOLVED_GATE_ENABLED: ${{ vars.CHECK_TRIAGE_RESOLVED_GATE_ENABLED || 'true' }}
@@ -2688,7 +2859,9 @@ jobs:
               DEP_WAIT_PARK_MSG+="Issue: ${ISSUE_URL:-}"
               DEP_WAIT_PARK_MSG+=$'\n'
               DEP_WAIT_PARK_MSG+="Run: ${DEP_WAIT_PARK_RUN_URL}"
-              tg_send_tracked "${ISSUE_NUMBER}" "${DEP_WAIT_PARK_MSG}" "CRITICAL"
+              # DEBUG: the poller resumes the item itself and adds ai:needs-human after
+              # DEPENDENCY_WAIT_ESCALATE_DAYS, so a park needs no person (tg_helpers.sh convention).
+              tg_send_tracked "${ISSUE_NUMBER}" "${DEP_WAIT_PARK_MSG}" "DEBUG"
               exit 0
             fi
             BLOCKED_REASON="${BLOCKED_REASON} (dependency wait not parked: ${DEP_WAIT_PARK_STATUS:-error})"
@@ -2794,6 +2967,12 @@ jobs:
               printf '\n'
               printf '%s\n' "Reason: ${BLOCKED_REASON}"
               printf '\n'
+              # Issue #11111: a scope block that named no files (even after the
+              # planner's one retry) tells the person which input is missing.
+              if [ "${PLAN_SCOPE_ROUTED}" != "true" ] && [ "${SCOPE_REASON:-}" = "scope_block_without_paths" ]; then
+                printf '%s\n' "Note: the planner did not name the files outside files_touched, so this block could not go to the unblock judge. Name the files (or add them to files_touched), then reply with /answer."
+                printf '\n'
+              fi
               if [ -n "${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_NOTE:-}" ]; then
                 printf '%s\n' "${PLAN_NOTHING_TO_IMPLEMENT_VERIFY_NOTE}"
                 printf '\n'
@@ -3384,6 +3563,36 @@ jobs:
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh"
           # Strip absolute CI runner paths from Codex output so comments show clean relative paths
           sed -i -E 's|/home/runner/work/[^/]+/[^/]+/||g' "${CODEX_OUTPUT_FILE}"
+          # Plan drift re-plan stamp (issue #10944): when the orchestrator
+          # poller marked this issue with a plan-drift marker, stamp the plan
+          # comment with that plan blob SHA so the poller can lift its hold.
+          # Reuses the comment snapshot from "Fetch issue comments". Only
+          # hold=true markers written by the pipeline's own login count (the
+          # same newest-hold rule the poller's hold check applies), so a
+          # forged marker cannot choose the stamped SHA. The login is read
+          # (one call) only when the snapshot holds a drift marker at all.
+          # Any error means no stamp, never a failed plan.
+          PLAN_SYNC_STAMP_SHA=""
+          if grep -q 'ai:plan-drift:v1' "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null; then
+            PLAN_SYNC_STAMP_LOGIN="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+            if [ -n "${PLAN_SYNC_STAMP_LOGIN}" ]; then
+              PLAN_SYNC_STAMP_SHA="$(jq -r --arg issue "${ISSUE_NUMBER}" --arg login "${PLAN_SYNC_STAMP_LOGIN}" '
+                [ (if type == "array" then .[] else empty end) | select(type == "object")
+                  | select(((.user.login? // .author.login? // "") | tostring) == $login)
+                  | (.created_at // "") as $t
+                  | ((.body // "") | strings | split("\n")[] | gsub("^\\s+|\\s+$"; "")
+                     | capture("^<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=(?<issue>[0-9]+) plan_sha=(?<sha>[0-9a-f]{40}) hold=true -->$")?)
+                  | select(.issue == $issue)
+                  | {t: $t, sha: .sha} ]
+                | sort_by(.t) | last | .sha // ""' "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+            fi
+          fi
+          if [[ "${PLAN_SYNC_STAMP_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=stamped plan_sha=${PLAN_SYNC_STAMP_SHA}"
+          else
+            PLAN_SYNC_STAMP_SHA=""
+            echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=none"
+          fi
           {
             echo "Implementation Plan"
             echo
@@ -3402,6 +3611,7 @@ jobs:
             # comment's own /reclarify line never restarts clarification.
             # Done-check marker (issue #8427, P2) sits directly above it.
             if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat "${RUNTIME_DIR}/acceptance_marker.txt"; fi
+            if [ -n "${PLAN_SYNC_STAMP_SHA:-}" ]; then echo "<!-- ai:plan-sync:v1 plan_sha=${PLAN_SYNC_STAMP_SHA} -->"; fi
             echo "<!-- ai:plan-proposal:v1 -->"
           } > "${PLAN_COMMENT_FILE}"
 
@@ -3552,6 +3762,9 @@ jobs:
           # Read as ${PLAN_STEP_REPO} so the run: body carries no expression
           # (tests/test_workflow_file_size_limit.py expression guard).
           PLAN_STEP_REPO: ${{ github.repository }}
+          # Plan drift watch switch (issue #10944): false also turns this step's
+          # plan drift hold re-check off, as on the poller side.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -3637,7 +3850,7 @@ jobs:
                 | [
                     (if $reason == "automation_path_plan_auto_approval_disabled"
                       then "**Automatic approval withheld: the plan lists automation paths, and automatic approval of such plans is off.**"
-                      elif ($reason | IN("plan_gate_error", "plan_gate_helper_unavailable", "identity_unavailable", "issue_meta_unavailable", "pipeline_plan_grant_write_failed", "heal_scope_check_unavailable"))
+                      elif ($reason | IN("plan_gate_error", "plan_gate_helper_unavailable", "identity_unavailable", "issue_meta_unavailable", "pipeline_plan_grant_write_failed", "pipeline_plan_grant_body_changed", "heal_scope_check_unavailable"))
                       then "**Automatic approval withheld: the automation-path grant check could not run.**"
                       elif ($reason | IN("heal_scope_unverified", "heal_scope_plan_out_of_scope", "heal_scope_plan_paths_missing"))
                       then "**Automatic approval withheld: the plan is not inside the verified workflow-heal scope.**"
@@ -3979,6 +4192,7 @@ jobs:
                 plan_gate_meta_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_gate_issue.XXXXXX")"
                 plan_gate_grant_body_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_gate_grant_body.XXXXXX")"
                 printf '%s' "${CURRENT_ISSUE_JSON}" > "${plan_gate_meta_file}"
+                plan_gate_dsg_file=""
                 run_plan_gate() {
                   PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${plan_gate_guard}" --plan-auto-approval-gate \
                     --plan-file "${plan_gate_file}" \
@@ -3988,6 +4202,7 @@ jobs:
                     --allow-workflow-edits "${plan_gate_allow_edits}" \
                     --origin-repo "${GITHUB_REPOSITORY:-}" \
                     --pipeline-grant-body-out "${plan_gate_grant_body_file}" \
+                    ${plan_gate_dsg_file:+--decision-grant-comments-file "${plan_gate_dsg_file}"} \
                     --issue-number "${ISSUE_NUMBER}" 2>/dev/null || true
                 }
                 plan_gate_result="$(run_plan_gate)"
@@ -4000,6 +4215,27 @@ jobs:
                     plan_gate_result="$(run_plan_gate)"
                   fi
                 fi
+                # #10735: a plan held only by files outside files_touched is
+                # re-checked against trusted decision scope grants. The
+                # comments are read fresh here (§14: ISSUE_COMMENTS_FILE was
+                # read before planning and can predate the clarify-respond
+                # auto-decisions comment); one paginated read, only on this
+                # hold path with the switch on.
+                plan_gate_dsg_switch="$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs 2>/dev/null || true)"
+                if printf '%s' "${plan_gate_result}" | jq -e '.decision == "hold" and .reason == "plan_files_outside_files_touched"' >/dev/null 2>&1 \
+                  && [[ ! "${plan_gate_dsg_switch}" =~ ^(false|0|no|off)$ ]]; then
+                  plan_gate_dsg_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan_gate_dsg_comments.XXXXXX")"
+                  if gh_retry gh api --paginate "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null \
+                    | jq -s -c '[.[] | if type == "array" then .[] else . end]' > "${plan_gate_dsg_file}" 2>/dev/null \
+                    && [ -s "${plan_gate_dsg_file}" ]; then
+                    [ -n "${plan_gate_login}" ] || plan_gate_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+                    plan_gate_result="$(run_plan_gate)"
+                  else
+                    echo "PLAN_DECISION_SCOPE_GRANT outcome=held issue=${ISSUE_NUMBER} reason=comments_unavailable source=plan"
+                  fi
+                  rm -f "${plan_gate_dsg_file}"
+                  plan_gate_dsg_file=""
+                fi
                 rm -f "${plan_gate_meta_file}"
                 plan_gate_decision="$(printf '%s' "${plan_gate_result}" | jq -r '.decision // "hold"' 2>/dev/null || echo hold)"
                 plan_gate_reason="$(printf '%s' "${plan_gate_result}" | jq -r '.reason // "plan_gate_error"' 2>/dev/null || echo plan_gate_error)"
@@ -4010,18 +4246,45 @@ jobs:
                 # body; it is then the issue's implement-time scope. A failed
                 # write holds.
                 if [ "${plan_gate_decision}" = "approve" ] && printf '%s' "${plan_gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
-                  if [ -s "${plan_gate_grant_body_file}" ] \
+                  # #10735: a decision scope grant extends a maintainer-written
+                  # body, so the live body is re-read first (one REST read, only
+                  # on this path) and the write is skipped when it changed since
+                  # CURRENT_ISSUE_JSON, as the poller does; a failed read holds.
+                  plan_gate_dsg_body_changed="false"
+                  if printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+                    plan_gate_dsg_fresh_body=""
+                    if ! plan_gate_dsg_fresh_body="$(gh_retry gh api "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}" 2>/dev/null | jq -r '(.body // "") | gsub("\r"; "")' 2>/dev/null)" \
+                      || [ "${plan_gate_dsg_fresh_body}" != "$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -r '(.body // "") | gsub("\r"; "")' 2>/dev/null)" ]; then
+                      plan_gate_dsg_body_changed="true"
+                    fi
+                  fi
+                  if [ "${plan_gate_dsg_body_changed}" = "true" ]; then
+                    echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=failed reason=issue_body_changed"
+                    echo "PLAN_DECISION_SCOPE_GRANT outcome=failed issue=${ISSUE_NUMBER} reason=issue_body_changed source=plan"
+                    plan_gate_decision="hold"
+                    plan_gate_reason="pipeline_plan_grant_body_changed"
+                  elif [ -s "${plan_gate_grant_body_file}" ] \
                     && gh_retry gh api -X PATCH "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}" -f body="$(cat "${plan_gate_grant_body_file}")" >/dev/null 2>&1; then
                     echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=written"
                     # #10064: the guard added docs/INVENTORY.md to the grant.
                     if printf '%s' "${plan_gate_result}" | jq -e '.inventory_companion == true' >/dev/null 2>&1; then
                       echo "PIPELINE_PLAN_GRANT_INVENTORY issue=${ISSUE_NUMBER} source=plan outcome=added path=docs/INVENTORY.md trigger_paths=$(printf '%s' "${plan_gate_result}" | jq -r '.inventory_trigger_paths // "none"' 2>/dev/null || echo none)"
                     fi
+                    # #10735: the block came from trusted decision scope grants.
+                    if printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+                      echo "PLAN_DECISION_SCOPE_GRANT outcome=granted issue=${ISSUE_NUMBER} decision=$(printf '%s' "${plan_gate_result}" | jq -r '.decision_scope_grant.decisions // ""' 2>/dev/null | tr -cd 'A-Z0-9,-' | cut -c1-200) paths=$(printf '%s' "${plan_gate_result}" | jq -r '.decision_scope_grant.paths // 0' 2>/dev/null | tr -cd '0-9') source=plan"
+                    fi
                   else
                     echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=failed reason=issue_body_write_failed"
+                    if printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant | type == "object"' >/dev/null 2>&1; then
+                      echo "PLAN_DECISION_SCOPE_GRANT outcome=failed issue=${ISSUE_NUMBER} reason=issue_body_write_failed source=plan"
+                    fi
                     plan_gate_decision="hold"
                     plan_gate_reason="pipeline_plan_grant_write_failed"
                   fi
+                fi
+                if [ "${plan_gate_decision}" != "approve" ] && printf '%s' "${plan_gate_result}" | jq -e '.decision_scope_grant_hold | type == "string"' >/dev/null 2>&1; then
+                  echo "PLAN_DECISION_SCOPE_GRANT outcome=held issue=${ISSUE_NUMBER} reason=$(printf '%s' "${plan_gate_result}" | jq -r '.decision_scope_grant_hold' 2>/dev/null | tr -cd 'a-z_' | cut -c1-40) source=plan"
                 fi
                 rm -f "${plan_gate_grant_body_file}"
               else
@@ -4113,12 +4376,47 @@ jobs:
               # inherit the red base, so the approval is held and the awaiting-approval
               # path runs. Every read fails open; a missing, symlinked or unsourceable
               # helper skips the check (legacy behaviour). Heal issues are exempt.
-              # RED_BASE_APPROVAL_HOLD_ENABLED=false turns it off. The helper is
-              # sourced only when "Stage workflow support files" installed the
-              # pipeline copy (PLAN_BASE_CI_GATE_STAGED=true), never a checkout copy.
+              # RED_BASE_APPROVAL_HOLD_ENABLED=false turns it off.
+              # Hold helper resolution (#11006): the legacy staged pipeline copy
+              # (PLAN_BASE_CI_GATE_STAGED=true), else the verified support bundle
+              # copy (${SUPPORT_SCRIPTS_DIR}, SUPPORT_SCRIPTS_VERIFY exact or ref;
+              # head_only is unverified), never a checkout copy. A skip logs one
+              # AI_PHASE_GATE_V1 ... reason=hold_helper_unavailable line.
+              plan_hold_helper_state="absent"
+              plan_hold_helper_path=""
               if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] \
-                && [ -f scripts/plan_base_ci_gate.sh ] && [ ! -L scripts/plan_base_ci_gate.sh ] \
-                && { source scripts/plan_base_ci_gate.sh >/dev/null 2>&1; } \
+                && [ -f scripts/plan_base_ci_gate.sh ] && [ ! -L scripts/plan_base_ci_gate.sh ]; then
+                plan_hold_helper_path="scripts/plan_base_ci_gate.sh"
+              elif [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] && [ -L scripts/plan_base_ci_gate.sh ]; then
+                plan_hold_helper_state="symlink"
+              elif [ -n "${SUPPORT_SCRIPTS_DIR:-}" ]; then
+                plan_hold_support_helper="${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh"
+                if [ -L "${plan_hold_support_helper}" ]; then
+                  plan_hold_helper_state="symlink"
+                elif [ -f "${plan_hold_support_helper}" ]; then
+                  case "${SUPPORT_SCRIPTS_VERIFY:-}" in
+                    exact|ref) plan_hold_helper_path="${plan_hold_support_helper}" ;;
+                    *) plan_hold_helper_state="unverified" ;;
+                  esac
+                fi
+              fi
+              if [ -n "${plan_hold_helper_path}" ]; then
+                # shellcheck disable=SC1090 # resolved above from trusted locations only.
+                if { source "${plan_hold_helper_path}" >/dev/null 2>&1; }; then
+                  plan_hold_helper_state="present"
+                else
+                  plan_hold_helper_state="source_failed"
+                fi
+              fi
+              if [ "${plan_hold_helper_state}" != "present" ] \
+                || ! type red_base_approval_hold_check pipeline_wip_cap_hold_check >/dev/null 2>&1; then
+                case "${PLAN_BASE_CI_GATE_STAGED:-unset}" in
+                  true|false|unset) plan_hold_staged_flag="${PLAN_BASE_CI_GATE_STAGED:-unset}" ;;
+                  *) plan_hold_staged_flag="invalid" ;;
+                esac
+                echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=hold_helper_unavailable outcome=skipped staged=${plan_hold_staged_flag} helper=${plan_hold_helper_state}"
+              fi
+              if [ "${plan_hold_helper_state}" = "present" ] \
                 && type red_base_approval_hold_check >/dev/null 2>&1; then
                 red_base_hold_branch="${PLAN_RED_BASE_BRANCH:-${PLAN_DEFAULT_BRANCH:-}}"
                 red_base_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || red_base_labels_json="[]"
@@ -4153,19 +4451,26 @@ jobs:
               # poller's stall recovery approves once a slot is free. Every read
               # fails open. Red-main heal issues, the heal route and
               # PIPELINE_WIP_CAP_EXEMPT_LABELS are never held; PIPELINE_WIP_CAP=0
-              # turns it off. The function exists only when the staged pipeline
-              # helper was sourced above, never from a checkout copy.
-              if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] && type pipeline_wip_cap_hold_check >/dev/null 2>&1; then
+              # turns it off. The function exists only when the hold helper was
+              # resolved and sourced above (staged pipeline copy or verified
+              # support bundle copy, #11006), never from a checkout copy. A
+              # fresh plan is also held (queue_waiting) while older held issues
+              # fill the free slots; a release-blocker dependency is never held.
+              if [ "${plan_hold_helper_state}" = "present" ] && type pipeline_wip_cap_hold_check >/dev/null 2>&1; then
                 pipeline_wip_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || pipeline_wip_labels_json="[]"
                 [ -n "${pipeline_wip_labels_json}" ] || pipeline_wip_labels_json="[]"
                 pipeline_wip_issue_body="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -r '.body // "" | strings' 2>/dev/null)" || pipeline_wip_issue_body=""
-                if pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${pipeline_wip_labels_json}" "${pipeline_wip_issue_body}" "${heal_cf_route:-false}"; then
+                if pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${pipeline_wip_labels_json}" "${pipeline_wip_issue_body}" "${heal_cf_route:-false}" true; then
                   echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=pipeline_wip_cap outcome=defer issue=${ISSUE_NUMBER}"
                   echo "auto_approve_hold_reason=pipeline_wip_cap" >> "$GITHUB_OUTPUT"
                   {
                     echo "### Automatic plan approval held (work-in-progress cap)"
                     echo ""
                     echo "${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} pipeline pull requests are in review or CI (cap ${PIPELINE_WIP_HOLD_CAP:-0}), so no automatic \`/approved\` was posted. Stall recovery approves once a slot is free; a maintainer can reply \`/approved\` to start now."
+                    if [ "${PIPELINE_WIP_HOLD_REASON:-}" = "queue_waiting" ]; then
+                      echo ""
+                      echo "${PIPELINE_WIP_HOLD_QUEUED:-0} held issues are ahead of this one in the approval queue."
+                    fi
                   } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
                   pipeline_wip_cap_hold_comment "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" || true
                   exit 0
@@ -4175,6 +4480,56 @@ jobs:
               # the auto-approval comment triggers the implement workflow. Without
               # this, the implement workflow may see stale comment state.
               sleep 3
+              # Plan drift hold re-check (issue #10944). The plan comment's sync
+              # stamp came from the comment snapshot taken before planning, so a
+              # poller hold marker posted after that snapshot would be approved
+              # past here. For orchestrator-managed issues only, read the 50
+              # newest comments (one GraphQL call; no read in this step holds
+              # comments newer than the snapshot) and, only when one carries a
+              # drift marker, the pipeline login (`gh api user`). Hold when the
+              # newest trusted hold=true marker has no trusted plan-sync stamp or
+              # release for its SHA at or after it; the poller then re-plans the
+              # issue. Read errors fail open (logged). PLAN_DRIFT_WATCH_ENABLED
+              # false|0|no|off (the poller's _plan_drift_flag_on values) skips it.
+              plan_drift_recheck_switch="$(printf '%s' "${PLAN_DRIFT_WATCH_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+              case "${plan_drift_recheck_switch}" in false|0|no|off) plan_drift_recheck_switch="off" ;; *) plan_drift_recheck_switch="on" ;; esac
+              if [ "${plan_drift_recheck_switch}" = "on" ] && printf '%s' "${CURRENT_ISSUE_JSON:-}" | jq -e 'any(.labels[]?; (.name // "") == "ai:orchestrator-managed")' >/dev/null 2>&1; then
+                plan_drift_recheck_state="read_failed"
+                plan_drift_recheck_resp="$(gh_retry gh api graphql -f query='query($owner: String!, $name: String!, $num: Int!) { repository(owner: $owner, name: $name) { issue(number: $num) { comments(last: 50) { nodes { author { login } createdAt body } } } } }' \
+                  -f owner="${PLAN_STEP_REPO%%/*}" -f name="${PLAN_STEP_REPO##*/}" -F num="${ISSUE_NUMBER}" 2>/dev/null || true)"
+                if printf '%s' "${plan_drift_recheck_resp}" | jq -e '.data.repository.issue.comments.nodes | type == "array"' >/dev/null 2>&1; then
+                  plan_drift_recheck_state="clear"
+                  if printf '%s' "${plan_drift_recheck_resp}" | grep -q 'ai:plan-drift:v1'; then
+                    plan_drift_recheck_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+                    if [ -n "${plan_drift_recheck_login}" ]; then
+                      plan_drift_recheck_state="$(printf '%s' "${plan_drift_recheck_resp}" | jq -r --arg login "${plan_drift_recheck_login}" --arg issue "${ISSUE_NUMBER}" '
+                        [ .data.repository.issue.comments.nodes[]? | select(type == "object")
+                          | select(((.author.login? // "") | tostring) == $login)
+                          | {t: (.createdAt // ""), lines: ((.body // "") | strings | split("\n") | map(gsub("^\\s+|\\s+$"; "")))} ] as $c
+                        | ([ $c[] | . as $x | $x.lines[]
+                             | capture("^<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=(?<issue>[0-9]+) plan_sha=(?<sha>[0-9a-f]{40}) hold=true -->$")?
+                             | select(.issue == $issue) | {t: $x.t, sha: .sha} ] | sort_by(.t) | last) as $m
+                        | if $m == null then "clear"
+                          elif any($c[]; .t >= $m.t and (.lines | any(. == ("<!-- ai:plan-sync:v1 plan_sha=" + $m.sha + " -->")
+                               or (startswith("<!-- ai:plan-drift-release:v1 ") and endswith("plan_sha=" + $m.sha + " -->"))))) then "clear"
+                          else "held" end' 2>/dev/null || echo read_failed)"
+                    else
+                      plan_drift_recheck_state="read_failed"
+                    fi
+                  fi
+                fi
+                echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=recheck_${plan_drift_recheck_state}"
+                if [ "${plan_drift_recheck_state}" = "held" ]; then
+                  echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=plan_drift_hold outcome=defer issue=${ISSUE_NUMBER}"
+                  echo "auto_approve_hold_reason=plan_drift_hold" >> "$GITHUB_OUTPUT"
+                  {
+                    echo "### Automatic plan approval held (plan changed)"
+                    echo ""
+                    echo "The orchestrator marked this issue's plan as changed after planning started, so this plan does not cover the new plan text and no automatic \`/approved\` was posted. The orchestrator poller re-plans the issue."
+                  } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  exit 0
+                fi
+              fi
               heal_cf_approval_tag=""
               if [ "${heal_cf_repro_required:-false}" = "true" ]; then heal_cf_approval_tag=" [repro-required]"; fi
               gh_retry gh api "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/comments" \
@@ -4526,6 +4881,10 @@ jobs:
           else
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
+      - name: Upload web egress records
+        if: always() && steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true'
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
 
   heal-report:
     # Workflow failure heal (README "Workflow Failure Heal"): report a failed

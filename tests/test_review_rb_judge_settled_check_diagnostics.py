@@ -21,9 +21,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import documents_section, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "review_rb_judge.sh"
@@ -296,7 +300,7 @@ def test_red_check_routing_is_unchanged() -> None:
                 RB_MERGE_STATUS="checks_failed"
                 rb_judge_route_red_checks merge_with_followup || true
                 case "${RB_MERGE_STATUS}" in
-                  final_ci_repair_requested|final_ci_handover|final_ci_handover_posted) _rb_mwf_red_status="${RB_MERGE_STATUS}" ;;
+                  final_ci_repair_requested|final_ci_handover|final_ci_handover_posted|base_synced) _rb_mwf_red_status="${RB_MERGE_STATUS}" ;;
                 esac
               fi
               if [ -n "${_rb_mwf_red_status}" ]; then
@@ -370,6 +374,6 @@ def test_comment_step_keeps_the_in_flight_text_otherwise(tmp_path: Path) -> None
 def test_docs_register_the_switch_and_log_prefix() -> None:
 	readme = README.read_text(encoding="utf-8")
 	assert "| `RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED` | No | `true` |" in readme
-	fragment = AGENTS_FRAGMENT.read_text(encoding="utf-8")
+	fragment = fragment_or_agents_text(AGENTS_FRAGMENT)
 	assert "LOG_PREFIX.name=RB_JUDGE_SETTLED_CHECKS" in fragment
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in fragment
+	assert documents_section(fragment, "Stable log prefixes (contractual)")

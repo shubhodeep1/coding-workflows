@@ -1795,6 +1795,8 @@ def test_followup_guard_terminal_arm_uses_its_own_pr_read(base: str, merged: boo
 			# Open-PR guard (#10260): covered by tests/test_pr_merge_state_guard.py.
 			"_pr_merge_open_guard() { return 0; }\n"
 			"review_head_gate_post_status() { :; }\n"
+			# Head-ref fallback for the final-CI dispatch (#11092): no call.
+			"rb_judge_head_ref_fallback() { :; }\n"
 			+ _merge_err_helpers()
 			+ "\n"
 			+ _fg_helper_block()
@@ -2207,6 +2209,7 @@ def test_lease_wait_branches_keep_their_merge_status() -> None:
 
 
 def test_a_deferral_never_counts_as_a_judge_retry() -> None:
-	"""G4 (#9987): the retry count comes only from [judge-fix] commits."""
+	"""G4 (#9987): the retry count comes only from [judge-fix] commits, plus
+	trusted fix-no-change markers (#10738), never from a deferral."""
 	assigned = re.findall(r"^\s*RETRY_COUNT=.*$", _script_text(), re.MULTILINE)
-	assert [a.strip() for a in assigned] == ['RETRY_COUNT="${JUDGE_FIX_COUNT:-0}"']
+	assert [a.strip() for a in assigned] == ['RETRY_COUNT="$((commits + markers))"', 'RETRY_COUNT="${JUDGE_FIX_COUNT:-0}"']

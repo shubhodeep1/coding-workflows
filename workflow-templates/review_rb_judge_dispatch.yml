@@ -41,6 +41,9 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  # #10754: the gate posts a neutral ai-review/fingerprint-cap check run with
+  # the job token when it skips a review for the identical-failure cap.
+  checks: write
   # Claude engine: the job's OIDC token for claude-pool-broker (plan Phase 4).
   id-token: write
 jobs:

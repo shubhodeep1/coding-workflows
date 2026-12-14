@@ -590,7 +590,11 @@ def test_journal_rules_prompt_is_staged_and_the_helper_is_staged():
 	assert "if: always() && env.PERSIST_JOURNAL_ENABLED == 'true'" in block
 	assert "--stage implement" in block and "prepush_gate/run2/result.json" in block
 	names = [name for name, _ in _steps(text)]
-	assert names.index("Record attempt journal entry (implement)") == names.index("Create Pull Request") + 1
+	# #10872 puts the base-missing hand-off between them; the journal reads
+	# its outcome, so the hand-off must run first.
+	create = names.index("Create Pull Request")
+	assert names.index("Hand off issue whose PR base branch disappeared") == create + 1
+	assert names.index("Record attempt journal entry (implement)") == create + 2
 
 
 # --- Repair loop (issue #8427, P3) -------------------------------------------

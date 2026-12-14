@@ -51,7 +51,12 @@
 #                            (default on; unset, empty or `true` in any case
 #                            is on, `false` is off, any other value is off
 #                            with a warning) (#8481)
-#   CLAUDE_POOL_OIDC_RETRY_SLEEPS    the two sleeps between OIDC attempts, in
+#   CLAUDE_POOL_BROKER_RETRY_ENABLED bounded retry of the pool broker POST on
+#                            000 / 429 / 5xx (default on; unset, empty or
+#                            `true` in any case is on, `false` is off, any
+#                            other value is off with a warning) (#10527)
+#   CLAUDE_POOL_OIDC_RETRY_SLEEPS    the two sleeps between OIDC attempts (and
+#                            between broker attempts), in
 #                            seconds (default '2 5'; each 0-60)
 #   ACTIONS_ID_TOKEN_REQUEST_URL / ACTIONS_ID_TOKEN_REQUEST_TOKEN (runner)
 set -uo pipefail
@@ -81,6 +86,16 @@ if [ "${#oidc_retry_sleeps[@]}" -ne 2 ] \
 	echo "CLAUDE_POOL oidc_retry_sleeps_invalid fallback=2,5"
 	oidc_retry_sleeps=(2 5)
 fi
+# The broker retry off switch (#10527); the raw value is never echoed.
+broker_retry_raw="${CLAUDE_POOL_BROKER_RETRY_ENABLED:-}"
+case "${broker_retry_raw,,}" in
+	""|true) broker_retry_on=true ;;
+	false) broker_retry_on=false ;;
+	*)
+		broker_retry_on=false
+		echo "::warning::claude_pool_token.sh: CLAUDE_POOL_BROKER_RETRY_ENABLED is neither true nor false; broker retry off" >&2
+		;;
+esac
 # The pool directory is removed on failure only under the runner's temp root.
 case "${RUNNER_TEMP:-/tmp}:${pool_dir}" in
 	/*:/*) ;;
@@ -274,16 +289,48 @@ fi
 rm -f -- "${work}/oidc.json"
 
 # 3. The broker.
-broker_code="$(curl -sS -o "${work}/broker.json" -w '%{http_code}' --max-time 30 -X POST \
-	-H @"${work}/broker-request-headers" -H 'Content-Length: 0' \
-	"${broker_url}" 2>/dev/null)" || broker_code="000"
+# Bounded retry (#10527): at most 3 attempts, only on 000 (no response), 429
+# or 5xx; 403 and every other code fail at once. The header file holds the
+# OIDC JWT, so it is kept until the loop ends. Retry lines carry only the
+# attempt number, the 3-digit code and the guarded broker error token, never
+# the URL.
+broker_max_attempts=1
+[ "${broker_retry_on}" != "true" ] || broker_max_attempts=3
+broker_attempt=1
+while :; do
+	rm -f -- "${work}/broker.json"
+	broker_code="$(curl -sS -o "${work}/broker.json" -w '%{http_code}' --max-time 30 -X POST \
+		-H @"${work}/broker-request-headers" -H 'Content-Length: 0' \
+		"${broker_url}" 2>/dev/null)"
+	broker_curl_rc=$?
+	# Keep a status curl already received even when it exits nonzero (a body
+	# cut off after the headers), so a 403 is not retried as 000; only output
+	# that is not a 3-digit HTTP code becomes 000.
+	[[ "${broker_code}" =~ ^[1-5][0-9][0-9]$ ]] || broker_code="000"
+	# A 200 whose transfer failed (curl exit 18/28/56: body cut off) is not a
+	# usable answer: treat it as no response (000), so it is retried and never
+	# parsed as the account list.
+	[ "${broker_curl_rc}" -eq 0 ] || [ "${broker_code}" != "200" ] || broker_code="000"
+	[ "${broker_code}" != "200" ] || break
+	[ "${broker_attempt}" -lt "${broker_max_attempts}" ] || break
+	[[ "${broker_code}" =~ ^(000|429|5[0-9][0-9])$ ]] || break
+	# Keep the failed attempt's broker error token (same [a-z_]{1,40} guard as
+	# below), so a 503 that clears on retry still says which 503 it was.
+	broker_retry_error="$(python3 -c 'import json,re,sys; e=json.load(open(sys.argv[1])).get("error",""); print(e if re.fullmatch(r"[a-z_]{1,40}", e) else "")' "${work}/broker.json" 2>/dev/null || true)"
+	echo "CLAUDE_POOL broker_retry attempt=$((broker_attempt + 1)) code=${broker_code} error=${broker_retry_error:-unknown}"
+	sleep "$((10#${oidc_retry_sleeps[broker_attempt - 1]}))"
+	broker_attempt=$((broker_attempt + 1))
+done
 rm -f -- "${work}/broker-request-headers"
 if [ "${broker_code}" != "200" ]; then
 	reason="$(python3 -c 'import json,re,sys; e=json.load(open(sys.argv[1])).get("error",""); print(e if re.fullmatch(r"[a-z_]{1,40}", e) else "")' "${work}/broker.json" 2>/dev/null || true)"
 	rm -f -- "${work}/broker.json"
 	case "${broker_code}" in
 		403) finish false "broker_refused_${reason:-unknown}" ;;
-		*) finish false "broker_unavailable_${broker_code}" ;;
+		*)
+			echo "CLAUDE_POOL broker_unavailable code=${broker_code} error=${reason:-unknown}"
+			finish false "broker_unavailable_${broker_code}"
+			;;
 	esac
 fi
 # Mask first, then write one 0600 file per account; names were validated.

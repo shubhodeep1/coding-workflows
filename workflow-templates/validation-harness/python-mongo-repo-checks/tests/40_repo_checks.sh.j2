@@ -13,15 +13,15 @@ SKIP_TESTS_JSON="${SKIP_TESTS_JSON:-}"
 
 mkdir -p "${LOG_DIR}"
 
-if [ -z "${CUSTOM_TESTS_JSON}" ] && [ -n "${CUSTOM_TESTS}" ]; then
-	CUSTOM_TESTS_JSON="[\"${CUSTOM_TESTS}\"]"
-fi
-
-if [ -z "${SKIP_TESTS_JSON}" ] && [ -n "${SKIP_TESTS}" ]; then
-	SKIP_TESTS_JSON="[\"${SKIP_TESTS}\"]"
-fi
-
-if [ -z "${CUSTOM_TESTS_JSON}" ]; then
+# Plain CUSTOM_TESTS / SKIP_TESTS values are passed to the in-container
+# decoders as their own env vars (REPO_CHECKS_PLAIN_CUSTOM / _SKIP) instead of
+# being spliced into a JSON literal here, so tabs, quotes and backslashes in a
+# plain value survive and are trimmed like spaces. A non-empty *_JSON value
+# still wins. Both -e flags are always passed, even when empty, so a variable
+# set in the container never leaks in (Refs #10864). A plain value holding CR
+# or LF is refused, since the newline-delimited read below would split it into
+# several commands or skip entries (Refs #10871).
+if [ -z "${CUSTOM_TESTS_JSON}" ] && [ -z "${CUSTOM_TESTS}" ]; then
 	echo "1..1"
 	echo "not ok 1 - custom tests are configured"
 	echo "# CUSTOM_TESTS_JSON is empty. Configure .ai/validate.yml custom_tests for python-mongo-repo-checks."
@@ -32,22 +32,30 @@ echo "# repo checks: reading skip_tests and custom_tests $(date -u +%Y-%m-%dT%H:
 IFS=$'\n' read -r -d '' -a SKIP_LIST < <(
 	docker compose -f "${COMPOSE_FILE}" exec -T \
 		-e SKIP_TESTS_JSON="${SKIP_TESTS_JSON}" \
+		-e REPO_CHECKS_PLAIN_SKIP="${SKIP_TESTS}" \
 		"${APP_SERVICE}" /bin/sh -c '
 			python3 - <<"PY"
 import json
 import os
 import sys
 payload = os.environ.get("SKIP_TESTS_JSON", "")
-if not payload:
-	raise SystemExit(0)
-try:
-	items = json.loads(payload)
-except json.JSONDecodeError as exc:
-	print(f"# invalid SKIP_TESTS_JSON: {exc}", file=sys.stderr)
-	raise SystemExit(1)
+if payload:
+	try:
+		items = json.loads(payload)
+	except json.JSONDecodeError as exc:
+		print(f"# invalid SKIP_TESTS_JSON: {exc}", file=sys.stderr)
+		raise SystemExit(1)
+else:
+	plain = os.environ.get("REPO_CHECKS_PLAIN_SKIP", "")
+	if "\n" in plain or "\r" in plain:
+		print("# invalid SKIP_TESTS: a line break would split one entry", file=sys.stderr)
+		raise SystemExit(1)
+	items = [plain] if plain else []
 for item in items:
-	if isinstance(item, str) and item.strip():
-		print(item)
+	if isinstance(item, str):
+		item = item.strip()
+		if item:
+			print(item)
 PY
 		' && printf '\0'
 )
@@ -67,17 +75,25 @@ should_skip()
 IFS=$'\n' read -r -d '' -a TEST_LIST < <(
 	docker compose -f "${COMPOSE_FILE}" exec -T \
 		-e CUSTOM_TESTS_JSON="${CUSTOM_TESTS_JSON}" \
+		-e REPO_CHECKS_PLAIN_CUSTOM="${CUSTOM_TESTS}" \
 		"${APP_SERVICE}" /bin/sh -c '
 			python3 - <<"PY"
 import json
 import os
 import sys
 payload = os.environ.get("CUSTOM_TESTS_JSON", "")
-try:
-	items = json.loads(payload)
-except json.JSONDecodeError as exc:
-	print(f"# invalid CUSTOM_TESTS_JSON: {exc}", file=sys.stderr)
-	raise SystemExit(1)
+if payload:
+	try:
+		items = json.loads(payload)
+	except json.JSONDecodeError as exc:
+		print(f"# invalid CUSTOM_TESTS_JSON: {exc}", file=sys.stderr)
+		raise SystemExit(1)
+else:
+	plain = os.environ.get("REPO_CHECKS_PLAIN_CUSTOM", "")
+	if "\n" in plain or "\r" in plain:
+		print("# invalid CUSTOM_TESTS: a line break would split one entry", file=sys.stderr)
+		raise SystemExit(1)
+	items = [plain] if plain else []
 for item in items:
 	if isinstance(item, str):
 		item = item.strip()

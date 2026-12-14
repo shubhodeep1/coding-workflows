@@ -16898,21 +16898,31 @@ def test_standalone_stall_state_skips_candidate_when_pipeline_login_unavailable(
 	assert comments[1]["body"] == _standalone_state_body_9718(99)
 
 
-def _standalone_state_parsers_script_9718(login: str, comments: list[dict], helper: str) -> str:
+def _standalone_state_parsers_script_9718(
+	login: str, comments: list[dict], helper: str, flag: str | None = None,
+) -> str:
 	source = POLLER_SCRIPT.read_text(encoding="utf-8")
 
 	def _fn(name: str) -> str:
 		body = source.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0]
 		return f"{name}() {{{body}\n}}\n"
 
+	# #10343: flag None leaves STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED
+	# unset (the script default, on); any string is exported verbatim.
+	flag_line = (
+		"unset STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED\n" if flag is None
+		else f"STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED={shlex.quote(flag)}\n"
+	)
 	return (
 		"set -euo pipefail\n"
 		'STANDALONE_STATE_MARKER_OPEN="<!-- AI_STANDALONE_STALL_STATE_V1"\n'
 		'STANDALONE_STATE_MARKER_CLOSE="AI_STANDALONE_STALL_STATE_V1 -->"\n'
-		f"UNBLOCK_TRUSTED_LOGIN={shlex.quote(login)}\n"
+		+ flag_line
+		+ f"UNBLOCK_TRUSTED_LOGIN={shlex.quote(login)}\n"
 		f"UNBLOCK_TRUSTED_LOGIN_STATE={'ok' if login else 'failed'}\n"
 		"unblock_trusted_login() { printf '%s' \"${UNBLOCK_TRUSTED_LOGIN}\"; }\n"
 		+ _fn("_standalone_state_trusted_login")
+		+ _fn("_standalone_state_exact_shape_selector_enabled")
 		+ _fn("_extract_standalone_state_comment_id_from_comments")
 		+ _fn("_extract_standalone_state_json_from_comments")
 		+ f"{helper} {shlex.quote(json.dumps(comments))}\n"
@@ -16956,13 +16966,15 @@ def _no_labels_state_body_10337() -> str:
 	)
 
 
-def _run_standalone_marker_enrollment_tick_10337(marker_comment: str | dict) -> dict:
+def _run_standalone_marker_enrollment_tick_10337(
+	marker_comment: str | dict, labels_830: list[str] | None = None,
+) -> dict:
 	# Issue 830 carries no pipeline label; only the marker search returns it.
 	return _run_poller(
 		state=_base_state(status="complete"),
 		enable_validation="false",
 		max_validate_cycles="3",
-		issue_labels={10: ["ai:merged"], 830: []},
+		issue_labels={10: ["ai:merged"], 830: list(labels_830 or [])},
 		issue_comments={830: [marker_comment]},
 		mock_gh_issue_list_label_filter=True,
 		enable_stall_human_terminalization="false",
@@ -17002,6 +17014,270 @@ def test_standalone_stall_marker_from_other_author_does_not_enroll_issue_10337()
 	control_log = control["stdout"] + control["stderr"]
 	assert "reason=untrusted_enrollment_marker" not in control_log, control_log
 	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+_STATE_MARKER_OPEN_10343 = "<!-- AI_STANDALONE_STALL_STATE_V1"
+
+
+def _quoted_marker_plan_body_10343() -> str:
+	# A pipeline plan comment that quotes the state marker mid-line.
+	return (
+		"Implementation Plan\n\n"
+		f"The writer posts `{_STATE_MARKER_OPEN_10343}` as the first line of the state comment.\n"
+		"<!-- ai:plan-proposal:v1 -->"
+	)
+
+
+def _exact_shape_fixture_comments_10343() -> list[dict]:
+	return [
+		{"id": 11, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _standalone_state_body_9718(2)},
+		{"id": 14, "created_at": "2026-12-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _quoted_marker_plan_body_10343()},
+		{"id": 15, "created_at": "2026-12-02T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _STATE_MARKER_OPEN_10343 + "\n{\"stall_recovery_count\": 5}\n"},
+	]
+
+
+def _run_state_parser_10343(helper: str, flag: str | None = None) -> subprocess.CompletedProcess:
+	result = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", _exact_shape_fixture_comments_10343(), helper, flag,
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	return result
+
+
+def test_standalone_state_parsers_exact_shape_ignores_quoted_marker_10343():
+	# #10343: a newer pipeline comment that quotes the marker mid-line, or
+	# opens with it but has no close line, is never the state comment.
+	id_result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments")
+	assert id_result.stdout.strip() == "11"
+	json_result = _run_state_parser_10343("_extract_standalone_state_json_from_comments")
+	assert json.loads(json_result.stdout.strip())["stall_recovery_count"] == 2
+	# CRLF line endings and a trailing blank line keep the real state comment.
+	crlf_comments = [
+		{"id": 21, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"},
+			"body": _standalone_state_body_9718(3).replace("\n", "\r\n") + "\r\n\r\n"},
+	]
+	crlf = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", crlf_comments, "_extract_standalone_state_comment_id_from_comments",
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert crlf.returncode == 0, crlf.stderr
+	assert crlf.stdout.strip() == "21"
+	# The JSON reader must read the same CRLF comment back, not the default.
+	crlf_json = subprocess.run(
+		["bash", "-c", _standalone_state_parsers_script_9718(
+			"pipeline-bot", crlf_comments, "_extract_standalone_state_json_from_comments",
+		)],
+		capture_output=True, text=True, check=False,
+	)
+	assert crlf_json.returncode == 0, crlf_json.stderr
+	assert json.loads(crlf_json.stdout.strip())["stall_recovery_count"] == 3
+
+
+def test_standalone_state_exact_shape_selector_flag_off_keeps_substring_match_10343():
+	# #10343: `false` (any case) restores the substring match: the newest
+	# marker-bearing pipeline comment wins, as before the change.
+	for off_value in ("false", "FALSE"):
+		result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", off_value)
+		assert result.stdout.strip() == "15", off_value
+		assert "::warning::" not in result.stderr
+		# A newest mid-line quote proves the legacy match-anywhere behaviour.
+		midline = _exact_shape_fixture_comments_10343() + [
+			{"id": 16, "created_at": "2026-12-03T00:00:00Z", "user": {"login": "pipeline-bot"},
+				"body": _quoted_marker_plan_body_10343()},
+		]
+		mid = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718(
+				"pipeline-bot", midline, "_extract_standalone_state_comment_id_from_comments", off_value,
+			)],
+			capture_output=True, text=True, check=False,
+		)
+		assert mid.returncode == 0 and mid.stdout.strip() == "16", (off_value, mid.stderr)
+		# The JSON reader honours the switch too: the legacy pick (newest
+		# quote) reads back the default, not the older exact-shape state (2).
+		mid_json = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718(
+				"pipeline-bot", midline, "_extract_standalone_state_json_from_comments", off_value,
+			)],
+			capture_output=True, text=True, check=False,
+		)
+		assert mid_json.returncode == 0, (off_value, mid_json.stderr)
+		assert json.loads(mid_json.stdout.strip())["stall_recovery_count"] == 0, off_value
+	# Any other value is off and warns on stderr only.
+	invalid = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", "maybe")
+	assert invalid.stdout.strip() == "15"
+	assert (
+		"::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED is not true or false; "
+		"exact-shape state selector is off"
+	) in invalid.stderr
+	assert "::warning::" not in invalid.stdout
+	assert invalid.stderr.count("::warning::") == 1
+	# A trailing newline is part of the value: "false\n" is invalid and warns.
+	newline = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", "false\n")
+	assert newline.stdout.strip() == "15"
+	assert "::warning::STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED" in newline.stderr
+	invalid_json = _run_state_parser_10343("_extract_standalone_state_json_from_comments", "maybe")
+	assert "::warning::" not in invalid_json.stdout
+	assert json.loads(invalid_json.stdout.strip())["stall_recovery_count"] == 0
+	# Unset, empty or `true` (any case) keep the exact-shape selector on.
+	for on_value in (None, "", "true", "TRUE"):
+		result = _run_state_parser_10343("_extract_standalone_state_comment_id_from_comments", on_value)
+		assert result.stdout.strip() == "11", on_value
+		assert "::warning::" not in result.stderr
+
+
+def test_standalone_state_quoted_marker_plan_comment_not_patched_10343():
+	# #10343 / #10693: the pipeline's plan comment quoting the marker is newer
+	# than the real state comment; the state write must PATCH the real state
+	# comment and leave the plan byte-identical.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 823: ["ai:ready-to-merge"]},
+		issue_comments={823: [
+			{"id": 501, "body": _standalone_state_body_9718(0)},
+			# No explicit author: the mock makes it pipeline-authored because
+			# the body carries the marker name.
+			{"body": plan_body, "created_at": "2026-12-01T00:00:00Z"},
+		]},
+		issue_linked_prs={823: 825},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		prs=[{
+			"number": 825,
+			"body": "Closes #823",
+			"baseRefName": "main",
+			"headRefName": "ai/issue-823",
+			"headRefFromApi": "ai/issue-823",
+			"headSha": "0000000000000000000000000000000000000825",
+			"state": "open",
+			"merged": False,
+			"mergeable": True,
+			"mergeable_state": "clean",
+		}],
+	)
+	comments = result["issues"]["823"]["comments"]
+	log = result["stdout"] + result["stderr"]
+	plan_comments = [c for c in comments if "ai:plan-proposal:v1" in str(c.get("body", ""))]
+	assert len(plan_comments) == 1, log
+	assert plan_comments[0]["body"] == plan_body, log
+	# The mock makes the quoting plan pipeline-authored too, so count only
+	# comments in the writer's shape (open-marker first line).
+	pipeline_states = [
+		comment for comment in comments
+		if (comment.get("user") or {}).get("login") == "github-actions[bot]"
+		and str(comment.get("body", "")).startswith(_STATE_MARKER_OPEN_10343 + "\n")
+	]
+	state = _extract_latest_standalone_state(pipeline_states)
+	assert state is not None, log
+	assert state["stall_recovery_count"] == 1, log
+	# The update lands on the seeded state comment (PATCH), not a new POST.
+	assert [c.get("id") for c in pipeline_states] == [501], log
+	assert _extract_latest_standalone_state(pipeline_states[:1])["stall_recovery_count"] == 1, log
+	assert "Action: attempt_merge" in result["stdout"]
+
+
+def test_standalone_marker_enrollment_requires_exact_shape_10343():
+	# #10343: a pipeline-authored comment that only quotes the state marker
+	# mid-line must not enroll an unlabeled issue, nor be PATCHed.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_standalone_marker_enrollment_tick_10337(plan_body)
+	log = result["stdout"] + result["stderr"]
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	assert "Issue #830 stuck in 'no_labels'" not in log, log
+	# The pipeline's own quote is logged apart from a forged marker.
+	assert "STALL_SKIP issue=830 reason=marker_not_exact_shape action=none" in log, log
+	assert "reason=untrusted_enrollment_marker" not in log, log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == plan_body, log
+
+	# Control: an exact-shape state comment from the pipeline still enrolls.
+	control = _run_standalone_marker_enrollment_tick_10337(_no_labels_state_body_10337())
+	control_log = control["stdout"] + control["stderr"]
+	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+def test_standalone_marker_enrollment_non_pipeline_label_requires_exact_shape_10343():
+	# #10343: a non-pipeline label (e.g. `bug`) must not count as a pipeline
+	# label, so a quote-only issue the marker search returns is still skipped.
+	plan_body = _quoted_marker_plan_body_10343()
+	result = _run_standalone_marker_enrollment_tick_10337(plan_body, ["bug"])
+	log = result["stdout"] + result["stderr"]
+	assert "STALL_SKIP issue=830 reason=marker_not_exact_shape action=none" in log, log
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == plan_body, log
+
+
+def _run_marker_beyond_window_tick_10343(
+	old_comment: str | dict, labels_830: list[str] | None = None,
+) -> dict:
+	# Issue 830 has no pipeline label; its only marker is older than the newest
+	# 100 comments, so only the full-history re-check can see it.
+	fillers = [f"filler comment {i}" for i in range(100)]
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 830: list(labels_830 or [])},
+		issue_comments={830: [old_comment, *fillers]},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		tracking_issues_override=[],
+		env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		mock_store_extra={"standalone_marker_search_issues": [830]},
+	)
+
+
+def test_standalone_full_history_recheck_counts_only_state_marker_10343():
+	# #10343: a trusted exact-shape state comment beyond the window enrolls.
+	state = _run_marker_beyond_window_tick_10343(_no_labels_state_body_10337())
+	state_log = state["stdout"] + state["stderr"]
+	assert "Issue #830 stuck in 'no_labels'" in state_log, state_log
+	# An old trusted clarification marker beyond the window keeps its
+	# pre-#10343 outcome: not enrolled, no state comment written.
+	clar = _run_marker_beyond_window_tick_10343({
+		"body": "<!-- ai:clarification-questions -->\nQ1: ?",
+		"author_association": "OWNER",
+	})
+	clar_log = clar["stdout"] + clar["stderr"]
+	assert "Issue #830 stuck in 'no_labels'" not in clar_log, clar_log
+	assert _reclarify_bodies_10337(clar, "830") == [], clar_log
+	assert len(clar["issues"]["830"]["comments"]) == 101, clar_log
+
+
+def test_standalone_full_history_recheck_labeled_issue_keeps_clarification_10343():
+	# #10343: an issue with only a non-pipeline label (`bug`) passed the
+	# enrollment gate before #10343, so an old trusted clarification marker
+	# beyond the window must still enroll it after the full-history re-check.
+	clar = _run_marker_beyond_window_tick_10343({
+		"body": "<!-- ai:clarification-questions -->\nQ1: ?",
+		"author_association": "OWNER",
+	}, ["bug"])
+	clar_log = clar["stdout"] + clar["stderr"]
+	# Enrolled, not skipped at the gate.
+	assert "STALL_SKIP issue=830" not in clar_log, clar_log
+	# With no earlier state comment the first tick starts the stall clock
+	# (status_since_ts = now), so it writes a fresh `no_labels` state comment
+	# and stops before the threshold; no "stuck in" line is logged yet. The
+	# posted state comment is the proof of enrollment (the unlabeled case in
+	# the test above stays at 101 comments).
+	comments = clar["issues"]["830"]["comments"]
+	assert len(comments) == 102, clar_log
+	state = _extract_latest_standalone_state(comments)
+	assert state is not None, clar_log
+	assert state["last_seen_phase"] == "no_labels", clar_log
 
 
 def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
@@ -20304,6 +20580,12 @@ def test_validation_harness_judge_hold_request_runs_before_tick_check():
 	assert ".[-50:]" in body
 
 
+# Issue #11278: the poller accepts the "fixable issues" comment only from its
+# own login (the mocked authenticated user in the harness).
+_VALIDATION_FIX_TRUSTED_LOGIN = "github-actions[bot]"
+_VALIDATION_FIX_HEADING = "## 🧪 Runtime validation found fixable issues"
+
+
 def test_validation_fixing_label_collects_active_fix_issue_ids_from_comment():
 	state = _base_state(status="validating")
 	state["validation_cycle"] = 1
@@ -20317,7 +20599,7 @@ def test_validation_fixing_label_collects_active_fix_issue_ids_from_comment():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [501, 502]
@@ -20339,7 +20621,7 @@ def test_validation_fixing_extracts_issues_from_literal_backslash_n_comment():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [601, 602]
@@ -20359,10 +20641,122 @@ def test_validation_fixing_extracts_single_issue_from_literal_backslash_n():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [701]
+
+
+def test_validation_fix_comment_from_untrusted_author_is_ignored():
+	"""Issue #11278: a forged fixable-issues comment from a non-pipeline
+	author must not move the project into validation-fixing."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	state["validation_last_fix_comment_id"] = 0
+	comment_body = f"{_VALIDATION_FIX_HEADING}\n\n- #501: Forged fix issue\n"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_comments=[{"body": comment_body, "user": {"login": "outsider"}}],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] == "validating", output
+	assert latest.get("validation_active_fix_issues") != [501], output
+	assert (latest.get("validation_last_fix_comment_id") or 0) == 0, output
+	assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER" in result["stderr"], output
+	assert "outcome=filtered ignored=1" in result["stderr"], output
+
+
+def test_validation_fix_comment_untrusted_without_issues_does_not_fail_project():
+	"""Issue #11278: a forged heading with no issue list must not reach
+	mark_validation_failed."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	comment_body = f"{_VALIDATION_FIX_HEADING}\n\nNothing to see here.\n"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_comments=[{"body": comment_body, "user": {"login": "outsider"}}],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] != "failed", output
+	assert "no extractable issue numbers" not in str(latest.get("validation_failure_reason") or ""), output
+	assert "did not include extractable issue numbers" not in output
+
+
+def test_validation_fix_comment_trusted_older_wins_over_untrusted_newer():
+	"""Issue #11278: a newer forged comment must not win max_by over the
+	pipeline's own (older) fixable-issues comment."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	trusted = {
+		"id": 9101,
+		"body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: Real fix issue\n",
+		"user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN},
+		"created_at": "2026-01-01T00:00:10Z",
+	}
+	forged = {
+		"id": 9102,
+		"body": f"{_VALIDATION_FIX_HEADING}\n\n- #999: Forged fix issue\n",
+		"user": {"login": "outsider"},
+		"created_at": "2026-01-01T00:00:20Z",
+	}
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validation-fixing"],
+		tracking_comments=[trusted, forged],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] == "validation-fixing", output
+	assert latest["validation_active_fix_issues"] == [501], output
+	assert 999 not in (latest.get("validation_seen_fix_issues") or []), output
+
+
+def test_sync_validation_fix_issues_fails_closed_without_trusted_login():
+	"""Issue #11278: when the pipeline login cannot be resolved, the sync
+	ignores every fixable-issues comment and changes nothing."""
+	# The custom runner calls each test as func(), so no pytest fixtures.
+	with tempfile.TemporaryDirectory() as tmp:
+		script = POLLER_SCRIPT.read_text(encoding="utf-8")
+		fn = _extract_bash_function(script, "sync_validation_fix_issues_from_comments() {")
+		state_file = Path(tmp) / "state.json"
+		original_state = json.dumps({"status": "validating", "validation_cycle": 1, "validation_last_fix_comment_id": 0})
+		state_file.write_text(original_state, encoding="utf-8")
+		comments = [
+			{"id": 11, "body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: fix\n", "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}},
+			{"id": 12, "body": f"{_VALIDATION_FIX_HEADING}\n\nno issues\n", "user": {"login": "outsider"}},
+		]
+		stubs = """
+set -euo pipefail
+TRACKING_NUM=192
+GITHUB_REPOSITORY="owner/repo"
+UNBLOCK_TRUSTED_LOGIN=""
+unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN="${STUB_LOGIN}"; printf '%s' "${UNBLOCK_TRUSTED_LOGIN}"; }
+mark_validation_failed() { echo "SENTINEL_MARK_FAILED"; }
+set_tracking_phase_label() { echo "SENTINEL_LABEL"; }
+post_state_comment() { echo "SENTINEL_POST_STATE"; }
+gh_retry() { echo "SENTINEL_GH_RETRY"; }
+record_orchestrator_lesson_event() { echo "SENTINEL_LESSON"; }
+lesson_event_json_for_validation_comment() { printf '{}'; }
+extract_fix_issues_from_comment() { echo "SENTINEL_EXTRACT"; }
+"""
+		snippet = stubs + fn + '\nsync_validation_fix_issues_from_comments "${COMMENTS}"\n'
+		result = _run_bash_snippet(snippet, {
+			"STUB_LOGIN": "",
+			"STATE_FILE": str(state_file),
+			"COMMENTS": json.dumps(comments),
+		})
+		assert result.returncode == 0, result.stderr
+		assert "SENTINEL" not in result.stdout, result.stdout
+		assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=192 outcome=identity_unavailable" in result.stderr, result.stderr
+		assert state_file.read_text(encoding="utf-8") == original_state
 
 
 def test_invalid_max_validate_cycles_defaults_to_three():
@@ -24628,14 +25022,20 @@ def test_judge_resume_force_clears_integration_lifetime_cap():
 	assert _judge_resume_state_after_resume(result)["judge_stall_cycles"] == 0
 
 
-def test_judge_resume_integration_cap_reset_disabled_keeps_counters():
+def test_judge_resume_integration_cap_reset_disabled_keeps_status():
+	# The switch turns off only the #10912 status flip. Main's round-guarded
+	# #11212 helper still resets the counters, as it did before this change.
 	invalid_values = ("bogus", "tr ue", "   ")
 	for value in ("false", "FALSE") + invalid_values:
 		result = _run_judge_resume_cap(
 			"/judge_resume --reset-recovery",
 			{"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": value},
 		)
-		resumed = _assert_judge_resume_cap_kept(result, value)
+		resumed = _judge_resume_state_after_resume(result)
+		assert resumed["integration_conflict_total_dispatches"] == 0, value
+		assert resumed["integration_sync_status"] == "failed", value
+		assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c" in result["stdout"], value
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" not in result["stdout"], value
 		# Existing --reset-recovery behaviour is unchanged.
 		assert resumed["recovery_count"] == 0, value
 		assert "recovery_count: reset (2 -> 0)" in result["stdout"], value
@@ -24653,13 +25053,17 @@ def test_judge_resume_without_reset_flag_keeps_integration_cap():
 		result = _run_judge_resume_cap(command)
 		_assert_judge_resume_cap_kept(result, command)
 		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"], command
-	# A failure that is not the lifetime cap is not touched by --reset-recovery.
+	# A failure that is not the lifetime cap gets no #10912 handling: no status
+	# change and no JUDGE_RESUME_INTEGRATION_CAP_RESET line. Its counter is left
+	# to main's round-guarded #11212 helper, as before this change.
 	result = _run_judge_resume_cap(
 		"/judge_resume --reset-recovery", last_error="judge escalation failed: no verdict",
 	)
-	resumed = _assert_judge_resume_cap_kept(result, "no_cap")
+	resumed = _judge_resume_state_after_resume(result)
 	assert resumed["recovery_count"] == 0
+	assert resumed["integration_sync_status"] == "failed"
 	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 " in result["stdout"]
 
 
 def test_judge_resume_integration_cap_reset_switch_wired():
@@ -24667,6 +25071,13 @@ def test_judge_resume_integration_cap_reset_switch_wired():
 	assert 'JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"' in poller
 	assert "_judge_resume_integration_cap_reset_enabled() {" in poller
 	assert 'startswith("lifetime dispatch cap (")' in poller
+	# A failed local state write ends the tick with the project still failed:
+	# no state comment, no in_progress fall-through (only the success branch).
+	handler = poller.split('if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then', 1)[1]
+	failed_branch, success_branch = handler.split("\n      else\n", 1)
+	assert "continue" in failed_branch and "post_state_comment" not in failed_branch
+	assert "PROJECT_STATUS=" not in failed_branch
+	assert 'PROJECT_STATUS="in_progress"\n      fi\n    fi\n  fi\n' in success_branch
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	line = "JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}"
 	park_line = "INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}"
@@ -24693,6 +25104,212 @@ def test_judge_resume_ignored_for_validation_failed_project():
 	assert ls["judge_stall_cycles"] == 10
 	assert ls["recovery_count"] == 3
 	assert ls["validation_recovery_count"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #11212 (AUD-004, refs #11209): /judge_resume --reset-recovery also
+# resets the integration-sync lifetime counter, at most once per unblock round.
+# ---------------------------------------------------------------------------
+
+_JRISC_PIPELINE_LOGIN = "github-actions[bot]"
+
+
+def _jrisc_round_marker(round_num: int, *, login: str = _JRISC_PIPELINE_LOGIN, item: int = 192) -> dict:
+	return {
+		"body": (
+			"## Unblock judge verdict\n\nRetry with a fresh budget.\n\n"
+			f"<!-- ai:unblock:v1 item={item} stop=failed fingerprint=0123456789ab verdict=retry_budget round={round_num} -->"
+		),
+		"user": {"login": login},
+		**({} if login == _JRISC_PIPELINE_LOGIN else {"author_association": "NONE"}),
+	}
+
+
+def _jrisc_pipeline_resume(flags: str = "--reset-recovery") -> dict:
+	return {"body": f"/judge_resume {flags}".strip(), "user": {"login": _JRISC_PIPELINE_LOGIN}}
+
+
+def _run_jrisc_tick(state: dict, tracking_comments: list) -> dict:
+	return _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True, prs=_INTEGRATION_CAP_PRS,
+		codex_json={"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"},
+		tracking_comments=tracking_comments,
+	)
+
+
+def test_judge_resume_reset_recovery_resets_capped_integration_counter():
+	state = _integration_failed_state(recovery_count=2)
+	result = _run_jrisc_tick(state, [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r1 outcome=reset previous_total=10" in output, output[-3000:]
+	assert "recovery_count: reset (2 -> 0)" in output
+	assert latest["recovery_count"] == 0
+	assert latest["integration_sync_counter_reset_round"] == "r1"
+	assert latest["status"] != "failed", output[-3000:]
+	assert latest["integration_conflict_total_dispatches"] in (0, 1)
+	assert "lifetime dispatch cap (10) reached" not in output
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any("integration_conflict_total_dispatches: reset (10 -> 0)" in body for body in tracking_bodies)
+	# The resolver may be dispatched on the resume tick or on the next one;
+	# either way the lifetime cap does not fire again.
+	if latest["integration_conflict_total_dispatches"] == 0:
+		follow_up = _run_jrisc_tick(latest, [])
+		follow_output = follow_up["stdout"] + follow_up["stderr"]
+		latest = follow_up["latest_state"]
+		assert "lifetime dispatch cap (10) reached" not in follow_output, follow_output[-3000:]
+	assert latest["status"] != "failed"
+	assert latest["integration_conflict_total_dispatches"] == 1
+	assert latest["integration_sync_status"] != "failed"
+
+	# A human OWNER resume is its own round, keyed by its comment id.
+	human = _run_jrisc_tick(_integration_failed_state(), ["/judge_resume --reset-recovery"])
+	human_output = human["stdout"] + human["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c2 outcome=reset previous_total=10" in human_output, human_output[-3000:]
+	assert human["latest_state"]["integration_sync_counter_reset_round"] == "c2"
+
+	# Plain /judge_resume keeps the counter and logs no reset line.
+	plain = _run_jrisc_tick(_integration_failed_state(), [_jrisc_round_marker(1), _jrisc_pipeline_resume("")])
+	plain_output = plain["stdout"] + plain["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET" not in plain_output
+	assert plain["latest_state"]["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in plain["latest_state"]
+
+
+def test_judge_resume_reset_recovery_refuses_second_counter_reset_same_round():
+	# Seed a different last error so the cap assertion below can only pass when
+	# the lifetime cap actually fires again after the refused reset.
+	state = _integration_failed_state(
+		recovery_count=2, integration_sync_counter_reset_round="r1", integration_sync_last_error="seeded prior error",
+	)
+	result = _run_jrisc_tick(state, [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r1 outcome=refused_same_round previous_total=10" in output, output[-3000:]
+	# recovery_count is still reset; the integration counter is not lowered,
+	# so the lifetime cap ends the project again.
+	assert latest["recovery_count"] == 0
+	assert latest["integration_conflict_total_dispatches"] == 10
+	assert latest["integration_sync_counter_reset_round"] == "r1"
+	if latest["status"] != "failed":
+		latest = _run_jrisc_tick(latest, [])["latest_state"]
+	assert latest["status"] == "failed"
+	assert latest["integration_conflict_total_dispatches"] == 10
+	assert "lifetime dispatch cap (10) reached" in json.dumps(latest)
+
+	# The next unblock round may reset again.
+	next_round = _run_jrisc_tick(
+		_integration_failed_state(integration_sync_counter_reset_round="r1"),
+		[_jrisc_round_marker(1), _jrisc_round_marker(2), _jrisc_pipeline_resume()],
+	)
+	next_output = next_round["stdout"] + next_round["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r2 outcome=reset previous_total=10" in next_output, next_output[-3000:]
+	assert next_round["latest_state"]["integration_sync_counter_reset_round"] == "r2"
+	assert next_round["latest_state"]["status"] != "failed"
+
+
+def test_judge_resume_counter_reset_refuses_forged_round_marker():
+	cases = (
+		("outsider_marker", [_jrisc_round_marker(1, login="outsider"), _jrisc_pipeline_resume()], "no_round_marker"),
+		("other_item_marker", [_jrisc_round_marker(1, item=193), _jrisc_pipeline_resume()], "no_round_marker"),
+		("quoted_marker", [
+			{
+				"body": "<!-- ai:unblock:v1 item=192 stop=failed fingerprint=0123456789ab verdict=retry_budget round=7 -->\nquoted above",
+				"user": {"login": _JRISC_PIPELINE_LOGIN},
+			},
+			_jrisc_pipeline_resume(),
+		], "no_round_marker"),
+	)
+	for case_id, comments, reason in cases:
+		result = _run_jrisc_tick(_integration_failed_state(recovery_count=3), comments)
+		output = result["stdout"] + result["stderr"]
+		latest = result["latest_state"]
+		assert (
+			f"INTEGRATION_SYNC_COUNTER_RESET project=192 round=none outcome=refused_ambiguous reason={reason} previous_total=10"
+			in output
+		), (case_id, output[-3000:])
+		assert latest["recovery_count"] == 0, case_id
+		assert latest["integration_conflict_total_dispatches"] == 10, case_id
+		assert "integration_sync_counter_reset_round" not in latest, case_id
+
+	# A garbled stored round fails closed as well.
+	garbled = _run_jrisc_tick(
+		_integration_failed_state(integration_sync_counter_reset_round="r1; rm -rf"),
+		[_jrisc_round_marker(1), _jrisc_pipeline_resume()],
+	)
+	garbled_output = garbled["stdout"] + garbled["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=none outcome=refused_ambiguous reason=bad_state" in garbled_output
+	assert garbled["latest_state"]["integration_conflict_total_dispatches"] == 10
+
+
+def _run_jrisc_helper(state: dict, comments: list, *, login: str = "workflow-owner") -> tuple[str, dict]:
+	"""Run judge_resume_reset_integration_sync_counter alone against stub inputs."""
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	with tempfile.TemporaryDirectory() as tmp:
+		state_path = Path(tmp) / "state.json"
+		state_path.write_text(json.dumps(state), encoding="utf-8")
+		script = (
+			"set -euo pipefail\n"
+			"judge_resume_reset_integration_sync_counter() {" + body + "\n}\n"
+			"judge_resume_reset_integration_sync_counter\n"
+			"printf 'SUMMARY=%s\\n' \"${JRISC_SUMMARY}\"\n"
+		)
+		env = {
+			**os.environ, "STATE_FILE": str(state_path), "COMMENTS": json.dumps(comments),
+			"UNBLOCK_TRUSTED_LOGIN": login, "TRACKING_NUM": "192",
+		}
+		proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+		assert proc.returncode == 0, proc.stderr
+		return proc.stdout, json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def test_judge_resume_counter_reset_human_on_pipeline_login_falls_back_to_comment_id():
+	# A human OWNER whose personal PAT is the pipeline login resumes by hand with
+	# no unblock round marker on the issue: the reset is keyed by the comment id.
+	resume = {"id": 41, "body": "/judge_resume --reset-recovery", "user": {"login": "workflow-owner", "type": "User"}, "author_association": "OWNER"}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [resume])
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c41 outcome=reset previous_total=10" in out, out
+	assert state["integration_conflict_total_dispatches"] == 0
+	assert state["integration_sync_counter_reset_round"] == "c41"
+
+	# With a trusted round marker before it, the round marker still wins.
+	marker = {**_jrisc_round_marker(3, login="workflow-owner"), "id": 40}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [marker, resume])
+	assert "round=r3 outcome=reset" in out, out
+	assert state["integration_sync_counter_reset_round"] == "r3"
+
+	# A bot-typed resume from the pipeline login without a marker still fails closed.
+	bot_resume = {**resume, "user": {"login": "workflow-owner", "type": "Bot"}}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [bot_resume])
+	assert "outcome=refused_ambiguous reason=no_round_marker previous_total=10" in out, out
+	assert "SUMMARY=integration sync counter: refused (ambiguous round; no_round_marker)" in out
+	assert state["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in state
+
+	# A human pipeline-login resume whose comment id is not an integer reports bad_comment_id.
+	bad_id_resume = {**resume, "id": "41"}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [bad_id_resume])
+	assert "outcome=refused_ambiguous reason=bad_comment_id previous_total=10" in out, out
+	assert state["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in state
+
+
+def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	assert '--arg login "${UNBLOCK_TRUSTED_LOGIN}"' in helper
+	assert 'IN("OWNER", "MEMBER", "COLLABORATOR")' in helper
+	assert '((.value.user.login // "") == $login)' in helper
+	assert '(((.value.user.login // "") | endswith("[bot]")) | not)' in helper
+	assert "gh " not in helper and "gh_retry" not in helper and "_safe_gh_jq" not in helper
+	handler_start = poller.index("# /judge_resume — manual reset from judge/recovery failure")
+	handler = poller[handler_start:poller.index("PROJECT_STATUS=\"in_progress\"", handler_start)]
+	call_at = handler.index("judge_resume_reset_integration_sync_counter")
+	assert handler.index('if [ "${RESET_RECOVERY}" = "true" ]; then\n        JRISC_SUMMARY=""') < call_at
+	assert call_at < handler.index("if post_state_comment; then")
 
 
 def test_missing_labels_closed_issue_healed_to_terminal_without_retrigger():
@@ -29709,6 +30326,9 @@ def test_actions_runs_shared_loader_reuses_single_fetch_per_tick() -> None:
 			}
 		],
 		validation_workflow_runs=[run],
+		# #10796: the pipeline watchdog's own completed-runs listing (budgeted
+		# separately) also hits /actions/runs; this test pins the shared loader.
+		env_overrides={"PIPELINE_WATCHDOG_ENABLED": "false"},
 	)
 	assert result["actions_runs_fetch_count"] == 3
 
@@ -29787,6 +30407,9 @@ def test_actions_runs_cached_loader_uses_if_none_match_when_stale() -> None:
 		mock_actions_runs_cache_get_json={"ok": True, "enabled": True, "hit": True, "cache": cached_payload},
 		actions_runs_workflow_runs=[run],
 		actions_runs_status=304,
+		# #10796: the pipeline watchdog's own completed-runs listing (budgeted
+		# separately) also hits /actions/runs; this test pins the shared loader.
+		env_overrides={"PIPELINE_WATCHDOG_ENABLED": "false"},
 	)
 	assert result["actions_runs_fetch_count"] == 1
 	assert result["actions_runs_if_none_match_count"] >= 1
@@ -32117,6 +32740,58 @@ def test_managed_auto_approve_holds_plan_outside_files_touched() -> None:
 		env_overrides={"ENFORCE_FILES_TOUCHED": "false"},
 	)
 	assert _approved_bodies(result, "10"), result["stdout"] + result["stderr"]
+
+
+def _decision_scope_grant_comment_10735(paths: tuple[str, ...], *, login: str = _PLAN_GATE_LOGIN,
+	association: str = "NONE", issue: int = 10) -> dict:
+	import base64
+	encoded = base64.b64encode(json.dumps(list(paths), separators=(",", ":")).encode()).decode()
+	return {
+		"body": "<!-- ai:auto-decisions:v1 -->\n## Auto-decisions\n\n"
+			f"<!-- ai:decision-scope-grant:v1 issue={issue} decision=AD-1 paths={encoded} -->\n",
+		"user": {"login": login},
+		"author_association": association,
+		"created_at": "2026-01-01T00:00:05Z",
+	}
+
+
+def test_poller_plan_gate_honours_decision_scope_grant() -> None:
+	# Issue #10735: a plan held only by a file outside files_touched is
+	# approved when the pipeline's recorded clarify decision allowed exactly
+	# that file; the poller writes the grant block first (no new read path).
+	body = "Fix it.\n\nfiles_touched:\n  - src/app.py\n"
+	kwargs = {
+		"state": _managed_awaiting_approval_state(), "enable_validation": "false", "max_validate_cycles": "3",
+		"issue_labels": {10: ["ai:awaiting-approval", "ai:orchestrator-managed"]},
+		"issue_bodies": {10: body},
+		"issue_authors": {10: {"login": "maintainer", "association": "OWNER"}},
+	}
+	result = _run_poller(issue_comments={10: [_trusted_plan_comment(), _decision_scope_grant_comment_10735(("README.md",))]},
+		**kwargs)
+	log = result["stdout"] + result["stderr"]
+	assert _approved_bodies(result, "10"), log
+	assert "PIPELINE_PLAN_GRANT issue=10 source=poller outcome=written" in log
+	assert "PLAN_DECISION_SCOPE_GRANT outcome=granted issue=10 decision=AD-1 paths=1 source=poller" in log
+	patches = result.get("issue_body_patch_calls", [])
+	assert len(patches) == 1, log
+	assert "**Decision scope grant.**" in patches[0]["body"]
+	assert patches[0]["body"].endswith("<!-- ai:pipeline-plan-grant:v1 -->\nfiles_touched:\n  - src/app.py\n  - README.md")
+	# An untrusted grant, or the switch off, keeps the existing hold comment.
+	for comment, env in ((_decision_scope_grant_comment_10735(("README.md",), login="outsider"), {}),
+		(_decision_scope_grant_comment_10735(("README.md",)), {"PLAN_DECISION_SCOPE_GRANT_ENABLED": "false"})):
+		result = _run_poller(issue_comments={10: [_trusted_plan_comment(), comment]}, env_overrides=env, **kwargs)
+		log = result["stdout"] + result["stderr"]
+		assert _approved_bodies(result, "10") == [], log
+		assert result.get("issue_body_patch_calls", []) == [], log
+		assert "reason=plan_files_outside_files_touched outcome=defer issue=10 paths=README.md" in log
+		assert "PLAN_DECISION_SCOPE_GRANT outcome=held issue=10 reason=" in log
+		holds = [c.get("body", "") for c in result["issues"]["10"]["comments"]
+			if "<!-- ai:automation-path-plan-hold:v1 issue=10 reason=plan_files_outside_files_touched source=poller " in c.get("body", "")]
+		assert len(holds) == 1, log
+	# The gate's metadata carries the issue's created_at from the details cache.
+	script = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	assert "labels: (.labels // []), created_at: (.created_at // null)}" in script
+	assert '${gate_dsg_file:+--decision-grant-comments-file "${gate_dsg_file}"}' in script
 
 
 def test_managed_auto_approve_holds_without_trusted_plan_comment() -> None:
@@ -37928,6 +38603,244 @@ def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
 	assert len(_opr_dispatches(result)) == 1
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
 
+
+def _run_ensure_eager_final_pr_10865(
+	tmp_path: Path,
+	*,
+	state: dict,
+	read_body: str,
+	listed: str = "",
+	pr_state: str = "",
+	tracking_num: str = "5811",
+	repeat: int = 1,
+) -> dict:
+	"""Issue #10865 harness: run the extracted ensure_eager_final_pr under
+	``set -euo pipefail`` with stubbed gh / gh_retry / _safe_gh_jq and a
+	stubbed tracking-issue reader whose body is ``read_body``. Each call runs
+	in a command substitution, as the poller's callers do; ``repeat`` calls
+	it that many times in one process (one tick)."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	func = _extract_bash_function(script, "ensure_eager_final_pr() {")
+	state_file = tmp_path / "state.json"
+	state_file.write_text(json.dumps(state), encoding="utf-8")
+	gh_log = tmp_path / "gh.log"
+	read_log = tmp_path / "read.log"
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir()
+	gh_log.write_text("", encoding="utf-8")
+	read_log.write_text("", encoding="utf-8")
+	harness = f"""
+set -euo pipefail
+gh_retry() {{ "$@"; }}
+_safe_gh_jq() {{ echo "${{STUB_PR_STATE:-}}"; }}
+gh() {{
+  printf '%s\\n' "$*" >> "${{GH_LOG}}"
+  case "$1 $2" in
+    "pr list") if [ -n "${{STUB_LISTED:-}}" ]; then printf '%s\\n' "${{STUB_LISTED}}"; fi ;;
+    "pr create") echo "https://github.com/o/r/pull/6124" ;;
+  esac
+}}
+engine_label_create_args() {{ :; }}
+get_issue_state_labels_json() {{
+  echo READ >> "${{READ_LOG}}"
+  {read_body}
+}}
+{func}
+rc=0
+for _call in $(seq 1 {int(repeat)}); do
+  rc=0
+  out="$(ensure_eager_final_pr "orchestrator/project-5811" "main" "Project 5811")" || rc=$?
+  printf '%s\\n' "${{out}}"
+done
+exit "${{rc}}"
+"""
+	env = dict(os.environ)
+	env.update(
+		{
+			"STATE_FILE": str(state_file),
+			"TRACKING_NUM": tracking_num,
+			"GITHUB_REPOSITORY": "o/r",
+			"GITHUB_RUN_ID": "47834226313",
+			"RUNTIME_DIR": str(runtime_dir),
+			"GH_LOG": str(gh_log),
+			"READ_LOG": str(read_log),
+			"STUB_LISTED": listed,
+			"STUB_PR_STATE": pr_state,
+		}
+	)
+	proc = subprocess.run(
+		["bash", "-c", harness],
+		capture_output=True,
+		text=True,
+		env=env,
+		timeout=60,
+	)
+	return {
+		"rc": proc.returncode,
+		"stdout": proc.stdout,
+		"stderr": proc.stderr,
+		"gh_log": gh_log.read_text(encoding="utf-8"),
+		"read_log": read_log.read_text(encoding="utf-8"),
+		"state": json.loads(state_file.read_text(encoding="utf-8")),
+	}
+
+
+_EAGER_FINAL_PR_10865_CLOSED_BODY = (
+	"""echo '{"state":"closed","state_reason":"not_planned","labels":[]}'"""
+)
+
+
+def test_eager_final_pr_skips_create_when_tracking_closed_at_create_point():
+	"""Issue #10865: the tracking issue was listed open at tick start but
+	reads closed at the create point, so no final PR is created and the
+	helper returns the distinct skip code 2."""
+	with tempfile.TemporaryDirectory() as td:
+		result = _run_ensure_eager_final_pr_10865(
+			Path(td),
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+		)
+	assert result["rc"] == 2, result
+	assert result["stdout"].strip() == "", result
+	assert (
+		"EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed"
+		in result["stderr"]
+	), result
+	assert "EAGER_DRAFT_PR_CREATED" not in result["stderr"], result
+	assert "pr create" not in result["gh_log"], result
+	assert result["read_log"].count("READ") == 1, result
+	assert "final_merge_pr" not in result["state"], result
+
+
+def test_eager_final_pr_tracking_closed_verdict_kept_for_the_tick():
+	"""Issue #10865: once a call confirms the closure, later create-path
+	calls in the same poller process skip with no second read, so a failed
+	second read cannot fall open and create the orphan PR."""
+	with tempfile.TemporaryDirectory() as td:
+		result = _run_ensure_eager_final_pr_10865(
+			Path(td),
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			repeat=3,
+		)
+	assert result["rc"] == 2, result
+	assert result["read_log"].count("READ") == 1, result
+	assert result["stderr"].count("EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed") == 3, result
+	assert "pr create" not in result["gh_log"], result
+	assert "final_merge_pr" not in result["state"], result
+
+
+def test_eager_final_pr_existing_open_pr_returned_without_tracking_read():
+	"""Issue #10865: an existing open final PR is still returned, and the
+	tracking-issue re-read never runs off the create path."""
+	with tempfile.TemporaryDirectory() as td:
+		case_a = Path(td) / "a"
+		case_a.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_a,
+			state={"final_merge_pr": 6000},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			pr_state="open",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6000", result
+		assert result["read_log"] == "", result
+		assert "pr list" not in result["gh_log"], result
+		assert "pr create" not in result["gh_log"], result
+
+		case_b = Path(td) / "b"
+		case_b.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_b,
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			listed="6001",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6001", result
+		assert result["state"].get("final_merge_pr") == 6001, result
+		assert result["read_log"] == "", result
+		assert "pr create" not in result["gh_log"], result
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+
+
+def test_eager_final_pr_creates_when_tracking_open_or_read_fails():
+	"""Issue #10865: fail-open. An open tracking issue, a failed read or a
+	non-JSON / empty reply all create the PR as before."""
+	bodies = {
+		"open": """echo '{"state":"open","state_reason":"","labels":[]}'""",
+		"fail": "return 1",
+		"notjson": "echo 'not json'",
+		"empty": "echo ''",
+	}
+	with tempfile.TemporaryDirectory() as td:
+		for name, body in bodies.items():
+			case_dir = Path(td) / name
+			case_dir.mkdir()
+			result = _run_ensure_eager_final_pr_10865(case_dir, state={}, read_body=body)
+			assert result["rc"] == 0, (name, result)
+			assert result["stdout"].strip() == "6124", (name, result)
+			assert "EAGER_DRAFT_PR_CREATED pr=6124" in result["stderr"], (name, result)
+			assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], (name, result)
+			assert result["read_log"].count("READ") == 1, (name, result)
+			assert "pr create" in result["gh_log"], (name, result)
+			assert result["state"].get("final_merge_pr") == 6124, (name, result)
+
+		case_dir = Path(td) / "no-tracking"
+		case_dir.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_dir,
+			state={},
+			read_body="""echo '{"state":"closed","state_reason":"","labels":[]}'""",
+			tracking_num="",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6124", result
+		assert result["read_log"] == "", result
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+
+
+def test_eager_final_pr_tracking_read_sits_on_create_path_only():
+	"""Static guard, issue #10865: the tracking-issue re-read in
+	ensure_eager_final_pr sits inside the create branch, before gh pr create,
+	and appears exactly once."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "ensure_eager_final_pr() {")
+	read_call = 'get_issue_state_labels_json "${TRACKING_NUM}"'
+	assert body.count(read_call) == 1, body.count(read_call)
+	create_branch = body.index('if [ -z "${discovered}" ]; then')
+	read_at = body.index(read_call)
+	create_at = body.index("gh pr create")
+	assert create_branch < read_at < create_at
+	assert "EAGER_FINAL_PR_SKIPPED tracking_issue=${TRACKING_NUM} reason=tracking_closed\" >&2" in body
+
+
+def test_finalize_treats_eager_tracking_closed_skip_as_budget_ineligible():
+	"""Static guard, issue #10865: finalize_integration_merge_if_needed turns
+	the helper's skip code 2 into a budget-ineligible return before the
+	"Final merge could not start" failure arm."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "finalize_integration_merge_if_needed() {")
+	call = 'final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _eager_final_pr_rc=$?'
+	assert call in body
+	skip_at = body.index('if [ "${_eager_final_pr_rc}" -eq 2 ]; then')
+	ineligible_at = body.index('FINAL_MERGE_BUDGET_ELIGIBLE="0"', skip_at)
+	failure_arm_at = body.index("Final merge could not start")
+	assert body.index(call) < skip_at < ineligible_at < failure_arm_at
+
+
+def test_heal_conflict_treats_eager_tracking_closed_skip_as_no_op():
+	"""Static guard, issue #10865: heal_integration_branch_conflict returns
+	on the helper's skip code 2 before the "could not obtain a final PR"
+	warning and the integration_sync conflict state write."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "heal_integration_branch_conflict() {")
+	call = 'final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _heal_eager_final_pr_rc=$?'
+	assert call in body
+	skip_at = body.index('if [ "${_heal_eager_final_pr_rc}" -eq 2 ]; then')
+	return_at = body.index("return 0", skip_at)
+	warning_at = body.index("could not obtain a final PR")
+	assert body.index(call) < skip_at < return_at < warning_at
 
 if __name__ == "__main__":
 	raise SystemExit(main())

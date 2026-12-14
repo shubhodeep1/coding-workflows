@@ -39,6 +39,9 @@ Rules enforced here:
   - `auto_answer` and `override_guard` are offered only for an issue, never for
     a pull request or a project;
   - `reissue` is never offered for a whole project;
+  - the optional verdict field `no_code_change` (issue #11213) must be a JSON
+    boolean on any verdict; only an `operator_step` keeps `true`, and only
+    then may it leave `placeholder` out (it requires operator_instructions);
   - `accept_with_followup` is never offered for a failed security pass, a
     failed validation, or an `ai:security` issue (`decide --security-issue`)
     (no waiver, no validation pass);
@@ -58,10 +61,24 @@ Rules enforced here:
     itself holds (HOLD_KINDS). It records a hold marker, not a round, so it
     uses no round and never counts toward the caps:
 
-      <!-- ai:unblock-wait:v1 item=<n> hold=<kind> ref=<ref>[ done| expired] -->
+      <!-- ai:unblock-wait:v1 item=<n> hold=<kind> ref=<ref>[ delivers=true][ done| expired] -->
+
+    ` delivers=true` (issue #10881, `wait_for.delivers`, pr_on_branch only)
+    records that the pull request delivers the item: once the hold is met,
+    scripts/unblock_judge.sh closes a standalone issue as completed instead
+    of resuming it.
+
+    A `workflow_run` hold (#11231) has ref `<file>@<branch>` (for example
+    `hold=workflow_run ref=release-gate.yml@main`) and is met once a run of
+    that workflow on that branch, started after the hold comment's
+    `created_at`, has completed.
 
     It is offered at most MAX_HOLDS_PER_ITEM times per item, never for a
-    condition this item already saw met, and not at all when the caller
+    condition this item already saw met (except `workflow_run`, whose bound
+    moves with each new hold comment; and #10881: a
+    `delivers: true` pr_on_branch wait may reuse, once, a condition an
+    ordinary hold met, never one listed in the decision's
+    `holds_met_delivers`), and not at all when the caller
     passes `decide --wait-disabled` (UNBLOCK_JUDGE_WAIT_ENABLED=false).
     A `placeholder_retired` wait is accepted only for a name in the decision's
     `variable_step_placeholders`: the item's newest trusted operator_step
@@ -91,7 +108,7 @@ verdict, 2 unreadable input):
 
   labels
       The block labels the scan searches for, in a fixed order.
-  stop --labels-json <json> [--project-failed]
+  stop --labels-json <json> [--project-failed] [--watchdog-stall]
       The stop id for an item from its labels (the first block label in
       `labels` order wins); `project-failed` for a failed project.
   fingerprint --stop <id> --evidence-file <path>
@@ -142,7 +159,7 @@ verdict, 2 unreadable input):
   marker --item <n> --stop <id> --fingerprint <fp> --verdict <v> --round <k>
          [--override bulk_delete]
       The marker line to end the verdict comment with (never for `wait`).
-  hold-marker --item <n> --kind <kind> --ref <ref> [--state done|expired]
+  hold-marker --item <n> --kind <kind> --ref <ref> [--state done|expired] [--delivers]
       The hold marker line for a `wait` verdict or an operator-step hold.
 
 No GitHub API calls and no network (CLAUDE.md §15): callers pass the
@@ -193,7 +210,17 @@ BLOCK_LABELS = (
 	"ai:memory-maintenance-failed",
 )
 PROJECT_FAILED_STOP = "project-failed"
-STOP_IDS = tuple(label[len("ai:"):] for label in BLOCK_LABELS) + (PROJECT_FAILED_STOP,)
+# #10796: an item the pipeline watchdog routed to the judge without any block
+# label. The judge substitutes it only from a fresh routing marker posted by
+# the pipeline login (WATCHDOG_ROUTE_MARKER_RE, scripts/unblock_judge.sh).
+WATCHDOG_STALL_STOP = "watchdog-stall"
+STOP_IDS = tuple(label[len("ai:"):] for label in BLOCK_LABELS) + (PROJECT_FAILED_STOP, WATCHDOG_STALL_STOP)
+# The pipeline watchdog's routing marker (scripts/pipeline_watchdog.py
+# render-marker): the last non-empty line of a pipeline-login comment.
+WATCHDOG_ROUTE_MARKER_RE = re.compile(
+	r"^<!-- ai:pipeline-watchdog-route:v1 item=(?P<item>[1-9][0-9]*) kind=(?P<kind>[1-7]) "
+	r"reason=(?P<reason>[a-z0-9_]{1,60}) fp=(?P<fp>[0-9a-f]{12})(?: head=(?P<head>[0-9a-f]{40}))? -->$"
+)
 
 VERDICTS = (
 	"retry_budget",
@@ -216,7 +243,11 @@ TERMINAL_VERDICT = "close"
 # (issue #8671): pull request <pr>'s current head passes check <check>, read
 # from the check-triage gate (scripts/check_triage_resolution.py). Its ref is
 # <pr>@<percent-encoded check name>, because check names often hold spaces.
-HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green")
+# workflow_run (issue #11231): a run of workflow file <file> on branch <branch>
+# in this repository completes, and that run started after the hold marker
+# comment's `created_at` (no marker field, so old markers parse unchanged).
+# Its ref is <file>@<branch>.
+HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green", "workflow_run")
 HOLD_STATES = ("done", "expired")
 MAX_HOLDS_PER_ITEM = 3
 # The deterministic conditions under which `decide` makes an item terminal;
@@ -313,11 +344,17 @@ AUTOMATION_PATH_REJECTION_RE = re.compile(
 )
 HOLD_MARKER_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) hold=(?P<kind>[a-z_]+) "
-	r"ref=(?P<ref>[A-Za-z0-9_./@%-]{1,120})(?: (?P<state>done|expired))? -->$"
+	r"ref=(?P<ref>[A-Za-z0-9_./@%-]{1,120})(?: (?P<delivers>delivers=true))?(?: (?P<state>done|expired))? -->$"
 )
+# Issue #10881: the only hold kind whose marker may carry ` delivers=true`
+# (the pull request delivers the item, so a met hold closes it as completed).
+DELIVERS_HOLD_KINDS = ("pr_on_branch",)
 # A branch name a hold may name: no option-like start, no `..`, `//`, `@{`,
 # trailing `/` or `.`, or `.lock` suffix, as `git check-ref-format` refuses.
 HOLD_BRANCH_RE = re.compile(r"^(?![-./])(?!.*\.\.)(?!.*//)(?!.*\.lock$)[A-Za-z0-9._/-]{1,100}(?<![./])$")
+# A workflow file a workflow_run hold may name (#11231): a bare file name under
+# .github/workflows/ (no `/`, `@` or `..`), ending in .yml or .yaml.
+HOLD_WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}\.ya?ml$")
 OPERATOR_HANDOFF_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) reason=operator_handoff run=(?P<run>[0-9]+) -->$"
 )
@@ -526,7 +563,7 @@ def fingerprint(stop: str, evidence: object) -> str:
 	return hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:12]
 
 
-def stop_for_labels(labels: object, project_failed: bool) -> str:
+def stop_for_labels(labels: object, project_failed: bool, watchdog_stall: bool = False) -> str:
 	if project_failed:
 		return PROJECT_FAILED_STOP
 	if not isinstance(labels, list):
@@ -535,6 +572,9 @@ def stop_for_labels(labels: object, project_failed: bool) -> str:
 	for label in BLOCK_LABELS:
 		if label in names:
 			return label[len("ai:"):]
+	# #10796: only when no block label is present; a real label always wins.
+	if watchdog_stall:
+		return WATCHDOG_STALL_STOP
 	raise UsageError("no block label on this item")
 
 
@@ -620,6 +660,18 @@ def hold_ref(wait_for: object, item: int | None = None) -> tuple[str, str]:
 		if len(ref) > 120:
 			raise UsageError("wait_for pr_check_green check name is too long for a hold marker")
 		return kind, ref
+	if kind == "workflow_run":
+		workflow, branch = wait_for.get("workflow"), wait_for.get("branch")
+		if not isinstance(workflow, str) or not HOLD_WORKFLOW_FILE_RE.match(workflow) or ".." in workflow:
+			raise UsageError("wait_for workflow_run needs 'workflow': a bare workflow file name ending in .yml or .yaml")
+		# Also refuse a path component git refuses (`/.` start, `.lock` end); only
+		# here, so the other kinds keep accepting what they accept today.
+		if not isinstance(branch, str) or not HOLD_BRANCH_RE.match(branch) or "/." in branch or ".lock/" in branch:
+			raise UsageError("wait_for workflow_run needs 'branch': a plain branch name")
+		ref = f"{workflow}@{branch}"
+		if len(ref) > 120:
+			raise UsageError("wait_for workflow_run ref is too long for a hold marker")
+		return kind, ref
 	name = wait_for.get("placeholder")
 	if not isinstance(name, str) or not ENV_NAME_RE.match(name) or not name.endswith(OPERATOR_PLACEHOLDER_SUFFIX):
 		raise UsageError(f"wait_for placeholder_retired needs 'placeholder': a name ending in {OPERATOR_PLACEHOLDER_SUFFIX}")
@@ -642,17 +694,27 @@ def wait_for_from_ref(kind: str, ref: str) -> dict:
 		if not sep or not pr.isdigit() or not check:
 			raise UsageError(f"hold ref {ref!r} is not <pr>@<check>")
 		return {"kind": kind, "pr": int(pr), "check": unquote(check)}
+	if kind == "workflow_run":
+		workflow, sep, branch = ref.partition("@")
+		if not sep or not workflow or not branch:
+			raise UsageError(f"hold ref {ref!r} is not <file>@<branch>")
+		return {"kind": kind, "workflow": workflow, "branch": branch}
 	return {"kind": kind, "placeholder": ref}
 
 
-def hold_marker(item: int, kind: str, ref: str, state: str = "") -> str:
+def hold_marker(item: int, kind: str, ref: str, state: str = "", delivers: bool = False) -> str:
 	if kind not in HOLD_KINDS:
 		raise UsageError(f"unknown hold kind {kind!r}")
+	if delivers and kind not in DELIVERS_HOLD_KINDS:
+		raise UsageError("delivers is only for pr_on_branch")
 	if hold_ref(wait_for_from_ref(kind, ref), item) != (kind, ref):
 		raise UsageError(f"hold ref {ref!r} is not a canonical {kind} reference")
 	if state and state not in HOLD_STATES:
 		raise UsageError(f"hold state must be one of {list(HOLD_STATES)}")
-	line = f"<!-- ai:unblock-wait:v1 item={item} hold={kind} ref={ref}{' ' + state if state else ''} -->"
+	line = (
+		f"<!-- ai:unblock-wait:v1 item={item} hold={kind} ref={ref}"
+		f"{' delivers=true' if delivers else ''}{' ' + state if state else ''} -->"
+	)
 	match = HOLD_MARKER_RE.match(line)
 	if not match or match.group("kind") != kind:
 		raise UsageError(f"hold ref {ref!r} is not a valid {kind} reference")
@@ -679,6 +741,7 @@ def parse_holds(comments: object, trusted_login: str, item: int) -> list[dict]:
 			"ref": match.group("ref"),
 			"state": match.group("state") or "open",
 			"created_at": comment.get("created_at") or "",
+			"delivers": bool(match.group("delivers")),
 		})
 	return holds
 
@@ -1347,6 +1410,11 @@ def decide(
 	# A hold is not a round, so it is bounded by its own count instead.
 	holds = [hold for hold in (holds or []) if isinstance(hold, dict)]
 	holds_met = sorted({f"{hold.get('kind')}:{hold.get('ref')}" for hold in holds if hold.get("state") == "done"})
+	# Issue #10881: the met holds that carried ` delivers=true`; a delivers wait
+	# may reuse a condition an ordinary hold met, never one a delivers hold met.
+	holds_met_delivers = sorted({
+		f"{hold.get('kind')}:{hold.get('ref')}" for hold in holds if hold.get("state") == "done" and hold.get("delivers") is True
+	})
 	if audit_reset_at is not None:
 		holds = [hold for hold in holds if not _created_at_or_before(hold, audit_reset_at)]
 	if not wait_enabled or len(holds) >= MAX_HOLDS_PER_ITEM:
@@ -1387,7 +1455,7 @@ def decide(
 		terminal_reason = "menu_exhausted"
 	elif invalid_verdicts_in_row >= INVALID_VERDICT_PARK_AFTER:
 		terminal_reason = "invalid_verdicts"
-	return {
+	result = {
 		"item": item,
 		"kind": kind,
 		"stop": stop,
@@ -1417,6 +1485,11 @@ def decide(
 			{name for name in (recorded_operator_step_placeholders or []) if isinstance(name, str)}
 		),
 	}
+	# Issue #10881: only present once a delivers hold was met, so every other
+	# decision (and the judge context built from it) stays byte-identical.
+	if holds_met_delivers:
+		result["holds_met_delivers"] = holds_met_delivers
+	return result
 
 
 def _strip_comment_delimiters(text: str) -> str:
@@ -1446,6 +1519,103 @@ def _clean_text(value: object, field: str, required: bool) -> str:
 	if required and not text:
 		raise UsageError(f"verdict field {field!r} must not be empty")
 	return text[:MAX_TEXT]
+
+
+def _clean_text_word_cut(value: str) -> str:
+	"""`_clean_text` for a descope's follow-up text (#10772): cut at MAX_TEXT on a word boundary.
+
+	The cut falls on the last space within the cap when there is one, so an
+	issue reference such as `#10585` is never split into `#1058`; a single
+	token longer than the cap is still hard-cut.
+	"""
+	text = " ".join(_strip_comment_delimiters(value).split())
+	if len(text) <= MAX_TEXT:
+		return text
+	window = text[: MAX_TEXT + 1]
+	if " " not in window:
+		return text[:MAX_TEXT]
+	return window.rsplit(" ", 1)[0]
+
+
+# Issue references kept by `_clean_dropped_scope`, as whole tokens: an issue
+# URL, `owner/repo#N` or `#N`, so a cross-repository reference is never
+# re-emitted as a bare local `#N` (#10772 review). A `#N` that is the label of
+# a Markdown link (`[#42](https://github.com/acme/other/issues/42)`) is not a
+# reference of its own: the link destination names the issue.
+_DROPPED_SCOPE_REF_RE = re.compile(
+	r"https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+(?![0-9A-Za-z_])|(?:[\w.-]+/[\w.-]+)?#[0-9]+(?![0-9A-Za-z_]|\]\()"
+)
+
+
+def _trim_cut_reference(head: str, rest: str) -> str:
+	"""Drop the digits of a reference a plain slice cut in two (`#10585` -> `#105`), so it is not read as another issue."""
+	if rest[:1].isalnum() or rest[:1] == "_":
+		# \Z, not $: `$` also matches before a trailing newline, which would
+		# trim a complete reference such as "#105\n".
+		return re.sub(r"(#|/issues/)[0-9]+\Z", r"\1", head)
+	return head
+
+
+def _clean_dropped_scope(value: str) -> str:
+	"""`_clean_text_word_cut` for `dropped_scope` that keeps every issue reference (#10772 review).
+
+	The follow-up exists to name the dropped child issues, so when the word cut
+	at MAX_TEXT would lose a reference (`#N`, `owner/repo#N` or an issue URL),
+	the text is cut at half the cap instead and the lost references follow as
+	`(also: #a #b)`, whole references only, within MAX_TEXT.
+	"""
+	# Bound the model-supplied input before the reference scans (#10772
+	# review): the cut keeps at most MAX_TEXT characters anyway.
+	value = _trim_cut_reference(value[: MAX_TEXT * 8], value[MAX_TEXT * 8 :])
+	cut = _clean_text_word_cut(value)
+	text = " ".join(_strip_comment_delimiters(value).split())
+	kept = set(_DROPPED_SCOPE_REF_RE.findall(cut))
+	if cut == text or all(ref in kept for ref in _DROPPED_SCOPE_REF_RE.findall(text)):
+		return cut
+	# Here the text is longer than MAX_TEXT, so it is longer than half the cap.
+	window = text[: MAX_TEXT // 2 + 1]
+	head = window.rsplit(" ", 1)[0] if " " in window else _trim_cut_reference(text[: MAX_TEXT // 2], text[MAX_TEXT // 2 :])
+	head_refs = set(_DROPPED_SCOPE_REF_RE.findall(head))
+	refs: list[str] = []
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(text)):
+		if ref in head_refs:
+			continue
+		if len(head) + len(" (also: )") + len(" ".join(refs + [ref])) > MAX_TEXT:
+			break
+		refs.append(ref)
+	return f"{head} (also: {' '.join(refs)})" if refs else cut
+
+
+DROPPED_SCOPE_REFS_ONLY_PREFIX = "Dropped child issues (description withheld by the sandbox check):"
+
+
+def _dropped_scope_refs_only(value: str) -> str:
+	"""Fixed text naming only the issue references of `value`, within MAX_TEXT, else "" (#10772 review).
+
+	Used when the description matches a sandbox pattern: the references are
+	what the follow-up needs to trace the dropped work. The result is checked
+	again and is "" when it still matches or names no reference.
+	"""
+	refs: list[str] = []
+	bounded = _trim_cut_reference(value[: MAX_TEXT * 8], value[MAX_TEXT * 8 :])
+	for ref in dict.fromkeys(_DROPPED_SCOPE_REF_RE.findall(bounded)):
+		# A reference whose own text matches a sandbox pattern (for example
+		# `yarnpkg/yarn#9`) is left out alone, so it cannot drop the others.
+		try:
+			_check_sandbox_instructions(f"{DROPPED_SCOPE_REFS_ONLY_PREFIX} {ref}")
+		except UsageError:
+			continue
+		if len(DROPPED_SCOPE_REFS_ONLY_PREFIX) + len(" ".join(refs + [ref])) + 1 > MAX_TEXT:
+			break
+		refs.append(ref)
+	if not refs:
+		return ""
+	text = f"{DROPPED_SCOPE_REFS_ONLY_PREFIX} {' '.join(refs)}"
+	try:
+		_check_sandbox_instructions(text)
+	except UsageError:
+		return ""
+	return text
 
 
 def _clean_path(value: object) -> str:
@@ -1574,6 +1744,11 @@ def validate(
 		cap_reason = pr_head.get("reason")
 		cap_reason = cap_reason if isinstance(cap_reason, str) and FAILURE_CAP_REASON_RE.match(cap_reason) else "unknown"
 		raise UsageError(f"head_capped_non_retryable:{cap_reason}")
+	# Issue #11213: optional strict boolean; never inferred from instruction text.
+	# A present JSON null is refused too; only a missing key means "absent".
+	no_code_change_value = verdict.get("no_code_change")
+	if "no_code_change" in verdict and type(no_code_change_value) is not bool:
+		raise UsageError("no_code_change must be true or false")
 	# Independent of `allowed`: a hand-built or tampered decision that lists
 	# `close` without a deterministic terminal condition is refused (#6557).
 	if name == TERMINAL_VERDICT and (
@@ -1597,6 +1772,17 @@ def validate(
 		normalised["terminal_reason"] = str(decision["terminal_reason"])
 	if name in ("retry_budget", "descope", "reissue", "accept_with_followup"):
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+	# Issue #10772: a project descope names the scope it drops so the actions
+	# planner can file a follow-up. Optional and fail open: a missing, empty or
+	# non-string value is ignored and never refuses the verdict.
+	# Both feed the follow-up issue body, so they are cut on a word boundary
+	# rather than by `_clean_text`'s plain slice, which could split a reference.
+	if name == "descope":
+		normalised["reason"] = _clean_text_word_cut(verdict["reason"])
+	if name == "descope" and isinstance(verdict.get("dropped_scope"), str):
+		dropped_scope = _clean_dropped_scope(verdict["dropped_scope"])
+		if dropped_scope:
+			normalised["dropped_scope"] = dropped_scope
 	if name == "auto_answer":
 		normalised["answer"] = _clean_text(verdict.get("answer"), "answer", True)
 	if name == "override_guard":
@@ -1659,13 +1845,42 @@ def validate(
 				f"wait placeholder_retired needs an operator step that sets a repository variable or secret named {ref}; "
 				"pick another verdict"
 			)
-		if f"{hold_kind}:{ref}" in (decision.get("holds_met") or []):
+		# Issue #10881: optional; a verdict without it gives today's output.
+		# Read before the met-condition check: a delivers hold closes the item
+		# instead of resuming it, so a condition an ordinary hold already met
+		# (the item resumed and blocked again) may still carry it once.
+		hold_delivers = verdict["wait_for"].get("delivers")
+		if hold_delivers is not None and not isinstance(hold_delivers, bool):
+			raise UsageError("wait_for delivers must be true or false")
+		if hold_delivers is True and hold_kind not in DELIVERS_HOLD_KINDS:
+			raise UsageError("delivers is only for pr_on_branch")
+		condition = f"{hold_kind}:{ref}"
+		# Issue #11231: a workflow_run hold is bounded by its own comment's
+		# created_at, so a repeat wait on the same <file>@<branch> waits for a
+		# later run; MAX_HOLDS_PER_ITEM still bounds the repeats.
+		if hold_kind != "workflow_run" and condition in (decision.get("holds_met") or []) and (
+			hold_delivers is not True or condition in (decision.get("holds_met_delivers") or [])
+		):
 			raise UsageError(f"wait condition {hold_kind}:{ref} was already met on this item; pick another verdict")
 		if type(decision.get("item")) is int:
 			hold_marker(decision["item"], hold_kind, ref)
 		normalised["hold_kind"] = hold_kind
 		normalised["hold_ref"] = ref
-	if name == "operator_step":
+		if hold_delivers is True:
+			normalised["hold_delivers"] = True
+	if name == "operator_step" and no_code_change_value is True and verdict.get("placeholder") in (None, ""):
+		# Issue #11213: the operator step needs no repository file change, so
+		# there is no code path to gate and no placeholder; the planner records
+		# only the operator handoff and files no fix-up. A person is paged, so
+		# operator_instructions are required.
+		normalised["placeholder"] = ""
+		normalised["operator_instructions"] = _clean_text(
+			verdict.get("operator_instructions"), "operator_instructions", True
+		)
+		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+		normalised["operator_step_kind"] = operator_step_kind("", normalised["operator_instructions"])
+		normalised["no_code_change"] = True
+	elif name == "operator_step":
 		flag = verdict.get("placeholder")
 		if not isinstance(flag, str) or not ENV_NAME_RE.match(flag):
 			raise UsageError("operator_step needs 'placeholder': an upper-case flag or env var name")
@@ -1686,6 +1901,8 @@ def validate(
 		)
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
 		normalised["operator_step_kind"] = operator_step_kind(flag, normalised["operator_instructions"])
+		if no_code_change_value is True:
+			normalised["no_code_change"] = True
 	if name in TARGET_REPO_VERDICTS:
 		target_repo = verdict.get("target_repo")
 		if target_repo is None or target_repo == "":
@@ -1697,6 +1914,21 @@ def validate(
 	# written for a person and `answer` is a reply, neither runs in the sandbox.
 	if sandbox_check and name in SANDBOX_CHECKED_VERDICTS:
 		_check_sandbox_instructions(normalised.get("instructions", ""))
+		# #10772 review: a descope's dropped_scope becomes the follow-up issue's
+		# specification, so it gets the same check as accept_with_followup's
+		# instructions. The field is optional and fail open: a match never
+		# refuses an otherwise valid descope (also when
+		# UNBLOCK_DESCOPE_FOLLOWUP_ENABLED is off). The description is
+		# replaced by a fixed text that keeps only its child issue references,
+		# so the follow-up is still filed; only without any reference is the
+		# field dropped (the planner then logs dropped_scope_missing).
+		if normalised.get("dropped_scope"):
+			try:
+				_check_sandbox_instructions(normalised["dropped_scope"])
+			except UsageError:
+				normalised["dropped_scope"] = _dropped_scope_refs_only(normalised["dropped_scope"])
+				if not normalised["dropped_scope"]:
+					normalised.pop("dropped_scope", None)
 	# Issue #10754: a PR item's retry_budget is a review dispatch, so its
 	# instructions must not need the review editor to write an excluded path.
 	if sandbox_check and name == "retry_budget" and isinstance(pr_head, dict):
@@ -1726,6 +1958,7 @@ def build_parser() -> argparse.ArgumentParser:
 	stop_cmd = sub.add_parser("stop")
 	stop_cmd.add_argument("--labels-json", default="[]")
 	stop_cmd.add_argument("--project-failed", action="store_true")
+	stop_cmd.add_argument("--watchdog-stall", action="store_true")
 	fp_cmd = sub.add_parser("fingerprint")
 	fp_cmd.add_argument("--stop", required=True)
 	fp_cmd.add_argument("--evidence-file", required=True)
@@ -1792,6 +2025,7 @@ def build_parser() -> argparse.ArgumentParser:
 	hold_cmd.add_argument("--kind", required=True)
 	hold_cmd.add_argument("--ref", required=True)
 	hold_cmd.add_argument("--state", default="")
+	hold_cmd.add_argument("--delivers", action="store_true", help="the pull request delivers the item (pr_on_branch only, #10881)")
 	return parser
 
 
@@ -1804,7 +2038,7 @@ def run(argv: list[str] | None = None) -> dict:
 			labels = json.loads(args.labels_json)
 		except ValueError as exc:
 			raise UsageError(f"--labels-json is not JSON: {exc}") from exc
-		return {"stop": stop_for_labels(labels, args.project_failed)}
+		return {"stop": stop_for_labels(labels, args.project_failed, args.watchdog_stall)}
 	if args.command == "fingerprint":
 		evidence = _read_json(args.evidence_file, "--evidence-file")
 		return {"stop": args.stop, "fingerprint": fingerprint(args.stop, evidence)}
@@ -1881,7 +2115,7 @@ def run(argv: list[str] | None = None) -> dict:
 		)
 	item = _check_item(args.item)
 	if args.command == "hold-marker":
-		return {"marker": hold_marker(item, args.kind, args.ref, args.state)}
+		return {"marker": hold_marker(item, args.kind, args.ref, args.state, args.delivers)}
 	return {
 		"marker": marker(
 			item, _check_stop(args.stop), _check_fingerprint(args.fingerprint), args.verdict, args.round, args.override
