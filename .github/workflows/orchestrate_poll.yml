@@ -1970,6 +1970,9 @@ jobs:
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           COMPREHENSIVE_VERIFICATION_RETRY_MAX: ${{ vars.COMPREHENSIVE_VERIFICATION_RETRY_MAX || '24' }}
           PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED: ${{ vars.PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED || 'true' }}
+          # Promote-cycle P2 (Refs #11258): early end of a pinned cycle whose
+          # promote-cycle-frozen tag was released.
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
           # Release-blocker heal reports from the promote cycle (Refs #8291).
           RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
           RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
@@ -2335,6 +2338,9 @@ jobs:
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           COMPREHENSIVE_VERIFICATION_RETRY_MAX: ${{ vars.COMPREHENSIVE_VERIFICATION_RETRY_MAX || '24' }}
           PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED: ${{ vars.PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED || 'true' }}
+          # Promote-cycle P2 (Refs #11258): early end of a pinned cycle whose
+          # promote-cycle-frozen tag was released.
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
           # Release-blocker heal reports from the promote cycle (Refs #8291).
           RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
           RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
@@ -2742,6 +2748,12 @@ jobs:
       # Issue #10886: it also retries a cycle skipped base_not_ancestor on
       # heads/<stable> once stable is an ancestor of main again (reason=
       # forward_merge_landed, same cap; +1 compare read for that candidate).
+      # Promote-cycle P2 (Refs #11258, PROMOTE_CYCLE_EVENT_START_ENABLED): it
+      # also starts the next cycle once its blocker clears: reason=cycle_ended
+      # after a cycle_in_flight skip or a dispatched cycle (10+ minutes old)
+      # when no ai:comprehensive-test-pending issue is open (+1 issues read),
+      # and reason=gate_failed_main_moved after a failed smoke gate once main
+      # has a code change (+1 compare read); same cap and runner-wait check.
       - name: Retry a promote cycle skipped for a long runner wait
         if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
@@ -2752,6 +2764,7 @@ jobs:
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}
           PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |

@@ -3546,6 +3546,14 @@ esac
 # that is not a whole number uses 3.
 PROMOTE_CYCLE_INFRA_CRASH_LIMIT="${PROMOTE_CYCLE_INFRA_CRASH_LIMIT:-3}"
 PROMOTE_CYCLE_INFRA_CRASH_MARKER="<!-- promote-cycle-infra-crash-escape -->"
+# Promote-cycle P2 (Refs #11258, promote_cycle_pin_released_early): early end
+# of a pinned cycle whose promote-cycle-frozen tag was released. The marker
+# keeps the comment to one; the tag result is read at most once per process
+# ("" = unread, ok, failed) and shared by every labelled issue.
+PROMOTE_CYCLE_EVENT_START_ENABLED="${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"
+PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER="<!-- promote-cycle-pin-released-early -->"
+_PROMOTE_CYCLE_EVENT_START_TAG_STATE=""
+_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
 # Bot logins whose non-code commits may land on main during a cycle without
 # deferring the promotion (comma-separated). Since #7662 this no longer affects
 # the decision: comprehensive_untested_commits_json exempts every single-parent
@@ -18608,6 +18616,146 @@ comprehensive_release_cycle_freeze() {
   fi
   rm -f "${err_file}"
   echo "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=${TRACKING_NUM} tag=${outcome}"
+  return 0
+}
+
+# promote_cycle_pin_released_early_marker_present <comments_json>
+# (promote-cycle P2) True when a trusted comment (same author rule as
+# promote_cycle_infra_crash_marker_present) carries the early-end marker.
+promote_cycle_pin_released_early_marker_present() {
+  printf '%s' "${1:-[]}" | jq -e --arg trusted "${COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS}" --arg marker "${PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER}" '
+    def trusted: (((.author_association // "") as $a | ($trusted | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index($a)) != null)
+                  or ((.user.login // "") == "github-actions[bot]"));
+    any(.[]?; type == "object" and ((.body // "") | type == "string" and contains($marker)) and trusted)' >/dev/null 2>&1
+}
+
+# promote_cycle_pin_released_early_remove_label (promote-cycle P2)
+# Removes ai:comprehensive-test-pending from the tracking issue (one write) and
+# refreshes TRACKING_LABELS so later stages of this tick see it unlabelled. A
+# failed removal warns; the next tick retries the removal only.
+promote_cycle_pin_released_early_remove_label() {
+  if gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --remove-label "ai:comprehensive-test-pending" >/dev/null 2>&1; then
+    TRACKING_LABELS="$(get_issue_labels_json "${TRACKING_NUM}")"
+    return 0
+  fi
+  echo "::warning::Failed to remove ai:comprehensive-test-pending from tracking issue #${TRACKING_NUM} after its pin was released; the next tick retries."
+  return 1
+}
+
+# promote_cycle_pin_released_early (promote-cycle P2, Refs #11258; Q12 A)
+#
+# Called once per tracking issue per tick, after the crash-count escape. A
+# pinned ai:comprehensive-test-pending cycle whose promote-cycle-frozen tag is
+# gone, or now holds another commit than this cycle's candidate (marker
+# smoke_sha or promote_sha), can never be promoted. Instead of keeping the
+# label (and with it the cycle_in_flight hold) until ready-to-merge, the cycle
+# ends now: state .comprehensive_promotion = deferred/pin_released with
+# detail=ended_early is written first, one "Promotion abandoned" comment with a
+# trusted hidden marker follows, then the label is removed. The project keeps
+# running as a normal project; the next cycle can start (reason=cycle_ended).
+#
+# Only for an active project (not complete, failed, validation-failed) whose
+# callback is not terminal and whose promotion is still `pending` (a decided
+# or in-flight promotion is never touched), with a trusted pinned marker, and
+# not released by the crash-count escape (that path keeps its own outcome).
+# Reads: the tag at most once per process (promote_cycle_frozen_tag_info: ref
+# + tag object for an annotated tag), and only when an issue qualifies. A
+# failed read does nothing this tick. Idempotent across ticks: the state (or
+# the trusted marker) means only the label removal is retried. The tag is
+# never deleted here. PROMOTE_CYCLE_EVENT_START_ENABLED=false turns it off.
+# Logs: COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=<n>
+# outcome=ended_early freeze=<absent|moved> and
+# PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=<disabled|tag_unavailable>.
+_PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED="false"
+promote_cycle_pin_released_early() {
+  has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending" || return 0
+  if ! _is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"; then
+    if [ "${_PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED}" != "true" ]; then
+      _PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED="true"
+      echo "PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=disabled"
+    fi
+    return 0
+  fi
+  case "${PROJECT_STATUS:-}" in
+    ""|null|complete|failed|validation-failed) return 0 ;;
+  esac
+  [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+  # Terminal callback: handled, except the P1 concurrent proving state whose
+  # failure freeze has not been released yet.
+  if jq -e '(.comprehensive_release_callback | type) == "object"
+      and (.comprehensive_release_callback.handled // false) == true
+      and (((.comprehensive_release_callback.mode // "") != "concurrent")
+           or ((.comprehensive_release_callback.failure_freeze_released // false) == true))' "${STATE_FILE}" >/dev/null 2>&1; then
+    return 0
+  fi
+  local pcpe_meta pcpe_smoke pcpe_promote pcpe_status pcpe_detail
+  pcpe_meta="$(comprehensive_cycle_metadata_json "${COMMENTS:-[]}")"
+  [ "$(printf '%s' "${pcpe_meta}" | jq -r 'if .pinned == true and .untrusted_marker != true then "yes" else "no" end' 2>/dev/null || echo no)" = "yes" ] || return 0
+  pcpe_smoke="$(printf '%s' "${pcpe_meta}" | jq -r '.smoke_sha // ""' 2>/dev/null || true)"
+  [[ "${pcpe_smoke}" =~ ^[0-9a-f]{40}$ ]] || return 0
+  pcpe_promote="$(printf '%s' "${pcpe_meta}" | jq -r '.promote_sha // ""' 2>/dev/null || true)"
+  [[ "${pcpe_promote}" =~ ^[0-9a-f]{40}$ ]] || pcpe_promote=""
+  pcpe_status="$(jq -r '.comprehensive_promotion.status // "pending" | tostring' "${STATE_FILE}" 2>/dev/null || echo pending)"
+  pcpe_detail="$(jq -r '.comprehensive_promotion.detail // "" | tostring' "${STATE_FILE}" 2>/dev/null || true)"
+  if [ "${pcpe_status}" = "deferred" ] && [ "${pcpe_detail}" = "ended_early" ]; then
+    # An earlier tick ended this cycle; only the label removal is left.
+    promote_cycle_pin_released_early_remove_label || true
+    return 0
+  fi
+  [ "${pcpe_status}" = "pending" ] || return 0
+  # A pin the crash-count escape released (issue #10711) keeps its own
+  # outcome: the verifying gate defers it with detail=infra_crash_escape.
+  if [ "$(jq -r '.promote_cycle_infra_crash.tripped // false' "${STATE_FILE}" 2>/dev/null || echo false)" = "true" ] \
+    || promote_cycle_infra_crash_marker_present "${COMMENTS:-[]}"; then
+    return 0
+  fi
+
+  if [ -z "${_PROMOTE_CYCLE_EVENT_START_TAG_STATE}" ]; then
+    local pcpe_info="" pcpe_rc=0
+    pcpe_info="$(promote_cycle_frozen_tag_info)" || pcpe_rc=$?
+    if [ "${pcpe_rc}" -ne 0 ]; then
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="failed"
+      _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+    else
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="ok"
+      _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT="${pcpe_info%% *}"
+      [[ "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+    fi
+  fi
+  if [ "${_PROMOTE_CYCLE_EVENT_START_TAG_STATE}" != "ok" ]; then
+    echo "PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=tag_unavailable tracking_issue=${TRACKING_NUM}"
+    return 0
+  fi
+  local pcpe_freeze="absent"
+  if [ -n "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" ]; then
+    # Pin intact: the tag still holds this cycle's candidate. The pin gate
+    # compares promote_sha and the crash-count escape accepts either SHA, so
+    # both count here (never end a cycle whose tag the gate would accept).
+    if [ "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" = "${pcpe_smoke}" ] \
+      || { [ -n "${pcpe_promote}" ] && [ "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" = "${pcpe_promote}" ]; }; then
+      return 0
+    fi
+    pcpe_freeze="moved"
+  fi
+
+  # State first, so a failed comment or label write never repeats the comment.
+  if ! jq --arg promote "${pcpe_promote:-${pcpe_smoke}}" \
+    '.comprehensive_promotion = {status: "deferred", reason: "pin_released", promote_sha: $promote, branch_tip: "", detail: "ended_early"}' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    rm -f "${STATE_FILE}.tmp"
+    echo "::warning::Could not record the early end of pinned cycle #${TRACKING_NUM}; the next tick retries."
+    return 0
+  fi
+  post_state_comment || true
+  # One comment: skip it when a trusted early-end marker exists already.
+  if ! promote_cycle_pin_released_early_marker_present "${COMMENTS:-[]}"; then
+    post_tracking_comment "${PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER}
+## ⏸️ Promotion abandoned
+
+The \`promote-cycle-frozen\` tag no longer holds the pinned candidate \`${pcpe_smoke:0:7}\` (reason \`pin_released\`). Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over. This project continues as a normal project." || true
+  fi
+  promote_cycle_pin_released_early_remove_label || true
+  echo "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=${TRACKING_NUM} outcome=ended_early freeze=${pcpe_freeze}"
   return 0
 }
 
@@ -39454,6 +39602,9 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   # this tracking issue is a pinned ai:comprehensive-test-pending cycle). Runs
   # before any status branch, since several of them end the iteration early.
   promote_cycle_infra_crash_escape || true
+  # Promote-cycle P2 (Refs #11258): end a pinned cycle whose freeze tag was
+  # released (no API call unless a labelled pinned cycle qualifies).
+  promote_cycle_pin_released_early || true
   # Promote-cycle P1 (Refs #11254): an active pinned proving project gets its
   # verifying run dispatched on the next tick (no API call unless due).
   if comprehensive_concurrent_verifying_due "${PROJECT_STATUS}" "${TRACKING_LABELS}" "${COMMENTS:-[]}"; then
