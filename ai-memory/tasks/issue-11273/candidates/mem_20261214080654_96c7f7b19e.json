@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\n\nRATIONALE:\nQ1: Change 1 is already on `main`. `agents.d/ipa-2026-12-12-judge-resume-sync-counter.md` (#11212) shows that `judge_resume_reset_integration_sync_counter` already zeroes the four counters this issue lists, plus `integration_conflict_episode_base_sha`, under a once-per-round guard that fails closed. That guard is the mitigation this issue's own Risks section asks for (no return of the project-1479 loop). Rewriting it (C) would undo that guard and break #11212's tests. Dropping the work (A) would lose the `integration_conflicts: cleared` line in `RESUME_SUMMARY`, which the issue asks for. So keep the helper exactly as it is. Add that summary line only when the helper's outcome is `reset`, never for `refused_same_round`, `refused_ambiguous` or `no_counter`, and add a test for each case. The change-2 resume path keeps posting `/judge_resume --reset-recovery`, which already reaches the helper.\nQ2: `scripts/unblock_judge.sh` (marker regex near line 470, `unblock_hold_condition` near lines 942\u20131017) and `HOLD_KINDS` in `scripts/unblock_ledger.py` (line 232) already handle a hold kind spread across several files, as the `workflow_run` kind added in #11231 shows. Both files are in the plan grant. `pr_check_green` (B) tracks checks rather than conflicts, so it can be met while the PR still conflicts. C does not give the automatic resume the issue asks for. So add a `pr_mergeable` kind whose ref is the integration PR number:\n- The condition makes one `gh api repos/<repo>/pulls/<n>` read, which the `pr_on_branch` branch already makes for its PR.\n  - **met:** the PR is merged, or it is open with `mergeable == true` and `mergeable_state != \"dirty\"`. Use the conflict signal, not `mergeable_state == \"clean\"`, because failing checks are not a merge conflict.\n  - **unknown (keep waiting):** `mergeable` is null while GitHub computes it, or a read error.\n  - **impossible:** the PR is closed without merging.\n- When the hold is met, the judge posts `/judge_resume --reset-recovery`.\n- If the item has no open integration PR to name, park it in the needs-human digest with the conflicting files and the exact merge command (C's text). Never emit a placeholder variable.\n- Tests must show that the lifetime-cap `project-failed` path never yields an `operator_step` with an `_UNSET_OPERATOR_STEP` placeholder.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "637c679a680b19327669abe736a17ba69be0e62e7855b19a53dcb9484ea3150e",
+  "lineage": {
+    "issue_number": 11273,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49239890409",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49239890409",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11273"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261214080654_96c7f7b19e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11273,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49239890409"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11273",
+  "timestamps": {
+    "created_at": "2026-12-14T08:06:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
