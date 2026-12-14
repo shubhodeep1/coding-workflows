@@ -68,11 +68,12 @@ def _require_jq() -> None:
 
 
 def _wait(check_runs: str, *, opt_in: bool = True, protection: str = "",
-		env: dict[str, str] | None = None) -> tuple[int, str, str, list[str]]:
+		env: dict[str, str] | None = None, workflow_runs: str = '{"workflow_runs":[]}') -> tuple[int, str, str, list[str]]:
 	"""One zero-minute wait; returns (rc, outcome, output, call log)."""
 	_require_jq()
 	tmp = Path(tempfile.mkdtemp(prefix="pr_optional_failing_"))
 	(tmp / "check_runs.json").write_text(check_runs, encoding="utf-8")
+	(tmp / "workflow_runs.json").write_text(workflow_runs, encoding="utf-8")
 	call_log = tmp / "calls.log"
 	prefix = "PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true " if opt_in else ""
 	script = f"""
@@ -82,7 +83,7 @@ _fixture() {{
   case "$*" in
     *"/protection"*) [ -n "${{PROTECTION_JSON}}" ] || return 1; printf '%s' "${{PROTECTION_JSON}}" ;;
     *"/check-runs"*) cat "${{SEQ_DIR}}/check_runs.json" ;;
-    *"/actions/runs?head_sha="*) printf '%s' '{{"workflow_runs":[]}}' ;;
+    *"/actions/runs?head_sha="*) cat "${{SEQ_DIR}}/workflow_runs.json" ;;
     *"/statuses"*) printf '%s' '[]' ;;
     user) printf '%s' '{{"login":"workflow-bot"}}' ;;
     *) printf '%s' '{{}}' ;;
@@ -182,6 +183,32 @@ class OptedInDefaultSource(unittest.TestCase):
 				started_at="2026-12-14T09:30:00Z"),
 		))
 		self.assertEqual((rc, outcome), (0, "ok"), out)
+
+	def test_newer_success_in_a_later_bound_ci_run_supersedes_a_failure(self) -> None:
+		# #9839 shape: CI run 999 failed `tests (1)`, CI run 1000 on the same
+		# head passed it; both are bound CI runs, so the failure is superseded.
+		run_1000 = "https://github.com/owner/repo/actions/runs/1000/job/3"
+		rc, outcome, out, _ = _wait(_listing(
+			_run(1, "CI", "completed", "success", url=run_1000),
+			_run(2, "lint", "completed", "success", url=run_1000, started_at="2026-12-14T09:30:00Z"),
+			_run(3, "tests (1)", "completed", "failure"),
+			_run(9, "tests (1)", "completed", "success", url=run_1000, started_at="2026-12-14T09:30:00Z"),
+		), env={"AUTO_MERGE_REQUIRED_CI_CHECK": "lint"}, workflow_runs=json.dumps({"workflow_runs": [
+			{"name": "CI", "status": "completed", "conclusion": "failure", "id": 999},
+			{"name": "CI", "status": "completed", "conclusion": "success", "id": 1000},
+		]}))
+		self.assertEqual((rc, outcome), (0, "ok"), out)
+
+	def test_running_rerun_does_not_hide_a_failure(self) -> None:
+		# The pending re-run keeps the wait from returning ok (and the scan
+		# never lets a running run supersede the older failure either).
+		rc, outcome, out, _ = _wait(_listing(
+			*GREEN_REQUIRED,
+			_run(3, "ruff-exception-gate", "completed", "failure"),
+			_run(9, "ruff-exception-gate", "in_progress", None, started_at="2026-12-14T09:30:00Z"),
+		))
+		self.assertEqual(rc, 1, out)
+		self.assertNotEqual(outcome, "ok", out)
 
 	def test_newer_failure_of_the_same_name_still_blocks(self) -> None:
 		rc, outcome, out, _ = _wait(_listing(

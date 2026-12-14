@@ -79,7 +79,9 @@
 #                            source is `default`: the number of check names
 #                            with a check-run on the head that completed with
 #                            failure, timed_out or action_required and has no
-#                            newer same-name run in the same Actions run, or
+#                            newer completed same-name run in the same Actions
+#                            run (or newer successful one when both are bound
+#                            CI runs, as in _bound_rerun_succeeded), or
 #                            completed cancelled and is the newest of its name
 #                            (self run, the #9212 gate drop and names starting
 #                            with the literal `review / ` left out), and the
@@ -892,13 +894,17 @@ _pr_checks_completed()
 	# a cancelled run counts only while it is the newest run of its name; a
 	# failure, timed_out or action_required run is superseded only by a newer
 	# same-name run of the same Actions run (a re-run attempt; runs without
-	# an Actions run id in details_url compare by name), so a newer same-name
-	# success from another workflow cannot hide it.
+	# an Actions run id in details_url compare by name) or, as in
+	# _bound_rerun_succeeded (#9839), by a newer successful run of the same
+	# name when both are bound CI runs (PR_CHECKS_CI_RUN_IDS), so a newer
+	# same-name success from another workflow cannot hide it. Only a completed
+	# newer run supersedes; a queued or running one keeps the failure counted.
 	if [ "${PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-false}" = "true" ] && [ "${required_names_source}" = "default" ]; then
 		local optional_failed_line="" optional_failed_count="" optional_failed_name=""
-		optional_failed_line="$(printf '%s' "${check_runs_json}" | jq -r --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" '
+		optional_failed_line="$(printf '%s' "${check_runs_json}" | jq -r --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" '
 			def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
 			def _opt_run_id: [(.details_url // "") | capture("/actions/runs/(?<id>[0-9]+)(/|$)") | .id] | first;
+			def _opt_bound_ci_run: ($bound != "__unbound__") and (_opt_run_id as $rid | ($rid != null) and (($bound | split(",") | index($rid)) != null));
 			(
 				if (type == "array") then [.[]? | select(type == "object") | (.check_runs // [])[]]
 				elif (type == "object" and (.check_runs | type == "array")) then .check_runs
@@ -915,11 +921,13 @@ _pr_checks_completed()
 				| [$scan[]
 					| . as $r
 					| ($r | _opt_run_id) as $rrid
+					| ($r | _opt_bound_ci_run) as $rbound
 					| ($r.conclusion // "") as $rconc
 					| select(.status == "completed" and ($rconc as $c | ["failure", "timed_out", "cancelled", "action_required"] | index($c)))
 					| select(([$scan[]
 						| select(((.name // "") | tostring) == (($r.name // "") | tostring))
-						| select(($rconc == "cancelled") or (_opt_run_id == $rrid))
+						| select(.status == "completed")
+						| select(($rconc == "cancelled") or (_opt_run_id == $rrid) or ($rbound and _opt_bound_ci_run and .conclusion == "success"))
 						| select([(.id // 0), (.started_at // "")] > [($r.id // 0), ($r.started_at // "")])
 					] | length) == 0)
 					| (.name // "") | tostring | gsub("[^A-Za-z0-9._/()-]"; "_") | .[0:100]
@@ -1467,8 +1475,9 @@ _merge_lease_release_hold_holder()
 #       ORCH_FINAL_MERGE_REQUIRED_CHECKS unset), a wait that would return
 #       ok instead returns 1 with outcome=blocked when another check name on
 #       the head has a run that completed with failure, timed_out or
-#       action_required (not superseded by a newer re-run in the same
-#       Actions run) or a newest run that completed cancelled, logging
+#       action_required (not superseded by a newer completed re-run in the
+#       same Actions run, or a newer bound CI run's success) or a newest run
+#       that completed cancelled, logging
 #       `... outcome=blocked
 #       waited_s=<n> pending=0 reason=failing_check check=<name>
 #       ci_check=<name> ci_state=<state>`. Every other caller is unchanged.
@@ -2466,7 +2475,8 @@ _pr_wait_for_required_checks()
 				fi
 				# Issue #11281: the opted-in caller (review auto-merge) on a base
 				# whose required set is the built-in default withholds the merge
-				# when another check's newest run on the head failed; GitHub
+				# when another check on the head has a failed run that the scan
+				# in _pr_checks_completed does not treat as superseded; GitHub
 				# would merge such a head at once. Checked after every wait step
 				# above, so pending runs keep their wait.
 				if [ "${PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-false}" = "true" ] \
