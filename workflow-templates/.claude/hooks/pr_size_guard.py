@@ -44,7 +44,8 @@ Decision:
 A PR the guard cannot measure (another repository than the local origin, a
 head or base ref it cannot resolve, a directory change it cannot follow, a
 request body or GraphQL query it cannot read, a mutation whose head and base
-are not literal) is treated as over the limit. When one tool call opens
+are not literal, a PR creation handed to `bash -c`, `eval`, `xargs` or another
+executor that does not pass its words unchanged) is treated as over the limit. When one tool call opens
 several PRs, every over-limit one is named in the same reason.
 
 There is deliberately no session-settable off switch: turning the guard off
@@ -103,6 +104,17 @@ CREATE_PR_TOOL_PATTERN = re.compile(r"(^|__)create_pull_request$")
 _FAST_TRIGGER_RE = re.compile(
 	r"\bpr(?:\s+(?:-R\s*|--repo[=\s]+)\S+)*\s+(?:create|new)\b|/pulls\b|createPullRequest|\bgraphql\b"
 )
+# Narrower than the prefilter: text handed to an executor, an executor heredoc
+# or an unparseable `gh api` call counts as a hidden PR creation only when it
+# names one (`pr create`, the `/pulls` endpoint itself, `createPullRequest`, or
+# a GraphQL query read from a file). A read-only `graphql` call does not.
+_HIDDEN_CREATE_RE = re.compile(
+	r"\bpr(?:\s+(?:-R\s*|--repo[=\s]+)\S+)*\s+(?:create|new)\b|/pulls/?(?=[\s'\"]|$)|createPullRequest"
+	r"|\bgraphql\b[^\n]*?(?:=@|--input)"
+)
+# Executors that pass their remaining words to the command unchanged, so a
+# `gh` word among them is read as a direct call (`timeout 60 gh pr create`).
+_VERBATIM_EXECUTORS = frozenset({"sudo", "doas", "timeout", "nice", "stdbuf"})
 _REPO_FLAGS = ("-R", "--repo")
 _MAX_REQUEST_FILE_BYTES = 1024 * 1024
 _PULLS_ENDPOINT_RE = re.compile(r"^/?(?:https://api\.github\.com/)?repos/([^/\s]+)/([^/\s]+)/pulls/?$")
@@ -111,6 +123,12 @@ _GRAPHQL_FIELD_RES = {
 	"head": re.compile(r"headRefName\s*:\s*\"([^\"]*)\""),
 	"base": re.compile(r"baseRefName\s*:\s*\"([^\"]*)\""),
 	"title": re.compile(r"title\s*:\s*\"([^\"]*)\""),
+}
+# `headRefName: $h`: the value comes from the `-f h=...` field.
+_GRAPHQL_VARIABLE_RES = {
+	"head": re.compile(r"headRefName\s*:\s*\$([A-Za-z_][A-Za-z0-9_]*)"),
+	"base": re.compile(r"baseRefName\s*:\s*\$([A-Za-z_][A-Za-z0-9_]*)"),
+	"title": re.compile(r"title\s*:\s*\$([A-Za-z_][A-Za-z0-9_]*)"),
 }
 _REF_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 _SLUG_PART_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -173,6 +191,7 @@ _ENV_VAR_RES = (
 	re.compile(r"\$\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_]*)"),
 )
 _MAX_ENV_NAMES = 50
+_ENV_DIFF_CONTEXT_LINES = 3
 
 _GIT_TIMEOUT_SECONDS = 5
 _MAX_LISTED_FILES = 20
@@ -403,23 +422,28 @@ def _parse_gh_api(guard, args: list[str], repo_default: str, cwd: str = "") -> P
 		return request
 	if _GRAPHQL_ENDPOINT_RE.match(endpoint):
 		texts = []
+		# The query itself (the `query` field, or an `--input` body): head and
+		# base are read only from it, so another field's text cannot supply them.
+		query_texts = []
 		file_unreadable = False
-		for role, _key, value in parsed["fields"]:
+		for role, key, value in parsed["fields"]:
 			value = str(value)
 			if role == "field" and value.startswith("@"):
 				file_text = _read_request_file(cwd, value[1:])
 				if file_text is None:
 					file_unreadable = True
-				else:
-					texts.append(file_text)
-			else:
-				texts.append(value)
+					continue
+				value = file_text
+			texts.append(value)
+			if key == "query":
+				query_texts.append(value)
 		if input_name is not None:
 			file_text = _read_request_file(cwd, input_name)
 			if file_text is None:
 				file_unreadable = True
 			else:
 				texts.append(file_text)
+				query_texts.append(file_text)
 		text = " ".join(texts)
 		if "createPullRequest" not in text:
 			if file_unreadable:
@@ -429,18 +453,29 @@ def _parse_gh_api(guard, args: list[str], repo_default: str, cwd: str = "") -> P
 					problem="the GraphQL query is read from a file or stdin the guard cannot read",
 				)
 			return None
+		# GitHub uses the literal written in the mutation; a same-named
+		# `-f headRefName=` field the query never reads must not replace it. A
+		# head or base given as a `$variable` is not resolved (unmeasurable), and
+		# several different literals, or a literal plus a variable, conflict.
+		query_text = " ".join(query_texts)
 		found = {}
+		conflicting = False
 		for key, pattern in _GRAPHQL_FIELD_RES.items():
-			hit = pattern.search(text)
-			found[key] = hit.group(1) if hit else ""
+			literals = set(pattern.findall(query_text))
+			variables = set(_GRAPHQL_VARIABLE_RES[key].findall(query_text))
+			if key != "title" and (len(literals) > 1 or (literals and variables)):
+				conflicting = True
+			found[key] = next(iter(literals)) if len(literals) == 1 and not variables else ""
 		request = PrRequest(
 			repo_slug=repo_default,
-			head=fields.get("headRefName", found["head"]),
-			base=fields.get("baseRefName", found["base"]),
-			title=fields.get("title", found["title"]),
+			head=found["head"],
+			base=found["base"],
+			title=found["title"],
 			certain=False,
 		)
-		if not request.head or not request.base:
+		if conflicting:
+			request.problem = "the createPullRequest mutation names more than one head or base branch"
+		elif not request.head or not request.base:
 			request.problem = "the createPullRequest mutation does not name its head and base branches literally"
 		return request
 	return None
@@ -482,13 +517,35 @@ def _split_leading_repo_flags(args: list[str]) -> tuple[list[str], str]:
 	return words + args[index:], repo
 
 
+_HIDDEN_CREATION_PROBLEM = "the command hands a PR creation to another program or shell text the guard cannot read"
+_ROOT_TEXT_NUMBER = 1
+
+
+def _directory_before(cd_events: list[tuple[int, str, int]], seq: int, text_number: int) -> tuple[str, str]:
+	"""Where a call at `seq` in scanned text `text_number` runs: `(directory, problem)`.
+
+	`directory` is "" when no directory change applies. A `cd` in the same text
+	counts only when it comes earlier. Directory changes in other texts are
+	subshells for a call in the top-level text, but for a call inside a command
+	substitution their order is unknown, so that call is unmeasurable.
+	"""
+	if text_number != _ROOT_TEXT_NUMBER and any(cd_text != text_number for _seq, _dir, cd_text in cd_events):
+		return "", "the command changes directory around a command substitution, so the guard cannot tell where the PR is created"
+	earlier = [directory for cd_seq, directory, cd_text in cd_events if cd_text == text_number and cd_seq < seq]
+	if earlier and ("" in earlier or len(set(earlier)) > 1):
+		return "", "the command changes directory in a way the guard cannot follow"
+	return (earlier[0] if earlier else ""), ""
+
+
 def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 	"""Return every PR a Bash command would create.
 
 	A command the guard cannot read with certainty (unbalanced quotes, a PR
-	creation handed to `bash -c`, `eval`, `sudo`, `xargs`, or an executor
-	heredoc) yields one `PrRequest(certain=False)` with default head and base,
-	so a hidden call is still measured.
+	creation handed to `bash -c`, `eval`, `xargs`, or an executor heredoc)
+	adds one `PrRequest` whose `problem` makes it unmeasurable (ask/deny):
+	its head and base are unknown, so measuring the current branch could miss
+	an over-limit PR. `sudo`, `doas`, `timeout`, `nice` and `stdbuf` pass their
+	words unchanged, so a `gh` word behind them is parsed as a direct call.
 	"""
 	if not _FAST_TRIGGER_RE.search(command):
 		return []
@@ -497,25 +554,26 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 	repo_default = _normalize_repo(env_repo) if env_repo else ""
 	requests: list[PrRequest] = []
 	uncertain = False
-	# Directory changes and PR creations in segment order, so a `cd` that runs
-	# after a creation does not move where that creation is measured. Bodies of
-	# `$(...)` are scanned after their parent text, so a `cd` later in the
-	# parent counts as earlier: the conservative direction.
+	# Directory changes and PR creations in segment order, per scanned text, so
+	# a `cd` that runs after a creation does not move where that creation is
+	# measured. Command-substitution bodies are scanned after their parent
+	# text; `_directory_before` treats that unknown order as unmeasurable.
 	segment_seq = 0
-	cd_events: list[tuple[int, str]] = []  # (seq, resolved dir or "" when unreadable)
-	request_seqs: list[int] = []
+	cd_events: list[tuple[int, str, int]] = []  # (seq, resolved dir or "" when unreadable, text number)
+	request_seqs: list[tuple[int, int]] = []  # (seq, text number)
 	try:
 		stripped, heredocs = guard.strip_heredoc_bodies(command)
-	except Exception:  # noqa: BLE001 - unreadable, measured with defaults
-		return [PrRequest(repo_slug=repo_default, certain=False)]
+	except Exception:  # noqa: BLE001 - unreadable, so unmeasurable
+		return [PrRequest(repo_slug=repo_default, certain=False, problem=_HIDDEN_CREATION_PROBLEM)]
 	for prefix, _quoted, body in heredocs:
-		if _FAST_TRIGGER_RE.search(body) and guard._EXECUTOR_BEFORE_HEREDOC_RE.search(prefix):
+		if _HIDDEN_CREATE_RE.search(body) and guard._EXECUTOR_BEFORE_HEREDOC_RE.search(prefix):
 			uncertain = True
 	pending = [stripped]
 	scanned = 0
 	while pending and scanned < _MAX_SCANNED_TEXTS:
 		text = pending.pop(0)
 		scanned += 1
+		text_number = scanned
 		pending.extend(guard.substitution_bodies(text))
 		try:
 			segments = guard.shell_segments(text)
@@ -528,13 +586,23 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 			if index >= len(tokens):
 				continue
 			word = tokens[index]
+			if os.path.basename(word) in _VERBATIM_EXECUTORS:
+				# `timeout 60 gh pr create ...`: read the `gh` call itself, unless
+				# another executor (`xargs`, `bash`) sits between them.
+				for position in range(index + 1, len(tokens)):
+					between = os.path.basename(tokens[position])
+					if guard._is_gh(tokens[position]):
+						index, word = position, tokens[position]
+						break
+					if between in guard._EXECUTOR_COMMANDS and between not in _VERBATIM_EXECUTORS:
+						break
 			if os.path.basename(word) in _DIRECTORY_CHANGE_WORDS:
 				target = tokens[index + 1] if index + 1 < len(tokens) else ""
 				if word == "popd" or not target or target == "-" or any(ch in target for ch in "$`~"):
-					cd_events.append((segment_seq, ""))
+					cd_events.append((segment_seq, "", text_number))
 				else:
 					resolved = os.path.realpath(os.path.join(cwd or os.getcwd(), target))
-					cd_events.append((segment_seq, resolved if os.path.isdir(resolved) else ""))
+					cd_events.append((segment_seq, resolved if os.path.isdir(resolved) else "", text_number))
 				continue
 			segment_repo = repo_default
 			gh_repo = _segment_assignments(tokens, index).get("GH_REPO")
@@ -547,39 +615,41 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 					request = _parse_pr_create(pr_rest[2:], _normalize_repo(flag_repo) if flag_repo else segment_repo)
 					if request is not None:
 						requests.append(request)
-						request_seqs.append(segment_seq)
+						request_seqs.append((segment_seq, text_number))
 				elif rest and rest[0] == "api":
+					# `--input` / `-F query=@file` are read where gh reads them: in
+					# the directory an earlier `cd` moved to.
+					api_dir, _api_problem = _directory_before(cd_events, segment_seq, text_number)
 					try:
-						request = _parse_gh_api(guard, rest[1:], segment_repo, cwd)
+						request = _parse_gh_api(guard, rest[1:], segment_repo, api_dir or cwd)
 					except guard.Unreadable:
-						if _FAST_TRIGGER_RE.search(" ".join(rest)):
+						if _HIDDEN_CREATE_RE.search(" ".join(rest)):
 							uncertain = True
 						continue
 					if request is not None:
 						requests.append(request)
-						request_seqs.append(segment_seq)
+						request_seqs.append((segment_seq, text_number))
 				elif rest and ("$" in rest[0] or "`" in rest[0]):
 					# `gh $SUB ...`: the subcommand word expands.
 					uncertain = True
 				continue
 			executor = os.path.basename(word) in guard._EXECUTOR_COMMANDS or "$" in word or "`" in word
 			# Match the joined words: `pr create` spans two tokens.
-			if executor and _FAST_TRIGGER_RE.search(" ".join(tokens[index + 1 :])):
+			if executor and _HIDDEN_CREATE_RE.search(" ".join(tokens[index + 1 :])):
 				uncertain = True
-	if uncertain and not requests:
-		requests.append(PrRequest(repo_slug=repo_default, certain=False))
-		# A hidden call may run at any point, so every directory change applies.
-		request_seqs.append(segment_seq + 1)
-	elif uncertain:
+	if uncertain:
 		for request in requests:
 			request.certain = False
-	for request, seq in zip(requests, request_seqs):
-		earlier = [directory for cd_seq, directory in cd_events if cd_seq < seq]
-		if earlier and ("" in earlier or len(set(earlier)) > 1):
+		# The hidden call's head, base and repository are unknown: unmeasurable.
+		requests.append(PrRequest(repo_slug=repo_default, certain=False, problem=_HIDDEN_CREATION_PROBLEM))
+		request_seqs.append((segment_seq + 1, _ROOT_TEXT_NUMBER))
+	for request, (seq, text_number) in zip(requests, request_seqs):
+		directory, problem = _directory_before(cd_events, seq, text_number)
+		if problem:
 			if not request.problem:
-				request.problem = "the command changes directory in a way the guard cannot follow"
-		elif earlier:
-			request.cwd = earlier[0]
+				request.problem = problem
+		elif directory:
+			request.cwd = directory
 			request.cwd_from_command = True
 	return requests
 
@@ -646,19 +716,22 @@ def _resolve(cwd: str, ref: str) -> str:
 def _new_env_vars(cwd: str, merge_base: str, diff_text: str) -> list[str]:
 	"""Env var names read in added code that appear nowhere in the base tree.
 
-	Added lines are joined per file, so a call wrapped over several added lines
-	(`os.getenv(\n    "X")`) is still read. Every name is checked against the
-	base tree, in batches of `_MAX_ENV_NAMES` names per `git grep`.
+	Added and context lines (removed lines left out) are joined per hunk, so a
+	call wrapped over several lines (`os.getenv(\n    "X")`) is still read,
+	also when only its argument line changed under an unchanged `os.getenv(`.
+	Names read only from context lines exist in the base tree, so the base-tree
+	check drops them. Every name is checked against the base tree, in batches
+	of `_MAX_ENV_NAMES` names per `git grep`.
 	"""
 	blocks: list[str] = []
 	current: list[str] = []
 	for line in diff_text.splitlines():
-		if line.startswith(("diff --git", "+++")):
+		if line.startswith(("diff --git", "+++", "@@")):
 			if current:
 				blocks.append("\n".join(current))
 				current = []
 			continue
-		if line.startswith("+"):
+		if line.startswith(("+", " ")):
 			current.append(line[1:])
 	if current:
 		blocks.append("\n".join(current))
@@ -788,7 +861,9 @@ def measure_diff(cwd: str, request: PrRequest) -> Measurement | Unmeasurable:
 	measurement = Measurement(head_branch=head_branch, paths=paths)
 	try:
 		for merge_base, head_sha in diffs:
-			diff_proc = _git(cwd, "diff", "-U0", "--no-color", "--no-ext-diff", merge_base, head_sha)
+			# Context lines let `_new_env_vars` see an unchanged `os.getenv(` above
+			# a changed argument line; paths are counted from `_changed_paths`.
+			diff_proc = _git(cwd, "diff", f"-U{_ENV_DIFF_CONTEXT_LINES}", "--no-color", "--no-ext-diff", merge_base, head_sha)
 			for name in _new_env_vars(cwd, merge_base, diff_proc.stdout):
 				if name not in measurement.new_env_vars:
 					measurement.new_env_vars.append(name)
@@ -840,7 +915,7 @@ def _reason_text(request: PrRequest, rules: list[str], counted: list[str], decis
 	]
 	lines.extend(f"- {rule}" for rule in rules)
 	if not request.certain:
-		lines.append("(The guard could not read the whole call, so it measured the current branch against the default branch.)")
+		lines.append("(The guard could not read the whole call with certainty.)")
 	if counted:
 		lines.append(f"Counted files ({len(counted)}):")
 		lines.extend(f"- {_sanitize(path, 200)}" for path in counted[:_MAX_LISTED_FILES])

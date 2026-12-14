@@ -20,11 +20,18 @@ matcher `mcp__.*__create_pull_request`. It checks pull request creation only:
 - the `create_pull_request` tool of any MCP server.
 
 Pushing commits to an existing pull request (§12 review fixes) is not
-checked. A call hidden in `$(...)`, backticks, `bash -c`, `eval`, `sudo`,
-`timeout` or another executor is still measured, against the current branch.
+checked. A `gh` call behind `sudo`, `doas`, `timeout`, `nice` or `stdbuf`,
+or inside `$(...)` or backticks, is read like a direct call. A PR creation
+handed to `bash -c`, `eval`, `xargs`, an executor heredoc or another program
+that does not pass its words unchanged has an unknown head and base, so it
+makes the call unmeasurable. A read-only `gh api graphql` or `/pulls` GET
+behind an executor is not a PR creation and is not checked.
 The `-R`/`--repo` flag is read wherever it sits (`gh -R o/r pr create`,
 `gh pr -R o/r create`, `gh pr create -R o/r`). A `cd` counts only for the PR
-creations that run after it.
+creations that run after it; a PR creation inside `$(...)` or backticks in a
+command that also changes directory elsewhere is unmeasurable, because the
+order is unknown. `--input` and `-F query=@file` files are read from the
+directory an earlier `cd` moved to.
 
 **Measurement.** The hook runs git locally and makes no API call (§15). The
 base is `origin/<base>` (or the default branch from
@@ -39,6 +46,11 @@ counts once. A REST `--input` body and a GraphQL query read with
 `-F query=@file` are read from the file (up to 1 MiB); a body or query the
 hook cannot read (stdin, a missing file) or a `createPullRequest` mutation
 whose head and base are not written literally makes the PR unmeasurable.
+Head and base are read only from the literals in the query itself: a
+same-named `-f headRefName=` field does not replace them, and different
+literals (or a literal plus a `$variable`) make the PR unmeasurable. The
+env-var check reads the diff with 3 context lines, so a changed argument
+under an unchanged `os.getenv(` line is still seen.
 
 **The §31.A rule.** A change is over the limit when any of these holds:
 

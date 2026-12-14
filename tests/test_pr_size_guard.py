@@ -726,3 +726,99 @@ def test_env_check_failure_keeps_the_path_verdict(tmp_path, monkeypatch):
 	small = _repo(small_root, {"a.py": "a = 1\n"})
 	with pytest.raises(guard.GuardSkipped):
 		guard.evaluate(_bash(small, API_CREATE))
+
+
+# ──────────────────────────────────────────────────────────────────
+# Review fixes, round 2: hidden calls, GraphQL literals, cd order, env context
+# ──────────────────────────────────────────────────────────────────
+
+
+def _small_current_big_other(tmp_path: Path) -> Path:
+	"""A repo whose current branch `small` is small and branch `big` is over the limit."""
+	root = _repo(tmp_path, THREE_FILES, branch="big")
+	_git(root, "checkout", "-q", "-b", "small", "main")
+	_write(root, {"a.py": "a = 1\n"})
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "small")
+	return root
+
+
+@pytest.mark.parametrize(
+	"command",
+	[
+		"timeout 60 gh pr create --head big --base main --title x",
+		"sudo gh pr create --head big --title x",
+		"nice -n 5 gh pr create -H big -t x",
+	],
+)
+def test_verbatim_executor_creation_measures_the_named_head(tmp_path, command):
+	root = _small_current_big_other(tmp_path)
+	assert "3 counted files changed" in _ask_reason(_run(_bash(root, command), tmp_path))
+
+
+@pytest.mark.parametrize(
+	"command",
+	[
+		'bash -c "gh pr create --head big --title x"',
+		"eval gh pr create --head big --title x",
+		"timeout 60 xargs gh pr create --title x",
+		"python3 <<EOF\nimport subprocess\nsubprocess.run('gh pr create --head big', shell=True)\nEOF",
+	],
+)
+def test_unreadable_hidden_creation_is_unmeasurable(tmp_path, command):
+	root = _small_current_big_other(tmp_path)
+	reason = _ask_reason(_run(_bash(root, command), tmp_path))
+	assert "could not measure this PR" in reason
+	assert "hands a PR creation to another program" in reason
+
+
+@pytest.mark.parametrize(
+	"command",
+	[
+		"timeout 30 gh api graphql -f query='{viewer{login}}'",
+		"timeout 30 gh api repos/o/r/pulls",
+		"xargs -n1 -I{} gh api repos/o/r/pulls/{}/comments",
+	],
+)
+def test_read_only_calls_behind_executors_are_not_evaluated(tmp_path, command):
+	root = _repo(tmp_path, THREE_FILES)
+	_assert_silent_allow(_run(_bash(root, command), tmp_path))
+
+
+def test_graphql_field_cannot_replace_the_literal_head(tmp_path):
+	root = _small_current_big_other(tmp_path)
+	mutation = 'mutation{createPullRequest(input:{repositoryId:"x",headRefName:"big",baseRefName:"main",title:"t"}){pullRequest{url}}}'
+	command = f"gh api graphql -f query='{mutation}' -f headRefName=small -f baseRefName=main"
+	assert "3 counted files changed" in _ask_reason(_run(_bash(root, command), tmp_path))
+
+
+def test_graphql_conflicting_heads_are_unmeasurable(tmp_path):
+	root = _small_current_big_other(tmp_path)
+	mutation = 'mutation{a:createPullRequest(input:{headRefName:"small",baseRefName:"main"}){clientMutationId} b:createPullRequest(input:{headRefName:"big",baseRefName:"main"}){clientMutationId}}'
+	reason = _ask_reason(_run(_bash(root, f"gh api graphql -f query='{mutation}'"), tmp_path))
+	assert "names more than one head or base branch" in reason
+
+
+def test_cd_after_a_substitution_creation_is_unmeasurable(tmp_path):
+	root = _repo(tmp_path, THREE_FILES)
+	other_root = tmp_path / "other"
+	other_root.mkdir()
+	other = _repo(other_root, {"a.py": "a = 1\n"})
+	reason = _ask_reason(_run(_bash(root, f'echo "$(gh pr create --title t)"; cd {other}'), tmp_path))
+	assert "around a command substitution" in reason
+
+
+def test_input_body_is_read_after_cd(tmp_path):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	(root / "sub").mkdir()
+	(root / "sub" / "body.json").write_text(json.dumps({"head": "feature", "base": "main", "title": "t"}), encoding="utf-8")
+	_assert_silent_allow(_run(_bash(root, "cd sub && gh api -X POST repos/o/r/pulls --input body.json"), tmp_path))
+
+
+def test_changed_argument_of_existing_multiline_env_call_asks(tmp_path):
+	root = _repo(tmp_path, {"cfg.py": 'import os\nV = os.getenv(\n\t"EXISTING_VAR",\n)\n'})
+	_git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	_write(root, {"cfg.py": 'import os\nV = os.getenv(\n\t"BRAND_NEW_SETTING",\n)\n'})
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "rename env")
+	assert "adds a new env var: BRAND_NEW_SETTING" in _ask_reason(_run(_bash(root, API_CREATE), tmp_path))
