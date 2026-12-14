@@ -148,9 +148,13 @@ case "${stage_support_phase}" in
 		# clarify: without it a WAITING: plan answer takes the BLOCKED path.
 		# The persistence helpers (#8428 P1, #8427 P2/P4/P11) are optional,
 		# as in the legacy step: their PERSIST_* switches default off.
+		# plan_base_ci_gate.sh (#11006) is the red-base hold / work-in-progress
+		# cap helper; "Auto-approve clear plan" sources it from this verified
+		# bundle and logs hold_helper_unavailable when an older ref lacks it.
 		stage_support_optional_scripts=(
 			emit_event.sh dependency_wait_resume.py
 			acceptance_check.py targeted_file_context.py evidence_pack.py evidence_broker.py
+			attempt_journal.py gh_api_retry.py plan_base_ci_gate.sh
 			attempt_journal.py gh_api_retry.py web_egress_config.py
 		)
 		# clarify_isolated_run.sh (called by run_plan_codex.sh for PLAN) reads
