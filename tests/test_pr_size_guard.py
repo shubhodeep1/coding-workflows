@@ -283,7 +283,7 @@ def test_session_written_approval_never_unlocks(tmp_path):
 def test_hook_never_emits_allow(tmp_path):
 	source = TEMPLATE_HOOK_PATH.read_text(encoding="utf-8")
 	assert '"allow"' not in source
-	assert "permissionDecision\": DECISION_ASK" in source or "DECISION_ASK" in source
+	assert '"permissionDecision": DECISION_ASK' in source
 
 
 @pytest.mark.parametrize(
@@ -345,6 +345,7 @@ def test_write_plan_branch_with_code_asks(tmp_path):
 		'git commit -m "gh pr create later"',
 		"gh pr view 12",
 		"gh pr create --dry-run --title t",
+		"gh api graphql -f query='{viewer{login}}'",
 		"ls",
 	],
 )
@@ -369,6 +370,13 @@ def test_non_creation_calls_are_not_evaluated(tmp_path, command):
 		"gh api https://api.github.com/repos/o/r/pulls -f head=feature -f title=t",
 		"gh api graphql -f query='mutation{createPullRequest(input:{repositoryId:\"x\",headRefName:\"feature\",baseRefName:\"main\",title:\"t\"}){pullRequest{url}}}'",
 		'gh pr create --title "unbalanced',
+		"sudo gh pr create --title t",
+		"timeout 60 gh pr create --title t",
+		"eval gh pr create --title t",
+		"gh pr -R o/r create --title t",
+		"gh pr --repo o/r create --title t",
+		"gh pr --repo=o/r create --title t",
+		"gh -R o/r pr create --title t",
 	],
 )
 def test_creation_forms_are_evaluated(tmp_path, command):
@@ -602,3 +610,119 @@ def test_claude_md_documents_the_rule():
 
 def test_seed_repo_command_ships_the_hook():
 	assert "hooks/pr_size_guard.py" in TEMPLATE_SEED_REPO.read_text(encoding="utf-8")
+
+
+# ──────────────────────────────────────────────────────────────────
+# Review fixes: calls the guard must not measure with the wrong refs
+# ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", ["gh pr -R other/repo create --title t", "gh -R other/repo pr create --title t"])
+def test_leading_repo_flag_targets_are_checked(tmp_path, command):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	reason = _ask_reason(_run(_bash(root, command), tmp_path))
+	assert "could not measure this PR" in reason
+	assert "other/repo" in reason
+
+
+def test_unreadable_input_body_asks(tmp_path):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	reason = _ask_reason(_run(_bash(root, "gh api -X POST repos/o/r/pulls --input body.json"), tmp_path))
+	assert "request body is read from a file or stdin" in reason
+
+
+def test_readable_input_body_is_measured(tmp_path):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	(root / "body.json").write_text(json.dumps({"head": "feature", "base": "main", "title": "t"}), encoding="utf-8")
+	_assert_silent_allow(_run(_bash(root, "gh api -X POST repos/o/r/pulls --input body.json"), tmp_path))
+
+
+@pytest.mark.parametrize(
+	"command",
+	[
+		"gh api graphql -f query='mutation($h:String!){createPullRequest(input:{repositoryId:\"x\",headRefName:$h,baseRefName:\"main\"}){pullRequest{url}}}' -f h=feature",
+		"gh api graphql -F query=@missing.graphql",
+	],
+)
+def test_graphql_without_literal_refs_asks(tmp_path, command):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	assert "could not measure this PR" in _ask_reason(_run(_bash(root, command), tmp_path))
+
+
+def test_graphql_mutation_read_from_a_file_is_measured(tmp_path):
+	root = _repo(tmp_path, THREE_FILES)
+	mutation = 'mutation{createPullRequest(input:{repositoryId:"x",headRefName:"feature",baseRefName:"main",title:"F"}){pullRequest{url}}}'
+	(root / "m.graphql").write_text(mutation, encoding="utf-8")
+	assert "PR title: F" in _ask_reason(_run(_bash(root, "gh api graphql -F query=@m.graphql"), tmp_path))
+
+
+def test_unresolved_explicit_base_asks(tmp_path):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	reason = _ask_reason(_run(_bash(root, "gh pr create --title t --base release-1"), tmp_path))
+	assert "`release-1` is not available locally" in reason
+
+
+def test_cd_after_the_creation_does_not_move_the_measurement(tmp_path):
+	small = _repo(tmp_path, {"a.py": "a = 1\n"})
+	_assert_silent_allow(_run(_bash(small, f"gh pr create --title t && cd {tmp_path}"), tmp_path))
+	big_root = tmp_path / "big"
+	big_root.mkdir()
+	big = _repo(big_root, THREE_FILES)
+	_ask_reason(_run(_bash(big, f"gh pr create --title t; cd {tmp_path}"), tmp_path))
+
+
+def test_cd_into_a_non_git_directory_asks(tmp_path):
+	root = _repo(tmp_path, THREE_FILES)
+	plain = tmp_path / "plain"
+	plain.mkdir()
+	reason = _ask_reason(_run(_bash(root, f"cd {plain} && gh pr create --title t"), tmp_path))
+	assert "not a git checkout" in reason
+
+
+def test_unpushed_local_commits_are_measured(tmp_path):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	_git(root, "update-ref", "refs/remotes/origin/feature", "HEAD")
+	_write(root, {"b.py": "b = 1\n", "c.py": "c = 1\n"})
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "more")
+	reason = _ask_reason(_run(_bash(root, "gh pr create --title t"), tmp_path))
+	assert "3 counted files changed" in reason
+
+
+def test_every_pr_in_one_call_is_named(tmp_path):
+	root = _repo(tmp_path, THREE_FILES)
+	command = "gh pr create --title one --head feature; gh pr create --title two --head feature"
+	reason = _ask_reason(_run(_bash(root, command), tmp_path))
+	assert "PR title: one" in reason
+	assert "PR title: two" in reason
+	assert "opens 2 pull requests" in reason
+
+
+def test_wrapped_env_var_call_is_detected(tmp_path):
+	root = _repo(tmp_path, {"a.py": 'import os\nFLAG = os.getenv(\n\t"BRAND_NEW_SETTING",\n)\n'})
+	assert "adds a new env var: BRAND_NEW_SETTING" in _ask_reason(_run(_bash(root, API_CREATE), tmp_path))
+
+
+def test_env_names_past_the_batch_size_are_checked(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"a.txt": 'os.getenv("EXISTING_VAR")\nos.getenv("BRAND_NEW_SETTING")\n'})
+	monkeypatch.setattr(guard, "_MAX_ENV_NAMES", 1)
+	decision, reason = guard.evaluate(_bash(root, API_CREATE))
+	assert decision == "ask"
+	assert "adds a new env var: BRAND_NEW_SETTING" in reason
+	assert "EXISTING_VAR" not in reason
+
+
+def test_env_check_failure_keeps_the_path_verdict(tmp_path, monkeypatch):
+	def failing(*_args, **_kwargs):
+		raise guard.GitFailure("`git grep` timed out after 5s")
+
+	monkeypatch.setattr(guard, "_new_env_vars", failing)
+	big = _repo(tmp_path, THREE_FILES)
+	decision, reason = guard.evaluate(_bash(big, API_CREATE))
+	assert decision == "ask"
+	assert "new env vars were not checked" in reason
+	small_root = tmp_path / "small"
+	small_root.mkdir()
+	small = _repo(small_root, {"a.py": "a = 1\n"})
+	with pytest.raises(guard.GuardSkipped):
+		guard.evaluate(_bash(small, API_CREATE))

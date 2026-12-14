@@ -21,8 +21,10 @@ What is checked (PR creation only; pushes to an existing PR are not):
 
 How the diff is measured: locally with git only (no API call, §15). The base
 is `origin/<base>` (or the default branch from `refs/remotes/origin/HEAD`,
-falling back to `main`), the head is `origin/<head>`, then the local branch,
-then `HEAD`. A change is small (§31.A) when it touches at most
+falling back to `main`); an explicit base must resolve itself. The head is
+every commit set the PR may carry (`origin/<head>` and the local branch, or,
+with no head, local `HEAD` and `origin/<current branch>`), with the changed
+paths counted together so unpushed commits are measured. A change is small (§31.A) when it touches at most
 `PR_SIZE_GUARD_MAX_FILES` counted files (default 2; values 0-2 only, so the
 variable can only tighten the limit) and changes no workflow
 (`.github/workflows/**`, top-level `workflow-templates/*.yml`), no DB contract
@@ -40,8 +42,10 @@ Decision:
     deny (exit 2, reason on stderr). No person could answer a prompt there.
 
 A PR the guard cannot measure (another repository than the local origin, a
-head ref it cannot resolve, a directory change it cannot follow) is treated
-as over the limit.
+head or base ref it cannot resolve, a directory change it cannot follow, a
+request body or GraphQL query it cannot read, a mutation whose head and base
+are not literal) is treated as over the limit. When one tool call opens
+several PRs, every over-limit one is named in the same reason.
 
 There is deliberately no session-settable off switch: turning the guard off
 means removing it from `.claude/settings.json` in a reviewed change, as with
@@ -94,7 +98,13 @@ CREATE_PR_TOOL_PATTERN = re.compile(r"(^|__)create_pull_request$")
 
 # Cheap prefilter: a Bash command without any of these cannot create a PR
 # through the paths this guard reads.
-_FAST_TRIGGER_RE = re.compile(r"pr\s+(?:create|new)\b|/pulls\b|createPullRequest")
+# `pr` may be followed by inherited `-R/--repo` flags before the subcommand
+# (`gh pr -R o/r create`); `graphql` admits mutations read from a file.
+_FAST_TRIGGER_RE = re.compile(
+	r"\bpr(?:\s+(?:-R\s*|--repo[=\s]+)\S+)*\s+(?:create|new)\b|/pulls\b|createPullRequest|\bgraphql\b"
+)
+_REPO_FLAGS = ("-R", "--repo")
+_MAX_REQUEST_FILE_BYTES = 1024 * 1024
 _PULLS_ENDPOINT_RE = re.compile(r"^/?(?:https://api\.github\.com/)?repos/([^/\s]+)/([^/\s]+)/pulls/?$")
 _GRAPHQL_ENDPOINT_RE = re.compile(r"^/?(?:https://api\.github\.com/)?graphql/?$")
 _GRAPHQL_FIELD_RES = {
@@ -203,6 +213,9 @@ class PrRequest:
 		self.certain = certain
 		self.problem = problem
 		self.cwd = cwd
+		# True when `cwd` came from a `cd` in the command: a directory that is
+		# not a git checkout is then unmeasurable, not a fail-open git error.
+		self.cwd_from_command = False
 
 
 class Measurement:
@@ -212,6 +225,9 @@ class Measurement:
 		self.head_branch = head_branch
 		self.paths = list(paths or [])
 		self.new_env_vars = list(new_env_vars or [])
+		# Set when the env-var step failed (git error or timeout); the path
+		# verdict still stands, and `evaluate` fails open only when it is small.
+		self.env_check_error = ""
 
 
 class Unmeasurable:
@@ -320,10 +336,32 @@ def _parse_pr_create(args: list[str], repo_default: str) -> PrRequest | None:
 	return request
 
 
-def _parse_gh_api(guard, args: list[str], repo_default: str) -> PrRequest | None:
+def _read_request_file(cwd: str, name: object) -> str | None:
+	"""Text of a `--input` / `-F key=@file` request file, or None when unreadable.
+
+	stdin (`-`) cannot be read by the guard, so it is unreadable too.
+	"""
+	if not isinstance(name, str) or not name or name == "-":
+		return None
+	path = os.path.join(cwd or os.getcwd(), os.path.expanduser(name))
+	try:
+		with open(path, "rb") as handle:
+			data = handle.read(_MAX_REQUEST_FILE_BYTES + 1)
+	except (OSError, ValueError):
+		return None
+	if len(data) > _MAX_REQUEST_FILE_BYTES:
+		return None
+	return data.decode("utf-8", "replace")
+
+
+def _parse_gh_api(guard, args: list[str], repo_default: str, cwd: str = "") -> PrRequest | None:
 	"""Return the PR a `gh api` call would create, or None.
 
-	Raises the sibling guard's `Unreadable` when the arguments cannot be parsed.
+	A head or base the guard cannot read literally (a request body or GraphQL
+	query read from a file or stdin, GraphQL variables) sets `problem`, so the
+	request is unmeasurable (ask/deny) instead of being measured against the
+	current branch. Raises the sibling guard's `Unreadable` when the arguments
+	cannot be parsed.
 	"""
 	parsed = guard.parse_gh_api_args(args)
 	if parsed["method"] != "POST":
@@ -331,6 +369,7 @@ def _parse_gh_api(guard, args: list[str], repo_default: str) -> PrRequest | None
 	endpoint = parsed["endpoints"][0]
 	hostname = parsed.get("hostname")
 	fields = {key: value for _role, key, value in parsed["fields"]}
+	input_name = parsed.get("input")
 	match = _PULLS_ENDPOINT_RE.match(endpoint)
 	if match:
 		owner, repo = match.group(1), match.group(2)
@@ -340,28 +379,70 @@ def _parse_gh_api(guard, args: list[str], repo_default: str) -> PrRequest | None
 			slug = _normalize_repo(f"{owner}/{repo}")
 		if hostname and hostname != "github.com":
 			slug = f"unreadable:{hostname}/{owner}/{repo}"
-		return PrRequest(
+		request = PrRequest(
 			repo_slug=slug,
 			head=fields.get("head", ""),
 			base=fields.get("base", ""),
 			title=fields.get("title", ""),
-			certain=parsed.get("input") is None,
+			certain=input_name is None,
 		)
+		if input_name is not None:
+			# With `--input`, the body (head, base, title) comes from the file.
+			body_text = _read_request_file(cwd, input_name)
+			try:
+				body = json.loads(body_text) if body_text is not None else None
+			except ValueError:
+				body = None
+			if isinstance(body, dict) and isinstance(body.get("head"), str) and body.get("head"):
+				request.head = body["head"]
+				request.base = body.get("base") if isinstance(body.get("base"), str) else ""
+				request.title = body.get("title") if isinstance(body.get("title"), str) else ""
+				request.certain = True
+			else:
+				request.problem = "the request body is read from a file or stdin the guard cannot read"
+		return request
 	if _GRAPHQL_ENDPOINT_RE.match(endpoint):
-		text = " ".join(str(value) for value in fields.values())
+		texts = []
+		file_unreadable = False
+		for role, _key, value in parsed["fields"]:
+			value = str(value)
+			if role == "field" and value.startswith("@"):
+				file_text = _read_request_file(cwd, value[1:])
+				if file_text is None:
+					file_unreadable = True
+				else:
+					texts.append(file_text)
+			else:
+				texts.append(value)
+		if input_name is not None:
+			file_text = _read_request_file(cwd, input_name)
+			if file_text is None:
+				file_unreadable = True
+			else:
+				texts.append(file_text)
+		text = " ".join(texts)
 		if "createPullRequest" not in text:
+			if file_unreadable:
+				return PrRequest(
+					repo_slug=repo_default,
+					certain=False,
+					problem="the GraphQL query is read from a file or stdin the guard cannot read",
+				)
 			return None
 		found = {}
 		for key, pattern in _GRAPHQL_FIELD_RES.items():
 			hit = pattern.search(text)
 			found[key] = hit.group(1) if hit else ""
-		return PrRequest(
+		request = PrRequest(
 			repo_slug=repo_default,
 			head=fields.get("headRefName", found["head"]),
 			base=fields.get("baseRefName", found["base"]),
 			title=fields.get("title", found["title"]),
 			certain=False,
 		)
+		if not request.head or not request.base:
+			request.problem = "the createPullRequest mutation does not name its head and base branches literally"
+		return request
 	return None
 
 
@@ -372,6 +453,33 @@ def _segment_assignments(tokens: list[str], command_index: int) -> dict[str, str
 			key, value = token.split("=", 1)
 			assignments[key] = value
 	return assignments
+
+
+def _split_leading_repo_flags(args: list[str]) -> tuple[list[str], str]:
+	"""Drop `-R/--repo <value>` flags placed before the `pr create` words.
+
+	`gh -R o/r pr create` and `gh pr -R o/r create` are both valid; returns the
+	arguments without those flags and the last repo value seen ("" if none).
+	"""
+	words: list[str] = []
+	repo = ""
+	index = 0
+	while index < len(args) and len(words) < 2:
+		token = args[index]
+		index += 1
+		if token in _REPO_FLAGS:
+			if index < len(args):
+				repo = args[index]
+				index += 1
+			continue
+		if token.startswith("--repo="):
+			repo = token.split("=", 1)[1]
+			continue
+		if token.startswith("-R") and len(token) > 2:
+			repo = token[2:]
+			continue
+		words.append(token)
+	return words + args[index:], repo
 
 
 def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
@@ -389,8 +497,13 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 	repo_default = _normalize_repo(env_repo) if env_repo else ""
 	requests: list[PrRequest] = []
 	uncertain = False
-	cd_dirs: set[str] = set()
-	cd_unreadable = False
+	# Directory changes and PR creations in segment order, so a `cd` that runs
+	# after a creation does not move where that creation is measured. Bodies of
+	# `$(...)` are scanned after their parent text, so a `cd` later in the
+	# parent counts as earlier: the conservative direction.
+	segment_seq = 0
+	cd_events: list[tuple[int, str]] = []  # (seq, resolved dir or "" when unreadable)
+	request_seqs: list[int] = []
 	try:
 		stripped, heredocs = guard.strip_heredoc_bodies(command)
 	except Exception:  # noqa: BLE001 - unreadable, measured with defaults
@@ -410,6 +523,7 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 			uncertain = True
 			continue
 		for tokens in segments:
+			segment_seq += 1
 			index = guard._command_word_index(tokens)
 			if index >= len(tokens):
 				continue
@@ -417,13 +531,10 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 			if os.path.basename(word) in _DIRECTORY_CHANGE_WORDS:
 				target = tokens[index + 1] if index + 1 < len(tokens) else ""
 				if word == "popd" or not target or target == "-" or any(ch in target for ch in "$`~"):
-					cd_unreadable = True
+					cd_events.append((segment_seq, ""))
 				else:
 					resolved = os.path.realpath(os.path.join(cwd or os.getcwd(), target))
-					if os.path.isdir(resolved):
-						cd_dirs.add(resolved)
-					else:
-						cd_unreadable = True
+					cd_events.append((segment_seq, resolved if os.path.isdir(resolved) else ""))
 				continue
 			segment_repo = repo_default
 			gh_repo = _segment_assignments(tokens, index).get("GH_REPO")
@@ -431,37 +542,45 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 				segment_repo = _normalize_repo(gh_repo)
 			if guard._is_gh(word):
 				rest = tokens[index + 1 :]
-				if len(rest) >= 2 and rest[0] == "pr" and rest[1] in ("create", "new"):
-					request = _parse_pr_create(rest[2:], segment_repo)
+				pr_rest, flag_repo = _split_leading_repo_flags(rest)
+				if len(pr_rest) >= 2 and pr_rest[0] == "pr" and pr_rest[1] in ("create", "new"):
+					request = _parse_pr_create(pr_rest[2:], _normalize_repo(flag_repo) if flag_repo else segment_repo)
 					if request is not None:
 						requests.append(request)
+						request_seqs.append(segment_seq)
 				elif rest and rest[0] == "api":
 					try:
-						request = _parse_gh_api(guard, rest[1:], segment_repo)
+						request = _parse_gh_api(guard, rest[1:], segment_repo, cwd)
 					except guard.Unreadable:
 						if _FAST_TRIGGER_RE.search(" ".join(rest)):
 							uncertain = True
 						continue
 					if request is not None:
 						requests.append(request)
+						request_seqs.append(segment_seq)
 				elif rest and ("$" in rest[0] or "`" in rest[0]):
 					# `gh $SUB ...`: the subcommand word expands.
 					uncertain = True
 				continue
 			executor = os.path.basename(word) in guard._EXECUTOR_COMMANDS or "$" in word or "`" in word
-			if executor and any(_FAST_TRIGGER_RE.search(token) for token in tokens[index:]):
+			# Match the joined words: `pr create` spans two tokens.
+			if executor and _FAST_TRIGGER_RE.search(" ".join(tokens[index + 1 :])):
 				uncertain = True
 	if uncertain and not requests:
 		requests.append(PrRequest(repo_slug=repo_default, certain=False))
+		# A hidden call may run at any point, so every directory change applies.
+		request_seqs.append(segment_seq + 1)
 	elif uncertain:
 		for request in requests:
 			request.certain = False
-	if requests and (cd_unreadable or len(cd_dirs) > 1):
-		for request in requests:
-			request.problem = "the command changes directory in a way the guard cannot follow"
-	elif requests and cd_dirs:
-		for request in requests:
-			request.cwd = next(iter(cd_dirs))
+	for request, seq in zip(requests, request_seqs):
+		earlier = [directory for cd_seq, directory in cd_events if cd_seq < seq]
+		if earlier and ("" in earlier or len(set(earlier)) > 1):
+			if not request.problem:
+				request.problem = "the command changes directory in a way the guard cannot follow"
+		elif earlier:
+			request.cwd = earlier[0]
+			request.cwd_from_command = True
 	return requests
 
 
@@ -525,88 +644,47 @@ def _resolve(cwd: str, ref: str) -> str:
 
 
 def _new_env_vars(cwd: str, merge_base: str, diff_text: str) -> list[str]:
-	"""Env var names read in added lines that appear nowhere in the base tree."""
-	names: list[str] = []
+	"""Env var names read in added code that appear nowhere in the base tree.
+
+	Added lines are joined per file, so a call wrapped over several added lines
+	(`os.getenv(\n    "X")`) is still read. Every name is checked against the
+	base tree, in batches of `_MAX_ENV_NAMES` names per `git grep`.
+	"""
+	blocks: list[str] = []
+	current: list[str] = []
 	for line in diff_text.splitlines():
-		if not line.startswith("+") or line.startswith("+++"):
+		if line.startswith(("diff --git", "+++")):
+			if current:
+				blocks.append("\n".join(current))
+				current = []
 			continue
+		if line.startswith("+"):
+			current.append(line[1:])
+	if current:
+		blocks.append("\n".join(current))
+	names: list[str] = []
+	for block in blocks:
 		for pattern in _ENV_VAR_RES:
-			for name in pattern.findall(line):
+			for name in pattern.findall(block):
 				if name not in names:
 					names.append(name)
-	names = names[:_MAX_ENV_NAMES]
 	if not names:
 		return []
-	args = ["grep", "-h", "-o", "-I", "-F", "-w"]
-	for name in names:
-		args.extend(["-e", name])
-	args.extend([merge_base, "--"])
-	proc = _git(cwd, *args, ok_codes=(0, 1))
 	existing = set()
-	for line in proc.stdout.splitlines():
-		# With a tree argument some git versions keep a `<tree>:` prefix even
-		# with -h; keep only the trailing matched word.
-		existing.add(line.rsplit(":", 1)[-1].strip())
+	for start in range(0, len(names), _MAX_ENV_NAMES):
+		args = ["grep", "-h", "-o", "-I", "-F", "-w"]
+		for name in names[start : start + _MAX_ENV_NAMES]:
+			args.extend(["-e", name])
+		args.extend([merge_base, "--"])
+		proc = _git(cwd, *args, ok_codes=(0, 1))
+		for line in proc.stdout.splitlines():
+			# With a tree argument some git versions keep a `<tree>:` prefix even
+			# with -h; keep only the trailing matched word.
+			existing.add(line.rsplit(":", 1)[-1].strip())
 	return [name for name in names if name not in existing]
 
 
-def measure_diff(cwd: str, request: PrRequest) -> Measurement | Unmeasurable:
-	"""Measure the PR's diff locally. Raises GitFailure on a git error."""
-	if request.problem:
-		return Unmeasurable(request.problem)
-	cwd = request.cwd or cwd
-	_git(cwd, "rev-parse", "--git-dir")
-	guard = _load_gh_api_guard()
-	local_slug = guard.local_repo_slug(cwd)
-	if request.repo_slug and request.repo_slug.lower() != local_slug.lower():
-		shown = _sanitize(request.repo_slug, 120)
-		return Unmeasurable(f"the PR targets `{shown}`, not this checkout's origin (`{local_slug or 'unknown'}`)")
-
-	default_proc = _git(cwd, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", ok_codes=(0, 1, 128))
-	default_branch = default_proc.stdout.strip() if default_proc.returncode == 0 else ""
-	if default_branch.startswith("origin/"):
-		default_branch = default_branch[len("origin/") :]
-	if not default_branch or not _valid_ref(default_branch):
-		default_branch = "main"
-
-	if request.base and not _valid_ref(request.base):
-		return Unmeasurable(f"the base branch `{_sanitize(request.base, 120)}` is not a plain branch name")
-	base_sha = ""
-	for candidate in ([request.base] if request.base else []) + [default_branch]:
-		base_sha = _resolve(cwd, f"refs/remotes/origin/{candidate}") or _resolve(cwd, f"refs/heads/{candidate}")
-		if base_sha:
-			break
-	if not base_sha:
-		return Unmeasurable("the base branch is not available locally")
-
-	head = request.head
-	if ":" in head:
-		head_owner, head = head.split(":", 1)
-		if not local_slug or head_owner.lower() != local_slug.split("/", 1)[0].lower():
-			return Unmeasurable(f"the head `{_sanitize(request.head, 120)}` is in another owner's fork")
-	current_proc = _git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD", ok_codes=(0, 1, 128))
-	current_branch = current_proc.stdout.strip() if current_proc.returncode == 0 else ""
-	if head:
-		if not _valid_ref(head):
-			return Unmeasurable(f"the head branch `{_sanitize(head, 120)}` is not a plain branch name")
-		head_sha = _resolve(cwd, f"refs/remotes/origin/{head}") or _resolve(cwd, f"refs/heads/{head}")
-		if not head_sha and head == current_branch:
-			head_sha = _resolve(cwd, "HEAD")
-		head_branch = head
-	else:
-		head_sha = ""
-		if current_branch and _valid_ref(current_branch):
-			head_sha = _resolve(cwd, f"refs/remotes/origin/{current_branch}")
-		head_sha = head_sha or _resolve(cwd, "HEAD")
-		head_branch = current_branch
-	if not head_sha:
-		return Unmeasurable(f"the head branch `{_sanitize(head or 'HEAD', 120)}` cannot be resolved locally")
-
-	merge_proc = _git(cwd, "merge-base", base_sha, head_sha, ok_codes=(0, 1))
-	merge_base = merge_proc.stdout.strip()
-	if merge_proc.returncode != 0 or not merge_base:
-		return Unmeasurable("the head and base branches share no history")
-
+def _changed_paths(cwd: str, merge_base: str, head_sha: str) -> list[str]:
 	names_proc = _git(cwd, "diff", "--name-status", "-M", "-z", "--no-ext-diff", merge_base, head_sha)
 	paths: list[str] = []
 	tokens = names_proc.stdout.split("\0")
@@ -623,9 +701,100 @@ def measure_diff(cwd: str, request: PrRequest) -> Measurement | Unmeasurable:
 			index += 1
 			if path and path not in paths:
 				paths.append(path)
-	diff_proc = _git(cwd, "diff", "-U0", "--no-color", "--no-ext-diff", merge_base, head_sha)
-	new_env = _new_env_vars(cwd, merge_base, diff_proc.stdout)
-	return Measurement(head_branch=head_branch, paths=paths, new_env_vars=new_env)
+	return paths
+
+
+def measure_diff(cwd: str, request: PrRequest) -> Measurement | Unmeasurable:
+	"""Measure the PR's diff locally. Raises GitFailure on a git error.
+
+	A git error in the env-var step does not raise: it is recorded on the
+	measurement (`env_check_error`) so the path verdict still stands.
+	"""
+	if request.problem:
+		return Unmeasurable(request.problem)
+	cwd = request.cwd or cwd
+	try:
+		_git(cwd, "rev-parse", "--git-dir")
+	except GitFailure:
+		if request.cwd_from_command:
+			return Unmeasurable("the command changes into a directory that is not a git checkout")
+		raise
+	guard = _load_gh_api_guard()
+	local_slug = guard.local_repo_slug(cwd)
+	if request.repo_slug and request.repo_slug.lower() != local_slug.lower():
+		shown = _sanitize(request.repo_slug, 120)
+		return Unmeasurable(f"the PR targets `{shown}`, not this checkout's origin (`{local_slug or 'unknown'}`)")
+
+	default_proc = _git(cwd, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", ok_codes=(0, 1, 128))
+	default_branch = default_proc.stdout.strip() if default_proc.returncode == 0 else ""
+	if default_branch.startswith("origin/"):
+		default_branch = default_branch[len("origin/") :]
+	if not default_branch or not _valid_ref(default_branch):
+		default_branch = "main"
+
+	if request.base and not _valid_ref(request.base):
+		return Unmeasurable(f"the base branch `{_sanitize(request.base, 120)}` is not a plain branch name")
+	# An explicit base must resolve itself: measuring against the default
+	# branch instead could undercount the real PR diff.
+	base_name = request.base or default_branch
+	base_sha = _resolve(cwd, f"refs/remotes/origin/{base_name}") or _resolve(cwd, f"refs/heads/{base_name}")
+	if not base_sha:
+		if request.base:
+			return Unmeasurable(f"the base branch `{_sanitize(request.base, 120)}` is not available locally")
+		return Unmeasurable("the base branch is not available locally")
+
+	head = request.head
+	if ":" in head:
+		head_owner, head = head.split(":", 1)
+		if not local_slug or head_owner.lower() != local_slug.split("/", 1)[0].lower():
+			return Unmeasurable(f"the head `{_sanitize(request.head, 120)}` is in another owner's fork")
+	current_proc = _git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD", ok_codes=(0, 1, 128))
+	current_branch = current_proc.stdout.strip() if current_proc.returncode == 0 else ""
+	# Every commit set the PR may carry: the remote-tracking ref and the local
+	# branch (or HEAD, which `gh pr create` pushes when no head is given). A
+	# stale remote-tracking ref must not hide unpushed local commits.
+	head_candidates: list[str] = []
+	if head:
+		if not _valid_ref(head):
+			return Unmeasurable(f"the head branch `{_sanitize(head, 120)}` is not a plain branch name")
+		head_candidates = [f"refs/remotes/origin/{head}", f"refs/heads/{head}"]
+		if head == current_branch:
+			head_candidates.append("HEAD")
+		head_branch = head
+	else:
+		head_candidates = ["HEAD"]
+		if current_branch and _valid_ref(current_branch):
+			head_candidates.append(f"refs/remotes/origin/{current_branch}")
+		head_branch = current_branch
+	head_shas: list[str] = []
+	for candidate in head_candidates:
+		sha = _resolve(cwd, candidate)
+		if sha and sha not in head_shas:
+			head_shas.append(sha)
+	if not head_shas:
+		return Unmeasurable(f"the head branch `{_sanitize(head or 'HEAD', 120)}` cannot be resolved locally")
+
+	paths: list[str] = []
+	diffs: list[tuple[str, str]] = []
+	for head_sha in head_shas:
+		merge_proc = _git(cwd, "merge-base", base_sha, head_sha, ok_codes=(0, 1))
+		merge_base = merge_proc.stdout.strip()
+		if merge_proc.returncode != 0 or not merge_base:
+			return Unmeasurable("the head and base branches share no history")
+		diffs.append((merge_base, head_sha))
+		for path in _changed_paths(cwd, merge_base, head_sha):
+			if path not in paths:
+				paths.append(path)
+	measurement = Measurement(head_branch=head_branch, paths=paths)
+	try:
+		for merge_base, head_sha in diffs:
+			diff_proc = _git(cwd, "diff", "-U0", "--no-color", "--no-ext-diff", merge_base, head_sha)
+			for name in _new_env_vars(cwd, merge_base, diff_proc.stdout):
+				if name not in measurement.new_env_vars:
+					measurement.new_env_vars.append(name)
+	except GitFailure as exc:
+		measurement.env_check_error = str(exc)
+	return measurement
 
 
 def counted_paths(paths: list[str]) -> list[str]:
@@ -707,16 +876,40 @@ def evaluate(payload: dict) -> tuple[str | None, str]:
 	max_files = _max_files()
 	mode = payload.get("permission_mode")
 	decision = DECISION_ASK if isinstance(mode, str) and mode in ASK_PERMISSION_MODES else DECISION_DENY
+	# Every PR in the call is evaluated and every over-limit one is named:
+	# approving the prompt runs the whole tool call, so the owner must see each
+	# PR it would open. A skip (git failure) on one PR never hides another
+	# PR's over-limit verdict; it fails open only when nothing is over.
+	reasons: list[str] = []
+	skipped = ""
 	for request in requests:
-		result = measure_diff(cwd, request)
+		try:
+			result = measure_diff(cwd, request)
+		except GuardSkipped as exc:
+			skipped = skipped or str(exc)
+			continue
 		if isinstance(result, Unmeasurable):
 			rules = [f"the guard could not measure this PR: {result.reason}"]
-			return decision, _reason_text(request, rules, [], decision, mode)
+			reasons.append(_reason_text(request, rules, [], decision, mode))
+			continue
 		if write_plan_exempt(result):
 			continue
 		rules = classify(result, max_files)
 		if rules:
-			return decision, _reason_text(request, rules, counted_paths(result.paths), decision, mode)
+			if result.env_check_error:
+				rules.append(f"new env vars were not checked: {_sanitize(result.env_check_error, 200)}")
+			reasons.append(_reason_text(request, rules, counted_paths(result.paths), decision, mode))
+		elif result.env_check_error:
+			skipped = skipped or result.env_check_error
+	if reasons:
+		if len(requests) > 1:
+			reasons.append(
+				f"This tool call opens {len(requests)} pull requests; approving it allows every one of them. "
+				"Open each pull request in its own call."
+			)
+		return decision, "\n\n".join(reasons)
+	if skipped:
+		raise GuardSkipped(skipped)
 	return None, ""
 
 

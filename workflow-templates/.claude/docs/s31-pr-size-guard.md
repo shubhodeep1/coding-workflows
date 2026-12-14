@@ -20,14 +20,25 @@ matcher `mcp__.*__create_pull_request`. It checks pull request creation only:
 - the `create_pull_request` tool of any MCP server.
 
 Pushing commits to an existing pull request (§12 review fixes) is not
-checked. A call hidden in `$(...)`, backticks, `bash -c`, `eval` or another
-executor is still measured, against the current branch.
+checked. A call hidden in `$(...)`, backticks, `bash -c`, `eval`, `sudo`,
+`timeout` or another executor is still measured, against the current branch.
+The `-R`/`--repo` flag is read wherever it sits (`gh -R o/r pr create`,
+`gh pr -R o/r create`, `gh pr create -R o/r`). A `cd` counts only for the PR
+creations that run after it.
 
 **Measurement.** The hook runs git locally and makes no API call (§15). The
 base is `origin/<base>` (or the default branch from
-`refs/remotes/origin/HEAD`, falling back to `main`); the head is
-`origin/<head>`, then the local branch, then `HEAD`. The diff is
-`git diff --name-status -M <merge-base> <head>`, so a rename counts once.
+`refs/remotes/origin/HEAD`, falling back to `main`); an explicit base that
+does not resolve locally makes the PR unmeasurable. The head is every commit
+set the PR may carry: `origin/<head>` and the local branch (plus `HEAD` when
+it is that branch), or, with no head given, local `HEAD` (which
+`gh pr create` pushes) and `origin/<current branch>`; the changed paths of
+all of them are counted together, so unpushed local commits are measured.
+The diff is `git diff --name-status -M <merge-base> <head>`, so a rename
+counts once. A REST `--input` body and a GraphQL query read with
+`-F query=@file` are read from the file (up to 1 MiB); a body or query the
+hook cannot read (stdin, a missing file) or a `createPullRequest` mutation
+whose head and base are not written literally makes the PR unmeasurable.
 
 **The §31.A rule.** A change is over the limit when any of these holds:
 
@@ -36,7 +47,7 @@ base is `origin/<base>` (or the default branch from
 | More than 2 counted files | Not counted: `tests/**`, `**/test_*.py`, `**/*.test.*`, `changelog.d/*.md`, `agents.d/*.md` |
 | A workflow changed | `.github/workflows/**`, top-level `workflow-templates/*.yml` |
 | A DB contract changed | `db/contracts/**` |
-| A new env var | An added line reads `os.getenv("X")`, `os.environ["X"]`, `os.environ.get("X")`, `process.env.X` or `${{ vars.X }}` and the name appears nowhere in the base tree |
+| A new env var | Added code reads `os.getenv("X")`, `os.environ["X"]`, `os.environ.get("X")`, `process.env.X` or `${{ vars.X }}` (also wrapped over several added lines) and the name appears nowhere in the base tree |
 
 `PR_SIZE_GUARD_MAX_FILES` (default `2`) can only tighten the file limit:
 values `0`, `1` and `2` are honoured, anything else uses `2`.
@@ -53,7 +64,9 @@ values `0`, `1` and `2` are honoured, anything else uses `2`.
   directory change it cannot follow), gets the harness permission prompt
   (`permissionDecision: "ask"`) in the `default`, `acceptEdits`, `plan` and
   `auto` permission modes. The reason names the PR title, the triggering rules
-  and the counted files, and tells the session to follow §31.B.
+  and the counted files, and tells the session to follow §31.B. When one tool
+  call opens several pull requests, every over-limit one is named and the
+  reason says that approving the call allows all of them.
 - In every other mode (`bypassPermissions`, `dontAsk`, a missing or unknown
   mode) no person can answer a prompt, so the hook denies the call (exit 2,
   reason on stderr). The owner switches the session to Manual or Auto mode to
@@ -70,7 +83,9 @@ reviewed change, as with `pr_watch_guard.py`.
 when the hook payload cannot be read, is invalid or non-object JSON, a git
 command fails or times out (5 seconds each), the sibling
 `gh_api_write_guard.py` parser cannot be loaded, or guard evaluation raises
-an internal exception. Empty or whitespace-only hook input is treated as an
+an internal exception. A git failure while checking for new env vars keeps
+the path verdict: a PR already over the limit on files, workflows or
+contracts still gets the prompt (or the deny). Empty or whitespace-only hook input is treated as an
 empty object and allowed silently because there is no tool payload to
 evaluate.
 
