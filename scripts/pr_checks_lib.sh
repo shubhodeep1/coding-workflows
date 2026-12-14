@@ -4933,8 +4933,10 @@ _merge_lease_skips_soft()
 # marker but still holds the head until it changes). No API
 # call. The tick also uses its presence as the version guard for writing
 # `_unparked` tokens. Issue #11227: when that newest entry is
-# `waiter_recovery` or `waiter_recovered`, the token is `waiter_recovered`
-# (hard) instead.
+# `waiter_recovery` or `waiter_recovered` and <reason> is expired,
+# revoked_idle, revoked_no_head_gate or any hard reason except
+# released_conflict, the token is `waiter_recovered` (hard) instead; a soft
+# live-copy reason and released_conflict keep their own token, as above.
 _merge_lease_skip_release_token()
 {
 	local rt_pr="${1:-}" rt_head="${2:-}" rt_reason="${3:-}" rt_prev=""
@@ -4976,10 +4978,18 @@ _merge_lease_skip_release_token()
 			if [[ "${rt_pr}" =~ ^[1-9][0-9]*$ && "${rt_head}" =~ ^[0-9a-f]{40}$ ]] \
 				&& ! _merge_lease_skip_reason_is_soft "${rt_reason}"; then
 				rt_prev="$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}" | { grep -E "^${rt_pr}:${rt_head}:[a-z][a-z_]{0,39}\$" || true; } | tail -n1 | cut -d: -f3)"
-				if [ "${rt_prev}" = "unparked_green_spent" ]; then
-					printf 'unparked_green_spent\n'
-					return 0
-				fi
+				case "${rt_prev}" in
+					unparked_green_spent)
+						printf 'unparked_green_spent\n'
+						return 0
+						;;
+					# Issue #11227: a hard release of a recovered head keeps
+					# the hard `waiter_recovered` marker (never twice).
+					waiter_recovery|waiter_recovered)
+						printf 'waiter_recovered\n'
+						return 0
+						;;
+				esac
 			fi
 			;;
 	esac
@@ -5466,6 +5476,11 @@ ${lease_paths}"
 # `released_conflict` release of a spent head also replaces the marker (its
 # token is read by exact name, D6); that entry is hard and never due for a
 # green un-park, so the head stays held until it changes.
+# Issue #11227: the same residual holds for the `waiter_recovered` marker: a
+# soft live-copy release of a recovered head replaces it, so that head can be
+# recovered once more after a later expiry and the 2 x hold wait (bounded,
+# never a permanent park); a `released_conflict` release also replaces it
+# but holds the head until it changes.
 _merge_lease_skip_block()
 {
 	local skip_lines="${MERGE_LEASE_SKIPS:-}" skip_drop skip_drop_pr skip_drop_head skip_keep skip_keep_why

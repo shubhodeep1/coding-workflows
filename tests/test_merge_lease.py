@@ -4153,13 +4153,22 @@ echo "SOFT:$(_merge_lease_skips_soft "$(printf '%s\\n%s' {soft} {hard})" | tr '\
 
 	def test_release_of_a_recovered_head_stays_hard(self) -> None:
 		for prev in ("waiter_recovery", "waiter_recovered"):
-			for why in ("expired", "revoked_idle", "revoked_no_head_gate"):
+			# Review feedback on #11227: a hard release reason keeps the marker too.
+			for why in ("expired", "revoked_idle", "revoked_no_head_gate", "revoked_final_ci_failed", "revoked_draft"):
 				with self.subTest(prev=prev, why=why):
 					h = _Harness({})
 					res = h.lib(f'MERGE_LEASE_SKIPS="5:{self.ENTRY_HEAD}:{prev}"; '
 						f'_merge_lease_skip_release_token 5 {self.ENTRY_HEAD} {why}')
 					self.assertEqual(res.returncode, 0, res.stderr)
 					self.assertEqual(res.stdout.strip(), "waiter_recovered")
+			# A soft live-copy reason and released_conflict keep their own token
+			# (documented residual, as for `unparked_green_spent`).
+			for why in ("revoked_claude_live_copy_unknown", "released_conflict"):
+				with self.subTest(prev=prev, why=why):
+					h = _Harness({})
+					res = h.lib(f'MERGE_LEASE_SKIPS="5:{self.ENTRY_HEAD}:{prev}"; '
+						f'_merge_lease_skip_release_token 5 {self.ENTRY_HEAD} {why}')
+					self.assertEqual(res.stdout.strip(), why)
 		# Unchanged without a recovery marker.
 		h = _Harness({})
 		res = h.lib(f'MERGE_LEASE_SKIPS="5:{self.ENTRY_HEAD}:expired_unparked"; _merge_lease_skip_release_token 5 {self.ENTRY_HEAD} revoked_idle')
