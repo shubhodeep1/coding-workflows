@@ -220,6 +220,7 @@ def test_demand_thresholds_and_listed_hosts(env, capsys):
 
 @pytest.mark.parametrize("host,reason", [
 	("x.pastebin.com", "denylist"),
+	("github.com", "denylist_parent"),
 	("unranked.com", "tranco_rank"),
 	("www.young.com", "domain_age"),
 	("y.ck", "no_registrable"),

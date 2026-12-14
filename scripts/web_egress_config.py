@@ -334,8 +334,13 @@ def validate_web_egress_lists(root: str) -> None:
 	for host in allowlist["hosts"]:
 		if web_egress_host_denied(host, deny):
 			raise WebEgressConfigError("denylisted_host", os.path.basename(WEB_EGRESS_ALLOWLIST_PATH))
+	denied_entries = (*deny["hosts"], *deny["suffixes"])
 	for host in probation["hosts"]:
 		if web_egress_host_denied(host, deny):
+			raise WebEgressConfigError("denylisted_host", os.path.basename(WEB_EGRESS_PROBATION_PATH))
+		# A parent of a denylist entry (github.com over gist.github.com) passes
+		# web_egress_host_denied, so reject it here as well (#11268).
+		if any(entry.endswith("." + host) for entry in denied_entries):
 			raise WebEgressConfigError("denylisted_host", os.path.basename(WEB_EGRESS_PROBATION_PATH))
 
 

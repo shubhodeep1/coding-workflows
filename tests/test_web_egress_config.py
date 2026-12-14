@@ -152,6 +152,7 @@ DENY = ".github/ai/web_egress_denylist.json"
 	(_set(ALLOW, lambda d: d["limits"].pop("pinned")), "web_egress_allowlist.json", "limits_invalid"),
 	(_set(ALLOW, lambda d: d["hosts"].append("evil.pages.dev")), "web_egress_allowlist.json", "denylisted_host"),
 	(_set(PROB, lambda d: d["hosts"].append("pastebin.com")), "web_egress_probation.json", "denylisted_host"),
+	(_set(PROB, lambda d: d["hosts"].append("github.com")), "web_egress_probation.json", "denylisted_host"),
 ])
 def test_validate_fails_on_malformed_lists(tmp_path, capfd, apply, file, token):
 	root = _copy_root(tmp_path)
