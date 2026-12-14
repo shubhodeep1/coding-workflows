@@ -1973,6 +1973,9 @@ jobs:
           # Promote-cycle P2 (Refs #11258): early end of a pinned cycle whose
           # promote-cycle-frozen tag was released.
           PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          # Sentinel the retry step below reads: a verifying run dispatched this
+          # tick holds the cycle_ended retry until it is listed.
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           # Release-blocker heal reports from the promote cycle (Refs #8291).
           RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
           RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
@@ -2341,6 +2344,8 @@ jobs:
           # Promote-cycle P2 (Refs #11258): early end of a pinned cycle whose
           # promote-cycle-frozen tag was released.
           PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          # Env parity with "Process each tracking issue" (same job-local sentinel).
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           # Release-blocker heal reports from the promote cycle (Refs #8291).
           RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
           RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
@@ -2757,6 +2762,9 @@ jobs:
       # outcome=cycle_open detail=orchestrate_in_flight),
       # and reason=gate_failed_main_moved after a failed smoke gate once main
       # has a code change (+1 compare read); same cap and runner-wait check.
+      # A verifying run the "Process each tracking issue" step dispatched in
+      # this job (PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE) also holds
+      # reason=cycle_ended: outcome=cycle_open detail=verifying_dispatched.
       - name: Retry a promote cycle skipped for a long runner wait
         if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
@@ -2768,6 +2776,7 @@ jobs:
           PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}
           PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
           PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |

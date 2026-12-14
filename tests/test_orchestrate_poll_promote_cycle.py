@@ -677,9 +677,11 @@ def test_pinned_proving_completion_dispatches_verifying_run_on_the_candidate() -
 			# A live pinned cycle holds the freeze tag on its candidate; without
 			# it the promote-cycle P2 early end would end the cycle first.
 			mock_store_extra={"tag_refs": {PIN_TAG: {"type": "tag", "sha": PIN_TAG_OBJECT}}, "tag_objects": {PIN_TAG_OBJECT: SMOKE_SHA}},
-			env_overrides={"APPLY_ANALYSIS_DISPATCHER": str(stub)},
+			env_overrides={"APPLY_ANALYSIS_DISPATCHER": str(stub), "PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE": str(Path(tmp) / "verifying-dispatched")},
 		)
 		env_lines = env_out.read_text(encoding="utf-8").splitlines()
+		# Promote-cycle P2: the dispatch is recorded for the same job's retry step.
+		assert (Path(tmp) / "verifying-dispatched").read_text(encoding="utf-8") == "tracking_issue=192\n"
 	assert result["latest_state"]["comprehensive_release_callback"]["role"] == "proving"
 	assert f"APPLY_ANALYSIS_PROMOTE_SHA={SMOKE_SHA}" in env_lines
 	assert "APPLY_ANALYSIS_PINNED=true" in env_lines

@@ -3557,6 +3557,13 @@ PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER="<!-- promote-cycle-pin-released-early -
 _PROMOTE_CYCLE_EVENT_START_TAG_STATE=""
 _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
 _PROMOTE_CYCLE_FROZEN_TAG_INFO=""
+# Promote-cycle P2: file the "Process each tracking issue" step appends to when
+# it dispatches a verifying run, read by the later "Retry a promote cycle
+# skipped for a long runner wait" step of the same job (runner temp, one tick).
+# The new run may not be listed by the runs API yet, and the proving label is
+# already gone, so this holds the cycle_ended retry. Empty (default, tests,
+# consumers): nothing is written.
+PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE="${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE:-}"
 # Bot logins whose non-code commits may land on main during a cycle without
 # deferring the promotion (comma-separated). Since #7662 this no longer affects
 # the decision: comprehensive_untested_commits_json exempts every single-parent
@@ -18671,6 +18678,17 @@ comprehensive_release_cycle_freeze() {
   return 0
 }
 
+# promote_cycle_verifying_dispatch_marker_write (promote-cycle P2)
+# Records a verifying dispatch of this tick for the same job's retry step (no
+# API call). A failed write warns only; the orchestrator-runs read remains.
+promote_cycle_verifying_dispatch_marker_write() {
+  [ -n "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE:-}" ] || return 0
+  _is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}" || return 0
+  printf 'tracking_issue=%s\n' "${TRACKING_NUM:-}" >> "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE}" 2>/dev/null \
+    || echo "::warning::Could not record the verifying dispatch of tracking issue #${TRACKING_NUM:-} for the promote cycle retry."
+  return 0
+}
+
 # promote_cycle_pin_released_early_marker_present <comments_json>
 # (promote-cycle P2) True when a trusted comment (same author rule as
 # promote_cycle_infra_crash_marker_present) carries the early-end marker.
@@ -20018,6 +20036,7 @@ handle_comprehensive_release_callback_if_needed() {
     case "${concurrent_outcome}" in
       DISPATCHED*)
         echo "COMPREHENSIVE_VERIFICATION_DISPATCHED tracking_issue=${TRACKING_NUM} ${concurrent_outcome#DISPATCHED } mode=concurrent"
+        promote_cycle_verifying_dispatch_marker_write
         post_tracking_comment "## 🔁 Verifying run dispatched alongside the proving run
 
 This pinned proving run is still active. The next analysis doc (${concurrent_outcome#DISPATCHED doc=}) was handed to the orchestrator as the verifying run now, so both projects run the pinned candidate (the smoke-tested commit the \`promote-candidate\` branch is frozen on) at the same time. The second of the two to reach ready-to-merge promotes it to \`stable\`."
@@ -20083,6 +20102,7 @@ The verifying run could not be dispatched alongside this active proving run (${c
     case "${verification_outcome}" in
       DISPATCHED*)
         echo "COMPREHENSIVE_VERIFICATION_DISPATCHED tracking_issue=${TRACKING_NUM} ${verification_outcome#DISPATCHED }"
+        promote_cycle_verifying_dispatch_marker_write
         local verifying_promotes="\`${DEFAULT_BRANCH_TRACKING:-main}\` as of this merge"
         if [ "$(printf '%s' "${cycle_metadata_json}" | jq -r 'if .pinned == true then "true" else "false" end' 2>/dev/null || echo false)" = "true" ]; then
           verifying_promotes="the pinned candidate (the smoke-tested commit the \`promote-candidate\` branch is frozen on; this merge rides the next cycle)"

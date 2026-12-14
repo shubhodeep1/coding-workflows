@@ -2976,6 +2976,25 @@ def test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run()
 	assert len(final.get("orchestrate_runs_reads", [])) == 1
 
 
+def test_retry_check_cycle_ended_held_by_a_verifying_dispatch_this_tick() -> None:
+	# The poller's earlier step dispatched the verifying run and removed the
+	# label in this job; the run may not be listed yet, so the sentinel holds.
+	jobs = {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)}
+	with tempfile.TemporaryDirectory() as tmp:
+		marker = Path(tmp) / "verifying-dispatched"
+		marker.write_text("tracking_issue=192\n", encoding="utf-8")
+		proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs},
+			{"PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE": str(marker)})
+		assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=verifying_dispatched\n" in proc.stdout, proc.stdout
+		assert not final.get("dispatches")
+		assert not _issues_calls(final)
+		assert not final.get("orchestrate_runs_reads")
+		# A path with no file (nothing dispatched this tick) changes nothing.
+		proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs},
+			{"PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE": str(Path(tmp) / "absent")})
+		assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
+
+
 def test_retry_check_in_flight_and_gate_failed_have_no_age_floor() -> None:
 	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(3))],
 		"self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)}})

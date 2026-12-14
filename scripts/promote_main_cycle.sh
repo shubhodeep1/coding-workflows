@@ -462,6 +462,10 @@ PROMOTE_CYCLE_EVENT_START_ENABLED="${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"
 PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP="Record cycle-in-flight skip for the poller retry"
 PROMOTE_CYCLE_DISPATCH_MARKER_STEP="Record cycle dispatch for the poller retry"
 PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP="Record smoke-gate failure for the poller retry"
+# Set by the poller workflow only: a file the same job's "Process each tracking
+# issue" step writes when it dispatched a verifying run this tick (empty
+# default: no hold, as before).
+PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE="${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE:-}"
 APPLY_ANALYSIS_DISPATCHER="${APPLY_ANALYSIS_DISPATCHER:-${SCRIPT_DIR}/apply_analysis_on_main.sh}"
 PROMOTE_CYCLE_OPERATOR_STEP_HELPER="${PROMOTE_CYCLE_OPERATOR_STEP_HELPER:-${SCRIPT_DIR}/operator_step_issue.py}"
 PROMOTE_CYCLE_PIN_ENABLED="${PROMOTE_CYCLE_PIN_ENABLED:-true}"
@@ -2390,6 +2394,14 @@ promote_cycle_retry_check()
 				echo "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=${rc_id} status=${rc_compare_status}"
 				return 0
 			fi
+		fi
+		if [ "${rc_reason}" = "cycle_ended" ] && [ -n "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE}" ] \
+			&& [ -s "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE}" ]; then
+			# P2: the poller dispatched a verifying run earlier in this job and
+			# removed the proving label; that run may not be listed yet, so the
+			# reads below could both see nothing. Hold without an API call.
+			echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=0 reason=${rc_reason} detail=verifying_dispatched"
+			return 0
 		fi
 		if [ "${rc_reason}" = "cycle_ended" ]; then
 			# P2 (§14 audit): the runs listing and the jobs read carry no issue
