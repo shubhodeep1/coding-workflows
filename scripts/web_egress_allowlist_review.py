@@ -526,7 +526,7 @@ def gate_host(host: str, deny: dict, lookups: Lookups, today: datetime.date, min
 	if wec.web_egress_host_denied(host, deny):
 		return {"ok": False, "reason": "denylist"}
 	# web_egress_host_denied matches an entry and its subdomains only, so a
-	# parent of a denylist entry (github.com over gist.github.com) passes it (#11268).
+	# parent of a denylist entry (afraid.org over freedns.afraid.org) passes it (#11268).
 	if any(entry.endswith("." + host) for entry in (*deny.get("hosts", ()), *deny.get("suffixes", ()))):
 		return {"ok": False, "reason": "denylist_parent"}
 	try:
