@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:2750-2751 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The orchestrate-poll job-header comment says \"each group now splits about 676 tests instead of about 845\", but 676 and 845 are remaining-test totals across all five poll groups, not per-group counts (about 135 vs about 169 per group).\n  WHY: CI behaviour is unaffected, but the comment contradicts changelog.d/11291-poll-offload-third.md and the \"about 18m slice\" estimate, and could mislead the sizing of the next offload widening. Both reviewers rated it NIT, so there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  expected_change_site: .github/workflows/ci.yml, the `orchestrate-poll` slow test steps and their destination in `tests-system-python`\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The \"Orchestrate poll process unit tests\" step remains in `orchestrate-poll` at line 2813, and \"Judge Semble prefetch contract test\" remains there at line 3053. The new step at line 3918 runs only the selected offload subset under a different step name. The diff does not move the listed slow steps unchanged. (anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash considered this gap and declined to adopt it, because the approved plan widens the #11155 offload instead.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:2750-2751 | severity=low (NIT) | confidence=4\n  PROBLEM: The comment \"each group now splits about 676 tests instead of about 845, an estimated 18m slice\" uses totals across all five poll groups as if they were per-group counts. The per-group figures are about 135 and about 169.\n  WHY: CI behaviour is unaffected. The comment contradicts the changelog and could mislead the next budget-watch sizing. Suggested fix: \"the five groups now split about 676 tests instead of about 845 (about 135 each instead of about 169)\".\n(All other checklist sections: NONE. Task completeness: NONE. The pass-1 TASK_GAP was explicitly not adopted. HARDENING_RISK_SCORE: 0.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  Expected change site: `.github/workflows/ci.yml`, the `orchestrate-poll` slow test steps and their destination in `tests-system-python`.\n  Evidence of absence: The \"Orchestrate poll process unit tests\" step remains in `orchestrate-poll` at line 2813, and \"Judge Semble prefetch contract test\" remains there at line 3053. The new step at line 3918 runs only the selected offload subset under a different step name. The diff does not move the listed slow steps unchanged.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n(All other checklist sections: NONE.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:2750-2751 | severity=low (NIT) | confidence=4\n  PROBLEM: The orchestrate-poll header comment says \"each group now splits about 676 tests instead of about 845\". Those are remaining-test totals across all five groups (1014 \u2212 338 and 1014 \u2212 169). The per-group figures are about 136 (was about 169), as changelog.d/11291-poll-offload-third.md:2 states.\n  WHY: No CI behaviour changes. The comment contradicts the changelog by a factor of five and could mislead future offload sizing.\n(All other checklist sections: NONE. Task completeness: NONE. The reviewer verified the leg 15\u21929 swap is consistent and did not adopt the TASK_GAP, citing the deliberate override in the PR discussion.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "03b45ca28c2f0d7e94b00424ddd64bb26f487ba1f178a0f677fcfce84f4eac99",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11293,
+    "run_id": "49380025577",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49380025577",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214201840_9cbff78f8b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11293,
+    "run_id": "49380025577"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T20:18:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
