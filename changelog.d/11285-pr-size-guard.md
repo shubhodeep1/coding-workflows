@@ -1,0 +1,18 @@
+<!-- changelog: added -->
+- **Interactive sessions can no longer open a pull request larger than a CLAUDE.md §31.A small fix unless the owner approves it.** Refs #11285. A new `PreToolUse` hook, `.claude/hooks/pr_size_guard.py`, measures the diff of every pull request a Claude Code session opens and stops the over-limit ones.
+
+The hook runs on `gh pr create`, `gh api repos/<owner>/<repo>/pulls` POSTs, `gh api graphql` `createPullRequest` mutations and any MCP `create_pull_request` tool. It diffs the head against the base with local git only, so it makes no GitHub API call. Pushing to an existing pull request is not checked. A change is over the limit when it touches more than 2 counted files, any workflow, any `db/contracts/` file, or adds an env var the base tree does not have. In Manual, Accept-edits, Plan and Auto mode the call goes to the permission prompt, where only the person at the keyboard can allow that one PR; in bypass and `dontAsk` mode it is denied. Text the session writes, such as a PR-body line, a commit message, an env var or a branch name, never unlocks it.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Counted files allowed | 2 (`PR_SIZE_GUARD_MAX_FILES` can lower it to 0 or 1, never raise it) |
+| Not counted | `tests/**`, `test_*.py`, `*.test.*`, `changelog.d/*.md`, `agents.d/*.md` |
+| Settings matchers | `Bash`, `mcp__.*__create_pull_request` |
+| Exempt | `claude/write-plan-*` heads whose diff only touches `docs/plans/` and fragments |
+| Git timeout per command | 5 seconds; any git failure lets the call through with a warning |
+
+What this means for consumer repos: after the next `@stable` sync, an over-limit pull request opened from an interactive session needs the owner's approval at the permission prompt; otherwise follow §31.B (plan, owner go, `ai:engine-claude` issue). Full rules: `.claude/docs/s31-pr-size-guard.md`.
+
+### For contributors
+
+The pipeline cannot write `.claude/**`. The hook, the doc and the `/seed-repo` command reach the live copies through the post-merge live-copy sync. `.claude/settings.json` is not part of that sync, so its two new `PreToolUse` entries (identical to the template's) must be added to the live copy by hand.
