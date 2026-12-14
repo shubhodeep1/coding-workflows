@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/implement_handle_guard_block.sh:281-309 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When the close fails, the undo `guard_block_gh gh issue edit \"${no_cause_source}\" --repo \"${GITHUB_REPOSITORY}\" --remove-label 'auto-heal:human-review' >/dev/null 2>&1 || true` always removes `auto-heal:human-review` from the source issue, without checking whether the source already had that label before this run (the label state is already available in `no_cause_source_json` `.labels`).\n  WHY: If the source was already labelled (by a person or an earlier hand-off) and `gh issue close` fails after gh_retry runs out, the handler logs `outcome=fallback_park reason=close_failed`, removes the existing label and parks the remediation, so the alert silently leaves human review; this is what issue #11288 asks to prevent, and the close_rc=1 test only uses REMEDIATION_SOURCE_JSON, so this case is never tested. All three reviewers rated it NIT (shown here as low).\n- scripts/implement_handle_guard_block.sh:306-308 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The source-label undo hides its own failure with `>/dev/null 2>&1 || true`, so nothing reports a failed undo.\n  WHY: If both the close and the undo fail, the source keeps `auto-heal:human-review` while the remediation is parked under `ai:scope-blocked`, and the `outcome=fallback_park reason=close_failed` log looks the same as a clean fallback, hiding the mismatch. Both reviewers rated it NIT (shown here as low); z-ai_glm-5_3-flash raised the same point only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/implement_handle_guard_block.sh:lines 303-309, the close_failed branch | severity=NIT | confidence=3\n  PROBLEM: The undo `--remove-label 'auto-heal:human-review'` runs whether or not this run added the label. `no_cause_source_json` (line 274, `.labels` read at line 281) already holds the label state, and `--add-label` at lines 295-296 succeeds even when the label is already there.\n  WHY: If the source already has the label and the close fails, the pre-existing human-review label is removed, which goes against issue #11288, the comment at line 306 and the fragments. The close_rc=1 test in tests/test_files_touched_scope_guard.py (test_guard_handler_no_cause_untrusted_marker_falls_back_to_park, around lines 3017-3026) uses only REMEDIATION_SOURCE_JSON. Suggested fix: set a jq flag before the add and run the undo only when the label was absent.\n- scripts/implement_handle_guard_block.sh:lines 307-308, `... --remove-label 'auto-heal:human-review' >/dev/null 2>&1 || true` | severity=NIT | confidence=3\n  PROBLEM: A failed undo is not reported: stderr is discarded and the exit status is swallowed, and only the line 346 log `outcome=fallback_park reason=close_failed` is emitted.\n  WHY: If the close and the undo both fail, the source stays labelled while the remediation is parked, and no `::warning::` is emitted. Suggested fix: replace `|| true` with a `::warning::` echo.\n- HARDENING_SUGGESTIONS (2 related items): scripts/implement_handle_guard_block.sh lines 285-309 (set `no_cause_label_preexisting` before the add at line 295 and run the undo at lines 307-308 only when it is false, plus a test where the label already exists and close_rc=1; about 4 handler lines and about 6 test lines); line 308 (replace `|| true` with a `::warning::` echo; 1 line). HARDENING_RISK_SCORE: 1\n- NAMING / BACKWARD COMPATIBILITY: NONE. The `guard_block_gh gh issue edit` count in tests/test_implement_post_codex_recovery.py went from 8 to 9, which matches the handler (6 latch writes plus hand-off edits at lines 295, 301 and 307).\n- TASK COMPLETENESS / INTENT GAPS: NONE. Steps 1-4 of #11288 are all present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/implement_handle_guard_block.sh:Lines 281, 295\u2013296, and 303\u2013308 | severity=NIT | confidence=4\n  PROBLEM: The close-failure rollback removes `auto-heal:human-review` unconditionally, without checking whether the source issue already had that label before this run.\n  WHY: If the source was already in human review and the close fails, the rollback removes the existing label, so the source silently leaves human review while the remediation is parked.\n- scripts/implement_handle_guard_block.sh:Lines 306\u2013308 | severity=NIT | confidence=4\n  PROBLEM: The source-label rollback suppresses both stderr and failure with `>/dev/null 2>&1 || true`.\n  WHY: If the label removal fails after the close fails, the handler moves on to `fallback_park` without recording it, and the outcome log does not show the source and remediation states disagreeing.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/implement_handle_guard_block.sh:lines 306-308 (the close-failure undo introduced by the last run) | severity=NIT | confidence=3\n  PROBLEM: The undo `--remove-label 'auto-heal:human-review' >/dev/null 2>&1 || true` removes the label unconditionally, even though the source JSON fetched at lines 273-283 already holds `.labels`. The comment on line 306 is wrong whenever the source already had the label.\n  WHY: If the source is already labelled and the close fails, the handler logs `IMPLEMENT_REMEDIATION_NO_CAUSE outcome=fallback_park reason=close_failed`, removes the label and parks under `ai:scope-blocked`, so the alert silently leaves human review (what #11288 aims to prevent). The close_rc=1 test in tests/test_files_touched_scope_guard.py uses only REMEDIATION_SOURCE_JSON.\n- HARDENING_SUGGESTIONS (2 related items): scripts/implement_handle_guard_block.sh line 307-308 (the undo hides its own failure; replace `|| true` with a `::warning::` echo; 1 line); lines 273-283 and 306-308 (capture `no_cause_source_had_review` from `no_cause_source_json` after lines 277-282 and skip the undo when it is true; 4 lines). HARDENING_RISK_SCORE: 1\n- NAMING / BACKWARD COMPATIBILITY: NONE. The handler has exactly 9 `guard_block_gh gh issue edit` occurrences (lines 143, 145, 295, 301, 307, 482, 485, 615, 618), matching tests/test_implement_post_codex_recovery.py:3119.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All four #11288 deliverables are present, and the close-failure undo is covered by updated tests.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "01da7eef8bbfbc45d3558d5000d06d68257582a4f886b0b5172eed9a2a452874",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11290,
+    "run_id": "49360628931",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49360628931",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214184409_a158a6973e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11290,
+    "run_id": "49360628931"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T18:44:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
