@@ -3700,7 +3700,8 @@ unblock_integration_cap_park_refresh()
 	# An unreadable body must not be replaced by the marker alone: the files
 	# and the merge command would be lost for good (later refreshes rebuild
 	# from this body). The park comment was found, so the caller posts nothing.
-	if [ ! -s "${RUNTIME_DIR}/integration_cap_park_body.txt" ]; then
+	# A body of blank lines only counts as unreadable too (not just an empty file).
+	if ! grep -q '[^[:space:]]' "${RUNTIME_DIR}/integration_cap_park_body.txt" 2>/dev/null; then
 		# Rebuild the files and the merge from the trusted state (local files
 		# only, no API call) so the PATCH still restarts the scan throttle; with
 		# no trusted text either, the comment is left unchanged.
