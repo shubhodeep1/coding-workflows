@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/ai/web_egress_probation.json:4-29 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The probation list adds `github.com`, and `web_egress_host_denied` (scripts/web_egress_config.py:106-109) matches denylist hosts exactly and suffixes only downward. The denylisted `gist.github.com`, `gist.githubusercontent.com` and `githubusercontent.com` therefore do not block the parent `github.com`, which reaches the probation tier and is open to WebFetch-enabled agents.\n  WHY: Agents can fetch attacker-authored issue, PR, comment and README pages from github.com, which is an indirect prompt-injection path the denylist exists to prevent. Severity is MAJOR in all three reviews (mapped to high). Removing the entry alone does not last, because the daily review re-qualifies it. A durable fix adds `github.com` to the denylist `hosts` and to `PLAN_DENYLIST` (tests/test_web_egress_config.py:41-55), which is a human policy decision (tracked in #11268), since the autofix editor cannot edit `.github/ai/*`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/ai/web_egress_probation.json:4-29 | severity=MAJOR | confidence=4\n  PROBLEM: The `github.com` probation entry lets every WebFetch role open `CONNECT github.com:443` through the web-broker. `web_egress_host_denied` (scripts/web_egress_config.py:106-109) matches `hosts` exactly and `suffixes` only downward, so the parent domain passes the denylist gate and `validate`. The plan denylist (docs/plans/agent-web-egress-self-learning-allowlist-plan.md lines 311 and 316) blocks `gist.github.com`, `gist.githubusercontent.com`, `github.io` and `githubusercontent.com`.\n  WHY: Agents can fetch attacker-authored issue, PR, comment and README pages, an indirect prompt-injection path. The entry has thin evidence (1 repo, 1 day), and removing it alone does not last because the next 06:00 UTC review re-qualifies `github.com`. The finding is still open from earlier rounds (iss_4af670eaea098822, #11268, security hold), and the file was verified from the PR diff, not read on disk.\n- HARDENING_SUGGESTIONS: add `github.com` to the denylist `hosts` in .github/ai/web_egress_denylist.json and to `PLAN_DENYLIST` (tests/test_web_egress_config.py:41-55), and remove the probation entry. HARDENING_RISK_SCORE: 3\n- Correctness: NONE. The fixture edits at tests/test_web_egress_allowlist_review.py:128 and tests/test_web_egress_config.py:69-71 are correct.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/web_egress_probation.json:5-7; scripts/web_egress_config.py:106-109, 315-321 | severity=MAJOR | confidence=4\n  PROBLEM: The probation list adds `github.com`, but the denylist check matches only an exact denied host or a subdomain of a denied suffix. The existing `gist.github.com`, `gist.githubusercontent.com` and `githubusercontent.com` entries do not block `github.com`.\n  WHY: The config builder places `github.com` in the probation tier, so WebFetch-enabled agents can retrieve user-authored GitHub content and bypass the user-content exclusions.\n- HARDENING_SUGGESTIONS: add `github.com` to the denylist and its test registry (`PLAN_DENYLIST`), and remove the probation entry. Estimated 3-5 lines. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/ai/web_egress_probation.json:4-29 (line 5 `\"host\": \"github.com\"`); scripts/web_egress_config.py:106-109; .github/ai/web_egress_denylist.json:25,28 | severity=MAJOR | confidence=4\n  PROBLEM: The `github.com` probation entry passes every gate. The denylist blocks `gist.github.com` (denylist.json:25) and `githubusercontent.com` (line 28), and the plan table (docs/plans/agent-web-egress-self-learning-allowlist-plan.md:311,316) does the same. But `web_egress_host_denied` (scripts/web_egress_config.py:106-109) matches `hosts` exactly and `suffixes` only downward. `test_repo_lists_pass_validate` passes on the PR head, so `build` emits `github.com` on the probation tier (10 connections per host, 16384 upload bytes).\n  WHY: Agents get attacker-authored text from github.com repo pages, issue comments and README content with no denylist gate. The daily review re-qualifies the entry (Tranco rank 30, registered 2007-10-09, 4 runs in one day), so the durable fix is to add `github.com` to the denylist `hosts` and to `PLAN_DENYLIST` (tests/test_web_egress_config.py:41-55). It needs a human policy decision and is tracked in #11268.\n- HARDENING_SUGGESTIONS: (1) add \"github.com\" to the denylist `hosts` array (.github/ai/web_egress_denylist.json, line 68; 1 line; a policy decision, since github.com also serves legitimate docs content). (2) add \"github.com\" to PLAN_DENYLIST (tests/test_web_egress_config.py:41-55; 1-2 lines) so `test_seed_and_denylist_contents` stays aligned. HARDENING_RISK_SCORE: 3\n- Fixture rewrites at tests/test_web_egress_allowlist_review.py:126-128 and tests/test_web_egress_config.py:69-71,84-88 are correct, with no defect found.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "95f2b59a186b7e41431355d3e1f24e23684b4129725d5099777ca3ac095e8df0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11267,
+    "run_id": "49236078807",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49236078807",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214075620_82c4ecf2bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11267,
+    "run_id": "49236078807"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T07:56:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
