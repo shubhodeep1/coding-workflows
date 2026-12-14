@@ -10249,13 +10249,20 @@ def test_integration_cap_closed_pr_parks_without_operator_step(tmp_path: Path) -
 	assert len(parks) == 1 and "Conflicting files: validation-refresh.yml" in parks[0]
 	# No round was recorded and nothing resumed.
 	assert not any("<!-- ai:unblock:v1 " in c["body"] or c["body"].startswith("/") for c in state["comments"])
-	# Parked already: the next scan does not post the same text again.
+	assert parks[0].rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 reason=integration_cap_parked -->")
+	# Parked already: the next scan does not post the same text again, and the
+	# park marker is refreshed so the scan's recent_verdict throttle holds it.
 	again_dir = tmp_path / "again"
 	again_dir.mkdir()
+	park_comment = _comment(parks[0])
+	park_comment["id"] = 401
 	again, again_state = _cap_judge(again_dir, {"state": "closed", "merged": False},
-		comments=[_cap_state_comment(), _comment(parks[0])], NEEDS_HUMAN_DIGEST_ENABLED="false")
+		comments=[_cap_state_comment(), park_comment], NEEDS_HUMAN_DIGEST_ENABLED="false")
 	assert "op=integration_cap_route outcome=park reason=already_parked" in again.stdout, again.stdout[-3000:]
 	assert not again_state["comments"]
+	refreshed = json.dumps(again_state["patched"])
+	assert "Still parked for a person; last checked " in refreshed and "reason=integration_cap_parked -->" in refreshed
+	assert "Conflicting files: validation-refresh.yml" in refreshed
 
 
 def test_integration_cap_other_failure_still_asks_the_model(tmp_path: Path) -> None:
@@ -10306,6 +10313,10 @@ def test_integration_cap_needs_human_parked_project_never_asks_the_model(tmp_pat
 	assert "stop=needs-human op=integration_cap_route outcome=park reason=needs_human_parked" in result.stdout, result.stdout[-3000:]
 	assert not (tmp_path / "rt" / "prompt.txt").exists()
 	assert not any("_UNSET_OPERATOR_STEP" in body for body in _posted(state))
+	# No park comment yet: one note carries the scan-throttle marker, so the
+	# scan does not re-dispatch the parked project on every tick.
+	notes = [c["body"] for c in state["comments"] if "reason=integration_cap_parked -->" in c["body"]]
+	assert len(notes) == 1 and notes[0].rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 reason=integration_cap_parked -->")
 
 
 def test_integration_cap_ends_a_placeholder_retired_hold(tmp_path: Path) -> None:

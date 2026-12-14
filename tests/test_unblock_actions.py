@@ -302,9 +302,12 @@ def test_integration_cap_route_classifies_resume_hold_park(case, state, facts, d
 	if route in ("resume", "hold", "park"):
 		text = result["merge_text"]
 		assert text.startswith("Conflicting files: .github/workflows/validation-refresh.yml, scripts/stage_support_for_phase.sh,"), case
-		# An unread PR leaves the base unknown: never assume `main`.
-		base = "origin/main" if facts.get("base_ref") else "origin/<default branch>"
+		# An unread PR leaves the base unknown: never assume `main`; the
+		# remote's default branch (origin/HEAD) keeps the command runnable.
+		base = "origin/main" if facts.get("base_ref") else "origin/HEAD"
 		assert f"git merge {base}`" in text and "orchestrator/project-10892" in text
+		assert ("git remote set-head origin --auto && " in text) is (not facts.get("base_ref"))
+		assert "<default branch>" not in text
 		# Crafted file names are dropped, not echoed.
 		assert "/judge_resume" not in text and "bad`name" not in text and "../escape" not in text and "\n" not in text
 	if verdict == "wait":
@@ -319,6 +322,10 @@ def test_integration_cap_route_classifies_resume_hold_park(case, state, facts, d
 		assert ops[0] == {"op": "needs_human", "issue": 10892, "kind": "project", "stop": "project-failed", "reason": reason}
 		assert ops[1]["op"] == "comment" and ops[1]["body"].startswith("## Unblock judge: integration cap")
 		assert not any(line.startswith("/") for line in ops[1]["body"].splitlines())
+		# The scan-throttle marker is the last line, so a parked project is not
+		# re-dispatched on every tick (unblock_scan.py recent_verdict).
+		assert ops[1]["body"].splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=10892 reason=integration_cap_parked -->"
+		assert ops[1]["body"].splitlines()[-1] == actions.integration_cap_park_marker(10892)
 
 
 def test_integration_cap_route_only_for_project_failed_and_digest_off_pages() -> None:

@@ -3670,8 +3670,39 @@ unblock_integration_cap_state_matches()
 {
 	local cap_state="${RUNTIME_DIR}/project_state_trusted.json"
 	[ "${ITEM_KIND}" = "project" ] && [ -s "${cap_state}" ] || return 1
-	jq -e '.status == "failed" and ((.integration_sync_last_error // "") | type == "string" and test("^lifetime dispatch cap \\([0-9]{1,6}\\) reached$"))' \
+	# Same three facts as integration_cap_route in scripts/unblock_actions.py,
+	# so a hold is never retired for a state the route then declines.
+	jq -e '.status == "failed" and .integration_sync_status == "failed" and ((.integration_sync_last_error // "") | type == "string" and test("^lifetime dispatch cap \\([0-9]{1,6}\\) reached$"))' \
 		"${cap_state}" >/dev/null 2>&1
+}
+
+# Issue #11273: refresh the integration-cap park comment (its last line is
+# `<!-- ai:unblock-wait:v1 item=<n> reason=integration_cap_parked -->`, written
+# by unblock_actions.py park()) so its updatedAt restarts scripts/unblock_scan.py's
+# recent_verdict throttle: a parked project is re-dispatched once per
+# --marker-hours, not on every tick. $1=true looks only after the newest
+# trusted state comment (a new cap is a new park). One PATCH; returns 1 when
+# no park comment is found (nothing written). A failed PATCH is logged only.
+unblock_integration_cap_park_refresh()
+{
+	local cap_after="${1:-false}" cap_marker="<!-- ai:unblock-wait:v1 item=${ITEM} reason=integration_cap_parked -->" cap_park_id=""
+	cap_park_id="$(jq -r --arg login "${UNBLOCK_LOGIN}" --arg marker "${cap_marker}" --argjson after "${cap_after}" '
+		[.[] | select((.user.login // "") == $login)] as $trusted
+		| (if $after then ([$trusted | to_entries[] | select((.value.body // "") | test("^<!-- ORCHESTRATOR_STATE_V[12]")) | .key] | last // -1) else -1 end) as $state_idx
+		| [$trusted | to_entries[] | select(.key > $state_idx) | .value
+			| select(((.body // "") | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | last // "") == $marker)
+			| .id] | last // empty' "${RUNTIME_DIR}/item_comments.json" 2>/dev/null | head -n 1 || true)"
+	[[ "${cap_park_id}" =~ ^[1-9][0-9]*$ ]] || return 1
+	jq -r --argjson id "${cap_park_id}" '[.[] | select(.id == $id) | (.body // "")] | first // ""' \
+		"${RUNTIME_DIR}/item_comments.json" 2>/dev/null \
+		| grep -v -e '^<!-- ai:unblock-wait:v1 ' -e '^Still parked for a person; last checked ' \
+		> "${RUNTIME_DIR}/integration_cap_park_body.txt" || true
+	# Trailing blank lines are dropped so repeated refreshes do not grow the body.
+	unblock_patch_comment "${cap_park_id}" "$(cat "${RUNTIME_DIR}/integration_cap_park_body.txt")
+Still parked for a person; last checked $(unblock_now).
+
+${cap_marker}" || unblock_log "item=${ITEM} op=integration_cap_park_refresh outcome=failed"
+	return 0
 }
 
 # Issue #11273 (re-issue of #11203): integration lifetime-cap route.
@@ -3697,7 +3728,7 @@ unblock_integration_cap_route()
 {
 	local cap_substituted="${1:-false}" cap_state="${RUNTIME_DIR}/project_state_trusted.json"
 	local cap_out="${RUNTIME_DIR}/integration_cap_route.json" cap_facts="${RUNTIME_DIR}/integration_cap_pr.json"
-	local cap_ops="${RUNTIME_DIR}/integration_cap_ops.json" cap_pr="" cap_route="" cap_reason="" cap_body=""
+	local cap_ops="${RUNTIME_DIR}/integration_cap_ops.json" cap_pr="" cap_route="" cap_reason=""
 	rm -f "${cap_out}" "${cap_ops}" 2>/dev/null || true
 	# A park adds ai:needs-human, so the next run's stop is `needs-human` (from
 	# the label) rather than the substituted `project-failed`. A lifetime-capped
@@ -3707,6 +3738,15 @@ unblock_integration_cap_route()
 	if [ "${ITEM_KIND}" = "project" ] && [ "${ITEM_STOP}" = "needs-human" ]; then
 		if unblock_trusted_project_status "${RUNTIME_DIR}/item_comments.json" "${cap_state}" >/dev/null 2>&1 \
 			&& unblock_integration_cap_state_matches; then
+			# Restart the scan throttle; a project parked without a park comment
+			# (labelled by hand, say) gets one note carrying the marker instead.
+			if ! unblock_integration_cap_park_refresh false; then
+				gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="This project hit the integration lifetime dispatch cap and is parked for a person (\`ai:needs-human\`); the unblock judge does not decide it again while it stays parked.
+Still parked for a person; last checked $(unblock_now).
+
+<!-- ai:unblock-wait:v1 item=${ITEM} reason=integration_cap_parked -->" >/dev/null 2>&1 \
+					|| unblock_log "item=${ITEM} op=integration_cap_park_refresh outcome=failed"
+			fi
 			unblock_log "item=${ITEM} kind=project stop=needs-human op=integration_cap_route outcome=park reason=needs_human_parked"
 			return 2
 		fi
@@ -3752,16 +3792,13 @@ unblock_integration_cap_route()
 		unblock_log "item=${ITEM} kind=project stop=project-failed op=integration_cap_route outcome=error reason=park_ops_invalid"
 		return 2
 	fi
-	# The same park text as a trusted comment posted after the newest trusted
-	# state comment: already parked, so a scan of a still-failed project does
-	# not post it again (a later trusted comment does not defeat the check; a
-	# new cap writes a new state comment, so a new park is posted). The park
-	# comment is the last op, so it exists only once the park op succeeded.
-	cap_body="$(jq -r 'first(.ops[] | select(.op == "comment") | .body) // ""' "${cap_ops}" 2>/dev/null || true)"
-	if [ -n "${cap_body}" ] && jq -e --arg login "${UNBLOCK_LOGIN}" --arg body "${cap_body}" '
-		[.[] | select((.user.login // "") == $login)] as $trusted
-		| ([$trusted | to_entries[] | select((.value.body // "") | test("^<!-- ORCHESTRATOR_STATE_V[12]")) | .key] | last // -1) as $state_idx
-		| any($trusted | to_entries[] | select(.key > $state_idx); (.value.body // "") == $body)' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1; then
+	# A park comment (its last line is the integration_cap_parked marker)
+	# posted after the newest trusted state comment: already parked, so a scan
+	# of a still-failed project does not post it again, and the marker is
+	# refreshed so the scan waits --marker-hours before the next run (a new cap
+	# writes a new state comment, so a new park is posted). The park comment is
+	# the last op, so it exists only once the park op succeeded.
+	if unblock_integration_cap_park_refresh true; then
 		unblock_log "item=${ITEM} kind=project stop=project-failed op=integration_cap_route outcome=park reason=already_parked"
 		return 2
 	fi
@@ -4302,10 +4339,15 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 			fi
 			case "${hold_status}" in
 				met_decide_again)
-					unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge decides this item again, so its resume opens a new round.
+					if ! unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge decides this item again, so its resume opens a new round.
 
-<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} done -->" \
-						|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} done -->"; then
+						# The hold must be closed before a retry_budget round is
+						# recorded: an open met hold would be decided again next run
+						# with retry_budget used, parking a project just resumed.
+						unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+						return 0
+					fi
 					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=met reason=decide_again"
 					last_activity="${now}"
 					;;

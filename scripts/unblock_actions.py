@@ -2178,6 +2178,11 @@ def hold_description(kind: str, ref: str) -> str:
 	raise UsageError(f"unknown hold kind {kind!r}")
 
 
+def integration_cap_park_marker(item: int) -> str:
+	"""Last line of an integration-cap park comment (#11273); scripts/unblock_judge.sh matches it verbatim."""
+	return f"<!-- ai:unblock-wait:v1 item={item} reason=integration_cap_parked -->"
+
+
 # Issue #11273 (re-issue of #11203): the integration lifetime-cap route.
 INTEGRATION_CAP_ERROR_RE = re.compile(r"^lifetime dispatch cap \([0-9]{1,6}\) reached$")
 INTEGRATION_CAP_BRANCH_RE = re.compile(r"^orchestrator/project-[1-9][0-9]*$")
@@ -2222,21 +2227,28 @@ def integration_cap_merge_text(state: dict, pr_facts: dict, max_len: int = INTEG
 	branch = state.get("integration_branch")
 	branch = branch if isinstance(branch, str) and INTEGRATION_CAP_BRANCH_RE.fullmatch(branch) else ""
 	base = pr_facts.get("base_ref") if isinstance(pr_facts, dict) else None
-	# An unread PR leaves the base unknown: name the default branch generically
-	# rather than assume `main` (a consumer's default branch may differ).
-	base = f"origin/{base}" if isinstance(base, str) and _safe_branch_ref(base) else "origin/<default branch>"
+	# An unread PR leaves the base unknown: never assume `main` (a consumer's
+	# default branch may differ). `origin/HEAD`, set from the remote by
+	# `git remote set-head origin --auto`, is the remote's default branch, so
+	# the command stays runnable as written.
+	set_head = ""
+	if isinstance(base, str) and _safe_branch_ref(base):
+		base = f"origin/{base}"
+	else:
+		base = "origin/HEAD"
+		set_head = "git remote set-head origin --auto && "
 	files = _integration_cap_files(state.get("integration_sync_conflict_files"))
 	head = f"Conflicting files: {', '.join(files)}." if files else (
 		"Conflicting files: not recorded; run the merge below to see the conflicts."
 	)
 	if branch:
 		merge = (
-			f" Merge: `git fetch origin && git checkout {branch} && git merge {base}`,"
+			f" Merge: `git fetch origin && {set_head}git checkout {branch} && git merge {base}`,"
 			f" resolve the conflicts, then push `{branch}`."
 		)
 	else:
 		merge = (
-			f" Merge: fetch origin, check out the project's integration branch, run `git merge {base}`,"
+			f" Merge: fetch origin, check out the project's integration branch, run `{set_head}git merge {base}`,"
 			" resolve the conflicts, then push the integration branch."
 		)
 	text = head + merge
@@ -2281,6 +2293,12 @@ def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: 
 			f" ({reason}). A person must merge the default branch into the integration branch by hand.",
 			"",
 			merge_text,
+			"",
+			# A scan-throttle marker (`reason=`, no `hold=`, so no hold parser
+			# reads it): scripts/unblock_scan.py's recent_verdict skip then
+			# re-dispatches a parked project once per --marker-hours, not on
+			# every tick; the judge refreshes it on each parked run.
+			integration_cap_park_marker(item),
 		])
 		# The park (or page) op runs before the comment: the judge treats the
 		# park comment as proof the item is parked, so a failed park op must
