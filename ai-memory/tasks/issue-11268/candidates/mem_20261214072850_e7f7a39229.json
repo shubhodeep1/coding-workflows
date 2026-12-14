@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11268,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11268\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11270\",\"pr_number\":11270,\"branch\":\"ai/issue-11268\",\"run_id\":\"49233472524\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49233472524\",\"changed_files\":[\".github/ai/web_egress_denylist.json\",\"changelog.d/11268-web-egress-deny-github-com.md\",\"docs/plans/agent-web-egress-self-learning-allowlist-plan.md\",\"tests/test_web_egress_allowlist_review.py\",\"tests/test_web_egress_config.py\"]}",
+  "fingerprint": "5c50ad03898c2c70af34e10f329d578def15b5870976ad8a5f42cf98f0dacd28",
+  "lineage": {
+    "issue_number": 11268,
+    "parent_ids": [],
+    "pr_number": 11270,
+    "run_id": "49233472524",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49233472524",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11270"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261214072850_e7f7a39229",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11268,
+    "level": "run",
+    "pr_number": 11270,
+    "run_id": "49233472524"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11268: https://github.com/shubhodeep1/coding-workflows/pull/11270",
+  "timestamps": {
+    "created_at": "2026-12-14T07:28:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
