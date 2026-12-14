@@ -137,6 +137,10 @@ if args[0] == "api" and "--paginate" in args and "repos/o/r/issues/42/comments?p
 	if "fresh_comments" in fail:
 		sys.stderr.write("HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/issues/42/comments)\n")
 		sys.exit(1)
+	if "fresh_paren" in fail:
+		# gh's own HTTP error shape: the status sits in trailing parentheses.
+		sys.stderr.write("gh: Server Error (HTTP 502)\n")
+		sys.exit(1)
 	if "fresh_once" in fail and sum("repos/o/r/issues/42/comments?per_page=100" in line and '"--paginate"' in line for line in open(os.environ["FAKE_GH_LOG"])) == 1:
 		sys.stderr.write("HTTP 502: Bad Gateway\n")
 		sys.exit(1)
@@ -471,6 +475,12 @@ def test_fresh_comments_read_gives_up_after_three_attempts_and_logs_each(tmp_pat
 	assert sum("--paginate" in call and "repos/o/r/issues/42/comments?per_page=100" in call for call in calls) == 3
 	assert (tmp_path / "sleeps.log").read_text(encoding="utf-8").split() == ["3", "6"]
 	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+
+
+def test_fresh_read_retry_log_keeps_a_trailing_http_status_parenthesis(tmp_path: Path) -> None:
+	result, _calls, output = _run(tmp_path, "gate", env={"FAKE_GH_FAIL": "fresh_paren"})
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert 'outcome=fresh_read_retry attempt=3 of=3 error="gh: Server Error (HTTP 502)"' in result.stdout, result.stdout
 
 
 def test_empty_fresh_read_on_a_pr_without_comments_still_dispatches(tmp_path: Path) -> None:

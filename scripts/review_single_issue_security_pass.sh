@@ -186,7 +186,8 @@
 # compare read (issue #9533; only when a trusted merge-base-sync marker names
 # the head).
 # Issue #10176: plus at most one fresh paginated read of this PR's comments
-# per gate run, only when the comments snapshot is unusable (missing, empty or
+# per gate run (PR #11139: up to 3 attempts at it, 3s then 6s apart, so at
+# most three paginated listings), only when the comments snapshot is unusable (missing, empty or
 # not an array) or right before a dispatch (after the throttle check). When the
 # fresh view holds other markers than the snapshot, the gate re-enters itself
 # once on the fresh view with no further comments, /user or skip-check read; a
@@ -217,6 +218,8 @@
 #      markers_unverifiable hold rejects, with markers=0); a markers_unverifiable
 #      hold after a fresh read adds detail=fresh_read_failed|fresh_read_empty;
 #      outcome=reread reason=markers_changed before a re-entry;
+#      outcome=fresh_read_retry attempt=<k> of=3 error="<first gh stderr
+#      line, URLs removed>|none" after each failed fresh read attempt;
 #      outcome=cycle_renumbered from= to=; outcome=cycle_guard result=unverified.
 #      AI_COMMENT_SIG lines the signing shim writes for the gate's own comment
 #      posts are echoed when they match a strict allow-list (no error bodies).
@@ -469,7 +472,7 @@ single_pass_post_comment_logged()
 # shape as the collect step's read; through the signing shim when it is on
 # PATH). At most one per gate run: always sets SINGLE_PASS_COMMENTS_REREAD=done.
 # On success SINGLE_PASS_FRESH_COMMENTS_PATH holds a JSON array file; returns 1
-# on any failure (no retry loop: the hold is retried by the next review run).
+# when all 3 attempts (3s, then 6s apart; PR #11139) fail.
 # Files are listed in SINGLE_PASS_FRESH_COMMENTS_FILES and removed by
 # single_pass_fresh_cleanup.
 SINGLE_PASS_COMMENTS_REREAD=""
@@ -504,7 +507,7 @@ single_pass_fresh_comments()
 		if [ -n "${fresh_err}" ]; then
 			# First stderr line only, reduced to safe characters (no tokens are
 			# printed by gh; URLs and quotes are dropped for log parsers).
-			fresh_err_line="$(head -n 1 "${fresh_err}" 2>/dev/null | sed -E 's#https?://[^[:space:])]*##g' | tr -c 'A-Za-z0-9 ().:_-' ' ' | tr -s ' ' | sed -E 's/[ ]*\(?[ ]*\)?[ ]*$//; s/^ //' | cut -c1-160)"
+			fresh_err_line="$(head -n 1 "${fresh_err}" 2>/dev/null | sed -E 's#https?://[^[:space:])]*##g' | tr -c 'A-Za-z0-9 ().:_-' ' ' | tr -s ' ' | sed -E 's/[ ]*\([ ]*\)[ ]*$//; s/[ ]+$//; s/^ //' | cut -c1-160)"
 			rm -f "${fresh_err}"
 		fi
 		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=fresh_read_retry attempt=${fresh_attempt} of=3 error=\"${fresh_err_line:-none}\""
