@@ -118,11 +118,12 @@ the network; the shell only executes.
       is the integration PR read (`{state, merged, mergeable, mergeable_state,
       base_ref}`, `{}` when unread). `resume`: the PR is merged or merges
       without conflicts, so a `retry_budget` verdict (its reset posts
-      `/judge_resume --reset-recovery`), else a `pr_mergeable` wait that the
-      next run sees met. `hold`: a `pr_mergeable` wait whose reason names the
-      conflicting files and the exact merge. `park`: no open integration PR
-      or no allowed verdict, so a comment with that text and a `needs_human`
-      op. Never an `operator_step`. `none`: not this failure.
+      `/judge_resume --reset-recovery`; its round marker gives the poller's
+      counter reset a new round). `hold`: a `pr_mergeable` wait whose reason
+      names the conflicting files and the exact merge. `park`: no open
+      integration PR or no allowed verdict (a clean PR without `retry_budget`
+      included), so a `needs_human` (or `telegram`) op, then a comment with
+      that text. Never an `operator_step`. `none`: not this failure.
   fixup-route --verdict-file PATH --context-file PATH
       Prints `{"route": "legacy"|"none"|"refuse"|"check_protection"|"head",
       "reason": s, "verdict": {...}}` for a standalone trusted PR (#10383).
@@ -2212,34 +2213,40 @@ def _integration_cap_files(value: object) -> list[str]:
 	return files
 
 
-def integration_cap_merge_text(state: dict, pr_facts: dict) -> str:
-	"""One line naming the conflicting files and the exact merge; never starts with `/`."""
+def integration_cap_merge_text(state: dict, pr_facts: dict, max_len: int = INTEGRATION_CAP_TEXT_MAX) -> str:
+	"""One line naming the conflicting files and the exact merge; never starts with `/`.
+
+	`max_len` is the length budget: file names are dropped before the merge
+	command is cut, so a caller that prefixes a sentence passes what is left.
+	"""
 	branch = state.get("integration_branch")
 	branch = branch if isinstance(branch, str) and INTEGRATION_CAP_BRANCH_RE.fullmatch(branch) else ""
 	base = pr_facts.get("base_ref") if isinstance(pr_facts, dict) else None
-	base = base if isinstance(base, str) and _safe_branch_ref(base) else "main"
+	# An unread PR leaves the base unknown: name the default branch generically
+	# rather than assume `main` (a consumer's default branch may differ).
+	base = f"origin/{base}" if isinstance(base, str) and _safe_branch_ref(base) else "origin/<default branch>"
 	files = _integration_cap_files(state.get("integration_sync_conflict_files"))
 	head = f"Conflicting files: {', '.join(files)}." if files else (
 		"Conflicting files: not recorded; run the merge below to see the conflicts."
 	)
 	if branch:
 		merge = (
-			f" Merge: `git fetch origin && git checkout {branch} && git merge origin/{base}`,"
+			f" Merge: `git fetch origin && git checkout {branch} && git merge {base}`,"
 			f" resolve the conflicts, then push `{branch}`."
 		)
 	else:
 		merge = (
-			f" Merge: fetch origin, check out the project's integration branch, run `git merge origin/{base}`,"
+			f" Merge: fetch origin, check out the project's integration branch, run `git merge {base}`,"
 			" resolve the conflicts, then push the integration branch."
 		)
 	text = head + merge
-	if len(text) > INTEGRATION_CAP_TEXT_MAX:
+	if len(text) > max_len:
 		# Drop file names from the end until the merge command fits.
-		while files and len(text) > INTEGRATION_CAP_TEXT_MAX:
+		while files and len(text) > max_len:
 			files = files[:-1]
 			head = f"Conflicting files: {', '.join(files)}, and more." if files else "Conflicting files: too many to list."
 			text = head + merge
-	return text[:INTEGRATION_CAP_TEXT_MAX]
+	return text[:max_len]
 
 
 def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: object) -> dict:
@@ -2275,7 +2282,10 @@ def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: 
 			"",
 			merge_text,
 		])
-		ops: list[dict] = [{"op": "comment", "issue": item, "body": body}]
+		# The park (or page) op runs before the comment: the judge treats the
+		# park comment as proof the item is parked, so a failed park op must
+		# leave no comment behind and the next run retries it.
+		ops: list[dict] = []
 		if ctx["needs_human_digest"]:
 			ops.append({"op": "needs_human", "issue": item, "kind": "project", "stop": INTEGRATION_CAP_STOP, "reason": reason})
 		else:
@@ -2284,6 +2294,7 @@ def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: 
 				"op": "telegram", "level": "WARNING",
 				"text": f"Unblock judge: project #{item} hit the integration lifetime cap and needs a manual merge ({reason}).",
 			})
+		ops.append({"op": "comment", "issue": item, "body": body})
 		return result("park", reason, pr, None, ops, merge_text)
 
 	def wait_verdict(reason_text: str) -> dict:
@@ -2311,12 +2322,9 @@ def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: 
 				"target_repo": "consumer",
 			}
 			return result("resume", "pr_mergeable", pr, verdict, None, merge_text)
-		if "wait" in allowed:
-			return result(
-				"resume", "pr_mergeable_wait", pr,
-				wait_verdict(f"Integration PR #{pr} now merges without conflicts; the next unblock run resumes the project."),
-				None, merge_text,
-			)
+		# Without a retry_budget round the resume would carry no new round
+		# marker, so the poller's once-per-round guard (#11212) would keep the
+		# lifetime counter at the cap: a person decides instead.
 		return park("integration_cap_no_verdict")
 	if "wait" in allowed:
 		reason = "pr_conflicting" if pr_state == "open" and facts.get("mergeable") is False else "pr_state_unknown"
@@ -2325,7 +2333,10 @@ def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: 
 			if reason == "pr_conflicting"
 			else f"Integration PR #{pr}'s merge state is not known yet (GitHub may still be computing it)."
 		)
-		return result("hold", reason, pr, wait_verdict(f"{lead} {merge_text}"), None, merge_text)
+		# The ledger cuts a reason at INTEGRATION_CAP_TEXT_MAX: budget the merge
+		# text after the lead so the merge command is never the part cut off.
+		hold_text = integration_cap_merge_text(state, facts, INTEGRATION_CAP_TEXT_MAX - len(lead) - 1)
+		return result("hold", reason, pr, wait_verdict(f"{lead} {hold_text}"), None, merge_text)
 	return park("integration_cap_no_verdict")
 
 

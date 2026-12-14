@@ -10276,8 +10276,15 @@ def test_integration_cap_met_hold_posts_judge_resume(tmp_path: Path) -> None:
 	result, state = _cap_judge(tmp_path, {"state": "open", "merged": False, "mergeable": True, "mergeable_state": "clean"},
 		comments=[_cap_state_comment(), hold])
 	assert result.returncode == 0, result.stderr
-	assert "op=hold hold=pr_mergeable ref=300 outcome=met" in result.stdout, result.stdout[-3000:]
-	assert "/judge_resume --reset-recovery" in [c["body"] for c in state["comments"]]
+	# #11273 review: the met hold is closed and the item decided again, so the
+	# resume comes from a retry_budget round whose new round marker lets the
+	# poller reset the lifetime counter (a hold-driven resume has no round).
+	assert "op=hold hold=pr_mergeable ref=300 outcome=met reason=decide_again" in result.stdout, result.stdout[-3000:]
+	assert "op=integration_cap_route outcome=resume reason=pr_mergeable pr=300 verdict=retry_budget" in result.stdout
+	assert "hold=pr_mergeable ref=300 done -->" in json.dumps(state["patched"])
+	bodies = [c["body"] for c in state["comments"]]
+	marker_index = next(i for i, b in enumerate(bodies) if "<!-- ai:unblock:v1 item=7 stop=project-failed " in b and "verdict=retry_budget round=1" in b)
+	assert marker_index < bodies.index("/judge_resume --reset-recovery")
 	# Still conflicting: the hold refresh keeps naming the files and the merge.
 	unmet_dir = tmp_path / "unmet"
 	unmet_dir.mkdir()
@@ -10286,3 +10293,32 @@ def test_integration_cap_met_hold_posts_judge_resume(tmp_path: Path) -> None:
 	assert "op=hold hold=pr_mergeable ref=300 outcome=holding" in result.stdout, result.stdout[-3000:]
 	refreshed = json.dumps(state["patched"])
 	assert "merging without conflicts" in refreshed and "Conflicting files: validation-refresh.yml" in refreshed
+
+
+def test_integration_cap_needs_human_parked_project_never_asks_the_model(tmp_path: Path) -> None:
+	"""#11273 review: a park adds ai:needs-human, so the next run's stop comes
+	from the label; a lifetime-capped project must still never reach the model."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	parked = dict(CAP_PROJECT, labels=[{"name": "ai:orchestrator-tracking"}, {"name": "ai:needs-human"}])
+	result, state = _judge(tmp_path, parked, comments=[_cap_state_comment()], verdict=PLACEHOLDER_STEP)
+	assert result.returncode == 0, result.stderr
+	assert "stop=needs-human op=integration_cap_route outcome=park reason=needs_human_parked" in result.stdout, result.stdout[-3000:]
+	assert not (tmp_path / "rt" / "prompt.txt").exists()
+	assert not any("_UNSET_OPERATOR_STEP" in body for body in _posted(state))
+
+
+def test_integration_cap_ends_a_placeholder_retired_hold(tmp_path: Path) -> None:
+	"""#11273 review: a lifetime-capped project already on a placeholder_retired
+	hold (#10892) reaches the integration-cap route instead of waiting it out."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	hold = _comment("Waiting.\n\n" + ledger.hold_marker(7, "placeholder_retired", "ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP"),
+		created_at="2026-10-04T11:00:00Z")
+	hold["id"] = 322
+	result, _state = _cap_judge(tmp_path, {"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty"},
+		comments=[_cap_state_comment(), hold])
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=placeholder_retired ref=ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP outcome=expired reason=integration_cap" in result.stdout, result.stdout[-3000:]
+	assert "op=integration_cap_route outcome=hold reason=pr_conflicting pr=300 verdict=wait" in result.stdout
+	assert not (tmp_path / "rt" / "prompt.txt").exists()

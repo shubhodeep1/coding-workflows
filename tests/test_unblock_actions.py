@@ -278,7 +278,8 @@ BOTH = {"allowed": ["retry_budget", "descope", "operator_step", "wait"]}
 	[
 		("clean", _cap_state(), CLEAN, BOTH, "resume", "pr_mergeable", "retry_budget"),
 		("merged", _cap_state(), MERGED, BOTH, "resume", "pr_mergeable", "retry_budget"),
-		("clean_no_retry", _cap_state(), CLEAN, {"allowed": ["wait", "operator_step"]}, "resume", "pr_mergeable_wait", "wait"),
+		# No retry_budget: a resume would carry no new round, so it parks.
+		("clean_no_retry", _cap_state(), CLEAN, {"allowed": ["wait", "operator_step"]}, "park", "integration_cap_no_verdict", None),
 		("dirty", _cap_state(), DIRTY, BOTH, "hold", "pr_conflicting", "wait"),
 		("null_mergeable", _cap_state(), UNKNOWN, BOTH, "hold", "pr_state_unknown", "wait"),
 		("unread", _cap_state(), {}, BOTH, "hold", "pr_state_unknown", "wait"),
@@ -301,7 +302,9 @@ def test_integration_cap_route_classifies_resume_hold_park(case, state, facts, d
 	if route in ("resume", "hold", "park"):
 		text = result["merge_text"]
 		assert text.startswith("Conflicting files: .github/workflows/validation-refresh.yml, scripts/stage_support_for_phase.sh,"), case
-		assert "git merge origin/main" in text and "orchestrator/project-10892" in text
+		# An unread PR leaves the base unknown: never assume `main`.
+		base = "origin/main" if facts.get("base_ref") else "origin/<default branch>"
+		assert f"git merge {base}`" in text and "orchestrator/project-10892" in text
 		# Crafted file names are dropped, not echoed.
 		assert "/judge_resume" not in text and "bad`name" not in text and "../escape" not in text and "\n" not in text
 	if verdict == "wait":
@@ -312,16 +315,17 @@ def test_integration_cap_route_classifies_resume_hold_park(case, state, facts, d
 		assert result["verdict"]["target_repo"] == "consumer"
 	if route == "park":
 		ops = result["ops"]
-		assert ops[0]["op"] == "comment" and ops[0]["body"].startswith("## Unblock judge: integration cap")
-		assert not any(line.startswith("/") for line in ops[0]["body"].splitlines())
-		assert ops[1] == {"op": "needs_human", "issue": 10892, "kind": "project", "stop": "project-failed", "reason": reason}
+		# The park op runs first, so a failed park leaves no park comment behind.
+		assert ops[0] == {"op": "needs_human", "issue": 10892, "kind": "project", "stop": "project-failed", "reason": reason}
+		assert ops[1]["op"] == "comment" and ops[1]["body"].startswith("## Unblock judge: integration cap")
+		assert not any(line.startswith("/") for line in ops[1]["body"].splitlines())
 
 
 def test_integration_cap_route_only_for_project_failed_and_digest_off_pages() -> None:
 	for ctx in (_cap_ctx(stop="needs-human"), _cap_ctx(kind="issue")):
 		assert actions.integration_cap_route(ctx, _cap_state(), DIRTY, BOTH)["route"] == "none"
 	parked = actions.integration_cap_route(_cap_ctx(digest=False), _cap_state(), CLOSED, BOTH)
-	assert [op["op"] for op in parked["ops"]] == ["comment", "telegram"]
+	assert [op["op"] for op in parked["ops"]] == ["telegram", "comment"]
 	# No recorded files: the text says to run the merge to see them.
 	bare = actions.integration_cap_route(_cap_ctx(), _cap_state(integration_sync_conflict_files=None), DIRTY, BOTH)
 	assert "not recorded; run the merge below" in bare["merge_text"]
@@ -348,3 +352,15 @@ def test_integration_cap_hold_followup_posts_judge_resume() -> None:
 	assert actions.hold_description("pr_mergeable", "10954") == "pull request #10954 merging without conflicts"
 	ops = actions.reset_ops(_cap_ctx(), f"waited for {actions.hold_description('pr_mergeable', '10954')}")
 	assert ops == [{"op": "comment", "issue": 10892, "body": "/judge_resume --reset-recovery"}]
+
+
+def test_integration_cap_hold_reason_keeps_the_merge_command_within_the_ledger_cut() -> None:
+	"""#11273 review: the lead sentence plus the merge text must fit the
+	ledger's 1200-character cut, so file names are dropped, not the command."""
+	long_files = [f"dir{i:02d}/" + "x" * 150 + ".py" for i in range(20)]
+	for facts in (DIRTY, UNKNOWN):
+		result = actions.integration_cap_route(_cap_ctx(), _cap_state(integration_sync_conflict_files=long_files), facts, BOTH)
+		reason = result["verdict"]["reason"]
+		assert len(reason) <= actions.INTEGRATION_CAP_TEXT_MAX
+		assert reason.endswith("then push `orchestrator/project-10892`.")
+		assert "git merge origin/main`" in reason and ", and more." in reason

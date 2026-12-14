@@ -34,7 +34,8 @@
 #      the hold marker completes (one cached runs read per file, branch and
 #      hold time). A `pr_mergeable` hold (#11273) is met once pull request
 #      <pr> is merged, or open with `mergeable == true` and `mergeable_state`
-#      not `dirty` (one pull request read per run);
+#      not `dirty` (one pull request read per run; a met one closes the hold
+#      and the integration-cap route reads the PR once more to decide again);
 #   3. fingerprints the failure, asks the ledger what is still allowed
 #      (never repeat a verdict per fingerprint, 2 rounds per item, 6 per
 #      project, the terminal close), and, unless only the close is left, asks
@@ -3662,6 +3663,17 @@ unblock_heal_release_wait_skip()
 	esac
 }
 
+# Issue #11273: true when the trusted V2 state (written by
+# unblock_trusted_project_status) shows the integration lifetime-cap failure.
+# Local files only, no API call.
+unblock_integration_cap_state_matches()
+{
+	local cap_state="${RUNTIME_DIR}/project_state_trusted.json"
+	[ "${ITEM_KIND}" = "project" ] && [ -s "${cap_state}" ] || return 1
+	jq -e '.status == "failed" and ((.integration_sync_last_error // "") | type == "string" and test("^lifetime dispatch cap \\([0-9]{1,6}\\) reached$"))' \
+		"${cap_state}" >/dev/null 2>&1
+}
+
 # Issue #11273 (re-issue of #11203): integration lifetime-cap route.
 #
 # A project that integration self-healing ended at INTEGRATION_CONFLICT_LIFETIME_MAX
@@ -3687,11 +3699,23 @@ unblock_integration_cap_route()
 	local cap_out="${RUNTIME_DIR}/integration_cap_route.json" cap_facts="${RUNTIME_DIR}/integration_cap_pr.json"
 	local cap_ops="${RUNTIME_DIR}/integration_cap_ops.json" cap_pr="" cap_route="" cap_reason="" cap_body=""
 	rm -f "${cap_out}" "${cap_ops}" 2>/dev/null || true
+	# A park adds ai:needs-human, so the next run's stop is `needs-human` (from
+	# the label) rather than the substituted `project-failed`. A lifetime-capped
+	# project parked that way stays with a person: never ask the model, which
+	# could answer with the placeholder operator_step this route exists to
+	# avoid. The trusted state is read from the comments already fetched.
+	if [ "${ITEM_KIND}" = "project" ] && [ "${ITEM_STOP}" = "needs-human" ]; then
+		if unblock_trusted_project_status "${RUNTIME_DIR}/item_comments.json" "${cap_state}" >/dev/null 2>&1 \
+			&& unblock_integration_cap_state_matches; then
+			unblock_log "item=${ITEM} kind=project stop=needs-human op=integration_cap_route outcome=park reason=needs_human_parked"
+			return 2
+		fi
+		return 1
+	fi
 	[ "${ITEM_KIND}" = "project" ] && [ "${ITEM_STOP}" = "project-failed" ] || return 1
 	[ "${cap_substituted}" = "true" ] && [ -s "${cap_state}" ] || return 1
 	# Cheap pre-check: only the lifetime-cap failure reads the PR.
-	jq -e '(.integration_sync_last_error // "") | type == "string" and test("^lifetime dispatch cap \\([0-9]{1,6}\\) reached$")' \
-		"${cap_state}" >/dev/null 2>&1 || return 1
+	unblock_integration_cap_state_matches || return 1
 	cap_pr="$(jq -r '.final_merge_pr // "" | tostring' "${cap_state}" 2>/dev/null | head -n 1 || true)"
 	rm -f "${cap_facts}" 2>/dev/null || true
 	if [[ "${cap_pr}" =~ ^[1-9][0-9]{0,8}$ ]]; then
@@ -3728,11 +3752,16 @@ unblock_integration_cap_route()
 		unblock_log "item=${ITEM} kind=project stop=project-failed op=integration_cap_route outcome=error reason=park_ops_invalid"
 		return 2
 	fi
-	# The same park text as the newest trusted comment: already parked, so a
-	# scan of a still-failed project does not post it again.
+	# The same park text as a trusted comment posted after the newest trusted
+	# state comment: already parked, so a scan of a still-failed project does
+	# not post it again (a later trusted comment does not defeat the check; a
+	# new cap writes a new state comment, so a new park is posted). The park
+	# comment is the last op, so it exists only once the park op succeeded.
 	cap_body="$(jq -r 'first(.ops[] | select(.op == "comment") | .body) // ""' "${cap_ops}" 2>/dev/null || true)"
-	if [ -n "${cap_body}" ] && jq -e --arg login "${UNBLOCK_LOGIN}" --arg body "${cap_body}" \
-		'([.[] | select((.user.login // "") == $login)] | last | (.body // "")) == $body' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1; then
+	if [ -n "${cap_body}" ] && jq -e --arg login "${UNBLOCK_LOGIN}" --arg body "${cap_body}" '
+		[.[] | select((.user.login // "") == $login)] as $trusted
+		| ([$trusted | to_entries[] | select((.value.body // "") | test("^<!-- ORCHESTRATOR_STATE_V[12]")) | .key] | last // -1) as $state_idx
+		| any($trusted | to_entries[] | select(.key > $state_idx); (.value.body // "") == $body)' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1; then
 		unblock_log "item=${ITEM} kind=project stop=project-failed op=integration_cap_route outcome=park reason=already_parked"
 		return 2
 	fi
@@ -4258,7 +4287,29 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 			else
 				hold_status="disabled"
 			fi
+			# Issue #11273: a lifetime-capped project (trusted state) is decided by
+			# the integration-cap route. An open placeholder_retired hold from an
+			# earlier model verdict waits on a variable that resolves nothing, so it
+			# ends now; a met pr_mergeable hold is closed and the item decided again,
+			# so the resume comes from a retry_budget round whose new round marker
+			# lets the poller reset the lifetime counter (a hold has no round).
+			if [ "${project_failed_substituted}" = "true" ] && unblock_integration_cap_state_matches; then
+				if [ "${hold_kind}" = "placeholder_retired" ] && { [ "${hold_status}" = "unmet" ] || [ "${hold_status}" = "unknown" ]; }; then
+					hold_status="integration_cap"
+				elif [ "${hold_kind}" = "pr_mergeable" ] && [ "${hold_status}" = "met" ]; then
+					hold_status="met_decide_again"
+				fi
+			fi
 			case "${hold_status}" in
+				met_decide_again)
+					unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge decides this item again, so its resume opens a new round.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} done -->" \
+						|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=met reason=decide_again"
+					last_activity="${now}"
+					;;
+				integration_cap) hold_reason="integration_cap" ;;
 				met)
 					# #10881: a pull request that delivers a standalone issue closes it.
 					if unblock_hold_delivered_close "${hold_id}" "${hold_ref}" "${hold_delivers}" "${tracking}"; then
@@ -4293,7 +4344,10 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 					if [ "$(unblock_hours_since "${hold_at}")" -lt "$(unblock_wait_max_hours)" ]; then
 						# Refresh the open hold so the scan (keyed on the marker's
 						# updatedAt) waits UNBLOCK_JUDGE_RETRY_HOURS before re-dispatching.
-						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}; the condition could not be read this time, so the unblock judge checks again later. This hold uses no round. Last checked ${now}.
+						# Issue #11273: a pr_mergeable hold keeps naming the files and the merge.
+						local hold_cap_unknown_text=""
+						[ "${hold_kind}" = "pr_mergeable" ] && hold_cap_unknown_text="$(unblock_integration_cap_hold_text)"
+						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}; the condition could not be read this time, so the unblock judge checks again later.${hold_cap_unknown_text:+ ${hold_cap_unknown_text}} This hold uses no round. Last checked ${now}.
 
 <!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} -->" \
 							|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
@@ -4337,7 +4391,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 				resumed) hold_reason="resumed" ;;
 				*) hold_reason="waits_disabled" ;;
 			esac
-			if [ "${hold_status}" != "escalated" ]; then
+			if [ "${hold_status}" != "escalated" ] && [ "${hold_status}" != "met_decide_again" ]; then
 				unblock_patch_comment "${hold_id}" "Stopped waiting for ${hold_desc} (${hold_reason}); the unblock judge decides again.
 
 <!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} expired -->" \
