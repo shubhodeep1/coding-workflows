@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `DEEP_VERIFY_FAILED` — `.github/workflows/test-and-mark-stable.yml` ("Deep verify: inspect all workflow run steps", issue #11078): `::error::DEEP_VERIFY_FAILED phase=<phase|-> step=<step|-> reason=run_id_missing|listing_unavailable|no_steps|step_failed|unclassified`. One line per `FAILED_STEPS` entry of `scripts/stable_e2e_step_deep_verify.sh`, printed after that script returns, only when deep verify failed. `phase` and `step` have CR and LF removed, `%` written as `%25` and `::` as `:%3A`, and are cut to 200 characters; `-` means none. The step's exit status and `deep_passed` output are unchanged.
+LOG_PREFIX.name=DEEP_VERIFY_FAILED

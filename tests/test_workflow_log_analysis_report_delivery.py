@@ -989,3 +989,157 @@ def test_delivery_config_is_validated_fail_closed() -> None:
 			assert proc.returncode != 0, override
 			assert "reason=delivery_config_invalid" in _out(proc), override
 			assert "pr create" not in (tmp / "gh.log").read_text(encoding="utf-8"), override
+
+
+# --- config stream: web egress allowlist review (issue #11083) ---------------
+
+REVIEW_BRANCH = "auto/web-egress-review-100-1"
+REVIEW_REPORT = "analysis/web-egress-review-2026-12-10.md"
+PROBATION = ".github/ai/web_egress_probation.json"
+REVIEW_PATTERN = r"^analysis/web-egress-review-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?\.md$"
+PROBATION_BASE = '{"version": 1, "hosts": []}\n'
+PROBATION_NEW = '{"version": 1, "hosts": ["example.org"]}\n'
+
+
+def _config_env(tmp: Path, files: dict[str, str] | None = None, pr_list: str | None = None, **extra: str) -> dict[str, str]:
+	branch_files = files if files is not None else {REVIEW_REPORT: "# review\n", PROBATION: PROBATION_NEW}
+	env = _delivery_sandbox(tmp, {PROBATION: PROBATION_BASE}, others={REVIEW_BRANCH: branch_files}, pr_list=pr_list)
+	env.update({
+		"REPORT_BRANCH": REVIEW_BRANCH,
+		"REPORT_FILE": REVIEW_REPORT,
+		"PURGED_DOCS": "",
+		"WLA_DELIVER_BRANCH_PREFIX": "auto/web-egress-review",
+		"WLA_DELIVER_DOC_PATTERN": REVIEW_PATTERN,
+		"WLA_DELIVER_CONFIG_FILES": PROBATION,
+	})
+	env.update(extra)
+	return env
+
+
+def _change_branch(tmp: Path, env: dict[str, str], branch: str, mutate) -> None:
+	seed = tmp / "seed"
+	_git(seed, env, "checkout", "-q", branch)
+	mutate(seed)
+	_git(seed, env, "add", "-A")
+	_git(seed, env, "commit", "-q", "-m", "change branch")
+	_git(seed, env, "push", "-q", "-f", "origin", f"HEAD:refs/heads/{branch}")
+	_git(seed, env, "checkout", "-q", "main")
+
+
+def test_delivery_script_declares_the_config_file_input() -> None:
+	text = SCRIPT_PATH.read_text(encoding="utf-8")
+	assert 'WLA_DELIVER_CONFIG_FILES="${WLA_DELIVER_CONFIG_FILES:-}"' in text
+	assert 'WLA_DELIVER_CONFIG_FILE_ALLOWED=".github/ai/web_egress_probation.json"' in text
+	assert "earlier_config_pr_open" in text
+
+
+def test_config_stream_opens_a_pr_with_the_probation_file() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		env = _config_env(tmp)
+		proc = _deliver(tmp, env)
+		out = _out(proc)
+		assert proc.returncode == 0, out
+		assert f"WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=pr_opened branch={REVIEW_BRANCH} pr=123 file={REVIEW_REPORT}" in out
+		calls = (tmp / "gh.log").read_text(encoding="utf-8")
+		assert "--title chore(web-egress): probation review (web-egress-review-2026-12-10.md)" in calls
+		body = (tmp / "body.md").read_text(encoding="utf-8")
+		assert body.startswith("Web egress allowlist review from run https://github.com/owner/repo/actions/runs/100.")
+		assert f"- Report: `{REVIEW_REPORT}`" in body
+		assert f"- Config: `{PROBATION}`" in body
+		assert "Deep audit section" not in body and "retention purge" not in body
+		assert SENTINEL_TOKEN not in out
+
+
+def test_config_stream_rejects_deletion_symlink_and_other_config_paths() -> None:
+	def delete_probation(root: Path) -> None:
+		(root / PROBATION).unlink()
+
+	def symlink_probation(root: Path) -> None:
+		(root / PROBATION).unlink()
+		(root / PROBATION).symlink_to("../../README.md")
+
+	def other_config(root: Path) -> None:
+		_write(root, ".github/ai/web_egress_allowlist.json", "{}\n")
+
+	for mutate in (delete_probation, symlink_probation, other_config):
+		with tempfile.TemporaryDirectory() as raw:
+			tmp = Path(raw)
+			env = _config_env(tmp)
+			_change_branch(tmp, env, REVIEW_BRANCH, mutate)
+			proc = _deliver(tmp, env)
+			out = _out(proc)
+			assert proc.returncode == 1, (mutate.__name__, out)
+			assert f"WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=failed reason=unexpected_paths branch={REVIEW_BRANCH}" in out, mutate.__name__
+			assert "pr create" not in (tmp / "gh.log").read_text(encoding="utf-8")
+
+
+def test_config_files_value_is_validated_fail_closed() -> None:
+	bad = (
+		{"WLA_DELIVER_CONFIG_FILES": ".github/ai/web_egress_allowlist.json"},
+		{"WLA_DELIVER_CONFIG_FILES": ".github/ai/../ai/web_egress_probation.json"},
+		{"WLA_DELIVER_CONFIG_FILES": "analysis/x.json"},
+		{"WLA_DELIVER_CONFIG_FILES": PROBATION, "WLA_DELIVER_SECTIONS_ONLY": "true"},
+		{"WLA_DELIVER_CONFIG_FILES": PROBATION, "WLA_DELIVER_BRANCH_PREFIX": "auto/workflow-log-analysis-report"},
+	)
+	for override in bad:
+		with tempfile.TemporaryDirectory() as raw:
+			tmp = Path(raw)
+			env = _config_env(tmp, **override)
+			proc = _deliver(tmp, env)
+			assert proc.returncode == 1, override
+			assert "reason=delivery_config_invalid" in _out(proc), override
+			assert "pr create" not in (tmp / "gh.log").read_text(encoding="utf-8"), override
+
+
+def test_probation_change_without_the_config_input_still_fails() -> None:
+	# Default stream and audit stream: the probation file is not theirs.
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		env = _delivery_sandbox(tmp, {PROBATION: PROBATION_BASE})
+		_change_branch(tmp, env, RUN_BRANCH, lambda root: _write(root, PROBATION, PROBATION_NEW))
+		proc = _deliver(tmp, env)
+		assert proc.returncode == 1 and "reason=unexpected_paths" in _out(proc)
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		env = _audit_env(tmp, files={AUDIT_REPORT: "# audit\n", PROBATION: PROBATION_NEW})
+		proc = _deliver(tmp, env)
+		assert proc.returncode == 1 and "reason=unexpected_paths" in _out(proc)
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		env = _config_env(tmp, WLA_DELIVER_CONFIG_FILES="")
+		proc = _deliver(tmp, env)
+		assert proc.returncode == 1 and "reason=unexpected_paths" in _out(proc)
+
+
+def test_config_stream_refuses_while_an_earlier_config_pr_is_open() -> None:
+	pr_list = (
+		'[{"head": {"ref": "auto/web-egress-review-99-1", "repo": {"full_name": "owner/repo"}}},'
+		' {"head": {"ref": "auto/issue-pr-audit-report-98-1", "repo": {"full_name": "owner/repo"}}}]'
+	)
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		env = _config_env(tmp, pr_list=pr_list)
+		proc = _deliver(tmp, env)
+		out = _out(proc)
+		assert proc.returncode == 1, out
+		assert f"WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=failed reason=earlier_config_pr_open branch={REVIEW_BRANCH}" in out
+		assert "pr create" not in (tmp / "gh.log").read_text(encoding="utf-8")
+	# Another stream's open PR does not block the config stream.
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		env = _config_env(tmp, pr_list='[{"head": {"ref": "auto/issue-pr-audit-report-98-1", "repo": {"full_name": "owner/repo"}}}]')
+		proc = _deliver(tmp, env)
+		assert proc.returncode == 0, _out(proc)
+
+
+def test_config_stream_fails_closed_when_pr_listing_fails() -> None:
+	# Without the listing the earlier_config_pr_open guard cannot run.
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		env = _config_env(tmp, FAKE_PR_LIST_FAIL="1")
+		proc = _deliver(tmp, env)
+		out = _out(proc)
+		assert proc.returncode == 1, out
+		assert f"WORKFLOW_LOG_ANALYSIS_REPORT_DELIVERY outcome=failed reason=pr_list_failed branch={REVIEW_BRANCH}" in out
+		assert "pr create" not in (tmp / "gh.log").read_text(encoding="utf-8")

@@ -418,3 +418,198 @@ find_latest_scoped_run_field()
 	fi
 	return 0
 }
+
+# --- Runner-wait-aware phase budgets (issue #10924) ---
+#
+# The e2e wait steps of the release gate (Phase 1 clarify, Phase 2 plan,
+# Phase 3b implement, Phase 6 orchestrate-poll) end on an inactivity limit.
+# Time their watched run spends waiting for a hosted runner is not
+# inactivity: e2e_runner_wait_probe confirms that wait and the caller then
+# resets its inactivity timer, up to a per-phase cap and a job-level
+# ceiling. A started run gets its normal inactivity budget. Reaching the job
+# ceiling only stops the extension: the reserve behind it covers the phase's
+# own budget, so the phase then falls back to its normal inactivity limit and
+# never ends earlier than before the extension existed. On the cap the
+# caller runs e2e_runner_wait_finish and exits 0; the step after it, named
+# with the RUNNER_WAIT_ONLY: marker, fails the job, so the gate's runner-wait
+# stop (scripts/dispatch_and_watch_workflow_run.sh) does not count that job
+# as a real failure. Sourcing this file still only defines functions and
+# state. Log line (stable prefix):
+#   E2E_RUNNER_WAIT phase=<p> run=<id> outcome=waiting|started|ceiling|cap total_wait_secs=<n> ...
+E2E_RW_PHASE=""
+E2E_RW_CAP_SECS=0
+E2E_RW_CEILING=0
+E2E_RW_TOTAL_SECS=0
+E2E_RW_LAST_PROBE_AT=0
+E2E_RW_LAST_WAITING_AT=0
+E2E_RW_RUN_ID=""
+E2E_RW_LIMIT=""
+E2E_RW_CEILING_HIT=0
+
+# e2e_runner_wait_init <phase> <cap_minutes> <reserve_minutes>
+#
+# phase: clarify|plan|implement|review|orchestrate. cap_minutes: not a
+# number gives 60, above 180 is clamped to 180, 0 turns the extension off.
+# The ceiling is E2E_JOB_STARTED_EPOCH + (E2E_JOB_TIMEOUT_MINUTES -
+# reserve_minutes) * 60, the reserve covering this phase's own budget and
+# every later phase; a missing or non-numeric input gives ceiling 0, and
+# nothing is extended (the old inactivity rules apply).
+e2e_runner_wait_init()
+{
+	local rw_init_phase="${1:-}" rw_init_cap="${2:-}" rw_init_reserve="${3:-}"
+	case "${rw_init_phase}" in
+		clarify|plan|implement|review|orchestrate) ;;
+		*) rw_init_phase="unknown" ;;
+	esac
+	E2E_RW_PHASE="${rw_init_phase}"
+	[[ "${rw_init_cap}" =~ ^[0-9]{1,6}$ ]] || rw_init_cap=60
+	rw_init_cap=$((10#${rw_init_cap}))
+	[ "${rw_init_cap}" -le 180 ] || rw_init_cap=180
+	E2E_RW_CAP_SECS=$((rw_init_cap * 60))
+	E2E_RW_CEILING=0
+	if [[ "${E2E_JOB_STARTED_EPOCH:-}" =~ ^[0-9]{1,12}$ ]] && [[ "${E2E_JOB_TIMEOUT_MINUTES:-}" =~ ^[0-9]{1,6}$ ]] \
+		&& [[ "${rw_init_reserve}" =~ ^[0-9]{1,6}$ ]]; then
+		E2E_RW_CEILING=$(( 10#${E2E_JOB_STARTED_EPOCH} + (10#${E2E_JOB_TIMEOUT_MINUTES} - 10#${rw_init_reserve}) * 60 ))
+		[ "${E2E_RW_CEILING}" -gt 0 ] || E2E_RW_CEILING=0
+	fi
+	E2E_RW_TOTAL_SECS=0
+	E2E_RW_LAST_PROBE_AT=0
+	E2E_RW_LAST_WAITING_AT=0
+	E2E_RW_RUN_ID=""
+	E2E_RW_LIMIT=""
+	E2E_RW_CEILING_HIT=0
+	return 0
+}
+
+# e2e_runner_wait_probe_due <now>: 0 when the extension is on and the last
+# probe is at least 60 s old, so a caller can skip its own run-ID lookup.
+e2e_runner_wait_probe_due()
+{
+	local rw_due_now="${1:-}"
+	[[ "${rw_due_now}" =~ ^[0-9]+$ ]] || return 1
+	[ "${E2E_RW_CAP_SECS:-0}" -gt 0 ] && [ "${E2E_RW_CEILING:-0}" -gt 0 ] || return 1
+	[ "${E2E_RW_CEILING_HIT:-0}" = "0" ] || return 1
+	[ $(( rw_due_now - ${E2E_RW_LAST_PROBE_AT:-0} )) -ge 60 ]
+}
+
+# e2e_runner_wait_probe <now> <run_id>
+#
+# Classifies the watched run (TEST_REPO) the way the Phase 4 review wait
+# does: waiting when the run status is queued, or when it is in_progress
+# with no job in progress and at least one job queued without a runner;
+# a job waiting/pending without a runner (an environment or concurrency
+# hold) is never a runner wait. Only the time between two consecutive
+# waiting probes of the same run adds to E2E_RW_TOTAL_SECS.
+# Returns 0 on a confirmed runner-wait poll (the caller resets its
+# inactivity timer), 3 when still waiting and the total reached the cap
+# (E2E_RW_LIMIT=cap), and 1 otherwise, including a failed read (fail open:
+# the old inactivity rules apply). When still waiting and now +
+# POLL_INTERVAL reached the job ceiling it logs outcome=ceiling once, stops
+# probing (E2E_RW_CEILING_HIT=1) and returns 1: the phase keeps its normal
+# inactivity budget from its last reset, which the reserve covers. API
+# calls: at most one probe per 60 s, each 1 run read plus, for an
+# in_progress run, 1 jobs?per_page=100 read.
+e2e_runner_wait_probe()
+{
+	local rw_now="${1:-}" rw_run="${2:-}" rw_run_json="" rw_status="" rw_jobs_json="" rw_kind="" rw_margin="${POLL_INTERVAL:-0}"
+	[ "${E2E_RW_CAP_SECS:-0}" -gt 0 ] && [ "${E2E_RW_CEILING:-0}" -gt 0 ] || return 1
+	[ "${E2E_RW_CEILING_HIT:-0}" = "0" ] || return 1
+	[[ "${rw_now}" =~ ^[0-9]+$ ]] || return 1
+	[[ "${rw_margin}" =~ ^[0-9]+$ ]] || rw_margin=0
+	if [ $(( rw_now - ${E2E_RW_LAST_PROBE_AT:-0} )) -lt 60 ]; then
+		return 1
+	fi
+	# A probe without a run ID still counts, so the caller's lookup is throttled too.
+	E2E_RW_LAST_PROBE_AT="${rw_now}"
+	# Issue #10924 review: a caller that saw real activity after the last
+	# confirmed waiting probe moved its LAST_ACTIVITY past it (a confirmed
+	# probe sets LAST_ACTIVITY to that probe's time), so the run did not wait
+	# the whole span: close the stretch. This also covers callers that do not
+	# clear E2E_RW_LAST_WAITING_AT themselves (the inline clarify wait loop).
+	if [[ "${LAST_ACTIVITY:-}" =~ ^[0-9]+$ ]] && [ "${E2E_RW_LAST_WAITING_AT:-0}" -gt 0 ] \
+		&& [ "${LAST_ACTIVITY}" -gt "${E2E_RW_LAST_WAITING_AT}" ]; then
+		E2E_RW_LAST_WAITING_AT=0
+	fi
+	# Issue #10924 review: a probe that confirms nothing (no run ID, a failed
+	# read, an empty status) closes the stretch too, so only time between two
+	# confirmed waiting probes adds to E2E_RW_TOTAL_SECS.
+	[[ "${rw_run}" =~ ^[0-9]+$ ]] || { E2E_RW_LAST_WAITING_AT=0; return 1; }
+	if [ "${rw_run}" != "${E2E_RW_RUN_ID}" ]; then
+		E2E_RW_RUN_ID="${rw_run}"
+		E2E_RW_LAST_WAITING_AT=0
+	fi
+	rw_run_json="$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/runs/${rw_run}")" || { E2E_RW_LAST_WAITING_AT=0; return 1; }
+	rw_status="$(printf '%s' "${rw_run_json}" | jq -r --argjson id "${rw_run}" 'if type == "object" and .id == $id and (.status | type) == "string" then .status else empty end' 2>/dev/null || true)"
+	case "${rw_status}" in
+		queued) rw_kind="waiting" ;;
+		in_progress)
+			rw_jobs_json="$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/runs/${rw_run}/jobs?per_page=100")" || { E2E_RW_LAST_WAITING_AT=0; return 1; }
+			rw_kind="$(printf '%s' "${rw_jobs_json}" | jq -r 'if (.jobs | type) != "array" then "unknown"
+				elif any(.jobs[]; ((.status // "") == "waiting" or (.status // "") == "pending") and ((.runner_name // "") == "")) then "held"
+				elif ([.jobs[] | select(.status == "in_progress")] | length) == 0 and any(.jobs[]; (.status // "") == "queued" and ((.runner_name // "") == "")) then "waiting"
+				else "started" end' 2>/dev/null || echo unknown)"
+			;;
+		"") E2E_RW_LAST_WAITING_AT=0; return 1 ;;
+		*) rw_kind="started" ;;
+	esac
+	if [ "${rw_kind}" != "waiting" ]; then
+		if [ "${E2E_RW_LAST_WAITING_AT:-0}" -gt 0 ] && [ "${rw_kind}" = "started" ]; then
+			echo "E2E_RUNNER_WAIT phase=${E2E_RW_PHASE} run=${rw_run} outcome=started total_wait_secs=${E2E_RW_TOTAL_SECS}"
+		fi
+		# Issue #10924 review: any non-waiting probe (started, held, unknown)
+		# closes the stretch, so a hold between two waiting probes never adds
+		# to E2E_RW_TOTAL_SECS.
+		E2E_RW_LAST_WAITING_AT=0
+		return 1
+	fi
+	if [ "${E2E_RW_LAST_WAITING_AT:-0}" -gt 0 ] && [ "${rw_now}" -ge "${E2E_RW_LAST_WAITING_AT}" ]; then
+		E2E_RW_TOTAL_SECS=$(( E2E_RW_TOTAL_SECS + rw_now - E2E_RW_LAST_WAITING_AT ))
+	else
+		echo "E2E_RUNNER_WAIT phase=${E2E_RW_PHASE} run=${rw_run} outcome=waiting total_wait_secs=${E2E_RW_TOTAL_SECS}"
+	fi
+	E2E_RW_LAST_WAITING_AT="${rw_now}"
+	if [ "${E2E_RW_TOTAL_SECS}" -ge "${E2E_RW_CAP_SECS}" ]; then
+		E2E_RW_LIMIT="cap"
+		return 3
+	fi
+	if [ $(( rw_now + rw_margin )) -ge "${E2E_RW_CEILING}" ]; then
+		# Issue #10924 review: the ceiling never ends a phase early. It stops
+		# the extension; the old inactivity limit runs from the last reset.
+		E2E_RW_CEILING_HIT=1
+		echo "E2E_RUNNER_WAIT phase=${E2E_RW_PHASE} run=${rw_run} outcome=ceiling total_wait_secs=${E2E_RW_TOTAL_SECS} ceiling=${E2E_RW_CEILING}"
+		return 1
+	fi
+	return 0
+}
+
+# e2e_runner_wait_finish <phase> <run_id> <reason>
+#
+# Ends a phase on its runner-wait cap: logs the E2E_RUNNER_WAIT outcome=cap
+# line and a runner-wait ::error::, writes status=timeout, runner_wait=true
+# and runner_wait_secs=<n> to GITHUB_OUTPUT, and with
+# DISPATCH_WATCH_STOP_RELEASE_GATE=true asks the gate to stop itself
+# (E2E_RUNNER_WAIT_STOP_HELPER, default the watcher script). The caller
+# exits 0 next; the RUNNER_WAIT_ONLY: marker step after it fails the job.
+e2e_runner_wait_finish()
+{
+	local rw_fin_phase="${1:-${E2E_RW_PHASE:-unknown}}" rw_fin_run="${2:-}" rw_fin_reason="${3:-runner_wait_cap}" rw_fin_limit="${E2E_RW_LIMIT:-cap}"
+	rw_fin_phase="$(printf '%s' "${rw_fin_phase}" | tr -cd 'a-z_-' | cut -c1-20)"
+	rw_fin_reason="$(printf '%s' "${rw_fin_reason}" | tr -cd 'a-z_' | cut -c1-40)"
+	[[ "${rw_fin_run}" =~ ^[0-9]+$ ]] || rw_fin_run="none"
+	case "${rw_fin_limit}" in cap|job_ceiling) ;; *) rw_fin_limit="cap" ;; esac
+	echo "E2E_RUNNER_WAIT phase=${rw_fin_phase:-unknown} run=${rw_fin_run} outcome=cap total_wait_secs=${E2E_RW_TOTAL_SECS:-0} cap_secs=${E2E_RW_CAP_SECS:-0} limit=${rw_fin_limit}"
+	echo "::error::${rw_fin_phase^} run ${rw_fin_run} waited $(( ${E2E_RW_TOTAL_SECS:-0} / 60 )) minutes for a runner (${rw_fin_limit}); runner wait, not a ${rw_fin_phase} failure"
+	if [ -n "${GITHUB_OUTPUT:-}" ]; then
+		{
+			echo "status=timeout"
+			echo "runner_wait=true"
+			echo "runner_wait_secs=${E2E_RW_TOTAL_SECS:-0}"
+		} >> "${GITHUB_OUTPUT}"
+	fi
+	if [ "$(printf '%s' "${DISPATCH_WATCH_STOP_RELEASE_GATE:-false}" | tr '[:upper:]' '[:lower:]')" = "true" ] && [ "${rw_fin_run}" != "none" ]; then
+		bash "${E2E_RUNNER_WAIT_STOP_HELPER:-./scripts/dispatch_and_watch_workflow_run.sh}" --stop-release-gate \
+			--repo "${TEST_REPO}" --watched-run-id "${rw_fin_run}" --display-name "${rw_fin_phase}" \
+			--runner-wait-reason "${rw_fin_reason:-runner_wait_cap}" || true
+	fi
+	return 0
+}

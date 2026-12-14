@@ -670,6 +670,59 @@ def test_fixup_hook_defers_working_state_drift_without_permanent_rejection(tmp_p
 	assert state["issue_number_map"]["unblock-7-r1"] == 901
 
 
+TRIAGE_REQUEST = ("<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 owner_pr=1019 -->\n"
+	"### Unblock operator step for #1022: CI failure\nPin the lockfile.")
+
+
+def test_fixup_hook_binds_triage_request_through_owner_pr(tmp_path: Path) -> None:
+	# #10877: check-triage issue #1022 is not a project member; its fix-up binds
+	# through owning PR #1019, merged into this project's branch from a member head.
+	pr = {"number": 1019, "base": {"ref": "orchestrator/project-40"},
+		"head": {"ref": "ai/issue-5", "repo": {"full_name": "o/r"}}}
+	result, state, calls, creates = _run_fixup_hook(tmp_path, 1022, [5], pr, request_body=TRIAGE_REQUEST)
+	assert result.returncode == 0, result.stderr
+	assert calls == ["1019"] and creates == ["create"]
+	assert state["issue_number_map"]["unblock-1022-r1"] == 901
+	assert "ai:unblock-wait:v1 item=1022 fixup=901" in (tmp_path / "creates.other").read_text(encoding="utf-8")
+	body = (tmp_path / "creates.args").read_text(encoding="utf-8")
+	assert "- Integration branch: orchestrator/project-40" in body
+
+
+@pytest.mark.parametrize(("pr", "reason"), [
+	({"number": 1019, "base": {"ref": "main"}, "head": {"ref": "ai/issue-5", "repo": {"full_name": "o/r"}}}, "base"),
+	({"number": 1018, "base": {"ref": "orchestrator/project-40"}, "head": {"ref": "ai/issue-5", "repo": {"full_name": "o/r"}}}, "base"),
+	({"number": 1019, "base": {"ref": "orchestrator/project-40"}, "head": {"ref": "ai/issue-99", "repo": {"full_name": "o/r"}}}, "not_member"),
+	({"number": 1019, "base": {"ref": "orchestrator/project-40"}, "head": {"ref": "ai/issue-5", "repo": {"full_name": "evil/r"}}}, "head_repo"),
+])
+def test_fixup_hook_rejects_triage_request_with_unbound_owner_pr(tmp_path: Path, pr: dict, reason: str) -> None:
+	result, state, calls, creates = _run_fixup_hook(tmp_path, 1022, [5], pr, request_body=TRIAGE_REQUEST)
+	assert result.returncode == 0, result.stderr
+	assert f"id=unblock-1022-r1 item=1022 outcome=binding_unverified reason={reason}" in result.stdout
+	assert state["unblock_fixup_rejected_ids"] == ["unblock-1022-r1"]
+	assert calls == ["1019"] and creates == []
+
+
+@pytest.mark.parametrize("first_line", [
+	"<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 owner_pr=0 -->",
+	"<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 owner_pr=x -->",
+	"<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 owner_pr=1019 owner_pr=1019 -->",
+])
+def test_fixup_hook_refuses_a_malformed_owner_pr(tmp_path: Path, first_line: str) -> None:
+	result, state, calls, creates = _run_fixup_hook(tmp_path, 1022, [5], request_body=first_line + "\n### T\nBody")
+	assert result.returncode == 0, result.stderr
+	assert "action=fixup comment=10 outcome=invalid_request" in result.stdout
+	assert calls == creates == []
+
+
+def test_fixup_hook_ignores_owner_pr_outside_the_first_line(tmp_path: Path) -> None:
+	# Only line 0 is written by unblock_actions.py; the body is model text.
+	body = "<!-- ai:unblock-fixup-request:v1 item=1022 id=unblock-1022-r1 -->\n### T\nowner_pr=1019 -->"
+	result, _state, calls, creates = _run_fixup_hook(tmp_path, 1022, [5], request_body=body)
+	assert result.returncode == 0, result.stderr
+	assert calls == ["1022"] and creates == []
+	assert "outcome=binding_unavailable reason=pr_read" in result.stdout
+
+
 def test_fixup_hook_retries_unavailable_pr_read(tmp_path: Path) -> None:
 	result, state, calls, creates = _run_fixup_hook(tmp_path, 7, [5])
 	assert result.returncode == 0, result.stderr
@@ -702,7 +755,7 @@ def test_hand_overs_add_a_scanned_label_or_failed_state() -> None:
 
 def test_poll_workflow_stages_the_scan_and_passes_its_knobs() -> None:
 	text = POLL_WORKFLOW.read_text(encoding="utf-8")
-	assert "for unblock_asset in scripts/unblock_scan.py scripts/unblock_ledger.py scripts/orphan_fixup_close.py; do" in text
+	assert "for unblock_asset in scripts/unblock_scan.py scripts/unblock_ledger.py scripts/orphan_fixup_close.py scripts/pipeline_watchdog.py; do" in text
 	for name, default in (
 		("UNBLOCK_JUDGE_ENABLED", "true"),
 		("UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK", "5"),
@@ -1079,6 +1132,47 @@ def test_security_audit_tracker_skip_honours_kill_switch(monkeypatch: pytest.Mon
 	monkeypatch.setenv("SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED", "")
 	on = _select([_item(3576, ["ai:blocked", "ai:security-audit"])], {"3576": _details("ai:blocked", 10)})
 	assert on["skipped"]["security_audit_tracker"] == 1
+
+
+# --- issue #10796: items the pipeline watchdog routed without a block label ----
+
+def _watchdog(number: int, kind: str = "issue", since_hours_ago: float = 5) -> dict:
+	return {"number": number, "kind": kind, "since": _iso(since_hours_ago)}
+
+
+def test_watchdog_items_pass_the_label_gate_as_issue_or_pr() -> None:
+	details = {"7": {"labeled": [], "comments": []}, "8": {"labeled": [], "comments": []}}
+	result = _select([], details, watchdog_items=[_watchdog(7, "pr", 6)])
+	assert result["dispatch"] == [{"item": 7, "kind": "pr"}]
+	assert _select([], details, watchdog_items=[_watchdog(8)])["dispatch"] == [{"item": 8, "kind": "issue"}]
+	# A watchdog item is never a project, even in the failed-project set path's absence.
+	assert _select([], details, watchdog_items=[{"number": 8, "kind": "project", "since": _iso(5)}])["dispatch"] == []
+	# Malformed entries are dropped.
+	assert _select([], details, watchdog_items=[{"number": "x", "kind": "issue", "since": _iso(5)}, {"number": 8, "kind": "issue"}])["dispatch"] == []
+	# Without the file, a label-less item is still skipped as before.
+	assert _select([_item(8, [])], details)["skipped"] == {"no_block_label": 1}
+
+
+def test_watchdog_items_keep_every_other_gate() -> None:
+	details = {"7": {"labeled": [], "comments": []}}
+	running = [{"display_title": "Unblock judge #7", "status": "in_progress", "created_at": _iso(0.2)}]
+	assert _select([], details, running, watchdog_items=[_watchdog(7)])["skipped"] == {"judge_running": 1}
+	verdict = {"login": BOT, "created_at": _iso(1), "body": "<!-- ai:unblock:v1 item=7 stop=watchdog-stall fingerprint=0123456789ab verdict=retry_budget round=1 -->"}
+	assert _select([], {"7": {"labeled": [], "comments": [verdict]}}, watchdog_items=[_watchdog(7)])["skipped"] == {"recent_verdict": 1}
+	assert _select([], details, watchdog_items=[_watchdog(7, since_hours_ago=0.1)])["skipped"] == {"blocked_too_recently": 1}
+	assert _select([], {}, watchdog_items=[_watchdog(7)])["skipped"] == {"no_details": 1}
+
+
+def test_cli_watchdog_items_flag(tmp_path: Path) -> None:
+	(tmp_path / "search.json").write_text("[]", encoding="utf-8")
+	(tmp_path / "details.json").write_text(json.dumps({"7": {"labeled": [], "comments": []}}), encoding="utf-8")
+	(tmp_path / "runs.json").write_text("[]", encoding="utf-8")
+	(tmp_path / "watchdog.json").write_text(json.dumps([_watchdog(7, "pr")]), encoding="utf-8")
+	base = [sys.executable, str(SCRIPT), "select", "--search-file", str(tmp_path / "search.json"), "--details-file", str(tmp_path / "details.json"),
+		"--runs-file", str(tmp_path / "runs.json"), "--trusted-login", BOT, "--now", "2026-10-04T12:00:00Z"]
+	assert json.loads(subprocess.run(base, capture_output=True, text=True, check=False).stdout)["dispatch"] == []
+	routed = subprocess.run(base + ["--watchdog-items-file", str(tmp_path / "watchdog.json")], capture_output=True, text=True, check=False)
+	assert json.loads(routed.stdout)["dispatch"] == [{"item": 7, "kind": "pr"}]
 
 
 # --- issue #11007: a pending heal release wait is held, not re-dispatched ------
