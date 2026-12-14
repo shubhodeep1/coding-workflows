@@ -241,10 +241,13 @@
 #                                       marker steps. Retry check: also
 #                                       re-dispatches when the newest cycle run
 #                                       carries one of those markers and ended
-#                                       10 minutes to 24 hours ago, under the
-#                                       gate-cancel cap: reason=cycle_ended (no
-#                                       open ai:comprehensive-test-pending issue;
-#                                       +1 issues read) or
+#                                       less than 24 hours ago (a dispatched
+#                                       cycle at least 10 minutes ago), under
+#                                       the gate-cancel cap: reason=cycle_ended
+#                                       (no open ai:comprehensive-test-pending
+#                                       issue, +1 issues read; after a dispatch
+#                                       also no queued or running orchestrator
+#                                       run, +1 runs read) or
 #                                       reason=gate_failed_main_moved (a code
 #                                       change on main since the failed run's
 #                                       head; +1 compare read). false keeps the
@@ -2143,15 +2146,20 @@ release_blocker_on_skip()
 #
 # Promote-cycle P2 (Refs #11258), only while PROMOTE_CYCLE_EVENT_START_ENABLED
 # is truthy (false keeps every line and call above exactly as before):
-#   - the age floor before the jobs read drops to 10 minutes; the legacy
-#     reasons above still need 60 minutes (outcome=not_due), checked once the
-#     marker is known;
+#   - there is no age floor before the jobs read; once the marker is known the
+#     legacy reasons above still need 60 minutes and a dispatched cycle 10
+#     (outcome=not_due);
 #   - a successful newest cycle run whose "Record cycle-in-flight skip for the
 #     poller retry" or "Record cycle dispatch for the poller retry" marker step
 #     ran gives reason=cycle_ended: after the shared cap block, one
 #     issues?labels=<PROMOTE_CYCLE_TRACKING_LABEL>&state=open read must list no
 #     issue (outcome=cycle_open open=<n> otherwise; a failed read logs
-#     outcome=read_failed lookup=issues);
+#     outcome=read_failed lookup=issues); for the dispatch marker, one
+#     APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE (default
+#     internal-orchestrate.yml) runs read must also show no queued or running
+#     run, since the tracking issue only exists once that run has decomposed
+#     the doc (outcome=cycle_open ... detail=orchestrate_in_flight; a failed
+#     read logs outcome=read_failed lookup=orchestrate_runs);
 #   - a failed newest cycle run (completed/failure) whose "Record smoke-gate
 #     failure for the poller retry" marker step ran gives
 #     reason=gate_failed_main_moved: after the cap, one compare read from the
@@ -2161,7 +2169,8 @@ release_blocker_on_skip()
 #     A failed run without that marker logs the unchanged not_runner_wait
 #     conclusion=failure line.
 # Both share PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX (outcome=cap_reached) and the
-# runner-wait check below. API budget: +1 issues read for cycle_ended, +1
+# runner-wait check below. API budget: +1 issues read for cycle_ended (+1
+# orchestrator runs read after a dispatch marker with no open issue), +1
 # compare read for gate_failed_main_moved, only for a due, uncapped
 # candidate. A failed read dispatches nothing.
 promote_cycle_retry_check()
@@ -2171,10 +2180,12 @@ promote_cycle_retry_check()
 	local rc_fm_marker="0" rc_compare_json="" rc_compare_status="" rc_compare_raw="" rc_stable_sha=""
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	local rc_event_start="false" rc_gate_failed_run="false" rc_event_marker="0" rc_min_age="60"
-	local rc_issues_json="" rc_open="" rc_cmp_rc="0"
+	local rc_issues_json="" rc_open="" rc_cmp_rc="0" rc_dispatch_marker="0" rc_orch_json="" rc_orch_active=""
 	if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
+		# P2: no floor before the jobs read; only a dispatched cycle waits
+		# 10 minutes, and the legacy reasons 60, once the marker is known.
 		rc_event_start="true"
-		rc_min_age="10"
+		rc_min_age="0"
 	fi
 	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
 		echo "PROMOTE_CYCLE_RETRY outcome=disabled reason=cycle_disabled"
@@ -2285,6 +2296,9 @@ promote_cycle_retry_check()
 						return 0
 					fi
 					rc_reason="cycle_ended"
+					# A dispatched cycle (no cycle-in-flight skip) has the
+					# 10-minute floor and the orchestrator-run check below.
+					rc_dispatch_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step_a "${PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP}" --arg step_b "${PROMOTE_CYCLE_DISPATCH_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.conclusion // "") == "success") | (.name // "")] | if index($step_a) != null then 0 elif index($step_b) != null then 1 else 0 end' 2>/dev/null || echo 0)"
 				else
 					rc_reason="forward_merge_landed"
 				fi
@@ -2295,6 +2309,10 @@ promote_cycle_retry_check()
 		fi # end of the P2 gate-failed branch (legacy chain left unindented)
 		# P2: the legacy reasons keep their 60-minute floor.
 		if [ "${rc_age}" -lt 60 ] && [ "${rc_reason}" != "cycle_ended" ] && [ "${rc_reason}" != "gate_failed_main_moved" ]; then
+			echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
+			return 0
+		fi
+		if [ "${rc_dispatch_marker}" = "1" ] && [ "${rc_age}" -lt 10 ]; then
 			echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
 			return 0
 		fi
@@ -2384,6 +2402,25 @@ promote_cycle_retry_check()
 			if [ "${rc_open}" -gt 0 ]; then
 				echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=${rc_open} reason=${rc_reason}"
 				return 0
+			fi
+			# A dispatched cycle's tracking issue exists only once its
+			# orchestrator run has decomposed the doc (§14 audit: no read above
+			# carries orchestrator runs, so one runs read, dispatch marker
+			# only). A queued or running run (wedged queued runs aside) holds
+			# the retry; a failed read dispatches nothing.
+			if [ "${rc_dispatch_marker}" = "1" ]; then
+				rc_orch_active=""
+				if rc_orch_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=20" 2>/dev/null)"; then
+					rc_orch_active="$(printf '%s' "${rc_orch_json}" | jq -r --argjson zq_cutoff "${rc_cutoff}" "${rc_def}"'if (.workflow_runs | type) == "array" then ([.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not)] | length) else empty end' 2>/dev/null || true)"
+				fi
+				if ! [[ "${rc_orch_active}" =~ ^[0-9]+$ ]]; then
+					echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=orchestrate_runs run=${rc_id} reason=${rc_reason}"
+					return 0
+				fi
+				if [ "${rc_orch_active}" -gt 0 ]; then
+					echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=0 reason=${rc_reason} detail=orchestrate_in_flight active_runs=${rc_orch_active}"
+					return 0
+				fi
 			fi
 		fi
 		if [ "${rc_reason}" = "gate_failed_main_moved" ]; then

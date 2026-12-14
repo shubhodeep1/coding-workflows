@@ -181,6 +181,12 @@ if args[:1] == ["api"]:
             save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
         runs = state.get("window_runs", [])
         respond({"total_count": len(runs), "workflow_runs": runs})
+    if "/actions/workflows/internal-orchestrate.yml/runs" in path:
+        # Promote-cycle P2: the orchestrator-run check after a dispatch marker.
+        state.setdefault("orchestrate_runs_reads", []).append(path)
+        if state.get("orchestrate_runs_error"):
+            save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
+        respond({"workflow_runs": state.get("orchestrate_runs", [])})
     if "/actions/workflows/promote-main-to-stable.yml/runs" in path:
         if state.get("self_runs_error"):
             save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
@@ -2919,9 +2925,45 @@ def test_retry_check_cycle_ended_after_dispatch_waits_ten_minutes() -> None:
 	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(5))], "self_run_jobs": jobs})
 	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=" in proc.stdout, proc.stdout
 	assert not final.get("dispatches")
-	assert not final.get("self_jobs_reads")
+	# The floor is checked once the marker is known: no issues or runs read.
+	assert not _issues_calls(final)
+	assert not final.get("orchestrate_runs_reads")
 	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(15))], "self_run_jobs": jobs})
 	assert " reason=cycle_ended\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH
+	assert len(final.get("orchestrate_runs_reads", [])) == 1
+
+
+def test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run() -> None:
+	# The dispatched project's tracking issue exists only after its
+	# orchestrator run decomposed the doc: a queued or running run holds it.
+	jobs = {"880": _event_marker_jobs(DISPATCH_MARKER_STEP)}
+	for status in ("queued", "in_progress"):
+		proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
+			"orchestrate_runs": [{"id": 5, "status": status, "created_at": _rw_minutes_ago(15)}]})
+		assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=orchestrate_in_flight active_runs=1\n" in proc.stdout, proc.stdout
+		assert not final.get("dispatches")
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs, "orchestrate_runs_error": True})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=orchestrate_runs run=880 reason=cycle_ended\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A completed orchestrator run does not hold it.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
+		"orchestrate_runs": [{"id": 5, "status": "completed", "conclusion": "success", "created_at": _rw_minutes_ago(30)}]})
+	assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
+	# The cycle-in-flight marker reads no orchestrator runs.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)},
+		"orchestrate_runs": [{"id": 5, "status": "in_progress", "created_at": _rw_minutes_ago(15)}]})
+	assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
+	assert not final.get("orchestrate_runs_reads")
+
+
+def test_retry_check_in_flight_and_gate_failed_have_no_age_floor() -> None:
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(3))],
+		"self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)}})
+	assert " reason=cycle_ended\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
+	proc, final = _retry_check({"self_runs": [_failed_run(updated_at=_rw_minutes_ago(3))],
+		"self_run_jobs": {"880": _event_marker_jobs(GATE_FAILED_MARKER_STEP)}, "compares": {TIP: _compare(["scripts/x.sh"])}})
+	assert " reason=gate_failed_main_moved\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
 	assert final["dispatches"] == RETRY_DISPATCH
 
 

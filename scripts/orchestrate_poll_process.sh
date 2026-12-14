@@ -18631,15 +18631,35 @@ promote_cycle_pin_released_early_marker_present() {
 
 # promote_cycle_pin_released_early_remove_label (promote-cycle P2)
 # Removes ai:comprehensive-test-pending from the tracking issue (one write) and
-# refreshes TRACKING_LABELS so later stages of this tick see it unlabelled. A
-# failed removal warns; the next tick retries the removal only.
+# drops it from the in-memory TRACKING_LABELS (no API read) so later stages of
+# this tick see it unlabelled. A failed removal warns; the next tick retries
+# the removal only.
 promote_cycle_pin_released_early_remove_label() {
+  local pcpe_labels_left=""
   if gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --remove-label "ai:comprehensive-test-pending" >/dev/null 2>&1; then
-    TRACKING_LABELS="$(get_issue_labels_json "${TRACKING_NUM}")"
+    if pcpe_labels_left="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -c '[.[]? | select(. != "ai:comprehensive-test-pending")]' 2>/dev/null)"; then
+      TRACKING_LABELS="${pcpe_labels_left}"
+    fi
     return 0
   fi
   echo "::warning::Failed to remove ai:comprehensive-test-pending from tracking issue #${TRACKING_NUM} after its pin was released; the next tick retries."
   return 1
+}
+
+# promote_cycle_pin_released_early_post_comment <candidate_sha> (promote-cycle P2)
+# Posts the one "Promotion abandoned" comment unless a trusted early-end marker
+# exists already. post_tracking_comment reports no failure, so a later tick
+# that still finds no marker posts it again (the comment is never lost).
+promote_cycle_pin_released_early_post_comment() {
+  local pcpe_candidate="${1:-}"
+  # Unread comments (COMMENTS="[]" after a failed fetch) cannot prove the
+  # marker is missing; a later tick with a good read posts it.
+  [ "${COMMENTS_FETCH_OK:-false}" = "true" ] && [ "${COMMENTS_FOR_TRACKING_NUM:-}" = "${TRACKING_NUM:-}" ] || return 0
+  promote_cycle_pin_released_early_marker_present "${COMMENTS:-[]}" && return 0
+  post_tracking_comment "${PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER}
+## ⏸️ Promotion abandoned
+
+The \`promote-cycle-frozen\` tag no longer holds the pinned candidate \`${pcpe_candidate:0:7}\` (reason \`pin_released\`). Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over. This project continues as a normal project." || true
 }
 
 # promote_cycle_pin_released_early (promote-cycle P2, Refs #11258; Q12 A)
@@ -18668,7 +18688,16 @@ promote_cycle_pin_released_early_remove_label() {
 # PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=<disabled|tag_unavailable>.
 _PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED="false"
 promote_cycle_pin_released_early() {
-  has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending" || return 0
+  if ! has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending"; then
+    # An earlier tick ended this cycle and removed the label; its comment
+    # post may have failed unnoticed. Post it while no trusted marker exists
+    # (state and comment reads only; one write when the comment is missing).
+    if _is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}" && [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] \
+      && jq -e '(.comprehensive_promotion.status // "") == "deferred" and (.comprehensive_promotion.detail // "") == "ended_early"' "${STATE_FILE}" >/dev/null 2>&1; then
+      promote_cycle_pin_released_early_post_comment "$(comprehensive_cycle_metadata_json "${COMMENTS:-[]}" | jq -r '.smoke_sha // ""' 2>/dev/null || true)"
+    fi
+    return 0
+  fi
   if ! _is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"; then
     if [ "${_PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED}" != "true" ]; then
       _PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED="true"
@@ -18698,7 +18727,9 @@ promote_cycle_pin_released_early() {
   pcpe_status="$(jq -r '.comprehensive_promotion.status // "pending" | tostring' "${STATE_FILE}" 2>/dev/null || echo pending)"
   pcpe_detail="$(jq -r '.comprehensive_promotion.detail // "" | tostring' "${STATE_FILE}" 2>/dev/null || true)"
   if [ "${pcpe_status}" = "deferred" ] && [ "${pcpe_detail}" = "ended_early" ]; then
-    # An earlier tick ended this cycle; only the label removal is left.
+    # An earlier tick ended this cycle; only the comment (when its marker is
+    # missing) and the label removal are left.
+    promote_cycle_pin_released_early_post_comment "${pcpe_smoke}"
     promote_cycle_pin_released_early_remove_label || true
     return 0
   fi
@@ -18747,13 +18778,8 @@ promote_cycle_pin_released_early() {
     return 0
   fi
   post_state_comment || true
-  # One comment: skip it when a trusted early-end marker exists already.
-  if ! promote_cycle_pin_released_early_marker_present "${COMMENTS:-[]}"; then
-    post_tracking_comment "${PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER}
-## ⏸️ Promotion abandoned
-
-The \`promote-cycle-frozen\` tag no longer holds the pinned candidate \`${pcpe_smoke:0:7}\` (reason \`pin_released\`). Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over. This project continues as a normal project." || true
-  fi
+  # One comment: skipped when a trusted early-end marker exists already.
+  promote_cycle_pin_released_early_post_comment "${pcpe_smoke}"
   promote_cycle_pin_released_early_remove_label || true
   echo "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=${TRACKING_NUM} outcome=ended_early freeze=${pcpe_freeze}"
   return 0
@@ -19092,6 +19118,9 @@ comprehensive_concurrent_verifying_due() {
   esac
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 1
   [ "$(jq -r '.comprehensive_release_callback.handled // false' "${STATE_FILE}" 2>/dev/null || echo false)" != "true" ] || return 1
+  # Promote-cycle P2: a cycle ended early (released pin) is never verified,
+  # even while its label removal keeps failing.
+  [ "$(jq -r '.comprehensive_promotion.detail // ""' "${STATE_FILE}" 2>/dev/null || true)" != "ended_early" ] || return 1
   ccvd_meta="$(comprehensive_cycle_metadata_json "${ccvd_comments:-[]}")"
   printf '%s' "${ccvd_meta}" | jq -e '.role == "proving" and .pinned == true and .untrusted_marker != true and ((.smoke_sha // "") | test("^[0-9a-f]{40}$"))' >/dev/null 2>&1
 }

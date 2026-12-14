@@ -1386,9 +1386,12 @@ def test_pin_released_early_posts_one_comment_and_removes_label() -> None:
 
 
 def test_pin_released_early_is_idempotent_across_ticks() -> None:
+	# The next tick reads back the posted comment (trusted early-end marker;
+	# body trimmed to the marker so _abandoned_comments counts new posts only).
+	posted = [_trusted(_pinned_proving_marker()), _bot(EARLY_MARKER)]
 	first = _pin_early_run()
 	assert len(_abandoned_comments(first)) == 1
-	second = _pin_early_run(state=first["latest_state"], labels=first["tracking_labels"])
+	second = _pin_early_run(state=first["latest_state"], labels=first["tracking_labels"], comments=posted)
 	assert _abandoned_comments(second) == []
 	assert "outcome=ended_early" not in second["stdout"]
 	# A failed label removal is retried on the next tick without a second comment.
@@ -1396,7 +1399,9 @@ def test_pin_released_early_is_idempotent_across_ticks() -> None:
 	assert failed["latest_state"]["comprehensive_promotion"]["detail"] == "ended_early"
 	assert LABEL in failed["tracking_labels"]
 	assert len(_abandoned_comments(failed)) == 1
-	retry = _pin_early_run(state=failed["latest_state"], labels=[LABEL])
+	# No concurrent verifying run for a cycle that just ended early.
+	assert "mode=concurrent" not in failed["stdout"]
+	retry = _pin_early_run(state=failed["latest_state"], labels=[LABEL], comments=posted)
 	assert LABEL not in retry["tracking_labels"]
 	assert _abandoned_comments(retry) == []
 	# A trusted early-end marker with lost state: state rewritten, no comment.
@@ -1404,6 +1409,25 @@ def test_pin_released_early_is_idempotent_across_ticks() -> None:
 	assert marked["latest_state"]["comprehensive_promotion"]["detail"] == "ended_early"
 	assert LABEL not in marked["tracking_labels"]
 	assert len(_abandoned_comments(marked)) == 1
+
+
+def test_pin_released_early_reposts_a_lost_comment() -> None:
+	# The first tick ended the cycle and removed the label, but its comment
+	# never landed (no trusted marker): a later tick posts it once.
+	first = _pin_early_run()
+	lost = _pin_early_run(state=first["latest_state"], labels=[])
+	abandoned = _abandoned_comments(lost)
+	assert len(abandoned) == 1, abandoned
+	assert EARLY_MARKER in abandoned[0]
+	assert "outcome=ended_early" not in lost["stdout"]
+	# With the label still on, the retry also posts it before the removal.
+	failed = _pin_early_run(extra_store={"fail_issue_edit_for": [192]})
+	retry = _pin_early_run(state=failed["latest_state"], labels=[LABEL])
+	assert len(_abandoned_comments(retry)) == 1
+	assert LABEL not in retry["tracking_labels"]
+	# Switch off: nothing is posted.
+	off = _pin_early_run(state=first["latest_state"], labels=[], env={"PROMOTE_CYCLE_EVENT_START_ENABLED": "false"})
+	assert _abandoned_comments(off) == []
 
 
 def test_pin_released_early_skipped_when_switch_off() -> None:
