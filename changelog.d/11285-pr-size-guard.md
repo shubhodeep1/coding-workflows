@@ -7,13 +7,13 @@ The hook runs on `gh pr create`, `gh api repos/<owner>/<repo>/pulls` POSTs, `gh 
 | --- | --- |
 | Counted files allowed | 2 (`PR_SIZE_GUARD_MAX_FILES` can lower it to 0 or 1, never raise it) |
 | Not counted | `tests/**`, `test_*.py`, `*.test.*`, `changelog.d/*.md`, `agents.d/*.md` |
-| Settings matchers | `Bash`, `mcp__.*__create_pull_request` |
+| Settings matchers | `Bash`, `mcp__.*__create_pull_request` (added to both settings copies by hand; see below) |
 | Exempt | `claude/write-plan-*` heads whose diff only touches `docs/plans/` and fragments |
 | Git timeout per command | 5 seconds; a git failure lets the call through with a warning, unless the file, workflow or contract rules already put the PR over the limit |
 | Unmeasurable (prompt or deny) | another repo, a fork head, an unresolved head or base, an unreadable `--input` body or GraphQL query file, a mutation without literal head and base or with conflicting ones, a `cd` into a non-git directory before the creation, a creation handed to `bash -c`, `eval`, `xargs` or an executor heredoc, a creation inside `$(...)` in a command that also changes directory, a `cd` to another directory in a command with a subshell, an unquoted `$(...)`, a pipe or a background `&`, a `cd` after `&&`/`||` or inside an `if`/`case`/loop, a directory change through `eval`, `source`, `.` or a function body, a bare relative `cd` while `CDPATH` is set, a `&<`/`&&<`/`&&>` operator before the creation, more command substitutions than the guard scans (64) |
 
-What this means for consumer repos: after the next `@stable` sync, an over-limit pull request opened from an interactive session needs the owner's approval at the permission prompt; otherwise follow §31.B (plan, owner go, `ai:engine-claude` issue). Full rules: `.claude/docs/s31-pr-size-guard.md`.
+What this means for consumer repos: after the `@stable` sync that carries the settings entries (#11289), an over-limit pull request opened from an interactive session needs the owner's approval at the permission prompt; otherwise follow §31.B (plan, owner go, `ai:engine-claude` issue). Full rules: `.claude/docs/s31-pr-size-guard.md`.
 
 ### For contributors
 
-The pipeline cannot write `.claude/**`. The hook, the doc and the `/seed-repo` command reach the live copies through the post-merge live-copy sync. `.claude/settings.json` is not part of that sync, so its two new `PreToolUse` entries (identical to the template's) must be added to the live copy by hand.
+The pipeline cannot write `.claude/**`. The hook, the doc and the `/seed-repo` command reach the live copies through the post-merge live-copy sync. `.claude/settings.json` is not part of that sync (it is in `.github/ai/claude_template_divergence.json`), and the settings parity tests fail when only the template changes, so this change does not wire the hook yet. The two `PreToolUse` entries (matchers `Bash` and `mcp__.*__create_pull_request`, command `python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/pr_size_guard.py`, timeout 30) go into `.claude/settings.json` and `workflow-templates/.claude/settings.json` together in one hand edit, tracked in #11289. Until then the guard does not run, here or in consumer repos.

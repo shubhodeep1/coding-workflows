@@ -1476,9 +1476,12 @@ not change:
   `/investigate-issue`, `/analyze-log`);
 - questions, investigations and other work that changes no code.
 
-**Enforcement.** `.claude/hooks/pr_size_guard.py`, a `PreToolUse` hook in
-`.claude/settings.json` (matchers `Bash` and `mcp__.*__create_pull_request`),
-measures the diff of every pull request the session opens. Over the limit
+**Enforcement.** `.claude/hooks/pr_size_guard.py`, a `PreToolUse` hook wired
+in `.claude/settings.json` under the matchers `Bash` and
+`mcp__.*__create_pull_request` (both settings copies are edited by hand in one
+change, because the pipeline cannot write the live copy; until that edit
+lands the hook does not run), measures the diff of every pull request the
+session opens. Over the limit
 above (more than 2 counted files, a workflow, a DB contract or a new env
 var), it sends the call to the permission prompt, or denies it where no
 person can answer one. Only the owner can allow an over-limit PR, by

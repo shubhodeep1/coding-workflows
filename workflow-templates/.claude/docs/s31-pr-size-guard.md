@@ -9,9 +9,16 @@ rest of `.claude/` through the `@stable` sync.
 
 ### A) Small fixes: enforcement
 
-`.claude/hooks/pr_size_guard.py` is a `PreToolUse` hook in
+`.claude/hooks/pr_size_guard.py` is a `PreToolUse` hook for
 `.claude/settings.json`, wired twice: under the matcher `Bash` and under the
-matcher `mcp__.*__create_pull_request`. It checks pull request creation only:
+matcher `mcp__.*__create_pull_request`, each with the command
+`python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/pr_size_guard.py` and a 30-second
+timeout. coding-workflows' live `.claude/settings.json` is listed in
+`.github/ai/claude_template_divergence.json`, so the two entries go into the
+live file and `workflow-templates/.claude/settings.json` together, in one hand
+edit (the pipeline cannot write the live copy, and the settings parity tests
+fail when only one copy changes). Until that edit lands the hook does not run.
+It checks pull request creation only:
 
 - `gh pr create` (and its alias `gh pr new`);
 - `gh api repos/<owner>/<repo>/pulls` with method POST, written explicitly or
