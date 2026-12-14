@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Nearly every merged AI-workflow PR changed a changelog.d entry, an agents.d fragment and a matching test file together with the code. Plans should list these as expected touched files, so scope and files_touched checks do not miss them. Documentation goes in agents.d fragments (\u00a725), never directly into agents.md.",
+  "fingerprint": "c3b56bb215aac4f262eb200b2fa20807dab12e882671e82e2ac73919bdfec92d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49189300874",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49189300874",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10806",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11010",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11231",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11233",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11237",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10809",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11013",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11232",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11235",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11238"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261214011238_86486094c9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every change in this repo ships with companion files: a changelog.d/<issue>-<slug>.md entry, an agents.d/<issue>-<slug>.md fragment for agents.md text, and a tests/test_*.py update. Direct edits to agents.md are avoided.",
+  "timestamps": {
+    "created_at": "2026-12-14T01:12:38Z",
+    "promoted_at": "2026-12-14T01:13:17Z",
+    "superseded_at": null
+  }
+}
