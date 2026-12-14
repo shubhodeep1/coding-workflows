@@ -423,7 +423,7 @@ def test_helper_is_staged_from_the_workflow_source() -> None:
 	assert 'rm -f "scripts/${f}"' in loop
 	assert 'install -m 0755 "${src}" "scripts/${f}"' in loop
 	assert '_fetched_scripts+=("${f}")' in loop
-	assert run.index("for f in plan_base_ci_gate.sh; do") < run.index('if [ "${{ github.repository }}" != "${wf_source}" ]; then')
+	assert run.index("for f in plan_base_ci_gate.sh; do") < run.index('if [ "${GITHUB_REPOSITORY:-}" != "${wf_source}" ]; then')
 
 
 def _run_staging_loop(*, src: str | None, main: str | None, checkout: str | None) -> dict:
