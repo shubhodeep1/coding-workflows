@@ -6784,6 +6784,8 @@ _purge_stale_fingerprint_entries_on_integration_branch()
 has_label() {
   local labels_json="$1"
   local label="$2"
+  # `lblx`, not `label`: jq 1.6 rejects the keyword `label` as a $-binding
+  # name (compile error, so has_label was always false under jq 1.6).
   echo "${labels_json}" | jq -e --arg lblx "${label}" 'index($lblx) != null' >/dev/null 2>&1
 }
 
@@ -18491,7 +18493,9 @@ dispatch_comprehensive_verification_run() {
   fi
   final_pr="$(jq -r '.final_merge_pr // empty' "${STATE_FILE}" 2>/dev/null || echo "")"
   proving_merge_sha=""
-  if [[ "${final_pr}" =~ ^[0-9]+$ ]]; then
+  # P1: a concurrent dispatch runs before the proving merge; its open final
+  # PR's merge_commit_sha is only GitHub's test merge, so record none.
+  if [ "${verifying_concurrent}" != "true" ] && [[ "${final_pr}" =~ ^[0-9]+$ ]]; then
     proving_merge_sha="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/pulls/${final_pr}" --jq '.merge_commit_sha // empty' || echo "")"
   fi
   if [ ! -f "${APPLY_ANALYSIS_DISPATCHER}" ]; then
@@ -19065,7 +19069,10 @@ comprehensive_promotion_sibling_status() {
     echo "open"
     return 0
   fi
-  if ! cpss_events="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${cpss_n}/events?per_page=100" 2>/dev/null)"; then
+  # Events come oldest first: read every page so the newest `labeled` event
+  # is seen (same paginated pattern as the other events reads in this file).
+  if ! cpss_events="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${cpss_n}/events?per_page=100" 2>/dev/null | jq -s 'add // []' 2>/dev/null)" \
+    || ! printf '%s' "${cpss_events}" | jq -e 'type == "array"' >/dev/null 2>&1; then
     echo "unavailable"
     return 0
   fi
@@ -39450,6 +39457,9 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   # Promote-cycle P1 (Refs #11254): an active pinned proving project gets its
   # verifying run dispatched on the next tick (no API call unless due).
   if comprehensive_concurrent_verifying_due "${PROJECT_STATUS}" "${TRACKING_LABELS}" "${COMMENTS:-[]}"; then
+    # DEFAULT_BRANCH_TRACKING was reset above; the dispatcher must read the
+    # repository's real default branch (memoized, at most one GET).
+    [ -n "${DEFAULT_BRANCH_TRACKING}" ] || DEFAULT_BRANCH_TRACKING="$(_orch_poll_default_branch_or_live "main")"
     handle_comprehensive_release_callback_if_needed "${PROJECT_STATUS}" "${TRACKING_LABELS}" "${COMMENTS:-[]}" || true
   fi
   if [ "${PROJECT_STATUS}" = "failed" ]; then
