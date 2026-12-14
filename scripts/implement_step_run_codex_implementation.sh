@@ -304,6 +304,71 @@ if [ -s "${PLAN_FILE}" ]; then
   fi
   SEMBLE_STATIC_CONTEXT_FILE="${PWD}/pre_assembled_static.txt" "${tfc_args[@]}" || \
     echo "::warning::targeted_file_context.py failed; continuing without targeted-context block"
+  # Credential dotfile guard (#10863): the sandbox hides `.npmrc` and the
+  # other credential dotfiles unless their content passes its check, so the
+  # prompt must not carry them either. When any such file was inlined, the
+  # whole block is dropped (fail closed; the editor reads files itself).
+  # BEGIN targeted-context credential guard
+  # Isolated mode (-I): the cwd is the branch workspace, so no module it
+  # holds may shadow the standard library in this credential-holding step.
+  if [ -s "${TARGETED_FILES_CONTEXT_FILE}" ] && ! python3 -I -B - "${TARGETED_FILES_CONTEXT_FILE}" <<'TFC_GUARD_PY'
+import re
+import sys
+# Mirrors readonly_allowed() in codex_isolated_workspace.py (READONLY_BAD_PARTS,
+# SECRET_SUFFIXES and its secret/credential name rules); keep the two in step.
+CREDENTIAL_PARTS = {".npmrc", ".netrc", ".pypirc", ".ssh", ".aws", ".azure", ".kube", ".docker", ".config",
+	"secrets", "credentials", "secret", "credential", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+	".git", ".codex", ".codex-workflow-src", ".codex-workflow-src-main", "__pycache__"}
+CREDENTIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+NAME_SUFFIXES = ("_secret", "_secrets", "_credential", "_credentials", "-secret", "-secrets", "-credential", "-credentials")
+STORE_STEMS = ("secret", "secrets", "credential", "credentials")
+STORE_EXTENSIONS = ("json", "yaml", "yml", "toml", "ini", "env", "txt", "conf", "cfg", "properties", "xml")
+# Every content header of targeted_file_context.py: `(N bytes)`, `(N bytes; ...)`
+# and the semble `(N bytes — chunk-retrieved via semble...)`; paths may hold spaces.
+HEADER_RE = re.compile(r"^--- FILE: (.+?) \(\d+ bytes[;) ]")
+# A semble chunk names its real source (build_semble_wrapper.sh), which can
+# differ from the header path: `[n] <path>:<start>-<end>`.
+SEMBLE_SOURCE_RE = re.compile(r"^\[\d+\] (.+):\d+-\d+$")
+def credential_part(lower):
+	if lower in CREDENTIAL_PARTS or lower.startswith(".env") or lower.endswith(CREDENTIAL_SUFFIXES + NAME_SUFFIXES):
+		return True
+	stem, _, extension = lower.rpartition(".")
+	return extension in STORE_EXTENSIONS and (stem in STORE_STEMS
+		or stem.endswith(NAME_SUFFIXES + tuple("." + name for name in STORE_STEMS)))
+def credential(path):
+	return any(credential_part(part.lower()) for part in path.strip().split("/"))
+semble_sources = None  # sources seen in the open semble block, else None
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+	for line in handle:
+		line = line.rstrip("\n")
+		# Chunk text is unescaped repository text, so a line in it can look
+		# like a header or footer and close the semble block early. Every
+		# `[n] <path>:<a>-<b>` line is therefore checked whatever the block
+		# state (a false match only drops the block: fail closed).
+		source = SEMBLE_SOURCE_RE.match(line)
+		if source and credential(source.group(1)):
+			sys.exit(1)
+		match = HEADER_RE.match(line)
+		if match:
+			if credential(match.group(1)):
+				sys.exit(1)
+			semble_sources = 0 if "chunk-retrieved via semble" in line else None
+			continue
+		if semble_sources is None:
+			continue
+		if line.startswith("--- END FILE: "):
+			semble_sources = None
+			continue
+		if source:
+			semble_sources += 1
+		elif semble_sources == 0 and line.strip():
+			sys.exit(1)  # chunk text whose source cannot be checked: fail closed
+TFC_GUARD_PY
+  then
+    : > "${TARGETED_FILES_CONTEXT_FILE}"
+    echo "CODEX_ISOLATION targeted_context_dropped reason=credential_dotfile"
+  fi
+  # END targeted-context credential guard
 fi
 
 # No Serena hints: the agent runs in the isolated container
@@ -670,6 +735,31 @@ delta_is_substantive() {
     echo "::notice::CODEX_ISOLATION base_branch=unset_or_invalid outcome=skipped; the sandbox git has no isolated-base branch."
   fi
   export CODEX_ISOLATED_GIT_BASE_REF
+  # Project dotfile write-back (#10863): an exact `.npmrc` path in this
+  # issue's files_touched scope may be edited when its content stays
+  # credential-free (checked on the host by codex_isolated_workspace.py).
+  # The scope comes from the trusted copy of the scope guard and lives
+  # outside the workspace. It is exported for this step only (never
+  # GITHUB_ENV), so syntax repair, implement-repair and the heal route keep
+  # today's block. Any failure leaves the variable unset: fail closed.
+  unset CODEX_ISOLATED_DOTFILE_SCOPE_FILE
+  if [ "$(printf '%s' "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] && [ "${HEAL_ROUTE:-false}" != true ] \
+    && [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ] && [ -s "${ISSUE_BODY_FILE:-}" ]; then
+    dotfile_scope_staged="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-staged.XXXXXX" 2>/dev/null || true)"
+    dotfile_scope_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-scope.XXXXXX" 2>/dev/null || true)"
+    if [ -n "${dotfile_scope_staged}" ] && [ -n "${dotfile_scope_out}" ]; then
+      python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" \
+        --issue-body-file "${ISSUE_BODY_FILE}" --staged-file "${dotfile_scope_staged}" \
+        --allowlist-out "${dotfile_scope_out}" </dev/null >/dev/null 2>&1 || true
+      if [ -s "${dotfile_scope_out}" ]; then
+        export CODEX_ISOLATED_DOTFILE_SCOPE_FILE="${dotfile_scope_out}"
+        echo "CODEX_ISOLATION dotfile_scope_source entries=$(grep -c '\.npmrc$' "${dotfile_scope_out}" 2>/dev/null || true)"
+      else
+        rm -f "${dotfile_scope_out}"
+      fi
+    fi
+    rm -f "${dotfile_scope_staged:-}"
+  fi
   # Lockfile regeneration grant (issue #10862): the executor regenerates a
   # lockfile after an agent turn only when that path is in this list (one
   # files_touched entry per line, the same inputs as the commit-time scope

@@ -53,6 +53,17 @@ Copy this block when adding a new entry:
 
 ## Entries
 
+### `scripts/consumer_activation_gates.py` + the "Track consumer activation gates" step of `.github/workflows/update_workflows.yml`
+
+- **Introduced in:** PR for #10806 (2026-12-07)
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. The step keeps every consumer's opt-in decisions for default-off features tracked; it goes only if consumer opt-in variables are retired or tracked by another mechanism.
+- **Removal preflight checks:**
+  - No consumer in `.github/ai/consumer_repos.json` has an open `consumer-gate-*` entry in its `ai:operator-step` issue: for each repo, `gh issue list -R <consumer> -l ai:operator-step -s open --json number` and its comments show no unticked `<!-- ai:operator-step:entry key=consumer-gate-` entry.
+  - The `update_workflows` run logs of every consumer for the last 7 days contain `CONSUMER_ACTIVATION_GATES outcome=synced pending=0` (`grep -c CONSUMER_ACTIVATION_GATES` over the downloaded logs is at least 1 per consumer, with no `pending=` above 0).
+  - The removal PR also drops `.github/ai/consumer_activation_gates.json`, `tests/test_consumer_activation_gates.py` (and its `ci.yml` entry), the `docs/INVENTORY.md` line, the README subsection and the Consumers table of `/deploy-activate` and `/verify-activation` (both copies).
+- **Owner:** @shubhodeep1
+
 ### `scripts/workflow_failure_heal_recovery_scan.sh` + the `recovery-candidates` / `recovery-scan` jobs and `schedule` trigger of `.github/workflows/workflow-failure-heal-intake.yml`
 
 - **Introduced in:** PR for #7333 (2026-10-13)
@@ -423,10 +434,11 @@ Copy this block when adding a new entry:
 
 - **Introduced in:** PR for #9440 (2026-11-13), Refs shubhodeep1/tele-funtoken-msg-scoring#5238
 - **Type:** long-running
-- **Removal trigger:** permanent — review annually. It is the only path from the CS ticket investigation (`.github/workflows/cs_investigate.yml`, run by `scripts/cs_investigate.sh`) to the agent DB bridge: it fetches the `agent-db-bridge` OIDC token on the runner and sends one request to the fixed bridge host.
+- **Removal trigger:** permanent — review annually. It is the only path from the CS ticket investigation (`.github/workflows/cs_investigate.yml`, run by `scripts/cs_investigate.sh`) and the Telegram group pool analysis (`.github/workflows/tg_group_pool.yml`, run by `scripts/tg_group_pool.sh`, #10889) to the agent DB bridge: it fetches the `agent-db-bridge` OIDC token on the runner and sends one request to the fixed bridge host.
 - **Removal preflight checks:**
-  - `rg -n "cs_bridge_query" .github scripts` returns only the lines being removed in the same PR (the `cs_investigate.sh` caller and its `source` line).
+  - `rg -n "cs_bridge_query" .github scripts` returns only the lines being removed in the same PR (the `cs_investigate.sh` and `tg_group_pool.sh` callers and their `source` lines).
   - `gh run list -R shubhodeep1/tele-funtoken-msg-scoring --workflow ai-cs-investigate.yml --created ">=$(date -u -d '30 days ago' +%F)" --json databaseId --jq length` prints `0` (no `cs_investigate.yml` run in the last 30 days), for every caller repo.
+  - `gh run list -R shubhodeep1/tele-funtoken-msg-scoring --workflow ai-tg-group-pool.yml --created ">=$(date -u -d '30 days ago' +%F)" --json databaseId --jq length` prints `0` (no `tg_group_pool.yml` run in the last 30 days), for every caller repo.
   - `tests/test_cs_bridge_query.py` (and its `ci.yml` entry) is removed in the same PR.
 - **Owner:** @shubhodeep1
 
