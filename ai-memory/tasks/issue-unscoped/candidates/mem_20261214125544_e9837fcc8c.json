@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:4665-4678 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The terminal-decision branch closes the item before `unblock_integration_cap_route` runs.\n  WHY: When the ledger marks a lifetime-cap project terminal, such as after the item round cap or the 24-hour blocked period (`scripts/unblock_ledger.py:1299-1307`), this branch creates a `close` verdict. The cap route that should resume, hold or park the project is only called in the `else` branch, so a cap project with no open PR or no automated verdict left can be closed instead of handed to a person. The source severity MAJOR is mapped to high; no other reviewer gave a severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:4665-4678 | severity=MAJOR | confidence=5\n  PROBLEM: The terminal-decision branch closes the item before `unblock_integration_cap_route` runs.\n  WHY: When the ledger marks a lifetime-cap project terminal, such as after the item round cap or the 24-hour blocked period (`scripts/unblock_ledger.py:1299-1307`), this branch creates a `close` verdict. The integration-cap route that should resume, hold, or park the project is only called in the `else` branch. A cap project with no open PR or no remaining automated verdict can therefore be closed instead of handed to a person.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8eb96e4e2e4db6e86129abd9a6a5db81a54b215fff19a6520cd1716ee7356189",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11277,
+    "run_id": "49287993829",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49287993829",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214125544_e9837fcc8c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11277,
+    "run_id": "49287993829"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-14T12:55:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
