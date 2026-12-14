@@ -464,8 +464,11 @@ gh_pat_budget "$PHASE" review_autofix gate "{snapshot}"
 			# Issue #9887: start lines stay byte-identical (no counter keys).
 			assert line.endswith(f" {expected}")
 		else:
-			# Without an installed counter the appended keys read unknown.
-			assert line.endswith(f" {expected} calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown")
+			# Without an installed counter the appended keys read unknown
+			# (issue #11106 adds paginated_pages= as the fourth key).
+			assert line.endswith(
+				f" {expected} calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown paginated_pages=unknown"
+			)
 	# Issue #9887: with the counter installed, the end line carries the job's own
 	# gh count, read before gh_pat_budget's own rate_limit call.
 	bin_dir = tmp_path / "bin"
@@ -489,7 +492,8 @@ gh_call_counter_summary
 	assert result.returncode == 0, result.stderr
 	lines = result.stdout.splitlines()
 	assert lines[0] == ("GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=80 reset=1000 used_in_job=20 "
-		"calls_in_job=1 paginated_in_job=1 calls_by_token=pat:1,github_token:0,other:0")
+		# Issue #11106: a paginated non-api call has no page line, so it counts one page.
+		"calls_in_job=1 paginated_in_job=1 calls_by_token=pat:1,github_token:0,other:0 paginated_pages=1")
 	# Issue #10567: the per-step line follows the unchanged GH_PAT_BUDGET line.
 	assert lines[1] == "GH_PAT_STEP_CALLS job=gate top=unknown:1"
 	assert lines[2].startswith("calls_in_job=2 ")

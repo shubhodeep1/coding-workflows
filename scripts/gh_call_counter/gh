@@ -12,6 +12,14 @@
 # GITHUB_ACTION (the step id), with every character outside [A-Za-z0-9_-]
 # replaced by `_`, cut to 64 characters, `unknown` when empty. Then the next gh on PATH is exec'd (the comment-signing shim
 # or the real binary), so exit code, stdout, stderr and stdin pass through.
+# Issue #11106: a paginated api call (subcommand `api` with --paginate) is
+# not exec'd but run with GH_DEBUG=1 (only when GH_DEBUG is empty and
+# GH_CALL_COUNTER_PAGES_ENABLED is not `false`); gh's `* Request to|at|took `
+# debug lines are counted and dropped from stderr, every other stderr line
+# passes through unchanged, stdout and stdin are untouched, and the target's
+# exit code is returned. After the call one more line goes to the log:
+#   v1pages pages=<n> step=<id>
+# (the request count only; never a URL, argument or value).
 # The target is found on every call and skips counter dirs, so the shim can
 # never exec itself and never bypasses the comment-signing shim.
 _gcc_self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
@@ -65,4 +73,20 @@ _gcc_step="${_gcc_step:0:64}"
 [ -n "${_gcc_step}" ] || _gcc_step="unknown"
 { printf 'v1 cmd=%s paginate=%s token=%s step=%s\n' "${_gcc_cmd}" "${_gcc_paginate}" "${_gcc_token}" "${_gcc_step}" \
 	>> "${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"; } 2>/dev/null || true
+if [ "${_gcc_cmd}" = "api" ] && [ "${_gcc_paginate}" = "1" ] && [ -z "${GH_DEBUG:-}" ] \
+	&& [ "${GH_CALL_COUNTER_PAGES_ENABLED:-true}" != "false" ]; then
+	_gcc_pages_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"
+	{ : >> "${_gcc_pages_log}"; } 2>/dev/null || _gcc_pages_log=""
+	{ GH_DEBUG=1 "${_gcc_target}" "$@" 2>&1 1>&3 3>&- \
+		| _GCC_PAGES_LOG="${_gcc_pages_log}" _GCC_PAGES_STEP="${_gcc_step}" LC_ALL=C awk '
+			/^\* Request to / { pages++; next }
+			/^\* Request (at|took) / { next }
+			{ print; fflush() }
+			END {
+				if (ENVIRON["_GCC_PAGES_LOG"] != "") {
+					printf "v1pages pages=%d step=%s\n", pages, ENVIRON["_GCC_PAGES_STEP"] >> ENVIRON["_GCC_PAGES_LOG"]
+				}
+			}' >&2 3>&-; } 3>&1
+	exit "${PIPESTATUS[0]}"
+fi
 exec "${_gcc_target}" "$@"
