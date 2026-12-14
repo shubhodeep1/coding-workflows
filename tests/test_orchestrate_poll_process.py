@@ -24859,14 +24859,16 @@ def _assert_judge_resume_cap_reset(result: dict, case_id: str) -> None:
 	assert resumed["integration_conflict_total_dispatches"] == 0, case_id
 	assert resumed["integration_conflict_unresolved_ticks"] == 0, case_id
 	assert resumed["integration_sync_status"] == "conflict", case_id
-	# The capped episode's resolver cooldown is cleared; the backoff
-	# multiplier (dispatch_count) is kept.
+	# The #11212 helper is the single reset owner: it clears the capped
+	# episode's cooldown clock and backoff multiplier and records the round.
 	assert resumed["integration_conflict_dispatch_ts"] == 0, case_id
-	assert resumed["integration_conflict_dispatch_count"] == 4, case_id
+	assert resumed["integration_conflict_dispatch_count"] == 0, case_id
+	assert resumed["integration_sync_counter_reset_round"].startswith("c"), case_id
 	assert resumed["recovery_count"] == 0, case_id
 	# The cap and its record are left alone; the cap still applies.
 	assert resumed["integration_sync_last_error"] == "lifetime dispatch cap (10) reached", case_id
-	assert _JR_CAP_RESET_TEXT in result["stdout"], case_id
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c" in result["stdout"], case_id
+	assert "outcome=reset previous_total=10" in result["stdout"], case_id
 	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" in result["stdout"], case_id
 	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
 	assert any(
@@ -24929,13 +24931,17 @@ def test_judge_resume_without_reset_flag_keeps_integration_cap():
 		result = _run_judge_resume_cap(command)
 		_assert_judge_resume_cap_kept(result, command)
 		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"], command
-	# A failure that is not the lifetime cap is not touched by --reset-recovery.
+	# A failure that is not the lifetime cap gets no #10912 handling: no status
+	# change and no JUDGE_RESUME_INTEGRATION_CAP_RESET line. Its counter is left
+	# to main's round-guarded #11212 helper, as before this change.
 	result = _run_judge_resume_cap(
 		"/judge_resume --reset-recovery", last_error="judge escalation failed: no verdict",
 	)
-	resumed = _assert_judge_resume_cap_kept(result, "no_cap")
+	resumed = _judge_resume_state_after_resume(result)
 	assert resumed["recovery_count"] == 0
+	assert resumed["integration_sync_status"] == "failed"
 	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 " in result["stdout"]
 
 
 def test_judge_resume_integration_cap_reset_switch_wired():
@@ -25181,7 +25187,7 @@ def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
 	handler = poller[handler_start:poller.index("PROJECT_STATUS=\"in_progress\"", handler_start)]
 	call_at = handler.index("judge_resume_reset_integration_sync_counter")
 	assert handler.index('if [ "${RESET_RECOVERY}" = "true" ]; then\n        JRISC_SUMMARY=""') < call_at
-	assert call_at < handler.index("post_state_comment || true")
+	assert call_at < handler.index("if post_state_comment; then")
 
 
 def test_missing_labels_closed_issue_healed_to_terminal_without_retrigger():
