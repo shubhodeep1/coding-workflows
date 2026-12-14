@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Fixes for the poller, merge-train lease, final-CI wait, unblock judge and heal intake were made in scripts/ with pytest coverage in tests/. The heal-intake work moved step bodies out of the workflow YAML into scripts. Plans for pipeline behavior changes should target the scripts first and keep workflow files small, in line with the 480,000-byte workflow size guard.",
+  "fingerprint": "53c62cbe7291dc57ba5a051a630f0c6d32bad96446f4744538f23a09d467e986",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49189300874",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49189300874",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10806",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11010",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11231",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11233",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11237",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10809",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11013",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11232",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11235",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11238"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261214011358_93677a3869",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavior in the orchestration, review and unblock pipelines lives mostly in scripts/*.sh and scripts/*.py (orchestrate_poll_process.sh, pr_checks_lib.sh, review_merge_train.sh, unblock_actions.py, workflow_failure_heal.py). Workflow YAML keeps thin wrappers that call them.",
+  "timestamps": {
+    "created_at": "2026-12-14T01:13:58Z",
+    "promoted_at": "2026-12-14T01:14:33Z",
+    "superseded_at": null
+  }
+}
