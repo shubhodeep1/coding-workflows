@@ -2915,8 +2915,10 @@ def test_retry_check_cycle_ended_after_cycle_in_flight_skip_dispatches_once() ->
 	issues = _issues_calls(final)
 	assert len(issues) == 1, issues
 	assert "labels=ai%3Acomprehensive-test-pending" in issues[0][1] and "state=open" in issues[0][1]
-	# Runs listing, jobs read, labelled-issues read, runner-wait read.
-	assert len(_api_calls(final)) == 4, _api_calls(final)
+	# Runs listing, jobs read, labelled-issues read, orchestrator-runs read,
+	# runner-wait read.
+	assert len(_api_calls(final)) == 5, _api_calls(final)
+	assert len(final.get("orchestrate_runs_reads", [])) == 1
 	assert not _compare_calls(final)
 
 
@@ -2951,6 +2953,8 @@ def test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run()
 	assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=orchestrate_in_flight active_runs=1\n" in proc.stdout, proc.stdout
 	assert not final.get("dispatches")
 	assert any("per_page=100" in r for r in final.get("orchestrate_runs_reads", []))
+	# The read is scoped to runs created since the cycle run started.
+	assert all("&created=>=" in r for r in final.get("orchestrate_runs_reads", []))
 	# An unrelated orchestrator run started before that cycle run does not.
 	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
 		"orchestrate_runs": [{"id": 7, "status": "queued", "created_at": _rw_minutes_ago(200)}]})
@@ -2963,11 +2967,13 @@ def test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run()
 	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
 		"orchestrate_runs": [{"id": 5, "status": "completed", "conclusion": "success", "created_at": _rw_minutes_ago(30)}]})
 	assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
-	# The cycle-in-flight marker reads no orchestrator runs.
+	# The cycle-in-flight marker is held too: the poller dispatches the
+	# verifying run and removes the label in one tick after that skip.
 	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": {"880": _event_marker_jobs(IN_FLIGHT_MARKER_STEP)},
 		"orchestrate_runs": [{"id": 5, "status": "in_progress", "created_at": _rw_minutes_ago(15)}]})
-	assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
-	assert not final.get("orchestrate_runs_reads")
+	assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=orchestrate_in_flight active_runs=1\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert len(final.get("orchestrate_runs_reads", [])) == 1
 
 
 def test_retry_check_in_flight_and_gate_failed_have_no_age_floor() -> None:

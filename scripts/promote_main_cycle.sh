@@ -245,9 +245,10 @@
 #                                       cycle at least 10 minutes ago), under
 #                                       the gate-cancel cap: reason=cycle_ended
 #                                       (no open ai:comprehensive-test-pending
-#                                       issue, +1 issues read; after a dispatch
-#                                       also no queued or running orchestrator
-#                                       run, +1 runs read) or
+#                                       issue, +1 issues read; then also no
+#                                       queued or running orchestrator run
+#                                       created since the cycle run started,
+#                                       +1 runs read) or
 #                                       reason=gate_failed_main_moved (a code
 #                                       change on main since the failed run's
 #                                       head; +1 compare read). false keeps the
@@ -2154,9 +2155,10 @@ release_blocker_on_skip()
 #     ran gives reason=cycle_ended: after the shared cap block, one
 #     issues?labels=<PROMOTE_CYCLE_TRACKING_LABEL>&state=open read must list no
 #     issue (outcome=cycle_open open=<n> otherwise; a failed read logs
-#     outcome=read_failed lookup=issues); for the dispatch marker, one
+#     outcome=read_failed lookup=issues); for either marker, one
 #     APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE (default
-#     internal-orchestrate.yml) runs read must also show no queued or running
+#     internal-orchestrate.yml) runs read (created=>= the cycle run's
+#     created_at when known) must also show no queued or running
 #     run created since the cycle run started (its created_at; no upper
 #     bound, so the verifying run the poller dispatches later also holds it),
 #     since the tracking issue only exists once that run has decomposed
@@ -2172,7 +2174,7 @@ release_blocker_on_skip()
 #     conclusion=failure line.
 # Both share PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX (outcome=cap_reached) and the
 # runner-wait check below. API budget: +1 issues read for cycle_ended (+1
-# orchestrator runs read after a dispatch marker with no open issue), +1
+# orchestrator runs read when no labelled issue is open), +1
 # compare read for gate_failed_main_moved, only for a due, uncapped
 # candidate. A failed read dispatches nothing.
 promote_cycle_retry_check()
@@ -2299,7 +2301,8 @@ promote_cycle_retry_check()
 					fi
 					rc_reason="cycle_ended"
 					# A dispatched cycle (no cycle-in-flight skip) has the
-					# 10-minute floor and the orchestrator-run check below.
+					# 10-minute floor; both markers get the orchestrator-run
+					# check below.
 					rc_dispatch_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step_a "${PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP}" --arg step_b "${PROMOTE_CYCLE_DISPATCH_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.conclusion // "") == "success") | (.name // "")] | if index($step_a) != null then 0 elif index($step_b) != null then 1 else 0 end' 2>/dev/null || echo 0)"
 				else
 					rc_reason="forward_merge_landed"
@@ -2407,8 +2410,10 @@ promote_cycle_retry_check()
 			fi
 			# A dispatched cycle's tracking issue exists only once its
 			# orchestrator run has decomposed the doc (§14 audit: no read above
-			# carries orchestrator runs, so one runs read, dispatch marker
-			# only). A queued or running run (wedged queued runs aside) holds
+			# carries orchestrator runs, so one runs read, for either marker:
+			# the poller also dispatches the verifying run and removes the
+			# label in one tick after a cycle-in-flight skip). A queued or
+			# running run (wedged queued runs aside) holds
 			# the retry; a failed read dispatches nothing. Only a run created
 			# since the cycle run started (its created_at, taken from the runs
 			# listing above, no extra call) counts. There is no upper bound:
@@ -2418,12 +2423,15 @@ promote_cycle_retry_check()
 			# tracking issue exists. Without matching a run to the cycle, an
 			# unrelated orchestrator run created after the cycle started also
 			# holds it until that run finishes (the safe direction). An unknown
-			# start time counts every active run.
-			if [ "${rc_dispatch_marker}" = "1" ]; then
+			# start time counts every active run. With a known start time the
+			# read is scoped to runs created since then (created=>=, as in
+			# gate_wait_expired_repo_queued), so newer runs cannot push the relevant
+			# one off the 100-run page.
+			if [ "${rc_reason}" = "cycle_ended" ]; then
 				rc_orch_active=""
 				rc_created="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | (first // {}) | (.created_at // "") | tostring' 2>/dev/null || true)"
 				[[ "${rc_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || rc_created=""
-				if rc_orch_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=100" 2>/dev/null)"; then
+				if rc_orch_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=100${rc_created:+&created=>=${rc_created}}" 2>/dev/null)"; then
 					rc_orch_active="$(printf '%s' "${rc_orch_json}" | jq -r --argjson zq_cutoff "${rc_cutoff}" --arg lo "${rc_created}" "${rc_def}"'if (.workflow_runs | type) == "array" then ([.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not) | select(((.created_at // "") | tostring) as $c | ($lo == "" or $c == "" or $c >= $lo))] | length) else empty end' 2>/dev/null || true)"
 				fi
 				if ! [[ "${rc_orch_active}" =~ ^[0-9]+$ ]]; then

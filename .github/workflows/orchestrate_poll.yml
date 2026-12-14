@@ -2752,8 +2752,8 @@ jobs:
       # also starts the next cycle once its blocker clears: reason=cycle_ended
       # after a cycle_in_flight skip or a dispatched cycle (10+ minutes old)
       # when no ai:comprehensive-test-pending issue is open (+1 issues read;
-      # after a dispatch marker also +1 internal-orchestrate.yml runs read, and
-      # a queued or running run created since that cycle run started holds the retry:
+      # then also +1 internal-orchestrate.yml runs read, and a queued or
+      # running run created since that cycle run started holds the retry:
       # outcome=cycle_open detail=orchestrate_in_flight),
       # and reason=gate_failed_main_moved after a failed smoke gate once main
       # has a code change (+1 compare read); same cap and runner-wait check.
