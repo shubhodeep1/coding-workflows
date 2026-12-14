@@ -3562,6 +3562,36 @@ jobs:
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh"
           # Strip absolute CI runner paths from Codex output so comments show clean relative paths
           sed -i -E 's|/home/runner/work/[^/]+/[^/]+/||g' "${CODEX_OUTPUT_FILE}"
+          # Plan drift re-plan stamp (issue #10944): when the orchestrator
+          # poller marked this issue with a plan-drift marker, stamp the plan
+          # comment with that plan blob SHA so the poller can lift its hold.
+          # Reuses the comment snapshot from "Fetch issue comments". Only
+          # hold=true markers written by the pipeline's own login count (the
+          # same newest-hold rule the poller's hold check applies), so a
+          # forged marker cannot choose the stamped SHA. The login is read
+          # (one call) only when the snapshot holds a drift marker at all.
+          # Any error means no stamp, never a failed plan.
+          PLAN_SYNC_STAMP_SHA=""
+          if grep -q 'ai:plan-drift:v1' "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null; then
+            PLAN_SYNC_STAMP_LOGIN="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+            if [ -n "${PLAN_SYNC_STAMP_LOGIN}" ]; then
+              PLAN_SYNC_STAMP_SHA="$(jq -r --arg issue "${ISSUE_NUMBER}" --arg login "${PLAN_SYNC_STAMP_LOGIN}" '
+                [ (if type == "array" then .[] else empty end) | select(type == "object")
+                  | select(((.user.login? // .author.login? // "") | tostring) == $login)
+                  | (.created_at // "") as $t
+                  | ((.body // "") | strings | split("\n")[] | gsub("^\\s+|\\s+$"; "")
+                     | capture("^<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=(?<issue>[0-9]+) plan_sha=(?<sha>[0-9a-f]{40}) hold=true -->$")?)
+                  | select(.issue == $issue)
+                  | {t: $t, sha: .sha} ]
+                | sort_by(.t) | last | .sha // ""' "${ISSUE_COMMENTS_FILE:-/dev/null}" 2>/dev/null || true)"
+            fi
+          fi
+          if [[ "${PLAN_SYNC_STAMP_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=stamped plan_sha=${PLAN_SYNC_STAMP_SHA}"
+          else
+            PLAN_SYNC_STAMP_SHA=""
+            echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=none"
+          fi
           {
             echo "Implementation Plan"
             echo
@@ -3580,6 +3610,7 @@ jobs:
             # comment's own /reclarify line never restarts clarification.
             # Done-check marker (issue #8427, P2) sits directly above it.
             if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat "${RUNTIME_DIR}/acceptance_marker.txt"; fi
+            if [ -n "${PLAN_SYNC_STAMP_SHA:-}" ]; then echo "<!-- ai:plan-sync:v1 plan_sha=${PLAN_SYNC_STAMP_SHA} -->"; fi
             echo "<!-- ai:plan-proposal:v1 -->"
           } > "${PLAN_COMMENT_FILE}"
 
@@ -3706,6 +3737,9 @@ jobs:
           # Read as ${PLAN_STEP_REPO} so the run: body carries no expression
           # (tests/test_workflow_file_size_limit.py expression guard).
           PLAN_STEP_REPO: ${{ github.repository }}
+          # Plan drift watch switch (issue #10944): false also turns this step's
+          # plan drift hold re-check off, as on the poller side.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
@@ -4354,6 +4388,56 @@ jobs:
               # the auto-approval comment triggers the implement workflow. Without
               # this, the implement workflow may see stale comment state.
               sleep 3
+              # Plan drift hold re-check (issue #10944). The plan comment's sync
+              # stamp came from the comment snapshot taken before planning, so a
+              # poller hold marker posted after that snapshot would be approved
+              # past here. For orchestrator-managed issues only, read the 50
+              # newest comments (one GraphQL call; no read in this step holds
+              # comments newer than the snapshot) and, only when one carries a
+              # drift marker, the pipeline login (`gh api user`). Hold when the
+              # newest trusted hold=true marker has no trusted plan-sync stamp or
+              # release for its SHA at or after it; the poller then re-plans the
+              # issue. Read errors fail open (logged). PLAN_DRIFT_WATCH_ENABLED
+              # false|0|no|off (the poller's _plan_drift_flag_on values) skips it.
+              plan_drift_recheck_switch="$(printf '%s' "${PLAN_DRIFT_WATCH_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+              case "${plan_drift_recheck_switch}" in false|0|no|off) plan_drift_recheck_switch="off" ;; *) plan_drift_recheck_switch="on" ;; esac
+              if [ "${plan_drift_recheck_switch}" = "on" ] && printf '%s' "${CURRENT_ISSUE_JSON:-}" | jq -e 'any(.labels[]?; (.name // "") == "ai:orchestrator-managed")' >/dev/null 2>&1; then
+                plan_drift_recheck_state="read_failed"
+                plan_drift_recheck_resp="$(gh_retry gh api graphql -f query='query($owner: String!, $name: String!, $num: Int!) { repository(owner: $owner, name: $name) { issue(number: $num) { comments(last: 50) { nodes { author { login } createdAt body } } } } }' \
+                  -f owner="${PLAN_STEP_REPO%%/*}" -f name="${PLAN_STEP_REPO##*/}" -F num="${ISSUE_NUMBER}" 2>/dev/null || true)"
+                if printf '%s' "${plan_drift_recheck_resp}" | jq -e '.data.repository.issue.comments.nodes | type == "array"' >/dev/null 2>&1; then
+                  plan_drift_recheck_state="clear"
+                  if printf '%s' "${plan_drift_recheck_resp}" | grep -q 'ai:plan-drift:v1'; then
+                    plan_drift_recheck_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
+                    if [ -n "${plan_drift_recheck_login}" ]; then
+                      plan_drift_recheck_state="$(printf '%s' "${plan_drift_recheck_resp}" | jq -r --arg login "${plan_drift_recheck_login}" --arg issue "${ISSUE_NUMBER}" '
+                        [ .data.repository.issue.comments.nodes[]? | select(type == "object")
+                          | select(((.author.login? // "") | tostring) == $login)
+                          | {t: (.createdAt // ""), lines: ((.body // "") | strings | split("\n") | map(gsub("^\\s+|\\s+$"; "")))} ] as $c
+                        | ([ $c[] | . as $x | $x.lines[]
+                             | capture("^<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=(?<issue>[0-9]+) plan_sha=(?<sha>[0-9a-f]{40}) hold=true -->$")?
+                             | select(.issue == $issue) | {t: $x.t, sha: .sha} ] | sort_by(.t) | last) as $m
+                        | if $m == null then "clear"
+                          elif any($c[]; .t >= $m.t and (.lines | any(. == ("<!-- ai:plan-sync:v1 plan_sha=" + $m.sha + " -->")
+                               or (startswith("<!-- ai:plan-drift-release:v1 ") and endswith("plan_sha=" + $m.sha + " -->"))))) then "clear"
+                          else "held" end' 2>/dev/null || echo read_failed)"
+                    else
+                      plan_drift_recheck_state="read_failed"
+                    fi
+                  fi
+                fi
+                echo "PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=recheck_${plan_drift_recheck_state}"
+                if [ "${plan_drift_recheck_state}" = "held" ]; then
+                  echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=plan_drift_hold outcome=defer issue=${ISSUE_NUMBER}"
+                  echo "auto_approve_hold_reason=plan_drift_hold" >> "$GITHUB_OUTPUT"
+                  {
+                    echo "### Automatic plan approval held (plan changed)"
+                    echo ""
+                    echo "The orchestrator marked this issue's plan as changed after planning started, so this plan does not cover the new plan text and no automatic \`/approved\` was posted. The orchestrator poller re-plans the issue."
+                  } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  exit 0
+                fi
+              fi
               heal_cf_approval_tag=""
               if [ "${heal_cf_repro_required:-false}" = "true" ]; then heal_cf_approval_tag=" [repro-required]"; fi
               gh_retry gh api "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/comments" \
