@@ -995,3 +995,315 @@ def test_untrusted_marker_reports_release_blocker_on_first_alert_only() -> None:
 	second = _verifying_run(first["latest_state"], compare_commits=commits, untrusted_marker=True, env_overrides=RB_ENV)
 	assert second["heal_dispatches"] == []
 	assert "alerted=true" in second["stdout"]
+
+
+# --- concurrent verifying run for pinned cycles (promote-cycle plan P1, Refs #11254) ---
+
+SIBLING = 500
+SIBLING_BRANCH = f"orchestrator/project-{SIBLING}"
+DISPATCHED_DOC = "analysis/workflow-optimization-2026-09-03.md"
+
+
+def _bot(marker: str) -> dict:
+	"""A marker posted by github-actions[bot], the other trusted author."""
+	return {"body": marker, "author_association": "NONE", "user": {"login": "github-actions[bot]"}}
+
+
+def _concurrent_callback(verification: str = f"DISPATCHED doc={DISPATCHED_DOC}") -> dict:
+	return {"handled": True, "status": "in_progress", "role": "proving", "mode": "concurrent", "verification": verification, "verifying_issue": None}
+
+
+def _pinned_proving_marker() -> str:
+	return _marker("proving", cycle_baseline_sha=SMOKE_SHA, smoke_sha=SMOKE_SHA, pinned="true")
+
+
+def _concurrent_verifying_marker(promote_sha: str = SMOKE_SHA) -> str:
+	return _marker("verifying", cycle_baseline_sha=SMOKE_SHA, smoke_sha=SMOKE_SHA, promote_sha=promote_sha, proving_merge_sha="", pinned="true", concurrent="true")
+
+
+def _active_proving_run(tmp: Path, *, state: dict | None = None, marker: str | None = None, env: dict | None = None, outcome: str = "dispatched"):
+	stub, env_out = _stub_dispatcher(tmp, outcome=outcome)
+	result = _run_poller(
+		state=state or _base_state(status="in_progress"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		tracking_labels=[LABEL],
+		tracking_comments=[_trusted(marker or _pinned_proving_marker())],
+		issue_labels={10: ["ai:implementing"]},
+		existing_branches=["main"],
+		branch_ref_shas={"main": PROMOTE_SHA},
+		mock_store_extra={"tag_refs": {PIN_TAG: {"type": "tag", "sha": PIN_TAG_OBJECT}}, "tag_objects": {PIN_TAG_OBJECT: SMOKE_SHA}},
+		env_overrides={"APPLY_ANALYSIS_DISPATCHER": str(stub), **(env or {})},
+	)
+	return result, env_out
+
+
+def _concurrent_ready_run(
+	role: str,
+	state: dict,
+	*,
+	sibling_closed: bool = False,
+	sibling_merged: bool = False,
+	sibling_labels: list[str] | None = None,
+	sibling_events: list[dict] | None = None,
+	sibling_marker: str | None = None,
+	search_items: list[dict] | None = None,
+	fail_search: bool = False,
+	pin_tag_commit: str = SMOKE_SHA,
+	branch_tip: str = SMOKE_SHA,
+	tag_commit: str = "9" * 40,
+	prs: list[dict] | None = None,
+	env: dict | None = None,
+):
+	"""One poller tick of a concurrent pinned project at its ready-to-merge point."""
+	marker = _pinned_proving_marker() if role == "proving" else _concurrent_verifying_marker()
+	if sibling_marker is None:
+		sibling_marker = _concurrent_verifying_marker() if role == "proving" else _pinned_proving_marker()
+	all_prs = list(prs or [_open_final_pr()])
+	if sibling_merged and not any(p.get("headRefName") == SIBLING_BRANCH for p in all_prs):
+		all_prs.append({"number": 501, "state": "closed", "merged": True, "merged_at": "2026-12-14T00:00:00Z", "baseRefName": "main", "headRefName": SIBLING_BRANCH, "merge_commit_sha": "5" * 40})
+	extra = {
+		"compare_commits_detail": [],
+		"tag_refs": {"stable": {"type": "tag", "sha": "8" * 40}, PIN_TAG: {"type": "tag", "sha": PIN_TAG_OBJECT}},
+		"tag_objects": {"8" * 40: tag_commit, PIN_TAG_OBJECT: pin_tag_commit},
+		"compare_status_by_range": {f"{STABLE_BRANCH_SHA}...{SMOKE_SHA}": "ahead"},
+	}
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		tracking_labels=[LABEL],
+		tracking_comments=[_trusted(marker)],
+		issue_labels={10: ["ai:merged"], SIBLING: ["ai:orchestrator-tracking", *(sibling_labels or [])]},
+		issue_comments={SIBLING: [sibling_marker]},
+		issue_closed={SIBLING: sibling_closed},
+		issue_events={SIBLING: sibling_events} if sibling_events else None,
+		search_issue_items=search_items if search_items is not None else [{"number": SIBLING, "state": "closed" if sibling_closed else "open"}],
+		fail_search_issues=fail_search,
+		prs=all_prs,
+		existing_branches=["main", "orchestrator/project-192", "promote-candidate", "stable"],
+		branch_ref_shas={"main": PROMOTE_SHA, "promote-candidate": branch_tip, "stable": STABLE_BRANCH_SHA},
+		mock_store_extra=extra,
+		env_overrides=env,
+	)
+
+
+def _proving_state() -> dict:
+	state = _project_state()
+	state["comprehensive_release_callback"] = _concurrent_callback()
+	return state
+
+
+def _blob(result: dict) -> str:
+	import json as _json
+
+	return _json.dumps(result, ensure_ascii=False, default=str)
+
+
+def test_concurrent_verifying_dispatched_for_active_pinned_proving() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		result, env_out = _active_proving_run(Path(tmp))
+		env_lines = env_out.read_text(encoding="utf-8").splitlines()
+	assert "APPLY_ANALYSIS_ROLE=verifying" in env_lines
+	assert "APPLY_ANALYSIS_CONCURRENT=true" in env_lines
+	assert "APPLY_ANALYSIS_PINNED=true" in env_lines
+	assert f"APPLY_ANALYSIS_PROMOTE_SHA={SMOKE_SHA}" in env_lines
+	assert "APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE=192" in env_lines
+	callback = result["latest_state"]["comprehensive_release_callback"]
+	assert callback["handled"] is True
+	assert callback["role"] == "proving"
+	assert callback["mode"] == "concurrent"
+	assert callback["verifying_issue"] is None
+	assert callback["verification"] == f"DISPATCHED doc={DISPATCHED_DOC}"
+	assert f"COMPREHENSIVE_VERIFICATION_DISPATCHED tracking_issue=192 doc={DISPATCHED_DOC} mode=concurrent" in result["stdout"]
+	assert "Verifying run dispatched alongside the proving run" in _blob(result)
+	# The project is still active: the label stays and the freeze is kept.
+	assert LABEL in result["tracking_labels"]
+	assert result.get("deleted_tags", []) == []
+	assert result["latest_state"]["status"] != "complete"
+
+
+def test_concurrent_verifying_not_dispatched_when_unpinned() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		result, env_out = _active_proving_run(Path(tmp), marker=_marker("proving", cycle_baseline_sha=BASELINE_SHA, smoke_sha=SMOKE_SHA))
+		assert not env_out.exists()
+	assert "mode=concurrent" not in result["stdout"]
+	assert "comprehensive_release_callback" not in result["latest_state"]
+	assert "unexpected project status" not in result["stdout"] + result["stderr"]
+
+
+def test_concurrent_verifying_not_dispatched_when_switch_off() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		result, env_out = _active_proving_run(Path(tmp), env={"PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED": "false"})
+		assert not env_out.exists()
+	assert "mode=concurrent" not in result["stdout"]
+	assert "comprehensive_release_callback" not in result["latest_state"]
+	assert LABEL in result["tracking_labels"]
+	assert result.get("deleted_tags", []) == []
+
+
+def test_concurrent_verifying_not_dispatched_when_callback_handled() -> None:
+	state = _base_state(status="in_progress")
+	state["comprehensive_release_callback"] = _concurrent_callback()
+	with tempfile.TemporaryDirectory() as tmp:
+		result, env_out = _active_proving_run(Path(tmp), state=state)
+		assert not env_out.exists()
+	assert "COMPREHENSIVE_VERIFICATION_DISPATCHED" not in result["stdout"]
+	assert result["latest_state"]["comprehensive_release_callback"]["verification"] == f"DISPATCHED doc={DISPATCHED_DOC}"
+
+
+def test_concurrent_terminal_skip_releases_the_freeze() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		result, _ = _active_proving_run(Path(tmp), outcome="skipped")
+	callback = result["latest_state"]["comprehensive_release_callback"]
+	assert callback["handled"] is True and callback["mode"] == "concurrent"
+	assert callback["verification"] == "SKIPPED reason=no_docs"
+	assert "COMPREHENSIVE_VERIFICATION_NOT_DISPATCHED tracking_issue=192 SKIPPED reason=no_docs mode=concurrent" in result["stdout"]
+	assert result.get("deleted_tags") == [PIN_TAG]
+	assert LABEL in result["tracking_labels"]
+
+
+def test_concurrent_retry_outcome_is_counted_and_retried() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		stub = Path(tmp) / "retry_stub.sh"
+		stub.write_text("#!/usr/bin/env bash\necho 'APPLY_ANALYSIS_SKIPPED reason=orchestrate_run_in_flight workflow=internal-orchestrate.yml'\n", encoding="utf-8")
+		stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+		result, _ = _active_proving_run(Path(tmp), env={"APPLY_ANALYSIS_DISPATCHER": str(stub), "COMPREHENSIVE_VERIFICATION_RETRY_MAX": "2"})
+	callback = result["latest_state"]["comprehensive_release_callback"]
+	assert callback.get("handled") is not True
+	assert callback["verification_retries"] == 1
+	assert "retry=1/2 mode=concurrent" in result["stdout"]
+	assert result.get("deleted_tags", []) == []
+
+
+def test_concurrent_proving_failure_releases_the_freeze_once() -> None:
+	state = _base_state(status="failed")
+	state["comprehensive_release_callback"] = _concurrent_callback()
+	with tempfile.TemporaryDirectory() as tmp:
+		result, env_out = _active_proving_run(Path(tmp), state=state)
+		assert not env_out.exists()
+	assert "COMPREHENSIVE_VERIFICATION_CONCURRENT_PROVING_FAILED tracking_issue=192 status=failed" in result["stdout"]
+	assert result.get("deleted_tags") == [PIN_TAG]
+	assert result["latest_state"]["comprehensive_release_callback"]["failure_freeze_released"] is True
+
+
+def test_concurrent_verifying_ready_first_then_proving_promotes() -> None:
+	first = _concurrent_ready_run("verifying", _project_state())
+	promotion = first["latest_state"]["comprehensive_promotion"]
+	assert promotion["status"] == "ready_first", promotion
+	assert promotion["sibling_issue"] == SIBLING
+	assert "COMPREHENSIVE_PROMOTION_READY_FIRST tracking_issue=192 sibling=500" in first["stdout"]
+	assert "Ready first; the sibling run promotes when it is ready" in _blob(first)
+	assert first["release_dispatches"] == []
+	assert first.get("deleted_tags", []) == []
+	assert first["latest_state"]["final_merge_status"] == "merged"
+	# The proving project reaches ready second; its sibling (the verifying run) merged.
+	second = _concurrent_ready_run("proving", _proving_state(), sibling_merged=True, sibling_closed=True)
+	assert second["latest_state"]["comprehensive_promotion"]["status"] == "dispatched", second["latest_state"].get("comprehensive_promotion")
+	assert len(second["release_dispatches"]) == 1
+	assert second["release_dispatches"][0]["target_sha"] == SMOKE_SHA
+	assert second["latest_state"]["final_merge_status"] != "merged"
+	assert "held by the promote cycle" in second["stdout"]
+	assert second.get("deleted_tags", []) == []
+
+
+def test_concurrent_proving_ready_first_then_verifying_promotes() -> None:
+	first = _concurrent_ready_run("proving", _proving_state())
+	promotion = first["latest_state"]["comprehensive_promotion"]
+	assert promotion["status"] == "ready_first", promotion
+	assert promotion["sibling_issue"] == SIBLING
+	assert first["release_dispatches"] == []
+	assert first.get("deleted_tags", []) == []
+	assert first["latest_state"]["final_merge_status"] == "merged"
+	assert first["latest_state"]["status"] == "complete"
+	second = _concurrent_ready_run("verifying", _project_state(), sibling_merged=True, sibling_closed=True)
+	assert second["latest_state"]["comprehensive_promotion"]["status"] == "dispatched"
+	assert len(second["release_dispatches"]) == 1
+	assert second["release_dispatches"][0]["target_sha"] == SMOKE_SHA
+	assert second["latest_state"]["final_merge_status"] != "merged"
+
+
+def test_concurrent_sibling_closed_unmerged_defers_and_releases_freeze() -> None:
+	result = _concurrent_ready_run("verifying", _project_state(), sibling_closed=True)
+	promotion = result["latest_state"]["comprehensive_promotion"]
+	assert promotion["status"] == "deferred"
+	assert promotion["reason"] == "sibling_failed"
+	assert promotion["sibling_issue"] == SIBLING
+	assert "COMPREHENSIVE_PROMOTION_DEFERRED tracking_issue=192 reason=sibling_failed sibling=500" in result["stdout"]
+	assert result["release_dispatches"] == []
+	assert result.get("deleted_tags") == [PIN_TAG]
+	assert result["latest_state"]["final_merge_status"] == "merged"
+
+
+def test_concurrent_ready_first_survivor_takes_sibling_failed_path() -> None:
+	state = _proving_state()
+	state["comprehensive_promotion"] = {"status": "ready_first", "at": 1, "sibling_issue": SIBLING}
+	result = _concurrent_ready_run("proving", state, sibling_closed=True, search_items=[])
+	assert result["latest_state"]["comprehensive_promotion"]["reason"] == "sibling_failed"
+	assert result.get("deleted_tags") == [PIN_TAG]
+	assert result["release_dispatches"] == []
+
+
+def test_concurrent_sibling_needs_human_past_the_cap_fails_and_under_it_waits() -> None:
+	old = [{"event": "labeled", "label": {"name": "ai:needs-human"}, "created_at": "2026-01-01T00:00:00Z"}]
+	result = _concurrent_ready_run("verifying", _project_state(), sibling_labels=["ai:needs-human"], sibling_events=old)
+	assert result["latest_state"]["comprehensive_promotion"]["reason"] == "sibling_failed"
+	assert result.get("deleted_tags") == [PIN_TAG]
+	fresh = [{"event": "labeled", "label": {"name": "ai:needs-human"}, "created_at": "2099-01-01T00:00:00Z"}]
+	waiting = _concurrent_ready_run("verifying", _project_state(), sibling_labels=["ai:needs-human"], sibling_events=fresh)
+	assert waiting["latest_state"]["comprehensive_promotion"]["status"] == "ready_first"
+	assert waiting.get("deleted_tags", []) == []
+
+
+def test_concurrent_sibling_read_failure_holds_then_hold_cap() -> None:
+	first = _concurrent_ready_run("verifying", _project_state(), fail_search=True)
+	assert "COMPREHENSIVE_PROMOTION_HOLD tracking_issue=192 reason=sibling_check_unavailable" in first["stdout"]
+	assert first["latest_state"]["comprehensive_promotion"]["status"] == "pending"
+	assert isinstance(first["latest_state"]["comprehensive_promotion"]["gate_started_at"], int)
+	assert first["latest_state"]["final_merge_status"] != "merged"
+	assert first["release_dispatches"] == []
+	assert first.get("deleted_tags", []) == []
+	state = first["latest_state"]
+	state["comprehensive_promotion"]["gate_started_at"] = 1
+	second = _concurrent_ready_run("verifying", state, fail_search=True, prs=first["prs"])
+	assert second["latest_state"]["comprehensive_promotion"]["status"] == "failed"
+	assert "COMPREHENSIVE_PROMOTION_FAILED tracking_issue=192 reason=sibling_check_unavailable" in second["stdout"]
+	assert second.get("deleted_tags") == [PIN_TAG]
+	assert second["latest_state"]["final_merge_status"] == "merged"
+
+
+def test_concurrent_untrusted_sibling_marker_is_ignored() -> None:
+	forged = _untrusted(_pinned_proving_marker())
+	result = _concurrent_ready_run("verifying", _project_state(), sibling_marker=forged)
+	assert "reason=sibling_check_unavailable" in result["stdout"]
+	assert result["release_dispatches"] == []
+	assert "sibling_issue" not in result["latest_state"]["comprehensive_promotion"]
+
+
+def test_concurrent_cached_sibling_skips_search() -> None:
+	state = _project_state()
+	state["comprehensive_promotion"] = {"sibling_issue": SIBLING}
+	result = _concurrent_ready_run("verifying", state, fail_search=True)
+	assert result["latest_state"]["comprehensive_promotion"]["status"] == "ready_first"
+	assert "reason=sibling_check_unavailable" not in result["stdout"]
+
+
+def test_concurrent_pin_released_before_second_ready_point() -> None:
+	result = _concurrent_ready_run("proving", _proving_state(), sibling_merged=True, sibling_closed=True, branch_tip=MOVED_TIP)
+	promotion = result["latest_state"]["comprehensive_promotion"]
+	assert promotion["status"] == "deferred"
+	assert promotion["reason"] == "pin_released"
+	assert result["release_dispatches"] == []
+	assert result.get("deleted_tags") == [PIN_TAG]
+	assert result["latest_state"]["final_merge_status"] == "merged"
+
+
+def test_concurrent_proving_completion_dispatches_nothing() -> None:
+	# After the ready_first merge, the handled concurrent callback dispatches nothing.
+	with tempfile.TemporaryDirectory() as tmp:
+		stub, env_out = _stub_dispatcher(Path(tmp))
+		result = _concurrent_ready_run("proving", _proving_state(), env={"APPLY_ANALYSIS_DISPATCHER": str(stub)})
+		assert not env_out.exists()
+	assert result["latest_state"]["status"] == "complete"
+	assert "COMPREHENSIVE_VERIFICATION_DISPATCHED" not in result["stdout"]
+	assert LABEL not in result["tracking_labels"]
