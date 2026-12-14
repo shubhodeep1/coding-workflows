@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Implementation is limited to these paths.\" The #11278 grant lists `scripts/orchestrate_poll_process.sh` (plus tests and the #11278 changelog.d/agents.d fragments), not `.github/workflows/plan.yml` or `scripts/plan_base_ci_gate.sh`.\n  expected_change_site: .github/workflows/plan.yml and scripts/plan_base_ci_gate.sh (should remain unchanged for this task)\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: last-run diff modifies .github/workflows/plan.yml:4379, scripts/plan_base_ci_gate.sh:667-683 and 744-762 (744-756 per z-ai), plus tests/test_plan_base_ci_gate.py:1194-1216, agents.d/11006-plan-wip-cap-helper-resolution.md:8, changelog.d/11006-plan-wip-cap-helper-resolution.md:5, none covered by the grant (severity MAJOR). Note: anthropic_claude-opus-5_5 disagreed, stating these files are not in the PR's changed-file list and come from the base integration branch.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHardening (not findings): scripts/orchestrate_poll_process.sh lines 21556-21557 comment overstates suppression of the warning for forged comments; reword. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \u201cImplementation is limited to these paths.\u201d The #11278 grant lists `scripts/orchestrate_poll_process.sh` for source changes, not `.github/workflows/plan.yml` or `scripts/plan_base_ci_gate.sh`.\nExpected change site: The PR change set; those two files should remain unchanged for this task.\nEvidence of absence: The last-run diff modifies `.github/workflows/plan.yml` at line 4379 and `scripts/plan_base_ci_gate.sh` at lines 667\u2013683 and 744\u2013762. Neither file is authorized by the linked issue\u2019s `files_touched` list; the changes add unrelated plan WIP-cap behavior.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: The pipeline plan grant for issue #11278 limits implementation to `scripts/orchestrate_poll_process.sh`, `tests/test_orchestrate_poll_process.py`, and the #11278 `changelog.d/*` / `agents.d/*` fragments.\nExpected change site: .github/workflows/plan.yml and scripts/plan_base_ci_gate.sh (belong on the #11006 WIP-cap thread, not this PR)\nEvidence: sixth `true` argument at .github/workflows/plan.yml:4379, new `fresh` parameter at scripts/plan_base_ci_gate.sh:667-683, rewritten jq condition at scripts/plan_base_ci_gate.sh:744-756, tests/test_plan_base_ci_gate.py:1194-1216, agents.d/11006-plan-wip-cap-helper-resolution.md:8, changelog.d/11006-plan-wip-cap-helper-resolution.md:5.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\nHardening (not findings): scripts/orchestrate_poll_process.sh 21556-21557 comment overstates warning suppression; ~40000 and ~19803 newest \"Runtime validation\" comment selected from any author (pre-existing trust gap); 9319 and ~44094 \"Post-Codex validation diagnosed follow-up fixes\" comment selected from any author (pre-existing). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eac19745ccb7c9c7db7a05d985ec9056fac38a68c0f8df01fcb6458777f14248",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11280,
+    "run_id": "49261594254",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49261594254",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214102827_ba4af9bcb0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11280,
+    "run_id": "49261594254"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T10:28:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
