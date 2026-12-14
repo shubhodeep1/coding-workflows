@@ -4861,7 +4861,8 @@ _merge_lease_skips_normalize()
 # pipeline head-gate and `ci/final` at `success` for 2 x
 # MERGE_LEASE_MAX_HOLD_MINUTES. The grant write turns it into
 # `waiter_recovered` (_merge_lease_skip_block), and a later expired /
-# revoked_idle / revoked_no_head_gate release on that head writes
+# revoked_idle / revoked_no_head_gate release, or any hard release except
+# released_conflict, on that head writes
 # `waiter_recovered` (_merge_lease_skip_release_token), so a head is not
 # recovered twice while that marker is kept. Known residual (as for the
 # `_unparked` marker, see _merge_lease_skip_block): the marker is an ordinary

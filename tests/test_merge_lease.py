@@ -4168,6 +4168,7 @@ echo "SOFT:$(_merge_lease_skips_soft "$(printf '%s\\n%s' {soft} {hard})" | tr '\
 					h = _Harness({})
 					res = h.lib(f'MERGE_LEASE_SKIPS="5:{self.ENTRY_HEAD}:{prev}"; '
 						f'_merge_lease_skip_release_token 5 {self.ENTRY_HEAD} {why}')
+					self.assertEqual(res.returncode, 0, res.stderr)
 					self.assertEqual(res.stdout.strip(), why)
 		# Unchanged without a recovery marker.
 		h = _Harness({})
