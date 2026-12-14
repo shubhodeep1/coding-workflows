@@ -9903,13 +9903,13 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 # `NR % total == n` share per leg, sharded locally like the poll step.
 # Budget-watch issue #11291 (run 49336800990, orchestrate-poll (1)'s slice
 # 22m26s of 23m08s) widened it: i % 3 == 2 (about 1/3) on eight legs, adding
-# 15, 16, 18 and 22. The constant names keep their #11155 suffix.
+# 9, 16, 18 and 22. The constant names keep their #11155 suffix.
 POLL_OFFLOAD_11155_STEP = "Orchestrate poll process offloaded unit tests"
 POLL_OFFLOAD_11155_DERIVE_STEP = "Derive orchestrate poll test subsets"
 POLL_OFFLOAD_11155_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 POLL_OFFLOAD_11155_SHARD_STEP = "System-Python test shard"
 # Widened from [4, 10, 19, 23] by #11291.
-POLL_OFFLOAD_11155_LEGS = [4, 10, 15, 16, 18, 19, 22, 23]
+POLL_OFFLOAD_11155_LEGS = [4, 9, 10, 16, 18, 19, 22, 23]
 POLL_OFFLOAD_11155_GUARD = " || ".join(f"strategy.job-index == {leg}" for leg in POLL_OFFLOAD_11155_LEGS)
 # The poll job's ordered step names when #11155 landed; #11155 renamed, added
 # and removed none of them.
@@ -10051,7 +10051,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		env = poll_offload_11155_step()["env"]
 		self.assertEqual(env["CI_POLL_TEST_SHARDS"], "${{ vars.CI_POLL_TEST_SHARDS || '4' }}")
 		self.assertEqual(env["CI_POLL_OFFLOAD_SHARD_INDEX"], "${{ strategy.job-index }}")
-		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "4 10 15 16 18 19 22 23")
+		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "4 9 10 16 18 19 22 23")
 		self.assertEqual(env["CI_POLL_OFFLOAD_PYTHON"], "${{ steps.poll_offload_python.outputs.python-path }}")
 
 	def test_offload_step_runs_on_python_3_12_without_touching_path(self) -> None:
@@ -10534,7 +10534,8 @@ class MovedPollGroupZero11196FastFailContractTest(unittest.TestCase):
 # the 22m30s warning line with nothing pinned worth moving. The #11155 offload
 # grew from 1/6 on four tests-system-python legs to 1/3 on eight, keeping the
 # per-leg share about the same and cutting each group's share by about 20%.
-POLL_OFFLOAD_11291_ADDED_LEGS = [15, 16, 18, 22]
+# Leg 15 is a #10894 promote leg and leg 14 the #11156 source leg, so 9 instead.
+POLL_OFFLOAD_11291_ADDED_LEGS = [9, 16, 18, 22]
 POLL_OFFLOAD_11291_FAST_FAIL_LEG = 4
 # The #11155 split this widened: 1/6 of the post-fast-fail tests on four legs.
 POLL_OFFLOAD_11291_PREVIOUS_MODULUS = 6
@@ -10585,6 +10586,7 @@ class PollSliceOffload11291ContractTest(unittest.TestCase):
 		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
 		selftest_leg = int(selftest_match.group(1))
 		group_two_legs = {leg for leg, _modules in MOVED_POLL_GROUP_TWO_11181_STEPS.values()}
+		promote_legs = {leg for leg, _modules in MOVED_PROMOTE_10894_STEPS.values()} | {PROMOTE_11121_FULL_LEG}
 		self.assertEqual(len(POLL_OFFLOAD_11155_LEGS), 8)
 		self.assertEqual(POLL_OFFLOAD_11155_LEGS, sorted(set(POLL_OFFLOAD_11155_LEGS)))
 		for leg in POLL_OFFLOAD_11291_ADDED_LEGS:
@@ -10593,7 +10595,9 @@ class PollSliceOffload11291ContractTest(unittest.TestCase):
 				self.assertIn(leg, shards)
 				self.assertNotIn(leg, group_two_legs, "that leg runs a #11181 moved step")
 				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step")
-				self.assertNotEqual(leg, PROMOTE_11121_FULL_LEG, "that leg runs the #11121 promote-cycle part")
+				self.assertNotIn(leg, promote_legs, "that leg carries a promote-cycle part (#10894, #11121)")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_10884_SOURCE_LEG, "that leg took two steps in the #10884 swap")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_11156_SOURCE_LEG, "that leg took 22m38s before the #11156 move")
 
 	def test_fast_fail_leg_still_offloads(self) -> None:
 		self.assertIn(POLL_OFFLOAD_11291_FAST_FAIL_LEG, POLL_OFFLOAD_11155_LEGS)
