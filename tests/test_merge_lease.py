@@ -1029,13 +1029,15 @@ class LeaseRevocation(unittest.TestCase):
 		self.assertEqual(h.state["refs"][REF], "c" * 40)
 		self.assertIn(("held", "holder_recent_run_completed"), [(r["event"], r["reason"]) for r in _metrics(out)])
 
-	def test_idle_holder_whose_run_completed_after_acquired_but_outside_the_idle_time_is_revoked_idle(self) -> None:
-		# Review of #11263: a completed run restarts the idle clock; it does not
-		# pin the holder until the TTL. Idle time 60 min, acquired 3 h ago, run
-		# completed 2 h ago (after acquired=), no check-runs, so not green.
+	def test_idle_holder_whose_run_completed_after_acquired_but_outside_the_idle_time_is_held(self) -> None:
+		# Issue #11263 plan item 1: a run completed after updated=/acquired= is
+		# activity even outside the idle time of now (the TTL and maximum hold
+		# still end the hold). Acquired 3 h ago, run completed 2 h ago, no
+		# check-runs, so not green.
 		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=2 * 3600, lint=None)))
-		self._assert_revoked(h, out, "revoked_idle")
-		self.assertNotIn("holder_recent_run_completed", out)
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed\n", out)
+		self.assertNotIn("revoked_idle", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
 
 	def test_idle_holder_with_a_cancelled_workflow_and_a_recent_run_is_held(self) -> None:
 		# Review of #11263: the ci_run_cancelled fail-open branch of the
