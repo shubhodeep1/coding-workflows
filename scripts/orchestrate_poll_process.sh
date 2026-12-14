@@ -40789,21 +40789,20 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       # skip the next sync. The counters themselves (total, dispatch_count,
       # unresolved_ticks, dispatch_ts) are reset only by the #11212 counter
       # helper called further down, the single owner
-      # with the trust and once-per-round guards; this block only decides
-      # whether the switch lets the helper run on a cap failure and, once the
-      # helper has actually reset, sets the status. integration_sync_last_error
+      # with the trust and once-per-round guards, and that helper runs on
+      # every --reset-recovery whatever the switch says (main's behaviour).
+      # The switch only decides whether, once the helper has actually reset
+      # a capped project, the status is also set. integration_sync_last_error
       # and the cap itself are left alone: the cap still applies after a
       # reset. The outcome=reset log line is printed only after the state
       # comment is written.
       JUDGE_RESUME_CAP_RESET="false"
-      JUDGE_RESUME_CAP_RESET_DISABLED="false"
       if [ "${RESET_RECOVERY}" = "true" ] \
         && jq -e '(.integration_sync_last_error // "") | type == "string" and startswith("lifetime dispatch cap (")' "${STATE_FILE}" >/dev/null 2>&1; then
         PREV_INTEGRATION_TOTAL="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null || echo 0)"
         if _judge_resume_integration_cap_reset_enabled; then
           JUDGE_RESUME_CAP_RESET="true"
         else
-          JUDGE_RESUME_CAP_RESET_DISABLED="true"
           echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=disabled"
         fi
       fi
@@ -40838,13 +40837,11 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       else
       # Issue #11212: --reset-recovery / --force also reset the integration-sync
       # lifetime counter, at most once per unblock round (see the helper).
-      # Issue #10912: JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED=false keeps
-      # the counters of a project that failed on the lifetime cap.
+      # Issue #10912: JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED=false does
+      # not skip this reset; it only skips the status flip below.
       if [ "${RESET_RECOVERY}" = "true" ]; then
         JRISC_SUMMARY=""
-        if [ "${JUDGE_RESUME_CAP_RESET_DISABLED}" != "true" ]; then
-          judge_resume_reset_integration_sync_counter
-        fi
+        judge_resume_reset_integration_sync_counter
         if [ -n "${JRISC_SUMMARY}" ]; then
           RESUME_SUMMARY+="; ${JRISC_SUMMARY}"
         fi

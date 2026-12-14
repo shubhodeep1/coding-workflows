@@ -24906,14 +24906,20 @@ def test_judge_resume_force_clears_integration_lifetime_cap():
 	assert _judge_resume_state_after_resume(result)["judge_stall_cycles"] == 0
 
 
-def test_judge_resume_integration_cap_reset_disabled_keeps_counters():
+def test_judge_resume_integration_cap_reset_disabled_keeps_status():
+	# The switch turns off only the #10912 status flip. Main's round-guarded
+	# #11212 helper still resets the counters, as it did before this change.
 	invalid_values = ("bogus", "tr ue", "   ")
 	for value in ("false", "FALSE") + invalid_values:
 		result = _run_judge_resume_cap(
 			"/judge_resume --reset-recovery",
 			{"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": value},
 		)
-		resumed = _assert_judge_resume_cap_kept(result, value)
+		resumed = _judge_resume_state_after_resume(result)
+		assert resumed["integration_conflict_total_dispatches"] == 0, value
+		assert resumed["integration_sync_status"] == "failed", value
+		assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c" in result["stdout"], value
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" not in result["stdout"], value
 		# Existing --reset-recovery behaviour is unchanged.
 		assert resumed["recovery_count"] == 0, value
 		assert "recovery_count: reset (2 -> 0)" in result["stdout"], value
