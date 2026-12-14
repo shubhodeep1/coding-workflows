@@ -443,10 +443,19 @@ fi
 # required set on the reviewed head to settle, and enable auto-merge only
 # when it is green; a settled failure leaves the PR for the next review
 # round (the sweep re-dispatches) and withholds the merge labels.
+# Issue #11281 (shubhodeep1/tele-funtoken-msg-scoring PR #6627): this call
+# opts in (call-scoped PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true, same
+# pattern as PR_BASE_SYNC_INLINE_CALLER above) so that, on a base whose
+# required set is the built-in default, a failed check outside that set
+# also withholds auto-merge (outcome blocked). No other caller opts in.
 if ! printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" \
-	&& ! _pr_wait_for_required_checks "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}"; then
+	&& ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_wait_for_required_checks "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}"; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=refuse reason=required_checks_${PR_CHECKS_WAIT_OUTCOME:-unknown}"
-	echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: required check-runs on ${INITIAL_HEAD_SHA:0:7} are ${PR_CHECKS_WAIT_OUTCOME:-unknown}. Nothing merges until a later review round sees them green."
+	if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "blocked" ]; then
+		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: a check-run on ${INITIAL_HEAD_SHA:0:7} failed (${PR_CHECKS_LAST_OPTIONAL_FAILED_NAME:-unknown}) and the base requires no checks, so GitHub would merge it at once. Nothing merges until a later review round sees it green."
+	else
+		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: required check-runs on ${INITIAL_HEAD_SHA:0:7} are ${PR_CHECKS_WAIT_OUTCOME:-unknown}. Nothing merges until a later review round sees them green."
+	fi
 	exit 0
 fi
 
