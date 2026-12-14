@@ -279,7 +279,13 @@ class CallerOptsIn(unittest.TestCase):
 			'&& ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_wait_for_required_checks "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}"; then',
 			text,
 		)
-		self.assertEqual(text.count("PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true"), 2)  # comment + call
+		# The post-wait inline merge's Step 4 wait binds the merged head, so it
+		# opts in too.
+		self.assertIn(
+			'&& PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}"',
+			text,
+		)
+		self.assertEqual(text.count("PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true"), 4)  # 2 comments + 2 calls
 		self.assertIn("reason=required_checks_${PR_CHECKS_WAIT_OUTCOME:-unknown}", text)
 
 	def test_no_other_script_opts_in(self) -> None:

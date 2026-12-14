@@ -90,7 +90,9 @@
 #                            false; never a repository variable or workflow
 #                            env entry). Set only by
 #                            scripts/review_enable_auto_merge.sh on its
-#                            _pr_wait_for_required_checks call (issue #11281).
+#                            _pr_wait_for_required_checks call and on its
+#                            post-wait _pr_base_sync_inline_merge call (whose
+#                            Step 4 wait inherits it) (issue #11281).
 #   AUTO_MERGE_WAIT_WORKFLOWS — workflow names (comma-separated, default
 #                            "CI"; none/off disables) whose not-yet-completed
 #                            runs on the head keep _pr_wait_for_required_checks
