@@ -119,7 +119,11 @@ LITERAL_EXCEPTIONS = {
 # there. It reached this branch from main through the base sync. Its twin
 # "Single-issue security pass (deterministic skip)" runs the same script and is
 # listed too, so its classification does not depend on its job env.
+# forward-merge-stable-to-main.yml's "Check merge lease before direct push"
+# (issue #11027) only calls _merge_lease_read / _merge_lease_holder_paths and
+# honours the lease switch, so it passes only MERGE_LEASE_ENABLED.
 READ_ONLY_LEASE_STEPS = {
+	("forward-merge-stable-to-main.yml", "Check merge lease before direct push"): frozenset({"MERGE_LEASE_ENABLED"}),
 	("review_autofix.yml", "Single-issue security pass"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 	("review_autofix.yml", "Single-issue security pass (deterministic skip)"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 }

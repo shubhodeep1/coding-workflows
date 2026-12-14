@@ -20,7 +20,7 @@ SCRIPTS = REPO_ROOT / "scripts"
 SHIM = SCRIPTS / "gh_call_counter" / "gh"
 SUMMARY = SCRIPTS / "gh_call_counter" / "gh-call-counter-summary"
 HELPERS = SCRIPTS / "gh_helpers.sh"
-UNKNOWN = "calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown"
+UNKNOWN = "calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown paginated_pages=unknown"
 LOG_LINE = re.compile(r"^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]{1,64})?$")
 STEP_LINE = re.compile(
 	r"^GH_PAT_STEP_CALLS job=[A-Za-z0-9_-]+ top=(none|unknown|[A-Za-z0-9_-]+:[0-9]+(,[A-Za-z0-9_-]+:[0-9]+){0,4})$"
@@ -120,8 +120,11 @@ def test_shim_counts_and_passes_everything_through(tmp_path: Path) -> None:
 	assert result.stdout == "out:api\n" and result.stderr == "err:repos/o/r\n"
 	second = _run(["gh", "pr", "list"], env)
 	assert second.returncode == 7
+	# Issue #11106: the paginated api call also logs its page count (the fake
+	# target prints no debug request lines, so 0 pages).
 	assert _log_lines(tmp_path) == [
 		"v1 cmd=api paginate=1 token=pat step=unknown",
+		"v1pages pages=0 step=unknown",
 		"v1 cmd=pr paginate=0 token=pat step=unknown",
 	]
 	assert (tmp_path / "real").read_text().splitlines() == ["real:api repos/o/r --paginate", "real:pr list"]
@@ -239,6 +242,122 @@ def test_shim_survives_unwritable_log(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Page counting (issue #11106)
+# ---------------------------------------------------------------------------
+
+_DEBUG_GH_BODY = (
+	'printf "%s" "debug=${GH_DEBUG:-}" >> "${DEBUG_SEEN:-/dev/null}"\n'
+	'printf "stdin:%s\\n" "$(cat)"\n'
+	'printf "{\\"a\\":1}\\n"\n'
+	'if [ -n "${GH_DEBUG:-}" ]; then\n'
+	'  for n in 1 2 3; do\n'
+	'    echo "* Request at 2026-12-11 03:00:0${n}" >&2\n'
+	'    echo "* Request to https://api.github.com/repos/o/r/issues?page=${n}" >&2\n'
+	'    echo "* Request took 12ms" >&2\n'
+	'  done\n'
+	'fi\n'
+	'echo "real error line" >&2\n'
+	'exit 3\n'
+)
+
+
+def test_shim_counts_pages_of_paginated_api_calls(tmp_path: Path) -> None:
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir, body=_DEBUG_GH_BODY)
+	counter = _counter_dir(tmp_path)
+	env = _base_env(tmp_path, bin_dir, GH_TOKEN="x", GITHUB_ACTION="process_tracking",
+		DEBUG_SEEN=str(tmp_path / "debug_seen"))
+	env["PATH"] = f"{counter}:{env['PATH']}"
+	result = _run(["gh", "api", "--paginate", "repos/o/r/issues"], env, stdin="payload")
+	assert result.returncode == 3
+	assert result.stdout == 'stdin:payload\n{"a":1}\n'
+	assert result.stderr == "real error line\n"
+	assert (tmp_path / "debug_seen").read_text() == "debug=1"
+	assert _log_lines(tmp_path) == [
+		"v1 cmd=api paginate=1 token=pat step=process_tracking",
+		"v1pages pages=3 step=process_tracking",
+	]
+	# The request URLs are counted, never logged.
+	assert "api.github.com" not in (tmp_path / "counter.log").read_text()
+
+
+@pytest.mark.parametrize(
+	("argv", "extra"),
+	[
+		(["gh", "api", "repos/o/r"], {}),
+		(["gh", "pr", "list", "--paginate"], {}),
+		(["gh", "api", "--paginate", "repos/o/r"], {"GH_DEBUG": "api"}),
+		(["gh", "api", "--paginate", "repos/o/r"], {"GH_CALL_COUNTER_PAGES_ENABLED": "false"}),
+	],
+)
+def test_shim_does_not_wrap_other_calls(tmp_path: Path, argv: list[str], extra: dict[str, str]) -> None:
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir, body=_DEBUG_GH_BODY)
+	counter = _counter_dir(tmp_path)
+	env = _base_env(tmp_path, bin_dir, GH_TOKEN="x", DEBUG_SEEN=str(tmp_path / "debug_seen"), **extra)
+	env["PATH"] = f"{counter}:{env['PATH']}"
+	result = _run(argv, env)
+	assert result.returncode == 3
+	lines = _log_lines(tmp_path)
+	assert len(lines) == 1 and lines[0].startswith("v1 cmd=")
+	# The caller's own GH_DEBUG (or none) reaches gh unchanged.
+	assert (tmp_path / "debug_seen").read_text() == f"debug={extra.get('GH_DEBUG', '')}"
+	if extra.get("GH_DEBUG"):
+		assert "* Request to " in result.stderr
+
+
+def test_shim_page_wrap_survives_unwritable_log(tmp_path: Path) -> None:
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir, body=_DEBUG_GH_BODY)
+	counter = _counter_dir(tmp_path)
+	env = _base_env(tmp_path, bin_dir, GH_CALL_COUNTER_LOG=str(tmp_path / "missing-dir" / "log"))
+	env["PATH"] = f"{counter}:{env['PATH']}"
+	result = _run(["gh", "api", "--paginate", "x"], env)
+	assert result.returncode == 3 and result.stderr == "real error line\n"
+
+
+def test_summary_paginated_pages_sum_and_lower_bound(tmp_path: Path) -> None:
+	log = tmp_path / "counter.log"
+	log.write_text(
+		"v1 cmd=api paginate=1 token=pat step=a\n"
+		"v1pages pages=4 step=a\n"
+		"v1 cmd=api paginate=1 token=pat step=a\n"
+		"v1pages pages=2 step=a\n"
+		# A paginated call without a page line (older shim) counts one page.
+		"v1 cmd=api paginate=1 token=pat\n"
+		"v1 cmd=pr paginate=0 token=github_token step=b\n"
+		"v1pages pages=x step=a\n"
+		"v1pages pages=9 step=bad!\n"
+	)
+	env = {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)}
+	result = _run([str(SUMMARY)], env)
+	assert result.returncode == 0
+	assert result.stdout == (
+		"calls_in_job=4 paginated_in_job=3 calls_by_token=pat:3,github_token:1,other:0 paginated_pages=7\n"
+	)
+	# v1pages lines never count as calls in --steps mode either.
+	steps = _run([str(SUMMARY), "--steps", "poll"], env)
+	assert steps.stdout == "GH_PAT_STEP_CALLS job=poll top=a:2,b:1,unknown:1\n"
+
+
+def test_summary_helper_accepts_three_and_four_key_forms(tmp_path: Path) -> None:
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir()
+	for output in (
+		"calls_in_job=1 paginated_in_job=0 calls_by_token=pat:1,github_token:0,other:0",
+		"calls_in_job=1 paginated_in_job=0 calls_by_token=pat:1,github_token:0,other:0 paginated_pages=0",
+	):
+		summary = bin_dir / "gh-call-counter-summary"
+		summary.write_text(f"#!/usr/bin/env bash\necho '{output}'\n")
+		summary.chmod(0o755)
+		result = _run(f'source "{HELPERS}"\ngh_call_counter_summary\n', _base_env(tmp_path, bin_dir))
+		assert result.stdout.strip() == output
+	summary.write_text("#!/usr/bin/env bash\necho 'calls_in_job=1 junk'\n")
+	result = _run(f'source "{HELPERS}"\ngh_call_counter_summary\n', _base_env(tmp_path, bin_dir))
+	assert result.stdout.strip() == UNKNOWN
+
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
@@ -255,7 +374,7 @@ def test_summary_counts_and_skips_malformed_lines(tmp_path: Path) -> None:
 	)
 	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)})
 	assert result.returncode == 0
-	assert result.stdout == "calls_in_job=4 paginated_in_job=1 calls_by_token=pat:2,github_token:1,other:1\n"
+	assert result.stdout == "calls_in_job=4 paginated_in_job=1 calls_by_token=pat:2,github_token:1,other:1 paginated_pages=1\n"
 
 
 def test_summary_default_output_counts_old_and_new_lines(tmp_path: Path) -> None:
@@ -270,7 +389,7 @@ def test_summary_default_output_counts_old_and_new_lines(tmp_path: Path) -> None
 	)
 	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)})
 	assert result.returncode == 0
-	assert result.stdout == "calls_in_job=3 paginated_in_job=2 calls_by_token=pat:2,github_token:1,other:0\n"
+	assert result.stdout == "calls_in_job=3 paginated_in_job=2 calls_by_token=pat:2,github_token:1,other:0 paginated_pages=2\n"
 
 
 def test_summary_steps_mode_top_five(tmp_path: Path) -> None:
@@ -327,7 +446,7 @@ gh_pat_budget end orchestrate_poll poll "{tmp_path / 'snap'}"
 	assert out[0] == "GH_PAT_STEP_CALLS job=poll top=unknown"
 	assert out[-2] == (
 		"GH_PAT_BUDGET phase=end workflow=orchestrate_poll job=poll remaining=900 reset=1000 used_in_job=unknown "
-		"calls_in_job=3 paginated_in_job=0 calls_by_token=pat:3,github_token:0,other:0"
+		"calls_in_job=3 paginated_in_job=0 calls_by_token=pat:3,github_token:0,other:0 paginated_pages=0"
 	)
 	assert out[-1] == "GH_PAT_STEP_CALLS job=poll top=process_tracking:2,unknown:1"
 
@@ -338,7 +457,7 @@ def test_summary_reports_unknown_without_log(tmp_path: Path) -> None:
 	empty = tmp_path / "empty.log"
 	empty.write_text("")
 	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(empty)})
-	assert result.stdout == "calls_in_job=0 paginated_in_job=0 calls_by_token=pat:0,github_token:0,other:0\n"
+	assert result.stdout == "calls_in_job=0 paginated_in_job=0 calls_by_token=pat:0,github_token:0,other:0 paginated_pages=0\n"
 
 
 # ---------------------------------------------------------------------------
@@ -368,7 +487,7 @@ gh_call_counter_summary
 	assert out[0].split(":")[0] == persisted[0]
 	assert out[0].count("/gh_call_counter.") == 1
 	# The first install truncated the stale log; one call was counted after it.
-	assert out[-1] == "calls_in_job=1 paginated_in_job=0 calls_by_token=pat:1,github_token:0,other:0"
+	assert out[-1] == "calls_in_job=1 paginated_in_job=0 calls_by_token=pat:1,github_token:0,other:0 paginated_pages=0"
 	# A later step: PATH already carries the dir, so nothing new is written.
 	later_env = {**env, "PATH": f"{persisted[0]}:{env['PATH']}"}
 	later = _run(f'source "{HELPERS}"\ngh_call_counter_install\ngh_call_counter_summary\n', later_env)

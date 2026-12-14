@@ -105,6 +105,29 @@
 #                                                           commit other than the frozen candidate
 #   PROMOTE_CYCLE_DISPATCHED doc=<path> baseline=<sha> smoke=<sha> pinned=<true|false>
 #
+# Asynchronous smoke gate (issue #11043, PROMOTE_CYCLE_ASYNC_GATE_ENABLED):
+#   PROMOTE_CYCLE_SKIPPED reason=gate_in_flight run=<id> [pending=finish]
+#                                                           guard 2b: the newest [cycle:<id>]
+#                                                           gate is still running, or completed
+#                                                           with its finish run still to come
+#   PROMOTE_CYCLE_GATE_STARTED cycle_run=<id> gate_ref=<ref> baseline=<sha> pinned=<true|false>
+#                                                           the start run dispatched the gate,
+#                                                           wrote its state and ended
+#                                                           (outcome=gate_started); the freeze
+#                                                           tag stays for the finish run
+#   PROMOTE_CYCLE_FINISH outcome=<dispatched|not_due|already_finished|none|read_failed|gate_overdue|disabled|dispatch_failed> gate_run=<id|none> cycle_run=<id|none>
+#                                                           the poller's finish check, and the
+#                                                           finish phase's already_finished and
+#                                                           gate_overdue lines. A finish run
+#                                                           then prints the in-job lines above
+#                                                           (smoke_gate_cancelled, smoke_gate_failed,
+#                                                           pin_head_mismatch, PROMOTE_CYCLE_DISPATCHED)
+#                                                           with the same outputs; it fails with
+#                                                           finish_input_invalid,
+#                                                           finish_state_unavailable,
+#                                                           finish_state_mismatch or finish_not_due
+#                                                           when it cannot trust the started cycle
+#
 # Pinned mode (docs/plans/pin-promote-cycle-to-candidate-plan.md, phase 3):
 # after guards 1-6 the cycle checks that pinning can run (switch on, every
 # internal-*.yml wrapper calls @promote-candidate or calls only local
@@ -210,6 +233,29 @@
 #                                       Issue #11072: it also re-dispatches a
 #                                       [cycle-retry] run that skipped gate_busy
 #                                       (reason=gate_busy_retry)
+#   PROMOTE_CYCLE_ASYNC_GATE_ENABLED    default true (issue #11043): the cycle starts the
+#                                       smoke gate and ends (outcome=gate_started,
+#                                       state artifact promote-cycle-state); a later
+#                                       `[cycle-finish] [gate:<id>]` run finishes it.
+#                                       false keeps the in-job gate wait below
+#   PROMOTE_CYCLE_GATE_MAX_HOURS        default 24 (issue #11043): a started gate still
+#                                       running this long after its creation gets a
+#                                       finish run that ends the cycle with
+#                                       smoke_gate_timeout detail=gate_overdue (the gate
+#                                       is not cancelled); 1-160 (the state artifact is
+#                                       kept 7 days; 8 hours stay for the poller tick,
+#                                       the finish run's queue and its download), any
+#                                       other value warns and uses 24
+#   PROMOTE_CYCLE_FINISH_CHECK_ONLY     default false. The orchestrator poller sets it to
+#                                       true: the script only decides whether to
+#                                       dispatch a finish run for the newest started
+#                                       gate (log prefix PROMOTE_CYCLE_FINISH) and exits 0
+#   PROMOTE_CYCLE_FINISH_GATE_RUN       default empty; the workflow's
+#                                       cycle_finish_gate_run input. Set: the script runs
+#                                       the finish phase for that gate run (digits only,
+#                                       otherwise fails with finish_input_invalid)
+#   PROMOTE_CYCLE_STATE_DIR             default ${RUNNER_TEMP:-/tmp}/promote-cycle-state;
+#                                       where the start run writes promote-cycle-state.json
 #   PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX default 3 (issue #10266): at most this many
 #                                       poller retries after a gate runner-wait
 #                                       self-cancel or (issue #11072) a gate_busy
@@ -259,7 +305,11 @@
 #                                RELEASE_BLOCKER_CYCLE_SKIP_STREAK-1 completed
 #                                scheduled ticks (read from their `cycle` job
 #                                logs; only when every one of them concluded
-#                                success)
+#                                success). Issue #11043: a tick that logged
+#                                PROMOTE_CYCLE_GATE_STARTED is read through its
+#                                [cycle-finish] run's log (+1 gate listing once,
+#                                +2 calls a tick); a finish run counts as its
+#                                start run's tick
 #   cycle_held_untrusted_marker  this tick skipped cycle_in_flight and a held
 #                                tracking issue (first 5 checked) carries the
 #                                poller's trusted "Untrusted apply-analysis
@@ -433,6 +483,30 @@ if ! [[ "${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" =~ ^[1-9][0-9]?$ ]]; then
 	echo "::warning::PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX must be an integer from 1 to 99; using 3."
 	PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX=3
 fi
+# Asynchronous smoke gate (issue #11043). The start run dispatches the gate and
+# ends; the poller's finish check dispatches a `[cycle-finish] [gate:<id>]` run
+# that runs the post-gate steps. A bad bound warns and falls back to 24 (no
+# leading zero). The ceiling is 160 hours: the promote-cycle-state artifact is
+# kept 7 days (168 hours), and an overdue finish run needs it, so the bound
+# leaves 8 hours for the poller tick, the finish run's queue and its download.
+PROMOTE_CYCLE_ASYNC_GATE_ENABLED="${PROMOTE_CYCLE_ASYNC_GATE_ENABLED:-true}"
+PROMOTE_CYCLE_GATE_MAX_HOURS="${PROMOTE_CYCLE_GATE_MAX_HOURS:-24}"
+if ! [[ "${PROMOTE_CYCLE_GATE_MAX_HOURS}" =~ ^[1-9][0-9]{0,2}$ ]] || [ "${PROMOTE_CYCLE_GATE_MAX_HOURS}" -gt 160 ]; then
+	echo "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS must be an integer from 1 to 160 (the promote-cycle-state artifact is kept 7 days); using 24."
+	PROMOTE_CYCLE_GATE_MAX_HOURS=24
+fi
+PROMOTE_CYCLE_FINISH_CHECK_ONLY="${PROMOTE_CYCLE_FINISH_CHECK_ONLY:-false}"
+PROMOTE_CYCLE_FINISH_GATE_RUN="${PROMOTE_CYCLE_FINISH_GATE_RUN:-}"
+PROMOTE_CYCLE_STATE_DIR="${PROMOTE_CYCLE_STATE_DIR:-${RUNNER_TEMP:-/tmp}/promote-cycle-state}"
+# Display-title prefix of a finish run (run-name in promote-main-to-stable.yml).
+PROMOTE_CYCLE_FINISH_TITLE_PREFIX="Promote main to stable [cycle-finish]"
+# Artifact the workflow's upload step publishes; a contract with the YAML.
+PROMOTE_CYCLE_STATE_ARTIFACT="promote-cycle-state"
+PROMOTE_CYCLE_STATE_FILE_NAME="promote-cycle-state.json"
+# Gate-runs listing cached by guard 2b for the streak reader (one read a run).
+PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON=""
+# The start run a finish run carries on; the streak reader skips it as a tick.
+PROMOTE_CYCLE_FINISH_START_RUN=""
 # Marker step for a base_not_ancestor skip on heads/<stable> (issue #10886); a
 # contract with the workflow YAML, like the two steps above.
 PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP="Record forward-merge-pending skip for the poller retry"
@@ -1790,8 +1864,10 @@ release_blocker_check_skip_streak()
 	local rb_runs="" rb_count=0 rb_id="" rb_created="" rb_conclusion="" rb_jobs="" rb_job_id="" rb_log_file="" rb_matched=""
 	local rb_oldest="" rb_lines="" rb_age="" rb_evidence=""
 	if [ "${rb_needed}" -gt 0 ]; then
-		rb_runs="$(printf '%s' "${self_runs_json:-}" | jq -r --arg me "${GITHUB_RUN_ID}" --argjson n "${rb_needed}" '
-			[.workflow_runs[]? | select(.event == "schedule" and ((.id // "") | tostring) != $me and .status == "completed")]
+		# A finish run (issue #11043) stands for its start run's tick, so that
+		# start run is not an earlier tick.
+		rb_runs="$(printf '%s' "${self_runs_json:-}" | jq -r --arg me "${GITHUB_RUN_ID}" --arg start "${PROMOTE_CYCLE_FINISH_START_RUN:-}" --argjson n "${rb_needed}" '
+			[.workflow_runs[]? | select(.event == "schedule" and ((.id // "") | tostring) != $me and ((.id // "") | tostring) != $start and .status == "completed")]
 			| sort_by([(.run_number // 0), ((.created_at // "") | tostring)]) | reverse | .[:$n][]
 			| [((.id // "") | tostring), ((.created_at // "") | tostring), ((.conclusion // "") | tostring)] | @tsv' 2>/dev/null)" || rb_runs=""
 		rb_count="$(printf '%s' "${rb_runs}" | grep -c . || true)"
@@ -1831,6 +1907,11 @@ release_blocker_check_skip_streak()
 			# Log lines carry a timestamp prefix; match the fixed token only.
 			rb_matched="$(tr -d '\r' < "${rb_log_file}" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -oE '^[^ ]+ PROMOTE_CYCLE_SKIPPED reason=(gate_busy|smoke_gate_cancelled)( |$)' | tail -n 1 | sed -E 's/.* reason=([a-z_]+).*/\1/' || true)"
 			if [ -z "${rb_matched}" ]; then
+				# Issue #11043: a tick that started its gate asynchronously
+				# ended in its [cycle-finish] run.
+				rb_matched="$(release_blocker_async_tick_skip "${rb_id}" "${rb_log_file}" || true)"
+			fi
+			if [ -z "${rb_matched}" ]; then
 				echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=streak_broken blocker=cycle_gate_unavailable run=${rb_id}"
 				return 0
 			fi
@@ -1856,6 +1937,33 @@ release_blocker_check_skip_streak()
 	} > "${rb_evidence}"
 	report_release_blocker cycle_gate_unavailable "${rb_age}" "${rb_evidence}" "${main_tip:-}"
 	return 0
+}
+
+# release_blocker_async_tick_skip <tick_run_id> <log_file> (issue #11043): for
+# an earlier tick whose cycle job log shows PROMOTE_CYCLE_GATE_STARTED, print
+# the skip reason (gate_busy|smoke_gate_cancelled) its `[cycle-finish]
+# [gate:<g>]` run logged, or nothing (the caller logs streak_broken: fail
+# open). The tick maps to its gate through the gate listing (guard 2b's cache,
+# read once when empty) and to its finish run through self_runs_json. Calls:
+# +1 gate listing at most once a run, +2 (jobs, log) a tick. Overwrites the
+# log file with the finish run's log.
+release_blocker_async_tick_skip()
+{
+	local at_tick="$1" at_log="$2" at_clean="" at_gate="" at_finish="" at_jobs="" at_job_id=""
+	at_clean="$(tr -d '\r' < "${at_log}" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' || true)"
+	printf '%s\n' "${at_clean}" | grep -E "^[^ ]+ PROMOTE_CYCLE_GATE_STARTED cycle_run=${at_tick}( |\$)" >/dev/null || return 0
+	if [ -z "${PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON}" ]; then
+		PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON="$(promote_cycle_async_gate_runs_read)" || { PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON=""; return 0; }
+	fi
+	at_gate="$(printf '%s' "${PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON}" | jq -r --arg title "Test & Mark Stable Release [cycle:${at_tick}]" '[.workflow_runs[]? | select((.display_title // "") == $title)] | sort_by(.created_at) | last | .id // empty' 2>/dev/null || true)"
+	[[ "${at_gate}" =~ ^[0-9]{1,20}$ ]] || return 0
+	at_finish="$(printf '%s' "${self_runs_json:-}" | jq -r --arg title "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX} [gate:${at_gate}]" '[.workflow_runs[]? | select((.display_title // "") == $title and .status == "completed")] | sort_by(.created_at) | last | .id // empty' 2>/dev/null || true)"
+	[[ "${at_finish}" =~ ^[0-9]{1,20}$ ]] || return 0
+	at_jobs="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${at_finish}/jobs?per_page=100" 2>/dev/null)" || return 0
+	at_job_id="$(printf '%s' "${at_jobs}" | jq -r '[.jobs[]? | select(.name == "cycle")] | first | .id // empty' 2>/dev/null || true)"
+	[[ "${at_job_id}" =~ ^[0-9]{1,20}$ ]] || return 0
+	gh_retry gh api --allow-escape-sequences "repos/${GITHUB_REPOSITORY}/actions/jobs/${at_job_id}/logs" > "${at_log}" 2>/dev/null || return 0
+	tr -d '\r' < "${at_log}" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -oE '^[^ ]+ PROMOTE_CYCLE_SKIPPED reason=(gate_busy|smoke_gate_cancelled)( |$)' | tail -n 1 | sed -E 's/.* reason=([a-z_]+).*/\1/' || true
 }
 
 # release_blocker_untrusted_comments <owner> <name> <issue_number>...
@@ -2046,7 +2154,7 @@ release_blocker_on_skip()
 	esac
 	if [ "${release_blocker_main_ahead}" = "true" ]; then
 		case "${rb_skip_reason}" in
-			disabled|insufficient_docs|cycle_in_flight|another_run_active) ;;
+			disabled|insufficient_docs|cycle_in_flight|another_run_active|gate_in_flight) ;;
 			*) rb_relevant="true" ;;
 		esac
 	fi
@@ -2154,7 +2262,9 @@ promote_cycle_retry_check()
 		echo "PROMOTE_CYCLE_RETRY outcome=cycle_active active_runs=${rc_active}"
 		return 0
 	fi
-	rc_fields="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" '[.workflow_runs[]? | select(.event == "schedule" or (.event == "workflow_dispatch" and (.display_title // "") == $retry_title))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.status // "") | tostring), ((.conclusion // "") | tostring), ((.updated_at // "") | tostring), ((.head_sha // "") | tostring)' 2>/dev/null || true)"
+	# Issue #11043: a [cycle-finish] run carries the outcome (and the marker
+	# steps) of a cycle that started its gate asynchronously.
+	rc_fields="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" '[.workflow_runs[]? | select(.event == "schedule" or (.event == "workflow_dispatch" and ((.display_title // "") == $retry_title or ((.display_title // "") | startswith($finish_prefix)))))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.status // "") | tostring), ((.conclusion // "") | tostring), ((.updated_at // "") | tostring), ((.head_sha // "") | tostring)' 2>/dev/null || true)"
 	{ IFS= read -r rc_id; IFS= read -r rc_status; IFS= read -r rc_conclusion; IFS= read -r rc_updated; IFS= read -r rc_head; } <<< "${rc_fields}" || true
 	if ! [[ "${rc_id:-}" =~ ^[0-9]{1,20}$ ]]; then
 		echo "PROMOTE_CYCLE_RETRY outcome=no_cycle_run"
@@ -2301,8 +2411,533 @@ promote_cycle_retry_check()
 	fi
 	return 0
 }
+# --- Asynchronous smoke gate (issue #11043) ------------------------------------
+# With PROMOTE_CYCLE_ASYNC_GATE_ENABLED on, the cycle does not wait for its
+# smoke gate in the job (a hosted job cannot run past 360 minutes, and the
+# waiting job held a runner from the pool the gate waits for). The start run
+# dispatches the gate, writes promote-cycle-state.json (the workflow uploads it
+# as the promote-cycle-state artifact) and ends with outcome=gate_started. The
+# orchestrator poller's finish check (PROMOTE_CYCLE_FINISH_CHECK_ONLY=true)
+# dispatches one `[cycle-finish] [gate:<id>]` run once the gate completes, and
+# that run (PROMOTE_CYCLE_FINISH_GATE_RUN=<id>) runs the post-gate steps below.
+
+# promote_cycle_gate_outcome_tail: everything after the gate result is known,
+# moved verbatim from the in-job path so the in-job cycle and a finish run
+# print the same lines and outputs. Reads the globals gate_run_id,
+# gate_conclusion, gate_head_sha, pin_mode, pin_candidate_sha,
+# cycle_baseline_sha, main_tip and smoke_sha. Exits through skip_cycle or
+# fail_cycle, or returns after the proving dispatch.
+promote_cycle_gate_outcome_tail()
+{
+	if [ "${gate_conclusion}" = "cancelled" ]; then
+		# A cancelled gate proved nothing either way (concurrency, a runner loss,
+		# an operator). Skip rather than fail so the tip is retried next tick
+		# instead of waiting for main to move. Issue #10266: record whether the
+		# gate cancelled itself for a long runner wait, so the workflow's marker
+		# step lets the poller retry it within the hour.
+		gate_cancel_cause_value="$(gate_cancel_cause "${gate_run_id}" || echo unknown)"
+		case "${gate_cancel_cause_value}" in
+			runner_wait|other|unknown) ;;
+			*) gate_cancel_cause_value="unknown" ;;
+		esac
+		emit_output gate_cancel_cause "${gate_cancel_cause_value}"
+		skip_cycle smoke_gate_cancelled "run=${gate_run_id} cause=${gate_cancel_cause_value}"
+	fi
+	if [ "${gate_conclusion}" != "success" ]; then
+		gate_failure_where="$(gate_failure_location "${gate_run_id}" || echo "failed_job=unknown failed_step=unknown")"
+		fail_cycle smoke_gate_failed "run=${gate_run_id} conclusion=${gate_conclusion} ${gate_failure_where}"
+	fi
+	# Pinned: the gate ran on the frozen branch, so its head must be the candidate.
+	if [ "${pin_mode}" = "true" ]; then
+		if ! [[ "${gate_head_sha:-}" =~ ^[0-9a-f]{40}$ ]] || [ "${gate_head_sha}" != "${pin_candidate_sha}" ]; then
+			fail_cycle pin_head_mismatch "gate_head=${gate_head_sha:-none} candidate=${pin_candidate_sha}"
+		fi
+		smoke_sha="${pin_candidate_sha}"
+	# The gate checked out whatever main was when its run started; that commit,
+	# not the tip read before dispatch, is what was smoke-tested. Anything that
+	# lands after it shows up as untested in the poller's quiescence check.
+	elif [[ "${gate_head_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		if [ "${gate_head_sha}" != "${main_tip}" ]; then
+			echo "::warning::main advanced from ${main_tip} to ${gate_head_sha} before the smoke gate started; recording the gate's head as the smoke-tested commit."
+		fi
+		smoke_sha="${gate_head_sha}"
+	fi
+	echo "Smoke gate passed on ${smoke_sha} (run ${gate_run_id})."
+
+	# The dispatcher reads the analysis docs from this checkout and stamps
+	# GITHUB_SHA into the project description, so both must be the smoke-tested
+	# commit, not the tip this job happened to check out. Move the working tree
+	# there when the gate tested a newer commit (or, pinned, when the candidate
+	# advanced past the tip read at cycle start); refuse the cycle if that fails.
+	if [ "${smoke_sha}" != "${main_tip}" ]; then
+		if ! git fetch --quiet --depth 1 origin "${smoke_sha}" \
+			|| ! git checkout --quiet --detach "${smoke_sha}" \
+			|| [ "$(git rev-parse HEAD 2>/dev/null || true)" != "${smoke_sha}" ]; then
+			fail_cycle smoke_head_checkout_failed "sha=${smoke_sha}"
+		fi
+		echo "Checked out the smoke-tested commit ${smoke_sha} for the proving dispatch."
+	fi
+
+	# 8. Proving run.
+	dispatch_output="$(APPLY_ANALYSIS_ROLE=proving \
+		APPLY_ANALYSIS_PINNED="${pin_mode}" \
+		APPLY_ANALYSIS_CYCLE_BASELINE_SHA="${cycle_baseline_sha}" \
+		APPLY_ANALYSIS_SMOKE_SHA="${smoke_sha}" \
+		GITHUB_SHA="${smoke_sha}" \
+		GITHUB_OUTPUT="" \
+		bash "${APPLY_ANALYSIS_DISPATCHER}")"
+	printf '%s\n' "${dispatch_output}"
+	dispatched_doc="$(printf '%s\n' "${dispatch_output}" | sed -n 's/^APPLY_ANALYSIS_DISPATCHED doc=\([^ ]*\).*/\1/p')"
+	if [ -z "${dispatched_doc}" ]; then
+		skip_reason="$(printf '%s\n' "${dispatch_output}" | sed -n 's/^APPLY_ANALYSIS_SKIPPED reason=\([^ ]*\).*/\1/p' | tail -n 1)"
+		skip_cycle "dispatcher:${skip_reason:-unknown}" "smoke_run=${gate_run_id}"
+	fi
+	echo "PROMOTE_CYCLE_DISPATCHED doc=${dispatched_doc} baseline=${cycle_baseline_sha} smoke=${smoke_sha} pinned=${pin_mode}"
+	# The proving run now carries the cycle: keep the freeze tag until the poller
+	# releases it on a terminal promotion state.
+	trap - EXIT
+	PIN_TAG_CREATED=false
+	emit_output outcome dispatched
+	emit_output doc "${dispatched_doc}"
+	emit_output baseline_sha "${cycle_baseline_sha}"
+	emit_output pinned "${pin_mode}"
+	emit_output candidate_sha "${pin_candidate_sha}"
+}
+
+# promote_cycle_async_gate_runs_read: the workflow_dispatch gate runs listing
+# (per_page=50) read by guard 2b, the finish check and the streak reader.
+# stdout is the body; exit 1 on a failed read or a body without the array.
+promote_cycle_async_gate_runs_read()
+{
+	local agr_out=""
+	agr_out="$(promote_cycle_gate_runs_read "repos/${GITHUB_REPOSITORY}/actions/workflows/${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=50&exclude_pull_requests=true" 2> >(grep -a '^GH_READ_FALLBACK ' >&2 || true))" || return 1
+	printf '%s' "${agr_out}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1 || return 1
+	printf '%s' "${agr_out}"
+}
+
+# promote_cycle_newest_cycle_gate <gate_runs_json>: one field a line (id,
+# status, conclusion, created_at, updated_at, head_branch, cycle run id) of
+# the newest `Test & Mark Stable Release [cycle:<id>]` run, or nothing.
+promote_cycle_newest_cycle_gate()
+{
+	printf '%s' "$1" | jq -r '[.workflow_runs[]? | select((.display_title // "") | test("^Test & Mark Stable Release \\[cycle:[0-9]+\\]$"))] | sort_by(.created_at) | last // empty
+		| ((.id // "") | tostring), ((.status // "") | tostring), ((.conclusion // "") | tostring), ((.created_at // "") | tostring), ((.updated_at // "") | tostring), ((.head_branch // "") | tostring), ((.display_title // "") | capture("\\[cycle:(?<c>[0-9]+)\\]$").c)' 2>/dev/null || true
+}
+
+# promote_cycle_async_start_updated <self_runs_json> <run_id>: the updated_at
+# of that run when it is a schedule or [cycle-retry] cycle run that concluded
+# success (a start run), or nothing.
+promote_cycle_async_start_updated()
+{
+	printf '%s' "$1" | jq -r --arg id "$2" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id and (.event == "schedule" or (.event == "workflow_dispatch" and (.display_title // "") == $retry_title)) and .status == "completed" and .conclusion == "success")] | first | .updated_at // empty' 2>/dev/null || true
+}
+
+# promote_cycle_finish_runs <self_runs_json> <gate_run_id> [success]: how many
+# runs carry the finish title of that gate (any status), or with `success`
+# only the other completed successful ones. Empty on a parse failure.
+promote_cycle_finish_runs()
+{
+	printf '%s' "$1" | jq -r --arg title "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX} [gate:$2]" --arg me "${GITHUB_RUN_ID}" --arg mode "${3:-any}" '[.workflow_runs[]? | select((.display_title // "") == $title) | select($mode == "any" or ((((.id // "") | tostring) != $me) and .status == "completed" and .conclusion == "success"))] | length' 2>/dev/null || true
+}
+
+# promote_cycle_state_artifact_count <run_id>: how many unexpired
+# promote-cycle-state artifacts that run has (one artifacts read). stdout is
+# the count; exit 1 on a failed read or an unparseable body.
+promote_cycle_state_artifact_count()
+{
+	local sac_body="" sac_count=""
+	sac_body="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$1/artifacts?name=${PROMOTE_CYCLE_STATE_ARTIFACT}" 2>/dev/null)" || return 1
+	sac_count="$(printf '%s' "${sac_body}" | jq -r --arg n "${PROMOTE_CYCLE_STATE_ARTIFACT}" 'if (.artifacts | type) == "array" then [.artifacts[] | select((.name // "") == $n and ((.expired // false) | not))] | length else empty end' 2>/dev/null || true)"
+	[[ "${sac_count}" =~ ^[0-9]+$ ]] || return 1
+	printf '%s' "${sac_count}"
+}
+
+# Seconds a gate may run and still have completed before its asynchronous
+# start run ended (artifact upload, skipped marker steps, teardown). A gate
+# that completed at or before its start run ended and ran longer than this was
+# waited for in the job; a shorter one is ambiguous (a startup_failure or an
+# immediate cancel of an asynchronous start), so the state artifact decides,
+# and only while the start run ended less than PROMOTE_CYCLE_GATE_MAX_HOURS
+# ago: an asynchronous start uploads its artifact before it ends, so a later
+# read cannot change the answer, and the window outlasts hours of poller queue
+# delay (#11043). Reads stay bounded (§14): at most one a tick, only for such a
+# fast gate, only inside that window; an in-job fast gate without an artifact
+# costs that read each tick until the window ends.
+PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS=3600
+
+# promote_cycle_gate_in_flight_guard (guard 2b, whatever the async switch says): skips with
+# gate_in_flight while the newest [cycle:<id>] gate run is live (not a wedged
+# queued run), or completed less than PROMOTE_CYCLE_GATE_MAX_HOURS ago after
+# its start run ended (an asynchronous start) with no finish run yet, so
+# pin_freeze never deletes that cycle's freeze tag as stale. One gate listing,
+# cached in PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON; the finish lookup reads guard
+# 1's self_runs_json. A failed read skips guard_unavailable (fail closed);
+# unreadable timestamps let the cycle run (the listing check is best effort).
+promote_cycle_gate_in_flight_guard()
+{
+	local gif_fields="" gif_id="" gif_status="" gif_conclusion="" gif_created="" gif_updated="" gif_branch="" gif_cycle=""
+	local gif_wedged="" gif_start_updated="" gif_start_epoch="" gif_updated_epoch="" gif_finish="" gif_age="" gif_created_epoch="" gif_state_count=""
+	if ! PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON="$(promote_cycle_async_gate_runs_read)"; then
+		PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON=""
+		skip_cycle guard_unavailable "lookup=workflow-runs:${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}"
+	fi
+	gif_fields="$(promote_cycle_newest_cycle_gate "${PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON}")"
+	{ IFS= read -r gif_id; IFS= read -r gif_status; IFS= read -r gif_conclusion; IFS= read -r gif_created; IFS= read -r gif_updated; IFS= read -r gif_branch; IFS= read -r gif_cycle; } <<< "${gif_fields}" || true
+	[[ "${gif_id:-}" =~ ^[0-9]{1,20}$ ]] || return 0
+	case "${gif_status}" in
+		queued|in_progress|waiting|requested|pending)
+			# The same selection as promote_cycle_newest_cycle_gate, so the same run.
+			gif_wedged="$(printf '%s' "${PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON}" | jq -r --argjson zq_cutoff "${zq_cutoff:-0}" "${zq_def:-def is_wedged_queued(\$cutoff): false;}"'[.workflow_runs[]? | select((.display_title // "") | test("^Test & Mark Stable Release \\[cycle:[0-9]+\\]$"))] | sort_by(.created_at) | last | if . != null and is_wedged_queued($zq_cutoff) then "true" else "false" end' 2>/dev/null || echo false)"
+			if [ "${gif_wedged}" = "true" ]; then
+				echo "Gate run ${gif_id} is a wedged queued run; it does not hold the cycle."
+				return 0
+			fi
+			skip_cycle gate_in_flight "run=${gif_id}"
+			;;
+		completed)
+			[[ "${gif_cycle:-}" =~ ^[0-9]{1,20}$ ]] || return 0
+			gif_start_updated="$(promote_cycle_async_start_updated "${self_runs_json:-}" "${gif_cycle}")"
+			[ -n "${gif_start_updated}" ] || return 0
+			gif_start_epoch="$(release_blocker_epoch_from_iso "${gif_start_updated}")"
+			gif_updated_epoch="$(release_blocker_epoch_from_iso "${gif_updated}")"
+			[[ "${gif_start_epoch}" =~ ^[0-9]+$ ]] && [[ "${gif_updated_epoch}" =~ ^[0-9]+$ ]] || return 0
+			if [ "${gif_start_epoch}" -ge "${gif_updated_epoch}" ]; then
+				# An in-job cycle ended after its gate: nothing to finish. A gate
+				# that completed fast may still belong to an asynchronous start;
+				# its state artifact decides (one read, fail open).
+				gif_created_epoch="$(release_blocker_epoch_from_iso "${gif_created}")"
+				[[ "${gif_created_epoch}" =~ ^[0-9]+$ ]] || return 0
+				[ $(( gif_updated_epoch - gif_created_epoch )) -lt "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ] || return 0
+				[ $(( $(date +%s) - gif_start_epoch )) -lt $(( PROMOTE_CYCLE_GATE_MAX_HOURS * 3600 )) ] || return 0
+				gif_state_count="$(promote_cycle_state_artifact_count "${gif_cycle}")" || return 0
+				[ "${gif_state_count}" -gt 0 ] || return 0
+			fi
+			gif_finish="$(promote_cycle_finish_runs "${self_runs_json:-}" "${gif_id}")"
+			[[ "${gif_finish}" =~ ^[0-9]+$ ]] && [ "${gif_finish}" -eq 0 ] || return 0
+			gif_age=$(( $(date +%s) - gif_updated_epoch ))
+			[ "${gif_age}" -lt $(( PROMOTE_CYCLE_GATE_MAX_HOURS * 3600 )) ] || return 0
+			# A start run without the state artifact (an in-job wait whose gate
+			# cancel was finalised after the run ended) never gets a finish run,
+			# so it must not hold ticks. One read, only on this path; a failed
+			# read keeps the hold (fail closed).
+			if [ -z "${gif_state_count}" ] && gif_state_count="$(promote_cycle_state_artifact_count "${gif_cycle}")" && [ "${gif_state_count}" -eq 0 ]; then
+				echo "Gate run ${gif_id} has no ${PROMOTE_CYCLE_STATE_ARTIFACT} artifact on run ${gif_cycle}; no finish run can come, so it does not hold the cycle."
+				return 0
+			fi
+			skip_cycle gate_in_flight "run=${gif_id} pending=finish"
+			;;
+	esac
+	return 0
+}
+
+# promote_cycle_write_state: writes promote-cycle-state.json (mode 0600) for
+# the finish run, right before the gate dispatch. Exit 1 on any failure; the
+# caller then waits for the gate in the job, as before #11043.
+promote_cycle_write_state()
+{
+	local ws_file="${PROMOTE_CYCLE_STATE_DIR}/${PROMOTE_CYCLE_STATE_FILE_NAME}" ws_at="" ws_iso=""
+	[[ "${GITHUB_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]] || return 1
+	mkdir -p "${PROMOTE_CYCLE_STATE_DIR}" 2>/dev/null || return 1
+	ws_at="$(date +%s)"
+	ws_iso="$(date -u -d "@${ws_at}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+	(
+		umask 077
+		jq -n \
+			--arg schema "promote_cycle_state.v1" \
+			--arg run "${GITHUB_RUN_ID}" \
+			--arg baseline "${cycle_baseline_sha}" \
+			--arg tip "${main_tip}" \
+			--arg pin "${pin_mode}" \
+			--arg cand "${pin_candidate_sha}" \
+			--arg ref "${gate_ref}" \
+			--argjson at "${ws_at}" \
+			--arg at_iso "${ws_iso}" \
+			'{schema: $schema, cycle_run_id: $run, cycle_baseline_sha: $baseline, main_tip: $tip, pin_mode: $pin, pin_candidate_sha: $cand, gate_ref: $ref, gate_dispatched_at: $at, gate_dispatched_at_iso: $at_iso}' > "${ws_file}"
+	) 2>/dev/null || return 1
+	chmod 600 "${ws_file}" 2>/dev/null || true
+	jq -e '.schema == "promote_cycle_state.v1"' "${ws_file}" >/dev/null 2>&1 || return 1
+	return 0
+}
+
+# Poller finish check (PROMOTE_CYCLE_FINISH_CHECK_ONLY=true). Finds the newest
+# [cycle:<X>] gate run G. It dispatches promote-main-to-stable.yml with
+# cycle_finish_gate_run=G (outcome=dispatched) when X is a successful
+# schedule or [cycle-retry] run that ended before G completed (an
+# asynchronous start), no `[cycle-finish] [gate:G]` run exists in any status,
+# and X's promote-cycle-state artifact is unexpired. A G still running is
+# not_due until PROMOTE_CYCLE_GATE_MAX_HOURS after its creation, then gets the
+# same dispatch (outcome=gate_overdue). It runs whatever
+# PROMOTE_CYCLE_ASYNC_GATE_ENABLED says, so a cycle started before the switch
+# went off still finishes. API calls (§14): 0 when disabled; 2 listings (this
+# workflow per_page=100, the gate per_page=50); +1 artifacts read and +1
+# dispatch only for a due gate without a finish run. Always exits 0.
+promote_cycle_finish_check()
+{
+	local fc_runs="" fc_gate_runs="" fc_fields="" fc_gate_id="" fc_gate_status="" fc_gate_conclusion="" fc_gate_created="" fc_gate_updated="" fc_gate_branch="" fc_cycle=""
+	local fc_start_updated="" fc_start_epoch="" fc_gate_updated_epoch="" fc_gate_created_epoch="" fc_finish="" fc_age="" fc_outcome="dispatched" fc_artifact_count=""
+	local fc_none_detail="state_missing"
+	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
+		echo "PROMOTE_CYCLE_FINISH outcome=disabled gate_run=none cycle_run=none"
+		return 0
+	fi
+	if ! fc_runs="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${PROMOTE_CYCLE_WORKFLOW_FILE}/runs?per_page=100" 2>/dev/null)" \
+		|| ! printf '%s' "${fc_runs}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1; then
+		echo "PROMOTE_CYCLE_FINISH outcome=read_failed gate_run=none cycle_run=none lookup=runs"
+		return 0
+	fi
+	if ! fc_gate_runs="$(promote_cycle_async_gate_runs_read)"; then
+		echo "PROMOTE_CYCLE_FINISH outcome=read_failed gate_run=none cycle_run=none lookup=gate_runs"
+		return 0
+	fi
+	fc_fields="$(promote_cycle_newest_cycle_gate "${fc_gate_runs}")"
+	{ IFS= read -r fc_gate_id; IFS= read -r fc_gate_status; IFS= read -r fc_gate_conclusion; IFS= read -r fc_gate_created; IFS= read -r fc_gate_updated; IFS= read -r fc_gate_branch; IFS= read -r fc_cycle; } <<< "${fc_fields}" || true
+	if ! [[ "${fc_gate_id:-}" =~ ^[0-9]{1,20}$ ]] || ! [[ "${fc_cycle:-}" =~ ^[0-9]{1,20}$ ]]; then
+		echo "PROMOTE_CYCLE_FINISH outcome=none gate_run=none cycle_run=none"
+		return 0
+	fi
+	fc_start_updated="$(promote_cycle_async_start_updated "${fc_runs}" "${fc_cycle}")"
+	if [ -z "${fc_start_updated}" ]; then
+		echo "PROMOTE_CYCLE_FINISH outcome=none gate_run=${fc_gate_id} cycle_run=${fc_cycle} detail=start_not_completed"
+		return 0
+	fi
+	if [ "${fc_gate_status}" = "completed" ]; then
+		fc_start_epoch="$(release_blocker_epoch_from_iso "${fc_start_updated}")"
+		fc_gate_updated_epoch="$(release_blocker_epoch_from_iso "${fc_gate_updated}")"
+		if ! [[ "${fc_start_epoch}" =~ ^[0-9]+$ ]] || ! [[ "${fc_gate_updated_epoch}" =~ ^[0-9]+$ ]]; then
+			echo "PROMOTE_CYCLE_FINISH outcome=read_failed gate_run=${fc_gate_id} cycle_run=${fc_cycle} lookup=updated_at"
+			return 0
+		fi
+		if [ "${fc_start_epoch}" -ge "${fc_gate_updated_epoch}" ]; then
+			# The start run ended after its gate. A long gate was waited for in
+			# the job: nothing to finish. A fast one (startup_failure, an
+			# immediate cancel) may have completed before an asynchronous start
+			# run's upload and teardown, so the state artifact decides below,
+			# while the start run ended less than PROMOTE_CYCLE_GATE_MAX_HOURS
+			# ago (bounded reads; a delayed poller still finds it).
+			fc_gate_created_epoch="$(release_blocker_epoch_from_iso "${fc_gate_created}")"
+			if ! [[ "${fc_gate_created_epoch}" =~ ^[0-9]+$ ]] \
+				|| [ $(( fc_gate_updated_epoch - fc_gate_created_epoch )) -ge "${PROMOTE_CYCLE_ASYNC_FAST_GATE_SECS}" ] \
+				|| [ $(( $(date +%s) - fc_start_epoch )) -ge $(( PROMOTE_CYCLE_GATE_MAX_HOURS * 3600 )) ]; then
+				echo "PROMOTE_CYCLE_FINISH outcome=none gate_run=${fc_gate_id} cycle_run=${fc_cycle} detail=in_job"
+				return 0
+			fi
+			fc_none_detail="in_job"
+		fi
+	fi
+	fc_finish="$(promote_cycle_finish_runs "${fc_runs}" "${fc_gate_id}")"
+	if ! [[ "${fc_finish}" =~ ^[0-9]+$ ]]; then
+		echo "PROMOTE_CYCLE_FINISH outcome=read_failed gate_run=${fc_gate_id} cycle_run=${fc_cycle} lookup=runs"
+		return 0
+	fi
+	if [ "${fc_finish}" -gt 0 ]; then
+		echo "PROMOTE_CYCLE_FINISH outcome=already_finished gate_run=${fc_gate_id} cycle_run=${fc_cycle}"
+		return 0
+	fi
+	if [ "${fc_gate_status}" != "completed" ]; then
+		fc_gate_created_epoch="$(release_blocker_epoch_from_iso "${fc_gate_created}")"
+		if ! [[ "${fc_gate_created_epoch}" =~ ^[0-9]+$ ]]; then
+			echo "PROMOTE_CYCLE_FINISH outcome=read_failed gate_run=${fc_gate_id} cycle_run=${fc_cycle} lookup=created_at"
+			return 0
+		fi
+		fc_age=$(( $(date +%s) - fc_gate_created_epoch ))
+		[ "${fc_age}" -ge 0 ] || fc_age=0
+		if [ "${fc_age}" -lt $(( PROMOTE_CYCLE_GATE_MAX_HOURS * 3600 )) ]; then
+			echo "PROMOTE_CYCLE_FINISH outcome=not_due gate_run=${fc_gate_id} cycle_run=${fc_cycle} status=$(printf '%s' "${fc_gate_status}" | tr -cd 'a-z_') age_secs=${fc_age}"
+			return 0
+		fi
+		fc_outcome="gate_overdue"
+	fi
+	if ! fc_artifact_count="$(promote_cycle_state_artifact_count "${fc_cycle}")"; then
+		echo "PROMOTE_CYCLE_FINISH outcome=read_failed gate_run=${fc_gate_id} cycle_run=${fc_cycle} lookup=artifacts"
+		return 0
+	fi
+	if [ "${fc_artifact_count}" -eq 0 ]; then
+		echo "PROMOTE_CYCLE_FINISH outcome=none gate_run=${fc_gate_id} cycle_run=${fc_cycle} detail=${fc_none_detail}"
+		return 0
+	fi
+	# One attempt, no gh_retry: a retried dispatch is not idempotent. A lost
+	# dispatch is retried on the next tick (still no finish run); the finish
+	# run's concurrency group and its own already_finished checks cover a race.
+	if gh workflow run "${PROMOTE_CYCLE_WORKFLOW_FILE}" --repo "${GITHUB_REPOSITORY}" --ref "${PROMOTE_CYCLE_DEFAULT_BRANCH}" -f "cycle_finish_gate_run=${fc_gate_id}" >/dev/null 2>&1; then
+		echo "PROMOTE_CYCLE_FINISH outcome=${fc_outcome} gate_run=${fc_gate_id} cycle_run=${fc_cycle}"
+	else
+		echo "::warning::PROMOTE_CYCLE_FINISH outcome=dispatch_failed gate_run=${fc_gate_id} cycle_run=${fc_cycle}"
+	fi
+	return 0
+}
+
+# Finish phase (PROMOTE_CYCLE_FINISH_GATE_RUN=<G>, the `[cycle-finish]` run).
+# Trusts nothing it reads before cross-checking it: the gate run must be a
+# workflow_dispatch run of the gate workflow titled [cycle:<X>]; X must be a
+# successful schedule or [cycle-retry] run in this workflow's listing; X's
+# state artifact must parse, name X, carry 40-hex SHAs, a ref that matches the
+# pin mode and the gate run's branch, and a dispatch time no later than 300 s
+# after the gate run's creation. Already finished (another successful finish
+# run of G, or the trusted baseline marker of this cycle's proving run)
+# prints PROMOTE_CYCLE_FINISH outcome=already_finished and exits 0. Pinned,
+# the EXIT trap that releases promote-cycle-frozen is armed only when the tag
+# still points at this cycle's candidate. A gate still running after
+# PROMOTE_CYCLE_GATE_MAX_HOURS ends the cycle with smoke_gate_timeout
+# detail=gate_overdue (the gate is not cancelled). Otherwise the post-gate
+# steps run unchanged (promote_cycle_gate_outcome_tail).
+# API calls: 1 gate run read, 1 runs listing (per_page=100, the finish
+# check's page size, so a start run the check found is found here too),
+# the artifact download, the baseline-marker search (+ comment reads), and
+# pinned at most 2 freeze-tag reads.
+promote_cycle_finish_phase()
+{
+	local fp_gate="${PROMOTE_CYCLE_FINISH_GATE_RUN}" fp_gate_json="" fp_fields="" fp_id="" fp_path_ok="" fp_event="" fp_status="" fp_conclusion=""
+	local fp_branch="" fp_head="" fp_created="" fp_cycle="" fp_done="" fp_dir="" fp_file="" fp_state="" fp_schema="" fp_run="" fp_baseline=""
+	local fp_tip="" fp_pin="" fp_cand="" fp_ref="" fp_at="" fp_created_epoch="" fp_age="" fp_last="" fp_last_rc=0 fp_tag="" fp_tag_rc=0
+	if ! [[ "${fp_gate}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		fail_cycle finish_input_invalid "cycle_finish_gate_run=$(printf '%s' "${fp_gate}" | tr -cd '0-9A-Za-z_-' | cut -c1-40)"
+	fi
+	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
+		skip_cycle disabled
+	fi
+	if ! fp_gate_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${fp_gate}" 2>/dev/null)"; then
+		fail_cycle finish_state_unavailable "lookup=gate_run run=${fp_gate}"
+	fi
+	fp_fields="$(printf '%s' "${fp_gate_json}" | jq -r --arg file "${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}" 'if type == "object" then
+			((.id // "") | tostring),
+			(if ((.path // "") | tostring | split("@")[0] | endswith("/" + $file)) then "true" else "false" end),
+			((.event // "") | tostring), ((.status // "") | tostring), ((.conclusion // "") | tostring),
+			((.head_branch // "") | tostring), ((.head_sha // "") | tostring), ((.created_at // "") | tostring),
+			((.display_title // "") | tostring | ((capture("^Test & Mark Stable Release \\[cycle:(?<c>[0-9]+)\\]$") | .c) // ""))
+		else empty end' 2>/dev/null || true)"
+	{ IFS= read -r fp_id; IFS= read -r fp_path_ok; IFS= read -r fp_event; IFS= read -r fp_status; IFS= read -r fp_conclusion; IFS= read -r fp_branch; IFS= read -r fp_head; IFS= read -r fp_created; IFS= read -r fp_cycle; } <<< "${fp_fields}" || true
+	if [ "${fp_id:-}" != "${fp_gate}" ] || [ "${fp_path_ok:-}" != "true" ] || [ "${fp_event:-}" != "workflow_dispatch" ] || ! [[ "${fp_cycle:-}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		fail_cycle finish_state_unavailable "lookup=gate_run run=${fp_gate}"
+	fi
+	# Guard 1's listing: the start run, an earlier finish run, and the streak
+	# reader's ticks all come from it. per_page=100 like the finish check that
+	# dispatched this run, so its start run is on the page.
+	if ! self_runs_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${PROMOTE_CYCLE_WORKFLOW_FILE}/runs?per_page=100" 2>/dev/null)" \
+		|| ! printf '%s' "${self_runs_json}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1; then
+		fail_cycle finish_state_unavailable "lookup=runs"
+	fi
+	PROMOTE_CYCLE_FINISH_START_RUN="${fp_cycle}"
+	if [ -z "$(promote_cycle_async_start_updated "${self_runs_json}" "${fp_cycle}")" ]; then
+		fail_cycle finish_state_unavailable "lookup=start_run run=${fp_cycle}"
+	fi
+	fp_done="$(promote_cycle_finish_runs "${self_runs_json}" "${fp_gate}" success)"
+	if [[ "${fp_done}" =~ ^[0-9]+$ ]] && [ "${fp_done}" -gt 0 ]; then
+		echo "PROMOTE_CYCLE_FINISH outcome=already_finished gate_run=${fp_gate} cycle_run=${fp_cycle}"
+		emit_output outcome already_finished
+		exit 0
+	fi
+	fp_dir="$(mktemp -d)"
+	if ! gh_retry gh run download "${fp_cycle}" --repo "${GITHUB_REPOSITORY}" --name "${PROMOTE_CYCLE_STATE_ARTIFACT}" --dir "${fp_dir}" >/dev/null 2>&1; then
+		rm -rf "${fp_dir}"
+		fail_cycle finish_state_unavailable "lookup=artifact run=${fp_cycle}"
+	fi
+	fp_file="${fp_dir}/${PROMOTE_CYCLE_STATE_FILE_NAME}"
+	if [ -f "${fp_file}" ] && [ ! -L "${fp_file}" ]; then
+		fp_state="$(jq -r 'if type == "object" then
+				((.schema // "") | tostring), ((.cycle_run_id // "") | tostring), ((.cycle_baseline_sha // "") | tostring),
+				((.main_tip // "") | tostring), ((.pin_mode // "") | tostring), ((.pin_candidate_sha // "") | tostring),
+				((.gate_ref // "") | tostring), ((.gate_dispatched_at // "") | tostring)
+			else empty end' "${fp_file}" 2>/dev/null || true)"
+	fi
+	rm -rf "${fp_dir}"
+	{ IFS= read -r fp_schema; IFS= read -r fp_run; IFS= read -r fp_baseline; IFS= read -r fp_tip; IFS= read -r fp_pin; IFS= read -r fp_cand; IFS= read -r fp_ref; IFS= read -r fp_at; } <<< "${fp_state}" || true
+	[ "${fp_schema:-}" = "promote_cycle_state.v1" ] || fail_cycle finish_state_mismatch "field=schema"
+	[ "${fp_run:-}" = "${fp_cycle}" ] || fail_cycle finish_state_mismatch "field=cycle_run_id"
+	[[ "${fp_baseline:-}" =~ ^[0-9a-f]{40}$ ]] || fail_cycle finish_state_mismatch "field=cycle_baseline_sha"
+	[[ "${fp_tip:-}" =~ ^[0-9a-f]{40}$ ]] || fail_cycle finish_state_mismatch "field=main_tip"
+	case "${fp_pin:-}" in
+		true)
+			[[ "${fp_cand:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${fp_cand}" = "${fp_baseline}" ] || fail_cycle finish_state_mismatch "field=pin_candidate_sha"
+			[ "${fp_ref:-}" = "${PROMOTE_CYCLE_PIN_BRANCH}" ] || fail_cycle finish_state_mismatch "field=gate_ref"
+			;;
+		false)
+			[ -z "${fp_cand:-}" ] || fail_cycle finish_state_mismatch "field=pin_candidate_sha"
+			[ "${fp_ref:-}" = "${PROMOTE_CYCLE_DEFAULT_BRANCH}" ] || fail_cycle finish_state_mismatch "field=gate_ref"
+			;;
+		*)
+			fail_cycle finish_state_mismatch "field=pin_mode"
+			;;
+	esac
+	[[ "${fp_at:-}" =~ ^[0-9]{1,12}$ ]] || fail_cycle finish_state_mismatch "field=gate_dispatched_at"
+	[ "${fp_branch:-}" = "${fp_ref}" ] || fail_cycle finish_state_mismatch "field=gate_head_branch"
+	fp_created_epoch="$(release_blocker_epoch_from_iso "${fp_created}")"
+	# The gate is created seconds after the state's dispatch time; allow 300 s
+	# of clock skew before it and an hour after it.
+	if ! [[ "${fp_created_epoch}" =~ ^[0-9]+$ ]] || [ "${fp_created_epoch}" -lt $(( fp_at - 300 )) ] || [ "${fp_created_epoch}" -gt $(( fp_at + 3600 )) ]; then
+		fail_cycle finish_state_mismatch "field=gate_created_at"
+	fi
+	# The proving run of this baseline already exists (its marker comment).
+	set +e
+	fp_last="$(last_cycle_baseline_sha)"
+	fp_last_rc=$?
+	set -e
+	if [ "${fp_last_rc}" -ne 0 ]; then
+		skip_cycle guard_unavailable "search=${CYCLE_BASELINE_MARKER}"
+	fi
+	if [ "${fp_last}" = "${fp_baseline}" ]; then
+		echo "PROMOTE_CYCLE_FINISH outcome=already_finished gate_run=${fp_gate} cycle_run=${fp_cycle}"
+		emit_output outcome already_finished
+		exit 0
+	fi
+	# Freeze ownership: release the tag on a stop only when it is this cycle's.
+	if [ "${fp_pin}" = "true" ]; then
+		set +e
+		fp_tag="$(resolve_tag_commit "${PROMOTE_CYCLE_PIN_TAG}")"
+		fp_tag_rc=$?
+		set -e
+		if [ "${fp_tag_rc}" -eq 0 ] && [ "${fp_tag}" = "${fp_cand}" ]; then
+			PIN_TAG_CREATED=true
+			trap pin_release_freeze EXIT
+		else
+			echo "::warning::The ${PROMOTE_CYCLE_PIN_TAG} tag does not point at this cycle's candidate ${fp_cand} (lookup rc=${fp_tag_rc}); the finish run leaves it alone."
+		fi
+	fi
+	main_tip="${fp_tip}"
+	cycle_baseline_sha="${fp_baseline}"
+	pin_mode="${fp_pin}"
+	pin_candidate_sha="${fp_cand}"
+	gate_ref="${fp_ref}"
+	smoke_sha="${cycle_baseline_sha}"
+	gate_run_id="${fp_gate}"
+	gate_conclusion=""
+	gate_head_sha=""
+	echo "Smoke gate run: ${gate_run_id} (finishing the cycle started by run ${fp_cycle})"
+	emit_output smoke_run_id "${gate_run_id}"
+	if [ "${fp_status}" != "completed" ]; then
+		fp_age=$(( $(date +%s) - fp_created_epoch ))
+		if [ "${fp_age}" -ge $(( PROMOTE_CYCLE_GATE_MAX_HOURS * 3600 )) ]; then
+			echo "PROMOTE_CYCLE_FINISH outcome=gate_overdue gate_run=${fp_gate} cycle_run=${fp_cycle}"
+			fail_cycle smoke_gate_timeout "run=${fp_gate} still running after ${fp_age}s detail=gate_overdue"
+		fi
+		fail_cycle finish_not_due "run=${fp_gate} status=$(printf '%s' "${fp_status}" | tr -cd 'a-z_')"
+	fi
+	gate_conclusion="$(printf '%s' "${fp_conclusion}" | tr -cd 'a-z_')"
+	gate_head_sha="${fp_head}"
+	# The dispatcher reads the docs from this checkout. This job checked out
+	# main as it is now; the in-job path ran on the tip read at cycle start,
+	# so move there first (the tail moves on to the gate's head if needed).
+	if [ "${gate_conclusion}" = "success" ] && [ "$(git rev-parse HEAD 2>/dev/null || true)" != "${main_tip}" ]; then
+		if ! git fetch --quiet --depth 1 origin "${main_tip}" \
+			|| ! git checkout --quiet --detach "${main_tip}" \
+			|| [ "$(git rev-parse HEAD 2>/dev/null || true)" != "${main_tip}" ]; then
+			fail_cycle smoke_head_checkout_failed "sha=${main_tip}"
+		fi
+	fi
+	promote_cycle_gate_outcome_tail
+}
+
 if is_truthy "${PROMOTE_CYCLE_RETRY_CHECK_ONLY}"; then
 	promote_cycle_retry_check || true
+	exit 0
+fi
+# Issue #11043: the poller's finish check, then a finish run (which takes
+# priority over cycle_retry; the workflow never sets both).
+if is_truthy "${PROMOTE_CYCLE_FINISH_CHECK_ONLY}"; then
+	promote_cycle_finish_check || true
+	exit 0
+fi
+if [ -n "${PROMOTE_CYCLE_FINISH_GATE_RUN}" ]; then
+	promote_cycle_finish_phase
 	exit 0
 fi
 
@@ -2350,6 +2985,14 @@ in_flight="$(printf '%s' "${in_flight_listing}" | jq -r '[.[].number] | join(","
 if [ -n "${in_flight}" ]; then
 	promote_cycle_hold_guard "${in_flight_listing}" "${in_flight}"
 fi
+
+# 2b. Issue #11043: a smoke gate an asynchronous cycle started is still running
+#     or still waits for its finish run. Never start a second gate. Runs
+#     whatever PROMOTE_CYCLE_ASYNC_GATE_ENABLED says, like the poller's finish
+#     check and the finish run: a gate started before the switch went off
+#     still finishes, and a tick must not freeze or dispatch over it. With no
+#     started gate it costs one gate listing and lets the cycle run.
+promote_cycle_gate_in_flight_guard
 
 # 3. Code change since the last promotion.
 main_tip="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${PROMOTE_CYCLE_DEFAULT_BRANCH}" | jq -r '.object.sha // empty')"
@@ -2413,8 +3056,22 @@ fi
 #    newest failed run keeps the pre-budget handling of a diverged head
 #    (skip base_not_ancestor) and of a compare failure (skip guard_unavailable).
 # A poller retry run (workflow_dispatch with the retry display title, issue
-# #10037) is a cycle run too, so a failed retry spends an attempt.
-failed_cycle_heads="$(printf '%s' "${self_runs_json}" | jq -r --argjson max "${PROMOTE_CYCLE_MAX_ATTEMPTS}" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" '[.workflow_runs[]? | select((.event == "schedule" or (.event == "workflow_dispatch" and (.display_title // "") == $retry_title)) and .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out"))] | sort_by(.created_at) | reverse | .[:$max] | .[].head_sha // empty')"
+# #10037) is a cycle run too, so a failed retry spends an attempt. So is a
+# failed [cycle-finish] run (issue #11043): an asynchronous start concludes
+# success, so its gate's failure lands there. The finish run is dispatched on
+# main as it is at finish time, so it is keyed on the head of the gate run it
+# names (the commit the cycle tested), read from the gate listing (guard 2b's
+# cache, or one read when a failed finish run is in the window); a gate not on
+# that page falls back to the finish run's own head.
+failed_finish_gate_heads="{}"
+if printf '%s' "${self_runs_json}" | jq -e --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and ((.display_title // "") | startswith($finish_prefix)) and .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out"))] | length > 0' >/dev/null 2>&1; then
+	if [ -z "${PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON}" ]; then
+		PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON="$(promote_cycle_async_gate_runs_read)" || PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON=""
+	fi
+	failed_finish_gate_heads="$(printf '%s' "${PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON}" | jq -c '[.workflow_runs[]? | select(((.head_sha // "") | tostring | test("^[0-9a-f]{40}$"))) | {key: ((.id // "") | tostring), value: .head_sha}] | from_entries' 2>/dev/null || true)"
+	[ -n "${failed_finish_gate_heads}" ] || failed_finish_gate_heads="{}"
+fi
+failed_cycle_heads="$(printf '%s' "${self_runs_json}" | jq -r --argjson max "${PROMOTE_CYCLE_MAX_ATTEMPTS}" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" --argjson gate_heads "${failed_finish_gate_heads}" '[.workflow_runs[]? | select((.event == "schedule" or (.event == "workflow_dispatch" and ((.display_title // "") == $retry_title or ((.display_title // "") | startswith($finish_prefix))))) and .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out"))] | sort_by(.created_at) | reverse | .[:$max] | .[] | (if ((.display_title // "") | startswith($finish_prefix)) then ($gate_heads[((.display_title // "") | (try capture("\\[gate:(?<g>[0-9]+)\\]$").g catch ""))] // .head_sha) else .head_sha end) // empty')"
 failed_attempts_on_tip=0
 last_failed_head=""
 while IFS= read -r failed_cycle_head; do
@@ -2571,6 +3228,16 @@ if [ "${pin_mode}" = "true" ]; then
 	require_stable_branch_ancestor "${pin_candidate_sha}" ""
 fi
 before_gate_ids="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=50" | jq -c '[.workflow_runs[]?.id]')"
+# Issue #11043: write the finish run's state before the dispatch, so a failed
+# write still falls back to today's in-job wait before any gate exists.
+promote_cycle_async_start=false
+if is_truthy "${PROMOTE_CYCLE_ASYNC_GATE_ENABLED}"; then
+	if promote_cycle_write_state; then
+		promote_cycle_async_start=true
+	else
+		echo "::warning::Could not write ${PROMOTE_CYCLE_STATE_FILE_NAME} for the finish run; waiting for the smoke gate in this job instead."
+	fi
+fi
 echo "Dispatching ${PROMOTE_CYCLE_GATE_WORKFLOW_FILE} on ${gate_ref} with gate_only=true (smoke gate for ${cycle_baseline_sha})."
 gh_retry gh workflow run "${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}" \
 	--repo "${GITHUB_REPOSITORY}" \
@@ -2578,6 +3245,17 @@ gh_retry gh workflow run "${PROMOTE_CYCLE_GATE_WORKFLOW_FILE}" \
 	-f gate_only=true \
 	-f "gate_cycle_id=${GITHUB_RUN_ID}"
 smoke_sha="${cycle_baseline_sha}"
+if [ "${promote_cycle_async_start}" = "true" ]; then
+	# The finish run carries the cycle from here; keep the freeze tag.
+	echo "PROMOTE_CYCLE_GATE_STARTED cycle_run=${GITHUB_RUN_ID} gate_ref=${gate_ref} baseline=${cycle_baseline_sha} pinned=${pin_mode}"
+	trap - EXIT
+	PIN_TAG_CREATED=false
+	emit_output outcome gate_started
+	emit_output baseline_sha "${cycle_baseline_sha}"
+	emit_output pinned "${pin_mode}"
+	emit_output candidate_sha "${pin_candidate_sha}"
+	exit 0
+fi
 
 gate_dispatched_at="$(date +%s)"
 deadline=$(( gate_dispatched_at + PROMOTE_CYCLE_GATE_WAIT_SECS ))
@@ -2683,76 +3361,4 @@ if [ -z "${gate_conclusion}" ]; then
 		fail_cycle smoke_gate_timeout "run=${gate_run_id} still running after ${gate_waited_secs}s detail=${gate_expired_detail}"
 	fi
 fi
-if [ "${gate_conclusion}" = "cancelled" ]; then
-	# A cancelled gate proved nothing either way (concurrency, a runner loss,
-	# an operator). Skip rather than fail so the tip is retried next tick
-	# instead of waiting for main to move. Issue #10266: record whether the
-	# gate cancelled itself for a long runner wait, so the workflow's marker
-	# step lets the poller retry it within the hour.
-	gate_cancel_cause_value="$(gate_cancel_cause "${gate_run_id}" || echo unknown)"
-	case "${gate_cancel_cause_value}" in
-		runner_wait|other|unknown) ;;
-		*) gate_cancel_cause_value="unknown" ;;
-	esac
-	emit_output gate_cancel_cause "${gate_cancel_cause_value}"
-	skip_cycle smoke_gate_cancelled "run=${gate_run_id} cause=${gate_cancel_cause_value}"
-fi
-if [ "${gate_conclusion}" != "success" ]; then
-	gate_failure_where="$(gate_failure_location "${gate_run_id}" || echo "failed_job=unknown failed_step=unknown")"
-	fail_cycle smoke_gate_failed "run=${gate_run_id} conclusion=${gate_conclusion} ${gate_failure_where}"
-fi
-# Pinned: the gate ran on the frozen branch, so its head must be the candidate.
-if [ "${pin_mode}" = "true" ]; then
-	if ! [[ "${gate_head_sha:-}" =~ ^[0-9a-f]{40}$ ]] || [ "${gate_head_sha}" != "${pin_candidate_sha}" ]; then
-		fail_cycle pin_head_mismatch "gate_head=${gate_head_sha:-none} candidate=${pin_candidate_sha}"
-	fi
-	smoke_sha="${pin_candidate_sha}"
-# The gate checked out whatever main was when its run started; that commit,
-# not the tip read before dispatch, is what was smoke-tested. Anything that
-# lands after it shows up as untested in the poller's quiescence check.
-elif [[ "${gate_head_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
-	if [ "${gate_head_sha}" != "${main_tip}" ]; then
-		echo "::warning::main advanced from ${main_tip} to ${gate_head_sha} before the smoke gate started; recording the gate's head as the smoke-tested commit."
-	fi
-	smoke_sha="${gate_head_sha}"
-fi
-echo "Smoke gate passed on ${smoke_sha} (run ${gate_run_id})."
-
-# The dispatcher reads the analysis docs from this checkout and stamps
-# GITHUB_SHA into the project description, so both must be the smoke-tested
-# commit, not the tip this job happened to check out. Move the working tree
-# there when the gate tested a newer commit (or, pinned, when the candidate
-# advanced past the tip read at cycle start); refuse the cycle if that fails.
-if [ "${smoke_sha}" != "${main_tip}" ]; then
-	if ! git fetch --quiet --depth 1 origin "${smoke_sha}" \
-		|| ! git checkout --quiet --detach "${smoke_sha}" \
-		|| [ "$(git rev-parse HEAD 2>/dev/null || true)" != "${smoke_sha}" ]; then
-		fail_cycle smoke_head_checkout_failed "sha=${smoke_sha}"
-	fi
-	echo "Checked out the smoke-tested commit ${smoke_sha} for the proving dispatch."
-fi
-
-# 8. Proving run.
-dispatch_output="$(APPLY_ANALYSIS_ROLE=proving \
-	APPLY_ANALYSIS_PINNED="${pin_mode}" \
-	APPLY_ANALYSIS_CYCLE_BASELINE_SHA="${cycle_baseline_sha}" \
-	APPLY_ANALYSIS_SMOKE_SHA="${smoke_sha}" \
-	GITHUB_SHA="${smoke_sha}" \
-	GITHUB_OUTPUT="" \
-	bash "${APPLY_ANALYSIS_DISPATCHER}")"
-printf '%s\n' "${dispatch_output}"
-dispatched_doc="$(printf '%s\n' "${dispatch_output}" | sed -n 's/^APPLY_ANALYSIS_DISPATCHED doc=\([^ ]*\).*/\1/p')"
-if [ -z "${dispatched_doc}" ]; then
-	skip_reason="$(printf '%s\n' "${dispatch_output}" | sed -n 's/^APPLY_ANALYSIS_SKIPPED reason=\([^ ]*\).*/\1/p' | tail -n 1)"
-	skip_cycle "dispatcher:${skip_reason:-unknown}" "smoke_run=${gate_run_id}"
-fi
-echo "PROMOTE_CYCLE_DISPATCHED doc=${dispatched_doc} baseline=${cycle_baseline_sha} smoke=${smoke_sha} pinned=${pin_mode}"
-# The proving run now carries the cycle: keep the freeze tag until the poller
-# releases it on a terminal promotion state.
-trap - EXIT
-PIN_TAG_CREATED=false
-emit_output outcome dispatched
-emit_output doc "${dispatched_doc}"
-emit_output baseline_sha "${cycle_baseline_sha}"
-emit_output pinned "${pin_mode}"
-emit_output candidate_sha "${pin_candidate_sha}"
+promote_cycle_gate_outcome_tail

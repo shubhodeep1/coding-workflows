@@ -132,6 +132,10 @@ def env(tmp_path, monkeypatch):
 	monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
 	monkeypatch.setenv("GITHUB_OUTPUT", str(output))
 	monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+	# Pin the script's clock to this module's NOW (#11253): TODAY is taken at
+	# import, so a shard that crosses midnight UTC otherwise compares dates
+	# from two different days.
+	monkeypatch.setattr(review, "_now", lambda: NOW)
 	return {"root": root, "work": work, "output": output, "monkeypatch": monkeypatch}
 
 
@@ -213,6 +217,8 @@ def test_demand_thresholds_and_listed_hosts(env, capsys):
 
 @pytest.mark.parametrize("host,reason", [
 	("x.pastebin.com", "denylist"),
+	("github.com", "denylist"),
+	("gist.github.com", "denylist"),
 	("unranked.com", "tranco_rank"),
 	("www.young.com", "domain_age"),
 	("y.ck", "no_registrable"),
