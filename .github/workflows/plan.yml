@@ -2926,10 +2926,11 @@ jobs:
           # A block that only waits for another open PR (the planner's
           # "work is delivered by open PR #<N>" self-check, #8335) needs no
           # human: the unblock judge parks it on a pr_on_branch hold and
-          # resumes it after that PR merges. Say so, and page at WARNING
-          # instead of CRITICAL. Every other reason keeps the old comment and
-          # page. The "Planning blocked:" opening stays, because
-          # orchestrate_lib.py reads it as an automation comment.
+          # resumes it after that PR merges. Say so, and alert at DEBUG
+          # instead of CRITICAL (no person has to act, #11294). Every other
+          # reason keeps the old comment and page. The "Planning blocked:"
+          # opening stays, because orchestrate_lib.py reads it as an
+          # automation comment.
           PLAN_BLOCKED_WAIT_PR=""
           plan_blocked_wait_re='^work is delivered by open PR #([1-9][0-9]{0,8}); resume once it is merged$'
           if [[ "${BLOCKED_REASON}" =~ ${plan_blocked_wait_re} ]]; then
