@@ -3701,8 +3701,18 @@ unblock_integration_cap_park_refresh()
 	# and the merge command would be lost for good (later refreshes rebuild
 	# from this body). The park comment was found, so the caller posts nothing.
 	if [ ! -s "${RUNTIME_DIR}/integration_cap_park_body.txt" ]; then
-		unblock_log "item=${ITEM} op=integration_cap_park_refresh outcome=skip reason=park_body_unreadable"
-		return 0
+		# Rebuild the files and the merge from the trusted state (local files
+		# only, no API call) so the PATCH still restarts the scan throttle; with
+		# no trusted text either, the comment is left unchanged.
+		local cap_rebuilt_text=""
+		cap_rebuilt_text="$(unblock_integration_cap_hold_text)"
+		if [ -z "${cap_rebuilt_text}" ]; then
+			unblock_log "item=${ITEM} op=integration_cap_park_refresh outcome=skip reason=park_body_unreadable"
+			return 0
+		fi
+		unblock_log "item=${ITEM} op=integration_cap_park_refresh outcome=rebuilt reason=park_body_unreadable"
+		printf 'This project hit the integration lifetime dispatch cap and is parked for a person.\n\n%s\n' "${cap_rebuilt_text}" \
+			> "${RUNTIME_DIR}/integration_cap_park_body.txt"
 	fi
 	# Trailing blank lines are dropped so repeated refreshes do not grow the body.
 	unblock_patch_comment "${cap_park_id}" "$(cat "${RUNTIME_DIR}/integration_cap_park_body.txt")

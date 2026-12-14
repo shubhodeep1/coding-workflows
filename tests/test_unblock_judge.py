@@ -10265,6 +10265,25 @@ def test_integration_cap_closed_pr_parks_without_operator_step(tmp_path: Path) -
 	assert "Conflicting files: validation-refresh.yml" in refreshed
 
 
+def test_integration_cap_park_refresh_rebuilds_an_empty_park_body(tmp_path: Path) -> None:
+	"""#11273 review: a park comment whose stripped body is empty is still
+	refreshed (the scan throttle restarts), with text rebuilt from the trusted
+	state; nothing new is posted."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	bare = _comment("<!-- ai:unblock-wait:v1 item=7 reason=integration_cap_parked -->")
+	bare["id"] = 402
+	result, state = _cap_judge(tmp_path, {"state": "closed", "merged": False},
+		comments=[_cap_state_comment(), bare], NEEDS_HUMAN_DIGEST_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap_park_refresh outcome=rebuilt reason=park_body_unreadable" in result.stdout, result.stdout[-3000:]
+	assert "op=integration_cap_route outcome=park reason=already_parked" in result.stdout
+	assert not state["comments"]
+	refreshed = json.dumps(state["patched"])
+	assert "Still parked for a person; last checked " in refreshed and "reason=integration_cap_parked -->" in refreshed
+	assert "Conflicting files: validation-refresh.yml" in refreshed
+
+
 def test_integration_cap_other_failure_still_asks_the_model(tmp_path: Path) -> None:
 	if not shutil.which("jq"):
 		pytest.skip("jq is required")
