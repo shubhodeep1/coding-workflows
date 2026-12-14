@@ -88,6 +88,11 @@ def test_dispatch_steps_carry_identical_timeout_block() -> None:
 	assert "DISPATCH_WATCH_CANCEL_ON_TIMEOUT:-true" in block
 	assert "43590943288" in block
 	assert "${{" not in block
+	# Issue #11042: a runner wait exits 0 after the cancel; the RUNNER_WAIT_ONLY: step fails the job.
+	assert "if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' \"${DW_TIMEOUT_LOG}\" \\\n" in block
+	# A failed gate stop keeps the watcher's exit code (heal intake runner-wait skip).
+	assert "&& ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' \"${DW_TIMEOUT_LOG}\"; then" in block
+	assert block.index("/cancel") < block.index("exit 0") < block.index('exit "${DW_TIMEOUT_RC}"')
 
 
 JOB_ENV_SWITCH = "      DISPATCH_WATCH_CANCEL_ON_TIMEOUT: ${{ vars.DISPATCH_WATCH_CANCEL_ON_TIMEOUT || 'true' }}\n"
@@ -257,6 +262,38 @@ def test_non_timeout_failure_cancels_nothing() -> None:
 		rc, out, calls = _run_step(run, watcher)
 		assert rc == 1, (name, out)
 		assert calls == [], (name, calls)
+
+
+def _runner_wait_watcher(display: str, outcome: str = "runner_wait", stop_line: str = "") -> str:
+	return (
+		'echo "Watching run #4242"\n'
+		f'echo "DISPATCH_WATCH_RESULT outcome={outcome} run=4242 reason=never_assigned jobs=1 queued_without_runner=1"\n'
+		+ (f'echo "{stop_line}"\n' if stop_line else "")
+		+ f'echo "::error::{display} run #4242 timed out"\nexit 1\n'
+	)
+
+
+def test_runner_wait_result_cancels_child_and_exits_zero_for_marker() -> None:
+	"""Issue #11042: a runner-wait timeout still cancels the child, then exits 0
+	so the RUNNER_WAIT_ONLY: step after it fails the job; any other timeout
+	keeps the watcher's exit code."""
+	for name, run in _step_runs().items():
+		rc, out, calls = _run_step(run, _runner_wait_watcher(DISPATCH_STEPS[name]))
+		assert rc == 0, (name, out)
+		assert [c for c in calls if "/cancel" in c] == ["api -X POST repos/owner/repo/actions/runs/4242/cancel"], (name, calls)
+		assert "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job" in out, (name, out)
+		rc, out, calls = _run_step(run, _runner_wait_watcher(DISPATCH_STEPS[name], outcome="timeout"))
+		assert rc == 1, (name, out)
+		assert [c for c in calls if "/cancel" in c], (name, calls)
+		# A failed gate stop keeps the watcher's exit code, so this step (a name the
+		# heal intake matches) stays the only failed step and the run is skipped
+		# as a runner wait (release_gate_runner_wait).
+		stop_failed = ("RELEASE_GATE_RUNNER_WAIT outcome=stop_failed detail=cancel_failed gate_run=9999 "
+			"watched_run=4242 reason=never_assigned display_name=x")
+		rc, out, calls = _run_step(run, _runner_wait_watcher(DISPATCH_STEPS[name], stop_line=stop_failed))
+		assert rc == 1, (name, out)
+		assert [c for c in calls if "/cancel" in c] == ["api -X POST repos/owner/repo/actions/runs/4242/cancel"], (name, calls)
+		assert "the RUNNER_WAIT_ONLY: step fails this job" not in out, (name, out)
 
 
 def test_successful_watch_makes_no_extra_calls() -> None:

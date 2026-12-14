@@ -122,10 +122,44 @@ jobs:
             echo "stable is ${AHEAD} commit(s) ahead of main"
           fi
 
+      # Issue #11027: the direct push ignored the merge lease. On 2026-12-09
+      # it pushed 8a1bfb94 (which changes .github/workflows/implement.yml) to
+      # main while lease holder PR #10867, which changes the same file, had a
+      # green final CI; #10867 was updated from main again and its final CI
+      # restarted while ~10 PRs waited on the lease. This step reads the main
+      # lease and, when a live holder changes a file the forward-merge would
+      # change, tells the direct step to defer to the fallback PR (which gets
+      # lease priority, #9814). It is a separate step so GH_TOKEN and the lease
+      # library stay out of the step that pushes. continue-on-error: a crash
+      # leaves `decision` empty and the direct step pushes as before. It only
+      # reads the record, so the one MERGE_LEASE_* key it passes is the lease
+      # switch: with MERGE_LEASE_ENABLED off no gate enforces a leftover held
+      # record, so it must not defer the forward-merge (read-only entry in
+      # tests/test_merge_lease_env_contract.py).
+      - name: Check merge lease before direct push
+        id: lease_check
+        if: steps.check.outputs.ahead != '0'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          FORWARD_MERGE_LEASE_AWARE: ${{ vars.FORWARD_MERGE_LEASE_AWARE || 'true' }}
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/forward_merge_lease_check.sh ]; then
+            echo "::warning::scripts/forward_merge_lease_check.sh not found; pushing directly (fail-open)"
+            echo "decision=push_direct" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # shellcheck disable=SC1091
+          source scripts/forward_merge_lease_check.sh
+          forward_merge_lease_check_step || true
+
       - name: Attempt direct merge into main
         id: direct
         if: steps.check.outputs.ahead != '0'
         env:
+          FORWARD_MERGE_LEASE_DECISION: ${{ steps.lease_check.outputs.decision }}
           # Issue #11137: carry main's edit to a fragment stable already
           # folded and deleted. Default on; 'false' restores the old path.
           FORWARD_MERGE_FRAGMENT_CARRY_ENABLED: ${{ vars.FORWARD_MERGE_FRAGMENT_CARRY_ENABLED || 'true' }}
@@ -363,6 +397,16 @@ jobs:
             exit 0
           fi
 
+          # Issue #11027: a live merge-lease holder changes files this merge
+          # changes. Keep the merge commit on HEAD and take the push_rejected
+          # fallback, which pushes it to an auto/forward-merge-stable-* PR.
+          if [ "${FORWARD_MERGE_LEASE_DECISION:-}" = "deferred_to_pr" ]; then
+            echo "Direct push deferred: a merge-lease holder changes overlapping files; opening the fallback PR instead"
+            echo "merge_status=push_rejected" >> "$GITHUB_OUTPUT"
+            echo "lease_deferred=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           # Push directly with bounded retry. Distinguish three failure
           # modes by inspecting stderr:
           #   - branch-protection rejection → real push_rejected,
@@ -459,6 +503,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
           MERGE_STATUS: ${{ steps.direct.outputs.merge_status }}
           CONFLICT_FILES: ${{ steps.direct.outputs.conflict_files }}
+          LEASE_DEFERRED: ${{ steps.direct.outputs.lease_deferred }}
+          LEASE_OVERLAP_PRS: ${{ steps.lease_check.outputs.overlap_prs }}
         run: |
           set -euo pipefail
           # Include GITHUB_RUN_ATTEMPT so a workflow re-run uses a fresh
@@ -471,6 +517,74 @@ jobs:
             # number for the follow-up review dispatch, so look it up by head/base.
             gh pr list --head "${BRANCH}" --base main --state open \
               --json number --jq '.[0].number // empty' 2>/dev/null || true
+          }
+
+          # Close older fallback PRs that the new one supersedes (AUD-002).
+          # #11089 (stable 4571b04c) stayed open after #11095 (stable
+          # 33b63a2b) opened with the same conflicts, and kept running
+          # review and heal: 7 extra rounds, heals #11096 and #11118. An
+          # older PR whose head is still an ancestor of STABLE_TIP carries
+          # no resolution commits, so the new PR replaces it. A head with
+          # commits not on stable (someone resolved it) is kept. A
+          # branch-protection fallback head (a merge of main and an older
+          # stable, pushed by this step) is kept too, but logged as
+          # reason=merge_head so it is not mistaken for a resolution. Reuses the
+          # EXISTING_FALLBACK_PRS listing (same-repo heads only; no new
+          # listing call, CLAUDE.md §15) and re-fetches each head right
+          # before the check. Fails open: every error only warns. The
+          # branch is kept, so a PR closed in a push race can be reopened.
+          supersede_older_fallback_prs() {
+            local new_pr="${1:-}" old_number old_ref old_head anc_rc close_err
+            local tip12="${STABLE_TIP:0:12}"
+            if [ -z "${new_pr}" ]; then
+              echo "::warning::New forward-merge PR number unknown; older superseded PRs were not closed."
+              return 0
+            fi
+            while read -r old_number old_ref; do
+              [ -n "${old_ref:-}" ] || continue
+              [ "${old_number}" != "${new_pr}" ] || continue
+              [ "${old_ref}" != "${BRANCH}" ] || continue
+              old_head=""
+              if ! git fetch --no-tags origin "+refs/heads/${old_ref}:refs/remotes/origin/${old_ref}" >/dev/null 2>&1 \
+                || ! old_head="$(git rev-parse --verify -q "refs/remotes/origin/${old_ref}^{commit}")" \
+                || [ -z "${old_head}" ]; then
+                echo "::warning::Could not read open forward-merge PR #${old_number} (${old_ref}); keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=read_failed"
+                continue
+              fi
+              if [ "${old_head}" = "${STABLE_TIP}" ]; then
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=carries_tip"
+                continue
+              fi
+              anc_rc=0
+              git merge-base --is-ancestor "refs/remotes/origin/${old_ref}" "${STABLE_TIP}" 2>/dev/null || anc_rc=$?
+              if [ "${anc_rc}" -eq 1 ] \
+                && git rev-parse --verify -q "${old_head}^2" >/dev/null 2>&1 \
+                && git merge-base --is-ancestor "${old_head}^2" "${STABLE_TIP}" 2>/dev/null \
+                && git merge-base --is-ancestor "${old_head}^1" "refs/remotes/origin/main" 2>/dev/null; then
+                echo "::warning::Open forward-merge PR #${old_number} heads a merge of main and an older stable, not stable ${tip12}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=merge_head"
+                continue
+              elif [ "${anc_rc}" -eq 1 ]; then
+                echo "::warning::Open forward-merge PR #${old_number} has commits not on stable ${tip12}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=not_ancestor"
+                continue
+              elif [ "${anc_rc}" -ne 0 ]; then
+                echo "::warning::Could not check ancestry of open forward-merge PR #${old_number}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=read_failed"
+                continue
+              fi
+              close_err=""
+              if close_err="$(gh pr close "${old_number}" --comment "Superseded by #${new_pr}, which carries stable ${tip12}." 2>&1 >/dev/null)"; then
+                echo "FORWARD_MERGE_FALLBACK outcome=superseded old_pr=${old_number} new_pr=${new_pr} stable=${tip12}"
+              else
+                # First line of gh's error only, control characters dropped, capped at 200.
+                close_err="$(printf '%s\n' "${close_err}" | head -n 1 | tr -d '\000-\037\177' | cut -c1-200 || true)"
+                echo "::warning::Could not close superseded forward-merge PR #${old_number}; leaving it open (${close_err:-no error text})."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=close_failed"
+              fi
+            done <<< "${EXISTING_FALLBACK_PRS:-}"
+            return 0
           }
 
           BRANCH="auto/forward-merge-stable-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -559,9 +673,19 @@ jobs:
             # so the PR contains the merge that branch protection
             # rejected on `main`.
             git push origin "HEAD:refs/heads/${BRANCH}"
+            PUSH_REASON="branch protection"
+            if [ "${LEASE_DEFERRED:-}" = "true" ]; then
+              # Issue #11027: the direct push was deferred to the lease.
+              # Only digits and commas reach the body.
+              LEASE_PRS_TEXT=""
+              if [[ "${LEASE_OVERLAP_PRS:-}" =~ ^[0-9,]*$ ]]; then
+                LEASE_PRS_TEXT="$(printf '%s' "${LEASE_OVERLAP_PRS:-}" | tr ',' '\n' | sed '/^$/d; s/^/#/' | paste -sd, - | sed 's/,/, /g')"
+              fi
+              PUSH_REASON="deferred: merge-lease holder PR(s) ${LEASE_PRS_TEXT:-(unknown)} change overlapping files; this PR merges after them"
+            fi
             BODY="${MERGE_STRATEGY_WARNING}
 
-          Automated forward-merge of \`stable\` into \`main\` could not push directly (branch protection). Merge this PR so the bug fix on \`stable\` is also present on \`main\`.
+          Automated forward-merge of \`stable\` into \`main\` could not push directly (${PUSH_REASON}). Merge this PR so the bug fix on \`stable\` is also present on \`main\`.
 
           Source SHA: \`${STABLE_TIP}\`
           Triggered by: forward-merge-stable-to-main.yml"
@@ -589,7 +713,13 @@ jobs:
             # be tolerant of any preceding banner output.
             PR_URL=$(printf '%s' "${PR_OUTPUT}" | grep -oE 'https://github\.com/[^[:space:]]+' | head -n1 || true)
             echo "pr_url=${PR_URL}" >> "$GITHUB_OUTPUT"
-            echo "reason=${MERGE_STATUS}" >> "$GITHUB_OUTPUT"
+            # A lease deferral (issue #11027) is expected, not a protection
+            # rejection: give it its own reason for the alert and summary.
+            if [ "${LEASE_DEFERRED:-}" = "true" ]; then
+              echo "reason=lease_deferred" >> "$GITHUB_OUTPUT"
+            else
+              echo "reason=${MERGE_STATUS}" >> "$GITHUB_OUTPUT"
+            fi
             # Trailing path segment of the PR URL is its number — consumed by
             # the "Dispatch AI review for the fallback PR" step below. A PR
             # opened with GITHUB_TOKEN does not emit the pull_request event
@@ -618,6 +748,10 @@ jobs:
             exit "${PR_RC}"
           fi
 
+          # Runs only once the new PR exists (AUD-002); never fails the step.
+          supersede_older_fallback_prs "${PR_NUMBER:-}" \
+            || echo "::warning::Superseded-PR cleanup failed; leaving older forward-merge PRs open."
+
       - name: Telegram alert — fallback PR opened
         if: steps.fallback.outputs.pr_url != ''
         env:
@@ -642,18 +776,27 @@ jobs:
           source scripts/tg_helpers.sh
 
           run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          msg_level="ERROR"
+          followup_text="Bug fixes on stable will not reach main until this PR is merged."
           case "${REASON}" in
             conflict)      reason_text="merge conflict" ;;
             push_rejected) reason_text="branch protection / push rejected" ;;
+            # Issue #11027: a by-design deferral behind an overlapping
+            # merge-lease holder; the PR has lease priority.
+            lease_deferred)
+              reason_text="deferred behind a merge-lease holder that changes the same files"
+              followup_text="The PR has merge-lease priority and merges after the holder."
+              msg_level="WARNING"
+              ;;
             *)             reason_text="${REASON}" ;;
           esac
 
           msg="forward-merge stable→main opened a fallback PR (${reason_text})"
           msg+=$'\n'"PR: ${PR_URL}"
           msg+=$'\n'"Run: ${run_url}"
-          msg+=$'\n'"Bug fixes on stable will not reach main until this PR is merged."
+          msg+=$'\n'"${followup_text}"
 
-          tg_send_msg "${msg}" "ERROR" >/dev/null || true
+          tg_send_msg "${msg}" "${msg_level}" >/dev/null || true
 
       - name: Dispatch AI review for the fallback PR
         # A fallback PR opened with GITHUB_TOKEN does not emit the
@@ -702,6 +845,7 @@ jobs:
           AHEAD="${{ steps.check.outputs.ahead }}"
           STATUS="${{ steps.direct.outputs.merge_status }}"
           REUSED_PR="${{ steps.fallback.outputs.reused_pr_number }}"
+          LEASE_DEFERRED="${{ steps.direct.outputs.lease_deferred }}"
           if [ "${AHEAD}" = "0" ]; then
             echo "Result: no-op (stable already merged into main)"
           elif [ -n "${REUSED_PR}" ]; then
@@ -710,6 +854,8 @@ jobs:
             echo "Result: forward-merged ${AHEAD} commit(s) directly to main"
           elif [ "${STATUS}" = "conflict" ]; then
             echo "Result: PR opened for manual conflict resolution"
+          elif [ "${STATUS}" = "push_rejected" ] && [ "${LEASE_DEFERRED}" = "true" ]; then
+            echo "Result: PR opened (direct push deferred to the fallback PR: merge-lease overlap)"
           elif [ "${STATUS}" = "push_rejected" ]; then
             echo "Result: PR opened (direct push rejected)"
           else
