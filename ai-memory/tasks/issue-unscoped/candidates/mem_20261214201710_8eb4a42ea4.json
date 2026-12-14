@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps ... into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  expected_change_site: `.github/workflows/ci.yml` (`Validation self-test unit tests` step and the moved-step guards); `tests/test_ci_poll_test_sharding.py` contract coverage\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff changes only historical comments and docstrings in those files. It does not move a step or change a guard or contract-test behavior. The leg-25 guard is present in the workflow but unchanged by this PR. (Note: anthropic_claude-opus-5_5 reviewed the same requirement and reported NONE, because the move is already on the merged base at ci.yml:3707 and pinned by MovedSystemPythonLegFour11233StepsContractTest at tests/test_ci_poll_test_sharding.py:8116.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Move its slowest steps ... into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  Expected change site: `.github/workflows/ci.yml`, the `Validation self-test unit tests` step and the associated moved-step guards; `tests/test_ci_poll_test_sharding.py` contract coverage.\n  Evidence of absence: The full PR diff changes only historical comments and docstrings in those files. It does not move a step or change a guard or contract-test behavior. The current leg-25 guard is present in the workflow but unchanged by this PR.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "7407f4b2391f93bfecdb753277d541490855317d5b59b32fc1bf410a0930cfa8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11236,
+    "run_id": "49380392819",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49380392819",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214201710_8eb4a42ea4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11236,
+    "run_id": "49380392819"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-14T20:17:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
