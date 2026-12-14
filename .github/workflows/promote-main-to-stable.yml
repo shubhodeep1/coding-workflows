@@ -2,8 +2,10 @@
 name: Promote main to stable
 # A poller retry of the daily cycle (issue #10037) carries its own title so the
 # cycle's attempt budget and the poller can tell it from a promotion; schedule
-# and target_sha runs keep the workflow name as their title.
-run-name: ${{ inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'Promote main to stable' }}
+# and target_sha runs keep the workflow name as their title. A poller finish
+# run (issue #11043) names the smoke gate run it finishes, so the finish check
+# deduplicates on the title without a call per run.
+run-name: ${{ inputs.cycle_finish_gate_run != '' && format('Promote main to stable [cycle-finish] [gate:{0}]', inputs.cycle_finish_gate_run) || inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'Promote main to stable' }}
 
 # Use this workflow when `main` is ready to become the new stable
 # baseline (typically a minor or major version bump). It does two
@@ -44,6 +46,15 @@ run-name: ${{ inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'P
 # is ready to merge it dispatches THIS workflow with `target_sha` (the
 # proving merge) and holds the verifying merge until the release finishes.
 #
+# Asynchronous smoke gate (issue #11043, PROMOTE_CYCLE_ASYNC_GATE_ENABLED,
+# default true): step 2 above no longer waits in the job. The cycle dispatches
+# the gate, uploads its state as the `promote-cycle-state` artifact, logs
+# PROMOTE_CYCLE_GATE_STARTED and ends with outcome=gate_started. The poller's
+# finish check dispatches this workflow with `cycle_finish_gate_run` once the
+# gate completes (or has run PROMOTE_CYCLE_GATE_MAX_HOURS); that `[cycle-finish]`
+# run's `cycle` job runs today's post-gate steps (step 3 included) with the
+# same log lines and outputs. `false` keeps the in-job wait.
+#
 # Release-blocker reporters (stuck-states P4 / release-blocker Phase 2b,
 # Refs #8291): when a tick skips, the cycle job may send one `release_blocker`
 # heal report (cycle_gate_unavailable, cycle_held_untrusted_marker or
@@ -64,6 +75,15 @@ run-name: ${{ inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'P
         required: false
         type: boolean
         default: false
+      cycle_finish_gate_run:
+        description: >
+          Poller-only (issue #11043): the run id of a smoke gate an
+          asynchronous cycle started. Finishes that cycle (proving dispatch,
+          or the skip/failure the gate's result calls for); never promotes.
+          Routes the run to the `cycle` job instead of the `promote` job.
+        required: false
+        type: string
+        default: ""
       target_sha:
         description: >
           Optional commit on `main` to fast-forward `stable` to instead of
@@ -140,14 +160,23 @@ jobs:
   cycle:
     # A poller retry (cycle_retry=true, issue #10037) runs the same guarded
     # cycle; it never reaches the promote job below.
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true)
+    # A finish run (cycle_finish_gate_run set, issue #11043) runs it too.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true) || (github.event_name == 'workflow_dispatch' && inputs.cycle_finish_gate_run != '')
     runs-on: ubuntu-26.04
     # The smoke gate alone can take ~2-3h, longer when its waits exclude
     # runner wait (issue #10924). The gate wait (20700s default) is clamped to
     # script start + PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS (20700s), so the
     # idle wait plus the gate wait end about 15m before this cap, GitHub's
     # 360-minute maximum for a hosted-runner job.
+    # With PROMOTE_CYCLE_ASYNC_GATE_ENABLED on (issue #11043) the start and
+    # finish runs need minutes; the cap stays for the in-job wait (`false`).
     timeout-minutes: 360
+    # Finish runs for the same gate run one after another (issue #11043);
+    # every other run gets its own group. Never cancel: a run may hold the
+    # promote-cycle-frozen tag.
+    concurrency:
+      group: promote-cycle-${{ inputs.cycle_finish_gate_run || github.run_id }}
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write
@@ -187,6 +216,12 @@ jobs:
           PROMOTE_CYCLE_GATE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '20700' }}
           PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS || '1800' }}
           PROMOTE_CYCLE_GATE_POLL_SECS: ${{ vars.PROMOTE_CYCLE_GATE_POLL_SECS || '60' }}
+          # Asynchronous smoke gate (issue #11043). The finish input reaches
+          # the script through env only; the script validates it as digits.
+          PROMOTE_CYCLE_ASYNC_GATE_ENABLED: ${{ vars.PROMOTE_CYCLE_ASYNC_GATE_ENABLED || 'true' }}
+          PROMOTE_CYCLE_GATE_MAX_HOURS: ${{ vars.PROMOTE_CYCLE_GATE_MAX_HOURS || '24' }}
+          PROMOTE_CYCLE_FINISH_GATE_RUN: ${{ inputs.cycle_finish_gate_run || '' }}
+          PROMOTE_CYCLE_STATE_DIR: ${{ runner.temp }}/promote-cycle-state
           APPLY_ANALYSIS_ON_MAIN_ENABLED: ${{ vars.APPLY_ANALYSIS_ON_MAIN_ENABLED || 'true' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
@@ -197,6 +232,17 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/promote_main_cycle.sh
+
+      # Issue #11043: the state the `[cycle-finish]` run downloads (gh run
+      # download) from this start run. Only an asynchronous start writes it.
+      - name: Upload the promote cycle state for the finish run
+        if: steps.cycle.outputs.outcome == 'gate_started'
+        uses: actions/upload-artifact@v7
+        with:
+          name: promote-cycle-state
+          path: ${{ runner.temp }}/promote-cycle-state
+          if-no-files-found: error
+          retention-days: 7
 
       # Marker the orchestrator poller reads (one jobs read) to retry a cycle
       # skipped with runner_wait_long later the same day (issue #10037). The
@@ -236,7 +282,7 @@ jobs:
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_busy_retry run=${GITHUB_RUN_ID}"
 
   promote:
-    if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true
+    if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true && inputs.cycle_finish_gate_run == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
