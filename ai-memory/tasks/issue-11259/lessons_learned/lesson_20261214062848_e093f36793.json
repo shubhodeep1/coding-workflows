@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-14T06:28:48Z",
+  "issue_number": 11259,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/promote_main_cycle.sh:2736-2742; cited_path=scripts/promote_main_cycle.sh; files_touched=.github/workflows/orchestrate_poll.yml, README.md, agents.d/promote-cycle-p1-concurrent-verifying.md, changelog.d/promote-cycle-p1-concurrent-verifying.md, scripts/apply_analysis_on_main.sh, scripts/orchestrate_poll_process.sh, tests/test_apply_analysis_on_main.py, tests/test_orchestrate_poll_promote_cycle.py.",
+  "phase": "review_autofix",
+  "pr_number": 11262,
+  "record_id": "lesson_20261214062848_e093f36793",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/promote_main_cycle.sh",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.d/promote-cycle-p1-concurrent-verifying.md",
+    "changelog.d/promote-cycle-p1-concurrent-verifying.md",
+    "scripts/apply_analysis_on_main.sh",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_apply_analysis_on_main.py",
+    "tests/test_orchestrate_poll_promote_cycle.py"
+  ]
+}
