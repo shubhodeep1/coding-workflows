@@ -97,6 +97,16 @@ def test_no_seed_host_matches_the_denylist():
 	assert not config.web_egress_host_denied("api.anthropic.com", denylist)
 
 
+def test_no_probation_host_is_a_parent_of_a_denylist_entry():
+	# web_egress_host_denied only matches an entry and its subdomains, so a
+	# probation parent (github.com over gist.github.com) passes it (#11268).
+	denylist = _repo_json(".github/ai/web_egress_denylist.json")
+	denied = set(denylist["suffixes"]) | set(denylist["hosts"])
+	for item in _repo_json(".github/ai/web_egress_probation.json")["hosts"]:
+		host = item["host"] if isinstance(item, dict) else item
+		assert [entry for entry in denied if entry.endswith("." + host)] == [], host
+
+
 @pytest.mark.parametrize("entry", PLAN_DENYLIST)
 def test_every_denylist_entry_and_its_subdomains_match(entry):
 	denylist = _repo_json(".github/ai/web_egress_denylist.json")
